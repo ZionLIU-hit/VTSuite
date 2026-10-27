@@ -1,28 +1,48 @@
 {
   "name": "vtsuite-workspace",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "packageManager": "pnpm@12.4.2",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -p packages/vtsuite-library/tsconfig.build.json && tsc --noEmit",
     "test": "node scripts/build.mjs && tsx --test tests/*.test.ts",
     "pack:bundle": "node scripts/package.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.0.5",
-    "@deepseek-ai/dsh-tools": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-api-gateway": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-api-remotes": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-api-session-controller": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-api-workspace-controller": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-client-connection": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-client-store": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-client-ui-conversation": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-client-ui-layout": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-client-ui-renderer": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-client-ui-session": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-client-ui-sidebar": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-client-ui-slots": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-client-ui-workspace": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-host-directory-picker": "0.2.1-rc.3",
     "@deepseek-ai/dsh-native-command": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-tools": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-typert-protocol": "0.2.1-rc.3",
     "@types/node": "^22.0.0",
+    "@types/react": "18.3.28",
     "esbuild": "^0.25.0",
-    "tsx": "^4.20.0",
-    "typescript": "^5.9.0",
-    "mammoth": "^1.11.0",
-    "pdf-parse": "1.1.1",
     "exceljs": "4.4.0",
     "fflate": "^0.8.2",
-    "pdf-lib": "^1.17.1"
+    "mammoth": "^1.11.0",
+    "pdf-lib": "^1.17.1",
+    "pdf-parse": "1.1.1",
+    "react": "18.3.1",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "zod": "4.4.3"
   }
 }

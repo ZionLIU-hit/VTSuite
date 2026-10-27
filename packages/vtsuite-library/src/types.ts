@@ -1,5 +1,6 @@
 export interface Model {
   id: string; code: string; name: string; description: string; createdAt: string; updatedAt: string;
+  agentSessionId?: string;
 }
 export interface Source {
   id: string; modelId: string; type: 'file' | 'directory'; absolutePath: string;

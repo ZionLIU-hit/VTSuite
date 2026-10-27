@@ -1,0 +1,22 @@
+import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol';
+import { z } from 'zod';
+const operationSchema = z.string();
+const argsSchema = z.record(z.string(), z.json());
+const resultSchema = z.object({ status: z.string() }).catchall(z.json());
+/** Explicit official Typert descriptor with strict schemas on both sides of the wire. */
+export const libraryRemote: TypertRemoteContribution = {
+  package: '@vtsuite/library-ui',
+  descriptors: [{
+    id: '@vtsuite/library-ui#vtsuiteLibrary/request', service: 'vtsuiteLibraryUi', namespace: 'vtsuiteLibrary', method: 'request',
+    invocation: { kind: 'direct' }, cancellation: { parameter: 'signal' },
+    parameters: [
+      { name: 'operation', wire: 'operation', source: 'json', codec: { mode: 'strict', typeSymbol: '@vtsuite/library-ui#operation', create: () => operationSchema } },
+      { name: 'args', wire: 'args', source: 'json', codec: { mode: 'strict', typeSymbol: '@vtsuite/library-ui#args', create: () => argsSchema } },
+    ],
+    result: { mode: 'strict', typeSymbol: '@vtsuite/library-ui#result', create: () => resultSchema },
+  }],
+};
+export interface UiModel { id: string; modelId: string; code: string; name: string; description: string; sourceCount: number; agentSessionId?: string }
+export interface UiSource { id: string; sourceId: string; modelId: string; absolutePath: string; type: 'file' | 'directory'; displayName: string; category: string; tags: string[]; exists: boolean; status: string }
+export interface UiResource { resourceId: string; filename: string; absolutePath: string; modifiedAt: string; size: number; extension: string }
+export interface UiResult { status: string; message?: string; models?: UiModel[]; sources?: UiSource[]; results?: UiResource[]; text?: string; partial?: boolean; reasons?: string[]; modelId?: string }

@@ -1,5 +1,5 @@
 import { canOpenNativePath, openNativeAssociatedPath, revealNativePath } from '@deepseek-ai/dsh-native-command';
-import { ResourceResolver } from '../search/resources.js';
+import { ResourceResolver, sourceRoot, resourceId } from '../search/resources.js';
 import { DOCUMENT_FORMATS } from '../readers/reader.js';
 import { checkSignal, fail } from '../types.js';
 export interface NativeAdapter {
@@ -29,5 +29,16 @@ export class NativeFileService {
     if (!this.adapter.available()) fail('UNSUPPORTED_HOST', '此 Host 没有可交互桌面，无法使用默认程序打开文件。');
     checkSignal(signal); await this.adapter.open(resource.absolutePath, signal); checkSignal(signal);
     return { status: 'OPEN_REQUEST_ACCEPTED', resourceId: id, absolutePath: resource.absolutePath, message: '系统已接收打开请求；这不代表关联程序已完成加载。' };
+  }
+  async sourceAction(sourceId: string, action: 'open' | 'locate', signal: AbortSignal) {
+    const data = await this.resolver.catalog.load(signal);
+    const source = data.sources.find(s => s.id === sourceId) || fail('NOT_FOUND', '资料来源不存在。');
+    const absolutePath = await sourceRoot(source, signal);
+    if (source.type === 'file') return action === 'open' ? this.open(resourceId(sourceId, ''), signal) : this.locate(resourceId(sourceId, ''), true, signal);
+    if (!this.adapter.available()) fail('UNSUPPORTED_HOST', '此 Host 没有可交互桌面。');
+    checkSignal(signal);
+    await (action === 'open' ? this.adapter.open(absolutePath, signal) : this.adapter.reveal(absolutePath, signal));
+    checkSignal(signal);
+    return { status: 'OPEN_REQUEST_ACCEPTED', sourceId, absolutePath, message: '系统已接收请求，请检查实际窗口。' };
   }
 }

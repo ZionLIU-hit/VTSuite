@@ -190,3 +190,32 @@ test('real DSH ToolRuntime dispatch, structured output, validation and plugin di
   await fork.dispose();
   assert.equal(ctx.tools.get('vtsuite_model_create'), undefined);
 });
+test('UI session association preserves schema 1 catalogs and existing tools see the same model', async t => {
+  const { services, model, source } = await setup(t);
+  const before = await services.catalog.load(signal());
+  assert.equal(before.schemaVersion, 1);
+  assert.equal(before.models[0].agentSessionId, undefined);
+  await services.catalog.bindSession(model.id, 'session-ui-persistence-test', signal());
+  const reloaded = new plugin.CatalogService(services.catalog.filename);
+  assert.equal((await reloaded.load(signal())).models[0].agentSessionId, 'session-ui-persistence-test');
+  await services.catalog.updateModel({ modelId: model.id, code: 'TW2-UI' }, signal());
+  assert.equal((await reloaded.load(signal())).models[0].agentSessionId, 'session-ui-persistence-test');
+  const definition = plugin.createTools(services).find(tool => tool.name === 'vtsuite_model_list')!;
+  const value = await definition.execute({}, { signal: signal() } as never) as { models: { modelId: string; sourceCount: number }[] };
+  assert.equal(value.models[0].modelId, model.id);
+  assert.equal(value.models[0].sourceCount, 1);
+  await services.catalog.removeModel(model.id, signal());
+  assert.equal((await reloaded.load(signal())).sources.some(s => s.id === source.id), false);
+  assert.ok((await readFile(path.join(source.absolutePath, '姿态控制 技术说明.docx'))).length);
+});
+test('UI source actions resolve registered directories and retain executable restrictions for files', async t => {
+  const { services, source, docs, model, opened, revealed } = await setup(t);
+  await services.native.sourceAction(source.id, 'open', signal());
+  await services.native.sourceAction(source.id, 'locate', signal());
+  assert.deepEqual(opened, [docs]); assert.deepEqual(revealed, [docs]);
+  await writeFile(path.join(docs, 'blocked.exe'), 'executable fixture');
+  const blocked = await services.catalog.register({ modelId: model.id, path: path.join(docs, 'blocked.exe') }, signal());
+  await assert.rejects(services.native.sourceAction(blocked.id, 'open', signal()), { status: 'UNSUPPORTED_FORMAT' });
+  await services.catalog.unregister(source.id, signal());
+  await assert.rejects(services.native.sourceAction(source.id, 'open', signal()), { status: 'NOT_FOUND' });
+});

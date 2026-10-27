@@ -26,7 +26,8 @@ export async function apply(ctx, config) {
         report.calls.push({ name, status: result.value.status });
         return result.value;
       };
-      const models = await call('model_list', { query: 'VTSuite package smoke' });
+      const models = await call('model_list', { query: config.modelQuery ?? 'VTSuite package smoke' });
+      if (config.modelQuery) assert.ok(models.models.length, 'Expected existing validation model');
       const model = models.models[0] ?? await call('model_create', { name: 'VTSuite package smoke' });
       const source = await call('source_register', { modelId: model.modelId, path: config.fixturesPath });
       for (const ext of ['docx', 'xlsx', 'pdf', 'json']) {

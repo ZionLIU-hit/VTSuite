@@ -28,4 +28,6 @@
 
 定位与打开调用 DSH `revealNativePath`、`openNativeAssociatedPath`，传递取消信号。无桌面时返回 `UNSUPPORTED_HOST`。Windows Services 会话被拒绝；DSH 自身的 Windows 可用性探测主要基于平台，因此正常用户桌面仍须实际检查。`OPEN_REQUEST_ACCEPTED` 仅表示系统接收请求，不能证明 Word 已加载。未安装默认关联程序、网络盘断开、Windows 长路径策略等仍可能导致本机失败。
 
-本版未实现三项可选扩展：当前试验目录选择、后台扫描/全文索引、文件变更监听。也未实现同步、OCR、宏执行和完整综合库管理页面。
+型号还可以包含可选 `agentSessionId`，由工作台保存 DSH 会话关联。已有 schemaVersion=1 文件没有该字段也可直接使用，原有型号/来源 ID 不变；DSH 自己保存消息和工具调用历史。
+
+0.2.0 已实现综合库管理工作台，参见 library-ui.md。当前试验目录选择、后台扫描/全文索引、文件变更监听、同步、OCR 和宏执行仍未实现。

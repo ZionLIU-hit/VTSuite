@@ -111,4 +111,21 @@ export class CatalogService {
       return data.sources.splice(index, 1)[0];
     });
   }
+  bindSession(modelId: string, sessionId: string, signal: AbortSignal) {
+    return this.change(signal, data => {
+      const model = data.models.find(m => m.id === modelId) || fail('NOT_FOUND', '型号不存在。');
+      model.agentSessionId = sessionId;
+      return model;
+    });
+  }
+  removeModel(modelId: string, signal: AbortSignal) {
+    return this.change(signal, data => {
+      const index = data.models.findIndex(m => m.id === modelId);
+      if (index < 0) fail('NOT_FOUND', '型号不存在。');
+      data.models.splice(index, 1);
+      const removedSources = data.sources.filter(s => s.modelId === modelId).length;
+      data.sources = data.sources.filter(s => s.modelId !== modelId);
+      return { modelId, removedSources, originalFilesUnchanged: true };
+    });
+  }
 }

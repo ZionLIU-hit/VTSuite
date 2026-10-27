@@ -1,6 +1,6 @@
 {
   "name": "@vtsuite/all",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "VTSuite DSH 聚合插件",
   "type": "module",
   "files": ["cordis.patch.yml", "plugins", "README.md", "THIRD_PARTY_NOTICES.txt"],
@@ -10,6 +10,7 @@
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.0.5",
     "@deepseek-ai/dsh-tools": "0.2.1-rc.3",
-    "@deepseek-ai/dsh-native-command": "0.2.1-rc.3"
+    "@deepseek-ai/dsh-native-command": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-typert-protocol": "0.2.1-rc.3"
   }
 }

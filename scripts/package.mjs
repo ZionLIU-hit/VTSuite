@@ -9,9 +9,10 @@ if (!process.env.npm_execpath) throw new Error('Run through pnpm pack:bundle.');
 const pnpm = process.env.npm_execpath;
 const packArgs = ['--dir', 'packages/vtsuite-all', 'pack', '--pack-destination', output];
 execFileSync(pnpm.endsWith('.exe') ? pnpm : process.execPath, pnpm.endsWith('.exe') ? packArgs : [pnpm, ...packArgs], { stdio: 'inherit' });
-const stage = path.join(output, 'VTSuite-Library-0.1.0');
+const version = JSON.parse(await readFile('packages/vtsuite-all/package.json', 'utf8')).version;
+const stage = path.join(output, 'VTSuite-Library-' + version);
 await mkdir(stage, { recursive: true });
-await copyFile(path.join(output, 'vtsuite-all-0.1.0.tgz'), path.join(stage, 'vtsuite-all-0.1.0.tgz'));
+await copyFile(path.join(output, `vtsuite-all-${version}.tgz`), path.join(stage, `vtsuite-all-${version}.tgz`));
 await cp('docs', path.join(stage, 'docs'), { recursive: true });
 await copyFile('README.md', path.join(stage, 'README.md'));
 for (const name of ['Install-VTSuite.ps1', 'Start-VTSuite.ps1']) await copyFile('scripts/' + name, path.join(stage, name));
@@ -24,5 +25,5 @@ async function collect(dir, relative) {
   }
 }
 await collect(stage, path.basename(stage));
-await writeFile(path.join(output, 'VTSuite-Library-0.1.0.zip'), zipSync(entries));
+await writeFile(path.join(output, `VTSuite-Library-${version}.zip`), zipSync(entries));
 console.log('Delivery:', stage);

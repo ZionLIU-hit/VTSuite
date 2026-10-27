@@ -19,5 +19,7 @@ export function apply(ctx: Context, config: LibraryOptions = {}) {
     timeoutMs: integer(config.timeoutMs, 5000, 1, 30000, 'timeoutMs'),
   };
   // Cordis binds tools.register effects to this plugin's lifecycle scope.
-  for (const tool of createTools(createServices(options))) ctx.tools.register(tool);
+  const services = createServices(options);
+  ctx.provide('vtsuiteLibrary', services);
+  for (const tool of createTools(services)) ctx.tools.register(tool);
 }

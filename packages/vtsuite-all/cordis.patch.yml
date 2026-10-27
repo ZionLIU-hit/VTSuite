@@ -2,3 +2,6 @@
     - id: vtsuite-library
       name: ./plugins/library/index.js
       config: {}
+    - id: vtsuite-library-ui
+      name: ./plugins/library-ui/index.js
+      config: {}
