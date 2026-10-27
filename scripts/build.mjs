@@ -1,0 +1,41 @@
+import { build } from 'esbuild';
+import { mkdir, copyFile, readFile, writeFile, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+const options = {
+  entryPoints: ['packages/vtsuite-library/src/index.ts'],
+  bundle: true, platform: 'node', format: 'esm', target: 'node22',
+  external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-native-command'],
+  banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" },
+  outfile: 'packages/vtsuite-library/dist/index.js',
+};
+await build(options);
+const readers = await build({
+  entryPoints: ['packages/vtsuite-library/src/readers/reader-worker.ts'], bundle: true,
+  platform: 'node', format: 'cjs', target: 'node22', outfile: 'packages/vtsuite-library/dist/reader-worker.cjs', metafile: true,
+});
+const licenses = new Map();
+for (const input of Object.keys(readers.metafile.inputs)) {
+  if (!input.includes('node_modules/')) continue;
+  let dir = path.dirname(path.resolve(input));
+  while (dir !== path.dirname(dir)) {
+    try {
+      const manifest = JSON.parse(await readFile(path.join(dir, 'package.json'), 'utf8'));
+      if (manifest.name && !licenses.has(manifest.name)) {
+        const names = (await readdir(dir)).filter(n => /^(license|licence|notice|copying)(\.|$)/i.test(n));
+        const texts = [];
+        for (const n of names) try { texts.push(await readFile(path.join(dir, n), 'utf8')); } catch {}
+        licenses.set(manifest.name, `${manifest.name}@${manifest.version} (${manifest.license || 'see upstream'})\n${texts.join('\n')}`);
+      }
+      break;
+    } catch { dir = path.dirname(dir); }
+  }
+}
+const notices = 'Bundled third-party dependencies\n\n' + [...licenses.values()].join('\n\n========================================\n\n');
+await writeFile('packages/vtsuite-library/THIRD_PARTY_NOTICES.txt', notices);
+await writeFile('packages/vtsuite-all/THIRD_PARTY_NOTICES.txt', notices);
+execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '-p', 'packages/vtsuite-library/tsconfig.build.json'], { stdio: 'inherit' });
+await mkdir('packages/vtsuite-all/plugins/library', { recursive: true });
+await copyFile(options.outfile, 'packages/vtsuite-all/plugins/library/index.js');
+await copyFile('packages/vtsuite-library/dist/reader-worker.cjs', 'packages/vtsuite-all/plugins/library/reader-worker.cjs');
+console.log('Built standalone Library and self-contained VTSuite bundle.');

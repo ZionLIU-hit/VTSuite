@@ -1,0 +1,10 @@
+node_modules/
+dist/
+packages/vtsuite-all/plugins/
+packages/*/THIRD_PARTY_NOTICES.txt
+artifacts/
+.local/
+*.log
+.env*
+catalog.json
+catalog.json.*

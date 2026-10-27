@@ -1,0 +1,76 @@
+import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools';
+import { CatalogService } from '../catalog/catalog.js';
+import { ResourceResolver, ResourceSearchService, sourceRoot } from '../search/resources.js';
+import { ResourceReaderService } from '../readers/reader.js';
+import { NativeFileService, type NativeAdapter } from '../native/native.js';
+import { errorResult, text, checkSignal, fail } from '../types.js';
+
+const string = (description: string, required = false) => ({ type: 'string' as const, description, ...(required ? { required: true as const } : {}) });
+const modelId = string('vtsuite_model_list/create 返回的稳定型号 ID。', true);
+const sourceId = string('vtsuite_source_list/register 返回的来源 ID。', true);
+const resourceId = string('搜索工具返回的完整 resourceId。不可用路径替代。', true);
+const metadata = {
+  displayName: string('可选显示名称；空字符串清除。'),
+  category: string('可选资料分类；空字符串清除。'),
+  tags: { type: 'array' as const, items: { type: 'string' as const }, description: '最多 32 个标签；空数组清除。' },
+};
+export interface LibraryOptions { catalogPath?: string; maxEntries?: number; maxDepth?: number; timeoutMs?: number }
+export function createServices(options: LibraryOptions = {}, native?: NativeAdapter) {
+  const catalog = new CatalogService(options.catalogPath);
+  const resolver = new ResourceResolver(catalog);
+  const search = new ResourceSearchService(catalog, { maxEntries: options.maxEntries ?? 10000, maxDepth: options.maxDepth ?? 12, timeoutMs: options.timeoutMs ?? 5000 });
+  return { catalog, resolver, search, reader: new ResourceReaderService(resolver), native: new NativeFileService(resolver, native) };
+}
+export function createTools(services: ReturnType<typeof createServices>): ToolDefinition[] {
+  const { catalog, search, reader, native } = services;
+  const tool = (name: string, description: string, parameters: ParameterSchemaSpec, run: (args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>) => defineTool({
+    name: 'vtsuite_' + name, description, parameters,
+    output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+    async execute(args, exec) {
+      try { checkSignal(exec.signal); return JSON.parse(JSON.stringify(await run(args, exec.signal))); }
+      catch (error) { return JSON.parse(JSON.stringify(errorResult(error, exec.signal))); }
+    },
+  });
+  return [
+    tool('model_create', '新建 VTSuite 本地型号，不创建文件夹或 Git 仓库。', { name: string('型号名称，必填。', true), code: string('可选型号编码。'), description: string('可选型号说明。') }, async (args, signal) => {
+      const m = await catalog.create(args, signal); return { status: 'OK', ...m, modelId: m.id };
+    }),
+    tool('model_list', '列出或按名称、编码、说明查找型号及登记来源数量。', { query: string('可选查询词。') }, async (args, signal) => {
+      const query = text(args.query, 'query').toLocaleLowerCase(), data = await catalog.load(signal);
+      return { status: 'OK', models: data.models.filter(m => [m.name, m.code, m.description].some(v => v.toLocaleLowerCase().includes(query))).map(m => ({ ...m, modelId: m.id, sourceCount: data.sources.filter(s => s.modelId === m.id).length })) };
+    }),
+    tool('model_update', '修改型号名称、编码或说明，内部 modelId 保持稳定。', { modelId, name: string('新的型号名称。'), code: string('新的型号编码。'), description: string('新的说明。') }, async (args, signal) => {
+      const m = await catalog.updateModel(args, signal); return { status: 'OK', ...m, modelId: m.id };
+    }),
+    tool('source_register', '登记 Host 上现有文件或目录的引用；不复制、改名或修改原文件。', { modelId, path: string('Windows Host 上的完整绝对文件或目录路径。', true), ...metadata }, async (args, signal) => {
+      const s = await catalog.register(args, signal); return { ...s, sourceId: s.id, path: s.absolutePath, exists: true, status: 'OK' };
+    }),
+    tool('source_list', '列出已登记来源、路径、所属型号和当前可访问状态；不可访问时保留登记。', { modelId: string('可选型号 ID。') }, async (args, signal) => {
+      const mid = text(args.modelId, 'modelId'), data = await catalog.load(signal);
+      if (mid && !data.models.some(m => m.id === mid)) fail('NOT_FOUND', '型号不存在。');
+      const sources = [];
+      for (const s of data.sources.filter(s => !mid || s.modelId === mid)) {
+        checkSignal(signal);
+        try { await sourceRoot(s, signal); sources.push({ ...s, sourceId: s.id, path: s.absolutePath, exists: true, status: 'OK' }); }
+        catch (error) { checkSignal(signal); const result = errorResult(error); sources.push({ ...s, sourceId: s.id, path: s.absolutePath, exists: false, ...result }); }
+      }
+      return { status: 'OK', sources };
+    }),
+    tool('source_update', '修改资料来源登记路径或元数据，立即生效；绝不移动原文件。', { sourceId, path: string('新的现有绝对文件或目录路径。'), ...metadata }, async (args, signal) => {
+      const s = await catalog.updateSource(args, signal); return { status: 'OK', ...s, sourceId: s.id, path: s.absolutePath };
+    }),
+    tool('source_unregister', '只取消 VTSuite 来源登记，绝不删除磁盘文件。', { sourceId }, async (args, signal) => {
+      const s = await catalog.unregister(text(args.sourceId, 'sourceId', true), signal); return { status: 'OK', sourceId: s.id, originalFilesUnchanged: true };
+    }),
+    tool('resource_search', '按文件名、相对路径、来源显示名称、分类及标签搜索实际磁盘文件。按需遍历，支持新增、改名；不搜索正文。PARTIAL_RESULT 表示触发限制或存在不可访问条目。', {
+      query: string('搜索词（可为空以列出资源）。', true), modelId: string('可选型号 ID。'), sourceId: string('可选来源 ID。'), limit: { type: 'integer', description: '返回数量 1–100，默认 30。' },
+    }, async (args, signal) => search.search({ query: text(args.query, 'query'), modelId: text(args.modelId, 'modelId') || undefined, sourceId: text(args.sourceId, 'sourceId') || undefined, limit: args.limit as number | undefined }, signal)),
+    tool('resource_read', '从当前磁盘重新读取登记资料正文，不使用持久正文缓存。支持文本、DOCX、文本 PDF、XLSX。可通过 nextOffset 分段读取。', {
+      resourceId, offset: { type: 'integer', description: '字符偏移，默认 0；文件修改后应从 0 开始。' }, maxChars: { type: 'integer', description: '本次最多返回字符数 1–32000，默认 8000。' },
+    }, async (args, signal) => reader.read(text(args.resourceId, 'resourceId', true, 48000), args.offset, args.maxChars, signal)),
+    tool('resource_locate', '返回登记文件真实路径、修改时间和所属型号来源。可请求 Windows 文件资源管理器定位；系统接收请求不等于已目视确认。', {
+      resourceId, revealInExplorer: { type: 'boolean', description: 'true 时在资源管理器选中文件，默认 false。' },
+    }, async (args, signal) => native.locate(text(args.resourceId, 'resourceId', true, 48000), args.revealInExplorer === true, signal)),
+    tool('resource_open', '校验登记范围和普通资料格式后，使用 Windows 默认关联程序打开文件。OPEN_REQUEST_ACCEPTED 仅表示系统接收请求。', { resourceId }, async (args, signal) => native.open(text(args.resourceId, 'resourceId', true, 48000), signal)),
+  ];
+}

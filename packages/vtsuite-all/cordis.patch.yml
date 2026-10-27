@@ -1,0 +1,4 @@
+- insert:
+    - id: vtsuite-library
+      name: ./plugins/library/index.js
+      config: {}

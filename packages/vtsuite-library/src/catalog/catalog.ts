@@ -1,0 +1,114 @@
+import { randomUUID } from 'node:crypto';
+import { readFile, mkdir, open, rename, rm, lstat } from 'node:fs/promises';
+import path from 'node:path';
+import { homedir } from 'node:os';
+import { type Catalog, type Model, type Source, checkSignal, fail, text, tags } from '../types.js';
+
+export function defaultCatalogPath() {
+  return path.join(process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local'), 'VTSuite', 'library', 'catalog.json');
+}
+export async function inspectSourcePath(value: unknown, signal: AbortSignal): Promise<{ absolutePath: string; type: Source['type'] }> {
+  checkSignal(signal);
+  // Preserve significant leading/trailing spaces in the path itself.
+  if (typeof value !== 'string' || !path.isAbsolute(value) || value.includes('\0') || value.length > 32767) fail('INVALID_ARGUMENT', 'path 必须是 Host 上的绝对文件或目录路径。');
+  if (process.platform === 'win32' && (!/^(?:[a-z]:[\\/]|\\\\[^?.][^\\]*\\[^\\]+)/i.test(value) || /:/.test(value.slice(2)))) fail('INVALID_ARGUMENT', '需要普通盘符或 UNC 路径，不支持设备路径及 ADS。');
+  const absolutePath = path.normalize(value);
+  const info = await lstat(absolutePath);
+  checkSignal(signal);
+  if (info.isSymbolicLink()) fail('OUTSIDE_REGISTERED_SCOPE', '请直接登记实际目录，不支持登记符号链接或 Junction。');
+  if (!info.isFile() && !info.isDirectory()) fail('INVALID_ARGUMENT', '只支持普通文件或目录。');
+  return { absolutePath, type: info.isDirectory() ? 'directory' : 'file' };
+}
+
+export class CatalogService {
+  private pending: Promise<unknown> = Promise.resolve();
+  constructor(readonly filename = defaultCatalogPath()) {}
+  async load(signal: AbortSignal): Promise<Catalog> {
+    checkSignal(signal);
+    let raw: string;
+    try { raw = await readFile(this.filename, { encoding: 'utf8', signal }); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { schemaVersion: 1, models: [], sources: [] }; throw e; }
+    let data: Catalog;
+    try { data = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch { return fail('CATALOG_INVALID', '登记数据不是有效 JSON；已保留原文件，请修复或从备份恢复。'); }
+    if (!data || data.schemaVersion !== 1 || !Array.isArray(data.models) || !Array.isArray(data.sources)) fail('CATALOG_INVALID', '不支持此登记数据格式，原文件未修改。');
+    const ids = new Set<string>();
+    for (const m of data.models) {
+      if (!m || ['id','code','name','description','createdAt','updatedAt'].some(k => typeof m[k as keyof Model] !== 'string') || !m.id || !m.name || ids.has(m.id)) fail('CATALOG_INVALID', '型号记录损坏，原文件未修改。');
+      ids.add(m.id);
+    }
+    const sourceIds = new Set<string>();
+    for (const s of data.sources) {
+      if (!s || ['id','modelId','absolutePath','displayName','category','createdAt','updatedAt'].some(k => typeof s[k as keyof Source] !== 'string') || !s.id || sourceIds.has(s.id) || !ids.has(s.modelId) || !['file','directory'].includes(s.type) || !path.isAbsolute(s.absolutePath) || !Array.isArray(s.tags) || s.tags.some(t => typeof t !== 'string')) fail('CATALOG_INVALID', '资料来源记录损坏，原文件未修改。');
+      sourceIds.add(s.id);
+    }
+    return data;
+  }
+  private change<T>(signal: AbortSignal, change: (data: Catalog) => T): Promise<T> {
+    const operation = this.pending.then(async () => {
+      const data = await this.load(signal);
+      const result = change(data);
+      checkSignal(signal);
+      await mkdir(path.dirname(this.filename), { recursive: true });
+      const temp = `${this.filename}.${randomUUID()}.tmp`;
+      try {
+        const file = await open(temp, 'wx');
+        try { await file.writeFile(JSON.stringify(data, null, 2), { encoding: 'utf8', signal }); await file.sync(); }
+        finally { await file.close(); }
+        checkSignal(signal);
+        await rename(temp, this.filename);
+      } finally { await rm(temp, { force: true }); }
+      return result;
+    });
+    this.pending = operation.catch(() => {});
+    return operation;
+  }
+  create(args: Record<string, unknown>, signal: AbortSignal) {
+    const name = text(args.name, 'name', true, 256), code = text(args.code, 'code', false, 128), description = text(args.description, 'description');
+    return this.change(signal, data => {
+      const now = new Date().toISOString();
+      const model: Model = { id: randomUUID(), code, name, description, createdAt: now, updatedAt: now };
+      data.models.push(model); return model;
+    });
+  }
+  updateModel(args: Record<string, unknown>, signal: AbortSignal) {
+    const id = text(args.modelId, 'modelId', true);
+    const patch: Partial<Model> = {};
+    for (const k of ['name','code','description'] as const) if (args[k] !== undefined) patch[k] = text(args[k], k, k === 'name', k === 'name' ? 256 : k === 'code' ? 128 : 2048);
+    if (!Object.keys(patch).length) fail('INVALID_ARGUMENT', '至少提供一项需要修改的型号字段。');
+    return this.change(signal, data => {
+      const model = data.models.find(m => m.id === id) || fail('NOT_FOUND', '型号不存在。');
+      Object.assign(model, patch, { updatedAt: new Date().toISOString() }); return model;
+    });
+  }
+  async register(args: Record<string, unknown>, signal: AbortSignal) {
+    const modelId = text(args.modelId, 'modelId', true);
+    const location = await inspectSourcePath(args.path, signal);
+    const metadata = { displayName: text(args.displayName, 'displayName', false, 256), category: text(args.category, 'category', false, 128), tags: tags(args.tags) };
+    return this.change(signal, data => {
+      if (!data.models.some(m => m.id === modelId)) fail('NOT_FOUND', '型号不存在。');
+      const existing = data.sources.find(s => s.modelId === modelId && s.absolutePath.toLocaleLowerCase() === location.absolutePath.toLocaleLowerCase());
+      if (existing) return existing;
+      const now = new Date().toISOString();
+      const source: Source = { id: randomUUID(), modelId, ...location, ...metadata, createdAt: now, updatedAt: now };
+      data.sources.push(source); return source;
+    });
+  }
+  async updateSource(args: Record<string, unknown>, signal: AbortSignal) {
+    const id = text(args.sourceId, 'sourceId', true);
+    const patch: Partial<Source> = args.path === undefined ? {} : await inspectSourcePath(args.path, signal);
+    for (const k of ['displayName','category'] as const) if (args[k] !== undefined) patch[k] = text(args[k], k, false, k === 'category' ? 128 : 256);
+    if (args.tags !== undefined) patch.tags = tags(args.tags);
+    if (!Object.keys(patch).length) fail('INVALID_ARGUMENT', '至少提供一项需要修改的来源字段。');
+    return this.change(signal, data => {
+      const source = data.sources.find(s => s.id === id) || fail('NOT_FOUND', '资料来源不存在。');
+      Object.assign(source, patch, { updatedAt: new Date().toISOString() }); return source;
+    });
+  }
+  unregister(id: string, signal: AbortSignal) {
+    return this.change(signal, data => {
+      const index = data.sources.findIndex(s => s.id === id);
+      if (index < 0) fail('NOT_FOUND', '资料来源不存在。');
+      return data.sources.splice(index, 1)[0];
+    });
+  }
+}

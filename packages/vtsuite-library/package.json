@@ -1,0 +1,17 @@
+{
+  "name": "@vtsuite/library",
+  "version": "0.1.0",
+  "description": "VTSuite 综合库：本地型号、资料登记和原生 Agent 工具",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "files": ["dist", "README.md", "THIRD_PARTY_NOTICES.txt"],
+  "engines": { "dsh": "0.2.1-rc.3" },
+  "license": "UNLICENSED",
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.0.5",
+    "@deepseek-ai/dsh-tools": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-native-command": "0.2.1-rc.3"
+  }
+}

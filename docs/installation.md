@@ -1,0 +1,62 @@
+# Windows 安装与开发
+
+本机兼容基线是 **DeepSeek Harness Desktop 0.2.1-rc.3**、Cordis 4.0.5、`dsh-tools`/`dsh-native-command` 0.2.1-rc.3。Desktop 随附 CLI 和 Node，不要求用户安装另一套 Electron 应用。本机 Desktop 随附 Node 24.21.0、pnpm 11.28.5；源码构建验证使用 Node 22.23.2、pnpm 12.4.2。
+
+这是 DSH 插件交付，运行入口是已经安装的 DSH，不另外提供独立 VTSuite.exe。ZIP 内带真实可安装的 `.tgz` Bundle、安装/启动脚本和文档。mammoth、ExcelJS、固定 PDF.js 解析器及其所需 JS 已随子插件打包，目标机不需要源码 workspace、TypeScript、IDE 或 Python。
+
+从 ZIP 解压后，在 PowerShell 中执行（`$dsh` 替换为实际 DSH Desktop CLI 路径）：
+
+```powershell
+$dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
+.\Install-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-library-dev
+.\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-library-dev
+```
+
+安装脚本只初始化不存在的专用开发 Profile，不覆盖已有 Profile，不接受 desktop/web/tui/headless 作为目标。Bundle 安装由官方 `dsh plugin` 执行。脚本为首次启用的综合库写入隔离 catalogPath；已有综合库配置保持原样。
+
+也可以手动安装：
+
+```powershell
+# 仅当专用 Profile 尚不存在时使用 from-default-profile；已有 Profile 不要执行此行。
+& $dsh --profile vtsuite-library-dev --from-default-profile web --dump-config
+& $dsh plugin --profile vtsuite-library-dev add '<包目录>\vtsuite-all-0.1.0.tgz'
+& $dsh --profile vtsuite-library-dev --dump-config
+& $dsh --profile vtsuite-library-dev
+```
+
+手动方式应在该 Profile 的 `cordis.patch.yml` 设置独立登记文件，避免与其他 Profile 共用 catalog：
+
+```yaml
+- id: vtsuite-library
+  config:
+    catalogPath: !!js "process.env.LOCALAPPDATA + '/VTSuite/profiles/vtsuite-library-dev/catalog.json'"
+```
+
+不要在 `!!js` 表达式中调用 `require`：本机当前版本表达式上下文没有这个函数。相对插件入口不需要手写绝对路径，Bundle 的 `dsh.bundle.patch` 会让 DSH 正确解析。
+
+Profile 插件和补丁默认位于 `%USERPROFILE%\.dsh\profiles\<profile>`；`DSH_HOME` 可改变 DSH 根目录。专用 Profile 的插件配置和 catalog 被隔离，但 DSH 的账号、会话和工作区服务可能仍共享 DSH Home。登录使用现有 DSH 账号，安装脚本不复制或打印凭证。
+
+源码开发只在独立 worktree 中进行：
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+pnpm pack:bundle
+```
+
+`test` 会先构建，因此测试的是本次生成的 Library 产物。`pack:bundle` 生成 `artifacts/vtsuite-all-0.1.0.tgz` 和 Windows ZIP。测试文件在系统临时目录创建并清理，不将真实工程资料加入仓库。打包只包含运行文件、第三方许可和用户文档。
+
+更新：停止这个开发 Profile，重新构建/取得新版包，再运行安装脚本。脚本通过官方插件命令先移除旧 `@vtsuite/all` 再添加新 tarball，避免同版本同路径包仍被 pnpm 缓存；catalog 和其他插件不受影响。手动更新也应 remove 后再 add。之后重启 Profile。
+
+禁用：在专用 Profile 的 `cordis.patch.yml` 的 `vtsuite-library` 行设置 `disabled: true`，重启 Profile；其工具随插件销毁注销。恢复为 false 即可启用。
+
+卸载：停止 Profile，执行 `dsh plugin --profile <profile> remove @vtsuite/all`，并移除只属于本插件的补丁行。保留 catalog 和原始资料，除非用户另行决定删除登记数据。不要删除其他插件或日常 Profile。
+
+官方参考（运行接口以本机安装源码为准）：
+
+- [工具开发](https://github.com/deepseek-ai/deepseek-harness/blob/22ddee3792402c3e70ec5f86a63c3e3e895a2f60/docs/user/develop/basic/tool.zh.md)
+- [插件发布](https://github.com/deepseek-ai/deepseek-harness/blob/22ddee3792402c3e70ec5f86a63c3e3e895a2f60/docs/user/develop/basic/publish.zh.md)
+- [Native command](https://github.com/deepseek-ai/deepseek-harness/blob/22ddee3792402c3e70ec5f86a63c3e3e895a2f60/packages/util/native-command/README.zh.md)
+
+用户给定文档提交不是当前 Desktop 版本的保证。开发时核对了本机 0.2.1-rc.3 的 ToolRuntime、参数 schema、Bundle composition、CLI 和原生路径 API。历史 Web 0.2.0-rc.2 不作为本版兼容承诺。

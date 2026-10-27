@@ -1,0 +1,28 @@
+{
+  "name": "vtsuite-workspace",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@12.4.2",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/build.mjs && tsx --test tests/*.test.ts",
+    "pack:bundle": "node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.0.5",
+    "@deepseek-ai/dsh-tools": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-native-command": "0.2.1-rc.3",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "mammoth": "^1.11.0",
+    "pdf-parse": "1.1.1",
+    "exceljs": "4.4.0",
+    "fflate": "^0.8.2",
+    "pdf-lib": "^1.17.1"
+  }
+}
