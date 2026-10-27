@@ -1,12 +1,23 @@
 {
   "name": "@vtsuite/all",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "VTSuite DSH 聚合插件",
   "type": "module",
-  "files": ["cordis.patch.yml", "plugins", "README.md", "THIRD_PARTY_NOTICES.txt"],
-  "engines": { "dsh": "0.2.1-rc.3" },
+  "files": [
+    "cordis.patch.yml",
+    "plugins",
+    "README.md",
+    "THIRD_PARTY_NOTICES.txt"
+  ],
+  "engines": {
+    "dsh": "0.2.1-rc.3"
+  },
   "license": "UNLICENSED",
-  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.0.5",
     "@deepseek-ai/dsh-tools": "0.2.1-rc.3",

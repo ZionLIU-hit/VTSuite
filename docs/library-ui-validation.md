@@ -1,5 +1,7 @@
 # 第二阶段验收记录
 
+> 本文保留第二阶段 0.2.0 的历史设计/验证记录。0.2.1 已改为常驻 SharedSidebar，当前组合和验证见 [shared-sidebar.md](shared-sidebar.md)。
+
 日期：2026-10-27。基线 `4409fbacaa5881521af34bab2b426908aa8ea7f7`，独立 `codex/feature/vtsuite-library-ui` 分支与新 worktree。没有覆盖第一阶段目录或修改 VTP/VTC/VTM。
 
 ## 环境与证据层

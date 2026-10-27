@@ -8,8 +8,8 @@
 
 ```powershell
 $dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
-.\Install-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-library-ui-dev
-.\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-library-ui-dev
+.\Install-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-shared-sidebar-dev
+.\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-shared-sidebar-dev
 ```
 
 安装脚本只初始化不存在的专用开发 Profile，不覆盖已有 Profile，不接受 desktop/web/tui/headless 作为目标。Bundle 安装由官方 `dsh plugin` 执行。脚本为首次启用的综合库写入隔离 catalogPath；已有综合库配置保持原样。
@@ -18,10 +18,10 @@ $dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
 
 ```powershell
 # 仅当专用 Profile 尚不存在时使用 from-default-profile；已有 Profile 不要执行此行。
-& $dsh --profile vtsuite-library-ui-dev --from-default-profile web --dump-config
-& $dsh plugin --profile vtsuite-library-ui-dev add '<包目录>\vtsuite-all-0.2.0.tgz'
-& $dsh --profile vtsuite-library-ui-dev --dump-config
-& $dsh --profile vtsuite-library-ui-dev
+& $dsh --profile vtsuite-shared-sidebar-dev --from-default-profile web --dump-config
+& $dsh plugin --profile vtsuite-shared-sidebar-dev add '<包目录>\vtsuite-all-0.2.1.tgz'
+& $dsh --profile vtsuite-shared-sidebar-dev --dump-config
+& $dsh --profile vtsuite-shared-sidebar-dev
 ```
 
 手动方式应在该 Profile 的 `cordis.patch.yml` 设置独立登记文件，避免与其他 Profile 共用 catalog：
@@ -29,7 +29,7 @@ $dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
 ```yaml
 - id: vtsuite-library
   config:
-    catalogPath: !!js "process.env.LOCALAPPDATA + '/VTSuite/profiles/vtsuite-library-ui-dev/catalog.json'"
+    catalogPath: !!js "process.env.LOCALAPPDATA + '/VTSuite/profiles/vtsuite-shared-sidebar-dev/catalog.json'"
 ```
 
 不要在 `!!js` 表达式中调用 `require`：本机当前版本表达式上下文没有这个函数。相对插件入口不需要手写绝对路径，Bundle 的 `dsh.bundle.patch` 会让 DSH 正确解析。
@@ -45,11 +45,11 @@ pnpm test
 pnpm pack:bundle
 ```
 
-`test` 会先构建，因此测试的是本次生成的 Library 产物。`pack:bundle` 生成 `artifacts/vtsuite-all-0.2.0.tgz` 和 `artifacts/VTSuite-Library-0.2.0.zip`。测试文件在系统临时目录创建并清理，不将真实工程资料加入仓库。打包只包含运行文件、第三方许可和用户文档。
+`test` 会先构建，因此测试的是本次生成的 Library 产物。`pack:bundle` 生成 `artifacts/vtsuite-all-0.2.1.tgz` 和 `artifacts/VTSuite-Library-0.2.1.zip`。测试文件在系统临时目录创建并清理，不将真实工程资料加入仓库。打包只包含运行文件、第三方许可和用户文档。
 
 更新：停止这个开发 Profile，重新构建/取得新版包，再运行安装脚本。脚本通过官方插件命令先移除旧 `@vtsuite/all` 再添加新 tarball，避免同版本同路径包仍被 pnpm 缓存；catalog 和其他插件不受影响。手动更新也应 remove 后再 add。之后重启 Profile。
 
-禁用：仅关闭工作台时，在专用 Profile 的 `cordis.patch.yml` 中给 `vtsuite-library-ui` 设置 `disabled: true`，重启后保留原有工具。关闭整个综合库时同时禁用 `vtsuite-library`，其工具随插件销毁注销。恢复为 false 即可启用。
+禁用/卸载完整 Bundle 会恢复默认内置侧栏。若单独禁用 vtsuite-library-ui，还应在 Profile 补丁中恢复 ui-sidebar 的 disabled=false，确保有一个侧栏占位声明者。工具是否启用仍由 vtsuite-library 行控制。
 
 卸载：停止 Profile，执行 `dsh plugin --profile <profile> remove @vtsuite/all`，并移除只属于本插件的补丁行。保留 catalog 和原始资料，除非用户另行决定删除登记数据。不要删除其他插件或日常 Profile。
 

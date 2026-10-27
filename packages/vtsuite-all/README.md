@@ -4,7 +4,7 @@ DSH 聚合插件，包含综合库 Host、11 个工具和客户端管理工作�
 
 构建：在源码仓库根目录执行 `pnpm install --frozen-lockfile`、`pnpm pack:bundle`。
 
-安装：`dsh plugin --profile <开发Profile> add <vtsuite-all-0.2.0.tgz绝对路径>`。
+安装：`dsh plugin --profile <开发Profile> add <vtsuite-all-0.2.1.tgz绝对路径>`。
 
 需要 DSH `0.2.1-rc.3` 的 Windows Host。插件只登记资料引用，不复制、改名或修改原始资料。
 启用后可在普通 Agent 对话中使用 11 个 `vtsuite_` 工具。

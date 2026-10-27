@@ -1,5 +1,7 @@
 # 综合库工作台
 
+> 本文保留第二阶段 0.2.0 的历史设计/验证记录。0.2.1 已改为常驻 SharedSidebar，当前组合和验证见 [shared-sidebar.md](shared-sidebar.md)。
+
 ## 设计方向
 
 沿用 VTP 工程资源页的浅色面板、分组资源和清晰边界，去除 VTC/VTM 服务卡片。深海蓝导航 #17334c，操作蓝 #246bdf，页面底色 #f3f6fa，内容白 #ffffff，正文 #20324a，分隔线 #dce2eb。使用 Segoe UI / Microsoft YaHei UI，标题 24–26px、正文 14px、辅助信息 12px，真实路径使用等宽字体且允许换行。
