@@ -9,6 +9,10 @@
 #include <atomic>
 namespace vtsuite {
 constexpr qint64 FrameLimit = 1024 * 1024;
+static QJsonObject runtimeInformation(const QJsonObject& bootstrap, const QString& method, const QJsonObject& capabilities, bool busy, bool stopping) {
+  if (method == "runtime.hello" || method == "runtime.version") return {{"status", "OK"}, {"version", VTSUITE_RUNTIME_VERSION}, {"protocolVersion", 1}, {"pid", double(QCoreApplication::applicationPid())}, {"profileId", bootstrap.value("profileId")}};
+  return {{"status", "OK"}, {"state", stopping ? "STOPPING" : busy ? "BUSY" : "READY"}, {"capabilities", capabilities}, {"pid", double(QCoreApplication::applicationPid())}};
+}
 RpcServer::RpcServer(QJsonObject bootstrap) : bootstrap_(std::move(bootstrap)), executor_(new QObject) {
   executor_->moveToThread(&worker_); connect(&worker_, &QThread::finished, executor_, &QObject::deleteLater); worker_.start();
   std::exception_ptr error;
@@ -16,6 +20,7 @@ RpcServer::RpcServer(QJsonObject bootstrap) : bootstrap_(std::move(bootstrap)), 
   if (error) { worker_.quit(); worker_.wait(); std::rethrow_exception(error); }
 }
 RpcServer::~RpcServer() {
+  for (const auto& token : activeTokens_) token->store(true);
   server_.close(); for (auto* socket : server_.findChildren<QLocalSocket*>()) socket->abort();
   QMetaObject::invokeMethod(executor_, [&] { handlers_.clear(); providers_.clear(); events_.reset(); }, Qt::BlockingQueuedConnection);
   worker_.quit(); worker_.wait();
@@ -23,6 +28,7 @@ RpcServer::~RpcServer() {
 void RpcServer::registerCapabilityProvider(const QString& name, const QString& version, CapabilityFactory factory) {
   require(!server_.isListening() && !providers_.contains(name), "DUPLICATE_CAPABILITY", "能力必须在启动监听前注册一次。");
   capabilities_[name] = QJsonObject{{"version", version}, {"available", true}, {"loaded", false}}; providers_[name] = std::move(factory);
+  mainCapabilities_ = capabilities_;
 }
 void RpcServer::listen() {
   server_.setSocketOptions(QLocalServer::UserAccessOption);
@@ -56,13 +62,22 @@ void RpcServer::listen() {
             if (!state->authenticated) { require(method == "runtime.hello" && params.value("token").toString() == bootstrap_.value("token").toString() && params.value("profileId") == bootstrap_.value("profileId"), "IPC_UNAUTHORIZED", "IPC 身份或 Profile 校验失败。"); state->authenticated = true; }
             require(!state->pending.contains(key), "DUPLICATE_RPC_ID", "当前请求 ID 正在执行。");
           } catch (const RuntimeError& e) { reject(e); continue; }
+          if (method == "runtime.hello" || method == "runtime.version" || method == "runtime.health" || method == "runtime.status") {
+            try { RequestGuard guard(std::make_shared<std::atomic_bool>(false), qint64(params.value("deadlineUtcMs").toDouble())); RequestGuard::checkpoint(); reply({{"jsonrpc", "2.0"}, {"id", id}, {"result", runtimeInformation(bootstrap_, method, mainCapabilities_, busy_.load(), stopping_)}}); } catch (const RuntimeError& e) { reject(e); }
+            continue;
+          }
+          if (method == "runtime.shutdown") { stopping_ = true; for (const auto& token : activeTokens_) token->store(true); }
+          else if (stopping_) { reject(RuntimeError("RUNTIME_STOPPING", "Runtime 正在安全停止。")); continue; }
           auto cancelled = std::make_shared<std::atomic_bool>(false); state->pending[key] = cancelled;
+          activeTokens_.insert(cancelled);
           QMetaObject::invokeMethod(executor_, [this, state, id, key, method, params, reply, cancelled] {
             QJsonObject response{{"jsonrpc", "2.0"}, {"id", id}};
+            busy_.store(true);
             try { RequestGuard guard(cancelled, qint64(params.value("deadlineUtcMs").toDouble())); RequestGuard::checkpoint(); response["result"] = invoke(method, params); RequestGuard::checkpoint(); }
             catch (const RuntimeError& e) { response["error"] = QJsonObject{{"code", -32000}, {"message", e.message}, {"data", QJsonObject{{"code", e.code}, {"detail", e.detail}}}}; }
             catch (const std::exception& e) { response["error"] = QJsonObject{{"code", -32603}, {"message", QString::fromUtf8(e.what())}, {"data", QJsonObject{{"code", "INTERNAL_ERROR"}}}}; }
-            QMetaObject::invokeMethod(this, [state, key, reply, response] { state->pending.remove(key); reply(response); }, Qt::QueuedConnection);
+            busy_.store(false);
+            QMetaObject::invokeMethod(this, [this, state, key, method, reply, response, cancelled] { state->pending.remove(key); activeTokens_.erase(cancelled); const auto result = response.value("result").toObject(); if ((method == "runtime.capabilities" || method == "runtime.requireCapabilities") && result.contains("capabilities")) mainCapabilities_ = result.value("capabilities").toObject(); reply(response); }, Qt::QueuedConnection);
           }, Qt::QueuedConnection);
         }
       });
@@ -70,8 +85,7 @@ void RpcServer::listen() {
   });
 }
 QJsonObject RpcServer::invoke(const QString& method, const QJsonObject& p) {
-  if (method == "runtime.hello" || method == "runtime.version") return {{"status", "OK"}, {"version", VTSUITE_RUNTIME_VERSION}, {"protocolVersion", 1}, {"pid", double(QCoreApplication::applicationPid())}, {"profileId", bootstrap_.value("profileId")}};
-  if (method == "runtime.status" || method == "runtime.health") return {{"status", "OK"}, {"state", "READY"}, {"capabilities", capabilities_}};
+  if (method == "runtime.hello" || method == "runtime.version" || method == "runtime.status" || method == "runtime.health") return runtimeInformation(bootstrap_, method, capabilities_, busy_.load(), false);
   if (method == "runtime.capabilities" || method == "runtime.requireCapabilities") {
     if (method == "runtime.requireCapabilities") for (const auto& value : p.value("capabilities").toArray()) { const auto name = value.toString(); require(providers_.contains(name), "CAPABILITY_UNAVAILABLE", "所需 Native 能力缺失或已禁用。"); if (!handlers_.contains(name)) { handlers_[name] = providers_[name](*events_); auto description = capabilities_[name].toObject(); description["loaded"] = true; capabilities_[name] = description; } }
     return {{"status", "OK"}, {"capabilities", capabilities_}};

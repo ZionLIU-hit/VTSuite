@@ -43,7 +43,7 @@ Event Store 为 Profile 本地 SQLite，seq 单调递增，按型号查询。run
 | M2 TC Core | 算法迁移及对照专项通过，业务 API 接入继续进行 | 400 条真实 TW2 指令定义/预览/反解与来源提交一致；反解测试 8 通过；XML 导入测试 10 通过；内存/符号 11 通过、2 跳过 |
 | M3 API/权限/发令 | Native API 专项通过，Host/Agent 适配留待 M5 | `pnpm exec tsx --test tests/runtime-ipc.test.ts tests/telecommand-native.test.ts`：14 通过、0 失败；CTest 4/4 通过；typecheck 通过 |
 | M4 公共事件 | Native/Host API 专项通过，事件面板视觉验收留待 M6/M7 | Native/Host 专项 18 通过、0 失败；真实崩溃恢复、JSONL 导出、增量游标、型号隔离与活动读取取消通过；typecheck 通过 |
-| M5 Agent Tools | 未完成 | 尚未运行 |
+| M5 Agent Tools | Host/正式工具定义专项通过，真实 DSH LLM 会话留待 M7 | 新增 20 个工具并保留 11 个；全套 Node 测试 43 通过、0 失败；CTest 5/5 通过；typecheck 通过；TW2 对照仍 400/400 一致 |
 | M6 遥控 UI | 未完成 | 尚未运行 |
 | M7 Bundle/DSH/离线 | 未完成 | 尚未运行 |
 
@@ -74,3 +74,9 @@ M4 增加公共 `packages/vtsuite-events`（类型、正式 Host Remote、可复
 Runtime 通过真实能力工厂按消费者要求加载 TC；仅事件消费者不加载 TC，后续 TC 消费者在原进程激活它，重启恢复已登记消费者要求。Host 使用官方 pluginPackages 的 Profile 与 Bundle 解析结果。每个 Profile 新建自己的 Runtime UUID 标记，数据位于本地应用数据的 UUID 目录；复制 Profile 到新路径会生成不同标记，避免误连。该标记不是型号或会话数据库。Native EXE 仅从 @vtsuite/all 的固定 runtime 目录解析，不接受 API 提供可执行路径。
 
 来源仓库复核中已清除一次失败归档命令留下的单个 0 字节文件，状态条目数回到初始 345；未更改来源源码、工程资料或用户的原有状态。
+
+M5 关键文件：`packages/vtsuite-telecommand/src/{index,service,tools}.ts`。提供共享 Host Adapter、20 个正式工具定义与受控操作通道；生成的 BIN 通过原 CatalogService 登记，不让 UI/Agent 直接访问 catalog.json。Native 接口、产物、协议和固件 ID 显式传递，工具不依赖 UI 选择。详见 telecommand-agent-tools.md。
+
+Node 工具专项使用合成执行身份和真实 Catalog/Runtime，不冒充 LLM 会话；两项工具集成用例覆盖全部 20 个工具。未授权 confirm、伪造 scope/operatorProof、跨型号以及未绑定会话被拒绝，实际仿真接收端保持 0 条。原有 23 项综合库测试也全部通过。Native 增加无 UI 依赖的协作取消检查，DWARF 中断会释放调试句柄并能重新解析；协议/ELF 解析算法结果保持来源一致。固件先解析进临时对象，校验完成后一次采用，失败/取消不会把旧选择的 ID 与新符号混在一起。
+
+中文插件名的官方机制已审查：客户端扫描器只接受完整包名或路径，不接受子路径包入口；元数据读取器跳过相对路径。后续 Bundle 将通过内嵌正式子包和导出的 locale/en.json、locale/zh.json 提供中文标题。临时打包实验已验证 bundledDependencies 的离线加载，采用仅暂存目录的 hoisted 布局，不改变源码 workspace 或用户全局 pnpm 配置；完整 Bundle 验收仍在 M7。

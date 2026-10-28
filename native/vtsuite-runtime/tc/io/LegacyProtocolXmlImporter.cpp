@@ -1,4 +1,5 @@
 #include "LegacyProtocolXmlImporter.h"
+#include "core/OperationControl.h"
 
 #include <QCryptographicHash>
 #include <QFile>
@@ -240,6 +241,7 @@ bool importLegacyProtocolXml(const QString &path, LegacyProtocolXmlImportResult 
     QFile file(path); if (!file.open(QIODevice::ReadOnly)) { if (error) *error = file.errorString(); return false; }
     QXmlStreamReader xml(&file);
     while (!xml.atEnd()) {
+        checkOperation();
         xml.readNext();
         if (xml.isStartElement() && xml.name() == QStringLiteral("OneTypeCmdFormat")) {
             CommandDefinition command;

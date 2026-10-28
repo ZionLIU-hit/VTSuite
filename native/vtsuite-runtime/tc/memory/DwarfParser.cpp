@@ -1,4 +1,5 @@
 #include "memory/DwarfParser.h"
+#include "core/OperationControl.h"
 
 #include <QFile>
 #include <QSet>
@@ -193,6 +194,7 @@ bool parseAttributes(Dwarf_Debug dbg, Dwarf_Die die, DwarfNode *node,
 bool appendDieTree(Dwarf_Debug dbg, Dwarf_Die die, int parent, int unitIndex,
                    bool isInfo, DwarfImage *image, int *nodeIndex,
                    QString *error) {
+    vtc::checkOperation();
     Dwarf_Half tag = 0;
     Dwarf_Off offset = 0;
     Dwarf_Error dwarfError = nullptr;
@@ -284,6 +286,7 @@ bool appendDieTree(Dwarf_Debug dbg, Dwarf_Die die, int parent, int unitIndex,
 bool parseUnits(Dwarf_Debug dbg, bool isInfo, DwarfImage *image,
                 QString *error) {
     while (true) {
+        vtc::checkOperation();
         Dwarf_Die unitDie = nullptr;
         Dwarf_Unsigned headerLength = 0;
         Dwarf_Half version = 0;
@@ -659,14 +662,12 @@ bool DwarfImage::parse(const QString &path, QString *error) {
         return false;
     }
 
-    bool ok = parseUnits(dbg, true, this, error);
-    if (ok) ok = parseUnits(dbg, false, this, error);
-    if (ok && nodes.isEmpty()) {
-        if (error) *error = QStringLiteral("DWARF 中没有可读取的 DIE");
-        ok = false;
-    }
-    dwarf_finish(dbg);
-    return ok;
+    try {
+        bool ok = parseUnits(dbg, true, this, error);
+        if (ok) ok = parseUnits(dbg, false, this, error);
+        if (ok && nodes.isEmpty()) { if (error) *error = QStringLiteral("DWARF 中没有可读取的 DIE"); ok = false; }
+        dwarf_finish(dbg); return ok;
+    } catch (...) { dwarf_finish(dbg); throw; }
 }
 
 QString DwarfImage::attrString(const DwarfNode &node, quint64 name) const {

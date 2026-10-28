@@ -1,4 +1,5 @@
 #include "io/BlockTemplateXmlImporter.h"
+#include "core/OperationControl.h"
 
 #include <QFile>
 #include <QMap>
@@ -25,6 +26,7 @@ Node readNode(QXmlStreamReader &xml) {
     Node n; n.tag = xml.name().toString(); n.line = xml.lineNumber();
     for (const auto &a : xml.attributes()) n.attrs.insert(a.name().toString(), a.value().toString());
     while (!xml.atEnd()) {
+        checkOperation();
         xml.readNext();
         if (xml.isEndElement()) break;
         if (xml.isCharacters()) n.text += xml.text();

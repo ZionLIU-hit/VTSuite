@@ -9,8 +9,9 @@ static QString scalarText(const QJsonValue& value) {
 QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   if (method == "tc.firmware.select") {
     const auto rid = p.value("firmwareResourceId").toString(); const auto file = scope.resolve(rid); const auto hash = fileVersion(file, 512LL * 1024 * 1024); QString error;
-    require(m.memory.importFirmware(file, QDir(m.directory).filePath("symbol-cache"), false, &error), "FIRMWARE_PARSE_FAILED", error);
+    vtc::MemorySymbolService parsed; require(parsed.importFirmware(file, QDir(m.directory).filePath("symbol-cache"), false, &error), "FIRMWARE_PARSE_FAILED", error);
     require(hash == fileVersion(file, 512LL * 1024 * 1024), "FIRMWARE_CHANGED", "固件在解析期间发生变化。");
+    require(parsed.firmware().sha256 == hash, "FIRMWARE_CHANGED", "解析出的固件身份与当前读取版本不一致。"); m.memory.adoptFirmware(parsed.firmware(), parsed.symbols(), parsed.cacheHits(), parsed.parseCount());
     m.firmwareResourceId = rid; m.firmwareVersion = hash; putState(m.id, "firmware", {{"resourceId", rid}, {"version", hash}});
     return {{"status", "OK"}, {"resourceId", rid}, {"version", hash}, {"firmware", m.memory.firmware().toJson()}};
   }

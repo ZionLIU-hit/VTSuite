@@ -57,7 +57,7 @@ ProtocolDocument& TcService::document(TcModel& model, const ResourceScope& scope
   if (it != model.documents.end() && !reload) {
     require(it->second.version == version, "PROTOCOL_CHANGED", "协议已被外部软件修改，请重新打开；旧预览和授权已失效。"); return it->second;
   }
-  ProtocolDocument doc; doc.resourceId = resourceId; doc.path = path; doc.version = version;
+  ProtocolDocument doc; doc.modelId = scope.modelId; doc.resourceId = resourceId; doc.path = path; doc.version = version;
   { QFile source(path); require(source.open(QIODevice::ReadOnly), "RESOURCE_READ_FAILED", source.errorString()); const auto prefix = source.peek(4096); doc.sourceFormat = prefix.contains("<BlockTemplateConfig") ? "BlockTemplateXML" : QFileInfo(path).suffix().compare("xml", Qt::CaseInsensitive) == 0 ? (prefix.contains("<VTCCommandCatalog") ? "CanonicalXML" : "ImportedXML") : "JSON"; }
   vtc::ProtocolService parser(&model.catalog); QString error, code;
   require(parser.parse({{"path", path}}, &doc.commands, &doc.warnings, &error), "PROTOCOL_PARSE_FAILED", error);

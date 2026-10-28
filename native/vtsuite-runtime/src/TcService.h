@@ -10,6 +10,7 @@
 #include <functional>
 namespace vtsuite {
 struct ProtocolDocument {
+  QString modelId;
   QString resourceId;
   QString path;
   QString version;
@@ -42,6 +43,7 @@ private:
   QJsonObject artifact(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
   QJsonObject memory(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
   QJsonObject interfaces(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
+  QJsonObject interfaceConfiguration(const QString& modelId, const QString& targetType) const;
   QJsonObject send(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
   vtc::PreviewResult preview(TcModel& model, const ResourceScope& scope, const QJsonObject& p);
   QJsonObject previewJson(const vtc::PreviewResult& result, const ProtocolDocument& document, int offset = 0, int length = 4096) const;

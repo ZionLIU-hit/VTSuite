@@ -19,6 +19,9 @@ static QJsonObject endpoint(QJsonObject settings, const QString& target) {
   if (config.isEmpty()) config = {{"host", "127.0.0.1"}, {"port", target == "standard" ? 50006 : 50007}, {"mode", "simulation"}, {"enabled", true}, {"wrapStandard", false}, {"maxDatagramBytes", 65507}, {"revision", "initial"}};
   return config;
 }
+QJsonObject TcService::interfaceConfiguration(const QString& modelId, const QString& targetType) const {
+  require(targetType == "standard" || targetType == "dynamics", "INVALID_TARGET_TYPE", "当前协议的发送目标无效。"); return endpoint(getState(modelId, "interfaces"), targetType);
+}
 static QByteArray wireBytes(const QByteArray& payload, const QString& target, const QString& semantics, const QJsonObject& config) {
   require(semantics == "command_payload" || semantics == "full_datagram", "PAYLOAD_SEMANTICS_REQUIRED", "发送前必须明确 BIN 内容语义。");
   if (target != "standard" || semantics == "full_datagram" || !config.value("wrapStandard").toBool()) return payload;
@@ -61,10 +64,11 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
   auto save = [&](QJsonObject record) { QSqlQuery q(events_.database()); q.prepare("INSERT INTO send_requests(requestId,modelId,state,body) VALUES(?,?,?,?) ON CONFLICT(requestId) DO UPDATE SET state=excluded.state,body=excluded.body WHERE send_requests.modelId=excluded.modelId"); q.addBindValue(requestId); q.addBindValue(m.id); q.addBindValue(record.value("state").toString()); q.addBindValue(compact(record)); require(q.exec(), "STATE_STORE_ERROR", q.lastError().text()); };
   auto visible = [](QJsonObject record) { record.remove("payloadBase64"); record.remove("intent"); record.remove("input"); record.remove("sourcePath"); return record; };
   auto record = load();
+  auto sendEvent = [&](const QString& type, const QString& status, const QString& summary, QJsonObject details) { auto auditScope = scope; const auto saved = record.value("correlation").toObject(); if (!saved.isEmpty()) auditScope.correlation = saved; event(auditScope, type, status, summary, details); };
   if (method == "tc.command.status" || method == "tc.send.review") { require(!record.isEmpty(), "REQUEST_NOT_FOUND", "发送请求不存在。"); return {{"status", "OK"}, {"request", visible(record)}}; }
   if (method == "tc.command.abort") {
     require(!record.isEmpty(), "REQUEST_NOT_FOUND", "发送请求不存在。"); const auto state = record.value("state").toString();
-    if (state == "PENDING_AUTH") { record["state"] = "CANCELLED"; save(record); event(scope, "tc.send.cancelled", "CANCELLED", "未发出的请求已取消。", {{"requestId", requestId}}); }
+    if (state == "PENDING_AUTH") { record["state"] = "CANCELLED"; save(record); sendEvent("tc.send.cancelled", "CANCELLED", "未发出的请求已取消。", {{"requestId", requestId}}); }
     return {{"status", "OK"}, {"request", visible(record)}, {"recalled", false}};
   }
   if (method != "tc.send.confirm") {
@@ -90,9 +94,9 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     const auto bytes = wireBytes(payload, target, semantics, config); require(bytes.size() <= config.value("maxDatagramBytes").toInt(65507) && bytes.size() <= 65507, "DATAGRAM_TOO_LARGE", "实际封装报文超过接口上限，不会截断或发送。");
     const auto validity = p.value("validityMs").toInt(5 * 60 * 1000); require(validity > 0 && validity <= 5 * 60 * 1000, "INVALID_VALIDITY", "授权有效期必须为 1–300000ms。");
     const auto expires = double(QDateTime::currentMSecsSinceEpoch() + validity);
-    QJsonObject binding{{"modelId", m.id}, {"requestId", requestId}, {"payloadHash", sha(bytes)}, {"targetType", target}, {"target", config}, {"action", "udp.writeDatagram"}, {"expiresUtcMs", expires}, {"nonce", QUuid::createUuid().toString(QUuid::WithoutBraces)}};
-    record = {{"requestId", requestId}, {"modelId", m.id}, {"state", "PENDING_AUTH"}, {"intent", compact(intent)}, {"bindingMessage", compact(binding)}, {"binding", binding}, {"payloadHash", sha(bytes)}, {"logicalPayloadHash", logicalHash}, {"payloadBase64", QString::fromLatin1(bytes.toBase64())}, {"hex", vtc::CommandEncoder::hex(bytes)}, {"totalBytes", bytes.size()}, {"input", input}, {"sourcePath", sourcePath}, {"sourceVersion", sourceVersion}, {"protocolResourceVersion", protocolVersion}, {"targetType", target}, {"target", config}, {"semantics", semantics}, {"deviceResult", "UNKNOWN"}};
-    save(record); event(scope, "tc.send.requested", "PENDING_AUTH", "发送请求已创建，等待人工授权。", {{"requestId", requestId}, {"payloadHash", sha(bytes)}, {"target", config}, {"bytes", bytes.size()}});
+    QJsonObject binding{{"modelId", m.id}, {"requestId", requestId}, {"payloadHash", sha(bytes)}, {"targetType", target}, {"target", config}, {"action", "udp.writeDatagram"}, {"expiresUtcMs", expires}, {"correlation", scope.correlation}, {"nonce", QUuid::createUuid().toString(QUuid::WithoutBraces)}};
+    record = {{"correlation", scope.correlation}, {"requestId", requestId}, {"modelId", m.id}, {"state", "PENDING_AUTH"}, {"intent", compact(intent)}, {"bindingMessage", compact(binding)}, {"binding", binding}, {"payloadHash", sha(bytes)}, {"logicalPayloadHash", logicalHash}, {"payloadBase64", QString::fromLatin1(bytes.toBase64())}, {"hex", vtc::CommandEncoder::hex(bytes)}, {"totalBytes", bytes.size()}, {"input", input}, {"sourcePath", sourcePath}, {"sourceVersion", sourceVersion}, {"protocolResourceVersion", protocolVersion}, {"targetType", target}, {"target", config}, {"semantics", semantics}, {"deviceResult", "UNKNOWN"}};
+    save(record); sendEvent("tc.send.requested", "PENDING_AUTH", "发送请求已创建，等待人工授权。", {{"requestId", requestId}, {"payloadHash", sha(bytes)}, {"target", config}, {"bytes", bytes.size()}});
     return {{"status", "PENDING_AUTH"}, {"request", visible(record)}};
   }
   require(!record.isEmpty(), "REQUEST_NOT_FOUND", "发送请求不存在。");
@@ -101,7 +105,7 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
   const auto proof = QString::fromLatin1(QMessageAuthenticationCode::hash(binding.toUtf8(), operatorSecret_.toUtf8(), QCryptographicHash::Sha256).toHex());
   require(!operatorSecret_.isEmpty() && p.value("bindingMessage").toString() == binding && p.value("operatorProof").toString() == proof, "HUMAN_APPROVAL_REQUIRED", "发送需要绑定当前请求的人工授权，approved=true 无效。");
   const auto decision = p.value("decision").toString(); require(decision == "approve" || decision == "deny", "INVALID_ARGUMENT", "确认必须为 approve 或 deny。");
-  if (decision == "deny") { record["state"] = "AUTH_REJECTED"; save(record); event(scope, "tc.send.authorization", "AUTH_REJECTED", "人工拒绝发送。", {{"requestId", requestId}}); return {{"status", "AUTH_REJECTED"}, {"request", visible(record)}}; }
+  if (decision == "deny") { record["state"] = "AUTH_REJECTED"; save(record); sendEvent("tc.send.authorization", "AUTH_REJECTED", "人工拒绝发送。", {{"requestId", requestId}}); return {{"status", "AUTH_REJECTED"}, {"request", visible(record)}}; }
   require(QDateTime::currentMSecsSinceEpoch() < record.value("binding").toObject().value("expiresUtcMs").toDouble(), "APPROVAL_EXPIRED", "发送请求已过期，请重新预览和创建请求。");
   bool attempted = false;
   try {
@@ -121,18 +125,18 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     }
     const auto bytes = QByteArray::fromBase64(record.value("payloadBase64").toString().toLatin1()); require(sha(bytes) == record.value("payloadHash").toString(), "REQUEST_CORRUPT", "持久化发送报文校验失败。");
     require(bytes.size() <= config.value("maxDatagramBytes").toInt() && bytes.size() <= 65507, "DATAGRAM_TOO_LARGE", "报文超过 UDP 接口上限。");
-    RequestGuard::checkpoint(); event(scope, "tc.send.authorization", "AUTH_CONFIRMED", "人工授权已确认。", {{"requestId", requestId}, {"payloadHash", record.value("payloadHash")}, {"target", config}});
+    RequestGuard::checkpoint(); sendEvent("tc.send.authorization", "AUTH_CONFIRMED", "人工授权已确认。", {{"requestId", requestId}, {"payloadHash", record.value("payloadHash")}, {"target", config}});
     record["state"] = "LOCAL_SENDING"; save(record);
     RequestGuard::checkpoint(); attempted = true; QString transportError; const auto written = datagramWriter_(bytes, config.value("host").toString(), quint16(config.value("port").toInt()), &transportError);
     record["state"] = written == bytes.size() ? "LOCAL_UDP_WRITTEN" : "LOCAL_SEND_FAILED"; record["bytesWritten"] = double(qMax<qint64>(written, 0)); record["deviceResult"] = "UNKNOWN";
     if (written != bytes.size()) record["error"] = transportError;
     require(events_.database().transaction(), "STATE_STORE_ERROR", "无法持久化发送结果。");
-    try { save(record); event(scope, written == bytes.size() ? "tc.send.udpWritten" : "tc.send.failed", record.value("state").toString(), written == bytes.size() ? "本机 UDP 已写入；设备执行结果未知。" : "本机 UDP 写入失败。", {{"requestId", requestId}, {"payloadHash", record.value("payloadHash")}, {"target", config}, {"hex", record.value("hex")}, {"bytesWritten", record.value("bytesWritten")}, {"deviceResult", "UNKNOWN"}}); require(events_.database().commit(), "STATE_STORE_ERROR", "发送结果提交失败。"); }
+    try { save(record); sendEvent(written == bytes.size() ? "tc.send.udpWritten" : "tc.send.failed", record.value("state").toString(), written == bytes.size() ? "本机 UDP 已写入；设备执行结果未知。" : "本机 UDP 写入失败。", {{"requestId", requestId}, {"payloadHash", record.value("payloadHash")}, {"target", config}, {"hex", record.value("hex")}, {"bytesWritten", record.value("bytesWritten")}, {"deviceResult", "UNKNOWN"}}); require(events_.database().commit(), "STATE_STORE_ERROR", "发送结果提交失败。"); }
     catch (...) { events_.database().rollback(); throw; }
     return {{"status", record.value("state")}, {"request", visible(record)}};
   } catch (const RuntimeError& e) {
     if (!attempted && e.code == "REQUEST_CANCELLED") record["state"] = "CANCELLED"; else if (attempted && (record.value("state") == "LOCAL_SENDING" || record.value("state") == "LOCAL_UDP_WRITTEN")) record["state"] = "STATE_UNCERTAIN"; else record["state"] = "LOCAL_SEND_FAILED";
-    record["errorCode"] = e.code; record["error"] = e.message; save(record); event(scope, "tc.send.failed", e.code, e.message, {{"requestId", requestId}}); throw;
+    record["errorCode"] = e.code; record["error"] = e.message; save(record); sendEvent("tc.send.failed", e.code, e.message, {{"requestId", requestId}}); throw;
   }
 }
 }

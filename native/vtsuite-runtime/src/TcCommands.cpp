@@ -23,7 +23,7 @@ QJsonObject TcService::previewJson(const vtc::PreviewResult& r, const ProtocolDo
   for (const auto& s : r.segments) if (s.offset < offset + length && s.offset + s.length > offset) segments.append(QJsonObject{{"name", s.name}, {"role", s.role}, {"fieldIndex", s.fieldIndex}, {"offset", s.offset}, {"length", s.length}});
   QJsonArray checksums; for (const auto& c : r.fieldChecksums) checksums.append(QJsonObject{{"fieldIndex", c.fieldIndex}, {"algorithm", c.algorithm}, {"value", double(c.value)}, {"valid", true}});
   return {{"status", "OK"}, {"commandId", r.commandId}, {"protocolResourceId", doc.resourceId}, {"protocolVersion", doc.version}, {"targetType", r.targetType}, {"target", r.target},
-    {"hex", vtc::CommandEncoder::hex(r.encoded.mid(offset, length))}, {"byteOffset", offset}, {"bytesReturned", qMin(length, int(r.encoded.size()) - offset)}, {"totalBytes", r.encoded.size()},
+    {"transport", interfaceConfiguration(doc.modelId, r.targetType)}, {"payloadSemantics", "command_payload"}, {"hex", vtc::CommandEncoder::hex(r.encoded.mid(offset, length))}, {"byteOffset", offset}, {"bytesReturned", qMin(length, int(r.encoded.size()) - offset)}, {"totalBytes", r.encoded.size()},
     {"payloadHash", QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex())}, {"checksumKnown", r.checksumKnown}, {"checksumValid", r.checksumValid}, {"fieldChecksums", checksums}, {"fieldMap", segments}, {"nextOffset", offset + length < r.encoded.size() ? QJsonValue(offset + length) : QJsonValue(QJsonValue::Null)}};
 }
 QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryCommand>& generated, const ProtocolDocument& doc, const ResourceScope& scope, const QString& sourceType, const QString& targetType) {

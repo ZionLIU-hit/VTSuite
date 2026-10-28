@@ -1,5 +1,6 @@
 #include "memory/MemorySymbols.h"
 #include "memory/DwarfParser.h"
+#include "core/OperationControl.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -550,6 +551,7 @@ bool parseSymbols(const ElfImage &elf, const DwarfImage &dwarf, QList<SymbolDesc
         }
     };
     for (int index = 0; index < dwarf.nodes.size(); ++index) {
+        checkOperation();
         const auto &node = dwarf.nodes.at(index);
         if (node.tag != TVariable) continue;
         const QString name = dwarf.attrString(node, AName);
@@ -937,6 +939,7 @@ bool MemorySymbolService::importFirmware(const QString &path, const QString &cac
     if (!file.open(QIODevice::ReadOnly)) { if (error) *error = file.errorString(); return false; }
     QCryptographicHash hasher(QCryptographicHash::Sha256);
     while (!file.atEnd()) {
+        checkOperation();
         const QByteArray chunk = file.read(4 * 1024 * 1024);
         if (chunk.isEmpty() && file.error() != QFileDevice::NoError) {
             if (error) *error = file.errorString();
@@ -966,6 +969,7 @@ bool MemorySymbolService::importFirmware(const QString &path, const QString &cac
             if (error) error->clear();
         }
     }
+    checkOperation();
     if (cached) {
         ++cacheHits_;
         loaded.originalFilePath = info.absoluteFilePath();
@@ -990,6 +994,7 @@ bool MemorySymbolService::importFirmware(const QString &path, const QString &cac
         loaded.importTime = QDateTime::currentDateTime();
         loaded.symbolCount = parsed.size();
         loaded.parseStatus = "已解析";
+        checkOperation();
         const QString stagedCachePath = cacheDirectory.filePath(
             QStringLiteral(".stage-%1.sqlite")
                 .arg(QUuid::createUuid().toString(QUuid::Id128)));

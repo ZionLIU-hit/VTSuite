@@ -4,6 +4,8 @@
 #include <QHash>
 #include <QThread>
 #include <memory>
+#include <atomic>
+#include <set>
 #include <functional>
 namespace vtsuite {
 using RpcHandler = std::function<QJsonObject(const QString&, const QJsonObject&)>;
@@ -25,5 +27,9 @@ private:
   QHash<QString, RpcHandler> handlers_;
   QHash<QString, CapabilityFactory> providers_;
   QJsonObject capabilities_;
+  QJsonObject mainCapabilities_;
+  std::atomic_bool busy_{false};
+  bool stopping_{false};
+  std::set<std::shared_ptr<std::atomic_bool>> activeTokens_;
 };
 }

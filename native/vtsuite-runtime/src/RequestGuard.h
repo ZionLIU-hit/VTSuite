@@ -13,5 +13,6 @@ private:
   RequestGuard* previous_;
   std::shared_ptr<std::atomic_bool> cancelled_;
   qint64 deadline_;
+  void (*previousCoreCheckpoint_)();
 };
 }
