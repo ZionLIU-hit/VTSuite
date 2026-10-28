@@ -9,6 +9,7 @@ public:
   QString rootPath;
   QJsonArray sources;
   QJsonObject actor;
+  QJsonObject correlation;
   QString resolve(const QString& resourceId, bool allowDirectory = false) const;
   QString destination(const QString& sourceId, const QString& relativePath) const;
   QJsonObject source(const QString& sourceId) const;

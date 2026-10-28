@@ -1,6 +1,7 @@
 #include "RpcServer.h"
 #include "RuntimeError.h"
 #include "TcService.h"
+#include "RuntimeLog.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QJsonDocument>
@@ -24,13 +25,11 @@ int main(int argc, char** argv) {
     vtsuite::require(QDir().mkpath(stateDirectory), "STATE_DIRECTORY_ERROR", "无法创建状态目录。");
     QLockFile lock(QDir(stateDirectory).filePath("runtime.lock")); lock.setStaleLockTime(0);
     vtsuite::require(lock.tryLock(0), "RUNTIME_ALREADY_RUNNING", "同一 Profile 已有 Runtime。");
-    vtsuite::EventStore events(stateDirectory);
-    vtsuite::RpcServer server(b, events);
-    std::unique_ptr<vtsuite::TcService> tc;
+    vtsuite::RuntimeLog log(stateDirectory);
+    vtsuite::RpcServer server(b);
     if (b.value("tcEnabled").toBool()) {
       vtsuite::require(b.value("operatorSecret").toString().size() >= 48, "BOOTSTRAP_INVALID", "TC 人工授权通道未初始化。");
-      tc = std::make_unique<vtsuite::TcService>(stateDirectory, events, b.value("operatorSecret").toString(), b.value("allowReal").toBool());
-      server.registerCapability("tc", "1.0", [&](const QString& method, const QJsonObject& params) { return tc->call(method, params); });
+      server.registerCapabilityProvider("tc", "1.0", [b, stateDirectory](vtsuite::EventStore& events) -> vtsuite::RpcHandler { auto tc = std::make_shared<vtsuite::TcService>(stateDirectory, events, b.value("operatorSecret").toString(), b.value("allowReal").toBool()); return [tc](const QString& method, const QJsonObject& params) { return tc->call(method, params); }; });
     }
     server.listen();
 #ifdef Q_OS_WIN

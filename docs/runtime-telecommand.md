@@ -42,7 +42,7 @@ Event Store 为 Profile 本地 SQLite，seq 单调递增，按型号查询。run
 | M1 Runtime/IPC | 原生进程与 IPC 专项通过，DSH 冷启动留待 M7 | Release 编译通过；`pnpm exec tsx --test tests/runtime-ipc.test.ts`：4 通过，0 失败；typecheck 通过 |
 | M2 TC Core | 算法迁移及对照专项通过，业务 API 接入继续进行 | 400 条真实 TW2 指令定义/预览/反解与来源提交一致；反解测试 8 通过；XML 导入测试 10 通过；内存/符号 11 通过、2 跳过 |
 | M3 API/权限/发令 | Native API 专项通过，Host/Agent 适配留待 M5 | `pnpm exec tsx --test tests/runtime-ipc.test.ts tests/telecommand-native.test.ts`：14 通过、0 失败；CTest 4/4 通过；typecheck 通过 |
-| M4 公共事件 | 未完成 | 尚未运行 |
+| M4 公共事件 | Native/Host API 专项通过，事件面板视觉验收留待 M6/M7 | Native/Host 专项 18 通过、0 失败；真实崩溃恢复、JSONL 导出、增量游标、型号隔离与活动读取取消通过；typecheck 通过 |
 | M5 Agent Tools | 未完成 | 尚未运行 |
 | M6 遥控 UI | 未完成 | 尚未运行 |
 | M7 Bundle/DSH/离线 | 未完成 | 尚未运行 |
@@ -64,3 +64,13 @@ BIN 列表/刷新只访问元数据。真实 Windows ACL 禁止 payload 读取�
 发送审批由 Runtime 私有操作密钥验证 HMAC，绑定型号、requestId、最终 wire payloadHash、目标、接口快照、具体动作、有效期和 nonce。密钥仅经匿名 stdin 传入，不通过命令行或 Agent 参数。Agent 的 approved=true 无效。实际 loopback 接收端确认：授权前 0 条，受控确认后 1 条；重复请求和 Runtime 重启后仍只收到 1 条。文件、元数据、协议、接口或参数改变时旧授权失效；过期、取消及超限请求不发出。真实发送默认关闭，仿真接口只允许 loopback。
 
 CTest 的发送失败用例通过 Native 传输依赖注入返回失败，验证真实 SQLite 状态与事件，不将其标为 Windows OS 实际网络失败；Runtime 和 loopback 测试本身始终是实际原生进程。持久化 LOCAL_SENDING 崩溃窗口的 Native 测试验证重开后转为 STATE_UNCERTAIN，绝不重发。所有 UDP 成功结果均为 LOCAL_UDP_WRITTEN、deviceResult=UNKNOWN。
+
+M4 增加公共 `packages/vtsuite-events`（类型、正式 Host Remote、可复用 React 事件面板），以及读原 Catalog/Project 的 `LibraryScopeResolver`。Host 身份单元测试使用 Catalog 中的会话关联，不依赖 UI 当前选中项；真实 Agent/DSH 会话验收仍在 M5/M7。事件面板暂只完成源码及类型检查，不冒充 GUI PASS。
+
+原生业务由串行工作线程拥有，SQLite 连接也在该线程创建和关闭；IPC 主线程持续接收取消消息。协作检查点覆盖读取循环、保存提交前及物理发送前。256MB 活动读取取消后没有提交 verify 结果。取消不能撤回已经提交的文件操作或 UDP；发送请求可通过持久化状态查询，禁止超时后自动重试。
+
+事件 API 已支持 query/describe/subscribe/export、latest/before 历史分页、增量 after 游标及类型/状态/时间/类别过滤。export 实际生成私有状态目录中的 JSONL 文件。Native 自身追加 runtime.log 和干净退出标记，不自动删除日志；实际异常终止后恢复时追加 runtime.recovered，未完成物理发送窗口转 STATE_UNCERTAIN。
+
+Runtime 通过真实能力工厂按消费者要求加载 TC；仅事件消费者不加载 TC，后续 TC 消费者在原进程激活它，重启恢复已登记消费者要求。Host 使用官方 pluginPackages 的 Profile 与 Bundle 解析结果。每个 Profile 新建自己的 Runtime UUID 标记，数据位于本地应用数据的 UUID 目录；复制 Profile 到新路径会生成不同标记，避免误连。该标记不是型号或会话数据库。Native EXE 仅从 @vtsuite/all 的固定 runtime 目录解析，不接受 API 提供可执行路径。
+
+来源仓库复核中已清除一次失败归档命令留下的单个 0 字节文件，状态条目数回到初始 345；未更改来源源码、工程资料或用户的原有状态。

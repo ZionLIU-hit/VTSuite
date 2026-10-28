@@ -1,0 +1,46 @@
+import type { createServices } from '../../vtsuite-library/src/tools/index.js';
+import { decodeResourceId } from '../../vtsuite-library/src/search/resources.js';
+import { RuntimeFailure } from './manager.js';
+export interface NativeModelScope {
+  modelId: string; rootPath?: string; workspaceId?: string;
+  sources: { id: string; modelId: string; absolutePath: string; type: string; displayName: string; category: string }[];
+  actor: { kind: 'ui' | 'agent' | 'api'; sessionId?: string };
+}
+/** Reads the existing Catalog/Project services. No database or session map. */
+export class LibraryScopeResolver {
+  constructor(readonly library: ReturnType<typeof createServices>) {}
+  async forModel(modelId: unknown, signal: AbortSignal): Promise<NativeModelScope> {
+    signal.throwIfAborted();
+    if (typeof modelId !== 'string' || !modelId) throw new RuntimeFailure('MODEL_REQUIRED', '请先选择型号。');
+    const data = await this.library.catalog.load(signal), model = data.models.find(m => m.id === modelId);
+    if (!model) throw new RuntimeFailure('MODEL_NOT_FOUND', '型号不存在或已取消登记。');
+    return { modelId: model.id, rootPath: model.rootPath, workspaceId: model.workspaceId,
+      sources: data.sources.filter(s => s.modelId === model.id).map(({ id, modelId, absolutePath, type, displayName, category }) => ({ id, modelId, absolutePath, type, displayName, category })), actor: { kind: 'ui' } };
+  }
+  async forAgent(agentId: string | undefined, requestedModel: unknown, signal: AbortSignal) {
+    if (!agentId) throw new RuntimeFailure('MODEL_CONTEXT_REQUIRED', '遥控工具需要真实的型号工作区会话。');
+    const model = await this.library.project.modelForSession(agentId, signal);
+    if (!model) throw new RuntimeFailure('MODEL_CONTEXT_REQUIRED', '此会话尚未关联型号，请在型号工作区中使用遥控工具。');
+    if (requestedModel !== undefined && requestedModel !== model.id) throw new RuntimeFailure('MODEL_SCOPE_DENIED', '当前会话不能操作其他型号。');
+    const scope = await this.forModel(model.id, signal); scope.actor = { kind: 'agent', sessionId: agentId }; return scope;
+  }
+  checkReferences(scope: NativeModelScope, args: Record<string, unknown>) {
+    for (const key of ['resourceId', 'protocolResourceId', 'firmwareResourceId']) {
+      const value = args[key]; if (value === undefined || value === '') continue;
+      if (typeof value !== 'string') throw new RuntimeFailure('INVALID_RESOURCE_ID', `${key} 必须是综合库资源 ID。`);
+      const [sourceId] = decodeResourceId(value);
+      if (!scope.sources.some(s => s.id === sourceId)) throw new RuntimeFailure('MODEL_SCOPE_DENIED', '资源不属于当前真实会话关联的型号。');
+    }
+    if (args.sourceId !== undefined && args.sourceId !== '' && !scope.sources.some(s => s.id === args.sourceId)) throw new RuntimeFailure('MODEL_SCOPE_DENIED', '来源不属于当前型号。');
+  }
+  nativeArguments(scope: NativeModelScope, args: Record<string, unknown>) {
+    this.checkReferences(scope, args);
+    const { scope: _scope, actor: _actor, operatorProof: _proof, protocolVersion: _version, deadlineUtcMs: _deadline, ...input } = args;
+    return JSON.parse(JSON.stringify({ ...input, modelId: scope.modelId, scope })) as Record<string, unknown>;
+  }
+}
+export function runtimeErrorResult(error: unknown, signal?: AbortSignal) {
+  const e = error as { code?: string; status?: string; message?: string; detail?: unknown };
+  const code = signal?.aborted ? 'REQUEST_CANCELLED' : e?.code ?? e?.status ?? 'REQUEST_FAILED';
+  return JSON.parse(JSON.stringify({ status: code, code, message: e?.message ?? String(error), detail: e?.detail })) as Record<string, unknown>;
+}

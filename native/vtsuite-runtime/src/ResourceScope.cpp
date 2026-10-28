@@ -1,5 +1,6 @@
 #include "ResourceScope.h"
 #include "RuntimeError.h"
+#include "RequestGuard.h"
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -22,6 +23,7 @@ static QString checkedRoot(const QJsonObject& source) {
 ResourceScope::ResourceScope(const QJsonObject& p) {
   const auto scope = p.value("scope").toObject(); modelId = scope.value("modelId").toString(); rootPath = scope.value("rootPath").toString(); sources = scope.value("sources").toArray(); actor = scope.value("actor").toObject();
   require(!modelId.isEmpty() && p.value("modelId").toString() == modelId, "MODEL_SCOPE_DENIED", "请求未关联当前真实型号。");
+  for (const auto& key : {"runId", "stepId"}) if (p.value(key).isString()) correlation[key] = p.value(key);
   for (const auto& s : sources) require(s.toObject().value("modelId") == modelId, "MODEL_SCOPE_DENIED", "来源快照包含其他型号。");
 }
 QJsonObject ResourceScope::source(const QString& sourceId) const {
@@ -59,6 +61,7 @@ QString ResourceScope::id(const QString& sourceId, const QString& relativePath) 
   return "vts1." + QString::fromLatin1(QJsonDocument(QJsonArray{sourceId, relativePath}).toJson(QJsonDocument::Compact).toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
 }
 QString ResourceScope::resolve(const QString& resourceId, bool allowDirectory) const {
+  RequestGuard::checkpoint();
   const auto [sid, relative] = decode(resourceId); const auto s = source(sid); const auto root = checkedRoot(s);
   require(s.value("type") == "directory" || relative.isEmpty(), "OUTSIDE_REGISTERED_SCOPE", "文件来源不能附加相对路径。");
   QString cursor = root;
@@ -77,15 +80,16 @@ QString ResourceScope::destination(const QString& sid, const QString& relative) 
   return QDir(parent).filePath(QFileInfo(relative).fileName());
 }
 QByteArray readBounded(const QString& path, qint64 maximum) {
+  RequestGuard::checkpoint();
   QFile file(path); require(file.open(QIODevice::ReadOnly), "RESOURCE_READ_FAILED", file.errorString());
   require(file.size() <= maximum, "RESOURCE_TOO_LARGE", "文件超出此操作的大小限制，请按范围读取。");
-  const auto bytes = file.read(maximum + 1); require(bytes.size() <= maximum && file.error() == QFileDevice::NoError, "RESOURCE_READ_FAILED", "文件读取失败或读取过程中变大。"); return bytes;
+  const auto bytes = file.read(maximum + 1); RequestGuard::checkpoint(); require(bytes.size() <= maximum && file.error() == QFileDevice::NoError, "RESOURCE_READ_FAILED", "文件读取失败或读取过程中变大。"); return bytes;
 }
 QString fileVersion(const QString& path, qint64 maximum) {
   QFile file(path); require(file.open(QIODevice::ReadOnly), "RESOURCE_READ_FAILED", file.errorString());
   require(file.size() <= maximum, "RESOURCE_TOO_LARGE", "文件超过当前操作大小限制。");
   QCryptographicHash hash(QCryptographicHash::Sha256); qint64 count = 0;
-  while (!file.atEnd()) { const auto chunk = file.read(1024 * 1024); require(file.error() == QFileDevice::NoError, "RESOURCE_READ_FAILED", file.errorString()); count += chunk.size(); require(count <= maximum, "RESOURCE_TOO_LARGE", "文件读取过程中超过大小限制。"); hash.addData(chunk); }
+  while (!file.atEnd()) { RequestGuard::checkpoint(); const auto chunk = file.read(1024 * 1024); require(file.error() == QFileDevice::NoError, "RESOURCE_READ_FAILED", file.errorString()); count += chunk.size(); require(count <= maximum, "RESOURCE_TOO_LARGE", "文件读取过程中超过大小限制。"); hash.addData(chunk); }
   return QString::fromLatin1(hash.result().toHex());
 }
 QJsonObject fileMetadata(const QString& path) { QFileInfo f(path); return {{"name", f.fileName()}, {"path", f.absoluteFilePath()}, {"size", double(f.size())}, {"modifiedAt", f.lastModified().toUTC().toString(Qt::ISODateWithMs)}, {"exists", f.exists()}, {"integrityState", "NOT_VERIFIED"}}; }

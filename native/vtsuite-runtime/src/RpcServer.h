@@ -2,21 +2,28 @@
 #include "EventStore.h"
 #include <QLocalServer>
 #include <QHash>
+#include <QThread>
+#include <memory>
 #include <functional>
 namespace vtsuite {
 using RpcHandler = std::function<QJsonObject(const QString&, const QJsonObject&)>;
+using CapabilityFactory = std::function<RpcHandler(EventStore&)>;
 class RpcServer final : public QObject {
 public:
-  RpcServer(QJsonObject bootstrap, EventStore& events);
+  explicit RpcServer(QJsonObject bootstrap);
+  ~RpcServer();
   void listen();
-  void registerCapability(const QString& name, const QString& version, RpcHandler handler);
+  void registerCapabilityProvider(const QString& name, const QString& version, CapabilityFactory factory);
   const QJsonObject& bootstrap() const { return bootstrap_; }
 private:
   QJsonObject invoke(const QString& method, const QJsonObject& params);
   QJsonObject bootstrap_;
-  EventStore& events_;
+  QThread worker_;
+  QObject* executor_;
+  std::unique_ptr<EventStore> events_;
   QLocalServer server_;
   QHash<QString, RpcHandler> handlers_;
+  QHash<QString, CapabilityFactory> providers_;
   QJsonObject capabilities_;
 };
 }

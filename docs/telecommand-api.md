@@ -18,7 +18,7 @@
 | 接口 | tc.interface.list / describe / check / review / update |
 | 发送确认 | tc.send.prepare / review / confirm |
 
-公共事件 query / describe / subscribe 已接入真实 SQLite；完整导出和 Host/Client 公共组件在 M4 中完成，不能把当前分页返回当成最终导出文件交付。
+公共事件 `event.query / describe / subscribe / export` 已接入真实 SQLite。subscribe 按 after 游标增量查询；query 支持 latest/before 历史分页，以及 type/status/from/to/category。export 实际写出 JSONL 文件，不只是返回一页数据。Host 公共服务和 React 面板已提供，完整 UI 装配与视觉验收在 M6/M7 进行。
 
 ## 核心参数示例
 
@@ -31,6 +31,8 @@
 协议定义保留 VTC 数据格式：字段数组叫 `parameters`，封装位于 `format` 或 `command_packet_template.compiled_format`。不要误用顶层 `fields`、packet_id。命令 describe 支持 fieldOffset/fieldLimit 并返回完整 fieldCount；编辑使用 `tc.protocol.update` 的 fieldEdits 和 expectedVersion，可局部更新未全部载入的长协议。fieldEdits 支持 update/insert/remove，commandPatch 修改名称/分类等定义字段。
 
 BIN metadata 使用 targetType=standard/dynamics、payloadSemantics=command_payload/full_datagram/unknown。列表明确 NOT_VERIFIED，不能当成完整性通过。read 按 offset/length 返回当前字节；verify 才执行完整内容身份检查。Bin import 是会复制的业务，先返回 IMPORT_REVIEW_REQUIRED、sourceVersion 和 destinationRoot，再由受控 UI 确认后提交；打开工作集不复制或删除源文件。
+
+Native `runtime.requireCapabilities` 由 Host 依赖管理器调用，按需激活真实 TC 模块；没有创建 TM/Test 假服务。API 执行在独立业务线程，取消在读取循环和提交/发送检查点生效；已经提交的操作不可撤回。取消或超时不是自动重试的依据。
 
 导入格式 XML 可能无法原样写回：describe 返回 sourceFormat/saveConvertsFormat；保存这种文档必须明确 confirmCanonicalConversion，或者导出新的标准 XML 文件，不静默覆盖成另一种格式。
 

@@ -1,5 +1,6 @@
 #include "TcService.h"
 #include "RuntimeError.h"
+#include "RequestGuard.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
@@ -11,6 +12,11 @@
 #include <QUrl>
 #include <QUdpSocket>
 namespace vtsuite {
+static QJsonObject definitionInput(const QJsonObject& p) {
+  if (p.value("commands").isArray()) return {{"commands", p.value("commands")}};
+  if (p.value("definition").isObject()) return {{"definition", p.value("definition")}};
+  throw RuntimeError("INVALID_ARGUMENT", "需要 commands 数组或 definition 对象；文件只能通过已登记 resourceId 打开。");
+}
 TcService::TcService(QString stateDirectory, EventStore& events, QString operatorSecret, bool allowReal, DatagramWriter writer)
   : stateDirectory_(std::move(stateDirectory)), events_(events), operatorSecret_(std::move(operatorSecret)), allowReal_(allowReal), datagramWriter_(std::move(writer)) {
   if (!datagramWriter_) datagramWriter_ = [](const QByteArray& bytes, const QString& host, quint16 port, QString* error) { QUdpSocket socket; const auto written = socket.writeDatagram(bytes, QHostAddress(host), port); if (written != bytes.size() && error) *error = socket.errorString(); return written; };
@@ -27,6 +33,7 @@ void TcService::putState(const QString& modelId, const QString& key, const QJson
 }
 void TcService::event(const ResourceScope& scope, const QString& type, const QString& status, const QString& summary, QJsonObject details) {
   QJsonObject e{{"modelId", scope.modelId}, {"source", scope.actor.value("kind").toString("api")}, {"type", type}, {"status", status}, {"summary", summary}, {"details", details}};
+  for (auto i = scope.correlation.begin(); i != scope.correlation.end(); ++i) e[i.key()] = i.value();
   for (const auto& key : {"requestId", "runId", "stepId", "resourceRef", "target"}) if (details.contains(key)) e[key] = details[key];
   if (status.contains("FAILED") || status.contains("DENIED")) e["severity"] = "warning";
   events_.append(e);
@@ -62,6 +69,7 @@ void TcService::activate(TcModel& m, const ProtocolDocument& doc) {
   auto all = doc.commands; all.append(m.catalog.generatedArtifacts()); m.catalog.replace(all);
 }
 QJsonObject TcService::call(const QString& method, const QJsonObject& p) {
+  RequestGuard::checkpoint();
   ResourceScope scope(p); auto& m = model(scope);
   try {
     if (method.startsWith("tc.protocol.")) return protocol(method, p, scope, m);
@@ -89,13 +97,13 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& p, con
     const auto target = scope.destination(p.value("sourceId").toString(), p.value("relativePath").toString());
     require(!QFileInfo::exists(target), "RESOURCE_EXISTS", "目标文件已存在，不会覆盖。");
     vtc::ProtocolService parser(&m.catalog); QList<vtc::CommandDefinition> commands; QString error, code;
-    require(parser.parse(p, &commands, nullptr, &error), "PROTOCOL_INVALID", error); require(parser.validate(commands, true, &code, &error), code, error);
+    require(parser.parse(definitionInput(p), &commands, nullptr, &error), "PROTOCOL_INVALID", error); require(parser.validate(commands, true, &code, &error), code, error);
     QByteArray content; require(parser.exportCatalog(commands, QFileInfo(target).suffix().toLower(), {}, &content, &error), "PROTOCOL_EXPORT_FAILED", error);
-    QSaveFile out(target); require(out.open(QIODevice::WriteOnly) && out.write(content) == content.size() && out.commit(), "PROTOCOL_SAVE_FAILED", out.errorString());
+    QSaveFile out(target); require(out.open(QIODevice::WriteOnly) && out.write(content) == content.size(), "PROTOCOL_SAVE_FAILED", out.errorString()); RequestGuard::checkpoint(); require(out.commit(), "PROTOCOL_SAVE_FAILED", out.errorString());
     return {{"status", "OK"}, {"resourceId", ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString())}, {"version", fileVersion(target)}};
   }
-  if (method == "tc.protocol.validate" && p.contains("commands")) {
-    vtc::ProtocolService parser(&m.catalog); QList<vtc::CommandDefinition> commands; QString error, code; require(parser.parse(p, &commands, nullptr, &error), "PROTOCOL_INVALID", error); require(parser.validate(commands, true, &code, &error), code, error); return {{"status", "OK"}, {"commandCount", commands.size()}};
+  if (method == "tc.protocol.validate" && (p.contains("commands") || p.contains("definition"))) {
+    vtc::ProtocolService parser(&m.catalog); QList<vtc::CommandDefinition> commands; QString error, code; require(parser.parse(definitionInput(p), &commands, nullptr, &error), "PROTOCOL_INVALID", error); require(parser.validate(commands, true, &code, &error), code, error); return {{"status", "OK"}, {"commandCount", commands.size()}};
   }
   auto& doc = document(m, scope, rid, method == "tc.protocol.open" || method == "tc.protocol.import"); activate(m, doc);
   if (method == "tc.protocol.category.rename" || method == "tc.protocol.category.remove") {
@@ -121,12 +129,12 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& p, con
       }
       definition["parameters"] = fields; vtc::CommandDefinition command; QString error; require(vtc::CommandCatalog::fromJson(definition, &command, &error), "PROTOCOL_INVALID", error); *it = command;
     }
-    else if (p.contains("commands")) { vtc::ProtocolService parser; QString error; changed.clear(); require(parser.parse(p, &changed, nullptr, &error), "PROTOCOL_INVALID", error); }
+    else if (p.contains("commands")) { vtc::ProtocolService parser; QString error; changed.clear(); require(parser.parse(definitionInput(p), &changed, nullptr, &error), "PROTOCOL_INVALID", error); }
     else throw RuntimeError("INVALID_ARGUMENT", "更新需要 definition 或 commands。");
     vtc::ProtocolService parser(&m.catalog); QString error, code; require(parser.validate(changed, true, &code, &error), code, error);
     QByteArray content; require(parser.exportCatalog(changed, QFileInfo(doc.path).suffix().toLower(), {}, &content, &error), "PROTOCOL_EXPORT_FAILED", error);
     require(fileVersion(scope.resolve(rid)) == doc.version, "VERSION_CONFLICT", "协议已发生外部修改。");
-    QSaveFile out(doc.path); require(out.open(QIODevice::WriteOnly) && out.write(content) == content.size() && out.commit(), "PROTOCOL_SAVE_FAILED", out.errorString());
+    QSaveFile out(doc.path); require(out.open(QIODevice::WriteOnly) && out.write(content) == content.size(), "PROTOCOL_SAVE_FAILED", out.errorString()); RequestGuard::checkpoint(); require(out.commit(), "PROTOCOL_SAVE_FAILED", out.errorString());
     doc.commands = changed; doc.version = fileVersion(doc.path); doc.sourceFormat = QFileInfo(doc.path).suffix().compare("xml", Qt::CaseInsensitive) == 0 ? "CanonicalXML" : "JSON"; activate(m, doc);
     event(scope, "tc.protocol.saved", "OK", "协议修改已保存。", {{"resourceRef", rid}, {"version", doc.version}});
   }

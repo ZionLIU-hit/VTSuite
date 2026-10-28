@@ -1,0 +1,11 @@
+{
+  "name": "@vtsuite/events",
+  "version": "0.4.0",
+  "description": "VTSuite 公共事件：型号隔离、游标订阅、历史查询和导出",
+  "type": "module",
+  "main": "dist/index.js",
+  "exports": { ".": "./dist/index.js", "./client": "./dist/client.js" },
+  "files": ["dist", "locale"],
+  "engines": { "dsh": "0.2.1-rc.3" },
+  "peerDependencies": { "@deepseek-ai/cordis": "~4.0.5", "@deepseek-ai/dsh-typert-protocol": "0.2.1-rc.3" }
+}

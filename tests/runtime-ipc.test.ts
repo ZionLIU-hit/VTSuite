@@ -72,19 +72,31 @@ test('native IPC rejects wrong credentials, Profile and protocol; frame reads ar
     await ready;
     socket = createConnection('\\\\.\\pipe\\' + socketName);
     await new Promise<void>((resolve, reject) => { socket!.once('connect', resolve); socket!.once('error', reject); });
-    const call = (params: Record<string, unknown>) => new Promise<any>((resolve, reject) => {
+    const call = (params: Record<string, unknown>, method = 'runtime.hello') => new Promise<any>((resolve, reject) => {
       let buffer = ''; const receive = (b: Buffer) => { buffer += b; if (buffer.includes('\n')) { socket!.off('data', receive); resolve(JSON.parse(buffer)); } };
       socket!.on('data', receive); socket!.once('error', reject);
-      socket!.write(JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method: 'runtime.hello', params }) + '\n');
+      socket!.write(JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method, params }) + '\n');
     });
     assert.equal((await call({ protocolVersion: 1, profileId, token: 'wrong' })).error.data.code, 'IPC_UNAUTHORIZED');
     assert.equal((await call({ protocolVersion: 1, profileId: 'another', token })).error.data.code, 'IPC_UNAUTHORIZED');
     assert.equal((await call({ protocolVersion: 2, profileId, token })).error.data.code, 'IPC_VERSION_MISMATCH');
     assert.equal((await call({ protocolVersion: 1, profileId, token })).result.pid, child.pid);
+    assert.equal((await call({ protocolVersion: 1, deadlineUtcMs: Date.now() - 60000 }, 'runtime.health')).error.data.code, 'REQUEST_TIMEOUT');
     const disconnected = new Promise<void>(resolve => socket!.once('close', () => resolve()));
     socket.on('error', () => {}); socket.write('x'.repeat(1024 * 1024 + 1)); await disconnected;
   } finally {
     socket?.destroy(); if (child.exitCode === null) { const exit = new Promise<void>(resolve => child.once('exit', () => resolve())); child.kill(); await exit; }
     await rm(directory, { recursive: true, force: true });
   }
+});
+test('event-only consumer keeps TC unloaded; a later TC consumer activates the same native process', async () => {
+  const f = await fixture();
+  try {
+    await f.manager.acquire('events-only', []); const pid = f.manager.status().pid;
+    assert.equal(((await f.manager.call('runtime.capabilities')).capabilities as any).tc.loaded, false);
+    await f.manager.acquire('tc-consumer', ['tc']); assert.equal(f.manager.status().pid, pid);
+    assert.equal(((await f.manager.call('runtime.capabilities')).capabilities as any).tc.loaded, true);
+    await f.manager.release('tc-consumer'); assert.equal(f.manager.status().state, 'READY');
+    await f.manager.release('events-only'); assert.equal(f.manager.status().state, 'STOPPED');
+  } finally { await f.dispose(); }
 });

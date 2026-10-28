@@ -1,17 +1,28 @@
 import type { Context } from '@deepseek-ai/cordis';
 import path from 'node:path';
 import { homedir } from 'node:os';
-import { RuntimeManager, bundledRuntimePath } from './manager.js';
+import { randomUUID } from 'node:crypto';
+import { readFile, writeFile, realpath } from 'node:fs/promises';
+import { RuntimeManager } from './manager.js';
 export { RuntimeManager, RuntimeFailure } from './manager.js';
 export const name = 'vtsuite-runtime-host';
 export const inject = ['pluginPackages'];
-export function apply(ctx: Context, config: { tcEnabled?: boolean; allowReal?: boolean } = {}) {
-  const packages = ctx.get('pluginPackages') as { resolution?: { profileDir?: string } };
+export async function apply(ctx: Context, config: { tcEnabled?: boolean; allowReal?: boolean } = {}) {
+  const packages = ctx.get('pluginPackages') as { resolution?: { profileDir?: string }; packageOf(name: string, parentURL: string): { dir: string; manifest: { name: string } } | undefined };
   const profile = packages?.resolution?.profileDir;
   if (!profile || !path.isAbsolute(profile)) throw new Error('VTSuite Runtime requires an official DSH Profile identity.');
-  const profileKey = encodeURIComponent(path.resolve(profile).toLowerCase());
+  const canonicalProfile = (await realpath(profile)).toLowerCase();
+  const marker = path.join(profile, 'vtsuite-runtime-id.json');
+  let identity: { profilePath: string; profileId: string };
+  try { identity = JSON.parse(await readFile(marker, 'utf8')); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; identity = { profilePath: canonicalProfile, profileId: randomUUID() }; try { await writeFile(marker, JSON.stringify(identity), { flag: 'wx' }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; identity = JSON.parse(await readFile(marker, 'utf8')); } }
+  if (identity.profilePath !== canonicalProfile) { identity = { profilePath: canonicalProfile, profileId: randomUUID() }; await writeFile(marker, JSON.stringify(identity)); }
+  if (!/^[a-f0-9-]{36}$/i.test(identity.profileId)) throw new Error('Invalid VTSuite Runtime Profile identity.');
+  const profileKey = identity.profileId;
   const stateDirectory = path.join(process.env.LOCALAPPDATA ?? path.join(homedir(), 'AppData', 'Local'), 'VTSuite', 'runtime', 'profiles', profileKey);
-  const manager = new RuntimeManager({ executable: bundledRuntimePath(), stateDirectory, tcEnabled: config.tcEnabled, allowReal: config.allowReal });
+  const bundle = packages.packageOf('@vtsuite/all', import.meta.url);
+  if (!bundle || bundle.manifest.name !== '@vtsuite/all' || !path.isAbsolute(bundle.dir)) throw new Error('VTSuite Runtime must be installed through the complete @vtsuite/all Bundle.');
+  const manager = new RuntimeManager({ executable: path.join(bundle.dir, 'runtime', 'vtsuite-runtime.exe'), stateDirectory, profileId: profileKey, tcEnabled: config.tcEnabled, allowReal: config.allowReal });
   ctx.provide('vtsuiteRuntime', manager);
   ctx.effect(() => () => manager.stop());
 }

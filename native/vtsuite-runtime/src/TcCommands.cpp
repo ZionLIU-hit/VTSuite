@@ -1,7 +1,9 @@
 #include "TcService.h"
 #include "RuntimeError.h"
+#include "RequestGuard.h"
 #include <QCryptographicHash>
 #include <QFileInfo>
+#include <QDir>
 namespace vtsuite {
 vtc::PreviewResult TcService::preview(TcModel& m, const ResourceScope& scope, const QJsonObject& p) {
   auto& doc = document(m, scope, p.value("protocolResourceId").toString()); activate(m, doc);
@@ -31,12 +33,14 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
     if (!targetType.isEmpty()) { require(targetType == "standard" || targetType == "dynamics", "INVALID_TARGET_TYPE", "发送目标无效。"); auto selected = *c; selected.targetType = targetType; m.catalog.upsert(selected); c = m.catalog.findLogical(g.commandId); }
     const auto r = vtc::CommandEncoder().preview(*c, g.parameters, {}); require(r.ok, r.errorCode, r.errorMessage);
     vtc::ArtifactService::BinaryInput input; input.bytes = r.encoded; input.sourceType = sourceType; input.sourceCommandId = c->commandId; input.name = c->name; input.category = c->category; input.checksumKnown = r.checksumKnown; input.checksumValid = r.checksumValid; input.sourceProtocolVersion = doc.version; input.physicalIndex = inputs.size(); input.createdBy = scope.actor.value("kind").toString("api");
+    input.verifiedContentSha256 = QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex());
+    input.outputPath = QDir(m.catalog.binaryContext().binRoot()).filePath("artifact_" + input.verifiedContentSha256.left(24) + "_" + c->targetType + ".bin");
     input.metadata = {{"target_type", c->targetType}, {"binary_payload_semantics", "command_payload"}, {"protocol_resource_id", doc.resourceId}, {"protocol_version", doc.version}, {"parameters", g.parameters}, {"model_id", scope.modelId}};
     inputs.append(input);
   }
   require(!inputs.isEmpty(), "NOTHING_TO_GENERATE", "没有可生成的物理指令。");
   vtc::ArtifactService artifacts(&m.catalog, m.catalogPath); QJsonArray result; QString error;
-  require(artifacts.createBinaryBatch(inputs, &result, &error), "ARTIFACT_CREATE_FAILED", error);
+  RequestGuard::checkpoint(); require(artifacts.createBinaryBatch(inputs, &result, &error), "ARTIFACT_CREATE_FAILED", error);
   event(scope, "tc.command.generated", "OK", "已生成独立 BIN 产物，尚未发送。", {{"count", result.size()}, {"resourceRef", doc.resourceId}});
   return result;
 }

@@ -27,7 +27,7 @@ add_library(vtsuite_tc_core STATIC
 target_include_directories(vtsuite_tc_core PUBLIC tc)
 target_link_libraries(vtsuite_tc_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql PRIVATE Qt6::ZlibPrivate libdwarf::dwarf-static)
 add_library(vtsuite_runtime_core STATIC
-  src/EventStore.cpp src/RpcServer.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp)
+  src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp)
 target_include_directories(vtsuite_runtime_core PUBLIC src)
 target_link_libraries(vtsuite_runtime_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql vtsuite_tc_core)
 target_compile_definitions(vtsuite_runtime_core PUBLIC VTSUITE_RUNTIME_VERSION="${PROJECT_VERSION}")

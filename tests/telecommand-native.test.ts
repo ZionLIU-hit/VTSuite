@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFile, readFile, writeFile, symlink, mkdir, stat, access } from 'node:fs/promises';
+import { copyFile, readFile, writeFile, symlink, mkdir, stat, access, open } from 'node:fs/promises';
 import { createSocket } from 'node:dgram';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -73,6 +73,8 @@ test('native resource resolution rejects traversal, foreign sources and Windows 
     const outside = path.join(f.root, 'outside'); await mkdir(outside); await writeFile(path.join(outside, 'private.bin'), 'outside'); await symlink(outside, path.join(f.resources, 'junction'), 'junction');
     await assert.rejects(f.call('tc.bin.read', { resourceId: resourceId('source-dir', 'junction/private.bin') }), hasCode('OUTSIDE_REGISTERED_SCOPE'));
     await assert.rejects(f.manager.call('tc.protocol.list', { modelId: 'another', scope: f.scope }), hasCode('MODEL_SCOPE_DENIED'));
+    await assert.rejects(f.call('tc.protocol.create', { sourceId: 'source-dir', relativePath: 'not-authorized.json', path: f.protocolPath }), hasCode('INVALID_ARGUMENT'));
+    await assert.rejects(access(path.join(f.resources, 'not-authorized.json')));
   } finally { await f.dispose(); }
 });
 test('persistent send authorization binds bytes, target and action; only one loopback datagram across restart', async () => {
@@ -184,5 +186,35 @@ test('VTCBIN01 import reviews copies, preserves the source and extracts separate
     for (const [index, entry] of (plan.entries as any[]).entries()) { const output = await readFile(path.join(String(plan.destinationRoot), entry.relativePath)); assert.equal(output.toString('hex'), String([one, two][index].hex).replaceAll(' ', '').toLowerCase()); }
     assert.deepEqual(await readFile(source), bytes);
     await assert.rejects(f.call('tc.send.prepare', { requestId: randomUUID(), resourceId: rid }), hasCode('BIN_CONTAINER_NOT_PHYSICAL'));
+  } finally { await f.dispose(); }
+});
+test('public events page by cursor, filter, export and recover after an actual Runtime crash', async () => {
+  const f = await tcFixture();
+  try {
+    const request = { protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 2 } };
+    await f.call('tc.protocol.open', request); await f.call('tc.command.generate', request);
+    const first = await f.call('event.query', { limit: 1 }); assert.equal((first.events as any[]).length, 1);
+    const next = await f.call('event.subscribe', { after: first.cursor, limit: 1 }); assert.equal((next.events as any[]).length, 1); assert.ok(Number(next.cursor) > Number(first.cursor));
+    const all = await f.call('event.query'); const ids = (all.events as any[]).map(e => e.seq); assert.deepEqual(ids, [...ids].sort((a, b) => a - b));
+    const described = await f.call('event.describe', { eventId: (all.events as any[])[0].eventId }); assert.equal((described.event as any).modelId, 'model-a');
+    const foreignScope = { ...f.scope, modelId: 'model-other', sources: [] }; const foreign = await f.manager.call('event.query', { modelId: 'model-other', scope: foreignScope }); assert.equal((foreign.events as any[]).length, 0);
+    const exported = await f.call('event.export'); assert.equal(exported.format, 'jsonl'); const rows = (await readFile(String(exported.path), 'utf8')).trim().split('\n').map(line => JSON.parse(line)); assert.equal(rows.length, (all.events as any[]).length); assert.ok(rows.every(row => row.modelId === 'model-a'));
+    assert.equal((await f.call('event.query', { category: 'verdict' })).events instanceof Array, true); assert.equal((await f.call('event.query', { category: 'verdict' })).cursor, 0);
+    process.kill(f.manager.status().pid!); await new Promise<void>(resolve => { const timer = setInterval(() => { if (f.manager.status().state === 'FAILED') { clearInterval(timer); resolve(); } }, 10); });
+    await f.manager.start(); const recovered = await f.call('event.query'); assert.ok((recovered.events as any[]).some(row => row.type === 'runtime.recovered')); assert.ok((recovered.events as any[]).length > (all.events as any[]).length);
+    const alerts = await f.call('event.query', { category: 'alert' }); assert.ok((alerts.events as any[]).some(row => row.type === 'runtime.recovered'));
+    await f.manager.stop(); const marker = JSON.parse(await readFile(path.join(f.root, 'runtime/run-state.json'), 'utf8')); assert.equal(marker.cleanShutdown, true);
+    assert.match(await readFile(path.join(f.root, 'runtime/runtime.log'), 'utf8'), /Runtime process started/);
+  } finally { await f.dispose(); }
+});
+test('IPC cancellation reaches an active native read and does not commit a verify result', async () => {
+  const f = await tcFixture();
+  try {
+    const file = path.join(f.resources, 'cancel-read.bin'); const handle = await open(file, 'w'); await handle.truncate(256 * 1024 * 1024); await handle.close();
+    const rid = resourceId('source-dir', 'cancel-read.bin'), cancellation = new AbortController();
+    const reading = f.manager.call('tc.bin.verify', { modelId: f.scope.modelId, scope: f.scope, resourceId: rid }, cancellation.signal);
+    const timer = setTimeout(() => cancellation.abort(), 5); await assert.rejects(reading, hasCode('REQUEST_CANCELLED')); clearTimeout(timer);
+    const meta = await f.call('tc.bin.metadata.get', { resourceId: rid }); assert.equal((meta.metadata as any).lastVerifiedHash, undefined);
+    assert.equal((await f.manager.call('runtime.health')).status, 'OK');
   } finally { await f.dispose(); }
 });

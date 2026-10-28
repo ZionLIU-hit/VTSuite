@@ -1,5 +1,6 @@
 #include "TcService.h"
 #include "RuntimeError.h"
+#include "RequestGuard.h"
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QFileInfo>
@@ -68,7 +69,7 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
   }
   if (method != "tc.send.confirm") {
     require(method == "tc.send.prepare" || method == "tc.command.send" || method == "tc.bin.send" || method == "tc.artifact.send", "METHOD_NOT_FOUND", "未知发送 API。");
-    QJsonObject intent{{"modelId", m.id}}; for (const auto& key : {"protocolResourceId", "commandId", "parameters", "resourceId", "artifactId", "targetType", "expectedVersion", "expectedPayloadHash", "validityMs"}) if (p.contains(key)) intent[key] = p[key];
+    QJsonObject intent{{"modelId", m.id}}; for (const auto& key : {"protocolResourceId", "commandId", "parameters", "resourceId", "artifactId", "targetType", "expectedVersion", "expectedPayloadHash", "validityMs", "runId", "stepId"}) if (p.contains(key)) intent[key] = p[key];
     if (!record.isEmpty()) { require(record.value("intent").toString() == compact(intent), "REQUEST_ID_CONFLICT", "requestId 已绑定其他报文或参数，不能重复用于新发送。"); return {{"status", "EXISTING_REQUEST"}, {"request", visible(record)}}; }
     QByteArray payload; QString target, semantics, sourcePath, sourceVersion, protocolVersion; QJsonObject input;
     if (p.contains("artifactId")) {
@@ -102,6 +103,7 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
   const auto decision = p.value("decision").toString(); require(decision == "approve" || decision == "deny", "INVALID_ARGUMENT", "确认必须为 approve 或 deny。");
   if (decision == "deny") { record["state"] = "AUTH_REJECTED"; save(record); event(scope, "tc.send.authorization", "AUTH_REJECTED", "人工拒绝发送。", {{"requestId", requestId}}); return {{"status", "AUTH_REJECTED"}, {"request", visible(record)}}; }
   require(QDateTime::currentMSecsSinceEpoch() < record.value("binding").toObject().value("expiresUtcMs").toDouble(), "APPROVAL_EXPIRED", "发送请求已过期，请重新预览和创建请求。");
+  bool attempted = false;
   try {
     const auto target = record.value("targetType").toString(); const auto config = endpoint(getState(m.id, "interfaces"), target);
     require(config == record.value("target").toObject(), "INTERFACE_CHANGED", "接口配置已变化，旧授权失效。");
@@ -119,9 +121,9 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     }
     const auto bytes = QByteArray::fromBase64(record.value("payloadBase64").toString().toLatin1()); require(sha(bytes) == record.value("payloadHash").toString(), "REQUEST_CORRUPT", "持久化发送报文校验失败。");
     require(bytes.size() <= config.value("maxDatagramBytes").toInt() && bytes.size() <= 65507, "DATAGRAM_TOO_LARGE", "报文超过 UDP 接口上限。");
-    event(scope, "tc.send.authorization", "AUTH_CONFIRMED", "人工授权已确认。", {{"requestId", requestId}, {"payloadHash", record.value("payloadHash")}, {"target", config}});
+    RequestGuard::checkpoint(); event(scope, "tc.send.authorization", "AUTH_CONFIRMED", "人工授权已确认。", {{"requestId", requestId}, {"payloadHash", record.value("payloadHash")}, {"target", config}});
     record["state"] = "LOCAL_SENDING"; save(record);
-    QString transportError; const auto written = datagramWriter_(bytes, config.value("host").toString(), quint16(config.value("port").toInt()), &transportError);
+    RequestGuard::checkpoint(); attempted = true; QString transportError; const auto written = datagramWriter_(bytes, config.value("host").toString(), quint16(config.value("port").toInt()), &transportError);
     record["state"] = written == bytes.size() ? "LOCAL_UDP_WRITTEN" : "LOCAL_SEND_FAILED"; record["bytesWritten"] = double(qMax<qint64>(written, 0)); record["deviceResult"] = "UNKNOWN";
     if (written != bytes.size()) record["error"] = transportError;
     require(events_.database().transaction(), "STATE_STORE_ERROR", "无法持久化发送结果。");
@@ -129,7 +131,7 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     catch (...) { events_.database().rollback(); throw; }
     return {{"status", record.value("state")}, {"request", visible(record)}};
   } catch (const RuntimeError& e) {
-    if (record.value("state") == "LOCAL_SENDING" || record.value("state") == "LOCAL_UDP_WRITTEN") record["state"] = "STATE_UNCERTAIN"; else record["state"] = "LOCAL_SEND_FAILED";
+    if (!attempted && e.code == "REQUEST_CANCELLED") record["state"] = "CANCELLED"; else if (attempted && (record.value("state") == "LOCAL_SENDING" || record.value("state") == "LOCAL_UDP_WRITTEN")) record["state"] = "STATE_UNCERTAIN"; else record["state"] = "LOCAL_SEND_FAILED";
     record["errorCode"] = e.code; record["error"] = e.message; save(record); event(scope, "tc.send.failed", e.code, e.message, {{"requestId", requestId}}); throw;
   }
 }

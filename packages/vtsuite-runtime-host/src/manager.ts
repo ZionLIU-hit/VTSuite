@@ -3,12 +3,11 @@ import { createConnection, type Socket } from 'node:net';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 export class RuntimeFailure extends Error {
   constructor(readonly code: string, message: string, readonly detail?: unknown) { super(message); }
 }
 interface Pending { resolve(value: Record<string, unknown>): void; reject(error: Error): void; dispose(): void }
-export interface RuntimeOptions { executable: string; stateDirectory: string; tcEnabled?: boolean; allowReal?: boolean; timeoutMs?: number }
+export interface RuntimeOptions { executable: string; stateDirectory: string; profileId?: string; tcEnabled?: boolean; allowReal?: boolean; timeoutMs?: number }
 export class RuntimeManager {
   private child?: ChildProcessWithoutNullStreams;
   private socket?: Socket;
@@ -28,7 +27,7 @@ export class RuntimeManager {
     this.consumers.set(id, new Set(capabilities));
     try {
       await this.start(signal);
-      const available = await this.call('runtime.capabilities', {}, signal);
+      const available = await this.call('runtime.requireCapabilities', { capabilities }, signal);
       const registered = available.capabilities as Record<string, unknown>;
       for (const capability of capabilities) if (!registered?.[capability]) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', `Runtime 缺少 ${capability} 能力。`);
       return () => this.release(id);
@@ -47,10 +46,13 @@ export class RuntimeManager {
     this.state = 'STARTING'; this.error = undefined;
     try {
       await mkdir(this.options.stateDirectory, { recursive: true });
-      const identity = path.join(this.options.stateDirectory, 'profile-id.json');
-      try { await writeFile(identity, JSON.stringify({ profileId: randomUUID() }), { flag: 'wx' }); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-      this.profileId = (JSON.parse(await readFile(identity, 'utf8')) as { profileId: string }).profileId;
+      if (this.options.profileId) this.profileId = this.options.profileId;
+      else {
+        const identity = path.join(this.options.stateDirectory, 'profile-id.json');
+        try { await writeFile(identity, JSON.stringify({ profileId: randomUUID() }), { flag: 'wx' }); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+        this.profileId = (JSON.parse(await readFile(identity, 'utf8')) as { profileId: string }).profileId;
+      }
       const socketName = 'vtsuite-' + this.profileId + '-' + randomUUID();
       const token = randomBytes(32).toString('hex');
       this.operatorSecret = randomBytes(32).toString('hex');
@@ -98,11 +100,14 @@ export class RuntimeManager {
       });
       const hello = await this.call('runtime.hello', { token, profileId: this.profileId }, signal);
       if (hello.pid !== child.pid || hello.profileId !== this.profileId || hello.protocolVersion !== 1) throw new RuntimeFailure('IPC_IDENTITY_MISMATCH', 'Runtime 进程或 Profile 身份不匹配。');
+      const capabilities = [...new Set([...this.consumers.values()].flatMap(set => [...set]))];
+      if (capabilities.length) await this.call('runtime.requireCapabilities', { capabilities }, signal);
       this.state = 'READY';
     } catch (error) { this.child?.kill(); this.socket?.destroy(); this.state = 'FAILED'; this.error = error instanceof Error ? error.message : String(error); throw error; }
   }
   call(method: string, args: Record<string, unknown> = {}, signal?: AbortSignal, timeoutMs = this.options.timeoutMs ?? 15000): Promise<Record<string, unknown>> {
     signal?.throwIfAborted();
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return Promise.reject(new RuntimeFailure('REQUEST_TIMEOUT', '请求期限已过，不会执行或自动重发。'));
     if (!this.socket || this.socket.destroyed) return Promise.reject(new RuntimeFailure('RUNTIME_UNAVAILABLE', this.error ?? '遥控服务不可用。'));
     const socket = this.socket, id = randomUUID();
     const request = JSON.stringify({ jsonrpc: '2.0', id, method, params: { ...args, protocolVersion: 1, deadlineUtcMs: Date.now() + timeoutMs } }) + '\n';
@@ -138,4 +143,3 @@ export class RuntimeManager {
   }
   async restart(signal?: AbortSignal) { await this.stop(); if (this.consumers.size) await this.start(signal); return this.status(); }
 }
-export const bundledRuntimePath = () => fileURLToPath(new URL('../../runtime/vtsuite-runtime.exe', import.meta.url));
