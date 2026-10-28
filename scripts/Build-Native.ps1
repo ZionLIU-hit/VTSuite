@@ -1,0 +1,28 @@
+param(
+  [Parameter(Mandatory)][string]$QtRoot,
+  [Parameter(Mandatory)][string]$CompilerBin,
+  [string]$CMakeCommand = 'cmake',
+  [string]$NinjaCommand = 'ninja',
+  [string]$BuildDirectory = '.local/native',
+  [string]$OutputDirectory = 'packages/vtsuite-all/runtime'
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$env:PATH = "$CompilerBin;$(Join-Path $QtRoot 'bin');$env:PATH"
+& $CMakeCommand -S (Join-Path $root 'native/vtsuite-runtime') -B $BuildDirectory -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$QtRoot" "-DCMAKE_C_COMPILER=$(Join-Path $CompilerBin 'gcc.exe')" "-DCMAKE_CXX_COMPILER=$(Join-Path $CompilerBin 'g++.exe')" "-DCMAKE_MAKE_PROGRAM=$NinjaCommand"
+if ($LASTEXITCODE -ne 0) { throw 'Native configure failed' }
+& $CMakeCommand --build $BuildDirectory --parallel 6
+if ($LASTEXITCODE -ne 0) { throw 'Native Release build failed' }
+New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $BuildDirectory 'vtsuite-runtime.exe') -Destination $OutputDirectory
+foreach ($name in @('Qt6Core.dll','Qt6Network.dll','Qt6Sql.dll')) {
+  Copy-Item -LiteralPath (Join-Path $QtRoot "bin/$name") -Destination $OutputDirectory
+}
+foreach ($name in @('libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')) {
+  Copy-Item -LiteralPath (Join-Path $CompilerBin $name) -Destination $OutputDirectory
+}
+$sqliteDir = Join-Path $OutputDirectory 'plugins/sqldrivers'
+New-Item -ItemType Directory -Path $sqliteDir -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $QtRoot 'plugins/sqldrivers/qsqlite.dll') -Destination $sqliteDir
+@('[Paths]', 'Plugins=plugins') | Set-Content -LiteralPath (Join-Path $OutputDirectory 'qt.conf') -Encoding ascii
+Write-Output "Native Release runtime: $OutputDirectory"

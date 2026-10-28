@@ -1,6 +1,7 @@
 node_modules/
 dist/
 packages/vtsuite-all/plugins/
+packages/vtsuite-all/runtime/
 packages/*/THIRD_PARTY_NOTICES.txt
 artifacts/
 .local/

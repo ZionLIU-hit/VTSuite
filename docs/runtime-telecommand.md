@@ -39,10 +39,14 @@ Event Store 为 Profile 本地 SQLite，seq 单调递增，按型号查询。run
 | 阶段 | 状态 | 证据 |
 | --- | --- | --- |
 | M0 基线与源码能力审计 | 完成 | 本文依赖清单，Git 完整 SHA，实际工具链输出 |
-| M1 Runtime/IPC | 未完成 | 尚未运行 |
+| M1 Runtime/IPC | 原生进程与 IPC 专项通过，DSH 冷启动留待 M7 | Release 编译通过；`pnpm exec tsx --test tests/runtime-ipc.test.ts`：4 通过，0 失败；typecheck 通过 |
 | M2 TC Core | 未完成 | 尚未运行 |
 | M3 API/权限/发令 | 未完成 | 尚未运行 |
 | M4 公共事件 | 未完成 | 尚未运行 |
 | M5 Agent Tools | 未完成 | 尚未运行 |
 | M6 遥控 UI | 未完成 | 尚未运行 |
 | M7 Bundle/DSH/离线 | 未完成 | 尚未运行 |
+
+M1 关键文件：`native/vtsuite-runtime/src/{main,RpcServer,EventStore}.cpp`、`packages/vtsuite-runtime-host/src/{index,manager}.ts`、`scripts/Build-Native.ps1`。实际测试从收集后的运行目录启动原生 EXE，PATH 只保留 Windows 系统目录，验证 Qt Core/Network/Sql 和 SQLite 驱动闭包。EXE 导入表没有 QtGui/QtWidgets。SQLite 初始化及正常退出 checkpoint 已执行；事件写入、发令去重与补读由 M3/M4 继续验证。
+
+M1 不包含 TC 算法、DSH Bundle 注册或真实 UI 验收。能力消费者的 TC 依赖场景将在实际 TC 模块接入后测试，不以不存在的能力或 Mock 作为通过。
