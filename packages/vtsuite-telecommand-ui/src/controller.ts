@@ -46,7 +46,7 @@ export class TelecommandController {
   async work(label: string, action: (id: string) => Promise<void>, requireModel = true) {
     const id = this.activeId; if (!id && requireModel) return this.patch({ error: '请先选择型号。' }); if (this.getSnapshot().busy) return;
     this.patch({ busy: label, error: '', notice: '' }, id);
-    try { await action(id); } catch (error) { const message = error instanceof Error ? error.message : String(error); const stale = ['PROTOCOL_CHANGED', 'RESOURCE_CHANGED', 'FIRMWARE_CHANGED', 'VERSION_CONFLICT', 'INTERFACE_CHANGED', 'MODEL_SCOPE_DENIED', 'OUTSIDE_REGISTERED_SCOPE'].some(code => message.includes(code)); this.patch({ error: message, ...(stale ? { previewStale: true, binHexStale: true, binVerifiedHash: undefined } : {}) }, id); }
+    try { await action(id); } catch (error) { const message = error instanceof Error ? error.message : String(error); const stale = ['PROTOCOL_CHANGED', 'RESOURCE_CHANGED', 'FIRMWARE_CHANGED', 'VERSION_CONFLICT', 'INTERFACE_CHANGED', 'MODEL_SCOPE_DENIED', 'OUTSIDE_REGISTERED_SCOPE'].some(code => message.includes(code)); this.patch({ error: message, ...(stale ? { previewStale: true, binHexStale: true, binVerifiedHash: undefined, decoded: undefined } : {}) }, id); }
     finally { this.patch({ busy: '' }, id); }
   }
   async refreshStatus() { try { this.runtime = await this.call('status', {}); } catch (error) { this.runtime = { status: 'RUNTIME_UNAVAILABLE', message: String(error) }; } this.patch({}); }
@@ -58,11 +58,11 @@ export class TelecommandController {
       this.patch({ commands: offset ? [...current.commands, ...result.commands] : result.commands, commandTotal: result.total, commandOffset: result.nextOffset ?? undefined }, id);
     } catch (error) { this.patch({ error: String(error) }, id); }
   }
-  async openProtocol(resourceId: string, discard = false) {
-    if (this.getSnapshot().dirty && !discard) return this.patch({ modal: { kind: 'unsaved', next: { type: 'open', resourceId } } });
+  async openProtocol(resourceId: string, discard = false, returnMode: 'protocol' | 'bin' = 'protocol') {
+    if (this.getSnapshot().dirty && !discard) return this.patch({ modal: { kind: 'unsaved', next: { type: 'open', resourceId, returnMode } } });
     await this.work('解析协议', async id => {
       const result = await this.api('tc.protocol.open', { protocolResourceId: resourceId }, id);
-      this.patch({ mode: 'protocol', protocol: result, commandId: '', definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, values: {}, edits: {}, removed: [], added: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, commandQuery: '', collapsedCategories: [], modal: null, notice: result.warnings?.length ? `协议已打开，${result.warnings.length} 条导入警告可在协议信息中查看。` : '协议已打开，请从左侧选择指令。' }, id);
+      this.patch({ mode: returnMode, protocol: result, decoded: undefined, commandId: '', definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, values: {}, edits: {}, removed: [], added: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, commandQuery: '', collapsedCategories: [], modal: null, notice: result.warnings?.length ? `协议已打开，${result.warnings.length} 条导入警告可在协议信息中查看。` : '协议已打开，请从左侧选择指令。' }, id);
       await this.refreshCommands();
     });
   }
@@ -112,12 +112,12 @@ export class TelecommandController {
       for (const index of [...state.removed].sort((a, b) => b - a)) fieldEdits.push({ action: 'remove', index, patch: {} });
       const appended = state.added.map((field, i) => ({ action: 'insert', index: state.fieldCount - state.removed.length + i, field }));
       const result = await this.api('tc.protocol.update', { protocolResourceId: state.protocol!.resourceId, commandId: state.commandId, expectedVersion: state.protocol!.version, commandPatch: state.commandPatch, fieldEdits: [...fieldEdits, ...appended], confirmCanonicalConversion }, id);
-      this.patch({ protocol: result, edits: {}, removed: [], added: [], commandPatch: {}, dirty: false, previewStale: true, modal: null, notice: '协议已保存，旧编码预览已失效。' }, id); saved = true;
+      this.patch({ protocol: result, decoded: undefined, edits: {}, removed: [], added: [], commandPatch: {}, dirty: false, previewStale: true, modal: null, notice: '协议已保存，旧编码预览已失效。' }, id); saved = true;
       await this.selectCommand(state.commandId, false); await this.refreshCommands();
     });
     if (saved && next) await this.afterUnsaved(next); return saved;
   }
-  async afterUnsaved(next: Record<string, any>) { this.patch({ modal: null, dirty: false, edits: {}, removed: [], added: [], commandPatch: {} }); if (next.type === 'open') await this.openProtocol(next.resourceId, true); else if (next.type === 'command') await this.selectCommand(next.commandId); else await this.closeProtocol(true); }
+  async afterUnsaved(next: Record<string, any>) { this.patch({ modal: null, dirty: false, edits: {}, removed: [], added: [], commandPatch: {} }); if (next.type === 'open') await this.openProtocol(next.resourceId, true, next.returnMode); else if (next.type === 'command') await this.selectCommand(next.commandId); else await this.closeProtocol(true); }
   async encode(byteOffset = 0) {
     const s = this.getSnapshot(); if (s.dirty) return this.patch({ error: '协议修改尚未保存，请先保存，再校验预览。' });
     await this.work('校验编码', async id => { const result = await this.api('tc.command.preview', { protocolResourceId: s.protocol?.resourceId, commandId: s.commandId, parameters: s.values, targetType: s.definition?.target_type, byteOffset, byteLength: 4096 }, id); const current = this.states.get(id)!; if (current.commandId === s.commandId && current.valuesRevision === s.valuesRevision) this.patch({ preview: result, previewStale: false, notice: '核心校验通过，以下为实际编码字节。' }, id); });
