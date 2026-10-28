@@ -41,7 +41,7 @@ Event Store 为 Profile 本地 SQLite，seq 单调递增，按型号查询。run
 | M0 基线与源码能力审计 | 完成 | 本文依赖清单，Git 完整 SHA，实际工具链输出 |
 | M1 Runtime/IPC | 原生进程与 IPC 专项通过，DSH 冷启动留待 M7 | Release 编译通过；`pnpm exec tsx --test tests/runtime-ipc.test.ts`：4 通过，0 失败；typecheck 通过 |
 | M2 TC Core | 算法迁移及对照专项通过，业务 API 接入继续进行 | 400 条真实 TW2 指令定义/预览/反解与来源提交一致；反解测试 8 通过；XML 导入测试 10 通过；内存/符号 11 通过、2 跳过 |
-| M3 API/权限/发令 | 未完成 | 尚未运行 |
+| M3 API/权限/发令 | Native API 专项通过，Host/Agent 适配留待 M5 | `pnpm exec tsx --test tests/runtime-ipc.test.ts tests/telecommand-native.test.ts`：14 通过、0 失败；CTest 4/4 通过；typecheck 通过 |
 | M4 公共事件 | 未完成 | 尚未运行 |
 | M5 Agent Tools | 未完成 | 尚未运行 |
 | M6 遥控 UI | 未完成 | 尚未运行 |
@@ -54,3 +54,13 @@ M1 不包含 TC 算法、DSH Bundle 注册或真实 UI 验收。能力消费者�
 M2 已编译 `vtsuite_tc_core` 静态库，包含本文审计后的 core/memory/io 实现。没有复制整个 VTC 工程。编码/反解/导入测试继承来源提交；Memory 测试将原机器绝对路径改为环境输入，使用 14KB 合成 ARM ELF 夹具验证实际 libdwarf 与 SQLite SymbolDB。两项需要额外真实固件的可选用例没有输入，明确跳过，不能作为实机固件通过。
 
 真实 TW2 对照命令：`node scripts/compare-vtc-core.mjs <reference-oracle.exe> <tc-oracle.exe> <TW2.xml>`。参考程序仅由来源提交的未修改算法编译，为新建无窗口测试程序，不是启动 VTC.exe。400 个完整指令对象、400 个成功预览及其反解对象深比较一致；83 条导入警告也一致，不能把警告中的未支持条目称为已支持。正文、协议与完整业务输出只保存在忽略的证据目录，不提交用户协议。
+
+M3 关键文件为 `src/ResourceScope.*`、`TcService.*`、`TcCommands.cpp`、`TcBins.cpp`、`TcMemory.cpp`、`TcSend.cpp`。业务 API 已实际接入原生 Runtime 的 tc 能力。模拟无 UI 消费者和第二消费者共用同一进程，释放一个不会停止另一个。明确禁用 TC 时返回 CAPABILITY_DISABLED。
+
+已验证：协议 JSON/XML、核心预览/生成/反解、受控产物读回、协议外部变更与乐观版本检查；1500 字段局部保存不会丢弃未加载字段；长报文遵守原核心长度上限，拒绝而非截断。`definition_default` 仅表示用户显式保存的协议默认值，旧 input_value 实例值仍不写回定义。按地址操作没有伪造固件身份，复用原有物理指令拆分器。真实 ARM ELF 选择、符号搜索、变量修改及 200000 字节下卸生成 4 条物理指令通过，生成路径不发送。
+
+BIN 列表/刷新只访问元数据。真实 Windows ACL 禁止 payload 读取后，列表仍成功，verify 明确失败；该测试的 ACL 在 finally 中恢复。VTCBIN01 由原 CommandSetService 解析，先返回复制目标计划，受控 UI 确认后导入独立物理文件，原文件保持不变；容器本身不能直接作为一条 UDP 数据报发送。
+
+发送审批由 Runtime 私有操作密钥验证 HMAC，绑定型号、requestId、最终 wire payloadHash、目标、接口快照、具体动作、有效期和 nonce。密钥仅经匿名 stdin 传入，不通过命令行或 Agent 参数。Agent 的 approved=true 无效。实际 loopback 接收端确认：授权前 0 条，受控确认后 1 条；重复请求和 Runtime 重启后仍只收到 1 条。文件、元数据、协议、接口或参数改变时旧授权失效；过期、取消及超限请求不发出。真实发送默认关闭，仿真接口只允许 loopback。
+
+CTest 的发送失败用例通过 Native 传输依赖注入返回失败，验证真实 SQLite 状态与事件，不将其标为 Windows OS 实际网络失败；Runtime 和 loopback 测试本身始终是实际原生进程。持久化 LOCAL_SENDING 崩溃窗口的 Native 测试验证重开后转为 STATE_UNCERTAIN，绝不重发。所有 UDP 成功结果均为 LOCAL_UDP_WRITTEN、deviceResult=UNKNOWN。

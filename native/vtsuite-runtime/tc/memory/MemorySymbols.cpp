@@ -1014,6 +1014,7 @@ bool MemorySymbolService::importFirmware(const QString &path, const QString &cac
 void MemorySymbolService::adoptFirmware(const FirmwareIdentity &firmware,
                                         const QList<SymbolDescriptor> &symbols,
                                         int cacheHits, int parseCount) {
+    explicitAddressMode_ = false;
     firmware_ = firmware;
     symbols_ = symbols;
     cacheHits_ += cacheHits;
@@ -1021,6 +1022,15 @@ void MemorySymbolService::adoptFirmware(const FirmwareIdentity &firmware,
     emit firmwareChanged();
     QString error;
     rebind(&error);
+}
+
+void MemorySymbolService::adoptAddressOperations(QList<MemoryOperation> operations, QString byteOrder) {
+    explicitAddressMode_ = true;
+    firmware_ = {};
+    firmware_.endianness = std::move(byteOrder);
+    symbols_.clear();
+    operations_ = std::move(operations);
+    for (auto &operation : operations_) { operation.firmwareSha256.clear(); operation.symbolId = 0; }
 }
 
 QList<SymbolDescriptor> MemorySymbolService::searchSymbols(const QString &query, bool fuzzy) const { const QString needle = query.trimmed().toCaseFolded(); QList<SymbolDescriptor> result; if (needle.isEmpty()) return result; for (const auto &symbol : symbols_) { const QString haystack = (symbol.name + " " + symbol.qualifiedName + " " + symbol.typeName + " " + symbol.sourceFile).toCaseFolded(); if (fuzzy ? haystack.contains(needle) : haystack == needle) result.append(symbol); } return result; }
@@ -1095,7 +1105,7 @@ QList<GeneratedMemoryCommand> MemorySymbolService::generateCommands(const Comman
 }
 
 bool MemorySymbolService::validateFor(MemoryOperationType type, QString *error) const {
-    if (!hasFirmware()) {
+    if (!hasFirmware() && !explicitAddressMode_) {
         if (error) *error = "尚未导入固件";
         return false;
     }
@@ -1255,7 +1265,7 @@ QList<GeneratedMemoryCommand> MemorySymbolService::generateBatchDumpCommands(
         if (error) *error = message;
         return QList<GeneratedMemoryCommand>{};
     };
-    if (!hasFirmware()) return fail(-1, QStringLiteral("尚未导入固件"));
+    if (!hasFirmware() && !explicitAddressMode_) return fail(-1, QStringLiteral("尚未导入固件"));
 
     const auto *dumpCommand = findMemoryCommand(
         catalog, MemoryOperationType::Dump, commandId, resolution);

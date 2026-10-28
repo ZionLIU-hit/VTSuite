@@ -1,0 +1,188 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { copyFile, readFile, writeFile, symlink, mkdir, stat, access } from 'node:fs/promises';
+import { createSocket } from 'node:dgram';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { tcFixture } from './tc-fixtures.js';
+import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
+const hasCode = (code: string) => (error: any) => error.code === code;
+
+test('native TC is available without UI; multiple consumers share one process; disabled capability is explicit', async () => {
+  const f = await tcFixture();
+  try {
+    const before = f.manager.status().pid; await f.manager.acquire('second-consumer', ['tc']);
+    assert.equal(f.manager.status().pid, before);
+    await f.manager.release('second-consumer'); assert.equal(f.manager.status().state, 'READY');
+    assert.equal((await f.call('tc.interface.list')).status, 'OK');
+    await f.manager.release('test-consumer-without-ui'); assert.equal(f.manager.status().state, 'STOPPED');
+    const { RuntimeManager } = await import('../packages/vtsuite-runtime-host/src/manager.js');
+    const disabled = new RuntimeManager({ executable: f.manager.options.executable, stateDirectory: path.join(f.root, 'disabled'), tcEnabled: false });
+    await assert.rejects(disabled.acquire('consumer', ['tc']), hasCode('CAPABILITY_DISABLED')); assert.equal(disabled.status().state, 'STOPPED');
+  } finally { await f.dispose(); }
+});
+test('protocol open, metadata/search, preview, generation, readback, optimistic edits and export use native Core', async () => {
+  const f = await tcFixture();
+  try {
+    const q = { protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 513 } };
+    const opened = await f.call('tc.protocol.open', q); assert.equal(opened.commandCount, 1); assert.match(String(opened.version), /^[a-f0-9]{64}$/);
+    const commands = await f.call('tc.command.search', { ...q, query: '测试' }); assert.equal((commands.commands as any[]).length, 1);
+    const described = await f.call('tc.command.describe', q); assert.equal(described.fieldCount, 2);
+    const preview = await f.call('tc.command.preview', q); assert.equal(preview.checksumValid, true); assert.match(String(preview.hex), /01 01 02/); assert.ok((preview.fieldMap as any[]).length >= 2);
+    const decoded = await f.call('tc.command.decode', { ...q, hex: preview.hex }); assert.ok((decoded.decoded as any).matches.length);
+    const generated = await f.call('tc.command.generate', q); const artifact = (generated.artifacts as any[])[0]; assert.ok(artifact.artifact_id);
+    assert.equal((await f.call('tc.artifact.verify', { artifactId: artifact.artifact_id })).status, 'OK');
+    const read = await f.call('tc.artifact.read', { artifactId: artifact.artifact_id }); assert.equal(read.hex, preview.hex);
+    const readback = await f.call('tc.artifact.decode', { ...q, artifactId: artifact.artifact_id }); assert.ok((readback.decoded as any).matches.length);
+    const definition = (described.definition as any); definition.name = '已编辑指令';
+    const updated = await f.call('tc.protocol.update', { ...q, definition, expectedVersion: opened.version }); assert.notEqual(updated.version, opened.version);
+    await assert.rejects(f.call('tc.protocol.update', { ...q, definition, expectedVersion: opened.version }), hasCode('VERSION_CONFLICT'));
+    const exported = await f.call('tc.protocol.export', { ...q, sourceId: 'source-dir', relativePath: 'export.xml', format: 'xml' }); assert.ok(exported.resourceId);
+    assert.equal((await f.call('tc.protocol.open', { protocolResourceId: exported.resourceId })).commandCount, 1);
+    await writeFile(f.protocolPath, JSON.stringify({ commands: [{ ...definition, name: '外部已保存' }] }));
+    await assert.rejects(f.call('tc.command.preview', q), hasCode('PROTOCOL_CHANGED'));
+    assert.equal((await f.call('tc.protocol.open', q)).status, 'OK');
+    const reloaded = await f.call('tc.command.describe', q); assert.equal((reloaded.definition as any).name, '外部已保存');
+  } finally { await f.dispose(); }
+});
+test('BIN worksets are metadata-only, paged and persistent; verify/read see actual external bytes', async () => {
+  const f = await tcFixture();
+  try {
+    for (let i = 0; i < 75; ++i) await writeFile(path.join(f.resources, `file-${i}.bin`), Buffer.from([i, 1, 2, 3]));
+    const opened = await f.call('tc.bin.workset.openDirectory', { resourceId: resourceId('source-dir', '') }); assert.equal(opened.openedCount, 75); assert.equal(opened.payloadsRead, 0);
+    const listed = await f.call('tc.bin.workset.list', { limit: 50 }); assert.equal((listed.items as any[]).length, 50); assert.equal(listed.payloadsRead, 0);
+    assert.equal((await f.call('tc.bin.workset.list', { offset: 50 })).total, 75);
+    const rid = resourceId('source-dir', 'file-0.bin'); const verified = await f.call('tc.bin.verify', { resourceId: rid });
+    assert.equal((await f.call('tc.bin.read', { resourceId: rid, expectedVersion: verified.payloadHash })).hex, '00 01 02 03');
+    await f.call('tc.bin.metadata.update', { resourceId: rid, metadata: { targetType: 'dynamics', payloadSemantics: 'full_datagram' } });
+    await writeFile(path.join(f.resources, 'file-0.bin'), Buffer.from([9, 1, 2, 3]));
+    await assert.rejects(f.call('tc.bin.read', { resourceId: rid, expectedVersion: verified.payloadHash }), hasCode('RESOURCE_CHANGED'));
+    assert.equal((await f.call('tc.bin.read', { resourceId: rid })).hex, '09 01 02 03');
+    await f.manager.restart(); assert.equal((await f.call('tc.bin.workset.list')).total, 75);
+    assert.equal(((await f.call('tc.bin.metadata.get', { resourceId: rid })).metadata as any).targetType, 'dynamics');
+    await f.call('tc.bin.workset.remove', { resourceId: rid }); assert.equal((await stat(path.join(f.resources, 'file-0.bin'))).isFile(), true);
+    await f.call('tc.bin.workset.clear'); assert.equal((await f.call('tc.bin.workset.list')).total, 0);
+  } finally { await f.dispose(); }
+});
+test('native resource resolution rejects traversal, foreign sources and Windows Junctions', async () => {
+  const f = await tcFixture();
+  try {
+    await assert.rejects(f.call('tc.bin.describe', { resourceId: resourceId('foreign', '') }), hasCode('MODEL_SCOPE_DENIED'));
+    await assert.rejects(f.call('tc.bin.describe', { resourceId: resourceId('source-dir', '../outside.bin') }), hasCode('OUTSIDE_REGISTERED_SCOPE'));
+    const outside = path.join(f.root, 'outside'); await mkdir(outside); await writeFile(path.join(outside, 'private.bin'), 'outside'); await symlink(outside, path.join(f.resources, 'junction'), 'junction');
+    await assert.rejects(f.call('tc.bin.read', { resourceId: resourceId('source-dir', 'junction/private.bin') }), hasCode('OUTSIDE_REGISTERED_SCOPE'));
+    await assert.rejects(f.manager.call('tc.protocol.list', { modelId: 'another', scope: f.scope }), hasCode('MODEL_SCOPE_DENIED'));
+  } finally { await f.dispose(); }
+});
+test('persistent send authorization binds bytes, target and action; only one loopback datagram across restart', async () => {
+  const f = await tcFixture(), receiver = createSocket('udp4'); const received: Buffer[] = [];
+  receiver.on('message', b => received.push(b)); await new Promise<void>(resolve => receiver.bind(0, '127.0.0.1', resolve));
+  try {
+    await f.call('tc.interface.update', { targetType: 'standard', configuration: { host: '127.0.0.1', port: receiver.address().port, mode: 'simulation', maxDatagramBytes: 1400 } });
+    const input = { requestId: randomUUID(), protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 513 } };
+    const preview = await f.call('tc.command.preview', input);
+    const prepared = await f.call('tc.send.prepare', input); assert.equal(prepared.status, 'PENDING_AUTH'); const request = prepared.request as any;
+    await assert.rejects(f.call('tc.send.confirm', { requestId: input.requestId, approved: true, decision: 'approve', bindingMessage: request.bindingMessage }), hasCode('HUMAN_APPROVAL_REQUIRED'));
+    assert.equal(received.length, 0);
+    await assert.rejects(f.operator({ requestId: input.requestId, decision: 'approve', bindingMessage: request.bindingMessage + ' ' }), hasCode('HUMAN_APPROVAL_REQUIRED'));
+    const confirmed = await f.operator({ requestId: input.requestId, decision: 'approve', bindingMessage: request.bindingMessage }); assert.equal(confirmed.status, 'LOCAL_UDP_WRITTEN'); assert.equal((confirmed.request as any).deviceResult, 'UNKNOWN');
+    await new Promise(resolve => setTimeout(resolve, 50)); assert.equal(received.length, 1); assert.equal(received[0].toString('hex'), String(preview.hex).replaceAll(' ', '').toLowerCase());
+    assert.equal((await f.call('tc.send.prepare', input)).status, 'EXISTING_REQUEST');
+    await assert.rejects(f.call('tc.send.prepare', { ...input, parameters: { Mode: 0, Value: 513 } }), hasCode('REQUEST_ID_CONFLICT'));
+    await f.manager.restart(); assert.equal((await f.call('tc.send.prepare', input)).status, 'EXISTING_REQUEST');
+    await f.operator({ requestId: input.requestId, decision: 'approve', bindingMessage: request.bindingMessage });
+    await new Promise(resolve => setTimeout(resolve, 50)); assert.equal(received.length, 1);
+    const events = await f.call('event.query', { limit: 100 }); assert.ok((events.events as any[]).some(e => e.type === 'tc.send.udpWritten' && e.details.deviceResult === 'UNKNOWN'));
+  } finally { receiver.close(); await f.dispose(); }
+});
+test('changed files/configuration, stale preview, expired approval, cancellation and oversized datagrams cannot send', async () => {
+  const f = await tcFixture(), receiver = createSocket('udp4'); const received: Buffer[] = [];
+  receiver.on('message', b => received.push(b)); await new Promise<void>(resolve => receiver.bind(0, '127.0.0.1', resolve));
+  try {
+    await f.call('tc.interface.update', { configuration: { host: '127.0.0.1', port: receiver.address().port, maxDatagramBytes: 1400 } });
+    const file = path.join(f.resources, 'one.bin'); await writeFile(file, Buffer.from([1, 2, 3])); const rid = resourceId('source-dir', 'one.bin');
+    await f.call('tc.bin.metadata.update', { resourceId: rid, metadata: { targetType: 'standard', payloadSemantics: 'command_payload' } });
+    const input = { requestId: randomUUID(), resourceId: rid }; let prepared = (await f.call('tc.send.prepare', input)).request as any;
+    await writeFile(file, Buffer.from([4, 2, 3])); await assert.rejects(f.operator({ requestId: input.requestId, bindingMessage: prepared.bindingMessage, decision: 'approve' }), hasCode('RESOURCE_CHANGED'));
+    const canceled = { ...input, requestId: randomUUID() }; prepared = (await f.call('tc.send.prepare', canceled)).request as any; await f.call('tc.command.abort', canceled); assert.equal((await f.operator({ requestId: canceled.requestId, bindingMessage: prepared.bindingMessage, decision: 'approve' })).status, 'EXISTING_REQUEST');
+    const changed = { ...input, requestId: randomUUID() }; prepared = (await f.call('tc.send.prepare', changed)).request as any; await f.call('tc.interface.update', { configuration: { port: receiver.address().port, maxDatagramBytes: 1300 } }); await assert.rejects(f.operator({ requestId: changed.requestId, bindingMessage: prepared.bindingMessage, decision: 'approve' }), hasCode('INTERFACE_CHANGED'));
+    const expired = { ...input, requestId: randomUUID(), validityMs: 1 }; prepared = (await f.call('tc.send.prepare', expired)).request as any; await new Promise(resolve => setTimeout(resolve, 15)); await assert.rejects(f.operator({ requestId: expired.requestId, bindingMessage: prepared.bindingMessage, decision: 'approve' }), hasCode('APPROVAL_EXPIRED'));
+    const command = { protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 513 } }; const preview = await f.call('tc.command.preview', command); await assert.rejects(f.call('tc.send.prepare', { ...command, requestId: randomUUID(), parameters: { Mode: 0, Value: 513 }, expectedPayloadHash: preview.payloadHash }), hasCode('PREVIEW_CHANGED'));
+    await writeFile(file, Buffer.alloc(1401, 1)); await assert.rejects(f.call('tc.send.prepare', { resourceId: rid, requestId: randomUUID() }), hasCode('DATAGRAM_TOO_LARGE'));
+    await assert.rejects(f.call('tc.interface.update', { configuration: { host: '192.0.2.1', mode: 'real' }, approved: true }), hasCode('REAL_SENDING_DISABLED'));
+    await assert.rejects(f.call('tc.interface.update', { configuration: { host: '192.0.2.1', mode: 'simulation' } }), hasCode('SIMULATION_TARGET_REQUIRED'));
+    await new Promise(resolve => setTimeout(resolve, 50)); assert.equal(received.length, 0);
+  } finally { receiver.close(); await f.dispose(); }
+});
+test('long protocol field patches preserve unloaded rows; target overrides and parameter validation remain in Core', async () => {
+  const f = await tcFixture();
+  try {
+    const data = JSON.parse(await readFile(f.protocolPath, 'utf8')); const definition = data.commands[0];
+    definition.parameters = Array.from({ length: 1500 }, (_, i) => ({ name: `Field${i}`, input_type: 'uint16', output_type: 'uint16', input_value: 0 }));
+    await writeFile(f.protocolPath, JSON.stringify(data));
+    const q = { protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO' };
+    const opened = await f.call('tc.protocol.open', q); const first = await f.call('tc.command.describe', { ...q, fieldLimit: 100 }); assert.equal((first.definition as any).parameters.length, 100); assert.equal(first.fieldCount, 1500);
+    await f.call('tc.protocol.update', { ...q, expectedVersion: opened.version, fieldEdits: [{ action: 'update', index: 1499, patch: { definition_default: 99, remark: '最后一项已保存' } }] });
+    const last = await f.call('tc.command.describe', { ...q, fieldOffset: 1499, fieldLimit: 1 }); assert.equal(last.fieldCount, 1500); assert.equal((last.definition as any).parameters[0].definition_default, 99);
+    const saved = JSON.parse(await readFile(f.protocolPath, 'utf8')); assert.equal(saved.commands[0].parameters.length, 1500);
+    const parameters = Object.fromEntries(Array.from({ length: 1499 }, (_, i) => [`Field${i}`, 0]));
+    await assert.rejects(f.call('tc.command.generate', { ...q, parameters }), hasCode('COMMAND_TOO_LONG'));
+    await assert.rejects(f.call('tc.command.preview', { ...q, parameters: { Field0: 'not a number' } }), (e: any) => !!e.code);
+    saved.commands[0].parameters = saved.commands[0].parameters.slice(0, 2); await writeFile(f.protocolPath, JSON.stringify(saved)); await f.call('tc.protocol.open', q);
+    const generated = await f.call('tc.command.generate', { ...q, parameters: { Field0: 1, Field1: 2 }, targetType: 'dynamics' }); assert.equal((generated.artifacts as any[])[0].target_type, 'dynamics');
+  } finally { await f.dispose(); }
+});
+test('real ELF symbol parsing and address/symbol memory generation return ordered physical packets without sending', async () => {
+  const f = await tcFixture();
+  try {
+    const format = { packet_id: '16 01', packet_control: 'C0 00' };
+    const commands = [
+      { command_id: 'MEM-WRITE', name: '内存修改', generator_type: 'memory_write', target_type: 'standard', format: { ...format, packet_type: '16' }, parameters: [] },
+      { command_id: 'MEM-DUMP', name: '内存下卸', generator_type: 'memory_dump', target_type: 'standard', format: { ...format, packet_type: '17' }, parameters: [] },
+    ];
+    await writeFile(f.protocolPath, JSON.stringify({ commands }));
+    const q = { protocolResourceId: f.protocolResourceId };
+    const written = await f.call('tc.memory.write.preview', { ...q, commandId: 'MEM-WRITE', addresses: [{ address: '0x20000000', dataType: 'uint32', value: 17 }] }); assert.equal(written.total, 1); assert.equal((written.previews as any[])[0].checksumValid, true);
+    const dumped = await f.call('tc.memory.dump.preview', { ...q, commandId: 'MEM-DUMP', addresses: [{ address: '0x20000000', length: 200000 }] }); assert.ok(Number(dumped.total) > 1); assert.deepEqual((dumped.previews as any[]).map(p => p.physicalIndex), [0, 1, 2, 3]); assert.equal(dumped.sent, false);
+    const generated = await f.call('tc.memory.dump.generate', { ...q, commandId: 'MEM-DUMP', addresses: [{ address: '0x20000000', length: 200000 }] }); assert.equal((generated.artifacts as any[]).length, 4); assert.equal(generated.sent, false);
+    const firmware = path.join(f.resources, 'fixture.elf'); await copyFile('native/vtsuite-runtime/tests/fixtures/firmware_fixture.elf', firmware); const firmwareResourceId = resourceId('source-dir', 'fixture.elf');
+    const selected = await f.call('tc.firmware.select', { firmwareResourceId }); assert.equal((selected.firmware as any).architecture, 'ARM');
+    const symbols = await f.call('tc.symbol.search', { firmwareResourceId, query: 'NavSensorCalib.theta0_sum[0]' }); assert.ok((symbols.symbols as any[]).length);
+    const symbol = (symbols.symbols as any[]).find(s => s.qualified_name === 'NavSensorCalib.theta0_sum[0]'); assert.ok(symbol);
+    const symbolic = await f.call('tc.memory.write.preview', { ...q, firmwareResourceId, commandId: 'MEM-WRITE', qualifiedName: symbol.qualified_name, value: 18 }); assert.equal(symbolic.total, 1);
+    await writeFile(firmware, Buffer.from('externally changed firmware')); await assert.rejects(f.call('tc.symbol.search', { firmwareResourceId, query: 'Nav' }), hasCode('FIRMWARE_CHANGED'));
+  } finally { await f.dispose(); }
+});
+test('metadata list succeeds with actual Windows payload-read denial while explicit verify fails', async () => {
+  const f = await tcFixture(); const file = path.join(f.resources, 'metadata-only.bin');
+  const user = execFileSync('whoami', [], { encoding: 'utf8', windowsHide: true }).trim(); let denied = false;
+  try {
+    await writeFile(file, Buffer.alloc(128 * 1024, 7)); const rid = resourceId('source-dir', 'metadata-only.bin');
+    await f.call('tc.bin.workset.openFile', { resourceId: rid });
+    execFileSync('icacls', [file, '/deny', `${user}:(RD)`], { windowsHide: true, stdio: 'pipe' }); denied = true;
+    const listed = await f.call('tc.bin.workset.refresh'); assert.equal((listed.items as any[]).length, 1); assert.equal((listed.items as any[])[0].file.size, 128 * 1024); assert.equal(listed.payloadsRead, 0);
+    await assert.rejects(f.call('tc.bin.verify', { resourceId: rid }), hasCode('RESOURCE_READ_FAILED'));
+  } finally {
+    if (denied) execFileSync('icacls', [file, '/remove:d', user], { windowsHide: true, stdio: 'pipe' });
+    await f.dispose();
+  }
+});
+test('VTCBIN01 import reviews copies, preserves the source and extracts separate native-managed physical BINs', async () => {
+  const f = await tcFixture();
+  try {
+    const q = { protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO' };
+    const one = await f.call('tc.command.preview', { ...q, parameters: { Mode: 0, Value: 1 } });
+    const two = await f.call('tc.command.preview', { ...q, parameters: { Mode: 1, Value: 2 } });
+    const count = Buffer.alloc(4); count.writeUInt32BE(2); const parts = [Buffer.from('VTCBIN01'), count];
+    for (const [name, preview] of [['first', one], ['second', two]] as const) { const id = Buffer.from(name), bytes = Buffer.from(String(preview.hex).replaceAll(' ', ''), 'hex'), idLength = Buffer.alloc(2), length = Buffer.alloc(4); idLength.writeUInt16BE(id.length); length.writeUInt32BE(bytes.length); parts.push(idLength, id, length, bytes); }
+    const bytes = Buffer.concat(parts), source = path.join(f.resources, 'container.bin'); await writeFile(source, bytes); const rid = resourceId('source-dir', 'container.bin');
+    const plan = await f.call('tc.bin.import', { resourceId: rid }); assert.equal(plan.status, 'IMPORT_REVIEW_REQUIRED'); assert.equal((plan.entries as any[]).length, 2);
+    await assert.rejects(access(path.join(String(plan.destinationRoot), (plan.entries as any[])[0].relativePath)));
+    await assert.rejects(f.call('tc.bin.import', { resourceId: rid, confirmCopy: true, expectedVersion: plan.sourceVersion }), hasCode('IMPORT_CONFIRMATION_REQUIRED'));
+    f.scope.actor.kind = 'ui'; const imported = await f.call('tc.bin.import', { resourceId: rid, confirmCopy: true, expectedVersion: plan.sourceVersion }); assert.equal(imported.status, 'OK');
+    for (const [index, entry] of (plan.entries as any[]).entries()) { const output = await readFile(path.join(String(plan.destinationRoot), entry.relativePath)); assert.equal(output.toString('hex'), String([one, two][index].hex).replaceAll(' ', '').toLowerCase()); }
+    assert.deepEqual(await readFile(source), bytes);
+    await assert.rejects(f.call('tc.send.prepare', { requestId: randomUUID(), resourceId: rid }), hasCode('BIN_CONTAINER_NOT_PHYSICAL'));
+  } finally { await f.dispose(); }
+});

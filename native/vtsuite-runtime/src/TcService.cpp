@@ -1,0 +1,142 @@
+#include "TcService.h"
+#include "RuntimeError.h"
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFileInfo>
+#include <QFile>
+#include <QJsonDocument>
+#include <QSaveFile>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QUrl>
+#include <QUdpSocket>
+namespace vtsuite {
+TcService::TcService(QString stateDirectory, EventStore& events, QString operatorSecret, bool allowReal, DatagramWriter writer)
+  : stateDirectory_(std::move(stateDirectory)), events_(events), operatorSecret_(std::move(operatorSecret)), allowReal_(allowReal), datagramWriter_(std::move(writer)) {
+  if (!datagramWriter_) datagramWriter_ = [](const QByteArray& bytes, const QString& host, quint16 port, QString* error) { QUdpSocket socket; const auto written = socket.writeDatagram(bytes, QHostAddress(host), port); if (written != bytes.size() && error) *error = socket.errorString(); return written; };
+  QSqlQuery q(events_.database());
+  require(q.exec("CREATE TABLE IF NOT EXISTS tc_state(modelId TEXT NOT NULL,key TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(modelId,key))"), "STATE_STORE_ERROR", q.lastError().text());
+}
+QJsonObject TcService::getState(const QString& modelId, const QString& key) const {
+  QSqlQuery q(events_.database()); q.prepare("SELECT body FROM tc_state WHERE modelId=? AND key=?"); q.addBindValue(modelId); q.addBindValue(key);
+  require(q.exec(), "STATE_STORE_ERROR", q.lastError().text()); return q.next() ? QJsonDocument::fromJson(q.value(0).toByteArray()).object() : QJsonObject{};
+}
+void TcService::putState(const QString& modelId, const QString& key, const QJsonObject& value) {
+  QSqlQuery q(events_.database()); q.prepare("INSERT INTO tc_state(modelId,key,body) VALUES(?,?,?) ON CONFLICT(modelId,key) DO UPDATE SET body=excluded.body"); q.addBindValue(modelId); q.addBindValue(key); q.addBindValue(QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact)));
+  require(q.exec(), "STATE_STORE_ERROR", q.lastError().text());
+}
+void TcService::event(const ResourceScope& scope, const QString& type, const QString& status, const QString& summary, QJsonObject details) {
+  QJsonObject e{{"modelId", scope.modelId}, {"source", scope.actor.value("kind").toString("api")}, {"type", type}, {"status", status}, {"summary", summary}, {"details", details}};
+  for (const auto& key : {"requestId", "runId", "stepId", "resourceRef", "target"}) if (details.contains(key)) e[key] = details[key];
+  if (status.contains("FAILED") || status.contains("DENIED")) e["severity"] = "warning";
+  events_.append(e);
+}
+TcModel& TcService::model(const ResourceScope& scope) {
+  auto& result = models_[scope.modelId];
+  if (!result) {
+    result = std::make_unique<TcModel>(); result->id = scope.modelId;
+    result->directory = QDir(stateDirectory_).filePath("models/" + QString::fromLatin1(QUrl::toPercentEncoding(scope.modelId)));
+    require(QDir().mkpath(result->directory), "STATE_DIRECTORY_ERROR", "无法创建型号运行状态目录。");
+    result->catalogPath = QDir(result->directory).filePath("generated-catalog.json");
+    result->catalog.configureBinaryResources(result->catalogPath, QDir(result->directory).filePath("generated"));
+    if (QFileInfo::exists(result->catalogPath)) { QString error; require(result->catalog.load(result->catalogPath, &error), "ARTIFACT_CATALOG_INVALID", error); }
+  }
+  return *result;
+}
+ProtocolDocument& TcService::document(TcModel& model, const ResourceScope& scope, const QString& resourceId, bool reload) {
+  require(!resourceId.isEmpty(), "PROTOCOL_REQUIRED", "请指定协议 resourceId，不能依赖界面选中项。");
+  const auto path = scope.resolve(resourceId); const auto version = fileVersion(path);
+  auto it = model.documents.find(resourceId);
+  if (it != model.documents.end() && !reload) {
+    require(it->second.version == version, "PROTOCOL_CHANGED", "协议已被外部软件修改，请重新打开；旧预览和授权已失效。"); return it->second;
+  }
+  ProtocolDocument doc; doc.resourceId = resourceId; doc.path = path; doc.version = version;
+  { QFile source(path); require(source.open(QIODevice::ReadOnly), "RESOURCE_READ_FAILED", source.errorString()); const auto prefix = source.peek(4096); doc.sourceFormat = prefix.contains("<BlockTemplateConfig") ? "BlockTemplateXML" : QFileInfo(path).suffix().compare("xml", Qt::CaseInsensitive) == 0 ? (prefix.contains("<VTCCommandCatalog") ? "CanonicalXML" : "ImportedXML") : "JSON"; }
+  vtc::ProtocolService parser(&model.catalog); QString error, code;
+  require(parser.parse({{"path", path}}, &doc.commands, &doc.warnings, &error), "PROTOCOL_PARSE_FAILED", error);
+  require(parser.validate(doc.commands, true, &code, &error), code.isEmpty() ? "PROTOCOL_INVALID" : code, error);
+  require(version == fileVersion(path), "PROTOCOL_CHANGED", "协议在读取期间发生变化，请重试打开。");
+  model.documents[resourceId] = std::move(doc); return model.documents[resourceId];
+}
+void TcService::activate(TcModel& m, const ProtocolDocument& doc) {
+  auto all = doc.commands; all.append(m.catalog.generatedArtifacts()); m.catalog.replace(all);
+}
+QJsonObject TcService::call(const QString& method, const QJsonObject& p) {
+  ResourceScope scope(p); auto& m = model(scope);
+  try {
+    if (method.startsWith("tc.protocol.")) return protocol(method, p, scope, m);
+    if (method.startsWith("tc.interface.")) return interfaces(method, p, scope, m);
+    if (method.startsWith("tc.send.") || method == "tc.command.send" || method == "tc.bin.send" || method == "tc.artifact.send" || method == "tc.command.status" || method == "tc.command.abort") return send(method, p, scope, m);
+    if (method.startsWith("tc.command.")) return command(method, p, scope, m);
+    if (method.startsWith("tc.bin.")) return bin(method, p, scope, m);
+    if (method.startsWith("tc.artifact.")) return artifact(method, p, scope, m);
+    if (method.startsWith("tc.firmware.") || method.startsWith("tc.symbol.") || method.startsWith("tc.memory.")) return memory(method, p, scope, m);
+    throw RuntimeError("METHOD_NOT_FOUND", "未知遥控 API。");
+  } catch (const RuntimeError& e) {
+    if (method.contains("generate") || method.contains("open") || method.contains("verify") || method.contains("send")) event(scope, method, e.code, e.message, {{"requestId", p.value("requestId")}});
+    throw;
+  }
+}
+QJsonObject TcService::protocol(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
+  const auto rid = p.value("protocolResourceId").toString(p.value("resourceId").toString());
+  if (method == "tc.protocol.list") {
+    const auto all = scope.enumerate({"xml", "json"}, p.value("sourceId").toString(), qint64(p.value("deadlineUtcMs").toDouble())); QJsonArray items; const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "协议列表分页参数无效。");
+    for (int i = offset; i < all.size() && items.size() < limit; ++i) { auto row = all[i].toObject(); if (m.documents.contains(row.value("resourceId").toString())) row["state"] = "PARSED"; items.append(row); }
+    return {{"status", "OK"}, {"protocols", items}, {"total", all.size()}, {"nextOffset", offset + limit < all.size() ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"directorySources", scope.sources}};
+  }
+  if (method == "tc.protocol.close") { m.documents.erase(rid); return {{"status", "OK"}}; }
+  if (method == "tc.protocol.create") {
+    const auto target = scope.destination(p.value("sourceId").toString(), p.value("relativePath").toString());
+    require(!QFileInfo::exists(target), "RESOURCE_EXISTS", "目标文件已存在，不会覆盖。");
+    vtc::ProtocolService parser(&m.catalog); QList<vtc::CommandDefinition> commands; QString error, code;
+    require(parser.parse(p, &commands, nullptr, &error), "PROTOCOL_INVALID", error); require(parser.validate(commands, true, &code, &error), code, error);
+    QByteArray content; require(parser.exportCatalog(commands, QFileInfo(target).suffix().toLower(), {}, &content, &error), "PROTOCOL_EXPORT_FAILED", error);
+    QSaveFile out(target); require(out.open(QIODevice::WriteOnly) && out.write(content) == content.size() && out.commit(), "PROTOCOL_SAVE_FAILED", out.errorString());
+    return {{"status", "OK"}, {"resourceId", ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString())}, {"version", fileVersion(target)}};
+  }
+  if (method == "tc.protocol.validate" && p.contains("commands")) {
+    vtc::ProtocolService parser(&m.catalog); QList<vtc::CommandDefinition> commands; QString error, code; require(parser.parse(p, &commands, nullptr, &error), "PROTOCOL_INVALID", error); require(parser.validate(commands, true, &code, &error), code, error); return {{"status", "OK"}, {"commandCount", commands.size()}};
+  }
+  auto& doc = document(m, scope, rid, method == "tc.protocol.open" || method == "tc.protocol.import"); activate(m, doc);
+  if (method == "tc.protocol.category.rename" || method == "tc.protocol.category.remove") {
+    const auto from = p.value("category").toString(); const auto to = method.endsWith("remove") ? QStringLiteral("未分类") : p.value("newCategory").toString().trimmed(); require(!from.isEmpty() && !to.isEmpty(), "INVALID_ARGUMENT", "分类名称不能为空。");
+    QJsonArray changed; int affected = 0; for (auto command : doc.commands) { if (command.category == from) { command.category = to; ++affected; } changed.append(vtc::CommandCatalog::toJson(command)); }
+    require(affected > 0, "CATEGORY_NOT_FOUND", "协议中没有此分类。"); auto update = p; update["commands"] = changed; return protocol("tc.protocol.update", update, scope, m);
+  }
+  if (method == "tc.protocol.open" || method == "tc.protocol.import") event(scope, "tc.protocol.loaded", "OK", "遥控协议已解析。", {{"resourceRef", rid}, {"version", doc.version}, {"commandCount", doc.commands.size()}, {"warnings", QJsonArray::fromStringList(doc.warnings)}});
+  if (method == "tc.protocol.update") {
+    require(p.value("expectedVersion").toString() == doc.version, "VERSION_CONFLICT", "协议版本已改变，不能覆盖外部修改。");
+    require((doc.sourceFormat != "BlockTemplateXML" && doc.sourceFormat != "ImportedXML") || p.value("confirmCanonicalConversion").toBool(), "FORMAT_CONVERSION_CONFIRMATION", "此 XML 导入格式无法原样写回。请导出新文件，或明确确认转换为标准协议 XML 后保存。");
+    auto changed = doc.commands;
+    if (p.contains("definition") || p.contains("fieldEdits") || p.contains("commandPatch")) {
+      const auto id = p.value("commandId").toString(); auto it = std::find_if(changed.begin(), changed.end(), [&](const auto& c) { return c.commandId == id; }); require(it != changed.end(), "COMMAND_NOT_FOUND", "找不到待编辑指令。");
+      auto definition = p.contains("definition") ? p.value("definition").toObject() : vtc::CommandCatalog::toJson(*it);
+      const auto patch = p.value("commandPatch").toObject(); require(!patch.contains("parameters"), "INVALID_ARGUMENT", "参数表请使用 fieldEdits，以免覆盖未加载字段。"); for (auto i = patch.begin(); i != patch.end(); ++i) definition[i.key()] = i.value();
+      auto fields = definition.value("parameters").toArray();
+      for (const auto& edit : p.value("fieldEdits").toArray()) {
+        const auto e = edit.toObject(); const auto action = e.value("action").toString("update"); const int index = e.value("index").toInt(-1);
+        require(index >= 0 && index <= fields.size(), "FIELD_NOT_FOUND", "编辑字段索引越界。");
+        if (action == "insert") fields.insert(index, e.value("field"));
+        else { require(index < fields.size(), "FIELD_NOT_FOUND", "编辑字段不存在。"); if (action == "remove") fields.removeAt(index); else { require(action == "update", "INVALID_ARGUMENT", "字段操作无效。"); auto field = fields[index].toObject(); const auto patch = e.value("patch").toObject(); for (auto i = patch.begin(); i != patch.end(); ++i) field[i.key()] = i.value(); fields[index] = field; } }
+      }
+      definition["parameters"] = fields; vtc::CommandDefinition command; QString error; require(vtc::CommandCatalog::fromJson(definition, &command, &error), "PROTOCOL_INVALID", error); *it = command;
+    }
+    else if (p.contains("commands")) { vtc::ProtocolService parser; QString error; changed.clear(); require(parser.parse(p, &changed, nullptr, &error), "PROTOCOL_INVALID", error); }
+    else throw RuntimeError("INVALID_ARGUMENT", "更新需要 definition 或 commands。");
+    vtc::ProtocolService parser(&m.catalog); QString error, code; require(parser.validate(changed, true, &code, &error), code, error);
+    QByteArray content; require(parser.exportCatalog(changed, QFileInfo(doc.path).suffix().toLower(), {}, &content, &error), "PROTOCOL_EXPORT_FAILED", error);
+    require(fileVersion(scope.resolve(rid)) == doc.version, "VERSION_CONFLICT", "协议已发生外部修改。");
+    QSaveFile out(doc.path); require(out.open(QIODevice::WriteOnly) && out.write(content) == content.size() && out.commit(), "PROTOCOL_SAVE_FAILED", out.errorString());
+    doc.commands = changed; doc.version = fileVersion(doc.path); doc.sourceFormat = QFileInfo(doc.path).suffix().compare("xml", Qt::CaseInsensitive) == 0 ? "CanonicalXML" : "JSON"; activate(m, doc);
+    event(scope, "tc.protocol.saved", "OK", "协议修改已保存。", {{"resourceRef", rid}, {"version", doc.version}});
+  }
+  if (method == "tc.protocol.export") {
+    const auto target = scope.destination(p.value("sourceId").toString(), p.value("relativePath").toString()); require(!QFileInfo::exists(target), "RESOURCE_EXISTS", "导出目标已存在，不会覆盖。");
+    vtc::ProtocolService parser(&m.catalog); QString error; require(parser.exportCatalog(doc.commands, p.value("format").toString("json"), target, nullptr, &error), "PROTOCOL_EXPORT_FAILED", error);
+    return {{"status", "OK"}, {"resourceId", ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString())}, {"file", fileMetadata(target)}};
+  }
+  if (method != "tc.protocol.open" && method != "tc.protocol.import" && method != "tc.protocol.describe" && method != "tc.protocol.validate" && method != "tc.protocol.update" && method != "tc.protocol.category.list") throw RuntimeError("METHOD_NOT_FOUND", "未知协议 API。");
+  QJsonArray categories; QStringList seen; for (const auto& c : doc.commands) if (!seen.contains(c.category)) { seen << c.category; categories.append(c.category); }
+  return {{"status", "OK"}, {"resourceId", rid}, {"version", doc.version}, {"commandCount", doc.commands.size()}, {"categories", categories}, {"warnings", QJsonArray::fromStringList(doc.warnings)}, {"sourceFormat", doc.sourceFormat}, {"saveConvertsFormat", doc.sourceFormat == "BlockTemplateXML" || doc.sourceFormat == "ImportedXML"}, {"state", "PARSED"}, {"file", fileMetadata(doc.path)}};
+}
+}

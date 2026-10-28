@@ -108,6 +108,9 @@ public:
     void adoptFirmware(const FirmwareIdentity &firmware,
                        const QList<SymbolDescriptor> &symbols,
                        int cacheHits = 0, int parseCount = 0);
+    // Explicit address mode has no firmware identity or symbols. It reuses
+    // the same physical-command splitter after scalar bytes are validated.
+    void adoptAddressOperations(QList<MemoryOperation> operations, QString byteOrder);
     bool hasFirmware() const { return firmware_.sha256.size() == 64; }
     const FirmwareIdentity &firmware() const { return firmware_; }
     const QList<SymbolDescriptor> &symbols() const { return symbols_; }
@@ -171,6 +174,7 @@ signals:
     void statusMessage(const QString &message);
 
 private:
+    bool explicitAddressMode_{false};
     FirmwareIdentity firmware_;
     QList<SymbolDescriptor> symbols_;
     QList<MemoryOperation> operations_;

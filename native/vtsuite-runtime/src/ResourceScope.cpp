@@ -1,0 +1,92 @@
+#include "ResourceScope.h"
+#include "RuntimeError.h"
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+namespace vtsuite {
+static void relativeCheck(const QString& relative) {
+  require(!QDir::isAbsolutePath(relative) && !relative.contains('\\') && !relative.contains(':') && !relative.contains(QChar(0)), "OUTSIDE_REGISTERED_SCOPE", "资源相对路径无效。");
+  if (!relative.isEmpty()) for (const auto& part : relative.split('/')) require(!part.isEmpty() && part != "." && part != "..", "OUTSIDE_REGISTERED_SCOPE", "资源相对路径越界。");
+}
+static QString checkedRoot(const QJsonObject& source) {
+  const QFileInfo info(source.value("absolutePath").toString());
+  require(info.isAbsolute() && info.exists(), "SOURCE_MISSING", "登记来源不可访问。");
+  require(!info.isSymLink() && !info.isJunction(), "OUTSIDE_REGISTERED_SCOPE", "登记来源不能是符号链接或 Junction。");
+  require(source.value("type") == (info.isDir() ? "directory" : "file"), "SOURCE_TYPE_CHANGED", "登记来源类型已改变。");
+  return info.canonicalFilePath();
+}
+ResourceScope::ResourceScope(const QJsonObject& p) {
+  const auto scope = p.value("scope").toObject(); modelId = scope.value("modelId").toString(); rootPath = scope.value("rootPath").toString(); sources = scope.value("sources").toArray(); actor = scope.value("actor").toObject();
+  require(!modelId.isEmpty() && p.value("modelId").toString() == modelId, "MODEL_SCOPE_DENIED", "请求未关联当前真实型号。");
+  for (const auto& s : sources) require(s.toObject().value("modelId") == modelId, "MODEL_SCOPE_DENIED", "来源快照包含其他型号。");
+}
+QJsonObject ResourceScope::source(const QString& sourceId) const {
+  for (const auto& value : sources) if (value.toObject().value("id") == sourceId) return value.toObject();
+  throw RuntimeError("MODEL_SCOPE_DENIED", "资源来源不属于当前型号。");
+}
+QJsonArray ResourceScope::enumerate(const QStringList& extensions, const QString& selectedSource, qint64 deadline, const QString& relativeDirectory) const {
+  QJsonArray result; int visited = 0;
+  for (const auto& value : sources) {
+    const auto s = value.toObject(); const auto sid = s.value("id").toString(); if (!selectedSource.isEmpty() && sid != selectedSource) continue;
+    QString root; try { root = checkedRoot(s); } catch (const RuntimeError&) { continue; }
+    QList<QPair<QString, int>> directories;
+    auto append = [&](const QString& file, const QString& relative) { if (!extensions.contains(QFileInfo(file).suffix().toLower())) return; auto metadata = fileMetadata(file); metadata["resourceId"] = id(sid, relative); metadata["sourceId"] = sid; metadata["state"] = "REGISTERED"; result.append(metadata); };
+    if (s.value("type") == "file") { append(root, {}); continue; }
+    const auto scanRoot = relativeDirectory.isEmpty() ? root : resolve(id(sid, relativeDirectory), true); require(QFileInfo(scanRoot).isDir(), "DIRECTORY_REQUIRED", "需要已登记文件夹。"); directories.append({scanRoot, 0});
+    while (!directories.isEmpty()) {
+      const auto [directory, depth] = directories.takeLast(); require(depth <= 12, "RESOURCE_DEPTH_LIMIT", "资源目录深度超过 12 层，请选择具体子目录。");
+      QDirIterator entries(directory, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDirIterator::NoIteratorFlags);
+      while (entries.hasNext()) { entries.next(); const auto f = entries.fileInfo();
+        require(++visited <= 10000, "RESOURCE_LIST_LIMIT", "资源超过 10000 项，请指定来源或子目录。"); require(!deadline || QDateTime::currentMSecsSinceEpoch() < deadline, "REQUEST_TIMEOUT", "资源元数据查询超时。");
+        if (f.isSymLink() || f.isJunction()) continue;
+        if (f.isDir()) directories.append({f.absoluteFilePath(), depth + 1}); else append(f.absoluteFilePath(), QDir(root).relativeFilePath(f.absoluteFilePath()));
+      }
+    }
+  }
+  return result;
+}
+QPair<QString, QString> ResourceScope::decode(const QString& resourceId) {
+  require(resourceId.startsWith("vts1.") && resourceId.size() <= 48000, "INVALID_RESOURCE_ID", "需要综合库 resourceId。");
+  const auto parts = QJsonDocument::fromJson(QByteArray::fromBase64(resourceId.mid(5).toLatin1(), QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors)).array();
+  require(parts.size() == 2 && parts[0].isString() && !parts[0].toString().isEmpty() && parts[1].isString(), "INVALID_RESOURCE_ID", "资源标识格式错误。");
+  relativeCheck(parts[1].toString()); return {parts[0].toString(), parts[1].toString()};
+}
+QString ResourceScope::id(const QString& sourceId, const QString& relativePath) {
+  return "vts1." + QString::fromLatin1(QJsonDocument(QJsonArray{sourceId, relativePath}).toJson(QJsonDocument::Compact).toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+}
+QString ResourceScope::resolve(const QString& resourceId, bool allowDirectory) const {
+  const auto [sid, relative] = decode(resourceId); const auto s = source(sid); const auto root = checkedRoot(s);
+  require(s.value("type") == "directory" || relative.isEmpty(), "OUTSIDE_REGISTERED_SCOPE", "文件来源不能附加相对路径。");
+  QString cursor = root;
+  if (!relative.isEmpty()) for (const auto& part : relative.split('/')) { cursor = QDir(cursor).filePath(part); QFileInfo info(cursor); require(!info.isSymLink() && !info.isJunction(), "OUTSIDE_REGISTERED_SCOPE", "不允许通过符号链接或 Junction 访问资源。"); }
+  QFileInfo info(cursor); require(info.exists() && (info.isFile() || allowDirectory && info.isDir()), "RESOURCE_NOT_FOUND", "资源不存在或不是允许的文件类型。");
+  const auto actual = info.canonicalFilePath();
+  if (s.value("type") == "directory") { const auto rel = QDir(root).relativeFilePath(actual); require(rel != ".." && !rel.startsWith("../") && !QDir::isAbsolutePath(rel), "OUTSIDE_REGISTERED_SCOPE", "真实文件超出登记目录。"); }
+  return actual;
+}
+QString ResourceScope::destination(const QString& sid, const QString& relative) const {
+  relativeCheck(relative); require(!relative.isEmpty(), "INVALID_ARGUMENT", "需要目标相对文件名。");
+  const auto s = source(sid); require(s.value("type") == "directory", "INVALID_ARGUMENT", "目标必须是已登记目录。");
+  const auto parentRelative = QFileInfo(relative).path();
+  const auto parent = resolve(id(sid, parentRelative == "." ? "" : parentRelative), true);
+  require(QFileInfo(parent).isDir(), "INVALID_ARGUMENT", "目标父目录不是文件夹。");
+  return QDir(parent).filePath(QFileInfo(relative).fileName());
+}
+QByteArray readBounded(const QString& path, qint64 maximum) {
+  QFile file(path); require(file.open(QIODevice::ReadOnly), "RESOURCE_READ_FAILED", file.errorString());
+  require(file.size() <= maximum, "RESOURCE_TOO_LARGE", "文件超出此操作的大小限制，请按范围读取。");
+  const auto bytes = file.read(maximum + 1); require(bytes.size() <= maximum && file.error() == QFileDevice::NoError, "RESOURCE_READ_FAILED", "文件读取失败或读取过程中变大。"); return bytes;
+}
+QString fileVersion(const QString& path, qint64 maximum) {
+  QFile file(path); require(file.open(QIODevice::ReadOnly), "RESOURCE_READ_FAILED", file.errorString());
+  require(file.size() <= maximum, "RESOURCE_TOO_LARGE", "文件超过当前操作大小限制。");
+  QCryptographicHash hash(QCryptographicHash::Sha256); qint64 count = 0;
+  while (!file.atEnd()) { const auto chunk = file.read(1024 * 1024); require(file.error() == QFileDevice::NoError, "RESOURCE_READ_FAILED", file.errorString()); count += chunk.size(); require(count <= maximum, "RESOURCE_TOO_LARGE", "文件读取过程中超过大小限制。"); hash.addData(chunk); }
+  return QString::fromLatin1(hash.result().toHex());
+}
+QJsonObject fileMetadata(const QString& path) { QFileInfo f(path); return {{"name", f.fileName()}, {"path", f.absoluteFilePath()}, {"size", double(f.size())}, {"modifiedAt", f.lastModified().toUTC().toString(Qt::ISODateWithMs)}, {"exists", f.exists()}, {"integrityState", "NOT_VERIFIED"}}; }
+}

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createConnection, type Socket } from 'node:net';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,7 @@ export class RuntimeFailure extends Error {
   constructor(readonly code: string, message: string, readonly detail?: unknown) { super(message); }
 }
 interface Pending { resolve(value: Record<string, unknown>): void; reject(error: Error): void; dispose(): void }
-export interface RuntimeOptions { executable: string; stateDirectory: string; tcEnabled?: boolean; timeoutMs?: number }
+export interface RuntimeOptions { executable: string; stateDirectory: string; tcEnabled?: boolean; allowReal?: boolean; timeoutMs?: number }
 export class RuntimeManager {
   private child?: ChildProcessWithoutNullStreams;
   private socket?: Socket;
@@ -19,6 +19,7 @@ export class RuntimeManager {
   private state: 'STOPPED' | 'STARTING' | 'READY' | 'STOPPING' | 'FAILED' = 'STOPPED';
   private error?: string;
   private profileId = '';
+  private operatorSecret = '';
   constructor(readonly options: RuntimeOptions) {}
   status() { return { state: this.state, error: this.error, pid: this.child?.pid, consumers: [...this.consumers].map(([id, capabilities]) => ({ id, capabilities: [...capabilities] })) }; }
   async acquire(id: string, capabilities: string[], signal?: AbortSignal) {
@@ -52,6 +53,7 @@ export class RuntimeManager {
       this.profileId = (JSON.parse(await readFile(identity, 'utf8')) as { profileId: string }).profileId;
       const socketName = 'vtsuite-' + this.profileId + '-' + randomUUID();
       const token = randomBytes(32).toString('hex');
+      this.operatorSecret = randomBytes(32).toString('hex');
       const child = spawn(this.options.executable, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], cwd: path.dirname(this.options.executable), env: { ...process.env, PATH: process.platform === 'win32' ? `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}` : process.env.PATH, QT_PLUGIN_PATH: path.join(path.dirname(this.options.executable), 'plugins'), QT_QPA_PLATFORM_PLUGIN_PATH: undefined } });
       this.child = child;
       const ready = new Promise<void>((resolve, reject) => {
@@ -71,7 +73,7 @@ export class RuntimeManager {
         });
         child.stdout.once('end', () => { if (!stdout.includes('"state":"READY"')) finish(new RuntimeFailure('RUNTIME_START_FAILED', stderr || 'Runtime 没有就绪。')); });
         signal?.addEventListener('abort', abort, { once: true });
-        child.stdin.end(JSON.stringify({ socketName, token, stateDirectory: this.options.stateDirectory, profileId: this.profileId, parentPid: process.pid, tcEnabled: this.options.tcEnabled !== false }) + '\n');
+        child.stdin.end(JSON.stringify({ socketName, token, operatorSecret: this.operatorSecret, stateDirectory: this.options.stateDirectory, profileId: this.profileId, parentPid: process.pid, tcEnabled: this.options.tcEnabled !== false, allowReal: this.options.allowReal === true }) + '\n');
       });
       await ready;
       await new Promise<void>((resolve, reject) => {
@@ -115,6 +117,13 @@ export class RuntimeManager {
     });
   }
   private failPending(error: Error) { for (const p of this.pending.values()) { p.dispose(); p.reject(error); } this.pending.clear(); }
+  /** Only the trusted operator Remote calls this after a review dialog action.
+   * Agent tools use call() and cannot turn an approved boolean into this proof. */
+  confirmOperatorAction(method: 'tc.send.confirm' | 'tc.interface.update', args: Record<string, unknown>, signal?: AbortSignal) {
+    if (typeof args.bindingMessage !== 'string' || !args.bindingMessage) throw new RuntimeFailure('BINDING_REQUIRED', '需要 Runtime 产生的不可变审核绑定。');
+    const operatorProof = createHmac('sha256', this.operatorSecret).update(args.bindingMessage).digest('hex');
+    return this.call(method, { ...args, operatorProof }, signal);
+  }
   async stop() {
     if (this.stopping) return this.stopping;
     this.stopping = this.shutdown().finally(() => { this.stopping = undefined; }); return this.stopping;

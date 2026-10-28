@@ -1,0 +1,59 @@
+#pragma once
+#include "EventStore.h"
+#include "ResourceScope.h"
+#include "core/ArtifactService.h"
+#include "core/CommandDecoder.h"
+#include "core/ProtocolService.h"
+#include "memory/MemorySymbols.h"
+#include <map>
+#include <memory>
+#include <functional>
+namespace vtsuite {
+struct ProtocolDocument {
+  QString resourceId;
+  QString path;
+  QString version;
+  QString sourceFormat;
+  QStringList warnings;
+  QList<vtc::CommandDefinition> commands;
+};
+struct TcModel {
+  QString id;
+  QString directory;
+  QString catalogPath;
+  vtc::CommandCatalog catalog;
+  vtc::MemorySymbolService memory;
+  QString firmwareResourceId;
+  QString firmwareVersion;
+  std::map<QString, ProtocolDocument> documents;
+};
+class TcService final {
+public:
+  using DatagramWriter = std::function<qint64(const QByteArray&, const QString&, quint16, QString*)>;
+  TcService(QString stateDirectory, EventStore& events, QString operatorSecret, bool allowReal = false, DatagramWriter writer = {});
+  QJsonObject call(const QString& method, const QJsonObject& parameters);
+private:
+  TcModel& model(const ResourceScope& scope);
+  ProtocolDocument& document(TcModel& model, const ResourceScope& scope, const QString& resourceId, bool reload = false);
+  void activate(TcModel& model, const ProtocolDocument& document);
+  QJsonObject protocol(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
+  QJsonObject command(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
+  QJsonObject bin(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
+  QJsonObject artifact(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
+  QJsonObject memory(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
+  QJsonObject interfaces(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
+  QJsonObject send(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
+  vtc::PreviewResult preview(TcModel& model, const ResourceScope& scope, const QJsonObject& p);
+  QJsonObject previewJson(const vtc::PreviewResult& result, const ProtocolDocument& document, int offset = 0, int length = 4096) const;
+  QJsonArray generate(TcModel& model, const QList<vtc::GeneratedMemoryCommand>& commands, const ProtocolDocument& doc, const ResourceScope& scope, const QString& sourceType, const QString& targetType = {});
+  QJsonObject getState(const QString& modelId, const QString& key) const;
+  void putState(const QString& modelId, const QString& key, const QJsonObject& value);
+  void event(const ResourceScope& scope, const QString& type, const QString& status, const QString& summary, QJsonObject details = {});
+  QString stateDirectory_;
+  EventStore& events_;
+  QString operatorSecret_;
+  bool allowReal_;
+  DatagramWriter datagramWriter_;
+  std::map<QString, std::unique_ptr<TcModel>> models_;
+};
+}

@@ -590,6 +590,10 @@ QJsonObject fieldJson(const FieldDefinition &field) {
     if (field.hasMin) out["min"] = field.minimum;
     if (field.hasMax) out["max"] = field.maximum;
     if (!field.metadata.isEmpty()) out[QStringLiteral("metadata")] = field.metadata;
+    // Explicit protocol defaults are distinct from the last command instance's
+    // input_value, which must still never leak back into a definition.
+    if (field.metadata.contains(QStringLiteral("definition_default")))
+        out[QStringLiteral("definition_default")] = field.metadata.value(QStringLiteral("definition_default"));
     if (inputType == QStringLiteral("校验和") || !field.checksum.algorithm.trimmed().isEmpty()
         || !field.checksum.startField.trimmed().isEmpty() || !field.checksum.endField.trimmed().isEmpty()) {
         out[QStringLiteral("checksum")] = QJsonObject{
@@ -637,6 +641,10 @@ FieldDefinition fieldFromJson(const QJsonObject &json) {
     field.maximum = json.value("max").toDouble();
     field.enumValues = json.value("enum").toObject();
     field.metadata = json.value(QStringLiteral("metadata")).toObject();
+    if (json.contains(QStringLiteral("definition_default"))) {
+        if (json.value(QStringLiteral("definition_default")).isNull()) field.metadata.remove(QStringLiteral("definition_default"));
+        else field.metadata[QStringLiteral("definition_default")] = json.value(QStringLiteral("definition_default"));
+    }
     const auto checksum = json.value(QStringLiteral("checksum")).toObject();
     field.checksum.algorithm = checksum.value(QStringLiteral("algorithm")).toString().trimmed().toLower();
     field.checksum.startField = checksum.value(QStringLiteral("start_field")).toString().trimmed();
@@ -740,6 +748,10 @@ FieldDefinition fieldFromJson(const QJsonObject &json) {
     if (field.inputType == QStringLiteral("自动长度")) {
         field.inputValue = QJsonValue(QJsonValue::Undefined); field.defaultValue = QJsonValue(QJsonValue::Undefined);
         field.outputValue = QJsonValue(QJsonValue::Undefined); field.inputMode = QStringLiteral("parameter");
+    }
+    if (field.metadata.contains(QStringLiteral("definition_default")) && field.inputType != QStringLiteral("自动长度") && field.inputType != QStringLiteral("校验和") && field.inputMode != QStringLiteral("fixed")) {
+        field.defaultValue = field.metadata.value(QStringLiteral("definition_default"));
+        field.inputValue = field.defaultValue;
     }
     return field;
 }
@@ -1476,6 +1488,10 @@ bool CommandCatalog::fromJson(const QJsonObject &json, CommandDefinition *comman
         }
         if (!std::isfinite(field.scale) || !std::isfinite(field.offset)) { if (error) *error = QString("%1: scale/offset 非法").arg(field.name); return false; }
         if (field.hasMin && field.hasMax && field.minimum > field.maximum) { if (error) *error = QString("%1: min 大于 max").arg(field.name); return false; }
+        if (field.metadata.contains(QStringLiteral("definition_default")) && field.inputType != QStringLiteral("自动长度") && field.inputType != QStringLiteral("校验和")) {
+            QByteArray checked;
+            if (!CommandEncoder::encodeField(field, field.defaultValue, &checked, error)) return false;
+        }
         out.fields.append(field);
     }
     if (!migrateLegacyAuxChecksum(&out, error)) return false;

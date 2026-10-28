@@ -1,0 +1,126 @@
+#include "TcService.h"
+#include "RuntimeError.h"
+#include "core/BinSettingsStore.h"
+#include "core/CommandSetService.h"
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+namespace vtsuite {
+QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
+  auto state = getState(m.id, "bin-workset"); auto items = state.value("items").toArray();
+  const auto rid = p.value("resourceId").toString();
+  if (method == "tc.bin.list") {
+    const auto all = scope.enumerate({"bin"}, p.value("sourceId").toString(), qint64(p.value("deadlineUtcMs").toDouble())); const auto query = p.value("query").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。"); QJsonArray result; int total = 0;
+    for (const auto& value : all) { auto row = value.toObject(); if (!query.isEmpty() && !row.value("name").toString().contains(query, Qt::CaseInsensitive)) continue; if (items.contains(row.value("resourceId"))) row["state"] = "OPENED"; if (total++ >= offset && result.size() < limit) result.append(row); }
+    return {{"status", "OK"}, {"items", result}, {"total", total}, {"payloadsRead", 0}, {"nextOffset", offset + limit < total ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}};
+  }
+  if (method == "tc.bin.import") {
+    const auto file = scope.resolve(rid); const auto sourceVersion = fileVersion(file, 64 * 1024 * 1024); vtc::CommandSetService service; service.configure(&m.catalog, m.catalogPath, m.catalog.binaryContext().binRoot(), m.directory); auto prepared = service.prepareImport(file); require(prepared.failed == 0 && !prepared.entries.isEmpty(), "BIN_IMPORT_FAILED", prepared.errors.join('\n'));
+    QJsonArray entries; for (const auto& entry : prepared.entries) entries.append(QJsonObject{{"name", entry.command.name}, {"relativePath", entry.command.resourcePath}, {"targetType", entry.command.targetType}, {"size", double(entry.command.resourceSize)}});
+    if (!p.value("confirmCopy").toBool()) return {{"status", "IMPORT_REVIEW_REQUIRED"}, {"sourceVersion", sourceVersion}, {"destinationRoot", m.catalog.binaryContext().binRoot()}, {"entries", entries}, {"copiesFiles", true}};
+    require(scope.actor.value("kind") == "ui" && p.value("expectedVersion").toString() == sourceVersion, "IMPORT_CONFIRMATION_REQUIRED", "复制导入需要用户在界面确认目标目录和当前源文件版本。");
+    QJsonObject result; QString error, code; require(service.commitImport(&prepared, false, &result, &code, &error), code.isEmpty() ? "BIN_IMPORT_FAILED" : code, error);
+    event(scope, "tc.bin.imported", "OK", "已按确认计划导入独立物理 BIN，原文件保留。", {{"resourceRef", rid}, {"count", prepared.entries.size()}}); return {{"status", "OK"}, {"result", result}, {"entries", entries}};
+  }
+  if (method == "tc.bin.workset.openFile") {
+    const auto file = scope.resolve(rid); require(QFileInfo(file).suffix().compare("bin", Qt::CaseInsensitive) == 0, "BIN_EXTENSION_REQUIRED", "需要 BIN 文件。");
+    if (!items.contains(rid)) items.append(rid); state["items"] = items; putState(m.id, "bin-workset", state);
+    event(scope, "tc.bin.opened", "OPENED", "BIN 已加入工作集，尚未读取报文字节。", {{"resourceRef", rid}});
+    return {{"status", "OK"}, {"resourceId", rid}, {"state", "OPENED"}, {"file", fileMetadata(file)}};
+  }
+  if (method == "tc.bin.workset.openDirectory") {
+    const auto directory = scope.resolve(rid, true); require(QFileInfo(directory).isDir(), "DIRECTORY_REQUIRED", "需要目录来源。"); const auto [sid, relative] = ResourceScope::decode(rid);
+    const auto files = scope.enumerate({"bin"}, sid, qint64(p.value("deadlineUtcMs").toDouble()), relative); int count = 0;
+    for (const auto& file : files) { const auto id = file.toObject().value("resourceId"); if (!items.contains(id)) items.append(id); ++count; }
+    state["items"] = items; putState(m.id, "bin-workset", state); event(scope, "tc.bin.directoryOpened", "OPENED", "目录已建立轻量 BIN 工作集。", {{"count", count}, {"resourceRef", rid}});
+    return {{"status", "OK"}, {"openedCount", count}, {"payloadsRead", 0}};
+  }
+  if (method == "tc.bin.workset.remove" || method == "tc.bin.workset.clear") {
+    QJsonArray retained;
+    if (method.endsWith("remove")) { scope.resolve(rid); for (const auto& id : items) if (id != rid) retained.append(id); }
+    state["items"] = retained; putState(m.id, "bin-workset", state); return {{"status", "OK"}, {"sourceFilesDeleted", false}};
+  }
+  if (method == "tc.bin.workset.list" || method == "tc.bin.workset.refresh") {
+    const auto query = p.value("query").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。");
+    QJsonArray result; int total = 0;
+    for (const auto& value : items) {
+      QJsonObject row{{"resourceId", value}, {"state", "OPENED"}};
+      try { const auto file = scope.resolve(value.toString()); if (!query.isEmpty() && !file.contains(query, Qt::CaseInsensitive)) continue; row["file"] = fileMetadata(file); row["metadata"] = getState(m.id, "bin-meta:" + value.toString()); }
+      catch (const RuntimeError& e) { row["status"] = e.code; row["message"] = e.message; }
+      if (total++ >= offset && result.size() < limit) result.append(row);
+    }
+    return {{"status", "OK"}, {"items", result}, {"total", total}, {"payloadsRead", 0}, {"nextOffset", offset + limit < total ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}};
+  }
+  const auto file = scope.resolve(rid); auto meta = getState(m.id, "bin-meta:" + rid);
+  QString managedArtifactId;
+  for (const auto& artifact : m.catalog.generatedArtifacts()) {
+    QString error; const auto managed = m.catalog.binaryContext().resolveReadPath(artifact.resourcePath, artifact.metadata, &error);
+    if (!managed.isEmpty() && QFileInfo(managed).canonicalFilePath().compare(file, Qt::CaseInsensitive) == 0) { managedArtifactId = artifact.commandId; if (!meta.contains("targetType")) meta["targetType"] = artifact.targetType; if (!meta.contains("payloadSemantics")) meta["payloadSemantics"] = vtc::effectiveBinaryPayloadSemantics(artifact); break; }
+  }
+  if (!meta.contains("targetType")) meta["targetType"] = vtc::defaultBinTargetType(QFileInfo(file).fileName());
+  if (!meta.contains("payloadSemantics")) meta["payloadSemantics"] = "command_payload";
+  if (method == "tc.bin.metadata.update") {
+    const auto patch = p.value("metadata").toObject();
+    if (patch.contains("targetType")) { const auto target = patch.value("targetType").toString(); require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "目标必须是 standard 或 dynamics。"); meta["targetType"] = target; }
+    if (patch.contains("payloadSemantics")) { const auto semantics = patch.value("payloadSemantics").toString(); require(semantics == "command_payload" || semantics == "full_datagram" || semantics == "unknown", "INVALID_PAYLOAD_SEMANTICS", "BIN 内容语义无效。"); meta["payloadSemantics"] = semantics; }
+    putState(m.id, "bin-meta:" + rid, meta);
+    if (!managedArtifactId.isEmpty()) { auto artifact = *m.catalog.findBinaryByResourceId(managedArtifactId); artifact.targetType = meta.value("targetType").toString(); artifact.metadata["binary_payload_semantics"] = meta.value("payloadSemantics"); m.catalog.upsert(artifact); QString error; require(m.catalog.saveMetadata(m.catalogPath, &error), "ARTIFACT_METADATA_SAVE_FAILED", error); }
+  }
+  if (method == "tc.bin.verify") {
+    const auto hash = fileVersion(file, 512LL * 1024 * 1024); const auto expected = p.value("expectedVersion").toString(); require(expected.isEmpty() || expected == hash, "RESOURCE_CHANGED", "BIN 字节已变化，旧预览或授权不可继续使用。");
+    meta["lastVerifiedHash"] = hash; meta["lastVerifiedAt"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs); putState(m.id, "bin-meta:" + rid, meta);
+    event(scope, "tc.bin.verified", "OK", "BIN 实际字节已读取并校验内容身份。", {{"resourceRef", rid}, {"payloadHash", hash}});
+    return {{"status", "OK"}, {"resourceId", rid}, {"payloadHash", hash}, {"file", fileMetadata(file)}, {"checksumStatus", "UNKNOWN_UNTIL_PROTOCOL_DECODE"}, {"metadata", meta}};
+  }
+  if (method == "tc.bin.read") {
+    const auto expected = p.value("expectedVersion").toString(); if (!expected.isEmpty()) require(fileVersion(file, 512LL * 1024 * 1024) == expected, "RESOURCE_CHANGED", "BIN 已变化。");
+    const auto offset = qint64(p.value("offset").toDouble()); const int length = p.value("length").toInt(4096); require(offset >= 0 && length > 0 && length <= 16384, "INVALID_RANGE", "BIN 按范围读取长度必须为 1–16384。");
+    QFile input(file); require(input.open(QIODevice::ReadOnly) && offset <= input.size() && input.seek(offset), "RESOURCE_READ_FAILED", "无法读取 BIN 指定范围。"); const auto data = input.read(length); require(input.error() == QFileDevice::NoError, "RESOURCE_READ_FAILED", input.errorString());
+    return {{"status", "OK"}, {"resourceId", rid}, {"hex", vtc::CommandEncoder::hex(data)}, {"offset", double(offset)}, {"length", data.size()}, {"totalBytes", double(input.size())}, {"file", fileMetadata(file)}, {"nextOffset", offset + data.size() < input.size() ? QJsonValue(double(offset + data.size())) : QJsonValue(QJsonValue::Null)}};
+  }
+  if (method == "tc.bin.decode") {
+    auto& doc = document(m, scope, p.value("protocolResourceId").toString()); const auto bytes = readBounded(file, 1024 * 1024);
+    if (bytes.startsWith("VTCBIN01")) {
+      vtc::CommandSetService sets; sets.configure(&m.catalog, m.catalogPath, m.catalog.binaryContext().binRoot(), m.directory); const auto parsed = sets.prepareImport(file); require(parsed.failed == 0 && !parsed.entries.isEmpty(), "BIN_PARSE_FAILED", parsed.errors.join('\n')); QJsonArray records;
+      require(parsed.entries.size() <= 100, "BIN_RECORD_LIMIT", "BIN 包含超过 100 条记录，请先拆分工作集。");
+      for (const auto& entry : parsed.entries) records.append(QJsonObject{{"name", entry.command.name}, {"decoded", vtc::CommandDecoder().decode(entry.command.binaryData, doc.commands).toJson()}});
+      return {{"status", "OK"}, {"resourceId", rid}, {"records", records}, {"payloadHash", fileVersion(file)}};
+    }
+    return {{"status", "OK"}, {"resourceId", rid}, {"decoded", vtc::CommandDecoder().decode(bytes, doc.commands).toJson()}, {"payloadHash", QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex())}};
+  }
+  if (method == "tc.bin.export") {
+    const auto destination = scope.destination(p.value("sourceId").toString(), p.value("relativePath").toString()); require(!QFileInfo::exists(destination), "RESOURCE_EXISTS", "导出目标已存在，不会覆盖。");
+    QFile input(file); require(input.open(QIODevice::ReadOnly), "RESOURCE_READ_FAILED", input.errorString()); QSaveFile out(destination); require(out.open(QIODevice::WriteOnly), "EXPORT_FAILED", out.errorString());
+    while (!input.atEnd()) { const auto bytes = input.read(1024 * 1024); require(input.error() == QFileDevice::NoError && out.write(bytes) == bytes.size(), "EXPORT_FAILED", "导出读取或写入失败。"); }
+    require(out.commit(), "EXPORT_FAILED", out.errorString()); return {{"status", "OK"}, {"resourceId", ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString())}, {"file", fileMetadata(destination)}};
+  }
+  if (method != "tc.bin.describe" && method != "tc.bin.metadata.get" && method != "tc.bin.metadata.update") throw RuntimeError("METHOD_NOT_FOUND", "未知 BIN API。");
+  return {{"status", "OK"}, {"resourceId", rid}, {"state", items.contains(rid) ? "OPENED" : "REGISTERED"}, {"file", fileMetadata(file)}, {"metadata", meta}};
+}
+QJsonObject TcService::artifact(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
+  if (method == "tc.artifact.create") { auto q = p; return command("tc.command.generate", q, scope, m); }
+  vtc::ArtifactService service(&m.catalog, m.catalogPath);
+  if (method == "tc.artifact.list") return {{"status", "OK"}, {"artifacts", service.list(p.value("filter").toObject())}};
+  const auto id = p.value("artifactId").toString(); const auto* c = m.catalog.findBinaryByResourceId(id); require(c != nullptr, "ARTIFACT_NOT_FOUND", "当前型号中不存在此工程产物。");
+  if (method == "tc.artifact.describe") return {{"status", "OK"}, {"artifact", vtc::CommandCatalog::toJson(*c)}};
+  QJsonObject metadata; QByteArray bytes; QString error;
+  if (method == "tc.artifact.read") {
+    const auto offset = qint64(p.value("offset").toDouble()); const int length = p.value("length").toInt(4096); require(offset >= 0 && length > 0 && length <= 16384, "INVALID_RANGE", "产物读取范围无效。");
+    require(service.readRange(id, offset, length, &metadata, &bytes, &error), "ARTIFACT_READ_FAILED", error);
+    return {{"status", "OK"}, {"artifact", metadata}, {"hex", vtc::CommandEncoder::hex(bytes)}, {"offset", double(offset)}};
+  }
+  require(c->resourceSize <= 1024 * 1024, "RESOURCE_TOO_LARGE", "产物超过本次操作大小限制。");
+  require(service.read(id, &metadata, &bytes, &error, false), "ARTIFACT_VERIFY_FAILED", error);
+  if (method == "tc.artifact.verify") return {{"status", "OK"}, {"artifact", metadata}};
+  if (method == "tc.artifact.decode" || method == "tc.artifact.readback") { auto& doc = document(m, scope, p.value("protocolResourceId").toString()); return {{"status", "OK"}, {"artifact", metadata}, {"decoded", vtc::CommandDecoder().decode(bytes, doc.commands, c->metadata).toJson()}}; }
+  if (method == "tc.artifact.export") {
+    const auto destination = scope.destination(p.value("sourceId").toString(), p.value("relativePath").toString()); require(!QFileInfo::exists(destination), "RESOURCE_EXISTS", "导出目标已存在。");
+    vtc::ArtifactService::BinaryInput input; input.bytes = bytes; input.outputPath = destination; require(service.exportBinaryCopies({input}, &error), "EXPORT_FAILED", error);
+    return {{"status", "OK"}, {"resourceId", ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString())}, {"file", fileMetadata(destination)}};
+  }
+  throw RuntimeError("METHOD_NOT_FOUND", "未知工程产物 API。");
+}
+}

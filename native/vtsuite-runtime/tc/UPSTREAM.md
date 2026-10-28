@@ -11,5 +11,7 @@
 - ProtocolService 删除 sequenceDirectory 参数及协议改名后的旧序列引用重写。
 - CommandSetService 的 listManagedBinWorkset 仅查询 QFileInfo，不读 payload、不计算 SHA；结果明确 integrity_state=not_verified。按需 read/verify 负责真实性校验。
 - 新 Runtime 管理器、资源范围、授权、发送与事件存储位于 src，不在协议算法中复制实现。
+- 新增显式 `definition_default` 定义字段，保留普通实例 input_value 不序列化的原约定；只对该显式默认值调用已有标量校验。
+- MemorySymbolService 增加明确的按地址操作入口，没有伪造 FirmwareIdentity；复用已有写入 cell 分组、下卸范围合并和拆包规则。
 
 第三方 libdwarf 2.3.3 源码、上游说明及许可见 ../third_party/libdwarf。沿用 VTC 的无压缩 DWARF 构建方式；不是引入旧 VTC 可执行程序。

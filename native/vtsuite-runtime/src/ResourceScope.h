@@ -1,0 +1,22 @@
+#pragma once
+#include <QJsonObject>
+#include <QJsonArray>
+namespace vtsuite {
+class ResourceScope final {
+public:
+  explicit ResourceScope(const QJsonObject& parameters);
+  QString modelId;
+  QString rootPath;
+  QJsonArray sources;
+  QJsonObject actor;
+  QString resolve(const QString& resourceId, bool allowDirectory = false) const;
+  QString destination(const QString& sourceId, const QString& relativePath) const;
+  QJsonObject source(const QString& sourceId) const;
+  QJsonArray enumerate(const QStringList& extensions, const QString& sourceId = {}, qint64 deadlineUtcMs = 0, const QString& relativeDirectory = {}) const;
+  static QString id(const QString& sourceId, const QString& relativePath);
+  static QPair<QString, QString> decode(const QString& resourceId);
+};
+QString fileVersion(const QString& file, qint64 maxSize = 64 * 1024 * 1024);
+QByteArray readBounded(const QString& file, qint64 maximum);
+QJsonObject fileMetadata(const QString& file);
+}

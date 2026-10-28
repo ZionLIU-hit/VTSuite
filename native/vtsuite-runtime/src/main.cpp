@@ -1,5 +1,6 @@
 #include "RpcServer.h"
 #include "RuntimeError.h"
+#include "TcService.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QJsonDocument>
@@ -24,7 +25,14 @@ int main(int argc, char** argv) {
     QLockFile lock(QDir(stateDirectory).filePath("runtime.lock")); lock.setStaleLockTime(0);
     vtsuite::require(lock.tryLock(0), "RUNTIME_ALREADY_RUNNING", "同一 Profile 已有 Runtime。");
     vtsuite::EventStore events(stateDirectory);
-    vtsuite::RpcServer server(b, events); server.listen();
+    vtsuite::RpcServer server(b, events);
+    std::unique_ptr<vtsuite::TcService> tc;
+    if (b.value("tcEnabled").toBool()) {
+      vtsuite::require(b.value("operatorSecret").toString().size() >= 48, "BOOTSTRAP_INVALID", "TC 人工授权通道未初始化。");
+      tc = std::make_unique<vtsuite::TcService>(stateDirectory, events, b.value("operatorSecret").toString(), b.value("allowReal").toBool());
+      server.registerCapability("tc", "1.0", [&](const QString& method, const QJsonObject& params) { return tc->call(method, params); });
+    }
+    server.listen();
 #ifdef Q_OS_WIN
     HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, DWORD(b.value("parentPid").toDouble()));
     vtsuite::require(parent != nullptr, "PARENT_PROCESS_UNAVAILABLE", "无法监视 Runtime Host 生命周期。");
