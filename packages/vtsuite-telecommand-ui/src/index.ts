@@ -1,0 +1,51 @@
+import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
+import type { Context } from '@deepseek-ai/cordis';
+import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
+import type { createServices } from '../../vtsuite-library/src/tools/index.js';
+import { inspectSourcePath } from '../../vtsuite-library/src/catalog/catalog.js';
+import { sourceRoot, resourceId } from '../../vtsuite-library/src/search/resources.js';
+import { LibraryScopeResolver, runtimeErrorResult } from '../../vtsuite-runtime-host/src/access.js';
+import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
+import type { TelecommandService } from '../../vtsuite-telecommand/src/service.js';
+import { telecommandRemote } from './remote.js';
+export const name = 'vtsuite-telecommand-ui';
+export const inject = ['typert', 'vtsuiteLibrary'];
+export class TelecommandGateway extends TypertRemoteService {
+  static inject = inject;
+  constructor(ctx: Context) { super(ctx, 'vtsuiteTelecommandUi', { namespace: 'vtsuiteTc' }); (ctx.typert as TypertRegistry).register({ package: telecommandRemote.package, face: 'host', schemas: [], model: { services: [], events: [], objects: [] }, invocations: telecommandRemote.descriptors }); }
+  @Remote
+  async request(operation: string, args: Record<string, unknown>, signal: AbortSignal) {
+    try {
+      const library = this.ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
+      const service = this.ctx.get('vtsuiteTelecommand') as TelecommandService | undefined;
+      if (operation === 'status') return JSON.parse(JSON.stringify(service ? await service.status() : { status: 'CAPABILITY_UNAVAILABLE', message: '遥控服务未启用或缺少依赖，请检查插件设置。' }));
+      if (operation === 'restart') { if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用或缺少依赖。'); return JSON.parse(JSON.stringify(await service.restartForOperator())); }
+      const access = new LibraryScopeResolver(library), scope = await access.forModel(args.modelId, signal);
+      if (operation === 'resolve_path') {
+        const selected = await inspectSourcePath(args.path, signal), actual = await realpath(selected.absolutePath);
+        for (const source of scope.sources) {
+          let root: string; try { root = await sourceRoot(source, signal); } catch { continue; }
+          const relative = path.relative(root, actual);
+          const same = relative === '', inside = same || !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+          if (source.type === 'file' ? same : inside) return { status: 'OK', resourceId: resourceId(source.id, source.type === 'file' ? '' : relative.replaceAll('\\', '/')), sourceId: source.id, path: selected.absolutePath, type: selected.type };
+        }
+        return { status: 'REGISTRATION_REQUIRED', path: selected.absolutePath, type: selected.type, message: '此路径尚未登记到当前型号。可先登记引用，再打开；不会复制原文件。' };
+      }
+      if (operation === 'pick_path') {
+        const picker = this.ctx.get('vtsuiteLibraryUi') as { request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> } | undefined;
+        if (!picker) throw new RuntimeFailure('PICKER_UNAVAILABLE', '请手动填写路径，或启用型号工作台的原生路径选择能力。');
+        return await picker.request('pick_file', {}, signal);
+      }
+      if (operation === 'locate') { access.checkReferences(scope, args); return await library.native.locate(String(args.resourceId), true, signal); }
+      if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用或缺少依赖。');
+      if (operation === 'api') return JSON.parse(JSON.stringify(await service.forModel(String(args.method), args, signal)));
+      if (operation === 'confirm_send') return JSON.parse(JSON.stringify(await service.confirmForOperator(args, signal)));
+      if (operation === 'confirm_interface') return JSON.parse(JSON.stringify(await service.updateInterfaceForOperator(args, signal)));
+      if (operation === 'register_resource') return JSON.parse(JSON.stringify(await service.registerResource(args, signal)));
+      throw new RuntimeFailure('METHOD_NOT_FOUND', '未知遥控界面操作。');
+    } catch (error) { return runtimeErrorResult(error, signal); }
+  }
+}
+export function apply(ctx: Context) { ctx.plugin(TelecommandGateway); }

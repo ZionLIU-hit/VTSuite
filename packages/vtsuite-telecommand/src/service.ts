@@ -4,7 +4,7 @@ import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runti
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 import type { EventsService } from '../../vtsuite-events/src/index.js';
 const api = new Set([
-  'protocol.list', 'protocol.describe', 'protocol.open', 'protocol.close', 'protocol.validate', 'protocol.import', 'protocol.export', 'protocol.create', 'protocol.update', 'protocol.category.list', 'protocol.category.rename', 'protocol.category.remove',
+  'protocol.list', 'protocol.describe', 'protocol.open', 'protocol.close', 'protocol.validate', 'protocol.import', 'protocol.export', 'protocol.create', 'protocol.update', 'protocol.template', 'protocol.command.create', 'protocol.command.remove', 'protocol.command.clone', 'protocol.category.list', 'protocol.category.rename', 'protocol.category.remove',
   'command.list', 'command.search', 'command.describe', 'command.preview', 'command.previewBatch', 'command.generate', 'command.decode', 'command.send', 'command.status', 'command.abort',
   'bin.list', 'bin.workset.openFile', 'bin.workset.openDirectory', 'bin.workset.list', 'bin.workset.refresh', 'bin.workset.remove', 'bin.workset.clear', 'bin.import', 'bin.describe', 'bin.metadata.get', 'bin.metadata.update', 'bin.read', 'bin.verify', 'bin.decode', 'bin.export', 'bin.send',
   'firmware.select', 'firmware.describe', 'symbol.search', 'memory.write.preview', 'memory.write.generate', 'memory.dump.preview', 'memory.dump.generate',

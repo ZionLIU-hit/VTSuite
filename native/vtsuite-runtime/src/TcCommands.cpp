@@ -50,16 +50,17 @@ QJsonObject TcService::command(const QString& method, const QJsonObject& p, cons
     const auto query = p.value("query").toString(); const auto category = p.value("category").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100);
     require(offset >= 0 && limit >= 1 && limit <= 200, "INVALID_ARGUMENT", "指令分页参数无效。");
     QJsonArray items; int total = 0;
-    for (const auto& c : doc.commands) if ((query.isEmpty() || (c.commandId + c.name + c.description).contains(query, Qt::CaseInsensitive)) && (category.isEmpty() || category == c.category)) { if (total >= offset && items.size() < limit) items.append(vtc::ProtocolService::summary(c)); ++total; }
+    const auto generator = p.value("generatorType").toString();
+    for (const auto& c : doc.commands) if ((query.isEmpty() || (c.commandId + c.name + c.description).contains(query, Qt::CaseInsensitive)) && (category.isEmpty() || category == c.category) && (generator.isEmpty() || generator == c.generatorType)) { if (total >= offset && items.size() < limit) items.append(vtc::ProtocolService::summary(c)); ++total; }
     return {{"status", "OK"}, {"commands", items}, {"total", total}, {"nextOffset", offset + limit < total ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"protocolVersion", doc.version}};
   }
   if (method == "tc.command.describe") {
     const auto* c = m.catalog.findLogical(p.value("commandId").toString()); require(c != nullptr, "COMMAND_NOT_FOUND", "当前协议中未找到此指令。");
     auto definition = vtc::CommandCatalog::toJson(*c); const auto fields = definition.value("parameters").toArray(); const int offset = p.value("fieldOffset").toInt(), limit = p.value("fieldLimit").toInt(200);
-    require(offset >= 0 && limit >= 1 && limit <= 1000, "INVALID_ARGUMENT", "字段分页参数无效。"); QJsonArray page;
-    for (int i = offset; i < fields.size() && page.size() < limit; ++i) page.append(fields[i]); definition["parameters"] = page;
-    QJsonObject initialValues; for (int i = offset; i < c->fields.size() && i < offset + limit; ++i) { const auto value = vtc::resolvedInputValue(c->fields[i]); if (!value.isUndefined()) initialValues[c->fields[i].name] = value; }
-    return {{"status", "OK"}, {"definition", definition}, {"initialValues", initialValues}, {"fieldOffset", offset}, {"fieldCount", fields.size()}, {"nextFieldOffset", offset + limit < fields.size() ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"protocolVersion", doc.version}, {"protocolResourceId", doc.resourceId}};
+    require(offset >= 0 && limit >= 1 && limit <= 1000, "INVALID_ARGUMENT", "字段分页参数无效。"); QJsonArray page, indices; QJsonObject initialValues; int matched = 0; const auto query = p.value("fieldQuery").toString();
+    for (int i = 0; i < fields.size(); ++i) { const auto field = fields[i].toObject(); if (!query.isEmpty() && !(field.value("name").toString() + field.value("remark").toString() + field.value("unit").toString() + QString::number(i + 1)).contains(query, Qt::CaseInsensitive)) continue; if (matched++ < offset || page.size() >= limit) continue; page.append(field); indices.append(i); const auto value = vtc::resolvedInputValue(c->fields[i]); if (!value.isUndefined()) initialValues[c->fields[i].name] = value; }
+    definition["parameters"] = page;
+    return {{"status", "OK"}, {"definition", definition}, {"fieldIndices", indices}, {"initialValues", initialValues}, {"fieldOffset", offset}, {"fieldCount", fields.size()}, {"matchedFieldCount", matched}, {"nextFieldOffset", offset + limit < matched ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"protocolVersion", doc.version}, {"protocolResourceId", doc.resourceId}};
   }
   if (method == "tc.command.preview") return previewJson(preview(m, scope, p), doc, p.value("byteOffset").toInt(), p.value("byteLength").toInt(4096));
   if (method == "tc.command.previewBatch") {

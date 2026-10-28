@@ -1,11 +1,12 @@
 {
   "name": "@vtsuite/all",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "VTSuite DSH 聚合插件",
   "type": "module",
   "files": [
     "cordis.patch.yml",
-    "plugins",
+    "runtime",
+    "locale",
     "README.md",
     "THIRD_PARTY_NOTICES.txt"
   ],
@@ -23,5 +24,25 @@
     "@deepseek-ai/dsh-tools": "0.2.1-rc.3",
     "@deepseek-ai/dsh-native-command": "0.2.1-rc.3",
     "@deepseek-ai/dsh-typert-protocol": "0.2.1-rc.3"
-  }
+  },
+  "exports": {
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "dependencies": {
+    "@vtsuite/library": "workspace:*",
+    "@vtsuite/library-ui": "workspace:*",
+    "@vtsuite/runtime-host": "workspace:*",
+    "@vtsuite/events": "workspace:*",
+    "@vtsuite/telecommand": "workspace:*",
+    "@vtsuite/telecommand-ui": "workspace:*"
+  },
+  "bundledDependencies": [
+    "@vtsuite/library",
+    "@vtsuite/library-ui",
+    "@vtsuite/runtime-host",
+    "@vtsuite/events",
+    "@vtsuite/telecommand",
+    "@vtsuite/telecommand-ui"
+  ]
 }

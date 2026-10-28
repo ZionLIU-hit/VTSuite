@@ -19,7 +19,7 @@ function inside(root: string, target: string) {
   const rel = path.relative(root, target);
   return rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep));
 }
-export async function sourceRoot(source: Source, signal: AbortSignal) {
+export async function sourceRoot(source: Pick<Source, 'absolutePath' | 'type'>, signal: AbortSignal) {
   checkSignal(signal);
   let info;
   try { info = await lstat(source.absolutePath); }

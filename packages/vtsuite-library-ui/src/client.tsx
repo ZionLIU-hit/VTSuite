@@ -12,6 +12,9 @@ import { libraryRemote, type UiModel, type UiSource, type UiResource, type UiRes
 import styles from './styles.css';
 import { registerSharedSidebar } from './shared-sidebar.js';
 import { SatelliteMark } from './icons.js';
+import { NativeAgentPane } from './agent.js';
+import { pickDesktopFile } from './pickers.js';
+import type {} from './workbench.js';
 import { FishLogo } from '@deepseek-ai/dsh-client-ui-primitives';
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -93,21 +96,6 @@ export class LibraryController {
 }
 function message(error: unknown) { return error instanceof Error ? error.message : String(error); }
 function useLibrary(controller: LibraryController) { return useSyncExternalStore(controller.subscribe, controller.getSnapshot); }
-function pickDesktopFile(): Promise<string | null> | undefined {
-  const bridge = (globalThis as unknown as { __DSH_HOST_PATHS__?: { pathFor(file: File): string } }).__DSH_HOST_PATHS__;
-  if (!bridge) return;
-  return new Promise((resolve, reject) => {
-    // Desktop's official webUtils bridge supplies the real local path. No file
-    // content is read, uploaded or registered until the operator saves the form.
-    const picker = document.createElement('input'); picker.type = 'file';
-    picker.oncancel = () => resolve(null);
-    picker.onchange = () => {
-      try { const file = picker.files?.[0]; const selected = file ? bridge.pathFor(file) : null; if (file && !selected) throw new Error('Desktop 未返回真实文件路径，请手动输入。'); resolve(selected); }
-      catch (error) { reject(error); }
-    };
-    picker.click();
-  });
-}
 function Glyph({ kind }: { kind: 'model' | 'chat' | 'file' | 'directory' }) {
   if (kind === 'model') return <SatelliteMark/>;
   if (kind === 'chat') return <FishLogo size={22}/>;
@@ -132,6 +120,7 @@ function mountUi(root: Context) {
     return result;
   };
   const controller = new LibraryController(call);
+  ctx.provide('vtsuiteWorkbench', { library: controller });
   ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/library-ui'; style.textContent = styles; document.head.append(style); return () => style.remove(); });
 
   function EmbeddedAgent(props: PropsRuntime<'vtsuite.agent'> & PropsRenderFactories) {
@@ -170,33 +159,7 @@ function mountUi(root: Context) {
       window.addEventListener('resize', update);
       return () => { observer.disconnect(); popup?.removeEventListener('toggle', dismiss); main?.removeEventListener('scroll', update); window.removeEventListener('resize', update); };
     }, [state.searchOpen, agentExpanded]);
-    const [reference, setReference] = useState<SessionReference>(), [agentError, setAgentError] = useState('');
-    const [sessionRequest, setSessionRequest] = useState<{ epoch: number; modelId?: string; createNew?: boolean; sessionId?: string }>({ epoch: 0 });
     useEffect(() => { controller.agentExpanded = agentExpanded; }, [agentExpanded]);
-    const consumedRequests = useRef(new Set<number>());
-    const [history, setHistory] = useState<{ sessionId: string; legacy: boolean }[]>([]);
-    useEffect(() => {
-      if (!model) { setReference(undefined); return; }
-      let cancelled = false, retained: SessionReference | undefined;
-      setReference(undefined); setAgentError('');
-      (async () => {
-        const explicit = sessionRequest.modelId === model.id && !consumedRequests.current.has(sessionRequest.epoch);
-        if (explicit) consumedRequests.current.add(sessionRequest.epoch);
-        const result = await controller.call('agent_session', { modelId: model.id, createNew: explicit && !!sessionRequest.createNew, ...(explicit && sessionRequest.sessionId ? { sessionId: sessionRequest.sessionId } : {}) });
-        if (cancelled || !result.sessionId) return;
-        const acquired = ctx.sessions.retain(result.sessionId as never, { source: 'vtsuiteLibraryAgent' }); retained = acquired;
-        await acquired.ready;
-        if (cancelled) { acquired.release(); return; }
-        setReference(acquired);
-        const resultHistory = await controller.call('agent_sessions', { modelId: model.id });
-        if (!cancelled) setHistory(resultHistory.sessions ?? []);
-      })().catch(error => { if (!cancelled) setAgentError(message(error)); });
-      return () => { cancelled = true; retained?.release(); };
-    }, [model?.id, model?.workspaceId, sessionRequest.epoch]);
-    const switchSession = (sessionId?: string) => {
-      controller.patch({ notice: '原会话和文字草稿已保留，可在会话列表中恢复。' });
-      setSessionRequest(value => ({ epoch: value.epoch + 1, modelId: model?.id, ...(sessionId ? { sessionId } : { createNew: true }) }));
-    };
     const accessible = sources.filter(s => s.exists).length;
     const status = !sources.length ? '暂无资料' : accessible !== sources.length ? '部分不可访问' : model?.hasFiles ? '资料可访问' : model?.contentUnknown ? '资料状态待检查' : '目录已就绪';
     const statusClass = accessible !== sources.length ? 'warning' : model?.hasFiles ? '' : 'neutral';
@@ -219,10 +182,7 @@ function mountUi(root: Context) {
           <section className="vt-resources"><header className="vt-section-title"><h2>工程资源</h2><button onClick={() => void controller.refresh()}>↻ 刷新资料</button></header>{CATEGORIES.map(category => { const entries = sources.filter(source => (CATEGORIES.includes(source.category) ? source.category : '工程资料') === category); return <section className="vt-resource-group" key={category}><header><h3>{category}<span>{entries.length}</span></h3><button aria-label={`添加${category}`} onClick={() => add('file', category)}>＋ 添加</button></header>{entries.length ? entries.map(source => <article className="vt-source" key={source.id}><span className="vt-source-icon"><Glyph kind={source.type}/></span><div className="vt-source-detail"><div><strong>{source.displayName || source.absolutePath.split(/[\\/]/).at(-1)}</strong><span className={'vt-status ' + (source.exists ? '' : 'warning')}>{source.exists ? '可访问' : '不可访问'}</span><small>{source.type === 'directory' ? '目录' : '文件'}</small></div><code title={source.absolutePath}>{source.absolutePath}</code>{source.tags.length > 0 && <small>{source.tags.join(' / ')}</small>}</div><div className="vt-source-actions"><button aria-label={`打开 ${source.displayName || source.absolutePath}`} disabled={state.busy || !source.exists} onClick={() => void controller.perform('source_open', { sourceId: source.id }, '系统已接收打开请求。')}>打开</button><button aria-label={`定位 ${source.displayName || source.absolutePath}`} disabled={state.busy || !source.exists} onClick={() => void controller.perform('source_locate', { sourceId: source.id }, '系统已接收定位请求。')}>定位</button><button aria-label={`修改 ${source.displayName || source.absolutePath}`} onClick={() => controller.patch({ dialog: { kind: 'source', modelId: model.id, type: source.type, source } })}>修改</button><button className="vt-danger" aria-label={`取消登记 ${source.displayName || source.absolutePath}`} onClick={() => controller.patch({ dialog: { kind: 'remove-source', source } })}>取消登记</button></div></article>) : <p className="vt-group-empty">尚未登记{category}，可添加文件或目录。</p>}</section>; })}</section>
         </>}
       </main>
-      <aside className="vt-agent" aria-label="型号 Agent"><header><div><strong>{model?.name ?? '型号'} · DSH Agent</strong><small>{history.find(item => item.sessionId === reference?.sessionId)?.legacy ? '旧会话 · 原工作目录保留' : model?.workspaceId ? '型号工作区会话' : '旧会话保留，可设置主文件夹'}</small></div><button aria-label="收起 Agent" onClick={() => setAgentExpanded(false)}>×</button></header>
-        <div className="vt-agent-toolbar"><button disabled={!reference} onClick={() => reference && ctx.uiWorkspace.openSession(reference.sessionId)}>在 DSH 中打开</button><button disabled={!model?.workspaceId || (!reference && !agentError)} onClick={() => switchSession()}>新会话</button><select disabled={!reference} aria-label="型号会话历史" value={reference?.sessionId ?? ''} onChange={event => switchSession(event.target.value)}><option value="" disabled>选择会话</option>{history.map((item, index) => <option key={item.sessionId} value={item.sessionId}>{item.legacy ? '旧会话' : `会话 ${index + 1}`} · {item.sessionId.replace(/^session-/, '').slice(0, 8)}</option>)}</select></div>
-        {agentError ? <div className="vt-agent-empty"><p role="alert">{agentError}</p>{model && !model.rootPath && <button onClick={() => controller.patch({ dialog: { kind: 'root', model } })}>设置主文件夹</button>}</div> : reference ? <props.SessionProvider session={reference}>{props.renderSlot('vtsuite.agent', {})}</props.SessionProvider> : <div className="vt-agent-empty">{model ? '正在连接原生会话…' : '请先选择或创建型号'}</div>}
-      </aside>
+      <NativeAgentPane controller={controller} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.agent', {})} openSession={id => ctx.uiWorkspace.openSession(id as never)} onClose={() => setAgentExpanded(false)} onConfigureModel={() => model && controller.patch({ dialog: { kind: 'root', model } })}/>
       {state.dialog && <Editor dialog={state.dialog} state={state} controller={controller} pickDirectory={pickDirectory}/>}
     </div>;
   }

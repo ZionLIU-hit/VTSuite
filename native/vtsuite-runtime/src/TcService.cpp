@@ -87,6 +87,12 @@ QJsonObject TcService::call(const QString& method, const QJsonObject& p) {
 }
 QJsonObject TcService::protocol(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   const auto rid = p.value("protocolResourceId").toString(p.value("resourceId").toString());
+  if (method == "tc.protocol.template") {
+    const auto generator = p.value("generatorType").toString("normal"); vtc::CommandDefinition definition;
+    if (generator == "normal") { definition.commandId = "TC_001"; definition.name = "新指令"; vtc::FieldDefinition field; field.name = "参数1"; field.inputType = "uint08"; field.outputType = "uint08"; field.metadata["definition_default"] = 0; definition.fields.append(field); }
+    else { require(generator == "memory_write" || generator == "memory_dump", "INVALID_ARGUMENT", "指令模板类型无效。"); vtc::CommandCatalog templates; vtc::MemorySymbolService::ensureMemoryCommands(&templates); for (const auto& candidate : templates.logicalCommands()) if (candidate.generatorType == generator) { definition = candidate; break; } }
+    return {{"status", "OK"}, {"definition", vtc::CommandCatalog::toJson(definition)}};
+  }
   if (method == "tc.protocol.list") {
     const auto all = scope.enumerate({"xml", "json"}, p.value("sourceId").toString(), qint64(p.value("deadlineUtcMs").toDouble())); QJsonArray items; const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "协议列表分页参数无效。");
     for (int i = offset; i < all.size() && items.size() < limit; ++i) { auto row = all[i].toObject(); if (m.documents.contains(row.value("resourceId").toString())) row["state"] = "PARSED"; items.append(row); }
@@ -106,6 +112,12 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& p, con
     vtc::ProtocolService parser(&m.catalog); QList<vtc::CommandDefinition> commands; QString error, code; require(parser.parse(definitionInput(p), &commands, nullptr, &error), "PROTOCOL_INVALID", error); require(parser.validate(commands, true, &code, &error), code, error); return {{"status", "OK"}, {"commandCount", commands.size()}};
   }
   auto& doc = document(m, scope, rid, method == "tc.protocol.open" || method == "tc.protocol.import"); activate(m, doc);
+  if (method == "tc.protocol.command.create" || method == "tc.protocol.command.remove" || method == "tc.protocol.command.clone") {
+    auto commands = doc.commands;
+    if (method.endsWith("create")) { vtc::CommandDefinition added; QString error; require(vtc::CommandCatalog::fromJson(p.value("definition").toObject(), &added, &error), "PROTOCOL_INVALID", error); commands.append(added); }
+    else { const auto commandId = p.value("commandId").toString(); auto found = std::find_if(commands.begin(), commands.end(), [&](const auto& c) { return c.commandId == commandId; }); require(found != commands.end(), "COMMAND_NOT_FOUND", "当前协议中不存在此指令。"); if (method.endsWith("remove")) { require(commands.size() > 1, "LAST_COMMAND", "协议至少保留一条指令。"); commands.erase(found); } else { auto copied = *found; copied.commandId = p.value("newCommandId").toString(); copied.name = p.value("newName").toString(copied.name + " 副本"); require(!copied.commandId.trimmed().isEmpty(), "INVALID_ARGUMENT", "复制指令需要新的 ID。"); commands.append(copied); } }
+    QJsonArray serialized; for (const auto& command : commands) serialized.append(vtc::CommandCatalog::toJson(command)); auto update = p; update.remove("definition"); update["commands"] = serialized; return protocol("tc.protocol.update", update, scope, m);
+  }
   if (method == "tc.protocol.category.rename" || method == "tc.protocol.category.remove") {
     const auto from = p.value("category").toString(); const auto to = method.endsWith("remove") ? QStringLiteral("未分类") : p.value("newCategory").toString().trimmed(); require(!from.isEmpty() && !to.isEmpty(), "INVALID_ARGUMENT", "分类名称不能为空。");
     QJsonArray changed; int affected = 0; for (auto command : doc.commands) { if (command.category == from) { command.category = to; ++affected; } changed.append(vtc::CommandCatalog::toJson(command)); }
@@ -125,7 +137,7 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& p, con
         const auto e = edit.toObject(); const auto action = e.value("action").toString("update"); const int index = e.value("index").toInt(-1);
         require(index >= 0 && index <= fields.size(), "FIELD_NOT_FOUND", "编辑字段索引越界。");
         if (action == "insert") fields.insert(index, e.value("field"));
-        else { require(index < fields.size(), "FIELD_NOT_FOUND", "编辑字段不存在。"); if (action == "remove") fields.removeAt(index); else { require(action == "update", "INVALID_ARGUMENT", "字段操作无效。"); auto field = fields[index].toObject(); const auto patch = e.value("patch").toObject(); for (auto i = patch.begin(); i != patch.end(); ++i) field[i.key()] = i.value(); fields[index] = field; } }
+        else { require(index < fields.size(), "FIELD_NOT_FOUND", "编辑字段不存在。"); if (action == "remove") fields.removeAt(index); else { require(action == "update", "INVALID_ARGUMENT", "字段操作无效。"); auto field = fields[index].toObject(); const auto patch = e.value("patch").toObject(); for (auto i = patch.begin(); i != patch.end(); ++i) field[i.key()] = i.value(); for (const auto& key : e.value("removeProperties").toArray()) { field.remove(key.toString()); if (key.toString() == "definition_default") { auto metadata = field.value("metadata").toObject(); metadata.remove("definition_default"); field["metadata"] = metadata; } } fields[index] = field; } }
       }
       definition["parameters"] = fields; vtc::CommandDefinition command; QString error; require(vtc::CommandCatalog::fromJson(definition, &command, &error), "PROTOCOL_INVALID", error); *it = command;
     }

@@ -910,6 +910,9 @@
 .vt-agent-toolbar button,.vt-agent-toolbar select { min-height:28px; font:inherit; font-size:11px; color:var(--vt-text); background:var(--vt-bg); border:1px solid var(--vt-border); border-radius:6px; padding:4px 6px; }
 .vt-agent-toolbar select { min-width:0; max-width:100%; flex:1; }
 .vt-native-agent [data-conversation-scroll] > [data-composer-seat] { margin-top:auto; }
+.vt-feature-pane{padding:0;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.vt-feature-pane[hidden]{display:none}
+.vt-feature-pane>div{min-height:0;flex:1;display:flex;flex-direction:column}
 .vt-dialog .vt-checkbox { display:flex; align-items:center; gap:8px; }
 .vt-dialog .vt-checkbox input { width:16px; height:16px; margin:0; }
 :root:not([data-windows-titlebar]) .vt-rail { padding-top:48px; }

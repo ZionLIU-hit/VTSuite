@@ -44,7 +44,7 @@ Event Store 为 Profile 本地 SQLite，seq 单调递增，按型号查询。run
 | M3 API/权限/发令 | Native API 专项通过，Host/Agent 适配留待 M5 | `pnpm exec tsx --test tests/runtime-ipc.test.ts tests/telecommand-native.test.ts`：14 通过、0 失败；CTest 4/4 通过；typecheck 通过 |
 | M4 公共事件 | Native/Host API 专项通过，事件面板视觉验收留待 M6/M7 | Native/Host 专项 18 通过、0 失败；真实崩溃恢复、JSONL 导出、增量游标、型号隔离与活动读取取消通过；typecheck 通过 |
 | M5 Agent Tools | Host/正式工具定义专项通过，真实 DSH LLM 会话留待 M7 | 新增 20 个工具并保留 11 个；全套 Node 测试 43 通过、0 失败；CTest 5/5 通过；typecheck 通过；TW2 对照仍 400/400 一致 |
-| M6 遥控 UI | 未完成 | 尚未运行 |
+| M6 遥控 UI | 实际 Web/Native 工作台专项通过；Electron/离线验收在 M7 | 44 个 Node 测试通过；真实 loopback 发令、500 字段保存、50 次切换、两种主题与真实 Agent 工具调用 |
 | M7 Bundle/DSH/离线 | 未完成 | 尚未运行 |
 
 M1 关键文件：`native/vtsuite-runtime/src/{main,RpcServer,EventStore}.cpp`、`packages/vtsuite-runtime-host/src/{index,manager}.ts`、`scripts/Build-Native.ps1`。实际测试从收集后的运行目录启动原生 EXE，PATH 只保留 Windows 系统目录，验证 Qt Core/Network/Sql 和 SQLite 驱动闭包。EXE 导入表没有 QtGui/QtWidgets。SQLite 初始化及正常退出 checkpoint 已执行；事件写入、发令去重与补读由 M3/M4 继续验证。
@@ -80,3 +80,23 @@ M5 关键文件：`packages/vtsuite-telecommand/src/{index,service,tools}.ts`。
 Node 工具专项使用合成执行身份和真实 Catalog/Runtime，不冒充 LLM 会话；两项工具集成用例覆盖全部 20 个工具。未授权 confirm、伪造 scope/operatorProof、跨型号以及未绑定会话被拒绝，实际仿真接收端保持 0 条。原有 23 项综合库测试也全部通过。Native 增加无 UI 依赖的协作取消检查，DWARF 中断会释放调试句柄并能重新解析；协议/ELF 解析算法结果保持来源一致。固件先解析进临时对象，校验完成后一次采用，失败/取消不会把旧选择的 ID 与新符号混在一起。
 
 中文插件名的官方机制已审查：客户端扫描器只接受完整包名或路径，不接受子路径包入口；元数据读取器跳过相对路径。后续 Bundle 将通过内嵌正式子包和导出的 locale/en.json、locale/zh.json 提供中文标题。临时打包实验已验证 bundledDependencies 的离线加载，采用仅暂存目录的 hoisted 布局，不改变源码 workspace 或用户全局 pnpm 配置；完整 Bundle 验收仍在 M7。
+
+## M6 实际工作台验收（2026-10-28）
+
+新增 `vtsuite-telecommand-ui`，通过现有 SharedSidebar 唯一声明的 `vtsuite.explorer` 扩展面板增加遥控入口，原生 sidebar.workspaces 和 Conversation 保持原实现。协议/BIN 各自保存搜索、选择、分类折叠和滚动；按型号保存参数、定义草稿、Agent/事件栏状态。文档关闭有保存/放弃/取消提示，页面切换保留草稿；浏览器关闭检查所有型号的未保存内容。
+
+实际隔离 DSH 0.2.1-rc.3 Web Profile + Windows Native Runtime 验收：
+
+- 页面新建型号及四个默认目录；新建 JSON 协议，参数 42 生成 `16 01 C0 00 00 03 00 01 2A 2B`，保存 BIN 后综合库可见。
+- 页面审核具体 loopback 请求，接收端仅收到 1 个与预览一致的 10 字节数据报；公共事件记录请求、授权及 LOCAL_UDP_WRITTEN，设备状态明确 UNKNOWN。
+- BIN 工作集信息、内容验证与反解实际显示参数值 42。
+- 500 字段协议搜索第 500 字段，局部编辑并保存后实际文件仍保留 500 字段；第一字段保留，末字段修改正确。
+- 1280×720 下长表内部滚动容器高度约 301px，表本体约 9466px，文档总高度仍 720px，保存栏位于窗口内。1920×1080 原生 Agent 输入框靠底部显示。
+- 型号/DSH/遥控连续 50 次切换：侧栏 DOM 数量一直 1，宽度一直 279px；协议搜索与编辑状态保留。
+- 浅色和深色使用 DSH 主题变量；保留原生工作区、会话和工具调用展示。
+- 真实 DeepSeek 会话实际调用 runtime_status/protocol_list，返回同一型号 ID、Runtime 0.4.0 和两份真实协议资源。与 M5 合成身份专项区分记录。
+- 插件管理实际展示中文 Bundle 名称与六个中文组件身份和职责。
+
+首次 GUI 发现打包后的函数形参被改名导致 Typert SRC 回退匹配失败，已改为官方 TypertRegistry 的 Host invocation 注册，Client 严格 descriptor 不变；修复后真实 Remote 调用通过。新增 Native 模板/指令 CRUD、全字段搜索和数组变量修改专项通过。全套 Node 测试：44 通过、0 失败、0 跳过。
+
+证据位于本地忽略目录 `.local/evidence/M6-*`。这些是 Windows 上实际 Host/Native 与浏览器前端截图，尚不等同于原生 Electron 窗口截图或干净 Windows 离线安装。M7 单独记录边界。

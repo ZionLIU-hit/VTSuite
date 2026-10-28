@@ -1,3 +1,4 @@
+import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import type { Context } from '@deepseek-ai/cordis';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { randomUUID } from 'node:crypto';
@@ -16,7 +17,7 @@ export class LibraryUiHost extends TypertRemoteService {
   static inject = inject;
   constructor(ctx: Context) {
     super(ctx, 'vtsuiteLibraryUi', { namespace: 'vtsuiteLibrary' });
-    ctx.typert.remotes.register(libraryRemote);
+    (ctx.typert as TypertRegistry).register({ package: libraryRemote.package, face: 'host', schemas: [], model: { services: [], events: [], objects: [] }, invocations: libraryRemote.descriptors });
   }
   @Remote
   async request(operation: string, args: Record<string, unknown>, signal: AbortSignal) {

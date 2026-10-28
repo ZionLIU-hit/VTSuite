@@ -1,6 +1,6 @@
 {
   "name": "@vtsuite/library",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "VTSuite 综合库：本地型号、资料登记和原生 Agent 工具",
   "type": "module",
   "main": "dist/index.js",
@@ -9,12 +9,15 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
   },
   "files": [
     "dist",
     "README.md",
-    "THIRD_PARTY_NOTICES.txt"
+    "THIRD_PARTY_NOTICES.txt",
+    "locale"
   ],
   "engines": {
     "dsh": "0.2.1-rc.3"

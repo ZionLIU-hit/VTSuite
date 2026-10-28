@@ -7,10 +7,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type { LibraryController } from './client.js';
 import { FishLogo } from '@deepseek-ai/dsh-client-ui-primitives';
 import { SatelliteMark, SidebarMark } from './icons.js';
+import type {} from './workbench.js';
 
 type Seats = 'sidebar.workspaces' | 'sidebar.settings' | 'sidebar.footer.action' |
   'sidebar.panellist' | 'sidebar.panellist.actions' | 'sidebar.brand.mark' |
-  'sidebar.brand.name' | 'sidebar.toggle.badge';
+  'sidebar.brand.name' | 'sidebar.toggle.badge' | 'vtsuite.explorer';
 type SidebarContext = Pick<Context, 'slots' | 'layout' | 'uiWorkspace'>;
 type PanelEntry = { id: string; label: string; order: number };
 interface Actions {
@@ -22,6 +23,9 @@ interface Actions {
   subscribePanels(listener: () => void): () => void;
   panelRevision(): number;
   panels(): PanelEntry[];
+  subscribeExplorers(listener: () => void): () => void;
+  explorerRevision(): number;
+  explorers(): string[];
 }
 type SidebarProps = PropsRuntime<'sidebar'> & PropsRenderSlots<Seats> & Actions;
 
@@ -33,6 +37,9 @@ function SharedSidebar(props: SidebarProps) {
   const isModel = selectedPanel === props.modelPanel;
   const [filter, setFilter] = useState('');
   useSyncExternalStore(props.subscribePanels, props.panelRevision);
+  useSyncExternalStore(props.subscribeExplorers, props.explorerRevision);
+  const explorers = props.explorers();
+  const featurePanel = explorers.includes(String(selectedPanel)) ? String(selectedPanel) : undefined;
   const systemPanels = props.panels();
   const secondaryPanels = systemPanels.filter(p => /上下文|Context|自动化|Automat|技能|Skill/i.test(p.label)).sort((a,b) => { const rank = (label: string) => /上下文|Context/i.test(label) ? 0 : /自动化|Automat/i.test(label) ? 1 : 2; return rank(a.label) - rank(b.label) || a.order - b.order; });
   const pluginPanels = systemPanels.filter(p => !secondaryPanels.includes(p));
@@ -43,19 +50,20 @@ function SharedSidebar(props: SidebarProps) {
   const nativePane = useRef<HTMLDivElement>(null);
   const modelScroll = useRef(new Map<HTMLElement, number>());
   const nativeScroll = useRef(new Map<HTMLElement, number>());
+  const featureScroll = useRef(new Map<string, Map<HTMLElement, number>>());
   const rememberScroll = (event: React.UIEvent, visible: boolean, positions: Map<HTMLElement, number>) => {
     if (visible && !collapsed && event.target instanceof HTMLElement) positions.set(event.target, event.target.scrollTop);
   };
   useLayoutEffect(() => {
     if (collapsed) return;
-    const positions = isModel ? modelScroll.current : nativeScroll.current;
+    const positions = isModel ? modelScroll.current : featurePanel ? featureScroll.current.get(featurePanel) ?? new Map() : nativeScroll.current;
     const restore = () => { for (const [element, top] of positions) if (element.isConnected) element.scrollTop = top; };
     restore();
     const frame = requestAnimationFrame(restore);
     return () => cancelAnimationFrame(frame);
-  }, [isModel, collapsed]);
+  }, [selectedPanel, collapsed]);
 
-  return <aside className="vt-sidebar" data-testid="shared-sidebar" data-mode={isModel ? 'model' : 'dsh'} data-collapsed={collapsed}>
+  return <aside className="vt-sidebar" data-testid="shared-sidebar" data-mode={isModel ? 'model' : featurePanel ?? 'dsh'} data-collapsed={collapsed}>
     <nav className="vt-rail" aria-label="VTSuite 导航">
       <span className="vt-monogram" title="VTSuite">VT</span>
       <button className={'vt-rail-link ' + (isModel ? 'is-active' : '')} aria-label="型号" aria-current={isModel ? 'page' : undefined} title="型号" onClick={() => props.selectPanel(props.modelPanel)}><SatelliteMark/><span>型号</span></button>
@@ -79,13 +87,14 @@ function SharedSidebar(props: SidebarProps) {
         </div>
         <footer><span>本机资料引用</span><button onClick={() => void library.refresh()} aria-label="刷新型号和资料">↻ 刷新</button></footer>
       </div>
-      <div className="vt-resource-pane vt-native-workspaces" ref={nativePane} hidden={isModel} onScrollCapture={event => rememberScroll(event, !isModel, nativeScroll.current)} data-testid="native-resource-pane">
+      <div className="vt-resource-pane vt-native-workspaces" ref={nativePane} hidden={isModel || !!featurePanel} onScrollCapture={event => rememberScroll(event, !isModel && !featurePanel, nativeScroll.current)} data-testid="native-resource-pane">
         <div className="vt-dsh-actions" aria-label="DSH 功能">
           <button onClick={props.startSession}>＋ 新会话</button>
           {secondaryPanels.map(panel => <button key={panel.id} aria-label={panel.label} className={selectedPanel === panel.id ? 'is-active' : ''} onClick={() => props.selectPanel(panel.id as MainPanelId)}>{props.renderSlot('sidebar.panellist', { size: 18, active: selectedPanel === panel.id }, { only: panel.id })}<span>{panel.label}</span></button>)}
         </div>
         {props.renderSlot('sidebar.workspaces' , { wide: true, expandSidebar: props.toggleSidebar })}
       </div>
+      {explorers.map(id => <div className="vt-resource-pane vt-feature-pane" key={id} hidden={featurePanel !== id} data-feature-explorer={id} onScrollCapture={event => { let positions = featureScroll.current.get(id); if (!positions) { positions = new Map(); featureScroll.current.set(id, positions); } rememberScroll(event, featurePanel === id, positions); }}>{props.renderSlot('vtsuite.explorer', { active: featurePanel === id }, { only: id })}</div>)}
     </section>
   </aside>;
 }
@@ -107,6 +116,7 @@ export function registerSharedSidebar(ctx: SidebarContext, library: LibraryContr
       'sidebar.brand.mark': { kind: 'single', scope: 'root' },
       'sidebar.brand.name': { kind: 'single', scope: 'root' },
       'sidebar.toggle.badge': { kind: 'single', scope: 'root' },
+      'vtsuite.explorer': { kind: 'list', scope: 'root' },
     },
     inject: (): Actions => ({
       library, modelPanel,
@@ -115,6 +125,9 @@ export function registerSharedSidebar(ctx: SidebarContext, library: LibraryContr
       startSession: () => ctx.uiWorkspace.startSession(),
       subscribePanels: listener => ctx.slots.subscribe('sidebar.panellist', listener),
       panelRevision: () => ctx.slots.getVersion('sidebar.panellist'),
+      subscribeExplorers: listener => ctx.slots.subscribe('vtsuite.explorer', listener),
+      explorerRevision: () => ctx.slots.getVersion('vtsuite.explorer'),
+      explorers: () => ctx.slots.entriesOfSlot('vtsuite.explorer').map(entry => entry.options.id).filter((id): id is string => !!id),
       panels: () => ctx.slots.entriesOfSlot('sidebar.panellist').filter(entry => entry.options.id && ![modelPanel, 'vtsuite-dsh'].includes(entry.options.id)).map(entry => ({ id: entry.options.id!, label: typeof entry.options.label === 'function' ? entry.options.label() : entry.options.label ?? entry.options.id!, order: entry.options.order ?? 0 })).sort((a, b) => a.order - b.order),
     }),
   }, SharedSidebar));

@@ -153,6 +153,7 @@ test('real ELF symbol parsing and address/symbol memory generation return ordere
     const symbols = await f.call('tc.symbol.search', { firmwareResourceId, query: 'NavSensorCalib.theta0_sum[0]' }); assert.ok((symbols.symbols as any[]).length);
     const symbol = (symbols.symbols as any[]).find(s => s.qualified_name === 'NavSensorCalib.theta0_sum[0]'); assert.ok(symbol);
     const symbolic = await f.call('tc.memory.write.preview', { ...q, firmwareResourceId, commandId: 'MEM-WRITE', qualifiedName: symbol.qualified_name, value: 18 }); assert.equal(symbolic.total, 1);
+    const array = await f.call('tc.memory.write.preview', { ...q, firmwareResourceId, commandId: 'MEM-WRITE', operations: [{ qualifiedName: 'NavSensorCalib.theta0_sum', values: [18, 19], elementCount: 2 }] }); assert.equal(array.total, 1); assert.equal(array.sent, false); assert.match(String((array.previews as any[])[0].hex), /00 00 00 12 20 00 00 04 00 00 00 13/);
     await writeFile(firmware, Buffer.from('externally changed firmware')); await assert.rejects(f.call('tc.symbol.search', { firmwareResourceId, query: 'Nav' }), hasCode('FIRMWARE_CHANGED'));
   } finally { await f.dispose(); }
 });
@@ -218,3 +219,22 @@ test('IPC cancellation reaches an active native read and does not commit a verif
     assert.equal((await f.manager.call('runtime.health')).status, 'OK');
   } finally { await f.dispose(); }
 });
+
+ test('native protocol templates and command CRUD preserve all fields and support searched partial edits', async () => {
+  const f = await tcFixture();
+  try {
+    const template = await f.call('tc.protocol.template', { generatorType: 'normal' });
+    const definition = template.definition as any; definition.command_id = 'NEW'; definition.name = '新建指令';
+    definition.parameters = Array.from({ length: 500 }, (_, i) => ({ name: `Field${i}`, input_type: 'uint08', output_type: 'uint08', definition_default: i % 256, metadata: { definition_default: i % 256 } }));
+    let opened = await f.call('tc.protocol.create', { sourceId: 'source-dir', relativePath: 'created.json', definition });
+    const q = { protocolResourceId: opened.resourceId, commandId: 'NEW' };
+    const last = await f.call('tc.command.describe', { ...q, fieldQuery: 'Field499', fieldLimit: 10 }); assert.deepEqual(last.fieldIndices, [499]); assert.equal(last.matchedFieldCount, 1);
+    opened = await f.call('tc.protocol.update', { ...q, expectedVersion: opened.version, fieldEdits: [{ action: 'update', index: 499, patch: { name: 'LastEdited' }, removeProperties: ['definition_default'] }] });
+    const changed = await f.call('tc.command.describe', { ...q, fieldQuery: 'LastEdited' }); assert.equal(changed.fieldCount, 500); assert.equal((changed.definition as any).parameters[0].definition_default, undefined);
+    opened = await f.call('tc.protocol.command.clone', { ...q, expectedVersion: opened.version, newCommandId: 'COPY', newName: '副本' }); assert.equal(opened.commandCount, 2);
+    opened = await f.call('tc.protocol.command.remove', { ...q, commandId: 'COPY', expectedVersion: opened.version }); assert.equal(opened.commandCount, 1);
+    await assert.rejects(f.call('tc.protocol.command.remove', { ...q, expectedVersion: opened.version }), hasCode('LAST_COMMAND'));
+  } finally { await f.dispose(); }
+ });
+
+

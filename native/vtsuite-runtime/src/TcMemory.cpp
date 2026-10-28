@@ -31,6 +31,7 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
   const auto type = method.contains(".write.") ? vtc::MemoryOperationType::Write : vtc::MemoryOperationType::Dump;
   auto& doc = document(m, scope, p.value("protocolResourceId").toString()); activate(m, doc);
   vtc::MemorySymbolService local; QString error;
+  QList<vtc::MemoryWriteOperationRequest> batchRequests;
   if (addresses) {
     const auto inputs = p.value("addresses").toArray(); require(!inputs.isEmpty() && inputs.size() <= 1000, "INVALID_ARGUMENT", "地址操作需要 1–1000 项。");
     const auto byteOrder = p.value("byteOrder").toString("little"); require(byteOrder == "little" || byteOrder == "big", "INVALID_ARGUMENT", "字节序必须是 little 或 big。");
@@ -51,17 +52,19 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
     local.adoptFirmware(m.memory.firmware(), m.memory.symbols());
     auto operations = p.value("operations").toArray(); if (operations.isEmpty()) operations.append(p);
     require(operations.size() <= 1000, "INVALID_ARGUMENT", "内存操作数量超过限制。");
+    const bool batch = type == vtc::MemoryOperationType::Write && std::any_of(operations.begin(), operations.end(), [](const auto& value) { const auto row = value.toObject(); return row.contains("values") || row.contains("elementCount"); });
     for (const auto& input : operations) {
       const auto row = input.toObject(); QList<vtc::SymbolDescriptor> matches;
       for (const auto& symbol : local.symbols()) if ((row.contains("symbolId") && symbol.id == qint64(row.value("symbolId").toDouble())) || (!row.value("qualifiedName").toString().isEmpty() && symbol.qualifiedName == row.value("qualifiedName").toString())) matches.append(symbol);
       require(matches.size() == 1, matches.isEmpty() ? "SYMBOL_NOT_FOUND" : "SYMBOL_AMBIGUOUS", "需要唯一的当前固件符号标识。");
+      if (batch) { vtc::MemoryWriteOperationRequest request; request.firmwareSha256 = local.firmware().sha256; request.symbolId = matches.first().id; request.qualifiedName = matches.first().qualifiedName; request.values = row.value("values").toArray(); if (request.values.isEmpty() && row.contains("value")) request.values.append(row.value("value")); request.elementCount = row.value("elementCount").toInt(request.values.size()); require(!request.values.isEmpty(), "VALUE_REQUIRED", "批量内存修改需要 values。"); batchRequests.append(request); continue; }
       const int index = local.operations().size();
       require(type == vtc::MemoryOperationType::Write ? local.addWriteOperation(matches.first().id, &error) : local.addDumpOperation(matches.first().id, &error), "MEMORY_OPERATION_INVALID", error);
       if (type == vtc::MemoryOperationType::Write) { require(row.contains("value"), "VALUE_REQUIRED", "内存修改必须填写 value。"); require(local.updateWriteValue(index, scalarText(row.value("value")), &error), "INVALID_VALUE", error); }
       else if (row.contains("length")) { bool ok; const auto length = scalarText(row.value("length")).toULongLong(&ok, 0); require(ok && local.updateDumpLength(index, length, &error), "INVALID_LENGTH", error); }
     }
   }
-  QJsonObject resolution; const auto generated = local.generateCommandsForType(m.catalog, type, p.value("commandId").toString(), &error, &resolution); require(!generated.isEmpty(), "MEMORY_GENERATE_FAILED", error);
+  QJsonObject resolution; const auto generated = batchRequests.isEmpty() ? local.generateCommandsForType(m.catalog, type, p.value("commandId").toString(), &error, &resolution) : local.generateBatchWriteCommands(m.catalog, batchRequests, p.value("commandId").toString(), nullptr, &resolution, nullptr, &error); require(!generated.isEmpty(), "MEMORY_GENERATE_FAILED", error);
   require(generated.size() <= 1000, "MEMORY_PACKET_LIMIT", "生成结果超过 1000 条物理指令，请缩小范围。");
   if (method.endsWith("generate")) return {{"status", "OK"}, {"artifacts", generate(m, generated, doc, scope, type == vtc::MemoryOperationType::Write ? "memory_write" : "memory_dump", p.value("targetType").toString())}, {"sent", false}, {"resolution", resolution}};
   QJsonArray previews; const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(20); require(offset >= 0 && limit > 0 && limit <= 100, "INVALID_ARGUMENT", "内存预览分页无效。");

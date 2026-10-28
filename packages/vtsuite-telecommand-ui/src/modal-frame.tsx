@@ -1,0 +1,10 @@
+import React from 'react';
+import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
+import { TelecommandController } from './controller.js';
+import { useTc } from './components.js';
+export interface ModalProps { controller: TelecommandController; library: LibraryController; pickDirectory(): Promise<string | null> }
+export function Frame({ title, controller, children, footer, wide = false }: { title: string; controller: TelecommandController; children: React.ReactNode; footer: React.ReactNode; wide?: boolean }) {
+  const state = useTc(controller);
+  return <div className="vtc-modal-mask" onKeyDown={e => { if (e.key === 'Escape' && !state.busy) { e.stopPropagation(); controller.patch({ modal: null }); } }}><section className={'vtc-modal ' + (wide ? 'is-wide' : '')} role="dialog" aria-modal="true" aria-label={title}><header><h2>{title}</h2><button aria-label="关闭对话框" disabled={!!state.busy} onClick={() => controller.patch({ modal: null })}>×</button></header><div className="vtc-modal-content">{children}{state.error && <p className="vtc-form-error" role="alert">{state.error}</p>}</div><footer>{footer}</footer></section></div>;
+}
+export function Cancel({ controller }: { controller: TelecommandController }) { return <button disabled={!!controller.getSnapshot().busy} onClick={() => controller.patch({ modal: null })}>取消</button>; }

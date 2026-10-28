@@ -3,7 +3,7 @@ import { decodeResourceId } from '../../vtsuite-library/src/search/resources.js'
 import { RuntimeFailure } from './manager.js';
 export interface NativeModelScope {
   modelId: string; rootPath?: string; workspaceId?: string;
-  sources: { id: string; modelId: string; absolutePath: string; type: string; displayName: string; category: string }[];
+  sources: { id: string; modelId: string; absolutePath: string; type: 'file' | 'directory'; displayName: string; category: string }[];
   actor: { kind: 'ui' | 'agent' | 'api'; sessionId?: string };
 }
 /** Reads the existing Catalog/Project services. No database or session map. */

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "VTSuite Runtime Manager",
+    "description": "VTSuite 统一运行服务：原生进程生命周期、能力依赖与本机 IPC"
+  }
+}

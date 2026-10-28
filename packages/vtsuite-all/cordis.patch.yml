@@ -2,8 +2,22 @@
   disabled: true
 - insert:
     - id: vtsuite-library
-      name: ./plugins/library/index.js
+      name: '@vtsuite/library'
+      config: {}
+    - id: vtsuite-runtime-host
+      name: '@vtsuite/runtime-host'
+      config:
+        tcEnabled: true
+        allowReal: false
+    - id: vtsuite-events
+      name: '@vtsuite/events'
+      config: {}
+    - id: vtsuite-telecommand
+      name: '@vtsuite/telecommand'
       config: {}
     - id: vtsuite-library-ui
-      name: ./plugins/library-ui/index.js
+      name: '@vtsuite/library-ui'
+      config: {}
+    - id: vtsuite-telecommand-ui
+      name: '@vtsuite/telecommand-ui'
       config: {}

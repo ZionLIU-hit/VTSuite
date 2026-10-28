@@ -3,6 +3,7 @@ import path from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, realpath } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 import { RuntimeManager } from './manager.js';
 export { RuntimeManager, RuntimeFailure } from './manager.js';
 export const name = 'vtsuite-runtime-host';
@@ -20,7 +21,7 @@ export async function apply(ctx: Context, config: { tcEnabled?: boolean; allowRe
   if (!/^[a-f0-9-]{36}$/i.test(identity.profileId)) throw new Error('Invalid VTSuite Runtime Profile identity.');
   const profileKey = identity.profileId;
   const stateDirectory = path.join(process.env.LOCALAPPDATA ?? path.join(homedir(), 'AppData', 'Local'), 'VTSuite', 'runtime', 'profiles', profileKey);
-  const bundle = packages.packageOf('@vtsuite/all', import.meta.url);
+  const bundle = packages.packageOf('@vtsuite/all', pathToFileURL(path.join(profile, 'package.json')).href);
   if (!bundle || bundle.manifest.name !== '@vtsuite/all' || !path.isAbsolute(bundle.dir)) throw new Error('VTSuite Runtime must be installed through the complete @vtsuite/all Bundle.');
   const manager = new RuntimeManager({ executable: path.join(bundle.dir, 'runtime', 'vtsuite-runtime.exe'), stateDirectory, profileId: profileKey, tcEnabled: config.tcEnabled, allowReal: config.allowReal });
   ctx.provide('vtsuiteRuntime', manager);
