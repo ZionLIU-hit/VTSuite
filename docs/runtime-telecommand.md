@@ -1,0 +1,48 @@
+# Runtime 与遥控迁移记录
+
+## M0：基线与依赖审计
+
+VTSuite 基线为 `47f23d5a936f95f95df7e650bbc6ba0d085191e7`，本地 main 与远端 main 一致。新分支为 `codex/feature/vtsuite-runtime-telecommand`，开发前不存在同名分支与 worktree。VTSuite 主工作区干净。本轮仅推送功能分支，不合并 main。
+
+VTC 来源为 `ZionLIU-hit/Vibe-Testing` 提交 `293db5c50d8fbe98d73911e1f56af7cb407313e4` 的 `Software/VTController_1.1`。只通过 Git 对象读取该版本，不使用来源工作区的未提交文件，不修改来源仓库。来源工作区有 345 条未提交状态，必须原样保留。
+
+迁移前的源码依赖清单：
+
+| 源文件组 | 直接依赖与处置 |
+| --- | --- |
+| CommandCore、CommandValueStore | Qt Core/Network、BinaryResourceContext、BinSettingsStore。保留字段模型、Catalog、编码和字段范围；移除旧 CommandService 的发送/审批、AuditHistory 和序列资源方法。新发送入口必须经过统一 SendGate。 |
+| CommandDecoder | CommandCore；保留精确重编码匹配、字段/枚举/位域反解。 |
+| ProtocolService、ProtocolImport | CommandCore、三个 io 导入/导出器；移除旧序列目录及改名后重写序列引用逻辑。协议算法保留。 |
+| CommandSetService、BinSettingsStore、BinWorksetStore | CommandCore、BinaryResourceContext；列表路径需要另做轻量 metadata 查询，不能调用旧 listManagedBinWorkset 的逐文件 payload/SHA 路径。 |
+| ArtifactService | CommandCore、受控 BIN 目录；复用生成文件和读取验证规则，不让调用者指定任意覆盖路径。 |
+| MemorySymbols、DwarfParser、ArrayDimension | Qt Core/Sql、CommandCore、libdwarf；按需解析。不能引入 Memory UI。 |
+| FirmwareService | MemorySymbols、Qt Sql；旧实现的复制式 firmware repository 不直接作为型号资源登记库。新固件选择引用综合库资源，衍生 SymbolDB 放 Runtime 状态目录。 |
+| io/LegacyProtocolXmlImporter、BlockTemplateXmlImporter、ProtocolDocxExporter | Qt Core、CommandCore、ZLIB；保留格式适配，无 Widgets。 |
+| 明确排除 | app/MainWindow、Widgets、AgentServer、ExternalApiService、MCP、GateClient、SequenceRunner、SequenceResourceService、VTP/TestPlan/Step 兼容入口。 |
+
+确认了旧 CommandService 的 send 与 sendBinaryResource 中存在 `Q_UNUSED(approved)`，以及 requestId 仅进程内去重。因此不迁移其物理发送入口；新服务必须将持久化请求状态、授权绑定和实际 UDP 写入合并到单一检查边界。
+
+当前 Native 工具链实测：Qt 6.11.1、MinGW GCC 13.1.0、CMake 3.30.5，Ninja 已找到。Qt 安装含 Core、Network、Sql、SQLite 插件与 ZlibPrivate；libdwarf 使用来源中提供的 2.3.3 源码及许可。目标机只需要最终 Bundle 中的运行依赖，不需要这些开发工具。
+
+M0 不声称 TC Core、Runtime IPC、DSH 或离线包已经通过。后续阶段分别补充真实命令、数量及证据。
+
+## 分层与状态约定
+
+Runtime 为 QCoreApplication 原生私有进程，使用当前用户受限命名管道和 JSON-RPC 2.0。Host 负责固定 Bundle 路径启动、依赖消费者计数、超时与取消；认证凭据只通过匿名 stdin 引导，不进入命令行或日志。TC Core 不依赖 UI。
+
+综合库仍是型号、来源和 Session 关联的权威服务。Host 每次按真实 Agent 身份确定型号，并把已验证的来源快照交给 Runtime；Runtime 只在该调用范围内解析资源，不能通过 Agent 自报的绝对路径扩大访问。
+
+Event Store 为 Profile 本地 SQLite，seq 单调递增，按型号查询。runId/stepId 仅为关联字段。发送成功仅表示本机 UDP 写入成功，设备执行结果未知。重启后不自动重发任何请求。
+
+## 阶段结果
+
+| 阶段 | 状态 | 证据 |
+| --- | --- | --- |
+| M0 基线与源码能力审计 | 完成 | 本文依赖清单，Git 完整 SHA，实际工具链输出 |
+| M1 Runtime/IPC | 未完成 | 尚未运行 |
+| M2 TC Core | 未完成 | 尚未运行 |
+| M3 API/权限/发令 | 未完成 | 尚未运行 |
+| M4 公共事件 | 未完成 | 尚未运行 |
+| M5 Agent Tools | 未完成 | 尚未运行 |
+| M6 遥控 UI | 未完成 | 尚未运行 |
+| M7 Bundle/DSH/离线 | 未完成 | 尚未运行 |
