@@ -1,0 +1,218 @@
+#include <QtTest>
+
+#include "core/CommandDecoder.h"
+
+using namespace vtc;
+
+namespace {
+
+FieldDefinition numericField(const QString &name, const QString &type,
+                             const QString &order = QStringLiteral("big")) {
+    FieldDefinition field;
+    field.name = name;
+    field.inputType = type;
+    field.outputType = type;
+    field.byteOrder = order;
+    return field;
+}
+
+CommandDefinition standardCommand(const QString &id = QStringLiteral("TCKR20")) {
+    CommandDefinition command;
+    command.commandId = id;
+    command.name = QStringLiteral("姿态设置");
+    command.version = QStringLiteral("3.1");
+    command.packetType = 0x20;
+    auto mode = numericField(QStringLiteral("Mode"), QStringLiteral("uint08"));
+    mode.inputOptions = QJsonArray{
+        QJsonObject{{QStringLiteral("value"), 0}, {QStringLiteral("label"), QStringLiteral("关闭") }},
+        QJsonObject{{QStringLiteral("value"), 1}, {QStringLiteral("label"), QStringLiteral("开启") }},
+    };
+    auto gain = numericField(QStringLiteral("Gain"), QStringLiteral("uint16"), QStringLiteral("little"));
+    gain.scale = 10.0;
+    gain.unit = QStringLiteral("dB");
+    command.fields = {mode, gain};
+    return command;
+}
+
+CommandDefinition headerlessCommand() {
+    auto command = standardCommand(QStringLiteral("DYN-01"));
+    command.name = QStringLiteral("动力学指令");
+    command.includeHeader = false;
+    command.fields = {numericField(QStringLiteral("Value"), QStringLiteral("sint16"))};
+    return command;
+}
+
+CommandDefinition dynamicMemoryCommand() {
+    CommandDefinition command;
+    command.commandId = QStringLiteral("TCKR16");
+    command.name = QStringLiteral("内存修改");
+    command.version = QStringLiteral("1.3");
+    command.generatorType = QStringLiteral("memory_write");
+    command.packetType = 0x16;
+    auto count = numericField(QStringLiteral("参数个数"), QStringLiteral("uint08"));
+    count.memoryRole = QStringLiteral("write_count");
+    auto address = numericField(QStringLiteral("写入地址"), QStringLiteral("uint32"));
+    address.memoryRole = QStringLiteral("write_address");
+    auto data = numericField(QStringLiteral("写入数据"), QStringLiteral("uint32"));
+    data.memoryRole = QStringLiteral("write_data");
+    command.fields = {count, address, data};
+    return command;
+}
+
+QByteArray encode(const CommandDefinition &command, const QJsonObject &parameters) {
+    const auto preview = CommandEncoder().preview(command, parameters, AppConfig{});
+    Q_ASSERT(preview.ok);
+    return preview.encoded;
+}
+
+} // namespace
+
+class CommandDecoderTest final : public QObject {
+    Q_OBJECT
+private slots:
+    void decodesStandardEnvelopeLookupScaleUnit();
+    void decodesHeaderlessPacket();
+    void decodesDynamicMemoryCellsWithoutGuessingSymbols();
+    void usesVerifiedProvenanceWithoutFirstMatchGuessing();
+    void reportsNoMatchAmbiguousAndDecodeError();
+    void excludesArtifactsAndPreservesInputBytes();
+};
+
+void CommandDecoderTest::decodesStandardEnvelopeLookupScaleUnit() {
+    const auto command = standardCommand();
+    const QByteArray bytes = encode(command, {{QStringLiteral("Mode"), 1},
+                                               {QStringLiteral("Gain"), 2.5}});
+    const QByteArray original = bytes;
+    const auto result = CommandDecoder().decode(bytes, QList<CommandDefinition>{command});
+    QCOMPARE(commandDecodeStatusName(result.status), QStringLiteral("UNIQUE_MATCH"));
+    QCOMPARE(result.candidates.size(), 1);
+    const auto &match = result.candidates.first();
+    QCOMPARE(match.commandId, QStringLiteral("TCKR20"));
+    QVERIFY(match.reencodedExact);
+    QCOMPARE(match.fields.at(0).rawValue.toInt(), 1);
+    QCOMPARE(match.fields.at(0).businessValue.toInt(), 1);
+    QCOMPARE(match.fields.at(0).lookupLabels, QStringList{QStringLiteral("开启")});
+    QCOMPARE(match.fields.at(1).rawValue.toInt(), 25);
+    QCOMPARE(match.fields.at(1).businessValue.toDouble(), 2.5);
+    QCOMPARE(match.fields.at(1).unit, QStringLiteral("dB"));
+    QCOMPARE(bytes, original);
+}
+
+void CommandDecoderTest::decodesHeaderlessPacket() {
+    const auto command = headerlessCommand();
+    const QByteArray bytes = encode(command, {{QStringLiteral("Value"), -7}});
+    const auto result = CommandDecoder().decode(bytes, QList<CommandDefinition>{command});
+    QCOMPARE(commandDecodeStatusName(result.status), QStringLiteral("UNIQUE_MATCH"));
+    QCOMPARE(result.candidates.first().fields.first().businessValue.toInt(), -7);
+    QVERIFY(result.candidates.first().fields.first().businessParameter);
+}
+
+void CommandDecoderTest::decodesDynamicMemoryCellsWithoutGuessingSymbols() {
+    const auto command = dynamicMemoryCommand();
+    const QJsonArray cells{
+        QJsonObject{{QStringLiteral("address"), QStringLiteral("0x1000")},
+                    {QStringLiteral("data"), QStringLiteral("0x00000000")}},
+        QJsonObject{{QStringLiteral("address"), QStringLiteral("0x1004")},
+                    {QStringLiteral("data"), QStringLiteral("0x40240000")}},
+    };
+    const QByteArray bytes = encode(command, {{QStringLiteral("参数个数"), 2},
+                                               {QStringLiteral("__vtc_memory_cells"), cells}});
+    const auto result = CommandDecoder().decode(bytes, QList<CommandDefinition>{command});
+    QCOMPARE(commandDecodeStatusName(result.status), QStringLiteral("UNIQUE_MATCH"));
+    const auto decodedCells = result.candidates.first().parameters
+                                  .value(QStringLiteral("__vtc_memory_cells")).toArray();
+    QCOMPARE(decodedCells.size(), 2);
+    QCOMPARE(decodedCells.at(0).toObject().value(QStringLiteral("address")).toInt(), 0x1000);
+    QCOMPARE(decodedCells.at(1).toObject().value(QStringLiteral("data")).toInt(), 0x40240000);
+    for (const auto &field : result.candidates.first().fields) QVERIFY(field.variableName.isEmpty());
+
+    QJsonObject provenance{{QStringLiteral("command_id"), command.commandId},
+                           {QStringLiteral("sha256"), QString::fromLatin1(
+                               QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex())},
+                           {QStringLiteral("command_definition_sha256"), commandDefinitionSha256(command)},
+                           {QStringLiteral("firmware_sha256"), QString(64, QLatin1Char('a'))},
+                           {QStringLiteral("firmware_byte_order"), QStringLiteral("little")},
+                           {QStringLiteral("logical_operations"), QJsonArray{
+                                QJsonObject{{QStringLiteral("qualified_name"), QStringLiteral("GNC.Kp")},
+                                            {QStringLiteral("address"), QStringLiteral("0x1000")},
+                                            {QStringLiteral("size"), 4},
+                                            {QStringLiteral("data_type"), QStringLiteral("float32")}},
+                                QJsonObject{{QStringLiteral("qualified_name"), QStringLiteral("GNC.Ki")},
+                                            {QStringLiteral("address"), QStringLiteral("0x1004")},
+                                            {QStringLiteral("size"), 4},
+                                            {QStringLiteral("data_type"), QStringLiteral("float32")}},
+                           }}};
+    const auto annotated = CommandDecoder().decode(
+        bytes, QList<CommandDefinition>{command}, provenance,
+        {{QStringLiteral("sha256"), QString(64, QLatin1Char('a'))}});
+    const auto &fields = annotated.candidates.first().fields;
+    QCOMPARE(fields.at(2).variableName, QStringLiteral("GNC.Kp"));
+    QCOMPARE(fields.at(4).variableName, QStringLiteral("GNC.Ki"));
+    QCOMPARE(fields.at(4).engineeringValue.toDouble(), 2.5625);
+    QCOMPARE(fields.at(4).displayValue, QStringLiteral("0x40240000"));
+    QCOMPARE(fields.at(4).bitWidth, 32);
+    QCOMPARE(fields.at(4).byteOrder, QStringLiteral("big"));
+    QCOMPARE(fields.at(4).variableByteOrder, QStringLiteral("little"));
+    const QJsonObject fieldJson = fields.at(4).toJson();
+    QCOMPARE(fieldJson.value(QStringLiteral("interpretation_status")).toString(),
+             QStringLiteral("VERIFIED_GENERATION_PROVENANCE"));
+}
+
+void CommandDecoderTest::usesVerifiedProvenanceWithoutFirstMatchGuessing() {
+    const auto first = standardCommand(QStringLiteral("A"));
+    const auto second = standardCommand(QStringLiteral("B"));
+    const QByteArray bytes = encode(second, {{QStringLiteral("Mode"), 0},
+                                              {QStringLiteral("Gain"), 1.0}});
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+    const auto result = CommandDecoder().decode(
+        bytes, QList<CommandDefinition>{first, second},
+        {{QStringLiteral("command_id"), QStringLiteral("B")},
+         {QStringLiteral("content_sha256"), digest},
+         {QStringLiteral("command_definition_sha256"), commandDefinitionSha256(second)}});
+    QCOMPARE(commandDecodeStatusName(result.status), QStringLiteral("UNIQUE_MATCH"));
+    QCOMPARE(result.candidates.first().commandId, QStringLiteral("B"));
+    QVERIFY(result.candidates.first().provenanceMatched);
+}
+
+void CommandDecoderTest::reportsNoMatchAmbiguousAndDecodeError() {
+    const auto command = standardCommand();
+    const QByteArray valid = encode(command, {{QStringLiteral("Mode"), 0},
+                                               {QStringLiteral("Gain"), 1.0}});
+    auto second = command;
+    second.commandId = QStringLiteral("SAME-WIRE");
+    const auto ambiguous = CommandDecoder().decode(valid, QList<CommandDefinition>{command, second});
+    QCOMPARE(commandDecodeStatusName(ambiguous.status), QStringLiteral("AMBIGUOUS"));
+    QCOMPARE(ambiguous.candidates.size(), 2);
+
+    const auto noMatch = CommandDecoder().decode(QByteArray::fromHex("0102030405"),
+                                                  QList<CommandDefinition>{command});
+    QCOMPARE(commandDecodeStatusName(noMatch.status), QStringLiteral("NO_MATCH"));
+    QVERIFY(noMatch.candidates.isEmpty());
+
+    QByteArray damaged = valid;
+    damaged[damaged.size() - 1] ^= char(1);
+    const auto error = CommandDecoder().decode(damaged, QList<CommandDefinition>{command});
+    QCOMPARE(commandDecodeStatusName(error.status), QStringLiteral("DECODE_ERROR"));
+    QCOMPARE(error.errorCode, QStringLiteral("BIN_DECODE_ERROR"));
+}
+
+void CommandDecoderTest::excludesArtifactsAndPreservesInputBytes() {
+    const auto logical = standardCommand();
+    const QByteArray bytes = encode(logical, {{QStringLiteral("Mode"), 1},
+                                               {QStringLiteral("Gain"), 3.0}});
+    auto artifact = logical;
+    artifact.commandId = QStringLiteral("ART_FAKE");
+    artifact.binaryPassthrough = true;
+    artifact.binaryData = bytes;
+    const QByteArray before = bytes;
+    const auto result = CommandDecoder().decode(bytes, QList<CommandDefinition>{artifact, logical});
+    QCOMPARE(commandDecodeStatusName(result.status), QStringLiteral("UNIQUE_MATCH"));
+    QCOMPARE(result.candidates.first().commandId, logical.commandId);
+    QCOMPARE(bytes, before);
+    QCOMPARE(result.sha256, QString::fromLatin1(
+        QCryptographicHash::hash(before, QCryptographicHash::Sha256).toHex()));
+}
+
+QTEST_APPLESS_MAIN(CommandDecoderTest)
+#include "test_command_decoder.moc"

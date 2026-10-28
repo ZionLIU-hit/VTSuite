@@ -1,0 +1,185 @@
+#include "core/BinaryResourceContext.h"
+
+#include <QDir>
+#include <QFileInfo>
+
+namespace vtc {
+namespace {
+
+bool fail(QString* error, const QString& message)
+{
+    if (error) *error = message;
+    return false;
+}
+
+}
+
+void BinaryResourceContext::configure(QString protocolPath, QString binRoot)
+{
+    protocolPath_ = protocolPath.trimmed().isEmpty()
+        ? QString{} : QDir::cleanPath(QFileInfo(protocolPath).absoluteFilePath());
+    binRoot_ = binRoot.trimmed().isEmpty()
+        ? QString{} : QDir::cleanPath(QFileInfo(binRoot).absoluteFilePath());
+}
+
+bool BinaryResourceContext::isConfigured() const
+{
+    return !binRoot_.isEmpty();
+}
+
+QString BinaryResourceContext::normalizedRelative(const QString& path,
+                                                   QString* error) const
+{
+    QString value = QDir::fromNativeSeparators(path.trimmed());
+    while (value.startsWith(QLatin1Char('/'))) value.remove(0, 1);
+    value = QDir::cleanPath(value);
+    if (value.isEmpty() || value == QStringLiteral(".")
+        || value == QStringLiteral("..")
+        || value.startsWith(QStringLiteral("../"))) {
+        fail(error, QStringLiteral("BIN 相对路径无效或超出 bin_root：%1").arg(path));
+        return {};
+    }
+    return value;
+}
+
+bool BinaryResourceContext::isLegacyCatalogRelative(const QJsonObject& metadata)
+{
+    return metadata.value(QLatin1String(PathBaseKey)).toString()
+               .compare(QLatin1String(LegacyCatalogBase), Qt::CaseInsensitive) == 0
+        || metadata.value(QStringLiteral("legacy_catalog_relative")).toBool(false);
+}
+
+QJsonObject BinaryResourceContext::withPathBase(QJsonObject metadata,
+                                                const QString& base)
+{
+    metadata.insert(QLatin1String(PathBaseKey), base);
+    metadata.remove(QStringLiteral("legacy_catalog_relative"));
+    return metadata;
+}
+
+QString BinaryResourceContext::resolveReadPath(const QString& resourcePath,
+                                               const QJsonObject& metadata,
+                                               QString* error) const
+{
+    const QString raw = resourcePath.trimmed();
+    if (raw.isEmpty()) {
+        fail(error, QStringLiteral("BIN 资源路径为空。"));
+        return {};
+    }
+    if (QFileInfo(raw).isAbsolute()) {
+        if (!isLegacyCatalogRelative(metadata)) {
+            fail(error, QStringLiteral(
+                "新 BIN Registry 的资源路径必须相对 bin_root：%1").arg(raw));
+            return {};
+        }
+        if (error) error->clear();
+        return QDir::cleanPath(QFileInfo(raw).absoluteFilePath());
+    }
+    if (!isConfigured()) {
+        fail(error, QStringLiteral("BIN 根目录尚未绑定。"));
+        return {};
+    }
+    QString relative = normalizedRelative(raw, error);
+    if (relative.isEmpty()) return {};
+    if (isLegacyCatalogRelative(metadata)) {
+        const QString prefix = QStringLiteral("commands/");
+        if (relative.startsWith(prefix, Qt::CaseInsensitive))
+            relative.remove(0, prefix.size());
+    }
+    if (error) error->clear();
+    return QDir::cleanPath(QDir(binRoot_).filePath(relative));
+}
+
+QString BinaryResourceContext::resolveWritePath(const QString& resourcePath,
+                                                QString* error) const
+{
+    if (!isConfigured()) {
+        fail(error, QStringLiteral("BIN 根目录尚未绑定。"));
+        return {};
+    }
+    if (QFileInfo(resourcePath).isAbsolute()) {
+        if (error) error->clear();
+        return QDir::cleanPath(QFileInfo(resourcePath).absoluteFilePath());
+    }
+    const QString relative = normalizedRelative(resourcePath, error);
+    if (relative.isEmpty()) return {};
+    if (error) error->clear();
+    return QDir::cleanPath(QDir(binRoot_).filePath(relative));
+}
+
+bool BinaryResourceContext::validateRegistryPath(const QString& resourcePath,
+                                                 QString* error) const
+{
+    const QString raw = QDir::fromNativeSeparators(resourcePath.trimmed());
+    if (raw.isEmpty()) {
+        return fail(error, QStringLiteral("BIN Registry 资源路径不能为空。"));
+    }
+    // Do not let a Windows drive prefix or a root-prefixed path pass through
+    // normalizedRelative(), which intentionally strips leading separators for
+    // read compatibility.  New Registry data must never encode a machine
+    // specific absolute path.
+    if (QFileInfo(raw).isAbsolute() || raw.startsWith(QLatin1Char('/'))
+        || raw.startsWith(QLatin1Char('\\'))
+        || (raw.size() >= 2 && raw.at(1) == QLatin1Char(':'))) {
+        return fail(error, QStringLiteral(
+            "新 BIN Registry 的资源路径必须相对 bin_root：%1").arg(resourcePath));
+    }
+    const QString relative = normalizedRelative(raw, error);
+    if (relative.isEmpty()) return false;
+    const QString resolved = QDir::cleanPath(QDir(binRoot_).filePath(relative));
+    const QString roundTrip = QDir::fromNativeSeparators(
+        QDir(binRoot_).relativeFilePath(resolved));
+    if (roundTrip.isEmpty() || roundTrip == QStringLiteral("..")
+        || roundTrip.startsWith(QStringLiteral("../"))) {
+        return fail(error, QStringLiteral(
+            "BIN Registry 资源路径超出 bin_root：%1").arg(resourcePath));
+    }
+    if (error) error->clear();
+    return true;
+}
+
+QString BinaryResourceContext::relativeToBinRoot(const QString& absolutePath,
+                                                 QString* error) const
+{
+    if (!isConfigured()) {
+        fail(error, QStringLiteral("BIN 根目录尚未绑定。"));
+        return {};
+    }
+    const QString absolute = QDir::cleanPath(QFileInfo(absolutePath).absoluteFilePath());
+    const QString relative = QDir::fromNativeSeparators(
+        QDir(binRoot_).relativeFilePath(absolute));
+    // On Windows, QDir returns the original absolute path when the source is
+    // on another drive.  It must not be accepted as a relative registry path.
+    if (QFileInfo(relative).isAbsolute()
+        || relative.startsWith(QLatin1Char('/'))
+        || relative.startsWith(QLatin1Char('\\'))
+        || (relative.size() >= 2 && relative.at(1) == QLatin1Char(':'))) {
+        fail(error, QStringLiteral("BIN 文件不在当前 bin_root 内：%1").arg(absolutePath));
+        return {};
+    }
+    return normalizedRelative(relative, error);
+}
+
+QString BinaryResourceContext::artifactMetadataDirectory() const
+{
+    return isConfigured() ? QDir(binRoot_).filePath(QStringLiteral("artifacts")) : QString{};
+}
+
+QString BinaryResourceContext::registryPath() const
+{
+    const QString root = artifactMetadataDirectory();
+    return root.isEmpty() ? QString{} : QDir(root).filePath(QStringLiteral("registry.json"));
+}
+
+QString BinaryResourceContext::manifestPath() const
+{
+    const QString root = artifactMetadataDirectory();
+    return root.isEmpty() ? QString{} : QDir(root).filePath(QStringLiteral("manifest.json"));
+}
+
+QString BinaryResourceContext::trashDirectory() const
+{
+    return isConfigured() ? QDir(binRoot_).filePath(QStringLiteral(".trash")) : QString{};
+}
+
+} // namespace vtc
