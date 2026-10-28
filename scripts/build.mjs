@@ -15,7 +15,7 @@ const readers = await build({
   platform: 'node', format: 'cjs', target: 'node22', outfile: 'packages/vtsuite-library/dist/reader-worker.cjs', metafile: true,
 });
 const uiHost = await build({ entryPoints: ['packages/vtsuite-library-ui/src/index.ts'], bundle: true, platform: 'node', format: 'esm', target: 'node22', external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-typert-protocol'], outfile: 'packages/vtsuite-library-ui/dist/index.js', metafile: true });
-const client = await build({ entryPoints: ['packages/vtsuite-library-ui/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs', target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client'], loader: { '.css': 'text' }, write: false, metafile: true });
+const client = await build({ entryPoints: ['packages/vtsuite-library-ui/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs', target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client', '@deepseek-ai/dsh-client-ui-primitives'], loader: { '.css': 'text' }, write: false, metafile: true });
 const licenses = new Map();
 for (const input of new Set([...Object.keys(readers.metafile.inputs), ...Object.keys(uiHost.metafile.inputs), ...Object.keys(client.metafile.inputs)])) {
   if (!input.includes('node_modules/')) continue;
@@ -47,7 +47,7 @@ const uiDir = 'packages/vtsuite-all/plugins/library-ui';
 await mkdir(uiDir, { recursive: true });
 const uiManifest = JSON.parse(await readFile('packages/vtsuite-library-ui/package.json', 'utf8'));
 uiManifest.main = 'index.js'; uiManifest.exports = { '.': './index.js', './client': './client.js' };
-uiManifest.dsh.client.external = ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client'];
+uiManifest.dsh.client.external = ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client', '@deepseek-ai/dsh-client-ui-primitives'];
 await writeFile(uiDir + '/package.json', JSON.stringify(uiManifest, null, 2));
 await copyFile('packages/vtsuite-library-ui/dist/index.js', uiDir + '/index.js');
 await copyFile('packages/vtsuite-library-ui/dist/client.js', uiDir + '/client.js');

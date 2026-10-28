@@ -1,6 +1,6 @@
 # VTSuite
 
-VTP、VTC、VTM 后续整合的独立 DSH 聚合插件项目。当前版本 **0.2.1** 包含综合库 Host、11 个原生 Agent 工具，以及独立客户端插件提供的**型号与工程资源工作台**。
+VTP、VTC、VTM 后续整合的独立 DSH 聚合插件项目。当前版本 **0.3.0** 包含综合库 Host、11 个原生 Agent 工具，以及独立客户端插件提供的**型号与工程资源工作台**。
 
 已实现：型号创建/查询/修改，文件与目录登记/修改/取消，按文件名、相对路径、分类和标签按需搜索，实时正文读取/分页，Windows Explorer 定位与默认程序打开。原始资料保留在原位置；插件不复制、改名、修改或自动升版。
 
@@ -15,23 +15,24 @@ pnpm test
 pnpm pack:bundle
 ```
 
-将 `artifacts/VTSuite-Library-0.2.1.zip` 解压，在 PowerShell 中运行：
+将 `artifacts/VTSuite-Library-0.3.0.zip` 解压，在 PowerShell 中运行：
 
 ```powershell
 $dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
-.\Install-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-shared-sidebar-dev
-.\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-shared-sidebar-dev
+.\Install-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-model-workspace-dev
+.\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-model-workspace-dev
 ```
 
 安装后点击左侧“型号”进入工作台：新建或选择型号、添加真实文件和目录、按分类管理工程资源，并在右侧使用原生 DSH Agent。点击“DSH”在同一个常驻资源管理器中显示原生工作区和会话列表，主内容仍为原生对话。UI 与 Agent 共用同一份登记数据，Agent 新登记的资料会在工作台刷新显示。
 
-也可以在 DSH 普通对话中说：“使用 VTSuite 综合库工具，新建型号天问二号”，再登记目录并搜索、读取资料。原有 11 个 `vtsuite_` 工具保留。每个型号关联独立 DSH Session，消息历史由 DSH 保存；工作台不另建聊天系统或型号数据库。
+也可以在 DSH 普通对话中说：“使用 VTSuite 综合库工具，新建型号天问二号”，再登记目录并搜索、读取资料。原有 11 个 `vtsuite_` 工具保留。新建型号指定主文件夹后自动补齐工程目录，并关联一个原生 DSH Workspace；可创建多段会话，历史和文字草稿由 DSH 保存；工作台不另建聊天系统或型号数据库。
 
 - [安装、更新和卸载](docs/installation.md)
 - [数据模型、格式支持和限制](docs/library-mvp.md)
 - [全部 Agent 工具和调用示例](docs/agent-tools.md)
 - [架构与项目结构](docs/architecture.md)
-- [统一侧栏与主题修复](docs/shared-sidebar.md)
+- [型号主目录、工作区与会话整合](docs/model-workspace.md)
+- [统一侧栏与主题修复历史](docs/shared-sidebar.md)
 - [工作台使用说明](docs/library-ui.md)
 - [客户端组合与会话设计](docs/library-ui-architecture.md)
 - [第二阶段验收](docs/library-ui-validation.md)

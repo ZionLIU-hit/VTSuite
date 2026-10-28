@@ -13,6 +13,8 @@
   --vt-success-bg:var(--dsw-alias-state-success-tertiary);
   --vt-danger:var(--dsw-alias-state-error-primary);
   --vt-danger-bg:color-mix(in srgb,var(--vt-danger) 12%,var(--vt-layer));
+  --vt-warning:var(--dsw-alias-state-warn-label);
+  --vt-warning-bg:var(--dsw-alias-state-warn-tertiary);
   --dsh-sidebar-inline-padding:12px;
   }
 
@@ -312,10 +314,10 @@
   background:currentColor;
   border-radius:50%}
 .vt-status.warning{
-  color:var(--vt-danger);
-  background:var(--vt-danger-bg)}
+  color:var(--vt-warning);
+  background:var(--vt-warning-bg)}
 .vt-warning-text{
-  color:var(--vt-danger)!important}
+  color:var(--vt-warning)!important}
 .vt-description{
   color:var(--vt-muted);
   margin:-4px 0 20px;
@@ -654,20 +656,21 @@
   font-size:9px}
 
 .vt-modal-backdrop{
-  position:absolute;
-  inset:0;
+  position:fixed;
+  inset:var(--dsh-windows-titlebar-height,0px) 0 0;
   z-index:80;
   background:var(--dsw-alias-bg-mask-1);
+  backdrop-filter:var(--dsw-mask-blur);
   display:flex;
   align-items:center;
   justify-content:center;
   padding:24px;
   box-sizing:border-box}
 .vt-dialog{
-  background:var(--vt-layer);
-  box-shadow:0 20px 70px var(--dsw-alias-bg-mask-2);
-  border:1px solid var(--vt-border);
-  border-radius:10px;
+  background:var(--dsw-alias-bg-layer-2);
+  box-shadow:var(--dsw-elevation-prominent);
+  border:0;
+  border-radius:var(--dsw-radius-panel);
   width:min(550px,100%);
   max-height:100%;
   overflow:auto;
@@ -679,7 +682,9 @@
   justify-content:space-between;
   align-items:center}
 .vt-dialog h2{
-  font-size:18px;
+  font-size:16px;
+  line-height:24px;
+  font-weight:500;
   margin:0}
 .vt-dialog>header button{
   border:0;
@@ -869,3 +874,49 @@
   overflow:hidden;
   text-overflow:ellipsis;
   white-space:nowrap}
+
+/* Shared shell controls and compact model workspace. */
+.vt-window-sidebar-toggle {
+  position:fixed; left:10px; top:6px; width:32px; height:30px;
+  display:flex; align-items:center; justify-content:center;
+  border:0; border-radius:6px; cursor:pointer; pointer-events:auto;
+  -webkit-app-region:no-drag; z-index:1000;
+  color:var(--dsw-alias-label-secondary); background:transparent;
+}
+[data-windows-titlebar] .vt-window-sidebar-toggle { top:calc((var(--dsh-windows-titlebar-height) - 30px)/2); }
+.vt-window-sidebar-toggle:hover { background:var(--dsw-alias-bg-layer-2); }
+.vt-dsh-actions { display:flex; flex-direction:column; gap:3px; padding-bottom:14px; border-bottom:1px solid var(--vt-border); margin-bottom:12px; }
+.vt-dsh-actions button { display:flex; align-items:center; gap:9px; text-align:left; min-height:34px; border:0; border-radius:6px; padding:6px 9px; background:transparent; color:var(--vt-text); font:inherit; font-size:13px; cursor:pointer; }
+.vt-dsh-actions button:hover,.vt-dsh-actions button.is-active { color:var(--vt-accent); background:var(--vt-accent-bg); }
+.vt-native-workspaces { min-height:0; }
+.vt-native-workspaces > :last-child { flex:1; min-height:0; }
+.vt-sidebar,.vt-workbench { font-family:inherit; }
+.vt-status.neutral { color:var(--vt-muted); background:var(--vt-layer2); }
+.vt-root-path { display:block; margin-top:10px; max-width:100%; overflow-wrap:anywhere; font-size:11px; color:var(--vt-muted); }
+.vt-summary { display:flex; align-items:center; flex-wrap:wrap; gap:12px 22px; padding:16px 0; margin:8px 0 14px; border-top:1px solid var(--vt-border); border-bottom:1px solid var(--vt-border); font-size:12px; }
+.vt-summary strong { font-size:13px; }
+.vt-summary span { color:var(--vt-muted); }
+.vt-summary b { color:var(--vt-text); margin-left:5px; font-weight:600; }
+.vt-summary small { margin-left:auto; color:var(--vt-muted); }
+.vt-floating-search { position:relative; margin:0 0 24px; }
+.vt-search-popup { position:absolute; top:calc(100% + 6px); left:0; right:0; z-index:20; background:var(--vt-bg); border:1px solid var(--vt-border); border-radius:var(--dsw-radius-panel); box-shadow:var(--dsw-elevation-prominent); display:flex; flex-direction:column; max-height:min(460px,65vh); }
+.vt-search-popup > header,.vt-search-popup > footer { display:flex; align-items:center; justify-content:space-between; padding:9px 12px; gap:8px; border-bottom:1px solid var(--vt-border); font-size:12px; }
+.vt-search-popup > footer { border-top:1px solid var(--vt-border); border-bottom:0; }
+.vt-search-scroll { min-height:0; overflow:auto; padding:0 12px; }
+.vt-search-result { flex-wrap:wrap; }
+.vt-search-result > div { flex-basis:100%; }
+.vt-search-result code { white-space:normal; overflow-wrap:anywhere; }
+.vt-agent-toolbar { display:flex; flex-wrap:wrap; gap:5px; padding:8px 12px; border-bottom:1px solid var(--vt-border); flex:none; }
+.vt-agent-toolbar button,.vt-agent-toolbar select { min-height:28px; font:inherit; font-size:11px; color:var(--vt-text); background:var(--vt-bg); border:1px solid var(--vt-border); border-radius:6px; padding:4px 6px; }
+.vt-agent-toolbar select { min-width:0; max-width:100%; flex:1; }
+.vt-native-agent [data-conversation-scroll] > [data-composer-seat] { margin-top:auto; }
+.vt-dialog .vt-checkbox { display:flex; align-items:center; gap:8px; }
+.vt-dialog .vt-checkbox input { width:16px; height:16px; margin:0; }
+:root:not([data-windows-titlebar]) .vt-rail { padding-top:48px; }
+
+.vt-search-popup[popover] { position:fixed; margin:0; right:auto; box-sizing:border-box; }
+
+.vt-dialog label.vt-checkbox { flex-direction:row; justify-content:flex-start; text-align:left; }
+.vt-dialog label.vt-checkbox input { flex:none; }
+
+.vt-search-result .vt-preview { flex-basis:100%; width:100%; box-sizing:border-box; margin:8px 0; max-height:240px; }

@@ -1,6 +1,6 @@
 {
   "name": "@vtsuite/library-ui",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "VTSuite 型号与工程资源工作台及原生 DSH Agent 面板",
   "type": "module",
   "main": "dist/index.js",
@@ -28,7 +28,8 @@
       "external": [
         "react",
         "react/jsx-runtime",
-        "@deepseek-ai/dsh-client-ui-conversation/client"
+        "@deepseek-ai/dsh-client-ui-conversation/client",
+        "@deepseek-ai/dsh-client-ui-primitives"
       ]
     }
   },

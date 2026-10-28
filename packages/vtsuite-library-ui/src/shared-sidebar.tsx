@@ -1,10 +1,12 @@
-import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
 import type { PropsRuntime, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots';
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client';
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type { LibraryController } from './client.js';
+import { FishLogo } from '@deepseek-ai/dsh-client-ui-primitives';
+import { SatelliteMark, SidebarMark } from './icons.js';
 
 type Seats = 'sidebar.workspaces' | 'sidebar.settings' | 'sidebar.footer.action' |
   'sidebar.panellist' | 'sidebar.panellist.actions' | 'sidebar.brand.mark' |
@@ -23,12 +25,6 @@ interface Actions {
 }
 type SidebarProps = PropsRuntime<'sidebar'> & PropsRenderSlots<Seats> & Actions;
 
-function NavIcon({ chat = false }: { chat?: boolean }) {
-  return <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-    {chat ? <path d="M4 4h16v12H9l-5 4V4zM8 8h8M8 12h6"/> : <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>}
-  </svg>;
-}
-
 /** Both panes stay mounted; mode changes never replace the Sidebar registration. */
 function SharedSidebar(props: SidebarProps) {
   const { library, collapsed } = props;
@@ -38,6 +34,10 @@ function SharedSidebar(props: SidebarProps) {
   const [filter, setFilter] = useState('');
   useSyncExternalStore(props.subscribePanels, props.panelRevision);
   const systemPanels = props.panels();
+  const secondaryPanels = systemPanels.filter(p => /上下文|Context|自动化|Automat|技能|Skill/i.test(p.label)).sort((a,b) => { const rank = (label: string) => /上下文|Context/i.test(label) ? 0 : /自动化|Automat/i.test(label) ? 1 : 2; return rank(a.label) - rank(b.label) || a.order - b.order; });
+  const pluginPanels = systemPanels.filter(p => !secondaryPanels.includes(p));
+  const isDsh = selectedPanel === null || secondaryPanels.some(panel => panel.id === selectedPanel);
+  useEffect(() => library.patch({ sidebarCollapsed: collapsed }), [collapsed]);
   const filtered = state.models.filter(model => `${model.name}\n${model.code}`.toLocaleLowerCase().includes(filter.toLocaleLowerCase()));
   const modelPane = useRef<HTMLDivElement>(null);
   const nativePane = useRef<HTMLDivElement>(null);
@@ -58,36 +58,44 @@ function SharedSidebar(props: SidebarProps) {
   return <aside className="vt-sidebar" data-testid="shared-sidebar" data-mode={isModel ? 'model' : 'dsh'} data-collapsed={collapsed}>
     <nav className="vt-rail" aria-label="VTSuite 导航">
       <span className="vt-monogram" title="VTSuite">VT</span>
-      <button className={'vt-rail-link ' + (isModel ? 'is-active' : '')} aria-label="型号" aria-current={isModel ? 'page' : undefined} title="型号" onClick={() => props.selectPanel(props.modelPanel)}><NavIcon/><span>型号</span></button>
-      <button className={'vt-rail-link ' + (selectedPanel === null ? 'is-active' : '')} aria-label="DSH" aria-current={selectedPanel === null ? 'page' : undefined} title="DSH 原生对话" onClick={() => props.selectPanel(null)}><NavIcon chat/><span>DSH</span></button>
+      <button className={'vt-rail-link ' + (isModel ? 'is-active' : '')} aria-label="型号" aria-current={isModel ? 'page' : undefined} title="型号" onClick={() => props.selectPanel(props.modelPanel)}><SatelliteMark/><span>型号</span></button>
+      <button className={'vt-rail-link ' + (isDsh ? 'is-active' : '')} aria-label="DSH" aria-current={isDsh ? 'page' : undefined} title="DSH 原生对话" onClick={() => props.selectPanel(null)}>{props.renderSlot('sidebar.brand.mark', { size: 24 }, { fallback: <FishLogo size={24}/> })}<span>DSH</span></button>
       <div className="vt-system-navigation" aria-label="系统功能">
-        <button className="vt-rail-link" aria-label="新建 DSH 会话" title="新建 DSH 会话" onClick={props.startSession}><span className="vt-nav-plus">＋</span><span>新会话</span></button>
-        {systemPanels.map(panel => <button key={panel.id} className={'vt-rail-link ' + (selectedPanel === panel.id ? 'is-active' : '')} aria-label={panel.label} title={panel.label} onClick={() => props.selectPanel(panel.id as MainPanelId)}>
+        {pluginPanels.map(panel => <button key={panel.id} className={'vt-rail-link ' + (selectedPanel === panel.id ? 'is-active' : '')} aria-label={panel.label} title={panel.label} onClick={() => props.selectPanel(panel.id as MainPanelId)}>
           {props.renderSlot('sidebar.panellist', { size: 20, active: selectedPanel === panel.id }, { only: panel.id })}<span>{panel.label}</span>
         </button>)}
       </div>
-      <button className="vt-rail-fold" aria-label={collapsed ? '展开资源管理器' : '收起资源管理器'} onClick={props.toggleSidebar}>{collapsed ? '›' : '‹'}</button>
+
       <div className="vt-system-footer">{props.renderSlot('sidebar.settings', { wide: false })}{props.renderSlot('sidebar.footer.action', { wide: false })}</div>
     </nav>
     <section className="vt-explorer" aria-label="资源管理器" hidden={collapsed}>
-      <header><div><strong>VTSuite</strong><span>资源管理器</span></div><button aria-label="收起资源管理器" onClick={props.toggleSidebar}>‹</button></header>
+      <header><div><strong>VTSuite</strong><span>资源管理器</span></div></header>
       <div className="vt-resource-pane vt-model-pane" ref={modelPane} hidden={!isModel} onScrollCapture={event => rememberScroll(event, isModel, modelScroll.current)} data-testid="model-resource-pane">
         <div className="vt-explorer-heading"><h2>型号</h2><span>{state.models.length}</span></div>
         <input aria-label="搜索型号" placeholder="搜索名称或编码" value={filter} onChange={event => setFilter(event.target.value)}/>
         <button className="vt-new-model" onClick={() => library.patch({ dialog: { kind: 'model' } })}>＋ 新建型号</button>
-        <div className="vt-model-list">{filtered.map(model => <button className={'vt-model-row ' + (state.selectedId === model.id ? 'is-selected' : '')} key={model.id} aria-pressed={state.selectedId === model.id} onClick={() => library.select(model.id)}><span className="vt-model-mark"><NavIcon/></span><span className="vt-model-label"><strong>{model.name}</strong><small>{model.code || '未填写编码'}</small></span><span className="vt-count" title="已登记资料数量">{model.sourceCount}</span></button>)}
+        <div className="vt-model-list">{filtered.map(model => <button className={'vt-model-row ' + (state.selectedId === model.id ? 'is-selected' : '')} key={model.id} aria-pressed={state.selectedId === model.id} onClick={() => library.select(model.id)}><span className="vt-model-mark"><SatelliteMark/></span><span className="vt-model-label"><strong>{model.name}</strong><small>{model.code || '未填写编码'}</small></span><span className="vt-count" title="已登记资料数量">{model.sourceCount}</span></button>)}
           {!filtered.length && <p className="vt-muted vt-list-empty">{state.loading ? '正在读取型号…' : state.models.length ? '没有匹配的型号' : '还没有型号，点击上方新建。'}</p>}
         </div>
         <footer><span>本机资料引用</span><button onClick={() => void library.refresh()} aria-label="刷新型号和资料">↻ 刷新</button></footer>
       </div>
       <div className="vt-resource-pane vt-native-workspaces" ref={nativePane} hidden={isModel} onScrollCapture={event => rememberScroll(event, !isModel, nativeScroll.current)} data-testid="native-resource-pane">
-        {props.renderSlot('sidebar.workspaces', { wide: true, expandSidebar: props.toggleSidebar })}
+        <div className="vt-dsh-actions" aria-label="DSH 功能">
+          <button onClick={props.startSession}>＋ 新会话</button>
+          {secondaryPanels.map(panel => <button key={panel.id} aria-label={panel.label} className={selectedPanel === panel.id ? 'is-active' : ''} onClick={() => props.selectPanel(panel.id as MainPanelId)}>{props.renderSlot('sidebar.panellist', { size: 18, active: selectedPanel === panel.id }, { only: panel.id })}<span>{panel.label}</span></button>)}
+        </div>
+        {props.renderSlot('sidebar.workspaces' , { wide: true, expandSidebar: props.toggleSidebar })}
       </div>
     </section>
   </aside>;
 }
 
 export function registerSharedSidebar(ctx: SidebarContext, library: LibraryController, modelPanel: MainPanelId) {
+  function WindowSidebarToggle() {
+    const state = useSyncExternalStore(library.subscribe, library.getSnapshot);
+    return <button className="vt-window-sidebar-toggle" aria-label={state.sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'} aria-expanded={!state.sidebarCollapsed} title="展开或收起侧边栏 (Mod+B)" onClick={() => ctx.layout.toggleSidebar()}><SidebarMark/></button>;
+  }
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'vtsuite-sidebar-toggle' }, WindowSidebarToggle));
   return ctx.slots.inject('sidebar', () => ctx.slots.register({
     name: 'sidebar', priority: -100,
     children: {

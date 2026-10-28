@@ -1,5 +1,7 @@
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { CatalogService } from '../catalog/catalog.js';
+import { ProjectService } from '../catalog/project.js';
+import { decodeResourceId } from '../search/resources.js';
 import { ResourceResolver, ResourceSearchService, sourceRoot } from '../search/resources.js';
 import { ResourceReaderService } from '../readers/reader.js';
 import { NativeFileService, type NativeAdapter } from '../native/native.js';
@@ -19,7 +21,7 @@ export function createServices(options: LibraryOptions = {}, native?: NativeAdap
   const catalog = new CatalogService(options.catalogPath);
   const resolver = new ResourceResolver(catalog);
   const search = new ResourceSearchService(catalog, { maxEntries: options.maxEntries ?? 10000, maxDepth: options.maxDepth ?? 12, timeoutMs: options.timeoutMs ?? 5000 });
-  return { catalog, resolver, search, reader: new ResourceReaderService(resolver), native: new NativeFileService(resolver, native) };
+  return { catalog, project: new ProjectService(catalog), resolver, search, reader: new ResourceReaderService(resolver), native: new NativeFileService(resolver, native) };
 }
 export function createTools(services: ReturnType<typeof createServices>): ToolDefinition[] {
   const { catalog, search, reader, native } = services;
@@ -27,12 +29,30 @@ export function createTools(services: ReturnType<typeof createServices>): ToolDe
     name: 'vtsuite_' + name, description, parameters,
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args, exec) {
-      try { checkSignal(exec.signal); return JSON.parse(JSON.stringify(await run(args, exec.signal))); }
+      try {
+        checkSignal(exec.signal);
+        const input = { ...args };
+        const sessionId = exec.agent?.id;
+        const model = sessionId ? await services.project.modelForSession(sessionId, exec.signal) : undefined;
+        if (model) {
+          if (name === 'model_create') fail('MODEL_SCOPE_DENIED', '型号会话中不能新建其他型号，请从型号工作台创建。');
+          if (input.modelId && input.modelId !== model.id) fail('MODEL_SCOPE_DENIED', '此会话只能访问其关联型号的综合库资料。');
+          const data = await catalog.load(exec.signal);
+          const sid = input.resourceId ? decodeResourceId(text(input.resourceId, 'resourceId', true, 48000))[0] : input.sourceId;
+          if (sid && !data.sources.some(s => s.id === sid && s.modelId === model.id)) fail('MODEL_SCOPE_DENIED', '该来源或文件不属于当前会话关联的型号。');
+          if (['source_list', 'source_register', 'resource_search', 'model_update'].includes(name)) input.modelId = model.id;
+          const value = await run(input, exec.signal);
+          if (name === 'model_list') return { ...(value as object), models: (value as { models: { id: string }[] }).models.filter(m => m.id === model.id) };
+          return JSON.parse(JSON.stringify(value));
+        }
+        return JSON.parse(JSON.stringify(await run(input, exec.signal)));
+      }
       catch (error) { return JSON.parse(JSON.stringify(errorResult(error, exec.signal))); }
     },
   });
   return [
-    tool('model_create', '新建 VTSuite 本地型号，不创建文件夹或 Git 仓库。', { name: string('型号名称，必填。', true), code: string('可选型号编码。'), description: string('可选型号说明。') }, async (args, signal) => {
+    tool('model_create', '新建 VTSuite 本地型号。提供 rootPath 时准备四个工程目录和 DSH 工作区；Git 默认不初始化。', { name: string('型号名称，必填。', true), code: string('可选型号编码。'), description: string('可选型号说明。'), rootPath: string('可选主文件夹绝对路径。'), initializeGit: { type: 'boolean', description: '仅在明确要求时初始化本地 Git，默认 false。' } }, async (args, signal) => {
+      if (args.rootPath) return services.project.initialize(args, signal);
       const m = await catalog.create(args, signal); return { status: 'OK', ...m, modelId: m.id };
     }),
     tool('model_list', '列出或按名称、编码、说明查找型号及登记来源数量。', { query: string('可选查询词。') }, async (args, signal) => {
@@ -63,8 +83,8 @@ export function createTools(services: ReturnType<typeof createServices>): ToolDe
       const s = await catalog.unregister(text(args.sourceId, 'sourceId', true), signal); return { status: 'OK', sourceId: s.id, originalFilesUnchanged: true };
     }),
     tool('resource_search', '按文件名、相对路径、来源显示名称、分类及标签搜索实际磁盘文件。按需遍历，支持新增、改名；不搜索正文。PARTIAL_RESULT 表示触发限制或存在不可访问条目。', {
-      query: string('搜索词（可为空以列出资源）。', true), modelId: string('可选型号 ID。'), sourceId: string('可选来源 ID。'), limit: { type: 'integer', description: '返回数量 1–100，默认 30。' },
-    }, async (args, signal) => search.search({ query: text(args.query, 'query'), modelId: text(args.modelId, 'modelId') || undefined, sourceId: text(args.sourceId, 'sourceId') || undefined, limit: args.limit as number | undefined }, signal)),
+      query: string('搜索词（可为空以列出资源）。', true), modelId: string('可选型号 ID。'), sourceId: string('可选来源 ID。'), limit: { type: 'integer', description: '返回数量 1–100，默认 30。' }, offset: { type: 'integer', description: '按需分页偏移，默认 0。目录变化后从 0 重新搜索。' },
+    }, async (args, signal) => search.search({ query: text(args.query, 'query'), modelId: text(args.modelId, 'modelId') || undefined, sourceId: text(args.sourceId, 'sourceId') || undefined, limit: args.limit as number | undefined, offset: args.offset as number | undefined }, signal)),
     tool('resource_read', '从当前磁盘重新读取登记资料正文，不使用持久正文缓存。支持文本、DOCX、文本 PDF、XLSX。可通过 nextOffset 分段读取。', {
       resourceId, offset: { type: 'integer', description: '字符偏移，默认 0；文件修改后应从 0 开始。' }, maxChars: { type: 'integer', description: '本次最多返回字符数 1–32000，默认 8000。' },
     }, async (args, signal) => reader.read(text(args.resourceId, 'resourceId', true, 48000), args.offset, args.maxChars, signal)),

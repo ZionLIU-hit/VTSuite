@@ -4,14 +4,14 @@
 
 | 工具 | 输入 | 主要返回 |
 | --- | --- | --- |
-| vtsuite_model_create | name 必填；code、description | status、modelId、型号字段 |
+| vtsuite_model_create | name 必填；code、description、rootPath、initializeGit | status、modelId、型号字段 |
 | vtsuite_model_list | query | status、models（含 modelId、sourceCount） |
 | vtsuite_model_update | modelId 必填；name、code、description 至少一项 | status、modelId、修改后字段 |
 | vtsuite_source_register | modelId、path 必填；displayName、category、tags | status、sourceId、modelId、type、path、exists |
 | vtsuite_source_list | modelId | status、sources（含路径、exists 和各自 status） |
 | vtsuite_source_update | sourceId 必填；path、displayName、category、tags 至少一项 | status、sourceId、修改后字段 |
 | vtsuite_source_unregister | sourceId 必填 | status、sourceId、originalFilesUnchanged |
-| vtsuite_resource_search | query 必填，可为空；modelId、sourceId、limit | status、results、visited、partial、truncated、reasons、warnings |
+| vtsuite_resource_search | query 必填，可为空；modelId、sourceId、limit、offset | status、results、nextOffset、visited、partial、truncated、reasons、warnings |
 | vtsuite_resource_read | resourceId 必填；offset、maxChars | status、resourceId、filename、format、modifiedAt、text、offset、nextOffset、truncated、extractionTruncated、warning |
 | vtsuite_resource_locate | resourceId 必填；revealInExplorer 默认 false | status、资源元数据、revealRequested、revealResult |
 | vtsuite_resource_open | resourceId 必填 | status、resourceId、absolutePath、message |
@@ -52,3 +52,5 @@ DSH 的外层 Tool Registry 还可能返回参数错误、`ABORTED_BEFORE_DISPAT
 7. 使用 Word 修改保存后：“重新读取刚才的文档，看看修改是否生效。”
 
 工具不要求打开综合库页面，不要求 Computer Use 或 shell。注册表集成测试使用官方 `ctx.tools.execute({callId, name, arguments, signal})`；模拟原生适配器测试只证明传参和错误路径，真实桌面证据另见 validation.md。
+
+型号关联会话由 Host 按真实 Agent 身份收紧到本型号，跨型号请求返回 `MODEL_SCOPE_DENIED`。新增主目录及会话范围规则见 [工作区整合说明](model-workspace.md)。原有无 rootPath 的 model_create 调用保持兼容。

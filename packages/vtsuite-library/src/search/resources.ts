@@ -6,7 +6,7 @@ import { CatalogService } from '../catalog/catalog.js';
 export function resourceId(sourceId: string, relativePath: string) {
   return 'vts1.' + Buffer.from(JSON.stringify([sourceId, relativePath.replaceAll('\\', '/')])).toString('base64url');
 }
-function decode(id: string): [string, string] {
+export function decodeResourceId(id: string): [string, string] {
   if (typeof id !== 'string' || !id.startsWith('vts1.') || id.length > 48000) fail('INVALID_RESOURCE_ID', 'resourceId 无效，请重新搜索获取。');
   let parts: unknown;
   try { parts = JSON.parse(Buffer.from(id.slice(5), 'base64url').toString('utf8')); } catch { return fail('INVALID_RESOURCE_ID', 'resourceId 无效，请重新搜索获取。'); }
@@ -50,7 +50,7 @@ export async function validateResource(source: Source, rel: string, signal: Abor
 export class ResourceResolver {
   constructor(readonly catalog: CatalogService) {}
   async resolve(id: string, signal: AbortSignal) {
-    const [sid, rel] = decode(id);
+    const [sid, rel] = decodeResourceId(id);
     const data = await this.catalog.load(signal);
     const source = data.sources.find(s => s.id === sid) || fail('NOT_FOUND', '来源已取消登记或 resourceId 无效。');
     return validateResource(source, rel, signal);
@@ -59,8 +59,10 @@ export class ResourceResolver {
 export interface SearchLimits { maxEntries: number; maxDepth: number; timeoutMs: number }
 export class ResourceSearchService {
   constructor(readonly catalog: CatalogService, readonly limits: SearchLimits = { maxEntries: 10000, maxDepth: 12, timeoutMs: 5000 }) {}
-  async search(args: { query: string; modelId?: string; sourceId?: string; limit?: number }, signal: AbortSignal) {
+  async search(args: { query: string; modelId?: string; sourceId?: string; limit?: number; offset?: number }, signal: AbortSignal) {
     const limit = integer(args.limit, 30, 1, 100, 'limit');
+    const offset = integer(args.offset, 0, 0, 100000, 'offset');
+    let matches = 0;
     const data = await this.catalog.load(signal);
     if (args.modelId && !data.models.some(m => m.id === args.modelId)) fail('NOT_FOUND', '型号不存在。');
     if (args.sourceId && !data.sources.some(s => s.id === args.sourceId && (!args.modelId || s.modelId === args.modelId))) fail('NOT_FOUND', '指定范围中没有此资料来源。');
@@ -79,7 +81,7 @@ export class ResourceSearchService {
     const query = args.query.toLocaleLowerCase();
     const add = async (s: Source, rel: string) => {
       const haystack = [s.displayName, s.category, ...s.tags, rel, path.basename(s.absolutePath)].join('\n').toLocaleLowerCase();
-      if (haystack.includes(query)) results.push(await validateResource(s, rel, signal));
+      if (haystack.includes(query) && matches++ >= offset) results.push(await validateResource(s, rel, signal));
     };
     const report = (s: Source, error: unknown) => {
       checkSignal(signal); const e = errorResult(error); reasons.add('UNAVAILABLE_ENTRY');
@@ -109,6 +111,6 @@ export class ResourceSearchService {
       catch (e) { report(s, e); }
     }
     checkSignal(signal);
-    return { status: reasons.size ? 'PARTIAL_RESULT' : 'OK', results, visited, partial: reasons.size > 0, truncated: reasons.size > 0, reasons: [...reasons], warnings };
+    return { status: reasons.size ? 'PARTIAL_RESULT' : 'OK', results, nextOffset: reasons.has('MAX_RESULTS') ? offset + results.length : null, visited, partial: reasons.size > 0, truncated: reasons.size > 0, reasons: [...reasons], warnings };
   }
 }

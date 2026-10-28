@@ -33,3 +33,5 @@ Bundle 以官方 `dsh.bundle.patch` 声明补丁。补丁中的相对插件路�
 0.2.0 的工作台是独立的正式 Client/Host 双面插件，通过 `dsh.client`、主面板/侧栏 Slot、Typert Remote、SessionProvider 和 conversation.content Factory 组合。型号模式替换自身占位内容，返回 DSH 时释放侧栏注册并恢复原生对话管理器。没有修改 DSH 核心源码，也没有用全局 CSS 隐藏原生页面。详见 library-ui-architecture.md。
 
 后续 `vtsuite-protocol`、`vtsuite-testcase` 等可以沿用独立功能包，在 `vtsuite-all/cordis.patch.yml` 增加插件行，不需要改变综合库服务。
+
+当前 0.3.0 使用常驻 SharedSidebar、原生 Workspace 多会话和正式型号上下文；上面的 0.2.0 客户端段落保留为历史。当前设计见 [型号工作区整合](model-workspace.md)。ProjectService 复用同一 CatalogService，目录初始化与登记串行执行；没有第二套数据库。

@@ -31,3 +31,5 @@
 型号还可以包含可选 `agentSessionId`，由工作台保存 DSH 会话关联。已有 schemaVersion=1 文件没有该字段也可直接使用，原有型号/来源 ID 不变；DSH 自己保存消息和工具调用历史。
 
 0.2.0 已实现综合库管理工作台，参见 library-ui.md。当前试验目录选择、后台扫描/全文索引、文件变更监听、同步、OCR 和宏执行仍未实现。
+
+0.3.0 增加可选 `rootPath`、`workspaceId`、`agentSessionIds`，既有 schemaVersion=1 和稳定 ID 继续兼容。主目录准备和权限范围见 [工作区整合说明](model-workspace.md)。
