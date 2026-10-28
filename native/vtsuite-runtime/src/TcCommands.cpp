@@ -5,6 +5,18 @@
 #include <QFileInfo>
 #include <QDir>
 namespace vtsuite {
+QJsonObject withProtocolRemarks(QJsonObject decoded, const ProtocolDocument& document) {
+  auto matches = decoded.value("matches").toArray();
+  for (int i = 0; i < matches.size(); ++i) {
+    auto match = matches[i].toObject(); const auto id = match.value("command_id").toString();
+    const auto definition = std::find_if(document.commands.begin(), document.commands.end(), [&](const auto& c) { return c.commandId == id; });
+    if (definition == document.commands.end()) continue;
+    match["remark"] = definition->description; auto fields = match.value("fields").toArray();
+    for (int j = 0; j < fields.size(); ++j) { auto field = fields[j].toObject(); const int index = field.value("field_index").toInt(-1); if (index >= 0 && index < definition->fields.size()) field["remark"] = vtc::resolvedRemark(definition->fields[index]); fields[j] = field; }
+    match["fields"] = fields; matches[i] = match;
+  }
+  decoded["matches"] = matches; return decoded;
+}
 vtc::PreviewResult TcService::preview(TcModel& m, const ResourceScope& scope, const QJsonObject& p) {
   auto& doc = document(m, scope, p.value("protocolResourceId").toString()); activate(m, doc);
   const auto* command = m.catalog.findLogical(p.value("commandId").toString()); require(command != nullptr, "COMMAND_NOT_FOUND", "当前协议中未找到此指令。");
@@ -74,7 +86,7 @@ QJsonObject TcService::command(const QString& method, const QJsonObject& p, cons
   }
   if (method == "tc.command.decode") {
     bool ok; const auto bytes = vtc::CommandEncoder::parseHex(p.value("hex").toString(), &ok); require(ok && bytes.size() <= 65507, "INVALID_ARGUMENT", "HEX 格式无效或超过 UDP 数据报最大长度。");
-    return {{"status", "OK"}, {"decoded", vtc::CommandDecoder().decode(bytes, doc.commands).toJson()}, {"protocolVersion", doc.version}};
+    return {{"status", "OK"}, {"decoded", withProtocolRemarks(vtc::CommandDecoder().decode(bytes, doc.commands).toJson(), doc)}, {"protocolVersion", doc.version}};
   }
   throw RuntimeError("METHOD_NOT_FOUND", "未知指令 API。");
 }

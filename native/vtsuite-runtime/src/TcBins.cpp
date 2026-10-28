@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QJsonDocument>
 namespace vtsuite {
 QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   auto state = getState(m.id, "bin-workset"); auto items = state.value("items").toArray();
@@ -18,9 +19,30 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     return {{"status", "OK"}, {"items", result}, {"total", total}, {"payloadsRead", 0}, {"nextOffset", offset + limit < total ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}};
   }
   if (method == "tc.bin.import") {
-    const auto file = scope.resolve(rid); const auto sourceVersion = fileVersion(file, 64 * 1024 * 1024); vtc::CommandSetService service; service.configure(&m.catalog, m.catalogPath, m.catalog.binaryContext().binRoot(), m.directory); auto prepared = service.prepareImport(file); require(prepared.failed == 0 && !prepared.entries.isEmpty(), "BIN_IMPORT_FAILED", prepared.errors.join('\n')); require(fileVersion(file, 64 * 1024 * 1024) == sourceVersion, "RESOURCE_CHANGED", "导入源文件在解析期间发生变化。");
-    QFile header(file); require(header.open(QIODevice::ReadOnly), "BIN_IMPORT_FAILED", header.errorString()); const bool container = header.read(8) == "VTCBIN01"; header.close(); const auto sourceMeta = getState(m.id, "bin-meta:" + rid);
-    QJsonArray entries; for (auto& entry : prepared.entries) { if (!container) { if (sourceMeta.contains("targetType")) { entry.command.targetType = sourceMeta.value("targetType").toString(); entry.targetTypeConfigured = true; } if (sourceMeta.contains("payloadSemantics")) entry.command.metadata["binary_payload_semantics"] = sourceMeta.value("payloadSemantics"); } const auto decision = p.value("decisions").toObject().value(entry.sourceKey).toString(); if (decision == "skip") entry.decision = vtc::CommandSetImportDecision::Skip; else if (decision == "copy") entry.decision = vtc::CommandSetImportDecision::Copy; else if (!decision.isEmpty()) throw RuntimeError("INVALID_IMPORT_DECISION", "本轮复制导入只允许 skip 或 copy，不覆盖现有产物。"); entries.append(QJsonObject{{"sourceKey", entry.sourceKey}, {"name", entry.command.name}, {"relativePath", entry.command.resourcePath}, {"targetType", entry.command.targetType}, {"payloadSemantics", vtc::effectiveBinaryPayloadSemantics(entry.command)}, {"size", double(entry.command.resourceSize)}, {"conflict", !entry.existingId.isEmpty() || entry.existingOnDisk}, {"contentIdentical", entry.contentIdentical}}); }
+    const auto file = scope.resolve(rid, true); const bool directory = QFileInfo(file).isDir();
+    vtc::CommandSetService service; service.configure(&m.catalog, m.catalogPath, m.catalog.binaryContext().binRoot(), m.directory);
+    vtc::CommandSetImportResult prepared; QString sourceVersion; bool container = false;
+    if (directory) {
+      const auto [sid, relative] = ResourceScope::decode(rid); const auto files = scope.enumerate({"bin"}, sid, qint64(p.value("deadlineUtcMs").toDouble()), relative);
+      require(!files.isEmpty() && files.size() <= 500, "IMPORT_SIZE_LIMIT", "文件夹复制导入需要 1–500 个 BIN；更大目录请分批选择子目录。");
+      qint64 total = 0; for (const auto& value : files) total += qint64(value.toObject().value("size").toDouble());
+      require(total <= 64LL * 1024 * 1024, "IMPORT_SIZE_LIMIT", "一次复制导入的 BIN 总量不能超过 64 MiB；按需打开目录不受此复制限制。");
+      QJsonObject versions; QStringList selectedFiles;
+      for (const auto& value : files) {
+        const auto entry = value.toObject(); const auto fileId = entry.value("resourceId").toString(), actual = scope.resolve(fileId); const auto version = fileVersion(actual);
+        versions[fileId] = version; selectedFiles.append(actual);
+      }
+      prepared = service.prepareImport(file, {}, selectedFiles); require(prepared.failed == 0, "BIN_IMPORT_FAILED", prepared.errors.join('\n'));
+      for (auto it = versions.begin(); it != versions.end(); ++it) require(fileVersion(scope.resolve(it.key())) == it.value().toString(), "RESOURCE_CHANGED", "BIN 在导入预览期间发生变化。");
+      require(prepared.entries.size() <= 1000, "IMPORT_SIZE_LIMIT", "复制计划超过 1000 条物理指令，请分批导入。");
+      sourceVersion = QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(versions).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+    } else {
+      sourceVersion = fileVersion(file, 64 * 1024 * 1024); prepared = service.prepareImport(file);
+      require(fileVersion(file, 64 * 1024 * 1024) == sourceVersion, "RESOURCE_CHANGED", "导入源文件在解析期间发生变化。");
+      QFile header(file); require(header.open(QIODevice::ReadOnly), "BIN_IMPORT_FAILED", header.errorString()); container = header.read(8) == "VTCBIN01";
+    }
+    require(prepared.failed == 0 && !prepared.entries.isEmpty(), "BIN_IMPORT_FAILED", prepared.errors.join('\n')); const auto sourceMeta = getState(m.id, "bin-meta:" + rid);
+    QJsonArray entries; for (auto& entry : prepared.entries) { if (!container) { if (sourceMeta.contains("targetType")) { entry.command.targetType = sourceMeta.value("targetType").toString(); entry.targetTypeConfigured = true; } if (sourceMeta.contains("payloadSemantics")) entry.command.metadata["binary_payload_semantics"] = sourceMeta.value("payloadSemantics"); } const auto decision = p.value("decisions").toObject().value(entry.sourceKey).toString(); if (decision == "skip") entry.decision = vtc::CommandSetImportDecision::Skip; else if (decision == "copy") entry.decision = vtc::CommandSetImportDecision::Copy; else if (!decision.isEmpty()) throw RuntimeError("INVALID_IMPORT_DECISION", "本轮复制导入只允许 skip 或 copy，不覆盖现有产物。"); entries.append(QJsonObject{{"sourceKey", entry.sourceKey}, {"name", entry.command.name}, {"relativePath", entry.command.resourcePath}, {"targetType", entry.command.targetType}, {"payloadSemantics", !container && sourceMeta.contains("payloadSemantics") ? sourceMeta.value("payloadSemantics").toString() : vtc::effectiveBinaryPayloadSemantics(entry.command)}, {"size", double(entry.command.resourceSize)}, {"conflict", !entry.existingId.isEmpty() || entry.existingOnDisk}, {"contentIdentical", entry.contentIdentical}}); }
     if (!p.value("confirmCopy").toBool()) return {{"status", "IMPORT_REVIEW_REQUIRED"}, {"sourceVersion", sourceVersion}, {"destinationRoot", m.catalog.binaryContext().binRoot()}, {"entries", entries}, {"copiesFiles", true}};
     require(scope.actor.value("kind") == "ui" && p.value("expectedVersion").toString() == sourceVersion, "IMPORT_CONFIRMATION_REQUIRED", "复制导入需要用户在界面确认目标目录和当前源文件版本。");
     QJsonObject result; QString error, code; require(service.commitImport(&prepared, false, &result, &code, &error), code.isEmpty() ? "BIN_IMPORT_FAILED" : code, error);
@@ -89,10 +111,10 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     if (bytes.startsWith("VTCBIN01")) {
       vtc::CommandSetService sets; sets.configure(&m.catalog, m.catalogPath, m.catalog.binaryContext().binRoot(), m.directory); const auto parsed = sets.prepareImport(file); require(parsed.failed == 0 && !parsed.entries.isEmpty(), "BIN_PARSE_FAILED", parsed.errors.join('\n')); QJsonArray records;
       require(parsed.entries.size() <= 100, "BIN_RECORD_LIMIT", "BIN 包含超过 100 条记录，请先拆分工作集。");
-      for (const auto& entry : parsed.entries) records.append(QJsonObject{{"name", entry.command.name}, {"decoded", vtc::CommandDecoder().decode(entry.command.binaryData, doc.commands).toJson()}});
+      for (const auto& entry : parsed.entries) records.append(QJsonObject{{"name", entry.command.name}, {"decoded", withProtocolRemarks(vtc::CommandDecoder().decode(entry.command.binaryData, doc.commands).toJson(), doc)}});
       return {{"status", "OK"}, {"resourceId", rid}, {"records", records}, {"payloadHash", fileVersion(file)}};
     }
-    return {{"status", "OK"}, {"resourceId", rid}, {"decoded", vtc::CommandDecoder().decode(bytes, doc.commands).toJson()}, {"payloadHash", QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex())}};
+    return {{"status", "OK"}, {"resourceId", rid}, {"decoded", withProtocolRemarks(vtc::CommandDecoder().decode(bytes, doc.commands).toJson(), doc)}, {"payloadHash", QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex())}};
   }
   if (method == "tc.bin.export") {
     const auto destination = scope.destination(p.value("sourceId").toString(), p.value("relativePath").toString()); require(!QFileInfo::exists(destination), "RESOURCE_EXISTS", "导出目标已存在，不会覆盖。");
@@ -118,7 +140,7 @@ QJsonObject TcService::artifact(const QString& method, const QJsonObject& p, con
   require(c->resourceSize <= 1024 * 1024, "RESOURCE_TOO_LARGE", "产物超过本次操作大小限制。");
   require(service.read(id, &metadata, &bytes, &error, false), "ARTIFACT_VERIFY_FAILED", error);
   if (method == "tc.artifact.verify") return {{"status", "OK"}, {"artifact", metadata}};
-  if (method == "tc.artifact.decode" || method == "tc.artifact.readback") { auto& doc = document(m, scope, p.value("protocolResourceId").toString()); return {{"status", "OK"}, {"artifact", metadata}, {"decoded", vtc::CommandDecoder().decode(bytes, doc.commands, c->metadata).toJson()}}; }
+  if (method == "tc.artifact.decode" || method == "tc.artifact.readback") { auto& doc = document(m, scope, p.value("protocolResourceId").toString()); return {{"status", "OK"}, {"artifact", metadata}, {"decoded", withProtocolRemarks(vtc::CommandDecoder().decode(bytes, doc.commands, c->metadata).toJson(), doc)}}; }
   if (method == "tc.artifact.export") {
     const auto destination = scope.destination(p.value("sourceId").toString(), p.value("relativePath").toString()); require(!QFileInfo::exists(destination), "RESOURCE_EXISTS", "导出目标已存在。");
     vtc::ArtifactService::BinaryInput input; input.bytes = bytes; input.outputPath = destination; require(service.exportBinaryCopies({input}, &error), "EXPORT_FAILED", error);

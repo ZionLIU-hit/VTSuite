@@ -36,6 +36,7 @@ function SharedSidebar(props: SidebarProps) {
   const selectedPanel = props.usePanelInfo(info => info.activePanelId);
   const isModel = selectedPanel === props.modelPanel;
   const [filter, setFilter] = useState('');
+  const [modelMenu, setModelMenu] = useState<{ model?: typeof state.models[number]; x: number; y: number } | null>(null);
   useSyncExternalStore(props.subscribePanels, props.panelRevision);
   useSyncExternalStore(props.subscribeExplorers, props.explorerRevision);
   const explorers = props.explorers();
@@ -46,6 +47,19 @@ function SharedSidebar(props: SidebarProps) {
   const isDsh = selectedPanel === null || secondaryPanels.some(panel => panel.id === selectedPanel);
   useEffect(() => library.patch({ sidebarCollapsed: collapsed }), [collapsed]);
   const filtered = state.models.filter(model => `${model.name}\n${model.code}`.toLocaleLowerCase().includes(filter.toLocaleLowerCase()));
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!modelMenu) return;
+    const close = (event: PointerEvent) => { if (!menuRef.current?.contains(event.target as Node)) setModelMenu(null); };
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') setModelMenu(null); };
+    document.addEventListener('pointerdown', close); document.addEventListener('keydown', key);
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', key); };
+  }, [modelMenu]);
+  const openModelMenu = (event: React.MouseEvent, model?: typeof state.models[number]) => {
+    event.preventDefault();
+    if (model) library.select(model.id);
+    setModelMenu({ model, x: Math.min(event.clientX, window.innerWidth - 210), y: Math.min(event.clientY, window.innerHeight - 250) });
+  };
   const modelPane = useRef<HTMLDivElement>(null);
   const nativePane = useRef<HTMLDivElement>(null);
   const modelScroll = useRef(new Map<HTMLElement, number>());
@@ -82,11 +96,20 @@ function SharedSidebar(props: SidebarProps) {
         <div className="vt-explorer-heading"><h2>型号</h2><span>{state.models.length}</span></div>
         <input aria-label="搜索型号" placeholder="搜索名称或编码" value={filter} onChange={event => setFilter(event.target.value)}/>
         <button className="vt-new-model" onClick={() => library.patch({ dialog: { kind: 'model' } })}>＋ 新建型号</button>
-        <div className="vt-model-list">{filtered.map(model => <button className={'vt-model-row ' + (state.selectedId === model.id ? 'is-selected' : '')} key={model.id} aria-pressed={state.selectedId === model.id} onClick={() => library.select(model.id)}><span className="vt-model-mark"><SatelliteMark/></span><span className="vt-model-label"><strong>{model.name}</strong><small>{model.code || '未填写编码'}</small></span><span className="vt-count" title="已登记资料数量">{model.sourceCount}</span></button>)}
+        <div className="vt-model-list" onContextMenu={event => openModelMenu(event)}>{filtered.map(model => <button className={'vt-model-row ' + (state.selectedId === model.id ? 'is-selected' : '')} key={model.id} aria-pressed={state.selectedId === model.id} onClick={() => library.select(model.id)} onContextMenu={event => { event.stopPropagation(); openModelMenu(event, model); }}><span className="vt-model-mark"><SatelliteMark/></span><span className="vt-model-label"><strong>{model.name}</strong><small>{model.code || '未填写编码'}</small></span><span className="vt-count" title="已登记资料数量">{model.sourceCount}</span></button>)}
           {!filtered.length && <p className="vt-muted vt-list-empty">{state.loading ? '正在读取型号…' : state.models.length ? '没有匹配的型号' : '还没有型号，点击上方新建。'}</p>}
         </div>
         <footer><span>本机资料引用</span><button onClick={() => void library.refresh()} aria-label="刷新型号和资料">↻ 刷新</button></footer>
       </div>
+      {modelMenu && <div className="vt-model-context-menu" ref={menuRef} role="menu" aria-label={modelMenu.model ? `${modelMenu.model.name} 型号操作` : '型号列表操作'} style={{ left: modelMenu.x, top: modelMenu.y }} onContextMenu={event => event.preventDefault()}>
+        <button role="menuitem" onClick={() => { setModelMenu(null); library.patch({ dialog: { kind: 'model' } }); }}>新建型号</button>
+        {modelMenu.model && <>
+          <button role="menuitem" onClick={() => { const model = modelMenu.model!; setModelMenu(null); library.patch({ dialog: { kind: 'copy-model', model } }); }}>复制型号配置…</button>
+          <button role="menuitem" onClick={() => { const model = modelMenu.model!; setModelMenu(null); library.patch({ dialog: { kind: 'model', model } }); }}>编辑型号…</button>
+          <button role="menuitem" disabled={!modelMenu.model.rootPath} onClick={() => { const model = modelMenu.model!; setModelMenu(null); void library.perform('model_root_open', { modelId: model.id }, '已请求打开型号主文件夹。'); }}>打开主文件夹</button>
+          <button role="menuitem" className="vt-menu-danger" onClick={() => { const model = modelMenu.model!; setModelMenu(null); library.patch({ dialog: { kind: 'remove-model', model } }); }}>删除型号登记…</button>
+        </>}
+      </div>}
       <div className="vt-resource-pane vt-native-workspaces" ref={nativePane} hidden={isModel || !!featurePanel} onScrollCapture={event => rememberScroll(event, !isModel && !featurePanel, nativeScroll.current)} data-testid="native-resource-pane">
         <div className="vt-dsh-actions" aria-label="DSH 功能">
           <button onClick={props.startSession}>＋ 新会话</button>

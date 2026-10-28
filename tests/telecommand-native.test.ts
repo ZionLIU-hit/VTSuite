@@ -233,7 +233,8 @@ test('IPC cancellation reaches an active native read and does not commit a verif
     const changed = await f.call('tc.command.describe', { ...q, fieldQuery: 'LastEdited' }); assert.equal(changed.fieldCount, 500); assert.equal((changed.definition as any).parameters[0].definition_default, undefined);
     opened = await f.call('tc.protocol.command.clone', { ...q, expectedVersion: opened.version, newCommandId: 'COPY', newName: '副本' }); assert.equal(opened.commandCount, 2);
     opened = await f.call('tc.protocol.command.remove', { ...q, commandId: 'COPY', expectedVersion: opened.version }); assert.equal(opened.commandCount, 1);
-    await assert.rejects(f.call('tc.protocol.command.remove', { ...q, expectedVersion: opened.version }), hasCode('LAST_COMMAND'));
+    opened = await f.call('tc.protocol.command.remove', { ...q, expectedVersion: opened.version }); assert.equal(opened.commandCount, 0);
+    assert.equal((await f.call('tc.protocol.open', q)).commandCount, 0);
   } finally { await f.dispose(); }
  });
 

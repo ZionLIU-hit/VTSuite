@@ -57,7 +57,8 @@ public:
     void configure(CommandCatalog *catalog, QString catalogPath,
                    QString binRoot = {}, QString stateDirectory = {});
     CommandSetImportResult prepareImport(const QString &path,
-                                         const QString &category = {}) const;
+                                       const QString &category = {},
+                                       const QStringList &selectedFiles = {}) const;
     bool importCommandSet(const QString &path, const QString &category,
                           bool overwrite, QJsonObject *result,
                           QString *errorCode = nullptr,

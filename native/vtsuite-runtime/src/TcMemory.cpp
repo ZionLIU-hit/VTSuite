@@ -2,29 +2,44 @@
 #include "RuntimeError.h"
 #include <QDir>
 #include <QJsonDocument>
+#include <QFileInfo>
 namespace vtsuite {
 static QString scalarText(const QJsonValue& value) {
   return value.isString() ? value.toString() : value.isBool() ? (value.toBool() ? "true" : "false") : QString::number(value.toDouble(), 'g', 17);
 }
 QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
+  if (method == "tc.firmware.status") {
+    const auto saved = getState(m.id, "firmware"); const auto rid = saved.value("resourceId").toString();
+    if (rid.isEmpty()) return {{"status", "OK"}, {"selected", false}, {"parseState", "UNSELECTED"}, {"symbolCount", 0}};
+    auto result = saved; result["status"] = "OK"; result["selected"] = true; result["parseState"] = m.memory.hasFirmware() && m.firmwareResourceId == rid ? "PARSED" : "NOT_LOADED";
+    result["symbolCount"] = saved.value("symbolCount");
+    try { const auto path = scope.resolve(rid); result["file"] = fileMetadata(path); const auto previous = saved.value("file").toObject(); const auto current = result.value("file").toObject(); if (previous.value("size") != current.value("size") || previous.value("modifiedAt") != current.value("modifiedAt")) result["parseState"] = "STALE"; }
+    catch (const RuntimeError& error) { result["parseState"] = "UNAVAILABLE"; result["errorCode"] = error.code; result["message"] = error.message; }
+    return result;
+  }
   if (method == "tc.firmware.select") {
     const auto rid = p.value("firmwareResourceId").toString(); const auto file = scope.resolve(rid); const auto hash = fileVersion(file, 512LL * 1024 * 1024); QString error;
-    vtc::MemorySymbolService parsed; require(parsed.importFirmware(file, QDir(m.directory).filePath("symbol-cache"), false, &error), "FIRMWARE_PARSE_FAILED", error);
+    vtc::MemorySymbolService parsed; require(parsed.importFirmware(file, QDir(m.directory).filePath("symbol-cache"), p.value("forceReparse").toBool(), &error), "FIRMWARE_PARSE_FAILED", error);
     require(hash == fileVersion(file, 512LL * 1024 * 1024), "FIRMWARE_CHANGED", "固件在解析期间发生变化。");
     require(parsed.firmware().sha256 == hash, "FIRMWARE_CHANGED", "解析出的固件身份与当前读取版本不一致。"); m.memory.adoptFirmware(parsed.firmware(), parsed.symbols(), parsed.cacheHits(), parsed.parseCount());
-    m.firmwareResourceId = rid; m.firmwareVersion = hash; putState(m.id, "firmware", {{"resourceId", rid}, {"version", hash}});
-    return {{"status", "OK"}, {"resourceId", rid}, {"version", hash}, {"firmware", m.memory.firmware().toJson()}};
+    m.firmwareResourceId = rid; m.firmwareVersion = hash;
+    const QJsonObject selection{{"resourceId", rid}, {"version", hash}, {"firmware", m.memory.firmware().toJson()}, {"file", fileMetadata(file)}, {"symbolCount", m.memory.symbols().size()}};
+    putState(m.id, "firmware", selection);
+    auto result = selection; result["status"] = "OK"; result["parseState"] = "PARSED"; result["selected"] = true; return result;
   }
   const bool addresses = method.startsWith("tc.memory.") && p.contains("addresses");
   if (!addresses) {
     const auto saved = getState(m.id, "firmware"); const auto rid = p.value("firmwareResourceId").toString(saved.value("resourceId").toString()); require(!rid.isEmpty(), "FIRMWARE_REQUIRED", "请选择当前型号登记的 ELF/OUT 固件。");
+    const auto actualVersion = fileVersion(scope.resolve(rid), 512LL * 1024 * 1024);
+    if (rid == saved.value("resourceId").toString()) require(actualVersion == saved.value("version").toString(), "FIRMWARE_CHANGED", "固件已变化，必须明确重新解析后才能使用符号。");
+    if (p.contains("firmwareVersion")) require(p.value("firmwareVersion").toString() == actualVersion, "FIRMWARE_CHANGED", "请求中的符号来自旧固件，请重新选择变量。");
     if (m.firmwareResourceId != rid || !m.memory.hasFirmware()) { auto request = p; request["firmwareResourceId"] = rid; memory("tc.firmware.select", request, scope, m); }
     require(fileVersion(scope.resolve(rid), 512LL * 1024 * 1024) == m.firmwareVersion, "FIRMWARE_CHANGED", "固件内容已改变，请重新选择并解析，旧符号不可继续使用。");
     if (method == "tc.firmware.describe") return {{"status", "OK"}, {"resourceId", rid}, {"version", m.firmwareVersion}, {"firmware", m.memory.firmware().toJson()}};
     if (method == "tc.symbol.search") {
       const auto matches = m.memory.searchSymbols(p.value("query").toString()); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 200, "INVALID_ARGUMENT", "符号分页参数无效。"); QJsonArray result;
       for (int i = offset; i < matches.size() && result.size() < limit; ++i) result.append(matches[i].toJson());
-      return {{"status", "OK"}, {"symbols", result}, {"total", matches.size()}, {"firmwareResourceId", rid}, {"firmwareVersion", m.firmwareVersion}};
+      return {{"status", "OK"}, {"symbols", result}, {"total", matches.size()}, {"nextOffset", offset + limit < matches.size() ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"firmwareResourceId", rid}, {"firmwareVersion", m.firmwareVersion}};
     }
   }
   require(method == "tc.memory.write.preview" || method == "tc.memory.write.generate" || method == "tc.memory.dump.preview" || method == "tc.memory.dump.generate", "METHOD_NOT_FOUND", "未知内存 API。");

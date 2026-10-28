@@ -2,6 +2,7 @@ import { canOpenNativePath, openNativeAssociatedPath, revealNativePath } from '@
 import { ResourceResolver, sourceRoot, resourceId } from '../search/resources.js';
 import { DOCUMENT_FORMATS } from '../readers/reader.js';
 import { checkSignal, fail } from '../types.js';
+import { lstat, realpath } from 'node:fs/promises';
 export interface NativeAdapter {
   available(): boolean;
   open(path: string, signal: AbortSignal): Promise<void>;
@@ -40,5 +41,15 @@ export class NativeFileService {
     await (action === 'open' ? this.adapter.open(absolutePath, signal) : this.adapter.reveal(absolutePath, signal));
     checkSignal(signal);
     return { status: 'OPEN_REQUEST_ACCEPTED', sourceId, absolutePath, message: '系统已接收请求，请检查实际窗口。' };
+  }
+  async modelRootAction(rootPath: string, action: 'open' | 'locate', signal: AbortSignal) {
+    checkSignal(signal);
+    const info = await lstat(rootPath);
+    if (info.isSymbolicLink() || !info.isDirectory()) fail('SOURCE_MISSING', '型号主文件夹已不可访问或路径类型已变化。');
+    const absolutePath = await realpath(rootPath);
+    if (!this.adapter.available()) fail('UNSUPPORTED_HOST', '此 Host 没有可交互桌面。');
+    await (action === 'open' ? this.adapter.open(absolutePath, signal) : this.adapter.reveal(absolutePath, signal));
+    checkSignal(signal);
+    return { status: 'OPEN_REQUEST_ACCEPTED', absolutePath };
   }
 }

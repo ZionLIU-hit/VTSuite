@@ -50,6 +50,10 @@ export function apply(ctx: Context, config: LibraryOptions = {}) {
       result.contexts.push({ name: 'vtsuite:model', interpolate: false, text: JSON.stringify({ modelId: model.id, name: model.name, rootPath: model.rootPath ?? null, workspaceId: model.workspaceId ?? null, sources: data.sources.filter(s => s.modelId === model.id).map(s => ({ sourceId: s.id, path: s.absolutePath, category: s.category })), scope: 'VTSuite 资料工具由 Host 校验型号范围；DSH 通用工具遵循其独立权限策略，工作目录不代表严格读取隔离。' }) });
     } catch (error) {
       if (signal.aborted) throw error;
+      if ((error as { status?: string })?.status === 'SESSION_MODEL_REBIND_REQUIRED') {
+        result.contexts.push({ name: 'vtsuite:model-rebind-required', interpolate: false, text: JSON.stringify({ status: 'SESSION_MODEL_REBIND_REQUIRED', message: (error as Error).message, scope: '当前会话不能访问未关联型号的综合库资料；请先显式重新绑定型号。' }) });
+        return result;
+      }
       // A damaged/unreadable VTSuite catalog must not disable native DSH chat.
       // Tool execution still fails on the same catalog; no scope is inferred.
       result.contexts.push({ name: 'vtsuite:catalog-error', interpolate: false, text: JSON.stringify({ ...errorResult(error), note: '综合库暂不可读，不能推断型号关联；VTSuite 工具会返回相应错误，原登记文件保持不变。' }) });

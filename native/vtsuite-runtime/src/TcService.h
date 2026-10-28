@@ -16,6 +16,8 @@ struct ProtocolDocument {
   QString version;
   QString sourceFormat;
   QStringList warnings;
+  QJsonObject libraryMetadata;
+  QStringList categories;
   QList<vtc::CommandDefinition> commands;
 };
 struct TcModel {
@@ -27,7 +29,9 @@ struct TcModel {
   QString firmwareResourceId;
   QString firmwareVersion;
   std::map<QString, ProtocolDocument> documents;
+  std::map<QString, QJsonObject> protocolUploads;
 };
+QJsonObject withProtocolRemarks(QJsonObject decoded, const ProtocolDocument& document);
 class TcService final {
 public:
   using DatagramWriter = std::function<qint64(const QByteArray&, const QString&, quint16, QString*)>;

@@ -19,7 +19,14 @@ export class LibraryScopeResolver {
   }
   async forAgent(agentId: string | undefined, requestedModel: unknown, signal: AbortSignal) {
     if (!agentId) throw new RuntimeFailure('MODEL_CONTEXT_REQUIRED', '遥控工具需要真实的型号工作区会话。');
-    const model = await this.library.project.modelForSession(agentId, signal);
+    let model;
+    try { model = await this.library.project.modelForSession(agentId, signal); }
+    catch (error) {
+      if ((error as { status?: string }).status === 'SESSION_MODEL_REBIND_REQUIRED') {
+        throw new RuntimeFailure('SESSION_MODEL_REBIND_REQUIRED', (error as Error).message);
+      }
+      throw error;
+    }
     if (!model) throw new RuntimeFailure('MODEL_CONTEXT_REQUIRED', '此会话尚未关联型号，请在型号工作区中使用遥控工具。');
     if (requestedModel !== undefined && requestedModel !== model.id) throw new RuntimeFailure('MODEL_SCOPE_DENIED', '当前会话不能操作其他型号。');
     const scope = await this.forModel(model.id, signal); scope.actor = { kind: 'agent', sessionId: agentId }; return scope;

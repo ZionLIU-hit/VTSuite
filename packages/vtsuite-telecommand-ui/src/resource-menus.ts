@@ -1,0 +1,57 @@
+export type ResourceContext = 'protocol-empty' | 'protocol-category' | 'protocol-command' | 'protocol-commands' | 'bin-empty' | 'bin-file' | 'bin-directory';
+export interface ResourceMenuItem { id: string; label: string; separatorBefore?: boolean }
+
+const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
+  'protocol-empty': [
+    { id: 'command-new', label: '新建指令' },
+    { id: 'category-new', label: '新建分类', separatorBefore: true },
+    { id: 'protocol-refresh', label: '刷新指令树', separatorBefore: true },
+  ],
+  'protocol-category': [
+    { id: 'command-new', label: '在此分类中新建指令' },
+    { id: 'category-rename', label: '重命名分类', separatorBefore: true },
+    { id: 'category-remove', label: '删除分类' },
+    { id: 'category-toggle', label: '展开 / 收起', separatorBefore: true },
+  ],
+  'protocol-command': [
+    { id: 'command-edit', label: '编辑指令' },
+    { id: 'command-generate', label: '在指令生成中使用', separatorBefore: true },
+    { id: 'command-clone', label: '复制指令' },
+    { id: 'command-move', label: '移动分类', separatorBefore: true },
+    { id: 'command-remove', label: '删除指令' },
+  ],
+  'protocol-commands': [
+    { id: 'command-move-batch', label: '批量移动分类' },
+    { id: 'command-remove-batch', label: '批量删除指令', separatorBefore: true },
+  ],
+  'bin-empty': [
+    { id: 'bin-open-file', label: '打开 BIN 文件' },
+    { id: 'bin-open-directory', label: '打开 BIN 文件夹' },
+    { id: 'bin-refresh', label: '刷新工作集', separatorBefore: true },
+    { id: 'bin-clear', label: '清空工作集', separatorBefore: true },
+  ],
+  'bin-file': [
+    { id: 'bin-verify', label: '验证内容' },
+    { id: 'bin-decode', label: '指令解析', separatorBefore: true },
+    { id: 'bin-settings', label: '设置发送目标与内容语义' },
+    { id: 'bin-send', label: '受控发送' },
+    { id: 'bin-export', label: '复制 / 导出', separatorBefore: true },
+    { id: 'bin-locate', label: '定位文件' },
+    { id: 'bin-remove', label: '从工作集移除', separatorBefore: true },
+  ],
+  'bin-directory': [
+    { id: 'bin-refresh', label: '刷新目录' },
+    { id: 'bin-locate', label: '定位文件夹', separatorBefore: true },
+    { id: 'bin-remove-directory', label: '移除工作集引用', separatorBefore: true },
+  ],
+};
+
+export function resourceMenuItems(context: ResourceContext): ResourceMenuItem[] {
+  return menus[context].map(item => ({ ...item }));
+}
+
+export function forbiddenResourceMenuItems(context: ResourceContext): readonly string[] {
+  return context.startsWith('protocol-')
+    ? ['bin-open-file', 'bin-open-directory', 'bin-import', 'bin-clear', 'bin-settings', 'bin-send', 'bin-remove']
+    : ['protocol-new', 'command-new', 'command-edit', 'command-clone', 'command-move', 'command-remove', 'category-new', 'category-rename', 'category-remove', 'protocol-save'];
+}

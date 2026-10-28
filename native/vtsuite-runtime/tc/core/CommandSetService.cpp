@@ -242,7 +242,8 @@ bool CommandSetService::saveCategoryIndex(
 }
 
 CommandSetImportResult CommandSetService::prepareImport(const QString &path,
-                                                         const QString &category) const {
+                                                         const QString &category,
+                                                         const QStringList &selectedFiles) const {
     CommandSetImportResult result;
     if (!catalog_) {
         result.errors.append(QStringLiteral("BIN 文件库服务尚未初始化"));
@@ -279,6 +280,10 @@ CommandSetImportResult CommandSetService::prepareImport(const QString &path,
     QStringList files;
     if (singleFile) {
         files.append(input.absoluteFilePath());
+    } else if (!selectedFiles.isEmpty()) {
+        // Runtime supplies only files resolved through the model's registered scope.
+        // Keep the mature directory-relative naming/category/import rules below.
+        files = selectedFiles;
     } else {
         QDirIterator iterator(root.absolutePath(), {QStringLiteral("*.bin")},
                               QDir::Files, QDirIterator::Subdirectories);

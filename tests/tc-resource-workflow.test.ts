@@ -1,0 +1,198 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { forbiddenResourceMenuItems, resourceMenuItems, type ResourceContext } from '../packages/vtsuite-telecommand-ui/src/resource-menus.js';
+import { addCategory, addCommand, chunkCommandChanges, cloneCommand, commandChanges, createProtocolDraft, mergeProtocolImport, moveCommands, protocolImportConflicts, removeCategory, removeCommand, renameCategory, replaceCommand, undoLastProtocolImport } from '../packages/vtsuite-telecommand-ui/src/protocol-draft.js';
+import { TelecommandController, reconcileFieldIds } from '../packages/vtsuite-telecommand-ui/src/controller.js';
+
+const contexts: ResourceContext[] = ['protocol-empty', 'protocol-category', 'protocol-command', 'protocol-commands', 'bin-empty', 'bin-file', 'bin-directory'];
+
+test('resource context menus expose actions for the clicked resource type only', () => {
+  for (const context of contexts) {
+    const ids = resourceMenuItems(context).map(item => item.id);
+    assert.equal(new Set(ids).size, ids.length, `${context} should not repeat actions`);
+    for (const forbidden of forbiddenResourceMenuItems(context)) {
+      assert.equal(ids.includes(forbidden), false, `${context} must not render ${forbidden}`);
+    }
+  }
+});
+
+test('protocol menus are file-agnostic and cover category and command editing', () => {
+  assert.deepEqual(resourceMenuItems('protocol-empty').map(item => item.id), ['command-new', 'category-new', 'protocol-refresh']);
+  assert.ok(resourceMenuItems('protocol-category').some(item => item.id === 'category-rename'));
+  assert.ok(resourceMenuItems('protocol-command').some(item => item.id === 'command-generate'));
+  assert.deepEqual(resourceMenuItems('protocol-commands').map(item => item.id), ['command-move-batch', 'command-remove-batch']);
+  for (const context of ['protocol-empty', 'protocol-category', 'protocol-command'] as const) {
+    assert.ok(resourceMenuItems(context).every(item => item.id !== 'protocol-new'));
+  }
+});
+
+test('BIN menus never show protocol library or command-definition operations', () => {
+  assert.deepEqual(resourceMenuItems('bin-empty').map(item => item.id), ['bin-open-file', 'bin-open-directory', 'bin-refresh', 'bin-clear']);
+  for (const context of ['bin-empty', 'bin-file', 'bin-directory'] as const) {
+    const ids = resourceMenuItems(context).map(item => item.id);
+    assert.equal(ids.some(id => id.startsWith('protocol-') || id.startsWith('command-') || id.startsWith('category-')), false, context);
+  }
+});
+
+test('whole-library drafts add, clone, move, rename, and delete commands without writing per-command files', () => {
+  const first = { command_id: 'A', name: 'Alpha', category: '姿态', parameters: [{ name: 'Mode', input_type: 'uint08', scale: 2, metadata: { retained: true } }] };
+  const base = createProtocolDraft({ resourceId: 'r1', version: 'v1', commands: [first], categories: ['姿态', '电源'] });
+  let draft = addCategory(base, '维护');
+  draft = addCommand(draft, { command_id: 'B', name: 'Beta', category: '维护', parameters: [] });
+  draft = cloneCommand(draft, 'A', 'A_COPY', 'Alpha 副本');
+  draft = moveCommands(draft, ['B'], '电源');
+  draft = renameCategory(draft, '姿态', '姿态控制');
+  draft = replaceCommand(draft, 'B', { ...draft.commands.find(c => c.command_id === 'B')!, description: '本地草稿' });
+  assert.equal(draft.commands.length, 3);
+  assert.deepEqual(draft.commands.find(c => c.command_id === 'A')?.parameters, first.parameters);
+  assert.equal(draft.commands.find(c => c.command_id === 'B')?.category, '电源');
+  assert.ok(draft.categories.includes('维护'));
+  assert.equal(base.commands.length, 1, 'draft edits must not mutate the loaded baseline');
+  assert.equal(commandChanges(draft).length, 3);
+  draft = removeCommand(draft, 'A_COPY');
+  draft = removeCategory(draft, '姿态控制');
+  assert.equal(draft.commands.some(c => c.command_id === 'A_COPY'), false);
+  assert.equal(draft.commands.find(c => c.command_id === 'A')?.category, '未分类');
+  const changes = commandChanges(draft);
+  assert.equal(changes.some(change => 'remove' in change && change.commandId === 'A_COPY'), false, 'a new command created and removed in the same draft never needs a disk delete');
+  assert.ok(changes.some(change => 'definition' in change && change.commandId === 'A'));
+});
+
+test('editing a saved definition and then deleting it still persists a removal; cancelling a new command leaves no disk operation', () => {
+  const draft = createProtocolDraft({ resourceId: 'r1', version: 'v1', commands: [{ command_id: 'EXIST', name: 'Existing', parameters: [] }], categories: ['初始'] });
+  const edited = replaceCommand(draft, 'EXIST', { ...draft.commands[0], name: 'Edited' });
+  const deleted = removeCommand(edited, 'EXIST');
+  assert.deepEqual(commandChanges(deleted), [{ commandId: 'EXIST', remove: true }]);
+  const createdThenRemoved = removeCommand(addCommand(draft, { command_id: 'TEMP', name: 'Temporary', parameters: [] }), 'TEMP');
+  assert.deepEqual(commandChanges(createdThenRemoved), []);
+  assert.throws(() => addCommand(draft, { command_id: 'exist', name: 'Case duplicate', parameters: [] }), /重复/);
+  assert.throws(() => cloneCommand(draft, 'EXIST', 'EXIST', 'Duplicate'), /未使用/);
+});
+
+test('protocol import merges into the current JSON draft, handles ID conflicts, and can be undone after save', () => {
+  const base = createProtocolDraft({ resourceId: 'target', version: 'v1', commands: [{ command_id: 'KEEP', name: 'Keep', category: '基础', parameters: [] }], categories: ['基础'] });
+  const incoming = [
+    { command_id: 'KEEP', name: 'Source Keep', category: '外部', parameters: [] },
+    { command_id: 'NEW', name: 'New', category: '外部', parameters: [{ name: 'Raw', scale: 2, offset: -1, lookup: [{ raw: 3, label: '状态' }] }] },
+  ];
+  assert.deepEqual(protocolImportConflicts(base, incoming), ['KEEP']);
+  const merged = mergeProtocolImport(base, { sourceResourceId: 'source', sourceName: 'source.json', sourceVersion: 'source-v1', commands: incoming, categories: ['外部'] }, { KEEP: 'copy' });
+  assert.equal(merged.commands.length, 3);
+  assert.equal(merged.commands.find(command => command.command_id === 'KEEP')?.name, 'Keep');
+  assert.equal(merged.commands.find(command => command.command_id === 'NEW')?.parameters[0].lookup[0].label, '状态');
+  assert.ok(merged.commands.some(command => command.command_id === 'KEEP_IMPORT'));
+  const saved = createProtocolDraft({ resourceId: 'target', version: 'v2', commands: merged.commands, categories: merged.categories });
+  saved.lastImport = merged.lastImport;
+  const undone = undoLastProtocolImport(saved);
+  assert.equal(undone.commands.length, 1);
+  assert.equal(undone.commands[0].command_id, 'KEEP');
+  assert.deepEqual(undone.categories, ['基础']);
+  assert.equal(undone.lastImport, undefined);
+});
+
+test('protocol command changes split below the bounded IPC payload and reject a single oversized definition', () => {
+  const changes = Array.from({ length: 30 }, (_, index) => ({ commandId: 'C' + index, definition: { command_id: 'C' + index, name: '指令' + index, parameters: [{ remark: '字'.repeat(14000) }] } }));
+  const batches = chunkCommandChanges(changes);
+  assert.ok(batches.length > 1);
+  assert.deepEqual(batches.flat(), changes);
+  assert.ok(batches.every(batch => new TextEncoder().encode(JSON.stringify(batch)).byteLength < 600 * 1024));
+  assert.throws(() => chunkCommandChanges([{ commandId: 'HUGE', definition: { remark: '字'.repeat(400000) } }]), /过大/);
+});
+
+test('field IDs follow surviving and inserted fields when the protocol draft is saved', () => {
+  assert.deepEqual(reconcileFieldIds(['field-a', 'field-b', 'field-c'], [1], ['field-new']), ['field-a', 'field-c', 'field-new']);
+  assert.deepEqual(reconcileFieldIds(['field-a', 'field-b', 'field-c'], [0, 2], ['field-x', 'field-y']), ['field-b', 'field-x', 'field-y']);
+});
+
+test('send source follows the explicit action, not the selected Protocol/BIN explorer tab', async () => {
+  const oldWindow = (globalThis as any).window;
+  (globalThis as any).window = { innerWidth: 1280 };
+  const library = { subscribe: () => () => {}, getSnapshot: () => ({ selectedId: 'model-a' }) };
+  const calls: Array<{ operation: string; args: Record<string, any> }> = [];
+  const controller = new TelecommandController(library as any, async (operation, args) => {
+    calls.push({ operation, args });
+    if (operation === 'api' && args.method === 'tc.send.prepare') return { status: 'OK', request: { requestId: args.requestId, state: 'PENDING_AUTH' } };
+    return { status: 'OK' } as any;
+  });
+  try {
+    controller.patch({ mode: 'protocol', protocol: { status: 'OK', resourceId: 'protocol-A' }, protocolDraft: createProtocolDraft({ resourceId: 'protocol-A', version: 'v1', commands: [{ command_id: 'C', name: 'Command', parameters: [] }] }), commandId: 'C', definition: { command_id: 'C', name: 'Command', target_type: 'standard' }, binId: 'bin-B', binInfo: { status: 'OK', resourceId: 'bin-B', metadata: { targetType: 'dynamics' } } });
+    await controller.prepareSend('bin');
+    const binPrepare = calls.filter(call => call.operation === 'api' && call.args.method === 'tc.send.prepare').at(-1)!.args;
+    assert.equal(binPrepare.resourceId, 'bin-B');
+    assert.equal(binPrepare.protocolResourceId, undefined);
+    controller.patch({ mode: 'bin', modal: null });
+    await controller.prepareSend('command');
+    const commandPrepare = calls.filter(call => call.operation === 'api' && call.args.method === 'tc.send.prepare').at(-1)!.args;
+    assert.equal(commandPrepare.protocolResourceId, 'protocol-A');
+    assert.equal(commandPrepare.commandId, 'C');
+    assert.equal(commandPrepare.resourceId, undefined);
+  } finally {
+    controller.dispose();
+    if (oldWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = oldWindow;
+  }
+});
+
+test('batch move and delete actions stay inside the whole-library draft until explicit save', async () => {
+  const oldWindow = (globalThis as any).window;
+  (globalThis as any).window = { innerWidth: 1280 };
+  const library = { subscribe: () => () => {}, getSnapshot: () => ({ selectedId: 'model-a' }) };
+  const calls: string[] = [];
+  const controller = new TelecommandController(library as any, async operation => { calls.push(operation); return { status: 'OK' } as any; });
+  try {
+    const draft = createProtocolDraft({ resourceId: 'target', version: 'v1', commands: ['A', 'B', 'C'].map(command_id => ({ command_id, name: command_id, category: 'Old', parameters: [] })), categories: ['Old', 'New'] });
+    controller.patch({ protocol: { status: 'OK', resourceId: 'target' }, protocolDraft: draft });
+    controller.stageMoveCommands(['A', 'B'], 'New');
+    assert.deepEqual(controller.getSnapshot().protocolDraft?.commands.filter(command => command.category === 'New').map(command => command.command_id), ['A', 'B']);
+    controller.deleteCommands(['A', 'B']);
+    assert.deepEqual(controller.getSnapshot().protocolDraft?.commands.map(command => command.command_id), ['C']);
+    assert.deepEqual(commandChanges(controller.getSnapshot().protocolDraft!).map(change => change.commandId), ['A', 'B']);
+    assert.equal(calls.length, 0, 'context menu actions only update the in-memory protocol draft');
+  } finally {
+    controller.dispose();
+    if (oldWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = oldWindow;
+  }
+});
+
+test('requesting a new library with a dirty draft asks first; cancelling preserves the current document and makes no file request', () => {
+  const oldWindow = (globalThis as any).window;
+  (globalThis as any).window = { innerWidth: 1280 };
+  const library = { subscribe: () => () => {}, getSnapshot: () => ({ selectedId: 'model-a' }) };
+  const calls: Array<{ operation: string; args: Record<string, any> }> = [];
+  const controller = new TelecommandController(library as any, async (operation, args) => { calls.push({ operation, args }); return { status: 'OK' } as any; });
+  try {
+    const draft = createProtocolDraft({ resourceId: 'existing-library', version: 'v1', commands: [{ command_id: 'UNSAVED', name: 'Unsaved', parameters: [] }], categories: ['Working'] });
+    const changed = addCommand(draft, { command_id: 'NEW', name: 'Draft command', parameters: [] });
+    controller.patch({ protocol: { status: 'OK', resourceId: 'existing-library' }, protocolDraft: changed, dirty: true, commandId: 'NEW', definition: changed.commands[1] });
+    controller.requestNewLibrary();
+    assert.equal(controller.getSnapshot().modal?.kind, 'unsaved');
+    assert.deepEqual(controller.getSnapshot().protocolDraft?.commands.map(command => command.command_id), ['UNSAVED', 'NEW']);
+    controller.patch({ modal: null });
+    assert.equal(controller.getSnapshot().protocol?.resourceId, 'existing-library');
+    assert.equal(controller.getSnapshot().dirty, true);
+    assert.equal(controller.getSnapshot().protocolDraft?.commands.some(command => command.command_id === 'NEW'), true);
+    assert.equal(calls.some(call => call.operation === 'api' && call.args.method === 'tc.protocol.create'), false);
+  } finally {
+    controller.dispose();
+    if (oldWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = oldWindow;
+  }
+});
+
+test('saving a searched tail field retains the active filter and stable field identity', async () => {
+  const oldWindow = (globalThis as any).window;
+  (globalThis as any).window = { innerWidth: 1280 };
+  const library = { subscribe: () => () => {}, getSnapshot: () => ({ selectedId: 'model-a' }) };
+  const controller = new TelecommandController(library as any, async () => ({ status: 'OK', version: 'v2', commandCount: 1 }));
+  try {
+    const fields = Array.from({ length: 1500 }, (_, i) => ({ name: `字段${i + 1}`, input_type: 'uint08', definition_default: '0', metadata: { custom: i } }));
+    const definition = { command_id: 'LONG', name: 'Long', parameters: fields };
+    controller.patch({ protocol: { status: 'OK', resourceId: 'r1', version: 'v1' }, protocolDraft: createProtocolDraft({ resourceId: 'r1', version: 'v1', commands: [definition] }), commandId: 'LONG', definition,
+      fields: [{ index: 1499, fieldId: 'field-1499', field: fields[1499] }], originalFields: { 1499: fields[1499] }, fieldIdsByCommand: { LONG: fields.map((_, i) => `field-${i}`) }, fieldCount: 1500, fieldMatchedCount: 1, fieldQuery: '字段1500', edits: { 1499: { ...fields[1499], remark: 'Saved tail' } }, dirty: true });
+    assert.equal(await controller.saveProtocol(), true);
+    const state = controller.getSnapshot(); assert.equal(state.fieldQuery, '字段1500'); assert.equal(state.fields.length, 1); assert.equal(state.fields[0].index, 1499); assert.equal(state.fields[0].fieldId, 'field-1499'); assert.equal(state.fields[0].field.remark, 'Saved tail'); assert.equal(state.fieldMatchedCount, 1); assert.equal(state.nextFieldOffset, undefined);
+    controller.patch({ fields: [], error: 'PARAMETER_REQUIRED：缺少参数 字段1500' });
+    assert.deepEqual(controller.errorField(), { name: '字段1500', index: 1499 }, 'error location must search the entire definition and prefer the full field name over prefixes');
+  } finally { controller.dispose(); if (oldWindow === undefined) delete (globalThis as any).window; else (globalThis as any).window = oldWindow; }
+});

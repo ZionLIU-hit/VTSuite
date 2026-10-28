@@ -30,7 +30,7 @@ export class CatalogService {
     catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { schemaVersion: 1, models: [], sources: [] }; throw e; }
     let data: Catalog;
     try { data = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch { return fail('CATALOG_INVALID', '登记数据不是有效 JSON；已保留原文件，请修复或从备份恢复。'); }
-    if (!data || data.schemaVersion !== 1 || !Array.isArray(data.models) || !Array.isArray(data.sources)) fail('CATALOG_INVALID', '不支持此登记数据格式，原文件未修改。');
+    if (!data || data.schemaVersion !== 1 || !Array.isArray(data.models) || !Array.isArray(data.sources) || data.revokedSessionIds !== undefined && (!Array.isArray(data.revokedSessionIds) || data.revokedSessionIds.some(id => typeof id !== 'string')) || data.revokedWorkspaceIds !== undefined && (!Array.isArray(data.revokedWorkspaceIds) || data.revokedWorkspaceIds.some(id => typeof id !== 'string'))) fail('CATALOG_INVALID', '不支持此登记数据格式，原文件未修改。');
     const ids = new Set<string>();
     for (const m of data.models) {
       if (!m || ['id','code','name','description','createdAt','updatedAt'].some(k => typeof m[k as keyof Model] !== 'string') || !m.id || !m.name || ids.has(m.id)) fail('CATALOG_INVALID', '型号记录损坏，原文件未修改。');
@@ -115,15 +115,29 @@ export class CatalogService {
   bindSession(modelId: string, sessionId: string, signal: AbortSignal) {
     return this.change(signal, data => {
       const model = data.models.find(m => m.id === modelId) || fail('NOT_FOUND', '型号不存在。');
+      for (const other of data.models) {
+        if (other.id === modelId) continue;
+        other.agentSessionIds = other.agentSessionIds?.filter(id => id !== sessionId);
+        if (other.agentSessionId === sessionId) {
+          const retained = other.agentSessionIds?.at(-1);
+          if (retained) other.agentSessionId = retained; else delete other.agentSessionId;
+        }
+      }
       model.agentSessionIds = [...new Set([...(model.agentSessionIds ?? []), ...(model.agentSessionId ? [model.agentSessionId] : []), sessionId])];
       model.agentSessionId = sessionId;
+      data.revokedSessionIds = (data.revokedSessionIds ?? []).filter(id => id !== sessionId);
       return model;
     });
   }
-  removeModel(modelId: string, signal: AbortSignal) {
+  removeModel(modelId: string, signal: AbortSignal, sessionIds: string[] = [], workspaceIds: string[] = []) {
     return this.change(signal, data => {
       const index = data.models.findIndex(m => m.id === modelId);
       if (index < 0) fail('NOT_FOUND', '型号不存在。');
+      const model = data.models[index];
+      const revoked = new Set(data.revokedSessionIds ?? []);
+      for (const id of [...(model.agentSessionIds ?? []), ...(model.agentSessionId ? [model.agentSessionId] : []), ...sessionIds]) if (id) revoked.add(id);
+      data.revokedSessionIds = [...revoked];
+      data.revokedWorkspaceIds = [...new Set([...(data.revokedWorkspaceIds ?? []), ...(model.workspaceId ? [model.workspaceId] : []), ...workspaceIds])];
       data.models.splice(index, 1);
       const removedSources = data.sources.filter(s => s.modelId === modelId).length;
       data.sources = data.sources.filter(s => s.modelId !== modelId);

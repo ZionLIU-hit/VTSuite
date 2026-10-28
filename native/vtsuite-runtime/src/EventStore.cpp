@@ -69,6 +69,8 @@ QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) cons
   for (const auto& key : {"type", "status"}) if (!f.value(key).toString().isEmpty()) { sql += QString(" AND %1=?").arg(key); args << f.value(key).toString(); }
   const auto category = f.value("category").toString();
   if (category == "send") sql += " AND type LIKE 'tc.send.%'";
+  else if (category == "business") sql += " AND (type LIKE 'tc.send.%' OR type LIKE 'tm.verdict.%' OR json_extract(body,'$.severity') IN ('warning','error'))";
+  else if (category == "diagnostic") sql += " AND type NOT LIKE 'tc.send.%' AND type NOT LIKE 'tm.verdict.%' AND json_extract(body,'$.severity') NOT IN ('warning','error')";
   else if (category == "alert") sql += " AND json_extract(body,'$.severity') IN ('warning','error')";
   else if (category == "verdict") sql += " AND type LIKE 'tm.verdict.%'";
   else require(category.isEmpty() || category == "all", "INVALID_ARGUMENT", "事件分类无效。");
@@ -77,7 +79,7 @@ QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) cons
   const bool latest = f.value("latest").toBool(); sql += latest ? " ORDER BY seq DESC LIMIT ?" : " ORDER BY seq LIMIT ?"; args << limit;
   QSqlQuery q(db_); q.prepare(sql); for (const auto& a : args) q.addBindValue(a); execute(q);
   QJsonArray result; double cursor = f.value("after").toDouble(0);
-  while (q.next()) { RequestGuard::checkpoint(); auto row = QJsonDocument::fromJson(q.value(1).toByteArray()).object(); const auto seq = q.value(0).toDouble(); cursor = qMax(cursor, seq); row["seq"] = seq; auto details = row.value("details").toObject(); if (details.contains("hex")) { details.remove("hex"); row["details"] = details; row["detailsDeferred"] = true; } if (latest) result.prepend(row); else result.append(row); }
+  while (q.next()) { RequestGuard::checkpoint(); auto row = QJsonDocument::fromJson(q.value(1).toByteArray()).object(); const auto seq = q.value(0).toDouble(); cursor = qMax(cursor, seq); row["seq"] = seq; auto details = row.value("details").toObject(); if (details.contains("hex") || details.contains("commandHex")) { details.remove("hex"); details.remove("commandHex"); details.remove("parameters"); row["details"] = details; row["detailsDeferred"] = true; } if (latest) result.prepend(row); else result.append(row); }
   return {{"status", "OK"}, {"events", result}, {"cursor", cursor}, {"firstCursor", result.isEmpty() ? QJsonValue(QJsonValue::Null) : result.first().toObject().value("seq")}, {"hasMore", result.size() == limit}};
 }
 QJsonObject EventStore::describe(const QString& modelId, const QString& eventId) const {

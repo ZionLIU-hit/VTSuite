@@ -1,0 +1,25 @@
+.vtc-resource-context-menu{position:fixed;z-index:9999;min-width:210px;padding:5px;background:var(--tc-layer2);border:1px solid var(--tc-border);border-radius:7px;box-shadow:0 8px 26px #0003;color:var(--tc-text)}
+.vtc-resource-context-menu button{display:block;width:100%;min-height:31px;padding:5px 10px;border:0;border-radius:4px;background:transparent;color:inherit;text-align:left;font:inherit;font-size:12px;cursor:pointer}
+.vtc-resource-context-menu button:hover,.vtc-resource-context-menu button:focus-visible{background:var(--tc-layer);outline:none}
+.vtc-resource-context-menu hr{height:1px;margin:4px 3px;border:0;background:var(--tc-border)}
+.vtc-resource-context-menu [role=menuitem]:focus-visible{outline:2px solid var(--tc-accent);outline-offset:1px}
+.vtc-heading-file{display:flex;align-items:center;gap:8px;min-width:0}
+.vtc-file-menu{position:relative}
+.vtc-file-menu>summary{list-style:none;cursor:pointer;white-space:nowrap;font-size:18px;font-weight:650}
+.vtc-file-menu>summary::-webkit-details-marker{display:none}
+.vtc-file-dropdown,.vtc-file-dropdown .vtc-submenu{min-width:255px;padding:5px;background:var(--tc-layer2);border:1px solid var(--tc-border);border-radius:7px;box-shadow:0 8px 26px #0003;color:var(--tc-text)}
+.vtc-file-dropdown{position:absolute;z-index:900;top:calc(100% + 7px);left:0}
+.vtc-file-dropdown button,.vtc-file-dropdown>details>summary{display:flex;width:100%;min-height:32px;align-items:center;justify-content:space-between;padding:6px 9px;border:0;border-radius:4px;background:transparent;color:inherit;text-align:left;font:inherit;font-size:12px;cursor:pointer}
+.vtc-file-dropdown button:hover,.vtc-file-dropdown>details>summary:hover{background:var(--tc-layer)}
+.vtc-file-dropdown button:disabled{opacity:.48;cursor:default}
+.vtc-file-dropdown hr{height:1px;margin:4px 3px;border:0;background:var(--tc-border)}
+.vtc-file-dropdown>details{position:relative}
+.vtc-file-dropdown .vtc-submenu{position:absolute;left:calc(100% + 3px);top:0;display:none}
+.vtc-file-dropdown>details[open] .vtc-submenu{display:block}
+.vtc-library-indicator{overflow:hidden;max-width:230px;text-overflow:ellipsis;white-space:nowrap}
+.vtc-import-bin-choice{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:18px 0}
+.vtc-import-bin-choice button{min-height:62px;border:1px solid var(--tc-border);border-radius:6px;background:var(--tc-layer2);color:inherit;font:inherit;font-weight:600;cursor:pointer}
+.vtc-import-bin-choice button:hover{border-color:var(--tc-accent);background:var(--tc-layer)}
+.vtc-import-conflicts{display:flex;flex-direction:column;gap:8px;max-height:45vh;overflow:auto;padding:8px;border:1px solid var(--tc-border);border-radius:6px}
+.vtc-import-conflicts>div{display:flex;flex-direction:column;gap:4px}
+.vtc-import-conflicts label{display:grid;grid-template-columns:minmax(0,1fr) 180px;gap:8px;align-items:center;padding:3px 0;border-bottom:1px solid var(--tc-border)}

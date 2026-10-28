@@ -1,6 +1,6 @@
 {
   "name": "@vtsuite/telecommand-ui",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "VTSuite 遥控工作台：协议、BIN、指令生成与解析、公共事件和原生 Agent",
   "type": "module",
   "main": "dist/index.js",

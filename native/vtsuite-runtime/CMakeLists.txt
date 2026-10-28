@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(VTSuiteRuntime VERSION 0.4.0 LANGUAGES C CXX)
+project(VTSuiteRuntime VERSION 0.4.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -25,6 +25,9 @@ add_library(vtsuite_tc_core STATIC
   tc/memory/MemorySymbols.cpp tc/memory/DwarfParser.cpp
   tc/io/LegacyProtocolXmlImporter.cpp tc/io/BlockTemplateXmlImporter.cpp tc/io/ProtocolDocxExporter.cpp)
 target_include_directories(vtsuite_tc_core PUBLIC tc)
+qt_add_resources(vtsuite_tc_core protocol_templates
+  PREFIX "/templates" BASE "${CMAKE_CURRENT_SOURCE_DIR}/tc/resources"
+  FILES tc/resources/upstream_protocol_template.docx)
 target_link_libraries(vtsuite_tc_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql PRIVATE Qt6::ZlibPrivate libdwarf::dwarf-static)
 add_library(vtsuite_runtime_core STATIC
   src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp)

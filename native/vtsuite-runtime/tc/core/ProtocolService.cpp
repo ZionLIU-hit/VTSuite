@@ -135,10 +135,8 @@ bool ProtocolService::parse(const QJsonObject &input, QList<CommandDefinition> *
         if (error) *error = QStringLiteral("需要 definition、commands 或 path");
         return false;
     }
-    if (definitions.isEmpty()) {
-        if (error) *error = QStringLiteral("协议定义不能为空");
-        return false;
-    }
+    // An explicit commands collection is a library, including an empty one.
+    // Invalid single-definition objects still pass through fromJson below.
     for (int i = 0; i < definitions.size(); ++i) {
         CommandDefinition command;
         QString itemError;
@@ -733,10 +731,6 @@ bool ProtocolService::parseCanonicalXml(const QString &path, QList<CommandDefini
     }
     if (xml.hasError()) {
         if (error) *error = xml.errorString();
-        return false;
-    }
-    if (commands->isEmpty()) {
-        if (error) *error = QStringLiteral("Canonical XML 中未找到 Command");
         return false;
     }
     QList<CommandDefinition> normalized;

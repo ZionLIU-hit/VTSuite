@@ -15,3 +15,9 @@
 - MemorySymbolService 增加明确的按地址操作入口，没有伪造 FirmwareIdentity；复用已有写入 cell 分组、下卸范围合并和拆包规则。
 
 第三方 libdwarf 2.3.3 源码、上游说明及许可见 ../third_party/libdwarf。沿用 VTC 的无压缩 DWARF 构建方式；不是引入旧 VTC 可执行程序。
+
+协议库工作流修复：允许显式空 commands 库；整库保存保留 categories 与库元数据。DOCX 导出模板复用相同固定提交中的 resources/upstream_protocol_template.docx，并通过 Qt Resource 编译入 TC Core，避免目标机依赖旧 VTC 目录。
+
+CommandSetService::prepareImport 接受由 Runtime 完成型号范围检查的文件清单，继续使用原目录相对路径、分类和导入事务逻辑；避免直接遍历越界链接，同时保留不同子目录下同名 BIN 的独立计划与目标路径。
+
+Runtime 对显式设置为“未确认”的来源，在复制导入计划和结果中保留该内容语义；未配置时沿用 VTC 原有默认规则。旧 VTC 内部 manual-bin 默认值与编码、解析及 UDP 封装算法不变。
