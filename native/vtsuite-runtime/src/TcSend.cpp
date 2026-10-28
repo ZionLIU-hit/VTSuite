@@ -38,6 +38,7 @@ QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, c
   if (method == "tc.interface.list") return {{"status", "OK"}, {"interfaces", QJsonArray{QJsonObject{{"targetType", "standard"}, {"configuration", endpoint(settings, "standard")}}, QJsonObject{{"targetType", "dynamics"}, {"configuration", endpoint(settings, "dynamics")}}}}, {"realSendingAllowed", allowReal_}};
   if (method == "tc.interface.describe" || method == "tc.interface.check") return {{"status", "OK"}, {"targetType", target}, {"configuration", config}, {"realSendingAllowed", allowReal_}, {"deviceConnectionVerified", false}};
   if (method == "tc.interface.review" || method == "tc.interface.update") {
+    require(p.value("configuration").isObject(), "INVALID_ARGUMENT", "接口修改需要 configuration 对象。");
     const auto patch = p.value("configuration").toObject();
     for (const auto& key : {"host", "port", "mode", "enabled", "wrapStandard", "maxDatagramBytes"}) if (patch.contains(key)) config[key] = patch[key];
     QHostAddress address(config.value("host").toString()); require(!address.isNull(), "INVALID_TARGET", "发送目标必须是明确的 IP 地址。");

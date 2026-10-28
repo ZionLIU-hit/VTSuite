@@ -103,10 +103,12 @@ Node 工具专项使用合成执行身份和真实 Catalog/Runtime，不冒充 L
 
 ## M7 安装与生命周期检查点
 
-已完成全新 Release 构建、45 个 Node 测试、5 个 CTest 目标、最终 Runtime 的 TW2 对照和本机离线 TGZ 安装。依赖表为 Qt Core/Network/Sql + MinGW/系统 DLL，没有 QtGui/QtWidgets；ZlibPrivate 与 libdwarf 静态链接，包中附运行许可和版本信息。SDK 由 DSH 提供，打包子插件不引入额外 SDK 下载。
+已完成全新 Release 构建、47 个 Node 测试、5 个 CTest 目标、最终 Runtime 的 TW2 对照和本机离线 TGZ 安装。依赖表为 Qt Core/Network/Sql + MinGW/系统 DLL，没有 QtGui/QtWidgets；ZlibPrivate 与 libdwarf 静态链接，包中附运行许可和版本信息。SDK 由 DSH 提供，打包子插件不引入额外 SDK 下载。
 
 实际 DSH 安装组合验证仅综合库、不加载 TC UI 的共享消费者、显式禁用 TC 和官方 appExit 正常退出。任务执行器强杀进程树与正常 DSH appExit 分别记录；前者不能伪称正常关闭，后者已保存 cleanShutdown=true。Windows Native 进程独立进程组仍保留父进程监视与正式 IPC shutdown，相关专项通过。
 
 M7 原生窗口验收随后已补齐：正式目录选择器、正常退出、最终 TGZ 离线更新和重启、型号/会话恢复、编码与 BIN 生成、取消请求及原生 Agent 读取 UI 产物均已通过，并保留真实 Electron 截图。当前仍没有干净 Windows 测试环境。保留本地阶段，不报告总任务完成，不推送/合并 main。完整对照、PASS/FAIL 与证据路径见 runtime-acceptance.md。
 
 原生验收补充：最终候选 TGZ 在独立 Electron 离线更新后，正常菜单退出保存、型号/四目录/Workspace/Session 恢复通过；原生 Agent 实际调用 runtime_status/bin_list 读取 UI 新生成产物。已保存浅色、深色、DSH/遥控同主题、取消请求和 Agent 截图。实际 Runtime 模块来源只在 Bundle 与 Windows 系统目录中，未加载 Qt SDK。原生窗口检查为 1282×821 与最大化 2670×1152；1920×1080 是另行固定视口的前端检查。M7 现仅缺独立干净 Windows 环境，不能把本机模块闭包测试当成干净 OS。
+
+收口补充：事件列表的实际报文 HEX 改为按需详情读取，完整字节仍在 SQLite 和导出文件中。6×65000 字节真实 loopback 回归通过，来源路径改变且内容相同的缓存保存/授权回归通过；接口配置参数缺失明确拒绝。全套 Node 测试更新为 47/47，Native send_gate 再次通过。

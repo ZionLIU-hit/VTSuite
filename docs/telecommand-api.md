@@ -18,7 +18,7 @@
 | 接口 | tc.interface.list / describe / check / review / update |
 | 发送确认 | tc.send.prepare / review / confirm |
 
-公共事件 `event.query / describe / subscribe / export` 已接入真实 SQLite。subscribe 按 after 游标增量查询；query 支持 latest/before 历史分页，以及 type/status/from/to/category。export 实际写出 JSONL 文件，不只是返回一页数据。Host 公共服务和 React 面板已提供，完整 UI 装配与视觉验收在 M6/M7 进行。
+公共事件 `event.query / describe / subscribe / export` 已接入真实 SQLite。subscribe 按 after 游标增量查询；query 支持 latest/before 历史分页，以及 type/status/from/to/category。query/subscribe 列表省略 details.hex，并以 detailsDeferred=true 标记；完整实际字节通过 event.describe 按需读取。export 仍实际写出包含完整详情的 JSONL 文件，不只是返回一页数据。Host 公共服务和 React 面板已提供，完整 UI 装配与视觉验收在 M6/M7 进行。
 
 ## 核心参数示例
 

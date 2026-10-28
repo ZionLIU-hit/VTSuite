@@ -46,7 +46,7 @@ export class TelecommandController {
   async work(label: string, action: (id: string) => Promise<void>, requireModel = true) {
     const id = this.activeId; if (!id && requireModel) return this.patch({ error: '请先选择型号。' }); if (this.getSnapshot().busy) return;
     this.patch({ busy: label, error: '', notice: '' }, id);
-    try { await action(id); } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }, id); }
+    try { await action(id); } catch (error) { const message = error instanceof Error ? error.message : String(error); const stale = ['PROTOCOL_CHANGED', 'RESOURCE_CHANGED', 'FIRMWARE_CHANGED', 'VERSION_CONFLICT', 'INTERFACE_CHANGED', 'MODEL_SCOPE_DENIED', 'OUTSIDE_REGISTERED_SCOPE'].some(code => message.includes(code)); this.patch({ error: message, ...(stale ? { previewStale: true, binHexStale: true, binVerifiedHash: undefined } : {}) }, id); }
     finally { this.patch({ busy: '' }, id); }
   }
   async refreshStatus() { try { this.runtime = await this.call('status', {}); } catch (error) { this.runtime = { status: 'RUNTIME_UNAVAILABLE', message: String(error) }; } this.patch({}); }

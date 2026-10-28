@@ -21,7 +21,7 @@
 
 - `pnpm install --offline --frozen-lockfile`：通过，锁文件无重解析。
 - `pnpm typecheck`：通过。
-- `pnpm test`：45 通过、0 失败、0 跳过；包括原综合库回归、Native IPC、Native TC、安全/事件、正式工具与父进程退出。
+- `pnpm test`：47 通过、0 失败、0 跳过；包括原综合库回归、Native IPC、Native TC、安全/事件、正式工具与父进程退出。
 - 全新 `.local/native-release`：MinGW GCC 13.1.0、Qt 6.11.1、CMake 3.30.5、Ninja；CTest 5/5 通过。CommandDecoder 8/0/0；BlockTemplateImport 10/0/0，使用真实 TW2；MemorySymbols 11/0/2，缺少两项可选外部实机固件输入。
 - `compare-vtc-core.mjs`：400 定义、400 成功预览及反解对象一致，83 条导入警告一致。参考 EXE 是固定来源算法的独立无窗口测试入口，未启动旧 VTC 程序。
 - UI 生成参数 42：`16 01 C0 00 00 03 00 01 2A 2B`。本机 UDP 接收端仅收到一条同样 10 字节报文；原生事件依次记录请求/人工授权/本机已写入。重复请求和重启去重由专项测试验证。
@@ -55,7 +55,7 @@
 
 ## 证据位置
 
-本机忽略目录 `.local/evidence/` 中保留：M7-all-tests.log、M7-ctest.log、M7-TW2-parity.json、M7-command_decoder.txt、M7-block_template_import.txt、M7-memory_symbols.txt、M7-native-imports.txt、M7-official-shutdown.json、M7-official-shutdown-state.json、M7-library-only.json、M7-consumer.json、M7-disabled.json、M7-offline-install.log、M7-final-reinstall.log、M7-zip-install.log、M7-zip-runtime.json、M7-zip-uninstall.log。
+本机忽略目录 `.local/evidence/` 中保留：M7-all-tests-final.log、M7-ctest.log、M7-TW2-parity.json、M7-command_decoder.txt、M7-block_template_import.txt、M7-memory_symbols.txt、M7-native-imports.txt、M7-official-shutdown.json、M7-official-shutdown-state.json、M7-library-only.json、M7-consumer.json、M7-disabled.json、M7-offline-install.log、M7-final-reinstall.log、M7-zip-install.log、M7-zip-runtime.json、M7-zip-uninstall.log。
 
 界面截图：M6-tc-dark-1280.jpg、M6-long-editor-1280.jpg、M6-tc-light-1280.jpg、M6-tc-light-1920.jpg、M6-dsh-light-1920.jpg、M6-native-agent.jpg、M6-plugins-chinese.jpg、M7-installed-workbench.jpg；另有 M6-switch50.json 和 M6-ui-udp.jsonl。M6/M7-installed-workbench 图片是浏览器客户端；另有真正 Electron 截图 M7-desktop-model-0.png、M7-desktop-dsh.png、M7-desktop-tc-light.png、M7-desktop-tc-max.png、M7-desktop-agent.png、M7-desktop-cancel.png、M7-desktop-tc-dark.png、M7-desktop-dsh-dark.png，以及对应 AX 和退出/安装日志。含本机路径与测试数据的证据不提交 Git。
 
@@ -68,3 +68,11 @@
 ## 已知功能边界
 
 XML 历史导入结构不能保证原样写回，需确认转换或导出副本。VTCBIN01 导入首版限 64MiB，容器单次解码限 100 条/1MiB，超限明确拒绝。BIN verify 上限 512MiB，长读取/HEX 使用范围 API。DWARF 压缩关闭，与来源构建一致。没有真实设备发送、设备执行确认、测试序列或遥测判读。协议定义草稿在页面/型号切换间保留，关闭浏览器需显式处理未保存提醒；本轮不提供跨崩溃恢复未保存编辑草稿。
+
+## 收口专项
+
+新增真实 loopback 回归：6 个 65000 字节数据报全部实际收到；事件列表不再携带 HEX，按需 describe 和 JSONL 导出仍保留全部实际字节，重启后仍可查询。接口修改缺少 configuration 对象明确拒绝，避免误用参数后沿用默认目标。来源路径改到内容相同的文件时，旧协议缓存不能继续保存旧路径或沿用旧授权，必须重新打开；回归验证只修改新登记路径，旧文件不变。相关代码改变后全套 47 个 Node 测试通过，Native send_gate 专项再次通过。
+
+原始 M6 UDP 接收日志保留完整运行记录：其中 10 字节的 UI 发令只有 1 条；另外 6 条 65000 字节记录来自一次端口参数写错的失败测试夹具，不来自 UI 重发。已修正夹具端口，并增加缺少 configuration 的拒绝测试；成功的大报文回归使用独立临时 loopback 端口。
+
+最终原生确认：更新事件修复后的 TGZ 后，通过原生 BIN 页审核一次 10 字节 loopback 请求；独立接收端实际收到 `1601c000000301012a2c`。选中公共事件后按需读取详情，显示相同 HEX、bytesWritten=10、deviceResult=UNKNOWN。证据为 M7-desktop-final-udp.json、M7-desktop-final-event.png 和对应 AX 文本。此前取消的请求和生成 BIN 的工作集在更新重启后保留。

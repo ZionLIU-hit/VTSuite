@@ -77,7 +77,7 @@ QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) cons
   const bool latest = f.value("latest").toBool(); sql += latest ? " ORDER BY seq DESC LIMIT ?" : " ORDER BY seq LIMIT ?"; args << limit;
   QSqlQuery q(db_); q.prepare(sql); for (const auto& a : args) q.addBindValue(a); execute(q);
   QJsonArray result; double cursor = f.value("after").toDouble(0);
-  while (q.next()) { RequestGuard::checkpoint(); auto row = QJsonDocument::fromJson(q.value(1).toByteArray()).object(); const auto seq = q.value(0).toDouble(); cursor = qMax(cursor, seq); row["seq"] = seq; if (latest) result.prepend(row); else result.append(row); }
+  while (q.next()) { RequestGuard::checkpoint(); auto row = QJsonDocument::fromJson(q.value(1).toByteArray()).object(); const auto seq = q.value(0).toDouble(); cursor = qMax(cursor, seq); row["seq"] = seq; auto details = row.value("details").toObject(); if (details.contains("hex")) { details.remove("hex"); row["details"] = details; row["detailsDeferred"] = true; } if (latest) result.prepend(row); else result.append(row); }
   return {{"status", "OK"}, {"events", result}, {"cursor", cursor}, {"firstCursor", result.isEmpty() ? QJsonValue(QJsonValue::Null) : result.first().toObject().value("seq")}, {"hasMore", result.size() == limit}};
 }
 QJsonObject EventStore::describe(const QString& modelId, const QString& eventId) const {
@@ -91,7 +91,7 @@ QJsonObject EventStore::exportEvents(const QString& modelId, const QJsonObject& 
   auto request = filter; request["limit"] = 500; request["after"] = 0; request["latest"] = false; int count = 0;
   for (;;) {
     RequestGuard::checkpoint(); const auto page = query(modelId, request);
-    for (const auto& item : page.value("events").toArray()) { const auto line = QJsonDocument(item.toObject()).toJson(QJsonDocument::Compact) + '\n'; require(output.write(line) == line.size(), "EXPORT_FAILED", output.errorString()); ++count; }
+    for (const auto& item : page.value("events").toArray()) { const auto listed = item.toObject(); const auto full = listed.value("detailsDeferred").toBool() ? describe(modelId, listed.value("eventId").toString()) : listed; const auto line = QJsonDocument(full).toJson(QJsonDocument::Compact) + '\n'; require(output.write(line) == line.size(), "EXPORT_FAILED", output.errorString()); ++count; }
     request["after"] = page.value("cursor"); if (!page.value("hasMore").toBool()) break;
   }
   RequestGuard::checkpoint(); require(output.commit(), "EXPORT_FAILED", output.errorString()); return {{"status", "OK"}, {"modelId", modelId}, {"path", file}, {"format", "jsonl"}, {"count", count}};

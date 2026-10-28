@@ -28,6 +28,18 @@ export function EventPanel(props: EventPanelProps) {
     void receive(true);
     return () => { stop.abort(); if (timer) clearTimeout(timer); };
   }, [modelId, category, collapsed, request]);
+  useEffect(() => {
+    if (!selected?.detailsDeferred || !modelId || collapsed) return;
+    const stop = new AbortController(), eventId = selected.eventId;
+    void request('describe', { modelId, eventId }, stop.signal).then(result => {
+      if (stop.signal.aborted) return;
+      if (result.status !== 'OK' || !result.event) throw new Error(result.message ?? result.status);
+      setSelected(current => current?.eventId === eventId ? result.event! : current);
+    }).catch(error => {
+      if (!stop.signal.aborted) setSelected(current => current?.eventId === eventId ? { ...current, detailsDeferred: false, details: { ...current.details, detailsReadError: String(error) } } : current);
+    });
+    return () => stop.abort();
+  }, [selected?.eventId, selected?.detailsDeferred, modelId, collapsed, request]);
   const older = async () => {
     const result = await request('query', { modelId, category, latest: true, before: events[0]?.seq, limit: 100 });
     if (result.status !== 'OK') setError(result.message ?? result.status);
@@ -41,7 +53,7 @@ export function EventPanel(props: EventPanelProps) {
       onPointerMove={e => { if (drag.current) setHeight(Math.max(120, Math.min(420, drag.current.height + drag.current.y - e.clientY))); }} onPointerUp={() => { drag.current = null; }}
       onKeyDown={e => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); setHeight(Math.max(120, Math.min(420, height + (e.key === 'ArrowUp' ? 20 : -20)))); } }} onPointerCancel={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}/>
     <header><button className="vte-title" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '▸' : '▾'} 公共事件</button><span>按型号持久保存</span><div className="vte-filters" role="group" aria-label="事件分类">{[['all', '全部'], ['send', '发令'], ['verdict', '判读'], ['alert', '告警']].map(([value, label]) => <button key={value} aria-pressed={category === value} onClick={() => setCategory(value)}>{label}</button>)}</div><button disabled={!modelId} onClick={() => void exportEvents()}>导出 JSONL</button></header>
-    {!collapsed && <><div className="vte-body"><div className="vte-timeline" aria-label="统一事件时间线">{error && <p role="alert">{error}</p>}{!events.length && !error && <p className="vte-empty">{category === 'verdict' ? '当前阶段没有遥测判读事件。' : '当前型号暂无匹配事件。'}</p>}{[...events].reverse().map(event => <button key={event.eventId} className={'vte-event ' + (selected?.eventId === event.eventId ? 'is-selected' : '')} onClick={() => setSelected(event)}><time>{new Date(event.timestampUtc).toLocaleTimeString()}</time><span className={'vte-severity ' + event.severity}/><span><strong>{event.summary}</strong><small>{event.type} · {event.status}</small></span></button>)}{!!events.length && <button className="vte-older" onClick={() => void older()}>加载更早记录</button>}</div><div className="vte-detail" aria-label="事件详情">{selected ? <><strong>{selected.type}</strong><p>{selected.summary}</p><dl><dt>序号</dt><dd>{selected.seq}</dd><dt>UTC</dt><dd>{selected.timestampUtc}</dd><dt>状态</dt><dd>{selected.status}</dd></dl>{selected.requestId && onReviewRequest && <button onClick={() => onReviewRequest(selected.requestId!)}>查看发送请求</button>}<pre>{JSON.stringify(selected.details ?? selected, null, 2)}</pre></> : <p className="vte-empty">选择事件查看详情</p>}</div></div>{exported && <div className="vte-exported" role="status">已导出至 {exported}</div>}</>}
+    {!collapsed && <><div className="vte-body"><div className="vte-timeline" aria-label="统一事件时间线">{error && <p role="alert">{error}</p>}{!events.length && !error && <p className="vte-empty">{category === 'verdict' ? '当前阶段没有遥测判读事件。' : '当前型号暂无匹配事件。'}</p>}{[...events].reverse().map(event => <button key={event.eventId} className={'vte-event ' + (selected?.eventId === event.eventId ? 'is-selected' : '')} onClick={() => setSelected(event)}><time>{new Date(event.timestampUtc).toLocaleTimeString()}</time><span className={'vte-severity ' + event.severity}/><span><strong>{event.summary}</strong><small>{event.type} · {event.status}</small></span></button>)}{!!events.length && <button className="vte-older" onClick={() => void older()}>加载更早记录</button>}</div><div className="vte-detail" aria-label="事件详情">{selected ? <><strong>{selected.type}</strong><p>{selected.summary}</p><dl><dt>序号</dt><dd>{selected.seq}</dd><dt>UTC</dt><dd>{selected.timestampUtc}</dd><dt>状态</dt><dd>{selected.status}</dd></dl>{selected.requestId && onReviewRequest && <button onClick={() => onReviewRequest(selected.requestId!)}>查看发送请求</button>}{selected.detailsDeferred && <p>正在按需读取完整事件…</p>}<pre>{JSON.stringify(selected.details ?? selected, null, 2)}</pre></> : <p className="vte-empty">选择事件查看详情</p>}</div></div>{exported && <div className="vte-exported" role="status">已导出至 {exported}</div>}</>}
   </section>;
 }
 export type { VTSuiteEvent, EventRequest, EventResult } from './types.js';

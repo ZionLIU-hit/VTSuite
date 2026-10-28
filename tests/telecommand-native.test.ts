@@ -238,3 +238,41 @@ test('IPC cancellation reaches an active native read and does not commit a verif
  });
 
 
+
+ test('large real UDP events page within IPC bounds while describe and export retain every actual byte', async () => {
+  const f = await tcFixture(), receiver = createSocket('udp4'); let received = 0;
+  receiver.on('message', b => { assert.equal(b.length, 65000); ++received; });
+  try {
+    await new Promise<void>(resolve => receiver.bind(0,'127.0.0.1',resolve));
+    const port = (receiver.address() as any).port;
+    await assert.rejects(f.call('tc.interface.update', { config: { port } }), hasCode('INVALID_ARGUMENT'));
+    await f.call('tc.interface.update', { targetType: 'standard', configuration: { host: '127.0.0.1', port, mode: 'simulation', enabled: true, wrapStandard: false, maxDatagramBytes: 65507 } });
+    const file = path.join(f.resources,'large-wire.bin'), resource = resourceId('source-dir','large-wire.bin');
+    await writeFile(file,Buffer.alloc(65000,0x5a));
+    await f.call('tc.bin.metadata.update',{resourceId:resource,metadata:{targetType:'standard',payloadSemantics:'full_datagram'}});
+    for(let i=0;i<6;++i){const prepared = await f.call('tc.send.prepare',{resourceId:resource,requestId:randomUUID()});const request=prepared.request as any;const sent=await f.operator({requestId:request.requestId,bindingMessage:request.bindingMessage,decision:'approve'});assert.equal(sent.status,'LOCAL_UDP_WRITTEN');}
+    await new Promise(resolve=>setTimeout(resolve,100));assert.equal(received,6);
+    const page=await f.call('event.query',{limit:100});assert.ok(Buffer.byteLength(JSON.stringify(page))<1024*1024);
+    const sent=(page.events as any[]).filter(e=>e.type==='tc.send.udpWritten');assert.equal(sent.length,6);assert.ok(sent.every(e=>e.detailsDeferred===true && !('hex' in e.details) && e.details.deviceResult==='UNKNOWN'));
+    const full=await f.call('event.describe',{eventId:sent[0].eventId});assert.equal((full.event as any).details.hex.replaceAll(' ','').length,130000);
+    const exported=await f.call('event.export');const rows=(await readFile(String(exported.path),'utf8')).trim().split('\n').map(s=>JSON.parse(s));assert.equal(rows.filter(e=>e.type==='tc.send.udpWritten' && e.details.hex.replaceAll(' ','').length===130000).length,6);
+    await f.manager.restart();assert.equal(((await f.call('event.query',{type:'tc.send.udpWritten'})).events as any[]).length,6);
+  } finally { receiver.close(); await f.dispose(); }
+ });
+
+ test('catalog source path changes invalidate cached protocol writes and approvals even for identical content', async () => {
+  const f=await tcFixture();
+  try{
+    const opened=await f.call('tc.protocol.open',{protocolResourceId:f.protocolResourceId});const original=await readFile(f.protocolPath);
+    const pending=await f.call('tc.send.prepare',{protocolResourceId:f.protocolResourceId,commandId:'TC-DEMO',parameters:{Mode:1,Value:2},requestId:randomUUID()});const request=pending.request as any;
+    const replacement=path.join(f.resources,'relocated.json');await copyFile(f.protocolPath,replacement);
+    const scope={...f.scope,sources:[{...f.scope.sources[1],absolutePath:replacement}]};
+    const call=(method:string,args:Record<string,unknown>={})=>f.manager.call(method,{...args,scope,modelId:scope.modelId});
+    await assert.rejects(call('tc.protocol.update',{protocolResourceId:f.protocolResourceId,commandId:'TC-DEMO',commandPatch:{name:'更新后'},expectedVersion:opened.version}),hasCode('PROTOCOL_CHANGED'));
+    await assert.rejects(f.manager.confirmOperatorAction('tc.send.confirm',{requestId:request.requestId,bindingMessage:request.bindingMessage,decision:'approve',modelId:scope.modelId,scope}),hasCode('PROTOCOL_CHANGED'));
+    assert.deepEqual(await readFile(f.protocolPath),original);assert.deepEqual(await readFile(replacement),original);
+    const reopened=await call('tc.protocol.open',{protocolResourceId:f.protocolResourceId});
+    await call('tc.protocol.update',{protocolResourceId:f.protocolResourceId,commandId:'TC-DEMO',commandPatch:{name:'更新后'},expectedVersion:reopened.version});
+    assert.deepEqual(await readFile(f.protocolPath),original);assert.equal(JSON.parse(await readFile(replacement,'utf8')).commands[0].name,'更新后');
+  }finally{await f.dispose();}
+ });

@@ -1,7 +1,7 @@
 export interface VTSuiteEvent {
   eventId: string; seq: number; timestampUtc: string; modelId: string;
   source: string; type: string; status: string; severity: 'info' | 'warning' | 'error'; summary: string;
-  requestId?: string; runId?: string; stepId?: string; resourceRef?: unknown; target?: unknown; details?: Record<string, unknown>;
+  requestId?: string; runId?: string; stepId?: string; resourceRef?: unknown; target?: unknown; detailsDeferred?: boolean; details?: Record<string, unknown>;
 }
 export interface EventResult { status: string; code?: string; message?: string; events?: VTSuiteEvent[]; event?: VTSuiteEvent; cursor?: number; hasMore?: boolean; path?: string; count?: number; [key: string]: unknown }
 export type EventRequest = (operation: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<EventResult>;
