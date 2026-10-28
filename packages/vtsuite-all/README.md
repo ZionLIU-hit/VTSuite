@@ -1,16 +1,46 @@
-# VTSuite
+# VTSuite 0.4.0
 
-DSH 聚合插件，包含综合库 Host、11 个工具和客户端管理工作台。请通过 DSH 插件管理器安装本目录的构建包。
+VTSuite 是安装在 DSH Desktop 0.2.1-rc.3 中的统一工作台。一个 `@vtsuite/all` Bundle 包含综合库、型号工作台、统一运行服务、公共事件、遥控服务与 Agent 工具、可独立关闭的遥控工作台。插件管理页使用中文名称，并展示各组件职责。
 
-构建：在源码仓库根目录执行 `pnpm install --frozen-lockfile`、`pnpm pack:bundle`。
+本版在 0.3.0 的型号/Workspace/Session 关联上增加真正的 Windows Native Runtime 和从 VTC 固定来源迁移的 TC Core；不启动旧 VTC/VTP/VTM。Runtime 使用 QCoreApplication，不加载 QtGui/QtWidgets。UI 与 Agent 调用同一正式 API，型号和来源仍由原 CatalogService 管理。
 
-安装：`dsh plugin --profile <开发Profile> add <vtsuite-all-0.3.0.tgz绝对路径>`。
+安装已构建的本地包（目标机只需已安装的 DSH，不需 Qt SDK、编译器、Python 或旧 VTC 源码）：
 
-需要 DSH `0.2.1-rc.3` 的 Windows Host。插件只登记资料引用，不复制、改名或修改原始资料。
-启用后可在普通 Agent 对话中使用 11 个 `vtsuite_` 工具。
-正文支持 TXT/MD/JSON/XML/CSV/LOG/YAML、DOCX、可选择文本的 PDF、XLSX。
-文件默认保存在 `%LOCALAPPDATA%\VTSuite\library\catalog.json`；隔离 Profile 应配置独立 `catalogPath`。
+```powershell
+$dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
+.\Install-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-runtime-telecommand-dev
+.\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-runtime-telecommand-dev
+```
 
-完整使用说明见源码仓库 README 及 docs/。
+交付文件：`artifacts/vtsuite-all-0.4.0.tgz` 和 `artifacts/VTSuite-0.4.0.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和六个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
 
-安装后点击“型号”进入工作台，点击“DSH”返回原生对话。右侧 Agent 复用 DSH 原生会话，UI 与工具共用登记数据。
+在“型号”中创建/选择型号、登记协议/BIN/固件。点击“遥控”后：左侧协议/BIN 两页按需打开资源；中央生成指令、编辑协议、查看或解析 BIN；工具菜单按需进入内存修改/下卸；底部公共事件可折叠和调整高度；右侧使用当前型号原生 DSH 会话。关闭遥控 UI 后 Host Tools/TC Core 仍可供消费者使用。
+
+开发与测试默认仅允许 loopback 仿真，真实发令关闭。每次发送先生成不可变请求，再通过人工界面审核；Runtime 在唯一物理发送入口重新核验。普通 Agent 的 `approved=true` 无效。`LOCAL_UDP_WRITTEN` 仅说明本机 UDP 写入成功，设备执行结果未知。超时、崩溃、重启都不会自动重发。
+
+构建源码：
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+# Native Release 构建及完整 Bundle 打包需要 Qt 6.8+（本版验证 6.11.1）与匹配 MinGW。
+$env:VTSUITE_QT_ROOT = '<Qt>\6.11.1\mingw_64'
+$env:VTSUITE_COMPILER_BIN = '<Qt>\Tools\mingw1310_64\bin'
+$env:VTSUITE_NINJA = '<ninja.exe>'
+pnpm pack:bundle
+ctest --test-dir .local/native-release --output-on-failure
+```
+
+首次运行 Native 测试前可单独运行 `scripts/Build-Native.ps1`；`pnpm test` 不以缺少 EXE 为成功，不创建 JS 假服务。`pnpm build` 编译 Host/Client；`pnpm build -- --native` 或 `pnpm pack:bundle` 才执行原生构建。打包在临时 hoisted 目录中仅收集正式文件，不复制开发 node_modules，不依赖 workspace 链接。DSH SDK 由固定版本 DSH 提供，离线包不另外安装一套 SDK。
+
+- [本版安装、卸载和组件启用](docs/runtime-installation.md)
+- [本版架构、源码依赖、阶段记录和证据边界](docs/runtime-telecommand.md)
+- [遥控 JSON-RPC API 及示例](docs/telecommand-api.md)
+- [20 个遥控 Agent 工具及示例](docs/telecommand-agent-tools.md)
+- [与旧 VTC 的能力对照及验收](docs/runtime-acceptance.md)
+- [原 11 个综合库工具](docs/agent-tools.md)
+- [综合库数据与格式支持](docs/library-mvp.md)
+- [型号主目录与原生工作区/会话](docs/model-workspace.md)
+
+本轮不实现 TM/Test 服务、测试序列、条件判发、遥测判读、自动全文索引、文件监听或 Gitea。XML 适配保留来源行为与警告；某些导入格式保存需明确确认转换。已登记、已打开、已读取/解析及完整性验证分别显示，不能相互替代。最终验收结论及尚未证明的运行环境范围以验收报告为准。

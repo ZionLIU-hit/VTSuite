@@ -56,7 +56,7 @@ export class RuntimeManager {
       const socketName = 'vtsuite-' + this.profileId + '-' + randomUUID();
       const token = randomBytes(32).toString('hex');
       this.operatorSecret = randomBytes(32).toString('hex');
-      const child = spawn(this.options.executable, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], cwd: path.dirname(this.options.executable), env: { ...process.env, PATH: process.platform === 'win32' ? `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}` : process.env.PATH, QT_PLUGIN_PATH: path.join(path.dirname(this.options.executable), 'plugins'), QT_QPA_PLATFORM_PLUGIN_PATH: undefined } });
+      const child = spawn(this.options.executable, [], { windowsHide: true, detached: process.platform === 'win32', stdio: ['pipe', 'pipe', 'pipe'], cwd: path.dirname(this.options.executable), env: { ...process.env, PATH: process.platform === 'win32' ? `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}` : process.env.PATH, QT_PLUGIN_PATH: path.join(path.dirname(this.options.executable), 'plugins'), QT_QPA_PLATFORM_PLUGIN_PATH: undefined } });
       this.child = child;
       const ready = new Promise<void>((resolve, reject) => {
         let stdout = '', stderr = '', settled = false;

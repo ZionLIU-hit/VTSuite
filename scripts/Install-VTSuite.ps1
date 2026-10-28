@@ -1,14 +1,14 @@
 param(
   [string]$DshCommand = 'dsh',
-  [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')][string]$Profile = 'vtsuite-model-workspace-dev'
+  [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')][string]$Profile = 'vtsuite-runtime-telecommand-dev'
 )
 $ErrorActionPreference = 'Stop'
 if ($Profile -in @('desktop', 'web', 'tui', 'headless')) { throw 'Choose a dedicated development Profile; built-in daily profiles are not installer targets.' }
 if (-not (Get-Command $DshCommand -ErrorAction SilentlyContinue)) { throw 'DSH was not found. Pass -DshCommand with the absolute path to the Desktop installation resources\runtime\cli\bin\dsh.cmd.' }
 $version = (& $DshCommand --version | Out-String).Trim()
 if ($LASTEXITCODE -ne 0 -or $version -ne '0.2.1-rc.3') { throw "Requires DSH 0.2.1-rc.3; detected: $version" }
-$bundle = Join-Path $PSScriptRoot 'vtsuite-all-0.3.0.tgz'
-if (-not (Test-Path -LiteralPath $bundle)) { $bundle = Join-Path $PSScriptRoot '..\artifacts\vtsuite-all-0.3.0.tgz' }
+$bundle = Join-Path $PSScriptRoot 'vtsuite-all-0.4.0.tgz'
+if (-not (Test-Path -LiteralPath $bundle)) { $bundle = Join-Path $PSScriptRoot '..\artifacts\vtsuite-all-0.4.0.tgz' }
 if (-not (Test-Path -LiteralPath $bundle)) { throw 'Build with pnpm pack:bundle or use the unpacked delivery directory.' }
 $dshDataRoot = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
 $profileDir = Join-Path $dshDataRoot "profiles\$Profile"
@@ -23,7 +23,7 @@ if ($manifest.dependencies -and $manifest.dependencies.PSObject.Properties.Name 
   & $DshCommand plugin --profile $Profile remove '@vtsuite/all'
   if ($LASTEXITCODE -ne 0) { throw 'Could not remove the previous VTSuite Bundle.' }
 }
-& $DshCommand plugin --profile $Profile add ([IO.Path]::GetFullPath($bundle))
+& $DshCommand plugin --profile $Profile add --offline --ignore-scripts ([IO.Path]::GetFullPath($bundle))
 if ($LASTEXITCODE -ne 0) { throw 'DSH Bundle installation failed.' }
 $patch = Join-Path $profileDir 'cordis.patch.yml'
 [string]$existing = if (Test-Path -LiteralPath $patch) { Get-Content -LiteralPath $patch -Raw } else { '' }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -100,3 +100,20 @@ test('event-only consumer keeps TC unloaded; a later TC consumer activates the s
     await f.manager.release('events-only'); assert.equal(f.manager.status().state, 'STOPPED');
   } finally { await f.dispose(); }
 });
+
+ test('Runtime observes Host process exit and saves clean state independently of the Host console', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'vtsuite-parent-exit-'));
+  const { pathToFileURL } = await import('node:url');
+  const helper = path.join(directory, 'host.mjs');
+  await writeFile(helper, `import { RuntimeManager } from ${JSON.stringify(pathToFileURL(path.resolve('packages/vtsuite-runtime-host/src/manager.ts')).href)}; const manager = new RuntimeManager({ executable: ${JSON.stringify(executable)}, stateDirectory: ${JSON.stringify(directory)} }); await manager.start(); console.log(JSON.stringify({ pid: manager.status().pid })); setInterval(()=>{}, 1000);`);
+  const host = spawn(process.execPath, ['--import', 'tsx', helper], { windowsHide: true, stdio: ['ignore','pipe','pipe'] });
+  let runtimePid = 0;
+  try {
+    runtimePid = await new Promise<number>((resolve, reject) => { let text = ''; host.stdout.on('data', b => { text += b; if(text.includes('\n')) resolve(JSON.parse(text).pid); }); host.once('error',reject); host.once('exit', code => reject(new Error(`Host exited ${code}`))); });
+    host.kill();
+    const deadline = Date.now() + 8000; let clean = false;
+    while(Date.now() < deadline) { try { const state = JSON.parse(await readFile(path.join(directory,'run-state.json'),'utf8')); clean = state.cleanShutdown; let running = false; try { process.kill(runtimePid, 0); running = true; } catch {} if(clean && !running) break; } catch {} await new Promise(r=>setTimeout(r,100)); }
+    assert.equal(clean, true);
+    assert.throws(() => process.kill(runtimePid, 0));
+  } finally { if(host.exitCode === null) host.kill(); if(runtimePid) { try { process.kill(runtimePid); } catch {} } await rm(directory,{recursive:true,force:true}); }
+ });

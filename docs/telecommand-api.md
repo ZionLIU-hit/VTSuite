@@ -1,4 +1,4 @@
-# 遥控 Runtime API（开发中，协议版本 1）
+# 遥控 Runtime API（0.4.0，协议版本 1）
 
 接口是本机受认证 JSON-RPC 2.0，不是 REST。所有调用带请求 id 和 protocolVersion=1。Model/Source/Session 的权威数据来自原综合库，Host 为每次调用提供经过真实身份校验的 scope。调用者不能传一个绝对路径来获得权限；业务操作使用综合库 resourceId。协议、固件及命令调用显式提供协议/固件资源 ID，不依赖遥控 UI 选择状态。
 
@@ -7,7 +7,7 @@
 | 分组 | 方法 |
 | --- | --- |
 | Runtime | runtime.hello / version / status / health / capabilities / shutdown |
-| 协议 | tc.protocol.list / describe / open / close / validate / import / export / create / update |
+| 协议 | tc.protocol.template / command.create / command.clone / command.remove / list / describe / open / close / validate / import / export / create / update |
 | 分类 | tc.protocol.category.list / rename / remove（移至未分类，保留指令） |
 | 指令 | tc.command.list / search / describe / preview / previewBatch / generate / decode / send / status / abort |
 | BIN 工作集 | tc.bin.workset.openFile / openDirectory / list / refresh / remove / clear |
@@ -28,7 +28,7 @@
 
 上例省略仅由可信 Host 注入的 scope、deadlineUtcMs。预览返回实际 HEX 范围、totalBytes、payloadHash、checksumKnown/checksumValid、原编码器提供的 fieldMap 和协议内容版本。长 HEX 按 byteOffset/byteLength 读取，不由前端计算字段范围。
 
-协议定义保留 VTC 数据格式：字段数组叫 `parameters`，封装位于 `format` 或 `command_packet_template.compiled_format`。不要误用顶层 `fields`、packet_id。命令 describe 支持 fieldOffset/fieldLimit 并返回完整 fieldCount；编辑使用 `tc.protocol.update` 的 fieldEdits 和 expectedVersion，可局部更新未全部载入的长协议。fieldEdits 支持 update/insert/remove，commandPatch 修改名称/分类等定义字段。
+协议定义保留 VTC 数据格式：字段数组叫 `parameters`，封装位于 `format` 或 `command_packet_template.compiled_format`。不要误用顶层 `fields`、packet_id。命令 describe 支持 fieldQuery（全量字段搜索）及 fieldOffset/fieldLimit 并返回完整 fieldCount；编辑使用 `tc.protocol.update` 的 fieldEdits 和 expectedVersion，可局部更新未全部载入的长协议。fieldEdits 支持 update/insert/remove，commandPatch 修改名称/分类等定义字段。
 
 BIN metadata 使用 targetType=standard/dynamics、payloadSemantics=command_payload/full_datagram/unknown。列表明确 NOT_VERIFIED，不能当成完整性通过。read 按 offset/length 返回当前字节；verify 才执行完整内容身份检查。Bin import 是会复制的业务，先返回 IMPORT_REVIEW_REQUIRED、sourceVersion 和 destinationRoot，再由受控 UI 确认后提交；打开工作集不复制或删除源文件。
 

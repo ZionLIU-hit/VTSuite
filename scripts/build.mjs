@@ -2,6 +2,14 @@ import { build } from 'esbuild';
 import { mkdir, copyFile, readFile, writeFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+
+if (process.argv.includes('--native')) {
+  if (process.platform !== 'win32') throw new Error('Windows Runtime packaging requires Windows.');
+  const qt = process.env.VTSUITE_QT_ROOT, compiler = process.env.VTSUITE_COMPILER_BIN;
+  if (!qt || !compiler) throw new Error('Set VTSUITE_QT_ROOT and VTSUITE_COMPILER_BIN for a real Native Release build.');
+  execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/Build-Native.ps1', '-QtRoot', qt, '-CompilerBin', compiler, '-BuildDirectory', '.local/native-release', ...(process.env.VTSUITE_NINJA ? ['-NinjaCommand', process.env.VTSUITE_NINJA] : [])], { stdio: 'inherit', windowsHide: true });
+}
+
 const options = {
   entryPoints: ['packages/vtsuite-library/src/index.ts'],
   bundle: true, platform: 'node', format: 'esm', target: 'node22',
@@ -52,3 +60,12 @@ await writeFile(uiDir + '/package.json', JSON.stringify(uiManifest, null, 2));
 await copyFile('packages/vtsuite-library-ui/dist/index.js', uiDir + '/index.js');
 await copyFile('packages/vtsuite-library-ui/dist/client.js', uiDir + '/client.js');
 console.log('Built VTSuite Client UI and Host Remote adapter.');
+
+// Professional Host modules remain independent of every client UI package.
+for (const folder of ['vtsuite-runtime-host', 'vtsuite-events', 'vtsuite-telecommand', 'vtsuite-telecommand-ui']) {
+  await build({ entryPoints: [`packages/${folder}/src/index.ts`], bundle: true, platform: 'node', format: 'esm', target: 'node22', external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-typert-protocol'], outfile: `packages/${folder}/dist/index.js` });
+}
+await build({ entryPoints: ['packages/vtsuite-events/src/client.tsx'], bundle: true, platform: 'browser', format: 'esm', target: 'es2022', external: ['react', 'react/jsx-runtime'], loader: { '.css': 'text' }, outfile: 'packages/vtsuite-events/dist/client.js' });
+const tcClient = await build({ entryPoints: ['packages/vtsuite-telecommand-ui/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs', target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client'], loader: { '.css': 'text' }, write: false });
+await writeFile('packages/vtsuite-telecommand-ui/dist/client.js', `window.__ModuleLoader__.load({id:'@vtsuite/telecommand-ui',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${tcClient.outputFiles[0].text}\nreturn module.exports;}});\n`);
+console.log('Built Runtime Host, public events, TC Host/Tools and TC Client UI.');

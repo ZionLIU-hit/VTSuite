@@ -45,7 +45,7 @@ Event Store 为 Profile 本地 SQLite，seq 单调递增，按型号查询。run
 | M4 公共事件 | Native/Host API 专项通过，事件面板视觉验收留待 M6/M7 | Native/Host 专项 18 通过、0 失败；真实崩溃恢复、JSONL 导出、增量游标、型号隔离与活动读取取消通过；typecheck 通过 |
 | M5 Agent Tools | Host/正式工具定义专项通过，真实 DSH LLM 会话留待 M7 | 新增 20 个工具并保留 11 个；全套 Node 测试 43 通过、0 失败；CTest 5/5 通过；typecheck 通过；TW2 对照仍 400/400 一致 |
 | M6 遥控 UI | 实际 Web/Native 工作台专项通过；Electron/离线验收在 M7 | 44 个 Node 测试通过；真实 loopback 发令、500 字段保存、50 次切换、两种主题与真实 Agent 工具调用 |
-| M7 Bundle/DSH/离线 | 未完成 | 尚未运行 |
+| M7 Bundle/DSH/离线 | 部分完成，干净 Windows 验收待补 | 本机离线安装、正式 appExit、安全退出及能力组合通过；详见 runtime-acceptance.md |
 
 M1 关键文件：`native/vtsuite-runtime/src/{main,RpcServer,EventStore}.cpp`、`packages/vtsuite-runtime-host/src/{index,manager}.ts`、`scripts/Build-Native.ps1`。实际测试从收集后的运行目录启动原生 EXE，PATH 只保留 Windows 系统目录，验证 Qt Core/Network/Sql 和 SQLite 驱动闭包。EXE 导入表没有 QtGui/QtWidgets。SQLite 初始化及正常退出 checkpoint 已执行；事件写入、发令去重与补读由 M3/M4 继续验证。
 
@@ -100,3 +100,13 @@ Node 工具专项使用合成执行身份和真实 Catalog/Runtime，不冒充 L
 首次 GUI 发现打包后的函数形参被改名导致 Typert SRC 回退匹配失败，已改为官方 TypertRegistry 的 Host invocation 注册，Client 严格 descriptor 不变；修复后真实 Remote 调用通过。新增 Native 模板/指令 CRUD、全字段搜索和数组变量修改专项通过。全套 Node 测试：44 通过、0 失败、0 跳过。
 
 证据位于本地忽略目录 `.local/evidence/M6-*`。这些是 Windows 上实际 Host/Native 与浏览器前端截图，尚不等同于原生 Electron 窗口截图或干净 Windows 离线安装。M7 单独记录边界。
+
+## M7 安装与生命周期检查点
+
+已完成全新 Release 构建、45 个 Node 测试、5 个 CTest 目标、最终 Runtime 的 TW2 对照和本机离线 TGZ 安装。依赖表为 Qt Core/Network/Sql + MinGW/系统 DLL，没有 QtGui/QtWidgets；ZlibPrivate 与 libdwarf 静态链接，包中附运行许可和版本信息。SDK 由 DSH 提供，打包子插件不引入额外 SDK 下载。
+
+实际 DSH 安装组合验证仅综合库、不加载 TC UI 的共享消费者、显式禁用 TC 和官方 appExit 正常退出。任务执行器强杀进程树与正常 DSH appExit 分别记录；前者不能伪称正常关闭，后者已保存 cleanShutdown=true。Windows Native 进程独立进程组仍保留父进程监视与正式 IPC shutdown，相关专项通过。
+
+M7 原生窗口验收随后已补齐：正式目录选择器、正常退出、最终 TGZ 离线更新和重启、型号/会话恢复、编码与 BIN 生成、取消请求及原生 Agent 读取 UI 产物均已通过，并保留真实 Electron 截图。当前仍没有干净 Windows 测试环境。保留本地阶段，不报告总任务完成，不推送/合并 main。完整对照、PASS/FAIL 与证据路径见 runtime-acceptance.md。
+
+原生验收补充：最终候选 TGZ 在独立 Electron 离线更新后，正常菜单退出保存、型号/四目录/Workspace/Session 恢复通过；原生 Agent 实际调用 runtime_status/bin_list 读取 UI 新生成产物。已保存浅色、深色、DSH/遥控同主题、取消请求和 Agent 截图。实际 Runtime 模块来源只在 Bundle 与 Windows 系统目录中，未加载 Qt SDK。原生窗口检查为 1282×821 与最大化 2670×1152；1920×1080 是另行固定视口的前端检查。M7 现仅缺独立干净 Windows 环境，不能把本机模块闭包测试当成干净 OS。

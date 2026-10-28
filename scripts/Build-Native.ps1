@@ -26,3 +26,13 @@ New-Item -ItemType Directory -Path $sqliteDir -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $QtRoot 'plugins/sqldrivers/qsqlite.dll') -Destination $sqliteDir
 @('[Paths]', 'Plugins=plugins') | Set-Content -LiteralPath (Join-Path $OutputDirectory 'qt.conf') -Encoding ascii
 Write-Output "Native Release runtime: $OutputDirectory"
+$nativeLicenses = Join-Path $OutputDirectory 'licenses'
+New-Item -ItemType Directory -Path $nativeLicenses -Force | Out-Null
+Copy-Item -Path (Join-Path $root 'native/vtsuite-runtime/third_party/licenses/*') -Destination $nativeLicenses -Recurse -Force
+$libdwarfLicenses = Join-Path $nativeLicenses 'libdwarf'
+New-Item -ItemType Directory -Path $libdwarfLicenses -Force | Out-Null
+foreach ($name in @('COPYING','LGPL.txt','LIBDWARFCOPYRIGHT','UPSTREAM.md')) { Copy-Item -LiteralPath (Join-Path $root "native/vtsuite-runtime/third_party/libdwarf/$name") -Destination $libdwarfLicenses }
+$nativeVersion = (& (Join-Path $OutputDirectory 'vtsuite-runtime.exe') --version | Out-String).Trim()
+$compilerVersion = (& (Join-Path $CompilerBin 'g++.exe') -dumpfullversion | Out-String).Trim()
+$qtVersion = (& (Join-Path $QtRoot 'bin/qmake.exe') -query QT_VERSION | Out-String).Trim()
+@{ runtimeVersion = $nativeVersion; compiler = "MinGW GCC $compilerVersion"; qt = $qtVersion; libdwarf = '2.3.3'; configuration = 'Release'; uiDependencies = @() } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputDirectory 'build-info.json') -Encoding utf8

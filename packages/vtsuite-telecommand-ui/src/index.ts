@@ -29,7 +29,7 @@ export class TelecommandGateway extends TypertRemoteService {
           let root: string; try { root = await sourceRoot(source, signal); } catch { continue; }
           const relative = path.relative(root, actual);
           const same = relative === '', inside = same || !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
-          if (source.type === 'file' ? same : inside) return { status: 'OK', resourceId: resourceId(source.id, source.type === 'file' ? '' : relative.replaceAll('\\', '/')), sourceId: source.id, path: selected.absolutePath, type: selected.type };
+          if (source.type === 'file' ? same : inside) return { status: 'OK', resourceId: resourceId(source.id, source.type === 'file' ? '' : relative.replaceAll('\\', '/')), sourceId: source.id, relativePath: source.type === 'file' ? '' : relative.replaceAll('\\', '/'), path: selected.absolutePath, type: selected.type };
         }
         return { status: 'REGISTRATION_REQUIRED', path: selected.absolutePath, type: selected.type, message: '此路径尚未登记到当前型号。可先登记引用，再打开；不会复制原文件。' };
       }
