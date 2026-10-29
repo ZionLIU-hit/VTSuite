@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { artifactIdForSend, fieldHexFromPreview, memoryGeneratorKind, toAddressOperations, toMemoryOperations, validateGenerationValues } from '../packages/vtsuite-telecommand-ui/src/workspace-actions.js';
+import { artifactIdForSend, cellClipboardValue, fieldHexFromPreview, hasUniqueDecodedMatch, memoryGeneratorKind, toAddressOperations, toMemoryOperations, validateGenerationValues } from '../packages/vtsuite-telecommand-ui/src/workspace-actions.js';
 
 test('memory commands enter their dedicated workspace from generator_type', () => {
   assert.equal(memoryGeneratorKind('memory_write'), 'write');
@@ -58,6 +58,22 @@ test('parameter HEX comes from the encoded byte ranges, including paged previews
   assert.equal(fieldHexFromPreview(preview, 3), '16');
   assert.equal(fieldHexFromPreview(preview, 1), '—');
   assert.equal(fieldHexFromPreview(undefined, 2), '—');
+});
+
+test('decoder copy-result is enabled only for the Core UNIQUE_MATCH result with one candidate', () => {
+  assert.equal(hasUniqueDecodedMatch({ status: 'UNIQUE_MATCH', matches: [{ command_id: 'A' }] }), true);
+  assert.equal(hasUniqueDecodedMatch({ status: 'MULTIPLE_MATCHES', matches: [{ command_id: 'A' }] }), false);
+  assert.equal(hasUniqueDecodedMatch({ status: 'UNIQUE_MATCH', matches: [{ command_id: 'A' }, { command_id: 'B' }] }), false);
+  assert.equal(hasUniqueDecodedMatch({ status: 'NO_MATCH', matches: [] }), false);
+  assert.equal(hasUniqueDecodedMatch(undefined), false);
+});
+
+test('memory table Ctrl+C copies the focused cell and respects a text selection in an input', () => {
+  assert.equal(cellClipboardValue({ hasTextSelection: false, selectedCell: '0x20000000' }), '0x20000000');
+  assert.equal(cellClipboardValue({ hasTextSelection: false, selectedCell: 'Var.alpha' }), 'Var.alpha');
+  assert.equal(cellClipboardValue({ hasTextSelection: false, selectedCell: 'edited value', inputSelection: [0, 6] }), undefined);
+  assert.equal(cellClipboardValue({ hasTextSelection: true, selectedCell: 'edited value' }), undefined);
+  assert.equal(cellClipboardValue({ hasTextSelection: false }), undefined, 'search and unrelated controls have no selected cell to copy');
 });
 
 test('generation checks required, integer, wire width, range, and lookup selections before preview', () => {

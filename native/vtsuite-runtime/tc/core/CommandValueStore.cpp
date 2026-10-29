@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QSet>
 
 namespace vtc {
 bool CommandValueStore::configure(const QString &directory, QString *error) {
@@ -28,11 +29,19 @@ bool CommandValueStore::configure(const QString &directory, QString *error) {
 QJsonObject CommandValueStore::values(const QString &protocol, const CommandDefinition &command) const {
     const auto stored = protocols_.value(protocol).toObject().value(command.commandId).toObject();
     QJsonObject result;
+    QSet<QString> ambiguousNames;
+    QSet<QString> seenNames;
     for (const auto &field : command.fields) {
         if (field.inputMode == QStringLiteral("fixed")) continue;
+        if (seenNames.contains(field.name)) ambiguousNames.insert(field.name);
+        seenNames.insert(field.name);
+    }
+    for (const auto &field : command.fields) {
+        if (field.inputMode == QStringLiteral("fixed") || ambiguousNames.contains(field.name)) continue;
         const auto entry = stored.value(field.name).toObject();
         // Each field restores independently, including incomplete raw editing text.
         if (entry.value(QStringLiteral("input_type")).toString() == resolvedInputDataType(field)
+            && entry.value(QStringLiteral("data_type")).toString() == resolvedOutputDataType(field)
             && entry.contains(QStringLiteral("value")))
             result.insert(field.name, entry.value(QStringLiteral("value")));
     }
@@ -42,17 +51,24 @@ QJsonObject CommandValueStore::values(const QString &protocol, const CommandDefi
 bool CommandValueStore::put(const QString &protocol, const CommandDefinition &command,
                             const QJsonObject &raw, QString *error) {
     if (protocol.isEmpty() || path_.isEmpty()) return true;
-    QJsonObject fields;
+    QJsonObject fields = protocols_.value(protocol).toObject().value(command.commandId).toObject();
     for (const auto &field : command.fields)
         if (field.inputMode != QStringLiteral("fixed") && raw.contains(field.name))
-            fields.insert(field.name, QJsonObject{{"input_type", resolvedInputDataType(field)}, {"value", raw.value(field.name)}});
+        fields.insert(field.name, QJsonObject{{"input_type", resolvedInputDataType(field)}, {"data_type", resolvedOutputDataType(field)}, {"value", raw.value(field.name)}});
     auto commands = protocols_.value(protocol).toObject(); commands.insert(command.commandId, fields);
+    const auto previous = protocols_;
     protocols_.insert(protocol, commands);
-    return save(error);
+    if (save(error)) return true;
+    protocols_ = previous;
+    return false;
 }
 bool CommandValueStore::clear(const QString &protocol, const QString &commandId, QString *error) {
+    const auto previous = protocols_;
     auto commands = protocols_.value(protocol).toObject(); commands.remove(commandId);
-    protocols_.insert(protocol, commands); return save(error);
+    protocols_.insert(protocol, commands);
+    if (save(error)) return true;
+    protocols_ = previous;
+    return false;
 }
 bool CommandValueStore::save(QString *error) {
     if (!loadError_.isEmpty()) { if (error) *error = loadError_; return false; }

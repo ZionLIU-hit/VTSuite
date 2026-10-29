@@ -3,9 +3,14 @@
 #include <QDir>
 #include <QJsonDocument>
 #include <QFileInfo>
+#include <limits>
 namespace vtsuite {
 static QString scalarText(const QJsonValue& value) {
   return value.isString() ? value.toString() : value.isBool() ? (value.toBool() ? "true" : "false") : QString::number(value.toDouble(), 'g', 17);
+}
+static quint64 dataUnitsForBytes(quint64 lengthBytes) { return lengthBytes / 4 + (lengthBytes % 4 ? 1 : 0); }
+static QJsonObject memoryOperationSummary(qint64 symbolId, const QString& qualifiedName, quint64 address, quint64 lengthBytes, const QString& status, int elementCount = 1) {
+  return {{"symbolId", double(symbolId)}, {"qualifiedName", qualifiedName}, {"address", QString("0x%1").arg(address, 8, 16, QLatin1Char('0')).toUpper()}, {"lengthBytes", double(lengthBytes)}, {"dataUnits", double(dataUnitsForBytes(lengthBytes))}, {"status", status}, {"elementCount", elementCount}};
 }
 QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   if (method == "tc.firmware.status") {
@@ -47,6 +52,7 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
   auto& doc = document(m, scope, p.value("protocolResourceId").toString()); activate(m, doc);
   vtc::MemorySymbolService local; QString error;
   QList<vtc::MemoryWriteOperationRequest> batchRequests;
+  QJsonArray batchOperationSummaries;
   if (addresses) {
     const auto inputs = p.value("addresses").toArray(); require(!inputs.isEmpty() && inputs.size() <= 1000, "INVALID_ARGUMENT", "地址操作需要 1–1000 项。");
     const auto byteOrder = p.value("byteOrder").toString("little"); require(byteOrder == "little" || byteOrder == "big", "INVALID_ARGUMENT", "字节序必须是 little 或 big。");
@@ -72,7 +78,22 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
       const auto row = input.toObject(); QList<vtc::SymbolDescriptor> matches;
       for (const auto& symbol : local.symbols()) if ((row.contains("symbolId") && symbol.id == qint64(row.value("symbolId").toDouble())) || (!row.value("qualifiedName").toString().isEmpty() && symbol.qualifiedName == row.value("qualifiedName").toString())) matches.append(symbol);
       require(matches.size() == 1, matches.isEmpty() ? "SYMBOL_NOT_FOUND" : "SYMBOL_AMBIGUOUS", "需要唯一的当前固件符号标识。");
-      if (batch) { vtc::MemoryWriteOperationRequest request; request.firmwareSha256 = local.firmware().sha256; request.symbolId = matches.first().id; request.qualifiedName = matches.first().qualifiedName; request.values = row.value("values").toArray(); if (request.values.isEmpty() && row.contains("value")) request.values.append(row.value("value")); request.elementCount = row.value("elementCount").toInt(request.values.size()); require(!request.values.isEmpty(), "VALUE_REQUIRED", "批量内存修改需要 values。"); batchRequests.append(request); continue; }
+      if (batch) {
+        vtc::MemoryWriteOperationRequest request; request.firmwareSha256 = local.firmware().sha256; request.symbolId = matches.first().id; request.qualifiedName = matches.first().qualifiedName;
+        request.values = row.value("values").toArray(); if (request.values.isEmpty() && row.contains("value")) request.values.append(row.value("value"));
+        request.elementCount = row.value("elementCount").toInt(request.values.size()); require(!request.values.isEmpty(), "VALUE_REQUIRED", "批量内存修改需要 values。");
+        const auto& symbol = matches.first();
+        // generateBatchWriteCommands validates elementCount against this Core
+        // symbol and expands the values into exact scalar operations. Summarize
+        // the requested span using the same symbol size/shape; packet-level
+        // __vtc_memory_cells can mix adjacent operations and cannot be mapped
+        // back to a UI row safely.
+        const quint64 elements = quint64(qMax(1, request.elementCount));
+        const quint64 elementBytes = symbol.arrayElementCount > 0 ? symbol.size / symbol.arrayElementCount : symbol.arrayElementSize > 0 ? quint64(symbol.arrayElementSize) : symbol.size;
+        const quint64 requestedBytes = elementBytes && elements > std::numeric_limits<quint64>::max() / elementBytes ? symbol.size : qMin(symbol.size, elementBytes * elements);
+        batchOperationSummaries.append(memoryOperationSummary(symbol.id, symbol.qualifiedName, symbol.address, requestedBytes, "正常", request.elementCount));
+        batchRequests.append(request); continue;
+      }
       const int index = local.operations().size();
       require(type == vtc::MemoryOperationType::Write ? local.addWriteOperation(matches.first().id, &error) : local.addDumpOperation(matches.first().id, &error), "MEMORY_OPERATION_INVALID", error);
       if (type == vtc::MemoryOperationType::Write) { require(row.contains("value"), "VALUE_REQUIRED", "内存修改必须填写 value。"); require(local.updateWriteValue(index, scalarText(row.value("value")), &error), "INVALID_VALUE", error); }
@@ -81,9 +102,12 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
   }
   QJsonObject resolution; const auto generated = batchRequests.isEmpty() ? local.generateCommandsForType(m.catalog, type, p.value("commandId").toString(), &error, &resolution) : local.generateBatchWriteCommands(m.catalog, batchRequests, p.value("commandId").toString(), nullptr, &resolution, nullptr, &error); require(!generated.isEmpty(), "MEMORY_GENERATE_FAILED", error);
   require(generated.size() <= 1000, "MEMORY_PACKET_LIMIT", "生成结果超过 1000 条物理指令，请缩小范围。");
-  if (method.endsWith("generate")) return {{"status", "OK"}, {"artifacts", generate(m, generated, doc, scope, type == vtc::MemoryOperationType::Write ? "memory_write" : "memory_dump", p.value("targetType").toString())}, {"sent", false}, {"resolution", resolution}};
+  QJsonArray operationSummaries;
+  if (!batchRequests.isEmpty()) operationSummaries = batchOperationSummaries;
+  else for (const auto& operation : local.operations()) operationSummaries.append(memoryOperationSummary(operation.symbolId, operation.symbolName, operation.resolvedAddress, operation.symbolSize, operation.status));
+  if (method.endsWith("generate")) return {{"status", "OK"}, {"artifacts", generate(m, generated, doc, scope, type == vtc::MemoryOperationType::Write ? "memory_write" : "memory_dump", p.value("targetType").toString())}, {"sent", false}, {"resolution", resolution}, {"operationSummaries", operationSummaries}};
   QJsonArray previews; const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(20); require(offset >= 0 && limit > 0 && limit <= 100, "INVALID_ARGUMENT", "内存预览分页无效。");
   for (int i = offset; i < generated.size() && previews.size() < limit; ++i) { auto q = p; q["commandId"] = generated[i].commandId; q["parameters"] = generated[i].parameters; auto result = previewJson(preview(m, scope, q), doc); result["physicalIndex"] = i; result["parameters"] = generated[i].parameters; previews.append(result); }
-  return {{"status", "OK"}, {"previews", previews}, {"total", generated.size()}, {"nextOffset", offset + limit < generated.size() ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"resolution", resolution}, {"sent", false}};
+  return {{"status", "OK"}, {"previews", previews}, {"total", generated.size()}, {"nextOffset", offset + limit < generated.size() ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"resolution", resolution}, {"operationSummaries", operationSummaries}, {"sent", false}};
 }
 }

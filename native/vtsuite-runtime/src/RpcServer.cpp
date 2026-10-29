@@ -94,7 +94,8 @@ QJsonObject RpcServer::invoke(const QString& method, const QJsonObject& p) {
   if (method.startsWith("event.")) {
     const auto scope = p.value("scope").toObject(); const auto model = p.value("modelId").toString(); require(!model.isEmpty() && model == scope.value("modelId").toString(), "MODEL_SCOPE_DENIED", "事件不属于当前授权型号。");
     if (method == "event.query" || method == "event.subscribe") return events_->query(model, p);
-    if (method == "event.export") return events_->exportEvents(model, p);
+    if (method == "event.export.options") return events_->exportOptions(model, scope);
+    if (method == "event.export") return events_->exportEvents(model, p, scope);
     if (method == "event.describe") return {{"status", "OK"}, {"event", events_->describe(model, p.value("eventId").toString())}};
   }
   const auto capability = method.section('.', 0, 0); if (handlers_.contains(capability)) return handlers_[capability](method, p);

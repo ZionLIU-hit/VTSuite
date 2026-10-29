@@ -2,6 +2,7 @@
 #include "EventStore.h"
 #include "ResourceScope.h"
 #include "core/ArtifactService.h"
+#include "core/CommandValueStore.h"
 #include "core/CommandDecoder.h"
 #include "core/ProtocolService.h"
 #include "memory/MemorySymbols.h"
@@ -26,6 +27,7 @@ struct TcModel {
   QString catalogPath;
   vtc::CommandCatalog catalog;
   vtc::MemorySymbolService memory;
+  std::shared_ptr<vtc::CommandValueStore> commandValues;
   QString firmwareResourceId;
   QString firmwareVersion;
   std::map<QString, ProtocolDocument> documents;

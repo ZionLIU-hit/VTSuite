@@ -10,7 +10,8 @@ public:
   QJsonObject append(QJsonObject event);
   QJsonObject query(const QString& modelId, const QJsonObject& filter) const;
   QJsonObject describe(const QString& modelId, const QString& eventId) const;
-  QJsonObject exportEvents(const QString& modelId, const QJsonObject& filter) const;
+  QJsonObject exportOptions(const QString& modelId, const QJsonObject& scope) const;
+  QJsonObject exportEvents(const QString& modelId, const QJsonObject& filter, const QJsonObject& scope);
   QSqlDatabase& database() { return db_; }
 private:
   QSqlDatabase db_;

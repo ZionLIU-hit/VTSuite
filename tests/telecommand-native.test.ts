@@ -46,6 +46,137 @@ test('protocol open, metadata/search, preview, generation, readback, optimistic 
     const reloaded = await f.call('tc.command.describe', q); assert.equal((reloaded.definition as any).name, '外部已保存');
   } finally { await f.dispose(); }
 });
+
+test('recent command inputs persist by model, registered protocol identity and compatible field identity without changing protocol files', async () => {
+  const f = await tcFixture();
+  try {
+    await f.call('tc.protocol.open', { protocolResourceId: f.protocolResourceId });
+    const before = await readFile(f.protocolPath);
+    const query = { protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO' };
+    assert.deepEqual((await f.call('tc.command.values.get', query)).values, {});
+    const raw = { Mode: '  ', Value: '1e' };
+    const definition = (await f.call('tc.command.describe', query)).definition as any;
+    const bindings = Object.fromEntries(definition.parameters.map((field: any) => [field.name, { input_type: field.input_type, data_type: field.output_type, input_mode: field.input_mode ?? 'parameter' }]));
+    await assert.rejects(f.call('tc.command.values.update', { ...query, values: { Value: '7' }, bindings: { Value: { ...bindings.Value, input_type: 'uint32', data_type: 'uint32' } } }), hasCode('FIELD_DEFINITION_CHANGED'));
+    assert.deepEqual((await f.call('tc.command.values.update', { ...query, values: raw, bindings })).values, raw);
+    assert.deepEqual(await readFile(f.protocolPath), before);
+    await f.manager.restart();
+    assert.deepEqual((await f.call('tc.command.values.get', query)).values, raw);
+
+    const duplicateProtocol = path.join(f.resources, 'same-command-new-resource.json');
+    await copyFile(f.protocolPath, duplicateProtocol);
+    const secondResourceId = resourceId('source-protocol-2', '');
+    const secondScope = { ...f.scope, sources: [...f.scope.sources, { id: 'source-protocol-2', modelId: f.scope.modelId, absolutePath: duplicateProtocol, type: 'file', displayName: '另一协议文件', category: 'protocol' }] };
+    const secondCall = (method: string, args: Record<string, unknown> = {}) => f.manager.call(method, { ...args, modelId: f.scope.modelId, scope: secondScope });
+    await secondCall('tc.protocol.open', { protocolResourceId: secondResourceId });
+    assert.deepEqual((await secondCall('tc.command.values.get', { protocolResourceId: secondResourceId, commandId: 'TC-DEMO' })).values, {});
+
+    const otherId = resourceId('source-protocol', '');
+    const otherScope = { ...f.scope, modelId: 'model-b', sources: f.scope.sources.map(source => ({ ...source, modelId: 'model-b' })) };
+    const otherCall = (method: string, args: Record<string, unknown> = {}) => f.manager.call(method, { ...args, modelId: 'model-b', scope: otherScope });
+    await otherCall('tc.protocol.open', { protocolResourceId: otherId });
+    assert.deepEqual((await otherCall('tc.command.values.get', { protocolResourceId: otherId, commandId: 'TC-DEMO' })).values, {});
+
+    const changed = JSON.parse(before.toString('utf8'));
+    changed.commands[0].parameters[1].input_type = 'uint32'; changed.commands[0].parameters[1].output_type = 'uint32'; changed.commands[0].parameters[1].type = 'uint32';
+    await writeFile(f.protocolPath, JSON.stringify(changed));
+    await f.call('tc.protocol.open', { protocolResourceId: f.protocolResourceId });
+    assert.deepEqual((await f.call('tc.command.values.get', query)).values, { Mode: '  ' });
+    changed.commands[0].parameters[0].name = 'RenamedMode';
+    await writeFile(f.protocolPath, JSON.stringify(changed));
+    await f.call('tc.protocol.open', { protocolResourceId: f.protocolResourceId });
+    assert.deepEqual((await f.call('tc.command.values.get', query)).values, {}, 'a field rename never maps the previous value by row position');
+    await f.call('tc.command.values.clear', query);
+    assert.deepEqual((await f.call('tc.command.values.get', query)).values, {});
+    await assert.rejects(f.call('tc.command.values.update', { ...query, values: { Missing: '1' } }), hasCode('FIELD_NOT_FOUND'));
+    await assert.rejects(f.call('tc.command.values.get', { protocolResourceId: resourceId('foreign-source', ''), commandId: 'TC-DEMO' }), hasCode('MODEL_SCOPE_DENIED'));
+    assert.deepEqual(await readFile(f.protocolPath), Buffer.from(JSON.stringify(changed)));
+  } finally { await f.dispose(); }
+});
+
+test('the API never uses ordinary protocol definition defaults as missing command inputs', async () => {
+  const f = await tcFixture();
+  try {
+    const protocol = JSON.parse(await readFile(f.protocolPath, 'utf8'));
+    protocol.commands[0].parameters[0] = { ...protocol.commands[0].parameters[0], input_value: 77, definition_default: '77', metadata: { definition_default: '77' }, required: true };
+    protocol.commands[0].parameters[1] = { ...protocol.commands[0].parameters[1], input_value: 513, definition_default: '513', metadata: { definition_default: '513' }, required: false };
+    const bytesBefore = Buffer.from(JSON.stringify(protocol)); await writeFile(f.protocolPath, bytesBefore);
+    const q = { protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO' };
+    await f.call('tc.protocol.open', { protocolResourceId: f.protocolResourceId });
+    await assert.rejects(f.call('tc.command.preview', { ...q, parameters: { Value: '513' } }), hasCode('PARAMETER_REQUIRED'));
+    await assert.rejects(f.call('tc.send.prepare', { ...q, parameters: { Value: '513' }, requestId: randomUUID() }), hasCode('PARAMETER_REQUIRED'));
+    const omittedOptional = await f.call('tc.command.preview', { ...q, parameters: { Mode: 1 } });
+    const explicitZero = await f.call('tc.command.preview', { ...q, parameters: { Mode: 1, Value: 0 } });
+    assert.equal(omittedOptional.hex, explicitZero.hex, 'optional missing data zero-fills rather than using definition_default');
+    assert.deepEqual(await readFile(f.protocolPath), bytesBefore, 'preview and send validation never rewrite user protocol definitions');
+  } finally { await f.dispose(); }
+});
+
+test('a saved command ID edit atomically replaces the old definition ID and does not transfer its recent-input scope', async () => {
+  const f = await tcFixture();
+  try {
+    const opened = await f.call('tc.protocol.open', { protocolResourceId: f.protocolResourceId });
+    const oldQuery = { protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO' };
+    const old = (await f.call('tc.command.describe', oldQuery)).definition as any;
+    const raw = { Mode: '1', Value: '42' }, bindings = Object.fromEntries(old.parameters.map((field: any) => [field.name, { input_type: field.input_type, data_type: field.output_type, input_mode: field.input_mode ?? 'parameter' }]));
+    await f.call('tc.command.values.update', { ...oldQuery, values: raw, bindings });
+    assert.deepEqual((await f.call('tc.command.values.get', oldQuery)).values, raw);
+    const definition = { ...old, command_id: 'TC-DEMO-RENAMED', name: '重命名指令' };
+    const saved = await f.call('tc.protocol.update', {
+      protocolResourceId: f.protocolResourceId,
+      expectedVersion: opened.version,
+      commandChanges: [
+        { commandId: definition.command_id, definition },
+        { commandId: old.command_id, remove: true },
+      ],
+    });
+    const commands = await f.call('tc.command.list', { protocolResourceId: f.protocolResourceId, limit: 10 });
+    assert.deepEqual((commands.commands as any[]).map(row => row.command_id), ['TC-DEMO-RENAMED']);
+    assert.equal(((await f.call('tc.command.describe', { ...oldQuery, commandId: definition.command_id })).definition as any).name, '重命名指令');
+    assert.deepEqual((await f.call('tc.command.values.get', { ...oldQuery, commandId: definition.command_id })).values, {});
+    await assert.rejects(f.call('tc.command.describe', oldQuery), hasCode('COMMAND_NOT_FOUND'));
+    assert.equal((await f.call('tc.command.values.clear', oldQuery)).status, 'OK', 'committing the rename removes the unreachable old input scope');
+    assert.equal((await f.call('tc.command.values.get', { ...oldQuery, commandId: definition.command_id })).status, 'OK');
+    const disk = JSON.parse(await readFile(f.protocolPath, 'utf8'));
+    assert.deepEqual(disk.commands.map((command: any) => command.command_id), ['TC-DEMO-RENAMED']);
+    assert.ok(saved.version);
+  } finally { await f.dispose(); }
+});
+
+test('protocol command subset export emits only the explicitly selected IDs and preserves JSON metadata', async () => {
+  const f = await tcFixture();
+  try {
+    const root = JSON.parse(await readFile(f.protocolPath, 'utf8'));
+    root.catalogNote = { owner: 'preserved' };
+    root.commands[0].parameters[0].metadata = { source: 'preserved-field-metadata' };
+    root.commands.push({ ...structuredClone(root.commands[0]), command_id: 'TC-OTHER', name: '另一条指令' });
+    await writeFile(f.protocolPath, JSON.stringify(root));
+    const opened = await f.call('tc.protocol.open', { protocolResourceId: f.protocolResourceId });
+    const sourceDefinition = ((await f.call('tc.protocol.snapshot', { protocolResourceId: f.protocolResourceId, offset: 0, limit: 20 })).commands as any[]).find(command => command.command_id === 'TC-DEMO');
+    const draftDefinition = structuredClone(sourceDefinition); draftDefinition.name = '草稿中的单指令导出'; draftDefinition.category = '验证/草稿分类'; draftDefinition.parameters[0].metadata.exportNote = '草稿字段说明';
+    const sourceBytes = await readFile(f.protocolPath);
+    const json = await f.call('tc.protocol.export', { protocolResourceId: f.protocolResourceId, expectedVersion: opened.version, commandIds: ['TC-DEMO'], commandChanges: [{ commandId: 'TC-DEMO', definition: draftDefinition }], categories: ['验证/草稿分类', '验证'], sourceId: 'source-dir', relativePath: 'selected-command.json', format: 'json' });
+    const jsonFile = JSON.parse(await readFile(String((json.file as any).path), 'utf8'));
+    assert.deepEqual(jsonFile.commands.map((command: any) => command.command_id), ['TC-DEMO']);
+    assert.equal(jsonFile.commands[0].name, '草稿中的单指令导出');
+    assert.equal(jsonFile.commands[0].parameters[0].metadata.exportNote, '草稿字段说明');
+    assert.deepEqual(jsonFile.catalogNote, { owner: 'preserved' });
+    assert.deepEqual(jsonFile.commands[0].parameters[0].metadata, { source: 'preserved-field-metadata', exportNote: '草稿字段说明' });
+    assert.deepEqual(jsonFile.categories, ['验证', '验证/草稿分类']);
+    assert.deepEqual(await readFile(f.protocolPath), sourceBytes, 'exporting an unsaved draft leaves the source protocol untouched');
+
+    const xml = await f.call('tc.protocol.export', { protocolResourceId: f.protocolResourceId, commandIds: ['TC-DEMO'], sourceId: 'source-dir', relativePath: 'selected-command.xml', format: 'xml' });
+    const xmlText = await readFile(String((xml.file as any).path), 'utf8');
+    assert.match(xmlText, /TC-DEMO/); assert.doesNotMatch(xmlText, /TC-OTHER/);
+    const docx = await f.call('tc.protocol.export', { protocolResourceId: f.protocolResourceId, commandIds: ['TC-DEMO'], sourceId: 'source-dir', relativePath: 'selected-command.docx', format: 'docx' });
+    const docxBytes = await readFile(String((docx.file as any).path)); assert.equal(docxBytes.subarray(0, 2).toString(), 'PK');
+    await assert.rejects(f.call('tc.protocol.export', { protocolResourceId: f.protocolResourceId, commandIds: [], sourceId: 'source-dir', relativePath: 'empty-selection.json', format: 'json' }), hasCode('INVALID_ARGUMENT'));
+    await assert.rejects(f.call('tc.protocol.export', { protocolResourceId: f.protocolResourceId, commandIds: ['NOT-IN-LIBRARY'], sourceId: 'source-dir', relativePath: 'foreign-selection.json', format: 'json' }), hasCode('COMMAND_NOT_FOUND'));
+    const all = await f.call('tc.protocol.export', { protocolResourceId: f.protocolResourceId, sourceId: 'source-dir', relativePath: 'whole-library.json', format: 'json' });
+    assert.deepEqual(JSON.parse(await readFile(String((all.file as any).path), 'utf8')).commands.map((command: any) => command.command_id), ['TC-DEMO', 'TC-OTHER']);
+  } finally { await f.dispose(); }
+});
+
 test('BIN worksets are metadata-only, paged and persistent; verify/read see actual external bytes', async () => {
   const f = await tcFixture();
   try {
@@ -128,9 +259,11 @@ test('long protocol field patches preserve unloaded rows; target overrides and p
     await f.call('tc.protocol.update', { ...q, expectedVersion: opened.version, fieldEdits: [{ action: 'update', index: 1499, patch: { definition_default: 99, remark: '最后一项已保存' } }] });
     const last = await f.call('tc.command.describe', { ...q, fieldOffset: 1499, fieldLimit: 1 }); assert.equal(last.fieldCount, 1500); assert.equal((last.definition as any).parameters[0].definition_default, 99);
     const saved = JSON.parse(await readFile(f.protocolPath, 'utf8')); assert.equal(saved.commands[0].parameters.length, 1500);
-    const parameters = Object.fromEntries(Array.from({ length: 1499 }, (_, i) => [`Field${i}`, 0]));
+    const parameters = Object.fromEntries(Array.from({ length: 1500 }, (_, i) => [`Field${i}`, 0]));
+    const incomplete = { ...parameters }; delete incomplete.Field1499;
+    await assert.rejects(f.call('tc.command.generate', { ...q, parameters: incomplete }), hasCode('PARAMETER_REQUIRED'));
     await assert.rejects(f.call('tc.command.generate', { ...q, parameters }), hasCode('COMMAND_TOO_LONG'));
-    await assert.rejects(f.call('tc.command.preview', { ...q, parameters: { Field0: 'not a number' } }), (e: any) => !!e.code);
+    await assert.rejects(f.call('tc.command.preview', { ...q, parameters: { ...parameters, Field0: 'not a number' } }), hasCode('PARAMETER_INVALID'));
     saved.commands[0].parameters = saved.commands[0].parameters.slice(0, 2); await writeFile(f.protocolPath, JSON.stringify(saved)); await f.call('tc.protocol.open', q);
     const generated = await f.call('tc.command.generate', { ...q, parameters: { Field0: 1, Field1: 2 }, targetType: 'dynamics' }); assert.equal((generated.artifacts as any[])[0].target_type, 'dynamics');
   } finally { await f.dispose(); }
@@ -192,6 +325,8 @@ test('VTCBIN01 import reviews copies, preserves the source and extracts separate
 test('public events page by cursor, filter, export and recover after an actual Runtime crash', async () => {
   const f = await tcFixture();
   try {
+    const dataDirectory = path.join(f.resources, '数据'); await mkdir(dataDirectory, { recursive: true });
+    f.scope.sources.push({ id: 'source-event-data', modelId: f.scope.modelId, absolutePath: dataDirectory, type: 'directory', displayName: '数据', category: '试验数据' });
     const request = { protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 2 } };
     await f.call('tc.protocol.open', request); await f.call('tc.command.generate', request);
     const first = await f.call('event.query', { limit: 1 }); assert.equal((first.events as any[]).length, 1);
@@ -199,7 +334,8 @@ test('public events page by cursor, filter, export and recover after an actual R
     const all = await f.call('event.query'); const ids = (all.events as any[]).map(e => e.seq); assert.deepEqual(ids, [...ids].sort((a, b) => a - b));
     const described = await f.call('event.describe', { eventId: (all.events as any[])[0].eventId }); assert.equal((described.event as any).modelId, 'model-a');
     const foreignScope = { ...f.scope, modelId: 'model-other', sources: [] }; const foreign = await f.manager.call('event.query', { modelId: 'model-other', scope: foreignScope }); assert.equal((foreign.events as any[]).length, 0);
-    const exported = await f.call('event.export'); assert.equal(exported.format, 'jsonl'); const rows = (await readFile(String(exported.path), 'utf8')).trim().split('\n').map(line => JSON.parse(line)); assert.equal(rows.length, (all.events as any[]).length); assert.ok(rows.every(row => row.modelId === 'model-a'));
+    const destinations = await f.call('event.export.options'); assert.equal((destinations.default as any).sourceId, 'source-event-data');
+    const exported = await f.call('event.export', { destination: { sourceId: 'source-event-data', relativePath: '事件记录' }, fileName: 'cursor_events.jsonl' }); assert.equal(exported.format, 'jsonl'); assert.ok(String(exported.path).replaceAll('\\', '/').toLowerCase().startsWith(dataDirectory.replaceAll('\\', '/').toLowerCase() + '/')); const rows = (await readFile(String(exported.path), 'utf8')).trim().split('\n').map(line => JSON.parse(line)); assert.equal(rows.length, (all.events as any[]).length); assert.ok(rows.every(row => row.modelId === 'model-a'));
     assert.equal((await f.call('event.query', { category: 'verdict' })).events instanceof Array, true); assert.equal((await f.call('event.query', { category: 'verdict' })).cursor, 0);
     process.kill(f.manager.status().pid!); await new Promise<void>(resolve => { const timer = setInterval(() => { if (f.manager.status().state === 'FAILED') { clearInterval(timer); resolve(); } }, 10); });
     await f.manager.start(); const recovered = await f.call('event.query'); assert.ok((recovered.events as any[]).some(row => row.type === 'runtime.recovered')); assert.ok((recovered.events as any[]).length > (all.events as any[]).length);
@@ -244,6 +380,8 @@ test('IPC cancellation reaches an active native read and does not commit a verif
   const f = await tcFixture(), receiver = createSocket('udp4'); let received = 0;
   receiver.on('message', b => { assert.equal(b.length, 65000); ++received; });
   try {
+    const dataDirectory = path.join(f.resources, '数据'); await mkdir(dataDirectory, { recursive: true });
+    f.scope.sources.push({ id: 'source-event-data', modelId: f.scope.modelId, absolutePath: dataDirectory, type: 'directory', displayName: '数据', category: '试验数据' });
     await new Promise<void>(resolve => receiver.bind(0,'127.0.0.1',resolve));
     const port = (receiver.address() as any).port;
     await assert.rejects(f.call('tc.interface.update', { config: { port } }), hasCode('INVALID_ARGUMENT'));
@@ -256,7 +394,7 @@ test('IPC cancellation reaches an active native read and does not commit a verif
     const page=await f.call('event.query',{limit:100});assert.ok(Buffer.byteLength(JSON.stringify(page))<1024*1024);
     const sent=(page.events as any[]).filter(e=>e.type==='tc.send.udpWritten');assert.equal(sent.length,6);assert.ok(sent.every(e=>e.detailsDeferred===true && !('hex' in e.details) && e.details.deviceResult==='UNKNOWN'));
     const full=await f.call('event.describe',{eventId:sent[0].eventId});assert.equal((full.event as any).details.hex.replaceAll(' ','').length,130000);
-    const exported=await f.call('event.export');const rows=(await readFile(String(exported.path),'utf8')).trim().split('\n').map(s=>JSON.parse(s));assert.equal(rows.filter(e=>e.type==='tc.send.udpWritten' && e.details.hex.replaceAll(' ','').length===130000).length,6);
+    const exported=await f.call('event.export',{category:'send',destination:{sourceId:'source-event-data',relativePath:'事件记录'},fileName:'udp_events.jsonl'});const rows=(await readFile(String(exported.path),'utf8')).trim().split('\n').map(s=>JSON.parse(s));assert.equal(rows.filter(e=>e.type==='tc.send.udpWritten' && e.details.hex.replaceAll(' ','').length===130000).length,6);
     await f.manager.restart();assert.equal(((await f.call('event.query',{type:'tc.send.udpWritten'})).events as any[]).length,6);
   } finally { receiver.close(); await f.dispose(); }
  });

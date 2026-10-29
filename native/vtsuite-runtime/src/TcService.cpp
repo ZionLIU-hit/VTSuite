@@ -9,6 +9,7 @@
 #include <QSaveFile>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QSet>
 #include <QUrl>
 #include <QUdpSocket>
 #include <QUuid>
@@ -73,6 +74,9 @@ TcModel& TcService::model(const ResourceScope& scope) {
     result = std::make_unique<TcModel>(); result->id = scope.modelId;
     result->directory = QDir(stateDirectory_).filePath("models/" + QString::fromLatin1(QUrl::toPercentEncoding(scope.modelId)));
     require(QDir().mkpath(result->directory), "STATE_DIRECTORY_ERROR", "无法创建型号运行状态目录。");
+    result->commandValues = std::make_shared<vtc::CommandValueStore>();
+    QString commandValuesError;
+    result->commandValues->configure(result->directory, &commandValuesError);
     result->catalogPath = QDir(result->directory).filePath("generated-catalog.json");
     result->catalog.configureBinaryResources(result->catalogPath, QDir(result->directory).filePath("generated"));
     if (QFileInfo::exists(result->catalogPath)) { QString error; require(result->catalog.load(result->catalogPath, &error), "ARTIFACT_CATALOG_INVALID", error); }
@@ -242,11 +246,37 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
   }
   if (method == "tc.protocol.export") {
     const auto target = scope.destination(p.value("sourceId").toString(), p.value("relativePath").toString()); require(!QFileInfo::exists(target), "RESOURCE_EXISTS", "导出目标已存在，不会覆盖。");
-    const auto changed = applyCommandChanges(doc.commands, p.value("commandChanges").toArray()); vtc::ProtocolService parser(&m.catalog); QString error, code; require(parser.validate(changed, true, &code, &error), code, error);
+    auto candidateDefinitions = applyCommandChanges(doc.commands, p.value("commandChanges").toArray());
+    QList<vtc::CommandDefinition> changed;
+    auto categories = doc.categories;
+    if (p.contains("commandIds")) {
+      const auto requested = p.value("commandIds").toArray(); require(!requested.isEmpty(), "INVALID_ARGUMENT", "选择导出指令时至少需要一个 commandId。");
+      QSet<QString> ids, exactIds;
+      for (const auto& value : requested) { const auto id = value.toString().trimmed(); require(!id.isEmpty(), "INVALID_ARGUMENT", "导出指令 ID 不能为空。"); const auto normalized = id.toCaseFolded(); require(!ids.contains(normalized), "INVALID_ARGUMENT", "导出指令 ID 重复。"); ids.insert(normalized); exactIds.insert(id); }
+      for (const auto& command : candidateDefinitions) if (exactIds.contains(command.commandId)) changed.append(command);
+      require(changed.size() == exactIds.size(), "COMMAND_NOT_FOUND", "所选导出指令不属于当前打开的协议库。");
+      QSet<QString> selectedCategories;
+      for (const auto& command : changed) {
+        QString category = command.category.trimmed();
+        while (!category.isEmpty()) {
+          selectedCategories.insert(category);
+          const auto separator = category.lastIndexOf('/');
+          if (separator < 0) break;
+          category = category.left(separator);
+        }
+      }
+      categories.clear();
+      for (const auto& category : doc.categories) if (selectedCategories.contains(category)) categories.append(category);
+      for (const auto& command : changed) {
+        QString category = command.category.trimmed();
+        while (!category.isEmpty()) { if (!categories.contains(category)) categories.append(category); const auto separator = category.lastIndexOf('/'); if (separator < 0) break; category = category.left(separator); }
+      }
+    } else changed = std::move(candidateDefinitions);
+    vtc::ProtocolService parser(&m.catalog); QString error, code; require(parser.validate(changed, true, &code, &error), code, error);
     if (p.contains("expectedVersion")) require(p.value("expectedVersion").toString() == doc.version, "VERSION_CONFLICT", "导出源协议已改变。");
     const auto format = p.value("format").toString("json");
     if (format == "docx") require(parser.exportCatalog(changed, format, target, nullptr, &error), "PROTOCOL_EXPORT_FAILED", error);
-    else atomicProtocolWrite(target, libraryBytes(changed, format, doc.libraryMetadata, libraryCategories(p.contains("categories") ? p.value("categories") : QJsonArray::fromStringList(doc.categories), changed), m.catalog));
+    else atomicProtocolWrite(target, libraryBytes(changed, format, doc.libraryMetadata, libraryCategories(p.contains("categories") && !p.contains("commandIds") ? p.value("categories") : QJsonArray::fromStringList(categories), changed), m.catalog));
     if (p.contains("uploadId")) m.protocolUploads.erase(p.value("uploadId").toString());
     return {{"status", "OK"}, {"resourceId", ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString())}, {"file", fileMetadata(target)}};
   }

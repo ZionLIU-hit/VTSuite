@@ -1,5 +1,9 @@
 import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol';
 import { z } from 'zod';
+export function uiResourceId(sourceId: string, relativePath = '') {
+  const bytes = new TextEncoder().encode(JSON.stringify([sourceId, relativePath.replaceAll('\\', '/')]));
+  return 'vts1.' + btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/g, '');
+}
 const operationSchema = z.string();
 const argsSchema = z.record(z.string(), z.json());
 const resultSchema = z.object({ status: z.string() }).catchall(z.json());

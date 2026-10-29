@@ -12,8 +12,10 @@ import { projectFolders, type createServices } from '../../vtsuite-library/src/i
 import { libraryRemote } from './remote.js';
 import path from 'node:path';
 import { realpath } from 'node:fs/promises';
-import { sourceRoot } from '../../vtsuite-library/src/search/resources.js';
+import { decodeResourceId, resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
+import { buildProtocolImportChanges, chunkProtocolImportChanges, protocolImportConflicts, type ProtocolDefinition } from './protocol-import.js';
 import type { TelecommandService } from '../../vtsuite-telecommand/src/service.js';
+import type { EventsService } from '../../vtsuite-events/src/index.js';
 export { libraryRemote } from './remote.js';
 export const name = 'vtsuite-library-ui';
 export const inject = ['vtsuiteLibrary', 'typert', 'tools', 'sessionController', 'workspaceRegistry'];
@@ -25,13 +27,50 @@ export class LibraryUiHost extends TypertRemoteService {
   }
   @Remote
   async request(operation: string, args: Record<string, unknown>, signal: AbortSignal) {
-    const { catalog, native, project, search } = this.ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
+    const { catalog, native, project, search, resolver } = this.ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
     const tc = (() => { try { return this.ctx.get('vtsuiteTelecommand') as TelecommandService | undefined; } catch { return undefined; } })();
     const tools = ['model_create', 'model_list', 'model_update', 'source_register', 'source_list', 'source_update', 'source_unregister', 'resource_search', 'resource_read', 'resource_locate', 'resource_open'];
     const call = async (op: string, input: Record<string, unknown>) => {
       const result = await this.ctx.tools.execute({ name: 'vtsuite_' + op, arguments: input, signal, callId: randomUUID() as never });
       if (result.isError) return { status: 'REQUEST_FAILED', message: result.error.message };
       return result.value as Record<string, unknown>;
+    };
+    const requireTelecommand = () => { if (!tc) throw Object.assign(new Error('遥控服务未启用，已登记资料仍可保留；请启用遥控能力后继续。'), { status: 'TC_UNAVAILABLE' }); return tc; };
+    const protocolResource = async (value: unknown, modelId: string, format: 'source' | 'target') => {
+      if (typeof value !== 'string') throw Object.assign(new Error('请选择当前型号已登记的协议文件。'), { status: 'INVALID_ARGUMENT' });
+      const [sourceId, relative] = decodeResourceId(value), data = await catalog.load(signal), source = data.sources.find(row => row.id === sourceId && row.modelId === modelId);
+      if (!source || source.category !== '协议与配置') throw Object.assign(new Error('协议来源不属于当前型号的“协议与配置”登记。'), { status: 'MODEL_SCOPE_DENIED' });
+      const resource = await resolver.resolve(value, signal), extension = path.extname(resource.absolutePath).toLowerCase();
+      if (format === 'target' && (source.type !== 'file' && !relative || extension !== '.json')) throw Object.assign(new Error('合并目标必须是当前型号已登记的 JSON 协议库文件。'), { status: 'INVALID_PROTOCOL_TARGET' });
+      if (format === 'source' && !['.json', '.xml'].includes(extension)) throw Object.assign(new Error('协议来源必须是已登记的 JSON 或 XML 文件。'), { status: 'INVALID_PROTOCOL_SOURCE' });
+      return { source, resource, resourceId: value, extension };
+    };
+    const readProtocol = async (modelId: string, rid: string, openMethod: 'tc.protocol.import' | 'tc.protocol.open') => {
+      const service = requireTelecommand(), opened = await service.forModel(openMethod, { modelId, protocolResourceId: rid }, signal);
+      if (opened.status !== 'OK') throw Object.assign(new Error(String(opened.message ?? opened.status)), { status: opened.status });
+      const commands: ProtocolDefinition[] = [], categories = new Set<string>(opened.categories as string[] ?? []);
+      let offset = 0, version = String(opened.version ?? '');
+      for (;;) {
+        signal.throwIfAborted();
+        const page = await service.forModel('tc.protocol.snapshot', { modelId, protocolResourceId: rid, offset, limit: 20 }, signal);
+        if (page.status !== 'OK') throw Object.assign(new Error(String(page.message ?? page.status)), { status: page.status });
+        if (version && page.version && version !== page.version) throw Object.assign(new Error('协议文件在读取期间发生变化；请重新生成导入计划。'), { status: 'PROTOCOL_CHANGED' });
+        version = String(page.version ?? version);
+        for (const category of (page.categories as string[] | undefined) ?? []) categories.add(category);
+        commands.push(...(page.commands as ProtocolDefinition[] ?? []));
+        const next = page.nextOffset;
+        if (next == null) break;
+        if (!Number.isInteger(next) || Number(next) <= offset) throw Object.assign(new Error('协议分页结果无效，请重新打开来源。'), { status: 'INVALID_PAGE' });
+        offset = Number(next);
+      }
+      return { ...opened, version, commands, categories: [...categories], warnings: Array.isArray(opened.warnings) ? opened.warnings.map(String) : [] };
+    };
+    const protocolImportPlan = async (modelId: string, sourceResourceId: unknown, targetResourceId: unknown) => {
+      const source = await protocolResource(sourceResourceId, modelId, 'source'), target = await protocolResource(targetResourceId, modelId, 'target');
+      if (source.resourceId === target.resourceId) throw Object.assign(new Error('来源和目标不能是同一份协议文件。'), { status: 'INVALID_ARGUMENT' });
+      const [sourceDoc, targetDoc] = await Promise.all([readProtocol(modelId, source.resourceId, 'tc.protocol.import'), readProtocol(modelId, target.resourceId, 'tc.protocol.open')]);
+      const conflicts = protocolImportConflicts(sourceDoc.commands, targetDoc.commands);
+      return { status: 'OK', sourceResourceId: source.resourceId, targetResourceId: target.resourceId, sourceName: path.basename(source.resource.absolutePath), targetName: path.basename(target.resource.absolutePath), sourceVersion: sourceDoc.version, targetVersion: targetDoc.version, sourceCount: sourceDoc.commands.length, targetCount: targetDoc.commands.length, categories: sourceDoc.categories, warnings: sourceDoc.warnings ?? [], conflicts, importCount: sourceDoc.commands.length - conflicts.length };
     };
     if (!args || typeof args !== 'object' || Array.isArray(args)) return { status: 'INVALID_ARGUMENT', message: '需要参数对象。' };
     try {
@@ -176,6 +215,90 @@ export class LibraryUiHost extends TypertRemoteService {
       if (operation === 'source_open' || operation === 'source_locate') {
         if (typeof args.sourceId !== 'string') return { status: 'INVALID_ARGUMENT', message: '需要来源 ID。' };
         return await native.sourceAction(args.sourceId, operation === 'source_open' ? 'open' : 'locate', signal);
+      }
+      if (['event_export_options', 'event_export_resolve', 'event_export'].includes(operation)) {
+        const events = this.ctx.get('vtsuiteEvents') as EventsService;
+        if (operation === 'event_export_options') return await events.forModel('export.options', { modelId: args.modelId }, signal);
+        if (operation === 'event_export_resolve') return await events.forModel('export.resolve', { modelId: args.modelId, directory: args.directory }, signal);
+        return await events.forModel('export', { modelId: args.modelId, category: args.category ?? 'all', fileName: args.fileName, destination: args.destination }, signal);
+      }
+      if (['protocol_import_targets', 'protocol_import_preview', 'protocol_import_apply', 'bin_workset_open', 'bin_import_preview', 'bin_import_apply'].includes(operation)) {
+        const service = requireTelecommand(), modelId = typeof args.modelId === 'string' ? args.modelId : '';
+        if (!modelId || !(await catalog.load(signal)).models.some(row => row.id === modelId)) return { status: 'MODEL_NOT_FOUND', message: '型号不存在或已取消登记。' };
+        if (operation === 'protocol_import_targets') {
+          const data = await catalog.load(signal), sources = data.sources.filter(row => row.modelId === modelId && row.category === '协议与配置');
+          const targets: Record<string, unknown>[] = [], sourceFiles: Record<string, unknown>[] = [];
+          for (const source of sources) {
+            signal.throwIfAborted();
+            if (source.type === 'file') {
+              const extension = path.extname(source.absolutePath).toLowerCase(); if (!['.json', '.xml'].includes(extension)) continue;
+              await sourceRoot(source, signal);
+              const item = { resourceId: resourceId(source.id, ''), sourceId: source.id, relativePath: '', name: source.displayName || path.basename(source.absolutePath), path: source.absolutePath };
+              sourceFiles.push(item); if (extension === '.json') targets.push(item);
+              continue;
+            }
+            const root = await sourceRoot(source, signal);
+            let offset = 0;
+            for (;;) {
+              const page = await service.forModel('tc.protocol.list', { modelId, sourceId: source.id, offset, limit: 500 }, signal);
+              if (page.status !== 'OK') throw Object.assign(new Error(String(page.message ?? page.status)), { status: page.status });
+              for (const protocol of (page.protocols as Record<string, unknown>[] | undefined) ?? []) {
+                const [, relativePath] = decodeResourceId(String(protocol.resourceId ?? '')), extension = path.extname(relativePath).toLowerCase();
+                if (!['.json', '.xml'].includes(extension)) continue;
+                const item = { ...protocol, sourceId: source.id, path: path.join(root, relativePath) };
+                sourceFiles.push(item); if (extension === '.json') targets.push(item);
+              }
+              const next = page.nextOffset; if (next == null) break;
+              if (!Number.isInteger(next) || Number(next) <= offset) throw Object.assign(new Error('协议资源分页结果无效。'), { status: 'INVALID_PAGE' }); offset = Number(next);
+            }
+          }
+          return { status: 'OK', targets, sourceFiles, modelId };
+        }
+        if (operation.startsWith('protocol_import_')) {
+          if (operation === 'protocol_import_preview') {
+            if (typeof args.targetResourceId !== 'string' || typeof args.sourceResourceId !== 'string') return { status: 'INVALID_ARGUMENT', message: '请选择来源协议和目标 JSON 协议库。' };
+            return await protocolImportPlan(modelId, args.sourceResourceId, args.targetResourceId);
+          }
+          const plan = await protocolImportPlan(modelId, args.sourceResourceId, args.targetResourceId);
+          if (plan.status !== 'OK') return plan;
+          if (args.expectedSourceVersion !== plan.sourceVersion || args.expectedTargetVersion !== plan.targetVersion) return { status: 'VERSION_CONFLICT', message: '导入计划生成后，来源或目标协议已改变。请重新预览，再确认冲突处理。' };
+          const sourceDoc = await readProtocol(modelId, String(plan.sourceResourceId), 'tc.protocol.import');
+          const targetDoc = await readProtocol(modelId, String(plan.targetResourceId), 'tc.protocol.open');
+          if (sourceDoc.version !== plan.sourceVersion || targetDoc.version !== plan.targetVersion) return { status: 'VERSION_CONFLICT', message: '协议在确认期间发生变化。请重新预览导入计划。' };
+          const decisions = args.decisions && typeof args.decisions === 'object' && !Array.isArray(args.decisions) ? args.decisions as Record<string, unknown> : {};
+          const merged = buildProtocolImportChanges(sourceDoc.commands, targetDoc.commands, decisions), categories = [...new Set([...targetDoc.categories, ...sourceDoc.categories])];
+          if (!merged.changes.length && categories.every(category => targetDoc.categories.includes(category))) return { status: 'NO_CHANGES', message: '所选冲突处理没有新内容可写入目标协议库。', skipped: merged.skipped };
+          const changes = merged.changes, chunks = chunkProtocolImportChanges(changes);
+          const upload = await service.forModel('tc.protocol.patch.begin', { modelId, protocolResourceId: String(plan.targetResourceId), expectedVersion: String(plan.targetVersion) }, signal);
+          if (upload.status !== 'OK' || typeof upload.uploadId !== 'string') throw Object.assign(new Error(String(upload.message ?? 'Runtime 未创建协议导入分段。')), { status: upload.status ?? 'UPLOAD_START_FAILED' });
+          const uploadId = upload.uploadId;
+          try {
+            for (const chunk of chunks) {
+              signal.throwIfAborted();
+              const result = await service.forModel('tc.protocol.patch.append', { modelId, protocolResourceId: String(plan.targetResourceId), uploadId, commandChanges: chunk }, signal);
+              if (result.status !== 'OK') throw Object.assign(new Error(String(result.message ?? result.status)), { status: result.status });
+            }
+            const saved = await service.forModel('tc.protocol.update', { modelId, protocolResourceId: String(plan.targetResourceId), expectedVersion: String(plan.targetVersion), uploadId, categories }, signal);
+            if (saved.status !== 'OK') throw Object.assign(new Error(String(saved.message ?? saved.status)), { status: saved.status });
+            return { status: 'OK', targetResourceId: plan.targetResourceId, targetVersion: saved.version, imported: merged.imported, skipped: merged.skipped, categories, warnings: plan.warnings };
+          } catch (error) {
+            try { await service.forModel('tc.protocol.patch.cancel', { modelId, protocolResourceId: String(plan.targetResourceId), uploadId }, signal); } catch {}
+            throw error;
+          }
+        }
+        const id = typeof args.resourceId === 'string' ? args.resourceId : '';
+        let sourceId = '', relativePath = '', isDirectory = false;
+        try { [sourceId, relativePath] = decodeResourceId(id); } catch { return { status: 'INVALID_RESOURCE_ID', message: '请选择当前型号已登记的 BIN 文件或目录。' }; }
+        const data = await catalog.load(signal), source = data.sources.find(row => row.id === sourceId && row.modelId === modelId);
+        if (!source || source.category !== '协议与配置') return { status: 'MODEL_SCOPE_DENIED', message: 'BIN 来源不属于当前型号的“协议与配置”登记。' };
+        if (source.type === 'directory') { await sourceRoot(source, signal); isDirectory = true; }
+        else {
+          if (relativePath) return { status: 'OUTSIDE_REGISTERED_SCOPE', message: '文件来源 resourceId 不应附带相对路径。' };
+          const file = await resolver.resolve(id, signal); if (path.extname(file.absolutePath).toLowerCase() !== '.bin') return { status: 'INVALID_RESOURCE_TYPE', message: '此操作需要已登记的 BIN 文件。' };
+        }
+        if (operation === 'bin_workset_open') return await service.forModel(isDirectory ? 'tc.bin.workset.openDirectory' : 'tc.bin.workset.openFile', { modelId, resourceId: id }, signal);
+        if (operation === 'bin_import_preview') return await service.forModel('tc.bin.import', { modelId, resourceId: id }, signal);
+        return await service.forModel('tc.bin.import', { modelId, resourceId: id, confirmCopy: true, expectedVersion: args.expectedVersion, decisions: args.decisions }, signal);
       }
       if (tools.includes(operation)) return call(operation, args);
       return { status: 'INVALID_ARGUMENT', message: '未知综合库操作。' };

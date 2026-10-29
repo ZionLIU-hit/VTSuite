@@ -13,14 +13,16 @@ export interface TcState {
   modelId: string; mode: 'protocol' | 'bin'; page: 'edit' | 'generate' | 'decode'; protocolTab: 'generate' | 'edit'; binTab: 'info' | 'decode'; selectedCommandIds: string[];
   protocol?: TcResult; protocolDraft?: ProtocolDraft; commands: Record<string, any>[]; commandTotal: number; commandOffset?: number; commandQuery: string; collapsedCategories: string[];
   commandId: string; definition?: Record<string, any>; fields: FieldRow[]; fieldIdsByCommand: Record<string, string[]>; originalFields: Record<number, Record<string, any>>; fieldCount: number; fieldMatchedCount: number; nextFieldOffset?: number; fieldQuery: string;
-  values: Record<string, any>; valuesByCommand: Record<string, Record<string, any>>; valuesRevision: number; edits: Record<number, Record<string, any>>; removed: number[]; added: Record<string, any>[]; addedFieldIds: string[]; commandPatch: Record<string, any>; dirty: boolean;
+  values: Record<string, any>; valuesByCommand: Record<string, Record<string, any>>; valueBindingsByCommand: Record<string, Record<string, Record<string, string>>>; valuesRevision: number; edits: Record<number, Record<string, any>>; removed: number[]; added: Record<string, any>[]; addedFieldIds: string[]; commandPatch: Record<string, any>; dirty: boolean;
   preview?: TcResult; previewStale: boolean; highlightedField?: number;
   bins: Record<string, any>[]; binTotal: number; binOffset?: number; binQuery: string; binId: string; binInfo?: TcResult; binSettings: Record<string, any>; binSettingsDirty: boolean; binHex?: TcResult; binHexStale: boolean; binVerifiedHash?: string; decoded?: TcResult;
   firmwareId: string; firmwareInfo?: TcResult; symbols: Record<string, any>[];
   busy: string; error: string; notice: string; modal: { kind: string; [key: string]: any } | null;
   eventsCollapsed: boolean; eventHeight: number; agentExpanded: boolean; protocolScroll: number; binScroll: number;
 }
-const initial = (modelId: string): TcState => ({ modelId, mode: 'protocol', page: 'generate', protocolTab: 'generate', binTab: 'info', selectedCommandIds: [], commands: [], commandTotal: 0, commandQuery: '', collapsedCategories: [], commandId: '', fields: [], fieldIdsByCommand: {}, originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, fieldQuery: '', values: {}, valuesByCommand: {}, valuesRevision: 0, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, previewStale: false, bins: [], binTotal: 0, binQuery: '', binId: '', binSettings: {}, binSettingsDirty: false, binHexStale: false, firmwareId: '', symbols: [], busy: '', error: '', notice: '', modal: null, eventsCollapsed: false, eventHeight: 200, agentExpanded: window.innerWidth >= 1440, protocolScroll: 0, binScroll: 0 });
+const initial = (modelId: string): TcState => ({ modelId, mode: 'protocol', page: 'generate', protocolTab: 'generate', binTab: 'info', selectedCommandIds: [], commands: [], commandTotal: 0, commandQuery: '', collapsedCategories: [], commandId: '', fields: [], fieldIdsByCommand: {}, originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, fieldQuery: '', values: {}, valuesByCommand: {}, valueBindingsByCommand: {}, valuesRevision: 0, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, previewStale: false, bins: [], binTotal: 0, binQuery: '', binId: '', binSettings: {}, binSettingsDirty: false, binHexStale: false, firmwareId: '', symbols: [], busy: '', error: '', notice: '', modal: null, eventsCollapsed: false, eventHeight: 200, agentExpanded: window.innerWidth >= 1440, protocolScroll: 0, binScroll: 0 });
+const fieldInputIdentity = (field: Record<string, any>) => ({ input_type: String(field.input_type ?? field.inputType ?? ''), data_type: String(field.data_type ?? field.output_type ?? field.outputType ?? field.type ?? ''), input_mode: String(field.input_mode ?? field.inputMode ?? 'parameter') });
+const sameInputIdentity = (left?: Record<string, string>, right?: Record<string, string>) => !!left && !!right && left.input_type === right.input_type && left.data_type === right.data_type && left.input_mode === right.input_mode;
 const allowed = new Set(['OK', 'PENDING_AUTH', 'EXISTING_REQUEST', 'IMPORT_REVIEW_REQUIRED', 'REVIEW_REQUIRED', 'AUTH_REJECTED', 'LOCAL_UDP_WRITTEN', 'LOCAL_SEND_FAILED', 'REGISTRATION_REQUIRED', 'OPEN_REQUEST_ACCEPTED']);
 export class TelecommandController {
   readonly scrollPositions = new Map<string, number>();
@@ -29,13 +31,21 @@ export class TelecommandController {
   private activeId = '';
   private empty = initial('');
   private off: () => void;
+  private valueTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private dirtyValueKeys = new Set<string>();
+  private persistedValueBodies = new Map<string, string>();
   runtime: TcResult = { status: 'STARTING' };
   constructor(readonly library: LibraryController, readonly call: TcCall) {
     this.off = library.subscribe(() => { const id = library.getSnapshot().selectedId; if (id !== this.activeId) { this.activeId = id; if (id && !this.states.has(id)) this.states.set(id, initial(id)); this.emit(); } });
     this.activeId = library.getSnapshot().selectedId;
     if (this.activeId) this.states.set(this.activeId, initial(this.activeId));
   }
-  dispose() { this.off(); }
+  async dispose() {
+    for (const timer of this.valueTimers.values()) clearTimeout(timer);
+    this.valueTimers.clear();
+    await Promise.allSettled([...this.dirtyValueKeys].map(key => this.flushValueKey(key)));
+    this.off();
+  }
   hasUnsavedChanges() { return [this.empty, ...this.states.values()].some(s => s.dirty || s.binSettingsDirty); }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.states.get(this.activeId) ?? this.empty;
@@ -64,6 +74,135 @@ export class TelecommandController {
     this.states.set(modelId, { ...(this.states.get(modelId) ?? initial(modelId)), ...patch }); if (modelId === this.activeId) this.emit();
   }
   modal(patch: Record<string, any>) { const current = this.getSnapshot().modal; if (current) this.patch({ modal: { ...current, ...patch } }); }
+  private valueKey(modelId: string, protocolResourceId: string, commandId: string) { return JSON.stringify([modelId, protocolResourceId, commandId]); }
+  private definitionForValues(state: TcState) {
+    if (state.protocolDraft && state.commandId) {
+      try { return this.draftWithEditor(state).commands.find(command => command.command_id === state.commandId) ?? state.definition; }
+      catch { return state.definition; }
+    }
+    return state.definition;
+  }
+  private visibleCommandValues(state: TcState) {
+    const definition = this.definitionForValues(state), raw = state.valuesByCommand[state.commandId] ?? {}, identities = state.valueBindingsByCommand[state.commandId] ?? {};
+    const fields: Record<string, any>[] = definition?.parameters ?? [], counts = new Map<string, number>();
+    for (const field of fields) counts.set(String(field.name ?? ''), (counts.get(String(field.name ?? '')) ?? 0) + 1);
+    const values: Record<string, any> = {};
+    for (const field of fields) {
+      const name = String(field.name ?? ''); if (!name || counts.get(name) !== 1) continue;
+      if ((field.input_mode ?? field.inputMode) === 'fixed') { values[name] = field.fixed_value ?? field.fixedValue ?? 0; continue; }
+      if (Object.prototype.hasOwnProperty.call(raw, name) && sameInputIdentity(identities[name], fieldInputIdentity(field))) values[name] = raw[name];
+    }
+    return values;
+  }
+  private persistentInputSnapshot(state: TcState) {
+    const baseline = state.protocolDraft?.originalCommands.find(command => command.command_id === state.commandId) ?? state.definition;
+    if (!baseline) return { values: {} as Record<string, any>, bindings: {} as Record<string, Record<string, string>> };
+    const raw = state.valuesByCommand[state.commandId] ?? {}, identities = state.valueBindingsByCommand[state.commandId] ?? {}, fields: Record<string, any>[] = baseline.parameters ?? [], counts = new Map<string, number>(), values: Record<string, any> = {}, bindings: Record<string, Record<string, string>> = {};
+    for (const field of fields) counts.set(String(field.name ?? ''), (counts.get(String(field.name ?? '')) ?? 0) + 1);
+    for (const field of fields) {
+      const name = String(field.name ?? ''), identity = fieldInputIdentity(field);
+      if (!name || counts.get(name) !== 1 || identity.input_mode === 'fixed' || !Object.prototype.hasOwnProperty.call(raw, name) || !sameInputIdentity(identities[name], identity)) continue;
+      values[name] = raw[name]; bindings[name] = identity;
+    }
+    return { values, bindings };
+  }
+  private inputWaitsForDefinitionSave(state: TcState) {
+    const baseline = state.protocolDraft?.originalCommands.find(command => command.command_id === state.commandId), current = this.definitionForValues(state);
+    if (!current) return false;
+    const baselineFields: Record<string, any>[] = baseline?.parameters ?? [], currentFields: Record<string, any>[] = current.parameters ?? [], raw = state.valuesByCommand[state.commandId] ?? {}, identities = state.valueBindingsByCommand[state.commandId] ?? {}, counts = new Map<string, number>(), baselineCounts = new Map<string, number>();
+    for (const field of currentFields) counts.set(String(field.name ?? ''), (counts.get(String(field.name ?? '')) ?? 0) + 1);
+    for (const field of baselineFields) if ((field.input_mode ?? field.inputMode) !== 'fixed') baselineCounts.set(String(field.name ?? ''), (baselineCounts.get(String(field.name ?? '')) ?? 0) + 1);
+    return Object.keys(raw).some(name => {
+      const matching = currentFields.filter(field => field.name === name && (field.input_mode ?? field.inputMode) !== 'fixed');
+      const original = baselineFields.find(field => field.name === name && (field.input_mode ?? field.inputMode) !== 'fixed');
+      const identity = identities[name];
+      if (matching.length !== 1 || !sameInputIdentity(identity, fieldInputIdentity(matching[0]))) return false;
+      return !original || baselineCounts.get(name) !== 1 || !sameInputIdentity(identity, fieldInputIdentity(original));
+    });
+  }
+  private scheduleValues(modelId: string, delay = 350) {
+    const state = this.states.get(modelId); if (!state?.protocol || !state.commandId) return;
+    const key = this.valueKey(modelId, state.protocol.resourceId, state.commandId);
+    if (!this.dirtyValueKeys.has(key)) return;
+    const prior = this.valueTimers.get(key); if (prior) clearTimeout(prior);
+    const timer = setTimeout(() => { this.valueTimers.delete(key); void this.flushValueKey(key); }, delay);
+    this.valueTimers.set(key, timer);
+  }
+  async flushValues(modelId = this.activeId) {
+    const state = this.states.get(modelId); if (!state?.protocol || !state.commandId) return;
+    await this.flushValueKey(this.valueKey(modelId, state.protocol.resourceId, state.commandId));
+  }
+  async flushPendingValues() { await Promise.allSettled([...this.dirtyValueKeys].map(key => this.flushValueKey(key))); }
+  private async flushValueKey(key: string) {
+    const timer = this.valueTimers.get(key); if (timer) clearTimeout(timer); this.valueTimers.delete(key);
+    if (!this.dirtyValueKeys.has(key)) return;
+    const parsed = JSON.parse(key) as [string, string, string], [modelId, protocolResourceId, commandId] = parsed, state = this.states.get(modelId);
+    if (!state || state.protocol?.resourceId !== protocolResourceId || state.commandId !== commandId || !state.definition) return;
+    if (this.inputWaitsForDefinitionSave(state)) return;
+    // Only send fields whose name and types still match the on-disk definition.
+    // The Host checks these identities too, so an editor draft cannot change the
+    // meaning of an input while it is being persisted.
+    const snapshot = this.persistentInputSnapshot(state), values = snapshot.values, body = JSON.stringify(values);
+    if (this.persistedValueBodies.get(key) === body) { this.dirtyValueKeys.delete(key); return; }
+    const revision = state.valuesRevision;
+    try {
+      const result = await this.api('tc.command.values.update', { protocolResourceId, commandId, values, bindings: snapshot.bindings }, modelId);
+      const current = this.states.get(modelId); if (!current || current.protocol?.resourceId !== protocolResourceId) return;
+      const bindings = result.bindings ?? {};
+      this.patch({ valueBindingsByCommand: { ...current.valueBindingsByCommand, [commandId]: { ...current.valueBindingsByCommand[commandId], ...bindings } }, error: current.error.startsWith('最近输入') ? '' : current.error }, modelId);
+      if (current.valuesRevision === revision) {
+        this.persistedValueBodies.set(key, body); this.dirtyValueKeys.delete(key);
+      } else this.scheduleValues(modelId, 0);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.patch({ error: `最近输入保存失败：${message}` }, modelId);
+    }
+  }
+  async clearValues() {
+    const state = this.getSnapshot(); if (!state.protocol || !state.commandId) return;
+    const key = this.valueKey(state.modelId, state.protocol.resourceId, state.commandId), timer = this.valueTimers.get(key); if (timer) clearTimeout(timer); this.valueTimers.delete(key);
+    await this.flushValueKey(key);
+    await this.work('清空本指令最近输入', async id => {
+      await this.api('tc.command.values.clear', { protocolResourceId: state.protocol!.resourceId, commandId: state.commandId }, id);
+      this.dirtyValueKeys.delete(key); this.persistedValueBodies.delete(key);
+      const current = this.states.get(id)!;
+      this.patch({ valuesByCommand: { ...current.valuesByCommand, [current.commandId]: {} }, valueBindingsByCommand: { ...current.valueBindingsByCommand, [current.commandId]: {} }, values: this.visibleCommandValues({ ...current, valuesByCommand: { ...current.valuesByCommand, [current.commandId]: {} }, valueBindingsByCommand: { ...current.valueBindingsByCommand, [current.commandId]: {} } }), valuesRevision: current.valuesRevision + 1, preview: undefined, previewStale: false, notice: '已清空本指令最近输入。' }, id);
+    });
+  }
+  async discardDefinitionChanges(silent = false) {
+    const state = this.getSnapshot(); if (!state.protocolDraft || !state.protocol) return;
+    const protocolDraft = discardProtocolDraft(state.protocolDraft), definition = protocolDraft.commands.find(command => command.command_id === state.commandId), parameters = definition?.parameters ?? [], count = 200;
+    const hadSavedCommand = protocolDraft.originalCommands.some(command => command.command_id === state.commandId);
+    const fieldIds = definition ? this.ensureFieldIds(state.modelId, definition.command_id, parameters.length) : [];
+    const previousValues = state.valuesByCommand[state.commandId] ?? {}, previousBindings = state.valueBindingsByCommand[state.commandId] ?? {};
+    const protocol = { ...state.protocol, categories: protocolDraft.categories, commandCount: protocolDraft.commands.length, version: protocolDraft.baseVersion };
+    const valuesByCommand = { ...state.valuesByCommand }, valueBindingsByCommand = { ...state.valueBindingsByCommand };
+    if (state.commandId) { delete valuesByCommand[state.commandId]; delete valueBindingsByCommand[state.commandId]; }
+    const nextState = { ...state, protocol, protocolDraft, definition, valuesByCommand, valueBindingsByCommand };
+    this.patch({ protocol, protocolDraft, definition: definition ? structuredClone(definition) : undefined, fields: definition ? parameters.slice(0, count).map((field: any, index: number) => ({ index, fieldId: fieldIds[index], field })) : [], originalFields: definition ? Object.fromEntries(parameters.slice(0, count).map((field: any, index: number) => [index, field])) : {}, fieldCount: parameters.length, fieldMatchedCount: parameters.length, nextFieldOffset: parameters.length > count ? count : undefined, commandId: definition ? state.commandId : '', values: definition ? this.visibleCommandValues(nextState) : {}, valuesByCommand, valueBindingsByCommand, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, decoded: undefined, modal: null, error: '', notice: silent ? '' : '已放弃当前协议库中的全部未保存定义修改；最近输入保持不变。' });
+    if (definition) {
+      try {
+        const stored = await this.api('tc.command.values.get', { protocolResourceId: state.protocol.resourceId, commandId: state.commandId }, state.modelId);
+        const restoredValues = { ...(stored.values ?? {}) }, restoredBindings = { ...(stored.bindings ?? {}) };
+        const baselineFields: Record<string, any>[] = definition.parameters ?? [], counts = new Map<string, number>();
+        for (const field of baselineFields) counts.set(String(field.name ?? ''), (counts.get(String(field.name ?? '')) ?? 0) + 1);
+        for (const field of baselineFields) {
+          const name = String(field.name ?? ''), binding = previousBindings[name];
+          if ((field.input_mode ?? field.inputMode) === 'fixed' || counts.get(name) !== 1 || !Object.prototype.hasOwnProperty.call(previousValues, name) || !sameInputIdentity(binding, fieldInputIdentity(field))) continue;
+          restoredValues[name] = previousValues[name]; restoredBindings[name] = fieldInputIdentity(field);
+        }
+        const current = this.states.get(state.modelId)!;
+        const nextValuesByCommand = { ...current.valuesByCommand, [state.commandId]: restoredValues }, nextBindingsByCommand = { ...current.valueBindingsByCommand, [state.commandId]: restoredBindings }, updatedState = { ...current, valuesByCommand: nextValuesByCommand, valueBindingsByCommand: nextBindingsByCommand };
+        this.patch({ valuesByCommand: nextValuesByCommand, valueBindingsByCommand: nextBindingsByCommand, values: this.visibleCommandValues(updatedState), valuesRevision: current.valuesRevision + 1 }, state.modelId);
+      } catch (error) { this.patch({ error: `最近输入恢复失败：${error instanceof Error ? error.message : String(error)}` }, state.modelId); }
+    } else if (!hadSavedCommand && state.protocol && state.commandId) {
+      const key = this.valueKey(state.modelId, state.protocol.resourceId, state.commandId), timer = this.valueTimers.get(key);
+      if (timer) clearTimeout(timer); this.valueTimers.delete(key); this.dirtyValueKeys.delete(key); this.persistedValueBodies.delete(key);
+    }
+    await this.refreshCommands();
+    if (definition && state.fieldQuery) await this.searchFields();
+    await this.flushValues(state.modelId);
+  }
   async request(operation: string, args: Record<string, unknown> = {}, modelId = this.activeId, signal?: AbortSignal) {
     const result = await this.call(operation, { ...args, ...(modelId ? { modelId } : {}) }, signal);
     if (!allowed.has(result.status)) throw new Error(`${result.status}：${result.message ?? '操作未完成，请检查服务状态或资料。'}`);
@@ -126,7 +265,9 @@ export class TelecommandController {
     } catch (error) { this.patch({ error: String(error) }, id); }
   }
   async openProtocol(resourceId: string, discard = false, returnMode: 'protocol' | 'bin' = 'protocol', action: 'open' | 'import' = 'open') {
-    if (this.getSnapshot().dirty && !discard) return this.patch({ modal: { kind: 'unsaved', next: { type: 'open', resourceId, returnMode, action } } });
+    const beforeOpen = this.getSnapshot(), sameResource = beforeOpen.protocol?.resourceId === resourceId;
+    if (beforeOpen.dirty && !discard) return this.patch({ modal: { kind: 'unsaved', next: { type: 'open', resourceId, returnMode, action } } });
+    if (sameResource) await this.flushValues(beforeOpen.modelId);
     await this.work(action === 'import' ? '导入遥控协议' : '打开协议库', async id => {
       const result = await this.api(action === 'import' ? 'tc.protocol.import' : 'tc.protocol.open', { protocolResourceId: resourceId }, id);
       const commands: CommandDefinition[] = [];
@@ -144,9 +285,18 @@ export class TelecommandController {
       }
       const protocolDraft = createProtocolDraft({ resourceId, version: version ?? '', commands, categories });
       const protocol = { ...result, version: protocolDraft.baseVersion, commandCount: commands.length, categories: protocolDraft.categories };
-      this.patch({ protocol, protocolDraft, fieldIdsByCommand: {}, decoded: undefined, commandId: '', definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, values: {}, valuesByCommand: {}, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, commandQuery: '', collapsedCategories: [], modal: null, notice: result.warnings?.length ? `协议已打开，${result.warnings.length} 条导入警告可在协议信息中查看。` : `已打开协议库，包含 ${commands.length} 条指令。` }, id);
+      const live = this.states.get(id) ?? beforeOpen, commandIds = new Set(commands.map(command => command.command_id)), categoryNames = new Set(protocolDraft.categories);
+      const restoreCommand = sameResource && commandIds.has(beforeOpen.commandId) ? beforeOpen.commandId : '';
+      const selectedCommandIds = sameResource ? beforeOpen.selectedCommandIds.filter(commandId => commandIds.has(commandId)) : [];
+      const collapsedCategories = sameResource ? beforeOpen.collapsedCategories.filter(category => categoryNames.has(category)) : [];
+      this.patch({ protocol, protocolDraft, fieldIdsByCommand: sameResource ? live.fieldIdsByCommand : {}, decoded: undefined, commandId: '', definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, values: {}, valuesByCommand: sameResource ? live.valuesByCommand : {}, valueBindingsByCommand: sameResource ? live.valueBindingsByCommand : {}, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, commandQuery: sameResource ? beforeOpen.commandQuery : '', collapsedCategories, selectedCommandIds, protocolScroll: sameResource ? beforeOpen.protocolScroll : 0, page: sameResource ? beforeOpen.page : 'generate', protocolTab: sameResource ? beforeOpen.protocolTab : 'generate', binTab: sameResource ? beforeOpen.binTab : 'info', modal: null, notice: result.warnings?.length ? `协议已打开，${result.warnings.length} 条导入警告可在协议信息中查看。` : `已打开协议库，包含 ${commands.length} 条指令。` }, id);
       if (returnMode === 'protocol') this.patch({ mode: 'protocol' }, id);
       await this.refreshCommands();
+      if (restoreCommand) {
+        const page = beforeOpen.page;
+        await this.selectCommand(restoreCommand, true, page === 'edit' || page === 'generate' ? page : undefined);
+        if (page === 'decode') this.patch({ page: 'decode' }, id);
+      }
     });
   }
   async importProtocol(resourceId: string, replaceLastImport = false) {
@@ -207,11 +357,19 @@ export class TelecommandController {
   }
   async closeProtocol(discard = false) {
     if (this.getSnapshot().dirty && !discard) return this.patch({ modal: { kind: 'unsaved', next: { type: 'close' } } });
-    await this.work('关闭协议', async id => { const state = this.states.get(id)!; if (state.protocol) await this.api('tc.protocol.close', { protocolResourceId: state.protocol.resourceId }, id); this.patch({ protocol: undefined, protocolDraft: undefined, fieldIdsByCommand: {}, valuesByCommand: {}, commandId: '', fields: [], definition: undefined, commands: [], commandTotal: 0, dirty: false, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, preview: undefined, modal: null }, id); });
+    await this.flushValues();
+    await this.work('关闭协议', async id => { const state = this.states.get(id)!; if (state.protocol) await this.api('tc.protocol.close', { protocolResourceId: state.protocol.resourceId }, id); this.patch({ protocol: undefined, protocolDraft: undefined, fieldIdsByCommand: {}, valuesByCommand: {}, valueBindingsByCommand: {}, commandId: '', fields: [], definition: undefined, commands: [], commandTotal: 0, dirty: false, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, preview: undefined, modal: null }, id); });
   }
   async selectCommand(commandId: string, reset = true, navigate?: 'edit' | 'generate') {
     const state = this.getSnapshot(), id = state.modelId; if (!state.protocol) return;
-    if (reset && state.commandId === commandId && state.definition) { if (navigate) this.patch({ page: navigate, protocolTab: navigate }); return; }
+    if (reset && state.commandId === commandId && state.definition) {
+      if (navigate === 'generate') {
+        this.patch({ page: navigate, protocolTab: navigate, fieldQuery: '' });
+        if (state.fieldQuery) await this.searchFields();
+      } else if (navigate) this.patch({ page: navigate, protocolTab: navigate });
+      return;
+    }
+    if (reset && state.commandId && commandId !== state.commandId) await this.flushValues(id);
     if (this.hasEditorChanges(state) && reset && commandId !== state.commandId) return this.patch({ modal: { kind: 'unsaved', next: { type: 'command', commandId, page: navigate } } });
     if (reset) this.patch({ commandId, definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, fieldQuery: '', values: {}, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: state.protocolDraft?.dirty ?? false, preview: undefined, previewStale: false }, id);
     try {
@@ -221,27 +379,33 @@ export class TelecommandController {
         const fieldIds = this.ensureFieldIds(id, commandId, params.length);
         const draft = this.getSnapshot().protocolDraft!;
         const savedDefinition = draft.originalCommands.some(command => command.command_id === commandId) && !draft.changed.has(commandId);
-        const localDefaults = Object.fromEntries(params.filter((field: any) => field.definition_default !== undefined || field.input_mode === 'fixed').map((field: any) => [field.name, field.definition_default ?? field.fixed_value]));
+        let persisted: Record<string, any> = {}, bindings: Record<string, Record<string, string>> = {};
         if (savedDefinition) {
-          const initialValues: Record<string, any> = { ...localDefaults };
-          for (let fieldOffset = 0; fieldOffset < params.length; fieldOffset += 1000) {
-            const result = await this.api('tc.command.describe', { protocolResourceId: state.protocol.resourceId, commandId, fieldOffset, fieldLimit: Math.min(1000, params.length - fieldOffset) }, id);
-            Object.assign(initialValues, result.initialValues ?? {});
-            const current = this.states.get(id); if (!current || current.commandId !== commandId) return;
-          }
-          const current = this.states.get(id); if (!current || current.commandId !== commandId) return;
-          const values = { ...initialValues, ...current.valuesByCommand[commandId] };
-          this.patch({ definition: structuredClone(local), fields: params.slice(0, count).map((field: any, index: number) => ({ index, fieldId: fieldIds[index], field })), originalFields: Object.fromEntries(params.slice(0, count).map((field: any, index: number) => [index, field])), fieldCount: params.length, fieldMatchedCount: params.length, nextFieldOffset: params.length > count ? count : undefined, values, valuesByCommand: { ...current.valuesByCommand, [commandId]: values }, valuesRevision: current.valuesRevision + 1, ...(navigate ? { page: navigate, protocolTab: navigate } : {}) }, id);
-        } else {
-          const values = { ...localDefaults, ...this.getSnapshot().valuesByCommand[commandId] };
-          this.patch({ definition: structuredClone(local), fields: params.slice(0, count).map((field: any, index: number) => ({ index, fieldId: fieldIds[index], field })), originalFields: Object.fromEntries(params.slice(0, count).map((field: any, index: number) => [index, field])), fieldCount: params.length, fieldMatchedCount: params.length, nextFieldOffset: params.length > count ? count : undefined, values, valuesByCommand: { ...this.getSnapshot().valuesByCommand, [commandId]: values }, valuesRevision: this.getSnapshot().valuesRevision + 1, ...(navigate ? { page: navigate, protocolTab: navigate } : {}) }, id);
+          try {
+            const result = await this.api('tc.command.values.get', { protocolResourceId: state.protocol.resourceId, commandId }, id);
+            persisted = result.values ?? {}; bindings = result.bindings ?? {};
+          } catch (error) { this.patch({ error: `最近输入读取失败：${error instanceof Error ? error.message : String(error)}` }, id); }
         }
+        const current = this.states.get(id); if (!current || current.commandId !== commandId || current.protocol?.resourceId !== state.protocol.resourceId) return;
+        const valuesByCommand = { ...current.valuesByCommand, [commandId]: { ...current.valuesByCommand[commandId], ...persisted } };
+        const valueBindingsByCommand = { ...current.valueBindingsByCommand, [commandId]: { ...current.valueBindingsByCommand[commandId], ...bindings } };
+        const nextState = { ...current, definition: structuredClone(local), valuesByCommand, valueBindingsByCommand };
+        this.patch({ definition: structuredClone(local), fields: params.slice(0, count).map((field: any, index: number) => ({ index, fieldId: fieldIds[index], field })), originalFields: Object.fromEntries(params.slice(0, count).map((field: any, index: number) => [index, field])), fieldCount: params.length, fieldMatchedCount: params.length, nextFieldOffset: params.length > count ? count : undefined, values: this.visibleCommandValues(nextState), valuesByCommand, valueBindingsByCommand, valuesRevision: current.valuesRevision + 1, ...(navigate ? { page: navigate, protocolTab: navigate } : {}) }, id);
         return;
       }
       const result = await this.api('tc.command.describe', { protocolResourceId: state.protocol.resourceId, commandId, fieldLimit: 200 }, id);
       const current = this.states.get(id); if (!current || current.commandId !== commandId || current.protocol?.resourceId !== state.protocol.resourceId) return;
       const fieldIds = this.ensureFieldIds(id, commandId, result.fieldCount);
-      this.patch({ definition: result.definition, fields: result.definition.parameters.map((field: any, index: number) => { const fieldIndex = result.fieldIndices?.[index] ?? index; return { index: fieldIndex, fieldId: fieldIds[fieldIndex], field }; }), originalFields: Object.fromEntries(result.definition.parameters.map((field: any, i: number) => [result.fieldIndices?.[i] ?? i, field])), fieldCount: result.fieldCount, fieldMatchedCount: result.matchedFieldCount, nextFieldOffset: result.nextFieldOffset ?? undefined, values: { ...result.initialValues, ...current.values }, ...(navigate ? { page: navigate, protocolTab: navigate } : {}) }, id);
+      let persisted: Record<string, any> = {}, bindings: Record<string, Record<string, string>> = {};
+      try {
+        const recent = await this.api('tc.command.values.get', { protocolResourceId: state.protocol.resourceId, commandId }, id);
+        persisted = recent.values ?? {}; bindings = recent.bindings ?? {};
+      } catch (error) { this.patch({ error: `最近输入读取失败：${error instanceof Error ? error.message : String(error)}` }, id); }
+      const latest = this.states.get(id); if (!latest || latest.commandId !== commandId || latest.protocol?.resourceId !== state.protocol.resourceId) return;
+      const valuesByCommand = { ...latest.valuesByCommand, [commandId]: { ...latest.valuesByCommand[commandId], ...persisted } };
+      const valueBindingsByCommand = { ...latest.valueBindingsByCommand, [commandId]: { ...latest.valueBindingsByCommand[commandId], ...bindings } };
+      const nextState = { ...latest, definition: result.definition, valuesByCommand, valueBindingsByCommand };
+      this.patch({ definition: result.definition, fields: result.definition.parameters.map((field: any, index: number) => { const fieldIndex = result.fieldIndices?.[index] ?? index; return { index: fieldIndex, fieldId: fieldIds[fieldIndex], field }; }), originalFields: Object.fromEntries(result.definition.parameters.map((field: any, i: number) => [result.fieldIndices?.[i] ?? i, field])), fieldCount: result.fieldCount, fieldMatchedCount: result.matchedFieldCount, nextFieldOffset: result.nextFieldOffset ?? undefined, values: this.visibleCommandValues(nextState), valuesByCommand, valueBindingsByCommand, valuesRevision: latest.valuesRevision + 1, ...(navigate ? { page: navigate, protocolTab: navigate } : {}) }, id);
     } catch (error) { this.patch({ error: String(error) }, id); }
   }
   async loadFields() {
@@ -318,6 +482,38 @@ export class TelecommandController {
       await this.refreshCommands(); await this.selectCommand(newCommandId, true, 'edit');
     } catch (error) { this.patch({ error: String(error) }); }
   }
+  private applyDraftOperation(state: TcState, protocolDraft: ProtocolDraft, notice: string, requestedSelectionId?: string) {
+    const editedId = String(state.commandPatch.command_id ?? state.commandId), selectionId = requestedSelectionId ?? (protocolDraft.commands.some(command => command.command_id === editedId) ? editedId : state.commandId);
+    const definition = protocolDraft.commands.find(command => command.command_id === selectionId);
+    const fieldIdsByCommand = { ...state.fieldIdsByCommand };
+    if (state.commandId && editedId !== state.commandId && fieldIdsByCommand[state.commandId]) { fieldIdsByCommand[editedId] = fieldIdsByCommand[state.commandId]; delete fieldIdsByCommand[state.commandId]; }
+    const fieldIds = definition ? this.ensureFieldIds(state.modelId, selectionId, definition.parameters?.length ?? 0) : [];
+    for (const command of protocolDraft.commands) if (!state.fieldIdsByCommand[command.command_id]) this.ensureFieldIds(state.modelId, command.command_id, command.parameters?.length ?? 0);
+    const current = { ...state, protocolDraft, commandId: definition ? selectionId : '', definition, commandPatch: {}, edits: {}, removed: [], added: [], addedFieldIds: [], dirty: protocolDraft.dirty };
+    const values = definition ? this.visibleCommandValues(current) : {};
+    this.patch({ protocolDraft, dirty: protocolDraft.dirty, protocol: { ...state.protocol!, status: state.protocol?.status ?? 'OK', commandCount: protocolDraft.commands.length, categories: protocolDraft.categories }, commandId: definition ? selectionId : '', definition: definition ? structuredClone(definition) : undefined, fields: definition ? (definition.parameters ?? []).slice(0, 200).map((field: any, index: number) => ({ index, fieldId: fieldIds[index], field })) : [], originalFields: definition ? Object.fromEntries((definition.parameters ?? []).slice(0, 200).map((field: any, index: number) => [index, field])) : {}, fieldCount: definition?.parameters?.length ?? 0, fieldMatchedCount: definition?.parameters?.length ?? 0, nextFieldOffset: definition && (definition.parameters?.length ?? 0) > 200 ? 200 : undefined, fieldIdsByCommand, values, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, preview: undefined, previewStale: false, modal: null, error: '', notice });
+    void this.refreshCommands();
+  }
+  stageCopyCommands(commandIds: string[], targetCategory?: string) {
+    const state = this.getSnapshot(); if (state.busy) return this.patch({ error: '请等待当前操作完成后再修改协议草稿。' }); if (!state.protocolDraft) return this.patch({ error: '请先打开协议库。' });
+    try {
+      let draft = this.draftWithEditor(state); const editedId = String(state.commandPatch.command_id ?? state.commandId);
+      const selected = [...new Set(commandIds)], used = new Set(draft.commands.map(command => command.command_id.toLocaleLowerCase()));
+      if (!selected.length) throw new Error('请选择至少一条指令。');
+      for (const commandId of selected) {
+        const sourceId = commandId === state.commandId ? editedId : commandId;
+        const source = draft.commands.find(command => command.command_id === sourceId); if (!source) throw new Error(`找不到指令 ${sourceId}。`);
+        let newId = `${commandId}_COPY`, suffix = 2;
+        while (used.has(newId.toLocaleLowerCase())) { newId = `${commandId}_COPY_${suffix++}`; }
+        used.add(newId.toLocaleLowerCase());
+        const cloned = structuredClone(source); cloned.command_id = newId; cloned.name = `${source.name} 副本`; cloned.category = targetCategory?.trim() || source.category || '未分类';
+        draft = addCommand(draft, cloned);
+        if (source.category !== cloned.category) draft = moveCommands(draft, [newId], cloned.category);
+        this.ensureFieldIds(state.modelId, newId, cloned.parameters?.length ?? 0);
+      }
+      this.applyDraftOperation(state, draft, `已将 ${selected.length} 条指令复制到当前协议库草稿。`);
+    } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }); }
+  }
   deleteCommand(commandId: string, discard = false) {
     const state = this.getSnapshot(), draft = state.protocolDraft;
     if (!draft) return this.patch({ error: '请先打开一个协议库。' });
@@ -345,14 +541,92 @@ export class TelecommandController {
       void this.refreshCommands();
     } catch (error) { this.patch({ error: String(error) }); }
   }
-  stageCategoryRename(from: string, to: string) { const s = this.getSnapshot(); if (!s.protocolDraft) return; if (this.hasEditorChanges(s)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'rename-category', from, to } } }); try { const protocolDraft = renameCategory(s.protocolDraft, from, to); this.patch({ protocolDraft, dirty: true, protocol: { ...s.protocol!, status: s.protocol?.status ?? 'OK', categories: protocolDraft.categories }, notice: `分类已改为“${to}”，保存协议库后写入文件。` }); void this.refreshCommands(); } catch (error) { this.patch({ error: String(error) }); } }
   stageCategoryRemove(category: string) { const s = this.getSnapshot(); if (!s.protocolDraft) return; if (this.hasEditorChanges(s)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'remove-category', category } } }); try { const protocolDraft = removeCategory(s.protocolDraft, category); this.patch({ protocolDraft, dirty: true, protocol: { ...s.protocol!, status: s.protocol?.status ?? 'OK', categories: protocolDraft.categories }, notice: '分类已从草稿移除，原指令移入“未分类”。保存协议库后写入文件。' }); void this.refreshCommands(); } catch (error) { this.patch({ error: String(error) }); } }
-  stageMoveCommands(commandIds: string[], category: string) { const s = this.getSnapshot(); if (!s.protocolDraft) return; if (this.hasEditorChanges(s)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'move-commands', commandIds, category } } }); try { const protocolDraft = moveCommands(s.protocolDraft, commandIds, category); this.patch({ protocolDraft, dirty: protocolDraft.dirty, protocol: { ...s.protocol!, status: s.protocol?.status ?? 'OK', categories: protocolDraft.categories }, notice: `已将 ${commandIds.length} 条指令移入“${category}”草稿。` }); void this.refreshCommands(); } catch (error) { this.patch({ error: String(error) }); } }
+  stageMoveCommands(commandIds: string[], category: string) {
+    const state = this.getSnapshot(); if (state.busy) return this.patch({ error: '请等待当前操作完成后再修改协议草稿。' }); if (!state.protocolDraft) return;
+    try {
+      const draft = this.draftWithEditor(state), editedId = String(state.commandPatch.command_id ?? state.commandId), ids = commandIds.map(id => id === state.commandId ? editedId : id);
+      const protocolDraft = moveCommands(draft, ids, category);
+      this.applyDraftOperation(state, protocolDraft, `已将 ${ids.length} 条指令移入“${category.trim()}”草稿。`);
+    } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }); }
+  }
+  stageCopyCategory(category: string, targetParentCategory?: string) {
+    const state = this.getSnapshot(); if (state.busy) return this.patch({ error: '请等待当前操作完成后再修改协议草稿。' }); if (!state.protocolDraft) return;
+    try {
+      const sourceCategory = category.trim(), draft = this.draftWithEditor(state);
+      if (!draft.categories.includes(sourceCategory)) throw new Error(`找不到分类 ${sourceCategory}。`);
+      const sourceParent = sourceCategory.includes('/') ? sourceCategory.slice(0, sourceCategory.lastIndexOf('/')) : '';
+      const parent = (targetParentCategory?.trim() ?? sourceParent).replace(/\/+$/, ''), leaf = sourceCategory.slice(sourceCategory.lastIndexOf('/') + 1);
+      if (parent && !draft.categories.includes(parent)) throw new Error(`找不到目标父分类 ${parent}。`);
+      let newRoot = [parent, `${leaf}_副本`].filter(Boolean).join('/'), n = 2;
+      while (draft.categories.some(path => path.toLocaleLowerCase() === newRoot.toLocaleLowerCase() || path.toLocaleLowerCase().startsWith(`${newRoot}/`.toLocaleLowerCase()))) newRoot = [parent, `${leaf}_副本_${n++}`].filter(Boolean).join('/');
+      const sourcePaths = draft.categories.filter(path => path === sourceCategory || path.startsWith(`${sourceCategory}/`));
+      const mappedPath = (path: string) => `${newRoot}${path.slice(sourceCategory.length)}`;
+      let protocolDraft = { ...structuredClone(draft), categories: [...draft.categories], changed: new Set(draft.changed), removed: new Set(draft.removed) };
+      for (const sourcePath of sourcePaths) { const copyPath = mappedPath(sourcePath); if (!protocolDraft.categories.some(path => path.toLocaleLowerCase() === copyPath.toLocaleLowerCase())) protocolDraft.categories.push(copyPath); }
+      const selected = draft.commands.filter(command => command.category === sourceCategory || String(command.category ?? '').startsWith(`${sourceCategory}/`));
+      const used = new Set(protocolDraft.commands.map(command => command.command_id.toLocaleLowerCase()));
+      for (const source of selected) {
+        let newId = `${source.command_id}_COPY`, suffixIndex = 2; while (used.has(newId.toLocaleLowerCase())) newId = `${source.command_id}_COPY_${suffixIndex++}`;
+        used.add(newId.toLocaleLowerCase()); const clone = structuredClone(source); clone.command_id = newId; clone.name = `${source.name} 副本`; clone.category = mappedPath(source.category || sourceCategory);
+        protocolDraft = addCommand(protocolDraft, clone); this.ensureFieldIds(state.modelId, newId, clone.parameters?.length ?? 0);
+      }
+      protocolDraft.dirty = true;
+      this.applyDraftOperation(state, protocolDraft, `已复制分类“${sourceCategory}”及其子分类到“${newRoot}”草稿。`);
+    } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }); }
+  }
+  stageMoveCategory(category: string, targetParentCategory?: string) {
+    const state = this.getSnapshot(); if (state.busy) return this.patch({ error: '请等待当前操作完成后再修改协议草稿。' }); if (!state.protocolDraft) return;
+    try {
+      const sourceCategory = category.trim(), draft = this.draftWithEditor(state);
+      if (!draft.categories.includes(sourceCategory)) throw new Error(`找不到分类 ${sourceCategory}。`);
+      const sourceParent = sourceCategory.includes('/') ? sourceCategory.slice(0, sourceCategory.lastIndexOf('/')) : '', parent = (targetParentCategory?.trim() ?? sourceParent).replace(/\/+$/, ''), leaf = sourceCategory.slice(sourceCategory.lastIndexOf('/') + 1);
+      if (parent && !draft.categories.includes(parent)) throw new Error(`找不到目标父分类 ${parent}。`);
+      const newRoot = [parent, leaf].filter(Boolean).join('/');
+      if (!newRoot) throw new Error('目标分类名称不能为空。');
+      if (newRoot === sourceCategory) return;
+      if (newRoot.startsWith(`${sourceCategory}/`)) throw new Error('不能将分类移动到自己的子分类中。');
+      const movingPaths = draft.categories.filter(path => path === sourceCategory || path.startsWith(`${sourceCategory}/`));
+      const mappedPath = (path: string) => `${newRoot}${path.slice(sourceCategory.length)}`;
+      const mapped = new Set(movingPaths.map(mappedPath));
+      const conflict = draft.categories.find(path => !movingPaths.includes(path) && [...mapped].some(next => next.toLocaleLowerCase() === path.toLocaleLowerCase()));
+      if (conflict) throw new Error(`目标已存在分类“${conflict}”。`);
+      const next = structuredClone(draft), categoryMap = new Map(movingPaths.map(path => [path, mappedPath(path)]));
+      next.categories = [...new Set(draft.categories.map(path => categoryMap.get(path) ?? path))];
+      next.commands = draft.commands.map(command => {
+        const old = String(command.category ?? ''), moved = categoryMap.get(old);
+        if (!moved) return command;
+        next.changed.add(command.command_id); return { ...structuredClone(command), category: moved };
+      });
+      next.dirty = true;
+      this.applyDraftOperation(state, next, `已将分类“${sourceCategory}”移动到“${newRoot}”草稿。`);
+    } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }); }
+  }
+  stageCategoryRename(from: string, to: string) { const s = this.getSnapshot(); if (!s.protocolDraft) return; if (this.hasEditorChanges(s)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'rename-category', from, to } } }); try { const protocolDraft = renameCategory(s.protocolDraft, from, to); this.patch({ protocolDraft, dirty: true, protocol: { ...s.protocol!, status: s.protocol?.status ?? 'OK', categories: protocolDraft.categories }, notice: `分类已改为“${to}”，保存协议库后写入文件。` }); void this.refreshCommands(); } catch (error) { this.patch({ error: String(error) }); } }
   stageNewCategory(category: string) { const s = this.getSnapshot(); if (!s.protocolDraft) return; if (this.hasEditorChanges(s)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'create-category', category } } }); try { const protocolDraft = addCategory(s.protocolDraft, category); this.patch({ protocolDraft, dirty: true, protocol: { ...s.protocol!, status: s.protocol?.status ?? 'OK', categories: protocolDraft.categories }, notice: `已创建分类“${category.trim()}”草稿。` }); } catch (error) { this.patch({ error: String(error) }); } }
-  setValue(name: string, value: any) { const s = this.getSnapshot(), values = { ...s.values, [name]: value }; this.patch({ values, valuesByCommand: { ...s.valuesByCommand, [s.commandId]: values }, valuesRevision: s.valuesRevision + 1, previewStale: !!s.preview }); }
-  editField(index: number, patch: Record<string, any>) { const s = this.getSnapshot(); if (index >= s.fieldCount) { const offset = index - s.fieldCount, added = [...s.added], addedFieldIds = [...s.addedFieldIds]; added[offset] = { ...added[offset], ...patch }; if (!addedFieldIds[offset]) addedFieldIds[offset] = crypto.randomUUID(); this.patch({ added, addedFieldIds, dirty: true, previewStale: !!s.preview }); } else this.patch({ edits: { ...s.edits, [index]: { ...(s.edits[index] ?? s.fields.find(f => f.index === index)?.field), ...patch } }, dirty: true, previewStale: !!s.preview }); }
+  setValue(name: string, value: any) {
+    const state = this.getSnapshot(), definition = this.definitionForValues(state), fields: Record<string, any>[] = definition?.parameters ?? [];
+    const matches = fields.filter(field => field.name === name && (field.input_mode ?? field.inputMode) !== 'fixed');
+    if (matches.length !== 1) { this.patch({ error: `${matches.length ? '参数名称重复' : '当前指令中不存在参数'}：${name}` }); return; }
+    const key = this.valueKey(state.modelId, state.protocol?.resourceId ?? '', state.commandId), raw = { ...(state.valuesByCommand[state.commandId] ?? {}), [name]: value }, bindings = { ...(state.valueBindingsByCommand[state.commandId] ?? {}), [name]: fieldInputIdentity(matches[0]) };
+    const valuesByCommand = { ...state.valuesByCommand, [state.commandId]: raw }, valueBindingsByCommand = { ...state.valueBindingsByCommand, [state.commandId]: bindings }, nextState = { ...state, valuesByCommand, valueBindingsByCommand };
+    this.dirtyValueKeys.add(key);
+    this.patch({ valuesByCommand, valueBindingsByCommand, values: this.visibleCommandValues(nextState), valuesRevision: state.valuesRevision + 1, previewStale: !!state.preview, error: state.error.startsWith('最近输入') ? '' : state.error });
+    this.scheduleValues(state.modelId);
+  }
+  async copy(value: string) {
+    try { if (!navigator.clipboard?.writeText) throw new Error('当前页面不允许访问剪贴板。'); await navigator.clipboard.writeText(value); this.patch({ notice: '已复制到剪贴板。' }); }
+    catch { this.patch({ error: '无法访问剪贴板，请手动选择并复制。' }); }
+  }
+  editField(index: number, patch: Record<string, any>) {
+    const state = this.getSnapshot(), before = index >= state.fieldCount ? state.added[index - state.fieldCount] : state.edits[index] ?? state.fields.find(field => field.index === index)?.field;
+    if (index >= state.fieldCount) {
+      const offset = index - state.fieldCount, added = [...state.added], addedFieldIds = [...state.addedFieldIds]; added[offset] = { ...added[offset], ...patch }; if (!addedFieldIds[offset]) addedFieldIds[offset] = crypto.randomUUID(); this.patch({ added, addedFieldIds, dirty: true, previewStale: !!state.preview });
+    } else this.patch({ edits: { ...state.edits, [index]: { ...(before ?? {}), ...patch } }, dirty: true, previewStale: !!state.preview });
+    if (before && ['name', 'input_type', 'input_mode', 'type', 'data_type'].some(key => key in patch)) this.patch({ values: this.visibleCommandValues(this.getSnapshot()) });
+  }
   clearFieldProperty(index: number, key: string) { const s = this.getSnapshot(), field = { ...(index >= s.fieldCount ? s.added[index - s.fieldCount] : s.edits[index] ?? s.fields.find(f => f.index === index)?.field) }; delete field[key]; if (key === 'definition_default' && field.metadata) { field.metadata = { ...field.metadata }; delete field.metadata.definition_default; } if (index >= s.fieldCount) { const added = [...s.added]; added[index - s.fieldCount] = field; this.patch({ added, dirty: true }); } else this.patch({ edits: { ...s.edits, [index]: field }, dirty: true }); }
-  removeField(index: number) { const s = this.getSnapshot(); if (index >= s.fieldCount) { const offset = index - s.fieldCount; this.patch({ added: s.added.filter((_, i) => i !== offset), addedFieldIds: s.addedFieldIds.filter((_, i) => i !== offset), dirty: true }); } else this.patch({ removed: [...new Set([...s.removed, index])], dirty: true }); }
+  removeField(index: number) { const s = this.getSnapshot(); if (index >= s.fieldCount) { const offset = index - s.fieldCount; this.patch({ added: s.added.filter((_, i) => i !== offset), addedFieldIds: s.addedFieldIds.filter((_, i) => i !== offset), dirty: true }); } else this.patch({ removed: [...new Set([...s.removed, index])], dirty: true }); this.patch({ values: this.visibleCommandValues(this.getSnapshot()) }); }
   currentField(row: FieldRow) { const s = this.getSnapshot(); return row.index >= s.fieldCount ? s.added[row.index - s.fieldCount] : s.edits[row.index] ?? row.field; }
   private draftWithEditor(state: TcState) {
     let draft = structuredClone(state.protocolDraft!);
@@ -361,6 +635,10 @@ export class TelecommandController {
     const source = draft.commands.find(command => command.command_id === selectedId);
     if (!source) throw new Error('当前指令已从协议库草稿移除。');
     const definition: CommandDefinition = { ...structuredClone(source), ...state.commandPatch };
+    const nextId = String(state.commandPatch.command_id ?? selectedId).trim();
+    if (!nextId) throw new Error('指令 ID 不能为空。');
+    if (nextId.toLocaleLowerCase() !== selectedId.toLocaleLowerCase() && draft.commands.some(command => command.command_id.toLocaleLowerCase() === nextId.toLocaleLowerCase())) throw new Error('指令 ID 已在当前协议库中使用。');
+    definition.command_id = nextId;
     const parameters: Record<string, any>[] = [...(definition.parameters ?? [])];
     const updates = Object.entries(state.edits).map(([index, patch]) => ({ action: 'update', index: Number(index), patch }));
     for (const change of updates) {
@@ -374,37 +652,68 @@ export class TelecommandController {
     const insertions = state.added.map((field, index) => ({ index: state.fieldCount - state.removed.length + index, field }));
     for (const item of insertions) parameters.splice(item.index, 0, structuredClone(item.field));
     definition.parameters = parameters;
-    return replaceCommand(draft, selectedId, definition);
+    if (nextId === selectedId) return replaceCommand(draft, selectedId, definition);
+    const index = draft.commands.findIndex(command => command.command_id === selectedId);
+    const existedOnDisk = draft.originalCommands.some(command => command.command_id === selectedId);
+    draft.commands[index] = definition;
+    draft.changed.delete(selectedId);
+    if (existedOnDisk) draft.removed.add(selectedId); else draft.removed.delete(selectedId);
+    draft.changed.add(nextId); draft.removed.delete(nextId); draft.dirty = true;
+    return draft;
+  }
+  snapshotForExport() {
+    const state = this.getSnapshot();
+    if (!state.protocolDraft) throw new Error('请先打开协议库。');
+    return this.draftWithEditor(state);
   }
   async saveProtocol(confirmCanonicalConversion = false, next?: Record<string, any>): Promise<boolean> {
     const state = this.getSnapshot(); if (!state.protocol || !state.protocolDraft) return false;
     if (state.protocol.saveConvertsFormat && !confirmCanonicalConversion && state.dirty) { this.patch({ modal: { kind: 'convert-save', next } }); return false; }
     let saved = false;
     await this.work('保存协议', async id => {
+      const pendingState = this.states.get(id)!;
+      if (pendingState.protocol && pendingState.commandId) await this.flushValueKey(this.valueKey(id, pendingState.protocol.resourceId, pendingState.commandId));
       const draft = this.draftWithEditor(state);
       const selectedId = state.commandId;
+      const committedSelectionId = String(state.commandPatch.command_id ?? selectedId).trim();
       if (!draft.dirty) {
         if (next) await this.afterUnsaved(next);
         return;
       }
       const result = await this.apiWithCommandChanges('tc.protocol.update', { protocolResourceId: state.protocol!.resourceId, expectedVersion: draft.baseVersion, categories: draft.categories, confirmCanonicalConversion }, commandChanges(draft), id);
+      let valueCleanupError = '';
+      for (const removedId of draft.removed) try { await this.api('tc.command.values.clear', { protocolResourceId: state.protocol!.resourceId, commandId: removedId }, id); } catch (error) { valueCleanupError ||= error instanceof Error ? error.message : String(error); }
       const protocolDraft = createProtocolDraft({ resourceId: state.protocol!.resourceId, version: result.version, commands: draft.commands, categories: draft.categories });
       protocolDraft.lastImport = draft.lastImport;
-      const definition = protocolDraft.commands.find(command => command.command_id === selectedId);
+      const definition = protocolDraft.commands.find(command => command.command_id === committedSelectionId);
+      const fieldIdsByCommand = { ...state.fieldIdsByCommand };
+      if (selectedId && selectedId !== committedSelectionId && fieldIdsByCommand[selectedId]) { fieldIdsByCommand[committedSelectionId] = fieldIdsByCommand[selectedId]; delete fieldIdsByCommand[selectedId]; }
       if (definition && this.hasEditorChanges(state)) {
-        const reconciled = reconcileFieldIds(state.fieldIdsByCommand[selectedId] ?? [], state.removed, state.added.map((_, index) => state.addedFieldIds[index] ?? crypto.randomUUID()));
-        this.patch({ fieldIdsByCommand: { ...state.fieldIdsByCommand, [selectedId]: reconciled } }, id);
+        const reconciled = reconcileFieldIds(fieldIdsByCommand[committedSelectionId] ?? [], state.removed, state.added.map((_, index) => state.addedFieldIds[index] ?? crypto.randomUUID()));
+        fieldIdsByCommand[committedSelectionId] = reconciled;
       }
-      const fieldIds = definition ? this.ensureFieldIds(id, selectedId, definition.parameters?.length ?? 0) : [];
-      this.patch({ protocol: { ...state.protocol!, ...result, status: result.status ?? state.protocol?.status ?? 'OK', categories: protocolDraft.categories, commandCount: protocolDraft.commands.length }, protocolDraft, definition: definition ? structuredClone(definition) : undefined, ...(definition ? { fields: (definition.parameters ?? []).slice(0, 200).map((field: any, index: number) => ({ index, fieldId: fieldIds[index], field })), fieldCount: definition.parameters?.length ?? 0, fieldMatchedCount: definition.parameters?.length ?? 0, nextFieldOffset: (definition.parameters?.length ?? 0) > 200 ? 200 : undefined } : { fields: [], fieldCount: 0, fieldMatchedCount: 0, nextFieldOffset: undefined }), decoded: undefined, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, previewStale: true, modal: null, notice: '协议库已保存，旧编码预览已失效。' }, id); saved = true;
+      let fieldIds = fieldIdsByCommand[committedSelectionId] ?? [];
+      while (definition && fieldIds.length < (definition.parameters?.length ?? 0)) fieldIds.push(crypto.randomUUID());
+      if (definition) fieldIdsByCommand[committedSelectionId] = fieldIds;
+      const inputDefinitionChanged = selectedId !== committedSelectionId;
+      const valuesByCommand = { ...state.valuesByCommand }, valueBindingsByCommand = { ...state.valueBindingsByCommand };
+      if (inputDefinitionChanged) {
+        const oldValueKey = this.valueKey(id, state.protocol!.resourceId, selectedId), timer = this.valueTimers.get(oldValueKey);
+        if (timer) clearTimeout(timer); this.valueTimers.delete(oldValueKey); this.dirtyValueKeys.delete(oldValueKey); this.persistedValueBodies.delete(oldValueKey);
+        delete valuesByCommand[committedSelectionId]; delete valueBindingsByCommand[committedSelectionId];
+      }
+      const nextState = { ...state, commandId: committedSelectionId, protocol: { ...state.protocol!, ...result }, protocolDraft, definition: definition ? structuredClone(definition) : undefined, valuesByCommand, valueBindingsByCommand };
+      this.patch({ protocol: { ...state.protocol!, ...result, status: result.status ?? state.protocol?.status ?? 'OK', categories: protocolDraft.categories, commandCount: protocolDraft.commands.length }, protocolDraft, commandId: committedSelectionId, definition: definition ? structuredClone(definition) : undefined, ...(definition ? { fields: (definition.parameters ?? []).slice(0, 200).map((field: any, index: number) => ({ index, fieldId: fieldIds[index], field })), fieldCount: definition.parameters?.length ?? 0, fieldMatchedCount: definition.parameters?.length ?? 0, nextFieldOffset: (definition.parameters?.length ?? 0) > 200 ? 200 : undefined } : { fields: [], fieldCount: 0, fieldMatchedCount: 0, nextFieldOffset: undefined }), values: definition ? this.visibleCommandValues(nextState) : {}, valuesByCommand, valueBindingsByCommand, fieldIdsByCommand, decoded: undefined, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, previewStale: true, modal: null, notice: valueCleanupError ? `协议库已保存，但最近输入清理失败：${valueCleanupError}` : inputDefinitionChanged ? `协议库已保存，指令 ID 已更新为 ${committedSelectionId}；新 ID 不会自动继承最近输入。` : '协议库已保存，旧编码预览已失效。' }, id); saved = true;
       await this.refreshCommands();
       if (definition && state.fieldQuery && id === this.activeId) await this.searchFields();
+      if (definition && !inputDefinitionChanged) await this.flushValues(id);
     });
     if (saved && next) await this.afterUnsaved(next); return saved;
   }
   async afterUnsaved(next: Record<string, any>) {
-    const state = this.getSnapshot();
+    let state = this.getSnapshot();
     const changesFile = next.type === 'open' || next.type === 'close' || next.type === 'create-empty' || next.type === 'new-library-form';
+    if (changesFile && state.protocolDraft) { await this.discardDefinitionChanges(true); state = this.getSnapshot(); }
     const protocolDraft = changesFile && state.protocolDraft ? discardProtocolDraft(state.protocolDraft) : state.protocolDraft;
     this.patch({ modal: null, ...(protocolDraft ? { protocolDraft, protocol: { ...state.protocol!, status: state.protocol?.status ?? 'OK', version: protocolDraft.baseVersion, categories: protocolDraft.categories, commandCount: protocolDraft.commands.length } } : {}), dirty: protocolDraft?.dirty ?? false, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {} });
     if (next.type === 'open') await this.openProtocol(next.resourceId, true, next.returnMode, next.action);

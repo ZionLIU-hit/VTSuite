@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { forbiddenResourceMenuItems, resourceMenuItems, type ResourceContext } from '../packages/vtsuite-telecommand-ui/src/resource-menus.js';
 import { addCategory, addCommand, chunkCommandChanges, cloneCommand, commandChanges, createProtocolDraft, mergeProtocolImport, moveCommands, protocolImportConflicts, removeCategory, removeCommand, renameCategory, replaceCommand, undoLastProtocolImport } from '../packages/vtsuite-telecommand-ui/src/protocol-draft.js';
 import { TelecommandController, reconcileFieldIds } from '../packages/vtsuite-telecommand-ui/src/controller.js';
+import { buildBinTree, dispatchBinMenuAction, selectionFromTree, type BinMenuHandlers } from '../packages/vtsuite-telecommand-ui/src/resource-tree.js';
 
-const contexts: ResourceContext[] = ['protocol-empty', 'protocol-category', 'protocol-command', 'protocol-commands', 'bin-empty', 'bin-file', 'bin-directory'];
+const contexts: ResourceContext[] = ['protocol-empty', 'protocol-category', 'protocol-command', 'protocol-commands', 'bin-empty', 'bin-file', 'bin-files', 'bin-directory'];
 
 test('resource context menus expose actions for the clicked resource type only', () => {
   for (const context of contexts) {
@@ -20,7 +21,8 @@ test('protocol menus are file-agnostic and cover category and command editing', 
   assert.deepEqual(resourceMenuItems('protocol-empty').map(item => item.id), ['command-new', 'category-new', 'protocol-refresh']);
   assert.ok(resourceMenuItems('protocol-category').some(item => item.id === 'category-rename'));
   assert.ok(resourceMenuItems('protocol-command').some(item => item.id === 'command-generate'));
-  assert.deepEqual(resourceMenuItems('protocol-commands').map(item => item.id), ['command-move-batch', 'command-remove-batch']);
+  assert.ok(resourceMenuItems('protocol-command').some(item => item.id === 'command-decode'));
+  assert.deepEqual(resourceMenuItems('protocol-commands').map(item => item.id), ['command-copy-batch', 'command-export-batch', 'command-move-batch', 'command-remove-batch']);
   for (const context of ['protocol-empty', 'protocol-category', 'protocol-command'] as const) {
     assert.ok(resourceMenuItems(context).every(item => item.id !== 'protocol-new'));
   }
@@ -28,10 +30,71 @@ test('protocol menus are file-agnostic and cover category and command editing', 
 
 test('BIN menus never show protocol library or command-definition operations', () => {
   assert.deepEqual(resourceMenuItems('bin-empty').map(item => item.id), ['bin-open-file', 'bin-open-directory', 'bin-refresh', 'bin-clear']);
-  for (const context of ['bin-empty', 'bin-file', 'bin-directory'] as const) {
+  assert.deepEqual(resourceMenuItems('bin-files').map(item => item.id), ['bin-remove-batch']);
+  for (const context of ['bin-empty', 'bin-file', 'bin-files', 'bin-directory'] as const) {
     const ids = resourceMenuItems(context).map(item => item.id);
     assert.equal(ids.some(id => id.startsWith('protocol-') || id.startsWith('command-') || id.startsWith('category-')), false, context);
   }
+});
+
+test('protocol and BIN tree selection helper retains Ctrl and Shift extended-selection semantics', () => {
+  const items = ['A', 'B', 'C', 'D'];
+  assert.deepEqual(selectionFromTree(items, ['A'], 'B', {}), ['B']);
+  assert.deepEqual(selectionFromTree(items, ['A'], 'C', { ctrlKey: true }), ['A', 'C']);
+  assert.deepEqual(selectionFromTree(items, ['A'], 'D', { shiftKey: true }), ['A', 'B', 'C', 'D']);
+  assert.deepEqual(selectionFromTree(items, ['A', 'C'], 'C', { metaKey: true }), ['A']);
+});
+
+test('BIN explorer preserves Chinese directory labels and round-trips their registered identities', () => {
+  const resourceId = 'vts1.' + Buffer.from(JSON.stringify(['source-中文', '甲目录/子目录/同名指令.bin'])).toString('base64url');
+  const roots = buildBinTree([{ resourceId, file: { name: '同名指令.bin', path: 'D:/型号/协议/甲目录/子目录/同名指令.bin' } }], [{ sourceId: 'source-中文', type: 'directory', displayName: '协议', absolutePath: 'D:/型号/协议' }]);
+  const folder = roots[0].children.get('甲目录')!;
+  assert.equal(folder.name, '甲目录');
+  assert.deepEqual(JSON.parse(Buffer.from(folder.resourceId!.slice(5), 'base64url').toString('utf8')), ['source-中文', '甲目录']);
+  assert.equal(folder.children.get('子目录')!.name, '子目录');
+});
+
+test('BIN explorer builds nested registered directories without flattening relative paths', () => {
+  const sid = 'source-folder';
+  const rid = (relativePath: string) => 'vts1.' + Buffer.from(JSON.stringify([sid, relativePath])).toString('base64url');
+  const rows = [
+    { resourceId: rid('payloads/imu/attitude.bin'), file: { name: 'attitude.bin', path: 'D:/model/payloads/imu/attitude.bin', size: 64 } },
+    { resourceId: rid('payloads/imu/rate.bin'), file: { name: 'rate.bin', path: 'D:/model/payloads/imu/rate.bin', size: 48 } },
+    { resourceId: rid('payloads/gps.bin'), file: { name: 'gps.bin', path: 'D:/model/payloads/gps.bin', size: 32 } },
+  ];
+  const roots = buildBinTree(rows, [{ id: sid, sourceId: sid, modelId: 'model-A', type: 'directory', displayName: '试验数据', absolutePath: 'D:/model', exists: true }]);
+  assert.equal(roots.length, 1);
+  assert.equal(roots[0].name, '试验数据');
+  const payloads = roots[0].children.get('payloads');
+  assert.ok(payloads);
+  assert.ok(payloads.resourceId?.startsWith('vts1.'));
+  const imu = payloads.children.get('imu');
+  assert.ok(imu?.resourceId?.startsWith('vts1.'));
+  assert.deepEqual([...imu!.children.values()].map(entry => entry.name).sort(), ['attitude.bin', 'rate.bin']);
+  assert.equal(payloads.children.get('file:' + rows[2].resourceId)?.name, 'gps.bin');
+  assert.equal(roots[0].children.get('payloads')?.children.get('imu')?.children.size, 2);
+});
+
+test('BIN folder locate and remove dispatch never asks the file-only BIN description route to read a directory', async () => {
+  const located: string[] = [], removed: string[][] = [], refreshed: string[] = [];
+  let fileSelectCalls = 0;
+  const handlers: BinMenuHandlers = {
+    selectFile: async () => { fileSelectCalls++; throw new Error('tc.bin.describe expects a file'); },
+    locate: async resourceId => { located.push(resourceId); },
+    remove: resourceIds => { removed.push(resourceIds); },
+    refreshDirectory: async resourceId => { refreshed.push(resourceId); },
+    runFileAction: async () => { throw new Error('Directory actions must not enter the BIN file action path'); },
+  };
+  const directoryId = 'vts1.YmFuay5zcmM6cmVzb3VyY2U';
+  const children = ['vts1.file-a', 'vts1.file-b'];
+  assert.equal(await dispatchBinMenuAction('bin-directory', 'bin-locate', directoryId, children, 'nested', handlers), true);
+  assert.equal(await dispatchBinMenuAction('bin-directory', 'bin-remove-directory', directoryId, children, 'nested', handlers), true);
+  assert.equal(await dispatchBinMenuAction('bin-directory', 'bin-refresh', directoryId, children, 'nested', handlers), true);
+  assert.equal(await dispatchBinMenuAction('bin-file', 'bin-locate', children[0], [children[0]], 'file.bin', handlers), true);
+  assert.deepEqual(located, [directoryId, children[0]]);
+  assert.deepEqual(removed, [children]);
+  assert.deepEqual(refreshed, [directoryId]);
+  assert.equal(fileSelectCalls, 0, 'directory and locate routes never call tc.bin.describe');
 });
 
 test('whole-library drafts add, clone, move, rename, and delete commands without writing per-command files', () => {

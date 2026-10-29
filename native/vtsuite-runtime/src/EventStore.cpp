@@ -10,9 +10,15 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QUuid>
+#include <QRegularExpression>
 namespace vtsuite {
 static void execute(QSqlQuery& q) {
   if (!q.exec()) throw RuntimeError("EVENT_STORE_ERROR", q.lastError().text());
+}
+static bool invalidWindowsFileName(const QString& name) {
+  const QString invalid = QStringLiteral("<>:\"|?*");
+  for (const auto character : name) if (character.unicode() < 0x20 || invalid.contains(character)) return true;
+  return false;
 }
 EventStore::EventStore(const QString& directory) : directory_(directory) {
   require(QDir().mkpath(directory), "STATE_DIRECTORY_ERROR", "无法创建 Runtime 状态目录。");
@@ -25,6 +31,7 @@ EventStore::EventStore(const QString& directory) : directory_(directory) {
       "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA busy_timeout=5000",
       "CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,eventId TEXT NOT NULL UNIQUE,modelId TEXT NOT NULL,timestampUtc TEXT NOT NULL,type TEXT NOT NULL,status TEXT NOT NULL,body TEXT NOT NULL)",
       "CREATE INDEX IF NOT EXISTS events_model_cursor ON events(modelId,seq)",
+      "CREATE TABLE IF NOT EXISTS event_export_destinations(modelId TEXT PRIMARY KEY,sourceId TEXT NOT NULL,relativePath TEXT NOT NULL)",
       "CREATE TABLE IF NOT EXISTS send_requests(requestId TEXT PRIMARY KEY,modelId TEXT NOT NULL,state TEXT NOT NULL,body TEXT NOT NULL)"}) {
     if (!q.exec(sql)) throw RuntimeError("EVENT_STORE_ERROR", q.lastError().text());
   }
@@ -87,15 +94,68 @@ QJsonObject EventStore::describe(const QString& modelId, const QString& eventId)
   require(q.next(), "EVENT_NOT_FOUND", "未找到当前型号中的事件。");
   auto e = QJsonDocument::fromJson(q.value(1).toByteArray()).object(); e["seq"] = q.value(0).toDouble(); return e;
 }
-QJsonObject EventStore::exportEvents(const QString& modelId, const QJsonObject& filter) const {
-  const auto directory = QDir(directory_).filePath("exports"); require(QDir().mkpath(directory), "EXPORT_FAILED", "无法创建事件导出目录。");
-  const auto file = QDir(directory).filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".jsonl"); QSaveFile output(file); require(output.open(QIODevice::WriteOnly), "EXPORT_FAILED", output.errorString());
+static QJsonArray dataDestinations(const QString& modelId, const QJsonObject& scope) {
+  require(scope.value("modelId").toString() == modelId, "MODEL_SCOPE_DENIED", "事件不属于当前授权型号。");
+  QJsonArray result;
+  for (const auto& value : scope.value("sources").toArray()) {
+    const auto source = value.toObject();
+    if (source.value("type").toString() != "directory" || source.value("category").toString() != QStringLiteral("试验数据")) continue;
+    const auto absolutePath = source.value("absolutePath").toString();
+    if (source.value("modelId").toString() != modelId || source.value("id").toString().isEmpty() || absolutePath.isEmpty() || !QDir(absolutePath).exists()) continue;
+    result.append(QJsonObject{{"sourceId", source.value("id")}, {"path", absolutePath}, {"displayName", source.value("displayName")}});
+  }
+  return result;
+}
+QJsonObject EventStore::exportOptions(const QString& modelId, const QJsonObject& scope) const {
+  const auto choices = dataDestinations(modelId, scope);
+  QJsonObject preferred;
+  QSqlQuery q(db_); q.prepare("SELECT sourceId,relativePath FROM event_export_destinations WHERE modelId=?"); q.addBindValue(modelId); execute(q);
+  if (q.next()) {
+    const auto sourceId = q.value(0).toString();
+    for (const auto& row : choices) if (row.toObject().value("sourceId").toString() == sourceId) { preferred = row.toObject(); preferred["relativePath"] = q.value(1).toString(); break; }
+  }
+  QJsonObject standard;
+  const auto rootPath = scope.value("rootPath").toString();
+  if (!rootPath.isEmpty()) {
+    const auto dataPath = QDir(rootPath).filePath(QStringLiteral("数据"));
+    for (const auto& row : choices) if (QDir::cleanPath(row.toObject().value("path").toString()).compare(QDir::cleanPath(dataPath), Qt::CaseInsensitive) == 0) { standard = row.toObject(); break; }
+  }
+  QJsonObject defaultDestination = !preferred.isEmpty() ? preferred : !standard.isEmpty() ? standard : choices.size() == 1 ? choices.first().toObject() : QJsonObject{};
+  return {{"status", "OK"}, {"destinations", choices}, {"default", defaultDestination.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(defaultDestination)}};
+}
+QJsonObject EventStore::exportEvents(const QString& modelId, const QJsonObject& filter, const QJsonObject& scope) {
+  const auto destination = filter.value("destination").toObject();
+  const auto sourceId = destination.value("sourceId").toString(), relativeDirectory = destination.value("relativePath").toString();
+  const auto fileName = filter.value("fileName").toString();
+  const auto choices = dataDestinations(modelId, scope);
+  QJsonObject source;
+  for (const auto& row : choices) if (row.toObject().value("sourceId").toString() == sourceId) { source = row.toObject(); break; }
+  require(!source.isEmpty(), "EXPORT_SOURCE_UNAVAILABLE", "目标目录不是当前型号有效的“试验数据”来源，或已取消登记。");
+  require(!fileName.isEmpty() && QFileInfo(fileName).fileName() == fileName && !fileName.contains(QLatin1Char('/')) && !fileName.contains(QLatin1Char('\\')) && fileName.endsWith(QStringLiteral(".jsonl"), Qt::CaseInsensitive), "INVALID_EXPORT_FILENAME", "请输入有效的 JSONL 文件名。");
+  require(!relativeDirectory.startsWith(QLatin1Char('/')) && !relativeDirectory.startsWith(QLatin1Char('\\')) && !QFileInfo(relativeDirectory).isAbsolute(), "INVALID_EXPORT_PATH", "导出子目录必须相对于已登记的数据来源。");
+  const auto cleanRelative = QDir::cleanPath(relativeDirectory);
+  require(!QRegularExpression(QStringLiteral("(^|[/\\\\])\\.\\.?([/\\\\]|$)")).match(relativeDirectory).hasMatch(), "INVALID_EXPORT_PATH", "导出位置只能使用已登记来源内的相对目录。");
+  require(!invalidWindowsFileName(fileName) && !fileName.endsWith(QLatin1Char('.')) && !fileName.endsWith(QLatin1Char(' ')), "INVALID_EXPORT_FILENAME", "文件名含有系统不支持的字符。");
+  const auto base = source.value("path").toString();
+  const auto directory = cleanRelative == QStringLiteral(".") || cleanRelative.isEmpty() ? base : QDir(base).filePath(cleanRelative);
+  require(QDir().mkpath(directory), "EXPORT_FAILED", "无法创建已选择的数据目录；没有改用其他位置。");
+  const auto file = QDir(directory).filePath(fileName);
+  require(!QFileInfo::exists(file), "EXPORT_FILE_EXISTS", "目标文件已存在，不会覆盖。");
+  QSaveFile output(file); output.setDirectWriteFallback(false); require(output.open(QIODevice::WriteOnly), "EXPORT_FAILED", output.errorString());
   auto request = filter; request["limit"] = 500; request["after"] = 0; request["latest"] = false; int count = 0;
   for (;;) {
     RequestGuard::checkpoint(); const auto page = query(modelId, request);
     for (const auto& item : page.value("events").toArray()) { const auto listed = item.toObject(); const auto full = listed.value("detailsDeferred").toBool() ? describe(modelId, listed.value("eventId").toString()) : listed; const auto line = QJsonDocument(full).toJson(QJsonDocument::Compact) + '\n'; require(output.write(line) == line.size(), "EXPORT_FAILED", output.errorString()); ++count; }
     request["after"] = page.value("cursor"); if (!page.value("hasMore").toBool()) break;
   }
-  RequestGuard::checkpoint(); require(output.commit(), "EXPORT_FAILED", output.errorString()); return {{"status", "OK"}, {"modelId", modelId}, {"path", file}, {"format", "jsonl"}, {"count", count}};
+  require(db_.transaction(), "EVENT_STORE_ERROR", db_.lastError().text());
+  try {
+    QSqlQuery remember(db_); remember.prepare("INSERT INTO event_export_destinations(modelId,sourceId,relativePath) VALUES(?,?,?) ON CONFLICT(modelId) DO UPDATE SET sourceId=excluded.sourceId,relativePath=excluded.relativePath"); remember.addBindValue(modelId); remember.addBindValue(sourceId); remember.addBindValue(cleanRelative == QStringLiteral(".") ? QString() : cleanRelative); execute(remember);
+    RequestGuard::checkpoint(); require(output.commit(), "EXPORT_FAILED", output.errorString());
+    const bool preferenceSaved = db_.commit();
+    QJsonObject result{{"status", "OK"}, {"modelId", modelId}, {"sourceId", sourceId}, {"relativePath", cleanRelative == QStringLiteral(".") ? QString() : cleanRelative}, {"path", file}, {"format", "jsonl"}, {"count", count}, {"destinationRemembered", preferenceSaved}};
+    if (!preferenceSaved) result["message"] = "文件已导出，但无法保存此型号的默认目录；下次请重新选择。";
+    return result;
+  } catch (...) { db_.rollback(); throw; }
 }
 }

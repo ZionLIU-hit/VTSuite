@@ -1,4 +1,4 @@
-export type ResourceContext = 'protocol-empty' | 'protocol-category' | 'protocol-command' | 'protocol-commands' | 'bin-empty' | 'bin-file' | 'bin-directory';
+export type ResourceContext = 'protocol-empty' | 'protocol-category' | 'protocol-command' | 'protocol-commands' | 'bin-empty' | 'bin-file' | 'bin-files' | 'bin-directory';
 export interface ResourceMenuItem { id: string; label: string; separatorBefore?: boolean }
 
 const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
@@ -9,6 +9,9 @@ const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
   ],
   'protocol-category': [
     { id: 'command-new', label: '在此分类中新建指令' },
+    { id: 'category-copy', label: '复制分类' },
+    { id: 'category-move', label: '移动分类' },
+    { id: 'category-export', label: '导出此分类…' },
     { id: 'category-rename', label: '重命名分类', separatorBefore: true },
     { id: 'category-remove', label: '删除分类' },
     { id: 'category-toggle', label: '展开 / 收起', separatorBefore: true },
@@ -16,11 +19,15 @@ const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
   'protocol-command': [
     { id: 'command-edit', label: '编辑指令' },
     { id: 'command-generate', label: '在指令生成中使用', separatorBefore: true },
+    { id: 'command-decode', label: '打开指令解析' },
     { id: 'command-clone', label: '复制指令' },
+    { id: 'command-export', label: '导出指令…' },
     { id: 'command-move', label: '移动分类', separatorBefore: true },
     { id: 'command-remove', label: '删除指令' },
   ],
   'protocol-commands': [
+    { id: 'command-copy-batch', label: '复制所选指令' },
+    { id: 'command-export-batch', label: '导出所选指令…' },
     { id: 'command-move-batch', label: '批量移动分类' },
     { id: 'command-remove-batch', label: '批量删除指令', separatorBefore: true },
   ],
@@ -38,6 +45,9 @@ const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
     { id: 'bin-export', label: '复制 / 导出', separatorBefore: true },
     { id: 'bin-locate', label: '定位文件' },
     { id: 'bin-remove', label: '从工作集移除', separatorBefore: true },
+  ],
+  'bin-files': [
+    { id: 'bin-remove-batch', label: '从工作集移除所选 BIN' },
   ],
   'bin-directory': [
     { id: 'bin-refresh', label: '刷新目录' },

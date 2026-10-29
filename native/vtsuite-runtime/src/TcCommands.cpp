@@ -1,6 +1,7 @@
 #include "TcService.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
+#include "presentation/CommandParameterPresentation.h"
 #include <QCryptographicHash>
 #include <QFileInfo>
 #include <QDir>
@@ -10,22 +11,57 @@ QJsonObject withProtocolRemarks(QJsonObject decoded, const ProtocolDocument& doc
   for (int i = 0; i < matches.size(); ++i) {
     auto match = matches[i].toObject(); const auto id = match.value("command_id").toString();
     const auto definition = std::find_if(document.commands.begin(), document.commands.end(), [&](const auto& c) { return c.commandId == id; });
-    if (definition == document.commands.end()) continue;
-    match["remark"] = definition->description; auto fields = match.value("fields").toArray();
-    for (int j = 0; j < fields.size(); ++j) { auto field = fields[j].toObject(); const int index = field.value("field_index").toInt(-1); if (index >= 0 && index < definition->fields.size()) field["remark"] = vtc::resolvedRemark(definition->fields[index]); fields[j] = field; }
-    match["fields"] = fields; matches[i] = match;
+    if (definition != document.commands.end()) match["remark"] = definition->description;
+    auto fields = match.value("fields").toArray(); QJsonArray businessRows; QList<vtc::CommandParameterRow> clipboardRows;
+    for (int j = 0; j < fields.size(); ++j) {
+      auto field = fields[j].toObject(); const int index = field.value("field_index").toInt(-1);
+      if (definition != document.commands.end() && index >= 0 && index < definition->fields.size()) field["remark"] = vtc::resolvedRemark(definition->fields[index]);
+      if (field.value("is_parameter").toBool()) {
+        const auto rows = vtc::formatCommandParameterRows(QJsonArray{field});
+        if (!rows.isEmpty()) {
+          const auto row = rows.first(); clipboardRows.append(row);
+          businessRows.append(QJsonObject{{"name", row.name}, {"value", row.value}, {"remark", field.value("remark").toString()}});
+        }
+      }
+      fields[j] = field;
+    }
+    match["fields"] = fields;
+    match["businessRows"] = businessRows;
+    match["clipboardText"] = vtc::formatCommandParameterClipboard(match.value("command_name").toString(), id, clipboardRows);
+    matches[i] = match;
   }
-  decoded["matches"] = matches; return decoded;
+  decoded["matches"] = matches;
+  if (decoded.value("status").toString() == QStringLiteral("UNIQUE_MATCH") && matches.size() == 1)
+    decoded["match"] = matches.first();
+  else decoded.remove("match");
+  return decoded;
 }
 vtc::PreviewResult TcService::preview(TcModel& m, const ResourceScope& scope, const QJsonObject& p) {
   auto& doc = document(m, scope, p.value("protocolResourceId").toString()); activate(m, doc);
   const auto* command = m.catalog.findLogical(p.value("commandId").toString()); require(command != nullptr, "COMMAND_NOT_FOUND", "当前协议中未找到此指令。");
   auto selected = *command;
   if (p.contains("targetType")) { const auto target = p.value("targetType").toString(); require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "目标必须是 standard 或 dynamics。"); selected.targetType = target; }
+  const auto supplied = p.value("parameters").toObject();
+  for (auto& field : selected.fields) {
+    if (field.inputMode == QStringLiteral("fixed")) continue;
+    const auto inputType = vtc::resolvedInputDataType(field);
+    if (inputType == QStringLiteral("自动长度") || inputType == QStringLiteral("校验和")) continue;
+    const auto value = supplied.value(field.name);
+    const bool emptyText = value.isString() && value.toString().trimmed().isEmpty();
+    if (!supplied.contains(field.name) || value.isUndefined() || value.isNull() || emptyText) {
+      require(!field.required, "PARAMETER_REQUIRED", QStringLiteral("缺少参数：%1。请填写本次指令输入。统一指令定义中的默认值不会作为本次输入。").arg(field.name));
+      // Optional fields retain the encoder's normal zero-fill behaviour, but
+      // must not silently take a legacy definition_default/input_value.
+      field.inputValue = QJsonValue(QJsonValue::Undefined);
+      field.defaultValue = QJsonValue(QJsonValue::Undefined);
+      field.outputValue = QJsonValue(QJsonValue::Undefined);
+      field.metadata.remove(QStringLiteral("definition_default"));
+    }
+  }
   vtc::AppConfig config; const auto cfg = getState(m.id, "interfaces");
   config.soft.standardHost = cfg.value("standard").toObject().value("host").toString("127.0.0.1"); config.soft.standardPort = quint16(cfg.value("standard").toObject().value("port").toInt(50006));
   config.soft.dynamicsHost = cfg.value("dynamics").toObject().value("host").toString("127.0.0.1"); config.soft.dynamicsPort = quint16(cfg.value("dynamics").toObject().value("port").toInt(50007));
-  const auto result = vtc::CommandEncoder().preview(selected, p.value("parameters").toObject(), config);
+  const auto result = vtc::CommandEncoder().preview(selected, supplied, config);
   require(result.ok, result.errorCode.isEmpty() ? "ENCODE_FAILED" : result.errorCode, result.errorMessage);
   return result;
 }
@@ -41,9 +77,16 @@ QJsonObject TcService::previewJson(const vtc::PreviewResult& r, const ProtocolDo
 QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryCommand>& generated, const ProtocolDocument& doc, const ResourceScope& scope, const QString& sourceType, const QString& targetType) {
   activate(m, doc); QList<vtc::ArtifactService::BinaryInput> inputs;
   for (const auto& g : generated) {
+    vtc::PreviewResult encoded;
+    if (sourceType == QStringLiteral("command")) {
+      QJsonObject request{{"protocolResourceId", doc.resourceId}, {"commandId", g.commandId}, {"parameters", g.parameters}};
+      if (!targetType.isEmpty()) request["targetType"] = targetType;
+      encoded = preview(m, scope, request);
+    }
     const auto* c = m.catalog.findLogical(g.commandId); require(c != nullptr, "COMMAND_NOT_FOUND", "生成协议不存在。");
     if (!targetType.isEmpty()) { require(targetType == "standard" || targetType == "dynamics", "INVALID_TARGET_TYPE", "发送目标无效。"); auto selected = *c; selected.targetType = targetType; m.catalog.upsert(selected); c = m.catalog.findLogical(g.commandId); }
-    const auto r = vtc::CommandEncoder().preview(*c, g.parameters, {}); require(r.ok, r.errorCode, r.errorMessage);
+    if (sourceType != QStringLiteral("command")) encoded = vtc::CommandEncoder().preview(*c, g.parameters, {});
+    const auto& r = encoded; require(r.ok, r.errorCode, r.errorMessage);
     vtc::ArtifactService::BinaryInput input; input.bytes = r.encoded; input.sourceType = sourceType; input.sourceCommandId = c->commandId; input.name = c->name; input.category = c->category; input.checksumKnown = r.checksumKnown; input.checksumValid = r.checksumValid; input.sourceProtocolVersion = doc.version; input.physicalIndex = inputs.size(); input.createdBy = scope.actor.value("kind").toString("api");
     input.verifiedContentSha256 = QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex());
     input.outputPath = QDir(m.catalog.binaryContext().binRoot()).filePath("artifact_" + input.verifiedContentSha256.left(24) + "_" + c->targetType + ".bin");
@@ -58,6 +101,47 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
 }
 QJsonObject TcService::command(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   auto& doc = document(m, scope, p.value("protocolResourceId").toString()); activate(m, doc);
+  if (method == "tc.command.values.get" || method == "tc.command.values.update" || method == "tc.command.values.clear") {
+    const auto commandId = p.value("commandId").toString();
+    require(!commandId.isEmpty(), "INVALID_ARGUMENT", "最近输入操作需要指令 ID。");
+    require(m.commandValues != nullptr && m.commandValues->loadError().isEmpty(), "COMMAND_VALUES_READ_FAILED", m.commandValues ? m.commandValues->loadError() : QStringLiteral("最近使用值存储未初始化。"));
+    const auto identity = doc.resourceId;
+    if (method == "tc.command.values.clear") {
+      QString error; require(m.commandValues->clear(identity, commandId, &error), "COMMAND_VALUES_WRITE_FAILED", error);
+      return {{"status", "OK"}, {"protocolResourceId", doc.resourceId}, {"commandId", commandId}, {"values", QJsonObject{}}, {"bindings", QJsonObject{}}};
+    }
+    const auto definition = std::find_if(doc.commands.begin(), doc.commands.end(), [&](const auto& item) { return item.commandId == commandId; });
+    require(definition != doc.commands.end() && !definition->binaryPassthrough, "COMMAND_NOT_FOUND", "当前协议库中不存在此生成指令。");
+    auto savedValues = [&] { return m.commandValues->values(identity, *definition); };
+    auto valueBindings = [&](const QJsonObject& values) {
+      QJsonObject result; QMap<QString, int> counts;
+      for (const auto& field : definition->fields) if (field.inputMode != QStringLiteral("fixed")) ++counts[field.name];
+      for (const auto& field : definition->fields) if (field.inputMode != QStringLiteral("fixed") && counts.value(field.name) == 1 && values.contains(field.name))
+        result[field.name] = QJsonObject{{"input_type", vtc::resolvedInputDataType(field)}, {"data_type", vtc::resolvedOutputDataType(field)}, {"input_mode", field.inputMode}};
+      return result;
+    };
+    if (method == "tc.command.values.get") {
+      const auto values = savedValues();
+      return {{"status", "OK"}, {"protocolResourceId", doc.resourceId}, {"commandId", commandId}, {"values", values}, {"bindings", valueBindings(values)}};
+    }
+    QString error;
+    const auto raw = p.value("values").toObject();
+    const auto requestedBindings = p.value("bindings").toObject();
+    for (auto it = raw.begin(); it != raw.end(); ++it) {
+      int matches = 0;
+      const vtc::FieldDefinition* match = nullptr;
+      for (const auto& field : definition->fields) if (field.name == it.key() && field.inputMode != QStringLiteral("fixed")) { ++matches; match = &field; }
+      require(matches == 1, matches == 0 ? "FIELD_NOT_FOUND" : "FIELD_IDENTITY_AMBIGUOUS", matches == 0 ? QStringLiteral("最近输入包含不属于当前指令的参数：%1").arg(it.key()) : QStringLiteral("参数名称重复，不能安全恢复最近输入：%1").arg(it.key()));
+      const auto requested = requestedBindings.value(it.key()).toObject();
+      require(requested.value("input_type").toString() == vtc::resolvedInputDataType(*match)
+        && requested.value("data_type").toString() == vtc::resolvedOutputDataType(*match)
+        && requested.value("input_mode").toString() == match->inputMode,
+        "FIELD_DEFINITION_CHANGED", QStringLiteral("参数定义在最近输入保存前发生变化：%1。请重新打开指令后再录入。").arg(it.key()));
+    }
+    require(m.commandValues->put(identity, *definition, raw, &error), "COMMAND_VALUES_WRITE_FAILED", error);
+    const auto values = savedValues();
+    return {{"status", "OK"}, {"protocolResourceId", doc.resourceId}, {"commandId", commandId}, {"values", values}, {"bindings", valueBindings(values)}};
+  }
   if (method == "tc.command.list" || method == "tc.command.search") {
     const auto query = p.value("query").toString(); const auto category = p.value("category").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100);
     require(offset >= 0 && limit >= 1 && limit <= 200, "INVALID_ARGUMENT", "指令分页参数无效。");
@@ -81,7 +165,6 @@ QJsonObject TcService::command(const QString& method, const QJsonObject& p, cons
     return {{"status", "OK"}, {"previews", results}};
   }
   if (method == "tc.command.generate") {
-    preview(m, scope, p);
     return {{"status", "OK"}, {"artifacts", generate(m, {{p.value("commandId").toString(), p.value("parameters").toObject(), {}}}, doc, scope, "command", p.value("targetType").toString())}};
   }
   if (method == "tc.command.decode") {

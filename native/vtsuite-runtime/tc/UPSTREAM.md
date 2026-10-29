@@ -21,3 +21,5 @@
 CommandSetService::prepareImport 接受由 Runtime 完成型号范围检查的文件清单，继续使用原目录相对路径、分类和导入事务逻辑；避免直接遍历越界链接，同时保留不同子目录下同名 BIN 的独立计划与目标路径。
 
 Runtime 对显式设置为“未确认”的来源，在复制导入计划和结果中保留该内容语义；未配置时沿用 VTC 原有默认规则。旧 VTC 内部 manual-bin 默认值与编码、解析及 UDP 封装算法不变。
+
+解析结果业务参数展示复用同一来源提交的 `app/CommandParameterPresentation.h`，逐参数沿用 `formatCommandParameterRows()` 的值、查表和单位格式，以及 `formatCommandParameterClipboard()` 的复制格式。该 QtCore-only 头文件原样放入 `tc/presentation/`；Runtime 只在 `TcCommands::withProtocolRemarks` 生成展示字段，不修改解析结果、匹配状态或编解码算法。

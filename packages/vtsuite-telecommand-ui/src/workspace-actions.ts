@@ -18,6 +18,17 @@ export function memoryGeneratorKind(generatorType: unknown): MemoryOperationKind
   return undefined;
 }
 
+export function hasUniqueDecodedMatch(decoded: unknown): boolean {
+  if (!decoded || typeof decoded !== 'object') return false;
+  const value = decoded as { status?: unknown; matches?: unknown[] };
+  return value.status === 'UNIQUE_MATCH' && Array.isArray(value.matches) && value.matches.length === 1;
+}
+
+export function cellClipboardValue(input: { hasTextSelection: boolean; inputSelection?: [number, number]; selectedCell?: string }) {
+  if (input.hasTextSelection || input.inputSelection && input.inputSelection[0] !== input.inputSelection[1] || input.selectedCell === undefined) return undefined;
+  return input.selectedCell;
+}
+
 export function toMemoryOperations(kind: MemoryOperationKind, rows: MemoryOperationDraft[]) {
   return rows.map(row => {
     const id = Number(row.symbol.id ?? row.symbol.symbol_id);
