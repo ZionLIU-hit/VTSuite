@@ -34,6 +34,7 @@ struct TcModel {
   std::map<QString, QJsonObject> protocolUploads;
 };
 QJsonObject withProtocolRemarks(QJsonObject decoded, const ProtocolDocument& document);
+vtc::SymbolDescriptor uniqueFirmwareSymbol(const QList<vtc::SymbolDescriptor>& symbols, const QJsonObject& selector);
 class TcService final {
 public:
   using DatagramWriter = std::function<qint64(const QByteArray&, const QString&, quint16, QString*)>;

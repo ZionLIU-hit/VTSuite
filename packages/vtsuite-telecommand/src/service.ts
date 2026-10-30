@@ -3,17 +3,20 @@ import { resourceId } from '../../vtsuite-library/src/search/resources.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 import type { EventsService } from '../../vtsuite-events/src/index.js';
+import { AgentWorkflows, type ProtocolProposal } from './agent-workflows.js';
 const api = new Set([
   'protocol.patch.begin', 'protocol.patch.append', 'protocol.patch.cancel',
   'protocol.list', 'protocol.describe', 'protocol.open', 'protocol.close', 'protocol.validate', 'protocol.import', 'protocol.export', 'protocol.create', 'protocol.update', 'protocol.snapshot', 'protocol.destination', 'protocol.saveAs', 'protocol.template', 'protocol.command.create', 'protocol.command.remove', 'protocol.command.clone', 'protocol.category.list', 'protocol.category.rename', 'protocol.category.remove',
   'command.list', 'command.search', 'command.describe', 'command.preview', 'command.previewBatch', 'command.generate', 'command.decode', 'command.send', 'command.status', 'command.abort',
   'command.values.get', 'command.values.update', 'command.values.clear',
+  'command.inputs.get', 'command.inputs.put', 'command.inputs.clear',
   'bin.list', 'bin.workset.openFile', 'bin.workset.openDirectory', 'bin.workset.list', 'bin.workset.refresh', 'bin.workset.remove', 'bin.workset.clear', 'bin.import', 'bin.describe', 'bin.metadata.get', 'bin.metadata.update', 'bin.read', 'bin.verify', 'bin.decode', 'bin.export', 'bin.send',
   'firmware.select', 'firmware.describe', 'firmware.status', 'symbol.search', 'memory.write.preview', 'memory.write.generate', 'memory.dump.preview', 'memory.dump.generate',
   'artifact.create', 'artifact.list', 'artifact.describe', 'artifact.read', 'artifact.verify', 'artifact.decode', 'artifact.readback', 'artifact.export', 'artifact.send',
   'interface.list', 'interface.describe', 'interface.update', 'interface.review', 'interface.check', 'send.prepare', 'send.review', 'send.confirm',
 ].map(name => 'tc.' + name));
 export class TelecommandService {
+  readonly agentWorkflows = new AgentWorkflows(this);
   readonly access: LibraryScopeResolver;
   private release?: () => Promise<void>;
   private startup?: Promise<void>;
@@ -64,16 +67,26 @@ export class TelecommandService {
     return result;
   }
   async forModel(method: string, args: Record<string, unknown>, signal: AbortSignal) { return this.request(method, args, await this.access.forModel(args.modelId, signal), signal); }
-  async forAgent(method: string, args: Record<string, unknown>, agentId: string | undefined, signal: AbortSignal) {
+  async forAgent(method: string, args: Record<string, unknown>, agentId: string | undefined, signal: AbortSignal): Promise<Record<string, unknown>> {
     const scope = await this.access.forAgent(agentId, args.modelId, signal);
     if (method === 'tc.runtime.status') return { ...await this.status(), modelId: scope.modelId };
-    if (method === 'event.query') return this.events.request('query', args, scope, signal);
+    if (method === 'event.query' || method === 'event.describe') return this.events.request(method.slice(6), args, scope, signal);
+    if (method === 'agent.command.prepareByName') return this.agentWorkflows.prepareByName(args, scope, signal);
+    if (method === 'agent.memory.generate') return this.agentWorkflows.generateMemory(args, scope, signal);
+    if (method === 'agent.protocol.propose') return this.agentWorkflows.propose(args, scope, signal);
+    // Agent-facing primitives are deliberately narrower than the UI API.
+    if (!agentMethods.has(method)) throw new RuntimeFailure('OPERATOR_ONLY', '此操作不开放给普通 Agent；协议写入需要草稿审批，物理发送需要 Runtime 人工凭据。');
+    if (method === 'tc.interface.update' && (args.configuration as { mode?: string } | undefined)?.mode === 'real') throw new RuntimeFailure('HUMAN_APPROVAL_REQUIRED', '真实目标配置必须由操作者独立审核。');
     const result = await this.request(method, args, scope, signal);
     // Keep full wire bytes in the Native request/event record, not repeatedly
     // in the Agent's dialogue. The review UI reads the original Native object.
     const request = result.request as Record<string, unknown> | undefined;
     if (request && typeof request.hex === 'string' && request.hex.length > 4096) { request.hexPreview = request.hex.slice(0, 4096); request.hexPreviewTruncated = true; delete request.hex; }
     return result;
+  }
+  async applyAgentProposal(args: Record<string, unknown>, agentId: string | undefined, signal: AbortSignal, approve: (proposal: ProtocolProposal) => Promise<boolean>) {
+    const scope = await this.access.forAgent(agentId, args.modelId, signal);
+    return this.agentWorkflows.apply(args, scope, signal, approve);
   }
   async confirmForOperator(args: Record<string, unknown>, signal: AbortSignal) {
     const scope = await this.access.forModel(args.modelId, signal);
@@ -90,3 +103,9 @@ export class TelecommandService {
   }
 }
 export const telecommandMethods = [...api];
+const agentMethods = new Set([
+  'protocol.list', 'protocol.describe', 'protocol.open', 'command.search', 'command.describe', 'command.preview', 'command.generate',
+  'bin.list', 'bin.describe', 'bin.read', 'bin.verify', 'bin.metadata.get', 'bin.metadata.update', 'bin.decode',
+  'symbol.search', 'memory.write.preview', 'memory.dump.preview', 'send.prepare', 'send.review', 'command.status', 'command.abort',
+  'interface.list', 'interface.describe', 'interface.check', 'interface.update',
+].map(method => 'tc.' + method));

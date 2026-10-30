@@ -146,7 +146,7 @@ export class TelecommandController {
     if (this.persistedValueBodies.get(key) === body) { this.dirtyValueKeys.delete(key); return; }
     const revision = state.valuesRevision;
     try {
-      const result = await this.api('tc.command.values.update', { protocolResourceId, commandId, values, bindings: snapshot.bindings }, modelId);
+      const result = await this.api('tc.command.inputs.put', { protocolResourceId, commandId, values, bindings: snapshot.bindings }, modelId);
       const current = this.states.get(modelId); if (!current || current.protocol?.resourceId !== protocolResourceId) return;
       const bindings = result.bindings ?? {};
       this.patch({ valueBindingsByCommand: { ...current.valueBindingsByCommand, [commandId]: { ...current.valueBindingsByCommand[commandId], ...bindings } }, error: current.error.startsWith('最近输入') ? '' : current.error }, modelId);
@@ -163,7 +163,7 @@ export class TelecommandController {
     const key = this.valueKey(state.modelId, state.protocol.resourceId, state.commandId), timer = this.valueTimers.get(key); if (timer) clearTimeout(timer); this.valueTimers.delete(key);
     await this.flushValueKey(key);
     await this.work('清空本指令最近输入', async id => {
-      await this.api('tc.command.values.clear', { protocolResourceId: state.protocol!.resourceId, commandId: state.commandId }, id);
+      await this.api('tc.command.inputs.clear', { protocolResourceId: state.protocol!.resourceId, commandId: state.commandId }, id);
       this.dirtyValueKeys.delete(key); this.persistedValueBodies.delete(key);
       const current = this.states.get(id)!;
       this.patch({ valuesByCommand: { ...current.valuesByCommand, [current.commandId]: {} }, valueBindingsByCommand: { ...current.valueBindingsByCommand, [current.commandId]: {} }, values: this.visibleCommandValues({ ...current, valuesByCommand: { ...current.valuesByCommand, [current.commandId]: {} }, valueBindingsByCommand: { ...current.valueBindingsByCommand, [current.commandId]: {} } }), valuesRevision: current.valuesRevision + 1, preview: undefined, previewStale: false, notice: '已清空本指令最近输入。' }, id);
@@ -182,7 +182,7 @@ export class TelecommandController {
     this.patch({ protocol, protocolDraft, definition: definition ? structuredClone(definition) : undefined, fields: definition ? parameters.slice(0, count).map((field: any, index: number) => ({ index, fieldId: fieldIds[index], field })) : [], originalFields: definition ? Object.fromEntries(parameters.slice(0, count).map((field: any, index: number) => [index, field])) : {}, fieldCount: parameters.length, fieldMatchedCount: parameters.length, nextFieldOffset: parameters.length > count ? count : undefined, commandId: definition ? state.commandId : '', values: definition ? this.visibleCommandValues(nextState) : {}, valuesByCommand, valueBindingsByCommand, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, decoded: undefined, modal: null, error: '', notice: silent ? '' : '已放弃当前协议库中的全部未保存定义修改；最近输入保持不变。' });
     if (definition) {
       try {
-        const stored = await this.api('tc.command.values.get', { protocolResourceId: state.protocol.resourceId, commandId: state.commandId }, state.modelId);
+        const stored = await this.api('tc.command.inputs.get', { protocolResourceId: state.protocol.resourceId, commandId: state.commandId }, state.modelId);
         const restoredValues = { ...(stored.values ?? {}) }, restoredBindings = { ...(stored.bindings ?? {}) };
         const baselineFields: Record<string, any>[] = definition.parameters ?? [], counts = new Map<string, number>();
         for (const field of baselineFields) counts.set(String(field.name ?? ''), (counts.get(String(field.name ?? '')) ?? 0) + 1);
@@ -382,7 +382,7 @@ export class TelecommandController {
         let persisted: Record<string, any> = {}, bindings: Record<string, Record<string, string>> = {};
         if (savedDefinition) {
           try {
-            const result = await this.api('tc.command.values.get', { protocolResourceId: state.protocol.resourceId, commandId }, id);
+            const result = await this.api('tc.command.inputs.get', { protocolResourceId: state.protocol.resourceId, commandId }, id);
             persisted = result.values ?? {}; bindings = result.bindings ?? {};
           } catch (error) { this.patch({ error: `最近输入读取失败：${error instanceof Error ? error.message : String(error)}` }, id); }
         }
@@ -398,7 +398,7 @@ export class TelecommandController {
       const fieldIds = this.ensureFieldIds(id, commandId, result.fieldCount);
       let persisted: Record<string, any> = {}, bindings: Record<string, Record<string, string>> = {};
       try {
-        const recent = await this.api('tc.command.values.get', { protocolResourceId: state.protocol.resourceId, commandId }, id);
+        const recent = await this.api('tc.command.inputs.get', { protocolResourceId: state.protocol.resourceId, commandId }, id);
         persisted = recent.values ?? {}; bindings = recent.bindings ?? {};
       } catch (error) { this.patch({ error: `最近输入读取失败：${error instanceof Error ? error.message : String(error)}` }, id); }
       const latest = this.states.get(id); if (!latest || latest.commandId !== commandId || latest.protocol?.resourceId !== state.protocol.resourceId) return;
@@ -682,7 +682,7 @@ export class TelecommandController {
       }
       const result = await this.apiWithCommandChanges('tc.protocol.update', { protocolResourceId: state.protocol!.resourceId, expectedVersion: draft.baseVersion, categories: draft.categories, confirmCanonicalConversion }, commandChanges(draft), id);
       let valueCleanupError = '';
-      for (const removedId of draft.removed) try { await this.api('tc.command.values.clear', { protocolResourceId: state.protocol!.resourceId, commandId: removedId }, id); } catch (error) { valueCleanupError ||= error instanceof Error ? error.message : String(error); }
+      for (const removedId of draft.removed) try { await this.api('tc.command.inputs.clear', { protocolResourceId: state.protocol!.resourceId, commandId: removedId }, id); } catch (error) { valueCleanupError ||= error instanceof Error ? error.message : String(error); }
       const protocolDraft = createProtocolDraft({ resourceId: state.protocol!.resourceId, version: result.version, commands: draft.commands, categories: draft.categories });
       protocolDraft.lastImport = draft.lastImport;
       const definition = protocolDraft.commands.find(command => command.command_id === committedSelectionId);

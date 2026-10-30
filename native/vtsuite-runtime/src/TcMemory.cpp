@@ -5,6 +5,15 @@
 #include <QFileInfo>
 #include <limits>
 namespace vtsuite {
+vtc::SymbolDescriptor uniqueFirmwareSymbol(const QList<vtc::SymbolDescriptor>& symbols, const QJsonObject& selector) {
+  QList<vtc::SymbolDescriptor> matches;
+  const auto name = selector.value("qualifiedName").toString();
+  for (const auto& symbol : symbols) if ((selector.contains("symbolId") || !name.isEmpty())
+    && (!selector.contains("symbolId") || symbol.id == qint64(selector.value("symbolId").toDouble()))
+    && (name.isEmpty() || symbol.qualifiedName == name)) matches.append(symbol);
+  require(matches.size() == 1, matches.isEmpty() ? "SYMBOL_NOT_FOUND" : "SYMBOL_AMBIGUOUS", "需要唯一的当前固件符号标识。");
+  return matches.first();
+}
 static QString scalarText(const QJsonValue& value) {
   return value.isString() ? value.toString() : value.isBool() ? (value.toBool() ? "true" : "false") : QString::number(value.toDouble(), 'g', 17);
 }
@@ -33,18 +42,24 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
     auto result = selection; result["status"] = "OK"; result["parseState"] = "PARSED"; result["selected"] = true; return result;
   }
   const bool addresses = method.startsWith("tc.memory.") && p.contains("addresses");
+  vtc::MemorySymbolService queriedFirmware;
+  const vtc::MemorySymbolService* firmware = &m.memory;
   if (!addresses) {
     const auto saved = getState(m.id, "firmware"); const auto rid = p.value("firmwareResourceId").toString(saved.value("resourceId").toString()); require(!rid.isEmpty(), "FIRMWARE_REQUIRED", "请选择当前型号登记的 ELF/OUT 固件。");
     const auto actualVersion = fileVersion(scope.resolve(rid), 512LL * 1024 * 1024);
     if (rid == saved.value("resourceId").toString()) require(actualVersion == saved.value("version").toString(), "FIRMWARE_CHANGED", "固件已变化，必须明确重新解析后才能使用符号。");
     if (p.contains("firmwareVersion")) require(p.value("firmwareVersion").toString() == actualVersion, "FIRMWARE_CHANGED", "请求中的符号来自旧固件，请重新选择变量。");
-    if (m.firmwareResourceId != rid || !m.memory.hasFirmware()) { auto request = p; request["firmwareResourceId"] = rid; memory("tc.firmware.select", request, scope, m); }
-    require(fileVersion(scope.resolve(rid), 512LL * 1024 * 1024) == m.firmwareVersion, "FIRMWARE_CHANGED", "固件内容已改变，请重新选择并解析，旧符号不可继续使用。");
-    if (method == "tc.firmware.describe") return {{"status", "OK"}, {"resourceId", rid}, {"version", m.firmwareVersion}, {"firmware", m.memory.firmware().toJson()}};
+    if (m.firmwareResourceId != rid || m.firmwareVersion != actualVersion || !m.memory.hasFirmware()) {
+      QString error;
+      require(queriedFirmware.importFirmware(scope.resolve(rid), QDir(m.directory).filePath("symbol-cache"), false, &error), "FIRMWARE_PARSE_FAILED", error);
+      firmware = &queriedFirmware;
+    }
+    require(fileVersion(scope.resolve(rid), 512LL * 1024 * 1024) == actualVersion && firmware->firmware().sha256 == actualVersion, "FIRMWARE_CHANGED", "固件内容已改变，请重新选择并解析，旧符号不可继续使用。");
+    if (method == "tc.firmware.describe") return {{"status", "OK"}, {"resourceId", rid}, {"version", actualVersion}, {"firmware", firmware->firmware().toJson()}};
     if (method == "tc.symbol.search") {
-      const auto matches = m.memory.searchSymbols(p.value("query").toString()); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 200, "INVALID_ARGUMENT", "符号分页参数无效。"); QJsonArray result;
+      const auto matches = firmware->searchSymbols(p.value("query").toString()); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 200, "INVALID_ARGUMENT", "符号分页参数无效。"); QJsonArray result;
       for (int i = offset; i < matches.size() && result.size() < limit; ++i) result.append(matches[i].toJson());
-      return {{"status", "OK"}, {"symbols", result}, {"total", matches.size()}, {"nextOffset", offset + limit < matches.size() ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"firmwareResourceId", rid}, {"firmwareVersion", m.firmwareVersion}};
+      return {{"status", "OK"}, {"symbols", result}, {"total", matches.size()}, {"nextOffset", offset + limit < matches.size() ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"firmwareResourceId", rid}, {"firmwareVersion", actualVersion}};
     }
   }
   require(method == "tc.memory.write.preview" || method == "tc.memory.write.generate" || method == "tc.memory.dump.preview" || method == "tc.memory.dump.generate", "METHOD_NOT_FOUND", "未知内存 API。");
@@ -70,19 +85,17 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
     }
     local.adoptAddressOperations(operations, byteOrder);
   } else {
-    local.adoptFirmware(m.memory.firmware(), m.memory.symbols());
+    local.adoptFirmware(firmware->firmware(), firmware->symbols());
     auto operations = p.value("operations").toArray(); if (operations.isEmpty()) operations.append(p);
     require(operations.size() <= 1000, "INVALID_ARGUMENT", "内存操作数量超过限制。");
     const bool batch = type == vtc::MemoryOperationType::Write && std::any_of(operations.begin(), operations.end(), [](const auto& value) { const auto row = value.toObject(); return row.contains("values") || row.contains("elementCount"); });
     for (const auto& input : operations) {
-      const auto row = input.toObject(); QList<vtc::SymbolDescriptor> matches;
-      for (const auto& symbol : local.symbols()) if ((row.contains("symbolId") && symbol.id == qint64(row.value("symbolId").toDouble())) || (!row.value("qualifiedName").toString().isEmpty() && symbol.qualifiedName == row.value("qualifiedName").toString())) matches.append(symbol);
-      require(matches.size() == 1, matches.isEmpty() ? "SYMBOL_NOT_FOUND" : "SYMBOL_AMBIGUOUS", "需要唯一的当前固件符号标识。");
+      const auto row = input.toObject(); const auto matched = uniqueFirmwareSymbol(local.symbols(), row);
       if (batch) {
-        vtc::MemoryWriteOperationRequest request; request.firmwareSha256 = local.firmware().sha256; request.symbolId = matches.first().id; request.qualifiedName = matches.first().qualifiedName;
+        vtc::MemoryWriteOperationRequest request; request.firmwareSha256 = local.firmware().sha256; request.symbolId = matched.id; request.qualifiedName = matched.qualifiedName;
         request.values = row.value("values").toArray(); if (request.values.isEmpty() && row.contains("value")) request.values.append(row.value("value"));
         request.elementCount = row.value("elementCount").toInt(request.values.size()); require(!request.values.isEmpty(), "VALUE_REQUIRED", "批量内存修改需要 values。");
-        const auto& symbol = matches.first();
+        const auto& symbol = matched;
         // generateBatchWriteCommands validates elementCount against this Core
         // symbol and expands the values into exact scalar operations. Summarize
         // the requested span using the same symbol size/shape; packet-level
@@ -95,7 +108,7 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
         batchRequests.append(request); continue;
       }
       const int index = local.operations().size();
-      require(type == vtc::MemoryOperationType::Write ? local.addWriteOperation(matches.first().id, &error) : local.addDumpOperation(matches.first().id, &error), "MEMORY_OPERATION_INVALID", error);
+      require(type == vtc::MemoryOperationType::Write ? local.addWriteOperation(matched.id, &error) : local.addDumpOperation(matched.id, &error), "MEMORY_OPERATION_INVALID", error);
       if (type == vtc::MemoryOperationType::Write) { require(row.contains("value"), "VALUE_REQUIRED", "内存修改必须填写 value。"); require(local.updateWriteValue(index, scalarText(row.value("value")), &error), "INVALID_VALUE", error); }
       else if (row.contains("length")) { bool ok; const auto length = scalarText(row.value("length")).toULongLong(&ok, 0); require(ok && local.updateDumpLength(index, length, &error), "INVALID_LENGTH", error); }
     }

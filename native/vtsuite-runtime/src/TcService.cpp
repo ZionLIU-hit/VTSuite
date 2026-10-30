@@ -105,6 +105,10 @@ void TcService::activate(TcModel& m, const ProtocolDocument& doc) {
 }
 QJsonObject TcService::call(const QString& method, const QJsonObject& p) {
   RequestGuard::checkpoint();
+  // GUI naming contract; both routes use the same native CommandValueStore.
+  if (method == "tc.command.inputs.get") return call("tc.command.values.get", p);
+  if (method == "tc.command.inputs.put") return call("tc.command.values.update", p);
+  if (method == "tc.command.inputs.clear") return call("tc.command.values.clear", p);
   ResourceScope scope(p); auto& m = model(scope);
   try {
     if (method.startsWith("tc.protocol.")) return protocol(method, p, scope, m);
@@ -156,7 +160,8 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
   auto& doc = document(m, scope, rid, method == "tc.protocol.open" || method == "tc.protocol.import"); activate(m, doc);
   if (method == "tc.protocol.patch.begin") {
     require(p.value("expectedVersion").toString() == doc.version, "VERSION_CONFLICT", "协议已变化，不能开始保存旧草稿。");
-    for (auto it = m.protocolUploads.begin(); it != m.protocolUploads.end();) if (it->second.value("resourceId") == rid) it = m.protocolUploads.erase(it); else ++it;
+    // UI saves and Agent proposals can coexist. Each caller owns its uploadId;
+    // expectedVersion still prevents a stale upload from committing.
     const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     m.protocolUploads[id] = {{"resourceId", rid}, {"version", doc.version}, {"commandChanges", QJsonArray{}}, {"bytes", 0}};
     return {{"status", "OK"}, {"uploadId", id}};
@@ -173,7 +178,7 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
       auto all = found->second.value("commandChanges").toArray(); for (const auto& change : changes) all.append(change);
       found->second["commandChanges"] = all; found->second["bytes"] = bytes; return {{"status", "OK"}, {"count", all.size()}};
     }
-    require(method == "tc.protocol.update" || method == "tc.protocol.saveAs" || method == "tc.protocol.export", "INVALID_ARGUMENT", "分段内容只可用于保存、另存或导出。");
+    require(method == "tc.protocol.update" || method == "tc.protocol.saveAs" || method == "tc.protocol.export" || method == "tc.protocol.validate", "INVALID_ARGUMENT", "分段内容只可用于验证、保存、另存或导出。");
     p["commandChanges"] = found->second.value("commandChanges");
   }
   if (method == "tc.protocol.snapshot") {
@@ -186,6 +191,14 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
       size += length; commands.append(value);
     }
     return {{"status", "OK"}, {"resourceId", rid}, {"version", doc.version}, {"commands", commands}, {"categories", QJsonArray::fromStringList(doc.categories)}, {"total", doc.commands.size()}, {"nextOffset", index < doc.commands.size() ? QJsonValue(index) : QJsonValue(QJsonValue::Null)}};
+  }
+  if (method == "tc.protocol.validate" && p.contains("commandChanges")) {
+    require(p.value("expectedVersion").toString() == doc.version, "VERSION_CONFLICT", "协议版本已变化，草稿验证停止。");
+    const auto changed = applyCommandChanges(doc.commands, p.value("commandChanges").toArray());
+    vtc::ProtocolService parser(&m.catalog); QString error, code;
+    require(parser.validate(changed, true, &code, &error), code, error);
+    const auto categories = libraryCategories(p.contains("categories") ? p.value("categories") : QJsonArray::fromStringList(doc.categories), changed);
+    return {{"status", "OK"}, {"commandCount", changed.size()}, {"categories", QJsonArray::fromStringList(categories)}, {"version", doc.version}, {"writesFile", false}};
   }
   if (method == "tc.protocol.saveAs") {
     require(p.value("expectedVersion").toString() == doc.version, "VERSION_CONFLICT", "协议版本已改变，不能另存旧内容。");

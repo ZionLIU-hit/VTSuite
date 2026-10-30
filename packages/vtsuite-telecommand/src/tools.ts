@@ -1,4 +1,5 @@
-import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools';
+import { defineTool, type ParameterSchemaSpec, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools';
+import type { ProtocolProposal } from './agent-workflows.js';
 import type { TelecommandService } from './service.js';
 import { runtimeErrorResult } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
@@ -11,13 +12,15 @@ const resourceId = string('当前型号登记 BIN 的 resourceId。', true);
 const parameters = { type: 'object' as const, additionalProperties: true, description: '以协议字段名称为键的业务参数；编码、范围、枚举和校验由 Native Core 处理。' };
 const command = { modelId, protocolResourceId, commandId, parameters };
 const paging = { offset: integer('分页偏移，默认 0。'), limit: integer('每页返回数量，通常 1–100。') };
-export function createTelecommandTools(service: TelecommandService): ToolDefinition[] {
+export type ProposalApproval = (proposal: ProtocolProposal, execution: ToolRunContext) => Promise<boolean>;
+export function createTelecommandTools(service: TelecommandService, approveProposal?: ProposalApproval): ToolDefinition[] {
   const tool = (name: string, description: string, schema: ParameterSchemaSpec, method: string | ((args: Record<string, unknown>) => string)) => defineTool({
     name: 'vtsuite_tc_' + name, description, parameters: schema,
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args, exec) {
       try {
         exec.signal.throwIfAborted();
+        if (name === 'protocol_edit_apply') return JSON.parse(JSON.stringify(await service.applyAgentProposal(args, exec.agent?.id, exec.signal, proposal => approveProposal ? approveProposal(proposal, exec) : Promise.resolve(false))));
         if (name === 'memory_preview' && !args.addresses && !args.firmwareResourceId) throw new RuntimeFailure('FIRMWARE_REQUIRED', '按符号操作必须明确指定 firmwareResourceId，不使用 UI 选择状态。');
         const operation = typeof method === 'function' ? method(args) : method;
         return JSON.parse(JSON.stringify(await service.forAgent(operation, args, exec.agent?.id, exec.signal)));
@@ -48,7 +51,12 @@ export function createTelecommandTools(service: TelecommandService): ToolDefinit
     tool('runtime_status', '查询当前型号可用的统一 Runtime、真实 TC 能力和版本。服务不可用时返回明确原因，不启动旧 VTC。', { modelId }, 'tc.runtime.status'),
     tool('interface', '查询、校验或设置当前型号接口。仿真配置只允许 loopback；真实发令和真实接口修改默认关闭且需要独立人工确认，Agent 布尔参数不能开启。', { modelId, operation: { type: 'string', enum: ['list', 'describe', 'check', 'update'], required: true, description: '接口操作。' }, targetType: { type: 'string', enum: ['standard', 'dynamics'] }, configuration: { type: 'object', additionalProperties: true, description: 'update 的接口设置：host/port/mode/enabled/wrapStandard/maxDatagramBytes。' } }, args => { if (!['list', 'describe', 'check', 'update'].includes(String(args.operation))) throw new RuntimeFailure('INVALID_ARGUMENT', '接口 operation 无效。'); return 'tc.interface.' + args.operation; }),
     tool('send_prepare', '生成或读取实际报文并创建待审核发送请求，不发送。必须指定稳定 requestId，以及 command+protocol、BIN resourceId 或 artifactId 中的一种。', { modelId, requestId: string('本次具体发送的稳定请求 ID，重复 ID 不会重新发送。', true), protocolResourceId: string('命令发送的协议 resourceId。'), commandId: string('命令 ID。'), parameters, resourceId: string('BIN resourceId。'), artifactId: string('当前型号的原生产物 ID。'), expectedVersion: string('BIN 期望实际内容版本。'), expectedPayloadHash: string('先前编码预览的 payloadHash。'), targetType: string('命令的可选发送目标；BIN 应通过正式 metadata API 设置。'), runId: string('可选未来测试运行关联，仅作事件元数据。'), stepId: string('可选未来步骤关联，不引入序列执行。') }, 'tc.send.prepare'),
-    tool('send_confirm', '受控确认入口。普通 Agent 不持有 Runtime 人工授权密钥，不能用 approved=true 绕过；需要用户在遥控工作台审核明确请求后才可物理发送。', { modelId, requestId: string('待审核请求 ID。', true), decision: { type: 'string', enum: ['approve', 'deny'], required: true, description: '确认意图；不等于授权证明。' }, bindingMessage: string('Native 请求返回的不可变绑定。', true) }, 'tc.send.confirm'),
     tool('command_abort', '取消当前型号尚未发出的发送请求；不能撤回已写入 UDP 的数据报。', { modelId, requestId: string('发送请求 ID。', true) }, 'tc.command.abort'),
+    tool('command_prepare_by_name', '按当前型号中明确协议的完整指令名称检索并调用 Native 编码预览；重名须提供 commandId 消歧。返回分页字段，不创建发送请求、不发送。', { modelId, protocolResourceId, commandName: string('完整指令名称。', true), commandId: string('重名时必须从候选中选择的稳定 ID。'), parameters, targetType: string('可选 standard/dynamics。') }, 'agent.command.prepareByName'),
+    tool('memory_generate', '使用明确固件版本及唯一符号生成真实、有序的物理 BIN 产物并登记。返回 physicalIndex、resourceId、sent:false；不会发送任何一条。', { modelId, protocolResourceId, commandId: string('内存指令 ID；多候选时必填。'), firmwareResourceId: string('已登记固件 resourceId。', true), firmwareVersion: string('symbol_search 返回的固件指纹。', true), operation: { type: 'string', enum: ['write', 'dump'], required: true }, operations: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: { symbolId: integer('当前版本符号 ID。'), qualifiedName: string('唯一限定名。'), value: { type: 'json' }, values: { type: 'array', items: { type: 'json' } }, elementCount: integer('批量修改元素数量。'), length: { type: 'json', description: '可选下卸字节长度，由 Native 校验范围；省略使用符号长度。' } } } }, targetType: string('可选 standard/dynamics。') }, 'agent.memory.generate'),
+    tool('protocol_edit_propose', '对指定整个 JSON 库生成持久化编辑草稿及逐字段 diff，调用 Native 验证完整候选库。绝不写原文件。每项 changes 可为完整 definition、新增、remove 或 commandPatch/fieldEdits。分类通过 categories 和 commandPatch.category 明确修改。', { modelId, protocolResourceId, expectedVersion: string('已读取的协议版本。', true), changes: { type: 'array', required: true, items: { type: 'object', additionalProperties: true } }, categories: { type: 'array', items: { type: 'string' } } }, 'agent.protocol.propose'),
+    tool('protocol_edit_apply', '申请操作者对已保存 draftId 的一次明确审批，然后以 expectedVersion 原子应用。布尔 approved 无效，审批拒绝/缺失或版本冲突保留草稿并停止。仅 JSON 库，不自动转换 XML。', { modelId, draftId: string('protocol_edit_propose 返回的草稿 ID。', true), expectedVersion: string('草稿的固定版本。', true) }, 'agent.protocol.apply'),
+    tool('send_status', '只读查询当前型号指定 requestId 的 Native 持久状态及审核对象。本机 UDP 写入成功仍表示设备执行结果未知；完整历史字节可通过 event_describe 读取。', { modelId, requestId: string('已创建的 requestId。', true) }, 'tc.command.status'),
+    tool('event_describe', '按当前型号读取单个公共事件的完整历史详情和实际发令 HEX；读取发送时保存的快照，不重读可能已变化的 BIN。', { modelId, eventId: string('event_query 返回的 eventId。', true) }, 'event.describe'),
   ];
 }

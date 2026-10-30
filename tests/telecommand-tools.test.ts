@@ -11,7 +11,7 @@ import { EventsService } from '../packages/vtsuite-events/src/index.js';
 import { TelecommandService } from '../packages/vtsuite-telecommand/src/service.js';
 import { createTelecommandTools } from '../packages/vtsuite-telecommand/src/tools.js';
 
-async function setup() {
+export async function setup() {
   const f = await tcFixture(), signal = new AbortController().signal;
   const library = createServices({ catalogPath: path.join(f.root, 'tool-library/catalog.json') });
   const model = await library.catalog.create({ name: '工具型号甲' }, signal), other = await library.catalog.create({ name: '工具型号乙' }, signal);
@@ -23,10 +23,10 @@ async function setup() {
   const run = (name: string, args: Record<string, unknown> = {}, actor = 'session-tool-a', executionSignal = signal) => tools.find(t => t.name === 'vtsuite_tc_' + name)!.execute(args, { signal: executionSignal, agent: { id: actor } } as never) as Promise<Record<string, any>>;
   return { ...f, library, model, other, source, foreign, service, tools, run, signal, protocol: resourceId(source.id, ''), async dispose() { await service.dispose(); await f.dispose(); } };
 }
-test('20 formal tool definitions call real Native TC, register artifacts in the original Catalog and preserve all 11 library tools', async () => {
+test('25 default tools call real Native TC, register artifacts in the original Catalog and preserve all 11 library tools', async () => {
   const f = await setup();
   try {
-    assert.equal(f.tools.length, 20); const libraryTools = createTools(f.library); assert.equal(libraryTools.length, 11); assert.equal(new Set([...libraryTools, ...f.tools].map(t => t.name)).size, 31);
+    assert.equal(f.tools.length, 25); assert.ok(!f.tools.some(tool => tool.name === 'vtsuite_tc_send_confirm')); const libraryTools = createTools(f.library); assert.equal(libraryTools.length, 11); assert.equal(new Set([...libraryTools, ...f.tools].map(t => t.name)).size, 36);
     const q = { protocolResourceId: f.protocol, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 2 } };
     assert.equal((await f.run('runtime_status')).status, 'OK');
     assert.ok((await f.run('protocol_list')).protocols.length);
@@ -61,8 +61,11 @@ test('Agent context cannot override model/source/operator; prepare/confirm/abort
     assert.equal((await f.run('protocol_describe', { protocolResourceId: resourceId(f.foreign.id, '') })).status, 'MODEL_SCOPE_DENIED');
     const q = { protocolResourceId: f.protocol, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 2 } };
     await f.service.forModel('tc.interface.update', { modelId: f.model.id, configuration: { host: '127.0.0.1', port: receiver.address().port, mode: 'simulation' } }, f.signal);
+    const configuration = await f.service.forModel('tc.interface.describe', { modelId: f.model.id }, f.signal);
+    assert.equal((await f.run('interface', { operation: 'update', configuration: { mode: 'real', host: '127.0.0.1', port: receiver.address().port }, approved: true, operatorProof: 'forged' })).status, 'HUMAN_APPROVAL_REQUIRED');
+    assert.deepEqual((await f.service.forModel('tc.interface.describe', { modelId: f.model.id }, f.signal)).configuration, configuration.configuration);
     const requestId = randomUUID(), prepared = await f.run('send_prepare', { ...q, requestId, runId: 'future-run-reference', stepId: 'future-step-reference', scope: { modelId: f.other.id, actor: { kind: 'ui' } } }); assert.equal(prepared.status, 'PENDING_AUTH'); assert.equal(prepared.request.modelId, f.model.id);
-    assert.equal((await f.run('send_confirm', { requestId, bindingMessage: prepared.request.bindingMessage, decision: 'approve', approved: true, operatorProof: 'forged' })).status, 'HUMAN_APPROVAL_REQUIRED');
+    await assert.rejects(f.service.forAgent('tc.send.confirm', { requestId, bindingMessage: prepared.request.bindingMessage, decision: 'approve', approved: true, operatorProof: 'forged' }, 'session-tool-a', f.signal), { code: 'OPERATOR_ONLY' });
     const denied = await f.service.confirmForOperator({ modelId: f.model.id, requestId, bindingMessage: prepared.request.bindingMessage, decision: 'deny' }, f.signal); assert.equal(denied.status, 'AUTH_REJECTED');
     const cancelId = randomUUID(); await f.run('send_prepare', { ...q, requestId: cancelId }); assert.equal((await f.run('command_abort', { requestId: cancelId })).request.state, 'CANCELLED');
     const aborted = new AbortController(); aborted.abort(); assert.equal((await f.run('command_preview', q, 'session-tool-a', aborted.signal)).status, 'REQUEST_CANCELLED');

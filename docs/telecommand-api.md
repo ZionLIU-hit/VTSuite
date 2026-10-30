@@ -10,7 +10,7 @@
 | 协议 | tc.protocol.template / command.create / command.clone / command.remove / list / describe / open / close / validate / import / export / create / update |
 | 分类 | tc.protocol.category.list / rename / remove（移至未分类，保留指令） |
 | 指令 | tc.command.list / search / describe / preview / previewBatch / generate / decode / send / status / abort |
-| 最近输入 | tc.command.values.get / update / clear |
+| 最近输入（GUI） | tc.command.inputs.get / put / clear；已有 tc.command.values.get / update / clear 保留 |
 | BIN 工作集 | tc.bin.workset.openFile / openDirectory / list / refresh / remove / clear |
 | BIN 资源 | tc.bin.list / import / describe / metadata.get / metadata.update / read / verify / decode / export / send |
 | 固件/符号 | tc.firmware.select / describe / status、tc.symbol.search |
@@ -195,3 +195,7 @@ Native 的 `event.export.options {modelId}` 返回当前 scope 中有效的“�
 ```
 
 `sourceId + relativePath` 在写入前会重新按当前型号 scope 解析；撤销登记、跨型号路径、相对目录越界、非法文件名和同名目标都会明确失败。Native 通过 QSaveFile 分页写入完整筛选结果和延迟加载的历史实际报文字节。失败没有任何回退位置；`events.sqlite` / Runtime state 目录没有因导出位置修复而迁移。
+
+## Agent API 增补核对
+
+本轮以 625fbea 为固定核对点、继承 ecdaabe 后续修复。新增六个工具的 API 组合、操作者审批及权限见 [专项报告](tc-agent-api-validation.md)，全部 Native API/Tools 逐项映射见 [清单](tc-api-tool-audit.md)。普通 Agent 不再注册 send_confirm；发送仍需既有 Runtime 操作者通道。GUI inputs 的 get/put/clear 复用上文 values 存储与 bindings，不引入第二套最近输入存储。

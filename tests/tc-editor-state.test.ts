@@ -45,7 +45,7 @@ test('discard restores the saved definition and compatible recent values without
   const f = controllerFixture(async (operation, args) => {
     if (operation !== 'api') return { status: 'OK' };
     calls.push(String(args.method));
-    if (args.method === 'tc.command.values.get') return { status: 'OK', values: { Value: 'saved-before' }, bindings: { Value: { input_type: 'uint08', data_type: 'uint08', input_mode: 'parameter' } } };
+    if (args.method === 'tc.command.inputs.get') return { status: 'OK', values: { Value: 'saved-before' }, bindings: { Value: { input_type: 'uint08', data_type: 'uint08', input_mode: 'parameter' } } };
     return { status: 'OK', commands: [], total: 0 };
   });
   try {
@@ -57,7 +57,7 @@ test('discard restores the saved definition and compatible recent values without
     assert.equal(state.definition?.parameters?.[0]?.input_type, 'uint08');
     assert.deepEqual(state.values, { Value: 'saved-before' });
     assert.equal(state.definition?.parameters?.[0]?.definition_default, '55', 'discard preserves existing per-protocol defaults without copying them into instance inputs');
-    assert.equal(calls.includes('tc.command.values.update'), false);
+    assert.equal(calls.includes('tc.command.inputs.put'), false);
   } finally { await f.instance.dispose(); f.restore(); }
 });
 
@@ -108,7 +108,7 @@ test('reopening the same protocol resource preserves its explorer and scroll sta
     if (operation !== 'api') return { status: 'OK' };
     if (args.method === 'tc.protocol.open') return { status: 'OK', resourceId: args.protocolResourceId, version: `${args.protocolResourceId}-v1`, categories: ['Root', 'Root/Sub'], commandCount: 2, file: { name: `${args.protocolResourceId}.json` } };
     if (args.method === 'tc.protocol.snapshot') return { status: 'OK', resourceId: args.protocolResourceId, version: `${args.protocolResourceId}-v1`, categories: ['Root', 'Root/Sub'], commands, nextOffset: null };
-    if (args.method === 'tc.command.values.get') return { status: 'OK', values: {}, bindings: {} };
+    if (args.method === 'tc.command.inputs.get') return { status: 'OK', values: {}, bindings: {} };
     return { status: 'OK' };
   });
   try {
