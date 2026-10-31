@@ -4,6 +4,8 @@ import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runti
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 import type { EventsService } from '../../vtsuite-events/src/index.js';
 import { AgentWorkflows, type ProtocolProposal } from './agent-workflows.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { ModelCommunicationSettingsService, type ModelCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 const api = new Set([
   'protocol.patch.begin', 'protocol.patch.append', 'protocol.patch.cancel',
   'protocol.list', 'protocol.describe', 'protocol.open', 'protocol.close', 'protocol.validate', 'protocol.import', 'protocol.export', 'protocol.create', 'protocol.update', 'protocol.snapshot', 'protocol.destination', 'protocol.saveAs', 'protocol.template', 'protocol.command.create', 'protocol.command.remove', 'protocol.command.clone', 'protocol.category.list', 'protocol.category.rename', 'protocol.category.remove',
@@ -18,11 +20,37 @@ const api = new Set([
 export class TelecommandService {
   readonly agentWorkflows = new AgentWorkflows(this);
   readonly access: LibraryScopeResolver;
+  readonly communications: ModelCommunicationSettingsService;
+  private readonly communicationScope = new AsyncLocalStorage<NativeModelScope>();
   private release?: () => Promise<void>;
   private startup?: Promise<void>;
   private disposed = false;
   startupError?: { code: string; message: string };
-  constructor(readonly runtime: RuntimeManager, readonly library: ReturnType<typeof createServices>, readonly events: EventsService) { this.access = new LibraryScopeResolver(library); }
+  constructor(readonly runtime: RuntimeManager, readonly library: ReturnType<typeof createServices>, readonly events: EventsService) {
+    this.access = new LibraryScopeResolver(library);
+    this.communications = new ModelCommunicationSettingsService(library.catalog, modelId => ({
+      invoke: (method, args, signal) => this.rawCommunicationCall(modelId, method, args, signal, false),
+      confirm: (method, args, signal) => this.rawCommunicationCall(modelId, method, args, signal, true),
+    }));
+  }
+  private configurations(settings: ModelCommunicationSettings) {
+    return { standard: { ...settings.standard, revision: settings.revision }, dynamics: { ...settings.dynamics, revision: settings.revision } };
+  }
+  private async rawCommunicationCall(modelId: string, method: string, args: Record<string, unknown>, signal: AbortSignal, confirm: boolean) {
+    const current = this.communicationScope.getStore();
+    const scope = current?.modelId === modelId ? { ...current } : await this.access.forModel(modelId, signal);
+    const snapshot = await this.communications.snapshot(modelId, signal);
+    if (snapshot) scope.interfaceConfigurations = this.configurations(snapshot);
+    else delete scope.interfaceConfigurations;
+    const input = this.access.nativeArguments(scope, { ...args, externalStorage: true });
+    await this.startup;
+    return confirm ? this.runtime.confirmOperatorAction('tc.interface.update', input, signal) : this.runtime.call(method, input, signal);
+  }
+  private async configuredScope(scope: NativeModelScope, signal: AbortSignal, needsRoot = false) {
+    const state = await this.communicationScope.run(scope, () => this.communications.get(scope.modelId, signal));
+    if (needsRoot && state.persisted !== true) throw new RuntimeFailure('ROOT_REQUIRED', '请先设置型号主目录并保存通信接口配置，再准备或确认发送。');
+    return { ...scope, interfaceConfigurations: state.settings ? this.configurations(state.settings) : undefined };
+  }
   initialize() {
     if (this.startup) return this.startup;
     this.startup = this.runtime.acquire('vtsuite-telecommand-host', ['tc']).then(async release => { if (this.disposed) await release(); else this.release = release; }).catch(error => { this.startupError = { code: error.code ?? 'RUNTIME_UNAVAILABLE', message: error.message ?? String(error) }; });
@@ -43,11 +71,24 @@ export class TelecommandService {
     if (!this.release) { this.startup = undefined; this.startupError = undefined; await this.initialize(); }
     return this.status();
   }
-  async request(method: string, args: Record<string, unknown>, scope: NativeModelScope, signal: AbortSignal) {
+  async request(method: string, args: Record<string, unknown>, scope: NativeModelScope, signal: AbortSignal): Promise<Record<string, unknown>> {
     signal.throwIfAborted();
     if (!api.has(method)) throw new RuntimeFailure('METHOD_NOT_FOUND', '未开放此遥控 API。');
     await this.startup;
     if (this.runtime.status().state !== 'READY') throw new RuntimeFailure(this.startupError?.code ?? 'RUNTIME_UNAVAILABLE', '遥控服务不可用：' + (this.startupError?.message ?? this.runtime.status().error ?? '请检查或受控重启 Runtime。'));
+    if (method.startsWith('tc.interface.')) return this.communicationScope.run(scope, async () => {
+      const state = await this.communications.get(scope.modelId, signal), settings = state.settings!;
+      const target = args.targetType === 'dynamics' ? 'dynamics' : 'standard';
+      if (args.targetType !== undefined && args.targetType !== 'standard' && args.targetType !== 'dynamics') throw new RuntimeFailure('INVALID_TARGET_TYPE', '目标必须为 standard/dynamics。');
+      const endpoint = { ...settings[target], revision: settings.revision };
+      if (method === 'tc.interface.list') return { status: 'OK', interfaces: ['standard', 'dynamics'].map(key => ({ targetType: key, configuration: { ...settings[key as 'standard' | 'dynamics'], revision: settings.revision } })), realSendingAllowed: state.realSendingAllowed, persisted: state.persisted, revision: settings.revision };
+      if (method === 'tc.interface.describe') return { status: 'OK', targetType: target, configuration: endpoint, realSendingAllowed: state.realSendingAllowed, deviceConnectionVerified: false, persisted: state.persisted };
+      if (method === 'tc.interface.check') return this.communications.check(scope.modelId, target, args.configuration ?? endpoint, signal);
+      if (method === 'tc.interface.review') return this.communications.review(scope.modelId, target, args.configuration, String(args.expectedRevision ?? settings.revision), signal);
+      return this.communications.update(scope.modelId, target, args.configuration, String(args.expectedRevision ?? settings.revision), undefined, signal);
+    });
+    const createsSend = ['tc.send.prepare', 'tc.command.send', 'tc.bin.send', 'tc.artifact.send'].includes(method);
+    if (createsSend || /^tc\.(command|memory)\..*(preview|generate)/.test(method)) scope = await this.configuredScope(scope, signal, createsSend);
     const input = this.access.nativeArguments(scope, args);
     const timeout = method === 'tc.firmware.select' || method.startsWith('tc.memory.') || method === 'tc.symbol.search' ? 120000 : 30000;
     const result = await this.runtime.call(method, input, signal, timeout);
@@ -66,7 +107,7 @@ export class TelecommandService {
     }
     return result;
   }
-  async forModel(method: string, args: Record<string, unknown>, signal: AbortSignal) { return this.request(method, args, await this.access.forModel(args.modelId, signal), signal); }
+  async forModel(method: string, args: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> { return this.request(method, args, await this.access.forModel(args.modelId, signal), signal); }
   async forAgent(method: string, args: Record<string, unknown>, agentId: string | undefined, signal: AbortSignal): Promise<Record<string, unknown>> {
     const scope = await this.access.forAgent(agentId, args.modelId, signal);
     if (method === 'tc.runtime.status') return { ...await this.status(), modelId: scope.modelId };
@@ -89,12 +130,15 @@ export class TelecommandService {
     return this.agentWorkflows.apply(args, scope, signal, approve);
   }
   async confirmForOperator(args: Record<string, unknown>, signal: AbortSignal) {
-    const scope = await this.access.forModel(args.modelId, signal);
+    const scope = await this.configuredScope(await this.access.forModel(args.modelId, signal), signal, true);
     return this.runtime.confirmOperatorAction('tc.send.confirm', this.access.nativeArguments(scope, args), signal);
   }
   async updateInterfaceForOperator(args: Record<string, unknown>, signal: AbortSignal) {
     const scope = await this.access.forModel(args.modelId, signal);
-    return this.runtime.confirmOperatorAction('tc.interface.update', this.access.nativeArguments(scope, args), signal);
+    return this.communicationScope.run(scope, async () => {
+      const state = await this.communications.get(scope.modelId, signal);
+      return this.communications.update(scope.modelId, args.targetType === 'dynamics' ? 'dynamics' : 'standard', args.configuration, String(args.expectedRevision ?? state.settings?.revision ?? ''), args.bindingMessage, signal);
+    });
   }
   async registerResource(args: Record<string, unknown>, signal: AbortSignal) {
     const scope = await this.access.forModel(args.modelId, signal);

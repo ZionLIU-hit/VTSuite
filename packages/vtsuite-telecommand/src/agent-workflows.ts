@@ -65,7 +65,7 @@ export class AgentWorkflows {
       requireValue(Number.isSafeInteger(row.symbolId) || (typeof row.qualifiedName === 'string' && row.qualifiedName), 'SYMBOL_REQUIRED', '每个操作必须指定 symbolId 或精确 qualifiedName。');
       requireValue(args.operation !== 'write' || row.value !== undefined || Array.isArray(row.values), 'VALUE_REQUIRED', '内存修改必须明确填写 value 或 values。');
     }
-    const result = await this.call(scope, signal)(`tc.memory.${args.operation}.generate`, { protocolResourceId: args.protocolResourceId, commandId: args.commandId, firmwareResourceId: args.firmwareResourceId, firmwareVersion: args.firmwareVersion, operations, ...(args.targetType ? { targetType: args.targetType } : {}) });
+    const result = await this.call(scope, signal)(`tc.memory.${args.operation}.generate`, { protocolResourceId: args.protocolResourceId, commandId: args.commandId, firmwareResourceId: args.firmwareResourceId, firmwareVersion: args.firmwareVersion, operations, ...(args.headerParameters ? { headerParameters: args.headerParameters } : {}), ...(args.targetType ? { targetType: args.targetType } : {}) });
     return { ...result, modelId: scope.modelId, firmwareResourceId: args.firmwareResourceId, firmwareVersion: args.firmwareVersion, artifacts: result.artifacts.map((artifact: Json, physicalIndex: number) => ({ ...artifact, physicalIndex })), sent: false };
   }
 

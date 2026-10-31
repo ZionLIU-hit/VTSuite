@@ -1,6 +1,6 @@
 {
   "name": "@vtsuite/events",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "VTSuite 公共事件：型号隔离、游标订阅、历史查询和导出",
   "type": "module",
   "main": "dist/index.js",

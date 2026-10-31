@@ -26,8 +26,23 @@ export function RegisteredResourcePicker({ controller, library, pickDirectory }:
     } catch (error) { controller.patch({ error: String(error) }); }
   };
   const apply = async (existing?: string) => {
+    if (firmware) {
+      try {
+        let resourceId = existing;
+        if (!resourceId) {
+          const resolution = await controller.request('resolve_path', { path: modal.path }, state.modelId);
+          if (resolution.status === 'REGISTRATION_REQUIRED') throw new Error('RESOURCE_NOT_REGISTERED：该资源尚未登记，请先在型号库登记或导入。');
+          resourceId = resolution.resourceId;
+        }
+        if (!resourceId) throw new Error('RESOURCE_NOT_FOUND：请选择当前型号已登记的资源。');
+        const registered = library.getSnapshot().sources.some(source => source.modelId === state.modelId && source.type === 'file' && fileResourceId(source.id) === resourceId && /\.(elf|out|axf)$/i.test(source.absolutePath));
+        if (!registered) throw new Error('FIRMWARE_NOT_REGISTERED：请先在型号库登记该固件文件。');
+        await controller.selectFirmware(resourceId, false, modal.returnModal ?? null, state.modelId);
+      } catch (error) { controller.patch({ error: String(error) }); }
+      return;
+    }
     let protocol: string | undefined;
-    await controller.work(firmware ? '选择固件' : '打开资源', async modelId => {
+    await controller.work('打开资源', async modelId => {
       let resourceId = existing;
       if (!resourceId) {
         const resolution = await controller.request('resolve_path', { path: modal.path }, modelId);
@@ -36,13 +51,6 @@ export function RegisteredResourcePicker({ controller, library, pickDirectory }:
       }
       if (!resourceId) throw new Error('RESOURCE_NOT_FOUND：请选择当前型号已登记的资源。');
       if (modal.resourceType === 'protocol') { protocol = resourceId; controller.patch({ modal: null }, modelId); return; }
-      if (firmware) {
-        const registered = library.getSnapshot().sources.some(source => source.modelId === modelId && source.type === 'file' && fileResourceId(source.id) === resourceId && /\.(elf|out|axf)$/i.test(source.absolutePath));
-        if (!registered) throw new Error('FIRMWARE_NOT_REGISTERED：请先在型号库登记该固件文件。');
-        const result = await controller.api('tc.firmware.select', { firmwareResourceId: resourceId }, modelId);
-        controller.patch({ firmwareId: resourceId, firmwareInfo: result, modal: modal.returnModal ?? null }, modelId);
-        return;
-      }
       await controller.api(directory ? 'tc.bin.workset.openDirectory' : 'tc.bin.workset.openFile', { resourceId }, modelId);
       if (!directory) {
         const info = await controller.api('tc.bin.describe', { resourceId }, modelId);

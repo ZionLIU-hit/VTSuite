@@ -5,6 +5,7 @@ export interface NativeModelScope {
   modelId: string; rootPath?: string; workspaceId?: string;
   sources: { id: string; modelId: string; absolutePath: string; type: 'file' | 'directory'; displayName: string; category: string }[];
   actor: { kind: 'ui' | 'agent' | 'api'; sessionId?: string };
+  interfaceConfigurations?: Record<string, unknown>;
 }
 /** Reads the existing Catalog/Project services. No database or session map. */
 export class LibraryScopeResolver {

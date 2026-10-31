@@ -34,6 +34,7 @@ struct DwarfUnit {
     QString sourceFile;
     QString producer;
     quint64 language{0};
+    quint8 addressSize{0};
     bool defaultColumnMajor{false};
 };
 

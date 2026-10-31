@@ -41,11 +41,18 @@ vtc::PreviewResult TcService::preview(TcModel& m, const ResourceScope& scope, co
   const auto* command = m.catalog.findLogical(p.value("commandId").toString()); require(command != nullptr, "COMMAND_NOT_FOUND", "当前协议中未找到此指令。");
   auto selected = *command;
   if (p.contains("targetType")) { const auto target = p.value("targetType").toString(); require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "目标必须是 standard 或 dynamics。"); selected.targetType = target; }
-  const auto supplied = p.value("parameters").toObject();
+  auto supplied = p.value("parameters").toObject();
   for (auto& field : selected.fields) {
     if (field.inputMode == QStringLiteral("fixed")) continue;
     const auto inputType = vtc::resolvedInputDataType(field);
     if (inputType == QStringLiteral("自动长度") || inputType == QStringLiteral("校验和")) continue;
+    const bool ccsdsHeaderParameter = field.packetRole == QLatin1String(vtc::CcsdsPusPacketRole::ServiceType)
+      || field.packetRole == QLatin1String(vtc::CcsdsPusPacketRole::ServiceSubtype)
+      || field.packetRole == QLatin1String(vtc::CcsdsPusPacketRole::DestinationAddress);
+    if (!supplied.contains(field.name) && ccsdsHeaderParameter && field.packetInitialValueConfigured) {
+      const auto initial = vtc::resolvedInputValue(field);
+      if (!initial.isUndefined() && !initial.isNull()) supplied[field.name] = initial;
+    }
     const auto value = supplied.value(field.name);
     const bool emptyText = value.isString() && value.toString().trimmed().isEmpty();
     if (!supplied.contains(field.name) || value.isUndefined() || value.isNull() || emptyText) {
@@ -72,7 +79,10 @@ QJsonObject TcService::previewJson(const vtc::PreviewResult& r, const ProtocolDo
   QJsonArray checksums; for (const auto& c : r.fieldChecksums) checksums.append(QJsonObject{{"fieldIndex", c.fieldIndex}, {"algorithm", c.algorithm}, {"value", double(c.value)}, {"valid", true}});
   return {{"status", "OK"}, {"commandId", r.commandId}, {"protocolResourceId", doc.resourceId}, {"protocolVersion", doc.version}, {"targetType", r.targetType}, {"target", r.target},
     {"transport", interfaceConfiguration(doc.modelId, r.targetType)}, {"payloadSemantics", "command_payload"}, {"hex", vtc::CommandEncoder::hex(r.encoded.mid(offset, length))}, {"byteOffset", offset}, {"bytesReturned", qMin(length, int(r.encoded.size()) - offset)}, {"totalBytes", r.encoded.size()},
-    {"payloadHash", QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex())}, {"checksumKnown", r.checksumKnown}, {"checksumValid", r.checksumValid}, {"fieldChecksums", checksums}, {"fieldMap", segments}, {"nextOffset", offset + length < r.encoded.size() ? QJsonValue(offset + length) : QJsonValue(QJsonValue::Null)}};
+    {"payloadHash", QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex())}, {"checksumKnown", r.checksumKnown}, {"checksumValid", r.checksumValid},
+    {"sendabilityKnown", r.sendabilityKnown}, {"sendable", r.sendable},
+    {"sendabilityMessage", r.sendabilityMessage},
+    {"fieldChecksums", checksums}, {"fieldMap", segments}, {"nextOffset", offset + length < r.encoded.size() ? QJsonValue(offset + length) : QJsonValue(QJsonValue::Null)}};
 }
 QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryCommand>& generated, const ProtocolDocument& doc, const ResourceScope& scope, const QString& sourceType, const QString& targetType) {
   activate(m, doc); QList<vtc::ArtifactService::BinaryInput> inputs;
@@ -87,6 +97,8 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
     if (!targetType.isEmpty()) { require(targetType == "standard" || targetType == "dynamics", "INVALID_TARGET_TYPE", "发送目标无效。"); auto selected = *c; selected.targetType = targetType; m.catalog.upsert(selected); c = m.catalog.findLogical(g.commandId); }
     if (sourceType != QStringLiteral("command")) encoded = vtc::CommandEncoder().preview(*c, g.parameters, {});
     const auto& r = encoded; require(r.ok, r.errorCode, r.errorMessage);
+    require(!r.sendabilityKnown || r.sendable, "COMMAND_NOT_SENDABLE",
+        r.sendabilityMessage.isEmpty() ? QStringLiteral("Native 校验未证明此包可发送。") : r.sendabilityMessage);
     vtc::ArtifactService::BinaryInput input; input.bytes = r.encoded; input.sourceType = sourceType; input.sourceCommandId = c->commandId; input.name = c->name; input.category = c->category; input.checksumKnown = r.checksumKnown; input.checksumValid = r.checksumValid; input.sourceProtocolVersion = doc.version; input.physicalIndex = inputs.size(); input.createdBy = scope.actor.value("kind").toString("api");
     input.verifiedContentSha256 = QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex());
     input.outputPath = QDir(m.catalog.binaryContext().binRoot()).filePath("artifact_" + input.verifiedContentSha256.left(24) + "_" + c->targetType + ".bin");

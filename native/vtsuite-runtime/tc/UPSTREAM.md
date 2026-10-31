@@ -23,3 +23,5 @@ CommandSetService::prepareImport 接受由 Runtime 完成型号范围检查的�
 Runtime 对显式设置为“未确认”的来源，在复制导入计划和结果中保留该内容语义；未配置时沿用 VTC 原有默认规则。旧 VTC 内部 manual-bin 默认值与编码、解析及 UDP 封装算法不变。
 
 解析结果业务参数展示复用同一来源提交的 `app/CommandParameterPresentation.h`，逐参数沿用 `formatCommandParameterRows()` 的值、查表和单位格式，以及 `formatCommandParameterClipboard()` 的复制格式。该 QtCore-only 头文件原样放入 `tc/presentation/`；Runtime 只在 `TcCommands::withProtocolRemarks` 生成展示字段，不修改解析结果、匹配状态或编解码算法。
+
+0.5.0 增量参考：`6e048dd6351e7c01ceadb95cf267a727801713e2`（`codex/integration/vt-vtm-vtc-fixes-20261029`）。按固定源码迁入 tw2/zlq 的角色字段、bit-field 布局、CCSDS/PUS 编解码、源包总长减7的长度、校验配置与可发送状态、ELF32 BE/SPARC 与 DW_OP_addr 目标端序。VTSuite 保留自己的模型资源边界、CommandValueStore、Native 最终发送门禁、IPC、事件与配置存储；不迁入旧序列、旧 send 调用、配置目录、服务或可执行文件，没有自动同步或跨仓库运行依赖。SPARC 当前通过合成 DWARF2 ELF fixture 与原生大端标量写入测试，不代表真实 BM3883 工程固件验收。

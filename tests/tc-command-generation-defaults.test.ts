@@ -17,7 +17,7 @@ test('ordinary generation, artifact bytes and send prepare all use the validated
     const generated = await fixture.call('tc.command.generate', input), artifact = (generated.artifacts as any[])[0];
     const artifactBytes = await fixture.call('tc.artifact.read', { artifactId: artifact.artifact_id });
     assert.equal(String(artifactBytes.hex).replaceAll(' ', ''), String(preview.hex).replaceAll(' ', ''));
-    const interfaces = await fixture.call('tc.interface.update', { targetType: 'standard', configuration: { host: '127.0.0.1', port: 54322, mode: 'simulation', enabled: true, wrapStandard: false, maxDatagramBytes: 65507 } });
+    const interfaces = await fixture.call('tc.interface.update', { targetType: 'standard', configuration: { host: '127.0.0.1', port: 54322, mode: 'simulation', enabled: true, wrapStandard: false } });
     assert.equal(interfaces.status, 'OK');
     const prepared = await fixture.call('tc.send.prepare', { ...input, requestId: randomUUID() });
     const request = prepared.request as Record<string, any>;

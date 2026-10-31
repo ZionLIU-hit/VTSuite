@@ -30,7 +30,7 @@
 .vtc-service-error,.vtc-error,.vtc-notice,.vtc-inline-warning,.vtc-busy{padding:8px 14px;margin:0 20px;font-size:12px;line-height:1.5;flex:none;overflow-wrap:anywhere}
 .vtc-error,.vtc-service-error{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 7%,var(--tc-bg));border-bottom:1px solid var(--tc-border);display:flex;align-items:center;gap:9px}
 .vtc-error>span,.vtc-service-error>span{flex:1}.vtc-service-error{flex-wrap:wrap}.vtc-error button,.vtc-notice button{border:0;min-height:22px;padding:0 5px;background:transparent}
-.vtc-notice{display:flex;justify-content:space-between;color:var(--tc-muted);border-bottom:1px solid var(--tc-border)}
+.vtc-notice{position:fixed;top:56px;left:50%;z-index:1205;display:flex;align-items:center;justify-content:space-between;gap:14px;width:min(560px,calc(100vw - 32px));transform:translateX(-50%);padding:8px 12px;margin:0;color:var(--tc-text);background:var(--tc-layer2);border:1px solid var(--tc-border);border-radius:6px;box-shadow:var(--dsw-elevation-prominent);pointer-events:auto}
 .vtc-inline-warning{color:var(--tc-warn);background:var(--dsw-alias-state-warn-tertiary)}
 .vtc-busy{color:var(--tc-accent);background:var(--tc-layer);padding-top:5px;padding-bottom:5px}
 .vtc-central-empty{display:flex;flex:1;align-items:center;justify-content:center;flex-direction:column;text-align:center;gap:14px;padding:30px;min-height:0;color:var(--tc-muted)}

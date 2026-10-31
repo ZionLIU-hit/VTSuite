@@ -6,6 +6,18 @@ export type MemoryOperationDraft = {
 };
 export type AddressOperationDraft = { address: string; dataType?: string; byteOrder?: string; value?: string; length?: string };
 
+const packetRoleDisplayNames: Record<string, string> = {
+  packet_version: '包版本', packet_type: '包类型', secondary_header_flag: '副导头标志', primary_apid: '主APID',
+  sequence_flags: '序列标志', sequence_count: '序列计数', packet_data_length: '包数据长度', pus_version: 'PUS版本',
+  pus_flags: 'PUS标志', service_type: '业务类型', service_subtype: '业务子类型', packet_counter: '包计数器',
+  spare: '空闲字段', secondary_apid: '第二APID', source_address: '源地址', destination_address: '目的地址', packet_checksum: '包校验和',
+};
+/** A name column is always the protocol field identity; only Native packet roles receive localized labels. */
+export function packetRoleLabel(field: Record<string, any>): string {
+  const role = typeof field.packet_role === 'string' ? field.packet_role : '';
+  return role ? packetRoleDisplayNames[role] ?? String(field.name ?? '') : String(field.name ?? '');
+}
+
 export function artifactIdForSend(artifact: Record<string, any>): string {
   // Host may replace resourceId with its catalog source reference. Native artifact_id remains the send API identity.
   return String(artifact.artifact_id ?? artifact.artifactId ?? artifact.resource_id ?? artifact.resourceId ?? '');
@@ -22,6 +34,38 @@ export function hasUniqueDecodedMatch(decoded: unknown): boolean {
   if (!decoded || typeof decoded !== 'object') return false;
   const value = decoded as { status?: unknown; matches?: unknown[] };
   return value.status === 'UNIQUE_MATCH' && Array.isArray(value.matches) && value.matches.length === 1;
+}
+
+/** Mirrors the Native final generate/send rule without claiming preview proves device execution. */
+export function nativePreviewSendability(packetFormat: unknown, preview: unknown) {
+  if (!preview || typeof preview !== 'object') return { blocked: false, message: '' };
+  const result = preview as { sendabilityKnown?: unknown; sendable?: unknown; sendabilityMessage?: unknown };
+  const format = String(packetFormat ?? 'tw2').toLowerCase();
+  // TW2 has no separate Native sendability oracle; its Runtime gate allows an
+  // unknown verdict. zlq requires the CCSDS/PUS length and checksum to be proven.
+  const blocked = format === 'tw2'
+    ? result.sendabilityKnown === true && result.sendable === false
+    : result.sendabilityKnown !== true || result.sendable !== true;
+  return { blocked, message: blocked ? String(result.sendabilityMessage ?? 'Native Core 尚未确认此报文可发送。') : '' };
+}
+
+const configurablePacketInitialRoles = new Set(['service_type', 'service_subtype', 'destination_address']);
+
+/**
+ * Derive display/validation values from explicit zlq packet-header defaults.
+ * This deliberately does not mutate `values` or persist the derived values.
+ * Ordinary parameters never fall back to legacy definition defaults.
+ */
+export function generationValuesWithExplicitPacketInitials(fields: Record<string, any>[], values: Record<string, any>): Record<string, any> {
+  const effective = { ...values };
+  for (const field of fields) {
+    const role = String(field.packet_role ?? '');
+    const name = String(field.name ?? '');
+    if (!configurablePacketInitialRoles.has(role) || !name) continue;
+    if (Object.prototype.hasOwnProperty.call(values, name)) continue;
+    if (Object.prototype.hasOwnProperty.call(field, 'initial_value')) effective[name] = field.initial_value;
+  }
+  return effective;
 }
 
 export function cellClipboardValue(input: { hasTextSelection: boolean; inputSelection?: [number, number]; selectedCell?: string }) {
@@ -51,12 +95,13 @@ export function toAddressOperations(kind: MemoryOperationKind, rows: AddressOper
 
 export function validateGenerationValues(fields: Record<string, any>[], values: Record<string, any>, invalidLookupFields: string[] = []): string | undefined {
   if (invalidLookupFields.length) return `请从对查选项中选择有效值：${invalidLookupFields[0]}`;
+  const effectiveValues = generationValuesWithExplicitPacketInitials(fields, values);
   for (const field of fields) {
     const name = String(field.name ?? '参数');
     const type = String(field.input_type ?? '').toLowerCase();
     if (type === '校验和' || type === '自动长度' || field.bit_items?.length) continue;
     const fixed = field.input_mode === 'fixed';
-    const value = fixed ? field.fixed_value : values[name];
+    const value = fixed ? field.fixed_value : effectiveValues[name];
     if ((value === undefined || value === null || value === '') && field.required !== false) return `${name}为必填参数。`;
     if (value === undefined || value === null || value === '') continue;
     if (field.input_options?.length && !field.input_options.some((option: any) => JSON.stringify(option.value) === JSON.stringify(value))) return `${name}必须从协议定义的选项中选择。`;

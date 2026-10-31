@@ -10,6 +10,7 @@ public:
   QJsonArray sources;
   QJsonObject actor;
   QJsonObject correlation;
+  QJsonObject interfaceConfigurations;
   QString resolve(const QString& resourceId, bool allowDirectory = false) const;
   QString destination(const QString& sourceId, const QString& relativePath) const;
   QJsonObject source(const QString& sourceId) const;

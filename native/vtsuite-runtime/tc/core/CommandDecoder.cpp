@@ -422,11 +422,78 @@ bool decodeField(const FieldDefinition &field, const QByteArray &bytes,
 struct Envelope {
     QByteArray body;
     int bodyOffset{0};
+    bool ccsdsPus{false};
 };
+
+const FieldDefinition *fieldForPacketRole(const CommandDefinition &command,
+                                          const QString &role) {
+    for (const auto &field : command.fields)
+        if (field.packetRole == role) return &field;
+    return nullptr;
+}
+
+bool packetFixedInteger(const FieldDefinition &field, quint64 *value) {
+    if (!value || !field.packetFixedValueConfigured
+        || field.inputMode.compare(QStringLiteral("fixed"), Qt::CaseInsensitive) != 0)
+        return false;
+    return unsignedInteger(resolvedInputValue(field), value);
+}
+
+bool extractCcsdsEnvelope(const CommandDefinition &command, const QByteArray &bytes,
+                          Envelope *envelope, QString *error, bool *staticPrefixMatched) {
+    const auto *primaryApid = fieldForPacketRole(command,
+        QString::fromLatin1(CcsdsPusPacketRole::PrimaryApid));
+    if (!primaryApid || !primaryApid->packetFixedValueConfigured) return false;
+    quint64 configuredApid = 0;
+    if (!packetFixedInteger(*primaryApid, &configuredApid)) return false;
+    quint64 packetApid = 0;
+    QString fieldError;
+    if (!readPacketFieldBits(bytes, primaryApid->packetBitOffset,
+                             primaryApid->packetBitWidth, &packetApid, &fieldError))
+        return false;
+    if (packetApid != configuredApid) return false;
+    *staticPrefixMatched = true;
+    if (bytes.size() < 18) {
+        if (error) *error = QStringLiteral("CCSDS/PUS 包不完整：固定头、用户数据和16-bit校验域至少需要18字节");
+        return false;
+    }
+    if (!CommandEncoder::validateCcsdsPusLayout(command, error)) return false;
+    const auto *length = fieldForPacketRole(command,
+        QString::fromLatin1(CcsdsPusPacketRole::PacketDataLength));
+    quint64 declaredLength = 0;
+    if (!length || !readPacketFieldBits(bytes, length->packetBitOffset,
+                                        length->packetBitWidth, &declaredLength, error))
+        return false;
+    if (declaredLength != quint64(bytes.size() - 7)) {
+        if (error) *error = QStringLiteral("CCSDS/PUS 包数据长度字段与实际总包长不一致");
+        return false;
+    }
+    for (const auto &field : command.fields) {
+        if (field.packetRole.isEmpty() || field.packetFieldAutomatic
+            || field.inputMode.compare(QStringLiteral("fixed"), Qt::CaseInsensitive) != 0)
+            continue;
+        quint64 expected = 0, actual = 0;
+        if (!packetFixedInteger(field, &expected)) {
+            if (error) *error = QStringLiteral("CCSDS/PUS 固定头字段 %1 尚未配置，无法验证反解候选").arg(field.name);
+            return false;
+        }
+        if (!readPacketFieldBits(bytes, field.packetBitOffset, field.packetBitWidth, &actual, error)) return false;
+        if (actual != expected) {
+            if (error) *error = QStringLiteral("CCSDS/PUS 固定头字段 %1 与协议定义不一致").arg(field.name);
+            return false;
+        }
+    }
+    envelope->ccsdsPus = true;
+    envelope->bodyOffset = 16;
+    envelope->body = bytes.mid(16, bytes.size() - 18);
+    return true;
+}
 
 bool extractEnvelope(const CommandDefinition &command, const QByteArray &bytes,
                      Envelope *envelope, QString *error, bool *staticPrefixMatched) {
     *staticPrefixMatched = false;
+    if (command.packetFormat == QLatin1String(CcsdsPusPacketFormat))
+        return extractCcsdsEnvelope(command, bytes, envelope, error, staticPrefixMatched);
     if (command.includeHeader) {
         if (bytes.size() < 9) return false;
         if (bytes.left(2) != command.packetId || bytes.mid(2, 2) != command.packetControl
@@ -635,7 +702,8 @@ bool decodeCandidate(const CommandDefinition &command, const QByteArray &bytes,
         if (!decodeField(field, fieldBytes, &raw, &business, error)) return false;
         DecodedCommandField decoded;
         decoded.name = field.name;
-        decoded.role = field.memoryRole.isEmpty() ? QStringLiteral("field") : field.memoryRole;
+        decoded.role = !field.packetRole.isEmpty() ? field.packetRole
+            : field.memoryRole.isEmpty() ? QStringLiteral("field") : field.memoryRole;
         decoded.fieldIndex = fieldIndex;
         decoded.occurrence = occurrence;
         decoded.offset = envelope.bodyOffset + wireOffset;
@@ -654,16 +722,38 @@ bool decodeCandidate(const CommandDefinition &command, const QByteArray &bytes,
         if (!field.bitItems.isEmpty() && decoded.bitFields.isEmpty() && error && !error->isEmpty())
             return false;
         decoded.unit = field.unit;
-        decoded.businessParameter = field.inputMode != QStringLiteral("fixed")
+        const bool ccsdsParameterRole = field.packetRole == QLatin1String(CcsdsPusPacketRole::ServiceType)
+            || field.packetRole == QLatin1String(CcsdsPusPacketRole::ServiceSubtype)
+            || field.packetRole == QLatin1String(CcsdsPusPacketRole::DestinationAddress);
+        decoded.businessParameter = !envelope.ccsdsPus && field.inputMode != QStringLiteral("fixed")
             && resolvedInputDataType(field) != QStringLiteral("校验和")
             && resolvedInputDataType(field) != QStringLiteral("自动长度")
             && field.memoryRole != QStringLiteral("fill");
+        if (envelope.ccsdsPus) {
+            const auto inputType = resolvedInputDataType(field);
+            const bool payloadParameter = field.packetRole.isEmpty()
+                && field.inputMode != QStringLiteral("fixed")
+                && inputType != QStringLiteral("校验和")
+                && inputType != QStringLiteral("自动长度")
+                && field.memoryRole != QStringLiteral("fill");
+            decoded.businessParameter = payloadParameter
+                || (ccsdsParameterRole && field.inputMode != QStringLiteral("fixed"));
+        }
         candidate->fields.append(decoded);
         if (memoryCell) {
             const QString key = field.memoryRole == QStringLiteral("write_address")
                 ? QStringLiteral("address") : QStringLiteral("data");
             memoryCell->insert(key, business);
-        } else if (resolvedInputDataType(field) != QStringLiteral("校验和") && resolvedInputDataType(field) != QStringLiteral("自动长度")) {
+        } else if (!envelope.ccsdsPus
+                   && resolvedInputDataType(field) != QStringLiteral("校验和")
+                   && resolvedInputDataType(field) != QStringLiteral("自动长度")) {
+            candidate->parameters.insert(field.name, business);
+        } else if (envelope.ccsdsPus && ccsdsParameterRole
+                   && field.inputMode != QStringLiteral("fixed")) {
+            candidate->parameters.insert(field.name, business);
+        } else if (envelope.ccsdsPus && field.packetRole.isEmpty()
+                   && resolvedInputDataType(field) != QStringLiteral("校验和")
+                   && resolvedInputDataType(field) != QStringLiteral("自动长度")) {
             candidate->parameters.insert(field.name, business);
         }
         if (field.memoryRole == QStringLiteral("write_count"))
@@ -671,7 +761,54 @@ bool decodeCandidate(const CommandDefinition &command, const QByteArray &bytes,
         return true;
     };
 
+    if (envelope.ccsdsPus) {
+        for (int index = 0; index < command.fields.size(); ++index) {
+            const auto &field = command.fields.at(index);
+            if (field.packetRole.isEmpty()) continue;
+            quint64 raw = 0;
+            int byteOffset = 0;
+            QByteArray physicalBytes;
+            if (field.packetRole == QLatin1String(CcsdsPusPacketRole::PacketChecksum)) {
+                byteOffset = bytes.size() - 2;
+                physicalBytes = bytes.mid(byteOffset, 2);
+                raw = unsignedValue(physicalBytes,
+                    field.checksum.byteOrder.compare(QStringLiteral("little"), Qt::CaseInsensitive) == 0);
+            } else {
+                if (!readPacketFieldBits(bytes, field.packetBitOffset, field.packetBitWidth, &raw, error))
+                    return false;
+                byteOffset = field.packetBitOffset / 8;
+                const int width = ((field.packetBitOffset % 8) + field.packetBitWidth + 7) / 8;
+                physicalBytes = bytes.mid(byteOffset, width);
+            }
+            const int logicalByteLength = (field.packetBitWidth + 7) / 8;
+            QByteArray logicalBytes;
+            for (int byte = logicalByteLength - 1; byte >= 0; --byte)
+                logicalBytes.append(char((raw >> (byte * 8)) & 0xff));
+            if (!appendDecoded(field, index, 0, logicalBytes,
+                               byteOffset - envelope.bodyOffset, nullptr)) return false;
+            auto &decoded = candidate->fields.last();
+            decoded.offset = byteOffset;
+            decoded.length = physicalBytes.size();
+            decoded.bytes = physicalBytes;
+            decoded.bitWidth = field.packetBitWidth;
+            if (field.packetRole == QLatin1String(CcsdsPusPacketRole::PacketDataLength))
+                decoded.displayValue = QStringLiteral("%1（总包长−7；已核对）")
+                    .arg(decoded.businessValue.toVariant().toString());
+            if (field.packetRole == QLatin1String(CcsdsPusPacketRole::PacketChecksum)) {
+                decoded.businessParameter = false;
+                decoded.byteOrder = field.checksum.byteOrder.trimmed().isEmpty()
+                    ? QStringLiteral("big") : field.checksum.byteOrder.trimmed().toLower();
+                decoded.displayValue = QStringLiteral("0x%1（校验规则未配置，无法验证）")
+                    .arg(raw, 4, 16, QLatin1Char('0')).toUpper();
+            }
+        }
+    }
+
     for (int index = 0; index < command.fields.size();) {
+        if (envelope.ccsdsPus && !command.fields.at(index).packetRole.isEmpty()) {
+            ++index;
+            continue;
+        }
         if (dynamicMemory && index == firstDynamic) {
             if (dynamicCount < 0 || dynamicCount > 4096) {
                 if (error) *error = QStringLiteral("动态内存单元数量无效");
@@ -732,21 +869,61 @@ bool decodeCandidate(const CommandDefinition &command, const QByteArray &bytes,
                     .arg(decoded.name).arg(decoded.rawValue.toVariant().toString()).arg(length.value("value").toInteger());
                 return false;
             }
-            decoded.role = "computed_length"; decoded.displayValue += QStringLiteral("（自动计算；%1 → %2；长度校验正确）")
-                .arg(length.value("start_field").toString(), length.value("end_field").toString());
+            if (!envelope.ccsdsPus
+                || decoded.role != QLatin1String(CcsdsPusPacketRole::PacketDataLength)) {
+                decoded.role = "computed_length";
+                decoded.displayValue += QStringLiteral("（自动计算；%1 → %2；长度校验正确）")
+                    .arg(length.value("start_field").toString(), length.value("end_field").toString());
+            }
         }
     }
-    if (!preview.ok || preview.encoded != bytes) {
-        if (error) *error = preview.ok
-            ? QStringLiteral("反解参数重新编码后与原 BIN 不一致")
-            : QStringLiteral("反解参数重新编码失败：%1").arg(preview.errorMessage);
+    if (!preview.ok) {
+        if (error) *error = QStringLiteral("反解参数重新编码失败：%1").arg(preview.errorMessage);
         return false;
+    }
+    if (envelope.ccsdsPus && preview.sendabilityKnown && !preview.sendable
+        && !preview.checksumKnown) {
+        if (preview.encoded.size() != bytes.size() || bytes.size() < 2
+            || preview.encoded.left(bytes.size() - 2) != bytes.left(bytes.size() - 2)) {
+            if (error) *error = QStringLiteral("CCSDS/PUS 头字段或用户数据与协议定义重新编码结果不一致");
+            return false;
+        }
+        candidate->checksumKnown = false;
+        candidate->checksumValid = false;
+        candidate->sendabilityKnown = true;
+        candidate->sendable = false;
+        candidate->sendabilityMessage = preview.sendabilityMessage;
+        candidate->reencodedExact = false;
+    } else {
+        if (preview.encoded != bytes) {
+            const bool checksumOnly = envelope.ccsdsPus && bytes.size() >= 2
+                && preview.encoded.size() == bytes.size()
+                && preview.encoded.left(bytes.size() - 2) == bytes.left(bytes.size() - 2);
+            if (error) *error = checksumOnly
+                ? QStringLiteral("CCSDS/PUS 16-bit 校验值与协议校验规则不一致")
+                : QStringLiteral("反解参数重新编码后与原 BIN 不一致");
+            return false;
+        }
+        if (envelope.ccsdsPus) {
+            candidate->checksumKnown = preview.checksumKnown;
+            candidate->checksumValid = preview.checksumKnown && preview.checksumValid;
+            candidate->sendabilityKnown = preview.sendabilityKnown;
+            candidate->sendable = preview.sendable;
+            candidate->sendabilityMessage = preview.sendabilityMessage;
+            for (auto &field : candidate->fields) {
+                if (field.role != QLatin1String(CcsdsPusPacketRole::PacketChecksum)) continue;
+                const quint16 checksum = quint16(quint8(field.bytes.at(0)) << 8)
+                    | quint8(field.bytes.at(1));
+                field.displayValue = QStringLiteral("0x%1（checksum 校验通过）")
+                    .arg(checksum, 4, 16, QLatin1Char('0')).toUpper();
+            }
+        }
+        candidate->reencodedExact = true;
     }
     candidate->commandId = command.commandId;
     candidate->commandName = command.name;
     candidate->protocolVersion = command.version;
     candidate->generatorType = command.generatorType;
-    candidate->reencodedExact = true;
 
     const QString provenanceCommand = provenance.value(QStringLiteral("command_id")).toString(
         provenance.value(QStringLiteral("source_protocol_id")).toString(
@@ -840,7 +1017,7 @@ QJsonObject DecodedCommandField::toJson() const {
 QJsonObject DecodedCommandCandidate::toJson() const {
     QJsonArray orderedFields;
     for (const auto &field : fields) orderedFields.append(field.toJson());
-    return QJsonObject{{QStringLiteral("command_id"), commandId},
+    QJsonObject result{{QStringLiteral("command_id"), commandId},
                        {QStringLiteral("command_name"), commandName},
                        {QStringLiteral("protocol_version"), protocolVersion},
                        {QStringLiteral("generator_type"), generatorType},
@@ -848,6 +1025,15 @@ QJsonObject DecodedCommandCandidate::toJson() const {
                        {QStringLiteral("fields"), orderedFields},
                        {QStringLiteral("provenance_matched"), provenanceMatched},
                        {QStringLiteral("reencoded_exact"), reencodedExact}};
+    if (sendabilityKnown) {
+        result.insert(QStringLiteral("checksum_known"), checksumKnown);
+        if (checksumKnown) result.insert(QStringLiteral("checksum_valid"), checksumValid);
+        result.insert(QStringLiteral("sendability_known"), true);
+        result.insert(QStringLiteral("sendable"), sendable);
+        if (!sendabilityMessage.isEmpty())
+            result.insert(QStringLiteral("sendability_message"), sendabilityMessage);
+    }
+    return result;
 }
 
 QJsonObject CommandDecodeResult::toJson() const {
@@ -913,20 +1099,26 @@ CommandDecodeResult CommandDecoder::decode(const QByteArray &bytes,
 
     bool recognizedButInvalid = false;
     QString firstRecognizedError;
+    QJsonArray rejectedCandidates;
     for (const auto &command : ordered) {
         DecodedCommandCandidate candidate;
         QString error;
         bool staticPrefixMatched = false;
         if (decodeCandidate(command, bytes, provenance, firmwareReference,
                             &candidate, &error, &staticPrefixMatched)) {
+            if (candidate.sendabilityKnown && !candidate.sendable)
+                result.diagnostics.append(QJsonObject{
+                    {QStringLiteral("command_id"), command.commandId},
+                    {QStringLiteral("code"), QStringLiteral("PACKET_CHECKSUM_UNVERIFIED")},
+                    {QStringLiteral("message"), candidate.sendabilityMessage}});
             result.candidates.append(candidate);
             // Reliable provenance plus an exact round trip is authoritative.
             if (reliableFor(command)) break;
         } else if (staticPrefixMatched) {
             recognizedButInvalid = true;
             if (firstRecognizedError.isEmpty()) firstRecognizedError = error;
-            result.diagnostics.append(QJsonObject{{QStringLiteral("command_id"), command.commandId},
-                                                  {QStringLiteral("message"), error}});
+            rejectedCandidates.append(QJsonObject{{QStringLiteral("command_id"), command.commandId},
+                                                   {QStringLiteral("message"), error}});
         }
     }
 
@@ -934,9 +1126,11 @@ CommandDecodeResult CommandDecoder::decode(const QByteArray &bytes,
         result.status = CommandDecodeStatus::UniqueMatch;
     } else if (result.candidates.size() > 1) {
         result.status = CommandDecodeStatus::Ambiguous;
+        result.diagnostics.append(rejectedCandidates);
         result.errorCode = QStringLiteral("BIN_PROTOCOL_AMBIGUOUS");
         result.errorMessage = QStringLiteral("BIN 与多个逻辑遥控协议完全匹配，未自动选择协议");
     } else if (recognizedButInvalid) {
+        result.diagnostics.append(rejectedCandidates);
         result.status = CommandDecodeStatus::DecodeError;
         result.errorCode = QStringLiteral("BIN_DECODE_ERROR");
         result.errorMessage = firstRecognizedError.isEmpty()

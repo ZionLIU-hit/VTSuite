@@ -21,6 +21,7 @@ static QString checkedRoot(const QJsonObject& source) {
   return info.canonicalFilePath();
 }
 ResourceScope::ResourceScope(const QJsonObject& p) {
+  interfaceConfigurations = p.value("scope").toObject().value("interfaceConfigurations").toObject();
   const auto scope = p.value("scope").toObject(); modelId = scope.value("modelId").toString(); rootPath = scope.value("rootPath").toString(); sources = scope.value("sources").toArray(); actor = scope.value("actor").toObject();
   require(!modelId.isEmpty() && p.value("modelId").toString() == modelId, "MODEL_SCOPE_DENIED", "请求未关联当前真实型号。");
   for (const auto& key : {"runId", "stepId"}) if (p.value(key).isString()) correlation[key] = p.value(key);

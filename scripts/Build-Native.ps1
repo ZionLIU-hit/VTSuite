@@ -35,4 +35,6 @@ foreach ($name in @('COPYING','LGPL.txt','LIBDWARFCOPYRIGHT','UPSTREAM.md')) { C
 $nativeVersion = (& (Join-Path $OutputDirectory 'vtsuite-runtime.exe') --version | Out-String).Trim()
 $compilerVersion = (& (Join-Path $CompilerBin 'g++.exe') -dumpfullversion | Out-String).Trim()
 $qtVersion = (& (Join-Path $QtRoot 'bin/qmake.exe') -query QT_VERSION | Out-String).Trim()
-@{ runtimeVersion = $nativeVersion; compiler = "MinGW GCC $compilerVersion"; qt = $qtVersion; libdwarf = '2.3.3'; configuration = 'Release'; uiDependencies = @() } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputDirectory 'build-info.json') -Encoding utf8
+$sourceRevision = (& git -C $root rev-parse HEAD | Out-String).Trim()
+$sourceDirty = -not [string]::IsNullOrWhiteSpace((& git -C $root status --porcelain | Out-String))
+@{ runtimeVersion = $nativeVersion; compiler = "MinGW GCC $compilerVersion"; qt = $qtVersion; libdwarf = '2.3.3'; configuration = 'Release'; sourceRevision = $sourceRevision; sourceDirty = $sourceDirty; uiDependencies = @() } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputDirectory 'build-info.json') -Encoding utf8

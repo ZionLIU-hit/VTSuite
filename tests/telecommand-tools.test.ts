@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { copyFile, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createSocket } from 'node:dgram';
 import { randomUUID } from 'node:crypto';
 import { tcFixture } from './tc-fixtures.js';
@@ -15,6 +15,12 @@ export async function setup() {
   const f = await tcFixture(), signal = new AbortController().signal;
   const library = createServices({ catalogPath: path.join(f.root, 'tool-library/catalog.json') });
   const model = await library.catalog.create({ name: '工具型号甲' }, signal), other = await library.catalog.create({ name: '工具型号乙' }, signal);
+  const modelRoot = path.join(f.root, 'tool-library/model-a'), otherRoot = path.join(f.root, 'tool-library/model-b');
+  await mkdir(modelRoot, { recursive: true }); await mkdir(otherRoot, { recursive: true });
+  await library.catalog.change(signal, data => {
+    data.models.find(row => row.id === model.id)!.rootPath = modelRoot;
+    data.models.find(row => row.id === other.id)!.rootPath = otherRoot;
+  });
   await library.catalog.bindSession(model.id, 'session-tool-a', signal); await library.catalog.bindSession(other.id, 'session-tool-b', signal);
   const source = await library.catalog.register({ modelId: model.id, path: f.protocolPath, category: '协议与配置' }, signal);
   const foreign = await library.catalog.register({ modelId: other.id, path: f.protocolPath, category: '协议与配置' }, signal);

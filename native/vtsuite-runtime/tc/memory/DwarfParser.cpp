@@ -312,7 +312,9 @@ bool parseUnits(Dwarf_Debug dbg, bool isInfo, DwarfImage *image,
         }
 
         const int unitIndex = image->units.size();
-        image->units.append(DwarfUnit{});
+        DwarfUnit unit;
+        unit.addressSize = quint8(addressSize);
+        image->units.append(unit);
         int rootIndex = -1;
         const bool parsed = appendDieTree(dbg, unitDie, -1, unitIndex,
                                           isInfo, image, &rootIndex, error);

@@ -212,7 +212,7 @@ test('persistent send authorization binds bytes, target and action; only one loo
   const f = await tcFixture(), receiver = createSocket('udp4'); const received: Buffer[] = [];
   receiver.on('message', b => received.push(b)); await new Promise<void>(resolve => receiver.bind(0, '127.0.0.1', resolve));
   try {
-    await f.call('tc.interface.update', { targetType: 'standard', configuration: { host: '127.0.0.1', port: receiver.address().port, mode: 'simulation', maxDatagramBytes: 1400 } });
+    await f.call('tc.interface.update', { targetType: 'standard', configuration: { host: '127.0.0.1', port: receiver.address().port, mode: 'simulation' } });
     const input = { requestId: randomUUID(), protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 513 } };
     const preview = await f.call('tc.command.preview', input);
     const prepared = await f.call('tc.send.prepare', input); assert.equal(prepared.status, 'PENDING_AUTH'); const request = prepared.request as any;
@@ -233,16 +233,16 @@ test('changed files/configuration, stale preview, expired approval, cancellation
   const f = await tcFixture(), receiver = createSocket('udp4'); const received: Buffer[] = [];
   receiver.on('message', b => received.push(b)); await new Promise<void>(resolve => receiver.bind(0, '127.0.0.1', resolve));
   try {
-    await f.call('tc.interface.update', { configuration: { host: '127.0.0.1', port: receiver.address().port, maxDatagramBytes: 1400 } });
+    await f.call('tc.interface.update', { configuration: { host: '127.0.0.1', port: receiver.address().port } });
     const file = path.join(f.resources, 'one.bin'); await writeFile(file, Buffer.from([1, 2, 3])); const rid = resourceId('source-dir', 'one.bin');
     await f.call('tc.bin.metadata.update', { resourceId: rid, metadata: { targetType: 'standard', payloadSemantics: 'command_payload' } });
     const input = { requestId: randomUUID(), resourceId: rid }; let prepared = (await f.call('tc.send.prepare', input)).request as any;
     await writeFile(file, Buffer.from([4, 2, 3])); await assert.rejects(f.operator({ requestId: input.requestId, bindingMessage: prepared.bindingMessage, decision: 'approve' }), hasCode('RESOURCE_CHANGED'));
     const canceled = { ...input, requestId: randomUUID() }; prepared = (await f.call('tc.send.prepare', canceled)).request as any; await f.call('tc.command.abort', canceled); assert.equal((await f.operator({ requestId: canceled.requestId, bindingMessage: prepared.bindingMessage, decision: 'approve' })).status, 'EXISTING_REQUEST');
-    const changed = { ...input, requestId: randomUUID() }; prepared = (await f.call('tc.send.prepare', changed)).request as any; await f.call('tc.interface.update', { configuration: { port: receiver.address().port, maxDatagramBytes: 1300 } }); await assert.rejects(f.operator({ requestId: changed.requestId, bindingMessage: prepared.bindingMessage, decision: 'approve' }), hasCode('INTERFACE_CHANGED'));
+    const changed = { ...input, requestId: randomUUID() }; prepared = (await f.call('tc.send.prepare', changed)).request as any; await f.call('tc.interface.update', { configuration: { port: receiver.address().port + 1 } }); await assert.rejects(f.operator({ requestId: changed.requestId, bindingMessage: prepared.bindingMessage, decision: 'approve' }), hasCode('INTERFACE_CHANGED'));
     const expired = { ...input, requestId: randomUUID(), validityMs: 1 }; prepared = (await f.call('tc.send.prepare', expired)).request as any; await new Promise(resolve => setTimeout(resolve, 15)); await assert.rejects(f.operator({ requestId: expired.requestId, bindingMessage: prepared.bindingMessage, decision: 'approve' }), hasCode('APPROVAL_EXPIRED'));
     const command = { protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 513 } }; const preview = await f.call('tc.command.preview', command); await assert.rejects(f.call('tc.send.prepare', { ...command, requestId: randomUUID(), parameters: { Mode: 0, Value: 513 }, expectedPayloadHash: preview.payloadHash }), hasCode('PREVIEW_CHANGED'));
-    await writeFile(file, Buffer.alloc(1401, 1)); await assert.rejects(f.call('tc.send.prepare', { resourceId: rid, requestId: randomUUID() }), hasCode('DATAGRAM_TOO_LARGE'));
+    await writeFile(file, Buffer.alloc(65508, 1)); await assert.rejects(f.call('tc.send.prepare', { resourceId: rid, requestId: randomUUID() }), hasCode('DATAGRAM_TOO_LARGE'));
     await assert.rejects(f.call('tc.interface.update', { configuration: { host: '192.0.2.1', mode: 'real' }, approved: true }), hasCode('REAL_SENDING_DISABLED'));
     await assert.rejects(f.call('tc.interface.update', { configuration: { host: '192.0.2.1', mode: 'simulation' } }), hasCode('SIMULATION_TARGET_REQUIRED'));
     await new Promise(resolve => setTimeout(resolve, 50)); assert.equal(received.length, 0);
@@ -385,7 +385,7 @@ test('IPC cancellation reaches an active native read and does not commit a verif
     await new Promise<void>(resolve => receiver.bind(0,'127.0.0.1',resolve));
     const port = (receiver.address() as any).port;
     await assert.rejects(f.call('tc.interface.update', { config: { port } }), hasCode('INVALID_ARGUMENT'));
-    await f.call('tc.interface.update', { targetType: 'standard', configuration: { host: '127.0.0.1', port, mode: 'simulation', enabled: true, wrapStandard: false, maxDatagramBytes: 65507 } });
+    await f.call('tc.interface.update', { targetType: 'standard', configuration: { host: '127.0.0.1', port, mode: 'simulation', enabled: true, wrapStandard: false } });
     const file = path.join(f.resources,'large-wire.bin'), resource = resourceId('source-dir','large-wire.bin');
     await writeFile(file,Buffer.alloc(65000,0x5a));
     await f.call('tc.bin.metadata.update',{resourceId:resource,metadata:{targetType:'standard',payloadSemantics:'full_datagram'}});

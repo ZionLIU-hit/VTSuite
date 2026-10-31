@@ -16,17 +16,23 @@ import { decodeResourceId, resourceId, sourceRoot } from '../../vtsuite-library/
 import { buildProtocolImportChanges, chunkProtocolImportChanges, protocolImportConflicts, type ProtocolDefinition } from './protocol-import.js';
 import type { TelecommandService } from '../../vtsuite-telecommand/src/service.js';
 import type { EventsService } from '../../vtsuite-events/src/index.js';
+import { ModelCommunicationSettingsService, type CommunicationTarget } from '../../vtsuite-library/src/catalog/communication-settings.js';
 export { libraryRemote } from './remote.js';
 export const name = 'vtsuite-library-ui';
 export const inject = ['vtsuiteLibrary', 'typert', 'tools', 'sessionController', 'workspaceRegistry'];
 export class LibraryUiHost extends TypertRemoteService {
   static inject = inject;
+  private readonly communicationSettings: ModelCommunicationSettingsService;
   constructor(ctx: Context) {
     super(ctx, 'vtsuiteLibraryUi', { namespace: 'vtsuiteLibrary' });
+    const { catalog } = ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
+    let tc: TelecommandService | undefined;
+    try { tc = ctx.get('vtsuiteTelecommand') as TelecommandService | undefined; } catch { /* TC can be disabled independently. */ }
+    this.communicationSettings = tc?.communications ?? new ModelCommunicationSettingsService(catalog, () => undefined);
     (ctx.typert as TypertRegistry).register({ package: libraryRemote.package, face: 'host', schemas: [], model: { services: [], events: [], objects: [] }, invocations: libraryRemote.descriptors });
   }
   @Remote
-  async request(operation: string, args: Record<string, unknown>, signal: AbortSignal) {
+  async request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
     const { catalog, native, project, search, resolver } = this.ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
     const tc = (() => { try { return this.ctx.get('vtsuiteTelecommand') as TelecommandService | undefined; } catch { return undefined; } })();
     const tools = ['model_create', 'model_list', 'model_update', 'source_register', 'source_list', 'source_update', 'source_unregister', 'resource_search', 'resource_read', 'resource_locate', 'resource_open'];
@@ -36,6 +42,10 @@ export class LibraryUiHost extends TypertRemoteService {
       return result.value as Record<string, unknown>;
     };
     const requireTelecommand = () => { if (!tc) throw Object.assign(new Error('遥控服务未启用，已登记资料仍可保留；请启用遥控能力后继续。'), { status: 'TC_UNAVAILABLE' }); return tc; };
+    if (operation === 'communication.get') return this.communicationSettings.get(String(args.modelId ?? ''), signal);
+    if (operation === 'communication.check') return this.communicationSettings.check(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, signal);
+    if (operation === 'communication.review') return this.communicationSettings.review(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), signal);
+    if (operation === 'communication.update') return this.communicationSettings.update(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), args.bindingMessage, signal);
     const protocolResource = async (value: unknown, modelId: string, format: 'source' | 'target') => {
       if (typeof value !== 'string') throw Object.assign(new Error('请选择当前型号已登记的协议文件。'), { status: 'INVALID_ARGUMENT' });
       const [sourceId, relative] = decodeResourceId(value), data = await catalog.load(signal), source = data.sources.find(row => row.id === sourceId && row.modelId === modelId);

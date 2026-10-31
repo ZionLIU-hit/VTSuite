@@ -13,6 +13,8 @@ import { uiResourceId as resourceId } from './remote.js';
 import { BinImportDialog, ProtocolImportDialog, type ImportProtocolFile, type ImportProtocolTarget } from './resource-import-dialogs.js';
 import { EventExportDialog } from '../../vtsuite-events/src/export-dialog.js';
 import type { EventRequest } from '../../vtsuite-events/src/types.js';
+import { CommunicationSettingsDialog } from './communication-settings.js';
+import type { ModelCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 import styles from './styles.css';
 import { registerSharedSidebar } from './shared-sidebar.js';
 import { SatelliteMark } from './icons.js';
@@ -32,8 +34,8 @@ const CATEGORIES = ['协议与配置', '工程资料', '代码与脚本', '试�
 const FIRMWARE_CATEGORY = '固件与符号';
 const FIRMWARE_EXTENSIONS = new Set(['.out', '.elf', '.axf']);
 const isFirmware = (source: UiSource) => source.type === 'file' && FIRMWARE_EXTENSIONS.has(source.absolutePath.match(/\.[^.\\/]+$/)?.[0]?.toLocaleLowerCase() ?? '');
-type Dialog = { kind: 'model'; model?: UiModel } | { kind: 'copy-model'; model: UiModel } | { kind: 'root'; model: UiModel } | { kind: 'source'; modelId: string; type: 'file' | 'directory'; source?: UiSource; category?: string } | { kind: 'remove-source'; source: UiSource } | { kind: 'remove-model'; model: UiModel } | null;
-interface ViewState { models: UiModel[]; sources: UiSource[]; selectedId: string; loading: boolean; busy: boolean; error: string; notice: string; dialog: Dialog; results: UiResource[]; searchStatus: string; preview: string; previewResourceId: string; sidebarCollapsed: boolean; searchOpen: boolean; nextOffset: number | null }
+type Dialog = { kind: 'model'; model?: UiModel } | { kind: 'copy-model'; model: UiModel } | { kind: 'root'; model: UiModel } | { kind: 'source'; modelId: string; type: 'file' | 'directory'; source?: UiSource; category?: string } | { kind: 'communication-settings'; model: UiModel } | { kind: 'remove-source'; source: UiSource } | { kind: 'remove-model'; model: UiModel } | null;
+interface ViewState { models: UiModel[]; sources: UiSource[]; selectedId: string; loading: boolean; busy: boolean; error: string; notice: string; dialog: Dialog; results: UiResource[]; searchStatus: string; preview: string; previewResourceId: string; sidebarCollapsed: boolean; searchOpen: boolean; nextOffset: number | null; communicationRevisionByModel: Record<string, string> }
 type Call = (operation: string, args: Record<string, unknown>) => Promise<UiResult>;
 export class LibraryController {
   mainScrollTop = 0;
@@ -42,13 +44,17 @@ export class LibraryController {
   private searchEpoch = 0;
   private readEpoch = 0;
   agentExpanded = window.innerWidth >= 1240;
-  private state: ViewState = { models: [], sources: [], selectedId: '', loading: true, busy: false, error: '', notice: '', dialog: null, results: [], searchStatus: '', preview: '', previewResourceId: '', sidebarCollapsed: false, searchOpen: false, nextOffset: null };
+  private state: ViewState = { models: [], sources: [], selectedId: '', loading: true, busy: false, error: '', notice: '', dialog: null, results: [], searchStatus: '', preview: '', previewResourceId: '', sidebarCollapsed: false, searchOpen: false, nextOffset: null, communicationRevisionByModel: {} };
   private listeners = new Set<() => void>();
   private refreshTask?: Promise<void>;
   constructor(readonly call: Call) {}
   getSnapshot = () => this.state;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   patch(patch: Partial<ViewState>) { this.state = { ...this.state, ...patch }; for (const listener of this.listeners) listener(); }
+  publishCommunicationRevision(modelId: string, settings: ModelCommunicationSettings) {
+    if (!modelId || !settings.revision || this.state.communicationRevisionByModel[modelId] === settings.revision) return;
+    this.patch({ communicationRevisionByModel: { ...this.state.communicationRevisionByModel, [modelId]: settings.revision } });
+  }
   select(id: string) { this.searchEpoch++; this.readEpoch++; this.patch({ selectedId: id, results: [], searchStatus: '', preview: '', previewResourceId: '', error: '', notice: '', searchOpen: false, nextOffset: null }); }
   refresh() {
     if (this.refreshTask) return this.refreshTask;
@@ -177,6 +183,7 @@ function mountUi(root: Context) {
 
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.agent'> & PropsRenderFactories) {
     const state = useLibrary(controller), model = state.models.find(m => m.id === state.selectedId);
+    const communicationModel = state.dialog?.kind === 'communication-settings' ? state.dialog.model : null;
     const mainScroll = useRef<HTMLElement>(null);
     const searchAnchor = useRef<HTMLElement>(null);
     const searchPopup = useRef<HTMLElement>(null);
@@ -266,7 +273,7 @@ function mountUi(root: Context) {
     };
     return <div className="vt-workbench" data-agent-expanded={agentExpanded} data-testid="library-workbench">
       <main className="vt-main" ref={mainScroll} onScroll={event => { controller.mainScrollTop = event.currentTarget.scrollTop; }} aria-label="综合库工作区">
-        <header className="vt-page-header"><div><p className="vt-breadcrumb">综合库 / 型号</p><h1>{model?.name ?? '型号库'}</h1><div className="vt-model-meta"><span>{model?.code || '未填写型号编码'}</span><span>{sources.length} 项资料来源</span><span className={'vt-status ' + statusClass}>{status}</span></div>{model?.rootPath && <code className="vt-root-path" title={model.rootPath}>{model.rootPath}</code>}</div><div className="vt-header-actions"><button onClick={() => setAgentExpanded(value => !value)} aria-pressed={agentExpanded}>DSH Agent</button>{model && <><button onClick={() => controller.patch({ dialog: { kind: 'model', model } })}>编辑型号</button>{!model.rootPath && <button onClick={() => controller.patch({ dialog: { kind: 'root', model } })}>设置主文件夹</button>}<button onClick={() => add('file')}>＋ 添加文件</button><button className="vt-primary" onClick={() => add('directory')}>＋ 添加目录</button></>}</div></header>
+        <header className="vt-page-header"><div><p className="vt-breadcrumb">综合库 / 型号</p><h1>{model?.name ?? '型号库'}</h1><div className="vt-model-meta"><span>{model?.code || '未填写型号编码'}</span><span>{sources.length} 项资料来源</span><span className={'vt-status ' + statusClass}>{status}</span></div>{model?.rootPath && <code className="vt-root-path" title={model.rootPath}>{model.rootPath}</code>}</div><div className="vt-header-actions"><button onClick={() => setAgentExpanded(value => !value)} aria-pressed={agentExpanded}>DSH Agent</button>{model && <><details className="vt-model-settings-menu"><summary>型号设置</summary><div role="menu" aria-label="型号设置"><button type="button" role="menuitem" aria-haspopup="dialog" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); controller.patch({ dialog: { kind: 'communication-settings', model } }); }}>通信接口</button></div></details><button onClick={() => controller.patch({ dialog: { kind: 'model', model } })}>编辑型号</button>{!model.rootPath && <button onClick={() => controller.patch({ dialog: { kind: 'root', model } })}>设置主文件夹</button>}<button onClick={() => add('file')}>＋ 添加文件</button><button className="vt-primary" onClick={() => add('directory')}>＋ 添加目录</button></>}</div></header>
         {state.error && <div className="vt-alert" role="alert">{state.error}<button aria-label="关闭错误提示" onClick={() => controller.patch({ error: '' })}>×</button></div>}{state.notice && <div className="vt-notice" role="status">{state.notice}<button aria-label="关闭操作提示" onClick={() => controller.patch({ notice: '' })}>×</button></div>}
         {!model ? <section className="vt-empty"><SatelliteMark size={40}/><h2>{state.loading ? '正在读取综合库' : '先创建一个型号'}</h2><p>选择主文件夹，集中管理资料与型号会话。</p><button className="vt-primary" onClick={() => controller.patch({ dialog: { kind: 'model' } })}>新建型号</button></section> : <>
           {model.description && <p className="vt-description">{model.description}</p>}
@@ -282,7 +289,7 @@ function mountUi(root: Context) {
         </>}
       </main>
       <NativeAgentPane controller={controller} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.agent', {})} openSession={id => ctx.uiWorkspace.openSession(id as never)} onClose={() => setAgentExpanded(false)} onConfigureModel={() => model && controller.patch({ dialog: { kind: 'root', model } })}/>
-      {state.dialog && <Editor dialog={state.dialog} state={state} controller={controller} pickDirectory={pickDirectory}/>}
+      {communicationModel ? <CommunicationSettingsDialog model={communicationModel} call={controller.call} onClose={() => controller.patch({ dialog: null })} onChanged={settings => controller.publishCommunicationRevision(communicationModel.id, settings)}/> : state.dialog && <Editor dialog={state.dialog} state={state} controller={controller} pickDirectory={pickDirectory}/>}
       {model && protocolImport && <ProtocolImportDialog modelId={model.id} sourceFiles={protocolImport.sourceFiles} targets={protocolImport.targets} initialSourceResourceId={protocolImport.initialSourceResourceId} request={controller.call} onClose={() => setProtocolImport(null)} onComplete={text => { setProtocolImport(null); void controller.refresh(); controller.patch({ notice: text }); }}/>}
       {model && binImport && <BinImportDialog modelId={model.id} resourceId={binImport.resourceId} name={binImport.name} request={controller.call} onClose={() => setBinImport(null)} onComplete={text => { setBinImport(null); void controller.refresh(); controller.patch({ notice: text }); }}/>}
       {model && eventExportOpen && <EventExportDialog modelId={model.id} modelCode={model.code} request={requestEventExport} onPickDirectory={() => pickDirectory()} onClose={() => setEventExportOpen(false)} onComplete={exportPath => { setEventExportOpen(false); controller.patch({ notice: "事件记录已导出至 " + exportPath }); }}/>}
@@ -341,7 +348,7 @@ function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNulla
       if (category === FIRMWARE_CATEGORY && (type !== 'file' || !FIRMWARE_EXTENSIONS.has(path.trim().match(/\.[^.\\/]+$/)?.[0]?.toLocaleLowerCase() ?? ''))) return setError('固件与符号只登记 .out、.elf 或 .axf 文件。');
       await controller.perform(dialog.source ? 'source_update' : 'source_register', { ...(dialog.source ? { sourceId: dialog.source.id } : { modelId: dialog.modelId }), path, displayName, category, tags: tags.split(/[,，]/).map(t => t.trim()).filter(Boolean) }, '资料已登记，原始文件保持不变。', true);
     } else if (dialog.kind === 'remove-model') await controller.perform('model_remove', { modelId: dialog.model.id }, '型号与资料引用已取消登记，原始文件及会话仍保留。', true);
-    else await controller.perform('source_unregister', { sourceId: dialog.source.id }, '已取消登记，原始文件仍在原位置。', true);
+    else if (dialog.kind === 'remove-source') await controller.perform('source_unregister', { sourceId: dialog.source.id }, '已取消登记，原始文件仍在原位置。', true);
   }
   return <div className="vt-modal-backdrop" onKeyDown={event => { if (event.key === 'Escape') close(); }}><section className="vt-dialog" role="dialog" aria-modal="true" aria-labelledby="vt-dialog-title"><header><h2 id="vt-dialog-title">{title}</h2><button aria-label="关闭编辑窗口" onClick={close}>×</button></header><form onSubmit={event => void submit(event)}>
     {(dialog.kind === 'model' || dialog.kind === 'copy-model') && <><label>{dialog.kind === 'copy-model' ? '副本型号名称' : '型号名称'} *<input autoFocus required aria-label="型号名称" value={name} onChange={event => setName(event.target.value)} maxLength={256}/></label><label>型号编码<input aria-label="型号编码" value={code} onChange={event => setCode(event.target.value)} maxLength={128}/></label><label>型号说明<textarea aria-label="型号说明" value={description} onChange={event => setDescription(event.target.value)} maxLength={2048}/></label>{dialog.kind === 'model' && dialog.model?.rootPath && <p className="vt-form-help">主文件夹：{dialog.model.rootPath}</p>}</>}

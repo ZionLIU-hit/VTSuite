@@ -70,21 +70,24 @@ constexpr quint8 OpPlusUconst = DW_OP_plus_uconst;
 // Increment this whenever the DWARF/ELF extraction rules change.  The parser
 // version is part of the cache filename so an old, incomplete symbol database
 // can never silently mask a parser fix for the same firmware image.
-constexpr auto ParserVersion = "dwarf-symbols-v3-libdwarf-2.3.3";
+constexpr auto ParserVersion = "dwarf-symbols-v4-elf32-endian-2.3.3";
 
-quint16 u16(const QByteArray &bytes, qsizetype offset) {
+quint16 u16(const QByteArray &bytes, qsizetype offset, bool bigEndian = false) {
     if (offset < 0 || offset + 2 > bytes.size()) return 0;
-    return qFromLittleEndian<quint16>(reinterpret_cast<const uchar *>(bytes.constData() + offset));
+    const auto *raw = reinterpret_cast<const uchar *>(bytes.constData() + offset);
+    return bigEndian ? qFromBigEndian<quint16>(raw) : qFromLittleEndian<quint16>(raw);
 }
 
-quint32 u32(const QByteArray &bytes, qsizetype offset) {
+quint32 u32(const QByteArray &bytes, qsizetype offset, bool bigEndian = false) {
     if (offset < 0 || offset + 4 > bytes.size()) return 0;
-    return qFromLittleEndian<quint32>(reinterpret_cast<const uchar *>(bytes.constData() + offset));
+    const auto *raw = reinterpret_cast<const uchar *>(bytes.constData() + offset);
+    return bigEndian ? qFromBigEndian<quint32>(raw) : qFromLittleEndian<quint32>(raw);
 }
 
-quint64 u64(const QByteArray &bytes, qsizetype offset) {
+quint64 u64(const QByteArray &bytes, qsizetype offset, bool bigEndian = false) {
     if (offset < 0 || offset + 8 > bytes.size()) return 0;
-    return qFromLittleEndian<quint64>(reinterpret_cast<const uchar *>(bytes.constData() + offset));
+    const auto *raw = reinterpret_cast<const uchar *>(bytes.constData() + offset);
+    return bigEndian ? qFromBigEndian<quint64>(raw) : qFromLittleEndian<quint64>(raw);
 }
 
 quint64 readUleb(const QByteArray &bytes, qsizetype *cursor, qsizetype end) {
@@ -125,6 +128,7 @@ struct ElfImage {
     QHash<QString, QList<ElfSymbol>> symbols;
     QString architecture;
     QString endianness;
+    bool bigEndian{false};
     quint8 addressSize{4};
 
     const ElfSection *section(const QString &name) const {
@@ -153,35 +157,148 @@ bool loadElf(const QString &path, ElfImage *image, QString *error) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) { if (error) *error = file.errorString(); return false; }
     image->data = file.readAll();
-    if (image->data.size() < 52 || image->data.left(4) != QByteArray("\x7f" "ELF", 4)) { if (error) *error = "不是有效 ELF 文件"; return false; }
-    if (quint8(image->data.at(4)) != 1 || quint8(image->data.at(5)) != 1) { if (error) *error = "仅支持 ELF32 little-endian 文件"; return false; }
-    const quint16 machine = u16(image->data, 18);
-    image->architecture = machine == 40 ? "ARM" : QString("ELF machine %1").arg(machine);
-    image->endianness = "little"; image->addressSize = 4;
-    const quint32 sectionOffset = u32(image->data, 32); const quint16 sectionEntrySize = u16(image->data, 46);
-    const quint16 sectionCount = u16(image->data, 48); const quint16 stringIndex = u16(image->data, 50);
-    if (!sectionOffset || !sectionCount || sectionEntrySize < 40 || qsizetype(sectionOffset) + qsizetype(sectionCount) * sectionEntrySize > image->data.size()) { if (error) *error = "ELF section header 无效"; return false; }
+    if (image->data.size() < 52 || image->data.left(4) != QByteArray("\x7f" "ELF", 4)) {
+        if (error) *error = "不是有效 ELF 文件";
+        return false;
+    }
+    if (quint8(image->data.at(4)) != 1) {
+        if (error) *error = "仅支持 ELF32 文件";
+        return false;
+    }
+    const quint8 encoding = quint8(image->data.at(5));
+    if (encoding != 1 && encoding != 2) {
+        if (error) *error = "ELF 字节序标记无效";
+        return false;
+    }
+    image->bigEndian = encoding == 2;
+    image->addressSize = 4;
+    image->endianness = image->bigEndian ? QStringLiteral("big") : QStringLiteral("little");
+    const quint16 machine = u16(image->data, 18, image->bigEndian);
+    if (machine == 40) image->architecture = QStringLiteral("ARM");
+    else if (machine == 2) image->architecture = QStringLiteral("SPARC");
+    else if (machine == 18) image->architecture = QStringLiteral("SPARC32PLUS");
+    else image->architecture = QStringLiteral("ELF machine %1").arg(machine);
+
+    const quint32 programOffset = u32(image->data, 28, image->bigEndian);
+    const quint32 sectionOffset = u32(image->data, 32, image->bigEndian);
+    const quint16 programEntrySize = u16(image->data, 42, image->bigEndian);
+    const quint16 programCount = u16(image->data, 44, image->bigEndian);
+    const quint16 sectionEntrySize = u16(image->data, 46, image->bigEndian);
+    const quint16 sectionCount = u16(image->data, 48, image->bigEndian);
+    const quint16 stringIndex = u16(image->data, 50, image->bigEndian);
+    const auto tableFits = [&](quint32 offset, quint16 entrySize, quint16 count,
+                               quint16 minimumEntrySize) {
+        if (!count) return true;
+        if (!offset || entrySize < minimumEntrySize) return false;
+        const quint64 end = quint64(offset) + quint64(entrySize) * count;
+        return end <= quint64(image->data.size());
+    };
+    if (!tableFits(programOffset, programEntrySize, programCount, 32)) {
+        if (error) *error = "ELF program header 越界或格式无效";
+        return false;
+    }
+    if (!sectionCount || !tableFits(sectionOffset, sectionEntrySize, sectionCount, 40)) {
+        if (error) *error = "ELF section header 无效";
+        return false;
+    }
     auto readSection = [&](int index) {
         const qsizetype base = sectionOffset + qsizetype(index) * sectionEntrySize; ElfSection section;
-        section.type = u32(image->data, base + 4); section.flags = u32(image->data, base + 8); section.address = u32(image->data, base + 12);
-        section.offset = u32(image->data, base + 16); section.size = u32(image->data, base + 20); section.link = u32(image->data, base + 24); section.info = u32(image->data, base + 28); section.entrySize = u32(image->data, base + 36); return section;
+        section.type = u32(image->data, base + 4, image->bigEndian);
+        section.flags = u32(image->data, base + 8, image->bigEndian);
+        section.address = u32(image->data, base + 12, image->bigEndian);
+        section.offset = u32(image->data, base + 16, image->bigEndian);
+        section.size = u32(image->data, base + 20, image->bigEndian);
+        section.link = u32(image->data, base + 24, image->bigEndian);
+        section.info = u32(image->data, base + 28, image->bigEndian);
+        section.entrySize = u32(image->data, base + 36, image->bigEndian);
+        return section;
     };
-    QList<ElfSection> raw; for (int i = 0; i < sectionCount; ++i) raw.append(readSection(i));
-    if (stringIndex >= raw.size()) { if (error) *error = "ELF section string table 无效"; return false; }
-    const ElfSection names = raw.at(stringIndex); const QByteArray nameBytes = image->data.mid(names.offset, names.size);
+    QList<ElfSection> raw;
+    for (int i = 0; i < sectionCount; ++i) raw.append(readSection(i));
+    for (int i = 1; i < raw.size(); ++i) {
+        const auto &section = raw.at(i);
+        if (section.type == 8) continue; // SHT_NOBITS occupies memory, not file bytes.
+        const quint64 end = quint64(section.offset) + section.size;
+        if (end > quint64(image->data.size())) {
+            if (error) *error = QStringLiteral("ELF section %1 的文件范围越界").arg(i);
+            return false;
+        }
+    }
+    if (stringIndex >= raw.size()) {
+        if (error) *error = "ELF section string table 无效";
+        return false;
+    }
+    const ElfSection names = raw.at(stringIndex);
+    if (names.type != 3) {
+        if (error) *error = "ELF section name table 类型无效";
+        return false;
+    }
+    const QByteArray nameBytes = image->data.mid(names.offset, names.size);
     for (int i = 0; i < raw.size(); ++i) {
-        ElfSection section = raw.at(i); const quint32 nameOffset = u32(image->data, sectionOffset + qsizetype(i) * sectionEntrySize);
-        if (nameOffset < quint32(nameBytes.size())) section.name = QString::fromUtf8(nameBytes.constData() + nameOffset);
+        ElfSection section = raw.at(i);
+        const quint32 nameOffset = u32(image->data,
+            sectionOffset + qsizetype(i) * sectionEntrySize, image->bigEndian);
+        if (nameOffset >= quint32(nameBytes.size())) {
+            if (nameOffset != 0) {
+                if (error) *error = QStringLiteral("ELF section %1 名称偏移无效").arg(i);
+                return false;
+            }
+        } else {
+            const char *name = nameBytes.constData() + nameOffset;
+            const qsizetype remaining = nameBytes.size() - nameOffset;
+            const qsizetype length = qstrnlen(name, size_t(remaining));
+            if (length == remaining) {
+                if (error) *error = QStringLiteral("ELF section %1 名称未终止").arg(i);
+                return false;
+            }
+            section.name = QString::fromUtf8(name, int(length));
+        }
         image->sections.append(section);
     }
-    const ElfSection *strtab = image->section(".strtab"); const ElfSection *symtab = image->section(".symtab");
-    if (!strtab || !symtab || symtab->entrySize < 16) { if (error) *error = "ELF 缺少 .symtab/.strtab"; return false; }
-    const QByteArray strings = image->data.mid(strtab->offset, strtab->size);
-    for (quint32 offset = symtab->offset; offset + symtab->entrySize <= symtab->offset + symtab->size; offset += symtab->entrySize) {
-        const quint32 nameOffset = u32(image->data, offset); const quint32 address = u32(image->data, offset + 4); const quint32 size = u32(image->data, offset + 8);
-        const quint8 info = quint8(image->data.at(offset + 12)); const quint16 section = u16(image->data, offset + 14); if (!nameOffset || section == 0) continue;
-        const QString name = nameOffset < quint32(strings.size()) ? QString::fromUtf8(strings.constData() + nameOffset) : QString(); if (name.isEmpty()) continue;
-        image->symbols[name].append({name, address, size, section, quint8(info & 0xf), quint8(info >> 4)});
+    for (int index = 1; index < image->sections.size(); ++index) {
+        const ElfSection &symbolTable = image->sections.at(index);
+        if (symbolTable.type != 2 && symbolTable.type != 11) continue; // SYMTAB / DYNSYM
+        if (symbolTable.entrySize < 16 || symbolTable.size % symbolTable.entrySize != 0
+            || symbolTable.link >= quint32(image->sections.size())) {
+            if (error) *error = QStringLiteral("ELF 符号表 %1 格式或关联字符串表无效").arg(index);
+            return false;
+        }
+        const ElfSection &strtab = image->sections.at(int(symbolTable.link));
+        if (strtab.type != 3) {
+            if (error) *error = QStringLiteral("ELF 符号表 %1 的 sh_link 不是字符串表").arg(index);
+            return false;
+        }
+        const QByteArray strings = image->data.mid(strtab.offset, strtab.size);
+        for (quint32 relative = 0; relative < symbolTable.size;
+             relative += symbolTable.entrySize) {
+            const qsizetype offset = qsizetype(symbolTable.offset) + relative;
+            const quint32 nameOffset = u32(image->data, offset, image->bigEndian);
+            const quint32 address = u32(image->data, offset + 4, image->bigEndian);
+            const quint32 size = u32(image->data, offset + 8, image->bigEndian);
+            const quint8 info = quint8(image->data.at(offset + 12));
+            const quint16 section = u16(image->data, offset + 14, image->bigEndian);
+            if (section == 0 || section == 0xfff1 || section == 0xfff2) continue;
+            if (section >= image->sections.size()) {
+                if (error) *error = QStringLiteral("ELF 符号表 %1 包含无效 section index").arg(index);
+                return false;
+            }
+            if (!nameOffset) continue;
+            if (nameOffset >= quint32(strings.size())) {
+                if (error) *error = QStringLiteral("ELF 符号表 %1 包含无效名称偏移").arg(index);
+                return false;
+            }
+            const char *nameData = strings.constData() + nameOffset;
+            const qsizetype remaining = strings.size() - nameOffset;
+            const qsizetype length = qstrnlen(nameData, size_t(remaining));
+            if (length == remaining) {
+                if (error) *error = QStringLiteral("ELF 符号表 %1 包含未终止名称").arg(index);
+                return false;
+            }
+            const QString name = QString::fromUtf8(nameData, int(length));
+            if (name.isEmpty()) continue;
+            image->symbols[name].append({name, address, size, section,
+                                         quint8(info & 0xf), quint8(info >> 4)});
+        }
     }
     return true;
 }
@@ -329,8 +446,8 @@ void expandArraySymbols(const TypeInfo &type, const SymbolDescriptor &parent,
     }
 }
 
-quint64 locationAddress(const DwarfAttr &attribute, quint8 addressSize) {
-    if (attribute.kind != DwarfAttr::Bytes || attribute.bytes.isEmpty()) return 0; if (quint8(attribute.bytes.at(0)) == OpAddr && attribute.bytes.size() >= 1 + addressSize) return addressSize == 8 ? u64(attribute.bytes, 1) : u32(attribute.bytes, 1); return 0;
+quint64 locationAddress(const DwarfAttr &attribute, quint8 addressSize, bool bigEndian) {
+    if (attribute.kind != DwarfAttr::Bytes || attribute.bytes.isEmpty()) return 0; if (quint8(attribute.bytes.at(0)) == OpAddr && attribute.bytes.size() >= 1 + addressSize) return addressSize == 8 ? u64(attribute.bytes, 1, bigEndian) : u32(attribute.bytes, 1, bigEndian); return 0;
 }
 
 quint64 memberOffset(const DwarfAttr &attribute) {
@@ -572,7 +689,9 @@ bool parseSymbols(const ElfImage &elf, const DwarfImage &dwarf, QList<SymbolDesc
         if (typeNode < 0) continue;
         const TypeInfo type = getType(typeNode);
         const QList<ElfSymbol> matches = symtab.value(name);
-        quint64 address = locationAddress(node.attributes.value(ALocation), elf.addressSize);
+        const quint8 addressSize = node.unitIndex >= 0 && node.unitIndex < dwarf.units.size()
+            ? dwarf.units.at(node.unitIndex).addressSize : elf.addressSize;
+        quint64 address = locationAddress(node.attributes.value(ALocation), addressSize, elf.bigEndian);
         quint32 size = 0;
         quint16 section = 0;
         if (address == 0 && !matches.isEmpty()) {

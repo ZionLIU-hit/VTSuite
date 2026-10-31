@@ -4,7 +4,7 @@ import { TelecommandController, type TcState } from './controller.js';
 import { MemoryWorkspace } from './professional-memory.js';
 import { ProfessionalEditor, resolvedEditorType } from './professional-editor.js';
 import { ResourceButton } from './shared-controls.js';
-import { fieldHexFromPreview, hasUniqueDecodedMatch, validateGenerationValues } from './workspace-actions.js';
+import { fieldHexFromPreview, generationValuesWithExplicitPacketInitials, hasUniqueDecodedMatch, nativePreviewSendability, packetRoleLabel, validateGenerationValues } from './workspace-actions.js';
 export { ResourceButton } from './shared-controls.js';
 export function TcMark({ size = 22 }: { size?: number }) { return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 19 6-6M7 7a7 7 0 0 0 10 10L7 7Z"/><path d="M13 4a7 7 0 0 1 7 7M13 8a3 3 0 0 1 3 3M3 21h7"/><circle cx="12" cy="12" r="1"/></svg>; }
 export const useTc = (controller: TelecommandController) => useSyncExternalStore(controller.subscribe, controller.getSnapshot);
@@ -50,7 +50,11 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
   useLayoutEffect(() => { if (table.current) table.current.scrollTop = controller.scrollPositions.get(key) ?? 0; }, [key]);
   useEffect(() => { setInvalidLookupFields([]); }, [state.modelId, state.commandId]);
   const fields = state.fields.filter(row => !state.removed.includes(row.index)).map(row => ({ ...row, field: controller.currentField(row) }));
+  const generationValues = generationValuesWithExplicitPacketInitials(fields.map(row => row.field), state.values);
   const validation = validateGenerationValues(fields.map(row => row.field), state.values, invalidLookupFields);
+  const nativeSendability = nativePreviewSendability(state.definition?.packet_format ?? state.definition?.format?.packet_format, !state.previewStale ? state.preview : undefined);
+  const nativeSendabilityBlocked = nativeSendability.blocked;
+  const nativeSendabilityMessage = nativeSendability.message;
   const validate = () => { if (!validation) return true; controller.patch({ error: validation }); return false; };
   const target = String(state.definition?.target_type ?? 'standard');
   return <div className="vtc-command-view vtc-generation-view">
@@ -60,9 +64,9 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
         const field = row.field, index = row.index, meanings = [field.remark || field.description, field.unit && `单位 ${field.unit}`, field.min !== undefined || field.max !== undefined ? `${field.min ?? '不限'} ～ ${field.max ?? '不限'}` : ''].filter(Boolean).join(' · ');
         const invalid = !!state.error && (state.error.includes(String(field.name ?? '')) || state.error.includes(String(index)));
         return <tr key={row.fieldId} className={(state.highlightedField === index ? 'is-highlighted ' : '') + (invalid ? 'is-invalid' : '')} onClick={() => controller.patch({ highlightedField: index })}>
-          <td><strong>{field.name}</strong></td>
+          <td><strong>{packetRoleLabel(field)}</strong></td>
           <td>{resolvedEditorType(field)}</td>
-          <td><ValueEditor field={field} value={state.values[field.name]} onChange={value => controller.setValue(field.name, value)} onBlur={() => void controller.flushValues()} onLookupValidity={valid => setInvalidLookupFields(current => valid ? current.filter(name => name !== field.name) : current.includes(field.name) ? current : [...current, field.name])} onBits={() => controller.patch({ modal: { kind: 'bits', field, values: typeof state.values[field.name] === 'object' ? { ...state.values[field.name] } : {} } })}/></td>
+          <td><ValueEditor field={field} value={generationValues[field.name]} onChange={value => controller.setValue(field.name, value)} onBlur={() => void controller.flushValues()} onLookupValidity={valid => setInvalidLookupFields(current => valid ? current.filter(name => name !== field.name) : current.includes(field.name) ? current : [...current, field.name])} onBits={() => controller.patch({ modal: { kind: 'bits', field, values: typeof generationValues[field.name] === 'object' ? { ...generationValues[field.name] } : {} } })}/></td>
           <td><code className="vtc-parameter-hex">{fieldHexFromPreview(state.previewStale ? undefined : state.preview, index)}</code></td>
           <td><span className="vtc-field-output" title={meanings}>{meanings || '—'}</span></td>
         </tr>;
@@ -71,7 +75,7 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
       {state.nextFieldOffset !== undefined && <button className="vtc-load-more" onClick={() => void controller.loadFields()}>继续加载参数</button>}
     </div>
     <HexView onCopy={hex => void controller.copy(hex)} result={state.preview} stale={state.previewStale || invalidLookupFields.length > 0} highlightedField={state.highlightedField} onFirst={() => { if (validate()) void controller.encode(0); }} onNext={() => { if (validate()) void controller.encode(state.preview?.nextOffset); }}/>
-    <footer className="vtc-operation-bar"><span>{validation ?? (state.previewStale ? '参数或定义已变化，需重新预览' : state.preview?.checksumKnown ? state.preview.checksumValid ? '校验通过' : '校验失败' : '')}</span><button disabled={!!state.busy} onClick={() => void controller.clearValues()}>清空本指令输入</button><button disabled={!!state.busy || !!validation} onClick={() => { if (validate()) void controller.encode(); }}>校验预览</button><button disabled={!!state.busy || !!validation} onClick={() => { if (validate()) void controller.generate(); }}>生成 BIN</button><button className="vtc-primary" disabled={!!state.busy || !!validation} onClick={() => { if (validate()) void controller.prepareSend(); }}>申请发送审核</button></footer>
+    <footer className="vtc-operation-bar"><span className={nativeSendabilityBlocked ? 'vtc-native-sendability-error' : undefined} role={nativeSendabilityBlocked ? 'alert' : 'status'}>{nativeSendabilityMessage || validation || (state.previewStale ? '参数或定义已变化，需重新预览' : state.preview?.checksumKnown ? state.preview.checksumValid ? '校验通过' : '校验失败' : '')}</span><button disabled={!!state.busy} onClick={() => void controller.clearValues()}>清空本指令输入</button><button disabled={!!state.busy || !!validation} onClick={() => { if (validate()) void controller.encode(); }}>校验预览</button><button disabled={!!state.busy || !!validation || nativeSendabilityBlocked} onClick={() => { if (validate()) void controller.generate(); }}>生成 BIN</button><button className="vtc-primary" disabled={!!state.busy || !!validation || nativeSendabilityBlocked || (!!state.preview && state.previewStale)} onClick={() => { if (validate()) void controller.prepareSend(); }}>申请发送审核</button></footer>
   </div>;
 }export const DATA_TYPES = ['uint08', 'uint16', 'uint24', 'uint32', 'uint48', 'uint64', 'sint08', 'sint16', 'sint24', 'sint32', 'sint48', 'sint64', 'float32', 'float64', '值', '原码', '指令组合', '对查值', '按位编辑', '校验和', '自动长度'];
 export function BinView({ controller, state }: { controller: TelecommandController; state: TcState }) {

@@ -67,6 +67,14 @@ struct FieldDefinition {
     // Memory command binding.  Kept in the protocol definition so the
     // generator never has to infer semantics from a localized field name.
     QString memoryRole{"none"};
+    // Stable role and absolute MSB-first bit placement for fields that own
+    // the CCSDS/PUS packet header. These fields are never encoded as payload.
+    QString packetRole;
+    int packetBitOffset{-1};
+    int packetBitWidth{0};
+    bool packetFixedValueConfigured{true};
+    bool packetFieldAutomatic{false};
+    bool packetInitialValueConfigured{false};
     // Non-runtime source provenance such as a Legacy XML/TreeInfo current
     // value.  This is deliberately separate from the encoder-facing values.
     QJsonObject metadata;
@@ -101,6 +109,29 @@ bool validateChecksumDefinition(const CommandDefinition &command, int checksumFi
 bool validateComputedLengthDefinition(const CommandDefinition &command, int fieldIndex, QString *error = nullptr);
 bool validateBitItems(const QJsonArray &bitItems, int fieldWidthBits, QString *error = nullptr);
 
+namespace CcsdsPusPacketRole {
+inline constexpr char PacketVersion[] = "packet_version";
+inline constexpr char PacketType[] = "packet_type";
+inline constexpr char SecondaryHeaderFlag[] = "secondary_header_flag";
+inline constexpr char PrimaryApid[] = "primary_apid";
+inline constexpr char SequenceFlags[] = "sequence_flags";
+inline constexpr char SequenceCount[] = "sequence_count";
+inline constexpr char PacketDataLength[] = "packet_data_length";
+inline constexpr char PusVersion[] = "pus_version";
+inline constexpr char PusFlags[] = "pus_flags";
+inline constexpr char ServiceType[] = "service_type";
+inline constexpr char ServiceSubtype[] = "service_subtype";
+inline constexpr char PacketCounter[] = "packet_counter";
+inline constexpr char Spare[] = "spare";
+inline constexpr char SecondaryApid[] = "secondary_apid";
+inline constexpr char SourceAddress[] = "source_address";
+inline constexpr char DestinationAddress[] = "destination_address";
+inline constexpr char PacketChecksum[] = "packet_checksum";
+}
+inline constexpr char CcsdsPusPacketFormat[] = "zlq";
+inline constexpr char LegacyVtcPacketFormat[] = "tw2";
+QList<FieldDefinition> defaultCcsdsPusHeaderFields();
+
 struct CommandDefinition {
     QString commandId;
     QString name;
@@ -116,6 +147,7 @@ struct CommandDefinition {
     // Selects the generation workflow.  This is persisted so routing never
     // has to infer memory semantics from localized names or packet numbers.
     QString generatorType{"normal"}; // normal, memory_write, memory_dump
+    QString packetFormat{LegacyVtcPacketFormat};
     bool enabled{true};
     QString version{"1.0"};
     QByteArray packetId = QByteArray("\x16\x01", 2);
@@ -251,6 +283,9 @@ struct PreviewResult {
     // previews intentionally leave it unknown.
     bool checksumKnown{false};
     bool checksumValid{false};
+    bool sendable{true};
+    bool sendabilityKnown{false};
+    QString sendabilityMessage;
     QList<PreviewSegment> segments;
     QList<PreviewChecksum> fieldChecksums;
     QJsonArray fieldLengths;
@@ -365,7 +400,14 @@ public:
     // Shared scalar encoder for source adapters and the command preview path.
     static bool encodeField(const FieldDefinition &field, const QJsonValue &value,
                             QByteArray *output, QString *error);
+    static bool validateCcsdsPusLayout(const CommandDefinition &command,
+                                       QString *error = nullptr);
 };
+
+bool readPacketFieldBits(const QByteArray &packet, int bitOffset, int bitWidth,
+                         quint64 *value, QString *error = nullptr);
+bool writePacketFieldBits(QByteArray *packet, int bitOffset, int bitWidth,
+                          quint64 value, QString *error = nullptr);
 
 
 } // namespace vtc

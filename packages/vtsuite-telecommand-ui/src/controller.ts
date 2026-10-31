@@ -14,13 +14,13 @@ export interface TcState {
   protocol?: TcResult; protocolDraft?: ProtocolDraft; commands: Record<string, any>[]; commandTotal: number; commandOffset?: number; commandQuery: string; collapsedCategories: string[];
   commandId: string; definition?: Record<string, any>; fields: FieldRow[]; fieldIdsByCommand: Record<string, string[]>; originalFields: Record<number, Record<string, any>>; fieldCount: number; fieldMatchedCount: number; nextFieldOffset?: number; fieldQuery: string;
   values: Record<string, any>; valuesByCommand: Record<string, Record<string, any>>; valueBindingsByCommand: Record<string, Record<string, Record<string, string>>>; valuesRevision: number; edits: Record<number, Record<string, any>>; removed: number[]; added: Record<string, any>[]; addedFieldIds: string[]; commandPatch: Record<string, any>; dirty: boolean;
-  preview?: TcResult; previewStale: boolean; highlightedField?: number;
+  preview?: TcResult; previewStale: boolean; highlightedField?: number; communicationRevision?: string;
   bins: Record<string, any>[]; binTotal: number; binOffset?: number; binQuery: string; binId: string; binInfo?: TcResult; binSettings: Record<string, any>; binSettingsDirty: boolean; binHex?: TcResult; binHexStale: boolean; binVerifiedHash?: string; decoded?: TcResult;
-  firmwareId: string; firmwareInfo?: TcResult; symbols: Record<string, any>[];
+  firmwareId: string; firmwareInfo?: TcResult; firmwareParseRevision: number; symbols: Record<string, any>[];
   busy: string; error: string; notice: string; modal: { kind: string; [key: string]: any } | null;
   eventsCollapsed: boolean; eventHeight: number; agentExpanded: boolean; protocolScroll: number; binScroll: number;
 }
-const initial = (modelId: string): TcState => ({ modelId, mode: 'protocol', page: 'generate', protocolTab: 'generate', binTab: 'info', selectedCommandIds: [], commands: [], commandTotal: 0, commandQuery: '', collapsedCategories: [], commandId: '', fields: [], fieldIdsByCommand: {}, originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, fieldQuery: '', values: {}, valuesByCommand: {}, valueBindingsByCommand: {}, valuesRevision: 0, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, previewStale: false, bins: [], binTotal: 0, binQuery: '', binId: '', binSettings: {}, binSettingsDirty: false, binHexStale: false, firmwareId: '', symbols: [], busy: '', error: '', notice: '', modal: null, eventsCollapsed: false, eventHeight: 200, agentExpanded: window.innerWidth >= 1440, protocolScroll: 0, binScroll: 0 });
+const initial = (modelId: string): TcState => ({ modelId, mode: 'protocol', page: 'generate', protocolTab: 'generate', binTab: 'info', selectedCommandIds: [], commands: [], commandTotal: 0, commandQuery: '', collapsedCategories: [], commandId: '', fields: [], fieldIdsByCommand: {}, originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, fieldQuery: '', values: {}, valuesByCommand: {}, valueBindingsByCommand: {}, valuesRevision: 0, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, previewStale: false, bins: [], binTotal: 0, binQuery: '', binId: '', binSettings: {}, binSettingsDirty: false, binHexStale: false, firmwareId: '', firmwareParseRevision: 0, symbols: [], busy: '', error: '', notice: '', modal: null, eventsCollapsed: false, eventHeight: 200, agentExpanded: window.innerWidth >= 1440, protocolScroll: 0, binScroll: 0 });
 const fieldInputIdentity = (field: Record<string, any>) => ({ input_type: String(field.input_type ?? field.inputType ?? ''), data_type: String(field.data_type ?? field.output_type ?? field.outputType ?? field.type ?? ''), input_mode: String(field.input_mode ?? field.inputMode ?? 'parameter') });
 const sameInputIdentity = (left?: Record<string, string>, right?: Record<string, string>) => !!left && !!right && left.input_type === right.input_type && left.data_type === right.data_type && left.input_mode === right.input_mode;
 const allowed = new Set(['OK', 'PENDING_AUTH', 'EXISTING_REQUEST', 'IMPORT_REVIEW_REQUIRED', 'REVIEW_REQUIRED', 'AUTH_REJECTED', 'LOCAL_UDP_WRITTEN', 'LOCAL_SEND_FAILED', 'REGISTRATION_REQUIRED', 'OPEN_REQUEST_ACCEPTED']);
@@ -32,17 +32,47 @@ export class TelecommandController {
   private empty = initial('');
   private off: () => void;
   private valueTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private noticeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private dirtyValueKeys = new Set<string>();
   private persistedValueBodies = new Map<string, string>();
+  private communicationRevisions = new Map<string, string>();
   runtime: TcResult = { status: 'STARTING' };
   constructor(readonly library: LibraryController, readonly call: TcCall) {
-    this.off = library.subscribe(() => { const id = library.getSnapshot().selectedId; if (id !== this.activeId) { this.activeId = id; if (id && !this.states.has(id)) this.states.set(id, initial(id)); this.emit(); } });
-    this.activeId = library.getSnapshot().selectedId;
-    if (this.activeId) this.states.set(this.activeId, initial(this.activeId));
+    const initialSnapshot = library.getSnapshot() as typeof library extends { getSnapshot: (...args: any[]) => infer Snapshot } ? Snapshot & { communicationRevisionByModel?: Record<string, string> } : never;
+    this.activeId = initialSnapshot.selectedId;
+    for (const [modelId, revision] of Object.entries(initialSnapshot.communicationRevisionByModel ?? {})) this.communicationRevisions.set(modelId, revision);
+    this.off = library.subscribe(() => {
+      const snapshot = library.getSnapshot() as typeof initialSnapshot, id = snapshot.selectedId;
+      const revisions = snapshot.communicationRevisionByModel ?? {};
+      for (const [modelId, revision] of Object.entries(revisions)) {
+        const prior = this.communicationRevisions.get(modelId);
+        this.communicationRevisions.set(modelId, revision);
+        if (prior !== undefined && prior !== revision) this.invalidateCommunicationPreview(modelId, true);
+        else if (prior === undefined) this.invalidateCommunicationPreview(modelId, false, revision);
+      }
+      if (id !== this.activeId) { this.activeId = id; if (id && !this.states.has(id)) this.states.set(id, { ...initial(id), communicationRevision: this.communicationRevisions.get(id) }); this.emit(); }
+    });
+    if (this.activeId && !this.states.has(this.activeId)) this.states.set(this.activeId, { ...initial(this.activeId), communicationRevision: this.communicationRevisions.get(this.activeId) });
+  }
+  private invalidateCommunicationPreview(modelId: string, force = true, revision?: string) {
+    const state = this.states.get(modelId); if (!state) return;
+    const reviewedRequest = state.modal?.kind === 'send' && state.modal.request?.state === 'PENDING_AUTH';
+    const previewRevision = (state.preview?.transport as Record<string, unknown> | undefined)?.revision;
+    const requestRevision = (state.modal?.request?.target as Record<string, unknown> | undefined)?.revision
+      ?? (state.modal?.request?.binding as { target?: Record<string, unknown> } | undefined)?.target?.revision;
+    const stalePreview = Boolean(state.preview && !state.previewStale && (force || !previewRevision || previewRevision !== revision));
+    const staleRequest = Boolean(reviewedRequest && (force || !requestRevision || requestRevision !== revision));
+    const revisionChanged = state.communicationRevision !== revision;
+    if (!stalePreview && !staleRequest && !revisionChanged) return;
+    this.states.set(modelId, { ...state, communicationRevision: revision, previewStale: stalePreview || state.previewStale, modal: staleRequest ? null : state.modal,
+      ...((stalePreview || staleRequest) ? { notice: staleRequest ? '当前型号通信接口已变化；旧发送审核已失效，请重新校验。' : '当前型号通信接口已变化；旧指令预览已失效，请重新校验。' } : {}) });
+    if (modelId === this.activeId) this.emit();
   }
   async dispose() {
     for (const timer of this.valueTimers.values()) clearTimeout(timer);
+    for (const timer of this.noticeTimers.values()) clearTimeout(timer);
     this.valueTimers.clear();
+    this.noticeTimers.clear();
     await Promise.allSettled([...this.dirtyValueKeys].map(key => this.flushValueKey(key)));
     this.off();
   }
@@ -71,8 +101,21 @@ export class TelecommandController {
   }
   patch(patch: Partial<TcState>, modelId = this.activeId) {
     if (!modelId) { this.empty = { ...this.empty, ...patch }; this.emit(); return; }
-    this.states.set(modelId, { ...(this.states.get(modelId) ?? initial(modelId)), ...patch }); if (modelId === this.activeId) this.emit();
+    const prior = this.states.get(modelId) ?? initial(modelId), pageChanged = patch.page !== undefined && patch.page !== prior.page, modeChanged = patch.mode !== undefined && patch.mode !== prior.mode;
+    const receivedNotice = Object.prototype.hasOwnProperty.call(patch, 'notice') && typeof patch.notice === 'string' && !!patch.notice;
+    const nextPatch = pageChanged || modeChanged ? { ...patch, notice: '' } : patch;
+    const next = { ...prior, ...nextPatch }, oldTimer = this.noticeTimers.get(modelId);
+    if (oldTimer && (!next.notice || receivedNotice || next.notice !== prior.notice || pageChanged || modeChanged)) { clearTimeout(oldTimer); this.noticeTimers.delete(modelId); }
+    if (next.notice && (receivedNotice || next.notice !== prior.notice) && !pageChanged && !modeChanged) {
+      const notice = next.notice;
+      this.noticeTimers.set(modelId, setTimeout(() => {
+        this.noticeTimers.delete(modelId);
+        if (this.states.get(modelId)?.notice === notice) this.patch({ notice: '' }, modelId);
+      }, 3000));
+    }
+    this.states.set(modelId, next); if (modelId === this.activeId) this.emit();
   }
+  dismissNotice(modelId = this.activeId) { this.patch({ notice: '' }, modelId); }
   modal(patch: Record<string, any>) { const current = this.getSnapshot().modal; if (current) this.patch({ modal: { ...current, ...patch } }); }
   private valueKey(modelId: string, protocolResourceId: string, commandId: string) { return JSON.stringify([modelId, protocolResourceId, commandId]); }
   private definitionForValues(state: TcState) {
@@ -228,8 +271,8 @@ export class TelecommandController {
       throw error;
     }
   }
-  async work(label: string, action: (id: string) => Promise<void>, requireModel = true) {
-    const id = this.activeId; if (!id && requireModel) return this.patch({ error: '请先选择型号。' }); if (this.getSnapshot().busy) return;
+  async work(label: string, action: (id: string) => Promise<void>, requireModel = true, modelId = this.activeId) {
+    const id = modelId; if (!id && requireModel) return this.patch({ error: '请先选择型号。' }); if (id ? this.states.get(id)?.busy : this.getSnapshot().busy) return;
     this.patch({ busy: label, error: '', notice: '' }, id);
     try { await action(id); } catch (error) { const message = error instanceof Error ? error.message : String(error); const stale = ['PROTOCOL_CHANGED', 'RESOURCE_CHANGED', 'FIRMWARE_CHANGED', 'VERSION_CONFLICT', 'INTERFACE_CHANGED', 'MODEL_SCOPE_DENIED', 'OUTSIDE_REGISTERED_SCOPE'].some(code => message.includes(code)); this.patch({ error: message, ...(stale ? { previewStale: true, binHexStale: true, binVerifiedHash: undefined, decoded: undefined } : {}) }, id); }
     finally { this.patch({ busy: '' }, id); }
@@ -239,7 +282,23 @@ export class TelecommandController {
     this.patch({});
     const id = this.activeId;
     if (!id) { this.patch({ firmwareId: '', firmwareInfo: undefined }, id); return; }
-    if (this.runtime.status === 'OK' && !this.getSnapshot().busy) await this.refreshFirmwareStatus(id);
+    if (this.runtime.status === 'OK' && !this.getSnapshot().busy) {
+      await this.refreshFirmwareStatus(id);
+      await this.refreshCommunicationRevision(id);
+    }
+  }
+  async refreshCommunicationRevision(modelId = this.activeId) {
+    const state = this.states.get(modelId); if (!state) return;
+    const generator = String(state.commandPatch.generator_type ?? state.definition?.generator_type ?? 'normal');
+    const memoryWorkspace = state.page === 'generate' && (generator === 'memory_write' || generator === 'memory_dump');
+    if (!state.preview && state.modal?.kind !== 'send' && !memoryWorkspace) return;
+    try {
+      const result = await this.api('tc.interface.list', {}, modelId);
+      if (result.status !== 'OK' || !Array.isArray(result.interfaces)) return;
+      const targetType = state.preview?.targetType ?? state.definition?.target_type ?? state.modal?.request?.targetType ?? 'standard';
+      const endpoint = result.interfaces.find((item: Record<string, any>) => item.targetType === targetType)?.configuration;
+      if (typeof endpoint?.revision === 'string' && endpoint.revision) this.invalidateCommunicationPreview(modelId, false, endpoint.revision);
+    } catch { /* A failed check does not change the saved preview; the final Native send gate remains authoritative. */ }
   }
   async refreshFirmwareStatus(modelId = this.activeId) {
     if (!modelId) return;
@@ -250,6 +309,14 @@ export class TelecommandController {
     } catch {
       this.patch({ firmwareId: '', firmwareInfo: undefined }, modelId);
     }
+  }
+  async selectFirmware(resourceId: string, forceReparse = false, returnModal: TcState['modal'] = null, modelId = this.activeId) {
+    if (!resourceId) { this.patch({ error: '请选择当前型号已登记的固件。' }, modelId); return; }
+    await this.work(forceReparse ? '重新解析固件' : '选择固件', async id => {
+      const result = await this.api('tc.firmware.select', { firmwareResourceId: resourceId, forceReparse }, id);
+      const prior = this.states.get(id) ?? initial(id);
+      this.patch({ firmwareId: resourceId, firmwareInfo: result, firmwareParseRevision: prior.firmwareParseRevision + 1, symbols: [], modal: returnModal }, id);
+    }, true, modelId);
   }
   async refreshCommands(offset = 0) {
     const state = this.getSnapshot(), id = state.modelId; if (!state.protocol) return;
@@ -625,8 +692,8 @@ export class TelecommandController {
     } else this.patch({ edits: { ...state.edits, [index]: { ...(before ?? {}), ...patch } }, dirty: true, previewStale: !!state.preview });
     if (before && ['name', 'input_type', 'input_mode', 'type', 'data_type'].some(key => key in patch)) this.patch({ values: this.visibleCommandValues(this.getSnapshot()) });
   }
-  clearFieldProperty(index: number, key: string) { const s = this.getSnapshot(), field = { ...(index >= s.fieldCount ? s.added[index - s.fieldCount] : s.edits[index] ?? s.fields.find(f => f.index === index)?.field) }; delete field[key]; if (key === 'definition_default' && field.metadata) { field.metadata = { ...field.metadata }; delete field.metadata.definition_default; } if (index >= s.fieldCount) { const added = [...s.added]; added[index - s.fieldCount] = field; this.patch({ added, dirty: true }); } else this.patch({ edits: { ...s.edits, [index]: field }, dirty: true }); }
-  removeField(index: number) { const s = this.getSnapshot(); if (index >= s.fieldCount) { const offset = index - s.fieldCount; this.patch({ added: s.added.filter((_, i) => i !== offset), addedFieldIds: s.addedFieldIds.filter((_, i) => i !== offset), dirty: true }); } else this.patch({ removed: [...new Set([...s.removed, index])], dirty: true }); this.patch({ values: this.visibleCommandValues(this.getSnapshot()) }); }
+  clearFieldProperty(index: number, key: string) { const s = this.getSnapshot(), field = { ...(index >= s.fieldCount ? s.added[index - s.fieldCount] : s.edits[index] ?? s.fields.find(f => f.index === index)?.field) }; delete field[key]; if (key === 'definition_default' && field.metadata) { field.metadata = { ...field.metadata }; delete field.metadata.definition_default; } if (index >= s.fieldCount) { const added = [...s.added]; added[index - s.fieldCount] = field; this.patch({ added, dirty: true, previewStale: !!s.preview }); } else this.patch({ edits: { ...s.edits, [index]: field }, dirty: true, previewStale: !!s.preview }); }
+  removeField(index: number) { const s = this.getSnapshot(); if (index >= s.fieldCount) { const offset = index - s.fieldCount; this.patch({ added: s.added.filter((_, i) => i !== offset), addedFieldIds: s.addedFieldIds.filter((_, i) => i !== offset), dirty: true, previewStale: !!s.preview }); } else this.patch({ removed: [...new Set([...s.removed, index])], dirty: true, previewStale: !!s.preview }); this.patch({ values: this.visibleCommandValues(this.getSnapshot()) }); }
   currentField(row: FieldRow) { const s = this.getSnapshot(); return row.index >= s.fieldCount ? s.added[row.index - s.fieldCount] : s.edits[row.index] ?? row.field; }
   private draftWithEditor(state: TcState) {
     let draft = structuredClone(state.protocolDraft!);

@@ -54,6 +54,10 @@ TcService::TcService(QString stateDirectory, EventStore& events, QString operato
   require(q.exec("CREATE TABLE IF NOT EXISTS tc_state(modelId TEXT NOT NULL,key TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(modelId,key))"), "STATE_STORE_ERROR", q.lastError().text());
 }
 QJsonObject TcService::getState(const QString& modelId, const QString& key) const {
+  if (key == "interfaces") {
+    const auto found = models_.find(modelId);
+    if (found != models_.end() && !found->second->interfaceConfigurations.isEmpty()) return found->second->interfaceConfigurations;
+  }
   QSqlQuery q(events_.database()); q.prepare("SELECT body FROM tc_state WHERE modelId=? AND key=?"); q.addBindValue(modelId); q.addBindValue(key);
   require(q.exec(), "STATE_STORE_ERROR", q.lastError().text()); return q.next() ? QJsonDocument::fromJson(q.value(0).toByteArray()).object() : QJsonObject{};
 }
@@ -110,6 +114,7 @@ QJsonObject TcService::call(const QString& method, const QJsonObject& p) {
   if (method == "tc.command.inputs.put") return call("tc.command.values.update", p);
   if (method == "tc.command.inputs.clear") return call("tc.command.values.clear", p);
   ResourceScope scope(p); auto& m = model(scope);
+  m.interfaceConfigurations = scope.interfaceConfigurations;
   try {
     if (method.startsWith("tc.protocol.")) return protocol(method, p, scope, m);
     if (method.startsWith("tc.interface.")) return interfaces(method, p, scope, m);
@@ -137,6 +142,13 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
     const auto generator = p.value("generatorType").toString("normal"); vtc::CommandDefinition definition;
     if (generator == "normal") { definition.commandId = "TC_001"; definition.name = "新指令"; vtc::FieldDefinition field; field.name = "参数1"; field.inputType = "uint08"; field.outputType = "uint08"; field.metadata["definition_default"] = 0; definition.fields.append(field); }
     else { require(generator == "memory_write" || generator == "memory_dump", "INVALID_ARGUMENT", "指令模板类型无效。"); vtc::CommandCatalog templates; vtc::MemorySymbolService::ensureMemoryCommands(&templates); for (const auto& candidate : templates.logicalCommands()) if (candidate.generatorType == generator) { definition = candidate; break; } }
+    const auto packetFormat = p.value("packetFormat").toString(p.value("packet_format").toString(vtc::LegacyVtcPacketFormat));
+    require(packetFormat == vtc::LegacyVtcPacketFormat || packetFormat == vtc::CcsdsPusPacketFormat, "INVALID_PACKET_FORMAT", "包格式必须为 tw2 或 zlq。");
+    definition.packetFormat = packetFormat;
+    if (packetFormat == vtc::CcsdsPusPacketFormat) {
+      const auto headers = vtc::defaultCcsdsPusHeaderFields();
+      for (auto i = headers.crbegin(); i != headers.crend(); ++i) definition.fields.prepend(*i);
+    }
     return {{"status", "OK"}, {"definition", vtc::CommandCatalog::toJson(definition)}};
   }
   if (method == "tc.protocol.list") {

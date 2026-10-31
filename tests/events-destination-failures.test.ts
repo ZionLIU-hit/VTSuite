@@ -49,7 +49,7 @@ test('two models export into their own registered data folders and do not mix ev
     const protocolA = await library.catalog.register({ modelId: a.id, path: f.protocolPath, category: '协议与配置' }, signal), protocolB = await library.catalog.register({ modelId: b.id, path: f.protocolPath, category: '协议与配置' }, signal);
     const scopeResolver = new LibraryScopeResolver(library), events = new EventsService(f.manager, library), scopeA = await scopeResolver.forModel(a.id, signal), scopeB = await scopeResolver.forModel(b.id, signal);
     for (const scope of [scopeA, scopeB]) {
-      const changed = await f.manager.call('tc.interface.update', scopeResolver.nativeArguments(scope, { targetType: 'standard', configuration: { host: '127.0.0.1', port: 0xC000, mode: 'simulation', enabled: true, wrapStandard: false, maxDatagramBytes: 65507 } }));
+      const changed = await f.manager.call('tc.interface.update', scopeResolver.nativeArguments(scope, { targetType: 'standard', configuration: { host: '127.0.0.1', port: 0xC000, mode: 'simulation', enabled: true, wrapStandard: false } }));
       assert.equal(changed.status, 'OK');
     }
     await f.manager.call('tc.protocol.open', scopeResolver.nativeArguments(scopeB, { protocolResourceId: resourceId(protocolB.id, '') }));
@@ -72,7 +72,7 @@ test('temporarily unavailable registered data directory fails explicitly and nev
   const f = await fixtureModel('offline-directory'); const offlinePath = `${f.dataDirectory}.temporarily-offline`;
   try {
     const scope = await f.resolver.forModel(f.model.id, f.signal);
-    await f.manager.call('tc.interface.update', f.resolver.nativeArguments(scope, { targetType: 'standard', configuration: { host: '127.0.0.1', port: 0xC001, mode: 'simulation', enabled: true, wrapStandard: false, maxDatagramBytes: 65507 } }));
+    await f.manager.call('tc.interface.update', f.resolver.nativeArguments(scope, { targetType: 'standard', configuration: { host: '127.0.0.1', port: 0xC001, mode: 'simulation', enabled: true, wrapStandard: false } }));
     await rename(f.dataDirectory, offlinePath);
     const options = await f.events.forModel('export.options', { modelId: f.model.id }, f.signal) as unknown as Record<string, any>;
     assert.equal((options.destinations as any[]).length, 0);
@@ -89,7 +89,7 @@ test('an ACL-denied registered data folder reports a write failure without any f
     originalSddl = readDirectorySddl(f.dataDirectory);
     assert.ok(originalSddl.length > 0);
     const scope = await f.resolver.forModel(f.model.id, f.signal);
-    await f.manager.call('tc.interface.update', f.resolver.nativeArguments(scope, { targetType: 'standard', configuration: { host: '127.0.0.1', port: 0xC002, mode: 'simulation', enabled: true, wrapStandard: false, maxDatagramBytes: 65507 } }));
+    await f.manager.call('tc.interface.update', f.resolver.nativeArguments(scope, { targetType: 'standard', configuration: { host: '127.0.0.1', port: 0xC002, mode: 'simulation', enabled: true, wrapStandard: false } }));
     denied = true; setAccessDenied(f.dataDirectory, originalSddl);
     await assert.rejects(f.events.forModel('export', { modelId: f.model.id, destination: { sourceId: f.dataSource.id, relativePath: 'acl-blocked' }, fileName: 'denied.jsonl' }, f.signal), (error: any) => error.code === 'EXPORT_FAILED');
     await assert.rejects(readFile(path.join(f.dataDirectory, 'acl-blocked', 'denied.jsonl')));

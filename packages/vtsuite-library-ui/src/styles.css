@@ -955,3 +955,30 @@
 .vt-dialog label.vt-checkbox input { flex:none; }
 
 .vt-search-result .vt-preview { flex-basis:100%; width:100%; box-sizing:border-box; margin:8px 0; max-height:240px; }
+.vt-model-settings-menu{position:relative}
+.vt-header-actions>.vt-model-settings-menu>summary{display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:5px 11px;border:1px solid var(--vt-border);border-radius:6px;background:var(--vt-layer);color:var(--vt-text);font:inherit;font-size:12px;cursor:pointer;list-style:none;white-space:nowrap}
+.vt-header-actions>.vt-model-settings-menu>summary::-webkit-details-marker{display:none}
+.vt-header-actions>.vt-model-settings-menu>summary::after{content:'▾';margin-left:8px;color:var(--vt-muted);font-size:11px}
+.vt-header-actions>.vt-model-settings-menu[open]>summary{background:var(--vt-layer2)}
+.vt-model-settings-menu [role=menu]{position:absolute;z-index:32;right:0;top:calc(100% + 5px);min-width:168px;padding:6px;background:var(--vt-layer);border:1px solid var(--vt-border);border-radius:7px;box-shadow:var(--dsw-elevation-prominent)}
+.vt-model-settings-menu [role=menu] button{width:100%;text-align:left}
+.vt-model-settings-menu [role=menu] button:hover{background:var(--vt-layer2)}
+.vt-model-settings-menu summary:focus-visible{outline:2px solid var(--vt-accent);outline-offset:2px}
+
+/* Model-owned communication settings use the same shared model-workbench modal. */
+.vt-dialog.vt-communication-dialog{width:min(760px,100%);box-sizing:border-box}
+.vt-communication-dialog>header>div{min-width:0}
+.vt-communication-dialog>header p{margin:3px 0 0;color:var(--vt-muted);font-size:11px;overflow-wrap:anywhere}
+.vt-communication-dialog .vt-communication-body{padding:16px 22px;max-height:min(66vh,680px);overflow:auto}
+.vt-communication-dialog .vt-form-help{margin:0 0 14px;color:var(--vt-muted);font-size:12px}
+.vt-comm-endpoint{min-width:0}
+.vt-comm-grid label{min-width:0}
+.vt-communication-dialog .vt-comm-endpoint:disabled{opacity:.62}
+.vt-comm-review{margin:14px 0;padding:14px;border:1px solid var(--vt-warning);border-radius:7px;background:var(--vt-warning-bg)}
+.vt-comm-review h3{margin:0 0 8px;font-size:14px}
+.vt-comm-review p{margin:0 0 10px;font-size:12px}
+.vt-comm-review pre{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 Consolas,'Cascadia Mono',monospace}
+.vt-comm-actions,.vt-comm-footer{display:flex;justify-content:flex-end;align-items:center;gap:8px}
+.vt-comm-footer{justify-content:space-between;padding:12px 22px;border-top:1px solid var(--vt-border);color:var(--vt-muted);font-size:11px}
+.vt-communication-dialog .vt-form-error{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:10px;border-radius:6px;background:var(--vt-danger-bg);overflow-wrap:anywhere}
+@media(max-width:620px){.vt-modal-backdrop:has(.vt-communication-dialog){padding:8px}.vt-communication-dialog .vt-communication-body{padding:12px;max-height:72vh}.vt-comm-footer{padding:10px 12px}}

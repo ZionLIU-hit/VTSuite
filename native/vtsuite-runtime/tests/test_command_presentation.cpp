@@ -1,9 +1,14 @@
 #include "TcService.h"
 #include "core/CommandCore.h"
+#include "core/CommandDecoder.h"
 #include "presentation/CommandParameterPresentation.h"
 #include <QTest>
 using namespace vtsuite;
 using namespace vtc;
+
+namespace vtsuite {
+QJsonObject withProtocolRemarks(QJsonObject decoded, const ProtocolDocument& document);
+}
 
 namespace {
 FieldDefinition field(const QString& name, const QString& type) {
@@ -15,6 +20,87 @@ CommandDefinition presentationCommand() {
   auto mode = field(QStringLiteral("Mode"), QStringLiteral("uint08")); mode.inputOptions = QJsonArray{QJsonObject{{"value", 1}, {"label", QStringLiteral("开启")}}}; mode.remark = QStringLiteral("模式说明");
   auto gain = field(QStringLiteral("Gain"), QStringLiteral("uint16")); gain.scale = 10.0; gain.unit = QStringLiteral("dB"); gain.description = QStringLiteral("增益说明");
   command.fields = {header, mode, gain}; return command;
+}
+CommandDefinition zlqNormalCommand() {
+  CommandDefinition command;
+  command.commandId = QStringLiteral("ZLQ_NORMAL");
+  command.name = QStringLiteral("ZLQ普通指令");
+  command.packetFormat = QString::fromLatin1(CcsdsPusPacketFormat);
+  command.fields = defaultCcsdsPusHeaderFields();
+  const QHash<QString, quint64> fixed{
+    {QString::fromLatin1(CcsdsPusPacketRole::PacketVersion), 5},
+    {QString::fromLatin1(CcsdsPusPacketRole::PacketType), 1},
+    {QString::fromLatin1(CcsdsPusPacketRole::SecondaryHeaderFlag), 1},
+    {QString::fromLatin1(CcsdsPusPacketRole::PrimaryApid), 0x05a3},
+    {QString::fromLatin1(CcsdsPusPacketRole::SequenceFlags), 2},
+    {QString::fromLatin1(CcsdsPusPacketRole::SequenceCount), 0},
+    {QString::fromLatin1(CcsdsPusPacketRole::PusVersion), 3},
+    {QString::fromLatin1(CcsdsPusPacketRole::PusFlags), 0x0b},
+    {QString::fromLatin1(CcsdsPusPacketRole::PacketCounter), 0},
+    {QString::fromLatin1(CcsdsPusPacketRole::Spare), 0},
+    {QString::fromLatin1(CcsdsPusPacketRole::SecondaryApid), 0},
+    {QString::fromLatin1(CcsdsPusPacketRole::SourceAddress), 0},
+  };
+  for (auto& field : command.fields) {
+    if (fixed.contains(field.packetRole)) {
+      field.fixedValue = double(fixed.value(field.packetRole));
+      field.packetFixedValueConfigured = true;
+    }
+    if (field.packetRole == QLatin1String(CcsdsPusPacketRole::ServiceType)
+        || field.packetRole == QLatin1String(CcsdsPusPacketRole::ServiceSubtype)
+        || field.packetRole == QLatin1String(CcsdsPusPacketRole::DestinationAddress)) {
+      field.inputMode = QStringLiteral("parameter");
+      field.required = true;
+    }
+    if (field.packetRole == QLatin1String(CcsdsPusPacketRole::PacketChecksum)) {
+      field.checksum.algorithm = QStringLiteral("sum");
+      field.checksum.startField = QStringLiteral("packet[0]");
+      field.checksum.endField = QStringLiteral("payload[last]");
+      field.checksum.resultType = QStringLiteral("uint16");
+      field.checksum.byteOrder = QStringLiteral("big");
+    }
+  }
+  FieldDefinition business;
+  business.name = QStringLiteral("PayloadWord");
+  business.inputType = QStringLiteral("uint16");
+  business.outputType = QStringLiteral("uint16");
+  business.type = QStringLiteral("uint16");
+  business.byteOrder = QStringLiteral("big");
+  business.required = true;
+  business.inputMode = QStringLiteral("parameter");
+  command.fields.append(business);
+  return command;
+}
+CommandDefinition zlqAlternative(const CommandDefinition& base, const QString& id,
+                                 const QString& generatorType, const QString& name,
+                                 const QString& firstType, const QString& firstRole) {
+  auto command = base;
+  command.commandId = id;
+  command.name = name;
+  command.generatorType = generatorType;
+  command.fields.removeLast();
+  FieldDefinition first;
+  first.name = QStringLiteral("起始地址");
+  first.inputType = firstType;
+  first.outputType = firstType;
+  first.type = firstType;
+  first.memoryRole = firstRole;
+  first.required = true;
+  command.fields.append(first);
+  if (generatorType == QStringLiteral("memory_write")) {
+    FieldDefinition address = first;
+    address.name = QStringLiteral("数据单元地址");
+    address.inputType = QStringLiteral("uint32");
+    address.outputType = QStringLiteral("uint32");
+    address.type = QStringLiteral("uint32");
+    address.memoryRole = QStringLiteral("write_address");
+    FieldDefinition data = address;
+    data.name = QStringLiteral("数据单元数据");
+    data.memoryRole = QStringLiteral("write_data");
+    command.fields.append(address);
+    command.fields.append(data);
+  }
+  return command;
 }
 QByteArray wire(const CommandDefinition& command) {
   const auto preview = CommandEncoder().preview(command, {{"Mode", 1}, {"Gain", 2.5}}, AppConfig{});
@@ -63,6 +149,51 @@ private slots:
     const auto presented = withProtocolRemarks(stale, document); QCOMPARE(presented.value("status").toString(), QStringLiteral("AMBIGUOUS"));
     QVERIFY(!presented.contains("match")); const auto candidates = presented.value("matches").toArray(); QCOMPARE(candidates.size(), 2);
     for (const auto& item : candidates) { const auto match = item.toObject(); QCOMPARE(match.value("businessRows").toArray().size(), 2); QVERIFY(!match.value("clipboardText").toString().isEmpty()); }
+  }
+  void zlqNormalBusinessPayloadSurvivesCompetingMemoryDefinitions() {
+    const auto normal = zlqNormalCommand();
+    const QJsonObject input{{"service_type", 0xa5}, {"service_subtype", 0x5a},
+                            {"destination_address", 0x89ab}, {"PayloadWord", 0x1234}};
+    const auto preview = CommandEncoder().preview(normal, input, AppConfig{});
+    QVERIFY2(preview.ok, qPrintable(preview.errorCode + QStringLiteral(": ") + preview.errorMessage));
+    QCOMPARE(QString::fromLatin1(preview.encoded.toHex()).toUpper(),
+             QStringLiteral("BDA38000000D3BA55A000000000089AB123404A1"));
+    const auto memoryWrite = zlqAlternative(normal, QStringLiteral("ZLQ_MW"),
+        QStringLiteral("memory_write"), QStringLiteral("ZLQ内存修改"),
+        QStringLiteral("uint08"), QStringLiteral("write_count"));
+    const auto memoryDump = zlqAlternative(normal, QStringLiteral("ZLQ_MD"),
+        QStringLiteral("memory_dump"), QStringLiteral("ZLQ内存下卸"),
+        QStringLiteral("uint32"), QStringLiteral("dump_address"));
+    const QList<CommandDefinition> definitions{normal, memoryWrite, memoryDump};
+    const auto decoded = CommandDecoder().decode(preview.encoded, definitions).toJson();
+    QCOMPARE(decoded.value("status").toString(), QStringLiteral("UNIQUE_MATCH"));
+    QVERIFY2(decoded.value("diagnostics").toArray().isEmpty(),
+             qPrintable(QJsonDocument(decoded.value("diagnostics").toArray()).toJson(QJsonDocument::Compact)));
+    const auto match = decoded.value("match").toObject();
+    QVERIFY(match.value("reencoded_exact").toBool());
+    QVERIFY(match.value("checksum_known").toBool());
+    QVERIFY(match.value("checksum_valid").toBool());
+    QCOMPARE(match.value("parameters").toObject().value("PayloadWord").toInt(), 0x1234);
+    const auto fields = match.value("fields").toArray();
+    const auto businessField = std::find_if(fields.cbegin(), fields.cend(), [](const auto& value) {
+      return value.toObject().value("name").toString() == QStringLiteral("PayloadWord");
+    });
+    QVERIFY(businessField != fields.cend());
+    QCOMPARE(businessField->toObject().value("business_value").toInt(), 0x1234);
+    QVERIFY(businessField->toObject().value("is_parameter").toBool());
+
+    ProtocolDocument document;
+    document.commands = definitions;
+    const auto presented = withProtocolRemarks(decoded, document);
+    QCOMPARE(presented.value("status").toString(), QStringLiteral("UNIQUE_MATCH"));
+    QVERIFY(presented.value("diagnostics").toArray().isEmpty());
+    const auto rows = presented.value("match").toObject().value("businessRows").toArray();
+    QCOMPARE(rows.size(), 4);
+    const auto businessRow = std::find_if(rows.cbegin(), rows.cend(), [](const auto& value) {
+      return value.toObject().value("name").toString() == QStringLiteral("PayloadWord");
+    });
+    QVERIFY(businessRow != rows.cend());
+    QCOMPARE(businessRow->toObject().value("value").toString(), QStringLiteral("4660"));
   }
 };
 QTEST_GUILESS_MAIN(CommandPresentationTest)

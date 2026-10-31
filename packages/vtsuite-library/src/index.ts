@@ -7,6 +7,8 @@ import type {} from '@deepseek-ai/dsh-system-prompt';
 import type {} from '@deepseek-ai/dsh-workspace';
 export { createServices, createTools } from './tools/index.js';
 export { CatalogService } from './catalog/catalog.js';
+export { ModelCommunicationSettingsService } from './catalog/communication-settings.js';
+export type { CommunicationEndpoint, CommunicationTarget, ModelCommunicationSettings, CommunicationNativeAdapter } from './catalog/communication-settings.js';
 export { ProjectService, projectFolders } from './catalog/project.js';
 export { ResourceSearchService, ResourceResolver, resourceId } from './search/resources.js';
 export { ResourceReaderService, decodeText, extractDocument } from './readers/reader.js';

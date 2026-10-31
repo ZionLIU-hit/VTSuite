@@ -113,8 +113,35 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
       else if (row.contains("length")) { bool ok; const auto length = scalarText(row.value("length")).toULongLong(&ok, 0); require(ok && local.updateDumpLength(index, length, &error), "INVALID_LENGTH", error); }
     }
   }
-  QJsonObject resolution; const auto generated = batchRequests.isEmpty() ? local.generateCommandsForType(m.catalog, type, p.value("commandId").toString(), &error, &resolution) : local.generateBatchWriteCommands(m.catalog, batchRequests, p.value("commandId").toString(), nullptr, &resolution, nullptr, &error); require(!generated.isEmpty(), "MEMORY_GENERATE_FAILED", error);
+  QJsonObject resolution; auto generated = batchRequests.isEmpty() ? local.generateCommandsForType(m.catalog, type, p.value("commandId").toString(), &error, &resolution) : local.generateBatchWriteCommands(m.catalog, batchRequests, p.value("commandId").toString(), nullptr, &resolution, nullptr, &error); require(!generated.isEmpty(), "MEMORY_GENERATE_FAILED", error);
   require(generated.size() <= 1000, "MEMORY_PACKET_LIMIT", "生成结果超过 1000 条物理指令，请缩小范围。");
+  if (p.contains("headerParameters"))
+    require(p.value("headerParameters").isObject(), "INVALID_ARGUMENT", "headerParameters 必须是以协议参数字段名为键的对象。");
+  const auto headerParameters = p.value("headerParameters").toObject();
+  QStringList acceptedHeaderParameters;
+  for (auto& physicalCommand : generated) {
+    const auto definition = std::find_if(doc.commands.cbegin(), doc.commands.cend(),
+      [&](const auto& value) { return value.commandId == physicalCommand.commandId; });
+    require(definition != doc.commands.cend(), "COMMAND_NOT_FOUND", "Native 内存生成结果不属于已打开的型号协议。");
+    for (const auto& field : definition->fields) {
+      const bool isHeaderParameter =
+        field.packetRole == QLatin1String(vtc::CcsdsPusPacketRole::ServiceType)
+        || field.packetRole == QLatin1String(vtc::CcsdsPusPacketRole::ServiceSubtype)
+        || field.packetRole == QLatin1String(vtc::CcsdsPusPacketRole::DestinationAddress);
+      if (!isHeaderParameter || field.inputMode == QStringLiteral("fixed")) continue;
+      acceptedHeaderParameters.append(field.name);
+      if (headerParameters.contains(field.name))
+        physicalCommand.parameters[field.name] = headerParameters.value(field.name);
+      else if (field.packetInitialValueConfigured) {
+        const auto configured = vtc::resolvedInputValue(field);
+        if (!configured.isUndefined() && !configured.isNull())
+          physicalCommand.parameters[field.name] = configured;
+      }
+    }
+  }
+  for (auto value = headerParameters.begin(); value != headerParameters.end(); ++value)
+    require(acceptedHeaderParameters.contains(value.key()), "FIELD_NOT_FOUND",
+      QStringLiteral("headerParameters 不属于当前内存协议的可编辑 CCSDS/PUS 头字段：%1").arg(value.key()));
   QJsonArray operationSummaries;
   if (!batchRequests.isEmpty()) operationSummaries = batchOperationSummaries;
   else for (const auto& operation : local.operations()) operationSummaries.append(memoryOperationSummary(operation.symbolId, operation.symbolName, operation.resolvedAddress, operation.symbolSize, operation.status));

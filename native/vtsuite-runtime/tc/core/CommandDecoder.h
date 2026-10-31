@@ -56,6 +56,11 @@ struct DecodedCommandCandidate {
     QList<DecodedCommandField> fields;
     bool provenanceMatched{false};
     bool reencodedExact{false};
+    bool checksumKnown{false};
+    bool checksumValid{false};
+    bool sendabilityKnown{false};
+    bool sendable{true};
+    QString sendabilityMessage;
 
     QJsonObject toJson() const;
 };

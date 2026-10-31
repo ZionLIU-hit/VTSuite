@@ -173,7 +173,6 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       <button role="tab" aria-selected={state.mode === 'bin'} onClick={() => controller.patch({ mode: 'bin' })}>BIN</button>
     </div>
     <div className="vtc-explorer-mode" hidden={state.mode !== 'protocol'}>
-      <div className="vtc-explorer-protocol-heading">{state.protocol && <><strong title={state.protocol.file?.path}>{state.protocol.file?.name}</strong>{state.dirty && <span aria-label="未保存修改" title="未保存修改">●</span>}</>}{!state.protocol && <span>未加载协议</span>}</div>
       <input aria-label="遥控指令搜索" placeholder="搜索指令名称或编号" value={state.commandQuery} onChange={event => controller.patch({ commandQuery: event.target.value })}/>
       <div className="vtc-explorer-column-headings" aria-hidden="true"><span>名称</span><span>编号</span></div>
       <div className="vtc-command-tree" ref={protocolList} onContextMenu={event => openMenu(event, 'protocol-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:protocol', event.currentTarget.scrollTop)}>

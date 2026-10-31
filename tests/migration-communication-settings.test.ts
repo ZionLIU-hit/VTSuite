@@ -1,0 +1,126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
+import { ModelCommunicationSettingsService } from '../packages/vtsuite-library/src/catalog/communication-settings.js';
+
+const signal = () => new AbortController().signal;
+const standard = { targetType: 'standard', host: '127.0.0.1', port: 50006, mode: 'simulation', enabled: true, wrapStandard: false, standardPrefixEncoding: 'hex', standardPrefix: 'AA77' };
+
+async function fixture(t: { after(fn: () => Promise<void>): void }) {
+  const parent = await mkdtemp(path.join(tmpdir(), 'vtsuite-migration-communication-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const library = createServices({ catalogPath: path.join(parent, 'catalog.json') }); let sequence = 0;
+  library.project.runtime = { createWorkspace: async () => ({ workspaceId: `migration-workspace-${++sequence}` }), sessionWorkspace: async () => undefined };
+  async function model(name: string) {
+    const root = path.join(parent, name);
+    const created = await library.project.initialize({ name, rootPath: root }, signal());
+    return { id: created.modelId as string, root };
+  }
+  const legacy = new Map<string, { interfaces: any[]; realSendingAllowed: boolean }>();
+  const calls: any[] = [];
+  const runtime = (modelId: string) => ({
+    async invoke(method: string, args: Record<string, unknown>) {
+      calls.push({ modelId, method, args });
+      const prior = legacy.get(modelId) ?? { interfaces: [], realSendingAllowed: false };
+      if (method === 'tc.interface.list') return { status: 'OK', ...prior };
+      if (method === 'tc.interface.review') {
+        assert.equal(args.externalStorage, true);
+        return { status: 'REVIEW_REQUIRED', bindingMessage: JSON.stringify({ modelId, targetType: args.targetType, configuration: args.configuration, expectedRevision: args.expectedRevision }) };
+      }
+      if (method === 'tc.interface.update') {
+        assert.equal(args.externalStorage, true);
+        const rows = prior.interfaces.filter(row => row.targetType !== args.targetType);
+        rows.push({ targetType: args.targetType, configuration: args.configuration }); legacy.set(modelId, { ...prior, interfaces: rows });
+        return { status: 'OK', configuration: args.configuration };
+      }
+      assert.fail(`unexpected Native method ${method}`);
+    },
+    async confirm(method: string, args: Record<string, unknown>) {
+      calls.push({ modelId, method, args }); assert.equal(method, 'tc.interface.update');
+      return { status: 'OK', configuration: args.configuration };
+    },
+  });
+  const service = new ModelCommunicationSettingsService(library.catalog, modelId => runtime(modelId));
+  return { parent, library, legacy, calls, service, model };
+}
+
+test('legacy interface state migrates once into each model root and drops retired byte caps', async t => {
+  const f = await fixture(t), a = await f.model('型号甲'), b = await f.model('型号乙');
+  f.legacy.set(a.id, { realSendingAllowed: true, interfaces: [
+    { targetType: 'standard', configuration: { ...standard, host: '127.0.0.2', maxDatagramBytes: 1280 } },
+    { targetType: 'dynamics', configuration: { ...standard, targetType: 'dynamics', port: 53007, maxDatagramBytes: 1400 } },
+  ] });
+  f.legacy.set(b.id, { realSendingAllowed: false, interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 50099 } }] });
+  const migratedA = await f.service.get(a.id, signal()), migratedB = await f.service.get(b.id, signal());
+  assert.equal(migratedA.status, 'OK'); assert.equal(migratedA.migratedFromRuntime, true); assert.equal(migratedA.realSendingAllowed, true);
+  assert.equal(migratedB.status, 'OK'); assert.equal(migratedB.migratedFromRuntime, true); assert.equal(migratedB.realSendingAllowed, false);
+  assert.equal(migratedA.settings!.standard.host, '127.0.0.2'); assert.equal(migratedA.settings!.standard.port, 50006); assert.equal(migratedA.settings!.dynamics.port, 53007); assert.equal(migratedB.settings!.standard.port, 50099);
+  const fileA = path.join(a.root, '.vtsuite', 'communications.json'), fileB = path.join(b.root, '.vtsuite', 'communications.json');
+  const storedA = JSON.parse(await readFile(fileA, 'utf8'));
+  assert.equal(storedA.modelId, undefined); assert.equal(storedA.allowReal, undefined); assert.equal(storedA.standard.maxDatagramBytes, undefined); assert.equal(storedA.dynamics.maxDatagramBytes, undefined);
+  assert.notEqual(JSON.parse(await readFile(fileB, 'utf8')).standard.port, storedA.standard.port);
+  assert.equal((await f.service.get(a.id, signal())).migratedFromRuntime, undefined);
+});
+
+test('existing model file wins over stale Runtime state; old maxDatagramBytes is ignored and removed at next save', async t => {
+  const f = await fixture(t), model = await f.model('已有型号'), dir = path.join(model.root, '.vtsuite'), file = path.join(dir, 'communications.json');
+  const existing = { schemaVersion: 1, revision: 'existing-r1', allowReal: true, standard: { ...standard, host: '127.0.0.9', maxDatagramBytes: 1024 }, dynamics: { ...standard, targetType: 'dynamics', port: 50008, maxDatagramBytes: 2048 } };
+  await mkdir(dir, { recursive: true }); await writeFile(file, JSON.stringify(existing));
+  f.legacy.set(model.id, { realSendingAllowed: false, interfaces: [{ targetType: 'standard', configuration: { ...standard, host: '127.0.0.7' } }] });
+  const loaded = await f.service.get(model.id, signal());
+  assert.equal(loaded.settings!.standard.host, '127.0.0.9'); assert.equal(loaded.realSendingAllowed, false); assert.equal(loaded.migratedFromRuntime, undefined);
+  assert.equal(f.calls.filter(call => call.method === 'tc.interface.list').length, 1, 'a model file is read without migrating or overwriting it');
+  const saved = await f.service.update(model.id, 'standard', { ...loaded.settings!.standard, host: '127.0.0.8' }, loaded.settings!.revision, undefined, signal());
+  assert.equal(saved.status, 'OK');
+  const bytes = await readFile(file, 'utf8'); assert.equal(bytes.includes('maxDatagramBytes'), false); assert.equal(bytes.includes('allowReal'), false); assert.equal(JSON.parse(bytes).standard.host, '127.0.0.8');
+});
+
+test('revision compare-and-swap permits only one concurrent save and the stale Native binding cannot overwrite', async t => {
+  const f = await fixture(t), model = await f.model('CAS型号');
+  f.legacy.set(model.id, { realSendingAllowed: true, interfaces: [{ targetType: 'standard', configuration: standard }] });
+  const current = await f.service.get(model.id, signal()), revision = current.settings!.revision;
+  const [first, second] = await Promise.all([
+    f.service.update(model.id, 'standard', { ...current.settings!.standard, port: 51001 }, revision, undefined, signal()),
+    f.service.update(model.id, 'standard', { ...current.settings!.standard, port: 51002 }, revision, undefined, signal()),
+  ]);
+  assert.deepEqual([first.status, second.status].sort(), ['OK', 'VERSION_CONFLICT']);
+  const after = await f.service.get(model.id, signal()); assert.notEqual(after.settings!.standard.port, 50006); assert.notEqual(after.settings!.revision, revision);
+  const review = await f.service.review(model.id, 'standard', { ...after.settings!.standard, port: 52000 }, after.settings!.revision, signal());
+  assert.equal(review.status, 'REVIEW_REQUIRED'); assert.equal(typeof review.bindingMessage, 'string');
+  const realConfig = { ...after.settings!.standard, mode: 'real' as const };
+  const denial = await f.service.update(model.id, 'standard', realConfig, after.settings!.revision, 'forged-binding', signal());
+  assert.equal(denial.status, 'HUMAN_APPROVAL_REQUIRED'); assert.equal((await f.service.get(model.id, signal())).settings!.standard.port, after.settings!.standard.port);
+  const realReview = await f.service.review(model.id, 'standard', realConfig, after.settings!.revision, signal()); assert.equal(realReview.status, 'REVIEW_REQUIRED');
+  assert.equal((await f.service.update(model.id, 'standard', realConfig, after.settings!.revision, realReview.bindingMessage, signal())).status, 'OK');
+  assert.equal((await f.service.get(model.id, signal())).settings!.standard.mode, 'real');
+});
+
+test('copying the model root carries its interface file, while rootless models receive only nonpersistent simulation defaults', async t => {
+  const f = await fixture(t), original = await f.model('源型号');
+  f.legacy.set(original.id, { realSendingAllowed: true, interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 52001 } }] });
+  await f.service.get(original.id, signal());
+  const copyPath = path.join(f.parent, '复制型号'); await cp(original.root, copyPath, { recursive: true });
+  const copied = await f.model('副本型号');
+  // Point the newly registered model at the copied root, as the model copy workflow does.
+  await f.library.catalog.change(signal(), data => { data.models.find(row => row.id === copied.id)!.rootPath = copyPath; });
+  f.legacy.set(copied.id, { realSendingAllowed: false, interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 52002 } }] });
+  const loaded = await f.service.get(copied.id, signal());
+  assert.equal(loaded.settings!.standard.port, 52001); assert.equal(loaded.realSendingAllowed, false);
+  const rootless = await f.library.catalog.create({ name: '无根型号' }, signal());
+  const defaults = await f.service.get(rootless.id, signal());
+  assert.equal(defaults.status, 'OK'); assert.equal(defaults.persisted, false); assert.equal(defaults.realSendingAllowed, false);
+  assert.equal(f.legacy.has(rootless.id), false); assert.equal((await stat(path.join(copyPath, '.vtsuite', 'communications.json'))).isFile(), true);
+});
+
+test('failed legacy reads and invalid JSON never initialize or overwrite communication settings', async t => {
+  const f = await fixture(t), model = await f.model('失败保留型号');
+  const dir = path.join(model.root, '.vtsuite'), file = path.join(dir, 'communications.json');
+  const missingLegacy = new ModelCommunicationSettingsService(f.library.catalog, () => undefined);
+  await assert.rejects(missingLegacy.get(model.id, signal()), (error: any) => error.status === 'TC_UNAVAILABLE');
+  await assert.rejects(stat(dir), { code: 'ENOENT' });
+  await mkdir(dir, { recursive: true }); const malformed = '{ definitely not json'; await writeFile(file, malformed);
+  await assert.rejects(f.service.get(model.id, signal())); assert.equal(await readFile(file, 'utf8'), malformed);
+});
