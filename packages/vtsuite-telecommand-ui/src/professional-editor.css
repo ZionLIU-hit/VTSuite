@@ -5,10 +5,7 @@
 .vtc-original-editor-heading>span{flex:none;color:var(--tc-muted);font-size:12px}
 .vtc-original-editor-heading>span.is-dirty{color:var(--tc-warn)}
 .vtc-original-editor-meta{flex:none;min-height:90px;max-height:465px;overflow:auto;padding:0 18px}
-.vtc-original-editor-disclosures{display:flex;align-items:center;gap:14px;min-height:35px}
-.vtc-original-editor-disclosures button{padding:3px 0;border:0;background:transparent;color:var(--tc-text);font-size:12px;cursor:pointer}
-.vtc-original-editor-panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;min-height:0;height:calc(100% - 35px)}
-.vtc-original-editor-panels[data-open-count="1"]{grid-template-columns:minmax(0,1fr)}
+.vtc-original-editor-panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;min-height:0;height:100%}
 .vtc-original-editor-panel{display:flex;min-width:0;min-height:0;flex-direction:column;margin:0;padding:5px 10px;border:0;background:transparent}
 .vtc-original-editor-panel legend{padding:0 4px;color:var(--tc-muted);font-size:11px}
 .vtc-original-editor-basic{display:flex;min-height:0;flex-direction:column;gap:6px;overflow:auto}
@@ -47,9 +44,6 @@
 .vtc-packet-role-label{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--tc-text)}
 .vtc-original-editor-table-shell{display:flex;flex:1;min-width:0;min-height:0;flex-direction:column;padding:0 18px}
 .vtc-original-editor-table-tools{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;min-height:34px;font-size:12px}
-.vtc-original-editor-table-tools>div{display:flex;align-items:center;gap:4px}
-.vtc-original-field-search{display:flex;align-items:center;gap:3px}
-.vtc-original-field-search input{width:min(260px,30vw)}
 .vtc-original-editor-table-scroll{position:relative;flex:1;min-width:0;min-height:70px;overflow:auto;border:1px solid var(--tc-border)}
 .vtc-original-editor-table{width:100%;min-width:970px;border-collapse:collapse;table-layout:fixed;font-size:12px}
 .vtc-original-editor-table th,.vtc-original-editor-table td{height:29px;padding:3px 5px;border-bottom:1px solid var(--tc-border);text-align:left;vertical-align:middle}

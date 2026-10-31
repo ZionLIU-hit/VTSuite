@@ -33,37 +33,33 @@ const resolvedWireType = (field: Record<string, any>) => {
 const fixedValue = (field: Record<string, any>) => field.fixed_value ?? field.fixedValue ?? '';
 
 export function ProfessionalEditor({ controller, state }: { controller: TelecommandController; state: TcState }) {
-  const [basicOpen, setBasicOpen] = useState(() => controller.scrollPositions.get(`${state.modelId}:${state.commandId}:basic`) !== 0);
-  const [formatOpen, setFormatOpen] = useState(() => controller.scrollPositions.get(`${state.modelId}:${state.commandId}:format`) !== 0);
   const [metaHeight, setMetaHeight] = useState(() => controller.scrollPositions.get(`${state.modelId}:${state.commandId}:meta-height`) ?? 300);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
   const [rowMenu, setRowMenu] = useState<{ index: number; x: number; y: number } | null>(null);
-  const table = useRef<HTMLDivElement>(null), searchInput = useRef<HTMLInputElement>(null), drag = useRef<{ y: number; height: number } | null>(null), resize = useRef<{ x: number; index: number; width: number } | null>(null);
+  const table = useRef<HTMLDivElement>(null), drag = useRef<{ y: number; height: number } | null>(null), resize = useRef<{ x: number; index: number; width: number } | null>(null), resetStaleFieldQuery = useRef(false), staleFieldQuery = useRef('');
   const widthsKey = `${state.modelId}:${state.commandId}:protocol-columns`;
   const defaultWidths = [150, 110, 145, 92, 145, 72, 54, 200];
   const [widths, setWidths] = useState(() => defaultWidths.map((width, i) => controller.scrollPositions.get(`${widthsKey}:${i}`) ?? width));
   useEffect(() => { const style = document.createElement('style'); style.dataset.vtsuiteProfessionalEditor = 'true'; style.textContent = editorCss; document.head.append(style); return () => style.remove(); }, []);
   useEffect(() => {
-    const basic = controller.scrollPositions.get(`${state.modelId}:${state.commandId}:basic`);
-    setBasicOpen(basic !== 0);
-    setFormatOpen(controller.scrollPositions.get(`${state.modelId}:${state.commandId}:format`) !== 0);
     setMetaHeight(controller.scrollPositions.get(`${state.modelId}:${state.commandId}:meta-height`) ?? 300);
     setWidths(defaultWidths.map((width, i) => controller.scrollPositions.get(`${widthsKey}:${i}`) ?? width));
   }, [state.modelId, state.commandId]);
   useEffect(() => {
-    if (!state.fieldQuery) return;
+    if (resetStaleFieldQuery.current) return;
+    resetStaleFieldQuery.current = true;
+    const query = controller.getSnapshot().fieldQuery;
+    if (!query) return;
+    staleFieldQuery.current = query;
+    controller.patch({ fieldQuery: '' });
+    void controller.searchFields();
+  }, [controller]);
+  useEffect(() => {
+    if (!state.fieldQuery) { staleFieldQuery.current = ''; return; }
+    if (state.fieldQuery === staleFieldQuery.current) return;
     const timer = setTimeout(() => void controller.searchFields(), 220);
     return () => clearTimeout(timer);
   }, [state.fieldQuery, state.commandId]);
-  useEffect(() => {
-    const find = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') { event.preventDefault(); setSearchOpen(true); requestAnimationFrame(() => searchInput.current?.focus()); }
-      if (event.key === 'Escape' && searchOpen) { event.preventDefault(); closeSearch(); }
-    };
-    window.addEventListener('keydown', find);
-    return () => window.removeEventListener('keydown', find);
-  }, [searchOpen, state.fieldQuery]);
 
   const definition = state.definition ?? {}, commandPatch = state.commandPatch ?? {}, format = commandPatch.format ?? definition.format ?? {};
   const packetFormat = String(commandPatch.packet_format ?? definition.packet_format ?? format.packet_format ?? 'tw2').toLowerCase();
@@ -108,7 +104,6 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
       controller.patch({ commandPatch, definition: changedDefinition, fields, originalFields: Object.fromEntries(fields.map(row => [row.index, row.field])), fieldIdsByCommand: { ...current.fieldIdsByCommand, [current.commandId]: fieldIds }, fieldCount: parameters.length, fieldMatchedCount: parameters.length, nextFieldOffset: parameters.length > fields.length ? fields.length : undefined, edits: {}, removed: [], added: [], addedFieldIds: [], dirty: true, preview: undefined, previewStale: true }, id);
     });
   };
-  const toggleDisclosure = (name: 'basic' | 'format', open: boolean) => { if (name === 'basic') setBasicOpen(open); else setFormatOpen(open); controller.scrollPositions.set(`${state.modelId}:${state.commandId}:${name}`, open ? 1 : 0); };
   const changeRow = (row: { index: number; fieldId: string; field: Record<string, any> }, patch: Record<string, any>) => controller.editField(row.index, patch);
   const addField = (source?: Record<string, any>) => {
     const name = source?.name ? `${source.name}_copy` : `parameter${state.fieldCount + state.added.length + 1}`;
@@ -127,13 +122,6 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   };
   const openFieldSettings = (row: { index: number; fieldId: string; field: Record<string, any> }) => controller.patch({ modal: { kind: 'field', index: row.index, field: structuredClone(controller.currentField(row)), fieldNames: names } });
   const moveSelected = (direction: -1 | 1) => { if (state.highlightedField === undefined) return; const index = rows.findIndex(row => row.index === state.highlightedField); swapRows(index, index + direction); };
-  const setQuery = (value: string) => controller.patch({ fieldQuery: value });
-  const closeSearch = () => { setSearchOpen(false); if (state.fieldQuery) controller.patch({ fieldQuery: '' }); };
-  const searchNext = (direction: number) => {
-    if (!rows.length) return;
-    const current = rows.findIndex(row => row.index === state.highlightedField), selectedRow = rows[(current + direction + rows.length) % rows.length];
-    controller.patch({ highlightedField: selectedRow.index }); table.current?.querySelector(`[data-field-index="${selectedRow.index}"]`)?.scrollIntoView({ block: 'nearest' });
-  };
   const startResize = (event: React.PointerEvent<HTMLSpanElement>, index: number) => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); resize.current = { x: event.clientX, index, width: widths[index] ?? defaultWidths[index] }; };
   const moveResize = (event: React.PointerEvent<HTMLSpanElement>) => { if (!resize.current) return; const { x, index, width } = resize.current, nextWidth = Math.max(55, Math.min(620, width + event.clientX - x)); setWidths(current => { const next = [...current]; next[index] = nextWidth; controller.scrollPositions.set(`${widthsKey}:${index}`, nextWidth); return next; }); };
   const startDrag = (event: React.PointerEvent<HTMLDivElement>) => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); drag.current = { y: event.clientY, height: metaHeight }; };
@@ -150,10 +138,9 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   const validationError = state.error;
   return <div className="vtc-original-editor" data-testid="protocol-editor">
     <header className="vtc-original-editor-heading"><div><strong>{commandPatch.name ?? definition.name ?? '指令'}</strong></div><span className={hasDraft ? 'is-dirty' : ''}>{hasDraft ? '未保存修改' : '已保存'}</span></header>
-    <section className="vtc-original-editor-meta" style={{ height: basicOpen || formatOpen ? metaHeight : undefined }}>
-      <nav className="vtc-original-editor-disclosures"><button aria-expanded={basicOpen} onClick={() => toggleDisclosure('basic', !basicOpen)}>{basicOpen ? '▾' : '▸'} 基本信息与说明</button><button aria-expanded={formatOpen} onClick={() => toggleDisclosure('format', !formatOpen)}>{formatOpen ? '▾' : '▸'} 包格式</button></nav>
-      {(basicOpen || formatOpen) && <div className="vtc-original-editor-panels" data-open-count={Number(basicOpen) + Number(formatOpen)}>
-        {basicOpen && <fieldset className="vtc-original-editor-panel" aria-label="基本信息与说明"><div className="vtc-original-editor-basic">
+    <section className="vtc-original-editor-meta" style={{ height: metaHeight }}>
+      <div className="vtc-original-editor-panels">
+        <fieldset className="vtc-original-editor-panel" aria-label="基本信息与说明"><div className="vtc-original-editor-basic">
           <label>指令 ID<input aria-label="指令 ID" value={commandPatch.command_id ?? state.commandId} onChange={event => basicChanged('command_id', event.target.value)}/></label>
           <label>指令名称<input aria-label="指令名称" value={commandPatch.name ?? definition.name ?? ''} onChange={event => basicChanged('name', event.target.value)}/></label>
           <label>目录分类<div className="vtc-original-editor-inline"><input list="vtc-editor-categories" aria-label="目录分类" value={commandPatch.category ?? definition.category ?? ''} onChange={event => basicChanged('category', event.target.value)}/><datalist id="vtc-editor-categories">{state.protocol?.categories?.map((category: string) => <option key={category}>{category}</option>)}</datalist><button type="button" onClick={() => controller.patch({ modal: { kind: 'category', category: definition.category ?? '', newCategory: '' } })}>管理</button></div></label>
@@ -162,8 +149,8 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
           <label className="vtc-original-editor-enabled"><span>启用状态</span><span><input type="checkbox" aria-label="指令启用状态" checked={commandPatch.enabled ?? definition.enabled !== false} onChange={event => basicChanged('enabled', event.target.checked)}/>允许生成和发送此指令</span></label>
           <label className="vtc-original-editor-description">说明<textarea aria-label="指令说明" rows={2} value={commandPatch.description ?? definition.description ?? ''} onChange={event => basicChanged('description', event.target.value)}/></label>
           <label>生成器类型<select aria-label="生成器类型" value={commandPatch.generator_type ?? definition.generator_type ?? 'normal'} onChange={event => basicChanged('generator_type', event.target.value)}><option value="normal">普通指令</option><option value="memory_write">内存修改</option><option value="memory_dump">内存下卸</option></select></label>
-        </div></fieldset>}
-        {formatOpen && <fieldset className="vtc-original-editor-panel" aria-label="包格式"><section className="vtc-original-editor-format">
+        </div></fieldset>
+        <fieldset className="vtc-original-editor-panel" aria-label="包格式"><section className="vtc-original-editor-format">
           <label className="vtc-packet-format-picker">包格式<select aria-label="包格式" value={packetFormat === 'zlq' ? 'zlq' : 'tw2'} disabled={!!state.busy} onChange={event => changePacketFormat(event.target.value as 'tw2' | 'zlq')}><option value="tw2">tw2 标准格式</option><option value="zlq">zlq CCSDS/PUS</option></select></label>
           {packetFormat === 'zlq' ? (
             <div className="vtc-zlq-format-summary">
@@ -207,12 +194,12 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
             </div>
           ) : <><fieldset><label>包识别（2 字节 HEX）<input aria-label="包识别" value={format.packet_id ?? ''} onChange={event => setFormat({ packet_id: event.target.value })}/></label><label>包序列控制（2 字节 HEX）<input aria-label="包序列控制" value={format.packet_control ?? ''} onChange={event => setFormat({ packet_control: event.target.value })}/></label><label>块类型（1 字节 HEX）<input aria-label="块类型" value={format.packet_type ?? ''} onChange={event => setFormat({ packet_type: event.target.value })}/></label><label className="vtc-checkbox"><span/><span><input type="checkbox" checked={format.include_header ?? true} onChange={event => setFormat({ include_header: event.target.checked })}/>生成标准指令头</span></label></fieldset>
           <div className="vtc-original-editor-advanced"><button type="button" onClick={() => controller.patch({ modal: { kind: 'format', format: structuredClone(format), packetFormat: 'tw2', target: commandPatch.target_type ?? definition.target_type ?? 'standard', generatorType: commandPatch.generator_type ?? definition.generator_type ?? 'normal' } })}>高级设置…</button></div></>}
-        </section></fieldset>}
-      </div>}
+        </section></fieldset>
+      </div>
     </section>
-    {(basicOpen || formatOpen) && <div className="vtc-original-editor-splitter" role="separator" aria-orientation="horizontal" aria-label="调整上部信息与参数表比例" tabIndex={0} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }} onKeyDown={event => { if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return; event.preventDefault(); const height = Math.max(72, Math.min(365, metaHeight + (event.key === 'ArrowDown' ? 12 : -12))); setMetaHeight(height); controller.scrollPositions.set(`${state.modelId}:${state.commandId}:meta-height`, height); }}><span/></div>}
+    <div className="vtc-original-editor-splitter" role="separator" aria-orientation="horizontal" aria-label="调整上部信息与参数表比例" tabIndex={0} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }} onKeyDown={event => { if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return; event.preventDefault(); const height = Math.max(72, Math.min(365, metaHeight + (event.key === 'ArrowDown' ? 12 : -12))); setMetaHeight(height); controller.scrollPositions.set(`${state.modelId}:${state.commandId}:meta-height`, height); }}><span/></div>
     <div className="vtc-original-editor-table-shell">
-      <div className="vtc-original-editor-table-tools"><strong>参数（{state.fieldCount}）</strong><div>{searchOpen && <div className="vtc-original-field-search"><input ref={searchInput} aria-label="查找协议字段" placeholder="参数名称、说明或序号" value={state.fieldQuery} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); searchNext(event.shiftKey ? -1 : 1); } }}/><span>{state.fieldMatchedCount}</span><button aria-label="查找上一项" onClick={() => searchNext(-1)}>↑</button><button aria-label="查找下一项" onClick={() => searchNext(1)}>↓</button><button aria-label="关闭字段查找" onClick={closeSearch}>×</button></div>}<button onClick={() => setSearchOpen(true)} title="查找字段（Ctrl+F）">查找</button></div></div>
+      <div className="vtc-original-editor-table-tools"><strong>参数（{state.fieldCount}）</strong></div>
       <div className="vtc-original-editor-table-scroll" ref={table} onCopyCapture={event => {
         const target = event.target as HTMLElement;
         if (target instanceof HTMLInputElement && target.selectionStart !== target.selectionEnd) return;
