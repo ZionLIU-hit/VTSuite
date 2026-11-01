@@ -1,5 +1,5 @@
 diff --git a/lib/client.js b/lib/client.js
-index e40d23a2bcfe3f392258e9b8e934dd9cbc8587dd..006624ae379f491cc4be7ed83511d019e1fb1daa 100644
+index e40d23a2bcfe3f392258e9b8e934dd9cbc8587dd..a9e030c9ebd456b42ffce1ee8ec8ec460f6f83e8 100644
 --- a/lib/client.js
 +++ b/lib/client.js
 @@ -107,11 +107,15 @@ window.__ModuleLoader__.load({
@@ -45,15 +45,56 @@ index e40d23a2bcfe3f392258e9b8e934dd9cbc8587dd..006624ae379f491cc4be7ed83511d019
  		const tagId = "@linxin666/dsh-client-ui-git-graph/packages/dsh-git-graph/src/client/chips/context.module.css";
  		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId) + "]") === null) {
  			const tag = document.createElement("style");
-@@ -430,6 +435,7 @@ window.__ModuleLoader__.load({
+@@ -380,6 +385,31 @@ window.__ModuleLoader__.load({
+ 		* @param props - see {@link BranchPopoverProps}.
+ 		*/
+ 		function BranchPopover({ view, onSwitch, onSwitched, onCreate, onGraph, onCreateWorktree, onManageWorktrees, onClose, t, hero = false }) {
++            const popoverRef = (0, react.useRef)(null), searchRef = (0, react.useRef)(null);
++            (0, react.useLayoutEffect)(() => {
++    const place = () => {
++      const menu = popoverRef.current;
++      const anchor = menu?.parentElement;
++      if (!menu || !anchor) return;
++      const rect = anchor.getBoundingClientRect();
++      const width = Math.min(280, window.innerWidth - 16);
++      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
++      const below = window.innerHeight - rect.bottom - 12;
++      const above = rect.top - 12;
++      const down = hero ? below >= 160 || below >= above : above < 160 && below > above;
++      menu.style.boxSizing = 'border-box';
++      menu.style.width = `${width}px`;
++      menu.style.left = `${left - rect.left}px`;
++      menu.style.top = down ? 'calc(100% + 4px)' : 'auto';
++      menu.style.bottom = down ? 'auto' : 'calc(100% + 8px)';
++      menu.style.maxHeight = `${Math.max(100, Math.min(360, down ? below : above))}px`;
++    };
++    place();
++    window.addEventListener('resize', place);
++    window.addEventListener('scroll', place, true);
++    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
++            }, [hero]);
++            (0, react.useEffect)(() => { if (!view.loading && !view.error) searchRef.current?.focus(); }, [view.loading, view.error]);
+ 			const [query, setQuery] = (0, react.useState)("");
+ 			const [pending, setPending] = (0, react.useState)(null);
+ 			const [error, setError] = (0, react.useState)(null);
+@@ -420,6 +450,7 @@ window.__ModuleLoader__.load({
+ 				role: "listbox",
+ 				"aria-label": t("branch.search"),
+ 				"data-gitgraph-popover": true,
++                        ref: popoverRef,
+ 				children: [
+ 					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+ 						className: context_module_css_default.searchBox,
+@@ -430,6 +461,8 @@ window.__ModuleLoader__.load({
  								setQuery(event.target.value);
  							},
  							placeholder: t("branch.search"),
++                            ref: searchRef,
 +						disabled: view.loading === true || !!view.error,
  							autoFocus: true
  						})]
  					}),
-@@ -449,7 +455,7 @@ window.__ModuleLoader__.load({
+@@ -449,7 +482,7 @@ window.__ModuleLoader__.load({
  						},
  						children: filtered.length === 0 ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
  							className: context_module_css_default.empty,
@@ -62,7 +103,7 @@ index e40d23a2bcfe3f392258e9b8e934dd9cbc8587dd..006624ae379f491cc4be7ed83511d019
  						}) : filtered.map((branch) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
  							type: "button",
  							className: cx(context_module_css_default.item, branch.current && context_module_css_default.itemActive),
-@@ -508,18 +514,21 @@ window.__ModuleLoader__.load({
+@@ -508,18 +541,21 @@ window.__ModuleLoader__.load({
  							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
  								type: "button",
  								className: context_module_css_default.footerItem,
@@ -84,7 +125,7 @@ index e40d23a2bcfe3f392258e9b8e934dd9cbc8587dd..006624ae379f491cc4be7ed83511d019
  								onClick: onCreateWorktree,
  								"data-dsh-part": "worktree-create",
  								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconBranchOutlineRegular, { size: 14 }), t("worktree.create")]
-@@ -527,6 +536,7 @@ window.__ModuleLoader__.load({
+@@ -527,6 +563,7 @@ window.__ModuleLoader__.load({
  							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
  								type: "button",
  								className: context_module_css_default.footerItem,
@@ -92,7 +133,7 @@ index e40d23a2bcfe3f392258e9b8e934dd9cbc8587dd..006624ae379f491cc4be7ed83511d019
  								onClick: onManageWorktrees,
  								"data-dsh-part": "worktree-manage",
  								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconBranchOutlineRegular, { size: 14 }), t("worktree.manage")]
-@@ -1327,8 +1337,8 @@ window.__ModuleLoader__.load({
+@@ -1327,8 +1364,8 @@ window.__ModuleLoader__.load({
  				let live = true;
  				setBranchesView(null);
  				props.branches(sessionId).then((view) => {
@@ -103,7 +144,7 @@ index e40d23a2bcfe3f392258e9b8e934dd9cbc8587dd..006624ae379f491cc4be7ed83511d019
  				return () => {
  					live = false;
  				};
-@@ -1358,9 +1368,9 @@ window.__ModuleLoader__.load({
+@@ -1358,9 +1395,9 @@ window.__ModuleLoader__.load({
  							ariaLabel: props.t("chip.aria.branch"),
  							open: branchOpen,
  							onClick: openBranchPopover
@@ -243,9 +284,18 @@ index a9ebbcdf2d23c4df003ebcf4f72e66ae11df8f21..14620ef510c5bd91edb220a93f26efa4
              onSwitched={refetch}
              onCreate={() => {
 diff --git a/src/client/chips/BranchPopover.tsx b/src/client/chips/BranchPopover.tsx
-index 6b13f08ed8c572e18a1c33971f6691fb15716536..f0dd76f1d3117457dcd07d94315ad05a8e75a3b3 100644
+index 6b13f08ed8c572e18a1c33971f6691fb15716536..6a1b345c2947df4db967e9b7763559a10cdba61b 100644
 --- a/src/client/chips/BranchPopover.tsx
 +++ b/src/client/chips/BranchPopover.tsx
+@@ -5,7 +5,7 @@
+  * @module dsh-git-graph/client/chips/BranchPopover
+  */
+ 
+-import { useEffect, useMemo, useRef, useState } from 'react'
++import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+ import { IconBranchOutlineRegular, IconCheckOutlineMedium, IconSearchOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+ import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
+ import type { BranchesView, SwitchResult } from '../../core/types.ts'
 @@ -16,7 +16,7 @@ import css from './context.module.css'
  
  /** Props of the branch picker popover. */
@@ -255,7 +305,50 @@ index 6b13f08ed8c572e18a1c33971f6691fb15716536..f0dd76f1d3117457dcd07d94315ad05a
    /** Workspace-level switch verb; resolves to a stable git error on rejection. */
    onSwitch: (branch: string) => Promise<SwitchResult>
    /** Fired after a successful switch (the owner refetches its status). */
-@@ -94,6 +94,7 @@ export function BranchPopover({ view, onSwitch, onSwitched, onCreate, onGraph, o
+@@ -44,6 +44,32 @@ const SUCCESS_DISMISS_MS = 900
+  * @param props - see {@link BranchPopoverProps}.
+  */
+ export function BranchPopover({ view, onSwitch, onSwitched, onCreate, onGraph, onCreateWorktree, onManageWorktrees, onClose, t, hero = false }: BranchPopoverProps) {
++  const popoverRef = useRef<HTMLDivElement>(null)
++  const searchRef = useRef<HTMLInputElement>(null)
++  useLayoutEffect(() => {
++    const place = () => {
++      const menu = popoverRef.current;
++      const anchor = menu?.parentElement;
++      if (!menu || !anchor) return;
++      const rect = anchor.getBoundingClientRect();
++      const width = Math.min(280, window.innerWidth - 16);
++      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
++      const below = window.innerHeight - rect.bottom - 12;
++      const above = rect.top - 12;
++      const down = hero ? below >= 160 || below >= above : above < 160 && below > above;
++      menu.style.boxSizing = 'border-box';
++      menu.style.width = `${width}px`;
++      menu.style.left = `${left - rect.left}px`;
++      menu.style.top = down ? 'calc(100% + 4px)' : 'auto';
++      menu.style.bottom = down ? 'auto' : 'calc(100% + 8px)';
++      menu.style.maxHeight = `${Math.max(100, Math.min(360, down ? below : above))}px`;
++    };
++    place();
++    window.addEventListener('resize', place);
++    window.addEventListener('scroll', place, true);
++    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
++  }, [hero])
++  useEffect(() => { if (!view.loading && !view.error) searchRef.current?.focus() }, [view.loading, view.error])
+   const [query, setQuery] = useState('')
+   const [pending, setPending] = useState<string | null>(null)
+   const [error, setError] = useState<string | null>(null)
+@@ -86,14 +112,16 @@ export function BranchPopover({ view, onSwitch, onSwitched, onCreate, onGraph, o
+   return (
+     <>
+       <Backdrop onClose={onClose} />
+-      <div className={cx(css.popover, hero && css.popoverHero)} role="listbox" aria-label={t('branch.search')} data-gitgraph-popover>
++      <div className={cx(css.popover, hero && css.popoverHero)} ref={popoverRef} role="listbox" aria-label={t('branch.search')} data-gitgraph-popover>
+         <div className={css.searchBox}>
+           <IconSearchOutlineRegular size={14} />
+           <input
++            ref={searchRef}
+             className={css.searchInput}
              value={query}
              onChange={(event) => { setQuery(event.target.value) }}
              placeholder={t('branch.search')}
@@ -263,7 +356,7 @@ index 6b13f08ed8c572e18a1c33971f6691fb15716536..f0dd76f1d3117457dcd07d94315ad05a
              autoFocus
            />
          </div>
-@@ -114,7 +115,7 @@ export function BranchPopover({ view, onSwitch, onSwitched, onCreate, onGraph, o
+@@ -114,7 +142,7 @@ export function BranchPopover({ view, onSwitch, onSwitched, onCreate, onGraph, o
            }}
          >
            {filtered.length === 0
@@ -272,7 +365,7 @@ index 6b13f08ed8c572e18a1c33971f6691fb15716536..f0dd76f1d3117457dcd07d94315ad05a
              : filtered.map(branch => (
                <button
                  type="button"
-@@ -159,19 +160,19 @@ export function BranchPopover({ view, onSwitch, onSwitched, onCreate, onGraph, o
+@@ -159,19 +187,19 @@ export function BranchPopover({ view, onSwitch, onSwitched, onCreate, onGraph, o
          {success !== null && <div className={cx(css.notice, css.noticeOk)}>{success}</div>}
          {error !== null && <div className={css.notice}>{error}</div>}
          <div className={css.footer}>

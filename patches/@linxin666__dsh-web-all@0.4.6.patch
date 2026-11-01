@@ -1,5 +1,5 @@
 diff --git a/lib/client.js b/lib/client.js
-index 2334fe6773f191b175768b4504a819ff8edc96af..c266c274e440e3ce84babca2873825b15ba42412 100644
+index 2334fe6773f191b175768b4504a819ff8edc96af..00236330ffa2f98b0d23ba077b124c01fcb547e2 100644
 --- a/lib/client.js
 +++ b/lib/client.js
 @@ -21179,11 +21179,15 @@ Please report this to https://github.com/markedjs/marked.`, e) {
@@ -45,15 +45,56 @@ index 2334fe6773f191b175768b4504a819ff8edc96af..c266c274e440e3ce84babca2873825b1
  		const tagId$10 = "@linxin666/dsh-web-all/packages/dsh-git-graph/src/client/chips/context.module.css";
  		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId$10) + "]") === null) {
  			const tag = document.createElement("style");
-@@ -21502,6 +21507,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
+@@ -21452,6 +21457,31 @@ Please report this to https://github.com/markedjs/marked.`, e) {
+ 		* @param props - see {@link BranchPopoverProps}.
+ 		*/
+ 		function BranchPopover({ view, onSwitch, onSwitched, onCreate, onGraph, onCreateWorktree, onManageWorktrees, onClose, t, hero = false }) {
++            const popoverRef = (0, react.useRef)(null), searchRef = (0, react.useRef)(null);
++            (0, react.useLayoutEffect)(() => {
++    const place = () => {
++      const menu = popoverRef.current;
++      const anchor = menu?.parentElement;
++      if (!menu || !anchor) return;
++      const rect = anchor.getBoundingClientRect();
++      const width = Math.min(280, window.innerWidth - 16);
++      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
++      const below = window.innerHeight - rect.bottom - 12;
++      const above = rect.top - 12;
++      const down = hero ? below >= 160 || below >= above : above < 160 && below > above;
++      menu.style.boxSizing = 'border-box';
++      menu.style.width = `${width}px`;
++      menu.style.left = `${left - rect.left}px`;
++      menu.style.top = down ? 'calc(100% + 4px)' : 'auto';
++      menu.style.bottom = down ? 'auto' : 'calc(100% + 8px)';
++      menu.style.maxHeight = `${Math.max(100, Math.min(360, down ? below : above))}px`;
++    };
++    place();
++    window.addEventListener('resize', place);
++    window.addEventListener('scroll', place, true);
++    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
++            }, [hero]);
++            (0, react.useEffect)(() => { if (!view.loading && !view.error) searchRef.current?.focus(); }, [view.loading, view.error]);
+ 			const [query, setQuery] = (0, react.useState)("");
+ 			const [pending, setPending] = (0, react.useState)(null);
+ 			const [error, setError] = (0, react.useState)(null);
+@@ -21492,6 +21522,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
+ 				role: "listbox",
+ 				"aria-label": t("branch.search"),
+ 				"data-gitgraph-popover": true,
++                        ref: popoverRef,
+ 				children: [
+ 					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+ 						className: context_module_css_default.searchBox,
+@@ -21502,6 +21533,8 @@ Please report this to https://github.com/markedjs/marked.`, e) {
  								setQuery(event.target.value);
  							},
  							placeholder: t("branch.search"),
++                            ref: searchRef,
 +						disabled: view.loading === true || !!view.error,
  							autoFocus: true
  						})]
  					}),
-@@ -21521,7 +21527,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
+@@ -21521,7 +21554,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
  						},
  						children: filtered.length === 0 ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
  							className: context_module_css_default.empty,
@@ -62,7 +103,7 @@ index 2334fe6773f191b175768b4504a819ff8edc96af..c266c274e440e3ce84babca2873825b1
  						}) : filtered.map((branch) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
  							type: "button",
  							className: cx(context_module_css_default.item, branch.current && context_module_css_default.itemActive),
-@@ -21580,18 +21586,21 @@ Please report this to https://github.com/markedjs/marked.`, e) {
+@@ -21580,18 +21613,21 @@ Please report this to https://github.com/markedjs/marked.`, e) {
  							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
  								type: "button",
  								className: context_module_css_default.footerItem,
@@ -84,7 +125,7 @@ index 2334fe6773f191b175768b4504a819ff8edc96af..c266c274e440e3ce84babca2873825b1
  								onClick: onCreateWorktree,
  								"data-dsh-part": "worktree-create",
  								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconBranchOutlineRegular, { size: 14 }), t("worktree.create")]
-@@ -21599,6 +21608,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
+@@ -21599,6 +21635,7 @@ Please report this to https://github.com/markedjs/marked.`, e) {
  							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
  								type: "button",
  								className: context_module_css_default.footerItem,
@@ -92,7 +133,7 @@ index 2334fe6773f191b175768b4504a819ff8edc96af..c266c274e440e3ce84babca2873825b1
  								onClick: onManageWorktrees,
  								"data-dsh-part": "worktree-manage",
  								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconBranchOutlineRegular, { size: 14 }), t("worktree.manage")]
-@@ -22399,8 +22409,8 @@ Please report this to https://github.com/markedjs/marked.`, e) {
+@@ -22399,8 +22436,8 @@ Please report this to https://github.com/markedjs/marked.`, e) {
  				let live = true;
  				setBranchesView(null);
  				props.branches(sessionId).then((view) => {
@@ -103,7 +144,7 @@ index 2334fe6773f191b175768b4504a819ff8edc96af..c266c274e440e3ce84babca2873825b1
  				return () => {
  					live = false;
  				};
-@@ -22430,9 +22440,9 @@ Please report this to https://github.com/markedjs/marked.`, e) {
+@@ -22430,9 +22467,9 @@ Please report this to https://github.com/markedjs/marked.`, e) {
  							ariaLabel: props.t("chip.aria.branch"),
  							open: branchOpen,
  							onClick: openBranchPopover
