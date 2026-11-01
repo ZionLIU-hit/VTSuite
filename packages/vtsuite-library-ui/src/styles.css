@@ -250,7 +250,7 @@
 .vt-main button:hover,.vt-dialog button:hover{
   border-color:var(--vt-border);
   background:var(--vt-layer2)}
-.vt-workbench button:disabled{
+.vt-main button:disabled,.vt-dialog button:disabled{
   opacity:.5;
   cursor:default}
 .vt-main .vt-primary,.vt-dialog .vt-primary{
@@ -260,7 +260,7 @@
 .vt-main .vt-primary:hover,.vt-dialog .vt-primary:hover{
   background:var(--vt-accent);
   color:var(--vt-accent-text)}
-.vt-workbench button:focus-visible,.vt-sidebar button:focus-visible,.vt-workbench input:focus-visible,.vt-sidebar input:focus-visible,.vt-dialog select:focus-visible,.vt-dialog textarea:focus-visible{
+.vt-main button:focus-visible,.vt-dialog button:focus-visible,.vt-agent>header button:focus-visible,.vt-agent-toolbar :is(button,select):focus-visible,.vt-sidebar button:focus-visible,.vt-main input:focus-visible,.vt-dialog input:focus-visible,.vt-sidebar input:focus-visible,.vt-dialog select:focus-visible,.vt-dialog textarea:focus-visible{
   outline:2px solid var(--vt-accent);
   outline-offset:2px}
 

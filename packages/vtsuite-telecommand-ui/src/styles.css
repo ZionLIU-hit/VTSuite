@@ -3,14 +3,14 @@
 .vtc-workbench{height:100%;min-height:0;overflow:hidden;grid-template-columns:minmax(0,1fr) minmax(330px,390px);background:var(--tc-bg);position:relative}
 .vtc-workbench[data-agent-expanded=false]{grid-template-columns:minmax(0,1fr)}
 .vtc-main{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;height:100%;background:var(--tc-bg)}
-.vtc-workbench button,.vtc-explorer button,.vtc-modal button{font:inherit;color:inherit;min-height:30px;line-height:20px;padding:4px 10px;border:1px solid var(--tc-border);border-radius:6px;background:var(--tc-bg);cursor:pointer;white-space:nowrap}
-.vtc-workbench button:hover,.vtc-explorer button:hover,.vtc-modal button:hover{background:var(--tc-layer2)}
-.vtc-workbench button:disabled,.vtc-explorer button:disabled,.vtc-modal button:disabled{opacity:.45;cursor:default}
+.vtc-main button,.vtc-explorer button,.vtc-modal button{font:inherit;color:inherit;min-height:30px;line-height:20px;padding:4px 10px;border:1px solid var(--tc-border);border-radius:6px;background:var(--tc-bg);cursor:pointer;white-space:nowrap}
+.vtc-main button:hover,.vtc-explorer button:hover,.vtc-modal button:hover{background:var(--tc-layer2)}
+.vtc-main button:disabled,.vtc-explorer button:disabled,.vtc-modal button:disabled{opacity:.45;cursor:default}
 .vtc-workbench .vtc-primary,.vtc-modal .vtc-primary{background:var(--tc-accent);color:var(--dsw-alias-label-primary-foreground);border-color:transparent}
 .vtc-workbench .vtc-primary:hover,.vtc-modal .vtc-primary:hover{background:color-mix(in srgb,var(--tc-accent) 85%,var(--tc-text))}
 .vtc-workbench .vtc-danger,.vtc-modal .vtc-danger{color:var(--dsw-alias-state-error-primary)}
-.vtc-workbench input,.vtc-workbench select,.vtc-workbench textarea,.vtc-explorer input,.vtc-explorer select,.vtc-modal input,.vtc-modal select,.vtc-modal textarea{font:inherit;min-width:0;max-width:100%;min-height:30px;padding:5px 8px;border-radius:5px;border:1px solid var(--tc-border);background:var(--tc-bg);color:var(--tc-text);outline:none}
-.vtc-workbench input:focus-visible,.vtc-workbench button:focus-visible,.vtc-explorer input:focus-visible,.vtc-explorer button:focus-visible,.vtc-modal input:focus-visible,.vtc-modal button:focus-visible,.vtc-modal select:focus-visible{outline:2px solid var(--tc-accent);outline-offset:1px}
+.vtc-main input,.vtc-main select,.vtc-main textarea,.vtc-explorer input,.vtc-explorer select,.vtc-modal input,.vtc-modal select,.vtc-modal textarea{font:inherit;min-width:0;max-width:100%;min-height:30px;padding:5px 8px;border-radius:5px;border:1px solid var(--tc-border);background:var(--tc-bg);color:var(--tc-text);outline:none}
+.vtc-main input:focus-visible,.vtc-main button:focus-visible,.vtc-explorer input:focus-visible,.vtc-explorer button:focus-visible,.vtc-modal input:focus-visible,.vtc-modal button:focus-visible,.vtc-modal select:focus-visible{outline:2px solid var(--tc-accent);outline-offset:1px}
 .vtc-page-header{padding:18px 20px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex:none;flex-wrap:wrap}
 .vtc-page-header>div:first-child{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 .vtc-page-header h1{font-size:21px;font-weight:600;line-height:28px;margin:0 4px 0 0}

@@ -1,6 +1,6 @@
 {
   "name": "@vtsuite/library",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "VTSuite 综合库：本地型号、资料登记和原生 Agent 工具",
   "type": "module",
   "main": "dist/index.js",

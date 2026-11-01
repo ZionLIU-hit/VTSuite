@@ -1,0 +1,514 @@
+diff --git a/lib/client.js b/lib/client.js
+index e40d23a2bcfe3f392258e9b8e934dd9cbc8587dd..006624ae379f491cc4be7ed83511d019e1fb1daa 100644
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -107,11 +107,15 @@ window.__ModuleLoader__.load({
+ 		* never reaches the host route (issue #1707); the official client posts its
+ 		* own routes the same way.
+ 		*/
+-		async function post(path, payload) {
++		async function post(path, payload, timeoutMs) {
++			const controller = timeoutMs ? new AbortController() : undefined;
++			const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
++			try {
+ 			let response;
+ 			try {
+ 				response = await fetch(path, {
+ 					method: "POST",
++					signal: controller?.signal,
+ 					headers: { "content-type": "application/json" },
+ 					body: JSON.stringify(payload)
+ 				});
+@@ -142,6 +146,7 @@ window.__ModuleLoader__.load({
+ 					error: TRANSPORT_ERROR
+ 				};
+ 			}
++			} finally { if (timer !== undefined) clearTimeout(timer); }
+ 		}
+ 		/** Typed git operations over the wire. */
+ 		var GitApi = class {
+@@ -151,7 +156,7 @@ window.__ModuleLoader__.load({
+ 			}
+ 			/** Local branch list with the current branch marked. */
+ 			branches(path) {
+-				return post("git/branches", { path });
++				return post("git/branches", { path }, 5000);
+ 			}
+ 			/** Workspace-level `git switch --no-guess <branch>` (host guards first). */
+ 			switchBranch(path, branch) {
+@@ -218,7 +223,7 @@ window.__ModuleLoader__.load({
+ 		}
+ 		//#endregion
+ 		//#region \0dsh-css:packages/dsh-git-graph/src/client/chips/context.module.css.mjs
+-		const css = "._7rgC5q_anchor{position:relative}._7rgC5q_chipWrap{display:inline-flex;position:relative}._7rgC5q_anchorHero{align-items:center;padding-left:0;display:inline-flex}._7rgC5q_chip{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-button-tool-bar-fill);height:24px;color:var(--dsw-alias-label-secondary);cursor:pointer;white-space:nowrap;border-radius:999px;align-items:center;gap:6px;padding:0 10px;font-size:12px;line-height:1;transition:background-color .12s,border-color .12s,color .12s,gap .12s,padding .12s;display:inline-flex}._7rgC5q_chip:hover{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_chip:active{background:var(--dsw-alias-interactive-bg-active)}._7rgC5q_chip:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary);outline:none}._7rgC5q_chip:disabled{opacity:.55;cursor:not-allowed}._7rgC5q_chip:disabled:hover{background:var(--dsw-alias-button-tool-bar-fill)}._7rgC5q_chipOpen{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-label-primary)}._7rgC5q_chipLabel{text-overflow:ellipsis;max-width:220px;overflow:hidden}._7rgC5q_chipChevron{color:var(--dsw-alias-label-tertiary)}._7rgC5q_chipHero{max-width:min(100%,240px);height:auto;min-height:28px;color:var(--dsw-alias-label-primary);background:0 0;border:none;border-radius:16px;gap:4px;padding:0 8px;font-size:13px;font-weight:500;line-height:20px;overflow:hidden}._7rgC5q_chipHero:hover,._7rgC5q_chipHero:active,._7rgC5q_chipHero._7rgC5q_chipOpen{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_chipHero ._7rgC5q_chipLabel{max-width:180px}._7rgC5q_chipHero ._7rgC5q_chipChevron{color:var(--dsw-alias-label-caption)}._7rgC5q_backdrop{z-index:30;position:fixed;inset:0}._7rgC5q_popover{z-index:100;border:1px solid var(--dsw-alias-border-inverted);background:var(--dsw-specific-menu);width:280px;max-height:360px;box-shadow:var(--dsw-shadow-lv3);border-radius:12px;flex-direction:column;padding:4px;display:flex;position:absolute;bottom:calc(100% + 8px);left:0;overflow:hidden}._7rgC5q_popoverHero{top:calc(100% + 4px);bottom:auto}._7rgC5q_searchBox{background:var(--dsw-alias-interactive-bg-hover-solid);color:var(--dsw-alias-label-primary);border:2px solid #0000;border-radius:8px;align-items:center;gap:6px;margin:8px;padding:6px 10px;transition:border-color .12s,box-shadow .12s;display:flex}._7rgC5q_searchBox:focus-within{border-color:var(--dsw-alias-brand-primary);box-shadow:none}body[data-ds-dark-theme] ._7rgC5q_searchBox{background:var(--dsw-alias-bg-base)}._7rgC5q_searchInput{min-width:0;color:var(--dsw-alias-label-primary);background:0 0;border:none;outline:none;flex:1;font-size:13px;transition:box-shadow .12s}._7rgC5q_searchInput::placeholder{color:var(--dsw-alias-label-tertiary)}._7rgC5q_list{scrollbar-width:thin;scrollbar-color:var(--dsw-alias-scrollbar-bg-l2) transparent;flex:1;min-height:64px;padding:2px 6px 6px;overflow:hidden auto}._7rgC5q_list::-webkit-scrollbar{width:6px}._7rgC5q_list::-webkit-scrollbar-thumb{background:var(--dsw-alias-scrollbar-bg-l2);border-radius:3px}._7rgC5q_list::-webkit-scrollbar-track{background:0 0}._7rgC5q_item{box-sizing:border-box;cursor:pointer;text-align:left;background:0 0;border:none;border-radius:8px;align-items:center;gap:8px;width:100%;min-width:0;max-width:100%;padding:7px 8px;transition:background-color .12s;display:flex;position:relative}._7rgC5q_item:hover{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_item:active{background:var(--dsw-alias-interactive-bg-active)}._7rgC5q_item:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary);outline:none}._7rgC5q_item:disabled{opacity:.55;cursor:not-allowed}._7rgC5q_item:disabled:hover{background:0 0}._7rgC5q_itemText{flex:1;min-width:0}._7rgC5q_itemName{text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary);font-size:13px;display:block;overflow:hidden}._7rgC5q_itemPath{text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary);margin-top:1px;font-size:11px;overflow:hidden}._7rgC5q_check{color:var(--dsw-alias-brand-primary);flex:none}._7rgC5q_empty{text-align:center;color:var(--dsw-alias-label-tertiary);padding:14px 10px;font-size:12px}._7rgC5q_dirty{color:var(--dsw-alias-state-warn-primary);margin:0 10px 4px;font-size:11px}._7rgC5q_notice{background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);color:var(--dsw-alias-state-error-primary);border-radius:8px;margin:0 8px 8px;padding:6px 10px;font-size:12px}._7rgC5q_noticeOk{background:color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent);color:var(--dsw-alias-state-success-primary)}._7rgC5q_footer{border-top:1px solid var(--dsw-alias-border-l1);flex-direction:column;gap:2px;padding:6px;display:flex}._7rgC5q_footerItem{cursor:pointer;color:var(--dsw-alias-label-primary);text-align:left;background:0 0;border:none;border-radius:8px;align-items:center;gap:8px;padding:7px 10px;font-size:13px;transition:background-color .12s;display:flex}._7rgC5q_footerItem:hover{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_footerItem:active{background:var(--dsw-alias-interactive-bg-active)}._7rgC5q_footerItem:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary);outline:none}._7rgC5q_footerItem:disabled{opacity:.55;cursor:not-allowed}._7rgC5q_footerItem:disabled:hover{background:0 0}._7rgC5q_footerItemDisabled{opacity:.55;cursor:not-allowed}._7rgC5q_footerItemDisabled:hover{background:0 0}._7rgC5q_footerHint{color:var(--dsw-alias-label-tertiary);margin-left:auto;font-size:11px}._7rgC5q_dialog{z-index:50;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-overlay);width:min(760px,100vw - 48px);max-height:min(76vh,720px);box-shadow:0 12px 32px var(--dsw-alias-bg-mask-2);border-radius:12px;flex-direction:column;padding:16px 16px 12px;display:flex;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%)}._7rgC5q_dialogHeader{justify-content:space-between;align-items:flex-start;gap:12px;padding:0 4px;display:flex}._7rgC5q_dialogHeading{min-width:0}._7rgC5q_dialogClose{width:26px;height:26px;color:var(--dsw-alias-label-tertiary);cursor:pointer;background:0 0;border:none;border-radius:8px;flex:none;justify-content:center;align-items:center;margin:-2px;transition:background-color .12s,color .12s;display:inline-flex}._7rgC5q_dialogClose:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}._7rgC5q_dialogClose:active{background:var(--dsw-alias-interactive-bg-active)}._7rgC5q_dialogClose:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary);outline:none}._7rgC5q_dialogTitle{color:var(--dsw-alias-label-primary);margin:0 0 2px;font-size:15px;font-weight:600}._7rgC5q_dialogDescription{color:var(--dsw-alias-label-secondary);margin:0 0 12px;font-size:12px;line-height:1.5}._7rgC5q_dialogField{flex-direction:column;gap:6px;display:flex}._7rgC5q_dialogLabel{color:var(--dsw-alias-label-secondary);font-size:12px}._7rgC5q_dialogInput{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);border-radius:8px;outline:none;padding:8px 10px;font-size:13px;transition:border-color .12s,box-shadow .12s}._7rgC5q_dialogInput:focus{border-color:var(--dsw-alias-brand-primary)}._7rgC5q_dialogInput:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)}._7rgC5q_dialogError{color:var(--dsw-alias-state-error-primary);margin-top:8px;font-size:12px}._7rgC5q_dialogActions{justify-content:flex-end;gap:8px;margin-top:14px;display:flex}._7rgC5q_dialogButton{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-button-tool-bar-fill);color:var(--dsw-alias-label-primary);cursor:pointer;border-radius:8px;padding:6px 14px;font-size:13px;transition:background-color .12s,border-color .12s,color .12s}._7rgC5q_dialogButton:hover{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_dialogButton:active{background:var(--dsw-alias-interactive-bg-active)}._7rgC5q_dialogButton:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary);outline:none}._7rgC5q_dialogButton:disabled{opacity:.55;cursor:not-allowed}._7rgC5q_dialogButton:disabled:hover{background:var(--dsw-alias-button-tool-bar-fill)}._7rgC5q_dialogButtonPrimary{border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-button-contrast-fill);transition:background-color .12s,border-color .12s,filter .12s}._7rgC5q_dialogButtonPrimary:hover{background:var(--dsw-alias-button-primary-hover)}._7rgC5q_dialogButtonPrimary:active{filter:brightness(.92)}._7rgC5q_dialogButtonPrimary:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-button-contrast-fill), 0 0 0 4px var(--dsw-alias-brand-primary);outline:none}._7rgC5q_dialogButtonPrimary:disabled{opacity:.6;cursor:not-allowed}._7rgC5q_dialogButtonPrimary:disabled:hover{background:var(--dsw-alias-brand-primary)}._7rgC5q_graphBody{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;flex:1;min-height:240px;margin-top:10px;padding:4px;overflow-y:auto}._7rgC5q_graphSubtitle{color:var(--dsw-alias-label-tertiary);margin-top:2px;font-size:11px}._7rgC5q_graphRow{border-radius:8px;align-items:center;gap:10px;padding:7px 8px;font-size:12px;display:flex}._7rgC5q_graphRow:hover{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_graphLanes{color:var(--dsw-alias-label-tertiary);flex:none;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.4;display:flex}._7rgC5q_graphLaneCell{text-align:center;flex:none;width:15px;display:inline-block}._7rgC5q_graphLaneNode,._7rgC5q_graphLaneMerge{color:var(--dsw-alias-brand-primary);font-weight:700}._7rgC5q_graphLanePass{color:var(--dsw-alias-label-tertiary)}._7rgC5q_graphOid{min-width:58px;color:var(--dsw-alias-label-tertiary);flex:none;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}._7rgC5q_graphMain{flex-direction:column;flex:1;gap:3px;min-width:0;display:flex}._7rgC5q_graphSubject{text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary);font-size:13px;font-weight:500;overflow:hidden}._7rgC5q_graphMeta{color:var(--dsw-alias-label-tertiary);flex-wrap:wrap;align-items:center;gap:4px 6px;font-size:11px;display:flex}._7rgC5q_graphMetaSep{color:var(--dsw-alias-label-tertiary);flex:none}._7rgC5q_graphRef{text-overflow:ellipsis;background:var(--dsw-alias-bg-layer-2);max-width:120px;color:var(--dsw-alias-label-secondary);border-radius:999px;flex:none;padding:1px 6px;font-size:10px;overflow:hidden}._7rgC5q_graphRefCurrent{background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-button-contrast-fill)}[data-gitgraph-chip-anchor][data-gitgraph-stock-light]{--gitgraph-stock-ink-rgb:15, 17, 21;--gitgraph-stock-ink:#0f1115;--gitgraph-stock-on-success:#fff;--gitgraph-stock-success-fill:#137333;--gitgraph-stock-success-border:#0f5f2b;--dsw-alias-button-tool-bar-fill:rgba(var(--gitgraph-stock-ink-rgb), .04);--dsw-alias-button-tool-bar-hover:rgba(var(--gitgraph-stock-ink-rgb), .08);--dsw-alias-border-l2:rgba(var(--gitgraph-stock-ink-rgb), .16);--dsw-alias-interactive-bg-hover:rgba(var(--gitgraph-stock-ink-rgb), .06);--dsw-alias-interactive-bg-active:rgba(var(--gitgraph-stock-ink-rgb), .1);--dsw-alias-label-primary:var(--gitgraph-stock-ink);--dsw-alias-label-secondary:var(--gitgraph-stock-ink);--dsw-alias-label-tertiary:rgba(var(--gitgraph-stock-ink-rgb), .56);--dsw-alias-button-contrast-fill:var(--gitgraph-stock-on-success)}[data-gitgraph-chip-anchor][data-gitgraph-stock-light] ._7rgC5q_noticeOk{background:var(--gitgraph-stock-success-fill);color:var(--gitgraph-stock-on-success);box-shadow:inset 0 0 0 1px var(--gitgraph-stock-success-border)}._7rgC5q_graphEmpty{text-align:center;color:var(--dsw-alias-label-tertiary);padding:24px 10px;font-size:12px}._7rgC5q_graphMore{border:1px solid var(--dsw-alias-border-l1);width:100%;color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border-radius:8px;margin-top:8px;padding:6px;font-size:12px;transition:background-color .12s;display:block}._7rgC5q_graphMore:hover{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_graphMore:active{background:var(--dsw-alias-interactive-bg-active)}._7rgC5q_graphMore:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary);outline:none}@media (prefers-reduced-motion:reduce){._7rgC5q_chip,._7rgC5q_searchBox,._7rgC5q_searchInput,._7rgC5q_item,._7rgC5q_footerItem,._7rgC5q_dialogClose,._7rgC5q_dialogInput,._7rgC5q_dialogButton,._7rgC5q_dialogButtonPrimary,._7rgC5q_graphMore{transition:none}}._7rgC5q_item:after{content:attr(data-tip);z-index:80;background:var(--dsw-alias-label-primary,#111);color:var(--dsw-alias-bg-base,#fff);border:1px solid var(--dsw-alias-border-l1,#ffffff40);white-space:normal;word-break:break-all;box-shadow:var(--dsw-shadow-lv3);pointer-events:none;border-radius:8px;padding:6px 8px;font-size:12px;line-height:1.5;display:none;position:absolute;bottom:calc(100% + 4px);left:0;right:0}._7rgC5q_item[data-tip=\"\"]:after{display:none!important}._7rgC5q_item[data-tip-dir=down]:after{top:calc(100% + 4px);bottom:auto}._7rgC5q_item[data-tip-ready=true]:hover:after{display:block}._7rgC5q_managerList{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;flex:1;min-height:120px;margin-top:10px;padding:4px;overflow-y:auto}._7rgC5q_managerRow{border-radius:8px;justify-content:space-between;align-items:flex-start;gap:10px;padding:8px;font-size:12px;display:flex}._7rgC5q_managerRow:hover{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_managerInfo{flex-direction:column;flex:1;gap:3px;min-width:0;display:flex}._7rgC5q_managerHeadline{color:var(--dsw-alias-label-primary);align-items:center;gap:6px;display:flex}._7rgC5q_managerBranch{text-overflow:ellipsis;white-space:nowrap;font-weight:500;overflow:hidden}._7rgC5q_managerBadge{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);border-radius:999px;flex:none;padding:1px 6px;font-size:10px}._7rgC5q_managerOid{color:var(--dsw-alias-label-tertiary);flex:none;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}._7rgC5q_managerPath{text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;overflow:hidden}._7rgC5q_managerConfirm{color:var(--dsw-alias-state-error-primary);align-items:center;gap:8px;margin-top:2px;font-size:12px;display:flex}._7rgC5q_managerActions{flex-direction:column;flex:none;align-items:flex-end;gap:6px;display:flex}._7rgC5q_managerCheck{color:var(--dsw-alias-label-secondary);cursor:pointer;align-items:center;gap:4px;font-size:11px;display:flex}";
++		const css = "._7rgC5q_anchor{position:relative}._7rgC5q_chipWrap{display:inline-flex;position:relative}._7rgC5q_anchorHero{align-items:center;padding-left:0;display:inline-flex}._7rgC5q_chip{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-button-tool-bar-fill);height:24px;color:var(--dsw-alias-label-secondary);cursor:pointer;white-space:nowrap;border-radius:999px;align-items:center;gap:6px;padding:0 10px;font-size:12px;line-height:1;transition:background-color .12s,border-color .12s,color .12s,gap .12s,padding .12s;display:inline-flex}._7rgC5q_chip:hover{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_chip:active{background:var(--dsw-alias-interactive-bg-active)}._7rgC5q_chip:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary);outline:none}._7rgC5q_chip:disabled{opacity:.55;cursor:not-allowed}._7rgC5q_chip:disabled:hover{background:var(--dsw-alias-button-tool-bar-fill)}._7rgC5q_chipOpen{border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary)}._7rgC5q_chipLabel{text-overflow:ellipsis;max-width:220px;overflow:hidden}._7rgC5q_chipChevron{color:var(--dsw-alias-label-tertiary)}._7rgC5q_chipHero{max-width:min(100%,240px);height:auto;min-height:28px;color:var(--dsw-alias-label-primary);background:0 0;border:none;border-radius:16px;gap:4px;padding:0 8px;font-size:13px;font-weight:500;line-height:20px;overflow:hidden}._7rgC5q_chipHero:hover,._7rgC5q_chipHero:active,._7rgC5q_chipHero._7rgC5q_chipOpen{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_chipHero ._7rgC5q_chipLabel{max-width:180px}._7rgC5q_chipHero ._7rgC5q_chipChevron{color:var(--dsw-alias-label-caption)}._7rgC5q_backdrop{z-index:30;position:fixed;inset:0}._7rgC5q_popover{z-index:100;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);width:280px;max-height:360px;box-shadow:var(--dsw-elevation-prominent);border-radius:12px;flex-direction:column;padding:4px;display:flex;position:absolute;bottom:calc(100% + 8px);left:0;overflow:hidden}._7rgC5q_popoverHero{top:calc(100% + 4px);bottom:auto}._7rgC5q_searchBox{background:var(--dsw-alias-interactive-bg-hover-solid);color:var(--dsw-alias-label-primary);border:2px solid #0000;border-radius:8px;align-items:center;gap:6px;margin:8px;padding:6px 10px;transition:border-color .12s,box-shadow .12s;display:flex}._7rgC5q_searchBox:focus-within{border-color:var(--dsw-alias-state-business-primary);box-shadow:none}body[data-ds-dark-theme] ._7rgC5q_searchBox{background:var(--dsw-alias-bg-base)}._7rgC5q_searchInput{min-width:0;color:var(--dsw-alias-label-primary);background:0 0;border:none;outline:none;flex:1;font-size:13px;transition:box-shadow .12s}._7rgC5q_searchInput::placeholder{color:var(--dsw-alias-label-tertiary)}._7rgC5q_list{scrollbar-width:thin;scrollbar-color:var(--dsw-alias-scrollbar-bg-l2) transparent;flex:1;min-height:64px;padding:2px 6px 6px;overflow:hidden auto}._7rgC5q_list::-webkit-scrollbar{width:6px}._7rgC5q_list::-webkit-scrollbar-thumb{background:var(--dsw-alias-scrollbar-bg-l2);border-radius:3px}._7rgC5q_list::-webkit-scrollbar-track{background:0 0}._7rgC5q_item{box-sizing:border-box;cursor:pointer;text-align:left;background:0 0;border:none;border-radius:8px;align-items:center;gap:8px;width:100%;min-width:0;max-width:100%;padding:7px 8px;transition:background-color .12s;display:flex;position:relative}._7rgC5q_item:hover{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_item:active{background:var(--dsw-alias-interactive-bg-active)}._7rgC5q_item:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary);outline:none}._7rgC5q_item:disabled{opacity:.55;cursor:not-allowed}._7rgC5q_item:disabled:hover{background:0 0}._7rgC5q_itemText{flex:1;min-width:0}._7rgC5q_itemName{text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary);font-size:13px;display:block;overflow:hidden}._7rgC5q_itemPath{text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary);margin-top:1px;font-size:11px;overflow:hidden}._7rgC5q_check{color:var(--dsw-alias-state-business-primary);flex:none}._7rgC5q_empty{text-align:center;color:var(--dsw-alias-label-tertiary);padding:14px 10px;font-size:12px}._7rgC5q_dirty{color:var(--dsw-alias-state-warn-primary);margin:0 10px 4px;font-size:11px}._7rgC5q_notice{background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);color:var(--dsw-alias-state-error-primary);border-radius:8px;margin:0 8px 8px;padding:6px 10px;font-size:12px}._7rgC5q_noticeOk{background:color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent);color:var(--dsw-alias-state-success-primary)}._7rgC5q_footer{border-top:1px solid var(--dsw-alias-border-l1);flex-direction:column;gap:2px;padding:6px;display:flex}._7rgC5q_footerItem{cursor:pointer;color:var(--dsw-alias-label-primary);text-align:left;background:0 0;border:none;border-radius:8px;align-items:center;gap:8px;padding:7px 10px;font-size:13px;transition:background-color .12s;display:flex}._7rgC5q_footerItem:hover{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_footerItem:active{background:var(--dsw-alias-interactive-bg-active)}._7rgC5q_footerItem:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary);outline:none}._7rgC5q_footerItem:disabled{opacity:.55;cursor:not-allowed}._7rgC5q_footerItem:disabled:hover{background:0 0}._7rgC5q_footerItemDisabled{opacity:.55;cursor:not-allowed}._7rgC5q_footerItemDisabled:hover{background:0 0}._7rgC5q_footerHint{color:var(--dsw-alias-label-tertiary);margin-left:auto;font-size:11px}._7rgC5q_dialog{z-index:50;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-overlay);width:min(760px,100vw - 48px);max-height:min(76vh,720px);box-shadow:0 12px 32px var(--dsw-alias-bg-mask-2);border-radius:12px;flex-direction:column;padding:16px 16px 12px;display:flex;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%)}._7rgC5q_dialogHeader{justify-content:space-between;align-items:flex-start;gap:12px;padding:0 4px;display:flex}._7rgC5q_dialogHeading{min-width:0}._7rgC5q_dialogClose{width:26px;height:26px;color:var(--dsw-alias-label-tertiary);cursor:pointer;background:0 0;border:none;border-radius:8px;flex:none;justify-content:center;align-items:center;margin:-2px;transition:background-color .12s,color .12s;display:inline-flex}._7rgC5q_dialogClose:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}._7rgC5q_dialogClose:active{background:var(--dsw-alias-interactive-bg-active)}._7rgC5q_dialogClose:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary);outline:none}._7rgC5q_dialogTitle{color:var(--dsw-alias-label-primary);margin:0 0 2px;font-size:15px;font-weight:600}._7rgC5q_dialogDescription{color:var(--dsw-alias-label-secondary);margin:0 0 12px;font-size:12px;line-height:1.5}._7rgC5q_dialogField{flex-direction:column;gap:6px;display:flex}._7rgC5q_dialogLabel{color:var(--dsw-alias-label-secondary);font-size:12px}._7rgC5q_dialogInput{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);border-radius:8px;outline:none;padding:8px 10px;font-size:13px;transition:border-color .12s,box-shadow .12s}._7rgC5q_dialogInput:focus{border-color:var(--dsw-alias-state-business-primary)}._7rgC5q_dialogInput:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary)}._7rgC5q_dialogError{color:var(--dsw-alias-state-error-primary);margin-top:8px;font-size:12px}._7rgC5q_dialogActions{justify-content:flex-end;gap:8px;margin-top:14px;display:flex}._7rgC5q_dialogButton{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-button-tool-bar-fill);color:var(--dsw-alias-label-primary);cursor:pointer;border-radius:8px;padding:6px 14px;font-size:13px;transition:background-color .12s,border-color .12s,color .12s}._7rgC5q_dialogButton:hover{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_dialogButton:active{background:var(--dsw-alias-interactive-bg-active)}._7rgC5q_dialogButton:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary);outline:none}._7rgC5q_dialogButton:disabled{opacity:.55;cursor:not-allowed}._7rgC5q_dialogButton:disabled:hover{background:var(--dsw-alias-button-tool-bar-fill)}._7rgC5q_dialogButtonPrimary{border-color:var(--dsw-alias-state-business-primary);background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-button-contrast-fill);transition:background-color .12s,border-color .12s,filter .12s}._7rgC5q_dialogButtonPrimary:hover{background:var(--dsw-alias-button-primary-hover)}._7rgC5q_dialogButtonPrimary:active{filter:brightness(.92)}._7rgC5q_dialogButtonPrimary:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-button-contrast-fill), 0 0 0 4px var(--dsw-alias-state-business-primary);outline:none}._7rgC5q_dialogButtonPrimary:disabled{opacity:.6;cursor:not-allowed}._7rgC5q_dialogButtonPrimary:disabled:hover{background:var(--dsw-alias-state-business-primary)}._7rgC5q_graphBody{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;flex:1;min-height:240px;margin-top:10px;padding:4px;overflow-y:auto}._7rgC5q_graphSubtitle{color:var(--dsw-alias-label-tertiary);margin-top:2px;font-size:11px}._7rgC5q_graphRow{border-radius:8px;align-items:center;gap:10px;padding:7px 8px;font-size:12px;display:flex}._7rgC5q_graphRow:hover{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_graphLanes{color:var(--dsw-alias-label-tertiary);flex:none;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.4;display:flex}._7rgC5q_graphLaneCell{text-align:center;flex:none;width:15px;display:inline-block}._7rgC5q_graphLaneNode,._7rgC5q_graphLaneMerge{color:var(--dsw-alias-state-business-primary);font-weight:700}._7rgC5q_graphLanePass{color:var(--dsw-alias-label-tertiary)}._7rgC5q_graphOid{min-width:58px;color:var(--dsw-alias-label-tertiary);flex:none;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}._7rgC5q_graphMain{flex-direction:column;flex:1;gap:3px;min-width:0;display:flex}._7rgC5q_graphSubject{text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary);font-size:13px;font-weight:500;overflow:hidden}._7rgC5q_graphMeta{color:var(--dsw-alias-label-tertiary);flex-wrap:wrap;align-items:center;gap:4px 6px;font-size:11px;display:flex}._7rgC5q_graphMetaSep{color:var(--dsw-alias-label-tertiary);flex:none}._7rgC5q_graphRef{text-overflow:ellipsis;background:var(--dsw-alias-bg-layer-2);max-width:120px;color:var(--dsw-alias-label-secondary);border-radius:999px;flex:none;padding:1px 6px;font-size:10px;overflow:hidden}._7rgC5q_graphRefCurrent{background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-button-contrast-fill)}[data-gitgraph-chip-anchor][data-gitgraph-stock-light]{--gitgraph-stock-ink-rgb:15, 17, 21;--gitgraph-stock-ink:#0f1115;--gitgraph-stock-on-success:#fff;--gitgraph-stock-success-fill:#137333;--gitgraph-stock-success-border:#0f5f2b;--dsw-alias-button-tool-bar-fill:rgba(var(--gitgraph-stock-ink-rgb), .04);--dsw-alias-button-tool-bar-hover:rgba(var(--gitgraph-stock-ink-rgb), .08);--dsw-alias-border-l2:rgba(var(--gitgraph-stock-ink-rgb), .16);--dsw-alias-interactive-bg-hover:rgba(var(--gitgraph-stock-ink-rgb), .06);--dsw-alias-interactive-bg-active:rgba(var(--gitgraph-stock-ink-rgb), .1);--dsw-alias-label-primary:var(--gitgraph-stock-ink);--dsw-alias-label-secondary:var(--gitgraph-stock-ink);--dsw-alias-label-tertiary:rgba(var(--gitgraph-stock-ink-rgb), .56);--dsw-alias-button-contrast-fill:var(--gitgraph-stock-on-success)}[data-gitgraph-chip-anchor][data-gitgraph-stock-light] ._7rgC5q_noticeOk{background:var(--gitgraph-stock-success-fill);color:var(--gitgraph-stock-on-success);box-shadow:inset 0 0 0 1px var(--gitgraph-stock-success-border)}._7rgC5q_graphEmpty{text-align:center;color:var(--dsw-alias-label-tertiary);padding:24px 10px;font-size:12px}._7rgC5q_graphMore{border:1px solid var(--dsw-alias-border-l1);width:100%;color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border-radius:8px;margin-top:8px;padding:6px;font-size:12px;transition:background-color .12s;display:block}._7rgC5q_graphMore:hover{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_graphMore:active{background:var(--dsw-alias-interactive-bg-active)}._7rgC5q_graphMore:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary);outline:none}@media (prefers-reduced-motion:reduce){._7rgC5q_chip,._7rgC5q_searchBox,._7rgC5q_searchInput,._7rgC5q_item,._7rgC5q_footerItem,._7rgC5q_dialogClose,._7rgC5q_dialogInput,._7rgC5q_dialogButton,._7rgC5q_dialogButtonPrimary,._7rgC5q_graphMore{transition:none}}._7rgC5q_item:after{content:attr(data-tip);z-index:80;background:var(--dsw-alias-label-primary,#111);color:var(--dsw-alias-bg-base,#fff);border:1px solid var(--dsw-alias-border-l1,#ffffff40);white-space:normal;word-break:break-all;box-shadow:var(--dsw-elevation-prominent);pointer-events:none;border-radius:8px;padding:6px 8px;font-size:12px;line-height:1.5;display:none;position:absolute;bottom:calc(100% + 4px);left:0;right:0}._7rgC5q_item[data-tip=\"\"]:after{display:none!important}._7rgC5q_item[data-tip-dir=down]:after{top:calc(100% + 4px);bottom:auto}._7rgC5q_item[data-tip-ready=true]:hover:after{display:block}._7rgC5q_managerList{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;flex:1;min-height:120px;margin-top:10px;padding:4px;overflow-y:auto}._7rgC5q_managerRow{border-radius:8px;justify-content:space-between;align-items:flex-start;gap:10px;padding:8px;font-size:12px;display:flex}._7rgC5q_managerRow:hover{background:var(--dsw-alias-interactive-bg-hover)}._7rgC5q_managerInfo{flex-direction:column;flex:1;gap:3px;min-width:0;display:flex}._7rgC5q_managerHeadline{color:var(--dsw-alias-label-primary);align-items:center;gap:6px;display:flex}._7rgC5q_managerBranch{text-overflow:ellipsis;white-space:nowrap;font-weight:500;overflow:hidden}._7rgC5q_managerBadge{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);border-radius:999px;flex:none;padding:1px 6px;font-size:10px}._7rgC5q_managerOid{color:var(--dsw-alias-label-tertiary);flex:none;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}._7rgC5q_managerPath{text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;overflow:hidden}._7rgC5q_managerConfirm{color:var(--dsw-alias-state-error-primary);align-items:center;gap:8px;margin-top:2px;font-size:12px;display:flex}._7rgC5q_managerActions{flex-direction:column;flex:none;align-items:flex-end;gap:6px;display:flex}._7rgC5q_managerCheck{color:var(--dsw-alias-label-secondary);cursor:pointer;align-items:center;gap:4px;font-size:11px;display:flex}";
+ 		const tagId = "@linxin666/dsh-client-ui-git-graph/packages/dsh-git-graph/src/client/chips/context.module.css";
+ 		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId) + "]") === null) {
+ 			const tag = document.createElement("style");
+@@ -430,6 +435,7 @@ window.__ModuleLoader__.load({
+ 								setQuery(event.target.value);
+ 							},
+ 							placeholder: t("branch.search"),
++						disabled: view.loading === true || !!view.error,
+ 							autoFocus: true
+ 						})]
+ 					}),
+@@ -449,7 +455,7 @@ window.__ModuleLoader__.load({
+ 						},
+ 						children: filtered.length === 0 ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+ 							className: context_module_css_default.empty,
+-							children: t("branch.empty")
++							children: view.loading ? "正在读取分支…" : view.error || (view.branch && view.branches.length === 0 ? "当前分支尚无提交" : t("branch.empty"))
+ 						}) : filtered.map((branch) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+ 							type: "button",
+ 							className: cx(context_module_css_default.item, branch.current && context_module_css_default.itemActive),
+@@ -508,18 +514,21 @@ window.__ModuleLoader__.load({
+ 							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+ 								type: "button",
+ 								className: context_module_css_default.footerItem,
++						disabled: view.loading === true || !!view.error,
+ 								onClick: onCreate,
+ 								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconBranchOutlineRegular, { size: 14 }), t("branch.create")]
+ 							}),
+ 							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+ 								type: "button",
+ 								className: context_module_css_default.footerItem,
++						disabled: view.loading === true || !!view.error,
+ 								onClick: onGraph,
+ 								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconBranchOutlineRegular, { size: 14 }), t("branch.graph")]
+ 							}),
+ 							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+ 								type: "button",
+ 								className: context_module_css_default.footerItem,
++						disabled: view.loading === true || !!view.error,
+ 								onClick: onCreateWorktree,
+ 								"data-dsh-part": "worktree-create",
+ 								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconBranchOutlineRegular, { size: 14 }), t("worktree.create")]
+@@ -527,6 +536,7 @@ window.__ModuleLoader__.load({
+ 							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+ 								type: "button",
+ 								className: context_module_css_default.footerItem,
++						disabled: view.loading === true || !!view.error,
+ 								onClick: onManageWorktrees,
+ 								"data-dsh-part": "worktree-manage",
+ 								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconBranchOutlineRegular, { size: 14 }), t("worktree.manage")]
+@@ -1327,8 +1337,8 @@ window.__ModuleLoader__.load({
+ 				let live = true;
+ 				setBranchesView(null);
+ 				props.branches(sessionId).then((view) => {
+-					if (live) setBranchesView(view);
+-				});
++					if (live) setBranchesView(view ?? { ...repo, branches: [], error: "无法读取分支，请关闭后重试。" });
++				}).catch(() => { if (live) setBranchesView({ ...repo, branches: [], error: "无法读取分支，请关闭后重试。" }); });
+ 				return () => {
+ 					live = false;
+ 				};
+@@ -1358,9 +1368,9 @@ window.__ModuleLoader__.load({
+ 							ariaLabel: props.t("chip.aria.branch"),
+ 							open: branchOpen,
+ 							onClick: openBranchPopover
+-						}), branchOpen && branchesView !== null && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(BranchPopover, {
++						}), branchOpen && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(BranchPopover, {
+ 							hero: heroSeat,
+-							view: branchesView,
++							view: branchesView ?? { ...repo, branches: [], loading: true },
+ 							onSwitch: (branch) => props.switchBranch(sessionId, branch),
+ 							onSwitched: refetch,
+ 							onCreate: () => {
+diff --git a/lib/index.js b/lib/index.js
+index 2127d900373b29feb813c2372941bc63aa507d9b..cd17cabdf28c04fcab1186d7ff3b29c3b3d7602b 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -461,7 +461,6 @@ function parseStatusV2(stdout) {
+ 	let untrackedFiles = 0;
+ 	let conflicts = 0;
+ 	let head = null;
+-	let oid = null;
+ 	for (const line of stdout.split("\n")) {
+ 		if (line === "") continue;
+ 		if (line.startsWith("#")) {
+@@ -482,7 +481,7 @@ function parseStatusV2(stdout) {
+ 		untrackedFiles,
+ 		conflicts
+ 	};
+-	if (head === null || head.startsWith("(") || oid === "(initial)") return {
++	if (head === null || head.startsWith("(")) return {
+ 		branch: "",
+ 		counts
+ 	};
+diff --git a/src/client/api.ts b/src/client/api.ts
+index 683ec194dea951579f6ef519e3647b7a8703baba..50ea07698c6798eb8f158cfaed3ad06cd1f5a873 100644
+--- a/src/client/api.ts
++++ b/src/client/api.ts
+@@ -27,26 +27,31 @@ const TRANSPORT_ERROR: GitError = { code: 'internal', message: 'git route unavai
+  * never reaches the host route (issue #1707); the official client posts its
+  * own routes the same way.
+  */
+-async function post<T>(path: string, payload: Record<string, unknown>): Promise<ApiResult<T>> {
+-  let response: Response
++async function post<T>(path: string, payload: Record<string, unknown>, timeoutMs?: number): Promise<ApiResult<T>> {
++  const controller = timeoutMs ? new AbortController() : undefined
++  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined
+   try {
+-    response = await fetch(path, {
+-      method: 'POST',
+-      headers: { 'content-type': 'application/json' },
+-      body: JSON.stringify(payload),
+-    })
+-  } catch {
+-    return { ok: false, error: TRANSPORT_ERROR }
+-  }
+-  try {
+-    const envelope = await response.json() as unknown
+-    if (typeof envelope !== 'object' || envelope === null) return { ok: false, error: TRANSPORT_ERROR }
+-    const record = envelope as Record<string, unknown>
+-    if (record.ok === true) return { ok: true, value: record.value as T }
+-    return { ok: false, error: (record.error as GitError | undefined) ?? TRANSPORT_ERROR }
+-  } catch {
+-    return { ok: false, error: TRANSPORT_ERROR }
+-  }
++    let response: Response
++    try {
++      response = await fetch(path, {
++        method: 'POST',
++        signal: controller?.signal,
++        headers: { 'content-type': 'application/json' },
++        body: JSON.stringify(payload),
++      })
++    } catch {
++      return { ok: false, error: TRANSPORT_ERROR }
++    }
++    try {
++      const envelope = await response.json() as unknown
++      if (typeof envelope !== 'object' || envelope === null) return { ok: false, error: TRANSPORT_ERROR }
++      const record = envelope as Record<string, unknown>
++      if (record.ok === true) return { ok: true, value: record.value as T }
++      return { ok: false, error: (record.error as GitError | undefined) ?? TRANSPORT_ERROR }
++    } catch {
++      return { ok: false, error: TRANSPORT_ERROR }
++    }
++  } finally { if (timer !== undefined) clearTimeout(timer) }
+ }
+ 
+ /** Typed git operations over the wire. */
+@@ -58,7 +63,7 @@ export class GitApi {
+ 
+   /** Local branch list with the current branch marked. */
+   branches(path: string): Promise<ApiResult<BranchesView | null>> {
+-    return post('git/branches', { path })
++    return post('git/branches', { path }, 5000)
+   }
+ 
+   /** Workspace-level `git switch --no-guess <branch>` (host guards first). */
+diff --git a/src/client/chips/BranchChip.tsx b/src/client/chips/BranchChip.tsx
+index a9ebbcdf2d23c4df003ebcf4f72e66ae11df8f21..14620ef510c5bd91edb220a93f26efa4f51e7bb7 100644
+--- a/src/client/chips/BranchChip.tsx
++++ b/src/client/chips/BranchChip.tsx
+@@ -122,7 +122,7 @@ export function BranchChip(props: BranchChipProps) {
+   /** Repository state: undefined = loading, null = not a repository, else the snapshot. */
+   const [repo, setRepo] = useState<RepoStatus | null | undefined>(undefined)
+   /** Fresh branch list, fetched when the branch popover opens. */
+-  const [branchesView, setBranchesView] = useState<BranchesView | null>(null)
++  const [branchesView, setBranchesView] = useState<(BranchesView & { loading?: boolean; error?: string }) | null>(null)
+   const [branchOpen, setBranchOpen] = useState(false)
+   const [createOpen, setCreateOpen] = useState(false)
+   const [graphOpen, setGraphOpen] = useState(false)
+@@ -197,7 +197,7 @@ export function BranchChip(props: BranchChipProps) {
+     if (!showBranchSelector || !branchOpen) return undefined
+     let live = true
+     setBranchesView(null)
+-    props.branches(sessionId).then((view) => { if (live) setBranchesView(view) })
++    props.branches(sessionId).then((view) => { if (live) setBranchesView(view ?? { ...repo!, branches: [], error: '无法读取分支，请关闭后重试。' }) }).catch(() => { if (live) setBranchesView({ ...repo!, branches: [], error: '无法读取分支，请关闭后重试。' }) })
+     return () => { live = false }
+   }, [showBranchSelector, branchOpen, props.branches, sessionId])
+ 
+@@ -226,10 +226,10 @@ export function BranchChip(props: BranchChipProps) {
+           open={branchOpen}
+           onClick={openBranchPopover}
+         />
+-        {branchOpen && branchesView !== null && (
++        {branchOpen && (
+           <BranchPopover
+             hero={heroSeat}
+-            view={branchesView}
++            view={branchesView ?? { ...repo, branches: [], loading: true }}
+             onSwitch={(branch) => props.switchBranch(sessionId, branch)}
+             onSwitched={refetch}
+             onCreate={() => {
+diff --git a/src/client/chips/BranchPopover.tsx b/src/client/chips/BranchPopover.tsx
+index 6b13f08ed8c572e18a1c33971f6691fb15716536..f0dd76f1d3117457dcd07d94315ad05a8e75a3b3 100644
+--- a/src/client/chips/BranchPopover.tsx
++++ b/src/client/chips/BranchPopover.tsx
+@@ -16,7 +16,7 @@ import css from './context.module.css'
+ 
+ /** Props of the branch picker popover. */
+ export interface BranchPopoverProps {
+-  view: BranchesView
++  view: BranchesView & { loading?: boolean; error?: string }
+   /** Workspace-level switch verb; resolves to a stable git error on rejection. */
+   onSwitch: (branch: string) => Promise<SwitchResult>
+   /** Fired after a successful switch (the owner refetches its status). */
+@@ -94,6 +94,7 @@ export function BranchPopover({ view, onSwitch, onSwitched, onCreate, onGraph, o
+             value={query}
+             onChange={(event) => { setQuery(event.target.value) }}
+             placeholder={t('branch.search')}
++            disabled={view.loading === true || !!view.error}
+             autoFocus
+           />
+         </div>
+@@ -114,7 +115,7 @@ export function BranchPopover({ view, onSwitch, onSwitched, onCreate, onGraph, o
+           }}
+         >
+           {filtered.length === 0
+-            ? <div className={css.empty}>{t('branch.empty')}</div>
++            ? <div className={css.empty}>{view.loading ? '正在读取分支…' : view.error || (view.branch && view.branches.length === 0 ? '当前分支尚无提交' : t('branch.empty'))}</div>
+             : filtered.map(branch => (
+               <button
+                 type="button"
+@@ -159,19 +160,19 @@ export function BranchPopover({ view, onSwitch, onSwitched, onCreate, onGraph, o
+         {success !== null && <div className={cx(css.notice, css.noticeOk)}>{success}</div>}
+         {error !== null && <div className={css.notice}>{error}</div>}
+         <div className={css.footer}>
+-          <button type="button" className={css.footerItem} onClick={onCreate}>
++          <button type="button" className={css.footerItem} disabled={view.loading === true || !!view.error} onClick={onCreate}>
+             <IconBranchOutlineRegular size={14} />
+             {t('branch.create')}
+           </button>
+-          <button type="button" className={css.footerItem} onClick={onGraph}>
++          <button type="button" className={css.footerItem} disabled={view.loading === true || !!view.error} onClick={onGraph}>
+             <IconBranchOutlineRegular size={14} />
+             {t('branch.graph')}
+           </button>
+-          <button type="button" className={css.footerItem} onClick={onCreateWorktree} data-dsh-part="worktree-create">
++          <button type="button" className={css.footerItem} disabled={view.loading === true || !!view.error} onClick={onCreateWorktree} data-dsh-part="worktree-create">
+             <IconBranchOutlineRegular size={14} />
+             {t('worktree.create')}
+           </button>
+-          <button type="button" className={css.footerItem} onClick={onManageWorktrees} data-dsh-part="worktree-manage">
++          <button type="button" className={css.footerItem} disabled={view.loading === true || !!view.error} onClick={onManageWorktrees} data-dsh-part="worktree-manage">
+             <IconBranchOutlineRegular size={14} />
+             {t('worktree.manage')}
+           </button>
+diff --git a/src/client/chips/context.module.css b/src/client/chips/context.module.css
+index 5ebf591293d497cdc710fe52206c32494f30fdc4..c9e3b235ba613e34073d0c258712342eebdad48d 100644
+--- a/src/client/chips/context.module.css
++++ b/src/client/chips/context.module.css
+@@ -47,7 +47,7 @@
+ 
+ .chip:focus-visible {
+   outline: none;
+-  box-shadow: 0 0 0 2px var(--dsw-alias-brand-primary);
++  box-shadow: 0 0 0 2px var(--dsw-alias-state-business-primary);
+ }
+ 
+ .chip:disabled {
+@@ -60,7 +60,7 @@
+ }
+ 
+ .chipOpen {
+-  border-color: var(--dsw-alias-brand-primary);
++  border-color: var(--dsw-alias-state-business-primary);
+   color: var(--dsw-alias-label-primary);
+ }
+ 
+@@ -124,12 +124,12 @@
+   flex-direction: column;
+   width: 280px;
+   max-height: 360px;
+-  border: 1px solid var(--dsw-alias-border-inverted);
++  border: 1px solid var(--dsw-alias-border-l2);
+   border-radius: 12px;
+   /* Menu surface: specific-menu keeps the panel one step above the app
+      background in both themes and follows third-party skins. */
+-  background: var(--dsw-specific-menu);
+-  box-shadow: var(--dsw-shadow-lv3);
++  background: var(--dsw-alias-bg-layer-2);
++  box-shadow: var(--dsw-elevation-prominent);
+   padding: 4px;
+   overflow: hidden;
+ }
+@@ -162,7 +162,7 @@
+ .searchBox:focus-within {
+   /* Focused state = brand-colored 2px border (theme token, visible in
+      both themes), no extra ring. */
+-  border-color: var(--dsw-alias-brand-primary);
++  border-color: var(--dsw-alias-state-business-primary);
+   box-shadow: none;
+ }
+ body[data-ds-dark-theme] .searchBox {
+@@ -235,7 +235,7 @@ body[data-ds-dark-theme] .searchBox {
+ 
+ .item:focus-visible {
+   outline: none;
+-  box-shadow: 0 0 0 2px var(--dsw-alias-brand-primary);
++  box-shadow: 0 0 0 2px var(--dsw-alias-state-business-primary);
+ }
+ 
+ .item:disabled {
+@@ -273,7 +273,7 @@ body[data-ds-dark-theme] .searchBox {
+ }
+ 
+ .check {
+-  color: var(--dsw-alias-brand-primary);
++  color: var(--dsw-alias-state-business-primary);
+   flex: none;
+ }
+ 
+@@ -342,7 +342,7 @@ body[data-ds-dark-theme] .searchBox {
+ 
+ .footerItem:focus-visible {
+   outline: none;
+-  box-shadow: 0 0 0 2px var(--dsw-alias-brand-primary);
++  box-shadow: 0 0 0 2px var(--dsw-alias-state-business-primary);
+ }
+ 
+ .footerItem:disabled {
+@@ -425,7 +425,7 @@ body[data-ds-dark-theme] .searchBox {
+ 
+ .dialogClose:focus-visible {
+   outline: none;
+-  box-shadow: 0 0 0 2px var(--dsw-alias-brand-primary);
++  box-shadow: 0 0 0 2px var(--dsw-alias-state-business-primary);
+ }
+ 
+ .dialogTitle {
+@@ -465,11 +465,11 @@ body[data-ds-dark-theme] .searchBox {
+ }
+ 
+ .dialogInput:focus {
+-  border-color: var(--dsw-alias-brand-primary);
++  border-color: var(--dsw-alias-state-business-primary);
+ }
+ 
+ .dialogInput:focus-visible {
+-  box-shadow: 0 0 0 2px var(--dsw-alias-brand-primary);
++  box-shadow: 0 0 0 2px var(--dsw-alias-state-business-primary);
+ }
+ 
+ .dialogError {
+@@ -506,7 +506,7 @@ body[data-ds-dark-theme] .searchBox {
+ 
+ .dialogButton:focus-visible {
+   outline: none;
+-  box-shadow: 0 0 0 2px var(--dsw-alias-brand-primary);
++  box-shadow: 0 0 0 2px var(--dsw-alias-state-business-primary);
+ }
+ 
+ .dialogButton:disabled {
+@@ -519,8 +519,8 @@ body[data-ds-dark-theme] .searchBox {
+ }
+ 
+ .dialogButtonPrimary {
+-  border-color: var(--dsw-alias-brand-primary);
+-  background: var(--dsw-alias-brand-primary);
++  border-color: var(--dsw-alias-state-business-primary);
++  background: var(--dsw-alias-state-business-primary);
+   color: var(--dsw-alias-button-contrast-fill);
+   transition: background-color 120ms ease, border-color 120ms ease, filter 120ms ease;
+ }
+@@ -535,7 +535,7 @@ body[data-ds-dark-theme] .searchBox {
+ 
+ .dialogButtonPrimary:focus-visible {
+   outline: none;
+-  box-shadow: 0 0 0 2px var(--dsw-alias-button-contrast-fill), 0 0 0 4px var(--dsw-alias-brand-primary);
++  box-shadow: 0 0 0 2px var(--dsw-alias-button-contrast-fill), 0 0 0 4px var(--dsw-alias-state-business-primary);
+ }
+ 
+ .dialogButtonPrimary:disabled {
+@@ -544,7 +544,7 @@ body[data-ds-dark-theme] .searchBox {
+ }
+ 
+ .dialogButtonPrimary:disabled:hover {
+-  background: var(--dsw-alias-brand-primary);
++  background: var(--dsw-alias-state-business-primary);
+ }
+ 
+ .graphBody {
+@@ -593,12 +593,12 @@ body[data-ds-dark-theme] .searchBox {
+ }
+ 
+ .graphLaneNode {
+-  color: var(--dsw-alias-brand-primary);
++  color: var(--dsw-alias-state-business-primary);
+   font-weight: 700;
+ }
+ 
+ .graphLaneMerge {
+-  color: var(--dsw-alias-brand-primary);
++  color: var(--dsw-alias-state-business-primary);
+   font-weight: 700;
+ }
+ 
+@@ -658,7 +658,7 @@ body[data-ds-dark-theme] .searchBox {
+ }
+ 
+ .graphRefCurrent {
+-  background: var(--dsw-alias-brand-primary);
++  background: var(--dsw-alias-state-business-primary);
+   color: var(--dsw-alias-button-contrast-fill);
+ }
+ 
+@@ -718,7 +718,7 @@ body[data-ds-dark-theme] .searchBox {
+ 
+ .graphMore:focus-visible {
+   outline: none;
+-  box-shadow: 0 0 0 2px var(--dsw-alias-brand-primary);
++  box-shadow: 0 0 0 2px var(--dsw-alias-state-business-primary);
+ }
+ 
+ @media (prefers-reduced-motion: reduce) {
+@@ -760,7 +760,7 @@ body[data-ds-dark-theme] .searchBox {
+   line-height: 1.5;
+   white-space: normal;
+   word-break: break-all;
+-  box-shadow: var(--dsw-shadow-lv3);
++  box-shadow: var(--dsw-elevation-prominent);
+   display: none;
+   pointer-events: none;
+ }
+diff --git a/src/host/status-porcelain.ts b/src/host/status-porcelain.ts
+index 2d9f06d4a6d29d0d67151f5d3b0d0dfb9fad361e..fe98d1ecb0d1cb583a98aacdffb8d35d64f9af14 100644
+--- a/src/host/status-porcelain.ts
++++ b/src/host/status-porcelain.ts
+@@ -56,11 +56,8 @@ export interface StatusV2 {
+  * - ignored `!` -> not counted (v1 does not emit them without `--ignored`);
+  * - `#` header lines are skipped (v1 has none).
+  *
+- * Branch equivalence with `rev-parse --abbrev-ref HEAD`: that command prints
+- * `HEAD` for a detached head and also for an unborn branch (exit 128), so the
+- * service maps both to `''`. v2 reports `(detached)`/`(unknown)` and, for an
+- * unborn branch, `# branch.head <name>` with `# branch.oid (initial)`; the
+- * sentinels are mapped back to `''` so the field keeps its previous value.
++ * Preserve the symbolic name of an unborn branch. Only detached or unknown
++ * branch headers have no branch name.
+  * @param stdout - the command's stdout.
+  * @returns the branch (already sentinel-mapped) and the three counts.
+  */
+@@ -69,14 +66,12 @@ export function parseStatusV2(stdout: string): StatusV2 {
+   let untrackedFiles = 0
+   let conflicts = 0
+   let head: string | null = null
+-  let oid: string | null = null
+   for (const line of stdout.split('\n')) {
+     if (line === '') continue
+     if (line.startsWith('#')) {
+       const header = /^# branch\.(oid|head) (.*)$/.exec(line)
+       if (header !== null) {
+-        if (header[1] === 'oid') oid = header[2]!.trim()
+-        else head = header[2]!.trim()
++        if (header[1] === 'head') head = header[2]!.trim()
+       }
+       continue
+     }
+@@ -88,9 +83,7 @@ export function parseStatusV2(stdout: string): StatusV2 {
+     else dirtyFiles += 1
+   }
+   const counts = { dirtyFiles, untrackedFiles, conflicts }
+-  // v2's sentinels: `(detached)` / `(unknown)` for the head, `(initial)` for the
+-  // oid of an unborn branch. Both map to '' so the field keeps the value the
+-  // previous `rev-parse --abbrev-ref HEAD` source produced.
+-  if (head === null || head.startsWith('(') || oid === '(initial)') return { branch: '', counts }
++  // v2's sentinels: `(detached)` / `(unknown)` are not named branches. An unborn branch keeps its symbolic branch name; only detached/unknown is empty.
++  if (head === null || head.startsWith('(')) return { branch: '', counts }
+   return { branch: head, counts }
+ }
