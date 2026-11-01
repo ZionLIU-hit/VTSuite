@@ -556,6 +556,16 @@
   background:var(--vt-danger-bg);
   border:1px solid var(--vt-danger-bg)}
 .vt-notice{
+  position:fixed;
+  top:56px;
+  left:50%;
+  z-index:1205;
+  width:min(560px,calc(100vw - 32px));
+  transform:translateX(-50%);
+  align-items:center;
+  margin:0;
+  box-sizing:border-box;
+  box-shadow:var(--dsw-elevation-prominent);
   color:var(--vt-success);
   background:var(--vt-success-bg);
   border:1px solid var(--vt-success-bg)}

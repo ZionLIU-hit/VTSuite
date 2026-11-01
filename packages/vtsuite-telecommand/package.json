@@ -1,6 +1,6 @@
 {
   "name": "@vtsuite/telecommand",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "VTSuite 遥控服务与 Agent 工具：统一型号资源、TC API 和受控发送请求",
   "type": "module",
   "main": "dist/index.js",

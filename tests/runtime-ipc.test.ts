@@ -21,7 +21,7 @@ test('real native Runtime handshake, health, version and graceful stop from pack
     await f.manager.start();
     assert.equal(f.manager.status().state, 'READY');
     const version = await f.manager.call('runtime.version');
-    assert.equal(version.version, '0.5.1'); assert.equal(version.protocolVersion, 1);
+    assert.equal(version.version, '0.5.2'); assert.equal(version.protocolVersion, 1);
     assert.equal(version.pid, f.manager.status().pid);
     assert.equal((await f.manager.call('runtime.health')).status, 'OK');
     assert.ok((await f.manager.call('runtime.capabilities')).capabilities);

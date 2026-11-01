@@ -25,6 +25,11 @@ export function CommunicationSettingsDialog({ model, call, onClose, onChanged }:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(''), 3000);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const [review, setReview] = useState<Review>();
   const [confirmed, setConfirmed] = useState(false);
   const reload = async () => {
