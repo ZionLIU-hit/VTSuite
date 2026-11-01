@@ -8,7 +8,7 @@ import { RuntimeManager } from './manager.js';
 export { RuntimeManager, RuntimeFailure } from './manager.js';
 export const name = 'vtsuite-runtime-host';
 export const inject = ['pluginPackages'];
-export async function apply(ctx: Context, config: { tcEnabled?: boolean; allowReal?: boolean } = {}) {
+export async function apply(ctx: Context, config: { tcEnabled?: boolean; tmEnabled?: boolean; allowReal?: boolean } = {}) {
   const packages = ctx.get('pluginPackages') as { resolution?: { profileDir?: string }; packageOf(name: string, parentURL: string): { dir: string; manifest: { name: string } } | undefined };
   const profile = packages?.resolution?.profileDir;
   if (!profile || !path.isAbsolute(profile)) throw new Error('VTSuite Runtime requires an official DSH Profile identity.');
@@ -23,7 +23,7 @@ export async function apply(ctx: Context, config: { tcEnabled?: boolean; allowRe
   const stateDirectory = path.join(process.env.LOCALAPPDATA ?? path.join(homedir(), 'AppData', 'Local'), 'VTSuite', 'runtime', 'profiles', profileKey);
   const bundle = packages.packageOf('@vtsuite/all', pathToFileURL(path.join(profile, 'package.json')).href);
   if (!bundle || bundle.manifest.name !== '@vtsuite/all' || !path.isAbsolute(bundle.dir)) throw new Error('VTSuite Runtime must be installed through the complete @vtsuite/all Bundle.');
-  const manager = new RuntimeManager({ executable: path.join(bundle.dir, 'runtime', 'vtsuite-runtime.exe'), stateDirectory, profileId: profileKey, tcEnabled: config.tcEnabled, allowReal: config.allowReal });
+  const manager = new RuntimeManager({ executable: path.join(bundle.dir, 'runtime', 'vtsuite-runtime.exe'), stateDirectory, profileId: profileKey, tcEnabled: config.tcEnabled, tmEnabled: config.tmEnabled, allowReal: config.allowReal });
   ctx.provide('vtsuiteRuntime', manager);
   ctx.effect(() => () => manager.stop());
 }

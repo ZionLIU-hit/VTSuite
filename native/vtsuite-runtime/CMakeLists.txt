@@ -29,10 +29,24 @@ qt_add_resources(vtsuite_tc_core protocol_templates
   PREFIX "/templates" BASE "${CMAKE_CURRENT_SOURCE_DIR}/tc/resources"
   FILES tc/resources/upstream_protocol_template.docx)
 target_link_libraries(vtsuite_tc_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql PRIVATE Qt6::ZlibPrivate libdwarf::dwarf-static)
+add_library(vtsuite_tm_core STATIC
+  tm/core/TelemetryStore.cpp tm/formula/FormulaEngine.cpp
+  tm/protocol/TelemetryProtocolModel.cpp tm/protocol/ProtocolJsonCodec.cpp
+  tm/protocol/ProtocolImportDraft.cpp tm/protocol/XmlProtocolCodec.cpp
+  tm/protocol/LegacyXmlProtocolImporter.cpp tm/protocol/LegacyFrameDecoder.cpp
+  tm/protocol/ProtocolCondition.cpp tm/protocol/BitFieldCodec.cpp tm/protocol/HistoryQueryDecoder.cpp
+  tm/datasource/UdpTelemetrySource.cpp tm/core/TelemetryManager.cpp
+  tm/history/HistoryStore.cpp tm/history/simple/Observation.cpp
+  tm/history/simple/ObservationRecorder.cpp tm/history/simple/SQLiteObservationStore.cpp
+  tm/history/simple/ObservationBlockCodec.cpp tm/history/simple/StateTransitionIndex.cpp
+  tm/history/simple/StateTransitionCore.cpp tm/history/simple/StateIndexCodec.cpp)
+target_include_directories(vtsuite_tm_core PUBLIC tm tm/core tm/protocol tm/formula)
+target_link_libraries(vtsuite_tm_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
+target_compile_definitions(vtsuite_tm_core PRIVATE VTSUITE_RUNTIME_VERSION="${PROJECT_VERSION}")
 add_library(vtsuite_runtime_core STATIC
-  src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp)
+  src/TmService.cpp src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp)
 target_include_directories(vtsuite_runtime_core PUBLIC src)
-target_link_libraries(vtsuite_runtime_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql vtsuite_tc_core)
+target_link_libraries(vtsuite_runtime_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql vtsuite_tc_core vtsuite_tm_core)
 target_compile_definitions(vtsuite_runtime_core PUBLIC VTSUITE_RUNTIME_VERSION="${PROJECT_VERSION}")
 add_executable(vtsuite-runtime src/main.cpp)
 target_link_libraries(vtsuite-runtime PRIVATE vtsuite_runtime_core)
@@ -86,3 +100,11 @@ if(VTSUITE_REFERENCE_VTC_ROOT)
   add_executable(vtc_reference_oracle tests/tc_oracle.cpp)
   target_link_libraries(vtc_reference_oracle PRIVATE vtc_reference_core)
 endif()
+
+add_executable(test_tm_core tests/test_tm_core.cpp)
+target_link_libraries(test_tm_core PRIVATE vtsuite_runtime_core Qt6::Test)
+add_test(NAME tm_core COMMAND test_tm_core)
+
+add_executable(test_tm_rpc_scheduler tests/test_tm_rpc_scheduler.cpp)
+target_link_libraries(test_tm_rpc_scheduler PRIVATE vtsuite_runtime_core Qt6::Test)
+add_test(NAME tm_rpc_scheduler COMMAND test_tm_rpc_scheduler)

@@ -1,0 +1,227 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, writeFile, rename, readdir } from 'node:fs/promises';
+import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
+import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
+import { RuntimeManager } from '../packages/vtsuite-runtime-host/src/manager.js';
+import { TelemetryService } from '../packages/vtsuite-telemetry/src/service.js';
+import { createTelemetryTools } from '../packages/vtsuite-telemetry/src/tools.js';
+
+async function fixture() {
+  const root = path.resolve('.local/tests/tm-host-native', randomUUID()); await mkdir(root, { recursive: true });
+  const signal = new AbortController().signal, library = createServices({ catalogPath: path.join(root, 'catalog.json') });
+  const model = await library.catalog.create({ name: '协议集受控操作' }, signal), other = await library.catalog.create({ name: '外部型号' }, signal);
+  await library.catalog.change(signal, c => { c.models.find(m => m.id === model.id)!.rootPath = root; });
+  await library.catalog.bindSession(model.id, 'tm-set-session', signal);
+  const source = await library.catalog.register({ modelId: model.id, path: root, resourceKind: 'tm_protocol' }, signal);
+  const manager = new RuntimeManager({ executable: path.resolve(process.env.VTSUITE_TEST_RUNTIME ?? 'packages/vtsuite-all/runtime/vtsuite-runtime.exe'), stateDirectory: path.join(root, 'runtime') });
+  const service = new TelemetryService(manager, library); await service.initialize();
+  let approve = true;
+  const tools = createTelemetryTools(service, async () => approve);
+  const run = (name: string, args: Record<string, unknown> = {}) => tools.find(t => t.name === 'vtsuite_tm_' + name)!.execute(args, { signal, agent: { id: 'tm-set-session' } } as never) as Promise<Record<string, any>>;
+  const call = (method: string, args: Record<string, unknown> = {}) => service.forModel('tm.' + method, { ...args, modelId: model.id }, signal);
+  return { root, signal, library, model, other, source, manager, service, run, call, deny() { approve = false; }, async dispose() { await service.dispose(); await manager.stop(); } };
+}
+const protocol = { schemaVersion: '2.0', protocolId: 'source', protocolName: '来源协议', telemetry: [{ id: 'A', name: '来源遥测', dataType: 'UInt8', streamPosition: 0, declaredLength: 1 }] };
+
+test('Agent Protocol Set mutation is a persistent dry-run draft, approval applies it, restart requires no source file', async () => {
+  const f = await fixture();
+  try {
+    const incoming = await f.call('protocol.create', { protocol, saveTo: { sourceId: f.source.id, relativePath: 'source.json' } });
+    const set = await f.run('protocol_set', { operation: 'create', name: '合成协议集', saveTo: { sourceId: f.source.id, relativePath: 'set.json' } });
+    assert.equal(set.status, 'OK', JSON.stringify(set));
+    const before = await readFile(path.join(f.root, 'set.json'), 'utf8');
+    const proposal = await f.run('protocol_set', { operation: 'add', protocolResourceId: set.resourceId, version: set.version, protocolSourceId: 'primary', sourceResourceId: incoming.resourceId, name: '主通道', channel: 'onboard' });
+    assert.equal(proposal.status, 'PROPOSED', JSON.stringify(proposal)); assert.equal(proposal.validation.valid, true);
+    assert.equal(await readFile(path.join(f.root, 'set.json'), 'utf8'), before, 'dry-run不得修改当前协议集');
+    const draftOnDisk = JSON.parse(await readFile(path.join(f.root, '.vtsuite/tm-drafts', proposal.draftId + '.json'), 'utf8'));
+    assert.equal(draftOnDisk.operation, 'tm.protocolSet.add');
+    const applied = await f.run('protocol_edit_apply', { draftId: proposal.draftId, expectedVersion: set.version });
+    assert.equal(applied.status, 'OK', JSON.stringify(applied)); assert.equal(applied.total, 1);
+    await rename(path.join(f.root, 'source.json'), path.join(f.root, 'source.removed'));
+    await f.manager.restart();
+    const reopened = await f.call('protocol.open', { resourceId: set.resourceId, protocolSourceId: 'primary' });
+    assert.equal(reopened.total, 1); assert.equal(reopened.definitions[0].id, 'A');
+    const decoded = await f.run('decode', { protocolResourceId: set.resourceId, channel: 'telemetry', hex: '3D' });
+    assert.equal(decoded.status, 'OK', JSON.stringify(decoded)); assert.equal(decoded.items[0].rawValue, '61');
+    assert.equal(decoded.items[0].identity.sourceId, 'primary');
+    const renameDraft = await f.run('protocol_set', { operation: 'rename', protocolResourceId: set.resourceId, version: reopened.version, protocolSourceId: 'primary', name: '未批准名称' });
+    assert.equal(renameDraft.status, 'PROPOSED', JSON.stringify(renameDraft)); f.deny();
+    const denied = await f.run('protocol_edit_apply', { draftId: renameDraft.draftId, expectedVersion: reopened.version });
+    assert.equal(denied.status, 'HUMAN_APPROVAL_REQUIRED');
+    assert.equal(JSON.parse(await readFile(path.join(f.root, 'set.json'), 'utf8')).sources[0].groupName, '主通道');
+  } finally { await f.dispose(); }
+});
+test('Protocol Set proposal rejects unregistered and cross-model source resource IDs before Native mutation', async () => {
+  const f = await fixture();
+  try {
+    const set = await f.call('protocolSet.create', { name: '范围测试', saveTo: { sourceId: f.source.id, relativePath: 'scope-set.json' } });
+    const foreignPath = path.join(f.root, 'foreign.json'); await writeFile(foreignPath, JSON.stringify(protocol));
+    const foreign = await f.library.catalog.register({ modelId: f.other.id, path: foreignPath, resourceKind: 'tm_protocol' }, f.signal);
+    for (const rid of [resourceId(foreign.id, ''), resourceId('never-registered', '')]) {
+      const result = await f.run('protocol_set', { operation: 'add', protocolResourceId: set.resourceId, version: set.version, sourceResourceId: rid, protocolSourceId: 'bad' });
+      assert.equal(result.status, 'MODEL_SCOPE_DENIED');
+    }
+    assert.deepEqual(JSON.parse(await readFile(path.join(f.root, 'scope-set.json'), 'utf8')).sources, []);
+  } finally { await f.dispose(); }
+});
+test('Protocol Set page save uses reviewed views and scoped packet-resource decode uses the same Native core', async () => {
+  const f = await fixture();
+  try {
+    const set = await f.call('protocolSet.create', { name: '页面协议集', protocol: { documentType: 'vtm.protocol-set', schemaVersion: '1.0', protocolSetId: 'views-test', protocolSetName: '页面协议集', sources: [{ sourceId: 'primary', groupName: '主遥测', originalFilename: 'embedded.json', channel: 'onboard', protocol }] }, saveTo: { sourceId: f.source.id, relativePath: 'views-set.json' } });
+    const page = await f.run('page_create', { name: '嵌入页', references: [{ sourceId: 'primary', packetId: '', telemetryId: 'A' }], protocolResourceId: set.resourceId });
+    const proposal = await f.run('page_save_to_protocol_set', { pageId: page.page.id, expectedRevision: page.page.revision, protocolResourceId: set.resourceId, expectedVersion: set.version });
+    assert.equal(proposal.status, 'PROPOSED', JSON.stringify(proposal));
+    assert.equal(JSON.parse(await readFile(path.join(f.root, 'views-set.json'), 'utf8')).displayViews, undefined);
+    const applied = await f.run('protocol_edit_apply', { draftId: proposal.draftId, expectedVersion: set.version });
+    assert.equal(applied.status, 'OK', JSON.stringify(applied));
+    const saved = JSON.parse(await readFile(path.join(f.root, 'views-set.json'), 'utf8'));
+    assert.ok(JSON.stringify(saved.displayViews).includes('嵌入页')); assert.ok(JSON.stringify(saved.displayViews).includes('primary'));
+    assert.equal(saved.sources[0].protocol.telemetry[0].id, 'A');
+    await f.call('page.remove', { pageId: page.page.id, expectedRevision: applied.page.revision });
+    await f.call('protocol.open', { resourceId: set.resourceId });
+    assert.equal((await f.call('page.list')).pages.find((p: any) => p.id === page.page.id).name, '嵌入页', '重新打开协议集应恢复内嵌显示页面');
+    const packetFile = path.join(f.root, 'packet.bin'); await writeFile(packetFile, Buffer.from([81]));
+    const packet = await f.library.catalog.register({ modelId: f.model.id, path: packetFile }, f.signal);
+    const decoded = await f.run('decode', { protocolResourceId: set.resourceId, packetResourceId: resourceId(packet.id, ''), channel: 'telemetry' });
+    assert.equal(decoded.status, 'OK', JSON.stringify(decoded)); assert.equal(decoded.items[0].rawValue, '81');
+    const foreignPacket = await f.library.catalog.register({ modelId: f.other.id, path: packetFile }, f.signal);
+    assert.equal((await f.run('decode', { protocolResourceId: set.resourceId, packetResourceId: resourceId(foreignPacket.id, ''), channel: 'telemetry' })).status, 'MODEL_SCOPE_DENIED');
+  } finally { await f.dispose(); }
+});
+test('Protocol Set source-file changes after dry run invalidate application and preserve the set', async () => {
+  const f = await fixture();
+  try {
+    const incoming = await f.call('protocol.create', { protocol, saveTo: { sourceId: f.source.id, relativePath: 'changing-source.json' } });
+    const set = await f.call('protocolSet.create', { name: '版本测试', saveTo: { sourceId: f.source.id, relativePath: 'changing-set.json' } });
+    const proposal = await f.run('protocol_set', { operation: 'add', protocolResourceId: set.resourceId, version: set.version, protocolSourceId: 'primary', sourceResourceId: incoming.resourceId });
+    assert.equal(proposal.status, 'PROPOSED', JSON.stringify(proposal));
+    assert.ok(proposal.operationArguments.expectedSourceVersion);
+    await writeFile(path.join(f.root, 'changing-source.json'), JSON.stringify({ ...protocol, protocolName: '审核后的外部更改' }));
+    const applied = await f.run('protocol_edit_apply', { draftId: proposal.draftId, expectedVersion: set.version });
+    assert.equal(applied.status, 'VERSION_CONFLICT', JSON.stringify(applied));
+    assert.deepEqual(JSON.parse(await readFile(path.join(f.root, 'changing-set.json'), 'utf8')).sources, []);
+  } finally { await f.dispose(); }
+});
+test('5000-field linked-editor-sized patches retain every field through bounded IPC and clean temporary payloads', async () => {
+  const f = await fixture();
+  try {
+    const telemetry = Array.from({ length: 6000 }, (_, i) => ({ id: 'T' + String(i).padStart(4, '0'), name: '大量联动遥测' + i, dataType: 'UInt8', streamPosition: i, declaredLength: 1, description: '保留未显示的定义属性与工程配置', notes: '该字段参与批量插入后的报文位置顺延，原始备注需在保存和再次打开后完整保留。' }));
+    const created = await f.call('protocol.create', { protocol: { ...protocol, telemetry }, saveTo: { sourceId: f.source.id, relativePath: 'large-linked.json' }, limit: 1 }).catch(error => { error.message = 'large create: ' + error.message; throw error; });
+    assert.equal(created.total, 6000);
+    const changes = telemetry.slice(1000).map((definition, i) => ({ index: i + 1000, definition: { ...definition, name: '联动后' + definition.id, streamPosition: definition.streamPosition + 1 } }));
+    assert.ok(Buffer.byteLength(JSON.stringify(changes)) > 1024 * 1024, '该场景必须实际跨越IPC帧上限');
+    const checked = await f.call('protocol.validate', { resourceId: created.resourceId, version: created.version, changes, limit: 1 }).catch(error => { error.message = 'large validate: ' + error.message; throw error; }); assert.equal(checked.valid, true);
+    const updated = await f.call('protocol.patch', { resourceId: created.resourceId, version: created.version, changes, limit: 1 }).catch(error => { error.message = 'large patch: ' + error.message; throw error; });
+    assert.equal(updated.total, 6000);
+    const saved = JSON.parse(await readFile(path.join(f.root, 'large-linked.json'), 'utf8'));
+    assert.equal(saved.telemetry[0].streamPosition, 0); assert.equal(saved.telemetry[999].streamPosition, 999);
+    assert.equal(saved.telemetry[1000].streamPosition, 1001); assert.equal(saved.telemetry[5999].streamPosition, 6000);
+    assert.equal(saved.telemetry[5999].description, '保留未显示的定义属性与工程配置');
+    assert.equal((await readdir(path.join(f.root, '.vtsuite/tm-drafts'))).filter(name => name.endsWith('.payload.json')).length, 0);
+    await f.call('preferences.update', { preferences: { autoUpdateFollowing: true } });
+    const resources = await f.call('protocol.list');
+    assert.ok(resources.items.every((item: any) => !String(item.path).includes('.vtsuite')), '内部型号配置和草稿不得混入遥测协议库');
+  } finally { await f.dispose(); }
+});
+test('Native protocol listing respects single-file Catalog category/name/removal overrides and copy produces an independent file', async () => {
+  const f = await fixture();
+  try {
+    await writeFile(path.join(f.root, 'entry-a.json'), JSON.stringify(protocol)); await writeFile(path.join(f.root, 'entry-b.json'), JSON.stringify({ ...protocol, protocolId: 'b' }));
+    await f.call('library.category.create', { name: '接收协议' });
+    const renamed = await f.call('library.resource.rename', { resourceId: resourceId(f.source.id, 'entry-a.json'), displayName: '协议甲' });
+    await f.call('library.resource.move', { resourceId: renamed.resourceId, category: '接收协议' });
+    const before = await f.call('protocol.list');
+    assert.equal(before.items.find((item: any) => item.path.endsWith('entry-a.json')).displayName, '协议甲');
+    assert.equal(before.items.find((item: any) => item.path.endsWith('entry-a.json')).category, '接收协议');
+    await f.call('library.resource.remove', { resourceId: renamed.resourceId });
+    const after = await f.call('protocol.list'); assert.ok(!after.items.some((item: any) => item.path.endsWith('entry-a.json'))); assert.ok(after.items.some((item: any) => item.path.endsWith('entry-b.json')));
+    assert.equal(JSON.parse(await readFile(path.join(f.root, 'entry-a.json'), 'utf8')).protocolId, 'source');
+    const copied = await f.run('library', { operation: 'resource.copy', resourceId: resourceId(f.source.id, 'entry-b.json'), saveTo: { sourceId: f.source.id, relativePath: 'entry-copy.json' } });
+    assert.equal(copied.status, 'OK', JSON.stringify(copied));
+    assert.equal(JSON.parse(await readFile(path.join(f.root, 'entry-copy.json'), 'utf8')).telemetry[0].id, 'A');
+    assert.equal(JSON.parse(await readFile(path.join(f.root, 'entry-b.json'), 'utf8')).protocolId, 'b');
+  } finally { await f.dispose(); }
+});
+test('6000-field XML imports remain complete through Host and Agent paging, source-aware validation and confirmation', async () => {
+  const f = await fixture();
+  try {
+    const telemetry = Array.from({ length: 6000 }, (_, i) => ({ id: 'IM' + String(i).padStart(4, '0'), name: '分页导入遥测' + i, dataType: 'UInt8', streamPosition: i, declaredLength: 1, description: '大协议导入必须保留该遥测定义的字段及来源映射。' }));
+    const created = await f.call('protocol.create', { protocol: { ...protocol, telemetry }, saveTo: { sourceId: f.source.id, relativePath: 'import-source.json' }, limit: 1 });
+    const exported = await f.call('protocol.export', { resourceId: created.resourceId, saveTo: { sourceId: f.source.id, relativePath: 'import-source.xml' } });
+    const sourceBefore = await readFile(path.join(f.root, 'import-source.xml'), 'utf8');
+    const importing = f.run('protocol_import', { resourceId: exported.resourceId, limit: 200 });
+    let running: Record<string, any> | undefined;
+    for (let attempt = 0; attempt < 30; ++attempt) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      const observed = await f.call('operation.status');
+      if (observed.operation?.method === 'tm.protocol.import' && observed.operation.state === 'RUNNING') { running = observed.operation; break; }
+    }
+    assert.ok(running, '应能读取实际大导入的进行中状态');
+    const statusStarted = performance.now(), busy = await f.run('runtime_status');
+    assert.equal(busy.status, 'OK'); assert.equal(busy.operation.state, 'RUNNING');
+    assert.ok(performance.now() - statusStarted < 2500, 'runtime_status不能等待大导入队列完成');
+    const imported = await importing;
+    assert.equal(imported.status, 'OK', JSON.stringify(imported)); assert.equal(imported.total, 6000); assert.equal(imported.definitions.length, 200);
+    assert.ok(Buffer.byteLength(JSON.stringify(imported)) < 1024 * 1024); assert.equal(imported.draft.tables, undefined);
+    const definitions = [...imported.definitions]; let nextOffset = imported.nextOffset;
+    while (nextOffset !== null) {
+      const page = await f.run('import_page', { draftId: imported.draftId, offset: nextOffset, limit: 200 });
+      assert.equal(page.status, 'OK', JSON.stringify(page)); assert.ok(Buffer.byteLength(JSON.stringify(page)) < 1024 * 1024);
+      assert.ok(page.definitions.length > 0); definitions.push(...page.definitions); nextOffset = page.nextOffset;
+    }
+    assert.equal(definitions.length, 6000); assert.equal(definitions[5999].id, 'IM5999');
+    const checked = await f.run('import_edit', { operation: 'validate', draftId: imported.draftId, changes: [{ index: 5999, definition: { ...definitions[5999], name: '末尾局部修正' } }], limit: 1 });
+    assert.equal(checked.status, 'OK', JSON.stringify(checked)); assert.equal(checked.valid, true);
+    const saved = await f.run('import_edit', { operation: 'confirm', draftId: imported.draftId, saveTo: { sourceId: f.source.id, relativePath: 'normalized-import.json' }, limit: 1 });
+    assert.equal(saved.status, 'OK', JSON.stringify(saved)); assert.equal(saved.total, 6000);
+    const disk = JSON.parse(await readFile(path.join(f.root, 'normalized-import.json'), 'utf8'));
+    assert.equal(disk.telemetry.length, 6000); assert.equal(disk.telemetry[0].id, 'IM0000'); assert.equal(disk.telemetry[5999].name, '末尾局部修正');
+    assert.equal(await readFile(path.join(f.root, 'import-source.xml'), 'utf8'), sourceBefore);
+    const replaced = await f.run('protocol_import', { resourceId: exported.resourceId }); assert.equal(replaced.status, 'OK');
+    assert.equal((await f.run('import_page', { draftId: imported.draftId })).status, 'IMPORT_DRAFT_REPLACED');
+    assert.equal((await f.run('import_edit', { operation: 'confirm', draftId: replaced.draftId, saveTo: { sourceId: f.source.id, relativePath: 'normalized-import.json' } })).status, 'FILE_EXISTS');
+    const operation = await f.run('runtime_status'); assert.equal(operation.status, 'OK'); assert.ok(operation.operation);
+  } finally { await f.dispose(); }
+});
+test('Word import tables and field remapping use the same retained Native draft before confirmation', async () => {
+  const f = await fixture();
+  try {
+    const created = await f.call('protocol.create', { protocol, saveTo: { sourceId: f.source.id, relativePath: 'table-source.json' } });
+    const exported = await f.call('protocol.export', { resourceId: created.resourceId, saveTo: { sourceId: f.source.id, relativePath: 'table-source.docx' } });
+    const imported = await f.run('protocol_import', { resourceId: exported.resourceId });
+    assert.equal(imported.status, 'OK', JSON.stringify(imported)); assert.ok(imported.tableCount > 0);
+    const table = await f.run('import_page', { operation: 'table', draftId: imported.draftId, tableIndex: 0, rowOffset: 0, rowLimit: 1 });
+    assert.equal(table.status, 'OK', JSON.stringify(table)); assert.equal(table.rows.length, 1); assert.ok(table.rowTotal > 0);
+    const fieldToColumn = { source_order: 0, id: 1, name: 2, source_symbol: 3, stream_position: 4, declared_length: 5, data_type: 6, scale: 7 };
+    const remapped = await f.run('import_edit', { operation: 'remap', draftId: imported.draftId, tableIndex: 0, fieldToColumn });
+    assert.equal(remapped.status, 'OK', JSON.stringify(remapped));
+    const invalid = await f.run('import_edit', { operation: 'remap', draftId: imported.draftId, tableIndex: 0, fieldToColumn: { ...fieldToColumn, id: 99 } });
+    assert.equal(invalid.status, 'IMPORT_MAPPING_INVALID');
+    const validated = await f.run('import_edit', { operation: 'validate', draftId: imported.draftId });
+    assert.equal(validated.status, 'OK', JSON.stringify(validated)); assert.equal(validated.valid, true);
+    const confirmed = await f.run('import_edit', { operation: 'confirm', draftId: imported.draftId, saveTo: { sourceId: f.source.id, relativePath: 'table-normalized.json' } });
+    assert.equal(confirmed.status, 'OK', JSON.stringify(confirmed));
+    const disk = JSON.parse(await readFile(path.join(f.root, 'table-normalized.json'), 'utf8'));
+    assert.equal(disk.telemetry.length, 1); assert.equal(disk.telemetry[0].id, 'A'); assert.equal(disk.telemetry[0].name, '来源遥测');
+  } finally { await f.dispose(); }
+});
+test('UI import confirmation cannot overwrite an active recording protocol through the create path', async () => {
+  const f = await fixture();
+  try {
+    const created = await f.call('protocol.create', { protocol, activate: true, saveTo: { sourceId: f.source.id, relativePath: 'active-import-target.json' } });
+    const imported = await f.call('protocol.import', { resourceId: created.resourceId });
+    const candidate = { ...protocol, telemetry: [{ ...protocol.telemetry[0], name: '确认后的新定义' }] };
+    const before = await readFile(path.join(f.root, 'active-import-target.json'), 'utf8');
+    await f.call('recording.start', { saveTo: { sourceId: f.source.id, relativePath: 'active-import-recording.sqlite' } });
+    await assert.rejects(f.call('protocol.importConfirm', { draftId: imported.draftId, protocol: candidate, overwrite: true, saveTo: { sourceId: f.source.id, relativePath: 'active-import-target.json' } }), { code: 'RECORDING_RUNNING' });
+    assert.equal(await readFile(path.join(f.root, 'active-import-target.json'), 'utf8'), before);
+    assert.equal((await f.call('telemetry.values', { resourceId: created.resourceId })).items[0].name, '来源遥测');
+    await f.call('recording.stop');
+    const saved = await f.call('protocol.importConfirm', { draftId: imported.draftId, protocol: candidate, overwrite: true, saveTo: { sourceId: f.source.id, relativePath: 'active-import-target.json' } });
+    assert.equal(saved.status, 'OK');
+    assert.equal((await f.call('telemetry.values', { resourceId: saved.resourceId })).items[0].name, '确认后的新定义', '停止后覆盖必须同步重新激活Store');
+  } finally { await f.dispose(); }
+});

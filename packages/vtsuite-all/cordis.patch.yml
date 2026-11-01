@@ -8,6 +8,7 @@
       name: '@vtsuite/runtime-host'
       config:
         tcEnabled: true
+        tmEnabled: true
         allowReal: false
     - id: vtsuite-events
       name: '@vtsuite/events'
@@ -20,4 +21,10 @@
       config: {}
     - id: vtsuite-telecommand-ui
       name: '@vtsuite/telecommand-ui'
+      config: {}
+    - id: vtsuite-telemetry
+      name: '@vtsuite/telemetry'
+      config: {}
+    - id: vtsuite-telemetry-ui
+      name: '@vtsuite/telemetry-ui'
       config: {}

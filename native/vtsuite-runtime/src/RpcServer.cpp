@@ -6,6 +6,8 @@
 #include <QLocalSocket>
 #include <QPointer>
 #include <QTimer>
+#include <QMutexLocker>
+#include <QDateTime>
 #include <atomic>
 namespace vtsuite {
 constexpr qint64 FrameLimit = 1024 * 1024;
@@ -13,15 +15,18 @@ static QJsonObject runtimeInformation(const QJsonObject& bootstrap, const QStrin
   if (method == "runtime.hello" || method == "runtime.version") return {{"status", "OK"}, {"version", VTSUITE_RUNTIME_VERSION}, {"protocolVersion", 1}, {"pid", double(QCoreApplication::applicationPid())}, {"profileId", bootstrap.value("profileId")}};
   return {{"status", "OK"}, {"state", stopping ? "STOPPING" : busy ? "BUSY" : "READY"}, {"capabilities", capabilities}, {"pid", double(QCoreApplication::applicationPid())}};
 }
-RpcServer::RpcServer(QJsonObject bootstrap) : bootstrap_(std::move(bootstrap)), executor_(new QObject) {
+RpcServer::RpcServer(QJsonObject bootstrap) : bootstrap_(std::move(bootstrap)), executor_(new QObject), tmExecutor_(new QObject) {
   executor_->moveToThread(&worker_); connect(&worker_, &QThread::finished, executor_, &QObject::deleteLater); worker_.start();
+  tmExecutor_->moveToThread(&tmRpcWorker_);connect(&tmRpcWorker_,&QThread::finished,tmExecutor_,&QObject::deleteLater);tmRpcWorker_.start();
   std::exception_ptr error;
   QMetaObject::invokeMethod(executor_, [&] { try { events_ = std::make_unique<EventStore>(bootstrap_.value("stateDirectory").toString()); } catch (...) { error = std::current_exception(); } }, Qt::BlockingQueuedConnection);
-  if (error) { worker_.quit(); worker_.wait(); std::rethrow_exception(error); }
+  if (error) { worker_.quit(); worker_.wait();tmRpcWorker_.quit();tmRpcWorker_.wait(); std::rethrow_exception(error); }
 }
 RpcServer::~RpcServer() {
   for (const auto& token : activeTokens_) token->store(true);
   server_.close(); for (auto* socket : server_.findChildren<QLocalSocket*>()) socket->abort();
+  QMetaObject::invokeMethod(tmExecutor_,[&]{QMutexLocker lock(&tmHandlerMutex_);tmHandler_={};},Qt::BlockingQueuedConnection);
+  tmRpcWorker_.quit();tmRpcWorker_.wait();
   QMetaObject::invokeMethod(executor_, [&] { handlers_.clear(); providers_.clear(); events_.reset(); }, Qt::BlockingQueuedConnection);
   worker_.quit(); worker_.wait();
 }
@@ -55,13 +60,16 @@ void RpcServer::listen() {
           };
           auto reject = [id, reply](const RuntimeError& e) { reply({{"jsonrpc", "2.0"}, {"id", id}, {"error", QJsonObject{{"code", -32000}, {"message", e.message}, {"data", QJsonObject{{"code", e.code}}}}}}); };
           const auto method = request.value("method").toString(); const auto params = request.value("params").toObject();
-          if (method == "$/cancelRequest" && state->authenticated) { const auto cancelId = QString::fromUtf8(QJsonDocument(QJsonArray{params.value("id")}).toJson(QJsonDocument::Compact)); if (state->pending.contains(cancelId)) state->pending[cancelId]->store(true); continue; }
+          if (method == "$/cancelRequest" && state->authenticated) { const auto cancelId = QString::fromUtf8(QJsonDocument(QJsonArray{params.value("id")}).toJson(QJsonDocument::Compact)); if (state->pending.contains(cancelId)) {state->pending[cancelId]->store(true);for(auto it=tmOperations_.begin();it!=tmOperations_.end();++it)if(it.value().value("requestId")==params.value("id")){it.value()["state"]="CANCELLING";it.value()["cancellable"]=false;}}continue; }
           if (parse.error != QJsonParseError::NoError || !doc.isObject() || request.value("jsonrpc") != "2.0" || (!id.isString() && !id.isDouble()) || method.isEmpty()) { reject(RuntimeError("INVALID_REQUEST", "无效 JSON-RPC 请求。")); continue; }
           try {
             require(params.value("protocolVersion").toInt() == 1, "IPC_VERSION_MISMATCH", "IPC 协议版本不匹配。");
             if (!state->authenticated) { require(method == "runtime.hello" && params.value("token").toString() == bootstrap_.value("token").toString() && params.value("profileId") == bootstrap_.value("profileId"), "IPC_UNAUTHORIZED", "IPC 身份或 Profile 校验失败。"); state->authenticated = true; }
             require(!state->pending.contains(key), "DUPLICATE_RPC_ID", "当前请求 ID 正在执行。");
           } catch (const RuntimeError& e) { reject(e); continue; }
+          if(method=="tm.operation.status"){
+            try{const auto model=params.value("modelId").toString();require(!model.isEmpty()&&model==params.value("scope").toObject().value("modelId").toString(),"MODEL_SCOPE_DENIED","长任务状态未关联当前型号。");RequestGuard guard(std::make_shared<std::atomic_bool>(false),qint64(params.value("deadlineUtcMs").toDouble()));RequestGuard::checkpoint();reply({{"jsonrpc","2.0"},{"id",id},{"result",QJsonObject{{"status","OK"},{"modelId",model},{"operation",tmOperations_.value(model,QJsonObject{{"state","IDLE"},{"cancellable",false}})}}}});}catch(const RuntimeError& e){reject(e);}continue;
+          }
           if (method == "runtime.hello" || method == "runtime.version" || method == "runtime.health" || method == "runtime.status") {
             try { RequestGuard guard(std::make_shared<std::atomic_bool>(false), qint64(params.value("deadlineUtcMs").toDouble())); RequestGuard::checkpoint(); reply({{"jsonrpc", "2.0"}, {"id", id}, {"result", runtimeInformation(bootstrap_, method, mainCapabilities_, busy_.load(), stopping_)}}); } catch (const RuntimeError& e) { reject(e); }
             continue;
@@ -70,14 +78,17 @@ void RpcServer::listen() {
           else if (stopping_) { reject(RuntimeError("RUNTIME_STOPPING", "Runtime 正在安全停止。")); continue; }
           auto cancelled = std::make_shared<std::atomic_bool>(false); state->pending[key] = cancelled;
           activeTokens_.insert(cancelled);
-          QMetaObject::invokeMethod(executor_, [this, state, id, key, method, params, reply, cancelled] {
+          const bool telemetry=method.startsWith("tm.");
+          QMetaObject::invokeMethod(telemetry?tmExecutor_:executor_, [this, state, id, key, method, params, reply, cancelled,telemetry] {
             QJsonObject response{{"jsonrpc", "2.0"}, {"id", id}};
-            busy_.store(true);
-            try { RequestGuard guard(cancelled, qint64(params.value("deadlineUtcMs").toDouble())); RequestGuard::checkpoint(); response["result"] = invoke(method, params); RequestGuard::checkpoint(); }
+            busy_.fetch_add(1);
+            if(telemetry){const auto model=params.value("modelId").toString();QMetaObject::invokeMethod(this,[this,model,id,method]{if(!model.isEmpty())tmOperations_[model]=QJsonObject{{"requestId",id},{"method",method},{"state","RUNNING"},{"startedAtUtc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},{"cancellable",true}};},Qt::QueuedConnection);}
+            try { RequestGuard guard(cancelled, qint64(params.value("deadlineUtcMs").toDouble())); RequestGuard::checkpoint();
+              if(telemetry){RpcHandler handler;{QMutexLocker lock(&tmHandlerMutex_);handler=tmHandler_;}require(bool(handler),"CAPABILITY_UNAVAILABLE","当前 Runtime 未加载 TM 能力。");response["result"]=handler(method,params);}else response["result"] = invoke(method, params);RequestGuard::checkpoint(); }
             catch (const RuntimeError& e) { response["error"] = QJsonObject{{"code", -32000}, {"message", e.message}, {"data", QJsonObject{{"code", e.code}, {"detail", e.detail}}}}; }
             catch (const std::exception& e) { response["error"] = QJsonObject{{"code", -32603}, {"message", QString::fromUtf8(e.what())}, {"data", QJsonObject{{"code", "INTERNAL_ERROR"}}}}; }
-            busy_.store(false);
-            QMetaObject::invokeMethod(this, [this, state, key, method, reply, response, cancelled] { state->pending.remove(key); activeTokens_.erase(cancelled); const auto result = response.value("result").toObject(); if ((method == "runtime.capabilities" || method == "runtime.requireCapabilities") && result.contains("capabilities")) mainCapabilities_ = result.value("capabilities").toObject(); reply(response); }, Qt::QueuedConnection);
+            busy_.fetch_sub(1);
+            QMetaObject::invokeMethod(this, [this, state, key, method, reply, response, cancelled,params,id,telemetry] { state->pending.remove(key); activeTokens_.erase(cancelled);if(telemetry){auto& operation=tmOperations_[params.value("modelId").toString()];if(operation.value("requestId")==id){const auto error=response.value("error").toObject().value("data").toObject().value("code").toString();operation["state"]=error=="REQUEST_CANCELLED"?"CANCELLED":response.contains("error")?"FAILED":"COMPLETED";operation["finishedAtUtc"]=QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);operation["cancellable"]=false;if(!error.isEmpty())operation["errorCode"]=error;}}const auto result = response.value("result").toObject(); if ((method == "runtime.capabilities" || method == "runtime.requireCapabilities") && result.contains("capabilities")) mainCapabilities_ = result.value("capabilities").toObject(); reply(response); }, Qt::QueuedConnection);
           }, Qt::QueuedConnection);
         }
       });
@@ -87,7 +98,7 @@ void RpcServer::listen() {
 QJsonObject RpcServer::invoke(const QString& method, const QJsonObject& p) {
   if (method == "runtime.hello" || method == "runtime.version" || method == "runtime.status" || method == "runtime.health") return runtimeInformation(bootstrap_, method, capabilities_, busy_.load(), false);
   if (method == "runtime.capabilities" || method == "runtime.requireCapabilities") {
-    if (method == "runtime.requireCapabilities") for (const auto& value : p.value("capabilities").toArray()) { const auto name = value.toString(); require(providers_.contains(name), "CAPABILITY_UNAVAILABLE", "所需 Native 能力缺失或已禁用。"); if (!handlers_.contains(name)) { handlers_[name] = providers_[name](*events_); auto description = capabilities_[name].toObject(); description["loaded"] = true; capabilities_[name] = description; } }
+    if (method == "runtime.requireCapabilities") for (const auto& value : p.value("capabilities").toArray()) { const auto name = value.toString(); require(providers_.contains(name), "CAPABILITY_UNAVAILABLE", "所需 Native 能力缺失或已禁用。"); if (!handlers_.contains(name)) { handlers_[name] = providers_[name](*events_);if(name=="tm"){QMutexLocker lock(&tmHandlerMutex_);tmHandler_=handlers_[name];}auto description = capabilities_[name].toObject(); description["loaded"] = true; capabilities_[name] = description; } }
     return {{"status", "OK"}, {"capabilities", capabilities_}};
   }
   if (method == "runtime.shutdown") { QTimer::singleShot(20, qApp, &QCoreApplication::quit); return {{"status", "STOPPING"}}; }

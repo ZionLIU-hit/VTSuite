@@ -1,6 +1,7 @@
 #include "RpcServer.h"
 #include "RuntimeError.h"
 #include "TcService.h"
+#include "TmService.h"
 #include "RuntimeLog.h"
 #include <QCoreApplication>
 #include <QDir>
@@ -30,6 +31,9 @@ int main(int argc, char** argv) {
     if (b.value("tcEnabled").toBool()) {
       vtsuite::require(b.value("operatorSecret").toString().size() >= 48, "BOOTSTRAP_INVALID", "TC 人工授权通道未初始化。");
       server.registerCapabilityProvider("tc", "1.0", [b, stateDirectory](vtsuite::EventStore& events) -> vtsuite::RpcHandler { auto tc = std::make_shared<vtsuite::TcService>(stateDirectory, events, b.value("operatorSecret").toString(), b.value("allowReal").toBool()); return [tc](const QString& method, const QJsonObject& params) { return tc->call(method, params); }; });
+    }
+    if (b.value("tmEnabled").toBool(true)) {
+      server.registerCapabilityProvider("tm", "1.0", [stateDirectory](vtsuite::EventStore&) -> vtsuite::RpcHandler { auto tm = std::make_shared<vtsuite::TmService>(stateDirectory); return [tm](const QString& method, const QJsonObject& params) { return tm->call(method, params); }; });
     }
     server.listen();
 #ifdef Q_OS_WIN

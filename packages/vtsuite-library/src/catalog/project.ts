@@ -101,8 +101,11 @@ export class ProjectService {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') fail('GIT_UNAVAILABLE', '未找到 Git，无法读取当前主目录的仓库状态。');
       if (signal.aborted) fail('CANCELLED', 'Git 状态读取已取消。');
       const detail = String((error as NodeJS.ErrnoException & { stderr?: string }).stderr ?? '');
+      const ceilings = new Set((process.env.GIT_CEILING_DIRECTORIES ?? '')
+        .split(path.delimiter).filter(Boolean).map(directory => identity(path.resolve(directory))));
       let directory = path.resolve(workingDirectory), hasGitMetadata = false;
       while (true) {
+        if (ceilings.has(identity(directory))) break;
         try { await lstat(path.join(directory, '.git')); hasGitMetadata = true; break; }
         catch (metadataError) { if ((metadataError as NodeJS.ErrnoException).code !== 'ENOENT') break; }
         const parent = path.dirname(directory); if (parent === directory) break; directory = parent;

@@ -7,6 +7,7 @@
     "cordis.patch.yml",
     "runtime",
     "locale",
+    "docs",
     "README.md",
     "THIRD_PARTY_NOTICES.txt"
   ],
@@ -35,7 +36,9 @@
     "@vtsuite/runtime-host": "workspace:*",
     "@vtsuite/events": "workspace:*",
     "@vtsuite/telecommand": "workspace:*",
-    "@vtsuite/telecommand-ui": "workspace:*"
+    "@vtsuite/telecommand-ui": "workspace:*",
+    "@vtsuite/telemetry": "workspace:*",
+    "@vtsuite/telemetry-ui": "workspace:*"
   },
   "bundledDependencies": [
     "@vtsuite/library",
@@ -43,6 +46,8 @@
     "@vtsuite/runtime-host",
     "@vtsuite/events",
     "@vtsuite/telecommand",
-    "@vtsuite/telecommand-ui"
+    "@vtsuite/telecommand-ui",
+    "@vtsuite/telemetry",
+    "@vtsuite/telemetry-ui"
   ]
 }

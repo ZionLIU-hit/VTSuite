@@ -1,5 +1,7 @@
 # VTSuite 0.6.0
 
+`VTSuite_VTM` 开发分支新增独立“遥测”插件和 TM Runtime capability：协议/协议集、编辑与导入草稿、接收解码、实时表格、页面、实时图、正式 SQLite 记录及共享 Agent API。状态监视和历史查询仍是后续独立插件。本分支不修改版本号，不替换既有正式发布包；验收与剩余边界见 [遥测迁移说明](docs/telemetry-migration.md) 和 [遥测验证记录](docs/telemetry-validation.md)。
+
 0.6.0 增加独立 VT 询问／自动推理设置，Agent 修改与 BIN 生成后同步已打开的工作台；参数表增加增删复制按钮并修复备注对齐。保留 0.5.5 的命名 BIN 保存流程。
 
 0.5.5 的“保存 BIN”先选择目录和文件名，确认后保存、登记并加入工作集；支持按已登记的指令库目录打开 BIN。解析页面只保留紧凑的匹配结果、协议与指令信息及折叠 HEX。
@@ -22,7 +24,7 @@ $dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
 .\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-runtime-telecommand-dev
 ```
 
-交付文件：`artifacts/vtsuite-all-0.6.0.tgz` 和 `artifacts/VTSuite-0.6.0.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和六个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
+交付文件：`artifacts/vtsuite-all-0.6.0.tgz` 和 `artifacts/VTSuite-0.6.0-telemetry.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和八个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
 
 在“型号”中创建/选择型号、登记协议/BIN/固件。点击“遥控 ▾”管理整份协议库文件：先新建空 JSON，再在协议树中添加多条指令，统一保存。协议树只管理分类和指令，BIN 树只管理文件与工作集；中央“指令编辑／指令生成／指令解析”独立切换，保留草稿。选择内存修改或下卸类型的指令后，生成页自动进入对应专业工作区；底部公共事件默认展示发令和告警，右侧继续使用当前型号原生 DSH 会话。关闭遥控 UI 后 Host Tools/TC Core 仍可供消费者使用。
 
@@ -38,6 +40,7 @@ pnpm test
 $env:VTSUITE_QT_ROOT = '<Qt>\6.11.1\mingw_64'
 $env:VTSUITE_COMPILER_BIN = '<Qt>\Tools\mingw1310_64\bin'
 $env:VTSUITE_NINJA = '<ninja.exe>'
+$env:VTSUITE_DOCUMENT_PYTHON_ROOT = '<Python 3.13，含 python-docx、lxml、xlrd、xlwt 的离线构建输入目录>'
 pnpm pack:bundle
 ctest --test-dir .local/native-release --output-on-failure
 ```
@@ -58,4 +61,4 @@ ctest --test-dir .local/native-release --output-on-failure
 - [综合库数据与格式支持](docs/library-mvp.md)
 - [型号主目录与原生工作区/会话](docs/model-workspace.md)
 
-本轮不实现 TM/Test 服务、测试序列、条件判发、遥测判读、自动全文索引、文件监听或 Gitea。XML 适配保留来源行为与警告；某些导入格式保存需明确确认转换。已登记、已打开、已读取/解析及完整性验证分别显示，不能相互替代。最终验收结论及尚未证明的运行环境范围以验收报告为准。
+本轮不实现 Test 服务、测试序列、条件判发、遥测判读、自动全文索引、文件监听或 Gitea。XML 适配保留来源行为与警告；某些导入格式保存需明确确认转换。已登记、已打开、已读取/解析及完整性验证分别显示，不能相互替代。最终验收结论及尚未证明的运行环境范围以验收报告为准。

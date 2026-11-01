@@ -5,6 +5,7 @@ export interface Model {
   rootPath?: string;
   workspaceId?: string;
   agentSessionIds?: string[];
+  telemetryCategories?: string[];
 }
 export interface Source {
   id: string; modelId: string; type: 'file' | 'directory'; absolutePath: string;

@@ -3,6 +3,7 @@
 #include <QLocalServer>
 #include <QHash>
 #include <QThread>
+#include <QMutex>
 #include <memory>
 #include <atomic>
 #include <set>
@@ -22,13 +23,18 @@ private:
   QJsonObject bootstrap_;
   QThread worker_;
   QObject* executor_;
+  QThread tmRpcWorker_;
+  QObject* tmExecutor_;
+  QMutex tmHandlerMutex_;
+  RpcHandler tmHandler_;
   std::unique_ptr<EventStore> events_;
   QLocalServer server_;
   QHash<QString, RpcHandler> handlers_;
   QHash<QString, CapabilityFactory> providers_;
   QJsonObject capabilities_;
   QJsonObject mainCapabilities_;
-  std::atomic_bool busy_{false};
+  QHash<QString,QJsonObject> tmOperations_;
+  std::atomic_int busy_{0};
   bool stopping_{false};
   std::set<std::shared_ptr<std::atomic_bool>> activeTokens_;
 };

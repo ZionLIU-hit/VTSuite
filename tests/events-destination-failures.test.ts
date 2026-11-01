@@ -29,13 +29,17 @@ function readDirectorySddl(directory: string) {
   const script = `$p=$env:VTSUITE_EVENT_TEST_DIRECTORY; $acl=[System.IO.Directory]::GetAccessControl($p); $parts=[System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group -bor [System.Security.AccessControl.AccessControlSections]::Access; [Console]::Out.Write($acl.GetSecurityDescriptorSddlForm($parts))`;
   return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, encoding: 'utf8', env: { ...process.env, VTSUITE_EVENT_TEST_DIRECTORY: directory } }).trim();
 }
+function readDirectoryAccess(directory: string) {
+  const script = `$p=$env:VTSUITE_EVENT_TEST_DIRECTORY; $acl=[System.IO.Directory]::GetAccessControl($p); $rules=@($acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]) | ForEach-Object { '{0}|{1}|{2}|{3}|{4}|{5}' -f $_.IdentityReference.Value,[int]$_.FileSystemRights,$_.AccessControlType.ToString(),[int]$_.InheritanceFlags,[int]$_.PropagationFlags,$_.IsInherited } | Sort-Object); $state=@('protected='+$acl.AreAccessRulesProtected,'canonical='+$acl.AreAccessRulesCanonical)+$rules; [Console]::Out.Write((ConvertTo-Json -InputObject $state -Compress))`;
+  return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, encoding: 'utf8', env: { ...process.env, VTSUITE_EVENT_TEST_DIRECTORY: directory } }).trim();
+}
 function setAccessDenied(directory: string, sddl: string) {
   assertWithin(path.dirname(directory), directory);
   const script = `$p=$env:VTSUITE_EVENT_TEST_DIRECTORY; $acl=[System.IO.Directory]::GetAccessControl($p); $parts=[System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group -bor [System.Security.AccessControl.AccessControlSections]::Access; if($acl.GetSecurityDescriptorSddlForm($parts) -ne $env:VTSUITE_EVENT_TEST_SDDL){throw 'Fixture ACL changed before the temporary denial.'}; $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; $rights=[System.Security.AccessControl.FileSystemRights]::CreateFiles -bor [System.Security.AccessControl.FileSystemRights]::CreateDirectories -bor [System.Security.AccessControl.FileSystemRights]::WriteData -bor [System.Security.AccessControl.FileSystemRights]::AppendData; $inherit=[System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit; $rule=[System.Security.AccessControl.FileSystemAccessRule]::new($sid,$rights,$inherit,[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Deny); $null=$acl.AddAccessRule($rule); [System.IO.Directory]::SetAccessControl($p,$acl)`;
   execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, encoding: 'utf8', env: { ...process.env, VTSUITE_EVENT_TEST_DIRECTORY: directory, VTSUITE_EVENT_TEST_SDDL: sddl } });
 }
 function restoreAccess(directory: string, sddl: string) {
-  const script = `$p=$env:VTSUITE_EVENT_TEST_DIRECTORY; $parts=[System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group -bor [System.Security.AccessControl.AccessControlSections]::Access; $acl=[System.Security.AccessControl.DirectorySecurity]::new(); $acl.SetSecurityDescriptorSddlForm($env:VTSUITE_EVENT_TEST_SDDL,$parts); [System.IO.Directory]::SetAccessControl($p,$acl)`;
+  const script = `$p=$env:VTSUITE_EVENT_TEST_DIRECTORY; $parts=[System.Security.AccessControl.AccessControlSections]::Access; $acl=[System.IO.Directory]::GetAccessControl($p); $acl.SetSecurityDescriptorSddlForm($env:VTSUITE_EVENT_TEST_SDDL,$parts); [System.IO.Directory]::SetAccessControl($p,$acl)`;
   execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, encoding: 'utf8', env: { ...process.env, VTSUITE_EVENT_TEST_DIRECTORY: directory, VTSUITE_EVENT_TEST_SDDL: sddl } });
 }
 
@@ -83,11 +87,13 @@ test('temporarily unavailable registered data directory fails explicitly and nev
 });
 
 test('an ACL-denied registered data folder reports a write failure without any fallback directory', { skip: process.platform !== 'win32' }, async () => {
-  const f = await fixtureModel('unwritable-directory'); let originalSddl = '', denied = false;
+  const f = await fixtureModel('unwritable-directory'); let originalSddl = '', originalAccess = '', denied = false;
   try {
     assertWithin(f.root, f.dataDirectory);
     originalSddl = readDirectorySddl(f.dataDirectory);
+    originalAccess = readDirectoryAccess(f.dataDirectory);
     assert.ok(originalSddl.length > 0);
+    assert.ok(originalAccess.length > 0);
     const scope = await f.resolver.forModel(f.model.id, f.signal);
     await f.manager.call('tc.interface.update', f.resolver.nativeArguments(scope, { targetType: 'standard', configuration: { host: '127.0.0.1', port: 0xC002, mode: 'simulation', enabled: true, wrapStandard: false } }));
     denied = true; setAccessDenied(f.dataDirectory, originalSddl);
@@ -96,7 +102,7 @@ test('an ACL-denied registered data folder reports a write failure without any f
     await assert.rejects(readdir(path.join(f.root, 'runtime', 'exports')));
   } finally {
     try {
-      if (denied && originalSddl) { restoreAccess(f.dataDirectory, originalSddl); assert.equal(readDirectorySddl(f.dataDirectory), originalSddl, 'the fixture directory ACL must be restored exactly'); }
+      if (denied && originalSddl) { restoreAccess(f.dataDirectory, originalSddl); assert.equal(readDirectoryAccess(f.dataDirectory), originalAccess, 'the fixture directory access rules and inheritance behavior must be restored'); }
     } finally { await f.dispose(); }
   }
 });

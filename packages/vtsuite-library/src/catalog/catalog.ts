@@ -42,6 +42,7 @@ export class CatalogService {
     for (const m of data.models) {
       if (!m || ['id','code','name','description','createdAt','updatedAt'].some(k => typeof m[k as keyof Model] !== 'string') || !m.id || !m.name || ids.has(m.id)) fail('CATALOG_INVALID', '型号记录损坏，原文件未修改。');
       if (m.rootPath !== undefined && (typeof m.rootPath !== 'string' || !path.isAbsolute(m.rootPath)) || m.workspaceId !== undefined && typeof m.workspaceId !== 'string' || m.agentSessionIds !== undefined && (!Array.isArray(m.agentSessionIds) || m.agentSessionIds.some(id => typeof id !== 'string'))) fail('CATALOG_INVALID', '型号主目录或会话关联记录损坏，原文件未修改。');
+      if (m.telemetryCategories !== undefined && (!Array.isArray(m.telemetryCategories) || m.telemetryCategories.some(name => typeof name !== 'string' || !name.trim()))) fail('CATALOG_INVALID', '遥测分类记录无效，原文件未修改。');
       ids.add(m.id);
     }
     const sourceIds = new Set<string>();

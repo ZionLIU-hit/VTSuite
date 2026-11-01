@@ -10,7 +10,7 @@ const pm = process.env.npm_execpath;
 const runPm = (cwd, args) => execFileSync(pm.endsWith('.exe') ? pm : process.execPath, pm.endsWith('.exe') ? args : [pm, ...args], { cwd, stdio: 'inherit', windowsHide: true });
 const manifest = JSON.parse(await readFile('packages/vtsuite-all/package.json', 'utf8')), version = manifest.version;
 const runtime = path.resolve('packages/vtsuite-all/runtime');
-for (const file of ['vtsuite-runtime.exe', 'Qt6Core.dll', 'Qt6Network.dll', 'Qt6Sql.dll', 'libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll', 'plugins/sqldrivers/qsqlite.dll', 'qt.conf']) if (!(await stat(path.join(runtime, file))).isFile()) throw new Error('Missing Runtime dependency: ' + file);
+for (const file of ['vtsuite-runtime.exe', 'Qt6Core.dll', 'Qt6Network.dll', 'Qt6Sql.dll', 'libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll', 'plugins/sqldrivers/qsqlite.dll', 'qt.conf', 'python/python.exe', 'python/python313.zip', 'tools/word_bridge/main.py']) if (!(await stat(path.join(runtime, file))).isFile()) throw new Error('Missing Runtime dependency: ' + file);
 const nativeVersion = execFileSync(path.join(runtime, 'vtsuite-runtime.exe'), ['--version'], { encoding: 'utf8', env: { ...process.env, PATH: `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}`, QT_PLUGIN_PATH: path.join(runtime, 'plugins') }, windowsHide: true }).trim();
 if (!nativeVersion.endsWith(version)) throw new Error(`Runtime/Bundle version mismatch: ${nativeVersion} / ${version}`);
 await mkdir('.local', { recursive: true });
@@ -21,7 +21,7 @@ try {
   const packed = { ...manifest, dependencies: Object.fromEntries(manifest.bundledDependencies.map(name => [name, version])) }; delete packed.peerDependencies;
   await writeFile(path.join(stage, 'package.json'), JSON.stringify(packed, null, 2));
   await writeFile(path.join(stage, 'pnpm-workspace.yaml'), 'nodeLinker: hoisted\n');
-  for (const file of manifest.files) { try { await cp(path.join(root, 'packages/vtsuite-all', file), path.join(stage, file), { recursive: true }); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
+  for (const file of manifest.files) { try { await cp(file === 'docs' ? path.join(root, 'docs') : path.join(root, 'packages/vtsuite-all', file), path.join(stage, file), { recursive: true }); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
   for (const name of manifest.bundledDependencies) {
     const source = path.resolve('packages', 'vtsuite-' + name.split('/')[1]), destination = path.join(stage, 'node_modules', ...name.split('/'));
     const child = JSON.parse(await readFile(path.join(source, 'package.json'), 'utf8'));
@@ -35,7 +35,7 @@ try {
   if (!temp.startsWith(path.resolve('.local') + path.sep)) throw new Error('Unexpected staging directory');
   await rm(temp, { recursive: true, force: true });
 }
-const delivery = path.join(output, 'VTSuite-' + version); await mkdir(delivery, { recursive: true });
+const delivery = path.join(output, 'VTSuite-' + version + '-telemetry'); await mkdir(delivery, { recursive: true });
 await copyFile(path.join(output, `vtsuite-all-${version}.tgz`), path.join(delivery, `vtsuite-all-${version}.tgz`));
 await cp('docs', path.join(delivery, 'docs'), { recursive: true });
 await copyFile('README.md', path.join(delivery, 'README.md'));
@@ -44,5 +44,5 @@ await cp('patches', path.join(delivery, 'patches'), { recursive: true });
 const entries = {};
 async function collect(dir, relative) { for (const entry of await readdir(dir, { withFileTypes: true })) { const name = relative + '/' + entry.name; if (entry.isDirectory()) await collect(path.join(dir, entry.name), name); else entries[name] = new Uint8Array(await readFile(path.join(dir, entry.name))); } }
 await collect(delivery, path.basename(delivery));
-await writeFile(path.join(output, `VTSuite-${version}.zip`), zipSync(entries));
+await writeFile(path.join(output, `VTSuite-${version}-telemetry.zip`), zipSync(entries));
 console.log('Delivery:', delivery);

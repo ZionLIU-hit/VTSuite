@@ -1,5 +1,7 @@
 # VTSuite 0.6.0
 
+`VTSuite_VTM` 开发分支增加独立“遥测”插件与共享 TM Core。使用本包的安装脚本选择独立 Profile，启动后在现有共享侧栏进入“遥测”。Native `runtime/vtsuite-runtime.exe` 由 DSH Host 管理生命周期；用户界面从 DSH 启动。包内包含 Word/Excel 协议导入所需的独立 Python，无需安装旧 VTM 或系统 Python。状态监视和历史查询不在本包迁移范围；具体实现与验收边界见交付目录的 `docs/telemetry-migration.md`、`docs/telemetry-validation.md`。
+
 VTSuite 是安装在 DSH Desktop 0.2.1-rc.3 中的统一工作台。一个 `@vtsuite/all` Bundle 包含综合库、型号工作台、统一运行服务、公共事件、遥控服务与 Agent 工具、可独立关闭的遥控工作台。插件管理页使用中文名称，并展示各组件职责。
 
 本版继承 0.4.2 专业工作流与 25 个遥控 Agent Tools，继续迁移固定 VTC 参考的 tw2/zlq、大端 ELF/SPARC、型号通信配置和自定义外层前缀。通信接口权威文件位于型号主目录 `.vtsuite/communications.json`；本机真实发送权限仍由 Runtime/Profile 控制。编辑器固定两列，成功消息采用悬浮 Toast，协议定义、编辑草稿与最近输入独立保存。导入由型号库管理，事件 JSONL 导出到型号数据来源。所有功能由 VTSuite 自身的 QCoreApplication Runtime 提供，不启动或连接独立 VTC/VTP/VTM，也不加载 QtGui/QtWidgets。UI 与 Agent 使用同一 API 和 CatalogService。
@@ -12,7 +14,7 @@ $dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
 .\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-runtime-telecommand-dev
 ```
 
-交付文件：`artifacts/vtsuite-all-0.6.0.tgz` 和 `artifacts/VTSuite-0.6.0.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和六个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
+交付文件：`artifacts/vtsuite-all-0.6.0.tgz` 和 `artifacts/VTSuite-0.6.0-telemetry.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和八个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
 
 在“型号”中创建/选择型号、登记协议/BIN/固件。点击“遥控 ▾”管理整份协议库文件：先新建空 JSON，再在协议树中添加多条指令，统一保存。协议树只管理分类和指令，BIN 树只管理文件与工作集；中央“指令编辑／指令生成／指令解析”独立切换，保留草稿。选择内存修改或下卸类型的指令后，生成页自动进入对应专业工作区；底部公共事件默认展示发令和告警，右侧继续使用当前型号原生 DSH 会话。关闭遥控 UI 后 Host Tools/TC Core 仍可供消费者使用。
 
@@ -28,6 +30,7 @@ pnpm test
 $env:VTSUITE_QT_ROOT = '<Qt>\6.11.1\mingw_64'
 $env:VTSUITE_COMPILER_BIN = '<Qt>\Tools\mingw1310_64\bin'
 $env:VTSUITE_NINJA = '<ninja.exe>'
+$env:VTSUITE_DOCUMENT_PYTHON_ROOT = '<Python 3.13，含 python-docx、lxml、xlrd、xlwt 的离线构建输入目录>'
 pnpm pack:bundle
 ctest --test-dir .local/native-release --output-on-failure
 ```
@@ -48,4 +51,4 @@ ctest --test-dir .local/native-release --output-on-failure
 - [综合库数据与格式支持](docs/library-mvp.md)
 - [型号主目录与原生工作区/会话](docs/model-workspace.md)
 
-本轮不实现 TM/Test 服务、测试序列、条件判发、遥测判读、自动全文索引、文件监听或 Gitea。XML 适配保留来源行为与警告；某些导入格式保存需明确确认转换。已登记、已打开、已读取/解析及完整性验证分别显示，不能相互替代。最终验收结论及尚未证明的运行环境范围以验收报告为准。
+本轮不实现 Test 服务、测试序列、条件判发、遥测判读、自动全文索引、文件监听或 Gitea。XML 适配保留来源行为与警告；某些导入格式保存需明确确认转换。已登记、已打开、已读取/解析及完整性验证分别显示，不能相互替代。最终验收结论及尚未证明的运行环境范围以验收报告为准。

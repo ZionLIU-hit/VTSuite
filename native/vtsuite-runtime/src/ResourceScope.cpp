@@ -56,7 +56,7 @@ QString ResourceScope::resolveKind(const QString& rid, const QString& kind, bool
   const auto registeredKind = effectiveSource(actual).value("resourceKind").toString("unspecified");
   require(registeredKind != "conflict", "SOURCE_KIND_CONFLICT", "同一路径存在不同资料用途登记，请先在型号库统一用途。");
   require(registeredKind != "unspecified", "RESOURCE_KIND_REQUIRED", "资料尚未分类，请先在型号库设置遥控协议、遥测协议或指令库用途。");
-  require(registeredKind == kind, "RESOURCE_KIND_MISMATCH", kind == "tc_protocol" ? "该资料未登记为遥控协议，不能使用遥控协议 API。" : "该资料未登记为指令库，请先在型号库设置资料用途。");
+  require(registeredKind == kind, "RESOURCE_KIND_MISMATCH", kind == "tc_protocol" ? "该资料未登记为遥控协议，不能使用遥控协议 API。" : kind == "tm_protocol" ? "该资料未登记为遥测协议，请先在型号库设置资料用途。" : "该资料未登记为指令库，请先在型号库设置资料用途。");
   return actual;
 }
 QJsonArray ResourceScope::enumerate(const QStringList& extensions, const QString& selectedSource, qint64 deadline, const QString& relativeDirectory, const QString& kind) const {

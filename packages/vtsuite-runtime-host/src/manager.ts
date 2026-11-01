@@ -7,7 +7,7 @@ export class RuntimeFailure extends Error {
   constructor(readonly code: string, message: string, readonly detail?: unknown) { super(message); }
 }
 interface Pending { resolve(value: Record<string, unknown>): void; reject(error: Error): void; dispose(): void }
-export interface RuntimeOptions { executable: string; stateDirectory: string; profileId?: string; tcEnabled?: boolean; allowReal?: boolean; timeoutMs?: number }
+export interface RuntimeOptions { executable: string; stateDirectory: string; profileId?: string; tcEnabled?: boolean; tmEnabled?: boolean; allowReal?: boolean; timeoutMs?: number }
 export class RuntimeManager {
   private child?: ChildProcessWithoutNullStreams;
   private socket?: Socket;
@@ -22,8 +22,9 @@ export class RuntimeManager {
   constructor(readonly options: RuntimeOptions) {}
   status() { return { state: this.state, error: this.error, pid: this.child?.pid, consumers: [...this.consumers].map(([id, capabilities]) => ({ id, capabilities: [...capabilities] })) }; }
   async acquire(id: string, capabilities: string[], signal?: AbortSignal) {
-    if (!id || capabilities.some(c => c !== 'tc')) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '请求了当前未实现的能力。');
+    if (!id || capabilities.some(c => c !== 'tc' && c !== 'tm')) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '请求了当前未实现的能力。');
     if (capabilities.includes('tc') && this.options.tcEnabled === false) throw new RuntimeFailure('CAPABILITY_DISABLED', 'TC Core 已明确禁用。');
+    if (capabilities.includes('tm') && this.options.tmEnabled === false) throw new RuntimeFailure('CAPABILITY_DISABLED', 'TM Core 已明确禁用。');
     this.consumers.set(id, new Set(capabilities));
     try {
       await this.start(signal);
@@ -75,7 +76,7 @@ export class RuntimeManager {
         });
         child.stdout.once('end', () => { if (!stdout.includes('"state":"READY"')) finish(new RuntimeFailure('RUNTIME_START_FAILED', stderr || 'Runtime 没有就绪。')); });
         signal?.addEventListener('abort', abort, { once: true });
-        child.stdin.end(JSON.stringify({ socketName, token, operatorSecret: this.operatorSecret, stateDirectory: this.options.stateDirectory, profileId: this.profileId, parentPid: process.pid, tcEnabled: this.options.tcEnabled !== false, allowReal: this.options.allowReal === true }) + '\n');
+        child.stdin.end(JSON.stringify({ socketName, token, operatorSecret: this.operatorSecret, stateDirectory: this.options.stateDirectory, profileId: this.profileId, parentPid: process.pid, tcEnabled: this.options.tcEnabled !== false, tmEnabled: this.options.tmEnabled !== false, allowReal: this.options.allowReal === true }) + '\n');
       });
       await ready;
       await new Promise<void>((resolve, reject) => {

@@ -1,0 +1,410 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { identity, refKey, type Definition, type PlotSample as StatePlotSample, type Reference, type TmState, type TelemetryController } from './controller.js';
+import {
+  PLOT_COLORS, createPlotTemplate, defaultPlotSettings, finiteExtent, linePath, niceTicks,
+  panRange, plotReferenceKey, project3D, resolveRange, restorePlotSettings, scalePoint,
+  settingsFromTemplate, zoomRange,
+  type AxisRange, type PlotAxis, type PlotPoint, type PlotPoint3D, type PlotReferenceLine,
+  type PlotSettings, type PlotTemplate, type PlotType,
+} from './plot-model.js';
+
+const SVG = { width: 960, height: 500, x: 76, y: 38, widthPlot: 820, heightPlot: 380 };
+const storageKey = (modelId: string) => `vtsuite.tm.livePlot.${encodeURIComponent(modelId)}`;
+const safeGet = (modelId: string): unknown => {
+  try { const text = globalThis.sessionStorage?.getItem(storageKey(modelId)); return text ? JSON.parse(text) : undefined; }
+  catch { return undefined; }
+};
+const safeSet = (modelId: string, value: PlotSettings) => {
+  try { globalThis.sessionStorage?.setItem(storageKey(modelId), JSON.stringify(value)); } catch { /* Session storage may be unavailable in an embedded host. */ }
+};
+const numberText = (value: number) => Number.isFinite(value) ? Number(value.toPrecision(6)).toString() : '—';
+const timeText = (value: number) => Number.isFinite(value) ? new Date(value).toLocaleTimeString() : '—';
+const fullTimeText = (value: number) => Number.isFinite(value) ? new Date(value).toLocaleString() : '—';
+const sameRefs = (a: Reference[], b: Reference[]) => a.length === b.length && a.every((ref, index) => plotReferenceKey(ref) === plotReferenceKey(b[index]!));
+const withAxis = (range: [number, number]): AxisRange => ({ automatic: false, min: range[0], max: range[1] });
+function definitionName(value?: Definition, reference?: Reference) {
+  return String(value?.name ?? value?.displayName ?? reference?.telemetryId ?? '遥测');
+}
+function unsafeIntegerRaw(value: Definition | undefined): boolean {
+  const raw = String(value?.rawInteger ?? '');
+  if (!/^-?\d+$/.test(raw)) return false;
+  try { const integer = BigInt(raw); return integer > BigInt(Number.MAX_SAFE_INTEGER) || integer < BigInt(Number.MIN_SAFE_INTEGER); }
+  catch { return false; }
+}
+
+interface LivePlotProps {
+  state: TmState;
+  controller: TelemetryController;
+  templates?: PlotTemplate[];
+  onSaveTemplates?: (templates: PlotTemplate[]) => Promise<void>;
+  onClose?: () => void;
+}
+interface HoverPoint { x: number; y: number; dataX: number; dataY: number }
+interface DragState { pointerId: number; x: number; y: number; ranges: Record<PlotAxis, [number, number]>; mode: 'pan' | 'rotate' | 'guide'; view: PlotSettings['view3d']; guideId?: string }
+
+export function LivePlot({ state, controller, templates = [], onSaveTemplates, onClose }: LivePlotProps) {
+  const saved = useRef(safeGet(state.modelId));
+  const [settings, setSettings] = useState<PlotSettings>(() => restorePlotSettings(saved.current, state.plotReferences, state.plotType));
+  const [manualQuery, setManualQuery] = useState('');
+  const [manualSelection, setManualSelection] = useState<string[]>([]);
+  const [templateName, setTemplateName] = useState('');
+  const [selectedTemplate, setSelectedTemplate] = useState('');
+  const [hover, setHover] = useState<HoverPoint>();
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const svg = useRef<SVGSVGElement>(null);
+  const drag = useRef<DragState>();
+
+  useEffect(() => {
+    const restored = restorePlotSettings(safeGet(state.modelId), state.plotReferences, state.plotType);
+    setSettings(restored);
+  }, [state.modelId]);
+
+  useEffect(() => {
+    if (state.plotReferences.length) {
+      setSettings(current => {
+        if (current.type === state.plotType && sameRefs(current.references, state.plotReferences)) return current;
+        const next = defaultPlotSettings(state.plotType, state.plotReferences);
+        next.axes = current.axes;
+        next.view3d = current.view3d;
+        next.showLegend = current.showLegend;
+        next.referenceLines = current.referenceLines;
+        for (const item of next.series) {
+          const old = current.series.find(series => plotReferenceKey(series.reference) === plotReferenceKey(item.reference));
+          if (old) Object.assign(item, old, { reference: item.reference });
+        }
+        return next;
+      });
+    } else if (settings.references.length) {
+      controller.patch({ plotReferences: settings.references, plotType: settings.type });
+    }
+  }, [state.modelId, state.plotReferences, state.plotType]);
+
+  useEffect(() => { safeSet(state.modelId, settings); }, [state.modelId, settings]);
+
+  const definitions = useMemo(() => state.definitions.map((definition, index) => ({ definition, index, reference: identity(definition) })), [state.definitions]);
+  const definitionByKey = useMemo(() => new Map(definitions.map(item => [refKey(item.reference), item.definition])), [definitions]);
+  const samples = state.plotSamples as StatePlotSample[];
+  const references = settings.references;
+  const type = settings.type;
+  const xReference = references[0];
+  const xySeries = type === 'xy' ? settings.series.filter(series => plotReferenceKey(series.reference) !== plotReferenceKey(xReference!)) : settings.series;
+  const visibleLines = type === 'xy' ? xySeries.filter(series => series.visible) : settings.series.filter(series => series.visible);
+  const valueAt = (sample: StatePlotSample, reference?: Reference) => reference ? sample.values[refKey(reference)] : undefined;
+
+  const xValues = type === 'time' || type === 'step' ? samples.map(sample => sample.time)
+    : type === 'xy' ? samples.map(sample => valueAt(sample, xReference)).filter((value): value is number => Number.isFinite(value))
+      : references.length ? samples.map(sample => valueAt(sample, references[0])).filter((value): value is number => Number.isFinite(value)) : [];
+  const yValuesForAxis = (axis: 'left' | 'right') => type === 'xyz'
+    ? references[1] ? samples.map(sample => valueAt(sample, references[1])).filter((value): value is number => Number.isFinite(value)) : []
+    : (type === 'xy' ? xySeries : settings.series)
+      .filter(series => series.visible && series.axis === axis)
+      .flatMap(series => samples.map(sample => valueAt(sample, series.reference)).filter((value): value is number => Number.isFinite(value)));
+  const zValues = references.length >= 3 ? samples.map(sample => valueAt(sample, references[2])).filter((value): value is number => Number.isFinite(value)) : [];
+  const xRange = resolveRange(settings.axes.x, xValues, type === 'time' || type === 'step' ? [Date.now() - 60_000, Date.now()] : [0, 1]);
+  const leftRange = resolveRange(type === 'xyz' || type === 'xy' ? settings.axes.y : settings.axes.left, yValuesForAxis('left'), [0, 1]);
+  const rightRange = resolveRange(settings.axes.right, yValuesForAxis('right'), leftRange);
+  const zRange = resolveRange(settings.axes.z, zValues, [0, 1]);
+  const valueRange = type === 'xyz' ? leftRange : leftRange;
+  const plotEndX = SVG.x + SVG.widthPlot, plotEndY = SVG.y + SVG.heightPlot;
+  const screenX = (value: number) => scalePoint(value, xRange, [SVG.x, plotEndX]);
+  const screenY = (value: number, range = valueRange) => scalePoint(value, range, [SVG.y, plotEndY], true);
+  const projectedRanges = { x: xRange, y: leftRange, z: zRange };
+  const projectedExtent = { x: SVG.x, y: SVG.y, width: SVG.widthPlot, height: SVG.heightPlot };
+  const xyzInputs: (PlotPoint3D | null)[] = samples.map(sample => {
+    if (references.length < 3) return null;
+    const [x, y, z] = references.map(reference => valueAt(sample, reference));
+    return [x, y, z].every(value => Number.isFinite(value)) ? { x: x!, y: y!, z: z! } : null;
+  });
+  const xyzPoints = type === 'xyz' ? project3D(xyzInputs, projectedRanges, settings.view3d, projectedExtent) : [];
+
+  const lineGroups = visibleLines.map(series => {
+    const range = series.axis === 'right' ? rightRange : leftRange;
+    const points: (PlotPoint | null)[] = samples.map(sample => {
+      const y = valueAt(sample, series.reference);
+      const x = type === 'time' || type === 'step' ? sample.time : type === 'xy' ? valueAt(sample, xReference) : undefined;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      return { x: screenX(x!), y: screenY(y!, range) };
+    });
+    return { series, path: linePath(points, series.style) };
+  });
+  const ticksX = niceTicks(xRange), ticksY = niceTicks(leftRange), ticksRight = niceTicks(rightRange), ticksZ = niceTicks(zRange);
+  const manualOptions = definitions.filter(item => {
+    if (!manualQuery.trim()) return true;
+    const q = manualQuery.toLocaleLowerCase();
+    return [item.definition.id, item.definition.name, item.definition.variableName, item.definition.subsystem]
+      .some(value => String(value ?? '').toLocaleLowerCase().includes(q));
+  });
+  const selectedDefinitions = definitions.filter(item => manualSelection.includes(refKey(item.reference)));
+  const containsUnsafeInteger = references.some(reference => unsafeIntegerRaw(state.values[refKey(reference)]));
+
+  const updateSettings = (fn: (value: PlotSettings) => PlotSettings) => setSettings(current => fn(structuredClone(current)));
+  const updateAxis = (axis: PlotAxis, patch: Partial<AxisRange>) => updateSettings(current => {
+    current.axes[axis] = { ...current.axes[axis], ...patch };
+    return current;
+  });
+  const applyReferences = (nextReferences: Reference[], nextType = type) => {
+    if (nextType === 'xy' && nextReferences.length < 2) { setError('XY 图需要一个 X 变量和至少一个 Y 变量。'); return; }
+    if (nextType === 'xyz' && nextReferences.length !== 3) { setError('XYZ 图需要恰好三个变量，依次作为 X、Y、Z。'); return; }
+    if ((nextType === 'time' || nextType === 'step') && nextReferences.length < 1) { setError('请选择至少一个遥测变量。'); return; }
+    const next = defaultPlotSettings(nextType, nextReferences);
+    setSettings(current => {
+      next.axes = current.axes;
+      next.view3d = current.view3d;
+      next.showLegend = current.showLegend;
+      for (const item of next.series) {
+        const old = current.series.find(series => plotReferenceKey(series.reference) === plotReferenceKey(item.reference));
+        if (old) Object.assign(item, old, { reference: item.reference });
+      }
+      safeSet(state.modelId, next);
+      return next;
+    });
+    controller.patch({ plotReferences: nextReferences, plotSamples: [], plotType: nextType, page: 'plot' });
+    setManualSelection(nextReferences.map(refKey));
+    setError('');
+  };
+  const changeType = (nextType: PlotType) => applyReferences(references, nextType);
+  const applyTemplate = (id: string) => {
+    const template = templates.find(item => item.id === id);
+    const next = settingsFromTemplate(template);
+    if (!next) { setError('图表模板已损坏或缺少有效遥测引用。'); return; }
+    setSettings(next);
+    controller.patch({ plotReferences: next.references, plotSamples: [], plotType: next.type, page: 'plot' });
+    setSelectedTemplate(id);
+    setManualSelection(next.references.map(refKey));
+    setError('');
+  };
+  const saveTemplate = async () => {
+    const cleanName = templateName.trim();
+    if (!cleanName || !onSaveTemplates) return;
+    try {
+      const existing = templates.find(item => item.name.trim().toLocaleLowerCase() === cleanName.toLocaleLowerCase());
+      const template = createPlotTemplate(cleanName, settings, existing?.id);
+      const next = existing ? templates.map(item => item.id === existing.id ? template : item) : [...templates, template];
+      await onSaveTemplates(next);
+      setTemplateName(''); setSelectedTemplate(template.id); setNotice(`模板“${cleanName}”已保存到当前型号。`); setError('');
+    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+  };
+  const removeTemplate = async () => {
+    if (!selectedTemplate || !onSaveTemplates) return;
+    const template = templates.find(item => item.id === selectedTemplate);
+    if (!template) return;
+    try { await onSaveTemplates(templates.filter(item => item.id !== selectedTemplate)); setSelectedTemplate(''); setNotice(`已删除模板“${template.name}”。`); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+  };
+  const toggleSeries = (key: string) => updateSettings(current => {
+    const item = current.series.find(series => plotReferenceKey(series.reference) === key);
+    if (item) item.visible = !item.visible;
+    return current;
+  });
+  const patchSeries = (key: string, patch: Partial<PlotSettings['series'][number]>) => updateSettings(current => {
+    const item = current.series.find(series => plotReferenceKey(series.reference) === key);
+    if (item) Object.assign(item, patch);
+    return current;
+  });
+  const addGuide = (axis: 'x' | 'left' | 'right' | 'y') => {
+    if (!hover) return;
+    const value = axis === 'x' ? hover.dataX : axis === 'right' ? hover.dataY : hover.dataY;
+    const line: PlotReferenceLine = { id: `line-${Date.now().toString(36)}`, axis, value, label: `${axis.toUpperCase()} ${numberText(value)}` };
+    updateSettings(current => { current.referenceLines.push(line); return current; });
+  };
+  const removeGuide = (id: string) => updateSettings(current => { current.referenceLines = current.referenceLines.filter(line => line.id !== id); return current; });
+  const addManualSelection = () => applyReferences(selectedDefinitions.map(item => item.reference));
+  const resetView = () => updateSettings(current => {
+    for (const axis of ['x', 'left', 'right', 'y', 'z'] as const) current.axes[axis] = { automatic: true };
+    current.view3d = { azimuth: 45, elevation: 28, zoom: 1 };
+    return current;
+  });
+
+  const toSvgPoint = (event: React.PointerEvent<SVGSVGElement> | React.WheelEvent<SVGSVGElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    return { x: (event.clientX - box.left) / Math.max(box.width, 1) * SVG.width, y: (event.clientY - box.top) / Math.max(box.height, 1) * SVG.height };
+  };
+  const updateHover = (point: { x: number; y: number }) => {
+    const xRatio = Math.min(1, Math.max(0, (point.x - SVG.x) / SVG.widthPlot));
+    const yRatio = 1 - Math.min(1, Math.max(0, (point.y - SVG.y) / SVG.heightPlot));
+    setHover({ x: point.x, y: point.y, dataX: xRange[0] + xRatio * (xRange[1] - xRange[0]), dataY: leftRange[0] + yRatio * (leftRange[1] - leftRange[0]) });
+  };
+  const onPointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
+    const guide = (event.target as SVGElement).closest?.('[data-guide-id]')?.getAttribute('data-guide-id');
+    if (guide) {
+      drag.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+        ranges: { x: xRange, left: leftRange, right: rightRange, y: leftRange, z: zRange },
+        mode: 'guide', view: { ...settings.view3d }, guideId: guide };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      return;
+    }
+    if (type === 'xyz') {
+      drag.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, ranges: { x: xRange, left: leftRange, right: rightRange, y: leftRange, z: zRange }, mode: 'rotate', view: { ...settings.view3d } };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (event.button === 1 || event.button === 2 || event.shiftKey) {
+      drag.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, ranges: { x: xRange, left: leftRange, right: rightRange, y: leftRange, z: zRange }, mode: 'pan', view: { ...settings.view3d } };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    }
+  };
+  const onPointerMove = (event: React.PointerEvent<SVGSVGElement>) => {
+    const active = drag.current;
+    if (active && active.pointerId === event.pointerId) {
+      const dx = event.clientX - active.x, dy = event.clientY - active.y;
+      if (active.mode === 'guide' && active.guideId) {
+        const point = toSvgPoint(event), xRatio = Math.min(1, Math.max(0, (point.x - SVG.x) / SVG.widthPlot));
+        const yRatio = 1 - Math.min(1, Math.max(0, (point.y - SVG.y) / SVG.heightPlot));
+        setHover({ x: point.x, y: point.y, dataX: xRange[0] + xRatio * (xRange[1] - xRange[0]), dataY: leftRange[0] + yRatio * (leftRange[1] - leftRange[0]) });
+        updateSettings(current => {
+          const guide = current.referenceLines.find(line => line.id === active.guideId);
+          if (guide) {
+            guide.value = guide.axis === 'x' ? xRange[0] + xRatio * (xRange[1] - xRange[0]) : leftRange[0] + yRatio * (leftRange[1] - leftRange[0]);
+            guide.label = `${guide.axis.toUpperCase()} ${numberText(guide.value)}`;
+          }
+          return current;
+        });
+      } else if (active.mode === 'rotate') updateSettings(current => {
+        current.view3d.azimuth = active.view.azimuth + dx * 0.5;
+        current.view3d.elevation = Math.max(-89, Math.min(89, active.view.elevation - dy * 0.5));
+        return current;
+      });
+      else updateSettings(current => {
+        const box = svg.current?.getBoundingClientRect();
+        const nextX = panRange(active.ranges.x, dx / (box?.width ?? SVG.width) * SVG.width, SVG.widthPlot);
+        current.axes.x = withAxis(nextX);
+        if (type === 'xy') current.axes.y = withAxis(panRange(active.ranges.y, -dy / (box?.height ?? SVG.height) * SVG.height, SVG.heightPlot));
+        else {
+          current.axes.left = withAxis(panRange(active.ranges.left, -dy / (box?.height ?? SVG.height) * SVG.height, SVG.heightPlot));
+          current.axes.right = withAxis(panRange(active.ranges.right, -dy / (box?.height ?? SVG.height) * SVG.height, SVG.heightPlot));
+        }
+        return current;
+      });
+      return;
+    }
+    updateHover(toSvgPoint(event));
+  };
+  const onPointerUp = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (drag.current?.pointerId === event.pointerId) { drag.current = undefined; try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* The host may already release pointer capture. */ } }
+  };
+  const onWheel = (event: React.WheelEvent<SVGSVGElement>) => {
+    event.preventDefault();
+    const factor = Math.exp(-event.deltaY * 0.001), point = toSvgPoint(event);
+    if (type === 'xyz') { updateSettings(current => { current.view3d.zoom = Math.min(10, Math.max(0.15, current.view3d.zoom * factor)); return current; }); return; }
+    const ax = Math.min(1, Math.max(0, (point.x - SVG.x) / SVG.widthPlot));
+    const ay = 1 - Math.min(1, Math.max(0, (point.y - SVG.y) / SVG.heightPlot));
+    updateSettings(current => {
+      current.axes.x = withAxis(zoomRange(xRange, factor, ax));
+      if (type === 'xy') current.axes.y = withAxis(zoomRange(leftRange, factor, ay));
+      else {
+        current.axes.left = withAxis(zoomRange(leftRange, factor, ay));
+        current.axes.right = withAxis(zoomRange(rightRange, factor, ay));
+      }
+      return current;
+    });
+  };
+
+  const axisControl = (axis: PlotAxis, label: string) => <fieldset className="vtm-plot-axis" key={axis}>
+    <legend>{label}</legend>
+    <label><input aria-label={`${label} 自动范围`} type="checkbox" checked={settings.axes[axis].automatic} onChange={event => updateAxis(axis, { automatic: event.target.checked })}/>自动</label>
+    <label>最小<input aria-label={`${label} 最小`} type="number" value={settings.axes[axis].min ?? ''} disabled={settings.axes[axis].automatic} onChange={event => updateAxis(axis, { automatic: false, min: event.target.value === '' ? undefined : Number(event.target.value) })}/></label>
+    <label>最大<input aria-label={`${label} 最大`} type="number" value={settings.axes[axis].max ?? ''} disabled={settings.axes[axis].automatic} onChange={event => updateAxis(axis, { automatic: false, max: event.target.value === '' ? undefined : Number(event.target.value) })}/></label>
+  </fieldset>;
+
+  const yAxisLabel = (axis: 'left' | 'right') => axis === 'left' ? 'Y 左轴' : 'Y 右轴';
+  const xLabel = type === 'time' || type === 'step' ? '时间' : definitionName(definitionByKey.get(refKey(references[0] ?? { sourceId: '', packetId: '', telemetryId: '' })), references[0]);
+  const yLabel = type === 'xyz' ? definitionName(definitionByKey.get(refKey(references[1] ?? { sourceId: '', packetId: '', telemetryId: '' })), references[1])
+    : type === 'xy' ? definitionName(definitionByKey.get(refKey(references[1] ?? { sourceId: '', packetId: '', telemetryId: '' })), references[1]) : '工程值';
+
+  return <section className="vtm-plot" aria-label="实时临时图" style={{ minHeight: 0 }}>
+    <div className="vtm-toolbar" role="toolbar" aria-label="实时图表工具">
+      <strong>实时临时图</strong>
+      <select aria-label="图表类型" value={type} onChange={event => changeType(event.target.value as PlotType)}>
+        <option value="time">时间曲线</option><option value="step">状态阶梯图</option><option value="xy" disabled={references.length < 2}>XY</option><option value="xyz" disabled={references.length !== 3}>XYZ 三维轨迹</option>
+      </select>
+      <select aria-label="已保存图表模板" value={selectedTemplate} onChange={event => { if (event.target.value) applyTemplate(event.target.value); }}>
+        <option value="">选择当前型号模板…</option>{templates.map(template => <option key={template.id} value={template.id}>{template.name} · {template.type.toUpperCase()}</option>)}
+      </select>
+      <button disabled={!selectedTemplate || !onSaveTemplates} onClick={() => void removeTemplate()}>删除模板</button>
+      <button onClick={resetView}>自动范围 / 重置视图</button>
+      <button onClick={() => controller.patch({ plotSamples: [] })}>清空曲线</button>
+      <button onClick={onClose ?? (() => controller.patch({ page: 'live' }))}>关闭图表</button>
+    </div>
+
+    <details className="vtm-plot-controls" open={false}>
+      <summary>变量组合、模板和曲线选项</summary>
+      <div className="vtm-plot-controls-grid">
+        <section aria-label="手动变量组合">
+          <h3>变量组合</h3>
+          <label>搜索遥测<input aria-label="搜索绘图遥测" value={manualQuery} onChange={event => setManualQuery(event.target.value)} placeholder="ID、名称、变量名、分包"/></label>
+          <select aria-label="绘图遥测列表" multiple size={7} value={manualSelection} onChange={event => setManualSelection(Array.from(event.target.selectedOptions, option => option.value))}>
+            {manualOptions.map(item => <option key={`${refKey(item.reference)}:${item.index}`} value={refKey(item.reference)}>{definitionName(item.definition, item.reference)} · {item.reference.telemetryId} [{item.definition.subsystem ?? item.reference.packetId}]</option>)}
+          </select>
+          <button onClick={addManualSelection}>应用选择的 {manualSelection.length} 项</button>
+          <small>XY 按选择顺序使用第 1 项作为 X，后续项作为 Y；XYZ 依次使用 X、Y、Z。时间图可选择多条曲线。</small>
+        </section>
+        <section aria-label="模板管理">
+          <h3>当前型号模板</h3>
+          <label>模板名称<input aria-label="图表模板名称" value={templateName} onChange={event => setTemplateName(event.target.value)} placeholder="如：温度与压力"/></label>
+          <button disabled={!templateName.trim() || !onSaveTemplates || !references.length} onClick={() => void saveTemplate()}>{templates.some(item => item.name.toLocaleLowerCase() === templateName.trim().toLocaleLowerCase()) ? '更新同名模板' : '保存模板'}</button>
+          {!onSaveTemplates && <small>当前型号模板保存接口尚未连接。</small>}
+          <h3>坐标范围</h3>
+          {type !== 'xyz' && axisControl('x', type === 'time' || type === 'step' ? '时间轴' : 'X 轴')}
+          {type === 'xyz' ? <>{axisControl('x', 'X 轴')}{axisControl('y', 'Y 轴')}{axisControl('z', 'Z 轴')}</> : type === 'xy' ? <>{axisControl('y', 'Y 轴')}{settings.series.some(series => series.axis === 'right') && axisControl('right', 'Y 右轴')}</> : <>{axisControl('left', yAxisLabel('left'))}{settings.series.some(series => series.axis === 'right') && axisControl('right', yAxisLabel('right'))}</>}
+          <label><input type="checkbox" aria-label="显示图例" checked={settings.showLegend} onChange={event => updateSettings(current => { current.showLegend = event.target.checked; return current; })}/>显示图例</label>
+          {type !== 'xyz' && <div className="vtm-plot-guide-controls"><strong>辅助线</strong><button disabled={!hover} onClick={() => addGuide('x')}>在指针位置添加竖线</button><button disabled={!hover} onClick={() => addGuide(type === 'xy' ? 'y' : 'left')}>在指针位置添加横线</button><button disabled={!settings.referenceLines.length} onClick={() => updateSettings(current => { current.referenceLines = []; return current; })}>清除全部</button></div>}
+        </section>
+      </div>
+      {error && <div role="alert" className="vtm-error">{error}</div>}{notice && <div role="status" className="vtm-notice">{notice}</div>}
+    </details>
+
+    {error && <div role="alert" className="vtm-error">{error}</div>}{notice && <div role="status" className="vtm-notice">{notice}</div>}
+    <svg ref={svg} viewBox={`0 0 ${SVG.width} ${SVG.height}`} role="img" aria-label={`实时 ${type === 'step' ? '阶梯' : type.toUpperCase()} 图`} style={{ width: '100%', minHeight: 300, flex: 1, touchAction: 'none', userSelect: 'none' }}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onPointerLeave={() => { if (!drag.current) setHover(undefined); }} onWheel={onWheel} onContextMenu={event => event.preventDefault()}>
+      {type === 'xyz' ? <>
+        <path d={linePath(project3D([{ x: xRange[0], y: leftRange[0], z: zRange[0] }, { x: xRange[1], y: leftRange[0], z: zRange[0] }], projectedRanges, settings.view3d, projectedExtent).filter(Boolean) as PlotPoint[], 'line')} stroke="#72839a" fill="none"/>
+        <path d={linePath(project3D([{ x: xRange[0], y: leftRange[0], z: zRange[0] }, { x: xRange[0], y: leftRange[1], z: zRange[0] }], projectedRanges, settings.view3d, projectedExtent).filter(Boolean) as PlotPoint[], 'line')} stroke="#72839a" fill="none"/>
+        <path d={linePath(project3D([{ x: xRange[0], y: leftRange[0], z: zRange[0] }, { x: xRange[0], y: leftRange[0], z: zRange[1] }], projectedRanges, settings.view3d, projectedExtent).filter(Boolean) as PlotPoint[], 'line')} stroke="#72839a" fill="none"/>
+        {settings.series[0]?.visible !== false && <path d={linePath(xyzPoints, 'line')} stroke={settings.series[0]?.color ?? PLOT_COLORS[0]} strokeWidth="2.2" fill="none"/>}
+        {settings.series[0]?.visible !== false && xyzPoints.map((point, index) => point && index % Math.max(1, Math.floor(xyzPoints.length / 24)) === 0 ? <circle key={index} cx={point.x} cy={point.y} r="2.5" fill={settings.series[0]?.color ?? PLOT_COLORS[0]}/> : null)}
+        <text x={plotEndX - 28} y={plotEndY - 8}>{definitionName(definitionByKey.get(refKey(references[0]!)), references[0])}</text>
+        <text x={SVG.x + 8} y={SVG.y + 16}>{definitionName(definitionByKey.get(refKey(references[1]!)), references[1])}</text>
+        <text x={SVG.x + 10} y={SVG.y + 35}>{definitionName(definitionByKey.get(refKey(references[2]!)), references[2])}</text>
+        <text x={SVG.x} y={SVG.height - 12}>拖动旋转 · 滚轮缩放</text>
+      </> : <>
+        {ticksY.map(tick => <g key={`yg-${tick}`}><path d={`M${SVG.x} ${screenY(tick)}H${plotEndX}`} stroke="#667487" strokeOpacity=".28" strokeDasharray="3 4"/><text x={SVG.x - 7} y={screenY(tick) + 4} textAnchor="end" fill="#91a0b3" fontSize="10">{numberText(tick)}</text></g>)}
+        {settings.series.some(series => series.axis === 'right') && ticksRight.map(tick => <text key={`yr-${tick}`} x={plotEndX + 8} y={screenY(tick, rightRange) + 4} fill="#91a0b3" fontSize="10">{numberText(tick)}</text>)}
+        {ticksX.map(tick => <g key={`xg-${tick}`}><path d={`M${screenX(tick)} ${SVG.y}V${plotEndY}`} stroke="#667487" strokeOpacity=".18" strokeDasharray="3 4"/><text x={screenX(tick)} y={plotEndY + 17} textAnchor="middle" fill="#91a0b3" fontSize="10">{type === 'time' || type === 'step' ? timeText(tick) : numberText(tick)}</text></g>)}
+        <path d={`M${SVG.x} ${SVG.y}V${plotEndY}H${plotEndX}`} stroke="#91a0b3" fill="none"/>
+        {lineGroups.map(({ series, path }) => <path key={refKey(series.reference)} d={path} fill="none" stroke={series.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"/>)}
+        {settings.referenceLines.map(line => {
+          const isX = line.axis === 'x', axisRange = isX ? xRange : line.axis === 'right' ? rightRange : leftRange;
+          const isVisible = line.value >= axisRange[0] && line.value <= axisRange[1];
+          if (!isVisible) return null;
+          const coordinate = isX ? screenX(line.value) : screenY(line.value, axisRange);
+          return <g key={line.id} data-guide-id={line.id} style={{ cursor: 'grab' }}><path d={isX ? `M${coordinate} ${SVG.y}V${plotEndY}` : `M${SVG.x} ${coordinate}H${plotEndX}`} stroke="#f7dd71" strokeDasharray="6 4" strokeWidth="1.4"/><text x={isX ? coordinate + 4 : SVG.x + 5} y={isX ? SVG.y + 12 : coordinate - 4} fill="#f7dd71" fontSize="10">{line.label}</text></g>;
+        })}
+        {hover && hover.x >= SVG.x && hover.x <= plotEndX && hover.y >= SVG.y && hover.y <= plotEndY && <g className="vtm-crosshair" pointerEvents="none"><path d={`M${hover.x} ${SVG.y}V${plotEndY}M${SVG.x} ${hover.y}H${plotEndX}`} stroke="#e8edf688" strokeDasharray="3 3"/><rect x={Math.min(hover.x + 6, plotEndX - 145)} y={Math.max(SVG.y + 3, hover.y - 35)} width="138" height="30" rx="3" fill="#161b22dd"/><text x={Math.min(hover.x + 11, plotEndX - 140)} y={Math.max(SVG.y + 16, hover.y - 22)} fill="#dce4ec" fontSize="10">{type === 'time' || type === 'step' ? fullTimeText(hover.dataX) : `X ${numberText(hover.dataX)}`}</text><text x={Math.min(hover.x + 11, plotEndX - 140)} y={Math.max(SVG.y + 29, hover.y - 9)} fill="#dce4ec" fontSize="10">{yLabel}: {numberText(hover.dataY)}</text></g>}
+        <text x={SVG.x + SVG.widthPlot / 2} y={SVG.height - 8} textAnchor="middle" fill="#a4b1c1" fontSize="11">{xLabel}</text>
+        <text x="15" y={SVG.y + SVG.heightPlot / 2} transform={`rotate(-90 15 ${SVG.y + SVG.heightPlot / 2})`} textAnchor="middle" fill="#a4b1c1" fontSize="11">{yLabel}</text>
+        {type === 'xy' && <text x={plotEndX} y={SVG.y - 8} textAnchor="end" fill="#8998aa" fontSize="10">左键指针读值 · Shift + 拖动平移 · 滚轮缩放</text>}
+      </>}
+    </svg>
+
+    {settings.showLegend && type !== 'xyz' && <div className="vtm-legend" aria-label="图例">
+      {settings.series.filter(series => type !== 'xy' || plotReferenceKey(series.reference) !== plotReferenceKey(references[0]!)).map(series => {
+        const latest = [...samples].reverse().find(sample => Number.isFinite(valueAt(sample, series.reference)));
+        const definition = definitionByKey.get(refKey(series.reference));
+        const exactRaw = String(state.values[refKey(series.reference)]?.rawInteger ?? '');
+        return <div key={refKey(series.reference)} style={{ display: 'flex', gap: 5, alignItems: 'center', opacity: series.visible ? 1 : .55 }}>
+          <button type="button" aria-pressed={series.visible} title={`${definitionName(definition, series.reference)} 曲线显示`} onClick={() => toggleSeries(plotReferenceKey(series.reference))} style={{ padding: '2px 5px', border: '0', background: 'transparent' }}><i style={{ background: series.color, width: 16, height: 3, display: 'inline-block' }}/>{definitionName(definition, series.reference)} ({series.reference.telemetryId}) · {latest ? numberText(valueAt(latest, series.reference)!) : '无数据'}</button>
+          <select aria-label={`${series.reference.telemetryId} 绘图轴`} value={series.axis} onChange={event => patchSeries(plotReferenceKey(series.reference), { axis: event.target.value as 'left' | 'right' })}><option value="left">左轴</option><option value="right">右轴</option></select>
+          <select aria-label={`${series.reference.telemetryId} 绘图线型`} value={series.style} onChange={event => patchSeries(plotReferenceKey(series.reference), { style: event.target.value as 'line' | 'step' })}><option value="line">曲线</option><option value="step">阶梯</option></select>
+          {unsafeIntegerRaw(state.values[refKey(series.reference)]) && <small title="精确原始整数未转换为图表坐标">原始 UInt64: {exactRaw}</small>}
+        </div>;
+      })}
+    </div>}
+    {settings.showLegend && type === 'xyz' && <div className="vtm-legend"><button aria-pressed={settings.series[0]?.visible ?? true} onClick={() => { const first = settings.series[0]; if (first) toggleSeries(plotReferenceKey(first.reference)); }}><i style={{ background: settings.series[0]?.color, width: 16, height: 3, display: 'inline-block' }}/>三维轨迹 {settings.view3d.azimuth.toFixed(0)}° / {settings.view3d.elevation.toFixed(0)}° · 缩放 {settings.view3d.zoom.toFixed(2)}x</button></div>}
+    {settings.referenceLines.length > 0 && <div className="vtm-plot-guide-list" aria-label="辅助线">{settings.referenceLines.map(line => <button key={line.id} onClick={() => removeGuide(line.id)} title="删除辅助线">{line.label} ×</button>)}</div>}
+    {containsUnsafeInteger && <div className="vtm-muted" role="note">图表只使用有效的数值工程值。精确 UInt64 原始整数保留为十进制文本显示，不会转成图表坐标。</div>}
+    {!samples.length && <p className="vtm-empty">等待有效的实时数值样本。保持遥测接收运行并稍候；图表仅采集有效的数值工程值。</p>}
+  </section>;
+}

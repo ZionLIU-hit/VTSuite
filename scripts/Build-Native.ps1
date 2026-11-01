@@ -4,7 +4,8 @@ param(
   [string]$CMakeCommand = 'cmake',
   [string]$NinjaCommand = 'ninja',
   [string]$BuildDirectory = '.local/native',
-  [string]$OutputDirectory = 'packages/vtsuite-all/runtime'
+  [string]$OutputDirectory = 'packages/vtsuite-all/runtime',
+  [string]$DocumentPythonRoot = $env:VTSUITE_DOCUMENT_PYTHON_ROOT
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -25,6 +26,9 @@ $sqliteDir = Join-Path $OutputDirectory 'plugins/sqldrivers'
 New-Item -ItemType Directory -Path $sqliteDir -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $QtRoot 'plugins/sqldrivers/qsqlite.dll') -Destination $sqliteDir
 @('[Paths]', 'Plugins=plugins') | Set-Content -LiteralPath (Join-Path $OutputDirectory 'qt.conf') -Encoding ascii
+if (-not $DocumentPythonRoot) { throw 'Set VTSUITE_DOCUMENT_PYTHON_ROOT to the Python 3.13 document runtime with python-docx, lxml, xlrd and xlwt.' }
+& node (Join-Path $root 'scripts/package-document-runtime.mjs') $DocumentPythonRoot $OutputDirectory
+if ($LASTEXITCODE -ne 0) { throw 'Document runtime packaging failed' }
 Write-Output "Native Release runtime: $OutputDirectory"
 $nativeLicenses = Join-Path $OutputDirectory 'licenses'
 New-Item -ItemType Directory -Path $nativeLicenses -Force | Out-Null

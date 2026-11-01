@@ -1,0 +1,389 @@
+#include "TmService.h"
+#include "ResourceScope.h"
+#include "RuntimeError.h"
+#include "RequestGuard.h"
+#include "core/TelemetryStore.h"
+#include "core/TelemetryRawFormatter.h"
+#include "formula/FormulaEngine.h"
+#include "protocol/ProtocolJsonCodec.h"
+#include "protocol/ProtocolImportDraft.h"
+#include "protocol/XmlProtocolCodec.h"
+#include "protocol/LegacyFrameDecoder.h"
+#include "protocol/DatagramRouting.h"
+#include "datasource/UdpTelemetrySource.h"
+#include "history/HistoryStore.h"
+#include "history/simple/ObservationRecorder.h"
+#include <QDateTime>
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QProcess>
+#include <QTemporaryDir>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QSqlError>
+#include <QUuid>
+#include <QSet>
+#include <algorithm>
+#include <cmath>
+#include <map>
+
+namespace vtsuite {
+namespace {
+constexpr int PageLimit = 1000;
+QJsonObject ok() { return {{"status", "OK"}}; }
+qint64 nowNs() { return QDateTime::currentMSecsSinceEpoch() * 1000000LL; }
+QString qualityName(DataQuality q) { switch(q) { case DataQuality::Valid:return "VALID";case DataQuality::Stale:return "STALE";case DataQuality::ParseError:return "PARSE_ERROR";default:return "INVALID"; } }
+QJsonObject identity(const TelemetryDefinition& d, const QString& sid = {}, const QString& pid = {}) {
+  QString source = sid, packet = pid;
+  for(const auto& binding:d.packetBindings){const bool owns=sid.isEmpty()||binding.sourceId==sid||(binding.sourceId.isEmpty()&&binding.resolvedPacket&&binding.resolvedPacket->sourceIds.contains(sid));if(!owns||(!pid.isEmpty()&&binding.packetId!=pid))continue;if(source.isEmpty())source=binding.sourceId;if(source.isEmpty()&&binding.resolvedPacket)source=binding.resolvedPacket->sourceIds.value(0);if(packet.isEmpty())packet=binding.packetId;break;}
+  if(source.isEmpty()&&!d.sourceIds.isEmpty()) source=d.sourceIds.first();
+  return {{"sourceId",source},{"packetId",packet},{"telemetryId",d.id}};
+}
+bool matches(const TelemetryDefinition& d, const QJsonObject& ref) {
+  if(ref.value("telemetryId").toString()!=d.id && !d.aliases.contains(ref.value("telemetryId").toString())) return false;
+  const auto sid=ref.value("sourceId").toString(), pid=ref.value("packetId").toString();
+  if(sid.isEmpty()&&pid.isEmpty()) return true;
+  for(const auto& b:d.packetBindings) if((sid.isEmpty()||sid==b.sourceId||(b.sourceId.isEmpty()&&b.resolvedPacket&&b.resolvedPacket->sourceIds.contains(sid)))&&(pid.isEmpty()||pid==b.packetId)) return true;
+  return pid.isEmpty()&&(sid.isEmpty()||d.sourceIds.contains(sid));
+}
+QJsonValue number(double n) { return std::isfinite(n)?QJsonValue(n):QJsonValue(QJsonValue::Null); }
+QJsonObject valueJson(const TelemetryStore& store,int i,const QString& version,const QJsonObject& ref={}) {
+  const auto& d=store.definition(i); const auto& v=store.runtimeValue(i); const bool has=v.hasValidSample||v.updateSequence>0;
+  const auto ident=identity(d,ref.value("sourceId").toString(),ref.value("packetId").toString());
+  QJsonValue raw=QJsonValue(QJsonValue::Null), eng=raw; QString display;
+  if(has) {
+    if(!v.rawIntegerArray.isEmpty()) raw=QJsonArray::fromStringList(v.rawIntegerArray);
+    else if(!v.rawArray.isEmpty()) { QJsonArray a;for(double n:v.rawArray)a.append(number(n));raw=a; }
+    else if(!v.rawInteger.isEmpty()) raw=v.rawInteger;
+    else raw=number(v.rawValue);
+    if(!v.engineeringArray.isEmpty()){QJsonArray a;for(double n:v.engineeringArray)a.append(number(n));eng=a;}else eng=number(v.engineeringValue);
+    if(!v.rawInteger.isEmpty()&&!d.formula.has_value()&&d.scale.value_or(1.0)==1.0&&d.bias==0.0&&(!d.engineeringType.has_value()||(*d.engineeringType!=TelemetryDataType::Float32&&*d.engineeringType!=TelemetryDataType::Float64)))eng=v.rawInteger;
+    bool integerOk=false; const qint64 enumKey=v.rawInteger.isEmpty()?qint64(v.rawValue):v.rawInteger.toLongLong(&integerOk);
+    if(v.rawInteger.isEmpty()) integerOk=std::isfinite(v.rawValue);
+    display=integerOk&&d.enumMapping.contains(enumKey)?d.enumMapping.value(enumKey):eng.isString()?eng.toString():QString::number(v.engineeringValue,'g',16);
+  }
+  return {{"identity",ident},{"telemetryId",d.id},{"name",d.name},{"variableName",d.sourceSymbol},{"rawValue",raw},{"engineeringValue",eng},{"displayValue",display},{"rawHex",formatTelemetryLogicalRaw(d,v)},{"sourceRawHex",QString::fromLatin1(v.sourceRawBytes.toHex().toUpper())},{"unit",d.unit},{"sampleTimeNs",has?QJsonValue(QString::number(v.sourceTimestampNs)):QJsonValue(QJsonValue::Null)},{"receiveTimeNs",has?QJsonValue(QString::number(v.receiveTimestampNs)):QJsonValue(QJsonValue::Null)},{"quality",has?qualityName(v.quality):"NO_DATA"},{"hasData",has},{"hasValidSample",v.hasValidSample},{"updateSequence",QString::number(v.updateSequence)},{"source",v.observation.sourceId},{"streamEpoch",v.observation.streamEpoch},{"protocolVersion",version}};
+}
+struct Document {QString resourceId,path,version;QJsonObject protocol,metadata;QVector<TelemetryDefinition> definitions;};
+struct Model {
+  std::map<QString,Document> documents;QString active;TelemetryStore store;FormulaEngine formulas;
+  std::unique_ptr<UdpTelemetrySource> source;QString lastError;QByteArray lastRaw;QString lastChannel,lastSender; qint64 lastReceive=0;
+  std::map<QString,std::unique_ptr<UdpTelemetrySource>> receivers;
+  QJsonObject activeImportDraft;QString importDraftId,importResourceId,importVersion;
+  std::unique_ptr<HistoryStore> recording;std::unique_ptr<VtmHistory::ObservationRecorder> observations;QString recordingPath;quint64 liveSequence=0,generation=1;TelemetryRecordToken rawToken;
+  QJsonObject receiver;
+  ~Model(){for(auto& [id,receiver]:receivers)receiver->stop();if(source)source->stop();if(recording)recording->stop();if(observations)observations->stop();}
+};
+bool receiving(const Model& model){for(const auto& [id,receiver]:model.receivers)if(receiver->isRunning())return true;return false;}
+QJsonObject compactProtocol(QJsonObject protocol) {
+  protocol.remove("telemetry");
+  QJsonArray sources;
+  for(const auto& value:protocol.value("sources").toArray()){auto s=value.toObject();auto p=s.value("protocol").toObject();s["telemetryCount"]=p.value("telemetry").toArray().size();s["protocol"]=compactProtocol(p);sources.append(s);}
+  if(protocol.contains("sources"))protocol["sources"]=sources;
+  return protocol;
+}
+QJsonObject patchedProtocol(QJsonObject protocol,const QJsonObject& p) {
+  const QString sourceId=p.value("protocolSourceId").toString();
+  if(protocol.value("documentType")=="vtm.protocol-set") {
+    require(!sourceId.isEmpty(),"SOURCE_REQUIRED","请指定协议集来源 protocolSourceId。");
+    auto sources=protocol.value("sources").toArray();bool found=false;
+    for(int i=0;i<sources.size();++i){auto source=sources[i].toObject();if(source.value("sourceId")!=sourceId)continue;auto child=p;child.remove("protocolSourceId");source["protocol"]=patchedProtocol(source.value("protocol").toObject(),child);sources[i]=source;found=true;break;}
+    require(found,"SOURCE_NOT_FOUND","协议集中未找到指定来源。");protocol["sources"]=sources;return protocol;
+  }
+  auto fields=protocol.value("telemetry").toArray();
+  for(const auto& cv:p.value("changes").toArray()) {const auto change=cv.toObject();const int i=change.value("index").toInt(-1);require(i>=0&&i<=fields.size(),"INVALID_ARGUMENT","字段修改索引越界。");
+    if(change.value("definition").isNull()){require(i<fields.size(),"INVALID_ARGUMENT","删除索引越界。");fields.removeAt(i);}
+    else {require(change.value("definition").isObject(),"INVALID_ARGUMENT","字段定义必须是对象。");if(change.value("insert").toBool())fields.insert(i,change.value("definition"));else if(i==fields.size())fields.append(change.value("definition"));else fields[i]=change.value("definition");}
+  }
+  protocol["telemetry"]=fields;const auto metadata=p.value("metadata").toObject();for(auto it=metadata.begin();it!=metadata.end();++it)if(it.key()!="telemetry")protocol[it.key()]=it.value();return protocol;
+}
+QJsonArray protocolIssues(const QJsonObject& protocol) {
+  QJsonArray issues;
+  if(protocol.value("documentType")=="vtm.protocol-set") {
+    for(const auto& sv:protocol.value("sources").toArray()){const auto source=sv.toObject();for(const auto& iv:protocolIssues(source.value("protocol").toObject())){auto issue=iv.toObject();issue["sourceId"]=source.value("sourceId");issues.append(issue);}}return issues;
+  }
+  ProtocolImportDraft draft;QString error;
+  const QJsonObject document{{"schema_version","1.0"},{"draft_id","editor-validation"},{"source_document","editor"},{"protocol",protocol},{"issues",QJsonArray{}},{"statistics",QJsonObject{}}};
+  if(!draft.loadFromJson(document,&error)||!draft.replaceProtocol(protocol,&error))return {QJsonObject{{"severity","error"},{"code","PROTOCOL_INVALID"},{"message",error}}};
+  for(const auto& value:draft.issues()){auto issue=value.toObject();if(issue.contains("telemetry_id"))issue["telemetryId"]=issue.value("telemetry_id");issues.append(issue);}return issues;
+}
+void rejectDeletedConditionReferences(const QJsonValue& condition) {
+  if(condition.isArray()){for(const auto& child:condition.toArray())rejectDeletedConditionReferences(child);return;}if(!condition.isObject())return;const auto object=condition.toObject();require(!object.value("telemetryId").toString().startsWith("__deleted__"),"CONDITION_REFERENCE_DELETED","解码条件引用了已删除的遥测，请修复后再保存。");for(auto it=object.begin();it!=object.end();++it)if(it.value().isObject()||it.value().isArray())rejectDeletedConditionReferences(it.value());
+}
+void parseProtocol(const QJsonObject& protocol, QVector<TelemetryDefinition>* definitions,QJsonObject* metadata,bool allowEmpty=false) {
+  if(allowEmpty&&protocol.value("documentType")=="vtm.protocol-set"&&protocol.value("sources").isArray()&&protocol.value("sources").toArray().isEmpty()){
+    require(!protocol.value("protocolSetId").toString().trimmed().isEmpty()&&!protocol.value("protocolSetName").toString().trimmed().isEmpty()&&protocol.value("schemaVersion")=="1.0","PROTOCOL_INVALID","空协议集的 ID、名称和 schemaVersion 无效。");*metadata=protocol;definitions->clear();return;
+  }
+  QString error;require(ProtocolJsonCodec::loadFromObject(protocol,definitions,&error,metadata),"PROTOCOL_INVALID",error);
+  TelemetryStore store;require(store.initialize(*definitions,&error),"PROTOCOL_INVALID",error);
+  for(const auto& definition:*definitions){rejectDeletedConditionReferences(definition.decodeCondition);for(const auto& binding:definition.packetBindings)if(binding.resolvedPacket)rejectDeletedConditionReferences(binding.resolvedPacket->condition);}
+  FormulaEngine formulas;QStringList errors;require(formulas.configure(*definitions,&errors),"FORMULA_INVALID",errors.join('\n'));
+  QStringList structural;for(const auto& value:protocolIssues(protocol)){const auto issue=value.toObject();if(issue.value("severity")=="error")structural.append(issue.value("telemetry_id").toString()+": "+issue.value("message").toString());}require(structural.isEmpty(),"PROTOCOL_INVALID",structural.mid(0,20).join('\n')+(structural.size()>20?QString("\n另有 %1 个错误，请分页读取校验诊断。").arg(structural.size()-20):QString()));
+}
+Document readDocument(const ResourceScope& scope,const QString& rid) {
+  Document d;d.resourceId=rid;d.path=scope.resolveKind(rid,"tm_protocol");d.version=fileVersion(d.path);
+  const auto ext=QFileInfo(d.path).suffix().toLower();QString error;
+  if(ext=="xml"||ext=="lzp") {
+    require(XmlProtocolCodec::loadFromFile(d.path,&d.definitions,&error,&d.metadata),"PROTOCOL_IMPORT_FAILED",error);
+    d.protocol=ProtocolJsonCodec::toJsonObject(d.definitions,d.metadata,&error);require(error.isEmpty(),"PROTOCOL_IMPORT_FAILED",error);
+  }else{
+    QJsonParseError e;const auto doc=QJsonDocument::fromJson(readBounded(d.path,64*1024*1024),&e);require(e.error==QJsonParseError::NoError&&doc.isObject(),"PROTOCOL_INVALID",e.errorString());d.protocol=doc.object();parseProtocol(d.protocol,&d.definitions,&d.metadata,true);
+  }
+  return d;
+}
+QJsonObject documentJson(const Document& d,const QJsonObject& p) {
+  if(!p.value("protocolSourceId").toString().isEmpty()&&d.protocol.value("documentType")=="vtm.protocol-set") {
+    for(const auto& source:d.protocol.value("sources").toArray())if(source.toObject().value("sourceId")==p.value("protocolSourceId")) {Document child=d;child.protocol=source.toObject().value("protocol").toObject();QString error;require(ProtocolJsonCodec::loadFromObject(child.protocol,&child.definitions,&error,&child.metadata),"PROTOCOL_INVALID",error);auto next=p;next.remove("protocolSourceId");auto result=documentJson(child,next);result["protocolSourceId"]=p.value("protocolSourceId");return result;}
+    throw RuntimeError("SOURCE_NOT_FOUND","协议集中未找到指定来源。");
+  }
+  const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(200),PageLimit);QJsonArray definitions;
+  for(int i=offset;i<qMin(offset+limit,d.definitions.size());++i){auto item=ProtocolJsonCodec::definitionToJsonObject(d.definitions[i]);item["index"]=i;item["identity"]=identity(d.definitions[i]);definitions.append(item);}
+  return {{"status","OK"},{"resourceId",d.resourceId},{"version",d.version},{"file",fileMetadata(d.path)},{"protocol",compactProtocol(d.protocol)},{"metadata",compactProtocol(d.metadata)},{"definitions",definitions},{"telemetry",definitions},{"total",d.definitions.size()},{"offset",offset},{"limit",limit}};
+}
+void writeJson(const QString& path,const QJsonObject& value,bool overwrite) {
+  require(overwrite||!QFileInfo::exists(path),"FILE_EXISTS","目标文件已存在，需要明确确认覆盖。");QSaveFile file(path);require(file.open(QIODevice::WriteOnly),"SAVE_FAILED",file.errorString());auto bytes=ProtocolJsonCodec::toReadableJson(value);require(file.write(bytes)==bytes.size(),"SAVE_FAILED",file.errorString());RequestGuard::checkpoint();require(file.commit(),"SAVE_FAILED",file.errorString());
+}
+void waitForBridge(QProcess& process) {
+  QElapsedTimer timer;timer.start();try{while(!process.waitForFinished(50)){QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents,10);RequestGuard::checkpoint();require(timer.elapsed()<120000,"DOCUMENT_TIMEOUT","协议文档处理超过 120 秒。");}}catch(...){process.kill();process.waitForFinished();throw;}
+}
+QJsonObject bridgeImport(const QString& path,const QString& stateDirectory) {
+  const auto app=QCoreApplication::applicationDirPath();const auto python=QDir(app).filePath("python/python.exe"),bridge=QDir(app).filePath("tools/word_bridge/main.py");
+  require(QFileInfo::exists(python)&&QFileInfo::exists(bridge),"DOCUMENT_RUNTIME_MISSING","离线 Word/Excel 协议运行依赖不完整。");
+  QDir().mkpath(QDir(stateDirectory).filePath("tm-imports"));QTemporaryDir temporary(QDir(stateDirectory).filePath("tm-imports/import-XXXXXX"));require(temporary.isValid(),"IMPORT_FAILED","无法创建型号协议导入草稿目录。");const auto output=temporary.filePath("draft.json");
+  QProcess process;process.setProgram(python);process.setArguments({bridge,QFileInfo(path).suffix().compare("docx",Qt::CaseInsensitive)==0?"protocol-import":"protocol-xls-import","--input",path,"--output",output});process.start();require(process.waitForStarted(3000),"DOCUMENT_RUNTIME_FAILED",process.errorString());
+  waitForBridge(process);
+  require(process.exitStatus()==QProcess::NormalExit&&process.exitCode()==0,"PROTOCOL_IMPORT_FAILED",QString::fromUtf8(process.readAllStandardError()));QJsonParseError error;const auto doc=QJsonDocument::fromJson(readBounded(output,64*1024*1024),&error);require(error.error==QJsonParseError::NoError&&doc.isObject(),"PROTOCOL_IMPORT_FAILED",error.errorString());return doc.object();
+}
+void bridgeExport(const QJsonObject& protocol,const QString& target,const QString& stateDirectory) {
+  const auto app=QCoreApplication::applicationDirPath(),python=QDir(app).filePath("python/python.exe"),bridge=QDir(app).filePath("tools/word_bridge/main.py");require(QFileInfo::exists(python)&&QFileInfo::exists(bridge),"DOCUMENT_RUNTIME_MISSING","离线协议文档导出运行依赖不完整。");
+  QDir().mkpath(QDir(stateDirectory).filePath("tm-exports"));QTemporaryDir temporary(QDir(stateDirectory).filePath("tm-exports/export-XXXXXX"));require(temporary.isValid(),"EXPORT_FAILED","无法创建协议导出工作目录。");const auto input=temporary.filePath("protocol.json");auto bridgeProtocol=protocol;QJsonArray bridgeFields;for(const auto& value:protocol.value("telemetry").toArray()){auto field=value.toObject();if(!field.contains("endianness"))field["endianness"]="BigEndian";const auto conversion=field.value("conversion").toObject();for(const auto& key:{"scale","bias","formula"})if(conversion.contains(key))field[key]=conversion.value(key);bridgeFields.append(field);}bridgeProtocol["telemetry"]=bridgeFields;writeJson(input,bridgeProtocol,false);const auto output=temporary.filePath(QFileInfo(target).fileName());QProcess process;process.setProgram(python);process.setArguments({bridge,QFileInfo(target).suffix().compare("docx",Qt::CaseInsensitive)==0?"protocol-export":"protocol-xls-export","--input",input,"--output",output});process.start();require(process.waitForStarted(3000),"DOCUMENT_RUNTIME_FAILED",process.errorString());waitForBridge(process);require(process.exitStatus()==QProcess::NormalExit&&process.exitCode()==0,"EXPORT_FAILED",QString::fromUtf8(process.readAllStandardError()));const auto bytes=readBounded(output,64*1024*1024);QSaveFile file(target);require(file.open(QIODevice::WriteOnly),"EXPORT_FAILED",file.errorString());require(file.write(bytes)==bytes.size(),"EXPORT_FAILED",file.errorString());RequestGuard::checkpoint();require(file.commit(),"EXPORT_FAILED",file.errorString());
+}
+}
+class TmWorker final : public QObject {
+public:
+  explicit TmWorker(QString state):stateDirectory(std::move(state)){}
+  QJsonObject call(const QString&,const QJsonObject&);
+  QString stateDirectory;std::map<QString,std::unique_ptr<Model>> models;
+private:
+  Model& model(const ResourceScope& scope){auto& m=models[scope.modelId];if(!m)m=std::make_unique<Model>();return *m;}
+  Document& document(Model& m,const ResourceScope& scope,const QString& rid,bool reload=false){auto actual=rid.isEmpty()?m.active:rid;require(!actual.isEmpty(),"PROTOCOL_REQUIRED","请先打开遥测协议。");auto it=m.documents.find(actual);if(it==m.documents.end()||reload){auto d=readDocument(scope,actual);m.documents[actual]=std::move(d);}else scope.resolveKind(actual,"tm_protocol");return m.documents.at(actual);}
+  void activate(Model&,const Document&);
+  std::unique_ptr<UdpTelemetrySource> makeReceiver(Model&,const Document&,const UdpTelemetrySource::Config&);
+  void apply(Model&,TelemetryBatch);
+  QJsonObject status(Model&);
+  QJsonObject importPage(Model&,const QJsonObject&);
+  QJsonObject stageImport(Model&,QJsonObject,const QString&,const QString&,const QJsonObject&);
+  void recordRaw(Model&,const QByteArray&,const QString&,const QString&,qint64,UdpTelemetrySource* receiver=nullptr);
+};
+void TmWorker::activate(Model& m,const Document& d){
+  require(!receiving(m),"RECEIVER_RUNNING","请先停止接收，再切换或修改生效协议。");require(!m.recording,"RECORDING_RUNNING","请先停止记录，再切换协议。");
+  TelemetryStore candidate;QString error;require(candidate.initialize(d.definitions,&error),"PROTOCOL_INVALID",error);FormulaEngine formulas;QStringList errors;require(formulas.configure(d.definitions,&errors),"FORMULA_INVALID",errors.join('\n'));
+  UdpTelemetrySource::Config config;config.mainEnabled=true;config.dynamicsEnabled=false;auto source=makeReceiver(m,d,config);
+  ++m.generation;source->setDecodeGeneration(m.generation);m.receivers.clear();m.store=std::move(candidate);m.formulas=std::move(formulas);m.source=std::move(source);m.active=d.resourceId;m.lastError.clear();
+}
+std::unique_ptr<UdpTelemetrySource> TmWorker::makeReceiver(Model& m,const Document& d,const UdpTelemetrySource::Config& config){
+  auto source=std::make_unique<UdpTelemetrySource>();QString error;
+  if(!d.definitions.isEmpty())require(source->configure(config,d.definitions,&error,d.metadata.value("telemetryModel").toObject()),"DECODER_CONFIGURATION_FAILED",error);
+  QObject::connect(source.get(),&UdpTelemetrySource::batchReady,this,[this,&m](const TelemetryBatch& batch){apply(m,batch);});
+  auto* receiver=source.get();QObject::connect(source.get(),&UdpTelemetrySource::rawDatagramReceived,this,[this,&m,receiver](const QByteArray& bytes,const QString& sender,const QString& channel,qint64 ns){m.lastRaw=bytes;m.lastSender=sender;m.lastChannel=channel;m.lastReceive=ns;recordRaw(m,bytes,sender,channel,ns,receiver);});
+  QObject::connect(source.get(),&UdpTelemetrySource::errorOccurred,this,[&m](const QString& e){m.lastError=e;});QObject::connect(source.get(),&UdpTelemetrySource::packetRejected,this,[&m](const QString& e){m.lastError=e;});
+  QObject::connect(source.get(),&UdpTelemetrySource::rawPacketProcessed,this,[&m](const TelemetryRecordToken& token,quint64 generation){if(m.observations)m.observations->packetProcessed(token,generation);});
+  source->setDecodeGeneration(m.generation);return source;
+}
+void TmWorker::recordRaw(Model& m,const QByteArray& bytes,const QString& sender,const QString& channel,qint64 ns,UdpTelemetrySource* receiver){
+  m.rawToken={};if(!m.recording)return;
+  const auto epoch=receiver?receiver->currentStreamEpoch(channel):QString("offline");
+  m.rawToken=m.recording->appendWithToken(bytes,sender,channel,ns,epoch);
+  if(receiver)receiver->setPendingRawRecord(m.rawToken);
+  if(m.observations&&m.rawToken.isValid())m.observations->packetStarted(m.rawToken,m.generation,sender,channel,ns,epoch);
+}void TmWorker::apply(Model& m,TelemetryBatch batch){
+  batch.batchSequence=++m.liveSequence;QSet<int> changed;for(const auto& u:batch.updates)changed.insert(u.telemetryIndex);m.store.applyBatch(batch);QStringList errors;const auto calculated=m.formulas.evaluateChanged(&m.store,changed,&errors);for(int i:calculated)changed.insert(i);if(!errors.isEmpty())m.lastError=errors.join('\n');
+  if(m.observations&&batch.rawRecord.isValid())m.observations->recordDecodedFrame(batch.rawRecord,m.generation,batch.logicalFrameOrdinal,batch.timestampNs,batch);
+}QJsonObject TmWorker::status(Model& m){
+  bool main=false,dynamics=false;quint64 received=0,decoded=0,rejected=0;int port=0,dynamicsPort=0;QJsonArray receivers;
+  for(const auto& [id,source]:m.receivers){main=main||source->isMainRunning();dynamics=dynamics||source->isDynamicsRunning();received+=source->receivedDatagramCount();decoded+=source->decodedPacketCount();rejected+=source->rejectedPacketCount();if(source->localPort())port=source->localPort();if(source->localDynamicsPort())dynamicsPort=source->localDynamicsPort();receivers.append(QJsonObject{{"configurationId",id},{"running",source->isRunning()},{"mainRunning",source->isMainRunning()},{"dynamicsRunning",source->isDynamicsRunning()},{"port",source->localPort()},{"dynamicsPort",source->localDynamicsPort()},{"receivedDatagrams",double(source->receivedDatagramCount())},{"decodedPackets",double(source->decodedPacketCount())},{"rejectedPackets",double(source->rejectedPacketCount())}});}
+  return {{"status","OK"},{"state",main||dynamics?"RECEIVING":m.active.isEmpty()?"IDLE":"READY"},{"activeResourceId",m.active},{"protocolVersion",m.active.isEmpty()?QString():m.documents.at(m.active).version},{"definitionCount",m.store.size()},{"running",main||dynamics},{"mainRunning",main},{"dynamicsRunning",dynamics},{"port",port},{"dynamicsPort",dynamicsPort},{"receivedDatagrams",double(received)},{"decodedPackets",double(decoded)},{"rejectedPackets",double(rejected)},{"receivers",receivers},{"valueUpdates",QString::number(m.store.totalValueUpdates())},{"lastError",m.lastError},{"configuration",m.receiver},{"recording",QJsonObject{{"active",(m.recording&&m.recording->status().value("state")=="RECORDING")},{"path",m.recordingPath},{"raw",m.recording?m.recording->status():QJsonObject{}},{"typed",m.observations?m.observations->status():QJsonObject{}}}}};
+}
+QJsonObject TmWorker::importPage(Model& m,const QJsonObject& p){
+  require(!m.activeImportDraft.isEmpty()&&p.value("draftId").toString()==m.importDraftId,"IMPORT_DRAFT_REPLACED","导入草稿已被新导入替换，请重新读取当前来源。");
+  auto protocol=m.activeImportDraft.value("protocol").toObject();const auto sourceId=p.value("protocolSourceId").toString();
+  if(!sourceId.isEmpty()){bool found=false;for(const auto& value:protocol.value("sources").toArray())if(value.toObject().value("sourceId")==sourceId){protocol=value.toObject().value("protocol").toObject();found=true;break;}require(found,"SOURCE_NOT_FOUND","导入协议集中不存在该来源。");}
+  auto telemetry=protocol.value("telemetry").toArray();
+  if(protocol.value("documentType")=="vtm.protocol-set"){QVector<TelemetryDefinition> definitions;QJsonObject metadata;QString error;require(ProtocolJsonCodec::loadFromObject(protocol,&definitions,&error,&metadata),"PROTOCOL_IMPORT_FAILED",error);for(const auto& definition:definitions)telemetry.append(ProtocolJsonCodec::definitionToJsonObject(definition));}
+  const auto allIssues=m.activeImportDraft.value("issues").toArray();const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(100),200),issueOffset=qMax(0,p.value("issueOffset").toInt()),issueLimit=qBound(1,p.value("issueLimit").toInt(100),200);QJsonArray definitions,issues;for(int i=offset;i<qMin(offset+limit,telemetry.size());++i)definitions.append(telemetry[i]);for(int i=issueOffset;i<qMin(issueOffset+issueLimit,allIssues.size());++i)issues.append(allIssues[i]);auto header=compactProtocol(protocol);if(protocol.value("documentType")!="vtm.protocol-set")header["telemetry"]=definitions;
+  auto draftHeader=m.activeImportDraft;draftHeader.remove("protocol");draftHeader.remove("issues");draftHeader.remove("tables");
+  return {{"status","OK"},{"resourceId",m.importResourceId},{"version",m.importVersion},{"draftId",m.importDraftId},{"draft",draftHeader},{"protocol",header},{"definitions",definitions},{"total",telemetry.size()},{"offset",offset},{"limit",limit},{"nextOffset",offset+definitions.size()<telemetry.size()?QJsonValue(offset+definitions.size()):QJsonValue(QJsonValue::Null)},{"issues",issues},{"issueTotal",allIssues.size()},{"issueOffset",issueOffset},{"issueLimit",issueLimit},{"nextIssueOffset",issueOffset+issues.size()<allIssues.size()?QJsonValue(issueOffset+issues.size()):QJsonValue(QJsonValue::Null)},{"tableCount",m.activeImportDraft.value("tables").toArray().size()},{"requiresConfirmation",true}};
+}
+QJsonObject TmWorker::stageImport(Model& m,QJsonObject draft,const QString& rid,const QString& version,const QJsonObject& p){
+  m.activeImportDraft=std::move(draft);m.importDraftId=QUuid::createUuid().toString(QUuid::WithoutBraces);m.importResourceId=rid;m.importVersion=version;auto parameters=p;parameters["draftId"]=m.importDraftId;return importPage(m,parameters);
+}
+QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
+  auto p=incoming;ResourceScope scope(p);
+  if(p.contains("payloadDraftId")){const auto id=p.value("payloadDraftId").toString();require(QRegularExpression("^[0-9a-fA-F-]{36}$").match(id).hasMatch(),"INVALID_ARGUMENT","协议草稿载荷 ID 无效。");const auto file=QDir(scope.rootPath).filePath(".vtsuite/tm-drafts/"+id+".payload.json");QJsonParseError error;const auto payload=QJsonDocument::fromJson(readBounded(file,64*1024*1024),&error);require(error.error==QJsonParseError::NoError&&payload.isObject(),"PROTOCOL_INVALID","协议草稿载荷无效。");for(const auto& key:{"changes","protocol","metadata","protocolSourceId"})if(payload.object().contains(key))p[key]=payload.object().value(key);p.remove("payloadDraftId");}
+  auto& m=model(scope);
+  if(method=="tm.runtime.status"||method=="tm.source.status")return status(m);
+  if(method=="tm.recording.status")return status(m);
+  if(method=="tm.protocol.importPage"){if(!m.importResourceId.isEmpty())scope.resolveKind(m.importResourceId,"tm_protocol");return importPage(m,p);}
+  if(method=="tm.protocol.importTablePage"||method=="tm.protocol.importRemap"){
+    require(!m.activeImportDraft.isEmpty()&&p.value("draftId").toString()==m.importDraftId,"IMPORT_DRAFT_REPLACED","导入草稿已被新导入替换，请重新读取。");const auto sourceTables=m.activeImportDraft.value("tables").toArray();const int tableIndex=p.contains("tableIndex")?p.value("tableIndex").toInt():sourceTables.isEmpty()?0:sourceTables.first().toObject().value("table_index").toInt();
+    if(method=="tm.protocol.importRemap"){ProtocolImportDraft draft;QString error;require(draft.loadFromJson(m.activeImportDraft,&error),"PROTOCOL_IMPORT_FAILED",error);require(draft.remapTableFields(tableIndex,p.value("fieldToColumn").toObject(),&error),"IMPORT_MAPPING_INVALID",error);m.activeImportDraft=draft.toJson();auto result=importPage(m,p);result["valid"]=!draft.hasErrors();return result;}
+    const auto tables=m.activeImportDraft.value("tables").toArray();QJsonArray headers;for(const auto& value:tables){auto header=value.toObject();header["rowTotal"]=header.value("rows").toArray().size();header.remove("rows");headers.append(header);}QJsonObject table;for(const auto& value:tables)if(value.toObject().value("table_index").toInt(-1)==tableIndex){table=value.toObject();break;}require(!table.isEmpty(),"IMPORT_TABLE_NOT_FOUND","导入草稿中不存在所选来源表。");const auto allRows=table.value("rows").toArray();const int offset=qMax(0,p.value("rowOffset").toInt()),limit=qBound(1,p.value("rowLimit").toInt(30),100);QJsonArray rows;for(int i=offset;i<qMin(offset+limit,allRows.size());++i)rows.append(allRows[i]);table.remove("rows");return {{"status","OK"},{"draftId",m.importDraftId},{"table",table},{"tables",headers},{"rows",rows},{"rowTotal",allRows.size()},{"rowOffset",offset},{"rowLimit",limit},{"nextRowOffset",offset+rows.size()<allRows.size()?QJsonValue(offset+rows.size()):QJsonValue(QJsonValue::Null)}};
+  }
+  if(method=="tm.protocol.importValidate"||method=="tm.protocol.importConfirm"){
+    require(!m.activeImportDraft.isEmpty()&&p.value("draftId").toString()==m.importDraftId,"IMPORT_DRAFT_REPLACED","导入草稿已被新导入替换，请重新读取。");
+    if(m.activeImportDraft.value("protocol").toObject().value("documentType")=="vtm.protocol-set"){
+      const auto protocol=p.value("protocol").isObject()?p.value("protocol").toObject():p.value("changes").isArray()?patchedProtocol(m.activeImportDraft.value("protocol").toObject(),p):m.activeImportDraft.value("protocol").toObject();QVector<TelemetryDefinition> definitions;QJsonObject metadata;parseProtocol(protocol,&definitions,&metadata,true);bool valid=true;for(const auto& issue:m.activeImportDraft.value("issues").toArray())if(issue.toObject().value("severity")=="error")valid=false;m.activeImportDraft["protocol"]=protocol;if(method=="tm.protocol.importValidate"){auto result=importPage(m,p);result["valid"]=valid;return result;}require(valid,"PROTOCOL_IMPORT_REVIEW_REQUIRED","导入来源仍有未解决错误，请先修正。");auto next=p;next.remove("resourceId");next.remove("version");next["protocol"]=protocol;return call("tm.protocol.create",next);
+    }
+    ProtocolImportDraft draft;QString error;require(draft.loadFromJson(m.activeImportDraft,&error),"PROTOCOL_IMPORT_FAILED",error);if(p.value("protocol").isObject()||p.value("changes").isArray()){const auto candidate=p.value("protocol").isObject()?p.value("protocol").toObject():patchedProtocol(draft.protocol(),p);require(draft.replaceProtocol(candidate,&error),"PROTOCOL_IMPORT_FAILED",error);}m.activeImportDraft=draft.toJson();
+    if(method=="tm.protocol.importValidate"){auto result=importPage(m,p);result["valid"]=!draft.hasErrors();return result;}
+    require(draft.confirm(&error),"PROTOCOL_IMPORT_REVIEW_REQUIRED",error);QJsonObject protocol;require(draft.toFormalProtocol(&protocol,&error),"PROTOCOL_IMPORT_REVIEW_REQUIRED",error);auto next=p;next.remove("resourceId");next.remove("version");next["protocol"]=protocol;const auto result=call("tm.protocol.create",next);m.activeImportDraft=draft.toJson();return result;
+  }
+  if(method=="tm.protocol.close"){const auto id=p.value("resourceId").toString(m.active);if(!id.isEmpty())scope.resolveKind(id,"tm_protocol");const bool retained=id==m.active;if(!retained)m.documents.erase(id);return {{"status","OK"},{"resourceId",id},{"runtimeRetained",retained}};}
+  if(method=="tm.protocolSet.create") {
+    auto next=p;auto source=p.value("protocol").toObject();if(source.isEmpty())source=QJsonObject{{"documentType","vtm.protocol-set"},{"schemaVersion","1.0"},{"protocolSetId",p.value("protocolSetId").toString(QUuid::createUuid().toString(QUuid::WithoutBraces))},{"protocolSetName",p.value("name").toString("新协议集")},{"sources",QJsonArray{}}};next["protocol"]=source;return call("tm.protocol.create",next);
+  }
+  if(method.startsWith("tm.protocolSet.")) {
+    auto& d=document(m,scope,p.value("resourceId").toString());require(d.protocol.value("documentType")=="vtm.protocol-set","PROTOCOL_SET_REQUIRED","请选择真正的 Protocol Set 文档。");auto protocol=d.protocol;auto sources=protocol.value("sources").toArray();const auto sourceId=p.value("protocolSourceId").toString();int selected=-1;for(int i=0;i<sources.size();++i)if(sources[i].toObject().value("sourceId")==sourceId){selected=i;break;}
+    if(method=="tm.protocolSet.describe"||method=="tm.protocolSet.sources")return documentJson(d,p);
+    if(method=="tm.protocolSet.exportSource"){auto next=p;next["protocolSourceId"]=sourceId;return call("tm.protocol.export",next);}
+    QString sourceVersion;
+    if(p.contains("sourceResourceId")){sourceVersion=fileVersion(scope.resolveKind(p.value("sourceResourceId").toString(),"tm_protocol"));if(p.contains("expectedSourceVersion"))require(sourceVersion==p.value("expectedSourceVersion").toString(),"VERSION_CONFLICT","待导入来源已改变，请重新审查。");}
+    if(method=="tm.protocolSet.pageSave"||method=="tm.protocolSet.pageRemove") {
+      auto pages=protocol.value("displayViews").toArray();auto page=p.value("page").toObject();const auto pageId=page.value("id").toString(p.value("pageId").toString());require(!pageId.isEmpty(),"INVALID_ARGUMENT","页面 ID 不能为空。");int index=-1;for(int i=0;i<pages.size();++i)if(pages[i].toObject().value("pageId")==pageId){index=i;break;}
+      if(method=="tm.protocolSet.pageRemove"){require(index>=0,"PAGE_NOT_FOUND","协议集中不存在该显示页面。");pages.removeAt(index);}
+      else {require(!page.value("name").toString().trimmed().isEmpty()&&page.value("references").isArray(),"INVALID_ARGUMENT","页面名称和遥测引用不能为空。");for(const auto& ref:page.value("references").toArray()){auto value=ref.toObject();require(value.contains("sourceId")&&value.contains("packetId")&&!value.value("telemetryId").toString().isEmpty(),"INVALID_ARGUMENT","页面引用必须包含来源、分包和遥测身份。");}QJsonObject stored{{"pageId",pageId},{"name",page.value("name")},{"group",page.value("group").toString()},{"order",page.value("order").toInt()},{"layout",page.value("layout").toObject()},{"telemetry",page.value("references")}};if(index>=0)pages[index]=stored;else pages.append(stored);}
+      protocol["displayViews"]=pages;
+    }else if(method=="tm.protocolSet.add") {
+      auto source=p.value("source").toObject();auto embedded=source.value("protocol").toObject();QString filename=source.value("originalFilename").toString("embedded.json");
+      if(p.contains("sourceResourceId")){auto incoming=readDocument(scope,p.value("sourceResourceId").toString());embedded=incoming.protocol;filename=QFileInfo(incoming.path).fileName();}
+      require(!embedded.isEmpty()&&embedded.value("documentType")!="vtm.protocol-set","PROTOCOL_INVALID","需要独立来源协议，协议集不允许嵌套。");
+      const auto id=source.value("sourceId").toString(sourceId.isEmpty()?QUuid::createUuid().toString(QUuid::WithoutBraces):sourceId);for(const auto& existing:sources)require(existing.toObject().value("sourceId")!=id,"SOURCE_CONFLICT","协议集来源 ID 重复。");
+      sources.append(QJsonObject{{"sourceId",id},{"groupName",source.value("name").toString(p.value("name").toString(embedded.value("protocolName").toString("来源协议")))},{"originalFilename",filename},{"channel",source.value("channel").toString(p.value("channel").toString("unbound"))},{"protocol",embedded}});
+    }else {
+      require(selected>=0,"SOURCE_NOT_FOUND","协议集中未找到指定来源。");auto source=sources[selected].toObject();
+      if(method=="tm.protocolSet.remove")sources.removeAt(selected);
+      else {
+        if(method=="tm.protocolSet.rename")source["groupName"]=p.value("name");
+        else if(method=="tm.protocolSet.channel")source["channel"]=p.value("channel");
+        else if(method=="tm.protocolSet.replace"||method=="tm.protocolSet.reimport") {
+          auto embedded=p.value("source").toObject().value("protocol").toObject();
+          if(p.contains("sourceResourceId")){auto incoming=readDocument(scope,p.value("sourceResourceId").toString());embedded=incoming.protocol;source["originalFilename"]=QFileInfo(incoming.path).fileName();}
+          require(!embedded.isEmpty()&&embedded.value("documentType")!="vtm.protocol-set","PROTOCOL_INVALID","需要独立来源协议。");source["protocol"]=embedded;
+        }else throw RuntimeError("METHOD_NOT_FOUND","未实现的协议集操作。");sources[selected]=source;
+      }
+    }
+    protocol["sources"]=sources;
+    if(p.value("dryRun").toBool()){require(p.value("version").toString()==fileVersion(d.path)&&p.value("version").toString()==d.version,"VERSION_CONFLICT","协议集已经改变，请重新审查。");QVector<TelemetryDefinition> defs;QJsonObject metadata;parseProtocol(protocol,&defs,&metadata,true);return {{"status","OK"},{"valid",true},{"protocol",compactProtocol(protocol)},{"total",defs.size()},{"version",d.version},{"resourceId",d.resourceId},{"sourceVersion",sourceVersion}};}
+    auto next=p;next.remove("protocolSourceId");next["protocol"]=protocol;return call("tm.protocol.update",next);
+  }
+  if(method=="tm.protocol.list") {auto all=scope.enumerate({"json","xml","lzp","docx","xls"},p.value("sourceId").toString(),qint64(p.value("deadlineUtcMs").toDouble()),p.value("relativeDirectory").toString(),"tm_protocol");QJsonArray items;int total=0;const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(200),PageLimit);for(const auto& value:all){const auto relative=QDir(scope.rootPath).relativeFilePath(value.toObject().value("path").toString());if(relative.compare(".vtsuite",Qt::CaseInsensitive)==0||relative.startsWith(".vtsuite/",Qt::CaseInsensitive))continue;if(total>=offset&&items.size()<limit)items.append(value);++total;}return {{"status","OK"},{"items",items},{"total",total},{"offset",offset},{"limit",limit},{"activeResourceId",m.active}};}
+  if(method=="tm.formula.preview"){QHash<QString,double> variables;const auto obj=p.value("variables").toObject();for(auto it=obj.begin();it!=obj.end();++it)variables[it.key()]=it.value().toDouble();double result;QString error;require(m.formulas.evaluatePreview(p.value("expression").toString(),variables,&result,&error),"FORMULA_INVALID",error);return {{"status","OK"},{"value",number(result)}};}
+  if(method=="tm.protocol.validate"){
+    QString error;QVector<TelemetryDefinition> definitions;QJsonObject metadata;QJsonArray issues;
+    auto candidate=p.value("protocol").toObject();
+    try{if(candidate.isEmpty()&&p.contains("resourceId")){auto& d=document(m,scope,p.value("resourceId").toString());require(p.value("version").toString()==fileVersion(d.path)&&p.value("version").toString()==d.version,"VERSION_CONFLICT","协议已改变，请重新加载。");candidate=patchedProtocol(d.protocol,p);}parseProtocol(candidate,&definitions,&metadata,true);issues=protocolIssues(candidate);}catch(const RuntimeError& e){issues.append(QJsonObject{{"severity","error"},{"code",e.code},{"message",e.message}});}
+    bool valid=true;for(const auto& issue:issues)if(issue.toObject().value("severity")=="error")valid=false;const int issueOffset=qMax(0,p.value("issueOffset").toInt()),issueLimit=qBound(1,p.value("issueLimit").toInt(100),500);QJsonArray page;for(int i=issueOffset;i<qMin(issueOffset+issueLimit,issues.size());++i)page.append(issues[i]);return {{"status","OK"},{"valid",valid},{"issues",page},{"issueTotal",issues.size()},{"issueOffset",issueOffset},{"issueLimit",issueLimit},{"nextIssueOffset",issueOffset+page.size()<issues.size()?QJsonValue(issueOffset+page.size()):QJsonValue(QJsonValue::Null)},{"total",definitions.size()}};
+  }
+  if(method=="tm.protocol.import"){
+    const auto rid=p.value("resourceId").toString();const auto file=scope.resolveKind(rid,"tm_protocol");const auto ext=QFileInfo(file).suffix().toLower();
+    if(ext=="xml"||ext=="lzp"){QJsonObject draft;QString error;require(XmlProtocolCodec::importDraft(file,&draft,&error),"PROTOCOL_IMPORT_FAILED",error);return stageImport(m,draft,rid,fileVersion(file),p);}
+    if(ext=="docx"||ext=="xls"){
+      auto draft=bridgeImport(file,stateDirectory);QString error;
+      // The pinned XLS bridge still emits its nine-column import records in
+      // legacy. Project them through VTM's actual canonical codec before the
+      // strict draft reader; source tables and all import issues stay intact.
+      const auto imported=draft.value("protocol").toObject();bool needsProjection=false;for(const auto& value:imported.value("telemetry").toArray()){const auto legacy=value.toObject().value("legacy").toObject();for(auto it=legacy.begin();it!=legacy.end();++it)if(it.key()!="compatibilityDataType")needsProjection=true;}
+      if(needsProjection){QVector<TelemetryDefinition> definitions;QJsonObject metadata;require(ProtocolJsonCodec::loadFromObject(imported,&definitions,&error,&metadata),"PROTOCOL_IMPORT_FAILED",error);const auto projected=ProtocolJsonCodec::toJsonObject(definitions,metadata,&error);require(error.isEmpty(),"PROTOCOL_IMPORT_FAILED",error);draft["protocol"]=projected;}
+      ProtocolImportDraft checked;require(checked.loadFromJson(draft,&error),"PROTOCOL_IMPORT_FAILED",error);return stageImport(m,checked.toJson(),rid,fileVersion(file),p);
+    }
+    require(ext=="json","FORMAT_UNSUPPORTED","当前遥测协议支持 JSON、XML、LZP、DOCX 和 XLS。");auto d=readDocument(scope,rid);QJsonObject draft{{"schema_version","1.0"},{"draft_id",QUuid::createUuid().toString(QUuid::WithoutBraces)},{"source_document",file},{"protocol",d.protocol},{"issues",QJsonArray{}},{"tables",QJsonArray{}},{"statistics",QJsonObject{{"telemetry_count",d.definitions.size()}}}};return stageImport(m,draft,rid,d.version,p);
+  }
+  if(method=="tm.protocol.open"||method=="tm.protocol.describe"||method=="tm.protocol.snapshot"){
+    if(method=="tm.protocol.open"){auto loaded=readDocument(scope,p.value("resourceId").toString());activate(m,loaded);const auto id=loaded.resourceId;m.documents[id]=std::move(loaded);return documentJson(m.documents.at(id),p);}auto& d=document(m,scope,p.value("resourceId").toString());return documentJson(d,p);
+  }
+  if(method=="tm.protocol.create"||method=="tm.protocol.update"||method=="tm.protocol.patch"){
+    const auto rid=p.value("resourceId").toString();Document* previous=nullptr;QJsonObject protocol=p.value("protocol").toObject();
+    if(!rid.isEmpty()){previous=&document(m,scope,rid);const auto version=p.value("version").toString(p.value("baseVersion").toString());require(!version.isEmpty()&&version==fileVersion(previous->path)&&version==previous->version,"VERSION_CONFLICT","协议已改变，请重新加载后审查修改。");if(method=="tm.protocol.patch"){
+      protocol=patchedProtocol(previous->protocol,p);
+    }}
+    QVector<TelemetryDefinition> definitions;QJsonObject metadata;parseProtocol(protocol,&definitions,&metadata,true);protocol=ProtocolJsonCodec::storageObject(protocol);
+    if((p.value("activate").toBool()||(previous&&m.active==previous->resourceId))&&!definitions.isEmpty()){UdpTelemetrySource candidate;UdpTelemetrySource::Config config;config.dynamicsEnabled=false;QString error;require(candidate.configure(config,definitions,&error,metadata.value("telemetryModel").toObject()),"DECODER_CONFIGURATION_FAILED",error);}
+    auto destination=p.value("saveTo").toObject();QString target=destination.isEmpty()&&previous?previous->path:scope.destination(destination.value("sourceId").toString(),destination.value("relativePath").toString());
+    require(QFileInfo(target).suffix().compare("json",Qt::CaseInsensitive)==0,"FORMAT_CONVERSION_REQUIRED","规范协议请保存为 JSON 文件。");
+    const auto targetPath=QDir::cleanPath(QFileInfo(target).absoluteFilePath());const bool activeTarget=!m.active.isEmpty()&&QDir::cleanPath(QFileInfo(m.documents.at(m.active).path).absoluteFilePath()).compare(targetPath,Qt::CaseInsensitive)==0;const bool active=activeTarget||(previous&&m.active==previous->resourceId);require(!active||!receiving(m),"RECEIVER_RUNNING","请先停止接收后保存当前协议。");require(!active||!m.recording,"RECORDING_RUNNING","请先停止记录后保存当前协议。");if(activeTarget&&!definitions.isEmpty()){UdpTelemetrySource candidate;UdpTelemetrySource::Config config;config.dynamicsEnabled=false;QString error;require(candidate.configure(config,definitions,&error,metadata.value("telemetryModel").toObject()),"DECODER_CONFIGURATION_FAILED",error);}
+    writeJson(target,protocol,p.value("overwrite").toBool()||(previous&&target==previous->path));
+    const auto targetId=destination.isEmpty()?rid:ResourceScope::id(destination.value("sourceId").toString(),destination.value("relativePath").toString());Document d;d.resourceId=targetId;d.path=target;d.version=fileVersion(target);d.protocol=protocol;d.metadata=metadata;d.definitions=definitions;for(auto it=m.documents.begin();it!=m.documents.end();)if(it->first!=targetId&&QDir::cleanPath(QFileInfo(it->second.path).absoluteFilePath()).compare(targetPath,Qt::CaseInsensitive)==0)it=m.documents.erase(it);else ++it;m.documents[targetId]=std::move(d);if(active||p.value("activate").toBool())activate(m,m.documents.at(targetId));return documentJson(m.documents.at(targetId),p);
+  }
+  if(method=="tm.protocol.export"){
+    auto& d=document(m,scope,p.value("resourceId").toString());const auto dest=p.value("saveTo").toObject();const auto target=scope.destination(dest.value("sourceId").toString(),dest.value("relativePath").toString());require(p.value("overwrite").toBool()||!QFileInfo::exists(target),"FILE_EXISTS","导出目标已存在，需要确认覆盖。");QString error;
+    auto protocol=d.protocol;auto definitions=d.definitions;auto metadata=d.metadata;const auto sid=p.value("protocolSourceId").toString();if(!sid.isEmpty()){bool found=false;for(const auto& s:protocol.value("sources").toArray())if(s.toObject().value("sourceId")==sid){protocol=s.toObject().value("protocol").toObject();found=true;break;}require(found,"SOURCE_NOT_FOUND","协议集中未找到该来源。");parseProtocol(protocol,&definitions,&metadata,true);}
+    const auto extension=QFileInfo(target).suffix().toLower();
+    if(extension=="xml")require(XmlProtocolCodec::saveToFile(target,definitions,metadata.value("protocolId").toString(),metadata.value("protocolName").toString(),&error,metadata),"EXPORT_FAILED",error);
+    else if(extension=="docx"||extension=="xls"){require(protocol.value("documentType")!="vtm.protocol-set","FORMAT_UNSUPPORTED","完整协议集请导出 JSON；文档格式请单独导出来源。");bridgeExport(ProtocolJsonCodec::storageObject(protocol),target,stateDirectory);}
+    else {require(extension=="json","FORMAT_UNSUPPORTED","遥测协议导出支持 JSON、XML、DOCX 和 XLS。");writeJson(target,ProtocolJsonCodec::storageObject(protocol),p.value("overwrite").toBool());}
+    return {{"status","OK"},{"file",fileMetadata(target)},{"resourceId",ResourceScope::id(dest.value("sourceId").toString(),dest.value("relativePath").toString())}};
+  }
+  if(method=="tm.telemetry.search"||method=="tm.telemetry.describe"){
+    auto& d=document(m,scope,p.value("resourceId").toString());const auto query=p.value("query").toString().trimmed();const auto ref=p.value("reference").toObject();const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(100),PageLimit);QJsonArray items;int total=0;
+    for(int i=0;i<d.definitions.size();++i){const auto& f=d.definitions[i];if(!ref.isEmpty()&&!matches(f,ref))continue;if(!query.isEmpty()&&!f.id.contains(query,Qt::CaseInsensitive)&&!f.name.contains(query,Qt::CaseInsensitive)&&!f.sourceSymbol.contains(query,Qt::CaseInsensitive))continue;
+      auto filter=QJsonObject{{"telemetryId",f.id},{"sourceId",p.value("sourceId")},{"packetId",p.value("packetId")}};if(!matches(f,filter))continue;
+      if(total>=offset&&items.size()<limit){auto item=ProtocolJsonCodec::definitionToJsonObject(f);item["identity"]=identity(f,p.value("sourceId").toString(ref.value("sourceId").toString()),p.value("packetId").toString(ref.value("packetId").toString()));item["index"]=i;items.append(item);}++total;
+    }return {{"status","OK"},{"resourceId",d.resourceId},{"version",d.version},{"items",items},{"total",total},{"offset",offset},{"limit",limit}};
+  }
+  if(method=="tm.telemetry.values"){
+    require(!m.active.isEmpty(),"PROTOCOL_REQUIRED","请先激活遥测协议。");require(p.value("resourceId").toString(m.active)==m.active,"PROTOCOL_NOT_ACTIVE","请求的协议不是当前生效协议。");QJsonArray items;const auto refs=p.value("references").toArray();const auto version=m.documents.at(m.active).version;
+    if(!refs.isEmpty()){require(refs.size()<=PageLimit,"PAGE_LIMIT","一次最多读取 1000 个遥测。");for(const auto& rv:refs){auto ref=rv.toObject();bool found=false;for(int i=0;i<m.store.size();++i)if(matches(m.store.definition(i),ref)){items.append(valueJson(m.store,i,version,ref));found=true;break;}if(!found)items.append(QJsonObject{{"identity",ref},{"hasData",false},{"quality","REFERENCE_INVALID"},{"rawValue",QJsonValue(QJsonValue::Null)},{"engineeringValue",QJsonValue(QJsonValue::Null)}});}}
+    else {const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(200),PageLimit);for(int i=offset;i<qMin(offset+limit,m.store.size());++i)items.append(valueJson(m.store,i,version));}
+    return {{"status","OK"},{"items",items},{"total",m.store.size()},{"protocolVersion",version}};
+  }
+  if(method=="tm.decode"){
+    auto& d=document(m,scope,p.value("resourceId").toString());QByteArray bytes;auto hex=p.value("hex").toString();
+    if(p.contains("packetResourceId")){const auto file=scope.resolve(p.value("packetResourceId").toString());bytes=readBounded(file,1024*1024);const auto ext=QFileInfo(file).suffix().toLower();if(p.value("packetFormat")=="hex"||ext=="hex"||ext=="txt"){hex=QString::fromUtf8(bytes);bytes.clear();}}
+    if(bytes.isEmpty()){hex.remove(QRegularExpression("\\s+"));require(!hex.isEmpty()&&hex.size()%2==0&&QRegularExpression("^[0-9a-fA-F]+$").match(hex).hasMatch(),"INVALID_HEX","报文 HEX 必须由成对十六进制字符组成。");bytes=QByteArray::fromHex(hex.toLatin1());}
+    LegacyFrameDecoder decoder;QString error;QVector<int> indices;for(int i=0;i<d.definitions.size();++i)indices.append(i);
+    require(decoder.configure(d.definitions,indices,d.metadata.value("telemetryModel").toObject(),&error),"DECODER_CONFIGURATION_FAILED",error);
+    TelemetryStore store;require(store.initialize(d.definitions,&error),"PROTOCOL_INVALID",error);FormulaEngine formulas;QStringList errors;require(formulas.configure(d.definitions,&errors),"FORMULA_INVALID",errors.join('\n'));
+    const bool dynamics=p.value("channel")=="dynamics";const auto ns=p.value("timestampNs").isString()?p.value("timestampNs").toString().toLongLong():nowNs();QVector<TelemetryBatch> batches;QSet<int> changed;int ordinal=0,updates=0;QJsonArray routes;
+    routeTelemetryDatagram(bytes,dynamics,[&](const QByteArray& frame,bool logicalDynamics,bool canonical,bool report){
+      const int frameOrdinal=++ordinal;if(!logicalDynamics&&frame.size()<898&&frame.left(2)==QByteArray::fromHex("0618"))return false;
+      TelemetryBatch batch;QString reason;if(!decoder.decodePacket(frame,ns,&batch,&reason,canonical)){if(report)errors.append(reason);return false;}
+      batch.timestampNs=ns;batch.batchSequence=batches.size()+1;batch.logicalFrameOrdinal=frameOrdinal;batch.decodeGeneration=m.generation;batch.sourceChannel=logicalDynamics?"dynamics":"main";batch.observation={"offline","offline","GROUND_RECEIVE_UTC",0};
+      store.applyBatch(batch);QSet<int> localChanged;for(const auto& update:batch.updates){localChanged.insert(update.telemetryIndex);changed.insert(update.telemetryIndex);}const auto calculated=formulas.evaluateChanged(&store,localChanged,&errors);for(int index:calculated)changed.insert(index);updates+=batch.updates.size();batches.append(batch);routes.append(decoder.lastRouteSelection());return true;
+    });
+    require(!batches.isEmpty()||errors.isEmpty(),"DECODE_FAILED",errors.join('\n'));
+    QJsonArray items;const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(200),PageLimit);auto order=changed.values();std::sort(order.begin(),order.end());for(int i=offset;i<qMin(offset+limit,order.size());++i)items.append(valueJson(store,order[i],d.version));
+    if(p.value("apply").toBool()){require(m.active==d.resourceId,"PROTOCOL_NOT_ACTIVE","注入报文必须使用当前生效协议。");require(!receiving(m),"RECEIVER_RUNNING","离线注入前请停止实时接收。");recordRaw(m,bytes,"offline",dynamics?"dynamics":"main",ns);for(auto batch:batches){batch.rawRecord=m.rawToken;apply(m,batch);}if(m.observations&&m.rawToken.isValid())m.observations->packetProcessed(m.rawToken,m.generation);}
+    return {{"status","OK"},{"items",items},{"total",changed.size()},{"offset",offset},{"limit",limit},{"decoded",updates},{"logicalFrames",batches.size()},{"route",decoder.lastRouteSelection()},{"routes",routes},{"errors",QJsonArray::fromStringList(errors)},{"applied",p.value("apply").toBool()}};
+  }
+  if(method=="tm.source.list")return {{"status","OK"},{"items",p.value("scope").toObject().value("receiverConfigurations")}};
+  if(method=="tm.source.start"){
+    require(m.source&&!m.active.isEmpty(),"PROTOCOL_REQUIRED","请先激活遥测协议。");require(p.value("resourceId").toString(m.active)==m.active,"PROTOCOL_NOT_ACTIVE","请求的协议不是当前生效协议。");auto configs=p.value("scope").toObject().value("receiverConfigurations").toObject();const auto id=p.value("configurationId").toString();require(configs.contains(id),"CONFIGURATION_NOT_FOUND","请选择型号中已登记的遥测接收配置。");const auto c=configs.value(id).toObject();require(c.value("enabled").toBool(true),"CONFIGURATION_DISABLED","该遥测接收配置已禁用。");UdpTelemetrySource::Config config;config.listenAddress=QHostAddress(c.value("bindAddress").toString("0.0.0.0"));require(!config.listenAddress.isNull(),"CONFIGURATION_INVALID","绑定地址无效。");const int port=c.value("port").toInt();require(port>=1&&port<=65535,"CONFIGURATION_INVALID","接收端口必须为 1 到 65535。");const bool dyn=c.value("channel")=="dynamics";config.mainEnabled=!dyn;config.dynamicsEnabled=dyn;config.port=dyn?0:quint16(port);config.dynamicsPort=dyn?quint16(port):0;config.networkInterfaceName=c.value("interfaceName").toString(c.value("interfaceAddress").toString());
+    const QHostAddress interfaceAddress(config.networkInterfaceName);if(!interfaceAddress.isNull()){bool found=false;for(const auto& iface:QNetworkInterface::allInterfaces())for(const auto& entry:iface.addressEntries())if(entry.ip()==interfaceAddress){config.networkInterfaceName=iface.name();found=true;break;}require(found,"CONFIGURATION_INVALID","指定的接收网卡地址不属于本机接口。");}
+    if(!c.value("multicastGroup").toString().isEmpty()){config.multicastGroup=QHostAddress(c.value("multicastGroup").toString());require(config.multicastGroup.isMulticast(),"CONFIGURATION_INVALID","组播地址无效。");}if(m.receivers.contains(id)&&m.receivers.at(id)->isRunning())return status(m);auto& d=m.documents.at(m.active);auto receiver=makeReceiver(m,d,config);m.lastError.clear();receiver->start();require(receiver->isRunning(),"RECEIVER_START_FAILED",m.lastError);m.receivers[id]=std::move(receiver);m.receiver=c;return status(m);
+  }
+  if(method=="tm.source.stop"){const auto id=p.value("configurationId").toString();for(auto& [key,receiver]:m.receivers)if(id.isEmpty()||key==id)receiver->stop();return status(m);}
+  if(method=="tm.source.raw")return {{"status","OK"},{"hex",QString::fromLatin1(m.lastRaw.toHex().toUpper())},{"channel",m.lastChannel},{"source",m.lastSender},{"receiveTimeNs",QString::number(m.lastReceive)},{"byteCount",m.lastRaw.size()}};
+  if(method=="tm.source.captureNext"){require(bool(m.source),"PROTOCOL_REQUIRED","请先打开协议。");const auto dest=p.value("saveTo").toObject();const auto target=scope.destination(dest.value("sourceId").toString(),dest.value("relativePath").toString());require(p.value("overwrite").toBool()||!QFileInfo::exists(target),"FILE_EXISTS","下一帧导出目标已存在。");UdpTelemetrySource* receiver=nullptr;const auto id=p.value("configurationId").toString();for(auto& [key,candidate]:m.receivers)if((id.isEmpty()||key==id)&&candidate->isRunning()){receiver=candidate.get();break;}require(receiver,"RECEIVER_NOT_RUNNING","请先启动要捕获报文的接收器。");QString error;require(receiver->captureNextDecodedFrame(target,&error),"CAPTURE_FAILED",error);return {{"status","OK"},{"path",target}};}
+  if(method=="tm.recording.start"){
+    require(!m.active.isEmpty(),"PROTOCOL_REQUIRED","请先激活协议。");require(!m.recording,"RECORDING_RUNNING","记录已经启动，请先停止。");
+    const auto dest=p.value("saveTo").toObject();const auto target=scope.destination(dest.value("sourceId").toString(),dest.value("relativePath").toString());
+    // VTM's formal recorder allocates a session UUID beneath the chosen directory.
+    const auto root=QFileInfo(target).absolutePath();auto raw=std::make_unique<HistoryStore>();auto typed=std::make_unique<VtmHistory::ObservationRecorder>();QString error;
+    require(raw->start(root,&error),"RECORDING_FAILED",error);const auto rawStatus=raw->status();const auto session=rawStatus.value("session_id").toString(rawStatus.value("sessionId").toString());
+    auto& d=m.documents.at(m.active);if(!typed->start(root,session,d.version,d.definitions,m.generation,&error)){raw->stop();throw RuntimeError("RECORDING_FAILED",error);}
+    QObject::connect(raw.get(),&HistoryStore::rawCommitted,typed.get(),&VtmHistory::ObservationRecorder::rawCommitted,Qt::DirectConnection);
+    QObject::connect(raw.get(),&HistoryStore::fault,this,[&m](const QString& error){m.lastError=error;});QObject::connect(typed.get(),&VtmHistory::ObservationRecorder::failed,this,[&m](const QString& error){m.lastError=error;});
+    m.recordingPath=QDir(root).filePath(session+".sqlite");writeJson(QDir(root).filePath(session+".protocol.json"),ProtocolJsonCodec::storageObject(d.protocol),false);m.recording=std::move(raw);m.observations=std::move(typed);return status(m);
+  }
+  if(method=="tm.recording.stop"){if(m.recording)m.recording->stop();if(m.observations)m.observations->stop();m.recording.reset();m.observations.reset();return status(m);}  throw RuntimeError("METHOD_NOT_FOUND","未实现的遥测业务方法。");
+}
+TmService::TmService(QString state):worker_(new TmWorker(std::move(state))){worker_->moveToThread(&thread_);thread_.start();}
+TmService::~TmService(){QMetaObject::invokeMethod(worker_,[this]{delete worker_;worker_=nullptr;},Qt::BlockingQueuedConnection);thread_.quit();thread_.wait();}
+QJsonObject TmService::call(const QString& method,const QJsonObject& p){QJsonObject result;std::exception_ptr error;const auto cancellation=RequestGuard::cancellation();const auto deadline=RequestGuard::deadline();QMetaObject::invokeMethod(worker_,[&]{try{RequestGuard guard(cancellation,deadline);RequestGuard::checkpoint();result=worker_->call(method,p);RequestGuard::checkpoint();}catch(...){error=std::current_exception();}},Qt::BlockingQueuedConnection);if(error)std::rethrow_exception(error);return result;}
+}
