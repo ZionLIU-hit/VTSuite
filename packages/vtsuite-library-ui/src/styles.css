@@ -777,9 +777,9 @@
 }
 
 @media(max-width:1239px){
-  .vt-workbench{
+  .vt-workbench:not(.vtc-workbench){
   grid-template-columns:minmax(0,1fr)!important}
-.vt-agent{
+.vt-workbench:not(.vtc-workbench)>.vt-agent{
   position:absolute;
   inset:0 0 0 auto;
   width:min(420px,100%);
