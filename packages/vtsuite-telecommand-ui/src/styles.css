@@ -85,3 +85,5 @@
 .vtc-form-grid>.vtc-format-flags{grid-column:1 / -1;display:flex;align-items:center;flex-wrap:wrap;gap:10px 24px}.vtc-form-grid>.vtc-format-flags>label.vtc-checkbox{display:inline-flex;flex-direction:row;align-items:center;gap:7px;margin:0}.vtc-format-flags input[type=checkbox]{width:16px;min-height:16px;margin:0}
 
 .vtc-vt-mode{display:inline-flex;align-items:center;gap:6px;font-size:var(--vtsuite-font-detail,13px)}.vtc-vt-mode select{font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:5px;min-height:26px;padding:3px 6px}.vtc-inline-warning>button{margin-left:12px}
+
+.vtc-explorer-mode .vtc-explorer-actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 28px;gap:4px}.vtc-explorer-mode .vtc-explorer-actions>button{min-width:0;padding:3px 4px}.vtc-bin-row>button:first-child>span{white-space:nowrap}
