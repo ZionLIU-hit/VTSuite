@@ -33,7 +33,7 @@ const resolvedWireType = (field: Record<string, any>) => {
 const fixedValue = (field: Record<string, any>) => field.fixed_value ?? field.fixedValue ?? '';
 
 export function ProfessionalEditor({ controller, state }: { controller: TelecommandController; state: TcState }) {
-  const [metaHeight, setMetaHeight] = useState(() => controller.scrollPositions.get(`${state.modelId}:${state.commandId}:meta-height`) ?? 300);
+  const [metaHeight, setMetaHeight] = useState(() => controller.scrollPositions.get(`${state.modelId}:${state.commandId}:meta-height`) ?? 360);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [rowMenu, setRowMenu] = useState<{ index: number; x: number; y: number } | null>(null);
   const table = useRef<HTMLDivElement>(null), drag = useRef<{ y: number; height: number } | null>(null), resize = useRef<{ x: number; index: number; width: number } | null>(null), resetStaleFieldQuery = useRef(false), staleFieldQuery = useRef('');
@@ -42,7 +42,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   const [widths, setWidths] = useState(() => defaultWidths.map((width, i) => controller.scrollPositions.get(`${widthsKey}:${i}`) ?? width));
   useEffect(() => { const style = document.createElement('style'); style.dataset.vtsuiteProfessionalEditor = 'true'; style.textContent = editorCss; document.head.append(style); return () => style.remove(); }, []);
   useEffect(() => {
-    setMetaHeight(controller.scrollPositions.get(`${state.modelId}:${state.commandId}:meta-height`) ?? 300);
+    setMetaHeight(controller.scrollPositions.get(`${state.modelId}:${state.commandId}:meta-height`) ?? 360);
     setWidths(defaultWidths.map((width, i) => controller.scrollPositions.get(`${widthsKey}:${i}`) ?? width));
   }, [state.modelId, state.commandId]);
   useEffect(() => {

@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "VTSuite 公共事件",
-    "description": "VTSuite 公共事件：型号隔离、游标订阅、历史查询和导出"
+    "title": "VTSuite 事件记录",
+    "description": "VTSuite 事件记录：型号隔离、游标订阅、历史查询和导出"
   }
 }

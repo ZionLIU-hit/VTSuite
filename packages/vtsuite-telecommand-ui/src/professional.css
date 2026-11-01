@@ -86,16 +86,13 @@
 .vtc-memory-input-modes{display:flex;gap:3px;padding:2px;border:1px solid var(--tc-border);border-radius:6px;background:var(--tc-layer);flex:none;align-self:flex-start}
 .vtc-memory-input-modes button{border:0;background:transparent;font-size:13px;min-height:26px;padding:3px 10px}
 .vtc-memory-input-modes button[aria-pressed=true]{background:color-mix(in srgb,var(--tc-accent) 14%,var(--tc-bg));color:var(--tc-accent);font-weight:600}
-.vtc-memory-firmware{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;background:var(--tc-layer);border:1px solid var(--tc-border);border-radius:6px;flex:none;font-size:13px}
-.vtc-memory-zlq-fields{display:flex;flex:none;flex-direction:column;gap:7px;padding:8px 10px;border:1px solid var(--tc-border);border-radius:6px;background:var(--tc-layer)}
-.vtc-memory-zlq-fields header{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.vtc-memory-zlq-fields header strong{font-size:13px;font-weight:600}.vtc-memory-zlq-fields header span{color:var(--tc-muted);font-size:11px}
-.vtc-memory-zlq-fields>div{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}.vtc-memory-zlq-fields label{display:grid;grid-template-columns:minmax(75px,.75fr) minmax(0,1.25fr);align-items:center;gap:6px;min-width:0;font-size:12px}.vtc-memory-zlq-fields label span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.vtc-memory-zlq-fields input,.vtc-memory-zlq-fields select{width:100%;min-width:0}
-.vtc-memory-firmware-info{display:flex;flex:1;min-width:0;align-items:center;gap:10px;flex-wrap:wrap}
-.vtc-memory-firmware-info>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vtc-memory-firmware{display:flex;align-items:center;justify-content:flex-start;gap:12px;flex-wrap:wrap;padding:7px 10px;background:var(--tc-layer);border:1px solid var(--tc-border);border-radius:6px;flex:none;font-size:14px}
+.vtc-memory-firmware-info{display:flex;flex:0 1 auto;min-width:0;align-items:center;gap:10px;flex-wrap:wrap}
+.vtc-memory-firmware-info>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:380px}
 .vtc-memory-firmware-info>span:first-child strong{font-weight:500;color:var(--tc-text)}
-.vtc-memory-firmware-meta{color:var(--tc-muted);font-size:12px;white-space:nowrap}
+.vtc-memory-firmware-meta{color:var(--tc-muted);font-size:13px;white-space:nowrap}
 .vtc-memory-firmware-actions{display:flex;flex:none;align-items:center;gap:6px}
-.vtc-memory-firmware-actions button{min-height:27px;padding:3px 8px;font-size:12px}
+.vtc-memory-firmware-actions button{min-height:32px;padding:4px 10px;font-size:14px}
 .vtc-memory-firmware-sha{border:0;background:transparent;color:var(--tc-muted);font:11px Consolas,monospace;min-height:22px;padding:2px 3px;cursor:pointer}
 .vtc-memory-firmware-sha:hover{color:var(--tc-accent);text-decoration:underline}
 .vtc-memory-firmware strong{font-weight:500;color:var(--tc-text)}

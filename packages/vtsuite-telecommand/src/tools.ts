@@ -57,6 +57,6 @@ export function createTelecommandTools(service: TelecommandService, approvePropo
     tool('protocol_edit_propose', '对指定整个 JSON 库生成持久化编辑草稿及逐字段 diff，调用 Native 验证完整候选库。绝不写原文件。每项 changes 可为完整 definition、新增、remove 或 commandPatch/fieldEdits。分类通过 categories 和 commandPatch.category 明确修改。', { modelId, protocolResourceId, expectedVersion: string('已读取的协议版本。', true), changes: { type: 'array', required: true, items: { type: 'object', additionalProperties: true } }, categories: { type: 'array', items: { type: 'string' } } }, 'agent.protocol.propose'),
     tool('protocol_edit_apply', '申请操作者对已保存 draftId 的一次明确审批，然后以 expectedVersion 原子应用。布尔 approved 无效，审批拒绝/缺失或版本冲突保留草稿并停止。仅 JSON 库，不自动转换 XML。', { modelId, draftId: string('protocol_edit_propose 返回的草稿 ID。', true), expectedVersion: string('草稿的固定版本。', true) }, 'agent.protocol.apply'),
     tool('send_status', '只读查询当前型号指定 requestId 的 Native 持久状态及审核对象。本机 UDP 写入成功仍表示设备执行结果未知；完整历史字节可通过 event_describe 读取。', { modelId, requestId: string('已创建的 requestId。', true) }, 'tc.command.status'),
-    tool('event_describe', '按当前型号读取单个公共事件的完整历史详情和实际发令 HEX；读取发送时保存的快照，不重读可能已变化的 BIN。', { modelId, eventId: string('event_query 返回的 eventId。', true) }, 'event.describe'),
+    tool('event_describe', '按当前型号读取单个事件记录的完整历史详情和实际发令 HEX；读取发送时保存的快照，不重读可能已变化的 BIN。', { modelId, eventId: string('event_query 返回的 eventId。', true) }, 'event.describe'),
   ];
 }

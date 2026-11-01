@@ -151,7 +151,7 @@ test('Native JSON-RPC creates, previews, generates, reads and decodes a zlq prot
   }
 });
 
-test('Native zlq memory dump applies headerParameters to multiple ordered physical BINs without sending', async t => {
+test('Native zlq memory dump uses saved header initial_value without UI overrides for ordered BINs', async t => {
   const f = await fixture(t);
   try {
     const template = await f.call('tc.protocol.template', { generatorType: 'memory_dump', packetFormat: 'zlq' });
@@ -178,7 +178,6 @@ test('Native zlq memory dump applies headerParameters to multiple ordered physic
       firmwareResourceId,
       firmwareVersion: (firmware as any).version,
       operations,
-      headerParameters,
     });
     assert.equal(generated.status, 'OK');
     assert.equal(generated.sent, false);
@@ -204,7 +203,7 @@ test('Native zlq memory dump applies headerParameters to multiple ordered physic
   }
 });
 
-test('Native zlq memory write applies headerParameters and returns ordered decodable BIN artifacts without sending', async t => {
+test('Native zlq memory write uses saved header initial_value without UI overrides for decodable BINs', async t => {
   const f = await fixture(t);
   try {
     const template = await f.call('tc.protocol.template', { generatorType: 'memory_write', packetFormat: 'zlq' });
@@ -231,7 +230,6 @@ test('Native zlq memory write applies headerParameters and returns ordered decod
       firmwareResourceId,
       firmwareVersion: (firmware as any).version,
       operations,
-      headerParameters,
     });
     assert.equal(generated.status, 'OK');
     assert.equal(generated.sent, false);

@@ -174,7 +174,6 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     </div>
     <div className="vtc-explorer-mode" hidden={state.mode !== 'protocol'}>
       <input aria-label="遥控指令搜索" placeholder="搜索指令名称或编号" value={state.commandQuery} onChange={event => controller.patch({ commandQuery: event.target.value })}/>
-      <div className="vtc-explorer-column-headings" aria-hidden="true"><span>名称</span><span>编号</span></div>
       <div className="vtc-command-tree" ref={protocolList} onContextMenu={event => openMenu(event, 'protocol-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:protocol', event.currentTarget.scrollTop)}>
         {[...categoryPaths.filter(path => !path.includes('/'))].map(renderCategory)}
         {!state.commands.length && <p className="vtc-empty-note">{state.protocol ? '当前协议库没有指令。' : '没有可显示的已登记协议。'}</p>}

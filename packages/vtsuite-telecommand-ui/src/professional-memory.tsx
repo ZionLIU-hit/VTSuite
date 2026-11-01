@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { TelecommandController, type TcState } from './controller.js';
 import { ResourceButton } from './shared-controls.js';
 import type { TcResult } from './remote.js';
-import { artifactIdForSend, cellClipboardValue, generationValuesWithExplicitPacketInitials, nativePreviewSendability, toMemoryOperations, type MemoryOperationDraft } from './workspace-actions.js';
+import { artifactIdForSend, cellClipboardValue, nativePreviewSendability, toMemoryOperations, type MemoryOperationDraft } from './workspace-actions.js';
 
 type SymbolRecord = Record<string, any>;
 type Operation = MemoryOperationDraft;
@@ -45,10 +45,6 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
   const mode = operation === 'write' ? 'write' : 'dump';
   const memoryDefinition = state.protocolDraft?.commands.find(command => command.command_id === state.commandId) ?? state.definition;
   const memoryPacketFormat = String(memoryDefinition?.packet_format ?? memoryDefinition?.format?.packet_format ?? 'tw2').toLowerCase();
-  const headerRoles = new Set(['service_type', 'service_subtype', 'destination_address']);
-  const zlqHeaderFields: Record<string, any>[] = memoryPacketFormat === 'zlq' ? (memoryDefinition?.parameters ?? []).filter((field: Record<string, any>) => headerRoles.has(String(field.packet_role ?? '')) && String(field.input_mode ?? field.inputMode ?? 'parameter') !== 'fixed') : [];
-  const memoryHeaderValues = generationValuesWithExplicitPacketInitials(zlqHeaderFields, state.values);
-  const headerLabel = (role: string) => role === 'service_type' ? '业务类型' : role === 'service_subtype' ? '业务子类型' : role === 'destination_address' ? '目的地址' : role;
   const activeDraftKey = draftKey(state.modelId, state.commandId, mode);
   const [draft, setDraft] = useState<MemoryDraft>(() => draftFor(controller, state.modelId, state.commandId, mode));
   const nativeMemoryPreviewBlocked = (draft.result?.previews ?? []).some((preview: any) => nativePreviewSendability(memoryPacketFormat, preview).blocked);
@@ -129,19 +125,13 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     if (!draft.operations.length) { controller.patch({ error: '请先搜索并添加变量。' }); return; }
     if (mode === 'write' && draft.operations.some(row => !row.value.trim())) { controller.patch({ error: '请为每个修改变量填写数值；数组值可用逗号或换行分隔。' }); return; }
     let result: TcResult | undefined;
-    const headerParameters = Object.fromEntries(zlqHeaderFields.flatMap((field: Record<string, any>) => {
-      const name = String(field.name ?? '');
-      return name && Object.prototype.hasOwnProperty.call(state.values, name) ? [[name, state.values[name]]] : [];
-    }));
     await controller.work(generate ? '生成内存指令' : '预览内存指令', async id => {
-      await controller.flushValues(id);
       result = await controller.api(`tc.memory.${mode}.${generate ? 'generate' : 'preview'}`, {
         protocolResourceId: state.protocol?.resourceId,
         commandId: state.commandId,
         firmwareResourceId: state.firmwareId,
         firmwareVersion: draft.firmwareVersion,
         operations: toMemoryOperations(mode, draft.operations),
-        ...(Object.keys(headerParameters).length ? { headerParameters } : {}),
         offset,
         limit: 20,
       }, id);
@@ -199,7 +189,6 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
   return <section className="vtc-memory-workspace" aria-label={mode === 'write' ? '内存修改工作区' : '内存下卸工作区'}><div className="vtc-memory-content">
     <header className="vtc-memory-heading"><div><h2>{mode === 'write' ? '内存修改' : '内存下卸'}</h2></div></header>
     <div className="vtc-memory-firmware"><div className="vtc-memory-firmware-info"><span>当前固件：<strong>{firmwareName ?? '尚未选择'}</strong></span>{state.firmwareId && <><span className="vtc-memory-firmware-meta">{firmwareArchitecture} · {firmwareEndianness} · {firmwareParseLabel[firmwareParseState] ?? firmwareParseState} · {firmwareSymbolCount} 符号</span>{firmwareSha256 && <button className="vtc-memory-firmware-sha" title={`复制完整 SHA-256：${firmwareSha256}`} disabled={!!state.busy} onClick={() => void controller.copy(firmwareSha256)}>SHA-256 {firmwareSha256.slice(0, 12)}…</button>}</>}</div><div className="vtc-memory-firmware-actions"><button disabled={!state.firmwareId || !!state.busy} onClick={() => void controller.selectFirmware(state.firmwareId, true, null, state.modelId)}>重新解析</button><ResourceButton controller={controller} resourceType="firmware" action="open">选择固件…</ResourceButton></div></div>
-    {zlqHeaderFields.length > 0 && <section className="vtc-memory-zlq-fields" aria-label="zlq CCSDS/PUS 指令参数"><header><strong>zlq 包参数</strong></header><div>{zlqHeaderFields.map((field: Record<string, any>) => { const name = String(field.name ?? ''), options = Array.isArray(field.input_options) ? field.input_options : [], current = memoryHeaderValues[name] ?? ''; return <label key={field.packet_role}><span>{headerLabel(String(field.packet_role))}</span>{options.length ? <select aria-label={headerLabel(String(field.packet_role))} value={current === '' ? '' : JSON.stringify(current)} disabled={!!state.busy} onBlur={() => void controller.flushValues()} onChange={event => { if (!event.target.value) controller.setValue(name, ''); else { try { controller.setValue(name, JSON.parse(event.target.value)); } catch { controller.setValue(name, event.target.value); } } }}><option value="">请选择…</option>{options.map((option: Record<string, any>, index: number) => <option key={index} value={JSON.stringify(option.value)}>{String(option.label ?? option.value)}</option>)}</select> : <input aria-label={headerLabel(String(field.packet_role))} value={typeof current === 'string' ? current : current === '' ? '' : String(current)} inputMode="numeric" placeholder={`0 – ${Math.pow(2, Number(field.packet_bit_width ?? 8)) - 1}`} disabled={!!state.busy} onBlur={() => void controller.flushValues()} onChange={event => controller.setValue(name, event.target.value)}/>}</label>; })}</div></section>}
     <div className="vtc-memory-panes" style={{ '--tc-memory-split': `${draft.splitRatio}%` } as React.CSSProperties}>
       <section className="vtc-memory-symbols"><header><h3>变量／符号</h3><div className="vtc-memory-search"><input aria-label="内存变量搜索" placeholder="变量名或限定名称" value={draft.query} onChange={event => update({ query: event.target.value })} onKeyDown={event => { if (event.key === 'Enter') void search(); }}/><button disabled={!state.firmwareId || !!state.busy} onClick={() => void search()}>搜索</button></div></header>
         <div className="vtc-memory-symbol-scroll" tabIndex={0} onCopyCapture={copySelectedCell} aria-label="固件符号表；单击单元格后按 Ctrl+C 复制该单元格"><table><thead><tr><th>变量</th><th>地址</th><th>数据类型</th><th>长度（字节）</th><th>权限</th><th>状态</th></tr></thead><tbody>{draft.symbols.map(symbol => {
