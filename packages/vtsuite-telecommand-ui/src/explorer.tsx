@@ -182,7 +182,6 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     </div>
     <div className="vtc-explorer-mode" hidden={state.mode !== 'bin'}>
       <input aria-label="BIN 文件搜索" placeholder="搜索已打开 BIN" value={state.binQuery} onChange={event => controller.patch({ binQuery: event.target.value })}/>
-      <div className="vtc-explorer-column-headings" aria-hidden="true"><span>名称</span><span>大小</span></div>
       <div className="vtc-bin-workset" ref={binList} onContextMenu={event => openMenu(event, 'bin-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:bin', event.currentTarget.scrollTop)}>
         {binTree.map(node => renderBinNode(node))}
         {!state.bins.length && <p className="vtc-empty-note">没有已打开的 BIN 文件。</p>}
