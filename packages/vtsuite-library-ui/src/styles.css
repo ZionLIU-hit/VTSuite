@@ -979,3 +979,5 @@
 @media(max-width:620px){.vt-modal-backdrop:has(.vt-communication-dialog){padding:8px}.vt-communication-dialog .vt-communication-body{padding:12px;max-height:72vh}.vt-comm-footer{padding:10px 12px}}
 
 .vt-resources>.vt-section-title{justify-content:flex-start;gap:12px}.vt-import-source-path{display:block;overflow-wrap:anywhere;font-size:var(--vtsuite-font-detail,13px);margin-bottom:16px}
+
+.vt-import-dialog{width:min(900px,calc(100vw - 48px))}.vt-import-dialog .vt-plan-scroll{overflow:auto;max-height:320px}.vt-import-dialog .vt-form-table{width:100%;min-width:640px;border-collapse:collapse;font-size:var(--vtsuite-font-ui,14px)}.vt-import-dialog .vt-form-table th,.vt-import-dialog .vt-form-table td{padding:8px;text-align:left;border-bottom:1px solid var(--vt-border);overflow-wrap:anywhere}.vt-import-dialog .vt-form-table th{background:var(--vt-layer2);font-weight:600}.vt-import-dialog .vt-form-table th:nth-child(2){min-width:230px}
