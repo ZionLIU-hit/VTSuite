@@ -136,7 +136,7 @@ function mountUi(root: Context) {
     const response = await remote.vtsuiteLibrary.request(operation, args);
     if (!response.ok) throw new Error(response.error?.message ?? 'Host 连接失败，请刷新或重启开发 Profile。');
     const result = response.value!;
-    if (!['OK', 'PARTIAL_RESULT', 'OPEN_REQUEST_ACCEPTED'].includes(result.status)) throw new Error(`${result.status}：${result.message ?? '操作未完成'}`);
+    if (!['OK', 'PARTIAL_RESULT', 'OPEN_REQUEST_ACCEPTED', 'IMPORT_REVIEW_REQUIRED'].includes(result.status)) throw new Error(`${result.status}：${result.message ?? '操作未完成'}`);
     return result;
   };
   const controller = new LibraryController(call);
