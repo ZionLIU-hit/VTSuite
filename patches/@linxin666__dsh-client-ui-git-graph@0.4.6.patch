@@ -116,10 +116,10 @@ index e40d23a2bcfe3f392258e9b8e934dd9cbc8587dd..006624ae379f491cc4be7ed83511d019
  							onSwitched: refetch,
  							onCreate: () => {
 diff --git a/lib/index.js b/lib/index.js
-index 2127d900373b29feb813c2372941bc63aa507d9b..cd17cabdf28c04fcab1186d7ff3b29c3b3d7602b 100644
+index 2127d900373b29feb813c2372941bc63aa507d9b..b8e3f4a858d1526bd4209d5620e8663467803298 100644
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -461,7 +461,6 @@ function parseStatusV2(stdout) {
+@@ -461,13 +461,11 @@ function parseStatusV2(stdout) {
  	let untrackedFiles = 0;
  	let conflicts = 0;
  	let head = null;
@@ -127,7 +127,14 @@ index 2127d900373b29feb813c2372941bc63aa507d9b..cd17cabdf28c04fcab1186d7ff3b29c3
  	for (const line of stdout.split("\n")) {
  		if (line === "") continue;
  		if (line.startsWith("#")) {
-@@ -482,7 +481,7 @@ function parseStatusV2(stdout) {
+ 			const header = /^# branch\.(oid|head) (.*)$/.exec(line);
+-			if (header !== null) if (header[1] === "oid") oid = header[2].trim();
+-			else head = header[2].trim();
++			if (header !== null && header[1] === "head") head = header[2].trim();
+ 			continue;
+ 		}
+ 		const type = line[0];
+@@ -482,7 +480,7 @@ function parseStatusV2(stdout) {
  		untrackedFiles,
  		conflicts
  	};
