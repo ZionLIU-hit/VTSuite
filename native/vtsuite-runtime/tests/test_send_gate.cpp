@@ -18,7 +18,7 @@ private slots:
     EventStore events(temp.path());
     TcService tc(temp.path(), events, secret, false, [&](const QByteArray& bytes, const QString& host, quint16, QString* error) { ++writes; attempted = bytes; attemptedHost = host; *error = "controlled native transport failure"; return qint64(-1); });
     const auto rid = ResourceScope::id("source", "");
-    QJsonObject scope{{"modelId", "model"}, {"sources", QJsonArray{QJsonObject{{"id", "source"}, {"modelId", "model"}, {"type", "file"}, {"absolutePath", file}}}}};
+    QJsonObject scope{{"modelId", "model"}, {"sources", QJsonArray{QJsonObject{{"id", "source"}, {"modelId", "model"}, {"resourceKind", "command_library"}, {"type", "file"}, {"absolutePath", file}}}}};
     QJsonObject input{{"modelId", "model"}, {"scope", scope}, {"resourceId", rid}, {"requestId", "failure-1"}, {"metadata", QJsonObject{{"targetType", "standard"}, {"payloadSemantics", "command_payload"}}}};
     tc.call("tc.bin.metadata.update", input); const auto prepared = tc.call("tc.send.prepare", input).value("request").toObject(); QCOMPARE(writes, 0);
     const auto binding = prepared.value("bindingMessage").toString(); input["bindingMessage"] = binding; input["decision"] = "approve"; input["operatorProof"] = QString::fromLatin1(QMessageAuthenticationCode::hash(binding.toUtf8(), secret.toUtf8(), QCryptographicHash::Sha256).toHex());

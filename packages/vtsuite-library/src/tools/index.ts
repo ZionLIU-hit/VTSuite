@@ -6,6 +6,7 @@ import { ResourceResolver, ResourceSearchService, sourceRoot } from '../search/r
 import { ResourceReaderService } from '../readers/reader.js';
 import { NativeFileService, type NativeAdapter } from '../native/native.js';
 import { errorResult, text, checkSignal, fail } from '../types.js';
+import { RESOURCE_KINDS, sourceResourceKind } from '../resource-kinds.js';
 
 const string = (description: string, required = false) => ({ type: 'string' as const, description, ...(required ? { required: true as const } : {}) });
 const modelId = string('vtsuite_model_list/create 返回的稳定型号 ID。', true);
@@ -14,6 +15,7 @@ const resourceId = string('搜索工具返回的完整 resourceId。不可用路
 const metadata = {
   displayName: string('可选显示名称；空字符串清除。'),
   category: string('可选资料分类；空字符串清除。'),
+  resourceKind: { type: 'string' as const, enum: [...RESOURCE_KINDS], description: '资料用途：tc_protocol遥控协议、tm_protocol遥测协议、command_library指令库BIN、unspecified未分类。旧记录不根据扩展名自动分类。' },
   tags: { type: 'array' as const, items: { type: 'string' as const }, description: '最多 32 个标签；空数组清除。' },
 };
 export interface LibraryOptions { catalogPath?: string; maxEntries?: number; maxDepth?: number; timeoutMs?: number }
@@ -63,7 +65,7 @@ export function createTools(services: ReturnType<typeof createServices>): ToolDe
       const m = await catalog.updateModel(args, signal); return { status: 'OK', ...m, modelId: m.id };
     }),
     tool('source_register', '登记 Host 上现有文件或目录的引用；不复制、改名或修改原文件。', { modelId, path: string('Windows Host 上的完整绝对文件或目录路径。', true), ...metadata }, async (args, signal) => {
-      const s = await catalog.register(args, signal); return { ...s, sourceId: s.id, path: s.absolutePath, exists: true, status: 'OK' };
+      const s = await catalog.register(args, signal); return { ...s, resourceKind: sourceResourceKind(s), sourceId: s.id, path: s.absolutePath, exists: true, status: 'OK' };
     }),
     tool('source_list', '列出已登记来源、路径、所属型号和当前可访问状态；不可访问时保留登记。', { modelId: string('可选型号 ID。') }, async (args, signal) => {
       const mid = text(args.modelId, 'modelId'), data = await catalog.load(signal);
@@ -71,8 +73,8 @@ export function createTools(services: ReturnType<typeof createServices>): ToolDe
       const sources = [];
       for (const s of data.sources.filter(s => !mid || s.modelId === mid)) {
         checkSignal(signal);
-        try { await sourceRoot(s, signal); sources.push({ ...s, sourceId: s.id, path: s.absolutePath, exists: true, status: 'OK' }); }
-        catch (error) { checkSignal(signal); const result = errorResult(error); sources.push({ ...s, sourceId: s.id, path: s.absolutePath, exists: false, ...result }); }
+        try { await sourceRoot(s, signal); sources.push({ ...s, resourceKind: sourceResourceKind(s), sourceId: s.id, path: s.absolutePath, exists: true, status: 'OK' }); }
+        catch (error) { checkSignal(signal); const result = errorResult(error); sources.push({ ...s, resourceKind: sourceResourceKind(s), sourceId: s.id, path: s.absolutePath, exists: false, ...result }); }
       }
       return { status: 'OK', sources };
     }),

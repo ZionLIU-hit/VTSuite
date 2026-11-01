@@ -1,3 +1,4 @@
+import type { ResourceKind } from './resource-kinds.js';
 export interface Model {
   id: string; code: string; name: string; description: string; createdAt: string; updatedAt: string;
   agentSessionId?: string;
@@ -7,7 +8,7 @@ export interface Model {
 }
 export interface Source {
   id: string; modelId: string; type: 'file' | 'directory'; absolutePath: string;
-  displayName: string; category: string; tags: string[]; createdAt: string; updatedAt: string;
+  displayName: string; category: string; tags: string[]; resourceKind?: ResourceKind; createdAt: string; updatedAt: string;
 }
 export interface Catalog { schemaVersion: 1; models: Model[]; sources: Source[]; revokedSessionIds?: string[]; revokedWorkspaceIds?: string[] }
 export interface Resource {

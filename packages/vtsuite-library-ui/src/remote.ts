@@ -1,3 +1,4 @@
+import type { ResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol';
 import { z } from 'zod';
 export function uiResourceId(sourceId: string, relativePath = '') {
@@ -21,6 +22,6 @@ export const libraryRemote: TypertRemoteContribution = {
   }],
 };
 export interface UiModel { id: string; modelId: string; code: string; name: string; description: string; sourceCount: number; agentSessionId?: string; rootPath?: string; workspaceId?: string; hasFiles?: boolean; contentUnknown?: boolean }
-export interface UiSource { id: string; sourceId: string; modelId: string; absolutePath: string; type: 'file' | 'directory'; displayName: string; category: string; tags: string[]; exists: boolean; status: string }
+export interface UiSource { id: string; sourceId: string; modelId: string; absolutePath: string; type: 'file' | 'directory'; displayName: string; category: string; tags: string[]; resourceKind?: ResourceKind; exists: boolean; status: string }
 export interface UiResource { resourceId: string; filename: string; absolutePath: string; modifiedAt: string; size: number; extension: string }
 export interface UiResult { status: string; message?: string; models?: UiModel[]; sources?: UiSource[]; results?: UiResource[]; text?: string; partial?: boolean; reasons?: string[]; modelId?: string; path?: string | null; sessionId?: string; sessions?: { sessionId: string; legacy: boolean }[]; gitStatus?: string; nextOffset?: number | null; [key: string]: unknown }

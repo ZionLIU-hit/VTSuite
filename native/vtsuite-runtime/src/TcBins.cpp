@@ -14,16 +14,16 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   auto state = getState(m.id, "bin-workset"); auto items = state.value("items").toArray();
   const auto rid = p.value("resourceId").toString();
   if (method == "tc.bin.list") {
-    const auto all = scope.enumerate({"bin"}, p.value("sourceId").toString(), qint64(p.value("deadlineUtcMs").toDouble())); const auto query = p.value("query").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。"); QJsonArray result; int total = 0;
+    const auto all = scope.enumerate({"bin"}, p.value("sourceId").toString(), qint64(p.value("deadlineUtcMs").toDouble()), {}, "command_library"); const auto query = p.value("query").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。"); QJsonArray result; int total = 0;
     for (const auto& value : all) { auto row = value.toObject(); if (!query.isEmpty() && !row.value("name").toString().contains(query, Qt::CaseInsensitive)) continue; if (items.contains(row.value("resourceId"))) row["state"] = "OPENED"; if (total++ >= offset && result.size() < limit) result.append(row); }
     return {{"status", "OK"}, {"items", result}, {"total", total}, {"payloadsRead", 0}, {"nextOffset", offset + limit < total ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}};
   }
   if (method == "tc.bin.import") {
-    const auto file = scope.resolve(rid, true); const bool directory = QFileInfo(file).isDir();
+    const auto file = scope.resolveKind(rid, "command_library", true); const bool directory = QFileInfo(file).isDir();
     vtc::CommandSetService service; service.configure(&m.catalog, m.catalogPath, m.catalog.binaryContext().binRoot(), m.directory);
     vtc::CommandSetImportResult prepared; QString sourceVersion; bool container = false;
     if (directory) {
-      const auto [sid, relative] = ResourceScope::decode(rid); const auto files = scope.enumerate({"bin"}, sid, qint64(p.value("deadlineUtcMs").toDouble()), relative);
+      const auto [sid, relative] = ResourceScope::decode(rid); const auto files = scope.enumerate({"bin"}, sid, qint64(p.value("deadlineUtcMs").toDouble()), relative, "command_library");
       require(!files.isEmpty() && files.size() <= 500, "IMPORT_SIZE_LIMIT", "文件夹复制导入需要 1–500 个 BIN；更大目录请分批选择子目录。");
       qint64 total = 0; for (const auto& value : files) total += qint64(value.toObject().value("size").toDouble());
       require(total <= 64LL * 1024 * 1024, "IMPORT_SIZE_LIMIT", "一次复制导入的 BIN 总量不能超过 64 MiB；按需打开目录不受此复制限制。");
@@ -51,14 +51,14 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     event(scope, "tc.bin.imported", "OK", "已按确认计划导入独立物理 BIN，原文件保留。", {{"resourceRef", rid}, {"count", prepared.entries.size()}}); return {{"status", "OK"}, {"result", result}, {"entries", entries}, {"files", files}, {"destinationRoot", m.catalog.binaryContext().binRoot()}};
   }
   if (method == "tc.bin.workset.openFile") {
-    const auto file = scope.resolve(rid); require(QFileInfo(file).suffix().compare("bin", Qt::CaseInsensitive) == 0, "BIN_EXTENSION_REQUIRED", "需要 BIN 文件。");
+    const auto file = scope.resolveKind(rid, "command_library"); require(QFileInfo(file).suffix().compare("bin", Qt::CaseInsensitive) == 0, "BIN_EXTENSION_REQUIRED", "需要 BIN 文件。");
     if (!items.contains(rid)) items.append(rid); state["items"] = items; putState(m.id, "bin-workset", state);
     event(scope, "tc.bin.opened", "OPENED", "BIN 已加入工作集，尚未读取报文字节。", {{"resourceRef", rid}});
     return {{"status", "OK"}, {"resourceId", rid}, {"state", "OPENED"}, {"file", fileMetadata(file)}};
   }
   if (method == "tc.bin.workset.openDirectory") {
-    const auto directory = scope.resolve(rid, true); require(QFileInfo(directory).isDir(), "DIRECTORY_REQUIRED", "需要目录来源。"); const auto [sid, relative] = ResourceScope::decode(rid);
-    const auto files = scope.enumerate({"bin"}, sid, qint64(p.value("deadlineUtcMs").toDouble()), relative); int count = 0;
+    const auto directory = scope.resolveKind(rid, "command_library", true); require(QFileInfo(directory).isDir(), "DIRECTORY_REQUIRED", "需要目录来源。"); const auto [sid, relative] = ResourceScope::decode(rid);
+    const auto files = scope.enumerate({"bin"}, sid, qint64(p.value("deadlineUtcMs").toDouble()), relative, "command_library"); int count = 0;
     for (const auto& file : files) { const auto id = file.toObject().value("resourceId"); if (!items.contains(id)) items.append(id); ++count; }
     state["items"] = items; putState(m.id, "bin-workset", state); event(scope, "tc.bin.directoryOpened", "OPENED", "目录已建立轻量 BIN 工作集。", {{"count", count}, {"resourceRef", rid}});
     return {{"status", "OK"}, {"openedCount", count}, {"payloadsRead", 0}};

@@ -30,7 +30,7 @@ test('model-root interface settings flow through Host and Native Runtime to a re
   const modelRoot = path.join(root, 'model'); await mkdir(modelRoot, { recursive: true });
   const model = await library.catalog.create({ name: '接口传输验收型号' }, signalValue);
   await library.catalog.change(signalValue, data => { data.models.find(item => item.id === model.id)!.rootPath = modelRoot; });
-  const protocol = await library.catalog.register({ modelId: model.id, path: f.protocolPath, category: '协议与配置' }, signalValue);
+  const protocol = await library.catalog.register({ modelId: model.id, path: f.protocolPath, resourceKind: 'tc_protocol', category: '协议与配置' }, signalValue);
   const service = new TelecommandService(f.manager, library, new EventsService(f.manager, library));
   await service.initialize();
   const call = (method: string, args: Record<string, unknown> = {}) => service.forModel(method, { modelId: model.id, ...args }, signalValue);
@@ -70,7 +70,7 @@ test('model-root interface settings flow through Host and Native Runtime to a re
   assert.deepEqual(packets[1], expectedStandardWrapper(Buffer.from('ABK9999', 'ascii'), asciiPayload));
 
   const binaryPath = path.join(modelRoot, 'complete-wire.bin'); const wire = Buffer.from([0xEB, 0x65, 1, 2, 3]); await writeFile(binaryPath, wire);
-  const binary = await library.catalog.register({ modelId: model.id, path: binaryPath, category: '协议与配置' }, signalValue);
+  const binary = await library.catalog.register({ modelId: model.id, path: binaryPath, resourceKind: 'command_library', category: '协议与配置' }, signalValue);
   const binId = resourceId(binary.id, '');
   await call('tc.bin.metadata.update', { resourceId: binId, metadata: { targetType: 'standard', payloadSemantics: 'full_datagram' } });
   const rawPrepared = await call('tc.send.prepare', { requestId: randomUUID(), resourceId: binId });

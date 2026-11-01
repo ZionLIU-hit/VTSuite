@@ -6,7 +6,7 @@ import { commandChanges } from './protocol-draft.js';
 export function ExportCopyModal({ controller, library, pickDirectory }: ModalProps) {
   const state = useTc(controller), modal = state.modal!;
   const protocol = modal.exportType === 'protocol';
-  const directories = library.getSnapshot().sources.filter(source => source.modelId === state.modelId && source.type === 'directory' && source.exists);
+  const directories = library.getSnapshot().sources.filter(source => source.modelId === state.modelId && source.type === 'directory' && source.exists && (!protocol || !source.resourceKind || source.resourceKind === 'unspecified' || source.resourceKind === 'tc_protocol'));
   const directory = modal.directory || directories.find(source => source.category === '协议与配置')?.absolutePath || directories[0]?.absolutePath || '';
   const submit = () => void controller.work(protocol ? '导出协议库' : '导出 BIN 副本', async modelId => {
     const destination = await controller.request('resolve_path', { path: directory }, modelId);
@@ -18,6 +18,7 @@ export function ExportCopyModal({ controller, library, pickDirectory }: ModalPro
     const args = { ...(protocol ? { protocolResourceId: state.protocol?.resourceId, ...(modal.commandIds ? { commandIds: modal.commandIds } : {}) } : { resourceId: state.binId }), sourceId: destination.sourceId, relativePath, format: /\.xml$/i.test(filename) ? 'xml' : /\.docx$/i.test(filename) ? 'docx' : 'json' };
     const draft = protocol ? controller.snapshotForExport() : undefined;
     const result = draft?.dirty ? await controller.apiWithCommandChanges('tc.protocol.export', { ...args, expectedVersion: draft.baseVersion, categories: draft.categories }, commandChanges(draft), modelId) : await controller.api(protocol ? 'tc.protocol.export' : 'tc.bin.export', args, modelId);
+    if (protocol) await library.refresh();
     controller.patch({ modal: null, notice: `已导出：${result.file?.path ?? result.resourceId}` }, modelId);
   });
   return <Frame title={protocol ? modal.commandIds ? `导出所选指令（${modal.commandIds.length}）` : '导出协议库副本' : '导出 BIN 副本'} controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-primary" disabled={!directory || !modal.filename || !!state.busy} onClick={submit}>导出副本</button></>}>

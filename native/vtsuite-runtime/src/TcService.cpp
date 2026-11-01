@@ -89,7 +89,7 @@ TcModel& TcService::model(const ResourceScope& scope) {
 }
 ProtocolDocument& TcService::document(TcModel& model, const ResourceScope& scope, const QString& resourceId, bool reload) {
   require(!resourceId.isEmpty(), "PROTOCOL_REQUIRED", "请指定协议 resourceId，不能依赖界面选中项。");
-  const auto path = scope.resolve(resourceId); const auto version = fileVersion(path);
+  const auto path = scope.resolveKind(resourceId, "tc_protocol"); const auto version = fileVersion(path);
   auto it = model.documents.find(resourceId);
   if (it != model.documents.end() && !reload) {
     require(it->second.path.compare(path, Qt::CaseInsensitive) == 0 && it->second.version == version, "PROTOCOL_CHANGED", "协议来源路径或内容已改变，请重新打开；旧预览和授权已失效。"); return it->second;
@@ -132,8 +132,16 @@ QJsonObject TcService::call(const QString& method, const QJsonObject& p) {
 QJsonObject TcService::protocol(const QString& method, const QJsonObject& request, const ResourceScope& scope, TcModel& m) {
   auto p = request;
   const auto rid = p.value("protocolResourceId").toString(p.value("resourceId").toString());
+  auto destination = [&]() {
+    const auto sid = p.value("sourceId").toString(), relative = p.value("relativePath").toString();
+    const auto kind = scope.source(sid).value("resourceKind").toString("unspecified");
+    require(kind == "tc_protocol" || kind == "unspecified", "RESOURCE_KIND_MISMATCH", "不能把遥控协议写入已登记为遥测协议或指令库的来源。");
+    const auto target = scope.destination(sid, relative);
+    if (QFileInfo::exists(target)) scope.resolveKind(ResourceScope::id(sid, relative), "tc_protocol");
+    return target;
+  };
   if (method == "tc.protocol.destination") {
-    const auto source = p.value("sourceId").toString(), relative = p.value("relativePath").toString(); const auto target = scope.destination(source, relative);
+    const auto source = p.value("sourceId").toString(), relative = p.value("relativePath").toString(); const auto target = destination();
     if (!QFileInfo::exists(target)) return {{"status", "OK"}, {"exists", false}};
     const auto actual = scope.resolve(ResourceScope::id(source, relative));
     return {{"status", "OK"}, {"exists", true}, {"version", fileVersion(actual)}, {"file", fileMetadata(actual)}};
@@ -152,16 +160,17 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
     return {{"status", "OK"}, {"definition", vtc::CommandCatalog::toJson(definition)}};
   }
   if (method == "tc.protocol.list") {
-    const auto all = scope.enumerate({"xml", "json"}, p.value("sourceId").toString(), qint64(p.value("deadlineUtcMs").toDouble())); QJsonArray items; const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "协议列表分页参数无效。");
+    const auto all = scope.enumerate({"xml", "json"}, p.value("sourceId").toString(), qint64(p.value("deadlineUtcMs").toDouble()), {}, "tc_protocol"); QJsonArray items; const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "协议列表分页参数无效。");
     for (int i = offset; i < all.size() && items.size() < limit; ++i) { auto row = all[i].toObject(); if (m.documents.contains(row.value("resourceId").toString())) row["state"] = "PARSED"; items.append(row); }
-    return {{"status", "OK"}, {"protocols", items}, {"total", all.size()}, {"nextOffset", offset + limit < all.size() ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"directorySources", scope.sources}};
+    return {{"status", "OK"}, {"protocols", items}, {"total", all.size()}, {"payloadsRead", 0}, {"nextOffset", offset + limit < all.size() ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"directorySources", scope.sources}};
   }
   if (method == "tc.protocol.close") { m.documents.erase(rid); return {{"status", "OK"}}; }
   if (method == "tc.protocol.create") {
-    const auto target = scope.destination(p.value("sourceId").toString(), p.value("relativePath").toString());
+    const auto definition = definitionInput(p);
+    const auto target = destination();
     require(!QFileInfo::exists(target), "RESOURCE_EXISTS", "目标文件已存在，不会覆盖。");
     vtc::ProtocolService parser(&m.catalog); QList<vtc::CommandDefinition> commands; QString error, code;
-    require(parser.parse(definitionInput(p), &commands, nullptr, &error), "PROTOCOL_INVALID", error); require(parser.validate(commands, true, &code, &error), code, error);
+    require(parser.parse(definition, &commands, nullptr, &error), "PROTOCOL_INVALID", error); require(parser.validate(commands, true, &code, &error), code, error);
     const auto format = QFileInfo(target).suffix().toLower(); require(format == "json", "INVALID_FORMAT", "新建协议库使用 JSON 文件。");
     atomicProtocolWrite(target, libraryBytes(commands, format, {}, libraryCategories(p.value("categories"), commands), m.catalog));
     return {{"status", "OK"}, {"resourceId", ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString())}, {"version", fileVersion(target)}};
@@ -214,7 +223,7 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
   }
   if (method == "tc.protocol.saveAs") {
     require(p.value("expectedVersion").toString() == doc.version, "VERSION_CONFLICT", "协议版本已改变，不能另存旧内容。");
-    const auto target = scope.destination(p.value("sourceId").toString(), p.value("relativePath").toString());
+    const auto target = destination();
     const auto format = QFileInfo(target).suffix().toLower(); require(format == "json", "INVALID_FORMAT", "另存为协议库使用 JSON 文件；其他格式请导出。");
     const bool exists = QFileInfo::exists(target); const auto targetVersion = exists ? fileVersion(scope.resolve(ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString()))) : QString{};
     require(!exists || p.value("overwrite").toBool(), "RESOURCE_EXISTS", "目标文件已存在，需要明确覆盖确认。");
@@ -270,7 +279,7 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
     event(scope, "tc.protocol.saved", "OK", "协议修改已保存。", {{"resourceRef", rid}, {"version", doc.version}});
   }
   if (method == "tc.protocol.export") {
-    const auto target = scope.destination(p.value("sourceId").toString(), p.value("relativePath").toString()); require(!QFileInfo::exists(target), "RESOURCE_EXISTS", "导出目标已存在，不会覆盖。");
+    const auto target = destination(); require(!QFileInfo::exists(target), "RESOURCE_EXISTS", "导出目标已存在，不会覆盖。");
     auto candidateDefinitions = applyCommandChanges(doc.commands, p.value("commandChanges").toArray());
     QList<vtc::CommandDefinition> changed;
     auto categories = doc.categories;

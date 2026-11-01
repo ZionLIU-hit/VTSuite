@@ -1,3 +1,4 @@
+import { sourceResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import type { Context } from '@deepseek-ai/cordis';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
@@ -49,7 +50,7 @@ export class LibraryUiHost extends TypertRemoteService {
     const protocolResource = async (value: unknown, modelId: string, format: 'source' | 'target') => {
       if (typeof value !== 'string') throw Object.assign(new Error('请选择当前型号已登记的协议文件。'), { status: 'INVALID_ARGUMENT' });
       const [sourceId, relative] = decodeResourceId(value), data = await catalog.load(signal), source = data.sources.find(row => row.id === sourceId && row.modelId === modelId);
-      if (!source || source.category !== '协议与配置') throw Object.assign(new Error('协议来源不属于当前型号的“协议与配置”登记。'), { status: 'MODEL_SCOPE_DENIED' });
+      if (!source || sourceResourceKind(source) !== 'tc_protocol') throw Object.assign(new Error('协议来源必须登记为当前型号的遥控协议。'), { status: 'MODEL_SCOPE_DENIED' });
       const resource = await resolver.resolve(value, signal), extension = path.extname(resource.absolutePath).toLowerCase();
       if (format === 'target' && (source.type !== 'file' && !relative || extension !== '.json')) throw Object.assign(new Error('合并目标必须是当前型号已登记的 JSON 协议库文件。'), { status: 'INVALID_PROTOCOL_TARGET' });
       if (format === 'source' && !['.json', '.xml'].includes(extension)) throw Object.assign(new Error('协议来源必须是已登记的 JSON 或 XML 文件。'), { status: 'INVALID_PROTOCOL_SOURCE' });
@@ -236,31 +237,19 @@ export class LibraryUiHost extends TypertRemoteService {
         const service = requireTelecommand(), modelId = typeof args.modelId === 'string' ? args.modelId : '';
         if (!modelId || !(await catalog.load(signal)).models.some(row => row.id === modelId)) return { status: 'MODEL_NOT_FOUND', message: '型号不存在或已取消登记。' };
         if (operation === 'protocol_import_targets') {
-          const data = await catalog.load(signal), sources = data.sources.filter(row => row.modelId === modelId && row.category === '协议与配置');
           const targets: Record<string, unknown>[] = [], sourceFiles: Record<string, unknown>[] = [];
-          for (const source of sources) {
-            signal.throwIfAborted();
-            if (source.type === 'file') {
-              const extension = path.extname(source.absolutePath).toLowerCase(); if (!['.json', '.xml'].includes(extension)) continue;
-              await sourceRoot(source, signal);
-              const item = { resourceId: resourceId(source.id, ''), sourceId: source.id, relativePath: '', name: source.displayName || path.basename(source.absolutePath), path: source.absolutePath };
+          let offset = 0;
+          for (;;) {
+            const page = await service.forModel('tc.protocol.list', { modelId, offset, limit: 500 }, signal);
+            for (const value of (page.protocols as Record<string, unknown>[] | undefined) ?? []) {
+              const id = String(value.resourceId), [sourceId, relativePath] = decodeResourceId(id);
+              const extension = path.extname(String(value.path)).toLowerCase();
+              const item = { ...value, resourceId: id, sourceId, relativePath };
               sourceFiles.push(item); if (extension === '.json') targets.push(item);
-              continue;
             }
-            const root = await sourceRoot(source, signal);
-            let offset = 0;
-            for (;;) {
-              const page = await service.forModel('tc.protocol.list', { modelId, sourceId: source.id, offset, limit: 500 }, signal);
-              if (page.status !== 'OK') throw Object.assign(new Error(String(page.message ?? page.status)), { status: page.status });
-              for (const protocol of (page.protocols as Record<string, unknown>[] | undefined) ?? []) {
-                const [, relativePath] = decodeResourceId(String(protocol.resourceId ?? '')), extension = path.extname(relativePath).toLowerCase();
-                if (!['.json', '.xml'].includes(extension)) continue;
-                const item = { ...protocol, sourceId: source.id, path: path.join(root, relativePath) };
-                sourceFiles.push(item); if (extension === '.json') targets.push(item);
-              }
-              const next = page.nextOffset; if (next == null) break;
-              if (!Number.isInteger(next) || Number(next) <= offset) throw Object.assign(new Error('协议资源分页结果无效。'), { status: 'INVALID_PAGE' }); offset = Number(next);
-            }
+            if (page.nextOffset == null) break;
+            if (!Number.isInteger(page.nextOffset) || Number(page.nextOffset) <= offset) throw new Error('协议分页结果无效。');
+            offset = Number(page.nextOffset);
           }
           return { status: 'OK', targets, sourceFiles, modelId };
         }
@@ -300,7 +289,7 @@ export class LibraryUiHost extends TypertRemoteService {
         let sourceId = '', relativePath = '', isDirectory = false;
         try { [sourceId, relativePath] = decodeResourceId(id); } catch { return { status: 'INVALID_RESOURCE_ID', message: '请选择当前型号已登记的 BIN 文件或目录。' }; }
         const data = await catalog.load(signal), source = data.sources.find(row => row.id === sourceId && row.modelId === modelId);
-        if (!source || source.category !== '协议与配置') return { status: 'MODEL_SCOPE_DENIED', message: 'BIN 来源不属于当前型号的“协议与配置”登记。' };
+        if (!source || sourceResourceKind(source) !== 'command_library') return { status: 'MODEL_SCOPE_DENIED', message: 'BIN 来源必须登记为当前型号的指令库。' };
         if (source.type === 'directory') { await sourceRoot(source, signal); isDirectory = true; }
         else {
           if (relativePath) return { status: 'OUTSIDE_REGISTERED_SCOPE', message: '文件来源 resourceId 不应附带相对路径。' };

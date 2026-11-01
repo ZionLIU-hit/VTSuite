@@ -13,9 +13,9 @@ class EventExportTest final : public QObject {
   Q_OBJECT
   static QJsonObject makeScope(const QString& model, const QString& root, const QString& data, const QString& outside) {
     return {{"modelId", model}, {"rootPath", root}, {"sources", QJsonArray{
-      QJsonObject{{"id", "data-source"}, {"modelId", model}, {"type", "directory"}, {"category", "试验数据"}, {"displayName", "数据"}, {"absolutePath", data}},
-      QJsonObject{{"id", "outside-source"}, {"modelId", model}, {"type", "directory"}, {"category", "试验数据"}, {"displayName", "外部数据"}, {"absolutePath", outside}},
-      QJsonObject{{"id", "protocol-source"}, {"modelId", model}, {"type", "directory"}, {"category", "协议与配置"}, {"displayName", "协议"}, {"absolutePath", root}}
+      QJsonObject{{"id", "data-source"}, {"modelId", model}, {"resourceKind", "unspecified"}, {"type", "directory"}, {"category", "试验数据"}, {"displayName", "数据"}, {"absolutePath", data}},
+      QJsonObject{{"id", "outside-source"}, {"modelId", model}, {"resourceKind", "unspecified"}, {"type", "directory"}, {"category", "试验数据"}, {"displayName", "外部数据"}, {"absolutePath", outside}},
+      QJsonObject{{"id", "protocol-source"}, {"modelId", model}, {"resourceKind", "tc_protocol"}, {"type", "directory"}, {"category", "协议与配置"}, {"displayName", "协议"}, {"absolutePath", root}}
     }}};
   }
 private slots:

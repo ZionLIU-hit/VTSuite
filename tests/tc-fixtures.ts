@@ -14,9 +14,9 @@ export async function tcFixture() {
   const manager = new RuntimeManager({ executable: path.resolve(process.env.VTSUITE_TEST_RUNTIME ?? 'packages/vtsuite-all/runtime/vtsuite-runtime.exe'), stateDirectory: path.join(root, 'runtime'), timeoutMs: 10000 });
   await manager.acquire('test-consumer-without-ui', ['tc']);
   const scope = { modelId: 'model-a', rootPath: resources, actor: { kind: 'test' }, sources: [
-    { id: 'source-dir', modelId: 'model-a', absolutePath: resources, type: 'directory', displayName: '协议与BIN', category: 'protocol' },
-    { id: 'source-protocol', modelId: 'model-a', absolutePath: protocolPath, type: 'file', displayName: '协议', category: 'protocol' },
-  ] };
+    { id: 'source-dir', modelId: 'model-a', absolutePath: resources, type: 'directory', displayName: '协议与BIN', category: 'protocol', resourceKind: 'command_library' },
+    { id: 'source-protocol', modelId: 'model-a', absolutePath: protocolPath, type: 'file', displayName: '协议', category: 'protocol', resourceKind: 'tc_protocol' },
+  ] as { id: string; modelId: string; absolutePath: string; type: string; displayName: string; category: string; resourceKind?: string }[] };
   const protocolResourceId = resourceId('source-protocol', '');
   const call = (method: string, args: Record<string, unknown> = {}) => manager.call(method, { ...args, modelId: scope.modelId, scope });
   const operator = (args: Record<string, unknown>) => manager.confirmOperatorAction('tc.send.confirm', { ...args, modelId: scope.modelId, scope });

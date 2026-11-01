@@ -24,7 +24,7 @@ function BinSettings({ controller }: Props) {
 }
 function NewDefinition({ controller, library }: Props) {
   const state = useTc(controller), modal = state.modal!, newFile = modal.kind === 'new-protocol', clone = modal.kind === 'command-clone';
-  const directories = library.getSnapshot().sources.filter(s => s.modelId === state.modelId && s.type === 'directory');
+  const directories = library.getSnapshot().sources.filter(s => s.modelId === state.modelId && s.type === 'directory' && (!s.resourceKind || s.resourceKind === 'unspecified' || s.resourceKind === 'tc_protocol'));
   const sourceId = modal.sourceId ?? directories.find(s => s.category === '协议与配置')?.id ?? directories[0]?.id ?? '';
   useEffect(() => {
     if (newFile || clone || modal.template) return;

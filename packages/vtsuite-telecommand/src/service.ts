@@ -1,4 +1,6 @@
+import path from 'node:path';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
+import { ResourceResolver } from '../../vtsuite-library/src/search/resources.js';
 import { resourceId } from '../../vtsuite-library/src/search/resources.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
@@ -89,16 +91,32 @@ export class TelecommandService {
     });
     const createsSend = ['tc.send.prepare', 'tc.command.send', 'tc.bin.send', 'tc.artifact.send'].includes(method);
     if (createsSend || /^tc\.(command|memory)\..*(preview|generate)/.test(method)) scope = await this.configuredScope(scope, signal, createsSend);
+    const writesProtocol = ['tc.protocol.create', 'tc.protocol.saveAs', 'tc.protocol.export'].includes(method);
+    if (writesProtocol && typeof args.sourceId === 'string' && typeof args.relativePath === 'string') {
+      const directory = scope.sources.find(source => source.id === args.sourceId);
+      if (directory) {
+        const target = path.resolve(directory.absolutePath, args.relativePath);
+        const existing = scope.sources.find(source => source.type === 'file' && source.absolutePath.toLocaleLowerCase() === target.toLocaleLowerCase());
+        if (existing && existing.resourceKind !== 'tc_protocol') throw new RuntimeFailure('RESOURCE_KIND_MISMATCH', '目标已有其他用途登记，请先在型号库确认其用途，不能直接覆盖。');
+      }
+    }
     const input = this.access.nativeArguments(scope, args);
     const timeout = method === 'tc.firmware.select' || method.startsWith('tc.memory.') || method === 'tc.symbol.search' ? 120000 : 30000;
     const result = await this.runtime.call(method, input, signal, timeout);
+    if (writesProtocol && result.status === 'OK' && typeof result.resourceId === 'string') {
+      const produced = await new ResourceResolver(this.library.catalog).resolve(result.resourceId, signal);
+      if (/\.(json|xml)$/i.test(produced.absolutePath)) {
+        const registered = await this.library.catalog.register({ modelId: scope.modelId, path: produced.absolutePath, displayName: path.basename(produced.absolutePath), category: '协议与配置', resourceKind: 'tc_protocol', tags: ['遥控协议'] }, signal);
+        result.resourceId = resourceId(registered.id, ''); result.sourceId = registered.id;
+      }
+    }
     const artifacts = result.artifacts as Record<string, unknown>[] | undefined;
     const files = result.files as Record<string, unknown>[] | undefined;
     const generated = artifacts ?? files;
     if (result.status === 'OK' && Array.isArray(generated)) {
       for (const file of generated) {
         if (typeof file.path !== 'string') continue;
-        const source = await this.library.catalog.register({ modelId: scope.modelId, path: file.path, displayName: file.name ?? file.source_command_id ?? '遥控 BIN', category: '协议与配置', tags: ['遥控', 'BIN', 'Runtime 产物'] }, signal);
+        const source = await this.library.catalog.register({ modelId: scope.modelId, path: file.path, displayName: file.name ?? file.source_command_id ?? '遥控 BIN', category: '协议与配置', resourceKind: 'command_library', tags: ['遥控', 'BIN', 'Runtime 产物'] }, signal);
         file.sourceId = source.id; file.resourceId = resourceId(source.id, ''); file.path = source.absolutePath;
         const fresh = await this.access.forModel(scope.modelId, signal); fresh.actor = scope.actor;
         await this.runtime.call('tc.bin.workset.openFile', this.access.nativeArguments(fresh, { resourceId: file.resourceId }), signal);

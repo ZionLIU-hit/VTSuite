@@ -24,6 +24,7 @@ test('native TC is available without UI; multiple consumers share one process; d
 });
 test('protocol open, metadata/search, preview, generation, readback, optimistic edits and export use native Core', async () => {
   const f = await tcFixture();
+  f.scope.sources.find(source => source.id === 'source-dir')!.resourceKind = 'tc_protocol';
   try {
     const q = { protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 513 } };
     const opened = await f.call('tc.protocol.open', q); assert.equal(opened.commandCount, 1); assert.match(String(opened.version), /^[a-f0-9]{64}$/);
@@ -66,7 +67,7 @@ test('recent command inputs persist by model, registered protocol identity and c
     const duplicateProtocol = path.join(f.resources, 'same-command-new-resource.json');
     await copyFile(f.protocolPath, duplicateProtocol);
     const secondResourceId = resourceId('source-protocol-2', '');
-    const secondScope = { ...f.scope, sources: [...f.scope.sources, { id: 'source-protocol-2', modelId: f.scope.modelId, absolutePath: duplicateProtocol, type: 'file', displayName: '另一协议文件', category: 'protocol' }] };
+    const secondScope = { ...f.scope, sources: [...f.scope.sources, { id: 'source-protocol-2', modelId: f.scope.modelId, absolutePath: duplicateProtocol, type: 'file', displayName: '另一协议文件', category: 'protocol', resourceKind: 'tc_protocol' }] };
     const secondCall = (method: string, args: Record<string, unknown> = {}) => f.manager.call(method, { ...args, modelId: f.scope.modelId, scope: secondScope });
     await secondCall('tc.protocol.open', { protocolResourceId: secondResourceId });
     assert.deepEqual((await secondCall('tc.command.values.get', { protocolResourceId: secondResourceId, commandId: 'TC-DEMO' })).values, {});
@@ -145,6 +146,7 @@ test('a saved command ID edit atomically replaces the old definition ID and does
 
 test('protocol command subset export emits only the explicitly selected IDs and preserves JSON metadata', async () => {
   const f = await tcFixture();
+  f.scope.sources.find(source => source.id === 'source-dir')!.resourceKind = 'tc_protocol';
   try {
     const root = JSON.parse(await readFile(f.protocolPath, 'utf8'));
     root.catalogNote = { owner: 'preserved' };
@@ -358,6 +360,7 @@ test('IPC cancellation reaches an active native read and does not commit a verif
 
  test('native protocol templates and command CRUD preserve all fields and support searched partial edits', async () => {
   const f = await tcFixture();
+  f.scope.sources.find(source => source.id === 'source-dir')!.resourceKind = 'tc_protocol';
   try {
     const template = await f.call('tc.protocol.template', { generatorType: 'normal' });
     const definition = template.definition as any; definition.command_id = 'NEW'; definition.name = '新建指令';

@@ -3,9 +3,16 @@ import { readFile, mkdir, open, rename, rm, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { type Catalog, type Model, type Source, checkSignal, fail, text, tags } from '../types.js';
+import { RESOURCE_KINDS, parseResourceKind, sourceResourceKind } from '../resource-kinds.js';
 
 export function defaultCatalogPath() {
   return path.join(process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local'), 'VTSuite', 'library', 'catalog.json');
+}
+function validatePurpose(source: Pick<Source, 'type' | 'absolutePath'>, kind: Source['resourceKind']) {
+  if (source.type !== 'file') return;
+  const extension = path.extname(source.absolutePath).toLowerCase();
+  if (kind === 'tc_protocol' && !['.json', '.xml'].includes(extension)) fail('INVALID_ARGUMENT', '遥控协议请选择 JSON/XML 文件，或登记专用协议目录。');
+  if (kind === 'command_library' && extension !== '.bin') fail('INVALID_ARGUMENT', '指令库请选择 BIN 文件，或登记 BIN 目录。');
 }
 export async function inspectSourcePath(value: unknown, signal: AbortSignal): Promise<{ absolutePath: string; type: Source['type'] }> {
   checkSignal(signal);
@@ -41,6 +48,7 @@ export class CatalogService {
     for (const s of data.sources) {
       if (!s || ['id','modelId','absolutePath','displayName','category','createdAt','updatedAt'].some(k => typeof s[k as keyof Source] !== 'string') || !s.id || sourceIds.has(s.id) || !ids.has(s.modelId) || !['file','directory'].includes(s.type) || !path.isAbsolute(s.absolutePath) || !Array.isArray(s.tags) || s.tags.some(t => typeof t !== 'string')) fail('CATALOG_INVALID', '资料来源记录损坏，原文件未修改。');
       sourceIds.add(s.id);
+      if (s.resourceKind !== undefined && !(RESOURCE_KINDS as readonly unknown[]).includes(s.resourceKind)) fail('CATALOG_INVALID', '资料用途记录无效，原文件未修改。');
     }
     return data;
   }
@@ -84,11 +92,15 @@ export class CatalogService {
   async register(args: Record<string, unknown>, signal: AbortSignal) {
     const modelId = text(args.modelId, 'modelId', true);
     const location = await inspectSourcePath(args.path, signal);
-    const metadata = { displayName: text(args.displayName, 'displayName', false, 256), category: text(args.category, 'category', false, 128), tags: tags(args.tags) };
+    const metadata = { displayName: text(args.displayName, 'displayName', false, 256), category: text(args.category, 'category', false, 128), tags: tags(args.tags), resourceKind: parseResourceKind(args.resourceKind === undefined ? 'unspecified' : args.resourceKind) };
+    validatePurpose(location, metadata.resourceKind);
     return this.change(signal, data => {
       if (!data.models.some(m => m.id === modelId)) fail('NOT_FOUND', '型号不存在。');
       const existing = data.sources.find(s => s.modelId === modelId && s.absolutePath.toLocaleLowerCase() === location.absolutePath.toLocaleLowerCase());
-      if (existing) return existing;
+      if (existing) {
+        if (args.resourceKind !== undefined && metadata.resourceKind !== sourceResourceKind(existing)) fail('SOURCE_KIND_CONFLICT', '此路径已登记为其他用途，请修改现有登记的资料用途，不会重复登记或自动改类。');
+        return existing;
+      }
       const now = new Date().toISOString();
       const source: Source = { id: randomUUID(), modelId, ...location, ...metadata, createdAt: now, updatedAt: now };
       data.sources.push(source); return source;
@@ -99,9 +111,12 @@ export class CatalogService {
     const patch: Partial<Source> = args.path === undefined ? {} : await inspectSourcePath(args.path, signal);
     for (const k of ['displayName','category'] as const) if (args[k] !== undefined) patch[k] = text(args[k], k, false, k === 'category' ? 128 : 256);
     if (args.tags !== undefined) patch.tags = tags(args.tags);
+    if (args.resourceKind !== undefined) patch.resourceKind = parseResourceKind(args.resourceKind);
     if (!Object.keys(patch).length) fail('INVALID_ARGUMENT', '至少提供一项需要修改的来源字段。');
     return this.change(signal, data => {
       const source = data.sources.find(s => s.id === id) || fail('NOT_FOUND', '资料来源不存在。');
+      if (patch.absolutePath && patch.absolutePath.toLocaleLowerCase() !== source.absolutePath.toLocaleLowerCase() && data.sources.some(other => other.id !== id && other.modelId === source.modelId && other.absolutePath.toLocaleLowerCase() === patch.absolutePath!.toLocaleLowerCase())) fail('SOURCE_ALREADY_REGISTERED', '目标路径已有登记，请修改该登记，不能创建重复来源。');
+      validatePurpose({ ...source, ...patch }, patch.resourceKind ?? sourceResourceKind(source));
       Object.assign(source, patch, { updatedAt: new Date().toISOString() }); return source;
     });
   }

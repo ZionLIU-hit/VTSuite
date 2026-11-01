@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QSet>
 namespace vtsuite {
 static void relativeCheck(const QString& relative) {
   require(!QDir::isAbsolutePath(relative) && !relative.contains('\\') && !relative.contains(':') && !relative.contains(QChar(0)), "OUTSIDE_REGISTERED_SCOPE", "资源相对路径无效。");
@@ -31,13 +32,51 @@ QJsonObject ResourceScope::source(const QString& sourceId) const {
   for (const auto& value : sources) if (value.toObject().value("id") == sourceId) return value.toObject();
   throw RuntimeError("MODEL_SCOPE_DENIED", "资源来源不属于当前型号。");
 }
-QJsonArray ResourceScope::enumerate(const QStringList& extensions, const QString& selectedSource, qint64 deadline, const QString& relativeDirectory) const {
-  QJsonArray result; int visited = 0;
+QString ResourceScope::checkedSourceRoot(const QJsonObject& s) const {
+  const auto key = s.value("id").toString();
+  if (roots_.contains(key)) return roots_.value(key);
+  const auto root = checkedRoot(s); roots_.insert(key, root); return root;
+}
+QJsonObject ResourceScope::effectiveSource(const QString& actual) const {
+  QJsonObject chosen; qsizetype specificity = -1; bool conflict = false;
+  for (const auto& value : sources) {
+    const auto candidate = value.toObject(); QString root;
+    try { root = checkedSourceRoot(candidate); } catch (const RuntimeError&) { continue; }
+    const auto relative = QDir(root).relativeFilePath(actual);
+    const bool exact = actual.compare(root, Qt::CaseInsensitive) == 0;
+    if (!exact && (candidate.value("type") != "directory" || relative == ".." || relative.startsWith("../") || QDir::isAbsolutePath(relative))) continue;
+    if (root.size() > specificity) { chosen = candidate; specificity = root.size(); conflict = false; }
+    else if (root.size() == specificity && candidate.value("resourceKind").toString("unspecified") != chosen.value("resourceKind").toString("unspecified")) conflict = true;
+  }
+  if (conflict) chosen["resourceKind"] = "conflict";
+  return chosen;
+}
+QString ResourceScope::resolveKind(const QString& rid, const QString& kind, bool allowDirectory) const {
+  const auto actual = resolve(rid, allowDirectory);
+  const auto registeredKind = effectiveSource(actual).value("resourceKind").toString("unspecified");
+  require(registeredKind != "conflict", "SOURCE_KIND_CONFLICT", "同一路径存在不同资料用途登记，请先在型号库统一用途。");
+  require(registeredKind != "unspecified", "RESOURCE_KIND_REQUIRED", "资料尚未分类，请先在型号库设置遥控协议、遥测协议或指令库用途。");
+  require(registeredKind == kind, "RESOURCE_KIND_MISMATCH", kind == "tc_protocol" ? "该资料未登记为遥控协议，不能使用遥控协议 API。" : "该资料未登记为指令库，请先在型号库设置资料用途。");
+  return actual;
+}
+QJsonArray ResourceScope::enumerate(const QStringList& extensions, const QString& selectedSource, qint64 deadline, const QString& relativeDirectory, const QString& kind) const {
+  QJsonArray result; QSet<QString> seen; int visited = 0;
   for (const auto& value : sources) {
     const auto s = value.toObject(); const auto sid = s.value("id").toString(); if (!selectedSource.isEmpty() && sid != selectedSource) continue;
-    QString root; try { root = checkedRoot(s); } catch (const RuntimeError&) { continue; }
+    if (!kind.isEmpty() && s.value("resourceKind").toString("unspecified") != kind) continue;
+    QString root; try { root = checkedSourceRoot(s); } catch (const RuntimeError&) { continue; }
     QList<QPair<QString, int>> directories;
-    auto append = [&](const QString& file, const QString& relative) { if (!extensions.contains(QFileInfo(file).suffix().toLower())) return; auto metadata = fileMetadata(file); metadata["resourceId"] = id(sid, relative); metadata["sourceId"] = sid; metadata["state"] = "REGISTERED"; result.append(metadata); };
+    auto append = [&](const QString& file, const QString&) {
+      if (!extensions.contains(QFileInfo(file).suffix().toLower())) return;
+      const auto actual = QFileInfo(file).canonicalFilePath(), key = actual.toCaseFolded();
+      if (seen.contains(key)) return;
+      const auto owner = effectiveSource(actual); const auto ownerKind = owner.value("resourceKind").toString("unspecified");
+      if (ownerKind == "conflict" || (!kind.isEmpty() && ownerKind != kind)) return;
+      const auto ownerId = owner.value("id").toString(); if (ownerId.isEmpty()) return;
+      const auto relative = owner.value("type") == "directory" ? QDir(checkedSourceRoot(owner)).relativeFilePath(actual) : QString();
+      auto metadata = fileMetadata(actual); metadata["resourceId"] = id(ownerId, relative); metadata["sourceId"] = ownerId; metadata["resourceKind"] = ownerKind; metadata["state"] = "REGISTERED";
+      seen.insert(key); result.append(metadata);
+    };
     if (s.value("type") == "file") { append(root, {}); continue; }
     const auto scanRoot = relativeDirectory.isEmpty() ? root : resolve(id(sid, relativeDirectory), true); require(QFileInfo(scanRoot).isDir(), "DIRECTORY_REQUIRED", "需要已登记文件夹。"); directories.append({scanRoot, 0});
     while (!directories.isEmpty()) {
@@ -46,7 +85,7 @@ QJsonArray ResourceScope::enumerate(const QStringList& extensions, const QString
       while (entries.hasNext()) { entries.next(); const auto f = entries.fileInfo();
         require(++visited <= 10000, "RESOURCE_LIST_LIMIT", "资源超过 10000 项，请指定来源或子目录。"); require(!deadline || QDateTime::currentMSecsSinceEpoch() < deadline, "REQUEST_TIMEOUT", "资源元数据查询超时。");
         if (f.isSymLink() || f.isJunction()) continue;
-        if (f.isDir()) directories.append({f.absoluteFilePath(), depth + 1}); else append(f.absoluteFilePath(), QDir(root).relativeFilePath(f.absoluteFilePath()));
+        if (f.isDir()) { if (!kind.isEmpty() && effectiveSource(f.canonicalFilePath()).value("resourceKind").toString("unspecified") != kind) continue; directories.append({f.absoluteFilePath(), depth + 1}); } else append(f.absoluteFilePath(), QDir(root).relativeFilePath(f.absoluteFilePath()));
       }
     }
   }
@@ -63,7 +102,7 @@ QString ResourceScope::id(const QString& sourceId, const QString& relativePath) 
 }
 QString ResourceScope::resolve(const QString& resourceId, bool allowDirectory) const {
   RequestGuard::checkpoint();
-  const auto [sid, relative] = decode(resourceId); const auto s = source(sid); const auto root = checkedRoot(s);
+  const auto [sid, relative] = decode(resourceId); const auto s = source(sid); const auto root = checkedSourceRoot(s);
   require(s.value("type") == "directory" || relative.isEmpty(), "OUTSIDE_REGISTERED_SCOPE", "文件来源不能附加相对路径。");
   QString cursor = root;
   if (!relative.isEmpty()) for (const auto& part : relative.split('/')) { cursor = QDir(cursor).filePath(part); QFileInfo info(cursor); require(!info.isSymLink() && !info.isJunction(), "OUTSIDE_REGISTERED_SCOPE", "不允许通过符号链接或 Junction 访问资源。"); }

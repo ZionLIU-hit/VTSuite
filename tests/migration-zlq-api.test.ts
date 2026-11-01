@@ -56,7 +56,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   await mkdir(protocolDirectory, { recursive: true });
   const model = await library.catalog.create({ name: 'ZLQ API闭环' }, signal());
   await library.catalog.change(signal(), data => { data.models.find(row => row.id === model.id)!.rootPath = modelRoot; });
-  const source = await library.catalog.register({ modelId: model.id, path: protocolDirectory, category: '协议与配置' }, signal());
+  const source = await library.catalog.register({ modelId: model.id, path: protocolDirectory, resourceKind: 'tc_protocol', category: '协议与配置' }, signal());
   const service = new TelecommandService(tc.manager, library, new EventsService(tc.manager, library));
   await service.initialize();
   const call = (method: string, args: Record<string, unknown> = {}) => service.forModel(method, { modelId: model.id, ...args }, signal());

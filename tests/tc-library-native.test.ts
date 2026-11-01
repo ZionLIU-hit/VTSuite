@@ -9,6 +9,7 @@ const code = (expected: string) => (error: any) => error.code === expected;
 
 test('a native library can be empty; three definitions share one file, categories and full metadata survive atomic save/as/export', async () => {
   const f = await tcFixture();
+  f.scope.sources.find(source => source.id === 'source-dir')!.resourceKind = 'tc_protocol';
   try {
     const created = await f.call('tc.protocol.create', { sourceId: 'source-dir', relativePath: 'empty.json', commands: [], categories: ['姿态', '待编写'] });
     const rid = created.resourceId;
@@ -104,7 +105,7 @@ test('directory BIN import is a reviewed atomic copy plan; source changes invali
     assert.equal((unknownPlan.entries as any[])[0].payloadSemantics, 'unknown', 'an explicit unconfirmed value must survive the import review plan');
     const unknownCopy = await f.call('tc.bin.import', { resourceId: sourceBin, confirmCopy: true, expectedVersion: unknownPlan.sourceVersion });
     const copied = (unknownCopy.files as any[])[0]; assert.equal(copied.payloadSemantics, 'unknown');
-    f.scope.sources.push({ id: 'source-imported-bin', modelId: f.scope.modelId, absolutePath: copied.path, type: 'file', displayName: 'Copied BIN reference', category: 'protocol' });
+    f.scope.sources.push({ id: 'source-imported-bin', modelId: f.scope.modelId, absolutePath: copied.path, type: 'file', displayName: 'Copied BIN reference', category: 'protocol', resourceKind: 'command_library' });
     const importedResourceId = resourceId('source-imported-bin', '');
     await f.call('tc.bin.metadata.update', { resourceId: importedResourceId, metadata: { targetType: copied.targetType, payloadSemantics: copied.payloadSemantics } });
     await assert.rejects(f.call('tc.send.prepare', { requestId: 'unknown-import', resourceId: importedResourceId }), code('PAYLOAD_SEMANTICS_REQUIRED'));

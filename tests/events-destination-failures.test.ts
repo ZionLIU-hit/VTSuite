@@ -15,7 +15,7 @@ async function fixtureModel(name: string) {
   const model = await library.catalog.create({ name }, signal), dataDirectory = path.join(runtime.root, `${name}-data`);
   await mkdir(dataDirectory, { recursive: true });
   const dataSource = await library.catalog.register({ modelId: model.id, path: dataDirectory, category: '试验数据', displayName: '数据', tags: [] }, signal);
-  const protocolSource = await library.catalog.register({ modelId: model.id, path: runtime.protocolPath, category: '协议与配置', displayName: '协议' }, signal);
+  const protocolSource = await library.catalog.register({ modelId: model.id, path: runtime.protocolPath, resourceKind: 'tc_protocol', category: '协议与配置', displayName: '协议' }, signal);
   const resolver = new LibraryScopeResolver(library), events = new EventsService(runtime.manager, library);
   return { ...runtime, library, model, dataDirectory, dataSource, protocolSource, resolver, events, signal };
 }
@@ -46,7 +46,7 @@ test('two models export into their own registered data folders and do not mix ev
     const a = await library.catalog.create({ name: '型号甲', code: 'MODEL_A' }, signal), b = await library.catalog.create({ name: '型号乙', code: 'MODEL_B' }, signal);
     const dataA = path.join(f.root, 'model-a-data'), dataB = path.join(f.root, 'model-b-data'); await mkdir(dataA); await mkdir(dataB);
     const sourceA = await library.catalog.register({ modelId: a.id, path: dataA, category: '试验数据' }, signal), sourceB = await library.catalog.register({ modelId: b.id, path: dataB, category: '试验数据' }, signal);
-    const protocolA = await library.catalog.register({ modelId: a.id, path: f.protocolPath, category: '协议与配置' }, signal), protocolB = await library.catalog.register({ modelId: b.id, path: f.protocolPath, category: '协议与配置' }, signal);
+    const protocolA = await library.catalog.register({ modelId: a.id, path: f.protocolPath, resourceKind: 'tc_protocol', category: '协议与配置' }, signal), protocolB = await library.catalog.register({ modelId: b.id, path: f.protocolPath, resourceKind: 'tc_protocol', category: '协议与配置' }, signal);
     const scopeResolver = new LibraryScopeResolver(library), events = new EventsService(f.manager, library), scopeA = await scopeResolver.forModel(a.id, signal), scopeB = await scopeResolver.forModel(b.id, signal);
     for (const scope of [scopeA, scopeB]) {
       const changed = await f.manager.call('tc.interface.update', scopeResolver.nativeArguments(scope, { targetType: 'standard', configuration: { host: '127.0.0.1', port: 0xC000, mode: 'simulation', enabled: true, wrapStandard: false } }));

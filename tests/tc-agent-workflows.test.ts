@@ -98,6 +98,7 @@ test('repointing a registered source to identical bytes invalidates the old prop
 
 test('invalid proposals and external version conflicts retain drafts across Host/Runtime restart; XML is never silently converted', async () => {
   const f = await setup();
+  f.scope.sources.find(source => source.id === 'source-dir')!.resourceKind = 'tc_protocol';
   try {
     const before = await readFile(f.protocolPath), source = JSON.parse(before.toString()); const opened = await f.run('protocol_describe', { protocolResourceId: f.protocol });
     const invalid = await f.run('protocol_edit_propose', { protocolResourceId: f.protocol, expectedVersion: opened.version, changes: [{ commandId: 'NEW', definition: source.commands[0] }] });
@@ -116,7 +117,7 @@ test('invalid proposals and external version conflicts retain drafts across Host
     assert.deepEqual(await readFile(f.protocolPath), external);
     const xmlPath = path.join(f.resources, 'catalog.xml');
     await f.call('tc.protocol.export', { protocolResourceId: f.protocolResourceId, sourceId: 'source-dir', relativePath: 'catalog.xml', format: 'xml' });
-    const registered = await f.library.catalog.register({ modelId: f.model.id, path: xmlPath }, f.signal); const rid = resourceId(registered.id, ''); const xml = await readFile(xmlPath);
+    const registered = await f.library.catalog.register({ modelId: f.model.id, path: xmlPath, resourceKind: 'tc_protocol' }, f.signal); const rid = resourceId(registered.id, ''); const xml = await readFile(xmlPath);
     assert.equal((await f.run('protocol_edit_propose', { protocolResourceId: rid, expectedVersion: '', changes: [] })).status, 'JSON_LIBRARY_REQUIRED'); assert.deepEqual(await readFile(xmlPath), xml);
   } finally { await f.dispose(); }
 });

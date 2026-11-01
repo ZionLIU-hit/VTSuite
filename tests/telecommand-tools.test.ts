@@ -22,8 +22,8 @@ export async function setup() {
     data.models.find(row => row.id === other.id)!.rootPath = otherRoot;
   });
   await library.catalog.bindSession(model.id, 'session-tool-a', signal); await library.catalog.bindSession(other.id, 'session-tool-b', signal);
-  const source = await library.catalog.register({ modelId: model.id, path: f.protocolPath, category: '协议与配置' }, signal);
-  const foreign = await library.catalog.register({ modelId: other.id, path: f.protocolPath, category: '协议与配置' }, signal);
+  const source = await library.catalog.register({ modelId: model.id, path: f.protocolPath, resourceKind: 'tc_protocol', category: '协议与配置' }, signal);
+  const foreign = await library.catalog.register({ modelId: other.id, path: f.protocolPath, resourceKind: 'tc_protocol', category: '协议与配置' }, signal);
   const service = new TelecommandService(f.manager, library, new EventsService(f.manager, library)); await service.initialize();
   const tools = createTelecommandTools(service);
   const run = (name: string, args: Record<string, unknown> = {}, actor = 'session-tool-a', executionSignal = signal) => tools.find(t => t.name === 'vtsuite_tc_' + name)!.execute(args, { signal: executionSignal, agent: { id: actor } } as never) as Promise<Record<string, any>>;
