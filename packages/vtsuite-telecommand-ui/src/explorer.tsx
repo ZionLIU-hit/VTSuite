@@ -110,6 +110,12 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     </section>;
   };
   const binTree = buildBinTree(state.bins, library.getSnapshot().sources);
+  const refreshOpenedBins = async () => {
+    await controller.work('刷新 BIN 工作集', async modelId => {
+      for (const folder of binTree.filter(node => !node.row && node.resourceId)) await controller.api('tc.bin.workset.openDirectory', { resourceId: folder.resourceId }, modelId);
+    });
+    await controller.refreshBins();
+  };
   const descendants = (node: BinTreeNode): string[] => [...(node.row ? [String(node.row.resourceId)] : []), ...[...node.children.values()].flatMap(descendants)];
   const renderBinNode = (node: BinTreeNode, depth = 0): React.ReactNode => {
     if (node.row) { const row = node.row, resourceId = String(row.resourceId), selected = selectedBins.includes(resourceId), menuIds = selected && selectedBins.length > 1 ? selectedBins : [resourceId]; return <div className={'vtc-bin-row ' + (selected || state.binId === resourceId ? 'is-selected' : '')} key={node.key} role="treeitem" aria-selected={selected || state.binId === resourceId} onContextMenu={event => openMenu(event, menuIds.length > 1 ? 'bin-files' : 'bin-file', { resourceId, resourceIds: menuIds, name: row.file?.name })}><button data-bin-resource-id={resourceId} title={row.file?.path ?? row.message} onClick={event => selectBinRows(event, resourceId)} onDoubleClick={async () => { if (!await selectBinFor(resourceId)) return; controller.patch({ page: 'decode', binTab: 'decode' }); await controller.decodeBin(); }}><span>{node.name}</span><small>{row.file ? row.file.size.toLocaleString() + ' 字节' : row.status}</small></button></div>; }
@@ -180,7 +186,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
         {state.commandOffset !== undefined && <button className="vtc-load-more" onClick={() => void controller.refreshCommands(state.commandOffset)}>继续加载指令（{state.commands.length}/{state.commandTotal}）</button>}
       </div>
     </div>
-    <div className="vtc-explorer-mode" hidden={state.mode !== 'bin'}>
+    <div className="vtc-explorer-mode" hidden={state.mode !== 'bin'}><div className="vtc-explorer-actions"><button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-file' } })}>打开文件</button><button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-directory' } })}>打开目录</button><button aria-label="刷新 BIN 工作集" title="刷新" onClick={() => void refreshOpenedBins()}>↻</button></div>
       <input aria-label="BIN 文件搜索" placeholder="搜索已打开 BIN" value={state.binQuery} onChange={event => controller.patch({ binQuery: event.target.value })}/>
       <div className="vtc-bin-workset" ref={binList} onContextMenu={event => openMenu(event, 'bin-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:bin', event.currentTarget.scrollTop)}>
         {binTree.map(node => renderBinNode(node))}

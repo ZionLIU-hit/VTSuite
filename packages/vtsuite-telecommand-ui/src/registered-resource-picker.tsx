@@ -12,6 +12,10 @@ export function RegisteredResourcePicker({ controller, library, pickDirectory }:
   const protocol = modal.resourceType === 'protocol';
   useEffect(() => {
     let current = true;
+    if (directory) {
+      controller.modal({ candidates: library.getSnapshot().sources.filter(source => source.modelId === state.modelId && source.type === 'directory' && source.resourceKind === 'command_library' && source.exists).map(source => ({ resourceId: fileResourceId(source.id), name: source.displayName || source.absolutePath.split(/[\\/]/).at(-1), path: source.absolutePath })), nextOffset: undefined });
+      return;
+    }
     if (firmware) {
       const candidates = library.getSnapshot().sources.filter(source => source.modelId === state.modelId && source.type === 'file' && /\.(elf|out|axf)$/i.test(source.absolutePath)).map(source => ({ resourceId: fileResourceId(source.id), name: source.displayName || source.absolutePath.split(/[\\/]/).at(-1), path: source.absolutePath, exists: source.exists }));
       controller.modal({ candidates });
@@ -19,7 +23,7 @@ export function RegisteredResourcePicker({ controller, library, pickDirectory }:
     }
     void controller.api(modal.resourceType === 'protocol' ? 'tc.protocol.list' : 'tc.bin.list', { limit: 100 }).then(result => { if (current) controller.modal({ candidates: result.protocols ?? result.items ?? [], nextOffset: result.nextOffset }); }).catch(error => { if (current) controller.patch({ error: String(error) }); });
     return () => { current = false; };
-  }, [firmware, modal.resourceType, state.modelId]);
+  }, [directory, firmware, modal.resourceType, state.modelId]);
   const choose = async () => {
     try {
       const path = directory ? await pickDirectory() : await (pickDesktopFile() ?? controller.request('pick_path').then(result => result.path));
@@ -63,8 +67,8 @@ export function RegisteredResourcePicker({ controller, library, pickDirectory }:
     if (protocol) await controller.openProtocol(protocol, false, modal.returnMode);
   };
   const candidates = modal.candidates ?? [];
-  return <Frame title={firmware ? '选择当前固件' : modal.resourceType === 'protocol' ? '打开遥控协议' : directory ? '打开 BIN 文件夹' : '打开 BIN 文件'} controller={controller} wide footer={<><Cancel controller={controller}/>{!protocol && <button className="vtc-primary" disabled={!modal.path || !!state.busy} onClick={() => void apply()}>打开</button>}</>}>
+  return <Frame title={firmware ? '选择当前固件' : modal.resourceType === 'protocol' ? '打开遥控协议' : directory ? '打开 BIN 目录' : '打开 BIN 文件'} controller={controller} wide footer={<><Cancel controller={controller}/>{!protocol && <button className="vtc-primary" disabled={!modal.path || !!state.busy} onClick={() => void apply()}>打开</button>}</>}>
     {!protocol && <label>已登记资源路径<div className="vtc-path-input"><input autoFocus aria-label="遥控资源本地路径" value={modal.path ?? ''} onChange={event => controller.modal({ path: event.target.value })}/><button onClick={() => void choose()}>{directory ? '选择目录…' : '选择文件…'}</button></div></label>}
-    {!directory && <div className="vtc-candidate-list">{candidates.map((row: any) => <button key={row.resourceId} disabled={!!state.busy || row.exists === false} title={row.path} onClick={() => void apply(row.resourceId)}><strong>{row.name}</strong><small>{row.path}</small></button>)}{!candidates.length && <p>{protocol ? '暂无已登记的遥控协议，请先在型号库设置资料用途。' : firmware ? '没有可用的已登记固件。' : '暂无已登记的指令库，请先在型号库设置资料用途。'}</p>}{modal.nextOffset != null && <button onClick={() => void controller.work('读取资源', async () => { const result = await controller.api(modal.resourceType === 'protocol' ? 'tc.protocol.list' : 'tc.bin.list', { offset: modal.nextOffset, limit: 100 }); controller.modal({ candidates: [...candidates, ...(result.protocols ?? result.items ?? [])], nextOffset: result.nextOffset }); })}>更多</button>}</div>}
+    {<div className="vtc-candidate-list">{candidates.map((row: any) => <button key={row.resourceId} disabled={!!state.busy || row.exists === false} title={row.path} onClick={() => void apply(row.resourceId)}><strong>{row.name}</strong><small>{row.path}</small></button>)}{!candidates.length && <p>{protocol ? '暂无已登记的遥控协议，请先在型号库设置资料用途。' : firmware ? '没有可用的已登记固件。' : '暂无已登记的指令库，请先在型号库设置资料用途。'}</p>}{modal.nextOffset != null && <button onClick={() => void controller.work('读取资源', async () => { const result = await controller.api(modal.resourceType === 'protocol' ? 'tc.protocol.list' : 'tc.bin.list', { offset: modal.nextOffset, limit: 100 }); controller.modal({ candidates: [...candidates, ...(result.protocols ?? result.items ?? [])], nextOffset: result.nextOffset }); })}>更多</button>}</div>}
   </Frame>;
 }

@@ -124,19 +124,12 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     if (!draft.firmwareVersion || draft.firmwareResourceId !== state.firmwareId) { controller.patch({ error: '符号尚未绑定到当前固件版本，请重新搜索后再操作。' }); return; }
     if (!draft.operations.length) { controller.patch({ error: '请先搜索并添加变量。' }); return; }
     if (mode === 'write' && draft.operations.some(row => !row.value.trim())) { controller.patch({ error: '请为每个修改变量填写数值；数组值可用逗号或换行分隔。' }); return; }
-    let result: TcResult | undefined;
-    await controller.work(generate ? '生成内存指令' : '预览内存指令', async id => {
-      result = await controller.api(`tc.memory.${mode}.${generate ? 'generate' : 'preview'}`, {
-        protocolResourceId: state.protocol?.resourceId,
-        commandId: state.commandId,
-        firmwareResourceId: state.firmwareId,
-        firmwareVersion: draft.firmwareVersion,
-        operations: toMemoryOperations(mode, draft.operations),
-        offset,
-        limit: 20,
-      }, id);
-    });
-    if (!result) return;
+    const args = {
+      protocolResourceId: state.protocol?.resourceId, commandId: state.commandId,
+      firmwareResourceId: state.firmwareId, firmwareVersion: draft.firmwareVersion,
+      operations: toMemoryOperations(mode, draft.operations), offset, limit: 20,
+    };
+    const accept = (result: TcResult) => {
     const previousPreviews = generate ? draft.result?.previews : undefined;
     const previousProtocolVersion = previousPreviews?.[0]?.protocolVersion;
     const generatedProtocolVersion = result.artifacts?.[0]?.source_protocol_version ?? result.artifacts?.[0]?.sourceProtocolVersion;
@@ -152,13 +145,15 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     };
     const nonSendable = (resultWithPreview.previews ?? []).find((preview: any) => nativePreviewSendability(memoryPacketFormat, preview).blocked);
     update({ result: resultWithPreview, previewStale: false, communicationRevision: state.communicationRevision, selectedArtifactId: generate ? undefined : draft.selectedArtifactId,
-      notice: nonSendable ? String(nonSendable.sendabilityMessage ?? 'Native Core 尚未确认此内存报文可发送；配置 CCSDS/PUS 校验规则后重新校验。') : generate ? `已生成 ${result.artifacts?.length ?? 0} 个 BIN；未发送。` : `${result.total ?? result.previews?.length ?? 0} 条有序物理指令预览` });
-    if (generate) { await controller.library.refresh(); await controller.refreshBins(); }
+      notice: nonSendable ? String(nonSendable.sendabilityMessage ?? 'Native Core 尚未确认此内存报文可发送；配置 CCSDS/PUS 校验规则后重新校验。') : generate ? `已保存 ${result.artifacts?.length ?? 0} 个 BIN；未发送。` : `${result.total ?? result.previews?.length ?? 0} 条有序物理指令预览` });
+    };
+    if (generate) { controller.requestBinSave(`tc.memory.${mode}.generate`, args, accept); return; }
+    await controller.work('预览内存指令', async id => { accept(await controller.api(`tc.memory.${mode}.preview`, args, id)); });
   };
   const prepareArtifactSend = async (artifactId: string) => {
     if (!artifactId) return controller.patch({ error: '生成的工程产物缺少资源标识，无法准备发送审核。' });
     await controller.work('准备工程产物发送审核', async id => {
-      const prepared = await controller.api('tc.send.prepare', { artifactId, requestId: crypto.randomUUID() }, id);
+      const prepared = await controller.api('tc.send.prepare', { ...(artifactId.startsWith('vts1.') ? { resourceId: artifactId } : { artifactId }), requestId: crypto.randomUUID() }, id);
       controller.patch({ modal: { kind: 'send', request: prepared.request, checked: false }, eventsCollapsed: false }, id);
     });
   };
@@ -216,7 +211,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
       </section>
     </div>
     {copyMenu[0] && <div className="vtc-memory-cell-menu" role="menu" style={{ left: copyMenu[0].x, top: copyMenu[0].y }}><button role="menuitem" onClick={() => { copyValue(copyMenu[0]!.value); copyMenu[1](null); }}>复制单元格</button></div>}
-    {draft.result && <section className="vtc-memory-preview"><header><h3>{draft.result.artifacts ? `已生成 ${draft.result.artifacts.length} 个 BIN` : `核心生成 ${draft.result.total ?? resultPreviews.length} 条物理指令`}</h3></header><div>{resultPreviews.map((preview: any) => {
+    {draft.result && <section className="vtc-memory-preview"><header><h3>{draft.result.artifacts ? `已保存 ${draft.result.artifacts.length} 个 BIN` : `核心生成 ${draft.result.total ?? resultPreviews.length} 条物理指令`}</h3></header><div>{resultPreviews.map((preview: any) => {
       const parameters = preview.parameters ?? {};
       const cells = Array.isArray(parameters.__vtc_memory_cells) ? parameters.__vtc_memory_cells : [];
       const fields = Object.entries(parameters).filter(([name]) => name !== '__vtc_memory_cells');
@@ -225,6 +220,6 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
       </article>;
     })}</div>{draft.result.nextOffset != null && <button onClick={() => void run(false, draft.result?.nextOffset)}>继续读取预览</button>}{draft.result.artifacts?.length > 0 && <div className="vtc-memory-artifacts">{draft.result.artifacts.map((artifact: any, index: number) => { const artifactId = artifactIdForSend(artifact); return <div className="vtc-memory-artifact" key={artifactId || index}><label htmlFor={`memory-artifact-${state.modelId}-${state.commandId}-${index}`}><input id={`memory-artifact-${state.modelId}-${state.commandId}-${index}`} type="radio" name={`memory-artifact-${state.modelId}-${state.commandId}`} checked={draft.selectedArtifactId === artifactId} onChange={() => update({ selectedArtifactId: artifactId })}/><span><strong>{artifact.name ?? artifact.file?.name ?? `第 ${index + 1} 条 BIN`}</strong><small>{artifact.path ?? artifact.file?.path ?? artifactId}</small></span></label><button disabled={!!state.busy || !artifactId || draft.selectedArtifactId !== artifactId} onClick={() => void prepareArtifactSend(artifactId)}>准备审核发送</button></div>; })}</div>}</section>}
     </div>
-    <footer className="vtc-memory-operation-bar"><span className={draft.previewStale || nativeMemoryPreviewBlocked ? 'vtc-native-sendability-error' : undefined} role={draft.previewStale || nativeMemoryPreviewBlocked ? 'alert' : 'status'}>{draft.notice || (state.firmwareId ? '' : '请选择已登记固件。')}</span><button disabled={!!state.busy || !count} onClick={() => void run(false)}>校验预览</button><button className="vtc-primary" disabled={!!state.busy || !count || nativeMemoryPreviewBlocked} onClick={() => void run(true)}>生成 BIN</button></footer>
+    <footer className="vtc-memory-operation-bar"><span className={draft.previewStale || nativeMemoryPreviewBlocked ? 'vtc-native-sendability-error' : undefined} role={draft.previewStale || nativeMemoryPreviewBlocked ? 'alert' : 'status'}>{draft.notice || (state.firmwareId ? '' : '请选择已登记固件。')}</span><button disabled={!!state.busy || !count} onClick={() => void run(false)}>校验预览</button><button className="vtc-primary" disabled={!!state.busy || !count || nativeMemoryPreviewBlocked} onClick={() => void run(true)}>保存 BIN</button></footer>
   </section>;
 }

@@ -6,9 +6,11 @@ import { useTc, valueText, DATA_TYPES } from './components.js';
 import { Frame, Cancel, type ModalProps as Props } from './modal-frame.js';
 import { SimpleModal } from './simple-modals.js';
 import { RegisteredResourcePicker } from './registered-resource-picker.js';
+import { SaveBinModal } from './save-bin-modal.js';
 export function Modals(props: Props) {
   const state = useTc(props.controller), modal = state.modal; if (!modal) return null;
   if (modal.kind === 'resource') return <RegisteredResourcePicker {...props}/>;
+  if (modal.kind === 'save-bin') return <SaveBinModal {...props}/>;
   if (modal.kind === 'field') return <FieldSettings {...props}/>;
   if (modal.kind === 'bin-settings') return <BinSettings {...props}/>;
   if (modal.kind === 'new-protocol' || modal.kind === 'command-new' || modal.kind === 'command-clone') return <NewDefinition {...props}/>;

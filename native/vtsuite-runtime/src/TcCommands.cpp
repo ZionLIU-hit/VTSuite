@@ -7,6 +7,8 @@
 #include <QDir>
 namespace vtsuite {
 QJsonObject withProtocolRemarks(QJsonObject decoded, const ProtocolDocument& document) {
+  decoded["protocolName"] = QFileInfo(document.path).fileName();
+  decoded["protocolResourceId"] = document.resourceId;
   auto matches = decoded.value("matches").toArray();
   for (int i = 0; i < matches.size(); ++i) {
     auto match = matches[i].toObject(); const auto id = match.value("command_id").toString();
@@ -84,7 +86,14 @@ QJsonObject TcService::previewJson(const vtc::PreviewResult& r, const ProtocolDo
     {"sendabilityMessage", r.sendabilityMessage},
     {"fieldChecksums", checksums}, {"fieldMap", segments}, {"nextOffset", offset + length < r.encoded.size() ? QJsonValue(offset + length) : QJsonValue(QJsonValue::Null)}};
 }
-QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryCommand>& generated, const ProtocolDocument& doc, const ResourceScope& scope, const QString& sourceType, const QString& targetType) {
+QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryCommand>& generated, const ProtocolDocument& doc, const ResourceScope& scope, const QString& sourceType, const QString& targetType, const QJsonObject& saveTo) {
+  const bool namedSave = !saveTo.isEmpty();
+  const auto outputSource = saveTo.value("sourceId").toString(), relative = saveTo.value("relativePath").toString();
+  if (namedSave) {
+    require(saveTo.value("protocolVersion").toString() == doc.version, "VERSION_CONFLICT", "协议定义已变化，请重新加载协议后保存。");
+    require(QFileInfo(relative).suffix().compare("bin", Qt::CaseInsensitive) == 0, "INVALID_ARGUMENT", "保存文件名必须以 .bin 结尾。");
+    scope.destination(outputSource, relative);
+  }
   activate(m, doc); QList<vtc::ArtifactService::BinaryInput> inputs;
   for (const auto& g : generated) {
     vtc::PreviewResult encoded;
@@ -100,13 +109,27 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
     require(!r.sendabilityKnown || r.sendable, "COMMAND_NOT_SENDABLE",
         r.sendabilityMessage.isEmpty() ? QStringLiteral("Native 校验未证明此包可发送。") : r.sendabilityMessage);
     vtc::ArtifactService::BinaryInput input; input.bytes = r.encoded; input.sourceType = sourceType; input.sourceCommandId = c->commandId; input.name = c->name; input.category = c->category; input.checksumKnown = r.checksumKnown; input.checksumValid = r.checksumValid; input.sourceProtocolVersion = doc.version; input.physicalIndex = inputs.size(); input.createdBy = scope.actor.value("kind").toString("api");
-    input.verifiedContentSha256 = QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex());
-    input.outputPath = QDir(m.catalog.binaryContext().binRoot()).filePath("artifact_" + input.verifiedContentSha256.left(24) + "_" + c->targetType + ".bin");
+    if (!namedSave) {
+      input.verifiedContentSha256 = QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex());
+      input.outputPath = QDir(m.catalog.binaryContext().binRoot()).filePath("artifact_" + input.verifiedContentSha256.left(24) + "_" + c->targetType + ".bin");
+    }
     input.metadata = {{"target_type", c->targetType}, {"binary_payload_semantics", "command_payload"}, {"protocol_resource_id", doc.resourceId}, {"protocol_version", doc.version}, {"parameters", g.parameters}, {"model_id", scope.modelId}};
     inputs.append(input);
   }
   require(!inputs.isEmpty(), "NOTHING_TO_GENERATE", "没有可生成的物理指令。");
   vtc::ArtifactService artifacts(&m.catalog, m.catalogPath); QJsonArray result; QString error;
+  if (namedSave) {
+    const QFileInfo chosen(relative); const auto parent = chosen.path();
+    for (int i = 0; i < inputs.size(); ++i) {
+      const auto filename = inputs.size() == 1 ? chosen.fileName() : chosen.completeBaseName() + "_" + QString::number(i + 1).rightJustified(3, '0') + ".bin";
+      inputs[i].outputPath = scope.destination(outputSource, parent == "." ? filename : parent + "/" + filename);
+      require(!QFileInfo::exists(inputs[i].outputPath), "RESOURCE_EXISTS", "同名 BIN 已存在，请修改文件名；不会覆盖原文件。");
+    }
+    RequestGuard::checkpoint(); require(artifacts.exportBinaryCopies(inputs, &error), "BIN_SAVE_FAILED", error);
+    for (const auto& input : inputs) result.append(QJsonObject{{"name", QFileInfo(input.outputPath).fileName()}, {"path", input.outputPath}, {"source_command_id", input.sourceCommandId}, {"source_protocol_version", doc.version}, {"physical_index", input.physicalIndex}, {"target_type", input.metadata.value("target_type")}, {"binary_payload_semantics", "command_payload"}, {"size", input.bytes.size()}, {"saved", true}});
+    event(scope, "tc.bin.saved", "OK", "BIN 已按指定名称保存，尚未发送。", {{"count", result.size()}, {"resourceRef", doc.resourceId}});
+    return result;
+  }
   RequestGuard::checkpoint(); require(artifacts.createBinaryBatch(inputs, &result, &error), "ARTIFACT_CREATE_FAILED", error);
   event(scope, "tc.command.generated", "OK", "已生成独立 BIN 产物，尚未发送。", {{"count", result.size()}, {"resourceRef", doc.resourceId}});
   return result;
@@ -177,7 +200,8 @@ QJsonObject TcService::command(const QString& method, const QJsonObject& p, cons
     return {{"status", "OK"}, {"previews", results}};
   }
   if (method == "tc.command.generate") {
-    return {{"status", "OK"}, {"artifacts", generate(m, {{p.value("commandId").toString(), p.value("parameters").toObject(), {}}}, doc, scope, "command", p.value("targetType").toString())}};
+    require(!p.contains("saveTo") || (p.value("saveTo").isObject() && !p.value("saveTo").toObject().isEmpty()), "INVALID_ARGUMENT", "保存位置无效，未生成文件。");
+    return {{"status", "OK"}, {"artifacts", generate(m, {{p.value("commandId").toString(), p.value("parameters").toObject(), {}}}, doc, scope, "command", p.value("targetType").toString(), p.value("saveTo").toObject())}, {"sent", false}};
   }
   if (method == "tc.command.decode") {
     bool ok; const auto bytes = vtc::CommandEncoder::parseHex(p.value("hex").toString(), &ok); require(ok && bytes.size() <= 65507, "INVALID_ARGUMENT", "HEX 格式无效或超过 UDP 数据报最大长度。");

@@ -820,7 +820,15 @@ export class TelecommandController {
     const s = this.getSnapshot(); if (s.dirty) return this.patch({ error: '协议修改尚未保存，请先保存，再校验预览。' });
     await this.work('校验编码', async id => { const result = await this.api('tc.command.preview', { protocolResourceId: s.protocol?.resourceId, commandId: s.commandId, parameters: s.values, targetType: s.definition?.target_type, byteOffset, byteLength: 4096 }, id); const current = this.states.get(id)!; if (current.commandId === s.commandId && current.valuesRevision === s.valuesRevision) this.patch({ preview: result, previewStale: false, notice: '核心校验通过，以下为实际编码字节。' }, id); });
   }
-  async generate() { const s = this.getSnapshot(); if (s.dirty) return this.patch({ error: '请先保存协议定义修改。' }); await this.work('生成 BIN', async id => { const result = await this.api('tc.command.generate', { protocolResourceId: s.protocol?.resourceId, commandId: s.commandId, parameters: s.values, targetType: s.definition?.target_type }, id); this.patch({ notice: `已生成并登记 ${result.artifacts?.length ?? 0} 个 BIN，尚未发送。` }, id); await this.library.refresh(); await this.refreshBins(); }); }
+  requestBinSave(method: string, args: Record<string, unknown>, onSaved?: (result: TcResult) => void) {
+    const state = this.getSnapshot();
+    if (state.dirty) return this.patch({ error: '请先保存协议定义修改。' });
+    const directories = this.library.getSnapshot().sources.filter(source => source.modelId === state.modelId && source.type === 'directory' && source.exists);
+    const directory = directories.find(source => source.resourceKind === 'command_library') ?? directories.find(source => source.category === '试验数据') ?? directories[0];
+    const filename = String(state.definition?.name || state.commandId || '指令').replace(/[<>:"/\\|?*]/g, '_') + '.bin';
+    this.patch({ error: '', modal: { kind: 'save-bin', method, args: structuredClone(args), protocolVersion: state.protocol?.version, directory: directory?.absolutePath ?? '', filename, onSaved } });
+  }
+  async generate() { const state = this.getSnapshot(); this.requestBinSave('tc.command.generate', { protocolResourceId: state.protocol?.resourceId, commandId: state.commandId, parameters: state.values, targetType: state.definition?.target_type }); }
   async refreshBins(offset = 0) {
     const state = this.getSnapshot(), id = state.modelId; if (!id) return;
     try { const result = await this.api('tc.bin.workset.list', { query: state.binQuery, offset, limit: 100 }, id), current = this.states.get(id)!; if (current.binQuery !== state.binQuery) return; const selected = result.items?.find((row: any) => row.resourceId === current.binId); const changed = selected?.file && current.binInfo?.file && (selected.file.modifiedAt !== current.binInfo.file.modifiedAt || selected.file.size !== current.binInfo.file.size); this.patch({ bins: offset ? [...current.bins, ...result.items] : result.items, binTotal: result.total, binOffset: result.nextOffset ?? undefined, ...(changed ? { binVerifiedHash: undefined, binHexStale: !!current.binHex, notice: '当前 BIN 已被外部程序修改，请重新读取或校验。', binInfo: { ...current.binInfo, status: 'OK', file: selected.file } } : {}) }, id); }

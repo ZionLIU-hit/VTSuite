@@ -1,10 +1,12 @@
+import { DecodeView } from './decode-view.js';
+export { DecodeView } from './decode-view.js';
 import React, { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { TcResult } from './remote.js';
 import { TelecommandController, type TcState } from './controller.js';
 import { MemoryWorkspace } from './professional-memory.js';
 import { ProfessionalEditor, resolvedEditorType } from './professional-editor.js';
 import { ResourceButton } from './shared-controls.js';
-import { fieldHexFromPreview, generationValuesWithExplicitPacketInitials, hasUniqueDecodedMatch, nativePreviewSendability, packetRoleLabel, validateGenerationValues } from './workspace-actions.js';
+import { fieldHexFromPreview, generationValuesWithExplicitPacketInitials, nativePreviewSendability, packetRoleLabel, validateGenerationValues } from './workspace-actions.js';
 export { ResourceButton } from './shared-controls.js';
 export function TcMark({ size = 22 }: { size?: number }) { return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 19 6-6M7 7a7 7 0 0 0 10 10L7 7Z"/><path d="M13 4a7 7 0 0 1 7 7M13 8a3 3 0 0 1 3 3M3 21h7"/><circle cx="12" cy="12" r="1"/></svg>; }
 export const useTc = (controller: TelecommandController) => useSyncExternalStore(controller.subscribe, controller.getSnapshot);
@@ -75,39 +77,15 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
       {state.nextFieldOffset !== undefined && <button className="vtc-load-more" onClick={() => void controller.loadFields()}>继续加载参数</button>}
     </div>
     <HexView onCopy={hex => void controller.copy(hex)} result={state.preview} stale={state.previewStale || invalidLookupFields.length > 0} highlightedField={state.highlightedField} onFirst={() => { if (validate()) void controller.encode(0); }} onNext={() => { if (validate()) void controller.encode(state.preview?.nextOffset); }}/>
-    <footer className="vtc-operation-bar"><span className={nativeSendabilityBlocked ? 'vtc-native-sendability-error' : undefined} role={nativeSendabilityBlocked ? 'alert' : 'status'}>{nativeSendabilityMessage || validation || (state.previewStale ? '参数或定义已变化，需重新预览' : state.preview?.checksumKnown ? state.preview.checksumValid ? '校验通过' : '校验失败' : '')}</span><button disabled={!!state.busy} onClick={() => void controller.clearValues()}>清空本指令输入</button><button disabled={!!state.busy || !!validation} onClick={() => { if (validate()) void controller.encode(); }}>校验预览</button><button disabled={!!state.busy || !!validation || nativeSendabilityBlocked} onClick={() => { if (validate()) void controller.generate(); }}>生成 BIN</button><button className="vtc-primary" disabled={!!state.busy || !!validation || nativeSendabilityBlocked || (!!state.preview && state.previewStale)} onClick={() => { if (validate()) void controller.prepareSend(); }}>申请发送审核</button></footer>
+    <footer className="vtc-operation-bar"><span className={nativeSendabilityBlocked ? 'vtc-native-sendability-error' : undefined} role={nativeSendabilityBlocked ? 'alert' : 'status'}>{nativeSendabilityMessage || validation || (state.previewStale ? '参数或定义已变化，需重新预览' : state.preview?.checksumKnown ? state.preview.checksumValid ? '校验通过' : '校验失败' : '')}</span><button disabled={!!state.busy} onClick={() => void controller.clearValues()}>清空本指令输入</button><button disabled={!!state.busy || !!validation} onClick={() => { if (validate()) void controller.encode(); }}>校验预览</button><button disabled={!!state.busy || !!validation || nativeSendabilityBlocked} onClick={() => { if (validate()) void controller.generate(); }}>保存 BIN</button><button className="vtc-primary" disabled={!!state.busy || !!validation || nativeSendabilityBlocked || (!!state.preview && state.previewStale)} onClick={() => { if (validate()) void controller.prepareSend(); }}>申请发送审核</button></footer>
   </div>;
 }export const DATA_TYPES = ['uint08', 'uint16', 'uint24', 'uint32', 'uint48', 'uint64', 'sint08', 'sint16', 'sint24', 'sint32', 'sint48', 'sint64', 'float32', 'float64', '值', '原码', '指令组合', '对查值', '按位编辑', '校验和', '自动长度'];
 export function BinView({ controller, state }: { controller: TelecommandController; state: TcState }) {
   if (!state.binInfo) return <div className="vtc-central-empty"><TcMark size={42}/><h2>选择 BIN 文件</h2></div>;
   const decoded = state.decoded?.decoded;
   const copy = (text: string) => { void navigator.clipboard?.writeText(text).then(() => controller.patch({ notice: '已复制到剪贴板。' })).catch(() => controller.patch({ error: '无法访问剪贴板，请手动选择并复制。' })); };
-  return <div className="vtc-bin-view vtc-bin-decode-view"><div className="vtc-command-heading"><div><strong>{state.binInfo.file?.name}</strong><small title={state.binInfo.file?.path}>{state.binInfo.file?.path}</small></div></div>
-    <section className="vtc-bin-source-state"><span title={state.binInfo.file?.path}>BIN 来源：{state.binInfo.file?.name}</span><span>解析状态：{state.decoded?.decoded?.status ?? state.decoded?.status ?? '尚未解析'}</span><span>完整性：{state.binVerifiedHash ? '已验证' : '尚未验证'}</span></section>
+  return <div className="vtc-bin-view vtc-bin-decode-view"><div className="vtc-command-heading"><div><strong title={state.binInfo.file?.path}>{state.binInfo.file?.name}</strong></div></div>
+
     <div className="vtc-decode-scroll"><DecodeView value={state.decoded} rawHex={decoded?.hex ?? state.decoded?.hex} onCopy={copy}/></div>
   </div>;
-}
-export function DecodeView({ value, rawHex, onCopy }: { value?: TcResult; rawHex?: string; onCopy?(value: string): void }) {
-  if (!value) return <div className="vtc-empty-note">尚未解析。</div>;
-  if (value.records?.length) return <div className="vtc-decoded">{value.records.map((record: any, i: number) => <section className="vtc-decode-record" key={i}><header><strong>{record.name}</strong><span>{record.decoded?.status}</span></header><DecodeView value={{ status: 'OK', decoded: record.decoded }} rawHex={record.decoded?.hex} onCopy={onCopy}/></section>)}</div>;
-  const decoded = value.decoded;
-  if (!decoded) return <div className="vtc-empty-note">{value.message ?? '尚未解析此 BIN。'}</div>;
-  const matches = decoded.matches ?? [], unique = hasUniqueDecodedMatch(decoded);
-  const statusLabel = unique ? '唯一匹配' : matches.length > 1 ? '存在多个候选' : decoded.status === 'NO_MATCH' || !matches.length ? '没有匹配指令' : decoded.status ?? '解析完成';
-  const copyResult = unique ? String(matches[0].clipboardText ?? '') : '';
-  const technicalDetails = {
-    status: decoded.status,
-    error_code: decoded.error_code,
-    sha256: decoded.sha256,
-    fields: matches.map((match: any) => ({ command_id: match.command_id, command_name: match.command_name, fields: (match.fields ?? []).map((field: any) => ({ name: field.name, interpretation_basis: field.interpretation_basis, interpretation_status: field.interpretation_status })) })),
-  };
-  return <section className="vtc-decoded" aria-label="指令解析结果"><header><strong>{statusLabel}</strong><span>{matches.length} 个候选 · {decoded.size ?? '—'} 字节</span>{unique && <button className="vtc-copy-decode" onClick={() => onCopy?.(copyResult)}>复制解析结果</button>}</header>
-    {decoded.error_message && <p role="alert">{decoded.error_message}</p>}
-    {matches.map((match: any, i: number) => <section className="vtc-decode-match" key={i}><h3>{match.name ?? match.command_name ?? match.command_id ?? `候选 ${i + 1}`}{match.command_id && <small>{match.command_id}</small>}</h3><table><thead><tr><th>参数</th><th>参数值（对查含义）</th><th>备注</th></tr></thead><tbody>{(match.businessRows ?? []).map((row: any, index: number) => { return <tr key={index}><td>{row.name}</td><td>{row.value}</td><td>{row.remark || '—'}</td></tr>; })}</tbody></table></section>)}
-    {!matches.length && !decoded.error_message && <p className="vtc-empty-note">协议中没有找到能够解释此报文的候选指令。</p>}
-    {decoded.diagnostics?.length > 0 && <section className="vtc-decode-diagnostics"><h3>校验与长度诊断</h3>{decoded.diagnostics.map((item: any, i: number) => <p key={i}><strong>{item.code ?? item.severity ?? '诊断'}</strong> {item.message ?? item.text ?? valueText(item)}</p>)}</section>}
-    {unique && <button className="vtc-copy-decode" onClick={() => onCopy?.(copyResult)}>复制解析结果</button>}
-    <details className="vtc-raw-hex"><summary>原始 HEX {rawHex ? `（${String(rawHex).trim().split(/\s+/).filter(Boolean).length} 字节）` : ''}</summary><div><pre>{rawHex ?? decoded.hex ?? '尚无原始字节'}</pre><button disabled={!rawHex && !decoded.hex} onClick={() => onCopy?.(rawHex ?? decoded.hex ?? '')}>复制 HEX</button></div></details>
-    <details className="vtc-decode-technical"><summary>技术诊断</summary><pre>{JSON.stringify(technicalDetails, null, 2)}</pre></details>
-  </section>;
 }

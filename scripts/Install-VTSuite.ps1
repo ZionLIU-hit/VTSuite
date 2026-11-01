@@ -8,8 +8,8 @@ if ($Profile -in @('desktop', 'web', 'tui', 'headless')) { throw 'Choose a dedic
 if (-not (Get-Command $DshCommand -ErrorAction SilentlyContinue)) { throw 'DSH was not found. Pass -DshCommand with the absolute path to the Desktop installation resources\runtime\cli\bin\dsh.cmd.' }
 $version = (& $DshCommand --version | Out-String).Trim()
 if ($LASTEXITCODE -ne 0 -or $version -ne '0.2.1-rc.3') { throw "Requires DSH 0.2.1-rc.3; detected: $version" }
-$bundle = Join-Path $PSScriptRoot 'vtsuite-all-0.5.4.tgz'
-if (-not (Test-Path -LiteralPath $bundle)) { $bundle = Join-Path $PSScriptRoot '..\artifacts\vtsuite-all-0.5.4.tgz' }
+$bundle = Join-Path $PSScriptRoot 'vtsuite-all-0.5.5.tgz'
+if (-not (Test-Path -LiteralPath $bundle)) { $bundle = Join-Path $PSScriptRoot '..\artifacts\vtsuite-all-0.5.5.tgz' }
 if (-not (Test-Path -LiteralPath $bundle)) { throw 'Build with pnpm pack:bundle or use the unpacked delivery directory.' }
 $dshDataRoot = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
 $profileDir = Join-Path $dshDataRoot "profiles\$Profile"

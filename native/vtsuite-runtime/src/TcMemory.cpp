@@ -145,7 +145,10 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
   QJsonArray operationSummaries;
   if (!batchRequests.isEmpty()) operationSummaries = batchOperationSummaries;
   else for (const auto& operation : local.operations()) operationSummaries.append(memoryOperationSummary(operation.symbolId, operation.symbolName, operation.resolvedAddress, operation.symbolSize, operation.status));
-  if (method.endsWith("generate")) return {{"status", "OK"}, {"artifacts", generate(m, generated, doc, scope, type == vtc::MemoryOperationType::Write ? "memory_write" : "memory_dump", p.value("targetType").toString())}, {"sent", false}, {"resolution", resolution}, {"operationSummaries", operationSummaries}};
+  if (method.endsWith("generate")) {
+    require(!p.contains("saveTo") || (p.value("saveTo").isObject() && !p.value("saveTo").toObject().isEmpty()), "INVALID_ARGUMENT", "保存位置无效，未生成文件。");
+    return {{"status", "OK"}, {"artifacts", generate(m, generated, doc, scope, type == vtc::MemoryOperationType::Write ? "memory_write" : "memory_dump", p.value("targetType").toString(), p.value("saveTo").toObject())}, {"sent", false}, {"resolution", resolution}, {"operationSummaries", operationSummaries}};
+  }
   QJsonArray previews; const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(20); require(offset >= 0 && limit > 0 && limit <= 100, "INVALID_ARGUMENT", "内存预览分页无效。");
   for (int i = offset; i < generated.size() && previews.size() < limit; ++i) { auto q = p; q["commandId"] = generated[i].commandId; q["parameters"] = generated[i].parameters; auto result = previewJson(preview(m, scope, q), doc); result["physicalIndex"] = i; result["parameters"] = generated[i].parameters; previews.append(result); }
   return {{"status", "OK"}, {"previews", previews}, {"total", generated.size()}, {"nextOffset", offset + limit < generated.size() ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"resolution", resolution}, {"operationSummaries", operationSummaries}, {"sent", false}};

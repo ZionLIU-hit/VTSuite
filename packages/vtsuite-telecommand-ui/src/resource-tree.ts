@@ -24,7 +24,13 @@ function pathResourceId(sourceId: string, relativePath: string) {
 export function buildBinTree(rows: Record<string, any>[], sources: Record<string, any>[]) {
   const roots = new Map<string, BinTreeNode>();
   for (const row of rows) {
-    const file = row.file, resourceId = String(row.resourceId ?? ''), pathInfo = sourcePath(resourceId), source = pathInfo && sources.find(entry => entry.sourceId === pathInfo.sourceId);
+    const file = row.file, resourceId = String(row.resourceId ?? '');
+    let pathInfo = sourcePath(resourceId), source = pathInfo && sources.find(entry => (entry.sourceId ?? entry.id) === pathInfo!.sourceId);
+    if (source?.type === 'file') {
+      const actual = String(file?.path ?? source.absolutePath ?? '').replaceAll('\\', '/');
+      const parents = sources.filter(entry => entry.modelId === source!.modelId && entry.type === 'directory' && entry.resourceKind === 'command_library' && actual.toLocaleLowerCase().startsWith(String(entry.absolutePath).replaceAll('\\', '/').replace(/\/$/, '').toLocaleLowerCase() + '/')).sort((a, b) => b.absolutePath.length - a.absolutePath.length);
+      if (parents[0]) { source = parents[0]; const root = String(source.absolutePath).replaceAll('\\', '/').replace(/\/$/, ''); pathInfo = { sourceId: String(source.sourceId ?? source.id), relativePath: actual.slice(root.length + 1) }; }
+    }
     if (!pathInfo) { roots.set(resourceId, { key: resourceId, name: String(file?.name ?? file?.path?.split(/[\\/]/).at(-1) ?? 'BIN'), path: String(file?.path ?? ''), resourceId, row, children: new Map() }); continue; }
     const sourceId = pathInfo.sourceId, rootName = String(source?.displayName || source?.absolutePath?.split(/[\\/]/).at(-1) || file?.path?.split(/[\\/]/).at(-2) || 'BIN');
     let root = roots.get(sourceId);
