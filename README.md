@@ -1,8 +1,10 @@
-# VTSuite 0.5.3
+# VTSuite 0.5.4
+
+0.5.4 将指令编辑上部调整为随工作区宽度变化的三列，移除固定总宽与输入框宽度上限；保留既有协议字段和保存流程。
 
 本版隔离 VTSuite 表单与原生 Agent 控件样式；ZIP 另提供 `Repair-DSHGitPicker.ps1`，为已安装的 dsh-web 0.4.6 Git 分支插件修复未首次提交的分支显示、弹层加载与当前 DSH 主题。详见 `docs/git-picker-repair-0.5.3.md`。
 
-0.5.3 为资料登记增加“遥控协议／遥测协议／指令库（BIN）”用途；遥控打开列表仅显示当前型号登记的遥控协议，并去除重叠登记。旧资料不自动分类，使用前可在型号页“修改”中指定用途。详见 [资料用途与遥控资源选择](docs/resource-kinds.md)。
+0.5.4 为资料登记增加“遥控协议／遥测协议／指令库（BIN）”用途；遥控打开列表仅显示当前型号登记的遥控协议，并去除重叠登记。旧资料不自动分类，使用前可在型号页“修改”中指定用途。详见 [资料用途与遥控资源选择](docs/resource-kinds.md)。
 
 VTSuite 是安装在 DSH Desktop 0.2.1-rc.3 中的统一工作台。一个 `@vtsuite/all` Bundle 包含综合库、型号工作台、统一运行服务、公共事件、遥控服务与 Agent 工具、可独立关闭的遥控工作台。插件管理页使用中文名称，并展示各组件职责。
 
@@ -16,7 +18,7 @@ $dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
 .\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-runtime-telecommand-dev
 ```
 
-交付文件：`artifacts/vtsuite-all-0.5.3.tgz` 和 `artifacts/VTSuite-0.5.3.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和六个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
+交付文件：`artifacts/vtsuite-all-0.5.4.tgz` 和 `artifacts/VTSuite-0.5.4.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和六个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
 
 在“型号”中创建/选择型号、登记协议/BIN/固件。点击“遥控 ▾”管理整份协议库文件：先新建空 JSON，再在协议树中添加多条指令，统一保存。协议树只管理分类和指令，BIN 树只管理文件与工作集；中央“指令编辑／指令生成／指令解析”独立切换，保留草稿。选择内存修改或下卸类型的指令后，生成页自动进入对应专业工作区；底部公共事件默认展示发令和告警，右侧继续使用当前型号原生 DSH 会话。关闭遥控 UI 后 Host Tools/TC Core 仍可供消费者使用。
 
@@ -39,7 +41,7 @@ ctest --test-dir .local/native-release --output-on-failure
 首次运行 Native 测试前可单独运行 `scripts/Build-Native.ps1`；`pnpm test` 不以缺少 EXE 为成功，不创建 JS 假服务。`pnpm build` 编译 Host/Client；`pnpm build -- --native` 或 `pnpm pack:bundle` 才执行原生构建。打包在临时 hoisted 目录中仅收集正式文件，不复制开发 node_modules，不依赖 workspace 链接。DSH SDK 由固定版本 DSH 提供，离线包不另外安装一套 SDK。
 
 - [本版安装、卸载和组件启用](docs/runtime-installation.md)
-- [0.5.3 UI、通信与安装验收矩阵](docs/ui-transport-migration.md)
+- [0.5.4 UI、通信与安装验收矩阵](docs/ui-transport-migration.md)
 - [0.4.2 历史控件对应与证据](docs/vtc-exact-interactions.md)
 - [0.4.1 历史工作流报告](docs/vtc-workflow-parity.md)
 - [本版架构、源码依赖、阶段记录和证据边界](docs/runtime-telecommand.md)
