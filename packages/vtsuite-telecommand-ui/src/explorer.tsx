@@ -54,7 +54,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   };
   const invokeMenu = async (menu: MenuState, id: string) => {
     controller.patch({ modal: null });
-    if (id === 'protocol-refresh') { await controller.refreshCommands(); return; }
+    if (id === 'protocol-refresh') { await controller.reloadProtocol(); return; }
     if (id === 'category-copy' || id === 'category-move') { controller.patch({ modal: { kind: id, category: menu.category ?? '', targetParent: '' } }); return; }
     if (id === 'command-copy-batch') { controller.stageCopyCommands(menu.commandIds ?? state.selectedCommandIds); return; }
     if (id === 'command-export' || id === 'command-export-batch' || id === 'category-export') {

@@ -1,4 +1,7 @@
 import path from 'node:path';
+import { stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { VtPolicy } from './vt-policy.js';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { ResourceResolver } from '../../vtsuite-library/src/search/resources.js';
 import { resourceId } from '../../vtsuite-library/src/search/resources.js';
@@ -20,6 +23,26 @@ const api = new Set([
   'interface.list', 'interface.describe', 'interface.update', 'interface.review', 'interface.check', 'send.prepare', 'send.review', 'send.confirm',
 ].map(name => 'tc.' + name));
 export class TelecommandService {
+  readonly policy: VtPolicy;
+  private readonly changeEpoch = randomUUID();
+  private readonly revisions = new Map<string, number>();
+  private readonly linkedSessions = new Set<string>();
+  async refreshPolicySessions() {
+    const catalog = await this.library.catalog.load(new AbortController().signal);
+    this.linkedSessions.clear(); for (const model of catalog.models) for (const id of [...(model.agentSessionIds ?? []), ...(model.agentSessionId ? [model.agentSessionId] : [])]) this.linkedSessions.add(id);
+  }
+  promptForScope(scope: unknown) {
+    const id = (scope as { id?: string; sessionId?: string } | undefined)?.id ?? (scope as { sessionId?: string } | undefined)?.sessionId;
+    return id && this.linkedSessions.has(id) ? `VTSuite 专业任务优先使用已注册的 vtsuite_* 工具，先读取实际型号、协议字段与资源；协议修改走 propose→apply，编码与内存操作走原生 API，不用 shell 另写编码器。${this.policy.guidance()} VT 模式只决定专业任务的缺项处理，不替代 Runtime 发令审核、资源范围或版本检查。` : '';
+  }
+  async policyForUi(args: Record<string, unknown>, signal: AbortSignal) {
+    await this.policy.load(); let available = typeof args.modelId === 'string' && !!args.modelId;
+    if (typeof args.sessionId === 'string' && args.sessionId) {
+      const model = await this.library.project.modelForSession(args.sessionId, signal).catch(() => undefined);
+      available = !!model; if (model) this.linkedSessions.add(args.sessionId);
+    }
+    return { status: 'OK', available, ...this.policy.snapshot() };
+  }
   readonly agentWorkflows = new AgentWorkflows(this);
   readonly access: LibraryScopeResolver;
   readonly communications: ModelCommunicationSettingsService;
@@ -29,6 +52,7 @@ export class TelecommandService {
   private disposed = false;
   startupError?: { code: string; message: string };
   constructor(readonly runtime: RuntimeManager, readonly library: ReturnType<typeof createServices>, readonly events: EventsService) {
+    this.policy = new VtPolicy(path.join(runtime.options.stateDirectory, 'vt-policy.json'));
     this.access = new LibraryScopeResolver(library);
     this.communications = new ModelCommunicationSettingsService(library.catalog, modelId => ({
       invoke: (method, args, signal) => this.rawCommunicationCall(modelId, method, args, signal, false),
@@ -54,6 +78,7 @@ export class TelecommandService {
     return { ...scope, interfaceConfigurations: state.settings ? this.configurations(state.settings) : undefined };
   }
   initialize() {
+    void this.policy.load().catch(() => {});
     if (this.startup) return this.startup;
     this.startup = this.runtime.acquire('vtsuite-telecommand-host', ['tc']).then(async release => { if (this.disposed) await release(); else this.release = release; }).catch(error => { this.startupError = { code: error.code ?? 'RUNTIME_UNAVAILABLE', message: error.message ?? String(error) }; });
     return this.startup;
@@ -123,29 +148,65 @@ export class TelecommandService {
         if (file.target_type || file.targetType) await this.runtime.call('tc.bin.metadata.update', this.access.nativeArguments(fresh, { resourceId: file.resourceId, metadata: { targetType: file.target_type ?? file.targetType, payloadSemantics: file.binary_payload_semantics ?? file.payloadSemantics ?? 'command_payload' } }), signal);
       }
     }
+    if (result.status === 'OK' && /^(tc\.protocol\.(update|create|saveAs|export|command\.|category\.)|tc\.command\.generate|tc\.memory\..*\.generate|tc\.bin\.(import|metadata\.update|workset\.(openFile|openDirectory|remove|clear)))/.test(method)) this.revisions.set(scope.modelId, (this.revisions.get(scope.modelId) ?? 0) + 1);
     return result;
+  }
+  async synchronize(args: Record<string, unknown>, signal: AbortSignal) {
+    const scope = await this.access.forModel(args.modelId, signal); this.access.checkReferences(scope, args);
+    let protocolStamp: string | undefined;
+    if (typeof args.protocolResourceId === 'string' && args.protocolResourceId) {
+      const resource = await new ResourceResolver(this.library.catalog).resolve(args.protocolResourceId, signal);
+      const metadata = await stat(resource.absolutePath); protocolStamp = `${metadata.size}:${Math.trunc(metadata.mtimeMs)}`;
+    }
+    const sources = (await this.library.catalog.load(signal)).sources.filter(source => source.modelId === scope.modelId);
+    return { status: 'OK', revision: `${this.changeEpoch}:${this.revisions.get(scope.modelId) ?? 0}`, sourceRevision: sources.map(source => `${source.id}:${source.updatedAt}:${source.absolutePath}:${source.resourceKind}`).sort().join('|'), protocolStamp };
+  }
+  async checkCommandInputs(args: Record<string, any>, scope: NativeModelScope, signal: AbortSignal) {
+    this.access.checkReferences(scope, args);
+    let offset = 0; const missing: string[] = []; let version: unknown;
+    do {
+      const result = await this.request('tc.command.describe', { protocolResourceId: args.protocolResourceId, commandId: args.commandId, fieldOffset: offset, fieldLimit: 1000 }, scope, signal) as Record<string, any>;
+      if (version && version !== result.protocolVersion) throw new RuntimeFailure('VERSION_CONFLICT', '读取参数时协议已变化。'); version = result.protocolVersion;
+      for (const field of result.definition.parameters ?? []) {
+        if (field.input_mode === 'fixed' || ['校验和', '自动长度'].includes(field.input_type) || field.packet_field_automatic || field.packet_role && field.initial_value !== undefined) continue;
+        const value = args.parameters?.[field.name]; if (value === undefined || value === null || typeof value === 'string' && !value.trim()) missing.push(`parameters.${field.name}`);
+      }
+      if (result.nextFieldOffset == null) break;
+      if (result.nextFieldOffset <= offset) throw new RuntimeFailure('INVALID_PAGINATION', '参数分页没有前进。'); offset = result.nextFieldOffset;
+    } while (true);
+    this.policy.requireFields(missing);
   }
   async forModel(method: string, args: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> { return this.request(method, args, await this.access.forModel(args.modelId, signal), signal); }
   async forAgent(method: string, args: Record<string, unknown>, agentId: string | undefined, signal: AbortSignal): Promise<Record<string, unknown>> {
     const scope = await this.access.forAgent(agentId, args.modelId, signal);
-    if (method === 'tc.runtime.status') return { ...await this.status(), modelId: scope.modelId };
-    if (method === 'event.query' || method === 'event.describe') return this.events.request(method.slice(6), args, scope, signal);
-    if (method === 'agent.command.prepareByName') return this.agentWorkflows.prepareByName(args, scope, signal);
-    if (method === 'agent.memory.generate') return this.agentWorkflows.generateMemory(args, scope, signal);
-    if (method === 'agent.protocol.propose') return this.agentWorkflows.propose(args, scope, signal);
+    if (agentId) this.linkedSessions.add(agentId);
+    await this.policy.load();
+    const decision = /generate|preview|prepareByName|agent\.protocol\.propose|metadata\.update/.test(method);
+    this.policy.checkInferences(args.inferences, decision && /generate|agent\.protocol\.propose/.test(method));
+    const decorate = (result: Record<string, unknown>) => ({ ...result, vtPolicy: this.policy.snapshot(), ...(decision ? { inferences: args.inferences ?? [] } : {}) });
+    if (['tc.command.preview', 'tc.command.generate'].includes(method) || method === 'tc.send.prepare' && args.commandId) await this.checkCommandInputs(args, scope, signal);
+    if (/memory.*write/.test(method) || method === 'agent.memory.generate' && args.operation === 'write') { const operations = args.operations as Record<string, unknown>[] | undefined; this.policy.requireFields(operations ? operations.flatMap((row, index) => row.value === undefined && row.values === undefined ? [`operations[${index}].value`] : []) : args.value === undefined && !args.addresses ? ['value'] : []); }
+    if (method === 'tc.runtime.status') return decorate({ ...await this.status(), modelId: scope.modelId });
+    if (method === 'event.query' || method === 'event.describe') return decorate(await this.events.request(method.slice(6), args, scope, signal));
+    if (method === 'agent.command.prepareByName') return decorate(await this.agentWorkflows.prepareByName(args, scope, signal));
+    if (method === 'agent.memory.generate') return decorate(await this.agentWorkflows.generateMemory(args, scope, signal));
+    if (method === 'agent.protocol.propose') return decorate(await this.agentWorkflows.propose(args, scope, signal));
     // Agent-facing primitives are deliberately narrower than the UI API.
-    if (!agentMethods.has(method)) throw new RuntimeFailure('OPERATOR_ONLY', '此操作不开放给普通 Agent；协议写入需要草稿审批，物理发送需要 Runtime 人工凭据。');
+    if (!agentMethods.has(method)) throw new RuntimeFailure('OPERATOR_ONLY', '此操作不开放给普通 Agent；协议写入必须经草稿流程，物理发送需要 Runtime 人工凭据。');
     if (method === 'tc.interface.update' && (args.configuration as { mode?: string } | undefined)?.mode === 'real') throw new RuntimeFailure('HUMAN_APPROVAL_REQUIRED', '真实目标配置必须由操作者独立审核。');
     const result = await this.request(method, args, scope, signal);
     // Keep full wire bytes in the Native request/event record, not repeatedly
     // in the Agent's dialogue. The review UI reads the original Native object.
     const request = result.request as Record<string, unknown> | undefined;
     if (request && typeof request.hex === 'string' && request.hex.length > 4096) { request.hexPreview = request.hex.slice(0, 4096); request.hexPreviewTruncated = true; delete request.hex; }
-    return result;
+    return decorate(result);
   }
-  async applyAgentProposal(args: Record<string, unknown>, agentId: string | undefined, signal: AbortSignal, approve: (proposal: ProtocolProposal) => Promise<boolean>) {
+  async applyAgentProposal(args: Record<string, unknown>, agentId: string | undefined, signal: AbortSignal, approve: (proposal: ProtocolProposal) => Promise<boolean>): Promise<Record<string, unknown>> {
     const scope = await this.access.forAgent(agentId, args.modelId, signal);
-    return this.agentWorkflows.apply(args, scope, signal, approve);
+    await this.policy.load();
+    const automatic = this.policy.mode === 'infer';
+    const result = await this.agentWorkflows.apply(args, scope, signal, proposal => automatic ? Promise.resolve(true) : approve(proposal));
+    return { ...result, approved: !automatic, authorization: automatic ? 'VT_MODE_INFER' : 'OPERATOR_REVIEW', vtPolicy: this.policy.snapshot() };
   }
   async confirmForOperator(args: Record<string, unknown>, signal: AbortSignal) {
     const scope = await this.configuredScope(await this.access.forModel(args.modelId, signal), signal, true);

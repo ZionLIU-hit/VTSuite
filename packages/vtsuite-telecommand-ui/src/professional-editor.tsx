@@ -74,7 +74,9 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   const zlqChecksum = zlqChecksumRow ? controller.currentField(zlqChecksumRow).checksum ?? {} : {};
   const updateZlqChecksum = (patch: Record<string, unknown>) => { if (zlqChecksumRow) changeRow(zlqChecksumRow, { checksum: { ...zlqChecksum, ...patch } }); };
   const names = rows.map(row => String(controller.currentField(row).name ?? '')).filter(Boolean);
-  const selected = rowMenu ? rows.find(row => row.index === rowMenu.index) : undefined;
+  const selected = rows.find(row => row.index === (rowMenu?.index ?? state.highlightedField));
+  const templateFields = String(commandPatch.generator_type ?? definition.generator_type ?? '').startsWith('memory_');
+  const selectedProtected = templateFields || !!selected && packetFormat === 'zlq' && !!controller.currentField(selected).packet_role;
   const hasDraft = state.dirty || state.protocolDraft?.dirty || Object.keys(state.edits).length > 0 || state.removed.length > 0 || state.added.length > 0 || Object.keys(state.commandPatch).length > 0;
   const commonPatch = (patch: Record<string, any>, stale = false) => controller.patch({ commandPatch: { ...controller.getSnapshot().commandPatch, ...patch }, dirty: true, ...(stale ? { previewStale: true } : {}) });
   const setFormat = (patch: Record<string, any>) => commonPatch({ format: { ...format, ...patch } }, true);
@@ -107,8 +109,9 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   };
   const changeRow = (row: { index: number; fieldId: string; field: Record<string, any> }, patch: Record<string, any>) => controller.editField(row.index, patch);
   const addField = (source?: Record<string, any>) => {
-    const name = source?.name ? `${source.name}_copy` : `parameter${state.fieldCount + state.added.length + 1}`;
-    controller.patch({ added: [...state.added, { ...(source ? structuredClone(source) : {}), name, input_type: source?.input_type ?? 'uint08', output_type: source?.output_type ?? source?.input_type ?? 'uint08', byte_order: source?.byte_order ?? 'big' }], addedFieldIds: [...state.addedFieldIds, crypto.randomUUID()], dirty: true, previewStale: !!state.preview });
+    const base = source?.name ? `${source.name}_copy` : `parameter${state.fieldCount + state.added.length + 1}`, used = new Set([...(definition.parameters ?? []).map((field: any, index: number) => String(state.edits[index]?.name ?? field.name)), ...rows.map(row => String(controller.currentField(row).name))]);
+    let name = base, suffix = 2; while (used.has(name)) name = `${base}_${suffix++}`;
+    controller.patch({ added: [...state.added, { ...(source ? structuredClone(source) : {}), name, input_type: source?.input_type ?? 'uint08', output_type: source?.output_type ?? source?.input_type ?? 'uint08', byte_order: source?.byte_order ?? 'big' }], addedFieldIds: [...state.addedFieldIds, crypto.randomUUID()], dirty: true, highlightedField: state.fieldCount + state.added.length, previewStale: !!state.preview });
     setRowMenu(null);
   };
   const removeField = (row: { index: number; fieldId: string; field: Record<string, any> }) => { controller.removeField(row.index); setRowMenu(null); };
@@ -202,7 +205,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
     </section>
     <div className="vtc-original-editor-splitter" role="separator" aria-orientation="horizontal" aria-label="调整上部信息与参数表比例" tabIndex={0} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }} onKeyDown={event => { if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return; event.preventDefault(); const height = Math.max(90, Math.min(465, (meta.current?.getBoundingClientRect().height ?? metaHeight ?? 272) + (event.key === 'ArrowDown' ? 12 : -12))); setMetaHeight(height); controller.scrollPositions.set(`${state.modelId}:${state.commandId}:meta-height`, height); }}><span/></div>
     <div className="vtc-original-editor-table-shell">
-      <div className="vtc-original-editor-table-tools"><strong>参数（{state.fieldCount}）</strong></div>
+      <div className="vtc-original-editor-table-tools"><strong>参数（{state.fieldCount - state.removed.length + state.added.length}）</strong><div role="toolbar" aria-label="参数操作"><button disabled={!!state.busy || templateFields} onClick={() => addField()}>添加参数</button><button disabled={!!state.busy || !selected || selectedProtected} onClick={() => selected && addField(controller.currentField(selected))}>复制参数</button><button disabled={!!state.busy || !selected || selectedProtected} onClick={() => selected && removeField(selected)}>删除参数</button></div></div>
       <div className="vtc-original-editor-table-scroll" ref={table} onCopyCapture={event => {
         const target = event.target as HTMLElement;
         if (target instanceof HTMLInputElement && target.selectionStart !== target.selectionEnd) return;
@@ -223,7 +226,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
               <td title={`类型：${resolvedWireType(field)}；比例：${field.scale ?? 1}；偏移：${field.offset ?? 0}`}>{automaticPacketField ? <span>Native 自动计算</span> : fixed ? displayValue(field.output_value ?? fixedValue(field)) : semantic && !reservedPacketField ? <button type="button" disabled={!!state.busy || memoryTemplate} onClick={() => openFieldSettings(row)}>输出规则…</button> : null}</td>
               <td><input aria-label={`单位 ${index + 1}`} value={field.unit ?? ''} disabled={!!state.busy || memoryTemplate || reservedPacketField} onChange={event => changeRow(row, { unit: event.target.value })}/></td>
               <td><input type="checkbox" aria-label={`必填 ${index + 1}`} checked={field.required !== false} disabled={!!state.busy || memoryTemplate || reservedPacketField} onChange={event => changeRow(row, { required: event.target.checked })}/></td>
-              <td className="vtc-original-editor-remark"><input aria-label={`备注 ${index + 1}`} value={field.remark ?? field.description ?? ''} disabled={!!state.busy || memoryTemplate || reservedPacketField} onChange={event => changeRow(row, { remark: event.target.value })}/><button aria-label={`更多字段设置 ${index + 1}`} disabled={!!state.busy || memoryTemplate || reservedPacketField} onClick={() => openFieldSettings(row)}>⋯</button></td>
+              <td><div className="vtc-original-editor-remark"><input aria-label={`备注 ${index + 1}`} value={field.remark ?? field.description ?? ''} disabled={!!state.busy || memoryTemplate || reservedPacketField} onChange={event => changeRow(row, { remark: event.target.value })}/><button aria-label={`更多字段设置 ${index + 1}`} disabled={!!state.busy || memoryTemplate || reservedPacketField} onClick={() => openFieldSettings(row)}>⋯</button></div></td>
             </tr>;
           })}</tbody></table>
         {state.nextFieldOffset !== undefined && <button className="vtc-original-editor-more" onClick={() => void controller.loadFields()}>继续加载字段</button>}

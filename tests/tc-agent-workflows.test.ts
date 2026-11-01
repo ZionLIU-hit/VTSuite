@@ -19,7 +19,7 @@ test('prepare-by-name requires exact names and disambiguates duplicates; Native 
     const ambiguous = await f.run('command_prepare_by_name', q); assert.equal(ambiguous.status, 'COMMAND_AMBIGUOUS'); assert.equal(ambiguous.detail.candidates.length, 2);
     const prepared = await f.run('command_prepare_by_name', { ...q, commandId: 'TC-OTHER' });
     assert.equal(prepared.status, 'OK'); assert.equal(prepared.commandId, 'TC-OTHER'); assert.equal(prepared.sent, false); assert.equal(prepared.createsSendRequest, false); assert.equal(prepared.fieldCount, 2);
-    const missing = await f.run('command_prepare_by_name', { ...q, commandId: 'TC-OTHER', parameters: {} }); assert.equal(missing.status, 'PARAMETER_REQUIRED'); assert.equal(missing.fields.length, 2); assert.equal(missing.hex, undefined);
+    const missing = await f.run('command_prepare_by_name', { ...q, commandId: 'TC-OTHER', parameters: {} }); assert.equal(missing.status, 'VT_INPUT_REQUIRED'); assert.equal(missing.fields.length, 2); assert.equal(missing.hex, undefined);
     const native = await f.service.forAgent('tc.command.preview', { protocolResourceId: f.protocol, commandId: 'TC-OTHER', parameters: q.parameters }, 'session-tool-a', f.signal); assert.equal(prepared.hex, native.hex);
     assert.notEqual((await f.run('command_prepare_by_name', { ...q, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 1001 } })).status, 'OK');
     assert.equal((await f.run('command_prepare_by_name', { ...q, protocolResourceId: resourceId(f.foreign.id, '') })).status, 'MODEL_SCOPE_DENIED');
@@ -40,7 +40,7 @@ test('JSON proposal preserves source, metadata and diff; only trusted approval a
     let outcome = 'rejected', prompted = 0; const registered: any[] = [], cleanup: (() => Promise<void>)[] = [];
     const context = { vtsuiteRuntime: f.manager, vtsuiteEvents: f.service.events,
       get: (name: string) => name === 'vtsuiteLibrary' ? f.library : name === 'approval' ? { request: async (request: any) => { prompted++; assert.equal(request.toolName, 'vtsuite_tc_protocol_edit_apply'); assert.ok(request.reason.includes(proposal.draftId)); assert.ok(request.reason.includes('范围保持不变')); return outcome; } } : undefined,
-      provide: () => {}, effect: (effect: () => () => Promise<void>) => cleanup.push(effect()), tools: { register: (tool: any) => registered.push(tool) } };
+      provide: () => {}, inject: () => () => {}, effect: (effect: () => () => Promise<void>) => cleanup.push(effect()), tools: { register: (tool: any) => { registered.push(tool); return () => { const index = registered.indexOf(tool); if (index >= 0) registered.splice(index, 1); }; } } };
     installTelecommandPlugin(context as never);
     const apply = () => registered.find(t => t.name.endsWith('_protocol_edit_apply')).execute(q, { name: 'vtsuite_tc_protocol_edit_apply', callId: 'controlled-approval-call', signal: f.signal, agent: { id: 'session-tool-a' } }) as Promise<any>;
     let applied: any;
@@ -101,7 +101,7 @@ test('invalid proposals and external version conflicts retain drafts across Host
   f.scope.sources.find(source => source.id === 'source-dir')!.resourceKind = 'tc_protocol';
   try {
     const before = await readFile(f.protocolPath), source = JSON.parse(before.toString()); const opened = await f.run('protocol_describe', { protocolResourceId: f.protocol });
-    const invalid = await f.run('protocol_edit_propose', { protocolResourceId: f.protocol, expectedVersion: opened.version, changes: [{ commandId: 'NEW', definition: source.commands[0] }] });
+    const invalid = await f.run('protocol_edit_propose', { protocolResourceId: f.protocol, expectedVersion: opened.version, changes: [{ commandId: 'NEW', definition: { ...source.commands[0], packet_format: 'tw2', generator_type: 'normal', version: '1.0', format: { ...source.commands[0].format, checksum_bytes: 1, include_header: true, auto_reserve: false, fill_byte: '00' }, parameters: source.commands[0].parameters.map((field: any) => ({ ...field, input_mode: 'parameter', byte_order: field.byte_order ?? 'big' })) } }] });
     assert.equal(invalid.status, 'DRAFT_INVALID'); assert.equal(invalid.draftPreserved, true); assert.deepEqual(await readFile(f.protocolPath), before);
     const valid = await f.run('protocol_edit_propose', { protocolResourceId: f.protocol, expectedVersion: opened.version, changes: [{ commandId: 'TC-DEMO', commandPatch: { name: '草稿名称' } }] }); assert.equal(valid.status, 'PROPOSED');
     source.commands[0].name = '外部保存'; await writeFile(f.protocolPath, JSON.stringify(source)); const external = await readFile(f.protocolPath);

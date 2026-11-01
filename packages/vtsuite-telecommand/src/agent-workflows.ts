@@ -11,7 +11,7 @@ export interface ProtocolProposal {
   draftId: string; modelId: string; protocolResourceId: string; sourcePath: string; expectedVersion: string;
   state: 'PROPOSED' | 'INVALID' | 'CONFLICT' | 'APPLIED'; createdAt: string;
   commandChanges: Change[]; categories: string[]; diff: Json[];
-  validation: Json; impact: Json; result?: Json;
+  validation: Json; impact: Json; result?: Json; inferences?: Json[]; vtMode?: string;
 }
 function requireValue(ok: unknown, code: string, message: string): asserts ok { if (!ok) throw new RuntimeFailure(code, message); }
 function record(value: unknown): Json { requireValue(value && typeof value === 'object' && !Array.isArray(value), 'INVALID_ARGUMENT', '需要 JSON 对象。'); return value as Json; }
@@ -44,7 +44,7 @@ export class AgentWorkflows {
     const fields = await call('tc.command.describe', { protocolResourceId: args.protocolResourceId, commandId, fieldOffset: 0, fieldLimit: 200 });
     requireValue(fields.protocolVersion === version, 'VERSION_CONFLICT', '字段读取期间协议发生变化。');
     let preview: Json;
-    try { preview = await call('tc.command.preview', { protocolResourceId: args.protocolResourceId, commandId, parameters: args.parameters ?? {}, ...(args.targetType ? { targetType: args.targetType } : {}) }); }
+    try { await this.service.checkCommandInputs({ ...args, commandId }, scope, signal); preview = await call('tc.command.preview', { protocolResourceId: args.protocolResourceId, commandId, parameters: args.parameters ?? {}, ...(args.targetType ? { targetType: args.targetType } : {}) }); }
     catch (error) {
       signal.throwIfAborted();
       if (!(error instanceof RuntimeFailure)) throw error;
@@ -65,7 +65,7 @@ export class AgentWorkflows {
       requireValue(Number.isSafeInteger(row.symbolId) || (typeof row.qualifiedName === 'string' && row.qualifiedName), 'SYMBOL_REQUIRED', '每个操作必须指定 symbolId 或精确 qualifiedName。');
       requireValue(args.operation !== 'write' || row.value !== undefined || Array.isArray(row.values), 'VALUE_REQUIRED', '内存修改必须明确填写 value 或 values。');
     }
-    const result = await this.call(scope, signal)(`tc.memory.${args.operation}.generate`, { protocolResourceId: args.protocolResourceId, commandId: args.commandId, firmwareResourceId: args.firmwareResourceId, firmwareVersion: args.firmwareVersion, operations, ...(args.headerParameters ? { headerParameters: args.headerParameters } : {}), ...(args.targetType ? { targetType: args.targetType } : {}) });
+    const result = await this.call(scope, signal)(`tc.memory.${args.operation}.generate`, { protocolResourceId: args.protocolResourceId, commandId: args.commandId, firmwareResourceId: args.firmwareResourceId, firmwareVersion: args.firmwareVersion, operations, ...(args.headerParameters ? { headerParameters: args.headerParameters } : {}), ...(args.saveTo ? { saveTo: args.saveTo } : {}), ...(args.targetType ? { targetType: args.targetType } : {}) });
     return { ...result, modelId: scope.modelId, firmwareResourceId: args.firmwareResourceId, firmwareVersion: args.firmwareVersion, artifacts: result.artifacts.map((artifact: Json, physicalIndex: number) => ({ ...artifact, physicalIndex })), sent: false };
   }
 
@@ -135,13 +135,14 @@ export class AgentWorkflows {
           else { requireValue(!fieldEdit.action || fieldEdit.action === 'update', 'INVALID_ARGUMENT', '字段操作无效。'); Object.assign(fields[fieldEdit.index], record(fieldEdit.patch)); }
         }
       }
+      this.service.policy.checkDefinition(before, after);
       commandChanges.push({ commandId: edit.commandId, definition: after }); diffs.push({ commandId: edit.commandId, action: before ? 'update' : 'create', changes: diff(before, after) });
     }
     const categories = args.categories === undefined ? opened.categories : args.categories;
     requireValue(Array.isArray(categories) && categories.every((v: unknown) => typeof v === 'string' && v.trim()), 'INVALID_CATEGORY', 'categories 必须是非空分类名称数组。');
     const categoryDiff = diff(opened.categories, categories); if (categoryDiff.length) diffs.push({ action: 'categories', changes: categoryDiff });
     requireValue(diffs.some(d => d.action !== 'update' || d.changes.length), 'NO_CHANGES', '草稿没有修改。');
-    const proposal: ProtocolProposal = { draftId: randomUUID(), modelId: scope.modelId, protocolResourceId, sourcePath: opened.file.path, expectedVersion: opened.version, createdAt: new Date().toISOString(), state: 'PROPOSED', commandChanges, categories, diff: diffs, validation: {}, impact: { affectedCommandIds: [...ids], invalidatesPreview: true, requiresNewSendReview: true, preservesRecentInputsByFieldCompatibility: true, writesFile: false, sent: false } };
+    const proposal: ProtocolProposal = { draftId: randomUUID(), modelId: scope.modelId, protocolResourceId, sourcePath: opened.file.path, expectedVersion: opened.version, createdAt: new Date().toISOString(), state: 'PROPOSED', inferences: args.inferences ?? [], vtMode: this.service.policy.mode, commandChanges, categories, diff: diffs, validation: {}, impact: { affectedCommandIds: [...ids], invalidatesPreview: true, requiresNewSendReview: true, preservesRecentInputsByFieldCompatibility: true, writesFile: false, sent: false } };
     try {
       proposal.validation = await this.draftRequest('tc.protocol.validate', proposal, scope, signal);
       // Show the categories Native will actually commit, including categories

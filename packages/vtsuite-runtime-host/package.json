@@ -1,6 +1,6 @@
 {
   "name": "@vtsuite/runtime-host",
-  "version": "0.5.5",
+  "version": "0.6.0",
   "description": "VTSuite 统一运行服务：原生进程生命周期、能力依赖与本机 IPC",
   "type": "module",
   "main": "dist/index.js",

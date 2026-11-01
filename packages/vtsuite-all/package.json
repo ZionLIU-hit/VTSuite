@@ -1,6 +1,6 @@
 {
   "name": "@vtsuite/all",
-  "version": "0.5.5",
+  "version": "0.6.0",
   "description": "VTSuite DSH 聚合插件",
   "type": "module",
   "files": [

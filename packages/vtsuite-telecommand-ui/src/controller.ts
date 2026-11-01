@@ -17,7 +17,7 @@ export interface TcState {
   preview?: TcResult; previewStale: boolean; highlightedField?: number; communicationRevision?: string;
   bins: Record<string, any>[]; binTotal: number; binOffset?: number; binQuery: string; binId: string; binInfo?: TcResult; binSettings: Record<string, any>; binSettingsDirty: boolean; binHex?: TcResult; binHexStale: boolean; binVerifiedHash?: string; decoded?: TcResult;
   firmwareId: string; firmwareInfo?: TcResult; firmwareParseRevision: number; symbols: Record<string, any>[];
-  busy: string; error: string; notice: string; modal: { kind: string; [key: string]: any } | null;
+  externalChange?: boolean; busy: string; error: string; notice: string; modal: { kind: string; [key: string]: any } | null;
   eventsCollapsed: boolean; eventHeight: number; agentExpanded: boolean; protocolScroll: number; binScroll: number;
 }
 const initial = (modelId: string): TcState => ({ modelId, mode: 'protocol', page: 'generate', protocolTab: 'generate', binTab: 'info', selectedCommandIds: [], commands: [], commandTotal: 0, commandQuery: '', collapsedCategories: [], commandId: '', fields: [], fieldIdsByCommand: {}, originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, fieldQuery: '', values: {}, valuesByCommand: {}, valueBindingsByCommand: {}, valuesRevision: 0, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, previewStale: false, bins: [], binTotal: 0, binQuery: '', binId: '', binSettings: {}, binSettingsDirty: false, binHexStale: false, firmwareId: '', firmwareParseRevision: 0, symbols: [], busy: '', error: '', notice: '', modal: null, eventsCollapsed: false, eventHeight: 200, agentExpanded: window.innerWidth >= 1440, protocolScroll: 0, binScroll: 0 });
@@ -36,6 +36,8 @@ export class TelecommandController {
   private dirtyValueKeys = new Set<string>();
   private persistedValueBodies = new Map<string, string>();
   private communicationRevisions = new Map<string, string>();
+  private syncFlights = new Set<string>();
+  private resourceRevisions = new Map<string, string>();
   runtime: TcResult = { status: 'STARTING' };
   constructor(readonly library: LibraryController, readonly call: TcCall) {
     const initialSnapshot = library.getSnapshot() as typeof library extends { getSnapshot: (...args: any[]) => infer Snapshot } ? Snapshot & { communicationRevisionByModel?: Record<string, string> } : never;
@@ -318,6 +320,30 @@ export class TelecommandController {
       this.patch({ firmwareId: resourceId, firmwareInfo: result, firmwareParseRevision: prior.firmwareParseRevision + 1, symbols: [], modal: returnModal }, id);
     }, true, modelId);
   }
+  async reloadProtocol(discard = false) {
+    const state = this.getSnapshot(); if (!state.protocol || state.busy) return;
+    if (!discard && (this.hasEditorChanges(state) || state.protocolDraft?.dirty)) return this.patch({ modal: { kind: 'reload-changed' } });
+    await this.openProtocol(state.protocol.resourceId, true, state.mode);
+    if (state.page === 'decode' && state.binId && !this.getSnapshot().dirty && !this.getSnapshot().busy) await this.decodeBin();
+  }
+  async synchronizeResources() {
+    const before = this.getSnapshot(), id = before.modelId;
+    if (!id || before.busy || this.syncFlights.has(id)) return;
+    this.syncFlights.add(id);
+    try {
+      const result = await this.request('synchronize', before.protocol ? { protocolResourceId: before.protocol.resourceId } : {}, id);
+      let current = this.getSnapshot(); if (current.modelId !== id || current.busy) return;
+      const revision = result.revision + ':' + result.sourceRevision;
+      if (this.resourceRevisions.get(id) !== revision) { await this.library.refresh(); await this.refreshBins(0, true); this.resourceRevisions.set(id, revision); }
+      current = this.getSnapshot(); if (current.modelId !== id || current.busy) return;
+      const expected = current.protocol?.file ? `${current.protocol.file.size}:${Date.parse(current.protocol.file.modifiedAt)}` : undefined;
+      if (current.protocol && before.protocol?.resourceId === current.protocol.resourceId && result.protocolStamp && result.protocolStamp !== expected) {
+        if (this.hasEditorChanges(current) || current.protocolDraft?.dirty || current.modal) { if (!current.externalChange) this.patch({ externalChange: true, previewStale: !!current.preview }); }
+        else await this.reloadProtocol();
+      }
+    } catch (error) { this.patch({ error: String(error) }, id); }
+    finally { this.syncFlights.delete(id); }
+  }
   async refreshCommands(offset = 0) {
     const state = this.getSnapshot(), id = state.modelId; if (!state.protocol) return;
     if (state.protocolDraft) {
@@ -356,7 +382,7 @@ export class TelecommandController {
       const restoreCommand = sameResource && commandIds.has(beforeOpen.commandId) ? beforeOpen.commandId : '';
       const selectedCommandIds = sameResource ? beforeOpen.selectedCommandIds.filter(commandId => commandIds.has(commandId)) : [];
       const collapsedCategories = sameResource ? beforeOpen.collapsedCategories.filter(category => categoryNames.has(category)) : [];
-      this.patch({ protocol, protocolDraft, fieldIdsByCommand: sameResource ? live.fieldIdsByCommand : {}, decoded: undefined, commandId: '', definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, values: {}, valuesByCommand: sameResource ? live.valuesByCommand : {}, valueBindingsByCommand: sameResource ? live.valueBindingsByCommand : {}, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, commandQuery: sameResource ? beforeOpen.commandQuery : '', collapsedCategories, selectedCommandIds, protocolScroll: sameResource ? beforeOpen.protocolScroll : 0, page: sameResource ? beforeOpen.page : 'generate', protocolTab: sameResource ? beforeOpen.protocolTab : 'generate', binTab: sameResource ? beforeOpen.binTab : 'info', modal: null, notice: result.warnings?.length ? `协议已打开，${result.warnings.length} 条导入警告可在协议信息中查看。` : `已打开协议库，包含 ${commands.length} 条指令。` }, id);
+      this.patch({ externalChange: false, protocol, protocolDraft, fieldIdsByCommand: sameResource ? live.fieldIdsByCommand : {}, decoded: undefined, commandId: '', definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, values: {}, valuesByCommand: sameResource ? live.valuesByCommand : {}, valueBindingsByCommand: sameResource ? live.valueBindingsByCommand : {}, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, commandQuery: sameResource ? beforeOpen.commandQuery : '', collapsedCategories, selectedCommandIds, protocolScroll: sameResource ? beforeOpen.protocolScroll : 0, page: sameResource ? beforeOpen.page : 'generate', protocolTab: sameResource ? beforeOpen.protocolTab : 'generate', binTab: sameResource ? beforeOpen.binTab : 'info', modal: null, notice: result.warnings?.length ? `协议已打开，${result.warnings.length} 条导入警告可在协议信息中查看。` : `已打开协议库，包含 ${commands.length} 条指令。` }, id);
       if (returnMode === 'protocol') this.patch({ mode: 'protocol' }, id);
       await this.refreshCommands();
       if (restoreCommand) {
@@ -829,9 +855,21 @@ export class TelecommandController {
     this.patch({ error: '', modal: { kind: 'save-bin', method, args: structuredClone(args), protocolVersion: state.protocol?.version, directory: directory?.absolutePath ?? '', filename, onSaved } });
   }
   async generate() { const state = this.getSnapshot(); this.requestBinSave('tc.command.generate', { protocolResourceId: state.protocol?.resourceId, commandId: state.commandId, parameters: state.values, targetType: state.definition?.target_type }); }
-  async refreshBins(offset = 0) {
+  async refreshBins(offset = 0, preserveLoaded = false) {
     const state = this.getSnapshot(), id = state.modelId; if (!id) return;
-    try { const result = await this.api('tc.bin.workset.list', { query: state.binQuery, offset, limit: 100 }, id), current = this.states.get(id)!; if (current.binQuery !== state.binQuery) return; const selected = result.items?.find((row: any) => row.resourceId === current.binId); const changed = selected?.file && current.binInfo?.file && (selected.file.modifiedAt !== current.binInfo.file.modifiedAt || selected.file.size !== current.binInfo.file.size); this.patch({ bins: offset ? [...current.bins, ...result.items] : result.items, binTotal: result.total, binOffset: result.nextOffset ?? undefined, ...(changed ? { binVerifiedHash: undefined, binHexStale: !!current.binHex, notice: '当前 BIN 已被外部程序修改，请重新读取或校验。', binInfo: { ...current.binInfo, status: 'OK', file: selected.file } } : {}) }, id); }
+    try {
+      let result = await this.api('tc.bin.workset.list', { query: state.binQuery, offset, limit: 100 }, id);
+      const rows = [...(result.items ?? [])], targetCount = preserveLoaded ? Math.max(100, state.bins.length) : 100;
+      while (preserveLoaded && rows.length < targetCount && result.nextOffset != null) {
+        const cursor = result.nextOffset;
+        result = await this.api('tc.bin.workset.list', { query: state.binQuery, offset: cursor, limit: 100 }, id);
+        rows.push(...(result.items ?? [])); if (result.nextOffset != null && result.nextOffset <= cursor) throw new Error('BIN 分页没有前进。');
+      }
+      const current = this.states.get(id)!; if (current.binQuery !== state.binQuery) return;
+      const selected = rows.find((row: any) => row.resourceId === current.binId);
+      const changed = selected?.file && current.binInfo?.file && (selected.file.modifiedAt !== current.binInfo.file.modifiedAt || selected.file.size !== current.binInfo.file.size);
+      this.patch({ bins: offset ? [...current.bins, ...rows] : rows, binTotal: result.total, binOffset: result.nextOffset ?? undefined, ...(changed ? { binVerifiedHash: undefined, binHexStale: !!current.binHex, notice: '当前 BIN 已被外部程序修改，请重新读取或校验。', binInfo: { ...current.binInfo, status: 'OK', file: selected.file } } : {}) }, id);
+    }
     catch (error) { this.patch({ error: String(error) }, id); }
   }
   async selectBin(resourceId: string, discard = false) { const state = this.getSnapshot(); if (state.binSettingsDirty && resourceId !== state.binId && !discard) return this.patch({ modal: { kind: 'unsaved-bin', nextId: resourceId } }); await this.work('读取 BIN 信息', async id => { const result = await this.api('tc.bin.describe', { resourceId }, id); this.patch({ binId: resourceId, binInfo: result, binSettings: result.metadata, binSettingsDirty: false, binHex: undefined, binVerifiedHash: undefined, decoded: undefined, binHexStale: false, modal: null }, id); }); }
