@@ -1,0 +1,6 @@
+.vt-sidebar,.vt-workbench,.vt-modal-backdrop,.vtc-workbench,.vtc-explorer,.vtc-modal-mask,.vte-panel,.vte-export-dialog{
+  --vtsuite-font-ui:14px;
+  --vtsuite-font-detail:13px;
+  --vtsuite-font-form:15px;
+  font-family:inherit;
+}

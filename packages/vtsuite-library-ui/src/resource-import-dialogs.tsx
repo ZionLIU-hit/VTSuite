@@ -1,9 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import type { UiResult, UiResource } from './remote.js';
+import type { UiResult, UiResource, UiSource } from './remote.js';
 
 export interface ImportProtocolFile { resourceId: string; sourceId: string; relativePath: string; name: string; path: string }
 export interface ImportProtocolTarget extends ImportProtocolFile {}
 type Request = (operation: string, args: Record<string, unknown>) => Promise<UiResult>;
+
+export function BinImportSourceDialog({ sources, onSelect, onClose }: { sources: UiSource[]; onSelect(source: UiSource): void; onClose(): void }) {
+  const candidates = sources.filter(source => source.exists && !source.tags.includes('Runtime 产物') && (source.type === 'directory' || /\.bin$/i.test(source.absolutePath)));
+  const [selectedId, setSelectedId] = useState('');
+  const selected = candidates.find(source => source.id === selectedId);
+  return <div className="vt-modal-backdrop"><section className="vt-dialog" role="dialog" aria-modal="true" aria-labelledby="vt-bin-source-title"><header><h2 id="vt-bin-source-title">导入 BIN</h2><button aria-label="关闭 BIN 来源选择" onClick={onClose}>×</button></header><form onSubmit={event => { event.preventDefault(); if (selected) onSelect(selected); }}><label>已登记的 BIN 文件或目录<select aria-label="BIN 导入来源" value={selectedId} onChange={event => setSelectedId(event.target.value)}><option value="">选择来源</option>{candidates.map(source => <option key={source.id} value={source.id}>{source.displayName || source.absolutePath}</option>)}</select></label>{selected && <code className="vt-import-source-path">{selected.absolutePath}</code>}{!candidates.length && <p>请先登记需要导入的 BIN 文件或目录。</p>}<footer><button type="button" onClick={onClose}>取消</button><button className="vt-primary" disabled={!selected} type="submit">查看导入目标</button></footer></form></section></div>;
+}
 
 export function ProtocolImportDialog({ modelId, sourceFiles, targets, initialSourceResourceId, request, onClose, onComplete }: { modelId: string; sourceFiles: ImportProtocolFile[]; targets: ImportProtocolTarget[]; initialSourceResourceId?: string; request: Request; onClose(): void; onComplete(message: string): void }) {
   const [sourceResourceId, setSourceResourceId] = useState(initialSourceResourceId ?? ''), [targetResourceId, setTargetResourceId] = useState('');
