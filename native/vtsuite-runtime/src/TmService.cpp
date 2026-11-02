@@ -140,7 +140,7 @@ Document readDocument(const ResourceScope& scope,const QString& rid) {
     require(XmlProtocolCodec::loadFromFile(d.path,&d.definitions,&error,&d.metadata),"PROTOCOL_IMPORT_FAILED",error);
     d.protocol=ProtocolJsonCodec::toJsonObject(d.definitions,d.metadata,&error);require(error.isEmpty(),"PROTOCOL_IMPORT_FAILED",error);
   }else{
-    QJsonParseError e;const auto doc=QJsonDocument::fromJson(readBounded(d.path,64*1024*1024),&e);require(e.error==QJsonParseError::NoError&&doc.isObject(),"PROTOCOL_INVALID",e.errorString());d.protocol=doc.object();parseProtocol(d.protocol,&d.definitions,&d.metadata,true);
+    QJsonParseError e;const auto doc=QJsonDocument::fromJson(readBounded(d.path,64*1024*1024),&e);require(e.error==QJsonParseError::NoError&&doc.isObject(),"PROTOCOL_INVALID",e.errorString());d.protocol=doc.object();parseProtocol(d.protocol,&d.definitions,&d.metadata,true);d.protocol=ProtocolJsonCodec::storageObject(d.protocol);
   }
   return d;
 }
@@ -408,9 +408,9 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
       return ready?&target:nullptr;
     };
     TelemetryStore store;require(store.initialize(d.definitions,&error),"PROTOCOL_INVALID",error);FormulaEngine formulas;QStringList errors;require(formulas.configure(d.definitions,&errors),"FORMULA_INVALID",errors.join('\n'));
-    const bool dynamics=channel=="dynamics";const auto ns=p.value("timestampNs").isString()?p.value("timestampNs").toString().toLongLong():nowNs();QVector<TelemetryBatch> batches;QSet<int> changed;int ordinal=0,updates=0;QJsonArray routes;
-    routeTelemetryDatagram(bytes,dynamics,[&](const QByteArray& frame,bool logicalDynamics,bool canonical,bool report){
-      const int frameOrdinal=++ordinal;if(!logicalDynamics&&frame.size()<898&&frame.left(2)==QByteArray::fromHex("0618"))return false;
+    ProtocolDatagramFraming framing;framing.configure(d.metadata.value("telemetryModel").toObject());const bool dynamics=channel=="dynamics";const auto ns=p.value("timestampNs").isString()?p.value("timestampNs").toString().toLongLong():nowNs();QVector<TelemetryBatch> batches;QSet<int> changed;int ordinal=0,updates=0;QJsonArray routes;
+    routeTelemetryDatagram(bytes,dynamics,framing,[&](const QByteArray& frame,bool logicalDynamics,bool canonical,bool report){
+      const int frameOrdinal=++ordinal;
       auto* selected=channelDecoder(logicalDynamics);if(!selected){if(report)errors.append("当前协议集在所选通道中没有可解码定义。");return false;}TelemetryBatch batch;QString reason;if(!selected->decodePacket(frame,ns,&batch,&reason,canonical)){if(report)errors.append(reason);return false;}lastRoute=selected->lastRouteSelection();
       batch.timestampNs=ns;batch.batchSequence=batches.size()+1;batch.logicalFrameOrdinal=frameOrdinal;batch.decodeGeneration=m.generation;batch.sourceChannel=logicalDynamics?"dynamics":"main";batch.observation={"offline","offline","GROUND_RECEIVE_UTC",0};
       store.applyBatch(batch);QSet<int> localChanged;for(const auto& update:batch.updates){localChanged.insert(update.telemetryIndex);changed.insert(update.telemetryIndex);if(!channel.isEmpty())resultIdentities[update.telemetryIndex]=(logicalDynamics?dynamicsIdentities:mainIdentities).value(update.telemetryIndex);}const auto calculated=formulas.evaluateChanged(&store,localChanged,&errors);for(int index:calculated){if(channel.isEmpty()||(logicalDynamics?dynamicsIdentities:mainIdentities).contains(index)){changed.insert(index);if(!channel.isEmpty())resultIdentities[index]=(logicalDynamics?dynamicsIdentities:mainIdentities).value(index);}}updates+=batch.updates.size();batches.append(batch);routes.append(lastRoute);return true;

@@ -64,6 +64,7 @@ void LegacyFrameDecoder::clear()
     routeKeysByGroup_.clear(); legacyFamilyFallbacks_.clear(); canonicalFamilyFallbacks_.clear();
     historyRoutesByToken_.clear();historyRouteTokens_.clear();
     historyDescriptorCache_.clear();
+    datagramFraming_ = {};
     routes_.clear();
     canonicalRoutes_.clear();
     directRecords_.clear();
@@ -650,6 +651,7 @@ bool LegacyFrameDecoder::configure(const QVector<TelemetryDefinition>& definitio
                                    const QVector<int>& telemetryIndices,
                                    const QJsonObject& telemetryModel, QString* error)
 {
+    datagramFraming_.configure(telemetryModel);
     if (telemetryIndices.size() != definitions.size())
         return fail(error, QStringLiteral("遥测定义与全局索引数量不一致。"));
     QVector<QJsonObject> telemetryConditions;
@@ -1170,6 +1172,12 @@ bool LegacyFrameDecoder::prepareHistoryPacket(const QByteArray& packet, qint64 t
                                       bool requireCanonicalMatch, bool retainFrameApplicability) const
 {
     if (!prepared) return fail(error, QStringLiteral("路由视图不能为空。"));
+    const int declaredPacketBytes=datagramFraming_.packetLength(packet);
+    if(declaredPacketBytes<0)
+        return fail(error, QStringLiteral("报文匹配已知包长规则，但长度字段缺失、无效或存在冲突。"));
+    if (declaredPacketBytes>0 && packet.size()!=declaredPacketBytes)
+        return fail(error, QStringLiteral("报文实际长度 %1 与协议包长字段声明的 %2 字节不一致。")
+            .arg(packet.size()).arg(declaredPacketBytes));
     beginQueryPacket();
     QElapsedTimer workTimer;workTimer.start();++workProfile_.calls;
     const auto conditionStart=workProfile_.conditions.totalNs;
@@ -1268,6 +1276,7 @@ bool LegacyFrameDecoder::prepareHistoryPacket(const QByteArray& packet, qint64 t
     const CanonicalRoute* canonicalPacket = nullptr;
     const CanonicalRoute* canonicalFallback = nullptr;
     bool canonicalHeaderMatched = false;
+    int matchedMinimumBytes = 0;
     bool canonicalConditionMatched = false;
     bool canonicalConditionFalse = false;
     bool canonicalConditionUnknown = false;
@@ -1283,6 +1292,7 @@ bool LegacyFrameDecoder::prepareHistoryPacket(const QByteArray& packet, qint64 t
         }
         if (!matched) continue;
         canonicalHeaderMatched = true;
+        matchedMinimumBytes = matchedMinimumBytes ? qMin(matchedMinimumBytes,candidate.minimumBytes) : candidate.minimumBytes;
         if (!candidate.decode.hasCondition) {
             if (packet.size() >= candidate.minimumBytes && !canonicalFallback)
                 canonicalFallback = &candidate;
@@ -1307,6 +1317,9 @@ bool LegacyFrameDecoder::prepareHistoryPacket(const QByteArray& packet, qint64 t
             break;
         }
     }
+    if(canonicalHeaderMatched && !canonicalConditionMatched && matchedMinimumBytes>packet.size())
+        return fail(error,QStringLiteral("报文标识已匹配，但实际 %1 字节小于当前协议字段布局要求的 %2 字节。")
+            .arg(packet.size()).arg(matchedMinimumBytes));
     const QVector<const Route*> canonicalRemaining = mostSpecific(canonicalTrue);
     if (canonicalRemaining.size() > 1) {
         recordSelection(QStringLiteral("template"), canonicalTrue, canonicalRemaining, canonicalUnknown, nullptr);

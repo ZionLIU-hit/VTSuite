@@ -1,5 +1,6 @@
 #include "ProtocolJsonCodec.h"
 #include "TelemetryProtocolModel.h"
+#include "ProtocolDatagramFraming.h"
 #include "ProtocolCondition.h"
 
 #include <QFile>
@@ -1389,6 +1390,9 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
     definitions->clear();
     QJsonObject expandedProtocol;
     if (!expandConditionReferences(protocol, &expandedProtocol, error)) return false;
+    if (expandedProtocol.contains(QStringLiteral("telemetryModel")))
+        expandedProtocol.insert(QStringLiteral("telemetryModel"), ProtocolDatagramFraming::normalizedModel(
+            expandedProtocol.value(QStringLiteral("telemetryModel")).toObject()));
     const QJsonObject& root = expandedProtocol;
     QString modelError;
     if (!TelemetryProtocolModel::validate(root, &modelError))
@@ -1554,7 +1558,15 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
         QHash<QString, QJsonObject> templateById;
         QHash<QString, QJsonObject> packetById;
         QHash<QString, int> packetIndexById;
+        QJsonObject mergedFraming{{QStringLiteral("lengthPrefix16"),false},{QStringLiteral("markerLength32"),false},{QStringLiteral("concatenatedPackets"),false},{QStringLiteral("trailingZeroPaddingBytes"),0}};
         for (const ProtocolSetDefinitions& source : std::as_const(parsedSources)) {
+            const auto framing=ProtocolDatagramFraming::normalizedModel(source.telemetryModel)
+                .value(QStringLiteral("datagramFraming")).toObject();
+            for(const auto& key:{QStringLiteral("lengthPrefix16"),QStringLiteral("markerLength32"),QStringLiteral("concatenatedPackets")})
+                mergedFraming.insert(key,mergedFraming.value(key).toBool()||framing.value(key).toBool());
+            mergedFraming.insert(QStringLiteral("trailingZeroPaddingBytes"),qMax(
+                mergedFraming.value(QStringLiteral("trailingZeroPaddingBytes")).toInt(),
+                framing.value(QStringLiteral("trailingZeroPaddingBytes")).toInt()));
             for (const QJsonValue& value : source.telemetryModel.value(
                      QStringLiteral("templates")).toArray()) {
                 const QJsonObject item = value.toObject();
@@ -1596,6 +1608,7 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
             }
         }
         if (!mergedTemplates.isEmpty() || !mergedPackets.isEmpty()) {
+            mergedModel.insert(QStringLiteral("datagramFraming"), mergedFraming);
             mergedModel.insert(QStringLiteral("templates"), mergedTemplates);
             mergedModel.insert(QStringLiteral("packets"), mergedPackets);
             if (!TelemetryProtocolModel::resolvePacketBindings(&merged, mergedModel, error))
@@ -2025,6 +2038,7 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
 
     QJsonObject model = root.value(QStringLiteral("telemetryModel")).toObject();
     if (!projectLegacyProtocol(&parsed, legacyRows, root, &model, error)) return false;
+    model = ProtocolDatagramFraming::normalizedModel(model);
     if (!model.isEmpty()) {
         QJsonObject normalizedRoot = root;
         normalizedRoot.insert(QStringLiteral("telemetryModel"), model);
@@ -2124,7 +2138,7 @@ QJsonObject ProtocolJsonCodec::toJsonObject(
     }
     QJsonObject serializedMetadata = metadata;
     serializedMetadata.remove(QStringLiteral("conditionDefinitions"));
-    QJsonObject model = metadata.value(QStringLiteral("telemetryModel")).toObject();
+    QJsonObject model = ProtocolDatagramFraming::normalizedModel(metadata.value(QStringLiteral("telemetryModel")).toObject());
     if (!model.isEmpty()) {
         const QJsonObject sourceDefinitions = metadata.value(
             QStringLiteral("conditionDefinitions")).toObject();
@@ -2210,6 +2224,9 @@ QJsonObject ProtocolJsonCodec::definitionToJsonObject(
 QJsonObject ProtocolJsonCodec::storageObject(const QJsonObject& protocol)
 {
     QJsonObject root = protocol;
+    if (root.value(QStringLiteral("telemetryModel")).isObject())
+        root.insert(QStringLiteral("telemetryModel"), ProtocolDatagramFraming::normalizedModel(
+            root.value(QStringLiteral("telemetryModel")).toObject()));
     if (root.value(QStringLiteral("documentType")).toString()
         == QStringLiteral("vtm.protocol-set")) {
         QJsonArray sources;

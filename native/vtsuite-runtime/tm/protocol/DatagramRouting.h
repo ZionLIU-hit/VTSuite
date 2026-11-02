@@ -2,6 +2,7 @@
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QScopeGuard>
+#include "ProtocolDatagramFraming.h"
 
 struct DatagramRoutingProfile {
     struct Timing {
@@ -14,7 +15,7 @@ struct DatagramRoutingSlice {int offset=0,length=0;};
 // The same envelope selection is used by live UDP and isolated history replay.
 // decode(bytes, logicalDynamics, canonicalOnly, reportRejection) returns success.
 template<class Decode>
-void routeTelemetryDatagram(const QByteArray& bytes, bool dynamicsChannel, Decode decode,
+void routeTelemetryDatagram(const QByteArray& bytes, bool dynamicsChannel, const ProtocolDatagramFraming& framing, Decode decode,
                             DatagramRoutingProfile* profile=nullptr,DatagramRoutingSlice* activeSlice=nullptr) {
     QElapsedTimer outer;
     qint64 priorSlices=0,priorCallbacks=0;
@@ -30,16 +31,52 @@ void routeTelemetryDatagram(const QByteArray& bytes, bool dynamicsChannel, Decod
         if(profile)profile->callbacks.record(timer.nsecsElapsed());
         return accepted;
     };
-    static const auto dynamicsPrefix=QByteArray::fromHex("FEFEFEFE9003");
-    static const auto statusPrefix=QByteArray::fromHex("FEFE");
-    if (bytes.size() >= 20 && bytes.startsWith(dynamicsPrefix)) {
-        if (invoke(8,-1,true,true,false)) return;
-        if (bytes.size() >= 912) invoke(14,898,true,false,true);
-        else if (!dynamicsChannel) invoke(0,-1,false,false,true);
-    } else if (dynamicsChannel && bytes.size() < 912 && bytes.startsWith(statusPrefix)) {
-        // Non-telemetry control/status datagram; still present in raw history.
-    } else if (dynamicsChannel) invoke(0,-1,true,false,true);
-    else if (bytes.size() >= 366) {
-        invoke(2,182,false,false,true); invoke(184,182,false,false,true);
-    } else invoke(0,-1,false,false,true);
+    const auto sequence=[&](int start) {
+        QVector<DatagramRoutingSlice> slices;
+        int offset=start;
+        while(offset<bytes.size()) {
+            const int padding=framing.trailingZeroPaddingBytes();
+            if(!slices.isEmpty() && padding>0 && bytes.size()-offset==padding
+                && bytes.mid(offset)==QByteArray(padding,'\0')) {offset=bytes.size();break;}
+            const int length=framing.packetLength(bytes,offset,true);
+            if(length<=0 || length>bytes.size()-offset)break;
+            slices.append({offset,length});offset+=length;
+        }
+        if(offset!=bytes.size() || slices.isEmpty())return false;
+        for(const auto& slice:slices)invoke(slice.offset,slice.length,dynamicsChannel,false,true);
+        return true;
+    };
+    // A complete standalone packet takes precedence over transport envelopes.
+    const int directLength=framing.packetLength(bytes);
+    if(directLength<0) {
+        invoke(0,-1,dynamicsChannel,true,true);
+        return;
+    }
+    if(directLength>0) {
+        if(directLength<bytes.size() && framing.concatenatedPackets() && sequence(0))return;
+        invoke(0,-1,dynamicsChannel,false,true);
+        return;
+    }
+    // TMDisplay framing: magic plus little-endian datagram length, followed by
+    // the complete protocol packet. This is independent of DYN identifier/size.
+    if(framing.markerLength32() && bytes.size()>=8
+        && bytes.startsWith(QByteArray::fromHex("FEFEFEFE"))) {
+        quint32 length=0;
+        for(int i=3;i>=0;--i)length=(length<<8)|quint8(bytes[4+i]);
+        if(length==quint32(bytes.size())) {
+            invoke(8,-1,true,false,true);
+            return;
+        }
+        invoke(0,-1,dynamicsChannel,true,true);
+        return;
+    }
+    // Length-prefixed aggregates contain protocol-sized packets. Validate all
+    // boundaries before emitting any frame, and retain physical slice offsets.
+    if(framing.lengthPrefix16() && bytes.size()>=2
+        && ((quint32(quint8(bytes[0]))<<8)|quint8(bytes[1]))==quint32(bytes.size()-2)) {
+        if(sequence(2))return;
+        invoke(0,-1,dynamicsChannel,true,true);
+        return;
+    }
+    invoke(0,-1,dynamicsChannel,false,true);
 }

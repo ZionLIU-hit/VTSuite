@@ -2844,7 +2844,7 @@ bool LegacyXmlProtocolImporter::importSatelliteFile(const QString& filePath,
                     && field.value(QStringLiteral("startBit")).toInteger() == 64
                     && field.value(QStringLiteral("width")).toInteger() == 32) {
                     field.insert(QStringLiteral("lengthInterpretation"),
-                        QStringLiteral("pending_real_packet_validation"));
+                        QStringLiteral("frame_bytes"));
                     fields.replace(index, field);
                     markedLength = true;
                 }

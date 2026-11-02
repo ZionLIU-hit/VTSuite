@@ -113,3 +113,7 @@ add_executable(test_tm_import_live tests/test_tm_import_live.cpp)
 target_link_libraries(test_tm_import_live PRIVATE vtsuite_runtime_core Qt6::Test)
 add_test(NAME tm_import_live COMMAND test_tm_import_live)
 set_tests_properties(tm_import_live PROPERTIES TIMEOUT 180)
+
+add_executable(test_tm_datagram_framing tests/test_tm_datagram_framing.cpp)
+target_link_libraries(test_tm_datagram_framing PRIVATE vtsuite_tm_core Qt6::Test)
+add_test(NAME tm_datagram_framing COMMAND test_tm_datagram_framing)

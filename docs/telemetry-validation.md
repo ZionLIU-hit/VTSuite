@@ -5,7 +5,7 @@
 分支：`VTSuite_VTM`
 基线：VTSuite `c0e20b118c79cb7732772cee4e7141311d3a4082`；固定参考 VTM `3eb8d7281d5fea5df7a33faaf64b8d26c4e56004`。
 
-M0 时远端 `origin/main` 与指定 VTSuite 基线一致，Vibe-Testing 远端 `main` 与指定 VTM 固定提交一致；本任务只使用用户指定的 `<worktree>` / `VTSuite_VTM` 工作树，`main` 未修改。Native 已完成干净 Release 重建，交付构建输入为 `sourceDirty=false`；最终包的准确源码修订以随包 `runtime/build-info.json` 为准。源码与验收记录保存在本地分支，等待物理断网验收后再推送。
+M0 时远端 `origin/main` 与指定 VTSuite 基线一致，Vibe-Testing 远端 `main` 与指定 VTM 固定提交一致；本任务只使用用户指定的 `<worktree>` / `VTSuite_VTM` 工作树，`main` 未修改。此前干净 Release 以 commit `28a21ed297ed161c1e436db2ee92c6b5936666e2`、`sourceDirty=false` 构建；随包 `runtime/build-info.json` 记录包内源码修订。该验证快照早于 VTM `d091c5d` framing 增量。
 
 本记录区分自动化、实际 DSH UI/Agent、Bundle 安装与完全断网证据。各项结果只覆盖所列日志和场景。
 
@@ -26,23 +26,26 @@ M0 时远端 `origin/main` 与指定 VTSuite 基线一致，Vibe-Testing 远端 
 
 | 检查 | 结果 | 能证明的内容 |
 |---|---|---|
-| Clean Release Bundle | **PASS**；`.local/evidence/final-clean-release.log` 与最终 `.local/evidence/final-complete-bundle.log`；最终源码修订见随包 `runtime/build-info.json`，`sourceDirty=false`。 | clean Release 从当前源码生成 `artifacts/vtsuite-all-0.6.0.tgz` 与 `artifacts/VTSuite-0.6.0-telemetry`。 |
-| 解压 smoke 与 Desktop 离线安装 | 解压 smoke **11/11 PASS**；`.local/evidence/final-complete-extracted-smoke.log`。官方 CLI Desktop `--offline` 安装 **downloaded 0**；`.local/evidence/final-complete-desktop-install.log`。 | smoke 从新 TGZ 解压后运行，移除开发 Qt/MinGW PATH；覆盖 native Runtime 与随包 Word/XLS。Desktop Profile 安装当前 `@vtsuite/all` Bundle，证明这次安装无下载，不代表物理断网运行。 |
-| Node 全量测试 | 最新全量快照 **199/199 PASS**，0 failed、0 skipped；`.local/evidence/final-complete-node-tests.log`。 | 覆盖当前 TC/TM Host、Native、API、编辑联动、页面 discard/保存、导入分页/重映射/确认、6000 条 XML 草稿、loopback UDP、clipboard TSV、桥接往返和 UI contract。 |
+| Clean Release Bundle | **PASS（framing 增量前快照）**；`.local/evidence/final-clean-release.log`、`.local/evidence/final-complete-bundle.log`；随包源码修订见 `runtime/build-info.json`。 | 已构建的 TGZ/portable 包不含本轮 `d091c5d` framing port；移植完成后需重新 clean build。 |
+| 解压 smoke 与 Desktop 离线安装 | **11/11 PASS（framing 增量前快照）**；`.local/evidence/final-complete-extracted-smoke.log`。官方 CLI Desktop `--offline` 安装 **downloaded 0**；`.local/evidence/final-complete-desktop-install.log`。 | smoke 在新 TGZ 解压后、移除开发 Qt/MinGW PATH 的环境中运行；证明先前包可启动和运行，不证明新 framing port，也不代表物理断网运行。 |
+| Node 全量测试 | **199/199 PASS（framing 增量前快照）**，0 failed、0 skipped；`.local/evidence/final-complete-node-tests.log`。 | 覆盖此前 TC/TM Host、Native、API、编辑联动、页面、导入、loopback UDP、clipboard 和桥接；不包括本轮新增 framing regression。 |
+| Node 全量测试 | **203/203 PASS**，0 failed、0 skipped；`.local/evidence/framing-node-tests.log`。 | 新快照包括 framing runtime 集成回归和现有 Node Host/API 测试。 |
 | TypeScript 类型检查 | **PASS**；`.local/evidence/final-complete-typecheck.log`。 | 检查 Library、Host、Client UI 类型。 |
-| Native Release CTest | 最新 **12/12 PASS**，耗时80.53秒；`.local/evidence/final-all-fixes-ctest.log`。 | 覆盖当前 TM Core/RPC scheduler 与遥控回归，包括正式 SQLite、6000 XML 草稿、并行双通道、独立 TM 调度、即时状态和取消。 |
-| Native 大导入时实时性 | 导入中实时收发取消专项与完成专项均 **3 passed、0 failed、0 skipped**；`.local/evidence/final-desktop-import-cancel.txt`、`.local/evidence/final-desktop-import-complete.txt`。 | 取消场景总时长 7.367 秒，读取耗时 45/31 ms；完整场景 161.853 秒，导入/校验/确认期间读取分别约 33/47、31/32、30 ms，累计发送9384帧。日志证明导入过程未阻塞实时读取；不代替完整 Release 包验收。 |
+| Native Release CTest | **12/12 PASS（framing 增量前快照）**，耗时80.53秒；`.local/evidence/final-all-fixes-ctest.log`。 | 覆盖此前 TM Core/RPC scheduler 与遥控回归；该快照不含 framing port。 |
+| Native framing CTest | `ctest -E tm_import_live` **13/13 PASS**，54.29秒；`.local/evidence/framing-ctest.log`。 | 包含新增 `tm_datagram_framing`。该命令排除了 `tm_import_live` 两槽；因此是 framing 相关 CTest 通过，不是本轮最终 14-target 汇总。 |
+| `tm_import_live` 实时导入槽位（前轮独立快照） | 取消专项、完整确认专项各 **3 passed、0 failed、0 skipped**；`.local/evidence/final-desktop-import-cancel.txt`、`.local/evidence/final-desktop-import-complete.txt`。 | 取消场景总时长7.367秒，读取耗时45/31 ms；完整场景161.853秒，导入/校验/确认期间读取约33/47、31/32、30 ms，累计发送9384帧。此结果是前轮分槽日志；最终包含两个槽位的14-target CTest仍待重跑。 |
 | Host/Native 大导入专项 | 6000 条 XML/Word 草稿场景有已保存 **PASS**。 | Host/Agent 分页、来源-aware 校验、remap 和确认通过；active-recording 协议覆盖保护有自动化覆盖。实际 Desktop Agent 的 DOCX 导入另见下文。忙状态补充专项 `.local/evidence/tm-host-busy-live-after-tests.txt` 证明 6000 XML 导入时 `runtime_status` 仍保留真实 `running`、接收/解码计数、激活协议和录制状态，第二帧使计数增长，返回符合严格 JSON。 |
 | 联动复选框 / 页面身份 | Node 编辑器/页面自动化快照 **PASS**；实际 Desktop A–G 通过。 | 同一含8/4/12位字段和公式引用协议的 A、B、C、D、E-off、E-on、F 证据见 `.local/evidence/desktop-editor-{A,B,C,D,E-off,E-on,F}-final.txt`。G 已通过 closed-page 恢复、保存重开及 HEX `2A1234` 解码：TM001=42、TM002=1、TM003 raw=564/工程值=43、公式=43，全部 `VALID`；证据 `.local/evidence/desktop-dock-restore-final.txt`、`.local/evidence/desktop-editor-G-reopen-decode.txt`、`.local/evidence/desktop-editor-G-live-values.png`。 |
 | Word/XLS 桥接与实际 DOCX 导入 | Node round-trip `.local/evidence/final-conversion-roundtrip.log` **1/1 PASS**，结果 `17 / 13 / 11 / 5`；Desktop Agent DOCX 流程 **PASS**。 | `.local/evidence/desktop-agent-word-fixed.txt` 记录新 DOCX 导出后导入分页、名称 remap、validate、confirm 至新 JSON、describe，并解码 `6307`：TM001 `99 V/raw 63/VALID`，TM002 `7/“正常运行”/raw 07/VALID`。导入定义保留位置、位序、枚举和 `scale=1,bias=0`。 |
 | 双来源 Protocol Set 与页面 | 实际 Desktop Agent **PASS**；`.local/evidence/desktop-agent-set-channels-final.txt`。 | 重启后两来源 Set、channel 隔离解码（telemetry 2 条、dynamics 1 条）、稳定三元身份页面及 `displayViews` 均持久化；原始报文 `6307` 不解出 dynamics 定义，`05` 不解出 primary 定义。早期失败记录已被该最终复验替代。 |
+| VTM framing 增量与 VTSuite port | `DatagramFramingTest` **11/0**；TM Core regression **7/0**；Host/Tools/Native integration **4/4 PASS**。证据分别为 `.local/evidence/tm-framing-final.txt`、`tm-framing-regression.txt`、`framing-runtime-after.log`。 | 覆盖完整单帧/混长 prefix/10×86/concat+尾零、DYN 24–3338、短 `0618` 帧、零包长拒绝、JSON 导出/导入/confirm、双 UDP 3 物理→3 逻辑、坏组合原子拒绝、raw UDP 落库及下一内部帧导出。详细断言见 [UDP 拆帧与协议包长迁移说明](telemetry-framing.md)。 |
 | 固定 VTM 解码回归 | `.local/evidence/vtm-legacy-decoder-qtest.txt` **71 passed、0 failed、5 skipped**；`tests/tm-oracle-comparison.test.ts` 四个字段 fixture PASS。 | 原 VTM `test_legacy_decoder.cpp` 固定 SHA 测试及 `TelemetryTableModel` 被摘入本地小 target，链接当前 Native TM Core。五个 skip 都要求当前环境缺少的 `VTMONITOR_LEGACY_PROTOCOL`、combined/TW2 XML 或 `VTMONITOR_REAL_PROTOCOL` 文件/协议；未将缺少的真实协议样例算作通过。四项直接字段 oracle 另比较 UInt64 精确原始字符串、跨字节 signed12、UInt16 array 和公式。 |
 
-自动化结果以表中最新日志为准；Native 大导入两种场景使用完整 `.txt` QTest 输出记录结果，空的同名 `.log` 不作为证据。更早的桥接/Set 尝试日志仅作历史快照，不覆盖表中更新后的通过结果。
+Node 199/199、CTest 12/12 和 11-item extracted smoke 是 framing port 前的快照。当前 Node 203/203 与 Native CTest 13/13 已含 framing 增量；CTest 命令排除了 `tm_import_live` 两个槽位，根任务将于最终 clean Release 后跑完整 14 targets。前轮 `tm_import_live` 两个 `.txt` 独立槽位结果不冒充该14-target最终结果。Native 大导入使用完整 `.txt` QTest 输出，空的同名 `.log` 不作为证据。
 
 ## DSH Bundle 与实际 UI 操作
 
-最新 clean Release Bundle 已构建、解压并通过 11/11 smoke，再用官方 CLI 的 `--offline` 安装到 DSH Desktop；对应记录为 `.local/evidence/final-clean-release.log`、`.local/evidence/final-complete-extracted-smoke.log` 和 `.local/evidence/final-complete-desktop-install.log`。这次安装下载数为 0。该结果证明打包、解压运行和离线安装流程，不证明完全断开 WLAN 后的全流程运行。
+此前 clean Release Bundle 已构建、解压并通过 11/11 smoke，再用官方 CLI 的 `--offline` 安装到 DSH Desktop；对应记录为 `.local/evidence/final-clean-release.log`、`.local/evidence/final-complete-extracted-smoke.log` 和 `.local/evidence/final-complete-desktop-install.log`。这次安装下载数为 0。该包早于 `d091c5d` framing port；Native 拆帧实现和回归完成后需要重新 clean build/pack/extracted smoke。离线安装不证明完全断开 WLAN 后的全流程运行。
 
 在早先的 DSH Web UI 验收中，新建了含两个中文遥测定义和状态枚举的协议，保存后使用 `HEX 2A07` 解码并更新实时状态，工作台显示工程值 `42`、状态值 `7`。实时工作台截图保存在 `.local/evidence/tm-live-workbench.png`。截图证明当时页面上的实时表格内容，不作为 VTM 实际 GUI 对照图。
 
@@ -150,6 +153,8 @@ Native/Host API 包含 `tm.protocol.*`（列表、读取、创建、校验、保
 
 ## 剩余验收
 
+- Native CTest 的 14-target 汇总仍待完成，因为当前 `framing-ctest.log` 使用 `-E tm_import_live`；两项 `tm_import_live` 的前轮单槽 `.txt` 结果不能替代最终整套运行。
+- framing 变更后的最终 clean Release、extracted smoke 与 Desktop 官方 CLI 离线安装仍待完成；还需在 Desktop 上演示 `1024 + 8/11/15` 字节混长 UDP datagram 并核对逐帧结果。
 - 唯一尚未执行的要求项是完全断开 WLAN 后的 DSH 启动、导入、接收/解码、模板与本地工具调用全流程。已向用户询问是否允许短暂断开，尚未收到答复，因此不记为 PASS。
 - 分支当前未推送，`main` 未修改；物理断网验收完成后再推送。
 

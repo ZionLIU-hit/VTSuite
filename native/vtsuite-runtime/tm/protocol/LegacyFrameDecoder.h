@@ -2,6 +2,7 @@
 
 #include "TelemetryTypes.h"
 #include "ProtocolCondition.h"
+#include "ProtocolDatagramFraming.h"
 
 #include <QByteArray>
 #include <QHash>
@@ -55,6 +56,7 @@ public:
                       TelemetryBatch* batch, QString* error,
                       bool requireCanonicalMatch = false) const;
     void clear();
+    const ProtocolDatagramFraming& datagramFraming() const { return datagramFraming_; }
     struct PhaseTiming {
         qint64 totalNs = 0, maximumNs = 0;
         quint64 calls = 0;
@@ -183,6 +185,7 @@ private:
                                          bool* ok);
 
     QHash<QString, Route> routes_;
+    ProtocolDatagramFraming datagramFraming_;
     QVector<CanonicalRoute> canonicalRoutes_;
     QVector<Record> directRecords_;
     QHash<QString, Record> directConditionDependencies_;

@@ -4,8 +4,11 @@
 
 - VTSuite 基线：`c0e20b118c79cb7732772cee4e7141311d3a4082`。
 - 固定 VTM 参考：`ZionLIU-hit/Vibe-Testing`，提交 `3eb8d7281d5fea5df7a33faaf64b8d26c4e56004`，源码根 `Software/VTMonitor_pure_1.1`，版本 1.9.0。
+- 在固定基线之后，UDP 协议驱动拆帧的增量参考为 VTM commit `d091c5dbeeeb4d38c52c6b0c284d07afc966cb34`。其 framing 规则和测试单独列于 [UDP 拆帧与协议包长迁移说明](telemetry-framing.md)，不把这项增量倒写成 `3eb8d728` 已有行为。
 - 本文的 VTM 结论来自固定提交的 Git 对象查询（`git show`、`git grep`、`git ls-tree`）。VibeTesting 本地 checkout 当时含无关未提交删除和未跟踪文件，故未把其工作目录内容当作参考，也未修改它。
-- 本文保留固定 VTM 1.9.0 的对照源码位置，并补充当前 VTSuite 对应实现入口。当前 clean Release、测试、Bundle 安装与 UI/Agent 运行证据见 [遥测插件验证记录](telemetry-validation.md)；唯一尚未验收的要求流程是用户许可后的物理断网运行。
+- 本文保留固定 VTM 1.9.0 的对照源码位置，并补充当前 VTSuite 对应实现入口。此前 clean Release、测试、Bundle 安装与 UI/Agent 运行证据见 [遥测插件验证记录](telemetry-validation.md)；`d091c5d` framing 定向用例、Node203 和排除 `tm_import_live` 的 Native13 targets 已通过。包含两个 `tm_import_live` 槽位的最终14-target CTest、最终包与物理断网流程仍待完成。
+
+UDP packet-length field、`datagramFraming` wrappers、拒绝/原始包边界和下一内部帧语义的新增要求及其定向测试结果见 [UDP 拆帧与协议包长迁移说明](telemetry-framing.md)。完整 Native/Node 回归与最终包验收状态见验证记录。
 
 ## VTM 遥测功能与源码位置
 
@@ -32,7 +35,7 @@
 | Capability 生命周期 | `native/vtsuite-runtime/src/main.cpp` 注册正式 `tm` capability；`src/TmService.{h,cpp}` 把业务请求分发到同一个 Core；`src/RpcServer.cpp` 装载 provider；`src/TmService.cpp` 的 receiver/recorder 是运行时服务，而不是 UI 刷新任务。 | `packages/vtsuite-runtime-host/src/manager.ts` 对消费者 acquire/release `tm`；`packages/vtsuite-telemetry/src/service.ts` 维护型号受限的共享业务入口。 | `packages/vtsuite-telemetry-ui/src/client.tsx` 注册“遥测”主入口并使用共享 Sidebar；Bundle 声明在 `packages/vtsuite-all/cordis.patch.yml`。 |
 | 协议、Protocol Set、校验和解码 | `native/vtsuite-runtime/tm/protocol/`：`TelemetryProtocolModel`、`ProtocolJsonCodec`、`ProtocolImportDraft`、`LegacyXmlProtocolImporter`、`XmlProtocolCodec`、`ProtocolCondition`、`LegacyFrameDecoder`、`HistoryQueryDecoder`；`tm/core/TelemetryTypes.h` 定义三元遥测身份与 typed 数据；`tm/formula/FormulaEngine` 处理公式。 | `packages/vtsuite-telemetry/src/service.ts` 调用 Native API；Agent 修改用持久草稿、差异、Native 校验和明确应用流程。`tm_protocol` 资源仍归现有 Catalog 管理。 | `packages/vtsuite-telemetry-ui/src/client.tsx` 的资源树、协议导入草稿、协议编辑工作区及 `protocol-settings.tsx`；自动编号/位置联动逻辑在 `packages/vtsuite-telemetry/src/editor-operations.ts`。 |
 | 格式导入/导出 | TM Native XML 读取及规范 JSON 读写位于上表的 protocol 模块；DOCX/XLS 通过 `tm/tools/word_bridge/` 在本机 Python runtime 处理。 | Host 校验模型身份、Catalog 资源及目标路径；单独来源导出保持 Protocol Set 原始来源身份。 | 打包脚本 `scripts/package-document-runtime.mjs` 将 Python bridge 及 `python-docx/xlrd/xlwt` 运行依赖复制到 Bundle runtime；`scripts/package.mjs` 整合 Release Runtime 和插件。 |
-| 接收、当前值和记录 | `tm/datasource/UdpTelemetrySource.{h,cpp}` 实际收 UDP/组播与动力学通道；`tm/core/TelemetryStore`、`TelemetryManager` 提供当前值/公式；`tm/history/HistoryStore` + `tm/history/simple/ObservationRecorder`、`SQLiteObservationStore` 写正式记录。VTM 的 JSONL `TelemetryRecorder` 是单独入口，不代表 SQLite 记录。 | `packages/vtsuite-telemetry/src/service.ts` 保存型号级 receiver 配置、调用收发/状态/记录 API；配置与 TC 发送端分离。 | `client.tsx`/`controller.ts` 的“接收与记录”“报文解码”面板读取共享业务状态；暂停只冻结显示值更新。 |
+| 接收、当前值和记录 | `tm/datasource/UdpTelemetrySource.{h,cpp}` 实际收 UDP/组播与动力学通道；`tm/core/TelemetryStore`、`TelemetryManager` 提供当前值/公式；`tm/history/HistoryStore` + `tm/history/simple/ObservationRecorder`、`SQLiteObservationStore` 写正式记录。VTM 的 JSONL `TelemetryRecorder` 是单独入口，不代表 SQLite 记录。 | `packages/vtsuite-telemetry/src/service.ts` 保存型号级 receiver 配置、调用收发/状态/记录 API；配置与 TC 发送端分离。 | `client.tsx`/`controller.ts` 的“接收与记录”“报文解码”面板读取共享业务状态；暂停只冻结显示值更新。VTM `d091c5d` 新增协议驱动 datagram framing，VTSuite port/test status 见 framing 迁移说明和验证记录。 |
 | 实时表格、导航、复制与设置 | 解码后的 `TelemetryStore` 是 UI 与 API 使用的统一当前值来源。 | `tm.telemetry.values` 要求 `sourceId + packetId + telemetryId`，没有样本时用 `hasData:false`；整数原始值以字符串返回。 | `packages/vtsuite-telemetry-ui/src/client.tsx`、`table.ts` 支持跨包搜索/导航、多选、右键、双栏和系统剪贴板；`controller.ts` 在前端仅保存有效数值 `engineeringValue` 为曲线坐标。 |
 | 页面和实时临时图 | 页面对象由 Host 型号服务保存，Runtime 解码保持共享。 | `tm.page.*` 共享给 UI 与 Agent；模板通过型号偏好 `tm.preferences.get/update` 保存。 | `workspace-tabs.tsx` 维护页面/绘图标签；`plot.tsx`、`plot-model.ts` 实现时间、阶梯、XY、XYZ 可旋转投影、轴范围、分轴、图例、辅助线和图表模板。TIME/阶梯、XY 顺序与 Y 项、XYZ 旋转、模板保存和 G 页面恢复/保存重开均有实际 Desktop 证据，详见验证记录。 |
 | Agent Tools | 最终业务调用走同一个 `tm` Native capability。 | `packages/vtsuite-telemetry/src/tools.ts` 定义并注册当前遥测工具；`index.ts` 把 Service 与正式工具提供给 DSH。 | 实际 DSH Desktop 中已完成遥测读取/编辑/页面、Word 导入、双来源 Set 和 25 个注册 Tool 的至少一次实际调用。Tool 内其它 operation 分支未由此推定覆盖，具体调用回执见验证记录。 |
@@ -105,4 +108,4 @@ Host 型号域 API 为 `tm.source.list/configure/remove`、`tm.page.list/create/
 
 ## 当前状态
 
-VTSuite TM Core、Host、Agent Tools、Client UI 和 Bundle 源码映射见上表。实际 Node/CTest、clean Release/extracted smoke、离线安装、日常 DSH Profile 操作、Desktop/Agent 25 Tool 调用、VTM 同协议截图、filtered clipboard、TIME/XY/XYZ 图表、A–G 编辑器、SQLite 记录及 `captureNext` 证据见 [遥测插件验证记录](telemetry-validation.md)。唯一尚未验收的要求流程是用户许可后的物理断网运行；分支未推送且 `main` 未修改。
+VTSuite TM Core、Host、Agent Tools、Client UI 和 Bundle 源码映射见上表。实际 Node/CTest、此前 clean Release/extracted smoke、离线安装、日常 DSH Profile 操作、Desktop/Agent 25 Tool 调用、VTM 同协议截图、filtered clipboard、TIME/XY/XYZ 图表、A–G 编辑器、SQLite 记录及 `captureNext` 证据见 [遥测插件验证记录](telemetry-validation.md)。framing 定向用例、Node203 和 Native13 targets（排除 `tm_import_live`）均有通过证据；最终14-target CTest、framing 变更后的 clean Release/桌面混长演示及完全断网仍待验，当前分支未推送且 `main` 未修改。

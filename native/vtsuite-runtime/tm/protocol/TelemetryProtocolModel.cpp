@@ -1,4 +1,5 @@
 #include "TelemetryProtocolModel.h"
+#include "ProtocolDatagramFraming.h"
 #include "PacketIdentifierValue.h"
 #include "ProtocolCondition.h"
 
@@ -411,6 +412,18 @@ bool TelemetryProtocolModel::validate(const QJsonObject& protocol, QString* erro
         if (error) error->clear();
         return true;
     }
+    const auto framing = model.value(QStringLiteral("datagramFraming"));
+    if (!framing.isUndefined()) {
+        if (!framing.isObject()) return fail(error, QStringLiteral("datagramFraming 必须为对象。"));
+        for (const auto& key : {QStringLiteral("lengthPrefix16"), QStringLiteral("markerLength32"), QStringLiteral("concatenatedPackets")}) {
+            const auto enabled=framing.toObject().value(key);
+            if (!enabled.isUndefined() && !enabled.isBool())
+                return fail(error, QStringLiteral("datagramFraming.%1 必须为布尔值。").arg(key));
+        }
+    }
+    const auto padding=framing.toObject().value(QStringLiteral("trailingZeroPaddingBytes"));
+    if(!padding.isUndefined() && (!padding.isDouble() || (padding.toDouble()!=0 && padding.toDouble()!=2)))
+        return fail(error,QStringLiteral("trailingZeroPaddingBytes 必须为 0 或 2。"));
     if (model.value(QStringLiteral("schemaVersion")).toString() != QStringLiteral("1.0"))
         return fail(error, QStringLiteral("telemetryModel.schemaVersion 必须为 1.0。"));
     if (model.value(QStringLiteral("status")).toString() == QStringLiteral("pending_template"))
@@ -455,6 +468,15 @@ bool TelemetryProtocolModel::validate(const QJsonObject& protocol, QString* erro
                     QStringLiteral("sequence_counter"), QStringLiteral("timestamp"),
                     QStringLiteral("checksum"), QStringLiteral("reserved")}.contains(role))
                 return fail(error, QStringLiteral("模板 %1 的字段 role 无效：%2").arg(id, role));
+            if (field.contains(QStringLiteral("lengthInterpretation"))) {
+                const auto interpretation=field.value(QStringLiteral("lengthInterpretation")).toString();
+                if (role != QStringLiteral("packet_length") || !QSet<QString>{
+                    QStringLiteral("frame_bytes"), QStringLiteral("data_bytes_minus_one"),
+                    QStringLiteral("pending_real_packet_validation")}.contains(interpretation))
+                    return fail(error, QStringLiteral("模板 %1 的包长解释无效。").arg(id));
+                if (start % 8 || width % 8 || width > 32)
+                    return fail(error, QStringLiteral("模板 %1 的包长字段必须按字节对齐且不超过 32 bit。").arg(id));
+            }
             maxEnd = qMax(maxEnd, start + width);
         }
         const QJsonObject payload = item.value(QStringLiteral("payload")).toObject();
@@ -588,7 +610,7 @@ QJsonObject TelemetryProtocolModel::legacyHeaderModel(const QJsonArray& header,
                       stablePacketDefinitionId(packet, protocolIdentity));
         packets.append(packet);
     }
-    return QJsonObject{
+    return ProtocolDatagramFraming::normalizedModel(QJsonObject{
         {QStringLiteral("schemaVersion"), QStringLiteral("1.0")},
         {QStringLiteral("offsetBase"), QStringLiteral("payload_start")},
         {QStringLiteral("byteOrder"), QStringLiteral("BigEndian")},
@@ -610,7 +632,7 @@ QJsonObject TelemetryProtocolModel::legacyHeaderModel(const QJsonArray& header,
                     }
                     return end;
                 }()}}}}}},
-        {QStringLiteral("packets"), packets}};
+        {QStringLiteral("packets"), packets}});
 }
 
 QJsonObject TelemetryProtocolModel::withPacketMatches(

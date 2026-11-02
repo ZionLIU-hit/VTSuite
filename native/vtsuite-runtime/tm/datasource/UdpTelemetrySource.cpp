@@ -257,20 +257,6 @@ bool UdpTelemetrySource::decodeAndEmit(const QByteArray& packet, qint64 timestam
                                        bool requireCanonicalMatch,
                                        bool reportRejection)
 {
-    // A multicast burst can contain a 182-byte slice whose APID is 0618,
-    // while the real TMDisplay dynamics frame is the separate 898-byte
-    // 4E31/ DD envelope on the dynamics socket.  Do not turn that main
-    // channel fragment into a ParseError update that overwrites the latest
-    // valid dynamics value.
-    if (!dynamicsTraffic && packet.size() < 898
-        && packet.left(2) == QByteArray::fromHex("0618")) {
-        if (qEnvironmentVariableIsSet("VTMONITOR_UDP_PARSE_LOG")) {
-            qInfo().noquote() << QStringLiteral(
-                "[UDP_PARSE] logical_channel=main result=ignored_short_dynamics_fragment "
-                "packet_size=%1").arg(packet.size());
-        }
-        return false;
-    }
     if (!decoder) {
         if (reportRejection) {
             ++rejectedPacketCount_;
@@ -366,7 +352,8 @@ void UdpTelemetrySource::readPendingDatagrams(QUdpSocket* receiver)
         }
 
         int logicalFrameOrdinal=0;
-        routeTelemetryDatagram(bytes, dynamicsChannel,
+        const auto* ingressDecoder = dynamicsChannel ? (dynamicsDecoderConfigured_ ? &dynamicsDecoder_ : nullptr) : (mainDecoderConfigured_ ? &mainDecoder_ : nullptr);
+        routeTelemetryDatagram(bytes, dynamicsChannel, ingressDecoder ? ingressDecoder->datagramFraming() : ProtocolDatagramFraming{},
             [&](const QByteArray& frame, bool logicalDynamics, bool canonical, bool report) {
                 const int ordinal=++logicalFrameOrdinal;
                 const auto* selected = logicalDynamics ? (dynamicsDecoderConfigured_ ? &dynamicsDecoder_ : nullptr) : (mainDecoderConfigured_ ? &mainDecoder_ : nullptr);
