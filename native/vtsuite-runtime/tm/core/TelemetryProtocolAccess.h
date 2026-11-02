@@ -1,6 +1,8 @@
 #pragma once
 
 #include "TelemetryTypes.h"
+#include <QSet>
+#include <algorithm>
 
 // Runtime views of packet bindings. Packet properties remain owned by one
 // shared packet object; these labels are not a second protocol representation.
@@ -34,6 +36,51 @@ inline QStringList sourceIds(const TelemetryDefinition& definition)
 inline QString sourceId(const TelemetryDefinition& definition)
 {
     return sourceIds(definition).value(0);
+}
+inline QString normalizedChannel(QString channel)
+{
+    channel = channel.trimmed().toLower();
+    return channel == QStringLiteral("telemetry") || channel == QStringLiteral("main")
+        ? QStringLiteral("onboard") : channel;
+}
+struct ChannelDefinitions {
+    QVector<TelemetryDefinition> definitions;
+    QVector<int> indices;
+};
+inline ChannelDefinitions forChannel(const QVector<TelemetryDefinition>& definitions,
+                                      const QJsonObject& metadata, const QString& channel)
+{
+    const auto selectedChannel = normalizedChannel(channel);
+    const bool scoped = !selectedChannel.isEmpty()
+        && (metadata.value(QStringLiteral("protocolDocumentType")) == QStringLiteral("vtm.protocol-set")
+            || metadata.value(QStringLiteral("documentType")) == QStringLiteral("vtm.protocol-set"));
+    QSet<QString> allowed;
+    if (scoped) for (const auto& value : metadata.value(QStringLiteral("protocolSources")).toArray()) {
+        const auto source = value.toObject();
+        const auto bound = normalizedChannel(source.value(QStringLiteral("channel")).toString());
+        if (bound.isEmpty() || bound == QStringLiteral("unbound") || bound == selectedChannel)
+            allowed.insert(source.value(QStringLiteral("sourceId")).toString());
+    }
+    ChannelDefinitions result;
+    for (int index = 0; index < definitions.size(); ++index) {
+        auto definition = definitions[index];
+        if (scoped) {
+            const auto owners = sourceIds(definition);
+            if (!owners.isEmpty() && std::none_of(owners.begin(), owners.end(),
+                    [&allowed](const QString& owner) { return allowed.contains(owner); })) continue;
+            QStringList retainedSources;
+            for (const auto& source : definition.sourceIds)
+                if (allowed.contains(source)) retainedSources.append(source);
+            definition.sourceIds = retainedSources;
+            QVector<TelemetryPacketBinding> bindings;
+            for (const auto& binding : definition.packetBindings)
+                if (binding.sourceId.isEmpty() || allowed.contains(binding.sourceId)) bindings.append(binding);
+            definition.packetBindings = bindings;
+        }
+        result.definitions.append(std::move(definition));
+        result.indices.append(index);
+    }
+    return result;
 }
 inline bool belongsToPacket(const TelemetryDefinition& definition, const QString& packetId,
                             const QString& name, const QJsonArray& owners = {})

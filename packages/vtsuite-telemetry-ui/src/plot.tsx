@@ -3,7 +3,7 @@ import { identity, refKey, type Definition, type PlotSample as StatePlotSample, 
 import {
   PLOT_COLORS, createPlotTemplate, defaultPlotSettings, finiteExtent, linePath, niceTicks,
   panRange, plotReferenceKey, project3D, resolveRange, restorePlotSettings, scalePoint,
-  settingsFromTemplate, zoomRange,
+  settingsFromTemplate, zoomRange, retainPlotSelectionOrder,
   type AxisRange, type PlotAxis, type PlotPoint, type PlotPoint3D, type PlotReferenceLine,
   type PlotSettings, type PlotTemplate, type PlotType,
 } from './plot-model.js';
@@ -135,7 +135,8 @@ export function LivePlot({ state, controller, templates = [], onSaveTemplates, o
     return [item.definition.id, item.definition.name, item.definition.variableName, item.definition.subsystem]
       .some(value => String(value ?? '').toLocaleLowerCase().includes(q));
   });
-  const selectedDefinitions = definitions.filter(item => manualSelection.includes(refKey(item.reference)));
+  const manualDefinitionsByKey=useMemo(()=>new Map(definitions.map(item=>[refKey(item.reference),item])),[definitions]);
+  const selectedDefinitions = manualSelection.flatMap(key=>{const item=manualDefinitionsByKey.get(key);return item?[item]:[];});
   const containsUnsafeInteger = references.some(reference => unsafeIntegerRaw(state.values[refKey(reference)]));
 
   const updateSettings = (fn: (value: PlotSettings) => PlotSettings) => setSettings(current => fn(structuredClone(current)));
@@ -335,10 +336,11 @@ export function LivePlot({ state, controller, templates = [], onSaveTemplates, o
         <section aria-label="手动变量组合">
           <h3>变量组合</h3>
           <label>搜索遥测<input aria-label="搜索绘图遥测" value={manualQuery} onChange={event => setManualQuery(event.target.value)} placeholder="ID、名称、变量名、分包"/></label>
-          <select aria-label="绘图遥测列表" multiple size={7} value={manualSelection} onChange={event => setManualSelection(Array.from(event.target.selectedOptions, option => option.value))}>
+          <select aria-label="绘图遥测列表" multiple size={7} value={manualSelection} onChange={event => {const selected=Array.from(event.target.selectedOptions,option=>option.value),visible=Array.from(event.target.options,option=>option.value);setManualSelection(previous=>retainPlotSelectionOrder(previous,selected,visible));}}>
             {manualOptions.map(item => <option key={`${refKey(item.reference)}:${item.index}`} value={refKey(item.reference)}>{definitionName(item.definition, item.reference)} · {item.reference.telemetryId} [{item.definition.subsystem ?? item.reference.packetId}]</option>)}
           </select>
           <button onClick={addManualSelection}>应用选择的 {manualSelection.length} 项</button>
+          {!!selectedDefinitions.length&&<small>当前顺序：{selectedDefinitions.map(item=>item.reference.telemetryId).join(' → ')}</small>}
           <small>XY 按选择顺序使用第 1 项作为 X，后续项作为 Y；XYZ 依次使用 X、Y、Z。时间图可选择多条曲线。</small>
         </section>
         <section aria-label="模板管理">

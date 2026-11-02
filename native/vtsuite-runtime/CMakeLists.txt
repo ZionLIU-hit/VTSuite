@@ -108,3 +108,8 @@ add_test(NAME tm_core COMMAND test_tm_core)
 add_executable(test_tm_rpc_scheduler tests/test_tm_rpc_scheduler.cpp)
 target_link_libraries(test_tm_rpc_scheduler PRIVATE vtsuite_runtime_core Qt6::Test)
 add_test(NAME tm_rpc_scheduler COMMAND test_tm_rpc_scheduler)
+
+add_executable(test_tm_import_live tests/test_tm_import_live.cpp)
+target_link_libraries(test_tm_import_live PRIVATE vtsuite_runtime_core Qt6::Test)
+add_test(NAME tm_import_live COMMAND test_tm_import_live)
+set_tests_properties(tm_import_live PROPERTIES TIMEOUT 180)

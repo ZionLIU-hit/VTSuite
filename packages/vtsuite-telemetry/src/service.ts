@@ -225,7 +225,11 @@ export class TelemetryService {
     if (method === 'tm.runtime.status') {
       const state = await this.runtime.call('tm.operation.status', this.checkedArguments(scope, {}), signal);
       operation = state.operation as Json | undefined;
-      if (['RUNNING', 'CANCELLING'].includes(operation?.state)) return { status: 'OK', state: operation!.state, operation, health: await this.runtime.call('runtime.health', {}, signal), runtime: this.runtime.status() };
+      if (['RUNNING', 'CANCELLING'].includes(operation?.state)) {
+        const current = this.runtime.status();
+        const runtime = { state: current.state, consumers: current.consumers, ...(current.pid !== undefined ? { pid: current.pid } : {}), ...(current.error !== undefined ? { error: current.error } : {}) };
+        return { status: 'OK', state: operation!.state, operation, health: await this.runtime.call('runtime.health', {}, signal), runtime };
+      }
     }
     if (method.startsWith('tm.source.')) scope = { ...scope, receiverConfigurations: (await this.modelState(scope)).receivers };
     const normalized = { ...args, ...(args.protocolResourceId && !args.resourceId ? { resourceId: args.protocolResourceId } : {}), ...(args.expectedVersion && !args.version ? { version: args.expectedVersion } : {}), ...(method.startsWith('tm.protocolSet.') && args.sourceId && !args.protocolSourceId ? { protocolSourceId: args.sourceId } : {}) };
@@ -240,7 +244,8 @@ export class TelemetryService {
       await writeFile(payloadFile, JSON.stringify(payload)); input = { ...input, payloadDraftId };
     }
     let result: Json;
-    try { result = await this.runtime.call(method, input, signal, method === 'tm.protocol.import' ? 120000 : 30000) as Json; }
+    const timeoutMs = ['tm.protocol.import', 'tm.protocol.importValidate', 'tm.protocol.importConfirm', 'tm.protocol.importRemap'].includes(method) ? 120000 : 30000;
+    try { result = await this.runtime.call(method, input, signal, timeoutMs) as Json; }
     finally { if (payloadFile) await rm(payloadFile, { force: true }); }
     if (operation) result.operation = operation;
     if (method === 'tm.protocol.list' && result.status === 'OK') {
@@ -342,10 +347,19 @@ export class TelemetryService {
   private async proposeSetOperation(method: string, args: Json, scope: NativeModelScope, signal: AbortSignal) {
     requireValue(typeof (args.protocolResourceId ?? args.resourceId) === 'string' && typeof (args.expectedVersion ?? args.version) === 'string', 'INVALID_ARGUMENT', '协议集修改需要明确资源及版本。');
     const protocolResourceId = args.protocolResourceId ?? args.resourceId, expectedVersion = args.expectedVersion ?? args.version;
-    const operationArguments: Json = clone({ ...args, resourceId: protocolResourceId, version: expectedVersion, protocolSourceId: args.protocolSourceId ?? args.sourceId, dryRun: false });
+    const suppliedSourceId = method === 'tm.protocolSet.add' ? args.source?.sourceId ?? args.protocolSourceId ?? args.sourceId : args.protocolSourceId ?? args.sourceId;
+    const protocolSourceId = suppliedSourceId ?? (method === 'tm.protocolSet.add' ? randomUUID() : undefined);
+    const operationArguments: Json = clone({ ...args, resourceId: protocolResourceId, version: expectedVersion, ...(protocolSourceId !== undefined ? { protocolSourceId } : {}), dryRun: false });
     const validation = await this.request(method, { ...operationArguments, dryRun: true }, scope, signal);
     if (validation.sourceVersion) operationArguments.expectedSourceVersion = validation.sourceVersion;
-    const proposal: TelemetryProposal = { draftId: randomUUID(), modelId: scope.modelId, protocolResourceId, expectedVersion, operation: method, operationArguments, changes: [], diff: [{ operation: method, protocolSourceId: operationArguments.protocolSourceId, name: args.name, channel: args.channel, sourceResourceId: args.sourceResourceId }], validation, state: validation.status === 'OK' && validation.valid !== false ? 'PROPOSED' : 'INVALID' };
+    const difference: Json = {
+      operation: method,
+      ...(protocolSourceId !== undefined ? { protocolSourceId } : {}),
+      ...(args.name !== undefined ? { name: args.name } : {}),
+      ...(args.channel !== undefined ? { channel: args.channel } : {}),
+      ...(args.sourceResourceId !== undefined ? { sourceResourceId: args.sourceResourceId } : {}),
+    };
+    const proposal: TelemetryProposal = { draftId: randomUUID(), modelId: scope.modelId, protocolResourceId, expectedVersion, operation: method, operationArguments, changes: [], diff: [difference], validation, state: validation.status === 'OK' && validation.valid !== false ? 'PROPOSED' : 'INVALID' };
     await this.saveDraft(scope, proposal); return { ...this.presentProposal(proposal), status: proposal.state === 'PROPOSED' ? 'PROPOSED' : 'DRAFT_INVALID', writesFile: false };
   }
   private async pageForSet(args: Json, scope: NativeModelScope) {

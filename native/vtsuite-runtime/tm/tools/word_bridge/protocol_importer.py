@@ -135,20 +135,23 @@ def _description_fields(text: str) -> tuple[str, str, dict[str, str]]:
     """Split exported 数据说明 into unit, free description and lookup values."""
     source = (text or "").strip()
     lookup_mapping: dict[str, str] = {}
-    lookup_match = re.search(r"(?:^|[；;])\s*对查值\s*[：:]\s*(.*)$", source)
-    if lookup_match:
-        lookup_mapping = {
-            match.group(1): match.group(2).strip("，,。.;； ")
-            for match in re.finditer(
-                r"(-?\d+)\s*=\s*([^、,，。；;]+)", lookup_match.group(1))
-        }
-        source = source[:lookup_match.start()].strip("；; ")
     unit = ""
     description_parts: list[str] = []
+    in_lookup = False
     for part in re.split(r"[；;]", source):
         value = part.strip()
         if not value:
             continue
+        lookup_start = re.match(r"对查值\s*[：:]\s*(.*)$", value)
+        lookup_value = lookup_start.group(1) if lookup_start else value
+        if lookup_start or in_lookup:
+            entries = list(re.finditer(r"(-?\d+)\s*=\s*([^、,，。；;]+)", lookup_value))
+            if entries:
+                for match in entries:
+                    lookup_mapping[match.group(1)] = match.group(2).strip("，,。.;； ")
+                in_lookup = True
+                continue
+            in_lookup = False
         unit_match = re.fullmatch(r"单位\s*[：:]\s*(.*)", value)
         if unit_match:
             unit = unit_match.group(1).strip()

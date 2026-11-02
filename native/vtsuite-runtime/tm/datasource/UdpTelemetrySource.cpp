@@ -2,6 +2,7 @@
 #include "UdpTelemetrySource.h"
 #include "ProtocolJsonCodec.h"
 #include "DatagramRouting.h"
+#include "core/TelemetryProtocolAccess.h"
 
 #include <QDateTime>
 #include <QNetworkDatagram>
@@ -43,7 +44,8 @@ void UdpTelemetrySource::clearProtocol()
 
 bool UdpTelemetrySource::configure(const Config& config,
                                    const QVector<TelemetryDefinition>& definitions,
-                                   QString* error, const QJsonObject& telemetryModel)
+                                   QString* error, const QJsonObject& telemetryModel,
+                                   const QJsonObject& protocolMetadata)
 {
     if (isRunning()) {
         if (error) *error = QStringLiteral("UDP 数据源配置失败：请先停止正在运行的接收器。");
@@ -65,28 +67,20 @@ bool UdpTelemetrySource::configure(const Config& config,
         if (error) *error = QStringLiteral("主遥测端口与动力学端口不能相同；动力学端口设为 0 可禁用。");
         return false;
     }
-    QVector<TelemetryDefinition> mainDefinitions;
-    QVector<TelemetryDefinition> dynamicsDefinitions;
-    QVector<int> mainIndices;
-    QVector<int> dynamicsIndices;
-    // A Protocol Set is one complete protocol container. The historical
-    // ProtocolSetSourceChannel field remains provenance/display metadata, but
-    // it must never decide which decoder sees a definition.
-    for (int index = 0; index < definitions.size(); ++index) {
-        mainDefinitions.append(definitions.at(index));
-        mainIndices.append(index);
-        dynamicsDefinitions.append(definitions.at(index));
-        dynamicsIndices.append(index);
-    }
-    QString mainError;
-    QString dynamicsError;
+    // Only the formal Protocol Set channel binding restricts source ownership.
+    // Standalone/XML provenance never determines which fields can be decoded.
+    const auto main = TelemetryProtocolAccess::forChannel(definitions, protocolMetadata, QStringLiteral("onboard"));
+    const auto dynamics = TelemetryProtocolAccess::forChannel(definitions, protocolMetadata, QStringLiteral("dynamics"));
+    const QString noRecords = QStringLiteral("协议中没有可解码的物理遥测定义。");
+    QString mainError = main.definitions.isEmpty() ? noRecords : QString{};
+    QString dynamicsError = dynamics.definitions.isEmpty() ? noRecords : QString{};
     LegacyFrameDecoder mainCandidate;
     LegacyFrameDecoder dynamicsCandidate;
-    const bool mainConfigured = !mainDefinitions.isEmpty()
-        && mainCandidate.configure(mainDefinitions, mainIndices, telemetryModel, &mainError);
-    const bool dynamicsConfigured = !dynamicsDefinitions.isEmpty()
-        && dynamicsCandidate.configure(dynamicsDefinitions, dynamicsIndices, telemetryModel, &dynamicsError);
-    const QString noRecords = QStringLiteral("协议中没有可解码的物理遥测定义。");
+    const bool mainConfigured = !main.definitions.isEmpty()
+        && mainCandidate.configure(main.definitions, main.indices, telemetryModel, &mainError);
+    const bool dynamicsConfigured = !dynamics.definitions.isEmpty()
+        && dynamicsCandidate.configure(dynamics.definitions, dynamics.indices, telemetryModel, &dynamicsError);
+
     if (!mainConfigured && mainError != noRecords) {
         if (error) *error = mainError;
         return false;
@@ -125,6 +119,11 @@ void UdpTelemetrySource::start()
     if (isRunning()) return;
     if (!configured_) {
         emit errorOccurred(QStringLiteral("UDP 数据源尚未配置。"));
+        return;
+    }
+    if (!(config_.mainEnabled && mainDecoderConfigured_)
+        && !(config_.dynamicsEnabled && config_.dynamicsPort != 0 && dynamicsDecoderConfigured_)) {
+        emit errorOccurred(QStringLiteral("当前协议在所选接收通道中没有可解码定义。"));
         return;
     }
     if (config_.mainEnabled && mainDecoderConfigured_) startMain();
@@ -354,9 +353,7 @@ void UdpTelemetrySource::readPendingDatagrams(QUdpSocket* receiver)
             dynamicsChannel ? QStringLiteral("dynamics") : QStringLiteral("main"), timestampNs);
         if (dynamicsChannel) ++receivedDynamicsDatagramCount_;
         else ++receivedMainDatagramCount_;
-        const LegacyFrameDecoder* decoder = dynamicsChannel
-            ? (dynamicsDecoderConfigured_ ? &dynamicsDecoder_ : nullptr)
-            : (mainDecoderConfigured_ ? &mainDecoder_ : nullptr);
+
 
         if (qEnvironmentVariableIsSet("VTMONITOR_UDP_PARSE_LOG")) {
             qInfo().noquote() << QStringLiteral(
@@ -372,7 +369,7 @@ void UdpTelemetrySource::readPendingDatagrams(QUdpSocket* receiver)
         routeTelemetryDatagram(bytes, dynamicsChannel,
             [&](const QByteArray& frame, bool logicalDynamics, bool canonical, bool report) {
                 const int ordinal=++logicalFrameOrdinal;
-                const auto* selected = logicalDynamics && dynamicsDecoderConfigured_ ? &dynamicsDecoder_ : decoder;
+                const auto* selected = logicalDynamics ? (dynamicsDecoderConfigured_ ? &dynamicsDecoder_ : nullptr) : (mainDecoderConfigured_ ? &mainDecoder_ : nullptr);
                 return decodeAndEmit(frame, timestampNs, selected, logicalDynamics, ordinal, canonical, report);
             });
         emit rawPacketProcessed(pendingRawRecord_,decodeGeneration_);

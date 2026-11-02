@@ -29,7 +29,8 @@ public:
 
     explicit UdpTelemetrySource(QObject* parent = nullptr);
     bool configure(const Config& config, const QVector<TelemetryDefinition>& definitions,
-                   QString* error, const QJsonObject& telemetryModel = {});
+                   QString* error, const QJsonObject& telemetryModel = {},
+                   const QJsonObject& protocolMetadata = {});
     bool isRunning() const { return isMainRunning() || isDynamicsRunning(); }
     bool isMainRunning() const { return socket_.state() == QAbstractSocket::BoundState; }
     bool isDynamicsRunning() const

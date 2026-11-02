@@ -905,6 +905,7 @@ bool ProtocolImportDraft::remapTableFields(
     }
     QJsonArray mappingIssues;
     QJsonArray mappedRows;
+    const QJsonObject previousMapping = table.value(QStringLiteral("header_mapping")).toObject();
     const QString subsystem = table.value(QStringLiteral("subsystem"))
         .toString(QStringLiteral("未分类"));
     const bool planned = subsystem.contains(QStringLiteral("建议补充"))
@@ -927,52 +928,70 @@ bool ProtocolImportDraft::remapTableFields(
                                         &elementCount, &elementLength);
         const int rowIndex = rowObject.value(QStringLiteral("row_index")).toInt(-1);
         const QJsonObject previous = previousByRow.value(rowIndex);
+        const auto changed = [&previous, &previousMapping, &fieldToColumn](const QString& field) {
+            return previous.isEmpty() || previousMapping.value(field) != fieldToColumn.value(field);
+        };
         QJsonObject conversion = previous.value(QStringLiteral("conversion")).toObject();
-        if (scaleText.isEmpty() || !scaleOk)
-            conversion.insert(QStringLiteral("scale"), QJsonValue(QJsonValue::Null));
-        else if (scaleNumber == 1.0)
-            conversion.remove(QStringLiteral("scale"));
-        else
-            conversion.insert(QStringLiteral("scale"), scaleNumber);
-        QJsonObject values;
+        if (changed(QStringLiteral("scale"))) {
+            if (scaleText.isEmpty() || !scaleOk)
+                conversion.insert(QStringLiteral("scale"), QJsonValue(QJsonValue::Null));
+            else if (scaleNumber == 1.0)
+                conversion.remove(QStringLiteral("scale"));
+            else
+                conversion.insert(QStringLiteral("scale"), scaleNumber);
+        }
+        QJsonObject values = rowObject.value(QStringLiteral("values")).toObject();
         for (const QString& field : required) values.insert(field, cell(field));
         rowObject.insert(QStringLiteral("values"), values);
         mappedRows.append(rowObject);
-        QJsonObject definition{
-            {QStringLiteral("id"), cell(QStringLiteral("id")).trimmed()},
-            {QStringLiteral("name"), cell(QStringLiteral("name")).trimmed()},
-            {QStringLiteral("aliases"), previous.value(QStringLiteral("aliases")).toArray()},
-            {QStringLiteral("subsystem"), subsystem},
-            {QStringLiteral("description"), previous.value(QStringLiteral("description")).toString()},
-            {QStringLiteral("unit"), previous.value(QStringLiteral("unit")).toString()},
-            {QStringLiteral("dataType"), type},
-            {QStringLiteral("semanticType"), previous.value(QStringLiteral("semanticType"))
-                .toString(QStringLiteral("Numeric"))},
-            {QStringLiteral("conversion"), conversion},
-            {QStringLiteral("writable"), false},
-            {QStringLiteral("sourceOrder"), orderOk ? sourceOrder : 0},
-            {QStringLiteral("sourceDocument"), protocol_.value(QStringLiteral("sourceDocument"))},
-            {QStringLiteral("sourceTableIndex"), sourceTableIndex},
-            {QStringLiteral("sourceRowIndex"), rowIndex},
-            {QStringLiteral("sourceSymbol"), cell(QStringLiteral("source_symbol")).trimmed()},
-            {QStringLiteral("streamPosition"), positionOk ? position : -1},
-            {QStringLiteral("streamBit"), previous.value(QStringLiteral("streamBit")).toInt(7)},
-            {QStringLiteral("declaredLength"), lengthOk ? length : -1},
-            {QStringLiteral("positionRule"), QStringLiteral("current_plus_length_plus_one")},
-            {QStringLiteral("elementCount"), elementCount},
-            {QStringLiteral("elementLength"), elementLength},
-            {QStringLiteral("endianness"), previous.value(QStringLiteral("endianness"))},
-            {QStringLiteral("bitNumbering"), previous.value(QStringLiteral("bitNumbering"))},
-            {QStringLiteral("bitLsb"), previous.value(QStringLiteral("bitLsb"))},
-            {QStringLiteral("bitWidth"), previous.value(QStringLiteral("bitWidth"))},
-            {QStringLiteral("sourceFieldId"), previous.value(QStringLiteral("sourceFieldId"))},
-            {QStringLiteral("sourceFieldName"), previous.value(QStringLiteral("sourceFieldName"))},
-            {QStringLiteral("isDerivedBitField"), previous.value(QStringLiteral("isDerivedBitField"))},
-            {QStringLiteral("enumMapping"), previous.value(QStringLiteral("enumMapping")).toObject()},
-            {QStringLiteral("bitMapping"), previous.value(QStringLiteral("bitMapping")).toObject()},
-            {QStringLiteral("enabled"), !planned},
-            {QStringLiteral("availability"), planned ? QStringLiteral("planned")
-                                                       : QStringLiteral("available")}};
+        // A column mapping changes the mapped fields. Start with the already
+        // projected definition so formulas, exact wire positions and fields
+        // outside this table's visible columns remain authoritative.
+        QJsonObject definition = previous;
+        if (definition.isEmpty()) {
+            definition = QJsonObject{
+                {QStringLiteral("aliases"), QJsonArray{}},
+                {QStringLiteral("subsystem"), subsystem},
+                {QStringLiteral("semanticType"), QStringLiteral("Numeric")},
+                {QStringLiteral("writable"), false},
+                {QStringLiteral("streamBit"), 7},
+                {QStringLiteral("positionRule"), QStringLiteral("current_plus_length_plus_one")},
+                {QStringLiteral("endianness"), QStringLiteral("BigEndian")},
+                {QStringLiteral("bitNumbering"), QStringLiteral("Unspecified")},
+                {QStringLiteral("bitWidth"), 0},
+                {QStringLiteral("enumMapping"), QJsonObject{}},
+                {QStringLiteral("bitMapping"), QJsonObject{}},
+                {QStringLiteral("enabled"), !planned},
+                {QStringLiteral("availability"), planned ? QStringLiteral("planned") : QStringLiteral("available")}};
+        }
+        const auto update = [&definition, &changed](const QString& mapped, const QString& key, const QJsonValue& value) {
+            if (changed(mapped)) definition.insert(key, value);
+        };
+        update(QStringLiteral("id"), QStringLiteral("id"), cell(QStringLiteral("id")).trimmed());
+        update(QStringLiteral("name"), QStringLiteral("name"), cell(QStringLiteral("name")).trimmed());
+        update(QStringLiteral("source_order"), QStringLiteral("sourceOrder"), orderOk ? sourceOrder : 0);
+        update(QStringLiteral("source_symbol"), QStringLiteral("sourceSymbol"), cell(QStringLiteral("source_symbol")).trimmed());
+        if (changed(QStringLiteral("stream_position")) && positionOk && !previous.isEmpty()) {
+            const qint64 delta = qint64(position) - previous.value(QStringLiteral("streamPosition")).toInteger();
+            QJsonArray positions = previous.value(QStringLiteral("positions")).toArray();
+            for (qsizetype i = 0; i < positions.size(); ++i) {
+                QJsonObject item = positions[i].toObject();
+                item.insert(QStringLiteral("byteOffset"), item.value(QStringLiteral("byteOffset")).toInteger() + delta);
+                positions[i] = item;
+            }
+            if (!positions.isEmpty()) definition.insert(QStringLiteral("positions"), positions);
+        }
+        update(QStringLiteral("stream_position"), QStringLiteral("streamPosition"), positionOk ? position : -1);
+        update(QStringLiteral("declared_length"), QStringLiteral("declaredLength"), lengthOk ? length : -1);
+        if (changed(QStringLiteral("data_type"))) {
+            definition.insert(QStringLiteral("dataType"), type);
+            definition.insert(QStringLiteral("elementCount"), elementCount);
+            definition.insert(QStringLiteral("elementLength"), elementLength);
+        }
+        if (changed(QStringLiteral("scale"))) definition.insert(QStringLiteral("conversion"), conversion);
+        definition.insert(QStringLiteral("sourceDocument"), previous.contains(QStringLiteral("sourceDocument")) ? previous.value(QStringLiteral("sourceDocument")) : protocol_.value(QStringLiteral("sourceDocument")));
+        definition.insert(QStringLiteral("sourceTableIndex"), sourceTableIndex);
+        definition.insert(QStringLiteral("sourceRowIndex"), rowIndex);
         retained.append(definition);
         if (!scaleText.isEmpty() && !scaleOk) {
             mappingIssues.append(QJsonObject{
@@ -984,7 +1003,9 @@ bool ProtocolImportDraft::remapTableFields(
                 {QStringLiteral("message"), QStringLiteral("当量“%1”不是数字。 ").arg(scaleText)}});
         }
     }
-    table.insert(QStringLiteral("header_mapping"), fieldToColumn);
+    QJsonObject mergedMapping = previousMapping;
+    for (auto it = fieldToColumn.begin(); it != fieldToColumn.end(); ++it) mergedMapping.insert(it.key(), it.value());
+    table.insert(QStringLiteral("header_mapping"), mergedMapping);
     table.insert(QStringLiteral("rows"), mappedRows);
     tables.replace(tableArrayIndex, table);
     document_.insert(QStringLiteral("tables"), tables);

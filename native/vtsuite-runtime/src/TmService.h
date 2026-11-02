@@ -12,6 +12,7 @@ public:
   ~TmService();
   QJsonObject call(const QString& method, const QJsonObject& parameters);
 private:
+  QString stateDirectory_;
   QThread thread_;
   TmWorker* worker_;
 };

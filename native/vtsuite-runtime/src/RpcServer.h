@@ -25,6 +25,8 @@ private:
   QObject* executor_;
   QThread tmRpcWorker_;
   QObject* tmExecutor_;
+  QThread tmReadRpcWorker_;
+  QObject* tmReadExecutor_;
   QMutex tmHandlerMutex_;
   RpcHandler tmHandler_;
   std::unique_ptr<EventStore> events_;

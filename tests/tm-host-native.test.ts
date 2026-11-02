@@ -26,6 +26,35 @@ async function fixture() {
 }
 const protocol = { schemaVersion: '2.0', protocolId: 'source', protocolName: '来源协议', telemetry: [{ id: 'A', name: '来源遥测', dataType: 'UInt8', streamPosition: 0, declaredLength: 1 }] };
 
+test('Protocol Set Tool results are lossless JSON with omitted options and generated source identity stays fixed through apply', async () => {
+  const f = await fixture();
+  const lossless = (value: Record<string, any>) => assert.deepEqual(JSON.parse(JSON.stringify(value)), value, 'Tool返回值必须已是无损JSON，不能依赖出口stringify删除undefined');
+  try {
+    const incoming = await f.call('protocol.create', { protocol, saveTo: { sourceId: f.source.id, relativePath: 'lossless-source.json' } });
+    const set = await f.run('protocol_set', { operation: 'create', name: '省略可选参数', saveTo: { sourceId: f.source.id, relativePath: 'lossless-set.json' } });
+    lossless(set);
+    const add = await f.run('protocol_set', { operation: 'add', protocolResourceId: set.resourceId, version: set.version, sourceResourceId: incoming.resourceId });
+    assert.equal(add.status, 'PROPOSED', JSON.stringify(add)); lossless(add);
+    const generatedSourceId = add.operationArguments.protocolSourceId;
+    assert.match(generatedSourceId, /^[0-9a-f-]{36}$/i);
+    assert.equal(add.validation.protocol.sources[0].sourceId, generatedSourceId);
+    const persisted = JSON.parse(await readFile(path.join(f.root, '.vtsuite/tm-drafts', add.draftId + '.json'), 'utf8'));
+    assert.equal(persisted.operationArguments.protocolSourceId, generatedSourceId);
+    const reviewed = await f.run('protocol_edit_review', { draftId: add.draftId }); lossless(reviewed);
+    const added = await f.run('protocol_edit_apply', { draftId: add.draftId, expectedVersion: set.version });
+    assert.equal(added.status, 'OK', JSON.stringify(added)); lossless(added);
+    assert.equal(JSON.parse(await readFile(path.join(f.root, 'lossless-set.json'), 'utf8')).sources[0].sourceId, generatedSourceId);
+    const renamed = await f.run('protocol_set', { operation: 'rename', protocolResourceId: set.resourceId, version: added.version, protocolSourceId: generatedSourceId, name: '重命名后' });
+    assert.equal(renamed.status, 'PROPOSED', JSON.stringify(renamed)); lossless(renamed);
+    const renameApplied = await f.run('protocol_edit_apply', { draftId: renamed.draftId, expectedVersion: added.version }); lossless(renameApplied);
+    const page = await f.run('page_create', { name: '协议集页面', references: [{ sourceId: generatedSourceId, packetId: '', telemetryId: 'A' }], protocolResourceId: set.resourceId }); lossless(page);
+    const pageDraft = await f.run('page_save_to_protocol_set', { pageId: page.page.id, expectedRevision: page.page.revision, protocolResourceId: set.resourceId, expectedVersion: renameApplied.version });
+    assert.equal(pageDraft.status, 'PROPOSED', JSON.stringify(pageDraft)); lossless(pageDraft);
+    const pageApplied = await f.run('protocol_edit_apply', { draftId: pageDraft.draftId, expectedVersion: renameApplied.version }); lossless(pageApplied);
+    assert.equal(pageApplied.status, 'OK', JSON.stringify(pageApplied));
+  } finally { await f.dispose(); }
+});
+
 test('Agent Protocol Set mutation is a persistent dry-run draft, approval applies it, restart requires no source file', async () => {
   const f = await fixture();
   try {
@@ -145,6 +174,27 @@ test('Native protocol listing respects single-file Catalog category/name/removal
     assert.equal(JSON.parse(await readFile(path.join(f.root, 'entry-b.json'), 'utf8')).protocolId, 'b');
   } finally { await f.dispose(); }
 });
+test('Busy runtime status Tool result is lossless JSON during actual XML import', async () => {
+  const f = await fixture();
+  try {
+    const telemetry = Array.from({ length: 6000 }, (_, i) => ({ id: 'BUSY' + i, name: '忙状态检验' + i, dataType: 'UInt8', streamPosition: i, declaredLength: 1 }));
+    const created = await f.call('protocol.create', { protocol: { ...protocol, telemetry }, saveTo: { sourceId: f.source.id, relativePath: 'busy-source.json' }, limit: 1 });
+    const exported = await f.call('protocol.export', { resourceId: created.resourceId, saveTo: { sourceId: f.source.id, relativePath: 'busy-source.xml' } });
+    const importing = f.run('protocol_import', { resourceId: exported.resourceId, limit: 1 });
+    let observedRunning = false;
+    for (let attempt = 0; attempt < 30; ++attempt) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      const observed = await f.call('operation.status');
+      if (observed.operation?.method === 'tm.protocol.import' && observed.operation.state === 'RUNNING') { observedRunning = true; break; }
+    }
+    assert.equal(observedRunning, true);
+    const started = performance.now(), busy = await f.run('runtime_status');
+    assert.equal(busy.status, 'OK'); assert.equal(busy.operation.state, 'RUNNING');
+    assert.deepEqual(JSON.parse(JSON.stringify(busy)), busy, '实际忙状态Tool结果不含undefined或其他非JSON值');
+    assert.ok(performance.now() - started < 2500, '忙状态查询不能等待导入工作队列');
+    const imported = await importing; assert.equal(imported.status, 'OK', JSON.stringify(imported)); assert.equal(imported.total, 6000);
+  } finally { await f.dispose(); }
+});
 test('6000-field XML imports remain complete through Host and Agent paging, source-aware validation and confirmation', async () => {
   const f = await fixture();
   try {
@@ -162,6 +212,7 @@ test('6000-field XML imports remain complete through Host and Agent paging, sour
     assert.ok(running, '应能读取实际大导入的进行中状态');
     const statusStarted = performance.now(), busy = await f.run('runtime_status');
     assert.equal(busy.status, 'OK'); assert.equal(busy.operation.state, 'RUNNING');
+    assert.deepEqual(JSON.parse(JSON.stringify(busy)), busy, '忙状态Tool返回也必须是无损JSON');
     assert.ok(performance.now() - statusStarted < 2500, 'runtime_status不能等待大导入队列完成');
     const imported = await importing;
     assert.equal(imported.status, 'OK', JSON.stringify(imported)); assert.equal(imported.total, 6000); assert.equal(imported.definitions.length, 200);
@@ -173,11 +224,16 @@ test('6000-field XML imports remain complete through Host and Agent paging, sour
       assert.ok(page.definitions.length > 0); definitions.push(...page.definitions); nextOffset = page.nextOffset;
     }
     assert.equal(definitions.length, 6000); assert.equal(definitions[5999].id, 'IM5999');
+    const validateStarted = performance.now();
     const checked = await f.run('import_edit', { operation: 'validate', draftId: imported.draftId, changes: [{ index: 5999, definition: { ...definitions[5999], name: '末尾局部修正' } }], limit: 1 });
+    const validateMs = performance.now() - validateStarted;
     assert.equal(checked.status, 'OK', JSON.stringify(checked)); assert.equal(checked.valid, true);
+    const confirmStarted = performance.now();
     const saved = await f.run('import_edit', { operation: 'confirm', draftId: imported.draftId, saveTo: { sourceId: f.source.id, relativePath: 'normalized-import.json' }, limit: 1 });
+    const confirmMs = performance.now() - confirmStarted;
     assert.equal(saved.status, 'OK', JSON.stringify(saved)); assert.equal(saved.total, 6000);
     const disk = JSON.parse(await readFile(path.join(f.root, 'normalized-import.json'), 'utf8'));
+    await writeFile(path.join(f.root, 'large-import-timings.json'), JSON.stringify({ telemetryCount: 6000, validateMs, confirmMs }, null, 2));
     assert.equal(disk.telemetry.length, 6000); assert.equal(disk.telemetry[0].id, 'IM0000'); assert.equal(disk.telemetry[5999].name, '末尾局部修正');
     assert.equal(await readFile(path.join(f.root, 'import-source.xml'), 'utf8'), sourceBefore);
     const replaced = await f.run('protocol_import', { resourceId: exported.resourceId }); assert.equal(replaced.status, 'OK');

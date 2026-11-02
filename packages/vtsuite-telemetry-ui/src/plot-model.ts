@@ -43,6 +43,11 @@ export interface ScreenPoint { x: number; y: number }
 export const PLOT_COLORS = ['#36b7d3', '#f0ad4e', '#b986ee', '#62c58c', '#ed8177', '#8ca7f0', '#d6ca61', '#58c6bd'];
 export const plotReferenceKey = (reference: Reference) => JSON.stringify([reference.sourceId, reference.packetId, reference.telemetryId]);
 export const emptyAxis = (): AxisRange => ({ automatic: true });
+/** selectedOptions is in DOM order; keep previous click order and append new selections. */
+export function retainPlotSelectionOrder(previous: string[], selectedOptions: string[], visibleOptions: string[] = [...previous,...selectedOptions]): string[] {
+  const selected=new Set(selectedOptions),visible=new Set(visibleOptions),ordered=previous.filter(key=>!visible.has(key)||selected.has(key)),seen=new Set(ordered);
+  for(const key of selectedOptions)if(!seen.has(key)){ordered.push(key);seen.add(key);}return ordered;
+}
 
 export function defaultPlotSettings(type: PlotType, references: Reference[]): PlotSettings {
   return {
