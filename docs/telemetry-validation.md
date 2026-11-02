@@ -5,9 +5,9 @@
 分支：`VTSuite_VTM`
 基线：VTSuite `c0e20b118c79cb7732772cee4e7141311d3a4082`；固定参考 VTM `3eb8d7281d5fea5df7a33faaf64b8d26c4e56004`。
 
-M0 时远端 `origin/main` 与指定 VTSuite 基线一致，Vibe-Testing 远端 `main` 与指定 VTM 固定提交一致；本任务只使用用户指定的 `<worktree>` / `VTSuite_VTM` 工作树。没有向 `main` 写入或推送。本节 Git SHA 与最终分支交付检查会在最终日志更新后复核。
+M0 时远端 `origin/main` 与指定 VTSuite 基线一致，Vibe-Testing 远端 `main` 与指定 VTM 固定提交一致；本任务只使用用户指定的 `<worktree>` / `VTSuite_VTM` 工作树，`main` 未修改。Native 已完成干净 Release 重建，交付构建输入为 `sourceDirty=false`；最终包的准确源码修订以随包 `runtime/build-info.json` 为准。源码与验收记录保存在本地分支，等待物理断网验收后再推送。
 
-本记录把源码存在、自动化结果、实际 DSH UI 操作、Agent 会话及断网验收分开汇报。通过一个层次不代表其他层次通过。
+本记录区分自动化、实际 DSH UI/Agent、Bundle 安装与完全断网证据。各项结果只覆盖所列日志和场景。
 
 ## 实现位置
 
@@ -26,11 +26,13 @@ M0 时远端 `origin/main` 与指定 VTSuite 基线一致，Vibe-Testing 远端 
 
 | 检查 | 结果 | 能证明的内容 |
 |---|---|---|
-| Node 全量测试 | 最新全量快照 **199/199 PASS**，0 failed、0 skipped；`.local/evidence/final-desktop-all-fixes-node-tests.log`。 | 覆盖当前 TC/TM Host、Native、API、编辑联动、页面 discard/保存、导入分页/重映射/确认、6000 条 XML 草稿、loopback UDP、clipboard TSV、桥接往返和 UI contract。 |
-| TypeScript 类型检查 | 最近已保存快照 **PASS**；`.local/evidence/final-typecheck.log`。 | 检查 Library、Host、Client UI 类型。最终交付复验的状态以补跑日志为准。 |
+| Clean Release Bundle | **PASS**；`.local/evidence/final-clean-release.log` 与最终 `.local/evidence/final-complete-bundle.log`；最终源码修订见随包 `runtime/build-info.json`，`sourceDirty=false`。 | clean Release 从当前源码生成 `artifacts/vtsuite-all-0.6.0.tgz` 与 `artifacts/VTSuite-0.6.0-telemetry`。 |
+| 解压 smoke 与 Desktop 离线安装 | 解压 smoke **11/11 PASS**；`.local/evidence/final-complete-extracted-smoke.log`。官方 CLI Desktop `--offline` 安装 **downloaded 0**；`.local/evidence/final-complete-desktop-install.log`。 | smoke 从新 TGZ 解压后运行，移除开发 Qt/MinGW PATH；覆盖 native Runtime 与随包 Word/XLS。Desktop Profile 安装当前 `@vtsuite/all` Bundle，证明这次安装无下载，不代表物理断网运行。 |
+| Node 全量测试 | 最新全量快照 **199/199 PASS**，0 failed、0 skipped；`.local/evidence/final-complete-node-tests.log`。 | 覆盖当前 TC/TM Host、Native、API、编辑联动、页面 discard/保存、导入分页/重映射/确认、6000 条 XML 草稿、loopback UDP、clipboard TSV、桥接往返和 UI contract。 |
+| TypeScript 类型检查 | **PASS**；`.local/evidence/final-complete-typecheck.log`。 | 检查 Library、Host、Client UI 类型。 |
 | Native Release CTest | 最新 **12/12 PASS**，耗时80.53秒；`.local/evidence/final-all-fixes-ctest.log`。 | 覆盖当前 TM Core/RPC scheduler 与遥控回归，包括正式 SQLite、6000 XML 草稿、并行双通道、独立 TM 调度、即时状态和取消。 |
 | Native 大导入时实时性 | 导入中实时收发取消专项与完成专项均 **3 passed、0 failed、0 skipped**；`.local/evidence/final-desktop-import-cancel.txt`、`.local/evidence/final-desktop-import-complete.txt`。 | 取消场景总时长 7.367 秒，读取耗时 45/31 ms；完整场景 161.853 秒，导入/校验/确认期间读取分别约 33/47、31/32、30 ms，累计发送9384帧。日志证明导入过程未阻塞实时读取；不代替完整 Release 包验收。 |
-| Host/Native 大导入专项 | 6000 条 XML/Word 草稿场景有已保存 **PASS**。 | Host/Agent 分页、来源-aware 校验、remap 和确认通过；active-recording 协议覆盖保护有自动化覆盖。实际 Desktop Agent 的 DOCX 导入另见下文。 |
+| Host/Native 大导入专项 | 6000 条 XML/Word 草稿场景有已保存 **PASS**。 | Host/Agent 分页、来源-aware 校验、remap 和确认通过；active-recording 协议覆盖保护有自动化覆盖。实际 Desktop Agent 的 DOCX 导入另见下文。忙状态补充专项 `.local/evidence/tm-host-busy-live-after-tests.txt` 证明 6000 XML 导入时 `runtime_status` 仍保留真实 `running`、接收/解码计数、激活协议和录制状态，第二帧使计数增长，返回符合严格 JSON。 |
 | 联动复选框 / 页面身份 | Node 编辑器/页面自动化快照 **PASS**；实际 Desktop A–G 通过。 | 同一含8/4/12位字段和公式引用协议的 A、B、C、D、E-off、E-on、F 证据见 `.local/evidence/desktop-editor-{A,B,C,D,E-off,E-on,F}-final.txt`。G 已通过 closed-page 恢复、保存重开及 HEX `2A1234` 解码：TM001=42、TM002=1、TM003 raw=564/工程值=43、公式=43，全部 `VALID`；证据 `.local/evidence/desktop-dock-restore-final.txt`、`.local/evidence/desktop-editor-G-reopen-decode.txt`、`.local/evidence/desktop-editor-G-live-values.png`。 |
 | Word/XLS 桥接与实际 DOCX 导入 | Node round-trip `.local/evidence/final-conversion-roundtrip.log` **1/1 PASS**，结果 `17 / 13 / 11 / 5`；Desktop Agent DOCX 流程 **PASS**。 | `.local/evidence/desktop-agent-word-fixed.txt` 记录新 DOCX 导出后导入分页、名称 remap、validate、confirm 至新 JSON、describe，并解码 `6307`：TM001 `99 V/raw 63/VALID`，TM002 `7/“正常运行”/raw 07/VALID`。导入定义保留位置、位序、枚举和 `scale=1,bias=0`。 |
 | 双来源 Protocol Set 与页面 | 实际 Desktop Agent **PASS**；`.local/evidence/desktop-agent-set-channels-final.txt`。 | 重启后两来源 Set、channel 隔离解码（telemetry 2 条、dynamics 1 条）、稳定三元身份页面及 `displayViews` 均持久化；原始报文 `6307` 不解出 dynamics 定义，`05` 不解出 primary 定义。早期失败记录已被该最终复验替代。 |
@@ -40,7 +42,7 @@ M0 时远端 `origin/main` 与指定 VTSuite 基线一致，Vibe-Testing 远端 
 
 ## DSH Bundle 与实际 UI 操作
 
-先前 Bundle 的 `.local/evidence/final-extracted-smoke.log` 为 **11/11 PASS**，隔离 Profile 安装记录在 `.local/evidence/final-dsh-install.log`；这些日志早于最新修复。最新 closed-page 菜单修复已构建并安装到 Desktop，G 场景通过；最终干净 Release 构建和 extracted smoke 仍待完成。日常 DSH Profile 的 `--offline` 安装记录 `.local/evidence/final-desktop-plugin-install.log` 显示下载数0、只更新 `@vtsuite/all`，登录会话保留；更新前备份 `desktop-before-vt-control` 已保留。手动变量组合顺序修复需在最终包上完成验收。`--offline` 安装不证明完全断网运行。
+最新 clean Release Bundle 已构建、解压并通过 11/11 smoke，再用官方 CLI 的 `--offline` 安装到 DSH Desktop；对应记录为 `.local/evidence/final-clean-release.log`、`.local/evidence/final-complete-extracted-smoke.log` 和 `.local/evidence/final-complete-desktop-install.log`。这次安装下载数为 0。该结果证明打包、解压运行和离线安装流程，不证明完全断开 WLAN 后的全流程运行。
 
 在早先的 DSH Web UI 验收中，新建了含两个中文遥测定义和状态枚举的协议，保存后使用 `HEX 2A07` 解码并更新实时状态，工作台显示工程值 `42`、状态值 `7`。实时工作台截图保存在 `.local/evidence/tm-live-workbench.png`。截图证明当时页面上的实时表格内容，不作为 VTM 实际 GUI 对照图。
 
@@ -48,17 +50,21 @@ M0 时远端 `origin/main` 与指定 VTSuite 基线一致，Vibe-Testing 远端 
 
 实际 Desktop 验收还操作了协议分类、Catalog alias、页面和主题：alias 在接收运行时指向相同路径与版本的 Catalog 协议后，仍保持原当前值 `43` 与接收计数 `1`，没有因重复打开而报 `RECEIVER_RUNNING`（前后 AX 证据：`.local/evidence/desktop-open-alias-before.txt`、`.local/evidence/desktop-open-alias-after.txt`）；分类和 Agent 创建页面可见于 `.local/evidence/desktop-agent-page-visible.png`。关闭的 Agent 页面现可从 closed-page 菜单恢复；G 流程以恢复页面后保存并重开协议继续验收，证据见 `.local/evidence/desktop-dock-restore-final.txt` 与 `.local/evidence/desktop-editor-G-reopen-decode.txt`。`.local/evidence/desktop-telemetry-live-light.png` 与 `.local/evidence/desktop-ui-43-agent-99.png` 记录当前明色主题下的工作台和右侧 DSH Agent pane；遥测插件样式没有覆盖 Agent pane。
 
-实际 Desktop/Agent 会话中验证了暂停显示与后台接收分离：UI 中电压保持 `43`，Agent 读到后续实时值 `99`（另一个状态字段为 `7`），接收计数保持继续推进。截图为 `.local/evidence/desktop-ui-43-agent-99.png`，暂停时 AX/录制状态为 `.local/evidence/desktop-pause-agent-recording.txt`。SQLite 检查 `.local/evidence/desktop-record-sqlite.json` 发现录入原始帧 `6307`，typed observation 有两行（TM001/TM002），raw `accepted=1, committed=1`；接收端总计两帧，第一帧早于开始录制，因此只录入后一帧。该项覆盖了实际 raw + typed 写入，不代表所有 History 查询、导出和事件回放路径都已桌面验收。`tests/tm-runtime-integration.test.ts` 也覆盖 loopback UDP。未连接真实航天器或其他物理设备。
+实际 Desktop/Agent 会话中验证了暂停显示与后台接收分离：UI 中电压保持 `43`，Agent 读到后续实时值 `99`（另一个状态字段为 `7`），接收计数保持继续推进。截图为 `.local/evidence/desktop-ui-43-agent-99.png`，暂停时 AX/录制状态为 `.local/evidence/desktop-pause-agent-recording.txt`。SQLite 检查 `.local/evidence/desktop-record-sqlite.json` 发现原始帧 `6307` 和 TM001/TM002 两条 typed observation。最终停止记录/接收后的保存状态另由 `.local/evidence/desktop-clean-record-sqlite.json`、`.local/evidence/desktop-record-metrics-fixed-final.txt` 与 `.png` 核对。历史查询、回放与报表 UI 属于后续数据查询插件，不在本轮遥测显示插件范围。`tests/tm-runtime-integration.test.ts` 也覆盖 loopback UDP。未连接真实航天器或其他物理设备。
 
-实际 Desktop 中还验收了实时图：`.local/evidence/desktop-plot-template-step.png` 显示 TIME 阶梯曲线、手动 Y 轴 `0..120` 和已保存到型号的绘图模板；`.local/evidence/desktop-plot-xy-live.png` 显示两变量 XY 图，使用本机 UDP 输入序列 `10,20,30,40` 与常量 `7`；`.local/evidence/desktop-plot-xyz-live.png` 记录 XYZ 投影拖动旋转前后 UIA 角度从 `45/28` 到 `85/8`，轨迹随旋转变化，XYZ 实际桌面场景通过。手动组合顺序的源码修复尚待最终 Bundle 安装后复验。
+最终 Desktop metrics 修复后，实际接收一帧并记录 **1 条原始报文、2 条 typed 观测**；正常停止记录和接收后，工作台仍显示最后值 `99/7`。`.local/evidence/desktop-record-metrics-fixed-final.txt` / `.png` 记录 UI 指标，`.local/evidence/desktop-clean-record-sqlite.json` 只读核对 session 中的 packet `6307`、2 个 observation block、2 个 state-event block 和 `walBytes=0`。这证明本轮的正常停止、保留当前值和 SQLite 落盘路径。
+
+“原始报文 / 下一帧导出”实际取到 **2 字节 `6307`**，见 `.local/evidence/desktop-capture-next-final.txt`；`.local/evidence/desktop-record-final-sqlite.json` 核对了另一 session 的已录制 packet `6407`、2 个 observation block，以及 `nextFrame={bytes:2,hex:6307}`。
+
+实际 Desktop 中还验收了实时图：`.local/evidence/desktop-plot-template-step.png` 显示 TIME 阶梯曲线、手动 Y 轴 `0..120` 和已保存到型号的绘图模板；`.local/evidence/desktop-plot-xy-live.png` 显示两变量 XY 图，使用本机 UDP 输入序列 `10,20,30,40` 与常量 `7`；`.local/evidence/desktop-plot-xyz-live.png` 记录 XYZ 投影拖动旋转前后 UIA 角度从 `45/28` 到 `85/8`，轨迹随旋转变化，XYZ 实际桌面场景通过。最终包上手动选择顺序也通过：XY 顺序为 `TM002 → TM001`，Y 项为 `TM001`，模板“Desktop顺序_TM002_TM001”保存到当前型号，证据 `.local/evidence/desktop-plot-manual-order-final.txt`。
 
 Agent 已在运行中的实际 Desktop 完成 Word/DOCX 修复回归：新 DOCX 导入后读取定义与源表格分页，按真实映射修正名称，校验并确认到新 JSON；随后 describe 和 `6307` 解码都通过，结果为 `99 V/raw 63` 与状态 `7/raw 07`，均 `VALID`。完整记录 `.local/evidence/desktop-agent-word-fixed.txt`。
 
 Protocol Set 的实际 Agent 回归在重启后验证双来源、channel 与页面持久化：telemetry channel 只得到 2 个主遥测定义，dynamics channel 只得到 1 个动力学定义；三元引用页面、双栏设置及 `displayViews` 保存在 Set 中，重启后仍在。证据 `.local/evidence/desktop-agent-set-channels-final.txt`。此前曾出现的 `protocol_set add` 无损 JSON 响应失败已被后续 Native 修复及本轮测试替代，不再列为当前阻断。
 
-固定 VTM 1.9.0 的真实窗口现有同协议、同 `6307` 数据截图 `.local/evidence/vtm-original-desktop-same-protocol.png`：两栏显示 TM001 `99.000000/raw 63` 与 TM002 `正常运行 (7)/raw 07`。VTSuite 的对应字段和枚举由上述 Desktop Agent 导入/解码记录核对通过；该证据确认同协议字段解释一致，不代表所有 VTM 界面控件均已完成 1:1 视觉对照。
+固定 VTM 1.9.0 与 VTSuite 已完成同协议、同 `6307` 数据的双栏配对 `.png`：VTM 截图 `.local/evidence/vtm-original-desktop-same-protocol.png` 显示 TM001 `99.000000/raw 63` 与 TM002 `正常运行 (7)/raw 07`；VTSuite 实际接收并停止后的工作台截图 `.local/evidence/desktop-vtm-paired-live99.png` 显示同一工程值 `99/7`。Agent 解码记录核对了对应原始字节和有效性。该项确认选定协议字段解释和显示值一致，不代表完整 VTM/VTSuite 界面控件逐项等效。
 
-在实际 DSH Desktop/Agent 会话中完成了选定的 TC 回归：Agent 执行预览、生成 12 字节 BIN 并通过 `bin_decode` 做精确回读；预览和回读一致，记录明确为 `sent=false`，未调用发送接口。同期 TM 接收仍为 `2` 个数据报、`2` 帧解码、`0` 拒绝，活动协议版本未变。证据 `.local/evidence/desktop-tc-regression-agent.txt`。这证明选定 Desktop/Agent 流程可用，不等于所有遥测 Tools 都已在真实 LLM 会话中逐个验收。
+在实际 DSH Desktop/Agent 会话中完成了选定的 TC 回归：Agent 执行预览、生成 12 字节 BIN 并通过 `bin_decode` 做精确回读；预览和回读一致，记录明确为 `sent=false`，未调用发送接口。同期 TM 接收仍为 `2` 个数据报、`2` 帧解码、`0` 拒绝，活动协议版本未变。证据 `.local/evidence/desktop-tc-regression-agent.txt`。这项记录 TC 工具流程；TM 的 25 个 Tool 调用证据单独列在下表。
 
 VT 模式控件的实际 Desktop 证据见 `.local/evidence/desktop-vt-control-final.png` 和 `.local/evidence/desktop-vt-control-results.json`：5 项策略测试通过；取消确认后模式仍为 `ask`，明确确认后切换为 `infer`，警告图标及 DSH RiskConfirmation 可见。此项只证明列出的控件/策略场景。
 
@@ -142,14 +148,14 @@ Native/Host API 包含 `tm.protocol.*`（列表、读取、创建、校验、保
 
 实际登录的 DSH Desktop/Agent 已完成遥测读取、暂停时新样本读取、协议编辑提案/审阅/应用、页面 list/create/update/save、来源配置/启停/状态、DOCX 导入和双来源 Protocol Set 等真实场景；另有 TC 预览与 BIN 回读回归。相关证据见 `desktop-agent-round1-complete.txt`、`desktop-agent-live-values.txt`、`desktop-agent-word-fixed.txt`、`desktop-agent-set-channels-final.txt`、`desktop-agent-six-tools-first-half.txt`、`desktop-agent-six-tools-final.txt` 及 TC 记录。逐 Tool 调用范围见上表：25 个已注册工具各至少有一次实际调用记录；Tool 内其它 operation、可选参数和错误分支不由此推定全覆盖。
 
-## 未完成或尚未验证
+## 剩余验收
 
-- 最新 closed-page 菜单修复候选包已安装，G 桌面保存重开与恢复验收通过；all-fixes 的最终 clean Release 构建与 extracted smoke 尚未完成。此前的 11 项 extracted smoke 属于更早候选快照。
-- 手动变量组合顺序修复需在最新候选包上验收。日常 DSH Profile 的离线安装不等于完全断网运行全路径。
-- 完全断开公网后的 DSH 启动、协议导入、接收/解码、模板、Tool 调用全流程未执行。`--offline` 安装成功证明该次安装不下载包，不证明断网运行全路径。
-- Protocol Set 与 DOCX 的选定真实 Agent 流程已通过；25 个 Tool 名均有实际调用回执，工具内部其它 operation 分支仍需分别验证。
-- Editor G 保存重开已通过；A–G 的桌面结果已保存。手动变量组合顺序修复仍需在最终包上复验。
-- 原始下一帧采集 `captureNext` 的实际 Desktop 操作尚未完成；已验证的收包、解码和暂停/恢复不替代这一路径验收。
-- 固定 VTM 1.9.0 现有同协议同报文截图及 VTSuite 字段解码对照；仍未逐控件验证完整 VTM/VTSuite GUI 等效性。真实物理遥测设备未连接。
-- Satellite/TW2/LZP/Excel/Word 的完整格式矩阵、公式/枚举/位域全组合桌面核验和 SQLite 历史查询/导出/事件读取全路径仍未全部手验。
-- 完全断网验收需要用户允许短暂断开 WLAN；已向用户询问，尚未获答复，不记为 PASS。当前分支尚未推送，待最终验收和交付流程完成后更新。
+- 唯一尚未执行的要求项是完全断开 WLAN 后的 DSH 启动、导入、接收/解码、模板与本地工具调用全流程。已向用户询问是否允许短暂断开，尚未收到答复，因此不记为 PASS。
+- 分支当前未推送，`main` 未修改；物理断网验收完成后再推送。
+
+## 验收边界
+
+- 未连接真实航天器或其他物理遥测设备；本轮 live proof 使用本机 UDP。
+- VTM 固定 SHA decoder QTest 为 `71 passed、0 failed、5 skipped`；五个 skip 缺少真实 VTM protocol/XML fixture，不计为通过。
+- 当前截图覆盖同协议、同报文的双栏值对照，不代表全部 VTM GUI 控件都逐项像素等效。格式和 Tool 多 operation 子分支也不声称穷尽；记录只说明已完成的选定场景和 25 个 Tool 各一次调用。
+- History 查询、回放和报表 UI 属于后续数据查询插件，不在本轮遥测显示插件范围。

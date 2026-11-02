@@ -5,7 +5,7 @@
 - VTSuite 基线：`c0e20b118c79cb7732772cee4e7141311d3a4082`。
 - 固定 VTM 参考：`ZionLIU-hit/Vibe-Testing`，提交 `3eb8d7281d5fea5df7a33faaf64b8d26c4e56004`，源码根 `Software/VTMonitor_pure_1.1`，版本 1.9.0。
 - 本文的 VTM 结论来自固定提交的 Git 对象查询（`git show`、`git grep`、`git ls-tree`）。VibeTesting 本地 checkout 当时含无关未提交删除和未跟踪文件，故未把其工作目录内容当作参考，也未修改它。
-- 本文保留固定 VTM 1.9.0 的对照源码位置，并补充当前 VTSuite 对应实现入口。当前构建、测试、Bundle 安装与 UI 运行证据见 [遥测插件验证记录](telemetry-validation.md)；该记录区分 Native/API 自动化、实际 DSH Desktop 操作、已完成的选定 Agent 场景、仍在复验的 Set/DOCX 流程和完全断网验收。
+- 本文保留固定 VTM 1.9.0 的对照源码位置，并补充当前 VTSuite 对应实现入口。当前 clean Release、测试、Bundle 安装与 UI/Agent 运行证据见 [遥测插件验证记录](telemetry-validation.md)；唯一尚未验收的要求流程是用户许可后的物理断网运行。
 
 ## VTM 遥测功能与源码位置
 
@@ -34,7 +34,7 @@
 | 格式导入/导出 | TM Native XML 读取及规范 JSON 读写位于上表的 protocol 模块；DOCX/XLS 通过 `tm/tools/word_bridge/` 在本机 Python runtime 处理。 | Host 校验模型身份、Catalog 资源及目标路径；单独来源导出保持 Protocol Set 原始来源身份。 | 打包脚本 `scripts/package-document-runtime.mjs` 将 Python bridge 及 `python-docx/xlrd/xlwt` 运行依赖复制到 Bundle runtime；`scripts/package.mjs` 整合 Release Runtime 和插件。 |
 | 接收、当前值和记录 | `tm/datasource/UdpTelemetrySource.{h,cpp}` 实际收 UDP/组播与动力学通道；`tm/core/TelemetryStore`、`TelemetryManager` 提供当前值/公式；`tm/history/HistoryStore` + `tm/history/simple/ObservationRecorder`、`SQLiteObservationStore` 写正式记录。VTM 的 JSONL `TelemetryRecorder` 是单独入口，不代表 SQLite 记录。 | `packages/vtsuite-telemetry/src/service.ts` 保存型号级 receiver 配置、调用收发/状态/记录 API；配置与 TC 发送端分离。 | `client.tsx`/`controller.ts` 的“接收与记录”“报文解码”面板读取共享业务状态；暂停只冻结显示值更新。 |
 | 实时表格、导航、复制与设置 | 解码后的 `TelemetryStore` 是 UI 与 API 使用的统一当前值来源。 | `tm.telemetry.values` 要求 `sourceId + packetId + telemetryId`，没有样本时用 `hasData:false`；整数原始值以字符串返回。 | `packages/vtsuite-telemetry-ui/src/client.tsx`、`table.ts` 支持跨包搜索/导航、多选、右键、双栏和系统剪贴板；`controller.ts` 在前端仅保存有效数值 `engineeringValue` 为曲线坐标。 |
-| 页面和实时临时图 | 页面对象由 Host 型号服务保存，Runtime 解码保持共享。 | `tm.page.*` 共享给 UI 与 Agent；模板通过型号偏好 `tm.preferences.get/update` 保存。 | `workspace-tabs.tsx` 维护页面/绘图标签；`plot.tsx`、`plot-model.ts` 实现时间、阶梯、XY、XYZ 可旋转投影、轴范围、分轴、图例、辅助线和图表模板。TIME/阶梯、XY 和 XYZ 旋转均有实际 Desktop 图证；G 页面恢复与保存重开也已验收，手动组合顺序仍待最终包复验。 |
+| 页面和实时临时图 | 页面对象由 Host 型号服务保存，Runtime 解码保持共享。 | `tm.page.*` 共享给 UI 与 Agent；模板通过型号偏好 `tm.preferences.get/update` 保存。 | `workspace-tabs.tsx` 维护页面/绘图标签；`plot.tsx`、`plot-model.ts` 实现时间、阶梯、XY、XYZ 可旋转投影、轴范围、分轴、图例、辅助线和图表模板。TIME/阶梯、XY 顺序与 Y 项、XYZ 旋转、模板保存和 G 页面恢复/保存重开均有实际 Desktop 证据，详见验证记录。 |
 | Agent Tools | 最终业务调用走同一个 `tm` Native capability。 | `packages/vtsuite-telemetry/src/tools.ts` 定义并注册当前遥测工具；`index.ts` 把 Service 与正式工具提供给 DSH。 | 实际 DSH Desktop 中已完成遥测读取/编辑/页面、Word 导入、双来源 Set 和 25 个注册 Tool 的至少一次实际调用。Tool 内其它 operation 分支未由此推定覆盖，具体调用回执见验证记录。 |
 
 UI 入口虽在 `client.tsx` 中接入，工作区由 `TelemetryDock` 共用标签、分栏、移出窗口和恢复行为；没有第二个侧栏或独立 DSH 工作区副本。VTSuite 只在本轮注册“遥测”功能，不注册状态监视或数据查询空插件。
@@ -74,7 +74,7 @@ Host 型号域 API 为 `tm.source.list/configure/remove`、`tm.page.list/create/
 
 ## 协议编辑器联动选项的对照
 
-参考 VTM 的主要实现位于 `ProtocolEditorDialog.cpp`：`shiftFollowingTelemetry` 对后续候选限定相同 packet 和相同 route identity，跳过派生字段；重新布局时同步更新原始定义的位置。对每一候选会按字节/位位置重算占用长度和 bit range；源位域保持字节对齐。新行占用完整字段宽度，编辑长度用宽度差，删除用负字段宽度。`replaceTelemetryIdReferences` 用 token 边界匹配维护 ID 变动引用，包含 SourceField、公式依赖列表、符号遥测 ID、公式表达式、原定义 decodeCondition 和分包条件。VTM 当前复选框位于“立即按分包及表格顺序重新编号现有遥测”，它运行即时整体 renumber，不能直接等同于本任务默认关闭、控制后续编辑的单个联动开关。VTSuite 有联动行为单元测试与 UI contract 自动化；同一真实 Desktop 协议上 8/4/12 位字段及公式引用的 A/B/C/D/E-off/E-on/F、G 保存重开和 closed-page 恢复均已通过。手动变量组合顺序修复仍需在最终 Bundle 上验收，详见验证记录。
+参考 VTM 的主要实现位于 `ProtocolEditorDialog.cpp`：`shiftFollowingTelemetry` 对后续候选限定相同 packet 和相同 route identity，跳过派生字段；重新布局时同步更新原始定义的位置。对每一候选会按字节/位位置重算占用长度和 bit range；源位域保持字节对齐。新行占用完整字段宽度，编辑长度用宽度差，删除用负字段宽度。`replaceTelemetryIdReferences` 用 token 边界匹配维护 ID 变动引用，包含 SourceField、公式依赖列表、符号遥测 ID、公式表达式、原定义 decodeCondition 和分包条件。VTM 当前复选框位于“立即按分包及表格顺序重新编号现有遥测”，它运行即时整体 renumber，不能直接等同于本任务默认关闭、控制后续编辑的单个联动开关。VTSuite 有联动行为单元测试与 UI contract 自动化；同一真实 Desktop 协议上 8/4/12 位字段及公式引用的 A/B/C/D/E-off/E-on/F、G 保存重开和 closed-page 恢复均已通过；XY 手动顺序 TM002→TM001 及 Y 项 TM001 也已在最终 Bundle 验收，详见验证记录。
 
 ## Python Bridge 离线依赖
 
@@ -86,7 +86,7 @@ Host 型号域 API 为 `tm.source.list/configure/remove`、`tm.page.list/create/
 
 `WordProtocolImportService` 通过 `TELEMETRY_WORD_PYTHON` / `TELEMETRY_WORD_BRIDGE` 覆盖路径，否则找应用目录下的 `python/python.exe` 并解析 Bridge 脚本。VTSuite 将独立 bridge 放在 `native/vtsuite-runtime/tm/tools/word_bridge/`，依赖通过 `scripts/package-document-runtime.mjs` 收入 Bundle runtime；Node round-trip 和实际 DSH Agent DOCX 导入均有已保存通过证据。后者完成导出、导入分页、名称 remap、validate、confirm、describe，并用 `6307` 解码核对位序、位置、枚举、单位与 identity conversion。依赖闭包、最新 Release 包和完全断网工作流状态见验证记录。
 
-正式实时数据记录还要对照 `src/history/HistoryStore.{h,cpp}`、`HistorySql.h` 和 `src/history/simple/ObservationRecorder.{h,cpp}`、`Observation.{h,cpp}`、`ObservationBlockCodec.{h,cpp}`、`SQLiteObservationStore.cpp`、`ObservationReducer.{h,cpp}`、`StateTransitionCore.{h,cpp}`、`StateIndexCodec.{h,cpp}`、`StateTransitionIndex.{h,cpp}`。`HistoryStore` 使用独立线程、有界生产者队列、SQLite WAL 和 FULL 同步；`TelemetryApplicationService` 将 UDP 原始数据提交给它，再由 raw commit token 约束 typed observation 的写入。生产 observation backend 是合并至 session `.sqlite` 的 SQLite；DuckDB 仅是诊断比较路径。`TelemetryRecorder` 是另外的 JSONL 入口，两种能力不可混为一谈。VTSuite 对应源文件位于 `native/vtsuite-runtime/tm/history/`；原始包/typed observation SQLite 全流程的实测边界见验证记录。
+正式实时数据记录还要对照 `src/history/HistoryStore.{h,cpp}`、`HistorySql.h` 和 `src/history/simple/ObservationRecorder.{h,cpp}`、`Observation.{h,cpp}`、`ObservationBlockCodec.{h,cpp}`、`SQLiteObservationStore.cpp`、`ObservationReducer.{h,cpp}`、`StateTransitionCore.{h,cpp}`、`StateIndexCodec.{h,cpp}`、`StateTransitionIndex.{h,cpp}`。`HistoryStore` 使用独立线程、有界生产者队列、SQLite WAL 和 FULL 同步；`TelemetryApplicationService` 将 UDP 原始数据提交给它，再由 raw commit token 约束 typed observation 的写入。生产 observation backend 是合并至 session `.sqlite` 的 SQLite；DuckDB 仅是诊断比较路径。`TelemetryRecorder` 是另外的 JSONL 入口，两种能力不可混为一谈。VTSuite 对应源文件位于 `native/vtsuite-runtime/tm/history/`；本轮已验证 raw packet、typed observation、state event、停止后 SQLite/WAL 状态和 `captureNext`，历史查询/回放/报表 UI 属于后续数据查询插件范围。
 
 ## 固定提交中可复用的测试位置
 
@@ -105,4 +105,4 @@ Host 型号域 API 为 `tm.source.list/configure/remove`、`tm.page.list/create/
 
 ## 当前状态
 
-VTSuite TM Core、Host、Agent Tools、Client UI 和 Bundle 源码映射见上表。实际 Node/CTest、Native Runtime、离线安装、日常 DSH Profile 操作、Desktop/Agent 25 Tool 调用、VTM 同协议截图、filtered clipboard、TIME/XY/XYZ 图表与 A–G 编辑器证据见 [遥测插件验证记录](telemetry-validation.md)。当前仍待最终 clean Release/extracted smoke、手动变量组合顺序与 `captureNext` 验收、用户许可后的完全断网验证及推送；不把这些未完成项描述为通过。
+VTSuite TM Core、Host、Agent Tools、Client UI 和 Bundle 源码映射见上表。实际 Node/CTest、clean Release/extracted smoke、离线安装、日常 DSH Profile 操作、Desktop/Agent 25 Tool 调用、VTM 同协议截图、filtered clipboard、TIME/XY/XYZ 图表、A–G 编辑器、SQLite 记录及 `captureNext` 证据见 [遥测插件验证记录](telemetry-validation.md)。唯一尚未验收的要求流程是用户许可后的物理断网运行；分支未推送且 `main` 未修改。

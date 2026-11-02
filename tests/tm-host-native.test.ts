@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { createSocket } from 'node:dgram';
 import { mkdir, readFile, writeFile, rename, readdir } from 'node:fs/promises';
 import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
 import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
@@ -175,12 +176,23 @@ test('Native protocol listing respects single-file Catalog category/name/removal
   } finally { await f.dispose(); }
 });
 test('Busy runtime status Tool result is lossless JSON during actual XML import', async () => {
-  const f = await fixture();
+  const f = await fixture(), sender = createSocket('udp4');
+  let importing: Promise<Record<string, any>> | undefined;
   try {
     const telemetry = Array.from({ length: 6000 }, (_, i) => ({ id: 'BUSY' + i, name: '忙状态检验' + i, dataType: 'UInt8', streamPosition: i, declaredLength: 1 }));
     const created = await f.call('protocol.create', { protocol: { ...protocol, telemetry }, saveTo: { sourceId: f.source.id, relativePath: 'busy-source.json' }, limit: 1 });
     const exported = await f.call('protocol.export', { resourceId: created.resourceId, saveTo: { sourceId: f.source.id, relativePath: 'busy-source.xml' } });
-    const importing = f.run('protocol_import', { resourceId: exported.resourceId, limit: 1 });
+    const live = await f.call('protocol.create', { protocol, activate: true, saveTo: { sourceId: f.source.id, relativePath: 'busy-live.json' } });
+    const reserved = createSocket('udp4'); await new Promise<void>(resolve => reserved.bind(0, '127.0.0.1', resolve));
+    const port = reserved.address().port; await new Promise<void>(resolve => reserved.close(resolve));
+    const settings = await f.call('source.list');
+    await f.call('source.configure', { expectedRevision: settings.revision, configuration: { id: 'busy-live', channel: 'telemetry', bindAddress: '127.0.0.1', port } });
+    await f.call('source.start', { configurationId: 'busy-live', protocolResourceId: live.resourceId });
+    await f.call('recording.start', { saveTo: { sourceId: f.source.id, relativePath: 'busy-recording.sqlite' } });
+    const send = (value: number) => new Promise<void>((resolve, reject) => sender.send(Buffer.from([value]), port, '127.0.0.1', error => error ? reject(error) : resolve()));
+    await send(42); await new Promise(resolve => setTimeout(resolve, 100));
+    const before = await f.call('source.status'); assert.equal(before.running, true); assert.ok(before.receivedDatagrams >= 1);
+    importing = f.run('protocol_import', { resourceId: exported.resourceId, limit: 1 });
     let observedRunning = false;
     for (let attempt = 0; attempt < 30; ++attempt) {
       await new Promise(resolve => setTimeout(resolve, 10));
@@ -190,10 +202,21 @@ test('Busy runtime status Tool result is lossless JSON during actual XML import'
     assert.equal(observedRunning, true);
     const started = performance.now(), busy = await f.run('runtime_status');
     assert.equal(busy.status, 'OK'); assert.equal(busy.operation.state, 'RUNNING');
+    assert.equal(busy.state, 'RUNNING'); assert.equal(busy.running, true, '长导入期间必须保留真实接收运行状态');
+    assert.equal(busy.port, port); assert.equal(busy.activeResourceId, live.resourceId);
+    assert.ok(busy.receivedDatagrams >= before.receivedDatagrams); assert.equal(busy.recording.active, true);
+    assert.ok(busy.receivers.some((receiver: any) => receiver.configurationId === 'busy-live' && receiver.running && receiver.port === port));
     assert.deepEqual(JSON.parse(JSON.stringify(busy)), busy, '实际忙状态Tool结果不含undefined或其他非JSON值');
     assert.ok(performance.now() - started < 2500, '忙状态查询不能等待导入工作队列');
+    await send(43); await new Promise(resolve => setTimeout(resolve, 100));
+    const updated = await f.run('runtime_status');
+    assert.equal(updated.state, 'RUNNING'); assert.equal(updated.running, true);
+    assert.ok(updated.receivedDatagrams > busy.receivedDatagrams, '导入期间状态计数应随真实UDP报文增长');
+    assert.ok(updated.decodedPackets > busy.decodedPackets); assert.equal(updated.recording.active, true);
+    assert.deepEqual(JSON.parse(JSON.stringify(updated)), updated);
     const imported = await importing; assert.equal(imported.status, 'OK', JSON.stringify(imported)); assert.equal(imported.total, 6000);
-  } finally { await f.dispose(); }
+    await f.call('source.stop', { configurationId: 'busy-live' }); await f.call('recording.stop');
+  } finally { await importing?.catch(() => {}); try { sender.close(); } catch {} await f.dispose(); }
 });
 test('6000-field XML imports remain complete through Host and Agent paging, source-aware validation and confirmation', async () => {
   const f = await fixture();

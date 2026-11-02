@@ -228,7 +228,11 @@ export class TelemetryService {
       if (['RUNNING', 'CANCELLING'].includes(operation?.state)) {
         const current = this.runtime.status();
         const runtime = { state: current.state, consumers: current.consumers, ...(current.pid !== undefined ? { pid: current.pid } : {}), ...(current.error !== undefined ? { error: current.error } : {}) };
-        return { status: 'OK', state: operation!.state, operation, health: await this.runtime.call('runtime.health', {}, signal), runtime };
+        const [source, health] = await Promise.all([
+          this.runtime.call('tm.source.status', this.checkedArguments(scope, {}), signal, 30000),
+          this.runtime.call('runtime.health', {}, signal),
+        ]);
+        return { ...source, state: operation!.state, operation, health, runtime };
       }
     }
     if (method.startsWith('tm.source.')) scope = { ...scope, receiverConfigurations: (await this.modelState(scope)).receivers };
