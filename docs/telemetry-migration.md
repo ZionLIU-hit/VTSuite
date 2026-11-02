@@ -6,7 +6,7 @@
 - 固定 VTM 参考：`ZionLIU-hit/Vibe-Testing`，提交 `3eb8d7281d5fea5df7a33faaf64b8d26c4e56004`，源码根 `Software/VTMonitor_pure_1.1`，版本 1.9.0。
 - 在固定基线之后，UDP 协议驱动拆帧的增量参考为 VTM commit `d091c5dbeeeb4d38c52c6b0c284d07afc966cb34`。其 framing 规则和测试单独列于 [UDP 拆帧与协议包长迁移说明](telemetry-framing.md)，不把这项增量倒写成 `3eb8d728` 已有行为。
 - 本文的 VTM 结论来自固定提交的 Git 对象查询（`git show`、`git grep`、`git ls-tree`）。VibeTesting 本地 checkout 当时含无关未提交删除和未跟踪文件，故未把其工作目录内容当作参考，也未修改它。
-- 本文保留固定 VTM 1.9.0 的对照源码位置，并补充当前 VTSuite 对应实现入口。此前 clean Release、测试、Bundle 安装与 UI/Agent 运行证据见 [遥测插件验证记录](telemetry-validation.md)；`d091c5d` framing 定向用例、Node203 和排除 `tm_import_live` 的 Native13 targets 已通过。包含两个 `tm_import_live` 槽位的最终14-target CTest、最终包与物理断网流程仍待完成。
+- 本文保留固定 VTM 1.9.0 的对照源码位置，并补充当前 VTSuite 对应实现入口。`d091c5d` framing 定向用例、Node203、含 `tm_import_live` 的 Native14-target CTest、clean Release、解压 smoke、离线安装与 Desktop 混长帧演示均有通过证据；完整断网流程仍待用户许可。
 
 UDP packet-length field、`datagramFraming` wrappers、拒绝/原始包边界和下一内部帧语义的新增要求及其定向测试结果见 [UDP 拆帧与协议包长迁移说明](telemetry-framing.md)。完整 Native/Node 回归与最终包验收状态见验证记录。
 
@@ -108,4 +108,4 @@ Host 型号域 API 为 `tm.source.list/configure/remove`、`tm.page.list/create/
 
 ## 当前状态
 
-VTSuite TM Core、Host、Agent Tools、Client UI 和 Bundle 源码映射见上表。实际 Node/CTest、此前 clean Release/extracted smoke、离线安装、日常 DSH Profile 操作、Desktop/Agent 25 Tool 调用、VTM 同协议截图、filtered clipboard、TIME/XY/XYZ 图表、A–G 编辑器、SQLite 记录及 `captureNext` 证据见 [遥测插件验证记录](telemetry-validation.md)。framing 定向用例、Node203 和 Native13 targets（排除 `tm_import_live`）均有通过证据；最终14-target CTest、framing 变更后的 clean Release/桌面混长演示及完全断网仍待验，当前分支未推送且 `main` 未修改。
+VTSuite TM Core、Host、Agent Tools、Client UI 和 Bundle 源码映射见上表。实际 Node203/Native14-target CTest、framing 专项、最新 clean Release/extracted smoke/离线安装、Desktop 混长帧、VTM 同协议截图、filtered clipboard、TIME/XY/XYZ 图表、A–G 编辑器、SQLite 记录及 `captureNext` 证据见 [遥测插件验证记录](telemetry-validation.md)。唯一尚未完成的要求是用户许可后的物理断网验收；当前分支未推送且 `main` 未修改。
