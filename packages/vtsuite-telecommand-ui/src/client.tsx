@@ -33,7 +33,7 @@ function mount(root: Context) {
   const eventRequest: EventRequest = async (operation, args, signal) => { const result = await remote.vtsuiteEvents.request(operation, args, signal); if (!result.ok) throw new Error(result.error?.message ?? '事件记录服务连接失败。'); return result.value; };
   const library = ctx.vtsuiteWorkbench.library, controller = new TelecommandController(library, call);
   const VtModeControl = createVtModeControl(call);
-  ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'vtsuite-vt-mode', order: 80 }, (props: PropsRuntime<'conversation.input.dock'>) => <VtModeControl sessionId={props.sessionId}/>));
+  ctx.slots.inject('conversation.input.left', () => ctx.slots.register({ name: 'conversation.input.left', id: 'vtsuite-vt-mode', order: 80 }, (props: PropsRuntime<'conversation.input.left'>) => <VtModeControl sessionId={props.sessionId}/>));
   ctx.effect(() => {
     const sync = () => { if (ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL) void controller.synchronizeResources(); };
     const off = ctx.layout.panelInfo.subscribe(sync), timer = setInterval(sync, 2000); sync();

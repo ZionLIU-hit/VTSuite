@@ -24,12 +24,14 @@
         "@vtsuite/library-ui",
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-primitives",
         "@deepseek-ai/dsh-api-remotes"
       ],
       "external": [
         "react",
         "react/jsx-runtime",
-        "@deepseek-ai/dsh-client-ui-conversation/client"
+        "@deepseek-ai/dsh-client-ui-conversation/client",
+        "@deepseek-ai/dsh-client-ui-primitives"
       ]
     }
   },
