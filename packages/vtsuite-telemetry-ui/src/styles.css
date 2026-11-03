@@ -30,3 +30,19 @@
 .vtm-import-source{font-size:13px;color:var(--tm-muted);max-width:35%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;align-self:center}
 
 .vtm-editor-dialog .vtm-table-scroll{flex:1;min-height:0}
+
+.vtm-modal.vtm-field-dialog{width:min(1120px,95vw)}
+.vtm-detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+.vtm-detail-grid fieldset{min-width:0;margin:0;border:1px solid var(--tm-border);padding:9px 12px}
+.vtm-detail-fields{display:grid;gap:6px}
+.vtm-detail-fields>label,.vtm-detail-field{display:grid;grid-template-columns:104px minmax(0,1fr);gap:8px;align-items:center}
+.vtm-bit-range,.vtm-inline-check{display:flex;align-items:center;gap:6px}
+.vtm-bit-range select{flex:1}
+.vtm-detail-advanced{grid-column:1/-1}
+@media(max-width:700px){.vtm-detail-grid{grid-template-columns:1fr}}
+
+.vtm-editor-table{width:max-content;min-width:100%;border-collapse:collapse}
+.vtm-editor-table thead{position:sticky;top:0;z-index:1;background:var(--tm-bg)}
+.vtm-editor-table tbody tr:not(:has(td[colspan])){height:30px;cursor:default}
+.vtm-editor-table tbody td:not([colspan]){box-sizing:border-box;padding:0 7px!important;max-width:245px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vtm-editor-table tbody tr:nth-child(even){background:var(--tm-layer)}
