@@ -48,3 +48,12 @@
 .vtm-editor-table tbody tr:nth-child(even){background:var(--tm-layer)}
 
 .vtm-setting-row{display:flex;gap:6px;align-items:center;min-width:0}.vtm-setting-row>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.vtm-detail-grid>.vtm-mapping{align-self:stretch;display:flex;flex-direction:column;gap:8px}
+.vtm-mapping-table{overflow:auto}
+.vtm-detail-grid>.vtm-mapping .vtm-mapping-table{flex:1;min-height:120px;border:1px solid var(--tm-border);border-radius:4px;background:var(--tm-bg)}
+.vtm-mapping-table .vtm-settings-table{table-layout:fixed}
+.vtm-mapping-table th{background:var(--tm-layer)}
+.vtm-mapping-key{width:22%}
+.vtm-mapping-action{width:64px}
+.vtm-mapping-footer{padding-top:4px}

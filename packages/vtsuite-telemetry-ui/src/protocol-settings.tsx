@@ -9,7 +9,33 @@ export function ConditionEditor({ value, onChange, definitions }: { value?: Defi
 }
 export function MappingEditor({ title, value, onChange }: { title: string; value?: Definition; onChange(value: Definition): void }) {
   const entries = Object.entries(value ?? {}), [newKey, setNewKey] = useState(''), [newValue, setNewValue] = useState('');
-  return <fieldset><legend>{title}</legend><table className="vtm-settings-table"><thead><tr><th>值 / 位</th><th>显示文字</th><th/></tr></thead><tbody>{entries.map(([key, text]) => <tr key={key}><td>{key}</td><td><input aria-label={title + key} value={String(text)} onChange={e => onChange({ ...value, [key]: e.target.value })}/></td><td><button onClick={() => { const next = { ...value }; delete next[key]; onChange(next); }}>删除</button></td></tr>)}<tr><td><input type="number" aria-label={title + '新键'} value={newKey} onChange={e => setNewKey(e.target.value)}/></td><td><input aria-label={title + '新文字'} value={newValue} onChange={e => setNewValue(e.target.value)}/></td><td><button disabled={newKey === ''} onClick={() => { onChange({ ...value, [newKey]: newValue }); setNewKey(''); setNewValue(''); }}>添加</button></td></tr></tbody></table></fieldset>;
+  const addMapping = () => {
+    onChange({ ...value, [newKey]: newValue });
+    setNewKey('');
+    setNewValue('');
+  };
+  return <fieldset className="vtm-mapping">
+    <legend>{title}</legend>
+    <div className="vtm-mapping-table">
+      <table className="vtm-settings-table">
+        <colgroup><col className="vtm-mapping-key"/><col/><col className="vtm-mapping-action"/></colgroup>
+        <thead><tr><th>数值</th><th>含义</th><th/></tr></thead>
+        <tbody>
+          {entries.map(([key, text]) => <tr key={key}>
+            <td>{key}</td>
+            <td><input aria-label={title + key} value={String(text)} onChange={event => onChange({ ...value, [key]: event.target.value })}/></td>
+            <td><button onClick={() => { const next = { ...value }; delete next[key]; onChange(next); }}>删除</button></td>
+          </tr>)}
+          <tr>
+            <td><input type="number" aria-label={title + '新键'} value={newKey} onChange={event => setNewKey(event.target.value)}/></td>
+            <td><input aria-label={title + '新文字'} value={newValue} onChange={event => setNewValue(event.target.value)}/></td>
+            <td/>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div className="vtm-mapping-footer"><button disabled={newKey === ''} onClick={addMapping}>添加</button></div>
+  </fieldset>;
 }
 const rawTypes = ['UInt8', 'Int8', 'UInt16', 'Int16', 'UInt32', 'Int32', 'UInt64', 'Int64', 'Float32', 'Float64', 'Boolean', 'Enum', 'FixedPoint', 'BitField', 'UInt8Array', 'Int8Array', 'UInt16Array', 'Int16Array', 'UInt32Array', 'Int32Array', 'Float32Array', 'Float64Array'];
 
