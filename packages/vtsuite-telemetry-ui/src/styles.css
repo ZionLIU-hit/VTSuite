@@ -63,3 +63,22 @@
 .vtm-mapping-key{width:22%}
 .vtm-mapping-action{width:64px}
 .vtm-mapping-footer{padding-top:4px}
+
+.vtm-heading>.vtm-heading-brand{min-width:0;gap:8px}
+.vtm-heading-brand>span:not(.vtm-live-badge){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vtm-heading-brand>svg,.vtm-heading-brand>strong,.vtm-heading-brand>.vtm-live-badge{flex:none}
+.vtm-heading>.vtm-menubar{margin-inline-start:auto}
+.vtm-heading>.vtm-menubar summary{border:1px solid var(--tm-border);background:var(--tm-layer);border-radius:3px;padding:4px 9px}
+.vtm-heading>.vtm-menubar summary:hover,.vtm-heading>.vtm-menubar details[open]>summary{background:var(--tm-layer2)}
+.vtm-heading>.vtm-menubar .vtm-dropdown{inset-inline:auto 0}
+.vt-explorer:has(>[data-feature-explorer="vtsuite-telemetry"]:not([hidden]))>header{margin-bottom:4px}
+.vtm-explorer{padding-block-start:3px}
+.vtm-explorer-title{min-height:27px;margin:4px 0 0}
+.vtm-explorer-title:not(:first-child){border-top:1px solid var(--tm-border);padding-top:6px;margin-top:8px}
+.vtm-explorer :is(.vtm-protocol-category,.vtm-loaded-tree,.vtm-source-node)>summary{display:flex;align-items:center;gap:5px;font-weight:600}
+.vtm-explorer :is(.vtm-protocol-category,.vtm-loaded-tree,.vtm-source-node)>summary::before{content:"▸";width:9px;color:var(--tm-muted)}
+.vtm-explorer :is(.vtm-protocol-category,.vtm-loaded-tree,.vtm-source-node)[open]>summary::before{content:"▾"}
+.vtm-explorer .vtm-protocol-category>button{padding-inline-start:19px}
+.vtm-loaded-tree>button{padding-inline-start:19px}
+.vtm-loaded-tree>button.vtm-packet-node,.vtm-source-node>button{padding-inline-start:25px}
+.vtm-source-node>summary{color:var(--tm-muted)}

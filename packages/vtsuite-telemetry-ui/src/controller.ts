@@ -207,15 +207,17 @@ export class TelemetryController {
     if (state.editor?.importDraft && saveTo) {
       const result = await this.request('tm.protocol.importConfirm', { draftId: state.editor.importDraft.draftId, protocol: this.importProtocol(), saveTo, overwrite });
       if (result.status !== 'OK' || result.valid === false) { this.patch({ modal: { kind: 'issues', result } }); return; }
-      this.patch({ editor: undefined, modal: null, notice: '已保存规范化协议。可在协议集中选择加载。' });
+      this.patch({ editor: undefined, modal: null });
       await this.refresh();
+      this.patch({ notice: '已保存规范化协议。可在协议集中选择加载。' }, state.modelId);
       return;
     }
     if (!state.protocol) {
       if (!state.editor?.creating || !saveTo) return;
       await this.request('tm.protocol.create', { protocol: { ...state.metadata, telemetry: state.definitions.map(storedDefinition) }, saveTo, overwrite, activate: false });
-      this.patch({ editor: undefined, modal: null, notice: '协议已保存到协议集。' });
+      this.patch({ editor: undefined, modal: null });
       await this.refresh();
+      this.patch({ notice: '协议已保存到协议集。' }, state.modelId);
       return;
     }
     if (state.definitions.some(d => JSON.stringify(d).includes('__deleted__')) || JSON.stringify(state.metadata ?? {}).includes('__deleted__')) throw new Error('协议含有已删除遥测的公式或条件引用，请修复后再保存。');
@@ -223,9 +225,9 @@ export class TelemetryController {
     const changes = this.changes(state);
     const result = await this.request('tm.protocol.patch', { resourceId: state.protocol.resourceId, protocolSourceId: state.protocol.protocolSourceId, version: state.protocol.version, changes, metadata: state.metadata, ...(saveTo ? { saveTo, overwrite } : {}) });
     if (result.valid === false || result.status === 'VALIDATION_FAILED') { this.patch({ modal: { kind: 'issues', result } }); return; }
-    if (state.editor) this.patchEditor({ protocol: { ...state.protocol, ...result }, originals: state.definitions, originalMetadata: state.metadata, dirty: false });
-    this.patch({ notice: result.pendingApply ? '协议已保存，下次启动接收时生效。' : '协议已保存。', modal: null });
+    this.patch({ editor: undefined, modal: null }, state.modelId);
     await this.refresh();
+    this.patch({ notice: result.pendingApply ? '协议已保存，下次启动接收时生效。' : '协议已保存。' }, state.modelId);
   }); }
   reloadChangedProtocol() { return this.run('重新加载协议', async () => {
     const state = this.getSnapshot(), modelId = this.selectedId;

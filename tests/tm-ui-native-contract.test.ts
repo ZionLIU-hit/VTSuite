@@ -61,6 +61,8 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     controller.operate({ kind: 'insert', index: 1, definition: { id: 'NEW', name: '插入来源字段', dataType: 'UInt8', streamPosition: 1, streamBit: 7, bitWidth: 8, declaredLength: 1 } });
     assert.equal(controller.editorState().definitions[2].id, 'TM003'); assert.equal(controller.editorState().definitions[2].streamPosition, 2);
     await controller.save(); assert.equal(controller.getSnapshot().error, '');
+    assert.equal(controller.getSnapshot().editor, undefined);
+    assert.equal(controller.getSnapshot().notice, '协议已保存。');
     const savedSet = JSON.parse(await readFile(path.join(root, 'ui-set.json'), 'utf8')); assert.equal(savedSet.sources[0].protocol.telemetry.length, 3); assert.equal(savedSet.sources[0].protocol.telemetry[2].id, 'TM003');
     controller.closeEditor();
     const array = { id:'TM001', name:'16位数组', dataType:'UInt16Array', streamPosition:0, streamBit:7, declaredLength:4, bitWidth:16, elementCount:2, elementLength:2 };
@@ -71,9 +73,17 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     assert.equal(controller.editorState().definitions[0].declaredLength,6,'数组元素数量变化应更新总占用长度');
     assert.equal(controller.editorState().definitions[1].streamPosition,6,'后续字段应按数组总占用宽度顺延');
     await controller.save();assert.equal(controller.getSnapshot().error,'');
-    controller.closeEditor(); await controller.openNow(arrayCreated.resourceId);const arrayDecoded=await call('tm.decode',{resourceId:arrayCreated.resourceId,hex:'00010002000307'});
+    assert.equal(controller.getSnapshot().editor, undefined);
+    await controller.openNow(arrayCreated.resourceId);const arrayDecoded=await call('tm.decode',{resourceId:arrayCreated.resourceId,hex:'00010002000307'});
     assert.equal(arrayDecoded.status,'OK',JSON.stringify(arrayDecoded));assert.deepEqual(arrayDecoded.items[0].rawValue,['1','2','3']);assert.equal(arrayDecoded.items[1].rawValue,'7');
     await controller.openEditor();
+    const beforeInvalidSave = controller.getSnapshot().editor!;
+    controller.patchEditor({ definitions: [{ ...beforeInvalidSave.definitions[0], streamPosition: -1 }, ...beforeInvalidSave.definitions.slice(1)], dirty: true });
+    await controller.save();
+    assert.ok(controller.getSnapshot().editor?.dirty);
+    assert.ok(controller.getSnapshot().error || controller.getSnapshot().modal?.kind === 'issues');
+    assert.equal(controller.getSnapshot().notice, '');
+    controller.patchEditor(beforeInvalidSave);
     controller.operate({kind:'insert',index:1,definition:{...array,id:'INSERTED_ARRAY',streamPosition:6}});
     assert.equal(controller.editorState().definitions[2].streamPosition,10,'插入两元素数组应顺移完整4字节，而不是bitWidth对应2字节');
     await controller.save();assert.equal(controller.getSnapshot().error,'');
