@@ -417,7 +417,7 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     bool valid=true;for(const auto& issue:issues)if(issue.toObject().value("severity")=="error")valid=false;const int issueOffset=qMax(0,p.value("issueOffset").toInt()),issueLimit=qBound(1,p.value("issueLimit").toInt(100),500);QJsonArray page;for(int i=issueOffset;i<qMin(issueOffset+issueLimit,issues.size());++i)page.append(issues[i]);return {{"status","OK"},{"valid",valid},{"issues",page},{"issueTotal",issues.size()},{"issueOffset",issueOffset},{"issueLimit",issueLimit},{"nextIssueOffset",issueOffset+page.size()<issues.size()?QJsonValue(issueOffset+page.size()):QJsonValue(QJsonValue::Null)},{"total",definitions.size()}};
   }
   if(method=="tm.protocol.open"||method=="tm.protocol.describe"||method=="tm.protocol.snapshot"){
-    if(method=="tm.protocol.open"){auto loaded=readDocument(scope,p.value("resourceId").toString());activate(m,loaded);const auto id=loaded.resourceId;m.documents[id]=std::move(loaded);return documentJson(m.documents.at(id),p);}if(p.value("saved").toBool()){
+    if(method=="tm.protocol.open"){auto loaded=readDocument(scope,p.value("resourceId").toString());require(!p.value("requireProtocolSet").toBool()||loaded.protocol.value("documentType")=="vtm.protocol-set","PROTOCOL_SET_REQUIRED","这是单份协议，请在型号库把它添加为协议集来源，再加载协议集。");activate(m,loaded);const auto id=loaded.resourceId;m.documents[id]=std::move(loaded);return documentJson(m.documents.at(id),p);}if(p.value("saved").toBool()){
       const auto rid=p.value("resourceId").toString(m.active);
       return documentJson(readDocument(scope,rid),p);
     }

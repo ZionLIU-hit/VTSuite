@@ -58,7 +58,13 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     const set = await call('tm.protocolSet.create', { name: 'UI来源编辑', saveTo: { sourceId: source.id, relativePath: 'ui-set.json' } });
     const combined = await call('tm.protocolSet.add', { resourceId: set.resourceId, version: set.version, source: { sourceId: 'primary', name: '主遥测', channel: 'onboard', protocol: disk } });
     assert.equal(combined.status, 'OK', JSON.stringify(combined));
-    await controller.openNow(set.resourceId); await controller.editSource('primary'); await controller.preference(true);
+    await controller.loadProtocolSet(created.resourceId);
+    assert.match(controller.getSnapshot().error, /PROTOCOL_SET_REQUIRED|单份协议/);
+    assert.equal((await call('tm.source.status')).activeResourceId, created.resourceId);
+    await controller.loadProtocolSet(set.resourceId);
+    assert.equal(controller.getSnapshot().protocol?.resourceId, set.resourceId);
+    assert.equal(controller.getSnapshot().metadata?.documentType, 'vtm.protocol-set');
+    await controller.editSource('primary'); await controller.preference(true);
     controller.operate({ kind: 'insert', index: 1, definition: { id: 'NEW', name: '插入来源字段', dataType: 'UInt8', streamPosition: 1, streamBit: 7, bitWidth: 8, declaredLength: 1 } });
     assert.equal(controller.editorState().definitions[2].id, 'TM003'); assert.equal(controller.editorState().definitions[2].streamPosition, 2);
     await controller.save(); assert.equal(controller.getSnapshot().error, '');

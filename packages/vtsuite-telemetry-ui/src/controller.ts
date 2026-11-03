@@ -119,12 +119,20 @@ export class TelemetryController {
         packet: '', comparison: undefined, page: 'live', externalChange: false, notice: '已取消加载遥测协议。' }, state.modelId);
     });
   }
+  async loadProtocolSet(resourceId: string) {
+    const state = this.getSnapshot();
+    if (state.editor?.dirty || state.dirty) {
+      this.patch({ error: '请先保存或放弃协议草稿，再加载其他协议集。' });
+      return;
+    }
+    await this.run('加载遥测协议集', () => this.loadProtocol(resourceId, 'tm.protocol.open', state.modelId, false, true));
+  }
   async open(resourceId: string) { if (this.getSnapshot().dirty) { this.patch({ modal: { kind: 'unsaved', action: 'open', resourceId } }); return; } await this.openNow(resourceId); }
   async openNow(resourceId: string) { await this.run('打开遥测协议', async () => {
     await this.loadProtocol(resourceId, 'tm.protocol.open', this.selectedId, false);
   }); }
-  private async loadProtocol(resourceId: string, method: 'tm.protocol.open' | 'tm.protocol.snapshot', modelId: string, preserveView: boolean) {
-    const info = await this.request(method, { resourceId, offset: 0, limit: 1000 }, modelId), definitions = [...(info.definitions ?? info.telemetry ?? [])];
+  private async loadProtocol(resourceId: string, method: 'tm.protocol.open' | 'tm.protocol.snapshot', modelId: string, preserveView: boolean, requireProtocolSet = false) {
+    const info = await this.request(method, { resourceId, offset: 0, limit: 1000, ...(requireProtocolSet ? { requireProtocolSet } : {}) }, modelId), definitions = [...(info.definitions ?? info.telemetry ?? [])];
     for (let offset = definitions.length; offset < Number(info.total ?? definitions.length);) { const part = await this.request('tm.protocol.snapshot', { resourceId, offset, limit: 1000 }, modelId), rows = part.definitions ?? part.telemetry ?? []; if (!rows.length) throw new Error('协议分页未返回剩余遥测定义。'); definitions.push(...rows); offset = definitions.length; }
     const current = this.states.get(modelId) ?? initial(modelId);
     if (preserveView && (current.dirty || current.busy)) { if (current.dirty) this.patch({ externalChange: true }, modelId); return; }
@@ -144,7 +152,7 @@ export class TelemetryController {
         resourceId = resolved.resourceId ?? resolved.resource?.resourceId;
       }
       if (!resourceId) throw new Error('未返回已登记资源的 ID。');
-      if (/\.json$/i.test(path)) { this.patch({ modal: null }); await this.open(resourceId); return; }
+      if (/\.json$/i.test(path) && !importResource) { await this.loadProtocolSet(resourceId); return; }
       if (!importResource) throw new Error('请先在型号库导入此来源，保存规范化协议后再加载。');
       const draft = await this.request('tm.protocol.import', { resourceId, limit: 500 });
       const protocol = draft.protocol ?? draft.draft?.protocol ?? {};
