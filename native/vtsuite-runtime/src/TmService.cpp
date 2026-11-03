@@ -569,6 +569,35 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
   if(method=="tm.protocol.export"){
     auto& d=document(m,scope,p.value("resourceId").toString());const auto dest=p.value("saveTo").toObject();const auto target=scope.destination(dest.value("sourceId").toString(),dest.value("relativePath").toString());require(p.value("overwrite").toBool()||!QFileInfo::exists(target),"FILE_EXISTS","导出目标已存在，需要确认覆盖。");QString error;
     auto protocol=d.protocol;auto definitions=d.definitions;auto metadata=d.metadata;const auto sid=p.value("protocolSourceId").toString();if(!sid.isEmpty()){bool found=false;for(const auto& s:protocol.value("sources").toArray())if(s.toObject().value("sourceId")==sid){protocol=s.toObject().value("protocol").toObject();found=true;break;}require(found,"SOURCE_NOT_FOUND","协议集中未找到该来源。");parseProtocol(protocol,&definitions,&metadata,true);}
+    const auto packetId=p.value("packetId").toString();
+    if(!packetId.isEmpty()){
+      require(protocol.value("documentType")!="vtm.protocol-set","SOURCE_REQUIRED","请先选择要导出的分包所属来源。");
+      auto model=protocol.value("telemetryModel").toObject();
+      QJsonArray packets;
+      QString name;
+      for(const auto& value:model.value("packets").toArray()){
+        const auto packet=value.toObject();
+        if(packet.value("id")==packetId){packets.append(packet);name=packet.value("name").toString();}
+      }
+      require(packets.size()==1,"PACKET_NOT_FOUND","协议中不存在指定分包。");
+      QJsonArray telemetry;
+      for(const auto& value:protocol.value("telemetry").toArray()){
+        auto field=value.toObject();
+        const auto all=field.value("packetBindings").toArray();
+        QJsonArray bindings;
+        for(const auto& binding:all)if(binding.toObject().value("packetId")==packetId)bindings.append(binding);
+        if(bindings.isEmpty()&&!(all.isEmpty()&&!name.isEmpty()&&field.value("subsystem")==name))continue;
+        if(!bindings.isEmpty())field["packetBindings"]=bindings;
+        telemetry.append(field);
+      }
+      require(!telemetry.isEmpty(),"PACKET_EMPTY","所选分包没有可独立导出的遥测。");
+      model["packets"]=packets;protocol["telemetryModel"]=model;protocol["telemetry"]=telemetry;
+      parseProtocol(protocol,&definitions,&metadata,true);
+      FormulaEngine formulas;QStringList errors;
+      require(formulas.configure(definitions,&errors),"PACKET_DEPENDENCY_REQUIRED",errors.join('\n'));
+      for(const auto& value:protocolIssues(protocol))
+        require(value.toObject().value("severity")!="error","PACKET_DEPENDENCY_REQUIRED",value.toObject().value("message").toString());
+    }
     const auto extension=QFileInfo(target).suffix().toLower();
     if(extension=="xml")require(XmlProtocolCodec::saveToFile(target,definitions,metadata.value("protocolId").toString(),metadata.value("protocolName").toString(),&error,metadata),"EXPORT_FAILED",error);
     else if(extension=="docx"||extension=="xls"){require(protocol.value("documentType")!="vtm.protocol-set","FORMAT_UNSUPPORTED","完整协议集请导出 JSON；文档格式请单独导出来源。");bridgeExport(ProtocolJsonCodec::storageObject(protocol),definitions,target,stateDirectory);}

@@ -60,6 +60,29 @@ async function until<T>(action: () => Promise<T>, accepted: (value: T) => boolea
   throw new Error('真实 UDP/录制未在 5 秒内达到期望状态');
 }
 
+test('packet export preserves the selected wire definition and excludes unrelated packets', async () => {
+  const f = await fixture();
+  try {
+    const document = protocol();
+    document.telemetryModel.packets.push({ ...document.telemetryModel.packets[0], id: 'second', name: 'second', match: [{ fieldId: 'id', value: '0x0611' }] });
+    document.telemetry.push({ ...document.telemetry[0], id: 'SECOND', packetBindings: [{ packetId: 'second' }] });
+    const original = await f.call('protocol.create', { protocol: document, saveTo: { sourceId: f.source.id, relativePath: 'packet-source.json' } });
+    const moved = await f.call('protocol.patch', { resourceId: original.resourceId, version: original.version,
+      metadata: { telemetryModel: { ...document.telemetryModel, packets: [...document.telemetryModel.packets].reverse() } },
+    });
+    assert.equal(moved.status, 'OK');
+    const reordered = JSON.parse(await readFile(path.join(f.root, 'packet-source.json'), 'utf8'));
+    assert.deepEqual(reordered.telemetryModel.packets.map((item: any)=>item.id), ['second', 'primary']);
+    assert.deepEqual(reordered.telemetry.map((item: any)=>item.id), ['M_VALUE', 'SECOND']);
+    const exported = await f.call('protocol.export', { resourceId: original.resourceId, packetId: 'primary', saveTo: { sourceId: f.source.id, relativePath: 'primary-only.json' } });
+    const saved = JSON.parse(await readFile(path.join(f.root, 'primary-only.json'), 'utf8'));
+    assert.deepEqual(saved.telemetryModel.packets.map((item: any)=>item.id), ['primary']);
+    assert.deepEqual(saved.telemetry.map((item: any)=>item.id), ['M_VALUE']);
+    const result = await f.call('decode', { resourceId: exported.resourceId, hex: frame(16, 55).toString('hex') });
+    assert.equal(result.items[0].rawValue, '55');
+  } finally { await f.dispose(); }
+});
+
 test('semantic decode preserves complete protocol-sized frames, mixed aggregates and atomic rejection', async () => {
   const f = await fixture();
   try {

@@ -12,7 +12,8 @@ import type {} from '@deepseek-ai/dsh-tools';
 import { projectFolders, type createServices } from '../../vtsuite-library/src/index.js';
 import { libraryRemote } from './remote.js';
 import path from 'node:path';
-import { realpath } from 'node:fs/promises';
+import { copyFile, readFile, realpath, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { decodeResourceId, resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 import { buildProtocolImportChanges, chunkProtocolImportChanges, protocolImportConflicts, type ProtocolDefinition } from './protocol-import.js';
 import type { TelecommandService } from '../../vtsuite-telecommand/src/service.js';
@@ -43,6 +44,59 @@ export class LibraryUiHost extends TypertRemoteService {
       return result.value as Record<string, unknown>;
     };
     const requireTelecommand = () => { if (!tc) throw Object.assign(new Error('遥控服务未启用，已登记资料仍可保留；请启用遥控能力后继续。'), { status: 'TC_UNAVAILABLE' }); return tc; };
+    if (operation === 'telemetry_resource_kind' || operation === 'telemetry_resource_copy') {
+      const data = await catalog.load(signal);
+      const source = data.sources.find(item=>item.id===args.sourceId && item.modelId===args.modelId);
+      if (!source || source.type !== 'file' || sourceResourceKind(source) !== 'tm_protocol') return {status:'MODEL_SCOPE_DENIED',message:'请选择当前型号已登记的遥测协议文件。'};
+      const file = await sourceRoot(source,signal);
+      if (operation === 'telemetry_resource_kind') {
+        if (!/\.json$/i.test(file)) return {status:'OK',kind:'external'};
+        if ((await stat(file)).size>64*1024*1024) return {status:'INVALID_ARGUMENT',message:'协议文件超过读取上限。'};
+        const content=JSON.parse((await readFile(file,'utf8')).replace(/^\uFEFF/,''));
+        return {status:'OK',kind:content.documentType==='vtm.protocol-set'&&Array.isArray(content.sources)?'set':'protocol'};
+      }
+      const folder = data.sources.find(item=>item.id===args.destinationId && item.modelId===source.modelId && item.type==='directory' && sourceResourceKind(item)==='tm_protocol');
+      const filename = String(args.filename??'').trim();
+      if (!folder || !filename || /[<>:"/\\|?*]/.test(filename) || path.extname(filename).toLowerCase()!==path.extname(file).toLowerCase()) return {status:'INVALID_ARGUMENT',message:'请选择已登记的遥测目录，并保留源文件扩展名。'};
+      const target = path.join(await sourceRoot(folder,signal),filename);
+      await copyFile(file,target,constants.COPYFILE_EXCL);
+      try {
+        const registered = await catalog.register({modelId:source.modelId,path:target,displayName:filename,category:folder.category,resourceKind:'tm_protocol'},signal);
+        return {status:'OK',sourceId:registered.id};
+      } catch {
+        return {status:'CATALOG_REGISTRATION_PENDING',message:`副本已保存到 ${target}，请在型号库重新登记该文件。`};
+      }
+    }
+    if (operation === 'resource_category_update') {
+      const kind = String(args.action ?? ''), oldPath = String(args.category ?? ''), name = String(args.name ?? '').trim();
+      if (!['create','rename','remove'].includes(kind) || (kind !== 'remove' && (!name || name.length > 64 || /[\\/]/.test(name)))) {
+        return { status: 'INVALID_ARGUMENT', message: '分类名称不能为空、包含斜杠或超过 64 字。' };
+      }
+      const defaults = ['协议与配置','工程资料','代码与脚本','试验数据'];
+      if (kind !== 'create' && (!oldPath || defaults.includes(oldPath))) return { status: 'INVALID_ARGUMENT', message: '内置分类不可重命名或删除。' };
+      await catalog.change(signal, data => {
+        const model = data.models.find(item => item.id === args.modelId);
+        if (!model) throw Object.assign(new Error('型号不存在。'), { status: 'NOT_FOUND' });
+        const sources = data.sources.filter(item => item.modelId === model.id);
+        const categories = new Set([...defaults, ...(model.telemetryCategories ?? []), ...sources.map(item=>item.category).filter(Boolean)]);
+        const belongs = (value: string) => value === oldPath || value.startsWith(oldPath + '/');
+        const parent = oldPath.includes('/') ? oldPath.slice(0,oldPath.lastIndexOf('/')) : '';
+        if (oldPath && !categories.has(oldPath)) throw Object.assign(new Error('分类不存在。'), { status: 'NOT_FOUND' });
+        const target = (kind === 'create' ? oldPath : parent) ? (kind === 'create' ? oldPath : parent) + '/' + name : name;
+        if (kind !== 'remove' && (target.length>128 || [...categories].some(value=>value===target||value.startsWith(target+'/')))) throw Object.assign(new Error('分类名称已存在。'), { status: 'ALREADY_EXISTS' });
+        if (kind === 'create') model.telemetryCategories = [...new Set([...(model.telemetryCategories ?? []), target])];
+        else {
+          const substitute = (value: string) => kind === 'remove' ? parent || '工程资料' : target + value.slice(oldPath.length);
+          model.telemetryCategories = [...new Set((model.telemetryCategories ?? []).flatMap(value => !belongs(value) ? [value] : kind === 'rename' ? [substitute(value)] : []))];
+          for (const source of sources) if (belongs(source.category)) {
+            source.category = substitute(source.category);
+            source.updatedAt = new Date().toISOString();
+          }
+        }
+        model.updatedAt = new Date().toISOString();
+      });
+      return { status: 'OK' };
+    }
     if (operation === 'communication.get') return this.communicationSettings.get(String(args.modelId ?? ''), signal);
     if (operation === 'communication.check') return this.communicationSettings.check(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, signal);
     if (operation === 'communication.review') return this.communicationSettings.review(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), signal);

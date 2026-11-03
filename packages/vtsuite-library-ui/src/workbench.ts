@@ -3,6 +3,7 @@ import type { EventPanelProps } from '../../vtsuite-events/src/client.js';
 import type { LibraryController } from './client.js';
 export interface VTSuiteWorkbench {
   library: LibraryController;
+  telemetryResource?: (action: 'load' | 'edit' | 'sources' | 'export', resourceId: string) => void;
   /** Shared model-scoped event view for professional workspaces. */
   EventLog: ComponentType<Omit<EventPanelProps, 'request' | 'onPickDirectory'>>;
 }

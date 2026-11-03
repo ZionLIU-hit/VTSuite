@@ -232,6 +232,46 @@ export class TelemetryController {
   }
   operate(operation: EditorOperation) { try { const state = this.editorState(), scopedOperation = operation.kind !== 'delete' && state.protocol?.protocolSourceId ? { ...operation, definition: { ...operation.definition, identity: { ...identity(operation.definition), sourceId: state.protocol.protocolSourceId } } } : operation, result = applyEditorOperation(state.definitions, scopedOperation, state.autoUpdateFollowing, state.metadata ?? {}), rewritten = rewriteProtocolReferences(state.metadata ?? {}, state.definitions, result.referenceChanges), issues = [...result.issues, ...rewritten.issues]; this.patchEditor({ definitions: result.definitions, metadata: rewritten.metadata, editorIssues: issues, dirty: true }); } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }); } }
   metadata(metadata: Definition) { this.patchEditor({ metadata, dirty: true }); }
+  async movePacket(sourceId: string, packetId: string, targetIndex: number) {
+    const state = this.getSnapshot();
+    if (!state.protocol || state.editor?.dirty || state.dirty) {
+      this.patch({ error: '请先保存或放弃当前草稿，再移动分包。' });
+      return;
+    }
+    const resourceId = state.protocol.resourceId;
+    await this.run('移动分包', async () => {
+      const protocolSourceId = sourceId || undefined;
+      const saved = await this.request('tm.protocol.snapshot', { resourceId, protocolSourceId, saved: true, limit: 1 }, state.modelId);
+      const metadata = saved.protocol ?? saved.metadata;
+      const model = metadata?.telemetryModel;
+      const packets: Definition[] = [...(model?.packets ?? [])];
+      const index = packets.findIndex(packet => packet.id === packetId);
+      if (index < 0 || !Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= packets.length) throw new Error('分包或目标位置已变化，请重新选择。');
+      const [packet] = packets.splice(index, 1);
+      packets.splice(targetIndex, 0, packet);
+      const result = await this.request('tm.protocol.patch', { resourceId, protocolSourceId, version: saved.version,
+        metadata: { telemetryModel: { ...model, packets }, packetOrder: packets.map(item=>item.name??item.id) },
+      }, state.modelId);
+      if (result.status !== 'OK' || result.valid === false) throw new Error(result.message ?? '分包顺序校验未通过。');
+      if (!result.pendingApply) await this.loadProtocol(resourceId, 'tm.protocol.snapshot', state.modelId, false);
+      this.patch({ modal: null, notice: result.pendingApply ? '分包顺序已保存，下次启动接收时生效。' : '分包顺序已保存。' }, state.modelId);
+    });
+  }
+  async editRegisteredProtocol(resourceId: string) {
+    const state = this.getSnapshot();
+    if (state.editor?.dirty || state.dirty) { this.patch({error:'请先保存或放弃当前协议草稿。'}); return; }
+    await this.run('读取协议编辑草稿', async () => {
+      const info = await this.request('tm.protocol.snapshot', { resourceId, saved:true, limit:1000 }, state.modelId);
+      const definitions = [...(info.definitions ?? [])];
+      for (let offset=definitions.length; offset<info.total;) {
+        const page = await this.request('tm.protocol.snapshot', {resourceId,saved:true,offset,limit:1000}, state.modelId);
+        if (!page.definitions?.length || page.version !== info.version) throw new Error('协议在分页读取期间改变，请重新打开。');
+        definitions.push(...page.definitions);offset=definitions.length;
+      }
+      const metadata=info.protocol??info.metadata;
+      this.patch({editor:{protocol:info,definitions,originals:definitions,metadata,originalMetadata:metadata,editorIssues:[],dirty:false},modal:null},state.modelId);
+    });
+  }
   async editSource(protocolSourceId: string) { const state = this.getSnapshot(); if (!state.protocol) return; if (state.editor?.dirty) { this.patch({ error: '请先保存或放弃当前草稿，再切换来源。' }); return; } await this.run('打开来源协议编辑器', async () => {
     const resourceId = state.protocol!.resourceId, info = await this.request('tm.protocol.snapshot', { resourceId, protocolSourceId, saved: true, limit: 1000 }), definitions = [...(info.definitions ?? info.telemetry ?? [])];
     for (let offset = definitions.length; offset < info.total;) { const part = await this.request('tm.protocol.snapshot', { resourceId, protocolSourceId, saved: true, offset, limit: 1000 }), rows = part.definitions ?? part.telemetry ?? []; if (!rows.length) throw new Error('来源定义分页不完整。'); definitions.push(...rows); offset = definitions.length; }
