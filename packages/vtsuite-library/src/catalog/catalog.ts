@@ -91,21 +91,29 @@ export class CatalogService {
     });
   }
   async register(args: Record<string, unknown>, signal: AbortSignal) {
-    const modelId = text(args.modelId, 'modelId', true);
-    const location = await inspectSourcePath(args.path, signal);
-    const metadata = { displayName: text(args.displayName, 'displayName', false, 256), category: text(args.category, 'category', false, 128), tags: tags(args.tags), resourceKind: parseResourceKind(args.resourceKind === undefined ? 'unspecified' : args.resourceKind) };
-    validatePurpose(location, metadata.resourceKind);
-    return this.change(signal, data => {
+    return (await this.registerMany([args], signal))[0];
+  }
+  async registerMany(rows: Record<string, unknown>[], signal: AbortSignal) {
+    const prepared: { modelId: string; location: Awaited<ReturnType<typeof inspectSourcePath>>; metadata: Pick<Source, "displayName" | "category" | "tags" | "resourceKind">; explicitKind: boolean }[] = [];
+    for (const args of rows) {
+      const modelId = text(args.modelId, 'modelId', true);
+      const location = await inspectSourcePath(args.path, signal);
+      const metadata = { displayName: text(args.displayName, 'displayName', false, 256), category: text(args.category, 'category', false, 128), tags: tags(args.tags), resourceKind: parseResourceKind(args.resourceKind === undefined ? 'unspecified' : args.resourceKind) };
+      validatePurpose(location, metadata.resourceKind);
+      prepared.push({ modelId, location, metadata, explicitKind: args.resourceKind !== undefined });
+    }
+    return this.change(signal, data => prepared.map(({ modelId, location, metadata, explicitKind }) => {
       if (!data.models.some(m => m.id === modelId)) fail('NOT_FOUND', '型号不存在。');
-      const existing = data.sources.find(s => s.modelId === modelId && s.absolutePath.toLocaleLowerCase() === location.absolutePath.toLocaleLowerCase());
+      const existing = data.sources.find(source => source.modelId === modelId && source.absolutePath.toLocaleLowerCase() === location.absolutePath.toLocaleLowerCase());
       if (existing) {
-        if (args.resourceKind !== undefined && metadata.resourceKind !== sourceResourceKind(existing)) fail('SOURCE_KIND_CONFLICT', '此路径已登记为其他用途，请修改现有登记的资料用途，不会重复登记或自动改类。');
+        if (explicitKind && metadata.resourceKind !== sourceResourceKind(existing)) fail('SOURCE_KIND_CONFLICT', '此路径已登记为其他用途，请修改现有登记的资料用途，不会重复登记或自动改类。');
         return existing;
       }
       const now = new Date().toISOString();
       const source: Source = { id: randomUUID(), modelId, ...location, ...metadata, createdAt: now, updatedAt: now };
-      data.sources.push(source); return source;
-    });
+      data.sources.push(source);
+      return source;
+    }));
   }
   async updateSource(args: Record<string, unknown>, signal: AbortSignal) {
     const id = text(args.sourceId, 'sourceId', true);

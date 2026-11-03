@@ -39,8 +39,26 @@ test('named BIN save writes the real encoded bytes, registers only the final fil
     const protocolResourceId = resourceId(protocol.id, ''), opened = await call('tc.protocol.open', { protocolResourceId });
     const args = { protocolResourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 7 } };
     const preview = await call('tc.command.preview', args);
+    const batch = await call('tc.command.previewBatch', { protocolResourceId, items: Array.from({ length: 100 }, () => ({ commandId: args.commandId, parameters: args.parameters })) });
+    assert.equal((batch.previews as any[]).length, 100);
+    assert.ok((batch.previews as any[]).every(item => item.hex === preview.hex));
     const destination = { sourceId: folder.id, relativePath: '用户命名.bin', protocolVersion: opened.version };
-    const saved = await call('tc.command.generate', { ...args, saveTo: destination });
+    const operationId = '9ce9b7d0-d3f9-4eca-b919-8e263be50980';
+    const nativeCall = f.manager.call.bind(f.manager);
+    let lost = false;
+    f.manager.call = (async (method: string, input: Record<string, unknown>, ...rest: any[]) => {
+      const result = await nativeCall(method, input, ...rest);
+      if (!lost && method === 'tc.command.generate') {
+        lost = true;
+        throw new Error('simulated lost response after Native commit');
+      }
+      return result;
+    }) as typeof f.manager.call;
+    const saved = await call('tc.command.generate', { ...args, saveTo: destination, operationId });
+    assert.ok(lost);
+    assert.equal(saved.operationId, operationId);
+    const repeated = await call('tc.command.generate', { ...args, saveTo: destination, operationId });
+    assert.equal((repeated.artifacts as any[])[0].resourceId, (saved.artifacts as any[])[0].resourceId);
     const file = (saved.artifacts as any[])[0], bytes = await readFile(path.join(f.resources, '用户命名.bin'));
     assert.equal(file.name, '用户命名.bin'); assert.equal(file.artifact_id, undefined); assert.equal(saved.sent, false);
     assert.equal(bytes.toString('hex').toUpperCase(), String(preview.hex).replaceAll(' ', ''));
@@ -96,5 +114,69 @@ test('memory BIN saves retain physical order and reject a batch collision before
     await assert.rejects(f.call('tc.memory.dump.generate', { ...args, saveTo: { ...saveTo, relativePath: '撞名.bin' } }), code('RESOURCE_EXISTS'));
     assert.equal((await readdir(f.resources)).includes('撞名_001.bin'), false);
     assert.equal(await readFile(path.join(f.resources, '撞名_002.bin'), 'utf8'), 'keep');
+  } finally { await f.dispose(); }
+});
+
+
+test('500 BIN imports are registered from paged receipts and retries reuse the same outputs', async () => {
+  const f = await tcFixture(), library = createServices({ catalogPath: path.join(f.root, 'bulk-catalog.json') });
+  try {
+    const model = await library.catalog.create({ name: '500 个合成 BIN' }, signal());
+    const folder = path.join(f.resources, 'bulk-import');
+    await mkdir(folder);
+    await Promise.all(Array.from({ length: 500 }, (_, i) => {
+      const bytes = Buffer.alloc(4); bytes.writeUInt32BE(i);
+      return writeFile(path.join(folder, `synthetic-${i}.bin`), bytes);
+    }));
+    const source = await library.catalog.register({ modelId: model.id, path: folder, resourceKind: 'command_library' }, signal());
+    const service = new TelecommandService(f.manager, library, new EventsService(f.manager, library));
+    try {
+      await service.initialize();
+      const call = (args: Record<string, unknown>) => service.forModel('tc.bin.import', { modelId: model.id, resourceId: resourceId(source.id, ''), ...args }, signal());
+      const plan = await call({});
+      assert.equal((plan.entries as any[]).length, 500);
+      const request = { confirmCopy: true, expectedVersion: plan.sourceVersion, decisions: {} };
+      const imported = await call(request);
+      assert.equal((imported.files as any[]).length, 500);
+      const state = await library.catalog.load(signal());
+      assert.equal(state.sources.filter(item => item.type === 'file' && item.modelId === model.id).length, 500);
+      await f.manager.restart(signal());
+      const replay = await call(request);
+      assert.equal(replay.operationId, imported.operationId);
+      assert.deepEqual((replay.files as any[]).map(item=>item.resourceId), (imported.files as any[]).map(item=>item.resourceId));
+      assert.equal((await library.catalog.load(signal())).sources.length, state.sources.length);
+      assert.equal((await readdir(folder)).length, 500);
+    } finally { await service.dispose(); }
+  } finally { await f.dispose(); }
+});
+
+
+test('about 1,000 physical memory dump BINs return compact, paged receipts and register completely', async () => {
+  const f = await tcFixture(), library = createServices({ catalogPath: path.join(f.root, 'bulk-generate-catalog.json') });
+  try {
+    const model = await library.catalog.create({ name: '批量下卸合成验收' }, signal());
+    await writeFile(f.protocolPath, JSON.stringify({ commands: [{
+      command_id: 'MEM-DUMP', name: '内存下卸', generator_type: 'memory_dump', target_type: 'standard',
+      format: { packet_id: '16 01', packet_control: 'C0 00', packet_type: '17' }, parameters: [],
+    }] }));
+    const directory = await library.catalog.register({ modelId: model.id, path: f.resources, resourceKind: 'command_library' }, signal());
+    const protocol = await library.catalog.register({ modelId: model.id, path: f.protocolPath, resourceKind: 'tc_protocol' }, signal());
+    const service = new TelecommandService(f.manager, library, new EventsService(f.manager, library));
+    try {
+      await service.initialize();
+      const call = (method: string, args: Record<string, unknown>) => service.forModel(method, { modelId: model.id, ...args }, signal());
+      const protocolResourceId = resourceId(protocol.id, '');
+      const opened = await call('tc.protocol.open', { protocolResourceId });
+      const result = await call('tc.memory.dump.generate', {
+        protocolResourceId, commandId: 'MEM-DUMP', addresses: [{ address: '0x20000000', length: 65_000_000 }],
+        saveTo: { sourceId: directory.id, relativePath: 'bulk.bin', protocolVersion: opened.version },
+      });
+      const artifacts = result.artifacts as any[];
+      assert.ok(artifacts.length >= 900 && artifacts.length <= 1000);
+      assert.deepEqual(artifacts.map(item=>item.physical_index), artifacts.map((_,index)=>index));
+      assert.equal(new Set(artifacts.map(item=>item.resourceId)).size, artifacts.length);
+      assert.equal((await library.catalog.load(signal())).sources.filter(item=>item.resourceKind==='command_library' && item.type==='file').length, artifacts.length);
+      assert.equal(result.sent, false);
+    } finally { await service.dispose(); }
   } finally { await f.dispose(); }
 });

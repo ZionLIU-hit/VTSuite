@@ -876,7 +876,20 @@ export class TelecommandController {
   async saveBinSettings() { const s = this.getSnapshot(); await this.work('保存 BIN 设置', async id => { const result = await this.api('tc.bin.metadata.update', { resourceId: s.binId, metadata: s.binSettings }, id); this.patch({ binInfo: result, binSettings: result.metadata, binSettingsDirty: false, notice: 'BIN 目标和内容语义已保存。' }, id); }); }
   async readBin(offset = 0) { const s = this.getSnapshot(); await this.work('读取 BIN', async id => { const result = await this.api('tc.bin.read', { resourceId: s.binId, offset, length: 4096, ...(s.binVerifiedHash ? { expectedVersion: s.binVerifiedHash } : {}) }, id); this.patch({ binHex: result, binHexStale: false }, id); }); }
   async verifyBin() { const s = this.getSnapshot(); await this.work('校验 BIN', async id => { const result = await this.api('tc.bin.verify', { resourceId: s.binId }, id); this.patch({ binVerifiedHash: result.payloadHash, binInfo: { ...s.binInfo, file: result.file, metadata: result.metadata, status: 'OK' }, notice: '实际文件内容已校验；设备执行状态未知。' }, id); }); }
-  async decodeBin() { const s = this.getSnapshot(); if (s.dirty) return this.patch({ error: '当前协议库有未保存修改。请先保存协议库，再使用新定义解析 BIN。' }); if (!s.protocol) return this.patch({ error: '请先打开用于解析的协议库。' }); if (!s.binId) return this.patch({ error: '请先从 BIN 页选择要解析的文件。' }); await this.work('解析 BIN', async id => { const result = await this.api('tc.bin.decode', { resourceId: s.binId, protocolResourceId: s.protocol?.resourceId }, id); this.patch({ decoded: result }, id); }); }
+  async decodeBin() { const s = this.getSnapshot(); if (s.dirty) return this.patch({ error: '当前协议库有未保存修改。请先保存协议库，再使用新定义解析 BIN。' }); if (!s.protocol) return this.patch({ error: '请先打开用于解析的协议库。' }); if (!s.binId) return this.patch({ error: '请先从 BIN 页选择要解析的文件。' }); await this.work('解析 BIN', async id => { const args = { resourceId: s.binId, protocolResourceId: s.protocol?.resourceId }; const result = await this.api('tc.bin.decode', args, id);
+    if (result.records) {
+      const records = [...result.records];
+      let cursor = result.nextOffset;
+      while (cursor != null) {
+        if (cursor !== records.length) throw new Error('BIN 解析分页未前进。');
+        const page = await this.api('tc.bin.decode', { ...args, offset: cursor }, id);
+        if (page.payloadHash !== result.payloadHash) throw new Error('BIN 文件已改变，请重新解析。');
+        if (!page.records?.length) throw new Error('BIN 解析分页未返回剩余记录。');
+        records.push(...page.records);
+        cursor = page.nextOffset;
+      }
+      this.patch({ decoded: { ...result, records, nextOffset: null } }, id);
+    } else this.patch({ decoded: result }, id); }); }
   async prepareSend(source: 'command' | 'bin' = 'command') {
     const s = this.getSnapshot(); if (s.dirty || source === 'bin' && s.binSettingsDirty) return this.patch({ error: source === 'bin' ? '请先保存 BIN 设置，再准备发送。' : '请先保存协议库修改，再准备发送。' });
     if (source === 'bin' ? !s.binId : !s.protocol || !s.commandId) return this.patch({ error: source === 'bin' ? '请先从 BIN 页选择要发送审核的文件。' : '请先在指令生成页选择一条指令。' });

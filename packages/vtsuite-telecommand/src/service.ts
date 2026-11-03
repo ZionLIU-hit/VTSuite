@@ -1,6 +1,6 @@
 import path from 'node:path';
-import { stat } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import { VtPolicy } from './vt-policy.js';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { ResourceResolver } from '../../vtsuite-library/src/search/resources.js';
@@ -19,7 +19,7 @@ const api = new Set([
   'command.inputs.get', 'command.inputs.put', 'command.inputs.clear',
   'bin.list', 'bin.workset.openFile', 'bin.workset.openDirectory', 'bin.workset.list', 'bin.workset.refresh', 'bin.workset.remove', 'bin.workset.clear', 'bin.import', 'bin.describe', 'bin.metadata.get', 'bin.metadata.update', 'bin.read', 'bin.verify', 'bin.decode', 'bin.export', 'bin.send',
   'firmware.select', 'firmware.describe', 'firmware.status', 'symbol.search', 'memory.write.preview', 'memory.write.generate', 'memory.dump.preview', 'memory.dump.generate',
-  'artifact.create', 'artifact.list', 'artifact.describe', 'artifact.read', 'artifact.verify', 'artifact.decode', 'artifact.readback', 'artifact.export', 'artifact.send',
+  'operation.result', 'artifact.create', 'artifact.list', 'artifact.describe', 'artifact.read', 'artifact.verify', 'artifact.decode', 'artifact.readback', 'artifact.export', 'artifact.send',
   'interface.list', 'interface.describe', 'interface.update', 'interface.review', 'interface.check', 'send.prepare', 'send.review', 'send.confirm',
 ].map(name => 'tc.' + name));
 export class TelecommandService {
@@ -125,9 +125,70 @@ export class TelecommandService {
         if (existing && existing.resourceKind !== 'tc_protocol') throw new RuntimeFailure('RESOURCE_KIND_MISMATCH', '目标已有其他用途登记，请先在型号库确认其用途，不能直接覆盖。');
       }
     }
-    const input = this.access.nativeArguments(scope, args);
-    const timeout = method === 'tc.firmware.select' || method.startsWith('tc.memory.') || method === 'tc.symbol.search' ? 120000 : 30000;
-    const result = await this.runtime.call(method, input, signal, timeout);
+    const importCommit = method === 'tc.bin.import' && args.confirmCopy === true;
+    const generation = ['tc.command.generate', 'tc.memory.write.generate', 'tc.memory.dump.generate'].includes(method);
+    const operationId = importCommit
+      ? createHash('sha256').update(JSON.stringify([args.resourceId, args.expectedVersion, Object.entries(args.decisions ?? {}).sort()])).digest('hex')
+      : generation ? (args.operationId ?? (args.saveTo
+        ? createHash('sha256').update(JSON.stringify([method, args], (_key, value) =>
+          value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value)).digest('hex')
+        : randomUUID())) : undefined;
+    const input = this.access.nativeArguments(scope, operationId ? { ...args, operationId } : args);
+    const timeout = method === 'tc.firmware.select' || method.startsWith('tc.memory.') || method === 'tc.symbol.search' || importCommit ? 120000 : 30000;
+    const readReceipt = async () => {
+      let offset = 0;
+      const rows: unknown[] = [];
+      for (;;) {
+        const page = await this.runtime.call('tc.operation.result', this.access.nativeArguments(scope, { operationId, offset }), signal);
+        const key = String(page.listKey);
+        rows.push(...(page[key] as unknown[]));
+        if (page.nextOffset == null) return { ...page, offset: 0, [key]: rows };
+        const next = Number(page.nextOffset);
+        if (!Number.isInteger(next) || next <= offset) throw new RuntimeFailure('INVALID_CURSOR', '产物回执分页未前进。');
+        offset = next;
+      }
+    };
+    let result: Record<string, any>;
+    let payloadFile: string | undefined;
+    delete input.tcPayloadId;
+    try {
+      const stage = ['tc.command.previewBatch', 'tc.command.preview', 'tc.command.generate',
+        'tc.memory.write.preview', 'tc.memory.write.generate', 'tc.memory.dump.preview', 'tc.memory.dump.generate'].includes(method);
+      if (stage && Buffer.byteLength(JSON.stringify(input)) > 600000) {
+        if (!scope.rootPath) throw new RuntimeFailure('ROOT_REQUIRED', '大型遥控请求需要当前型号主目录。');
+        const directory = path.join(await realpath(scope.rootPath), '.vtsuite', 'tc-payloads');
+        await mkdir(directory, { recursive: true });
+        if (path.relative(directory, await realpath(directory)) !== '') throw new RuntimeFailure('OUTSIDE_REGISTERED_SCOPE', '遥控载荷目录不能重定向。');
+        const tcPayloadId = randomUUID();
+        payloadFile = path.join(directory, tcPayloadId + '.json');
+        const payload: Record<string, unknown> = {};
+        for (const key of ['items', 'operations', 'addresses', 'parameters']) {
+          if (key in input) { payload[key] = input[key]; delete input[key]; }
+        }
+        await writeFile(payloadFile, JSON.stringify(payload), { flag: 'wx' });
+        input.tcPayloadId = tcPayloadId;
+      }
+      try { result = await this.runtime.call(method, input, signal, timeout); }
+      catch (error) {
+        if (!operationId || signal.aborted) throw error;
+        // Recover the receipt without invoking a second write.
+        try { result = await readReceipt(); } catch { throw error; }
+      }
+    } finally { if (payloadFile) await rm(payloadFile, { force: true }); }
+    if (result.receipt) result = await readReceipt();
+    if (method === 'tc.bin.import' && result.status === 'IMPORT_REVIEW_REQUIRED' && !args.offset) {
+      const entries = [...result.entries];
+      let cursor = result.nextOffset;
+      while (cursor != null) {
+        if (cursor !== entries.length) throw new RuntimeFailure('INVALID_CURSOR', '导入计划分页未前进。');
+        const page = await this.runtime.call(method, { ...input, offset: cursor }, signal, timeout);
+        if (page.sourceVersion !== result.sourceVersion) throw new RuntimeFailure('RESOURCE_CHANGED', '导入来源已变化，请重新预览。');
+        entries.push(...(page.entries as unknown[]));
+        if (page.nextOffset === cursor) throw new RuntimeFailure('INVALID_CURSOR', '导入计划分页未前进。');
+        cursor = page.nextOffset;
+      }
+      result = { ...result, entries, nextOffset: null };
+    }
     if (writesProtocol && method !== 'tc.protocol.export' && result.status === 'OK' && typeof result.resourceId === 'string') {
       const produced = await new ResourceResolver(this.library.catalog).resolve(result.resourceId, signal);
       if (/\.(json|xml)$/i.test(produced.absolutePath)) {
@@ -138,14 +199,30 @@ export class TelecommandService {
     const artifacts = result.artifacts as Record<string, unknown>[] | undefined;
     const files = result.files as Record<string, unknown>[] | undefined;
     const generated = artifacts ?? files;
-    if (result.status === 'OK' && Array.isArray(generated)) {
-      for (const file of generated) {
-        if (typeof file.path !== 'string') continue;
-        const source = await this.library.catalog.register({ modelId: scope.modelId, path: file.path, displayName: file.name ?? file.source_command_id ?? '遥控 BIN', category: '协议与配置', resourceKind: 'command_library', tags: ['遥控', 'BIN', 'Runtime 产物'] }, signal);
-        file.sourceId = source.id; file.resourceId = resourceId(source.id, ''); file.path = source.absolutePath;
+    if (result.status === 'OK' && Array.isArray(generated) && generated.length) {
+      try {
+        const files = generated.filter(file => typeof file.path === 'string');
+        const registered = await this.library.catalog.registerMany(files.map(file => ({
+          modelId: scope.modelId, path: file.path, displayName: file.name ?? file.source_command_id ?? '遥控 BIN',
+          category: '协议与配置', resourceKind: 'command_library', tags: ['遥控', 'BIN', 'Runtime 产物'],
+        })), signal);
+        const rows = files.map((file, index) => {
+          const source = registered[index];
+          file.sourceId = source.id; file.resourceId = resourceId(source.id, ''); file.path = source.absolutePath;
+          return { resourceId: file.resourceId, targetType: file.target_type ?? file.targetType,
+            payloadSemantics: file.binary_payload_semantics ?? file.payloadSemantics ?? 'command_payload' };
+        });
         const fresh = await this.access.forModel(scope.modelId, signal); fresh.actor = scope.actor;
-        await this.runtime.call('tc.bin.workset.openFile', this.access.nativeArguments(fresh, { resourceId: file.resourceId }), signal);
-        if (file.target_type || file.targetType) await this.runtime.call('tc.bin.metadata.update', this.access.nativeArguments(fresh, { resourceId: file.resourceId, metadata: { targetType: file.target_type ?? file.targetType, payloadSemantics: file.binary_payload_semantics ?? file.payloadSemantics ?? 'command_payload' } }), signal);
+        for (let offset = 0; offset < rows.length; offset += 100) {
+          const ids = new Set(registered.slice(offset, offset + 100).map(source => source.id));
+          const chunkScope = { ...fresh, sources: fresh.sources.filter(source => ids.has(source.id)) };
+          await this.runtime.call('tc.bin.workset.openBatch', this.access.nativeArguments(chunkScope, { rows: rows.slice(offset, offset + 100) }), signal);
+        }
+      } catch (error) {
+        if (!result.operationId) throw error;
+        throw new RuntimeFailure('ARTIFACT_REGISTRATION_PENDING',
+          `BIN 已写入，型号库或工作集登记尚未完成。操作 ID ${result.operationId}。通过产物回执恢复登记。`,
+          { operationId: result.operationId, cause: error instanceof Error ? error.message : String(error) });
       }
     }
     if (result.status === 'OK' && /^(tc\.protocol\.(update|create|saveAs|export|command\.|category\.)|tc\.command\.generate|tc\.memory\..*\.generate|tc\.bin\.(import|metadata\.update|workset\.(openFile|openDirectory|remove|clear)))/.test(method)) this.revisions.set(scope.modelId, (this.revisions.get(scope.modelId) ?? 0) + 1);

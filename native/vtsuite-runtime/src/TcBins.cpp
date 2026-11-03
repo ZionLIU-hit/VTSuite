@@ -44,12 +44,50 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     }
     require(prepared.failed == 0 && !prepared.entries.isEmpty(), "BIN_IMPORT_FAILED", prepared.errors.join('\n')); const auto sourceMeta = getState(m.id, "bin-meta:" + rid);
     QJsonArray entries; for (auto& entry : prepared.entries) { if (!container) { if (sourceMeta.contains("targetType")) { entry.command.targetType = sourceMeta.value("targetType").toString(); entry.targetTypeConfigured = true; } if (sourceMeta.contains("payloadSemantics")) entry.command.metadata["binary_payload_semantics"] = sourceMeta.value("payloadSemantics"); } const auto decision = p.value("decisions").toObject().value(entry.sourceKey).toString(); if (decision == "skip") entry.decision = vtc::CommandSetImportDecision::Skip; else if (decision == "copy") entry.decision = vtc::CommandSetImportDecision::Copy; else if (!decision.isEmpty()) throw RuntimeError("INVALID_IMPORT_DECISION", "本轮复制导入只允许 skip 或 copy，不覆盖现有产物。"); entries.append(QJsonObject{{"sourceKey", entry.sourceKey}, {"name", entry.command.name}, {"relativePath", entry.command.resourcePath}, {"targetType", entry.command.targetType}, {"payloadSemantics", !container && sourceMeta.contains("payloadSemantics") ? sourceMeta.value("payloadSemantics").toString() : vtc::effectiveBinaryPayloadSemantics(entry.command)}, {"size", double(entry.command.resourceSize)}, {"conflict", !entry.existingId.isEmpty() || entry.existingOnDisk}, {"contentIdentical", entry.contentIdentical}}); }
-    if (!p.value("confirmCopy").toBool()) return {{"status", "IMPORT_REVIEW_REQUIRED"}, {"sourceVersion", sourceVersion}, {"destinationRoot", m.catalog.binaryContext().binRoot()}, {"entries", entries}, {"copiesFiles", true}};
+    if(!p.value("confirmCopy").toBool()){
+      const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(1000),1000);
+      QJsonObject result{{"status","IMPORT_REVIEW_REQUIRED"},{"sourceVersion",sourceVersion},{"destinationRoot",m.catalog.binaryContext().binRoot()},
+        {"entries",QJsonArray{}},{"copiesFiles",true},{"total",entries.size()},{"offset",offset}};
+      RpcPageBudget budget(result);QJsonArray page;
+      for(int i=offset;i<entries.size()&&page.size()<limit;++i)if(!budget.append(page,entries[i].toObject()))break;
+      result["entries"]=page;
+      result["nextOffset"]=offset<entries.size()-page.size()?QJsonValue(offset+page.size()):QJsonValue(QJsonValue::Null);
+      return result;
+    }
     require(scope.actor.value("kind") == "ui" && p.value("expectedVersion").toString() == sourceVersion, "IMPORT_CONFIRMATION_REQUIRED", "复制导入需要用户在界面确认目标目录和当前源文件版本。");
     QJsonObject result; QString error, code; require(service.commitImport(&prepared, false, &result, &code, &error), code.isEmpty() ? "BIN_IMPORT_FAILED" : code, error);
     QJsonArray files; vtc::BinSettingsStore settings; QString settingsError; require(settings.configure(m.catalog.binaryContext().binRoot(), &settingsError), "BIN_METADATA_INVALID", settingsError);
     for (const auto& value : result.value("resources").toArray()) { const auto row = value.toObject(); if (row.value("skipped").toBool()) continue; const auto relative = row.value("relative_path").toString(); QString pathError; const auto path = m.catalog.binaryContext().resolveReadPath(relative, {}, &pathError); require(!path.isEmpty() && QFileInfo::exists(path), "BIN_IMPORT_FAILED", pathError); auto semantics = settings.binaryPayloadSemantics(relative); if (!container && sourceMeta.contains("payloadSemantics")) semantics = sourceMeta.value("payloadSemantics").toString(); else if (semantics == "unknown" || semantics.isEmpty()) semantics = "command_payload"; files.append(QJsonObject{{"path", path}, {"name", row.value("name")}, {"targetType", settings.targetType(relative)}, {"payloadSemantics", semantics}}); }
     event(scope, "tc.bin.imported", "OK", "已按确认计划导入独立物理 BIN，原文件保留。", {{"resourceRef", rid}, {"count", prepared.entries.size()}}); return {{"status", "OK"}, {"result", result}, {"entries", entries}, {"files", files}, {"destinationRoot", m.catalog.binaryContext().binRoot()}};
+  }
+  if(method=="tc.bin.workset.openBatch"){
+    const auto rows=p.value("rows").toArray();
+    require(!rows.isEmpty()&&rows.size()<=100,"INVALID_ARGUMENT","批量加入工作集需要 1–100 个 BIN。");
+    QList<QPair<QString,QJsonObject>> metadata;
+    for(const auto& value:rows){
+      const auto row=value.toObject();
+      const auto id=row.value("resourceId").toString();
+      const auto file=scope.resolveKind(id,"command_library");
+      require(QFileInfo(file).suffix().compare("bin",Qt::CaseInsensitive)==0,"BIN_EXTENSION_REQUIRED","需要 BIN 文件。");
+      const auto target=row.value("targetType").toString();
+      const auto semantics=row.value("payloadSemantics").toString();
+      require(target.isEmpty()||target=="standard"||target=="dynamics","INVALID_TARGET_TYPE","BIN 目标无效。");
+      require(semantics=="command_payload"||semantics=="full_datagram"||semantics=="unknown","INVALID_PAYLOAD_SEMANTICS","BIN 内容语义无效。");
+      if(!items.contains(id))items.append(id);
+      const auto key="bin-meta:"+id;
+      auto meta=getState(m.id,key);
+      if(!meta.contains("targetType")&&!target.isEmpty())meta["targetType"]=target;
+      if(!meta.contains("payloadSemantics"))meta["payloadSemantics"]=semantics;
+      metadata.append({key,meta});
+    }
+    auto db=events_.database();
+    require(db.transaction(),"STATE_STORE_ERROR","无法开始工作集登记。");
+    try{
+      for(const auto& entry:metadata)putState(m.id,entry.first,entry.second);
+      state["items"]=items;putState(m.id,"bin-workset",state);
+      require(db.commit(),"STATE_STORE_ERROR","无法保存工作集登记。");
+    }catch(...){db.rollback();throw;}
+    return {{"status","OK"},{"count",rows.size()}};
   }
   if (method == "tc.bin.workset.openFile") {
     const auto file = scope.resolveKind(rid, "command_library"); require(QFileInfo(file).suffix().compare("bin", Qt::CaseInsensitive) == 0, "BIN_EXTENSION_REQUIRED", "需要 BIN 文件。");
@@ -110,10 +148,20 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   if (method == "tc.bin.decode") {
     auto& doc = document(m, scope, p.value("protocolResourceId").toString()); const auto bytes = readBounded(file, 1024 * 1024);
     if (bytes.startsWith("VTCBIN01")) {
-      vtc::CommandSetService sets; sets.configure(&m.catalog, m.catalogPath, m.catalog.binaryContext().binRoot(), m.directory); const auto parsed = sets.prepareImport(file); require(parsed.failed == 0 && !parsed.entries.isEmpty(), "BIN_PARSE_FAILED", parsed.errors.join('\n')); QJsonArray records;
-      require(parsed.entries.size() <= 100, "BIN_RECORD_LIMIT", "BIN 包含超过 100 条记录，请先拆分工作集。");
-      for (const auto& entry : parsed.entries) records.append(QJsonObject{{"name", entry.command.name}, {"decoded", withProtocolRemarks(vtc::CommandDecoder().decode(entry.command.binaryData, doc.commands).toJson(), doc)}});
-      return {{"status", "OK"}, {"resourceId", rid}, {"records", records}, {"payloadHash", fileVersion(file)}};
+      vtc::CommandSetService sets;sets.configure(&m.catalog,m.catalogPath,m.catalog.binaryContext().binRoot(),m.directory);
+      const auto parsed=sets.prepareImport(file);
+      require(parsed.failed==0&&!parsed.entries.isEmpty(),"BIN_PARSE_FAILED",parsed.errors.join('\n'));
+      const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(100),100);
+      QJsonObject result{{"status","OK"},{"resourceId",rid},{"records",QJsonArray{}},{"payloadHash",fileVersion(file)},{"total",parsed.entries.size()},{"offset",offset}};
+      RpcPageBudget budget(result);QJsonArray records;
+      for(int i=offset;i<parsed.entries.size()&&records.size()<limit;++i){
+        const auto& entry=parsed.entries[i];
+        const QJsonObject item{{"name",entry.command.name},{"decoded",withProtocolRemarks(vtc::CommandDecoder().decode(entry.command.binaryData,doc.commands).toJson(),doc)}};
+        if(!budget.append(records,item))break;
+      }
+      result["records"]=records;
+      result["nextOffset"]=offset<parsed.entries.size()-records.size()?QJsonValue(offset+records.size()):QJsonValue(QJsonValue::Null);
+      return result;
     }
     return {{"status", "OK"}, {"resourceId", rid}, {"decoded", withProtocolRemarks(vtc::CommandDecoder().decode(bytes, doc.commands).toJson(), doc)}, {"payloadHash", QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex())}};
   }

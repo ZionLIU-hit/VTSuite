@@ -177,3 +177,29 @@ test('two live channels share semantic framing, capture inner frame and record c
     await writeFile(path.join(f.root, 'verified-framing.json'), JSON.stringify({ udpBytes: [rawMain.length, rawDynamic.length], capturedBytes: first.length, storedSamples: stored.samples }));
   } finally { try { sender.close(); } catch {} await f.dispose(); }
 });
+
+
+test('recording keeps every accepted synthetic datagram during receiver startup and burst', async () => {
+  const f = await fixture(), sender = createSocket('udp4');
+  let burst: ReturnType<typeof setInterval> | undefined;
+  try {
+    const created = await f.call('protocol.create', { protocol: protocol(), activate: true, saveTo: { sourceId: f.source.id, relativePath: 'startup.json' } });
+    const listen = await port();
+    const configurations = await f.call('source.list');
+    await f.call('source.configure', { expectedRevision: configurations.revision, configuration: { id: 'startup', channel: 'telemetry', bindAddress: '127.0.0.1', port: listen, enabled: true } });
+    let sequence = 0;
+    const send = () => sender.send(frame(16, sequence++ % 255), listen, '127.0.0.1');
+    burst = setInterval(() => { for (let i = 0; i < 8; i++) send(); }, 2);
+    const started = await f.call('source.start', { configurationId: 'startup', resourceId: created.resourceId });
+    await new Promise(resolve=>setTimeout(resolve, 150));
+    clearInterval(burst); burst = undefined;
+    const received = await until(() => f.call('source.status'), value => value.receivedDatagrams >= 8);
+    const stopped = await f.call('source.stop');
+    assert.equal(stopped.running, false);
+    assert.ok(stopped.receivedDatagrams >= received.receivedDatagrams);
+    assert.equal(stopped.receivedDatagrams, stopped.decodedPackets);
+    const python = path.join(path.dirname(runtimeFile), 'python', 'python.exe');
+    const { stdout } = await execute(python, ['-c', 'import sqlite3,json,sys;c=sqlite3.connect(sys.argv[1]);print(json.dumps([c.execute("SELECT count(*) FROM packet").fetchone()[0],c.execute("SELECT sum(sample_count) FROM observation_block").fetchone()[0]]))', started.recording.path], { windowsHide: true });
+    assert.deepEqual(JSON.parse(stdout), [stopped.receivedDatagrams, stopped.decodedPackets]);
+  } finally { if (burst) clearInterval(burst); try { sender.close(); } catch {} await f.dispose(); }
+});

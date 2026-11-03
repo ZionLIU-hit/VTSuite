@@ -189,10 +189,27 @@ QJsonObject TcService::command(const QString& method, const QJsonObject& p, cons
   if (method == "tc.command.describe") {
     const auto* c = m.catalog.findLogical(p.value("commandId").toString()); require(c != nullptr, "COMMAND_NOT_FOUND", "当前协议中未找到此指令。");
     auto definition = vtc::CommandCatalog::toJson(*c); const auto fields = definition.value("parameters").toArray(); const int offset = p.value("fieldOffset").toInt(), limit = p.value("fieldLimit").toInt(200);
-    require(offset >= 0 && limit >= 1 && limit <= 1000, "INVALID_ARGUMENT", "字段分页参数无效。"); QJsonArray page, indices; QJsonObject initialValues; int matched = 0; const auto query = p.value("fieldQuery").toString();
-    for (int i = 0; i < fields.size(); ++i) { const auto field = fields[i].toObject(); if (!query.isEmpty() && !(field.value("name").toString() + field.value("remark").toString() + field.value("unit").toString() + QString::number(i + 1)).contains(query, Qt::CaseInsensitive)) continue; if (matched++ < offset || page.size() >= limit) continue; page.append(field); indices.append(i); const auto value = vtc::resolvedInputValue(c->fields[i]); if (!value.isUndefined()) initialValues[c->fields[i].name] = value; }
-    definition["parameters"] = page;
-    return {{"status", "OK"}, {"definition", definition}, {"fieldIndices", indices}, {"initialValues", initialValues}, {"fieldOffset", offset}, {"fieldCount", fields.size()}, {"matchedFieldCount", matched}, {"nextFieldOffset", offset + limit < matched ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"protocolVersion", doc.version}, {"protocolResourceId", doc.resourceId}};
+    require(offset>=0&&limit>=1&&limit<=1000,"INVALID_ARGUMENT","字段分页参数无效。");
+    definition["parameters"]=QJsonArray{};
+    QJsonObject result{{"status","OK"},{"definition",definition},{"fieldIndices",QJsonArray{}},{"initialValues",QJsonObject{}},
+      {"fieldOffset",offset},{"fieldCount",fields.size()},{"protocolVersion",doc.version},{"protocolResourceId",doc.resourceId}};
+    RpcPageBudget budget(result);QJsonArray page,indices,counted;QJsonObject initialValues;
+    int matched=0;bool full=false;const auto query=p.value("fieldQuery").toString();
+    for(int i=0;i<fields.size();++i){
+      const auto field=fields[i].toObject();
+      if(!query.isEmpty()&&!(field.value("name").toString()+field.value("remark").toString()+field.value("unit").toString()+QString::number(i+1)).contains(query,Qt::CaseInsensitive))continue;
+      if(matched++<offset||full||page.size()>=limit)continue;
+      const auto value=vtc::resolvedInputValue(c->fields[i]);
+      QJsonObject row{{"field",field},{"index",i}};
+      if(!value.isUndefined())row["initial"]=QJsonObject{{c->fields[i].name,value}};
+      if(!budget.append(counted,row)){full=true;continue;}
+      page.append(field);indices.append(i);
+      if(!value.isUndefined())initialValues[c->fields[i].name]=value;
+    }
+    definition["parameters"]=page;result["definition"]=definition;
+    result["fieldIndices"]=indices;result["initialValues"]=initialValues;result["matchedFieldCount"]=matched;
+    result["nextFieldOffset"]=offset<matched-page.size()?QJsonValue(offset+page.size()):QJsonValue(QJsonValue::Null);
+    return result;
   }
   if (method == "tc.command.preview") return previewJson(preview(m, scope, p), doc, p.value("byteOffset").toInt(), p.value("byteLength").toInt(4096));
   if (method == "tc.command.previewBatch") {

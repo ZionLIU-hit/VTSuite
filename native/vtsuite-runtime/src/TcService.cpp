@@ -1,3 +1,5 @@
+#include "RpcPageBudget.h"
+#include <QRegularExpression>
 #include "TcService.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
@@ -107,14 +109,78 @@ ProtocolDocument& TcService::document(TcModel& model, const ResourceScope& scope
 void TcService::activate(TcModel& m, const ProtocolDocument& doc) {
   auto all = doc.commands; all.append(m.catalog.generatedArtifacts()); m.catalog.replace(all);
 }
-QJsonObject TcService::call(const QString& method, const QJsonObject& p) {
+QJsonObject TcService::call(const QString& method, const QJsonObject& incoming) {
   RequestGuard::checkpoint();
+  auto p=incoming;
+  if(p.contains("tcPayloadId")){
+    const ResourceScope payloadScope(p);
+    const auto id=p.value("tcPayloadId").toString();
+    require(QRegularExpression("^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$").match(id).hasMatch(),"INVALID_ARGUMENT","遥控载荷 ID 无效。");
+    const auto root=QFileInfo(payloadScope.rootPath).canonicalFilePath();
+    require(!root.isEmpty(),"ROOT_REQUIRED","型号主目录不可访问。");
+    const auto file=QDir(root).filePath(".vtsuite/tc-payloads/"+id+".json");
+    const QFileInfo info(file);
+    require(info.isFile()&&!info.isSymLink()&&info.canonicalFilePath().compare(file,Qt::CaseInsensitive)==0,"OUTSIDE_REGISTERED_SCOPE","遥控载荷超出型号目录。");
+    QJsonParseError error;
+    const auto payload=QJsonDocument::fromJson(readBounded(file,64*1024*1024),&error);
+    require(error.error==QJsonParseError::NoError&&payload.isObject(),"INVALID_ARGUMENT","遥控载荷 JSON 无效。");
+    for(const auto& key:{"items","operations","addresses","parameters"})if(payload.object().contains(key))p[key]=payload.object().value(key);
+    p.remove("tcPayloadId");
+  }
   // GUI naming contract; both routes use the same native CommandValueStore.
   if (method == "tc.command.inputs.get") return call("tc.command.values.get", p);
   if (method == "tc.command.inputs.put") return call("tc.command.values.update", p);
   if (method == "tc.command.inputs.clear") return call("tc.command.values.clear", p);
   ResourceScope scope(p); auto& m = model(scope);
   m.interfaceConfigurations = scope.interfaceConfigurations;
+  const auto operationId=p.value("operationId").toString();
+  const bool importCommit=method=="tc.bin.import"&&p.value("confirmCopy").toBool();
+  const bool generation=method=="tc.command.generate"||method=="tc.memory.write.generate"||method=="tc.memory.dump.generate";
+  if(method=="tc.operation.result"||((importCommit||generation)&&!operationId.isEmpty())){
+    require(QRegularExpression("^[a-f0-9-]{36,64}$").match(operationId).hasMatch(),"INVALID_ARGUMENT","产物操作 ID 无效。");
+    const auto key="artifact-operation:"+operationId;
+    auto receipt=getState(m.id,key);
+    if(method!="tc.operation.result"){
+      auto request=p;request.remove("scope");request.remove("deadlineUtcMs");
+      const auto binding=QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(request).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex());
+      if(receipt.isEmpty()){
+        putState(m.id,key,{{"state","PENDING"},{"method",method},{"binding",binding}});
+        const auto result=importCommit?bin(method,p,scope,m):method=="tc.command.generate"?command(method,p,scope,m):memory(method,p,scope,m);
+        const auto listKey=importCommit?QStringLiteral("files"):QStringLiteral("artifacts");
+        QJsonArray rows;
+        for(const auto& value:result.value(listKey).toArray()){
+          auto row=value.toObject();
+          // Detailed generated-artifact metadata remains available via artifact.describe.
+          if(!importCommit)row.remove("metadata");
+          rows.append(row);
+        }
+        QJsonObject summary{{"status","OK"},{"sent",false}};
+        for(const auto& field:{"resolution","destinationRoot"})if(result.contains(field))summary[field]=result.value(field);
+        if(importCommit){
+          auto importSummary=result.value("result").toObject();importSummary.remove("resources");
+          summary["result"]=importSummary;
+        }
+        receipt={{"state","COMPLETE"},{"method",method},{"binding",binding},{"listKey",listKey},{"rows",rows},{"summary",summary}};
+        putState(m.id,key,receipt);
+      }else{
+        require(receipt.value("method")==method&&receipt.value("binding")==binding,"OPERATION_CONFLICT","操作 ID 已关联其他请求。");
+      }
+    }
+    require(!receipt.isEmpty(),"OPERATION_NOT_FOUND","找不到此型号的产物操作。");
+    require(receipt.value("state")=="COMPLETE","OPERATION_PENDING","产物操作结果尚未确认，请检查工作集，禁止盲目重试。");
+    if(method!="tc.operation.result")return {{"status","OK"},{"operationId",operationId},{"receipt",true}};
+    const auto all=receipt.value("rows").toArray();
+    const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(200),1000);
+    auto response=receipt.value("summary").toObject();
+    const auto listKey=receipt.value("listKey").toString();
+    response["operationId"]=operationId;response["listKey"]=listKey;response["total"]=all.size();response["offset"]=offset;response[listKey]=QJsonArray{};
+    RpcPageBudget budget(response);QJsonArray rows;
+    for(int index=offset;index<all.size()&&rows.size()<limit;++index)
+      if(!budget.append(rows,all[index].toObject()))break;
+    response[listKey]=rows;
+    response["nextOffset"]=offset<all.size()-rows.size()?QJsonValue(offset+rows.size()):QJsonValue(QJsonValue::Null);
+    return response;
+  }
   try {
     if (method.startsWith("tc.protocol.")) return protocol(method, p, scope, m);
     if (method.startsWith("tc.interface.")) return interfaces(method, p, scope, m);

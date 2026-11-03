@@ -58,9 +58,15 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
     require(fileVersion(scope.resolve(rid), 512LL * 1024 * 1024) == actualVersion && firmware->firmware().sha256 == actualVersion, "FIRMWARE_CHANGED", "固件内容已改变，请重新选择并解析，旧符号不可继续使用。");
     if (method == "tc.firmware.describe") return {{"status", "OK"}, {"resourceId", rid}, {"version", actualVersion}, {"firmware", firmware->firmware().toJson()}};
     if (method == "tc.symbol.search") {
-      const auto matches = firmware->searchSymbols(p.value("query").toString()); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 200, "INVALID_ARGUMENT", "符号分页参数无效。"); QJsonArray result;
-      for (int i = offset; i < matches.size() && result.size() < limit; ++i) result.append(matches[i].toJson());
-      return {{"status", "OK"}, {"symbols", result}, {"total", matches.size()}, {"nextOffset", offset + limit < matches.size() ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"firmwareResourceId", rid}, {"firmwareVersion", actualVersion}};
+      const auto matches=firmware->searchSymbols(p.value("query").toString());
+      const int offset=p.value("offset").toInt(),limit=p.value("limit").toInt(100);
+      require(offset>=0&&limit>0&&limit<=200,"INVALID_ARGUMENT","符号分页参数无效。");
+      QJsonObject result{{"status","OK"},{"symbols",QJsonArray{}},{"total",matches.size()},{"offset",offset},{"firmwareResourceId",rid},{"firmwareVersion",actualVersion}};
+      RpcPageBudget budget(result);QJsonArray symbols;
+      for(int i=offset;i<matches.size()&&symbols.size()<limit;++i)if(!budget.append(symbols,matches[i].toJson()))break;
+      result["symbols"]=symbols;
+      result["nextOffset"]=offset<matches.size()-symbols.size()?QJsonValue(offset+symbols.size()):QJsonValue(QJsonValue::Null);
+      return result;
     }
   }
   require(method == "tc.memory.write.preview" || method == "tc.memory.write.generate" || method == "tc.memory.dump.preview" || method == "tc.memory.dump.generate", "METHOD_NOT_FOUND", "未知内存 API。");
