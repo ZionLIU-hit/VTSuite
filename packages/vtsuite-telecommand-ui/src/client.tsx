@@ -9,8 +9,6 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type {} from '../../vtsuite-library-ui/src/workbench.js';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
-import { EventPanel, type EventRequest } from '../../vtsuite-events/src/client.js';
-import { eventsRemote } from '../../vtsuite-events/src/remote.js';
 import { telecommandRemote, type TcCall } from './remote.js';
 import { TelecommandController, type TcState } from './controller.js';
 import { CommandView, TcMark, useTc } from './components.js';
@@ -23,15 +21,14 @@ const PANEL = 'vtsuite-telecommand' as MainPanelId;
 declare module '@deepseek-ai/dsh-client-ui-slots' { interface SlotMap { 'vtsuite.tc-agent': { kind: 'single'; scope: 'session' } } }
 export const inject = ['slots', 'layout', 'remote', 'sessions', 'uiWorkspace', 'vtsuiteWorkbench'];
 export async function apply(root: Context) {
-  await root.remote.$mount(telecommandRemote); await root.remote.$mount(eventsRemote);
-  root.inject(['remote.vtsuiteTc', 'remote.vtsuiteEvents', 'vtsuiteWorkbench'], mount);
+  await root.remote.$mount(telecommandRemote);
+  root.inject(['remote.vtsuiteTc', 'vtsuiteWorkbench'], mount);
 }
 function mount(root: Context) {
   const ctx = root as unknown as Omit<Context, 'sessions'> & { sessions: ISessions };
-  const remote = ctx.remote as unknown as { vtsuiteTc: { request(operation: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; value?: any; error?: { message: string } }> }; vtsuiteEvents: { request(operation: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; value?: any; error?: { message: string } }> } };
+  const remote = ctx.remote as unknown as { vtsuiteTc: { request(operation: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; value?: any; error?: { message: string } }> } };
   const call: TcCall = async (operation, args, signal) => { const result = await remote.vtsuiteTc.request(operation, args, signal); if (!result.ok) throw new Error(result.error?.message ?? '遥控 Host 连接失败。'); return result.value; };
-  const eventRequest: EventRequest = async (operation, args, signal) => { const result = await remote.vtsuiteEvents.request(operation, args, signal); if (!result.ok) throw new Error(result.error?.message ?? '事件记录服务连接失败。'); return result.value; };
-  const library = ctx.vtsuiteWorkbench.library, controller = new TelecommandController(library, call);
+  const { library, EventLog } = ctx.vtsuiteWorkbench, controller = new TelecommandController(library, call);
   const VtModeControl = createVtModeControl(call);
   ctx.slots.inject('conversation.input.left', () => ctx.slots.register({ name: 'conversation.input.left', id: 'vtsuite-vt-mode', order: 80 }, (props: PropsRuntime<'conversation.input.left'>) => <VtModeControl sessionId={props.sessionId}/>));
   ctx.effect(() => {
@@ -61,7 +58,7 @@ function mount(root: Context) {
       {state.notice && <div className="vtc-notice" role="status"><span>{state.notice}</span><button aria-label="关闭提示" onClick={() => controller.dismissNotice()}>×</button></div>}
       {state.busy && <div className="vtc-busy" role="status">{state.busy}…</div>}
       <div className="vtc-editor-area">{!model ? <div className="vtc-central-empty"><TcMark size={42}/><h2>选择型号开始遥控工作</h2><p>协议、BIN 和固件继续由综合库统一登记。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>到型号库创建或选择型号</button></div> : <CommandView controller={controller} state={state}/>}</div>
-      <EventPanel modelId={state.modelId} modelCode={model?.code} onPickDirectory={pickDirectory} request={eventRequest} onReviewRequest={requestId => void controller.reviewRequest(requestId)} collapsed={state.eventsCollapsed} height={state.eventHeight} onCollapsedChange={eventsCollapsed => controller.patch({ eventsCollapsed })} onHeightChange={eventHeight => controller.patch({ eventHeight })}/>
+      <EventLog modelId={state.modelId} modelCode={model?.code} onReviewRequest={requestId => void controller.reviewRequest(requestId)} collapsed={state.eventsCollapsed} height={state.eventHeight} onCollapsedChange={eventsCollapsed => controller.patch({ eventsCollapsed })} onHeightChange={eventHeight => controller.patch({ eventHeight })}/>
     </main><NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tc-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/><Modals controller={controller} library={library} pickDirectory={pickDirectory}/></div>;
   }
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -90, label: '遥控' }, () => <TcMark/>));

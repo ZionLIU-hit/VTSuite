@@ -14,6 +14,9 @@ import { uiResourceId as resourceId } from './remote.js';
 import { BinImportDialog, BinImportSourceDialog, ProtocolImportDialog, type ImportProtocolFile, type ImportProtocolTarget } from './resource-import-dialogs.js';
 import { EventExportDialog } from '../../vtsuite-events/src/export-dialog.js';
 import type { EventRequest } from '../../vtsuite-events/src/types.js';
+import { EventPanel } from '../../vtsuite-events/src/client.js';
+import { eventsRemote } from '../../vtsuite-events/src/remote.js';
+import type { VTSuiteWorkbench } from './workbench.js';
 import { CommunicationSettingsDialog } from './communication-settings.js';
 import type { ModelCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 import styles from './styles.css';
@@ -135,7 +138,8 @@ function Glyph({ kind }: { kind: 'model' | 'chat' | 'file' | 'directory' }) {
 export const inject = ['slots', 'layout', 'remote', 'sessions', 'conversation', 'uiConversation', 'uiWorkspace'];
 export async function apply(root: Context) {
   await root.remote.$mount(libraryRemote).catch(error => { console.error('[VTSuite] Remote mount failed', error); throw error; });
-  root.inject(['remote.vtsuiteLibrary'], mountUi);
+  await root.remote.$mount(eventsRemote);
+  root.inject(['remote.vtsuiteLibrary', 'remote.vtsuiteEvents'], mountUi);
 }
 function mountUi(root: Context) {
   // Host and Client both augment Cordis Context in the workspace typecheck.
@@ -150,7 +154,20 @@ function mountUi(root: Context) {
     return result;
   };
   const controller = new LibraryController(call);
-  ctx.provide('vtsuiteWorkbench', { library: controller });
+  const events = ctx.remote as unknown as {
+    vtsuiteEvents: { request(operation: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; value?: Awaited<ReturnType<EventRequest>>; error?: { message: string } }> };
+  };
+  const requestEvents: EventRequest = async (operation, args, signal) => {
+    const result = await events.vtsuiteEvents.request(operation, args, signal);
+    if (!result.ok || !result.value) throw new Error(result.error?.message ?? '事件记录服务连接失败。');
+    return result.value;
+  };
+  const pickEventDirectory = () => {
+    const desktop = (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: { pick(): Promise<string | null> } }).__DSH_DIRECTORY_PICKER__;
+    return desktop ? desktop.pick() : ctx.uiWorkspace.pickDirectory();
+  };
+  const EventLog: VTSuiteWorkbench['EventLog'] = props => <EventPanel {...props} request={requestEvents} onPickDirectory={pickEventDirectory}/>;
+  ctx.provide('vtsuiteWorkbench', { library: controller, EventLog });
   ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/library-ui'; style.textContent = typography + styles; document.head.append(style); return () => style.remove(); });
 
   function EmbeddedAgent(props: PropsRuntime<'vtsuite.agent'> & PropsRenderFactories) {

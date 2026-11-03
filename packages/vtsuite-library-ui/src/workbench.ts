@@ -1,5 +1,11 @@
+import type { ComponentType } from 'react';
+import type { EventPanelProps } from '../../vtsuite-events/src/client.js';
 import type { LibraryController } from './client.js';
-export interface VTSuiteWorkbench { library: LibraryController }
+export interface VTSuiteWorkbench {
+  library: LibraryController;
+  /** Shared model-scoped event view for professional workspaces. */
+  EventLog: ComponentType<Omit<EventPanelProps, 'request' | 'onPickDirectory'>>;
+}
 declare module '@deepseek-ai/cordis' { interface Context { vtsuiteWorkbench: VTSuiteWorkbench } }
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
