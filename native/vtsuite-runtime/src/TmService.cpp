@@ -1,3 +1,4 @@
+#include <optional>
 #include "TmService.h"
 #include "ResourceScope.h"
 #include "RuntimeError.h"
@@ -77,13 +78,18 @@ struct ImportSnapshot {QString draftId;QJsonObject document;std::shared_ptr<cons
 bool samePhysicalDocument(const Document& a,const Document& b) {
   return a.version==b.version&&QDir::cleanPath(QFileInfo(a.path).absoluteFilePath()).compare(QDir::cleanPath(QFileInfo(b.path).absoluteFilePath()),Qt::CaseInsensitive)==0;
 }
+struct PreparedRecording {
+  std::unique_ptr<HistoryStore> raw;
+  std::unique_ptr<VtmHistory::ObservationRecorder> typed;
+  QString path;
+};
 struct Model {
   std::map<QString,Document> documents;QString active;TelemetryStore store;FormulaEngine formulas;
   std::unique_ptr<UdpTelemetrySource> source;QString lastError;QByteArray lastRaw;QString lastChannel,lastSender; qint64 lastReceive=0;
   std::map<QString,std::unique_ptr<UdpTelemetrySource>> receivers;
   QJsonObject activeImportDraft;QString importDraftId,importResourceId,importVersion;
   std::shared_ptr<const PreparedImport> preparedImport;
-  std::unique_ptr<HistoryStore> recording;std::unique_ptr<VtmHistory::ObservationRecorder> observations;QString recordingPath;quint64 liveSequence=0,generation=1;TelemetryRecordToken rawToken;
+  std::unique_ptr<HistoryStore> recording;std::unique_ptr<VtmHistory::ObservationRecorder> observations;QString recordingPath;bool automaticRecording=false;quint64 liveSequence=0,generation=1;TelemetryRecordToken rawToken;
   QJsonObject receiver;
   ~Model(){for(auto& [id,receiver]:receivers)receiver->stop();if(source)source->stop();if(recording)recording->stop();if(observations)observations->stop();}
 };
@@ -238,6 +244,7 @@ private:
   QJsonObject status(Model&);
   QJsonObject importPage(Model&,const QJsonObject&);
   QJsonObject stageImport(Model&,QJsonObject,const QString&,const QString&,const QJsonObject&);
+  PreparedRecording prepareRecording(Model&,const QString&,const Document&,quint64);
   void recordRaw(Model&,const QByteArray&,const QString&,const QString&,qint64,UdpTelemetrySource* receiver=nullptr);
 };
 void TmWorker::activate(Model& m,const Document& d){
@@ -269,7 +276,12 @@ void TmWorker::recordRaw(Model& m,const QByteArray& bytes,const QString& sender,
 }QJsonObject TmWorker::status(Model& m){
   bool main=false,dynamics=false;quint64 received=0,decoded=0,rejected=0;int port=0,dynamicsPort=0;QJsonArray receivers;
   for(const auto& [id,source]:m.receivers){main=main||source->isMainRunning();dynamics=dynamics||source->isDynamicsRunning();received+=source->receivedDatagramCount();decoded+=source->decodedPacketCount();rejected+=source->rejectedPacketCount();if(source->localPort())port=source->localPort();if(source->localDynamicsPort())dynamicsPort=source->localDynamicsPort();receivers.append(QJsonObject{{"configurationId",id},{"running",source->isRunning()},{"mainRunning",source->isMainRunning()},{"dynamicsRunning",source->isDynamicsRunning()},{"port",source->localPort()},{"dynamicsPort",source->localDynamicsPort()},{"receivedDatagrams",double(source->receivedDatagramCount())},{"decodedPackets",double(source->decodedPacketCount())},{"rejectedPackets",double(source->rejectedPacketCount())}});}
-  return {{"status","OK"},{"state",main||dynamics?"RECEIVING":m.active.isEmpty()?"IDLE":"READY"},{"activeResourceId",m.active},{"protocolVersion",m.active.isEmpty()?QString():m.documents.at(m.active).version},{"definitionCount",m.store.size()},{"running",main||dynamics},{"mainRunning",main},{"dynamicsRunning",dynamics},{"port",port},{"dynamicsPort",dynamicsPort},{"receivedDatagrams",double(received)},{"decodedPackets",double(decoded)},{"rejectedPackets",double(rejected)},{"receivers",receivers},{"valueUpdates",QString::number(m.store.totalValueUpdates())},{"lastError",m.lastError},{"configuration",m.receiver},{"recording",QJsonObject{{"active",(m.recording&&m.recording->status().value("state")=="RECORDING")},{"path",m.recordingPath},{"raw",m.recording?m.recording->status():QJsonObject{}},{"typed",m.observations?m.observations->status():QJsonObject{}}}}};
+  const auto activeVersion=m.active.isEmpty()?QString():m.documents.at(m.active).version;
+  auto savedVersion=activeVersion;
+  if(!m.active.isEmpty()){
+    try{savedVersion=fileVersion(m.documents.at(m.active).path);}catch(const RuntimeError&){savedVersion.clear();}
+  }
+  return {{"status","OK"},{"activeVersion",activeVersion},{"savedVersion",savedVersion},{"pendingApply",activeVersion!=savedVersion},{"state",main||dynamics?"RECEIVING":m.active.isEmpty()?"IDLE":"READY"},{"activeResourceId",m.active},{"protocolVersion",m.active.isEmpty()?QString():m.documents.at(m.active).version},{"definitionCount",m.store.size()},{"running",main||dynamics},{"mainRunning",main},{"dynamicsRunning",dynamics},{"port",port},{"dynamicsPort",dynamicsPort},{"receivedDatagrams",double(received)},{"decodedPackets",double(decoded)},{"rejectedPackets",double(rejected)},{"receivers",receivers},{"valueUpdates",QString::number(m.store.totalValueUpdates())},{"lastError",m.lastError},{"configuration",m.receiver},{"recording",QJsonObject{{"active",(m.recording&&m.recording->status().value("state")=="RECORDING")},{"path",m.recordingPath},{"raw",m.recording?m.recording->status():QJsonObject{}},{"typed",m.observations?m.observations->status():QJsonObject{}}}}};
 }
 QJsonObject TmWorker::importPage(Model& m,const QJsonObject& p){
   require(!m.activeImportDraft.isEmpty()&&p.value("draftId").toString()==m.importDraftId,"IMPORT_DRAFT_REPLACED","导入草稿已被新导入替换，请重新读取当前来源。");
@@ -382,24 +394,48 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
   if(method=="tm.protocol.validate"){
     QString error;QVector<TelemetryDefinition> definitions;QJsonObject metadata;QJsonArray issues;
     auto candidate=p.value("protocol").toObject();
-    try{if(candidate.isEmpty()&&p.contains("resourceId")){auto& d=document(m,scope,p.value("resourceId").toString());require(p.value("version").toString()==fileVersion(d.path)&&p.value("version").toString()==d.version,"VERSION_CONFLICT","协议已改变，请重新加载。");candidate=patchedProtocol(d.protocol,p);}parseProtocol(candidate,&definitions,&metadata,true);issues=protocolIssues(candidate);}catch(const RuntimeError& e){issues.append(QJsonObject{{"severity","error"},{"code",e.code},{"message",e.message}});}
+    try{if(candidate.isEmpty()&&p.contains("resourceId")){const auto d=readDocument(scope,p.value("resourceId").toString());require(p.value("version").toString()==d.version,"VERSION_CONFLICT","协议已改变，请重新加载。");candidate=patchedProtocol(d.protocol,p);}parseProtocol(candidate,&definitions,&metadata,true);issues=protocolIssues(candidate);}catch(const RuntimeError& e){issues.append(QJsonObject{{"severity","error"},{"code",e.code},{"message",e.message}});}
     bool valid=true;for(const auto& issue:issues)if(issue.toObject().value("severity")=="error")valid=false;const int issueOffset=qMax(0,p.value("issueOffset").toInt()),issueLimit=qBound(1,p.value("issueLimit").toInt(100),500);QJsonArray page;for(int i=issueOffset;i<qMin(issueOffset+issueLimit,issues.size());++i)page.append(issues[i]);return {{"status","OK"},{"valid",valid},{"issues",page},{"issueTotal",issues.size()},{"issueOffset",issueOffset},{"issueLimit",issueLimit},{"nextIssueOffset",issueOffset+page.size()<issues.size()?QJsonValue(issueOffset+page.size()):QJsonValue(QJsonValue::Null)},{"total",definitions.size()}};
   }
   if(method=="tm.protocol.open"||method=="tm.protocol.describe"||method=="tm.protocol.snapshot"){
-    if(method=="tm.protocol.open"){auto loaded=readDocument(scope,p.value("resourceId").toString());activate(m,loaded);const auto id=loaded.resourceId;m.documents[id]=std::move(loaded);return documentJson(m.documents.at(id),p);}auto& d=document(m,scope,p.value("resourceId").toString());return documentJson(d,p);
+    if(method=="tm.protocol.open"){auto loaded=readDocument(scope,p.value("resourceId").toString());activate(m,loaded);const auto id=loaded.resourceId;m.documents[id]=std::move(loaded);return documentJson(m.documents.at(id),p);}if(p.value("saved").toBool()){
+      const auto rid=p.value("resourceId").toString(m.active);
+      return documentJson(readDocument(scope,rid),p);
+    }
+    auto& d=document(m,scope,p.value("resourceId").toString());return documentJson(d,p);
   }
   if(method=="tm.protocol.create"||method=="tm.protocol.update"||method=="tm.protocol.patch"){
-    const auto rid=p.value("resourceId").toString();Document* previous=nullptr;QJsonObject protocol=p.value("protocol").toObject();
-    if(!rid.isEmpty()){previous=&document(m,scope,rid);const auto version=p.value("version").toString(p.value("baseVersion").toString());require(!version.isEmpty()&&version==fileVersion(previous->path)&&version==previous->version,"VERSION_CONFLICT","协议已改变，请重新加载后审查修改。");if(method=="tm.protocol.patch"){
+    const auto rid=p.value("resourceId").toString();std::optional<Document> previous;QJsonObject protocol=p.value("protocol").toObject();
+    if(!rid.isEmpty()){previous=readDocument(scope,rid);const auto version=p.value("version").toString(p.value("baseVersion").toString());require(!version.isEmpty()&&version==fileVersion(previous->path)&&version==previous->version,"VERSION_CONFLICT","协议已改变，请重新加载后审查修改。");if(method=="tm.protocol.patch"){
       protocol=patchedProtocol(previous->protocol,p);
     }}
     QVector<TelemetryDefinition> definitions;QJsonObject metadata;parseProtocol(protocol,&definitions,&metadata,true);protocol=ProtocolJsonCodec::storageObject(protocol);
     if((p.value("activate").toBool()||(previous&&m.active==previous->resourceId))&&!definitions.isEmpty()){UdpTelemetrySource candidate;UdpTelemetrySource::Config config;config.dynamicsEnabled=false;QString error;require(candidate.configure(config,definitions,&error,metadata.value("telemetryModel").toObject(),metadata),"DECODER_CONFIGURATION_FAILED",error);}
     auto destination=p.value("saveTo").toObject();QString target=destination.isEmpty()&&previous?previous->path:scope.destination(destination.value("sourceId").toString(),destination.value("relativePath").toString());
     require(QFileInfo(target).suffix().compare("json",Qt::CaseInsensitive)==0,"FORMAT_CONVERSION_REQUIRED","规范协议请保存为 JSON 文件。");
-    const auto targetPath=QDir::cleanPath(QFileInfo(target).absoluteFilePath());const bool activeTarget=!m.active.isEmpty()&&QDir::cleanPath(QFileInfo(m.documents.at(m.active).path).absoluteFilePath()).compare(targetPath,Qt::CaseInsensitive)==0;const bool active=activeTarget||(previous&&m.active==previous->resourceId);require(!active||!receiving(m),"RECEIVER_RUNNING","请先停止接收后保存当前协议。");require(!active||!m.recording,"RECORDING_RUNNING","请先停止记录后保存当前协议。");if(activeTarget&&!definitions.isEmpty()){UdpTelemetrySource candidate;UdpTelemetrySource::Config config;config.dynamicsEnabled=false;QString error;require(candidate.configure(config,definitions,&error,metadata.value("telemetryModel").toObject(),metadata),"DECODER_CONFIGURATION_FAILED",error);}
+    const auto targetPath=QDir::cleanPath(QFileInfo(target).absoluteFilePath());
+    const bool activeTarget=!m.active.isEmpty()&&QDir::cleanPath(QFileInfo(m.documents.at(m.active).path).absoluteFilePath()).compare(targetPath,Qt::CaseInsensitive)==0;
+    require(method!="tm.protocol.create"||!activeTarget||p.value("activate").toBool(),"ACTIVE_PROTOCOL_TARGET","新协议不能覆盖当前已加载协议，请选择其他文件名。");
+    const bool busy=receiving(m)||bool(m.recording);
+    require(!p.value("activate").toBool()||!busy,"RECEIVER_RUNNING","请先停止接收和记录，再主动切换协议。");
+    if(activeTarget&&!definitions.isEmpty()){
+      UdpTelemetrySource candidate;UdpTelemetrySource::Config config;config.dynamicsEnabled=false;QString error;
+      require(candidate.configure(config,definitions,&error,metadata.value("telemetryModel").toObject(),metadata),"DECODER_CONFIGURATION_FAILED",error);
+    }
     writeJson(target,protocol,p.value("overwrite").toBool()||(previous&&target==previous->path));
-    const auto targetId=destination.isEmpty()?rid:ResourceScope::id(destination.value("sourceId").toString(),destination.value("relativePath").toString());Document d;d.resourceId=targetId;d.path=target;d.version=fileVersion(target);d.protocol=protocol;d.metadata=metadata;d.definitions=definitions;if(active||p.value("activate").toBool())activate(m,d);for(auto it=m.documents.begin();it!=m.documents.end();)if(it->first!=targetId&&it->first!=m.active&&QDir::cleanPath(QFileInfo(it->second.path).absoluteFilePath()).compare(targetPath,Qt::CaseInsensitive)==0)it=m.documents.erase(it);else ++it;m.documents[targetId]=std::move(d);return documentJson(m.documents.at(targetId),p);
+    const auto targetId=destination.isEmpty()?rid:ResourceScope::id(destination.value("sourceId").toString(),destination.value("relativePath").toString());
+    Document d;d.resourceId=targetId;d.path=target;d.version=fileVersion(target);d.protocol=protocol;d.metadata=metadata;d.definitions=definitions;
+    if(activeTarget&&busy){
+      auto result=documentJson(d,p);
+      result["activeVersion"]=m.documents.at(m.active).version;
+      result["savedVersion"]=d.version;
+      result["pendingApply"]=d.version!=m.documents.at(m.active).version;
+      return result;
+    }
+    if(activeTarget||p.value("activate").toBool())activate(m,d);
+    for(auto it=m.documents.begin();it!=m.documents.end();)
+      if(it->first!=targetId&&it->first!=m.active&&QDir::cleanPath(QFileInfo(it->second.path).absoluteFilePath()).compare(targetPath,Qt::CaseInsensitive)==0)it=m.documents.erase(it);else ++it;
+    m.documents[targetId]=std::move(d);return documentJson(m.documents.at(targetId),p);
   }
   if(method=="tm.protocol.export"){
     auto& d=document(m,scope,p.value("resourceId").toString());const auto dest=p.value("saveTo").toObject();const auto target=scope.destination(dest.value("sourceId").toString(),dest.value("relativePath").toString());require(p.value("overwrite").toBool()||!QFileInfo::exists(target),"FILE_EXISTS","导出目标已存在，需要确认覆盖。");QString error;
@@ -453,23 +489,62 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
   if(method=="tm.source.start"){
     require(m.source&&!m.active.isEmpty(),"PROTOCOL_REQUIRED","请先激活遥测协议。");require(isActiveDocument(m,scope,p.value("resourceId").toString()),"PROTOCOL_NOT_ACTIVE","请求的协议不是当前生效协议。");auto configs=p.value("scope").toObject().value("receiverConfigurations").toObject();const auto id=p.value("configurationId").toString();require(configs.contains(id),"CONFIGURATION_NOT_FOUND","请选择型号中已登记的遥测接收配置。");const auto c=configs.value(id).toObject();require(c.value("enabled").toBool(true),"CONFIGURATION_DISABLED","该遥测接收配置已禁用。");UdpTelemetrySource::Config config;config.listenAddress=QHostAddress(c.value("bindAddress").toString("0.0.0.0"));require(!config.listenAddress.isNull(),"CONFIGURATION_INVALID","绑定地址无效。");const int port=c.value("port").toInt();require(port>=1&&port<=65535,"CONFIGURATION_INVALID","接收端口必须为 1 到 65535。");const bool dyn=c.value("channel")=="dynamics";config.mainEnabled=!dyn;config.dynamicsEnabled=dyn;config.port=dyn?0:quint16(port);config.dynamicsPort=dyn?quint16(port):0;config.networkInterfaceName=c.value("interfaceName").toString(c.value("interfaceAddress").toString());
     const QHostAddress interfaceAddress(config.networkInterfaceName);if(!interfaceAddress.isNull()){bool found=false;for(const auto& iface:QNetworkInterface::allInterfaces())for(const auto& entry:iface.addressEntries())if(entry.ip()==interfaceAddress){config.networkInterfaceName=iface.name();found=true;break;}require(found,"CONFIGURATION_INVALID","指定的接收网卡地址不属于本机接口。");}
-    if(!c.value("multicastGroup").toString().isEmpty()){config.multicastGroup=QHostAddress(c.value("multicastGroup").toString());require(config.multicastGroup.isMulticast(),"CONFIGURATION_INVALID","组播地址无效。");}if(m.receivers.contains(id)&&m.receivers.at(id)->isRunning())return status(m);auto& d=m.documents.at(m.active);auto receiver=makeReceiver(m,d,config);m.lastError.clear();receiver->start();require(receiver->isRunning(),"RECEIVER_START_FAILED",m.lastError);m.receivers[id]=std::move(receiver);m.receiver=c;return status(m);
+    if(!c.value("multicastGroup").toString().isEmpty()){config.multicastGroup=QHostAddress(c.value("multicastGroup").toString());require(config.multicastGroup.isMulticast(),"CONFIGURATION_INVALID","组播地址无效。");}if(m.receivers.contains(id)&&m.receivers.at(id)->isRunning())return status(m);
+    const auto& active=m.documents.at(m.active);
+    std::optional<Document> saved;
+    if(!receiving(m)&&fileVersion(active.path)!=active.version){
+      require(!m.recording,"RECORDING_RUNNING","请先结束旧版本的记录，再应用已保存协议。");
+      saved=readDocument(scope,m.active);
+    }
+    const auto automaticDestination=p.value("automaticRecordingTo").toObject();
+    const auto& nextDocument=saved?*saved:active;
+    auto receiver=makeReceiver(m,nextDocument,config);
+    m.lastError.clear();receiver->start();require(receiver->isRunning(),"RECEIVER_START_FAILED",m.lastError);
+    std::optional<PreparedRecording> recording;
+    if(!m.recording&&!automaticDestination.isEmpty()){
+      const auto target=scope.destination(automaticDestination.value("sourceId").toString(),automaticDestination.value("relativePath").toString());
+      recording=prepareRecording(m,QFileInfo(target).absolutePath(),nextDocument,m.generation+(saved?1:0));
+    }
+    if(saved){
+      activate(m,*saved);
+      receiver->setDecodeGeneration(m.generation);
+      m.documents[saved->resourceId]=std::move(*saved);
+    }
+    if(recording){
+      m.recordingPath=recording->path;
+      m.recording=std::move(recording->raw);
+      m.observations=std::move(recording->typed);
+      m.automaticRecording=true;
+    }
+    m.receivers[id]=std::move(receiver);m.receiver=c;return status(m);
   }
-  if(method=="tm.source.stop"){const auto id=p.value("configurationId").toString();for(auto& [key,receiver]:m.receivers)if(id.isEmpty()||key==id)receiver->stop();return status(m);}
+  if(method=="tm.source.stop"){const auto id=p.value("configurationId").toString();for(auto& [key,receiver]:m.receivers)if(id.isEmpty()||key==id)receiver->stop();if(m.automaticRecording&&!receiving(m))return call("tm.recording.stop",p);return status(m);}
   if(method=="tm.source.raw")return {{"status","OK"},{"hex",QString::fromLatin1(m.lastRaw.toHex().toUpper())},{"channel",m.lastChannel},{"source",m.lastSender},{"receiveTimeNs",QString::number(m.lastReceive)},{"byteCount",m.lastRaw.size()}};
   if(method=="tm.source.captureNext"){require(bool(m.source),"PROTOCOL_REQUIRED","请先打开协议。");const auto dest=p.value("saveTo").toObject();const auto target=scope.destination(dest.value("sourceId").toString(),dest.value("relativePath").toString());require(p.value("overwrite").toBool()||!QFileInfo::exists(target),"FILE_EXISTS","下一帧导出目标已存在。");UdpTelemetrySource* receiver=nullptr;const auto id=p.value("configurationId").toString();for(auto& [key,candidate]:m.receivers)if((id.isEmpty()||key==id)&&candidate->isRunning()){receiver=candidate.get();break;}require(receiver,"RECEIVER_NOT_RUNNING","请先启动要捕获报文的接收器。");QString error;require(receiver->captureNextDecodedFrame(target,&error),"CAPTURE_FAILED",error);return {{"status","OK"},{"path",target}};}
   if(method=="tm.recording.start"){
     require(!m.active.isEmpty(),"PROTOCOL_REQUIRED","请先激活协议。");require(!m.recording,"RECORDING_RUNNING","记录已经启动，请先停止。");
     const auto dest=p.value("saveTo").toObject();const auto target=scope.destination(dest.value("sourceId").toString(),dest.value("relativePath").toString());
-    // VTM's formal recorder allocates a session UUID beneath the chosen directory.
-    const auto root=QFileInfo(target).absolutePath();auto raw=std::make_unique<HistoryStore>();auto typed=std::make_unique<VtmHistory::ObservationRecorder>();QString error;
-    require(raw->start(root,&error),"RECORDING_FAILED",error);const auto rawStatus=raw->status();const auto session=rawStatus.value("session_id").toString(rawStatus.value("sessionId").toString());
-    auto& d=m.documents.at(m.active);if(!typed->start(root,session,d.version,d.definitions,m.generation,&error)){raw->stop();throw RuntimeError("RECORDING_FAILED",error);}
-    QObject::connect(raw.get(),&HistoryStore::rawCommitted,typed.get(),&VtmHistory::ObservationRecorder::rawCommitted,Qt::DirectConnection);
-    QObject::connect(raw.get(),&HistoryStore::fault,this,[&m](const QString& error){m.lastError=error;});QObject::connect(typed.get(),&VtmHistory::ObservationRecorder::failed,this,[&m](const QString& error){m.lastError=error;});
-    m.recordingPath=QDir(root).filePath(session+".sqlite");writeJson(QDir(root).filePath(session+".protocol.json"),ProtocolJsonCodec::storageObject(d.protocol),false);m.recording=std::move(raw);m.observations=std::move(typed);return status(m);
+    auto recording=prepareRecording(m,QFileInfo(target).absolutePath(),m.documents.at(m.active),m.generation);
+    m.recordingPath=recording.path;
+    m.recording=std::move(recording.raw);
+    m.observations=std::move(recording.typed);
+    return status(m);
   }
-  if(method=="tm.recording.stop"){if(m.recording)m.recording->stop();if(m.observations)m.observations->stop();m.recording.reset();m.observations.reset();return status(m);}  throw RuntimeError("METHOD_NOT_FOUND","未实现的遥测业务方法。");
+  if(method=="tm.recording.stop"){if(m.recording)m.recording->stop();if(m.observations)m.observations->stop();m.recording.reset();m.observations.reset();m.automaticRecording=false;return status(m);}  throw RuntimeError("METHOD_NOT_FOUND","未实现的遥测业务方法。");
+}
+PreparedRecording TmWorker::prepareRecording(Model& m,const QString& root,const Document& d,quint64 generation){
+  auto raw=std::make_unique<HistoryStore>();
+  auto typed=std::make_unique<VtmHistory::ObservationRecorder>();
+  QString error;
+  require(raw->start(root,&error),"RECORDING_FAILED",error);
+  const auto rawStatus=raw->status();
+  const auto session=rawStatus.value("session_id").toString(rawStatus.value("sessionId").toString());
+  require(typed->start(root,session,d.version,d.definitions,generation,&error),"RECORDING_FAILED",error);
+  writeJson(QDir(root).filePath(session+".protocol.json"),ProtocolJsonCodec::storageObject(d.protocol),false);
+  QObject::connect(raw.get(),&HistoryStore::rawCommitted,typed.get(),&VtmHistory::ObservationRecorder::rawCommitted,Qt::DirectConnection);
+  QObject::connect(raw.get(),&HistoryStore::fault,this,[&m](const QString& error){m.lastError=error;});
+  QObject::connect(typed.get(),&VtmHistory::ObservationRecorder::failed,this,[&m](const QString& error){m.lastError=error;});
+  return {std::move(raw),std::move(typed),QDir(root).filePath(session+".sqlite")};
 }
 TmService::TmService(QString state):stateDirectory_(state),worker_(new TmWorker(std::move(state))){worker_->moveToThread(&thread_);thread_.start();}
 TmService::~TmService(){QMetaObject::invokeMethod(worker_,[this]{delete worker_;worker_=nullptr;},Qt::BlockingQueuedConnection);thread_.quit();thread_.wait();}

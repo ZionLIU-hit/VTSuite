@@ -235,7 +235,19 @@ export class TelemetryService {
         return { ...source, state: operation!.state, operation, health, runtime };
       }
     }
-    if (method.startsWith('tm.source.')) scope = { ...scope, receiverConfigurations: (await this.modelState(scope)).receivers };
+    if (method.startsWith('tm.source.')) {
+      const model = await this.modelState(scope);
+      scope = { ...scope, receiverConfigurations: model.receivers };
+      if (method === 'tm.source.start') {
+        const remembered = model.preferences.saveLocations?.record;
+        const directories = scope.sources.filter(source => source.type === 'directory');
+        const configured = directories.find(source => source.id === remembered?.sourceId);
+        const destination = configured ?? directories.find(source => source.category === '试验数据' || source.displayName === '数据') ?? directories[0];
+        requireValue(destination, 'RECORDING_DIRECTORY_REQUIRED', '请先在当前型号登记记录目录。');
+        const relativeDirectory = configured ? remembered?.relativeDirectory : undefined;
+        args = { ...args, automaticRecordingTo: { sourceId: destination.id, relativePath: relativeDirectory ? relativeDirectory + '/recording.sqlite' : 'recording.sqlite' } };
+      }
+    }
     const normalized = { ...args, ...(args.protocolResourceId && !args.resourceId ? { resourceId: args.protocolResourceId } : {}), ...(args.expectedVersion && !args.version ? { version: args.expectedVersion } : {}), ...(method.startsWith('tm.protocolSet.') && args.sourceId && !args.protocolSourceId ? { protocolSourceId: args.sourceId } : {}) };
     let input = this.checkedArguments(scope, normalized), payloadFile: string | undefined;
     // Large editor operations keep the same Native validation and commit path.
@@ -316,7 +328,7 @@ export class TelemetryService {
   }
   private async propose(args: Json, scope: NativeModelScope, signal: AbortSignal) {
     requireValue(typeof args.protocolResourceId === 'string' && typeof args.expectedVersion === 'string' && Array.isArray(args.changes) && args.changes.length, 'INVALID_ARGUMENT', '必须明确协议、版本和 changes。');
-    const opened = await this.request('tm.protocol.describe', args, scope, signal);
+    const opened = await this.request('tm.protocol.describe', { ...args, saved: true }, scope, signal);
     requireValue(opened.version === args.expectedVersion, 'VERSION_CONFLICT', '协议版本已变化。');
     const diff: Json[] = [], identity: (number | Json)[] = Array.from({ length: opened.total }, (_, i) => i);
     for (const change of args.changes) {
@@ -325,7 +337,7 @@ export class TelemetryService {
       let before: Json | null = null;
       const original = identity[change.index];
       if (!change.insert && typeof original === 'number') {
-        const snapshot = await this.request('tm.protocol.snapshot', { resourceId: args.protocolResourceId, protocolSourceId: args.protocolSourceId, offset: original, limit: 1 }, scope, signal);
+        const snapshot = await this.request('tm.protocol.snapshot', { resourceId: args.protocolResourceId, protocolSourceId: args.protocolSourceId, saved: true, offset: original, limit: 1 }, scope, signal);
         requireValue(snapshot.version === args.expectedVersion, 'VERSION_CONFLICT', '读取草稿差异期间协议变化。'); before = snapshot.definitions?.[0] ?? null;
       } else if (!change.insert && original && typeof original === 'object') before = original;
       diff.push({ index: change.index, before, after: change.definition, insert: change.insert === true });

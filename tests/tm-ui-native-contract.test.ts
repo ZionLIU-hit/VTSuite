@@ -10,7 +10,7 @@ import { newTelemetryProtocol } from '../packages/vtsuite-telemetry-ui/src/proto
 import { TelemetryController } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
 
-test('actual UI creation payload creates an empty native protocol, editor saves it, and reopened bytes decode', async () => {
+test('UI editor drafts remain separate from the live protocol, and saved bytes decode', async () => {
   const root = path.resolve('.local/tests/tm-ui-native', randomUUID()); await mkdir(root, { recursive: true });
   const signal = new AbortController().signal, library = createServices({ catalogPath: path.join(root, 'catalog.json') }), model = await library.catalog.create({ name: 'UI原生契约' }, signal);
   await library.catalog.change(signal, c => { c.models.find(m => m.id === model.id)!.rootPath = root; });
@@ -25,12 +25,16 @@ test('actual UI creation payload creates an empty native protocol, editor saves 
     return service.status();
   });
   try {
-    const created = await call('tm.protocol.create', { protocol: newTelemetryProtocol({ protocolId: 'UI01', protocolName: 'UI新协议' }), saveTo: { sourceId: source.id, relativePath: 'ui-created.json' }, activate: true });
-    assert.equal(created.status, 'OK', JSON.stringify(created)); assert.equal(created.total, 0);
-    await controller.openNow(created.resourceId); assert.equal(controller.getSnapshot().error, '');
+    await controller.openEditor(newTelemetryProtocol({ protocolId: 'UI01', protocolName: 'UI新协议' }));
+    assert.equal(controller.getSnapshot().protocol, undefined);
     controller.operate({ kind: 'insert', index: 0, definition: { id: 'TM001', name: '电压', dataType: 'UInt8', streamPosition: 0, streamBit: 7, declaredLength: 1, bitWidth: 8 } });
     controller.operate({ kind: 'insert', index: 1, definition: { id: 'TM002', name: '状态', dataType: 'UInt8', streamPosition: 1, streamBit: 7, declaredLength: 1, bitWidth: 8, enumMapping: { '5': '正常' } } });
-    await controller.save(); assert.equal(controller.getSnapshot().error, ''); assert.equal(controller.getSnapshot().dirty, false);
+    assert.equal(controller.getSnapshot().definitions.length, 0);
+    await controller.save({ sourceId: source.id, relativePath: 'ui-created.json' });
+    assert.equal(controller.getSnapshot().error, '');
+    assert.equal(controller.getSnapshot().editor, undefined);
+    assert.equal((await call('tm.source.status')).activeResourceId, '');
+    const created = (await call('tm.protocol.list')).items.find((item: any) => item.name === 'ui-created.json');
     const disk = JSON.parse(await readFile(path.join(root, 'ui-created.json'), 'utf8')); assert.equal(disk.telemetry.length, 2); assert.ok(disk.telemetry.every((d: any) => !('identity' in d) && !('index' in d)), 'UI辅助字段不进入正式协议');
     await controller.openNow(created.resourceId); assert.equal(controller.getSnapshot().definitions.length, 2);
     const decoded = await call('tm.decode', { resourceId: created.resourceId, hex: '2A05' }); assert.equal(decoded.status, 'OK', JSON.stringify(decoded)); assert.equal(decoded.items[0].rawValue, '42'); assert.equal(decoded.items[1].displayValue, '正常');
@@ -39,21 +43,23 @@ test('actual UI creation payload creates an empty native protocol, editor saves 
     assert.equal(combined.status, 'OK', JSON.stringify(combined));
     await controller.openNow(set.resourceId); await controller.editSource('primary'); await controller.preference(true);
     controller.operate({ kind: 'insert', index: 1, definition: { id: 'NEW', name: '插入来源字段', dataType: 'UInt8', streamPosition: 1, streamBit: 7, bitWidth: 8, declaredLength: 1 } });
-    assert.equal(controller.getSnapshot().definitions[2].id, 'TM003'); assert.equal(controller.getSnapshot().definitions[2].streamPosition, 2);
+    assert.equal(controller.editorState().definitions[2].id, 'TM003'); assert.equal(controller.editorState().definitions[2].streamPosition, 2);
     await controller.save(); assert.equal(controller.getSnapshot().error, '');
     const savedSet = JSON.parse(await readFile(path.join(root, 'ui-set.json'), 'utf8')); assert.equal(savedSet.sources[0].protocol.telemetry.length, 3); assert.equal(savedSet.sources[0].protocol.telemetry[2].id, 'TM003');
+    controller.closeEditor();
     const array = { id:'TM001', name:'16位数组', dataType:'UInt16Array', streamPosition:0, streamBit:7, declaredLength:4, bitWidth:16, elementCount:2, elementLength:2 };
     const arrayCreated = await call('tm.protocol.create',{protocol:{...newTelemetryProtocol({protocolId:'array',protocolName:'数组占用验证'}),telemetry:[array,{id:'TM002',name:'数组后字段',dataType:'UInt8',streamPosition:4,declaredLength:1}]},saveTo:{sourceId:source.id,relativePath:'array.json'},activate:true});
     assert.equal(arrayCreated.status,'OK',JSON.stringify(arrayCreated));
-    await controller.openNow(arrayCreated.resourceId);await controller.preference(true);
-    controller.operate({kind:'replace',index:0,definition:{...controller.getSnapshot().definitions[0],elementCount:3}});
-    assert.equal(controller.getSnapshot().definitions[0].declaredLength,6,'数组元素数量变化应更新总占用长度');
-    assert.equal(controller.getSnapshot().definitions[1].streamPosition,6,'后续字段应按数组总占用宽度顺延');
+    await controller.openNow(arrayCreated.resourceId);await controller.openEditor();await controller.preference(true);
+    controller.operate({kind:'replace',index:0,definition:{...controller.editorState().definitions[0],elementCount:3}});
+    assert.equal(controller.editorState().definitions[0].declaredLength,6,'数组元素数量变化应更新总占用长度');
+    assert.equal(controller.editorState().definitions[1].streamPosition,6,'后续字段应按数组总占用宽度顺延');
     await controller.save();assert.equal(controller.getSnapshot().error,'');
-    await controller.openNow(arrayCreated.resourceId);const arrayDecoded=await call('tm.decode',{resourceId:arrayCreated.resourceId,hex:'00010002000307'});
+    controller.closeEditor(); await controller.openNow(arrayCreated.resourceId);const arrayDecoded=await call('tm.decode',{resourceId:arrayCreated.resourceId,hex:'00010002000307'});
     assert.equal(arrayDecoded.status,'OK',JSON.stringify(arrayDecoded));assert.deepEqual(arrayDecoded.items[0].rawValue,['1','2','3']);assert.equal(arrayDecoded.items[1].rawValue,'7');
+    await controller.openEditor();
     controller.operate({kind:'insert',index:1,definition:{...array,id:'INSERTED_ARRAY',streamPosition:6}});
-    assert.equal(controller.getSnapshot().definitions[2].streamPosition,10,'插入两元素数组应顺移完整4字节，而不是bitWidth对应2字节');
+    assert.equal(controller.editorState().definitions[2].streamPosition,10,'插入两元素数组应顺移完整4字节，而不是bitWidth对应2字节');
     await controller.save();assert.equal(controller.getSnapshot().error,'');
     await controller.openNow(arrayCreated.resourceId);const insertedArrayDecoded=await call('tm.decode',{resourceId:arrayCreated.resourceId,hex:'0001000200030004000507'});
     assert.equal(insertedArrayDecoded.status,'OK',JSON.stringify(insertedArrayDecoded));assert.deepEqual(insertedArrayDecoded.items[1].rawValue,['4','5']);assert.equal(insertedArrayDecoded.items[2].rawValue,'7');

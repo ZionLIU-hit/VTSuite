@@ -149,7 +149,7 @@ test('two live channels share semantic framing, capture inner frame and record c
       await f.call('source.configure', { expectedRevision: configurations.revision, configuration: { id, channel, bindAddress: '127.0.0.1', port: listen, enabled: true } });
       const started = await f.run('source_control', { operation: 'start', configurationId: id, protocolResourceId: set.resourceId }); assert.equal(started.status, 'OK', JSON.stringify(started));
     }
-    const recording = await f.call('recording.start', { saveTo: { sourceId: f.source.id, relativePath: 'recording.sqlite' } });
+    const recording = await f.call('recording.status');
     assert.equal(recording.recording.active, true);
     await f.call('source.captureNext', { configurationId: 'main', saveTo: { sourceId: f.source.id, relativePath: 'inner.bin' } });
     const first = frame(182, 31), rawMain = prefix16([first, frame(204, 32)]), rawDynamic = marker32(frame(163, 71, true));
@@ -170,7 +170,7 @@ test('two live channels share semantic framing, capture inner frame and record c
     const raw = await f.call('source.raw'); assert.equal(raw.hex, rawDynamic.toString('hex').toUpperCase());
     const status = await until(() => f.run('source_status'), result => Number(result.recording.typed.stored_rows) >= 3);
     assert.equal(status.receivedDatagrams, 3); assert.equal(status.decodedPackets, 3);
-    await f.call('recording.stop'); await f.call('source.stop');
+    await f.call('source.stop');
     const python = path.join(path.dirname(runtimeFile), 'python', 'python.exe');
     const { stdout } = await execute(python, ['-c', 'import sqlite3,json,sys;from pathlib import Path;c=sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True);print(json.dumps({"packets":[r[0].hex() for r in c.execute("SELECT raw FROM packet ORDER BY seq")],"samples":c.execute("SELECT sum(sample_count) FROM observation_block").fetchone()[0]}))', recording.recording.path], { windowsHide: true });
     const stored = JSON.parse(stdout); assert.deepEqual(stored.packets, [brokenMain.toString('hex'), rawMain.toString('hex'), rawDynamic.toString('hex')]); assert.equal(stored.samples, 3);

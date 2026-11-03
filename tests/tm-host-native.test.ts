@@ -216,8 +216,8 @@ test('Busy runtime status Tool result is lossless JSON during actual XML import'
     const port = reserved.address().port; await new Promise<void>(resolve => reserved.close(resolve));
     const settings = await f.call('source.list');
     await f.call('source.configure', { expectedRevision: settings.revision, configuration: { id: 'busy-live', channel: 'telemetry', bindAddress: '127.0.0.1', port } });
-    await f.call('source.start', { configurationId: 'busy-live', protocolResourceId: live.resourceId });
     await f.call('recording.start', { saveTo: { sourceId: f.source.id, relativePath: 'busy-recording.sqlite' } });
+    await f.call('source.start', { configurationId: 'busy-live', protocolResourceId: live.resourceId });
     const send = (value: number) => new Promise<void>((resolve, reject) => sender.send(Buffer.from([value]), port, '127.0.0.1', error => error ? reject(error) : resolve()));
     await send(42); await new Promise(resolve => setTimeout(resolve, 100));
     const before = await f.call('source.status'); assert.equal(before.running, true); assert.ok(before.receivedDatagrams >= 1);

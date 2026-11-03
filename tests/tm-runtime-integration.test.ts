@@ -61,12 +61,53 @@ test('TM receives actual loopback UDP and updates latest values without any UI r
     const configured = await f.call('source.configure', { expectedRevision: settings.revision, configuration: { id: 'loopback', channel: 'telemetry', bindAddress: '127.0.0.1', port } });
     assert.equal(configured.status, 'OK');
     const start = await f.call('source.start', { configurationId: 'loopback', protocolResourceId: created.resourceId }); assert.equal(start.running, true);
+    assert.equal(start.recording.active, true);
+    const saved = await f.call('protocol.patch', { resourceId: created.resourceId, version: created.version, changes: [{ index: 1, definition: definition('B', 1) }] });
+    assert.equal(saved.pendingApply, true);
+    assert.equal(saved.activeVersion, created.version);
+    assert.notEqual(saved.savedVersion, created.version);
+    assert.equal((await f.call('protocol.snapshot', { resourceId: created.resourceId })).total, 1);
+    assert.equal((await f.call('protocol.snapshot', { resourceId: created.resourceId, saved: true })).total, 2);
+    const proposed = await f.run('protocol_edit_propose', {
+      protocolResourceId: created.resourceId, expectedVersion: saved.savedVersion,
+      changes: [{ index: 1, definition: { ...definition('B', 1), conversion: { scale: 2 } } }],
+    });
+    assert.equal(proposed.status, 'PROPOSED', JSON.stringify(proposed));
+    const applied = await f.run('protocol_edit_apply', { draftId: proposed.draftId, expectedVersion: saved.savedVersion });
+    assert.equal(applied.status, 'OK', JSON.stringify(applied));
+    assert.equal(applied.pendingApply, true);
+    assert.equal(applied.activeVersion, created.version);
     const sender = createSocket('udp4'); await new Promise<void>((resolve, reject) => sender.send(Buffer.from([77]), port, '127.0.0.1', e => { sender.close(); e ? reject(e) : resolve(); }));
     // One bounded wait gives the independently scheduled UDP worker time to run.
     await new Promise(r => setTimeout(r, 150));
-    const status = await f.call('source.status'); assert.equal(status.receivedDatagrams, 1); assert.equal(status.decodedPackets, 1);
+    const status = await f.call('source.status'); assert.equal(status.receivedDatagrams, 1); assert.equal(status.decodedPackets, 1); assert.equal(status.recording.path, start.recording.path);
     const value = (await f.call('telemetry.values', { resourceId: created.resourceId })).items[0];
     assert.equal(value.rawValue, '77'); assert.equal(value.quality, 'VALID'); assert.ok(BigInt(value.receiveTimeNs) > 0n);
+    const stopped = await f.call('source.stop', { configurationId: 'loopback' });
+    assert.equal(stopped.recording.active, false);
+    assert.equal(stopped.pendingApply, true);
+    const recordedV1 = JSON.parse(await readFile(start.recording.path.replace(/\.sqlite$/, '.protocol.json'), 'utf8'));
+    assert.deepEqual(recordedV1.telemetry.map((item: any) => item.id), ['A']);
+    await f.call('preferences.update', { preferences: { saveLocations: { record: { sourceId: f.source.id, relativeDirectory: 'missing-directory' } } } });
+    await assert.rejects(f.call('source.start', { configurationId: 'loopback' }));
+    const afterFailure = await f.call('source.status');
+    assert.equal(afterFailure.running, false);
+    assert.equal(afterFailure.activeVersion, created.version);
+    assert.equal(afterFailure.pendingApply, true);
+    await f.call('preferences.update', { preferences: { saveLocations: { record: { sourceId: f.source.id, relativeDirectory: '' } } } });
+    const restarted = await f.call('source.start', { configurationId: 'loopback', protocolResourceId: created.resourceId });
+    assert.equal(restarted.activeVersion, applied.savedVersion);
+    assert.equal(restarted.pendingApply, false);
+    assert.equal(restarted.recording.active, true);
+    assert.notEqual(restarted.recording.path, start.recording.path);
+    const recordedV2 = JSON.parse(await readFile(restarted.recording.path.replace(/\.sqlite$/, '.protocol.json'), 'utf8'));
+    assert.deepEqual(recordedV2.telemetry.map((item: any) => item.id), ['A', 'B']);
+    const next = createSocket('udp4'); await new Promise<void>((resolve, reject) => next.send(Buffer.from([80, 91]), port, '127.0.0.1', error => { next.close(); error ? reject(error) : resolve(); }));
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const nextValues = await f.call('telemetry.values', { resourceId: created.resourceId });
+    const newField = nextValues.items.find((item: any) => item.telemetryId === 'B');
+    assert.equal(newField.rawValue, '91');
+    assert.equal(Number(newField.engineeringValue), 182);
     await f.call('source.stop', { configurationId: 'loopback' });
   } finally { try { socket.close(); } catch {} await f.dispose(); }
 });
