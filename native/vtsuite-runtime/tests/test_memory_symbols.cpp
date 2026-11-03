@@ -16,6 +16,40 @@ using namespace vtc;
 class MemorySymbolsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void memoryWriteRejectsPartialWordsAndInvalidScalars() {
+        QString error;
+        const auto encode = [&error](const QString &type, const QString &value, const QString &order = "big") {
+            return MemorySymbolService::encodeAddressScalar(type, value, order, &error);
+        };
+        QCOMPARE(encode("int16", "-1").toHex(), QByteArray("ffff"));
+        QCOMPARE(encode("int32", "-0x1").toHex(), QByteArray("ffffffff"));
+        QCOMPARE(encode("uint32", "0x12345678", "big").toHex(), QByteArray("12345678"));
+        QCOMPARE(encode("uint32", "0x12345678", "little").toHex(), QByteArray("78563412"));
+        QCOMPARE(encode("uint64", "18446744073709551615").toHex(), QByteArray("ffffffffffffffff"));
+        QVERIFY(encode("uint32", "4294967296").isEmpty());
+        QVERIFY(encode("float32", "3.5e38").isEmpty());
+        QVERIFY(encode("float32", "nan").isEmpty());
+        QVERIFY(encode("float64", "inf").isEmpty());
+
+        CommandCatalog catalog;
+        MemorySymbolService::ensureMemoryCommands(&catalog);
+        const auto generate = [&](int size, quint64 address) {
+            MemorySymbolService service;
+            MemoryOperation operation;
+            operation.operationType = MemoryOperationType::Write;
+            operation.resolvedAddress = address;
+            operation.encodedData = QByteArray(size, '\x01');
+            operation.status = QStringLiteral("正常");
+            service.adoptAddressOperations({operation}, QStringLiteral("big"));
+            return service.generateCommandsForType(catalog, MemoryOperationType::Write, &error);
+        };
+        for (const int size : {1, 2, 3, 5, 6, 7}) QVERIFY(generate(size, 0x1000).isEmpty());
+        QVERIFY(generate(4, 0x1001).isEmpty());
+        QVERIFY(generate(8, 0xfffffffc).isEmpty());
+        QVERIFY2(!generate(4, 0x1000).isEmpty(), qPrintable(error));
+        QVERIFY2(!generate(8, 0x1000).isEmpty(), qPrintable(error));
+    }
+
     void legacyMemoryWriteTemplateIsCompacted() {
         CommandCatalog catalog;
         CommandDefinition write;
@@ -1032,6 +1066,26 @@ private slots:
             catalog, {}, nullptr, nullptr, nullptr, &error);
         QVERIFY(outOfRange.isEmpty());
         QVERIFY2(error.contains(QStringLiteral("协议字段范围")), qPrintable(error));
+    }
+
+    void importSparcDocumentOut() {
+        const QString path = qEnvironmentVariable("VTC_SPARC_FIRMWARE");
+        if (!QFileInfo::exists(path)) QSKIP("SPARC a.out fixture is not available");
+        QTemporaryDir cache;
+        QVERIFY(cache.isValid());
+        MemorySymbolService service;
+        QString error;
+        QVERIFY2(service.importFirmware(path, cache.path(), false, &error), qPrintable(error));
+        QCOMPARE(service.firmware().architecture, QStringLiteral("SPARC"));
+        QCOMPARE(service.firmware().endianness, QStringLiteral("big"));
+        const auto symbols = service.symbols();
+        QVERIFY(std::any_of(symbols.cbegin(), symbols.cend(), [](const auto &symbol) {
+            return symbol.fixedAddress && symbol.writable && symbol.size >= 4;
+        }));
+        QVERIFY(std::none_of(symbols.cbegin(), symbols.cend(), [](const auto &symbol) {
+            return !symbol.fixedAddress && symbol.writable;
+        }));
+        qInfo() << "SPARC fixture symbols:" << symbols.size();
     }
 
     void importDocumentOut() {

@@ -280,6 +280,18 @@ test('real ELF symbol parsing and address/symbol memory generation return ordere
     ];
     await writeFile(f.protocolPath, JSON.stringify({ commands }));
     const q = { protocolResourceId: f.protocolResourceId };
+    const writeAt = (dataType: string, value: string, address = '0x20000000') => ({
+      ...q, commandId: 'MEM-WRITE', addresses: [{ address, dataType, value }],
+    });
+    for (const type of ['uint8', 'int16']) {
+      await assert.rejects(f.call('tc.memory.write.generate', writeAt(type, '1')), hasCode('MEMORY_GENERATE_FAILED'));
+    }
+    await assert.rejects(f.call('tc.memory.write.generate', writeAt('uint32', '1', '0x20000001')), hasCode('MEMORY_GENERATE_FAILED'));
+    for (const [type, value] of [['uint32', '4294967296'], ['float32', '3.5e38'], ['float64', 'inf'], ['float32', 'nan']]) {
+      await assert.rejects(f.call('tc.memory.write.generate', writeAt(type, value)), hasCode('INVALID_VALUE'));
+    }
+    const negative = await f.call('tc.memory.write.preview', writeAt('int32', '-0x1'));
+    assert.match(String((negative.previews as any[])[0].hex), /FF FF FF FF/i);
     const written = await f.call('tc.memory.write.preview', { ...q, commandId: 'MEM-WRITE', addresses: [{ address: '0x20000000', dataType: 'uint32', value: 17 }] }); assert.equal(written.total, 1); assert.equal((written.previews as any[])[0].checksumValid, true);
     const dumped = await f.call('tc.memory.dump.preview', { ...q, commandId: 'MEM-DUMP', addresses: [{ address: '0x20000000', length: 200000 }] }); assert.ok(Number(dumped.total) > 1); assert.deepEqual((dumped.previews as any[]).map(p => p.physicalIndex), [0, 1, 2, 3]); assert.equal(dumped.sent, false);
     const generated = await f.call('tc.memory.dump.generate', { ...q, commandId: 'MEM-DUMP', addresses: [{ address: '0x20000000', length: 200000 }] }); assert.equal((generated.artifacts as any[]).length, 4); assert.equal(generated.sent, false);

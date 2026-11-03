@@ -1,3 +1,4 @@
+#include "RpcPageBudget.h"
 #include "TcService.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
@@ -195,9 +196,21 @@ QJsonObject TcService::command(const QString& method, const QJsonObject& p, cons
   }
   if (method == "tc.command.preview") return previewJson(preview(m, scope, p), doc, p.value("byteOffset").toInt(), p.value("byteLength").toInt(4096));
   if (method == "tc.command.previewBatch") {
-    const auto items = p.value("items").toArray(); require(!items.isEmpty() && items.size() <= 100, "INVALID_ARGUMENT", "批量预览需要 1–100 项。"); QJsonArray results;
-    for (const auto& item : items) { auto request = p; request.remove("items"); const auto input = item.toObject(); require(!input.contains("protocolResourceId") || input.value("protocolResourceId") == p.value("protocolResourceId"), "INVALID_ARGUMENT", "一次批量预览必须使用同一协议。"); for (const auto& key : {"commandId", "parameters", "targetType"}) if (input.contains(key)) request[key] = input[key]; results.append(previewJson(preview(m, scope, request), doc)); }
-    return {{"status", "OK"}, {"previews", results}};
+    const auto items = p.value("items").toArray();
+    require(!items.isEmpty() && items.size() <= 100, "INVALID_ARGUMENT", "批量预览需要 1–100 项。");
+    const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(100),100);
+    QJsonObject result{{"status","OK"},{"previews",QJsonArray{}},{"total",items.size()},{"offset",offset},{"limit",limit}};
+    RpcPageBudget budget(result);QJsonArray previews;
+    for(int i=offset;i<items.size()&&previews.size()<limit;++i){
+      auto request=p;request.remove("items");
+      const auto input=items[i].toObject();
+      require(!input.contains("protocolResourceId")||input.value("protocolResourceId")==p.value("protocolResourceId"),"INVALID_ARGUMENT","一次批量预览必须使用同一协议。");
+      for(const auto& key:{"commandId","parameters","targetType"})if(input.contains(key))request[key]=input[key];
+      if(!budget.append(previews,previewJson(preview(m,scope,request),doc)))break;
+    }
+    result["previews"]=previews;
+    result["nextOffset"]=offset<items.size()-previews.size()?QJsonValue(offset+previews.size()):QJsonValue(QJsonValue::Null);
+    return result;
   }
   if (method == "tc.command.generate") {
     require(!p.contains("saveTo") || (p.value("saveTo").isObject() && !p.value("saveTo").toObject().isEmpty()), "INVALID_ARGUMENT", "保存位置无效，未生成文件。");

@@ -1,3 +1,4 @@
+#include "RpcPageBudget.h"
 #include "TcService.h"
 #include "RuntimeError.h"
 #include <QDir>
@@ -77,9 +78,10 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
       vtc::MemoryOperation operation; operation.operationType = type; operation.resolvedAddress = address; operation.symbolName = QString("0x%1").arg(address, 0, 16); operation.status = QStringLiteral("正常");
       if (type == vtc::MemoryOperationType::Write) {
         require(row.contains("value"), "VALUE_REQUIRED", "内存修改必须填写 value。");
-        vtc::FieldDefinition field; field.name = "地址写入值"; field.inputType = row.value("dataType").toString("uint32"); field.outputType = field.inputType; field.byteOrder = byteOrder;
-        require(vtc::CommandEncoder::encodeField(field, row.value("value"), &operation.encodedData, &error), "INVALID_VALUE", error); require(operation.encodedData.size() <= 8, "INVALID_VALUE", "按地址修改只接受 1/2/4/8 字节标量。");
-        operation.dataType = field.inputType; operation.symbolSize = operation.encodedData.size();
+        operation.dataType = row.value("dataType").toString("uint32");
+        operation.encodedData = vtc::MemorySymbolService::encodeAddressScalar(operation.dataType, scalarText(row.value("value")), byteOrder, &error);
+        require(!operation.encodedData.isEmpty(), "INVALID_VALUE", error);
+        operation.symbolSize = operation.encodedData.size();
       } else { operation.dumpLength = scalarText(row.value("length")).toULongLong(&valid, 0); require(valid && operation.dumpLength > 0, "INVALID_LENGTH", "下卸长度必须大于 0。"); operation.symbolSize = operation.dumpLength; }
       operations.append(operation);
     }
@@ -149,8 +151,17 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
     require(!p.contains("saveTo") || (p.value("saveTo").isObject() && !p.value("saveTo").toObject().isEmpty()), "INVALID_ARGUMENT", "保存位置无效，未生成文件。");
     return {{"status", "OK"}, {"artifacts", generate(m, generated, doc, scope, type == vtc::MemoryOperationType::Write ? "memory_write" : "memory_dump", p.value("targetType").toString(), p.value("saveTo").toObject())}, {"sent", false}, {"resolution", resolution}, {"operationSummaries", operationSummaries}};
   }
-  QJsonArray previews; const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(20); require(offset >= 0 && limit > 0 && limit <= 100, "INVALID_ARGUMENT", "内存预览分页无效。");
-  for (int i = offset; i < generated.size() && previews.size() < limit; ++i) { auto q = p; q["commandId"] = generated[i].commandId; q["parameters"] = generated[i].parameters; auto result = previewJson(preview(m, scope, q), doc); result["physicalIndex"] = i; result["parameters"] = generated[i].parameters; previews.append(result); }
-  return {{"status", "OK"}, {"previews", previews}, {"total", generated.size()}, {"nextOffset", offset + limit < generated.size() ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"resolution", resolution}, {"operationSummaries", operationSummaries}, {"sent", false}};
+  const int offset=p.value("offset").toInt(),limit=p.value("limit").toInt(20);
+  require(offset>=0&&limit>0&&limit<=100,"INVALID_ARGUMENT","内存预览分页无效。");
+  QJsonObject result{{"status","OK"},{"previews",QJsonArray{}},{"total",generated.size()},{"resolution",resolution},{"operationSummaries",operationSummaries},{"sent",false}};
+  RpcPageBudget budget(result);QJsonArray previews;
+  for(int i=offset;i<generated.size()&&previews.size()<limit;++i){
+    auto q=p;q["commandId"]=generated[i].commandId;q["parameters"]=generated[i].parameters;
+    auto item=previewJson(preview(m,scope,q),doc);item["physicalIndex"]=i;item["parameters"]=generated[i].parameters;
+    if(!budget.append(previews,item))break;
+  }
+  result["previews"]=previews;
+  result["nextOffset"]=offset<generated.size()-previews.size()?QJsonValue(offset+previews.size()):QJsonValue(QJsonValue::Null);
+  return result;
 }
 }

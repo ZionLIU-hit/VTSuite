@@ -70,7 +70,7 @@ constexpr quint8 OpPlusUconst = DW_OP_plus_uconst;
 // Increment this whenever the DWARF/ELF extraction rules change.  The parser
 // version is part of the cache filename so an old, incomplete symbol database
 // can never silently mask a parser fix for the same firmware image.
-constexpr auto ParserVersion = "dwarf-symbols-v4-elf32-endian-2.3.3";
+constexpr auto ParserVersion = "dwarf-symbols-v5-elf32-endian-2.3.3";
 
 quint16 u16(const QByteArray &bytes, qsizetype offset, bool bigEndian = false) {
     if (offset < 0 || offset + 2 > bytes.size()) return 0;
@@ -446,8 +446,17 @@ void expandArraySymbols(const TypeInfo &type, const SymbolDescriptor &parent,
     }
 }
 
-quint64 locationAddress(const DwarfAttr &attribute, quint8 addressSize, bool bigEndian) {
-    if (attribute.kind != DwarfAttr::Bytes || attribute.bytes.isEmpty()) return 0; if (quint8(attribute.bytes.at(0)) == OpAddr && attribute.bytes.size() >= 1 + addressSize) return addressSize == 8 ? u64(attribute.bytes, 1, bigEndian) : u32(attribute.bytes, 1, bigEndian); return 0;
+bool locationAddress(const DwarfAttr &attribute, quint8 addressSize,
+                     bool bigEndian, quint64 *address) {
+    if (!address || attribute.kind != DwarfAttr::Bytes || addressSize == 0
+        || attribute.bytes.size() != 1 + addressSize
+        || quint8(attribute.bytes.at(0)) != OpAddr)
+        return false;
+    if (addressSize == 8) *address = u64(attribute.bytes, 1, bigEndian);
+    else if (addressSize == 4) *address = u32(attribute.bytes, 1, bigEndian);
+    else if (addressSize == 2) *address = u16(attribute.bytes, 1, bigEndian);
+    else return false;
+    return true;
 }
 
 quint64 memberOffset(const DwarfAttr &attribute) {
@@ -461,19 +470,85 @@ QString normalizedType(const SymbolDescriptor &symbol) {
 }
 
 QByteArray encodeScalar(const SymbolDescriptor &symbol, const QString &value, const QString &endianness, QString *error) {
+    if (error) error->clear();
     const QString type = normalizedType(symbol); const int size = int(symbol.size);
     if (!QList<int>{1, 2, 4, 8}.contains(size)) { if (error) *error = "当前仅支持 1/2/4/8 字节标量编码"; return {}; }
     bool ok = false; QByteArray bytes(size, '\0');
+    const bool bigEndian = endianness.compare("big", Qt::CaseInsensitive) == 0;
+    const auto storeBits = [&](quint64 bits) {
+        for (int index = 0; index < size; ++index) {
+            const int byteIndex = bigEndian ? size - 1 - index : index;
+            bytes[byteIndex] = char((bits >> (index * 8)) & 0xff);
+        }
+    };
     const bool floating = type.contains("float") || type.contains("double");
     if (floating) {
         const double number = value.toDouble(&ok); if (!ok) { if (error) *error = "浮点值无效"; return {}; }
-        if (size == 4) { const float f = float(number); memcpy(bytes.data(), &f, 4); } else if (size == 8) memcpy(bytes.data(), &number, 8); else { if (error) *error = "浮点长度不支持"; return {}; }
+        if (size == 4) {
+            if (!std::isfinite(number) || number > std::numeric_limits<float>::max()
+                || number < -std::numeric_limits<float>::max()) {
+                if (error) *error = "浮点值超出 float32 范围";
+                return {};
+            }
+            static_assert(std::numeric_limits<float>::is_iec559);
+            const float f = float(number);
+            storeBits(std::bit_cast<quint32>(f));
+        } else if (size == 8) {
+            if (!std::isfinite(number)) {
+                if (error) *error = "浮点值必须是有限数";
+                return {};
+            }
+            static_assert(std::numeric_limits<double>::is_iec559);
+            storeBits(std::bit_cast<quint64>(number));
+        } else { if (error) *error = "浮点长度不支持"; return {}; }
     } else {
-        quint64 number = value.trimmed().startsWith("0x", Qt::CaseInsensitive) ? value.trimmed().toULongLong(&ok, 16) : value.trimmed().toULongLong(&ok, 10);
-        if (!ok) { if (error) *error = "整数值无效"; return {}; }
-        for (int i = 0; i < size; ++i) bytes[i] = char((number >> (8 * i)) & 0xff);
+        const bool signedType = type.contains(QStringLiteral("signed"))
+            || type.contains(QStringLiteral("sint"))
+            || (type.contains(QStringLiteral("int"))
+                && !type.contains(QStringLiteral("uint"))
+                && !type.contains(QStringLiteral("unsigned")));
+        const QString trimmed = value.trimmed();
+        const bool negativeHex = trimmed.startsWith(QStringLiteral("-0x"), Qt::CaseInsensitive);
+        if (signedType) {
+            QString digits = trimmed;
+            int base = 10;
+            if (negativeHex) {
+                digits = QLatin1Char('-') + trimmed.mid(3);
+                base = 16;
+            } else if (trimmed.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive)) {
+                digits = trimmed.mid(2);
+                base = 16;
+            }
+            const qint64 number = digits.toLongLong(&ok, base);
+            if (!ok) { if (error) *error = "整数值无效"; return {}; }
+            const int bits = size * 8;
+            const qint64 minimum = bits == 64
+                ? std::numeric_limits<qint64>::min()
+                : -(qint64(1) << (bits - 1));
+            const qint64 maximum = bits == 64
+                ? std::numeric_limits<qint64>::max()
+                : (qint64(1) << (bits - 1)) - 1;
+            if (number < minimum || number > maximum) {
+                if (error) *error = QStringLiteral("有符号整数超出 int%1 范围").arg(bits);
+                return {};
+            }
+            storeBits(quint64(number));
+        } else {
+            QString digits = trimmed;
+            int base = 10;
+            if (digits.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive)) {
+                digits = digits.mid(2);
+                base = 16;
+            }
+            const quint64 number = digits.toULongLong(&ok, base);
+            if (!ok) { if (error) *error = "整数值无效"; return {}; }
+            if (size < 8 && number >= (quint64(1) << (size * 8))) {
+                if (error) *error = QStringLiteral("无符号整数超出 uint%1 范围").arg(size * 8);
+                return {};
+            }
+            storeBits(number);
+        }
     }
-    if (endianness.compare("big", Qt::CaseInsensitive) == 0) std::reverse(bytes.begin(), bytes.end());
     return bytes;
 }
 
@@ -691,15 +766,16 @@ bool parseSymbols(const ElfImage &elf, const DwarfImage &dwarf, QList<SymbolDesc
         const QList<ElfSymbol> matches = symtab.value(name);
         const quint8 addressSize = node.unitIndex >= 0 && node.unitIndex < dwarf.units.size()
             ? dwarf.units.at(node.unitIndex).addressSize : elf.addressSize;
-        quint64 address = locationAddress(node.attributes.value(ALocation), addressSize, elf.bigEndian);
+        quint64 address = 0;
+        bool fixedAddress = locationAddress(node.attributes.value(ALocation), addressSize, elf.bigEndian, &address);
         quint32 size = 0;
         quint16 section = 0;
-        if (address == 0 && !matches.isEmpty()) {
+        if (!fixedAddress && !matches.isEmpty()) {
             address = matches.first().address;
             size = matches.first().size;
             section = matches.first().section;
+            fixedAddress = true;
         }
-        if (address == 0) continue;
         if (!size) size = quint32(type.size);
         const QString qualified = name;
         if (seen.contains(qualified)) continue;
@@ -712,14 +788,14 @@ bool parseSymbols(const ElfImage &elf, const DwarfImage &dwarf, QList<SymbolDesc
         symbol.type = type.kind;
         symbol.typeName = typeDisplay(type);
         symbol.scope = dwarf.attrNumber(node, AExternal, 0) ? "global" : "static";
-        symbol.fixedAddress = true;
-        symbol.writable = elf.isWritableAddress(address, section);
+        symbol.fixedAddress = fixedAddress;
+        symbol.writable = fixedAddress && elf.isWritableAddress(address, section);
         symbol.sourceFile = QString();
-        symbol.status = symbol.writable ? "可修改" : "只读/不可修改";
+        symbol.status = !fixedAddress ? QStringLiteral("地址不可用") : symbol.writable ? "可修改" : "只读/不可修改";
         applyArrayMetadata(&symbol, type);
         symbols->append(symbol);
         seen.insert(qualified);
-        addChildren(typeNode, symbol, type, {});
+        if (fixedAddress) addChildren(typeNode, symbol, type, {});
     }
     if (symbols->isEmpty()) { if (error) *error = "DWARF 中未找到具有固定地址的全局/static 变量"; return false; } return true;
 }
@@ -1148,6 +1224,26 @@ void MemorySymbolService::adoptFirmware(const FirmwareIdentity &firmware,
     rebind(&error);
 }
 
+QByteArray MemorySymbolService::encodeAddressScalar(const QString &type, const QString &value,
+                                                    const QString &byteOrder, QString *error) {
+    static const QRegularExpression integer(QStringLiteral("^(?:u?int)(8|16|32|64)$"));
+    const auto normalized = type.trimmed().toLower();
+    const auto match = integer.match(normalized);
+    SymbolDescriptor symbol;
+    symbol.typeName = normalized;
+    if (match.hasMatch()) symbol.size = match.captured(1).toInt() / 8;
+    else if (normalized == "float" || normalized == "float32" || normalized == "single") {
+        symbol.typeName = "float";
+        symbol.size = 4;
+    } else if (normalized == "double" || normalized == "float64") {
+        symbol.typeName = "double";
+        symbol.size = 8;
+    } else {
+        if (error) *error = QStringLiteral("按地址修改只接受明确的整数或浮点标量类型。");
+        return {};
+    }
+    return encodeScalar(symbol, value, byteOrder, error);
+}
 void MemorySymbolService::adoptAddressOperations(QList<MemoryOperation> operations, QString byteOrder) {
     explicitAddressMode_ = true;
     firmware_ = {};
@@ -1176,6 +1272,7 @@ bool MemorySymbolService::addWriteOperation(qint64 symbolId, QString *error) {
     if (!it->fixedAddress) { if (error) *error = "变量没有固定地址"; return false; }
     if (!it->writable) { if (error) *error = "变量只读，不能加入内存修改"; return false; }
     if (!it->size) { if (error) *error = "变量没有有效长度"; return false; }
+    if (it->size < 4) { if (error) *error = QStringLiteral("不支持安全的短变量写入。"); return false; }
     for (const auto &op : operations_) if (op.operationType == MemoryOperationType::Write && op.firmwareSha256 == firmware_.sha256 && op.symbolId == it->id) { if (error) *error = "该变量已加入内存修改"; return false; }
     MemoryOperation op; op.operationType = MemoryOperationType::Write; op.firmwareSha256 = firmware_.sha256; op.symbolId = it->id; op.symbolName = it->qualifiedName; op.resolvedAddress = it->address; op.dataType = it->typeName; op.symbolSize = it->size; op.status = "待填写"; operations_.append(op); emit operationsChanged(); return true;
 }
@@ -1193,6 +1290,17 @@ bool MemorySymbolService::updateWriteValue(int row, const QString &value, QStrin
     if (row < 0 || row >= operations_.size() || operations_[row].operationType != MemoryOperationType::Write) { if (error) *error = "内存修改项不存在"; return false; }
     const auto symbol = std::find_if(symbols_.cbegin(), symbols_.cend(), [&](const SymbolDescriptor &s) { return s.id == operations_[row].symbolId; });
     if (symbol == symbols_.cend()) { if (error) *error = "当前固件中找不到变量"; operations_[row].status = "错误"; return false; }
+    if (symbol->size == 1 || symbol->size == 2) {
+        const QString message = QStringLiteral("当前固件变量长度为 %1 字节。尚未确认内存修改指令是否支持安全的子字写入，已阻止发送，避免覆盖相邻内存。")
+            .arg(symbol->size);
+        if (error) *error = message;
+        operations_[row].status = QStringLiteral("已阻止不安全的短变量写入");
+        operations_[row].error = message;
+        operations_[row].writeValue.clear();
+        operations_[row].encodedData.clear();
+        emit operationsChanged();
+        return false;
+    }
     const auto bytes = encodeScalar(*symbol, value, firmware_.endianness, error);
     if (bytes.isEmpty()) { operations_[row].status = "错误"; operations_[row].error = error ? *error : QString(); emit operationsChanged(); return false; }
     operations_[row].writeValue = value; operations_[row].encodedData = bytes; operations_[row].status = "正常"; operations_[row].error.clear(); emit operationsChanged(); return true;
@@ -1245,9 +1353,16 @@ bool MemorySymbolService::validateFor(MemoryOperationType type, QString *error) 
             if (error) *error = QString("变量 %1 尚未准备完成").arg(op.symbolName);
             return false;
         }
-        if (type == MemoryOperationType::Write && op.encodedData.isEmpty()) {
-            if (error) *error = QString("变量 %1 尚未填写修改值").arg(op.symbolName);
-            return false;
+        if (type == MemoryOperationType::Write) {
+            if (op.encodedData.isEmpty() || op.encodedData.size() % 4 != 0) {
+                if (error) *error = QStringLiteral("变量 %1 的编码长度必须是 4 字节整数倍，禁止扩大写入范围").arg(op.symbolName);
+                return false;
+            }
+            if (op.resolvedAddress % 4 != 0 || op.resolvedAddress > std::numeric_limits<quint32>::max()
+                || quint64(op.encodedData.size() - 1) > std::numeric_limits<quint32>::max() - op.resolvedAddress) {
+                if (error) *error = QStringLiteral("变量 %1 的地址未按 4 字节对齐，或写入范围超出 32 位地址空间").arg(op.symbolName);
+                return false;
+            }
         }
         if (type == MemoryOperationType::Dump && op.dumpLength == 0) {
             if (error) *error = QString("变量 %1 没有有效下卸长度").arg(op.symbolName);
@@ -1349,15 +1464,7 @@ QList<GeneratedMemoryCommand> MemorySymbolService::generateCommandsForType(const
             if (op.operationType != MemoryOperationType::Write) continue;
             QList<Cell> variableCells;
             for (int offset = 0; offset < op.encodedData.size(); offset += 4) {
-                QByteArray chunk = op.encodedData.mid(offset, 4);
-                if (chunk.size() < 4) {
-                    QByteArray padded(4, '\0');
-                    if (firmware_.endianness.compare("little", Qt::CaseInsensitive) == 0)
-                        std::copy(chunk.cbegin(), chunk.cend(), padded.begin());
-                    else
-                        std::copy(chunk.cbegin(), chunk.cend(), padded.end() - chunk.size());
-                    chunk = padded;
-                }
+                const auto chunk = op.encodedData.mid(offset, 4);
                 const auto *raw = reinterpret_cast<const uchar *>(chunk.constData());
                 const quint32 value = firmware_.endianness.compare("little", Qt::CaseInsensitive) == 0
                     ? qFromLittleEndian<quint32>(raw) : qFromBigEndian<quint32>(raw);

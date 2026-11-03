@@ -316,7 +316,7 @@ test('Word import tables and field remapping use the same retained Native draft 
     assert.equal(disk.telemetry.length, 1); assert.equal(disk.telemetry[0].id, 'A'); assert.equal(disk.telemetry[0].name, '来源遥测');
   } finally { await f.dispose(); }
 });
-test('UI import confirmation cannot overwrite an active recording protocol through the create path', async () => {
+test('UI import confirmation saves a pending version without replacing the recording snapshot', async () => {
   const f = await fixture();
   try {
     const created = await f.call('protocol.create', { protocol, activate: true, saveTo: { sourceId: f.source.id, relativePath: 'active-import-target.json' } });
@@ -324,12 +324,15 @@ test('UI import confirmation cannot overwrite an active recording protocol throu
     const candidate = { ...protocol, telemetry: [{ ...protocol.telemetry[0], name: '确认后的新定义' }] };
     const before = await readFile(path.join(f.root, 'active-import-target.json'), 'utf8');
     await f.call('recording.start', { saveTo: { sourceId: f.source.id, relativePath: 'active-import-recording.sqlite' } });
-    await assert.rejects(f.call('protocol.importConfirm', { draftId: imported.draftId, protocol: candidate, overwrite: true, saveTo: { sourceId: f.source.id, relativePath: 'active-import-target.json' } }), { code: 'RECORDING_RUNNING' });
-    assert.equal(await readFile(path.join(f.root, 'active-import-target.json'), 'utf8'), before);
-    assert.equal((await f.call('telemetry.values', { resourceId: created.resourceId })).items[0].name, '来源遥测');
-    await f.call('recording.stop');
     const saved = await f.call('protocol.importConfirm', { draftId: imported.draftId, protocol: candidate, overwrite: true, saveTo: { sourceId: f.source.id, relativePath: 'active-import-target.json' } });
     assert.equal(saved.status, 'OK');
-    assert.equal((await f.call('telemetry.values', { resourceId: saved.resourceId })).items[0].name, '确认后的新定义', '停止后覆盖必须同步重新激活Store');
+    assert.equal(saved.pendingApply, true);
+    assert.equal(saved.activeVersion, created.version);
+    assert.notEqual(await readFile(path.join(f.root, 'active-import-target.json'), 'utf8'), before);
+    assert.equal((await f.call('protocol.snapshot', { resourceId: created.resourceId })).definitions[0].name, '来源遥测');
+    await f.call('recording.stop');
+    const reopened = await f.call('protocol.open', { resourceId: saved.resourceId });
+    assert.equal(reopened.version, saved.savedVersion);
+    assert.equal(reopened.definitions[0].name, '确认后的新定义');
   } finally { await f.dispose(); }
 });

@@ -1,3 +1,4 @@
+#include "RpcPageBudget.h"
 #include "TcService.h"
 #include "RuntimeError.h"
 #include "core/BinSettingsStore.h"
@@ -128,7 +129,16 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
 QJsonObject TcService::artifact(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   if (method == "tc.artifact.create") { auto q = p; return command("tc.command.generate", q, scope, m); }
   vtc::ArtifactService service(&m.catalog, m.catalogPath);
-  if (method == "tc.artifact.list") return {{"status", "OK"}, {"artifacts", service.list(p.value("filter").toObject())}};
+  if(method=="tc.artifact.list"){
+    const auto all=service.list(p.value("filter").toObject());
+    const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(1000),1000);
+    QJsonObject result{{"status","OK"},{"artifacts",QJsonArray{}},{"total",all.size()},{"offset",offset},{"limit",limit}};
+    RpcPageBudget budget(result);QJsonArray artifacts;
+    for(int i=offset;i<all.size()&&artifacts.size()<limit;++i)if(!budget.append(artifacts,all[i].toObject()))break;
+    result["artifacts"]=artifacts;
+    result["nextOffset"]=offset<all.size()-artifacts.size()?QJsonValue(offset+artifacts.size()):QJsonValue(QJsonValue::Null);
+    return result;
+  }
   const auto id = p.value("artifactId").toString(); const auto* c = m.catalog.findBinaryByResourceId(id); require(c != nullptr, "ARTIFACT_NOT_FOUND", "当前型号中不存在此工程产物。");
   if (method == "tc.artifact.describe") return {{"status", "OK"}, {"artifact", vtc::CommandCatalog::toJson(*c)}};
   QJsonObject metadata; QByteArray bytes; QString error;

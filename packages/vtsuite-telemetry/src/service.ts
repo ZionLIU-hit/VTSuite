@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile, stat, rm } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile, stat, rm, realpath } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { ResourceResolver } from '../../vtsuite-library/src/search/resources.js';
@@ -222,19 +222,31 @@ export class TelemetryService {
     }
     const normalized = { ...args, ...(args.protocolResourceId && !args.resourceId ? { resourceId: args.protocolResourceId } : {}), ...(args.expectedVersion && !args.version ? { version: args.expectedVersion } : {}), ...(method.startsWith('tm.protocolSet.') && args.sourceId && !args.protocolSourceId ? { protocolSourceId: args.sourceId } : {}) };
     let input = this.checkedArguments(scope, normalized), payloadFile: string | undefined;
-    // Large editor operations keep the same Native validation and commit path.
-    // Only this model-owned temporary payload crosses the IPC frame boundary.
-    if (['tm.protocol.patch', 'tm.protocol.validate', 'tm.protocol.update', 'tm.protocol.create', 'tm.protocol.importValidate', 'tm.protocol.importConfirm'].includes(method) && Buffer.byteLength(JSON.stringify(input)) > 600000) {
-      requireValue(scope.rootPath, 'ROOT_REQUIRED', '大型协议编辑需要当前型号主目录。');
-      const payloadDraftId = randomUUID(), directory = path.join(scope.rootPath!, '.vtsuite', 'tm-drafts'); await mkdir(directory, { recursive: true });
-      payloadFile = path.join(directory, payloadDraftId + '.payload.json');
-      const payload: Json = {}; for (const key of ['changes', 'protocol', 'metadata', 'protocolSourceId']) if (key in input) { payload[key] = input[key]; delete input[key]; }
-      await writeFile(payloadFile, JSON.stringify(payload)); input = { ...input, payloadDraftId };
-    }
+    delete input.payloadDraftId;
+    const stagedMethods = ['tm.protocol.patch', 'tm.protocol.validate', 'tm.protocol.update', 'tm.protocol.create',
+      'tm.protocol.importValidate', 'tm.protocol.importConfirm', 'tm.protocolSet.create', 'tm.protocolSet.add',
+      'tm.protocolSet.replace', 'tm.protocolSet.pageSave'];
     let result: Json;
     const timeoutMs = ['tm.protocol.import', 'tm.protocol.importValidate', 'tm.protocol.importConfirm', 'tm.protocol.importRemap'].includes(method) ? 120000 : 30000;
-    try { result = await this.runtime.call(method, input, signal, timeoutMs) as Json; }
-    finally { if (payloadFile) await rm(payloadFile, { force: true }); }
+    try {
+      if (stagedMethods.includes(method) && Buffer.byteLength(JSON.stringify(input)) > 600000) {
+        requireValue(scope.rootPath, 'ROOT_REQUIRED', '大型协议编辑需要当前型号主目录。');
+        const root = await realpath(scope.rootPath!);
+        const directory = path.join(root, '.vtsuite', 'tm-drafts');
+        await mkdir(directory, { recursive: true });
+        const actualDirectory = await realpath(directory);
+        requireValue(path.relative(directory, actualDirectory) === '', 'OUTSIDE_REGISTERED_SCOPE', '协议草稿目录不能重定向。');
+        const payloadDraftId = randomUUID();
+        payloadFile = path.join(directory, payloadDraftId + '.payload.json');
+        const payload: Json = {};
+        for (const key of ['changes', 'protocol', 'metadata', 'protocolSourceId', 'source', 'page']) {
+          if (key in input) { payload[key] = input[key]; delete input[key]; }
+        }
+        await writeFile(payloadFile, JSON.stringify(payload), { flag: 'wx' });
+        input = { ...input, payloadDraftId };
+      }
+      result = await this.runtime.call(method, input, signal, timeoutMs) as Json;
+    } finally { if (payloadFile) await rm(payloadFile, { force: true }); }
     if (operation) result.operation = operation;
     if (method === 'tm.protocol.open' && result.status === 'OK' && scope.rootPath) {
       const views = result.protocol?.displayViews ?? result.metadata?.displayViews;

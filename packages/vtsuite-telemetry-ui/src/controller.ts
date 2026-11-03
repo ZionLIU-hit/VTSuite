@@ -95,7 +95,8 @@ export class TelemetryController {
       if (state.protocol && !(state.dirty && state.externalChange)) {
         const refs = [...new Map([...[...this.visibleReferences.values()].flat(), ...state.plotReferences].map(r => [refKey(r), r])).values()];
         if (refs.length) {
-          const result: TmResult = { status: 'OK', items: [] }; for(let offset=0;offset<refs.length;offset+=1000){const page=await this.request('tm.telemetry.values',{resourceId:state.protocol.resourceId,references:refs.slice(offset,offset+1000)},modelId);result.items.push(...(page.items??[]));}
+          const result: TmResult = { status: 'OK', items: [] }; for(let offset=0;offset<refs.length;offset+=1000){const references=refs.slice(offset,offset+1000);let cursor=0;
+            for(;;){const page=await this.request('tm.telemetry.values',{resourceId:state.protocol.resourceId,references,offset:cursor},modelId);result.items.push(...(page.items??[]));if(page.nextOffset==null)break;if(page.nextOffset<=cursor)throw new Error('遥测值分页未前进。');cursor=page.nextOffset;}}
           const next = { ...(this.states.get(modelId)?.values ?? {}) };for(const item of result.items??[])next[refKey(identity(item))]=item;
           const current = this.states.get(modelId)!,plotKeys=new Set(current.plotReferences.map(refKey));if(!this.plotSequences.has(modelId))this.plotSequences.set(modelId,new Map());const plotSamples=appendObservationPlotSamples(current.plotSamples,(result.items??[]).filter((item:Definition)=>plotKeys.has(refKey(identity(item)))),this.plotSequences.get(modelId)!);
           this.patch({ ...(!current.paused ? { values: next } : {}), ...(state.plotReferences.length ? { plotSamples } : {}) }, modelId);
@@ -245,7 +246,7 @@ export class TelemetryController {
       if (result.status !== 'OK' || result.valid === false) { this.patch({ modal: { kind: 'issues', result } }); return; }
       this.patch({ editor: undefined, modal: null });
       await this.refresh();
-      this.patch({ notice: '已保存规范化协议。可在协议集中选择加载。' }, state.modelId);
+      this.patch({ notice: result.pendingApply ? '协议已保存，待重新加载后生效。' : '已保存规范化协议。可在协议集中选择加载。' }, state.modelId);
       return;
     }
     if (!state.protocol) {

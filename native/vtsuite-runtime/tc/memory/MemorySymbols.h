@@ -110,6 +110,7 @@ public:
                        int cacheHits = 0, int parseCount = 0);
     // Explicit address mode has no firmware identity or symbols. It reuses
     // the same physical-command splitter after scalar bytes are validated.
+    static QByteArray encodeAddressScalar(const QString &type, const QString &value, const QString &byteOrder, QString *error);
     void adoptAddressOperations(QList<MemoryOperation> operations, QString byteOrder);
     bool hasFirmware() const { return firmware_.sha256.size() == 64; }
     const FirmwareIdentity &firmware() const { return firmware_; }

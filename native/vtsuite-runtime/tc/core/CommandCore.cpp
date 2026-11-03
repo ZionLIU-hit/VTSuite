@@ -3373,6 +3373,22 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
                         return result;
                     }
                     if (!appendField(field, fieldIndex, cell.value(key), QString("%1[%2]").arg(field.name).arg(cellIndex + 1))) return result;
+                    const auto &word = fieldChunks.last();
+                    if (word.size() != 4) {
+                        result.errorCode = "MEMORY_PARAMETER_INVALID";
+                        result.errorMessage = QStringLiteral("内存修改地址和数据必须编码为 4 字节。");
+                        return result;
+                    }
+                    if (key == QStringLiteral("address")) {
+                        const auto *raw = reinterpret_cast<const uchar *>(word.constData());
+                        const bool little = resolvedOutputDataType(field).endsWith(QStringLiteral("Inv"));
+                        const quint32 address = little ? qFromLittleEndian<quint32>(raw) : qFromBigEndian<quint32>(raw);
+                        if (address % 4 != 0) {
+                            result.errorCode = "MEMORY_PARAMETER_INVALID";
+                            result.errorMessage = QStringLiteral("内存修改地址必须按 4 字节对齐。");
+                            return result;
+                        }
+                    }
                 }
             }
             i = lastDynamicField + 1;
