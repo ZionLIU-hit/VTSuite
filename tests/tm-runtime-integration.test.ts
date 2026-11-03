@@ -62,6 +62,7 @@ test('TM receives actual loopback UDP and updates latest values without any UI r
     assert.equal(configured.status, 'OK');
     const start = await f.call('source.start', { configurationId: 'loopback', protocolResourceId: created.resourceId }); assert.equal(start.running, true);
     assert.equal(start.recording.active, true);
+    await assert.rejects(f.call('protocol.close', { resourceId: created.resourceId }), { code: 'RECEIVER_RUNNING' });
     const saved = await f.call('protocol.patch', { resourceId: created.resourceId, version: created.version, changes: [{ index: 1, definition: definition('B', 1) }] });
     assert.equal(saved.pendingApply, true);
     assert.equal(saved.activeVersion, created.version);

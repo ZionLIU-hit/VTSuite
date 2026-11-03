@@ -92,25 +92,15 @@ test('TM tools resolve real Session before business calls and cannot bypass draf
   assert.equal((await f.call('page.list')).pages[0].name, 'Agent页面');
   assert.equal(f.manager.status().state, 'STOPPED');
 });
-test('TM library keeps empty Catalog categories and resource operations inside a directory affect only the selected file', async () => {
-  const f = await fixture(), directory = path.join(f.root, 'protocols'); await mkdir(directory);
-  const a = path.join(directory, 'a.json'), b = path.join(directory, 'b.json'); await writeFile(a, '{}'); await writeFile(b, '{}');
+test('Telemetry exposes model categories without changing Catalog registration', async () => {
+  const f = await fixture(), directory = path.join(f.root, 'protocols');
+  await mkdir(directory);
+  await writeFile(path.join(directory, 'a.json'), '{}');
   const folder = await f.library.catalog.register({ modelId: f.model.id, path: directory, resourceKind: 'tm_protocol', category: '原分类' }, f.signal);
-  const empty = await f.call('library.category.create', { name: '空分类' }); assert.ok(empty.categories.includes('空分类'));
-  const reopened = new TelemetryService(f.manager, f.library);
-  assert.ok((await reopened.forModel('tm.library.category.list', { modelId: f.model.id }, f.signal)).categories.includes('空分类'));
-  const renamed = await f.call('library.resource.rename', { resourceId: resourceId(folder.id, 'a.json'), displayName: '仅重命名甲' });
-  assert.equal(renamed.source.type, 'file'); assert.notEqual(renamed.source.id, folder.id); assert.equal(renamed.source.absolutePath, a);
-  const moved = await f.call('library.resource.move', { resourceId: renamed.resourceId, category: '空分类' }); assert.equal(moved.source.category, '空分类');
-  await f.call('library.category.rename', { name: '空分类', newName: '新分类' });
-  assert.equal((await f.library.catalog.load(f.signal)).sources.find(s => s.id === renamed.sourceId)!.category, '新分类');
-  const removed = await f.call('library.resource.remove', { resourceId: moved.resourceId }); assert.equal(removed.source.resourceKind, 'unspecified');
-  assert.equal(await readFile(a, 'utf8'), '{}'); assert.equal(await readFile(b, 'utf8'), '{}');
-  const catalog = await f.library.catalog.load(f.signal), original = catalog.sources.find(s => s.id === folder.id)!;
-  assert.equal(original.resourceKind, 'tm_protocol'); assert.equal(original.category, '原分类');
-  assert.equal(catalog.sources.filter(s => s.modelId === f.model.id && s.type === 'file').length, 1);
-  await f.call('library.category.create', { name: '另一个空分类' });
-  await f.call('library.category.remove', { name: '另一个空分类' });
-  assert.equal((await f.call('library.category.list')).categories.includes('另一个空分类'), false);
-  await assert.rejects(f.service.forAgent('tm.library.resource.rename', { modelId: f.other.id, resourceId: moved.resourceId, displayName: '不能越界' }, 'tm-session', f.signal), { code: 'MODEL_SCOPE_DENIED' });
+  const before = await f.library.catalog.load(f.signal);
+  assert.ok((await f.call('library.category.list')).categories.includes('原分类'));
+  await assert.rejects(f.call('library.category.create', { name: '空分类' }), { code: 'MODEL_LIBRARY_REQUIRED' });
+  await assert.rejects(f.call('library.resource.remove', { resourceId: resourceId(folder.id, 'a.json') }), { code: 'MODEL_LIBRARY_REQUIRED' });
+  assert.deepEqual(await f.library.catalog.load(f.signal), before);
+  assert.equal(await readFile(path.join(directory, 'a.json'), 'utf8'), '{}');
 });

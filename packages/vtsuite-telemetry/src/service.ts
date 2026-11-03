@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile, stat, rm } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
-import { ResourceResolver, resourceId } from '../../vtsuite-library/src/search/resources.js';
+import { ResourceResolver } from '../../vtsuite-library/src/search/resources.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 
@@ -85,46 +85,13 @@ export class TelemetryService {
     requireValue(Array.isArray(value), 'INVALID_REFERENCES', 'references 必须为遥测引用数组。');
     return (value as Json[]).map(r => { requireValue(r && ['sourceId', 'packetId', 'telemetryId'].every(k => typeof r[k] === 'string') && r.telemetryId, 'INVALID_REFERENCES', '每个引用必须包含 sourceId、packetId、telemetryId。'); return { sourceId: r.sourceId, packetId: r.packetId, telemetryId: r.telemetryId }; });
   }
-  private async libraryOperation(method: string, args: Json, scope: NativeModelScope, signal: AbortSignal): Promise<Json> {
-    const catalog = await this.library.catalog.load(signal), model = catalog.models.find(m => m.id === scope.modelId)!;
-    const categories = [...new Set([...(model.telemetryCategories ?? []), ...catalog.sources.filter(s => s.modelId === scope.modelId && s.resourceKind === 'tm_protocol').map(s => s.category).filter(Boolean)])];
-    if (method === 'tm.library.category.list') return { status: 'OK', categories };
-    if (method.startsWith('tm.library.category.')) {
-      requireValue(typeof args.name === 'string' && args.name.trim() && args.name.length <= 128, 'INVALID_CATEGORY', '分类名称不能为空且最多128字符。');
-      const name = args.name.trim(), operation = method.split('.').at(-1);
-      const updated = await this.library.catalog.change(signal, data => {
-        const current = data.models.find(m => m.id === scope.modelId)!;
-        const names = [...new Set([...(current.telemetryCategories ?? []), ...data.sources.filter(s => s.modelId === scope.modelId && s.resourceKind === 'tm_protocol').map(s => s.category).filter(Boolean)])];
-        if (operation === 'create') { requireValue(!names.includes(name), 'CATEGORY_EXISTS', '同名分类已存在。'); names.push(name); }
-        else {
-          requireValue(names.includes(name), 'CATEGORY_NOT_FOUND', '分类不存在。');
-          const replacement = operation === 'rename' ? String(args.newName ?? '').trim() : '';
-          if (operation === 'rename') requireValue(replacement && replacement.length <= 128 && !names.includes(replacement), 'INVALID_CATEGORY', '新分类名称为空、过长或已存在。');
-          names.splice(names.indexOf(name), 1); if (replacement) names.push(replacement);
-          for (const source of data.sources) if (source.modelId === scope.modelId && source.resourceKind === 'tm_protocol' && source.category === name) { source.category = replacement; source.updatedAt = new Date().toISOString(); }
-        }
-        current.telemetryCategories = names; current.updatedAt = new Date().toISOString(); return names;
-      });
-      this.changed(scope.modelId); return { status: 'OK', categories: updated };
-    }
-    const resource = await new ResourceResolver(this.library.catalog).resolve(String(args.resourceId ?? args.protocolResourceId), signal);
-    requireValue(resource.modelId === scope.modelId, 'MODEL_SCOPE_DENIED', '资源不属于当前型号。');
-    const exact = catalog.sources.find(s => s.modelId === scope.modelId && s.type === 'file' && s.absolutePath.toLocaleLowerCase() === resource.absolutePath.toLocaleLowerCase());
-    const owner = exact ?? catalog.sources.find(s => s.id === resource.sourceId);
-    requireValue(owner?.resourceKind === 'tm_protocol', 'RESOURCE_KIND_MISMATCH', '请选择当前型号的遥测协议条目。');
-    if (method === 'tm.library.resource.copy') {
-      requireValue(args.saveTo && typeof args.saveTo.sourceId === 'string' && typeof args.saveTo.relativePath === 'string', 'DESTINATION_REQUIRED', '复制需要当前型号登记目录及新文件名。');
-      const result = await this.request('tm.protocol.export', { resourceId: resource.resourceId, saveTo: args.saveTo, overwrite: false }, scope, signal);
-      this.changed(scope.modelId); return result;
-    }
-    const source = exact ?? await this.library.catalog.register({ modelId: scope.modelId, path: resource.absolutePath, resourceKind: 'tm_protocol', category: owner!.category, displayName: resource.filename }, signal);
-    let patch: Json;
-    if (method === 'tm.library.resource.rename') { requireValue(typeof args.displayName === 'string' && args.displayName.trim() && args.displayName.length <= 256, 'INVALID_ARGUMENT', '条目显示名不能为空且最多256字符。'); patch = { displayName: args.displayName.trim() }; }
-    else if (method === 'tm.library.resource.move') { requireValue(typeof args.category === 'string' && (args.category === '' || categories.includes(args.category)), 'CATEGORY_NOT_FOUND', '请选择已有分类，或使用空字符串移至未分类。'); patch = { category: args.category }; }
-    else if (method === 'tm.library.resource.remove') patch = { resourceKind: 'unspecified' };
-    else throw new RuntimeFailure('METHOD_NOT_FOUND', '未知遥测协议库操作。');
-    const updated = await this.library.catalog.updateSource({ sourceId: source.id, ...patch }, signal); this.changed(scope.modelId);
-    return { status: 'OK', source: updated, resourceId: resourceId(updated.id, ''), sourceId: updated.id, removesFile: false, movesFile: false, removedFromTelemetry: method.endsWith('.remove') };
+  private async libraryOperation(method: string, scope: NativeModelScope, signal: AbortSignal) {
+    requireValue(method === 'tm.library.category.list', 'MODEL_LIBRARY_REQUIRED', '请在型号库统一管理资料登记和分类。');
+    const catalog = await this.library.catalog.load(signal);
+    const model = catalog.models.find(item => item.id === scope.modelId)!;
+    const categories = [...new Set([...(model.telemetryCategories ?? []),
+      ...catalog.sources.filter(source => source.modelId === scope.modelId && source.resourceKind === 'tm_protocol').map(source => source.category).filter(Boolean)])];
+    return { status: 'OK', categories };
   }
   private async local(method: string, args: Json, scope: NativeModelScope): Promise<Json> {
     return this.serial(scope.modelId, async () => {
@@ -212,12 +179,17 @@ export class TelemetryService {
   }
   async request(method: string, args: Json, scope: NativeModelScope, signal: AbortSignal): Promise<Json> {
     signal.throwIfAborted(); requireValue(telemetryMethods.includes(method), 'METHOD_NOT_FOUND', '未开放此遥测 API。'); this.checkedArguments(scope, args);
-    if (method.startsWith('tm.library.')) return this.libraryOperation(method, args, scope, signal);
+    if (method.startsWith('tm.library.')) return this.libraryOperation(method, scope, signal);
     if (method === 'tm.page.saveToProtocolSet') {
       const page = await this.pageForSet(args, scope);
       const result = await this.request('tm.protocolSet.pageSave', { ...args, page }, scope, signal);
       if (result.status !== 'OK') return result;
       const saved = await this.local('tm.page.save', args, scope); return { ...result, page: saved.page };
+    }
+    if (args.saveTo && ['tm.protocol.create', 'tm.protocol.update', 'tm.protocol.patch', 'tm.protocol.importConfirm', 'tm.protocolSet.create'].includes(method)) {
+      const target = scope.sources.find(source => source.id === args.saveTo.sourceId);
+      requireValue(target?.type === 'directory' && target.resourceKind === 'tm_protocol',
+        'MODEL_LIBRARY_REQUIRED', '请先在型号库登记目标目录，并将用途设为遥测协议。');
     }
     if (!nativeMethods.includes(method)) return this.local(method, args, scope);
     await this.initialize(); requireValue(this.runtime.status().state === 'READY', 'RUNTIME_UNAVAILABLE', this.startupError?.message ?? '遥测 Runtime 不可用。');
@@ -282,8 +254,7 @@ export class TelemetryService {
     }
     if (result.status === 'OK' && !args.dryRun && /tm\.(protocol\.(create|update|patch|export|importConfirm)|protocolSet\.)/.test(method)) {
       this.changed(scope.modelId);
-      const file = typeof result.path === 'string' ? result.path : typeof result.file?.path === 'string' ? result.file.path : undefined;
-      if (file) { const source = await this.library.catalog.register({ modelId: scope.modelId, path: file, resourceKind: 'tm_protocol', category: '协议与配置', tags: ['遥测协议'] }, signal); result.catalogResourceId = resourceId(source.id, ''); result.catalogSourceId = source.id; }
+
     }
     return result;
   }
@@ -297,11 +268,6 @@ export class TelemetryService {
     requireValue(!['tm.protocol.update', 'tm.protocol.patch'].includes(method), 'DRAFT_REQUIRED', 'Agent 修改协议必须经过草稿、差异、正式校验和应用。');
     if (method === 'tm.protocol.create' || method === 'tm.protocol.importConfirm' || method.startsWith('tm.protocolSet.') || method === 'tm.protocol.export') requireValue(args.overwrite !== true, 'DRAFT_REQUIRED', 'Agent 不能直接覆盖协议；现有协议修改必须经过草稿应用。');
     return this.request(method, args, scope, signal);
-  }
-  async registerResource(args: Json, signal: AbortSignal) {
-    const scope = await this.access.forModel(args.modelId, signal);
-    const source = await this.library.catalog.register({ ...args, modelId: scope.modelId, resourceKind: args.resourceKind ?? 'tm_protocol' }, signal);
-    this.changed(scope.modelId); return { status: 'OK', source, sourceId: source.id, resourceId: resourceId(source.id, ''), copiesFiles: false };
   }
   async synchronize(args: Json, signal: AbortSignal) {
     const scope = await this.access.forModel(args.modelId, signal); this.access.checkReferences(scope, args);

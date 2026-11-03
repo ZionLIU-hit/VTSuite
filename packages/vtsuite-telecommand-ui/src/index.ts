@@ -49,7 +49,6 @@ export class TelecommandGateway extends TypertRemoteService {
       if (operation === 'api') return JSON.parse(JSON.stringify(await service.forModel(String(args.method), args, signal)));
       if (operation === 'confirm_send') return JSON.parse(JSON.stringify(await service.confirmForOperator(args, signal)));
       if (operation === 'confirm_interface') return JSON.parse(JSON.stringify(await service.updateInterfaceForOperator(args, signal)));
-      if (operation === 'register_resource') return JSON.parse(JSON.stringify(await service.registerResource(args, signal)));
       throw new RuntimeFailure('METHOD_NOT_FOUND', '未知遥控界面操作。');
     } catch (error) { return runtimeErrorResult(error, signal); }
   }

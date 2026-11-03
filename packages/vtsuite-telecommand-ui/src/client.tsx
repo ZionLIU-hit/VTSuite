@@ -61,6 +61,9 @@ function mount(root: Context) {
       <EventLog modelId={state.modelId} modelCode={model?.code} onReviewRequest={requestId => void controller.reviewRequest(requestId)} collapsed={state.eventsCollapsed} height={state.eventHeight} onCollapsedChange={eventsCollapsed => controller.patch({ eventsCollapsed })} onHeightChange={eventHeight => controller.patch({ eventHeight })}/>
     </main><NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tc-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/><Modals controller={controller} library={library} pickDirectory={pickDirectory}/></div>;
   }
+  ctx.slots.inject('vtsuite.model-resource-actions', () => ctx.slots.register({ name: 'vtsuite.model-resource-actions', id: PANEL }, () =>
+    <button onClick={() => { controller.requestNewLibrary(); ctx.layout.selectPanel(PANEL); }}>新建遥控协议库…</button>
+  ));
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -90, label: '遥控' }, () => <TcMark/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, (props: PropsRuntime<'vtsuite.explorer'> & { active: boolean }) => <Explorer controller={controller} library={library} active={props.active}/>));
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tc-agent': { kind: 'single', scope: 'session' } } }, Workspace));
@@ -82,10 +85,9 @@ function FileMenu({ controller, state, model, active, onOpenInterface }: { contr
   const basename = String(state.protocol?.file?.name ?? '新协议库.json').replace(/\.[^.]+$/, '');
   const protocolExport = (extension: 'json' | 'xml' | 'docx') => controller.patch({ modal: { kind: 'export', exportType: 'protocol', directory: '', filename: basename + '.' + extension } });
   return <div className="vtc-heading-file"><details ref={rootMenu} open={menuOpen} onToggle={event => setMenuOpen(event.currentTarget.open)} className="vtc-file-menu"><summary>遥控 ▾</summary><div className="vtc-file-dropdown" role="menu">
-    <button role="menuitem" onClick={() => run(() => controller.requestNewLibrary())}>新建协议库…</button>
-    <button role="menuitem" onClick={() => run(openLibrary)}>打开协议库…</button>
+    <button role="menuitem" onClick={() => run(openLibrary)}>加载协议库…</button>
     <button role="menuitem" disabled={!state.protocol || !state.dirty} onClick={() => run(() => void controller.saveProtocol())}>保存协议库 <kbd>Ctrl+S</kbd></button>
-    <button role="menuitem" disabled={!state.protocol} onClick={() => run(() => controller.patch({ modal: { kind: 'save-as', directory: '', filename: basename + '.json' } }))}>另存为…</button>
+    <button role="menuitem" disabled={!state.protocol} onClick={() => run(() => void controller.closeProtocol())}>取消加载协议库</button>
     <hr/>
     <details open={submenu === 'export'}><summary onClick={event => { event.preventDefault(); setSubmenu(submenu === 'export' ? null : 'export'); }}>导出</summary><div className="vtc-submenu" role="menu" aria-label="导出"><button role="menuitem" disabled={!state.protocol} onClick={() => run(() => protocolExport('json'))}>遥控协议库（JSON）…</button><button role="menuitem" disabled={!state.protocol} onClick={() => run(() => protocolExport('xml'))}>遥控协议库（XML）…</button><button role="menuitem" disabled={!state.protocol} onClick={() => run(() => protocolExport('docx'))}>遥控协议库（DOCX）…</button></div></details>
     <hr/><button role="menuitem" disabled={!model} onClick={() => run(onOpenInterface)}>接口设置…</button>

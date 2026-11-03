@@ -128,7 +128,7 @@ export class TelecommandService {
     const input = this.access.nativeArguments(scope, args);
     const timeout = method === 'tc.firmware.select' || method.startsWith('tc.memory.') || method === 'tc.symbol.search' ? 120000 : 30000;
     const result = await this.runtime.call(method, input, signal, timeout);
-    if (writesProtocol && result.status === 'OK' && typeof result.resourceId === 'string') {
+    if (writesProtocol && method !== 'tc.protocol.export' && result.status === 'OK' && typeof result.resourceId === 'string') {
       const produced = await new ResourceResolver(this.library.catalog).resolve(result.resourceId, signal);
       if (/\.(json|xml)$/i.test(produced.absolutePath)) {
         const registered = await this.library.catalog.register({ modelId: scope.modelId, path: produced.absolutePath, displayName: path.basename(produced.absolutePath), category: '协议与配置', resourceKind: 'tc_protocol', tags: ['遥控协议'] }, signal);
@@ -218,11 +218,6 @@ export class TelecommandService {
       const state = await this.communications.get(scope.modelId, signal);
       return this.communications.update(scope.modelId, args.targetType === 'dynamics' ? 'dynamics' : 'standard', args.configuration, String(args.expectedRevision ?? state.settings?.revision ?? ''), args.bindingMessage, signal);
     });
-  }
-  async registerResource(args: Record<string, unknown>, signal: AbortSignal) {
-    const scope = await this.access.forModel(args.modelId, signal);
-    const source = await this.library.catalog.register({ ...args, modelId: scope.modelId }, signal);
-    return { status: 'OK', source, sourceId: source.id, resourceId: resourceId(source.id, ''), copiesFiles: false };
   }
 }
 export const telecommandMethods = [...api];

@@ -156,23 +156,23 @@ test('5000-field linked-editor-sized patches retain every field through bounded 
     assert.ok(resources.items.every((item: any) => !String(item.path).includes('.vtsuite')), '内部型号配置和草稿不得混入遥测协议库');
   } finally { await f.dispose(); }
 });
-test('Native protocol listing respects single-file Catalog category/name/removal overrides and copy produces an independent file', async () => {
+test('Unloading a telemetry protocol preserves Catalog registration and disk contents', async () => {
   const f = await fixture();
   try {
-    await writeFile(path.join(f.root, 'entry-a.json'), JSON.stringify(protocol)); await writeFile(path.join(f.root, 'entry-b.json'), JSON.stringify({ ...protocol, protocolId: 'b' }));
-    await f.call('library.category.create', { name: '接收协议' });
-    const renamed = await f.call('library.resource.rename', { resourceId: resourceId(f.source.id, 'entry-a.json'), displayName: '协议甲' });
-    await f.call('library.resource.move', { resourceId: renamed.resourceId, category: '接收协议' });
-    const before = await f.call('protocol.list');
-    assert.equal(before.items.find((item: any) => item.path.endsWith('entry-a.json')).displayName, '协议甲');
-    assert.equal(before.items.find((item: any) => item.path.endsWith('entry-a.json')).category, '接收协议');
-    await f.call('library.resource.remove', { resourceId: renamed.resourceId });
-    const after = await f.call('protocol.list'); assert.ok(!after.items.some((item: any) => item.path.endsWith('entry-a.json'))); assert.ok(after.items.some((item: any) => item.path.endsWith('entry-b.json')));
-    assert.equal(JSON.parse(await readFile(path.join(f.root, 'entry-a.json'), 'utf8')).protocolId, 'source');
-    const copied = await f.run('library', { operation: 'resource.copy', resourceId: resourceId(f.source.id, 'entry-b.json'), saveTo: { sourceId: f.source.id, relativePath: 'entry-copy.json' } });
-    assert.equal(copied.status, 'OK', JSON.stringify(copied));
-    assert.equal(JSON.parse(await readFile(path.join(f.root, 'entry-copy.json'), 'utf8')).telemetry[0].id, 'A');
-    assert.equal(JSON.parse(await readFile(path.join(f.root, 'entry-b.json'), 'utf8')).protocolId, 'b');
+    const file = path.join(f.root, 'entry-a.json');
+    const created = await f.call('protocol.create', { protocol, saveTo: { sourceId: f.source.id, relativePath: 'entry-a.json' }, activate: true });
+    const exact = await f.library.catalog.register({ modelId: f.model.id, path: file, displayName: '协议甲', category: '接收协议', resourceKind: 'tm_protocol' }, f.signal);
+    const id = resourceId(exact.id, '');
+    assert.equal((await f.call('protocol.list')).items.find((item: any) => item.resourceId === id).displayName, '协议甲');
+    await f.call('protocol.open', { resourceId: id });
+    const catalog = await f.library.catalog.load(f.signal), bytes = await readFile(file);
+    await f.call('protocol.close', { resourceId: id });
+    assert.equal((await f.call('source.status')).activeResourceId, '');
+    assert.deepEqual(await f.library.catalog.load(f.signal), catalog);
+    assert.deepEqual(await readFile(file), bytes);
+    assert.ok((await f.call('protocol.list')).items.some((item: any) => item.resourceId === id));
+    await f.call('protocol.open', { resourceId: id });
+    assert.equal((await f.call('protocol.snapshot', { resourceId: id })).version, created.version);
   } finally { await f.dispose(); }
 });
 test('Protocol listing paginates the complete filtered Catalog without duplicates', async () => {

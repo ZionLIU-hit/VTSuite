@@ -10,6 +10,7 @@ declare module '@deepseek-ai/cordis' { interface Context { vtsuiteWorkbench: VTS
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     /** Declared once by SharedSidebar. Optional professional UI panes fill it. */
+    'vtsuite.model-resource-actions': { kind: 'list'; scope: 'root' };
     'vtsuite.explorer': { kind: 'list'; scope: 'root'; owner: { active: boolean } };
   }
 }

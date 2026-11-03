@@ -40,7 +40,6 @@ export class TelemetryGateway extends TypertRemoteService {
         return { status: 'REGISTRATION_REQUIRED', path: selected.absolutePath, message: '文件尚未登记到当前型号。登记后原位引用，不移动原文件。' };
       }
       if (operation === 'locate') { access.checkReferences(scope, args); return await library.native.locate(String(args.resourceId), true, signal); }
-      if (operation === 'register_resource') return JSON.parse(JSON.stringify(await service.registerResource(args, signal)));
       if (operation === 'api') return JSON.parse(JSON.stringify(await service.forModel(String(args.method), args, signal)));
       throw new RuntimeFailure('METHOD_NOT_FOUND', '未知遥测界面操作。');
     } catch (error) { return runtimeErrorResult(error, signal); }

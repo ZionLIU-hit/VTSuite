@@ -104,6 +104,21 @@ export class TelemetryController {
     } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId); } finally { this.polling = false; }
   }
   visible(references: Reference[], consumerId = 'main') { if (references.length) this.visibleReferences.set(consumerId, references); else this.visibleReferences.delete(consumerId); }
+  async unloadProtocol() {
+    const state = this.getSnapshot();
+    if (!state.protocol) return;
+    if (state.editor?.dirty || state.dirty) {
+      this.patch({ error: '请先保存或放弃协议草稿，再取消加载。' });
+      return;
+    }
+    await this.run('取消加载遥测协议', async () => {
+      await this.request('tm.protocol.close', { resourceId: state.protocol!.resourceId }, state.modelId);
+      this.plotSequences.delete(state.modelId);
+      this.patch({ protocol: undefined, metadata: undefined, originalMetadata: undefined, editor: undefined,
+        definitions: [], originals: [], values: {}, selected: [], activeCell: undefined, plotSamples: [],
+        packet: '', comparison: undefined, page: 'live', externalChange: false, notice: '已取消加载遥测协议。' }, state.modelId);
+    });
+  }
   async open(resourceId: string) { if (this.getSnapshot().dirty) { this.patch({ modal: { kind: 'unsaved', action: 'open', resourceId } }); return; } await this.openNow(resourceId); }
   async openNow(resourceId: string) { await this.run('打开遥测协议', async () => {
     await this.loadProtocol(resourceId, 'tm.protocol.open', this.selectedId, false);
@@ -118,18 +133,19 @@ export class TelemetryController {
     if (!sameDocument) this.plotSequences.delete(modelId);
     this.patch({ ...(!sameDocument ? { plotSamples: [], values: {}, comparison: undefined } : {}), protocol: info, definitions, originals: structuredClone(definitions), metadata: structuredClone(info.protocol ?? info.metadata ?? {}), originalMetadata: structuredClone(info.protocol ?? info.metadata ?? {}), dirty: false, externalChange: false, error: '', ...(preserveView ? {} : { selected: [], packet: '', comparison: undefined, page: 'live', modal: null }) }, modelId);
   }
-  async openFile(path: string, registered?: Definition) {
+  async openFile(path: string, registered?: Definition, importResource = !!registered) {
     await this.run('读取遥测协议', async () => {
       let resourceId = registered?.resourceId;
       if (!resourceId) {
         const modelId = this.selectedId;
-        let resolved = await this.call('resolve_path', { modelId, path });
-        if (resolved.status === 'REGISTRATION_REQUIRED') resolved = await this.call('register_resource', { modelId, path, resourceKind: 'tm_protocol' });
+        const resolved = await this.call('resolve_path', { modelId, path });
+        if (resolved.status === 'REGISTRATION_REQUIRED') throw new Error('请先在型号库登记此资源，再加载协议。');
         if (resolved.status !== 'OK') throw new Error(resolved.message ?? '文件登记失败。');
         resourceId = resolved.resourceId ?? resolved.resource?.resourceId;
       }
       if (!resourceId) throw new Error('未返回已登记资源的 ID。');
       if (/\.json$/i.test(path)) { this.patch({ modal: null }); await this.open(resourceId); return; }
+      if (!importResource) throw new Error('请先在型号库导入此来源，保存规范化协议后再加载。');
       const draft = await this.request('tm.protocol.import', { resourceId, limit: 500 });
       const protocol = draft.protocol ?? draft.draft?.protocol ?? {};
       const telemetry = [...(draft.definitions ?? protocol.telemetry ?? [])];

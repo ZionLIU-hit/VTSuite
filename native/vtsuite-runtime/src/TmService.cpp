@@ -322,7 +322,26 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     if(method=="tm.protocol.importRemap"){ProtocolImportDraft draft;QString error;require(draft.loadFromJson(m.activeImportDraft,&error),"PROTOCOL_IMPORT_FAILED",error);require(draft.remapTableFields(tableIndex,p.value("fieldToColumn").toObject(),&error),"IMPORT_MAPPING_INVALID",error);m.preparedImport.reset();m.activeImportDraft=draft.toJson();auto result=importPage(m,p);result["valid"]=!draft.hasErrors();return result;}
     const auto tables=m.activeImportDraft.value("tables").toArray();QJsonArray headers;for(const auto& value:tables){auto header=value.toObject();header["rowTotal"]=header.value("rows").toArray().size();header.remove("rows");headers.append(header);}QJsonObject table;for(const auto& value:tables)if(value.toObject().value("table_index").toInt(-1)==tableIndex){table=value.toObject();break;}require(!table.isEmpty(),"IMPORT_TABLE_NOT_FOUND","导入草稿中不存在所选来源表。");const auto allRows=table.value("rows").toArray();const int offset=qMax(0,p.value("rowOffset").toInt()),limit=qBound(1,p.value("rowLimit").toInt(30),100);QJsonArray rows;for(int i=offset;i<qMin(offset+limit,allRows.size());++i)rows.append(allRows[i]);table.remove("rows");return {{"status","OK"},{"draftId",m.importDraftId},{"table",table},{"tables",headers},{"rows",rows},{"rowTotal",allRows.size()},{"rowOffset",offset},{"rowLimit",limit},{"nextRowOffset",offset+rows.size()<allRows.size()?QJsonValue(offset+rows.size()):QJsonValue(QJsonValue::Null)}};
   }
-  if(method=="tm.protocol.close"){const auto id=p.value("resourceId").toString(m.active);if(!id.isEmpty())scope.resolveKind(id,"tm_protocol");const bool retained=id==m.active;if(!retained)m.documents.erase(id);return {{"status","OK"},{"resourceId",id},{"runtimeRetained",retained}};}
+  if(method=="tm.protocol.close"){
+    const auto id=p.value("resourceId").toString(m.active);
+    const auto active=m.documents.find(m.active);
+    const auto requested=m.documents.find(id);
+    const bool unload=active!=m.documents.end()&&(id==m.active||(requested!=m.documents.end()&&samePhysicalDocument(active->second,requested->second)));
+    if(unload){
+      require(!receiving(m),"RECEIVER_RUNNING","请先停止接收，再取消加载协议。");
+      require(!m.recording,"RECORDING_RUNNING","请先停止记录，再取消加载协议。");
+      m.documents.erase(active);
+      m.active.clear();
+      m.source.reset();
+      m.receivers.clear();
+      m.store=TelemetryStore{};
+      m.formulas=FormulaEngine{};
+      m.lastRaw.clear();m.lastChannel.clear();m.lastSender.clear();m.lastReceive=0;
+      m.receiver={};m.rawToken={};m.lastError.clear();++m.generation;
+    }
+    m.documents.erase(id);
+    return {{"status","OK"},{"resourceId",id},{"runtimeRetained",false}};
+  }
   if(method=="tm.protocolSet.create") {
     auto next=p;auto source=p.value("protocol").toObject();if(source.isEmpty())source=QJsonObject{{"documentType","vtm.protocol-set"},{"schemaVersion","1.0"},{"protocolSetId",p.value("protocolSetId").toString(QUuid::createUuid().toString(QUuid::WithoutBraces))},{"protocolSetName",p.value("name").toString("新协议集")},{"sources",QJsonArray{}}};next["protocol"]=source;return call("tm.protocol.create",next);
   }
