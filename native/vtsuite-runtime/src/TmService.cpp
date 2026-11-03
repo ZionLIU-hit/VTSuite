@@ -155,9 +155,32 @@ QJsonObject documentJson(const Document& d,const QJsonObject& p) {
     for(const auto& source:d.protocol.value("sources").toArray())if(source.toObject().value("sourceId")==p.value("protocolSourceId")) {Document child=d;child.protocol=source.toObject().value("protocol").toObject();QString error;require(ProtocolJsonCodec::loadFromObject(child.protocol,&child.definitions,&error,&child.metadata),"PROTOCOL_INVALID",error);auto next=p;next.remove("protocolSourceId");auto result=documentJson(child,next);result["protocolSourceId"]=p.value("protocolSourceId");return result;}
     throw RuntimeError("SOURCE_NOT_FOUND","协议集中未找到指定来源。");
   }
-  const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(200),PageLimit);QJsonArray definitions;
-  for(int i=offset;i<qMin(offset+limit,d.definitions.size());++i){auto item=ProtocolJsonCodec::definitionToJsonObject(d.definitions[i]);item["index"]=i;item["identity"]=identity(d.definitions[i]);definitions.append(item);}
-  return {{"status","OK"},{"resourceId",d.resourceId},{"version",d.version},{"file",fileMetadata(d.path)},{"protocol",compactProtocol(d.protocol)},{"metadata",compactProtocol(d.metadata)},{"definitions",definitions},{"telemetry",definitions},{"total",d.definitions.size()},{"offset",offset},{"limit",limit}};
+  const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(200),PageLimit);
+  QJsonObject result{{"status","OK"},{"resourceId",d.resourceId},{"version",d.version},{"file",fileMetadata(d.path)},
+    {"protocol",compactProtocol(d.protocol)},{"metadata",compactProtocol(d.metadata)},
+    {"definitions",QJsonArray{}},{"telemetry",QJsonArray{}},{"total",d.definitions.size()},{"offset",offset},{"limit",limit}};
+  // Keep headroom for the JSON-RPC envelope and the continuation cursor.
+  constexpr qsizetype pageBudget=900*1024;
+  qsizetype bytes=QJsonDocument(result).toJson(QJsonDocument::Compact).size();
+  require(bytes<pageBudget,"RESPONSE_TOO_LARGE","协议元数据超过单次读取上限。");
+  QJsonArray definitions;
+  for(int index=offset;index<d.definitions.size()&&definitions.size()<limit;++index){
+    auto item=ProtocolJsonCodec::definitionToJsonObject(d.definitions[index]);
+    item["index"]=index;
+    item["identity"]=identity(d.definitions[index]);
+    // Both public aliases are included in the response.
+    const auto itemBytes=2*(QJsonDocument(item).toJson(QJsonDocument::Compact).size()+1);
+    if(bytes+itemBytes>pageBudget){
+      require(!definitions.isEmpty(),"RESPONSE_TOO_LARGE","单条遥测定义超过单次读取上限。");
+      break;
+    }
+    bytes+=itemBytes;
+    definitions.append(item);
+  }
+  result["definitions"]=definitions;
+  result["telemetry"]=definitions;
+  result["nextOffset"]=offset<d.definitions.size()-definitions.size()?QJsonValue(offset+definitions.size()):QJsonValue(QJsonValue::Null);
+  return result;
 }
 void writeJson(const QString& path,const QJsonObject& value,bool overwrite) {
   require(overwrite||!QFileInfo::exists(path),"FILE_EXISTS","目标文件已存在，需要明确确认覆盖。");QSaveFile file(path);require(file.open(QIODevice::WriteOnly),"SAVE_FAILED",file.errorString());auto bytes=ProtocolJsonCodec::toReadableJson(value);require(file.write(bytes)==bytes.size(),"SAVE_FAILED",file.errorString());RequestGuard::checkpoint();require(file.commit(),"SAVE_FAILED",file.errorString());
@@ -417,7 +440,7 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     bool valid=true;for(const auto& issue:issues)if(issue.toObject().value("severity")=="error")valid=false;const int issueOffset=qMax(0,p.value("issueOffset").toInt()),issueLimit=qBound(1,p.value("issueLimit").toInt(100),500);QJsonArray page;for(int i=issueOffset;i<qMin(issueOffset+issueLimit,issues.size());++i)page.append(issues[i]);return {{"status","OK"},{"valid",valid},{"issues",page},{"issueTotal",issues.size()},{"issueOffset",issueOffset},{"issueLimit",issueLimit},{"nextIssueOffset",issueOffset+page.size()<issues.size()?QJsonValue(issueOffset+page.size()):QJsonValue(QJsonValue::Null)},{"total",definitions.size()}};
   }
   if(method=="tm.protocol.open"||method=="tm.protocol.describe"||method=="tm.protocol.snapshot"){
-    if(method=="tm.protocol.open"){auto loaded=readDocument(scope,p.value("resourceId").toString());require(!p.value("requireProtocolSet").toBool()||loaded.protocol.value("documentType")=="vtm.protocol-set","PROTOCOL_SET_REQUIRED","这是单份协议，请在型号库把它添加为协议集来源，再加载协议集。");activate(m,loaded);const auto id=loaded.resourceId;m.documents[id]=std::move(loaded);return documentJson(m.documents.at(id),p);}if(p.value("saved").toBool()){
+    if(method=="tm.protocol.open"){auto loaded=readDocument(scope,p.value("resourceId").toString());require(!p.value("requireProtocolSet").toBool()||loaded.protocol.value("documentType")=="vtm.protocol-set","PROTOCOL_SET_REQUIRED","这是单份协议，请在型号库把它添加为协议集来源，再加载协议集。");const auto response=documentJson(loaded,p);activate(m,loaded);const auto id=loaded.resourceId;m.documents[id]=std::move(loaded);return response;}if(p.value("saved").toBool()){
       const auto rid=p.value("resourceId").toString(m.active);
       return documentJson(readDocument(scope,rid),p);
     }

@@ -113,6 +113,30 @@ test('TM receives actual loopback UDP and updates latest values without any UI r
   } finally { try { socket.close(); } catch {} await f.dispose(); }
 });
 
+test('Large definition pages stay within the RPC limit and continue without gaps', async () => {
+  const f = await fixture();
+  try {
+    const count = 1100;
+    const filename = path.join(f.root, 'wide-definitions.json');
+    const definitions = Array.from({ length: count }, (_, index) => ({
+      ...definition('W' + index, index), description: '遥测定义说明'.repeat(100),
+    }));
+    await writeFile(filename, JSON.stringify(protocol(definitions)));
+    const id = resourceId(f.source.id, 'wide-definitions.json');
+    let page = await f.call('protocol.open', { resourceId: id, limit: 1000 });
+    assert.ok(page.definitions.length > 0 && page.definitions.length < 1000);
+    const loaded: string[] = [];
+    while (true) {
+      assert.equal(page.offset, loaded.length);
+      loaded.push(...page.definitions.map((item: any) => item.id));
+      if (page.nextOffset == null) break;
+      assert.equal(page.nextOffset, loaded.length);
+      page = await f.call('protocol.snapshot', { resourceId: id, offset: page.nextOffset, limit: 1000 });
+    }
+    assert.deepEqual(loaded, definitions.map(item => item.id));
+  } finally { await f.dispose(); }
+});
+
 test('TM loads 6000 definitions, searches and saves one field without dropping the rest', async () => {
   const f = await fixture();
   try {
