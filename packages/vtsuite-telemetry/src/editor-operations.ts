@@ -10,6 +10,16 @@ const scope = (d: TelemetryDefinition) => JSON.stringify([sourceScope(d), d.pack
 const start = (d: TelemetryDefinition) => Number(d.streamPosition ?? 0) * 8 + 7 - Number(d.streamBit ?? 7);
 const isArray = (d:TelemetryDefinition) => String(d.dataType??'').endsWith('Array')||Number(d.elementCount)>1;
 const width = (d: TelemetryDefinition) => isArray(d) ? Number(d.declaredLength??Number(d.elementCount)*Number(d.elementLength))*8 : Number(d.bitWidth) > 0 ? Number(d.bitWidth) : Number(d.declaredLength ?? 1) * 8;
+export function telemetryInsertionStart(rows: TelemetryDefinition[], index: number, target: TelemetryDefinition, nextBit: boolean): number {
+  const targetScope = scope(target);
+  const preceding = rows.slice(0, index).reverse().find(row =>
+    scope(row) === targetScope && !row.isDerived && !row.isDerivedBitField && Number(row.streamPosition) >= 0);
+  const positions = preceding?.positions;
+  const end = !preceding ? 0 : positions?.length
+    ? Math.max(...positions.map((position: TelemetryDefinition) => Number(position.byteOffset) * 8 + (position.bit === -1 ? 8 : 8 - Number(position.bit))))
+    : start(preceding) + width(preceding);
+  return nextBit ? end : Math.ceil(end / 8) * 8;
+}
 export const telemetryOccupiedBits = width;
 const idShape = (id: string) => /^(.*?)(\d+)(\D*)$/.exec(id);
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

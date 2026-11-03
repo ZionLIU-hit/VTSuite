@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile, stat, rm, realpath } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
-import { ResourceResolver } from '../../vtsuite-library/src/search/resources.js';
+import { ResourceResolver, resourceId } from '../../vtsuite-library/src/search/resources.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 
@@ -177,8 +177,22 @@ export class TelemetryService {
       return { ...result, revision: next.revision };
     });
   }
-  async request(method: string, args: Json, scope: NativeModelScope, signal: AbortSignal): Promise<Json> {
+  async importPickedXml(scope: NativeModelScope, file: string, signal: AbortSignal) {
+    const sourceId = randomUUID();
+    const selectedScope: NativeModelScope = { ...scope, sources: [...scope.sources, {
+      id: sourceId, modelId: scope.modelId, absolutePath: file, type: 'file', displayName: path.basename(file),
+      category: '', resourceKind: 'tm_protocol',
+    }] };
+    return this.request('tm.protocol.import', { resourceId: resourceId(sourceId, ''), limit: 200 }, selectedScope, signal, true);
+  }
+  async request(method: string, args: Json, scope: NativeModelScope, signal: AbortSignal, transientImport = false): Promise<Json> {
     signal.throwIfAborted(); requireValue(telemetryMethods.includes(method), 'METHOD_NOT_FOUND', '未开放此遥测 API。'); this.checkedArguments(scope, args);
+    if (method === 'tm.protocolSet.remove') {
+      const sourceId = args.protocolSourceId ?? args.sourceId;
+      const model = await this.modelState(scope);
+      requireValue(!model.pages.some(page => page.references.some(ref => ref.sourceId === sourceId)),
+        'SOURCE_IN_USE', '临时页面仍引用此来源，请先移除相应的遥测引用。');
+    }
     if (method.startsWith('tm.library.')) return this.libraryOperation(method, scope, signal);
     if (method === 'tm.page.saveToProtocolSet') {
       const page = await this.pageForSet(args, scope);
@@ -223,6 +237,8 @@ export class TelemetryService {
     const normalized = { ...args, ...(args.protocolResourceId && !args.resourceId ? { resourceId: args.protocolResourceId } : {}), ...(args.expectedVersion && !args.version ? { version: args.expectedVersion } : {}), ...(method.startsWith('tm.protocolSet.') && args.sourceId && !args.protocolSourceId ? { protocolSourceId: args.sourceId } : {}) };
     let input = this.checkedArguments(scope, normalized), payloadFile: string | undefined;
     delete input.payloadDraftId;
+    delete input.transientImport;
+    if (transientImport) input.transientImport = true;
     const stagedMethods = ['tm.protocol.patch', 'tm.protocol.validate', 'tm.protocol.update', 'tm.protocol.create',
       'tm.protocol.importValidate', 'tm.protocol.importConfirm', 'tm.protocolSet.create', 'tm.protocolSet.add',
       'tm.protocolSet.replace', 'tm.protocolSet.pageSave'];
@@ -247,6 +263,15 @@ export class TelemetryService {
       }
       result = await this.runtime.call(method, input, signal, timeoutMs) as Json;
     } finally { if (payloadFile) await rm(payloadFile, { force: true }); }
+    if (method === 'tm.protocol.importConfirm' && result.status === 'OK' && result.registerOutput) {
+      const file = String(result.file?.path ?? '');
+      try {
+        const source = await this.library.catalog.register({ modelId: scope.modelId, path: file, resourceKind: 'tm_protocol', category: '协议与配置' }, signal);
+        result.catalogResourceId = resourceId(source.id, '');
+      } catch (error) {
+        throw new RuntimeFailure('CATALOG_REGISTRATION_PENDING', `协议已保存到 ${file}，型号库登记失败，请在型号库添加此文件。`, { path: file, cause: error instanceof Error ? error.message : String(error) });
+      }
+    }
     if (operation) result.operation = operation;
     if (method === 'tm.protocol.open' && result.status === 'OK' && scope.rootPath) {
       const views = result.protocol?.displayViews ?? result.metadata?.displayViews;

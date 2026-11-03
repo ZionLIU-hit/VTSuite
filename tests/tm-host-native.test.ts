@@ -336,3 +336,29 @@ test('UI import confirmation saves a pending version without replacing the recor
     assert.equal(reopened.definitions[0].name, '确认后的新定义');
   } finally { await f.dispose(); }
 });
+
+test('picked unregistered XML creates only the saved JSON catalog entry', async () => {
+  const f = await fixture();
+  try {
+    const original = await f.call('protocol.create', { protocol, saveTo: { sourceId: f.source.id, relativePath: 'xml-oracle.json' } });
+    await f.call('protocol.export', { resourceId: original.resourceId, saveTo: { sourceId: f.source.id, relativePath: 'outside-source.xml' } });
+    const filename = path.join(f.root, 'outside-source.xml');
+    const bytes = await readFile(filename);
+    const scope = await f.service.access.forModel(f.model.id, f.signal);
+    const before = await f.library.catalog.load(f.signal);
+    const draft = await f.service.importPickedXml(scope, filename, f.signal);
+    assert.equal(draft.total, 1);
+    assert.deepEqual(await f.library.catalog.load(f.signal), before);
+    const page = await f.call('protocol.importPage', { draftId: draft.draftId });
+    assert.equal(page.definitions[0].id, 'A');
+    const saved = await f.call('protocol.importConfirm', { draftId: draft.draftId, saveTo: { sourceId: f.source.id, relativePath: 'saved-import.json' } });
+    assert.equal(saved.status, 'OK');
+    assert.ok(saved.catalogResourceId);
+    assert.deepEqual(await readFile(filename), bytes);
+    const after = await f.library.catalog.load(f.signal);
+    assert.equal(after.sources.length, before.sources.length + 1);
+    assert.ok(after.sources.some(source => source.absolutePath.endsWith('saved-import.json')));
+    assert.ok(!after.sources.some(source => source.absolutePath === filename));
+    await f.call('protocol.open', { resourceId: saved.catalogResourceId });
+  } finally { await f.dispose(); }
+});

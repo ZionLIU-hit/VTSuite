@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyEditorOperation, rewriteProtocolReferences, nextTelemetryId } from '../packages/vtsuite-telemetry/src/editor-operations.js';
+import { applyEditorOperation, rewriteProtocolReferences, nextTelemetryId, telemetryInsertionStart } from '../packages/vtsuite-telemetry/src/editor-operations.js';
 import { tableClipboard, displayColumns, cellSelectionClipboard, selectedCellMap, definitionClipboard } from '../packages/vtsuite-telemetry-ui/src/table.js';
 import { definitionReferences, identity, matchesReference } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 const fields = () => [
@@ -106,4 +106,26 @@ test('configured packet sequences, per-packet suffixes and numeric end limits go
   assert.throws(()=>nextTelemetryId(result.definitions,metadata,rows[0]),/编号范围.*已用完/);
   assert.throws(()=>applyEditorOperation(result.definitions,{kind:'insert',index:1,definition:{...rows[1],id:'MANUAL'}},true,metadata),/编号范围不足/);
   assert.equal(rows.length,3);assert.equal(result.definitions.length,4);
+});
+
+
+test('linked insertion derives its position from the preceding field in the same route', () => {
+  const route = { sourceId: 'a', packetId: 'p', routeIdentity: 'r' };
+  const fields = [
+    { ...route, id: 'TM001', streamPosition: 10, streamBit: 7, declaredLength: 2, bitWidth: 16 },
+    { ...route, id: 'TM002', streamPosition: 12, streamBit: 7, declaredLength: 2, bitWidth: 16 },
+    { ...route, id: 'TM003', streamPosition: 14, streamBit: 7, declaredLength: 1, bitWidth: 8 },
+    { ...route, routeIdentity: 'other', id: 'TM999', streamPosition: 14, streamBit: 7, declaredLength: 1, bitWidth: 8 },
+  ];
+  const deleted = applyEditorOperation(fields, { kind: 'delete', index: 1 }, false).definitions;
+  assert.equal(deleted[1].streamPosition, 14);
+  const start = telemetryInsertionStart(deleted, 1, route, false);
+  assert.equal(start, 12 * 8);
+  const inserted = applyEditorOperation(deleted, { kind: 'insert', index: 1, definition: {
+    ...route, id: 'TM004', streamPosition: start / 8, streamBit: 7, declaredLength: 1, bitWidth: 8,
+  } }, true).definitions;
+  assert.equal(inserted[1].streamPosition, 12);
+  assert.equal(inserted[2].streamPosition, 15);
+  assert.equal(inserted[3].streamPosition, 14);
+  assert.equal(fields[2].streamPosition, 14);
 });

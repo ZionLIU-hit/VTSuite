@@ -1,6 +1,6 @@
 import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol';
 import { z } from 'zod';
-const operation = z.enum(['status', 'api', 'pick_path', 'resolve_path', 'locate', 'restart', 'synchronize']);
+const operation = z.enum(['status', 'api', 'pick_path', 'pick_import_xml', 'pick_save_protocol', 'resolve_path', 'locate', 'restart', 'synchronize']);
 const args = z.record(z.string(), z.json()), result = z.object({ status: z.string() }).catchall(z.json());
 export const telemetryRemote: TypertRemoteContribution = {
   package: '@vtsuite/telemetry-ui', descriptors: [{ id: '@vtsuite/telemetry-ui#vtsuiteTm/request', service: 'vtsuiteTelemetryUi', namespace: 'vtsuiteTm', method: 'request', invocation: { kind: 'direct' }, cancellation: { parameter: 'signal' },

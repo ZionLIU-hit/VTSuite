@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import type { Context } from '@deepseek-ai/cordis';
 import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
@@ -25,10 +27,38 @@ export class TelemetryGateway extends TypertRemoteService {
       if (operation === 'restart') return JSON.parse(JSON.stringify(await service.restartForOperator()));
       if (operation === 'synchronize') return JSON.parse(JSON.stringify(await service.synchronize(args, signal)));
       const access = new LibraryScopeResolver(library), scope = await access.forModel(args.modelId, signal);
-      if (operation === 'pick_path') {
+      if (operation === 'pick_path' || operation === 'pick_import_xml') {
         const picker = this.ctx.get('vtsuiteLibraryUi') as { request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> } | undefined;
         if (!picker) throw new RuntimeFailure('PICKER_UNAVAILABLE', '原生文件选择器不可用，请输入文件路径。');
-        return await picker.request('pick_file', {}, signal);
+        const picked = await picker.request('pick_file', {}, signal) as { status: string; path?: string };
+        if (operation === 'pick_path' || picked.status !== 'OK' || !picked.path) return picked;
+        const source = await inspectSourcePath(picked.path, signal);
+        if (source.type !== 'file' || !/\.xml$/i.test(source.absolutePath)) throw new RuntimeFailure('FORMAT_UNSUPPORTED', '请选择 XML 遥测协议文件。');
+        const result = await service.importPickedXml(scope, source.absolutePath, signal);
+        return JSON.parse(JSON.stringify({ ...result, sourceName: path.basename(source.absolutePath) }));
+      }
+      if (operation === 'pick_save_protocol') {
+        if (process.platform !== 'win32') throw new RuntimeFailure('UNSUPPORTED_PLATFORM', '此平台无法打开 Windows 保存对话框。');
+        const directories = scope.sources.filter(source => source.type === 'directory' && source.resourceKind === 'tm_protocol');
+        const preferred = directories.find(source => source.id === args.sourceId) ?? directories[0];
+        if (!preferred) throw new RuntimeFailure('MODEL_LIBRARY_REQUIRED', '请先在型号库登记遥测协议目录。');
+        const directory = await sourceRoot(preferred, signal);
+        const script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); Add-Type -AssemblyName System.Windows.Forms; $picker=New-Object System.Windows.Forms.SaveFileDialog; $picker.Title='保存导入协议'; $picker.Filter='JSON (*.json)|*.json'; $picker.DefaultExt='json'; $picker.AddExtension=$true; $picker.OverwritePrompt=$false; $picker.InitialDirectory=$env:VTSUITE_PICK_SAVE_DIR; $picker.FileName=$env:VTSUITE_PICK_SAVE_NAME; if($picker.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($picker.FileName)}; $picker.Dispose()";
+        const result = await promisify(execFile)('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
+          windowsHide: true, signal, encoding: 'utf8', env: { ...process.env, VTSUITE_PICK_SAVE_DIR: directory,
+            VTSUITE_PICK_SAVE_NAME: path.basename(String(args.filename ?? 'telemetry.json')) },
+        });
+        const selected = result.stdout.trim();
+        if (!selected) return { status: 'OK' };
+        const parent = await realpath(path.dirname(selected));
+        for (const source of directories) {
+          let root: string; try { root = await sourceRoot(source, signal); } catch { continue; }
+          const relative = path.relative(root, path.join(parent, path.basename(selected)));
+          if (relative && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
+            return { status: 'OK', sourceId: source.id, relativePath: relative.replaceAll('\\', '/') };
+          }
+        }
+        throw new RuntimeFailure('OUTSIDE_REGISTERED_SCOPE', '请保存到当前型号已登记的遥测协议目录。');
       }
       if (operation === 'resolve_path') {
         const selected = await inspectSourcePath(args.path, signal), actual = await realpath(selected.absolutePath);

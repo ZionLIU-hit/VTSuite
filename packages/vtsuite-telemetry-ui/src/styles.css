@@ -98,3 +98,17 @@
 .vtm-review-issues .vtm-issue-error strong{color:var(--tm-error)}
 .vtm-review-issues .vtm-issue-warning strong{color:var(--tm-warning,#9a6200)}
 .vtm-modal-body>label.vtm-inline-check{flex-direction:row;align-items:center}
+
+.vtm-modal.vtm-compact-dialog{width:min(460px,95vw)}
+.vtm-compact-dialog select{flex:1}
+.vtm-tree-label{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.vtm-context details>summary{cursor:pointer;padding:4px 9px}
+.vtm-context details>button{margin-inline-start:10px}
+.vtm-compact-dialog .vtm-modal-body>p{margin:0}
+.vtm-modal>footer .vtm-danger-action{color:var(--tm-error)}
+
+.vtm-pick-save{align-self:flex-start;margin-inline:12px}
+
+.vtm-packet-id-fields{gap:6px 10px;padding:4px}
+.vtm-packet-id-fields label:has(input[type=checkbox]){flex-direction:row;align-items:center}

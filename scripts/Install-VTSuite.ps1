@@ -30,16 +30,29 @@ if ($manifest.dependencies -and $manifest.dependencies.PSObject.Properties.Name 
 if ($LASTEXITCODE -ne 0) { throw 'DSH Bundle installation failed.' }
 $patch = Join-Path $profileDir 'cordis.patch.yml'
 [string]$existing = if (Test-Path -LiteralPath $patch) { Get-Content -LiteralPath $patch -Raw } else { '' }
-if ($existing -notmatch '(?m)^\s*-?\s*id:\s*vtsuite-library\s*$') {
-  $config = @"
-
-- id: vtsuite-library
-  config:
-    catalogPath: !!js "process.env.LOCALAPPDATA + '/VTSuite/profiles/$Profile/catalog.json'"
-"@
+$libraryBlock = [regex]::Match($existing, '(?ms)^- id:\s*vtsuite-library[^\S\r\n]*\r?\n(?<body>.*?)(?=^- |\z)')
+$catalogPathLine = "    catalogPath: !!js `"process.env.LOCALAPPDATA + '/VTSuite/profiles/$Profile/catalog.json'`""
+$updated = $existing
+if ($libraryBlock.Success) {
+  $body = $libraryBlock.Groups['body'].Value
+  if ($body -notmatch '(?m)^    catalogPath:') {
+    $configured = if ($body -match '(?m)^  config:[ \t]*(?:\{\})?[ \t]*\r?$') {
+      [regex]::Replace($body, '(?m)^  config:[ \t]*(?:\{\})?[ \t]*\r?$', "  config:`n$catalogPathLine")
+    } elseif ($body -match '(?m)^  config:') {
+      throw 'Cannot insert catalogPath into this vtsuite-library configuration. Existing configuration was retained.'
+    } else { $body.TrimEnd() + "`n  config:`n$catalogPathLine`n" }
+    $updated = $existing.Substring(0, $libraryBlock.Groups['body'].Index) + $configured + $existing.Substring($libraryBlock.Index + $libraryBlock.Length)
+  }
+} elseif ($existing -match '(?m)^\s*-?\s*id:\s*vtsuite-library\s*$') {
+  throw 'Unrecognized vtsuite-library configuration. Existing configuration was retained.'
+} else {
   $withoutComments = ($existing -replace '(?m)^\s*#.*$', '').Trim()
   if ($withoutComments -eq '[]') { $existing = '' }
-  [IO.File]::WriteAllText($patch, $existing.TrimEnd() + "`n" + $config, [Text.UTF8Encoding]::new($false))
+  $updated = $existing.TrimEnd() + "`n- id: vtsuite-library`n  config:`n$catalogPathLine`n"
+}
+if ($updated -ne $existing) {
+  if (Test-Path -LiteralPath $patch) { Copy-Item -LiteralPath $patch -Destination ($patch + '.before-vtsuite-' + (Get-Date -Format 'yyyyMMddHHmmssfff')) }
+  [IO.File]::WriteAllText($patch, $updated, [Text.UTF8Encoding]::new($false))
 }
 Write-Host "Installed VTSuite in Profile '$Profile'."
 Write-Host 'Close and restart this Profile after updates. Existing VTSuite configuration was preserved.'

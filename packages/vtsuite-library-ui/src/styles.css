@@ -991,3 +991,13 @@
 .vt-resources>.vt-section-title{justify-content:flex-start;gap:12px}.vt-import-source-path{display:block;overflow-wrap:anywhere;font-size:var(--vtsuite-font-detail,13px);margin-bottom:16px}
 
 .vt-import-dialog{width:min(900px,calc(100vw - 48px))}.vt-import-dialog .vt-plan-scroll{overflow:auto;max-height:320px}.vt-import-dialog .vt-form-table{width:100%;min-width:640px;border-collapse:collapse;font-size:var(--vtsuite-font-ui,14px)}.vt-import-dialog .vt-form-table th,.vt-import-dialog .vt-form-table td{padding:8px;text-align:left;border-bottom:1px solid var(--vt-border);overflow-wrap:anywhere}.vt-import-dialog .vt-form-table th{background:var(--vt-layer2);font-weight:600}.vt-import-dialog .vt-form-table th:nth-child(2){min-width:230px}
+
+.vt-section-title>.vt-model-settings-menu{margin-inline-start:auto}
+.vt-section-title>.vt-model-settings-menu>summary{list-style:none;cursor:pointer;padding:5px 10px;border:1px solid var(--vt-border);border-radius:5px;background:var(--vt-layer);white-space:nowrap}
+.vt-section-title>.vt-model-settings-menu>summary::after{content:' ▾'}
+.vt-section-title>.vt-model-settings-menu>summary:hover{background:var(--vt-layer2)}
+.vt-section-title>.vt-model-settings-menu [role=menu]{width:max-content;max-width:calc(100vw - 24px)}
+.vt-section-title>.vt-model-settings-menu [role=menu] button{white-space:nowrap}
+
+.vt-resource-context{position:fixed;z-index:900;display:grid;min-width:175px;padding:5px;background:var(--vt-layer);border:1px solid var(--vt-border);border-radius:6px;box-shadow:var(--dsw-elevation-prominent)}
+.vt-resource-context button{text-align:left}

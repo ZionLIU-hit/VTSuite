@@ -156,6 +156,17 @@ export class TelemetryController {
       if (/\.json$/i.test(path) && !importResource) { await this.loadProtocolSet(resourceId); return; }
       if (!importResource) throw new Error('请先在型号库导入此来源，保存规范化协议后再加载。');
       const draft = await this.request('tm.protocol.import', { resourceId, limit: 500 });
+      await this.loadImportDraft(draft, path.split(/[\\/]/).at(-1));
+    });
+  }
+  async pickImportXml() {
+    await this.run('导入 XML 遥测协议', async () => {
+      const draft = await this.call('pick_import_xml', { modelId: this.selectedId });
+      if (draft.status !== 'OK') throw new Error(draft.message ?? draft.status);
+      if (draft.draftId) await this.loadImportDraft(draft, draft.sourceName);
+    });
+  }
+  private async loadImportDraft(draft: TmResult, sourceName?: string) {
       const protocol = draft.protocol ?? draft.draft?.protocol ?? {};
       const telemetry = [...(draft.definitions ?? protocol.telemetry ?? [])];
       for (let offset = telemetry.length; offset < Number(draft.total ?? telemetry.length);) {
@@ -165,9 +176,9 @@ export class TelemetryController {
         telemetry.push(...rows);
         offset = telemetry.length;
       }
-      this.setImportDraft(draft, { ...protocol, telemetry }, path.split(/[\\/]/).at(-1));
-    });
+      this.setImportDraft(draft, { ...protocol, telemetry }, sourceName);
   }
+
   setImportDraft(draft: TmResult, protocol: Definition, sourceName = this.getSnapshot().editor?.sourceName) {
     const { telemetry = [], ...metadata } = protocol;
     this.patch({ editor: { importDraft: draft, sourceName, metadata, definitions: telemetry, originals: telemetry, originalMetadata: metadata, editorIssues: [], dirty: false }, modal: null });

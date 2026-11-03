@@ -345,7 +345,7 @@ QJsonObject TmWorker::importPage(Model& m,const QJsonObject& p){
   return result;
 }
 QJsonObject TmWorker::stageImport(Model& m,QJsonObject draft,const QString& rid,const QString& version,const QJsonObject& p){
-  m.preparedImport.reset();m.activeImportDraft=std::move(draft);m.importDraftId=QUuid::createUuid().toString(QUuid::WithoutBraces);m.importResourceId=rid;m.importVersion=version;auto parameters=p;parameters["draftId"]=m.importDraftId;return importPage(m,parameters);
+  m.preparedImport.reset();m.activeImportDraft=std::move(draft);m.importDraftId=QUuid::createUuid().toString(QUuid::WithoutBraces);m.importResourceId=p.value("transientImport").toBool()?QString():rid;m.importVersion=version;auto parameters=p;parameters["draftId"]=m.importDraftId;return importPage(m,parameters);
 }
 QJsonObject TmWorker::acceptImportReview(const ImportSnapshot& snapshot,std::shared_ptr<const PreparedImport> prepared,const QJsonObject& p,bool confirm){
   ResourceScope scope(p);auto& m=model(scope);require(m.importDraftId==snapshot.draftId&&m.activeImportDraft==snapshot.document,"IMPORT_DRAFT_REPLACED","导入草稿在校验期间已改变，请重新读取并校验。");RequestGuard::checkpoint();
@@ -365,7 +365,7 @@ QJsonObject TmWorker::acceptImportReview(const ImportSnapshot& snapshot,std::sha
   require(!immediate||!busy,"RECEIVER_RUNNING","请先停止接收和记录，再主动切换协议。");
   if(activeTarget){
     const auto currentVersion=fileVersion(target);
-    const auto importPath=scope.resolveKind(m.importResourceId,"tm_protocol");
+    const auto importPath=m.importResourceId.isEmpty()?QString():scope.resolveKind(m.importResourceId,"tm_protocol");
     const bool sameImportTarget=QDir::cleanPath(QFileInfo(importPath).absoluteFilePath()).compare(targetPath,Qt::CaseInsensitive)==0;
     const auto expected=p.value("expectedTargetVersion").toString(sameImportTarget?m.importVersion:m.documents.at(m.active).version);
     require(currentVersion==expected,"VERSION_CONFLICT","目标协议已经改变，请重新读取后再确认覆盖。");
@@ -388,7 +388,7 @@ QJsonObject TmWorker::acceptImportReview(const ImportSnapshot& snapshot,std::sha
   m.activeImportDraft=prepared->reviewedDraft;m.activeImportDraft["confirmed"]=true;m.activeImportDraft["status"]="Validated";m.preparedImport.reset();
   const auto activeVersion=m.active.isEmpty()?QString():m.documents.at(m.active).version;
   return {{"status","OK"},{"resourceId",d.resourceId},{"version",d.version},{"file",fileMetadata(target)},
-    {"total",d.definitions.size()},{"activeVersion",activeVersion},{"savedVersion",d.version},{"pendingApply",pending&&activeVersion!=d.version}};
+    {"total",d.definitions.size()},{"activeVersion",activeVersion},{"savedVersion",d.version},{"pendingApply",pending&&activeVersion!=d.version},{"registerOutput",m.importResourceId.isEmpty()}};
 
 }
 QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
@@ -455,7 +455,12 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
       sources.append(QJsonObject{{"sourceId",id},{"groupName",source.value("name").toString(p.value("name").toString(embedded.value("protocolName").toString("来源协议")))},{"originalFilename",filename},{"channel",source.value("channel").toString(p.value("channel").toString("unbound"))},{"protocol",embedded}});
     }else {
       require(selected>=0,"SOURCE_NOT_FOUND","协议集中未找到指定来源。");auto source=sources[selected].toObject();
-      if(method=="tm.protocolSet.remove")sources.removeAt(selected);
+      if(method=="tm.protocolSet.remove"){
+        for(const auto& view:protocol.value("displayViews").toArray())
+          for(const auto& ref:view.toObject().value("telemetry").toArray())
+            require(ref.toObject().value("sourceId")!=sourceId,"SOURCE_IN_USE","协议集显示页面仍引用此来源，请先移除引用。");
+        sources.removeAt(selected);
+      }
       else {
         if(method=="tm.protocolSet.rename")source["groupName"]=p.value("name");
         else if(method=="tm.protocolSet.channel")source["channel"]=p.value("channel");
@@ -480,6 +485,17 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     QList<QJsonObject> filtered;
     for(const auto& value:all) {
       auto item=value.toObject();
+      if(p.value("protocolSetsOnly").toBool()){
+        const auto file=item.value("path").toString();
+        if(QFileInfo(file).suffix().compare("json",Qt::CaseInsensitive)!=0)continue;
+        try{
+          const auto protocol=QJsonDocument::fromJson(readBounded(file,64*1024*1024)).object();
+          if(protocol.value("documentType")!="vtm.protocol-set"||!protocol.value("sources").isArray())continue;
+        }catch(const RuntimeError& error){
+          if(error.code=="REQUEST_CANCELLED"||error.code=="REQUEST_TIMEOUT")throw;
+          continue;
+        }
+      }
       const auto relative=QDir(scope.rootPath).relativeFilePath(item.value("path").toString());
       if(relative.compare(".vtsuite",Qt::CaseInsensitive)==0||relative.startsWith(".vtsuite/",Qt::CaseInsensitive))continue;
       const auto owner=owners.value(item.value("sourceId").toString());

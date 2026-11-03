@@ -1,3 +1,4 @@
+import { telemetryInsertionStart } from '../packages/vtsuite-telemetry/src/editor-operations.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -64,6 +65,9 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     const set = await call('tm.protocolSet.create', { name: 'UI来源编辑', saveTo: { sourceId: source.id, relativePath: 'ui-set.json' } });
     const combined = await call('tm.protocolSet.add', { resourceId: set.resourceId, version: set.version, source: { sourceId: 'primary', name: '主遥测', channel: 'onboard', protocol: disk } });
     assert.equal(combined.status, 'OK', JSON.stringify(combined));
+    const sets = await call('tm.protocol.list', { protocolSetsOnly: true });
+    assert.ok(sets.items.some((entry: any) => entry.resourceId === set.resourceId));
+    assert.ok(!sets.items.some((entry: any) => entry.resourceId === created.resourceId));
     await controller.loadProtocolSet(created.resourceId);
     assert.match(controller.getSnapshot().error, /PROTOCOL_SET_REQUIRED|单份协议/);
     assert.equal((await call('tm.source.status')).activeResourceId, created.resourceId);
@@ -107,5 +111,33 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     await controller.save();assert.equal(controller.getSnapshot().error,'');
     await controller.openNow(arrayCreated.resourceId);const insertedArrayDecoded=await call('tm.decode',{resourceId:arrayCreated.resourceId,hex:'0001000200030004000507'});
     assert.equal(insertedArrayDecoded.status,'OK',JSON.stringify(insertedArrayDecoded));assert.deepEqual(insertedArrayDecoded.items[1].rawValue,['4','5']);assert.equal(insertedArrayDecoded.items[2].rawValue,'7');
+    const gapFile = path.join(root, 'gap.json');
+    const gap = await call('tm.protocol.create', { protocol: {
+      ...newTelemetryProtocol({ protocolName: '历史空洞回归' }),
+      telemetry: [
+        { id: 'TM001', name: 'A', dataType: 'UInt16', streamPosition: 10, streamBit: 7, declaredLength: 2, bitWidth: 16 },
+        { id: 'TM002', name: 'B', dataType: 'UInt16', streamPosition: 12, streamBit: 7, declaredLength: 2, bitWidth: 16 },
+        { id: 'TM003', name: 'C', dataType: 'UInt8', streamPosition: 14, streamBit: 7, declaredLength: 1, bitWidth: 8 },
+      ],
+    }, saveTo: { sourceId: source.id, relativePath: 'gap.json' } });
+    await controller.openNow(gap.resourceId);
+    await controller.openEditor();
+    await controller.preference(false);
+    controller.operate({ kind: 'delete', index: 1 });
+    assert.equal(controller.editorState().definitions[1].streamPosition, 14);
+    await controller.preference(true);
+    assert.equal(controller.editorState().definitions[1].streamPosition, 14);
+    const position = telemetryInsertionStart(controller.editorState().definitions, 1, {}, false);
+    controller.operate({ kind: 'insert', index: 1, definition: {
+      id: 'TM004', name: 'D', dataType: 'UInt8', streamPosition: position / 8, streamBit: 7, declaredLength: 1, bitWidth: 8,
+    } });
+    await controller.save();
+    assert.equal(controller.getSnapshot().error, '');
+    const gapDisk = JSON.parse(await readFile(gapFile, 'utf8'));
+    assert.deepEqual(gapDisk.telemetry.map((field: any) => [field.id, field.name, field.streamPosition, field.streamBit, field.declaredLength, field.bitWidth]), [
+      ['TM001', 'A', 10, 7, 2, 16], ['TM003', 'D', 12, 7, 1, 8], ['TM004', 'C', 15, 7, 1, 8],
+    ]);
+    await controller.openNow(gap.resourceId);
+    assert.equal(controller.getSnapshot().definitions[1].streamPosition, 12);
   } finally { controller.dispose(); await service.dispose(); await runtime.stop(); }
 });

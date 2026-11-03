@@ -20,7 +20,6 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
   useEffect(() => { const hide = () => {setMenu(undefined);},key=(event:KeyboardEvent)=>{if(event.key==='Escape')hide();};window.addEventListener('pointerdown',hide);window.addEventListener('resize',hide);window.addEventListener('keydown',key);return()=>{window.removeEventListener('pointerdown',hide);window.removeEventListener('resize',hide);window.removeEventListener('keydown',key);}; }, []);
   const select = (id: string) => { change({ closed: dock.closed.filter(x => x !== id) }); controller.patch({ page: id }); };
   const close = async (id: string, discard = false, afterClose?: () => void) => {
-    if (id === 'editor' && state.dirty && !discard) { controller.patch({ modal: { kind: 'dock-close-editor', onClose: () => void close(id, true, afterClose) } }); return; }
     const page = state.pages.find(p => p.id === id);
     if (page && (!page.saved || page.dirty) && !discard) {
       controller.patch({ modal: { kind: 'dock-close', page, onClose: () => void close(id, true, afterClose) } }); return;
@@ -46,7 +45,25 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
       <button onClick={() => { const ids = all.filter(id => id !== 'live' && id !== menu.id); let index = 0; const next = () => { if (index < ids.length) void close(ids[index++], false, next); }; next(); setMenu(undefined); }}>关闭其他标签</button>
       <button onClick={() => { const ids = state.pages.filter(p => p.saved && !p.dirty && p.id !== state.page && p.id !== dock.secondary).map(p => p.id); change({ closed: [...new Set([...dock.closed, ...ids])] }); setMenu(undefined); }}>清理未使用标签</button>
     </div>}
-    {state.modal?.kind.startsWith('dock-close') && <div className="vtm-modal-backdrop"><section role="dialog" aria-modal="true" className="vtm-modal"><h2>保存修改？</h2><p>“{state.modal.page?.name ?? state.metadata?.protocolName ?? '协议编辑'}”包含未保存的修改。</p><div className="vtm-toolbar"><button onClick={() => void (async () => { const modal = state.modal!; if (modal.kind === 'dock-close-editor') { await controller.save(); if (!controller.getSnapshot().dirty && !controller.getSnapshot().error) modal.onClose(); } else { await controller.savePage(modal.page); if (!controller.getSnapshot().error) modal.onClose(); } })()}>保存并关闭</button><button onClick={() => void controller.run('放弃修改', async () => { const modal = state.modal!; if (modal.kind === 'dock-close-editor') controller.discard(); else { await controller.request('tm.page.discard', { pageId: modal.page.id, expectedRevision: modal.page.revision }); await controller.refresh(); controller.patch({ modal: null }); } modal.onClose(); })}>放弃并关闭</button><button onClick={() => controller.patch({ modal: null })}>取消</button></div></section></div>}
+    {state.modal?.kind === 'dock-close' && <div className="vtm-modal-backdrop"><section role="dialog" aria-modal="true" aria-label="保存修改？" className="vtm-modal vtm-compact-dialog" onKeyDown={event=>{if(event.key==='Escape')controller.patch({modal:null});}}>
+      <header><strong>保存修改？</strong></header>
+      <div className="vtm-modal-body"><p>临时页面「{state.modal.page.name}」包含未保存的修改。</p>{state.error && <p role="alert">{state.error}</p>}</div>
+      <footer>
+        <button autoFocus disabled={!!state.busy} onClick={()=>controller.patch({modal:null})}>取消</button>
+        <button disabled={!!state.busy} className="vtm-danger-action" onClick={()=>void controller.run('放弃修改',async()=>{
+          const modal=state.modal!;
+          await controller.request('tm.page.discard',{pageId:modal.page.id,expectedRevision:modal.page.revision});
+          await controller.refresh();
+          controller.patch({modal:null});
+          modal.onClose();
+        })}>放弃并关闭</button>
+        <button disabled={!!state.busy} onClick={()=>void (async()=>{
+          const modal=state.modal!;
+          await controller.savePage(modal.page);
+          if(!controller.getSnapshot().error)modal.onClose();
+        })()}>保存并关闭</button>
+      </footer>
+    </section></div>}
   </div>;
 }
 
