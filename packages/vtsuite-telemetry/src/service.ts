@@ -252,16 +252,6 @@ export class TelemetryService {
     try { result = await this.runtime.call(method, input, signal, timeoutMs) as Json; }
     finally { if (payloadFile) await rm(payloadFile, { force: true }); }
     if (operation) result.operation = operation;
-    if (method === 'tm.protocol.list' && result.status === 'OK') {
-      const data = await this.library.catalog.load(signal);
-      result.items = (result.items ?? []).map((item: Json) => {
-        const owner = data.sources.find(s => s.id === item.sourceId && s.modelId === scope.modelId);
-        return { ...item, displayName: owner?.type === 'file' ? owner.displayName || item.name : item.name, category: owner?.category ?? '' };
-      });
-      if (args.category !== undefined) result.items = result.items.filter((item: Json) => item.category === args.category);
-      const offset = Number.isInteger(args.offset) && args.offset >= 0 ? args.offset : 0, limit = Number.isInteger(args.limit) ? Math.max(1, Math.min(1000, args.limit)) : 200;
-      result.total = result.items.length; result.items = result.items.slice(offset, offset + limit); result.offset = offset; result.limit = limit; result.nextOffset = offset + limit < result.total ? offset + limit : null;
-    }
     if (method === 'tm.protocol.open' && result.status === 'OK' && scope.rootPath) {
       const views = result.protocol?.displayViews ?? result.metadata?.displayViews;
       if (Array.isArray(views)) await this.serial(scope.modelId, async () => {

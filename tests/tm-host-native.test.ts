@@ -175,6 +175,35 @@ test('Native protocol listing respects single-file Catalog category/name/removal
     assert.equal(JSON.parse(await readFile(path.join(f.root, 'entry-b.json'), 'utf8')).protocolId, 'b');
   } finally { await f.dispose(); }
 });
+test('Protocol listing paginates the complete filtered Catalog without duplicates', async () => {
+  const f = await fixture();
+  try {
+    const baseline = (await f.call('protocol.list')).total;
+    const directory = path.join(f.root, '分类协议');
+    await mkdir(directory);
+    const source = await f.library.catalog.register({ modelId: f.model.id, path: directory, resourceKind: 'tm_protocol' }, f.signal);
+    await f.library.catalog.change(f.signal, data => { data.sources.find(item => item.id === source.id)!.category = '接收协议'; });
+    await Promise.all(Array.from({ length: 231 }, (_, index) => writeFile(path.join(directory, `protocol-${index}.json`), JSON.stringify(protocol))));
+    await writeFile(path.join(f.root, 'uncategorized.json'), JSON.stringify(protocol));
+    const first = await f.call('protocol.list', { category: '接收协议' });
+    assert.equal(first.total, 231);
+    assert.equal(first.offset, 0);
+    assert.equal(first.limit, 200);
+    assert.equal(first.items.length, 200);
+    assert.equal(first.nextOffset, 200);
+    const last = await f.call('protocol.list', { category: '接收协议', offset: first.nextOffset });
+    assert.equal(last.total, 231);
+    assert.equal(last.offset, 200);
+    assert.equal(last.items.length, 31);
+    assert.equal(last.nextOffset, null);
+    const all = [...first.items, ...last.items];
+    assert.equal(new Set(all.map(item => item.resourceId)).size, 231);
+    assert.ok(all.every(item => item.sourceId === source.id && item.category === '接收协议'));
+    const unfiltered = await f.call('protocol.list', { offset: 200 });
+    assert.equal(unfiltered.total, baseline + 232);
+    assert.equal(unfiltered.items.length, baseline + 32);
+  } finally { await f.dispose(); }
+});
 test('Busy runtime status Tool result is lossless JSON during actual XML import', async () => {
   const f = await fixture(), sender = createSocket('udp4');
   let importing: Promise<Record<string, any>> | undefined;

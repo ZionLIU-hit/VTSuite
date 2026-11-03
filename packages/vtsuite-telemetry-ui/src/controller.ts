@@ -28,7 +28,7 @@ export function appendObservationPlotSamples(existing: PlotSample[], items: Defi
 }
 export interface TmState {
   modelId: string; resources: Definition[]; libraryCategories: string[]; saveLocations: SaveLocations; protocol?: TmResult; definitions: Definition[]; originals: Definition[]; metadata?: Definition; originalMetadata?: Definition;
-  page: 'live' | 'editor' | 'source' | 'decode' | string; packet: string; query: string; selected: string[]; activeCell?: { key: string; column: string }; values: Record<string, Definition>; paused: boolean; twoColumns: boolean; autoUpdateFollowing: boolean;
+  recentPageId?: string; page: string; packet: string; query: string; selected: string[]; activeCell?: { key: string; column: string }; values: Record<string, Definition>; paused: boolean; twoColumns: boolean; autoUpdateFollowing: boolean;
   dirty: boolean; editorIssues: EditorIssue[]; externalChange: boolean; busy: string; error: string; notice: string; status?: TmResult; pages: Page[]; plotReferences: Reference[]; plotSamples: PlotSample[]; plotType: 'time' | 'step' | 'xy' | 'xyz'; plotTemplates: any[]; tableDisplay: Definition; agentExpanded: boolean; modal: { kind: string; [key: string]: any } | null;
 }
 const initial = (modelId: string): TmState => ({ modelId, resources: [], libraryCategories: [], saveLocations: {}, definitions: [], originals: [], page: 'live', packet: '', query: '', selected: [], values: {}, paused: false, twoColumns: false, autoUpdateFollowing: false, dirty: false, editorIssues: [], externalChange: false, busy: '', error: '', notice: '', pages: [], plotReferences: [], plotSamples: [], plotType: 'time', plotTemplates: [], tableDisplay: {}, agentExpanded: false, modal: null });
@@ -38,7 +38,12 @@ export class TelemetryController {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
   getSnapshot = () => { if (!this.selectedId) return this.empty; if (!this.states.has(this.selectedId)) this.states.set(this.selectedId, initial(this.selectedId)); return this.states.get(this.selectedId)!; };
   private emit() { for (const listener of this.listeners) listener(); }
-  patch(value: Partial<TmState>, modelId = this.selectedId) { if (!modelId) { this.empty = { ...this.empty, ...value }; } else this.states.set(modelId, { ...(this.states.get(modelId) ?? initial(modelId)), ...value }); this.emit(); }
+  patch(value: Partial<TmState>, modelId = this.selectedId) { if (!modelId) { this.empty = { ...this.empty, ...value }; } else {
+    const current = this.states.get(modelId) ?? initial(modelId);
+    const next = { ...current, ...value };
+    if (value.page && next.pages.some(page => page.id === value.page)) next.recentPageId = value.page;
+    this.states.set(modelId, next);
+  } this.emit(); }
   async request(method: string, args: Record<string, unknown> = {}, modelId = this.selectedId) { const result = await this.call('api', JSON.parse(JSON.stringify({ ...args, modelId, method }))); if (!['OK', 'VALIDATION_FAILED', 'IMPORT_REVIEW_REQUIRED', 'REVIEW_REQUIRED'].includes(result.status)) throw new Error(result.message ?? result.status); return result; }
   async run(label: string, action: () => Promise<void>) { this.patch({ busy: label, error: '', notice: '' }); try { await action(); } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }); } finally { this.patch({ busy: '' }); } }
   async refresh() { if (!this.selectedId) return; const modelId = this.selectedId; await this.run('读取遥测资源', async () => { const [resources, pages, preferences, categories] = await Promise.all([this.request('tm.protocol.list', {}, modelId), this.request('tm.page.list', {}, modelId), this.request('tm.preferences.get', {}, modelId), this.request('tm.library.category.list', {}, modelId)]); const resourceItems = [...(resources.items ?? resources.protocols ?? [])]; let nextOffset = resources.nextOffset; while (nextOffset != null) { const page = await this.request('tm.protocol.list', { offset: nextOffset, limit: 200 }, modelId); resourceItems.push(...(page.items ?? [])); if (page.nextOffset === nextOffset) throw new Error('协议资源分页没有前进。'); nextOffset = page.nextOffset; } this.patch({ saveLocations: preferences.preferences?.saveLocations ?? {}, resources: resourceItems, libraryCategories: categories.categories ?? [], pages: pages.pages ?? pages.items ?? [], autoUpdateFollowing: !!preferences.preferences?.autoUpdateFollowing, plotTemplates: preferences.preferences?.plotTemplates ?? [], tableDisplay: preferences.preferences?.tableDisplay ?? {}, twoColumns: preferences.preferences?.tableDisplay?.twoColumns ?? this.states.get(modelId)?.twoColumns ?? false }, modelId); }); }
@@ -113,7 +118,14 @@ export class TelemetryController {
   }); }
   discard() { const state = this.getSnapshot(); this.patch({ definitions: structuredClone(state.originals), metadata: structuredClone(state.originalMetadata), dirty: false, externalChange: false, modal: null }); }
   async rememberSaveLocation(group:SaveLocationGroup,sourceId:string,relativePath:string,modelId=this.selectedId) { const location={sourceId,relativeDirectory:destinationDirectory(relativePath)},state=this.states.get(modelId)??initial(modelId);this.patch({saveLocations:{...state.saveLocations,[group]:location}},modelId);try {await this.request('tm.preferences.update',{preferences:{saveLocations:{[group]:location}}},modelId);}catch(error){this.patch({notice:'文件操作已完成，但保存位置偏好未能持久化：'+(error instanceof Error?error.message:String(error))},modelId);} }
-  async addPage(name: string) { await this.run('创建临时页面', async () => { const state = this.getSnapshot(); const result = await this.request('tm.page.create', { name, references: this.selectedDefinitions().map(identity), layout: { twoColumns: state.twoColumns }, protocolResourceId: state.protocol?.resourceId }); const page = result.page ?? result; await this.refresh(); this.patch({ page: page.id, modal: null }); }); }
+  async addPage(includeSelection = false) { await this.run('创建临时页面', async () => { const state = this.getSnapshot(); const names = new Set(state.pages.map(page => page.name)); let number = 1; while (names.has('临时页面 ' + number)) number++; const name = '临时页面 ' + number; const result = await this.request('tm.page.create', { name, references: includeSelection ? this.selectedDefinitions().map(identity) : [], layout: { twoColumns: state.twoColumns }, protocolResourceId: state.protocol?.resourceId }); const page = result.page ?? result; await this.refresh(); this.patch({ page: page.id, modal: null }); }); }
+  async addSelectionToPage() {
+    const state = this.getSnapshot();
+    const page = state.pages.find(item => item.id === state.page) ?? state.pages.find(item => item.id === state.recentPageId);
+    if (!page) { await this.addPage(true); return; }
+    const references = [...new Map([...page.references, ...this.selectedDefinitions().map(identity)].map(ref => [refKey(ref), ref])).values()];
+    await this.updatePage(page, { references });
+  }
   async updatePage(page: Page, value: Record<string, unknown>) { await this.run('更新页面', async () => { await this.request('tm.page.update', { pageId: page.id, expectedRevision: page.revision, ...value }); await this.refresh(); }); }
   async closePage(page: Page, discard = false) { if ((!page.saved || page.dirty) && !discard) { this.patch({ modal: { kind: 'close-page', page } }); return; } this.patch({ page: 'live', modal: null }); }
   async savePage(page: Page) { await this.run('保存页面', async () => { await this.request('tm.page.save', { pageId: page.id, expectedRevision: page.revision }); await this.refresh(); this.patch({ modal: null, notice: '页面已保存到当前型号。' }); }); }

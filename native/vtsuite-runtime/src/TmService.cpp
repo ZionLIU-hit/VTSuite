@@ -348,7 +348,36 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     if(p.value("dryRun").toBool()){require(p.value("version").toString()==fileVersion(d.path)&&p.value("version").toString()==d.version,"VERSION_CONFLICT","协议集已经改变，请重新审查。");QVector<TelemetryDefinition> defs;QJsonObject metadata;parseProtocol(protocol,&defs,&metadata,true);return {{"status","OK"},{"valid",true},{"protocol",compactProtocol(protocol)},{"total",defs.size()},{"version",d.version},{"resourceId",d.resourceId},{"sourceVersion",sourceVersion}};}
     auto next=p;next.remove("protocolSourceId");next["protocol"]=protocol;return call("tm.protocol.update",next);
   }
-  if(method=="tm.protocol.list") {auto all=scope.enumerate({"json","xml","lzp","docx","xls"},p.value("sourceId").toString(),qint64(p.value("deadlineUtcMs").toDouble()),p.value("relativeDirectory").toString(),"tm_protocol");QJsonArray items;int total=0;const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(200),PageLimit);for(const auto& value:all){const auto relative=QDir(scope.rootPath).relativeFilePath(value.toObject().value("path").toString());if(relative.compare(".vtsuite",Qt::CaseInsensitive)==0||relative.startsWith(".vtsuite/",Qt::CaseInsensitive))continue;if(total>=offset&&items.size()<limit)items.append(value);++total;}return {{"status","OK"},{"items",items},{"total",total},{"offset",offset},{"limit",limit},{"activeResourceId",m.active}};}
+  if(method=="tm.protocol.list") {
+    const auto all=scope.enumerate({"json","xml","lzp","docx","xls"},p.value("sourceId").toString(),qint64(p.value("deadlineUtcMs").toDouble()),p.value("relativeDirectory").toString(),"tm_protocol");
+    QHash<QString,QJsonObject> owners;
+    for(const auto& value:scope.sources) {
+      const auto owner=value.toObject();
+      owners.insert(owner.value("id").toString(),owner);
+    }
+    QList<QJsonObject> filtered;
+    for(const auto& value:all) {
+      auto item=value.toObject();
+      const auto relative=QDir(scope.rootPath).relativeFilePath(item.value("path").toString());
+      if(relative.compare(".vtsuite",Qt::CaseInsensitive)==0||relative.startsWith(".vtsuite/",Qt::CaseInsensitive))continue;
+      const auto owner=owners.value(item.value("sourceId").toString());
+      const auto category=owner.value("category").toString();
+      if(p.contains("category")&&p.value("category")!=QJsonValue(category))continue;
+      const auto displayName=owner.value("displayName").toString();
+      item["displayName"]=owner.value("type")=="file"&&!displayName.isEmpty()?QJsonValue(displayName):item.value("name");
+      item["category"]=category;
+      filtered.append(item);
+    }
+    std::sort(filtered.begin(),filtered.end(),[](const auto& left,const auto& right){
+      return left.value("path").toString()<right.value("path").toString();
+    });
+    const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(200),PageLimit);
+    const int total=filtered.size();
+    QJsonArray items;
+    for(int index=offset;index<total&&items.size()<limit;++index)items.append(filtered[index]);
+    const auto nextOffset=offset<total-items.size()?QJsonValue(offset+items.size()):QJsonValue(QJsonValue::Null);
+    return {{"status","OK"},{"items",items},{"total",total},{"offset",offset},{"limit",limit},{"nextOffset",nextOffset},{"activeResourceId",m.active}};
+  }
   if(method=="tm.formula.preview"){QHash<QString,double> variables;const auto obj=p.value("variables").toObject();for(auto it=obj.begin();it!=obj.end();++it)variables[it.key()]=it.value().toDouble();double result;QString error;require(m.formulas.evaluatePreview(p.value("expression").toString(),variables,&result,&error),"FORMULA_INVALID",error);return {{"status","OK"},{"value",number(result)}};}
   if(method=="tm.protocol.validate"){
     QString error;QVector<TelemetryDefinition> definitions;QJsonObject metadata;QJsonArray issues;
