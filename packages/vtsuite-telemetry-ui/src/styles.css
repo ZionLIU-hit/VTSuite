@@ -90,3 +90,5 @@
 .vtm-comparison-pane>label>select{flex:1;min-width:0}
 .vtm-comparison-pane>.vtm-table-view{flex:1;min-height:0}
 .vtm-pause-button{display:inline-grid;place-items:center;min-width:30px;min-height:26px}
+
+.vtm-editor-table{table-layout:fixed}

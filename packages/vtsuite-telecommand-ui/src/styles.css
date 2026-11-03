@@ -88,3 +88,6 @@
 .vtc-vt-mode.is-infer,.vtc-vt-mode.is-infer select{color:var(--dsw-alias-label-danger,#c83a43)}.vtc-vt-mode.is-infer select{border-color:currentColor}.vtc-vt-warning{flex:none}.vtc-vt-mode select:focus-visible{outline:2px solid var(--dsw-alias-label-link,#568de8);outline-offset:2px}
 
 .vtc-explorer-mode .vtc-explorer-actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 28px;gap:4px}.vtc-explorer-mode .vtc-explorer-actions>button{min-width:0;padding:3px 4px}.vtc-bin-row>button:first-child>span{white-space:nowrap}
+
+.vtc-page-actions .vtc-file-menu>summary{border:1px solid var(--tc-border);border-radius:4px;padding:5px 10px;font:inherit}
+.vtc-page-actions .vtc-file-dropdown{left:auto;right:0}

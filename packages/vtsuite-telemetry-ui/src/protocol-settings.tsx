@@ -118,8 +118,8 @@ function FormulaSettings({ value, onChange, title, definitions }: { title: strin
       <label>符号遥测<select value={value.signTelemetryId ?? ''} onChange={event=>onChange({...value,signTelemetryId:event.target.value||undefined})}><option value="">无</option>{visible.map((item,index)=><option key={index} value={item.id}>{item.id} · {item.name}</option>)}</select></label>
     </div></fieldset>;
 }
-export function ProtocolSettings({ value, onChange, definitions }: { value: Definition; onChange(value: Definition): void; definitions: Definition[] }) {
-  const [tab, setTab] = useState<'summary' | 'id' | 'packets' | 'templates' | 'condition' | 'advanced'>('summary'), [packetIndex, setPacketIndex] = useState(-1), [templateIndex, setTemplateIndex] = useState(0), model = value.telemetryModel ?? { schemaVersion: '1.0', offsetBase: 'packet_start', templates: [], packets: [] }, packets: Definition[] = model.packets ?? [], templates: Definition[] = model.templates ?? [], packet = packets[packetIndex], template = templates[templateIndex];
+export function ProtocolSettings({ value, onChange, definitions, packetIndex, setPacketIndex }: { value: Definition; onChange(value: Definition): void; definitions: Definition[]; packetIndex: number; setPacketIndex(index: number): void }) {
+  const [tab, setTab] = useState<'summary' | 'id' | 'packets' | 'templates' | 'condition' | 'advanced'>('summary'), [templateIndex, setTemplateIndex] = useState(0), model = value.telemetryModel ?? { schemaVersion: '1.0', offsetBase: 'packet_start', templates: [], packets: [] }, packets: Definition[] = model.packets ?? [], templates: Definition[] = model.templates ?? [], packet = packets[packetIndex], template = templates[templateIndex];
   const changeModel = (patch: Definition) => onChange({ ...value, telemetryModel: { ...model, ...patch } });
   const changePacket = (patch: Definition) => changeModel({ packets: packets.map((p, i) => i === packetIndex ? { ...p, ...patch } : p) });
   const changeTemplate = (patch: Definition) => changeModel({ templates: templates.map((p, i) => i === templateIndex ? { ...p, ...patch } : p) });
