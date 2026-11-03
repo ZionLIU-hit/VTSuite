@@ -82,3 +82,11 @@
 .vtm-loaded-tree>button{padding-inline-start:19px}
 .vtm-loaded-tree>button.vtm-packet-node,.vtm-source-node>button{padding-inline-start:25px}
 .vtm-source-node>summary{color:var(--tm-muted)}
+
+.vtm-packet-comparison,.vtm-comparison-pane{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;overflow:hidden}
+.vtm-comparison-panes{display:flex;flex:1;min-height:0}
+.vtm-comparison-pane+.vtm-comparison-pane{border-inline-start:1px solid var(--tm-border)}
+.vtm-comparison-pane>label{padding:5px 10px;background:var(--tm-layer);border-bottom:1px solid var(--tm-border);white-space:nowrap}
+.vtm-comparison-pane>label>select{flex:1;min-width:0}
+.vtm-comparison-pane>.vtm-table-view{flex:1;min-height:0}
+.vtm-pause-button{display:inline-grid;place-items:center;min-width:30px;min-height:26px}

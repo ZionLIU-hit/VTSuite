@@ -25,6 +25,7 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     return service.status();
   });
   try {
+    assert.equal(controller.getSnapshot().twoColumns, true);
     await controller.openEditor(newTelemetryProtocol({ protocolId: 'UI01', protocolName: 'UI新协议' }));
     assert.equal(controller.getSnapshot().protocol, undefined);
     controller.operate({ kind: 'insert', index: 0, definition: { id: 'TM001', name: '电压', dataType: 'UInt8', streamPosition: 0, streamBit: 7, declaredLength: 1, bitWidth: 8 } });
