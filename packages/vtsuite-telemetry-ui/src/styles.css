@@ -13,7 +13,7 @@
 .vtm-explorer>details button{display:flex;width:100%;gap:7px;align-items:center;text-align:left;background:transparent;border-color:transparent}
 .vtm-explorer-title button svg{display:block}
 
-.vtm-import-grid{max-height:38vh;overflow:auto}.vtm-import-grid thead{position:sticky;top:0;z-index:1;background:var(--tm-bg)}
+
 
 .vtm-editor-backdrop{z-index:490}
 .vtm-editor-dialog{width:min(1450px,95vw);height:90vh}
@@ -24,5 +24,9 @@
 .vtm-editor-header>.vtm-protocol-meta{display:grid;grid-template-columns:1fr;align-content:start}
 .vtm-editor-header>.vtm-protocol-meta label{display:grid;grid-template-columns:64px minmax(0,1fr);font-size:13px}
 .vtm-editor-header>.vtm-protocol-meta input{width:100%;box-sizing:border-box}
-.vtm-modal.vtm-import-dialog{width:min(1450px,95vw)}
+ .vtm-open-file{display:flex;gap:8px;align-items:center}
+.vtm-open-file label{flex:1;min-width:0}
+.vtm-open-file input{flex:1}
+.vtm-import-source{font-size:13px;color:var(--tm-muted);max-width:35%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;align-self:center}
+
 .vtm-editor-dialog .vtm-table-scroll{flex:1;min-height:0}
