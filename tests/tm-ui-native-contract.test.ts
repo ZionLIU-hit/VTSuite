@@ -63,6 +63,11 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     await controller.save(); assert.equal(controller.getSnapshot().error, '');
     assert.equal(controller.getSnapshot().editor, undefined);
     assert.equal(controller.getSnapshot().notice, '协议已保存。');
+    const refresh = controller.refresh();
+    assert.equal(controller.getSnapshot().busy, '');
+    assert.equal(controller.getSnapshot().notice, '协议已保存。');
+    await refresh;
+    assert.equal(controller.getSnapshot().notice, '协议已保存。');
     const savedSet = JSON.parse(await readFile(path.join(root, 'ui-set.json'), 'utf8')); assert.equal(savedSet.sources[0].protocol.telemetry.length, 3); assert.equal(savedSet.sources[0].protocol.telemetry[2].id, 'TM003');
     controller.closeEditor();
     const array = { id:'TM001', name:'16位数组', dataType:'UInt16Array', streamPosition:0, streamBit:7, declaredLength:4, bitWidth:16, elementCount:2, elementLength:2 };

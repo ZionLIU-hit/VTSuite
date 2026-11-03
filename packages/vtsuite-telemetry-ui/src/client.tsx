@@ -78,6 +78,15 @@ function packetKey(ref: { sourceId: string; packetId: string }, definition: Defi
 }
 function Explorer({ controller }: { controller: TelemetryController }) {
   const [context, setContext] = useState<{ resource?: Definition; category?: string; x: number; y: number }>();
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      await controller.refresh();
+    } finally {
+      setRefreshing(false);
+    }
+  };
   const state = useTm(controller);
   const active = state.protocol?.setMetadata ?? state.protocol?.protocol;
   const packetsBySource = useMemo(() => {
@@ -107,7 +116,7 @@ function Explorer({ controller }: { controller: TelemetryController }) {
   };
   const contextMenu = (event: React.MouseEvent, value: { resource?: Definition; category?: string }) => { event.preventDefault(); setContext({ ...value, x: Math.min(event.clientX, window.innerWidth - 220), y: Math.min(event.clientY, window.innerHeight - 290) }); };
   return <div className="vtm-explorer">
-    <div className="vtm-explorer-title"><strong>协议集</strong><button title="刷新" onClick={() => void controller.refresh()}>↻</button><button title="新建分类" onClick={() => controller.patch({ modal: { kind: 'library-category' } })}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg></button><button title="新建协议" onClick={() => controller.openEditor(newTelemetryProtocol({ protocolName: '' }))}>＋</button></div>
+    <div className="vtm-explorer-title"><strong>协议集</strong><button title={refreshing ? "正在刷新" : "刷新"} aria-label="刷新协议集" aria-busy={refreshing} disabled={refreshing} onClick={() => void refresh()}>↻</button><button title="新建分类" onClick={() => controller.patch({ modal: { kind: 'library-category' } })}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg></button><button title="新建协议" onClick={() => controller.openEditor(newTelemetryProtocol({ protocolName: '' }))}>＋</button></div>
     <div className="vtm-resource-list">{categories.map(category => <details className="vtm-protocol-category" key={category} open><summary onContextMenu={e => { if (category !== '未分类') contextMenu(e, { category }); }}>{category}<small>{state.resources.filter(r => (r.category || '未分类') === category).length}</small></summary>{state.resources.filter(r => (r.category || '未分类') === category).map((resource, index) => <button className={state.protocol && (state.protocol.resourceId === resource.resourceId || resource.path && String(state.protocol.file?.path ?? '').replaceAll('\\', '/').toLowerCase() === String(resource.path).replaceAll('\\', '/').toLowerCase()) ? 'active' : ''} key={resource.resourceId ?? index} onContextMenu={e => contextMenu(e, { resource })} onClick={() => openResource(resource)} title={resource.path ?? resource.relativePath}><span>{/\.(xml|lzp|docx|xls)$/i.test(resource.name ?? '') ? '↳' : '◇'}</span>{resource.displayName ?? resource.name ?? resource.filename ?? resource.relativePath ?? resource.resourceId}</button>)}</details>)}{!state.resources.length && <p className="vtm-muted">当前型号未登记遥测协议。</p>}</div>
     <div className="vtm-explorer-title"><strong>已加载协议集</strong></div>
     {state.protocol ? <details className="vtm-loaded-tree" open><summary>{active?.protocolSetName ?? active?.protocolName ?? state.protocol.file?.name ?? '遥测协议'}</summary>
