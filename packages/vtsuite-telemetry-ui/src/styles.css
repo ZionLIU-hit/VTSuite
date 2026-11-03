@@ -18,7 +18,7 @@
 .vtm-editor-backdrop{z-index:490}
 .vtm-editor-dialog{width:min(1450px,95vw);height:90vh}
 .vtm-editor-dialog>.vtm-editor{flex:1;min-height:0}
-.vtm-editor-header{display:grid;grid-template-columns:minmax(260px,1fr) minmax(0,2fr);grid-template-rows:minmax(0,1fr);gap:8px;flex:0 0 min(31vh,270px);padding:4px 8px;overflow:hidden}
+.vtm-editor-header{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:8px;flex:0 0 min(31vh,270px);padding:4px 8px;overflow:hidden}
 .vtm-editor-header fieldset{min-width:0}
 .vtm-editor-header>fieldset{overflow:auto}
 .vtm-editor-header>.vtm-protocol-meta{display:grid;grid-template-columns:1fr;align-content:start}
@@ -46,3 +46,5 @@
 .vtm-editor-table tbody tr:not(:has(td[colspan])){height:30px;cursor:default}
 .vtm-editor-table tbody td:not([colspan]){box-sizing:border-box;padding:0 7px!important;max-width:245px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vtm-editor-table tbody tr:nth-child(even){background:var(--tm-layer)}
+
+.vtm-setting-row{display:flex;gap:6px;align-items:center;min-width:0}.vtm-setting-row>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
