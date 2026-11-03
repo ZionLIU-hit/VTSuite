@@ -23,7 +23,8 @@ export function FieldSettings({ value, onChange, definitions, packets }: { value
   const width = Number(value.bitWidth || Number(value.declaredLength ?? 1) * 8);
   const last = startByte * 8 + 7 - startBit + width - 1;
   const endByte = Math.floor(last / 8), endBit = 7 - last % 8;
-  const currentPacket = value.packetBindings?.[0]?.packetId ?? '';
+  const boundPacket = value.packetBindings?.[0]?.packetId ?? value.identity?.packetId;
+  const currentPacket = packets.find(packet => packet.id === boundPacket)?.id ?? packets.find(packet => packet.name === value.subsystem)?.id ?? '';
   const array = String(value.dataType ?? '').endsWith('Array');
   return <div className="vtm-detail-grid">
     <fieldset><legend>基本信息</legend><div className="vtm-detail-fields">
@@ -101,7 +102,7 @@ export function ProtocolSettings({ value, onChange, definitions }: { value: Defi
     {tab === 'summary' ? <div className="vtm-detail-fields">
       <div className="vtm-detail-field"><span>遥测 ID 格式</span><div className="vtm-setting-row"><span>{value.telemetryIdFixedPrefix ?? 'TM'} + 编号{value.telemetryIdIncludesPacketNumber ? '（含分包序号）' : ''}</span><button onClick={()=>setTab('id')}>设置…</button></div></div>
       <label>分包<select aria-label="选择分包" value={packetIndex} onChange={event=>setPacketIndex(Number(event.target.value))}><option value={-1}>全部分包</option>{packets.map((item,index)=><option key={item.id} value={index}>{item.name ?? item.id}</option>)}</select></label>
-      <div className="vtm-detail-field"><span>包设置</span><div className="vtm-setting-row"><span>{packet ? templates.find(item=>item.id===packet.templateId)?.name ?? packet.templateId ?? '无报文模板' : '请选择具体分包'}</span><button onClick={()=>setTab('packets')}>管理分包…</button><button onClick={()=>setTab('templates')}>报文模板…</button></div></div>
+      <div className="vtm-detail-field"><span>包设置</span><div className="vtm-setting-row"><span>{packet ? templates.find(item=>item.id===packet.templateId)?.name ?? packet.templateId ?? '无报文模板' : '请选择具体分包'}</span><button onClick={()=>{if(packetIndex<0&&packets.length)setPacketIndex(0);setTab('packets');}}>管理分包…</button><button onClick={()=>setTab('templates')}>报文模板…</button></div></div>
       <div className="vtm-detail-field"><span>分包条件</span><div className="vtm-setting-row"><span>{!packet ? '请选择具体分包' : packet.condition?.kind && packet.condition.kind!=='none' ? '已设置' : '不限制'}</span><button disabled={!packet} onClick={()=>setTab('condition')}>设置…</button></div></div>
       <div className="vtm-detail-field"><span>高级设置</span><div><button onClick={()=>setTab('advanced')}>设置…</button></div></div>
     </div> : <div className="vtm-toolbar"><button onClick={()=>setTab('summary')}>返回协议与分包设置</button></div>}
