@@ -162,12 +162,18 @@ export class LibraryUiHost extends TypertRemoteService {
         const model = data.models.find(m => m.id === args.modelId);
         if (!model) return { status: 'NOT_FOUND', message: '型号不存在。' };
         const workspace = this.ctx.workspaceRegistry.list().find(w => w.id === model.workspaceId);
-        const ids = [...new Set([...(workspace?.sessionIds ?? []), ...(model.agentSessionIds ?? []), ...(model.agentSessionId ? [model.agentSessionId] : [])])];
-        if (operation === 'agent_sessions') return { status: 'OK', sessions: ids.map(id => ({ sessionId: id, legacy: !workspace?.sessionIds.some(sid => sid === id) })) };
-        let sessionId = typeof args.sessionId === 'string' ? args.sessionId : args.createNew ? undefined : model.agentSessionId;
+        const ids = workspace?.sessionIds ?? [];
+        if (operation === 'agent_sessions') return { status: 'OK', sessions: ids.map(id => ({ sessionId: id, legacy: false })) };
+        let sessionId = typeof args.sessionId === 'string' ? args.sessionId : undefined;
+        if (!sessionId && !args.createNew && ids.length) {
+          const { items } = await this.ctx.sessionController.list({}, signal);
+          const active = items.find(item => item.sessionId === model.agentSessionId && ids.includes(item.sessionId) && !item.blank);
+          const latest = items.find(item => ids.includes(item.sessionId) && !item.blank && item.origin !== 'subagent');
+          sessionId = active?.sessionId ?? latest?.sessionId ?? ids.find(id => id === model.agentSessionId) ?? ids[0];
+        }
         if (sessionId && !ids.includes(sessionId as never)) return { status: 'MODEL_SCOPE_DENIED', message: '会话不属于当前型号。' };
         if (!sessionId) {
-          if (!workspace) return { status: 'ROOT_REQUIRED', message: '请先设置型号主文件夹，再新建工作区会话；已有会话仍可继续打开。' };
+          if (!workspace) return { status: 'ROOT_REQUIRED', message: '请先在型号库设置主文件夹并绑定 DSH 工作区。' };
           sessionId = (await this.ctx.sessionController.create({ workspaceId: workspace.id })).sessionId;
         }
         await catalog.bindSession(model.id, sessionId, signal);

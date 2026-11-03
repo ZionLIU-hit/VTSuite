@@ -46,7 +46,13 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     assert.equal(controller.getSnapshot().editor?.sourceName, 'ui-source.xml');
     assert.ok(controller.getSnapshot().editor?.importDraft);
     assert.equal(controller.getSnapshot().modal, null);
-    controller.operate({ kind: 'replace', index: 0, definition: { ...controller.editorState().definitions[0], name: '导入后编辑' } });
+    const validDraft = controller.editorState().definitions[0];
+    controller.operate({ kind: 'replace', index: 0, definition: { ...validDraft, name: '' } });
+    await controller.confirmImport();
+    assert.equal(controller.getSnapshot().modal, null);
+    assert.equal(controller.getSnapshot().editor?.importDraft?.valid, false);
+    assert.ok(controller.getSnapshot().editor?.importDraft?.errorTotal > 0);
+    controller.operate({ kind: 'replace', index: 0, definition: { ...validDraft, name: '导入后编辑' } });
     assert.equal(controller.getSnapshot().definitions[0].name, '电压');
     await controller.confirmImport();
     assert.equal(controller.getSnapshot().modal?.kind, 'save-as');

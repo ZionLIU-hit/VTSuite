@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { SessionProviderComponent } from '@deepseek-ai/dsh-client-ui-slots';
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client';
 import type { ISessions, SessionReference } from '@deepseek-ai/dsh-api-session-controller/client';
@@ -14,11 +14,13 @@ export interface NativeAgentPaneProps {
 }
 /** One shared session container; Conversation, history and drafts belong to DSH. */
 export function NativeAgentPane({ controller, model, sessions, Provider, renderConversation, openSession, onClose, onConfigureModel }: NativeAgentPaneProps) {
+  const catalog = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot);
   const [reference, setReference] = useState<SessionReference>(), [error, setError] = useState('');
   const [context, setContext] = useState<{ model?: { name: string; rootPath?: string | null }; sources?: { sourceId: string; name: string; category: string; path: string; exists: boolean }[]; error?: string }>();
   const [request, setRequest] = useState<{ epoch: number; modelId?: string; createNew?: boolean; sessionId?: string }>({ epoch: 0 });
   const consumed = useRef(new Set<number>()), [history, setHistory] = useState<{ sessionId: string; legacy: boolean }[]>([]);
   useEffect(() => {
+    setHistory([]);
     if (!model) { setReference(undefined); return; }
     let cancelled = false, retained: SessionReference | undefined; setReference(undefined); setError('');
     (async () => {
@@ -41,7 +43,7 @@ export function NativeAgentPane({ controller, model, sessions, Provider, renderC
   }, [controller, model?.id, reference?.sessionId]);
   const switchSession = (sessionId?: string) => { controller.patch({ notice: '原会话和文字草稿已保留，可在会话列表中恢复。' }); setRequest(value => ({ epoch: value.epoch + 1, modelId: model?.id, ...(sessionId ? { sessionId } : { createNew: true }) })); };
   return <aside className="vt-agent" aria-label="型号 Agent"><header><div><strong>{model?.name ?? '型号'} · DSH Agent</strong><small>{history.find(item => item.sessionId === reference?.sessionId)?.legacy ? '旧会话 · 原工作目录保留' : model?.workspaceId ? '型号工作区会话' : '旧会话保留，可设置主文件夹'}</small></div><button aria-label="收起 Agent" onClick={onClose}>×</button></header>
-    <div className="vt-agent-toolbar"><button disabled={!reference} onClick={() => reference && openSession(reference.sessionId)}>在 DSH 中打开</button><button disabled={!model?.workspaceId || (!reference && !error)} onClick={() => switchSession()}>新会话</button><select disabled={!reference} aria-label="型号会话历史" value={reference?.sessionId ?? ''} onChange={event => switchSession(event.target.value)}><option value="" disabled>选择会话</option>{history.map((item, index) => <option key={item.sessionId} value={item.sessionId}>{item.legacy ? '旧会话' : `会话 ${index + 1}`} · {item.sessionId.replace(/^session-/, '').slice(0, 8)}</option>)}</select></div>
+    <div className="vt-agent-toolbar"><button disabled={!reference} onClick={() => reference && openSession(reference.sessionId)}>在 DSH 中打开</button><button disabled={!model?.workspaceId || (!reference && !error)} onClick={() => switchSession()}>新会话</button><select disabled={!reference} aria-label="型号会话历史" value={reference?.sessionId ?? ''} onChange={event => switchSession(event.target.value)}><option value="" disabled>选择会话</option>{history.filter(item => item.sessionId === reference?.sessionId || (catalog.byId[item.sessionId as keyof typeof catalog.byId] && !catalog.byId[item.sessionId as keyof typeof catalog.byId].blank)).map(item => <option key={item.sessionId} value={item.sessionId}>{catalog.byId[item.sessionId as keyof typeof catalog.byId]?.title?.trim() || (catalog.byId[item.sessionId as keyof typeof catalog.byId]?.blank ? '新会话' : '未命名会话')}</option>)}</select></div>
     {model && <details className="vt-agent-context"><summary>关联型号：{model.name} · 查看上下文</summary>{context?.error ? <p role="alert">{context.error}</p> : context?.model ? <div><code>{context.model.rootPath || '尚未设置主目录'}</code><small>{context.sources?.length ?? 0} 项已登记资料来源</small>{context.sources?.map(source => <div key={source.sourceId} className={source.exists ? '' : 'is-missing'}><span>{source.name} · {source.category}</span><code>{source.path}</code></div>)}</div> : <p>正在读取当前 DSH 会话的型号关联…</p>}</details>}
     {error ? <div className="vt-agent-empty"><p role="alert">{error}</p>{model && !model.rootPath && <button onClick={onConfigureModel}>设置主文件夹</button>}</div> : reference ? <Provider session={reference}>{renderConversation()}</Provider> : <div className="vt-agent-empty">{model ? '正在连接原生会话…' : '请先选择或创建型号'}</div>}
   </aside>;

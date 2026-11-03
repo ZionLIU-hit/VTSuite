@@ -181,7 +181,16 @@ export class TelemetryController {
       const draft = this.getSnapshot().editor?.importDraft;
       if (!draft) return;
       const result = await this.request('tm.protocol.importValidate', { draftId: draft.draftId, protocol: this.importProtocol() });
-      this.patch({ modal: result.valid ? { kind: 'save-as' } : { kind: 'issues', result } });
+      this.patchEditor({ importDraft: { ...draft, ...result, definitions: undefined } });
+      this.patch({ modal: result.valid ? { kind: 'save-as' } : null });
+    });
+  }
+  async nextImportIssues() {
+    const draft = this.getSnapshot().editor?.importDraft;
+    if (draft?.nextIssueOffset == null) return;
+    await this.run('读取导入问题', async () => {
+      const result = await this.request('tm.protocol.importPage', { draftId: draft.draftId, limit: 1, issueOffset: draft.nextIssueOffset });
+      this.patchEditor({ importDraft: { ...draft, issues: result.issues, nextIssueOffset: result.nextIssueOffset } });
     });
   }
   editorState(): TmState { const state = this.getSnapshot(); return state.editor ? { ...state, ...state.editor } : state; }
@@ -234,7 +243,7 @@ export class TelemetryController {
   async validate() { await this.run('校验协议', async () => { const state = this.editorState();
     if (state.editor?.importDraft) {
       const result = await this.request('tm.protocol.importValidate', { draftId: state.editor.importDraft.draftId, protocol: this.importProtocol() });
-      this.patch({ modal: { kind: 'issues', result } });
+      this.patchEditor({ importDraft: { ...state.editor.importDraft, ...result, definitions: undefined } });
       return;
     }
     const changes = this.changes(state); const result = await this.request('tm.protocol.validate', { resourceId: state.protocol?.resourceId, protocolSourceId: state.protocol?.protocolSourceId, version: state.protocol?.version, changes, metadata: state.metadata, ...(!state.protocol ? { protocol: { ...state.metadata, telemetry: state.definitions.map(storedDefinition) } } : {}) }); this.patch({ modal: { kind: 'issues', result }, notice: result.valid ? '协议校验通过。' : '' }); }); }
@@ -243,7 +252,7 @@ export class TelemetryController {
     const state = this.editorState();
     if (state.editor?.importDraft && saveTo) {
       const result = await this.request('tm.protocol.importConfirm', { draftId: state.editor.importDraft.draftId, protocol: this.importProtocol(), saveTo, overwrite });
-      if (result.status !== 'OK' || result.valid === false) { this.patch({ modal: { kind: 'issues', result } }); return; }
+      if (result.status !== 'OK' || result.valid === false) { this.patchEditor({ importDraft: { ...state.editor.importDraft, ...result } }); this.patch({ modal: null }); return; }
       this.patch({ editor: undefined, modal: null });
       await this.refresh();
       this.patch({ notice: result.pendingApply ? '协议已保存，待重新加载后生效。' : '已保存规范化协议。可在协议集中选择加载。' }, state.modelId);

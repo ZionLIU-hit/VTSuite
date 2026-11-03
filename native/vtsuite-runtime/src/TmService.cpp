@@ -321,6 +321,8 @@ QJsonObject TmWorker::importPage(Model& m,const QJsonObject& p){
   if(m.preparedImport)for(const auto& issue:m.preparedImport->extraIssues)allIssues.append(issue);
   const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(100),200);
   const int issueOffset=qMax(0,p.value("issueOffset").toInt()),issueLimit=qBound(1,p.value("issueLimit").toInt(100),200);
+  int errorTotal=0,warningTotal=0;
+  for(const auto& item:allIssues){const auto severity=item.toObject().value("severity").toString().toLower();if(severity=="error")++errorTotal;else if(severity=="warning")++warningTotal;}
   QJsonArray definitions,issues;
   RpcPageBudget issueBudget({},250*1024);
   for(int i=issueOffset;i<allIssues.size()&&issues.size()<issueLimit;++i)
@@ -331,7 +333,7 @@ QJsonObject TmWorker::importPage(Model& m,const QJsonObject& p){
   auto draftHeader=m.activeImportDraft;draftHeader.remove("protocol");draftHeader.remove("issues");draftHeader.remove("tables");
   QJsonObject result{{"status","OK"},{"resourceId",m.importResourceId},{"version",m.importVersion},{"draftId",m.importDraftId},
     {"draft",draftHeader},{"protocol",header},{"definitions",QJsonArray{}},{"total",telemetry.size()},{"offset",offset},{"limit",limit},
-    {"issues",issues},{"issueTotal",allIssues.size()},{"issueOffset",issueOffset},{"issueLimit",issueLimit},
+    {"issues",issues},{"errorTotal",errorTotal},{"warningTotal",warningTotal},{"issueTotal",allIssues.size()},{"issueOffset",issueOffset},{"issueLimit",issueLimit},
     {"nextIssueOffset",issueOffset<allIssues.size()-issues.size()?QJsonValue(issueOffset+issues.size()):QJsonValue(QJsonValue::Null)},
     {"tableCount",m.activeImportDraft.value("tables").toArray().size()},{"requiresConfirmation",true}};
   RpcPageBudget budget(result);
