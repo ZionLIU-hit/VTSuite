@@ -153,7 +153,7 @@ export class LibraryUiHost extends TypertRemoteService {
       }
       if (operation === 'pick_file') {
         if (process.platform !== 'win32') return { status: 'UNSUPPORTED_PLATFORM', message: '文件选择需要 Windows Desktop；也可手动填写 Host 绝对路径。' };
-        const script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); Add-Type -AssemblyName System.Windows.Forms; $picker=New-Object System.Windows.Forms.OpenFileDialog; $picker.Title='选择登记到 VTSuite 的文件'; $picker.CheckFileExists=$true; if($picker.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($picker.FileName)}; $picker.Dispose()";
+        const script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); Add-Type -AssemblyName System.Windows.Forms; $picker=New-Object System.Windows.Forms.OpenFileDialog; $picker.Title='选择登记到 VTSuite 的文件'; $picker.CheckFileExists=$true; $owner=New-Object System.Windows.Forms.Form; $owner.TopMost=$true; $owner.ShowInTaskbar=$false; $owner.Opacity=0; $owner.Show(); try{if($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($picker.FileName)}}finally{$picker.Dispose();$owner.Dispose()}";
         const result = await promisify(execFile)('powershell.exe', ['-NoProfile', '-STA', '-Command', script], { windowsHide: true, signal, encoding: 'utf8' });
         return { status: 'OK', path: result.stdout.trim() || null };
       }

@@ -996,8 +996,8 @@
 .vt-section-title>.vt-model-settings-menu>summary{list-style:none;cursor:pointer;padding:5px 10px;border:1px solid var(--vt-border);border-radius:5px;background:var(--vt-layer);white-space:nowrap}
 .vt-section-title>.vt-model-settings-menu>summary::after{content:' ▾'}
 .vt-section-title>.vt-model-settings-menu>summary:hover{background:var(--vt-layer2)}
-.vt-section-title>.vt-model-settings-menu [role=menu]{width:max-content;max-width:calc(100vw - 24px)}
-.vt-section-title>.vt-model-settings-menu [role=menu] button{white-space:nowrap}
+.vt-section-title>.vt-model-settings-menu [role=menu]{display:grid;width:max-content;min-width:0;max-width:calc(100vw - 24px)}
+.vt-section-title>.vt-model-settings-menu [role=menu] button{width:auto;white-space:nowrap;border:0;padding:4px 8px}
 
 .vt-resource-context{position:fixed;z-index:900;display:grid;min-width:175px;padding:5px;background:var(--vt-layer);border:1px solid var(--vt-border);border-radius:6px;box-shadow:var(--dsw-elevation-prominent)}
 .vt-resource-context button{text-align:left}
