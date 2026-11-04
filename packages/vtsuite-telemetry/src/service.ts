@@ -1,3 +1,4 @@
+import {emptyOrganization,organize,movePacket} from './packet-organization.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile, stat, rm, realpath } from 'node:fs/promises';
@@ -13,7 +14,7 @@ export interface TelemetryPage { id: string; name: string; references: Telemetry
 interface ModelState { schemaVersion: 1; revision: string; receivers: Record<string, Json>; pages: TelemetryPage[]; preferences: Json }
 export interface TelemetryProposal { draftId: string; modelId: string; protocolResourceId: string; expectedVersion: string; protocolSourceId?: string; operation?: string; operationArguments?: Json; changes: Json[]; metadata?: Json; diff: Json[]; validation: Json; state: 'PROPOSED' | 'INVALID' | 'APPLIED'; result?: Json }
 const nativeMethods = [...['list','get','save','validate','bind','remove','start','pause','resume','stop','stopAll','status','acknowledge','sessions','events','clearEvents','export','exportEvents','import','templates','template.save','template.update','template.export','template.import','template.remove','template.instantiate','template.compose','template.folder'].map(m => 'monitor.' + m), 'protocol.list', 'protocol.describe', 'protocol.open', 'protocol.close', 'protocol.snapshot', 'protocol.create', 'protocol.import', 'protocol.importPage', 'protocol.importValidate', 'protocol.importConfirm', 'protocol.importTablePage', 'protocol.importRemap', 'protocol.export', 'protocol.validate', 'protocol.update', 'protocol.patch', 'protocolSet.create', 'protocolSet.add', 'protocolSet.remove', 'protocolSet.rename', 'protocolSet.channel', 'protocolSet.replace', 'protocolSet.reimport', 'protocolSet.exportSource', 'protocolSet.pageSave', 'protocolSet.pageRemove', 'telemetry.search', 'telemetry.describe', 'telemetry.values', 'decode', 'formula.preview', 'source.start', 'source.stop', 'source.status', 'source.raw', 'source.captureNext', 'recording.start', 'recording.stop', 'recording.status', 'runtime.status', 'operation.status'].map(m => 'tm.' + m);
-export const telemetryMethods = [...nativeMethods, ...['source.list', 'source.configure', 'source.remove', 'page.list', 'page.create', 'page.update', 'page.save', 'page.discard', 'page.saveToProtocolSet', 'page.remove', 'preferences.get', 'preferences.update', 'library.category.list', 'library.category.create', 'library.category.rename', 'library.category.remove', 'library.resource.rename', 'library.resource.move', 'library.resource.remove', 'library.resource.copy'].map(m => 'tm.' + m)];
+export const telemetryMethods = ['tm.packet.organize', ...nativeMethods, ...['source.list', 'source.configure', 'source.remove', 'page.list', 'page.create', 'page.update', 'page.save', 'page.discard', 'page.saveToProtocolSet', 'page.remove', 'preferences.get', 'preferences.update', 'library.category.list', 'library.category.create', 'library.category.rename', 'library.category.remove', 'library.resource.rename', 'library.resource.move', 'library.resource.remove', 'library.resource.copy'].map(m => 'tm.' + m)];
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 const requireValue = (ok: unknown, code: string, message: string): void => { if (!ok) throw new RuntimeFailure(code, message); };
 const freshState = (): ModelState => ({ schemaVersion: 1, revision: '', receivers: {}, pages: [], preferences: { autoUpdateFollowing: false } });
@@ -187,6 +188,7 @@ export class TelemetryService {
   }
   async request(method: string, args: Json, scope: NativeModelScope, signal: AbortSignal, transientImport = false): Promise<Json> {
     signal.throwIfAborted(); requireValue(telemetryMethods.includes(method), 'METHOD_NOT_FOUND', '未开放此遥测 API。'); this.checkedArguments(scope, args);
+    if (method === 'tm.packet.organize') return this.packetOrganization(args, scope, signal);
     if (method === 'tm.protocolSet.remove') {
       const sourceId = args.protocolSourceId ?? args.sourceId;
       const model = await this.modelState(scope);
@@ -295,9 +297,48 @@ export class TelemetryService {
     }
     return result;
   }
+  private async packetOrganization(args:Json,scope:NativeModelScope,signal:AbortSignal):Promise<Json> {
+    const rid=String(args.resourceId??'');this.access.checkReferences(scope,{resourceId:rid});
+    return this.serial(scope.modelId,async()=>{
+      const previous=await this.modelState(scope),next=clone(previous),savedBefore=clone(this.savedPages.get(scope.modelId)??[]);
+      const key=JSON.stringify([rid,args.protocolSourceId??'']);
+      const organizations=next.preferences.packetOrganizations??={};
+      if(args.action==='list')return {status:'OK',organization:organizations[key]??emptyOrganization()};
+      const snapshot=await this.request('tm.protocol.snapshot',{resourceId:rid,saved:true,limit:1},scope,signal);
+      requireValue(args.version===snapshot.version,'VERSION_CONFLICT','协议已变化，请重新加载后操作。');
+      const root=snapshot.protocol??snapshot.metadata;
+      const source=root.documentType==='vtm.protocol-set'?root.sources?.find((v:Json)=>v.sourceId===(args.protocolSourceId??''))?.protocol:args.protocolSourceId?undefined:root;
+      requireValue(source,'SOURCE_NOT_FOUND','协议来源不存在。');
+      if(args.action==='assign')requireValue(source.telemetryModel?.packets?.some((v:Json)=>v.id===args.packetId),'PACKET_NOT_FOUND','分包已不存在，请重新加载。');
+      if(args.action!=='move'){
+
+        organizations[key]=organize(organizations[key]??emptyOrganization(),args);
+        next.revision=randomUUID();await this.persist(scope,next);this.state.set(scope.modelId,{root:scope.rootPath!,value:next});this.changed(scope.modelId);
+        return {status:'OK',organization:organizations[key]};
+      }
+      const status=await this.request('tm.runtime.status',{},scope,signal),monitors=await this.request('tm.monitor.list',{},scope,signal);
+      requireValue(!status.running&&!status.recording?.active&&!monitors.activeCount,'RUNTIME_BUSY','请先停止接收、记录和状态监视，再跨来源移动分包。');
+      const resolved=await new ResourceResolver(this.library.catalog).resolve(rid,signal);
+      const document=JSON.parse(await readFile(resolved.absolutePath,'utf8'));
+      const moved=movePacket(document,args.protocolSourceId,args.targetSourceId,args.packetId,args.packetName);
+      const checked=await this.request('tm.protocol.validate',{protocol:moved.protocol},scope,signal);
+      requireValue(checked.valid,'PROTOCOL_INVALID',(checked.issues??[]).map((i:Json)=>i.message).join('；'));
+      const remapPage=(page:TelemetryPage)=>page.protocolResourceId&&page.protocolResourceId!==rid?page:{...page,references:moved.remap(page.references),revision:randomUUID()};
+      next.pages=next.pages.map(remapPage);this.savedPages.set(scope.modelId,savedBefore.map(remapPage));
+      next.preferences.plotTemplates=moved.remap(next.preferences.plotTemplates??[]);
+      if(organizations[key])delete organizations[key].assignments[args.packetId];
+      try {
+        await this.persist(scope,next);
+        const result=await this.request('tm.protocol.update',{resourceId:rid,version:args.version,protocol:moved.protocol},scope,signal);
+        requireValue(result.status==='OK','PACKET_MOVE_FAILED',result.message??'分包移动失败。');
+        this.state.set(scope.modelId,{root:scope.rootPath!,value:next});this.changed(scope.modelId);return {...result,telemetryIds:moved.telemetryIds};
+      }catch(error){this.savedPages.set(scope.modelId,savedBefore);await this.persist(scope,previous);throw error;}
+    });
+  }
   async forModel(method: string, args: Json, signal: AbortSignal) { return this.request(method, args, await this.access.forModel(args.modelId, signal), signal); }
   async forAgent(method: string, args: Json, agentId: string | undefined, signal: AbortSignal): Promise<Json> {
     const scope = await this.access.forAgent(agentId, args.modelId, signal); this.checkedArguments(scope, args);
+    requireValue(method !== 'tm.packet.organize' || args.action === 'list', 'OPERATOR_REQUIRED', '分包组织修改请在遥测工作台操作。');
     if (method === 'agent.protocol.propose') return this.propose(args, scope, signal);
     if (method === 'agent.protocol.review') return this.presentProposal(await this.review(args, scope, signal), args);
     if (method === 'tm.page.saveToProtocolSet') return this.proposeSetOperation('tm.protocolSet.pageSave', { ...args, page: await this.pageForSet(args, scope) }, scope, signal);

@@ -41,7 +41,7 @@ export function appendObservationPlotSamples(existing: PlotSample[], items: Defi
   return output.slice(-1200);
 }
 export interface TmState {
-  modelId: string; resources: Definition[]; libraryCategories: string[]; saveLocations: SaveLocations; protocol?: TmResult; definitions: Definition[]; originals: Definition[]; metadata?: Definition; originalMetadata?: Definition;
+  modelId: string; resources: Definition[]; libraryCategories: string[]; packetOrganizations?: Record<string, any>; saveLocations: SaveLocations; protocol?: TmResult; definitions: Definition[]; originals: Definition[]; metadata?: Definition; originalMetadata?: Definition;
   editor?: ProtocolDraft; editorFocus?: string; recentPageId?: string; page: string; packet: string; comparison?: { left: string; right: string }; query: string; selected: string[]; activeCell?: { key: string; column: string }; values: Record<string, Definition>; paused: boolean; twoColumns: boolean; autoUpdateFollowing: boolean;
   selectionRequest?: {max:number;ids:string[];protocolVersion?:string;protocolId?:string;completed(definitions:Definition[]):void;cancelled():void};
   dirty: boolean; editorIssues: EditorIssue[]; externalChange: boolean; busy: string; error: string; notice: string; status?: TmResult; pages: Page[]; plotReferences: Reference[]; plotSamples: PlotSample[]; plotType: 'time' | 'step' | 'xy' | 'xyz'; plotTemplates: any[]; tableDisplay: Definition; agentExpanded: boolean; modal: { kind: string; [key: string]: any } | null;
@@ -72,7 +72,7 @@ export class TelemetryController {
       const resourceItems = [...(resources.items ?? resources.protocols ?? [])];
       let nextOffset = resources.nextOffset;
       while (nextOffset != null) { const page = await this.request('tm.protocol.list', { offset: nextOffset, limit: 200 }, modelId); resourceItems.push(...(page.items ?? [])); if (page.nextOffset === nextOffset) throw new Error('协议资源分页没有前进。'); nextOffset = page.nextOffset; }
-      this.patch({ saveLocations: preferences.preferences?.saveLocations ?? {}, resources: resourceItems, libraryCategories: categories.categories ?? [], pages: pages.pages ?? pages.items ?? [], autoUpdateFollowing: !!preferences.preferences?.autoUpdateFollowing, plotTemplates: preferences.preferences?.plotTemplates ?? [], tableDisplay: preferences.preferences?.tableDisplay ?? {}, twoColumns: preferences.preferences?.tableDisplay?.twoColumns ?? this.states.get(modelId)?.twoColumns ?? true }, modelId);
+      this.patch({ packetOrganizations: preferences.preferences?.packetOrganizations ?? {}, saveLocations: preferences.preferences?.saveLocations ?? {}, resources: resourceItems, libraryCategories: categories.categories ?? [], pages: pages.pages ?? pages.items ?? [], autoUpdateFollowing: !!preferences.preferences?.autoUpdateFollowing, plotTemplates: preferences.preferences?.plotTemplates ?? [], tableDisplay: preferences.preferences?.tableDisplay ?? {}, twoColumns: preferences.preferences?.tableDisplay?.twoColumns ?? this.states.get(modelId)?.twoColumns ?? true }, modelId);
     } catch (error) {
       this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId);
     }
@@ -235,6 +235,12 @@ export class TelemetryController {
   }
   operate(operation: EditorOperation) { try { const state = this.editorState(), scopedOperation = operation.kind !== 'delete' && state.protocol?.protocolSourceId ? { ...operation, definition: { ...operation.definition, identity: { ...identity(operation.definition), sourceId: state.protocol.protocolSourceId } } } : operation, result = applyEditorOperation(state.definitions, scopedOperation, state.autoUpdateFollowing, state.metadata ?? {}), rewritten = rewriteProtocolReferences(state.metadata ?? {}, state.definitions, result.referenceChanges), issues = [...result.issues, ...rewritten.issues]; this.patchEditor({ definitions: result.definitions, metadata: rewritten.metadata, editorIssues: issues, dirty: true }); } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }); } }
   metadata(metadata: Definition) { this.patchEditor({ metadata, dirty: true }); }
+  async organizePacket(args:Definition){const state=this.getSnapshot();if(!state.protocol||state.dirty||state.editor?.dirty){this.patch({error:'请先保存或放弃当前草稿。'});return;}
+    await this.run('整理分包',async()=>{const result=await this.request('tm.packet.organize',{resourceId:state.protocol!.resourceId,version:state.protocol!.version,...args});
+      if(args.action==='move'){await this.loadProtocol(state.protocol!.resourceId,'tm.protocol.snapshot',state.modelId,false);const remap=(ref:Reference)=>ref.sourceId===args.protocolSourceId&&ref.packetId===args.packetId&&result.telemetryIds?.includes(ref.telemetryId)?{...ref,sourceId:args.targetSourceId}:ref;this.patch({packet:JSON.stringify([args.targetSourceId,args.packetId,'']),selected:state.selected.map(key=>{const [sourceId,packetId,telemetryId]=JSON.parse(key);return refKey(remap({sourceId,packetId,telemetryId}));}),plotSamples:[],plotReferences:state.plotReferences.map(remap)});}
+      await this.refresh();this.patch({modal:null,notice:'分包组织已保存。'});
+    });
+  }
   async movePacket(sourceId: string, packetId: string, targetIndex: number) {
     const state = this.getSnapshot();
     if (!state.protocol || state.editor?.dirty || state.dirty) {
