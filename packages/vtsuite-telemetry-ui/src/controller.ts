@@ -40,10 +40,12 @@ export function appendObservationPlotSamples(existing: PlotSample[], items: Defi
   for(const [time,updates] of [...groups].sort(([a],[b])=>a-b)){for(const item of updates){const key=refKey(identity(item)),value=plotEngineeringValue(item);if(value===undefined)delete current[key];else current[key]=value;}if(output.at(-1)?.time===time)output[output.length-1]={time,values:{...current}};else output.push({time,values:{...current}});}
   return output.slice(-1200);
 }
+export interface MonitoringSelectionRequest {modelId?:string;protocolId?:string;protocolVersion?:string;max:number;ids:string[];completed(definitions:Definition[]):void;cancelled():void}
+export interface MonitoringSelection extends MonitoringSelectionRequest {modelId:string;sessionId:string}
 export interface TmState {
   modelId: string; resources: Definition[]; libraryCategories: string[]; packetOrganizations?: Record<string, any>; saveLocations: SaveLocations; protocol?: TmResult; definitions: Definition[]; originals: Definition[]; metadata?: Definition; originalMetadata?: Definition;
   editor?: ProtocolDraft; editorFocus?: string; recentPageId?: string; page: string; packet: string; comparison?: { left: string; right: string }; query: string; selected: string[]; activeCell?: { key: string; column: string }; values: Record<string, Definition>; paused: boolean; twoColumns: boolean; autoUpdateFollowing: boolean;
-  selectionRequest?: {max:number;ids:string[];protocolVersion?:string;protocolId?:string;completed(definitions:Definition[]):void;cancelled():void};
+  selectionRequest?: MonitoringSelection;
   dirty: boolean; editorIssues: EditorIssue[]; externalChange: boolean; busy: string; error: string; notice: string; status?: TmResult; pages: Page[]; plotReferences: Reference[]; plotSamples: PlotSample[]; plotType: 'time' | 'step' | 'xy' | 'xyz'; plotTemplates: any[]; tableDisplay: Definition; agentExpanded: boolean; modal: { kind: string; [key: string]: any } | null;
 }
 type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'metadata' | 'originalMetadata' | 'dirty' | 'editorIssues'> & { creating?: boolean; importDraft?: TmResult; sourceName?: string };
@@ -52,7 +54,7 @@ export class TelemetryController {
   addToMonitoring?: (definitions: Definition[]) => void;
 
   private states = new Map<string, TmState>(); private empty = initial(''); private listeners = new Set<() => void>(); private off: () => void; private selectedId: string; private polling = false; private visibleReferences = new Map<string, Reference[]>(); private disposed = false; private displayTimers = new Map<string, ReturnType<typeof setTimeout>>(); private syncCount = 0; private stamps = new Map<string, string>(); private resourceSync = new Map<string,string>(); private plotSequences = new Map<string,Map<string,string>>();
-  constructor(readonly library: LibraryController, readonly call: TmCall) { this.selectedId = library.getSnapshot().selectedId; this.off = library.subscribe(() => { const id = library.getSnapshot().selectedId; if (id !== this.selectedId) { const old=this.states.get(this.selectedId);if(old?.selectionRequest){old.selectionRequest.cancelled();this.states.set(this.selectedId,{...old,selectionRequest:undefined});} this.selectedId = id; this.visibleReferences.clear(); this.emit(); void this.refresh(); } }); }
+  constructor(readonly library: LibraryController, readonly call: TmCall) { this.selectedId = library.getSnapshot().selectedId; this.off = library.subscribe(() => { const id = library.getSnapshot().selectedId; if (id !== this.selectedId) { const old=this.states.get(this.selectedId);if(old?.selectionRequest){const request=old.selectionRequest;this.states.set(this.selectedId,{...old,selectionRequest:undefined});request.cancelled();} this.selectedId = id; this.visibleReferences.clear(); this.emit(); void this.refresh(); } }); }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
   getSnapshot = () => { if (!this.selectedId) return this.empty; if (!this.states.has(this.selectedId)) this.states.set(this.selectedId, initial(this.selectedId)); return this.states.get(this.selectedId)!; };
   private emit() { for (const listener of this.listeners) listener(); }
@@ -63,7 +65,18 @@ export class TelemetryController {
     this.states.set(modelId, next);
   } this.emit(); }
   async request(method: string, args: Record<string, unknown> = {}, modelId = this.selectedId) { const result = await this.call('api', JSON.parse(JSON.stringify({ ...args, modelId, method }))); if (!['OK', 'VALIDATION_FAILED', 'IMPORT_REVIEW_REQUIRED', 'REVIEW_REQUIRED'].includes(result.status)) throw new Error(result.message ?? result.status); return result; }
-  async run(label: string, action: () => Promise<void>) { this.patch({ busy: label, error: '', notice: '' }); try { await action(); } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }); } finally { this.patch({ busy: '' }); } }
+  async run(label: string, action: () => Promise<void>) { const modelId=this.selectedId;this.patch({ busy: label, error: '', notice: '' },modelId); try { await action(); } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) },modelId); } finally { this.patch({ busy: '' },modelId); } }
+  beginMonitoringSelection(request:MonitoringSelectionRequest):boolean {
+    const state=this.getSnapshot();if(request.modelId&&request.modelId!==state.modelId||request.protocolId&&request.protocolId!==state.protocol?.resourceId||request.protocolVersion&&request.protocolVersion!==state.protocol?.version){request.cancelled();return false;}
+    if(state.selectionRequest)this.endMonitoringSelection(state.selectionRequest,null);
+    this.patch({selectionRequest:{...request,ids:[...request.ids],sessionId:crypto.randomUUID(),modelId:state.modelId,protocolId:state.protocol?.resourceId,protocolVersion:state.protocol?.version},selected:[]},state.modelId);return true;
+  }
+  endMonitoringSelection(request:MonitoringSelection,definitions:Definition[]|null):boolean {
+    const state=this.states.get(request.modelId);if(state?.selectionRequest?.sessionId!==request.sessionId)return false;
+    this.patch({selectionRequest:undefined},request.modelId);
+    if(this.selectedId!==request.modelId||state.protocol?.resourceId!==request.protocolId||state.protocol?.version!==request.protocolVersion){request.cancelled();return false;}
+    if(definitions===null)request.cancelled();else request.completed(definitions);return true;
+  }
   async refresh() {
     const modelId = this.selectedId;
     if (!modelId) return;

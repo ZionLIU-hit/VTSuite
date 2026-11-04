@@ -129,6 +129,10 @@ foreach(test IN ITEMS monitoring_service monitoring_modes_counter monitoring_ses
   add_test(NAME ${test} COMMAND test_${test})
 endforeach()
 
+add_executable(test_monitoring_remediation tests/test_monitoring_remediation.cpp)
+target_link_libraries(test_monitoring_remediation PRIVATE vtsuite_runtime_core Qt6::Test)
+add_test(NAME monitoring_remediation COMMAND test_monitoring_remediation)
+
 if(WIN32)
   target_link_libraries(test_monitoring_event_archive PRIVATE psapi)
 endif()

@@ -41,7 +41,7 @@ function mount(root: Context) {
   function Agent(props: PropsRuntime<'vtsuite.tm-agent'> & PropsRenderFactories) { return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>; }
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.tm-agent'> & PropsRenderFactories) {
     const state = useTm(controller), shared = useSyncExternalStore(library.subscribe, library.getSnapshot), model = shared.models.find(m => m.id === state.modelId);
-    useEffect(()=>{const request=state.selectionRequest;if(request&&(request.protocolVersion!==state.protocol?.version||request.protocolId!==state.protocol?.resourceId)){controller.patch({selectionRequest:undefined});request.cancelled();}},[state.selectionRequest,state.protocol?.version,state.protocol?.resourceId]);
+    useEffect(()=>{const request=state.selectionRequest;if(request&&(request.protocolVersion!==state.protocol?.version||request.protocolId!==state.protocol?.resourceId)){controller.endMonitoringSelection(request,null);}},[state.selectionRequest,state.protocol?.version,state.protocol?.resourceId]);
     useEffect(() => {
       if (!state.editor || state.modal) return;
       const key = (event: KeyboardEvent) => {
@@ -69,8 +69,8 @@ function mount(root: Context) {
         const request=state.selectionRequest!;let ids:string[];try{ids=selectionBasket(request.ids,controller.selectedDefinitions().map(d=>d.identity.telemetryId),request.max);}catch(error){controller.patch({error:String(error)});return;}
         if(request.max && ids.length>request.max){controller.patch({error:request.max?`请选择 ${request.max} 项遥测。`:'请至少选择一项遥测。'});return;}
         const selected=ids.map(id=>state.definitions.find(d=>d.id===id)).filter(Boolean) as Definition[];
-        controller.patch({selectionRequest:undefined});request.completed(selected);
-      }}>确认选取并返回</button><button onClick={()=>{const request=state.selectionRequest!;controller.patch({selectionRequest:undefined});request.cancelled();}}>取消选取</button></div>}
+        controller.endMonitoringSelection(request,selected);
+      }}>确认选取并返回</button><button onClick={()=>{const request=state.selectionRequest!;controller.endMonitoringSelection(request,null);}}>取消选取</button></div>}
       <TelemetryDock controller={controller} state={state} renderPage={pageState => !model ? <div className="vtm-empty"><TelemetryMark size={48}/><h2>选择型号开始遥测工作</h2><p>协议、页面和接收设置由当前型号统一管理。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button></div> : pageState.page === 'source' ? <Sources controller={controller} state={pageState}/> : pageState.page === 'plot' ? <LivePlot controller={controller} state={pageState} templates={pageState.plotTemplates} onSaveTemplates={async templates => { await controller.request('tm.preferences.update', { preferences: { plotTemplates: templates } }); controller.patch({ plotTemplates: templates }); }} onClose={() => controller.patch({ page: 'live' })}/> : pageState.page === 'live' ? <LiveTelemetry controller={controller} state={pageState}/> : <TelemetryTable controller={controller} state={pageState}/>}/>
       <EventLog modelId={state.modelId} modelCode={model?.code}/>
       <footer className="vtm-status"><span>{state.definitions.length} 项遥测</span><span>{state.selected.length} 项已选</span><span>{state.status ? `接收 ${state.status.receivedDatagrams ?? 0} · 解码 ${state.status.decodedPackets ?? 0} · 拒绝 ${state.status.rejectedPackets ?? 0} · ${state.status.state ?? 'READY'}` : '连接 TM Core…'}</span></footer>
@@ -83,7 +83,8 @@ function mount(root: Context) {
   ctx.effect(() => {
     ctx.vtsuiteWorkbench.telemetrySelection = {
       definitions: () => controller.getSnapshot().definitions,
-      browse: request => { controller.patch({selectionRequest:{...request,ids:[...request.ids],protocolVersion:controller.getSnapshot().protocol?.version,protocolId:controller.getSnapshot().protocol?.resourceId},selected:[]});ctx.layout.selectPanel(PANEL); }
+      snapshot: () => {const state=controller.getSnapshot();return {modelId:state.modelId,protocolId:state.protocol?.resourceId,protocolVersion:state.protocol?.version};},
+      browse: request => { if(controller.beginMonitoringSelection(request))ctx.layout.selectPanel(PANEL); }
     };
     ctx.vtsuiteWorkbench.telemetryResource = (action, resourceId) => {
       ctx.layout.selectPanel(PANEL);

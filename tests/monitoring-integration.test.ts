@@ -44,9 +44,10 @@ test('quick-add and mode changes preserve comparison drafts and avoid duplicate 
 test('criterion editor translates tolerance and raw targets to VTM semantics without losing invalid input',()=>{
  const c={...newCriterion({id:'A',dataType:'UInt64'}),op:'equal',_input_value:'20',tolerance_mode:'absolute',absolute_tolerance:2};
  assert.equal(normalizeCriterion(c).op,'approximately_equal');
- assert.equal(normalizeCriterion({criterion_id:'saved',telemetry_id:'A',op:'equal',value:10,tolerance_mode:'percentage',relative_tolerance:.02}).op,'approximately_equal','canonical saved profiles omit target_configured=true');
+ assert.equal(normalizeCriterion({criterion_id:'saved',telemetry_id:'A',op:'equal',value:10,tolerance_mode:'percentage',relative_tolerance:.02},false,{id:'A',name:'电压',dataType:'UInt64'}).op,'approximately_equal','canonical saved profiles omit target_configured=true');
  assert.throws(()=>normalizeCriterion({...c,_input_value:'-'}),/有效数字/);
  const raw=normalizeCriterion({...c,op:'greater_equal',_input_value:'0xFFFFFFFFFFFFFFFF'});assert.equal(raw.raw_target,'0xFFFFFFFFFFFFFFFF');assert.equal(raw.value_source,'RAW');
- assert.throws(()=>normalizeCriterion({...c,op:'between',_input_lower:'0x01',_input_upper:'20'}),/同为原码/);
- assert.equal(normalizeCriterion({...c,tolerance_mode:'none',_input_value:'1'},false,{enumMapping:{'1':'运行'}}).op,'enum_equal');
+ const rawRange=normalizeCriterion({...c,op:'between',_input_lower:'0x01',_input_upper:'20',value_source:'RAW'});
+ assert.equal(rawRange.value_source,'RAW');assert.equal(rawRange.raw_lower,'0x01');assert.equal(rawRange.raw_upper,'20');
+ assert.equal(normalizeCriterion({...c,tolerance_mode:'none',_input_value:'1'},false,{id:'A',name:'状态',dataType:'Enum',enumMapping:{'1':'运行'}}).op,'enum_equal');
 });

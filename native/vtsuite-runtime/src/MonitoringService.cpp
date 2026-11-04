@@ -8,26 +8,38 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QRegularExpression>
 namespace vtsuite {
 namespace {
 QJsonObject encoded(const MonitoringTemplate& t) { return {{"templateId",t.templateId},{"name",t.name},{"description",t.description},{"folder",t.folder},{"profile",MonitoringProfileCodec::toJsonObject(t.profile)},{"sourceProtocol",t.sourceProtocol}}; }
 bool isNumericScalarType(const QString& type)
 {
-    return type.startsWith(QStringLiteral("UInt"), Qt::CaseInsensitive)
-        || type.startsWith(QStringLiteral("Int"), Qt::CaseInsensitive)
-        || type == QStringLiteral("Float32") || type == QStringLiteral("Float64");
+    const QString normalized = type.trimmed().toLower();
+    if (normalized.endsWith(QStringLiteral("array"))) return false;
+    static const QRegularExpression integerPattern(QStringLiteral("^(?:u?int)(?:8|16|32|64)$"));
+    return integerPattern.match(normalized).hasMatch()
+        || normalized == QStringLiteral("float32")
+        || normalized == QStringLiteral("float64")
+        || normalized == QStringLiteral("double");
 }
 
 bool isDiscreteScalarType(const QString& type)
 {
-    return type == QStringLiteral("Boolean") || type == QStringLiteral("Enum")
-        || type == QStringLiteral("BitField");
+    const QString normalized = type.trimmed().toLower();
+    return normalized == QStringLiteral("boolean") || normalized == QStringLiteral("enum")
+        || normalized == QStringLiteral("bitfield");
+}
+
+bool isSupportedScalarType(const QString& type)
+{
+    return isNumericScalarType(type) || isDiscreteScalarType(type);
 }
 
 bool compatibleTelemetryTypes(const QString& savedType, const QString& currentType)
 {
-    if (savedType == currentType) return true;
-    if (savedType.contains("Array") || currentType.contains("Array")) return false;
+    if (savedType.compare(currentType, Qt::CaseInsensitive) == 0) return true;
+    if (savedType.contains("Array", Qt::CaseInsensitive)
+        || currentType.contains("Array", Qt::CaseInsensitive)) return false;
     return (isNumericScalarType(savedType) && isNumericScalarType(currentType))
         || (isDiscreteScalarType(savedType) && isDiscreteScalarType(currentType));
 }
@@ -111,17 +123,62 @@ QJsonObject MonitoringService::validation(const MonitoringProfile& profile,const
   if(!MonitoringProfileCodec::validate(profile,&error))errors.append(error);
   if(!telemetry_||!telemetry_->size())errors.append("尚未加载遥测协议。");
   if(!profile.telemetryProtocol.isEmpty()&&profile.telemetryProtocol!=binding)warnings.append("当前协议与准则保存时不同；请核对遥测定义，必要时重新绑定。");
-  for(const auto& group:profile.groups)for(const auto& rule:group.rules)for(const auto* criteria:{&rule.assertionCriteria,&rule.intervalStartCriteria,&rule.intervalEndCriteria})for(const auto& c:*criteria){
-    for(const auto& id:c.telemetryIds()){
-      const int i=telemetry_->indexForReference(id);
-      if(i<0){(rule.enabled?errors:warnings).append(rule.name+"：遥测不存在或不唯一："+id);continue;}
-      const auto& d=telemetry_->definition(i);
-      const auto type=ProtocolJsonCodec::dataTypeToString(d.dataType);
-      if(!c.telemetryType.isEmpty()&&!compatibleTelemetryTypes(c.telemetryType,type))(rule.enabled?errors:warnings).append(rule.name+"：遥测 "+id+" 的类型不再兼容。");
-      else if(!c.telemetryType.isEmpty()&&c.telemetryType!=type)warnings.append(rule.name+"：遥测 "+id+" 的类型已变化。");
-      if(c.op.startsWith("enum_")&&d.enumMapping.isEmpty())(rule.enabled?errors:warnings).append(rule.name+"：遥测 "+id+" 缺少枚举映射。");
-      auto savedDependencies=c.telemetryDefinitionSnapshot.value("dependencies").toArray();if(c.telemetryDefinitionSnapshot.contains("fields"))savedDependencies.append(c.telemetryDefinitionSnapshot);
-      for(const auto& entry:savedDependencies){const auto old=entry.toObject();if(old.value("telemetry_id")==id&&old.value("fields").toObject()!=fields(d))warnings.append(rule.name+"：遥测 "+id+" 的定义已变化。");}
+  if (!telemetry_ || !telemetry_->size())
+    return {{"status", errors.isEmpty() ? "OK" : "ERROR"}, {"errors", errors}, {"warnings", warnings}};
+  for(const auto& group:profile.groups)for(const auto& rule:group.rules){
+    // Preserve drafts on disabled rules and inactive interval boundaries without
+    // treating those references as dependencies of the current run.
+    if (!rule.enabled) continue;
+    QVector<const QVector<MonitoringCriterion>*> activeCriteria{&rule.assertionCriteria};
+    if (rule.intervalStartType == QStringLiteral("CONDITION"))
+      activeCriteria.append(&rule.intervalStartCriteria);
+    if (rule.intervalEndType == QStringLiteral("CONDITION"))
+      activeCriteria.append(&rule.intervalEndCriteria);
+    for(const auto* criteria:activeCriteria)for(const auto& c:*criteria){
+      const bool calculated = !c.calculation.isEmpty();
+      if (calculated && c.telemetryType.compare(QStringLiteral("Double"), Qt::CaseInsensitive) != 0)
+        errors.append(rule.name+"：计算结果类型必须为Double。");
+      auto savedDependencies=c.telemetryDefinitionSnapshot.value("dependencies").toArray();
+      if(c.telemetryDefinitionSnapshot.contains("fields"))savedDependencies.append(c.telemetryDefinitionSnapshot);
+      for(const auto& id:c.telemetryIds()){
+        const int i=telemetry_->indexForReference(id);
+        if(i<0){errors.append(rule.name+"：遥测不存在或不唯一："+id);continue;}
+        const auto& d=telemetry_->definition(i);
+        const auto type=ProtocolJsonCodec::dataTypeToString(d.dataType);
+        if (!isSupportedScalarType(type)) {
+          errors.append(rule.name+"：遥测 "+id+" 的类型不支持判读。");
+          continue;
+        }
+        // For calculations telemetry_type is the result type (Double). Check
+        // each dependency against its own saved input type. Never compare an
+        // input directly to the calculation result type.
+        QString savedInputType;
+        for(const auto& entry:savedDependencies){
+          const auto old=entry.toObject();
+          if(old.value("telemetry_id").toString()==id){
+            savedInputType=old.value("fields").toObject().value("dataType").toString();
+            if(!savedInputType.isEmpty())break;
+          }
+        }
+        if(!calculated){
+          QStringList expectedTypes;
+          if(!c.telemetryType.isEmpty())expectedTypes.append(c.telemetryType);
+          if(!savedInputType.isEmpty()&&!expectedTypes.contains(savedInputType,Qt::CaseInsensitive))expectedTypes.append(savedInputType);
+          for(const auto& expectedType:expectedTypes){
+            if(!compatibleTelemetryTypes(expectedType,type))errors.append(rule.name+"：遥测 "+id+" 的类型不再兼容。");
+            else if(expectedType.compare(type,Qt::CaseInsensitive)!=0)warnings.append(rule.name+"：遥测 "+id+" 的类型已变化。");
+          }
+          if(c.op.startsWith("enum_")&&d.enumMapping.isEmpty())
+            errors.append(rule.name+"：遥测 "+id+" 缺少枚举映射。");
+        }else if(savedInputType.isEmpty()){
+          warnings.append(rule.name+"：计算输入 "+id+" 缺少输入类型快照，按当前类型支持性校验。");
+        }else if(!compatibleTelemetryTypes(savedInputType,type)){
+          errors.append(rule.name+"：计算输入 "+id+" 的类型不再兼容。");
+        }else if(savedInputType.compare(type,Qt::CaseInsensitive)!=0){
+          warnings.append(rule.name+"：计算输入 "+id+" 的类型已变化。");
+        }
+        for(const auto& entry:savedDependencies){const auto old=entry.toObject();if(old.value("telemetry_id")==id&&old.value("fields").toObject()!=fields(d))warnings.append(rule.name+"：遥测 "+id+" 的定义已变化。");}
+      }
     }
   }
   return {{"status",errors.isEmpty()?(warnings.isEmpty()?"OK":"WARNING"):"ERROR"},{"errors",errors},{"warnings",warnings}};
@@ -136,12 +193,38 @@ QJsonObject MonitoringService::snapshot(const QString& id) const {
     for(const auto& v:r->updateReminders())reminders.append(QJsonObject{{"telemetryId",v.telemetryId},{"name",v.telemetryName},{"elapsedMs",v.elapsedMs},{"ruleIds",QJsonArray::fromStringList(v.ruleIds)}});
   }
   return {{"profileId",id},{"state",r?monitoringSessionStateText(r->sessionState()):"STOPPED"},{"sessionId",r?r->sessionId():QString()},
-    {"elapsedMs",r?r->elapsedMs():0},{"rules",rules},{"reminders",reminders},{"archive",r?r->eventArchiveStatus():QJsonObject{}}};
+    {"startedAt",r?r->startedAt():QString()},{"elapsedMs",r?r->elapsedMs():0},
+    {"rules",rules},{"reminders",reminders},{"archive",r?r->eventArchiveStatus():QJsonObject{}}};
 }
 QJsonObject MonitoringService::call(const QString& method,const QJsonObject& p,const ResourceScope& scope,const QJsonObject& binding) {
   const auto op=method.mid(QString("tm.monitor.").size()),id=p.value("profileId").toString();QString error;
   const auto load=[&]{MonitoringProfile profile;require(profiles_.load(id,&profile,&error),"MONITOR_NOT_FOUND",error);return profile;};
   const auto editable=[&]{require(!sessions_.isActive(id),"MONITOR_RUNNING","请先停止此准则，再修改或删除。");};
+  if(op=="workspace"){
+    QJsonArray sessions;QStringList activeIds=sessions_.activeProfileIds();int occurrencePendingCount=0;
+    for(const auto& profileId:activeIds){
+      auto* runtime=sessions_.existingRuntime(profileId);if(!runtime)continue;
+      QJsonObject ruleCounts{{"total",0},{"normal",0},{"passed",0},{"alarm",0},{"indeterminate",0}};
+      for(const auto& snapshot:runtime->snapshots()){
+        ruleCounts["total"]=ruleCounts.value("total").toInt()+1;
+        const auto state=monitoringRuleStateText(snapshot.state).toLower();
+        if(state=="normal")ruleCounts["normal"]=ruleCounts.value("normal").toInt()+1;
+        else if(state=="passed")ruleCounts["passed"]=ruleCounts.value("passed").toInt()+1;
+        else if(state=="alarm")ruleCounts["alarm"]=ruleCounts.value("alarm").toInt()+1;
+        else if(state=="indeterminate")ruleCounts["indeterminate"]=ruleCounts.value("indeterminate").toInt()+1;
+      }
+      const int pending=sessions_.latestSessionPendingAlarmCount(profileId);occurrencePendingCount+=pending;
+      auto summary=snapshot(profileId);summary.insert("profileName",runtime->profile().name);
+      summary.insert("ruleCounts",ruleCounts);summary.insert("activeAlarmCount",runtime->activeAlarmCount());
+      summary.insert("pendingAcknowledgementCount",pending);sessions.append(summary);
+    }
+    const int activeAlarmCount=sessions_.activeAlarmCount();
+    return {{"status","OK"},{"sessions",sessions},{"activeProfileIds",QJsonArray::fromStringList(activeIds)},
+      {"activeCount",activeIds.size()},{"activeAlarmCount",activeAlarmCount},
+      {"occurrencePendingCount",occurrencePendingCount},
+      {"latestSessionPendingAlarmCount",occurrencePendingCount},
+      {"historicalPendingAlarmCount",sessions_.historicalPendingAlarmCount()}};
+  }
   if(op=="list"){
     QJsonArray profiles;for(const auto& profile:profiles_.profiles(&error)){auto value=MonitoringProfileCodec::toJsonObject(profile);value["validation"]=validation(profile,binding);value["runtime"]=snapshot(profile.profileId);profiles.append(value);}
     require(error.isEmpty(),"MONITOR_READ_FAILED",error);return {{"status","OK"},{"profiles",profiles},{"binding",binding},{"activeCount",sessions_.activeCount()}};
@@ -150,7 +233,16 @@ QJsonObject MonitoringService::call(const QString& method,const QJsonObject& p,c
   if(op=="save"||op=="validate"||op=="bind"){
     MonitoringProfile profile;require(MonitoringProfileCodec::fromJsonObject(p.value("profile").toObject(),&profile,&error),"MONITOR_INVALID",error);
     require(!sessions_.isActive(profile.profileId),"MONITOR_RUNNING","请先停止此准则，再保存修改。");
-    if(op=="bind"||profile.telemetryProtocol.isEmpty())bind(profile,binding);
+    const bool existingProfile=QFile::exists(profiles_.profileFilePath(profile.profileId));
+    if(op=="bind")bind(profile,binding);
+    else if(profile.telemetryProtocol.isEmpty()){
+      if(existingProfile){
+        // An older saved profile can lack calculation input snapshots. Record
+        // the active protocol identity, but do not claim its current types were
+        // the historical input types. Validation will warn and check support.
+        profile.telemetryProtocol=binding;
+      }else bind(profile,binding);
+    }
     const auto check=validation(profile,binding);
     if(op=="save"){require(MonitoringProfileCodec::validate(profile,&error),"MONITOR_INVALID",error);require(profiles_.save(profile,&error),"MONITOR_SAVE_FAILED",error);}
     return {{"status","OK"},{"profile",MonitoringProfileCodec::toJsonObject(profile)},{"validation",check}};
@@ -175,10 +267,27 @@ QJsonObject MonitoringService::call(const QString& method,const QJsonObject& p,c
     const auto session=p.value("sessionId").toString();
     const auto category=p.value("category").toString();using View=MonitoringWorkspaceEventFeed::View;
     const auto view=category=="alarms"?View::Alarms:category=="important"?View::Important:category=="active"?View::ActiveAlarms:category=="pending"?View::PendingAlarms:category=="run"?View::Run:View::All;
-    auto events=session.isEmpty()?feed_.displayed(id,view,{}, {},id):profiles_.sessionEvents(id,session,qMax(0,p.value("offset").toInt()),qBound(1,p.value("limit").toInt(100),200),&error);
+    const auto profileFilterId=p.value("filterProfileId").toString(id);
+    const auto sessionProfileId=id.isEmpty()?profileFilterId:id;
+    if(!session.isEmpty())require(!sessionProfileId.isEmpty(),"MONITOR_INVALID","按会话查询事件时需要准则筛选。");
+    auto events=session.isEmpty()?feed_.displayed(QString(),view,{}, {},profileFilterId):profiles_.sessionEvents(sessionProfileId,session,qMax(0,p.value("offset").toInt()),qBound(1,p.value("limit").toInt(100),200),&error);
     require(error.isEmpty(),"MONITOR_READ_FAILED",error);
     if(session.isEmpty()){QJsonArray recent;for(int i=qMax(0,events.size()-200);i<events.size();++i)recent.append(events[i]);events=recent;}
-    return {{"status","OK"},{"events",events}};
+    QJsonArray eventProfiles;QSet<QString> seenProfiles;
+    for(int i=0;i<events.size();++i){auto event=events[i].toObject();
+      if(event.value("profile_id").toString().isEmpty()&&!id.isEmpty())event.insert("profile_id",id);
+      if(event.value("source").toString().isEmpty())event.insert("source","monitoring");
+      if(event.value("event_class").toString().isEmpty())event.insert("event_class",monitoringEventClass(event));
+      event.insert("needs_acknowledgement",monitoringEventNeedsAcknowledgement(event)
+          && !event.value("acknowledged").toBool());events[i]=event;
+      const auto eventProfileId=event.value("profile_id").toString();
+      if(!eventProfileId.isEmpty()&&!seenProfiles.contains(eventProfileId)){
+        seenProfiles.insert(eventProfileId);QString profileName=event.value("profile_name").toString();
+        if(profileName.isEmpty())if(auto* runtime=sessions_.existingRuntime(eventProfileId))profileName=runtime->profile().name;
+        eventProfiles.append(QJsonObject{{"profileId",eventProfileId},{"profileName",profileName}});
+      }
+    }
+    return {{"status","OK"},{"events",events},{"profiles",eventProfiles}};
   }
   if(op=="export"||op=="exportEvents"){
     const auto dest=p.value("saveTo").toObject();const auto path=scope.destination(dest.value("sourceId").toString(),dest.value("relativePath").toString());
