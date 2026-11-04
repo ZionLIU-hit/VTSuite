@@ -6,3 +6,5 @@
 @container(max-width:751px){.vtsm-rule-cards{flex-direction:column}.vtsm-rule-cards>.vtsm-section{max-width:100%}}
 
 .vtsm-explorer{height:100%;background:transparent}.vtsm-explorer .vtsm-sidebar{width:100%;min-width:0;max-width:none;border:0;resize:none;flex:1}
+
+.vtsm-dialog.compact{width:380px}.vtsm-dialog.boundary{width:760px}.vtsm-dialog.boundary .vtsm-criteria-scroll{height:190px}.vtsm-template-insert{display:grid;grid-template-columns:minmax(190px,1fr) 3fr;gap:12px;min-height:320px;max-height:50vh}.vtsm-template-insert>div,.vtsm-template-insert>section{overflow:auto;border:1px solid var(--sm-border);padding:8px}.vtsm-template-insert label{padding:6px}.vtsm-template-insert details details{margin-left:12px}.vtsm-template-insert small{display:block;color:var(--sm-text);opacity:.75}.vtm-selection-chip{display:inline-flex;gap:3px;align-items:center}.vtm-selection-chip button{padding:1px 4px}

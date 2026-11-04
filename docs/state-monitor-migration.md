@@ -91,3 +91,5 @@
 ## 界面证据
 
 [准则编辑器](screenshots/state-monitor/editor-dark.png)和[判据及容差](screenshots/state-monitor/criterion-dark.png)为本任务合成型号的实际 DSH 网页截图。已有正式准则修改容差后保存，磁盘回读为 `op=approximately_equal`、`relative_tolerance=0.02`。截图不代替全部弹窗及 DPI 组合验收。
+
+配置弹窗与遥测联动的后续逐项补齐见 [状态监视配置交互对照](monitoring-editor-parity.md)。
