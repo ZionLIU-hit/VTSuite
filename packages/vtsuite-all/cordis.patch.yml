@@ -28,3 +28,6 @@
     - id: vtsuite-telemetry-ui
       name: '@vtsuite/telemetry-ui'
       config: {}
+    - id: vtsuite-monitoring
+      name: '@vtsuite/monitoring'
+      config: {}

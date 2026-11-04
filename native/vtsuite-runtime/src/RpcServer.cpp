@@ -32,6 +32,9 @@ RpcServer::~RpcServer() {
   QMetaObject::invokeMethod(executor_, [&] { handlers_.clear(); providers_.clear(); events_.reset(); }, Qt::BlockingQueuedConnection);
   worker_.quit(); worker_.wait();
 }
+void RpcServer::appendEvent(QJsonObject event) {
+  QMetaObject::invokeMethod(executor_, [this,event]{try{if(events_)events_->append(event);}catch(const std::exception& e){qCritical() << "Monitoring event publication failed:" << e.what();}}, Qt::QueuedConnection);
+}
 void RpcServer::registerCapabilityProvider(const QString& name, const QString& version, CapabilityFactory factory) {
   require(!server_.isListening() && !providers_.contains(name), "DUPLICATE_CAPABILITY", "能力必须在启动监听前注册一次。");
   capabilities_[name] = QJsonObject{{"version", version}, {"available", true}, {"loaded", false}}; providers_[name] = std::move(factory);
@@ -107,6 +110,7 @@ QJsonObject RpcServer::invoke(const QString& method, const QJsonObject& p) {
   if (method == "runtime.shutdown") { QTimer::singleShot(20, qApp, &QCoreApplication::quit); return {{"status", "STOPPING"}}; }
   if (method.startsWith("event.")) {
     const auto scope = p.value("scope").toObject(); const auto model = p.value("modelId").toString(); require(!model.isEmpty() && model == scope.value("modelId").toString(), "MODEL_SCOPE_DENIED", "事件不属于当前授权型号。");
+    if (method == "event.clear") return events_->clearDisplay(model);
     if (method == "event.query" || method == "event.subscribe") return events_->query(model, p);
     if (method == "event.export.options") return events_->exportOptions(model, scope);
     if (method == "event.export") return events_->exportEvents(model, p, scope);

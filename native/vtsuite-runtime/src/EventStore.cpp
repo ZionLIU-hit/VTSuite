@@ -27,6 +27,7 @@ EventStore::EventStore(const QString& directory) : directory_(directory) {
   db_.setDatabaseName(QDir(directory).filePath("events.sqlite"));
   require(db_.open(), "EVENT_STORE_ERROR", db_.lastError().text());
   QSqlQuery q(db_);
+  require(q.exec("CREATE TABLE IF NOT EXISTS event_display_boundary(modelId TEXT PRIMARY KEY, seq INTEGER NOT NULL)"), "EVENT_STORE_ERROR", q.lastError().text());
   for (const auto& sql : {
       "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA busy_timeout=5000",
       "CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,eventId TEXT NOT NULL UNIQUE,modelId TEXT NOT NULL,timestampUtc TEXT NOT NULL,type TEXT NOT NULL,status TEXT NOT NULL,body TEXT NOT NULL)",
@@ -66,12 +67,24 @@ QJsonObject EventStore::append(QJsonObject e) {
   q.addBindValue(QString::fromUtf8(QJsonDocument(e).toJson(QJsonDocument::Compact))); execute(q);
   e["seq"] = q.lastInsertId().toDouble(); return e;
 }
+QJsonObject EventStore::clearDisplay(const QString& modelId) {
+  require(!modelId.isEmpty(), "MODEL_REQUIRED", "清空显示必须指定型号。");
+  QSqlQuery q(db_); q.prepare("INSERT OR REPLACE INTO event_display_boundary(modelId,seq) SELECT ?,COALESCE(MAX(seq),0) FROM events WHERE modelId=?");
+  q.addBindValue(modelId); q.addBindValue(modelId); execute(q);
+  return {{"status","OK"}};
+}
 QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) const {
   require(!modelId.isEmpty(), "MODEL_REQUIRED", "查询事件必须指定型号。");
   const int limit = f.value("limit").toInt(100);
   require(limit > 0 && limit <= 500, "INVALID_ARGUMENT", "事件分页 limit 必须为 1–500。");
   QString sql = "SELECT seq,body FROM events WHERE modelId=? AND seq>?";
   QList<QVariant> args{modelId, qint64(f.value("after").toDouble(0))};
+  qint64 boundary = 0;
+  if (!f.value("includeCleared").toBool()) {
+    QSqlQuery cleared(db_); cleared.prepare("SELECT seq FROM event_display_boundary WHERE modelId=?"); cleared.addBindValue(modelId); execute(cleared);
+    if (cleared.next()) boundary = cleared.value(0).toLongLong();
+    sql += " AND seq>?"; args << boundary;
+  }
   if (f.value("before").toDouble() > 0) { sql += " AND seq<?"; args << qint64(f.value("before").toDouble()); }
   for (const auto& key : {"type", "status"}) if (!f.value(key).toString().isEmpty()) { sql += QString(" AND %1=?").arg(key); args << f.value(key).toString(); }
   const auto category = f.value("category").toString();
@@ -87,7 +100,7 @@ QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) cons
   QSqlQuery q(db_); q.prepare(sql); for (const auto& a : args) q.addBindValue(a); execute(q);
   QJsonArray result; double cursor = f.value("after").toDouble(0);
   while (q.next()) { RequestGuard::checkpoint(); auto row = QJsonDocument::fromJson(q.value(1).toByteArray()).object(); const auto seq = q.value(0).toDouble(); cursor = qMax(cursor, seq); row["seq"] = seq; auto details = row.value("details").toObject(); if (details.contains("hex") || details.contains("commandHex")) { details.remove("hex"); details.remove("commandHex"); details.remove("parameters"); row["details"] = details; row["detailsDeferred"] = true; } if (latest) result.prepend(row); else result.append(row); }
-  return {{"status", "OK"}, {"events", result}, {"cursor", cursor}, {"firstCursor", result.isEmpty() ? QJsonValue(QJsonValue::Null) : result.first().toObject().value("seq")}, {"hasMore", result.size() == limit}};
+  return {{"status", "OK"}, {"events", result}, {"cursor", cursor}, {"firstCursor", result.isEmpty() ? QJsonValue(QJsonValue::Null) : result.first().toObject().value("seq")}, {"hasMore", result.size() == limit}, {"displayBoundary", double(boundary)}};
 }
 QJsonObject EventStore::describe(const QString& modelId, const QString& eventId) const {
   QSqlQuery q(db_); q.prepare("SELECT seq,body FROM events WHERE modelId=? AND eventId=?"); q.addBindValue(modelId); q.addBindValue(eventId); execute(q);
@@ -142,7 +155,7 @@ QJsonObject EventStore::exportEvents(const QString& modelId, const QJsonObject& 
   const auto file = QDir(directory).filePath(fileName);
   require(!QFileInfo::exists(file), "EXPORT_FILE_EXISTS", "目标文件已存在，不会覆盖。");
   QSaveFile output(file); output.setDirectWriteFallback(false); require(output.open(QIODevice::WriteOnly), "EXPORT_FAILED", output.errorString());
-  auto request = filter; request["limit"] = 500; request["after"] = 0; request["latest"] = false; int count = 0;
+  auto request = filter; request["includeCleared"] = true; request["limit"] = 500; request["after"] = 0; request["latest"] = false; int count = 0;
   for (;;) {
     RequestGuard::checkpoint(); const auto page = query(modelId, request);
     for (const auto& item : page.value("events").toArray()) { const auto listed = item.toObject(); const auto full = listed.value("detailsDeferred").toBool() ? describe(modelId, listed.value("eventId").toString()) : listed; const auto line = QJsonDocument(full).toJson(QJsonDocument::Compact) + '\n'; require(output.write(line) == line.size(), "EXPORT_FAILED", output.errorString()); ++count; }

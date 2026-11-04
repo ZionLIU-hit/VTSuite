@@ -1,5 +1,7 @@
 import type { VTSuiteEvent } from './types.js';
 const states: Record<string, string> = {
+  TELEMETRY_VALUE_CHANGED:'遥测值变化',TELEMETRY_STATE_CHANGED:'状态变化',PROMPT_STARTED:'提示开始',PROMPT_RECOVERED:'提示恢复',PROMPT_OCCURRED:'一次性提示',EVENT_STARTED:'条件记录开始',EVENT_ENDED:'条件记录结束',RULE_COMPLETED:'规则完成',VIOLATION_LOGGED:'异常记录',VIOLATION_ENDED:'异常恢复',SESSION_COMPLETED:'监视完成',ALARM_OCCURRED:'一次性告警',SESSION_STARTED:'监视开始',SESSION_PAUSED:'监视暂停',SESSION_RESUMED:'监视继续',SESSION_STOPPED:'监视停止',ALARM_STARTED:'告警触发',ALARM_RECOVERED:'告警恢复',ALARM_ACKNOWLEDGED:'告警已确认',RULE_PASSED:'判读通过',RULE_FAILED:'判读失败',VALUE_CHANGED:'值变化',COUNTER_INCREASED:'计数增加',JUDGEMENT_CYCLE_STARTED:'判读区间开始',JUDGEMENT_CYCLE_ENDED:'判读区间结束',
+
   PENDING_AUTH: '等待人工审核', AUTH_CONFIRMED: '人工审核已确认', AUTH_REJECTED: '人工拒绝发送',
   CANCELLED: '已取消，尚未发送', LOCAL_SENDING: '本机发送中', LOCAL_UDP_WRITTEN: '本机 UDP 已写入，设备执行结果未知',
   LOCAL_SEND_FAILED: '本机发送失败', STATE_UNCERTAIN: '发送状态待确认，不会自动重发', OK: '正常', RECOVERED: '服务已恢复',
@@ -7,6 +9,10 @@ const states: Record<string, string> = {
 export const eventStatus = (status: string) => states[status] ?? status;
 export function presentEvent(event: VTSuiteEvent) {
   const details = event.details ?? {};
+  if(event.type.startsWith('tm.verdict.')) {
+    const evidence=details.evidence as Record<string,unknown>|undefined;
+    return {name:String(details.rule_name||event.summary),time:new Date(String(details.occurred_at_utc||event.timestampUtc)).toLocaleString(),status:eventStatus(event.status),target:String(details.profile_id??'—'),parameters:Object.entries(evidence??{}),commandHex:'',wireHex:'',wireLabel:'',reason:String(evidence?.reason??'')};
+  }
   const target = details.target ?? event.target;
   const endpoint = target && typeof target === 'object' ? target as Record<string, unknown> : undefined;
   const rawParameters = details.parameters && typeof details.parameters === 'object' ? details.parameters as Record<string, unknown> : {};

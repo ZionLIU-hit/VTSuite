@@ -1,6 +1,6 @@
 # VTSuite 0.6.0
 
-`VTSuite_VTM` 开发分支新增独立“遥测”插件和 TM Runtime capability：协议/协议集、编辑与导入草稿、接收解码、实时表格、页面、实时图、正式 SQLite 记录及共享 Agent API。状态监视和历史查询仍是后续独立插件。本分支不修改版本号，不替换既有正式发布包；验收与剩余边界见 [遥测迁移说明](docs/telemetry-migration.md) 和 [遥测验证记录](docs/telemetry-validation.md)。
+`codex/feature/vtsuite-state-monitor` 从 `2a92feb9a287ac12ebbd4dfba0ed4ba4f8f7e18f` 创建。新增独立“状态监视”插件，复用 VTM 1.9.0 的准则、模板、判读引擎、多会话与事件归档；接入遥测右键加入、浏览选取返回和公共事件。修复公共事件清空显示、遥测列宽拖动。实现映射、验证边界及遥测/遥控迁移缺口见 [状态监视迁移与验收](docs/state-monitor-migration.md)。版本维持 0.6.0，本分支不替换日常 Profile。
 
 0.6.0 增加独立 VT 询问／自动推理设置，Agent 修改与 BIN 生成后同步已打开的工作台；参数表增加增删复制按钮并修复备注对齐。保留 0.5.5 的命名 BIN 保存流程。
 
@@ -24,7 +24,7 @@ $dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
 .\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-runtime-telecommand-dev
 ```
 
-交付文件：`artifacts/vtsuite-all-0.6.0.tgz` 和 `artifacts/VTSuite-0.6.0-telemetry.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和八个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
+交付文件：`artifacts/vtsuite-all-0.6.0.tgz` 和 `artifacts/VTSuite-0.6.0-state-monitor.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和九个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
 
 在“型号”中创建/选择型号、登记协议/BIN/固件。点击“遥控 ▾”管理整份协议库文件：先新建空 JSON，再在协议树中添加多条指令，统一保存。协议树只管理分类和指令，BIN 树只管理文件与工作集；中央“指令编辑／指令生成／指令解析”独立切换，保留草稿。选择内存修改或下卸类型的指令后，生成页自动进入对应专业工作区；底部公共事件默认展示发令和告警，右侧继续使用当前型号原生 DSH 会话。关闭遥控 UI 后 Host Tools/TC Core 仍可供消费者使用。
 

@@ -38,7 +38,8 @@
     "@vtsuite/telecommand": "workspace:*",
     "@vtsuite/telecommand-ui": "workspace:*",
     "@vtsuite/telemetry": "workspace:*",
-    "@vtsuite/telemetry-ui": "workspace:*"
+    "@vtsuite/telemetry-ui": "workspace:*",
+    "@vtsuite/monitoring": "workspace:*"
   },
   "bundledDependencies": [
     "@vtsuite/library",
@@ -48,6 +49,7 @@
     "@vtsuite/telecommand",
     "@vtsuite/telecommand-ui",
     "@vtsuite/telemetry",
-    "@vtsuite/telemetry-ui"
+    "@vtsuite/telemetry-ui",
+    "@vtsuite/monitoring"
   ]
 }

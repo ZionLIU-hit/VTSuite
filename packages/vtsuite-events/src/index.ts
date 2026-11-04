@@ -17,7 +17,7 @@ export class EventsService {
   constructor(readonly runtime: RuntimeManager, library: ReturnType<typeof createServices>) { this.access = new LibraryScopeResolver(library); }
   async request(operation: string, args: Record<string, unknown>, scope: NativeModelScope, signal: AbortSignal) {
     if (operation === 'export.resolve') return this.resolveDestination(args, scope, signal);
-    if (!['query', 'describe', 'subscribe', 'export', 'export.options'].includes(operation)) throw new Error('Unknown public event operation.');
+    if (!['query', 'describe', 'subscribe', 'clear', 'export', 'export.options'].includes(operation)) throw new Error('Unknown public event operation.');
     const release = await this.runtime.acquire('events:' + randomUUID(), [], signal);
     try { return await this.runtime.call('event.' + operation, this.access.nativeArguments(scope, args), signal, operation === 'export' ? 60000 : 15000); }
     finally { await release(); }

@@ -30,6 +30,11 @@ qt_add_resources(vtsuite_tc_core protocol_templates
   FILES tc/resources/upstream_protocol_template.docx)
 target_link_libraries(vtsuite_tc_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql PRIVATE Qt6::ZlibPrivate libdwarf::dwarf-static)
 add_library(vtsuite_tm_core STATIC
+  tm/monitoring/MonitoringWorkspaceEventFeed.cpp tm/monitoring/MonitoringProfile.cpp tm/monitoring/MonitoringProfileCodec.cpp
+  tm/monitoring/MonitoringProfileStore.cpp tm/monitoring/MonitoringRuntime.cpp
+  tm/monitoring/MonitoringSessionManager.cpp tm/monitoring/MonitoringTemplateStore.cpp
+  tm/testverdict/VerdictEngine.cpp tm/testverdict/EvidenceStore.cpp
+  tm/testverdict/TestAlarmManager.cpp tm/testverdict/TestSpecificationJsonCodec.cpp
   tm/core/TelemetryStore.cpp tm/formula/FormulaEngine.cpp
   tm/protocol/TelemetryProtocolModel.cpp tm/protocol/ProtocolJsonCodec.cpp
   tm/protocol/ProtocolImportDraft.cpp tm/protocol/XmlProtocolCodec.cpp
@@ -44,7 +49,7 @@ target_include_directories(vtsuite_tm_core PUBLIC tm tm/core tm/protocol tm/form
 target_link_libraries(vtsuite_tm_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
 target_compile_definitions(vtsuite_tm_core PRIVATE VTSUITE_RUNTIME_VERSION="${PROJECT_VERSION}")
 add_library(vtsuite_runtime_core STATIC
-  src/TmService.cpp src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp)
+  src/MonitoringService.cpp src/TmService.cpp src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp)
 target_include_directories(vtsuite_runtime_core PUBLIC src)
 target_link_libraries(vtsuite_runtime_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql vtsuite_tc_core vtsuite_tm_core)
 target_compile_definitions(vtsuite_runtime_core PUBLIC VTSUITE_RUNTIME_VERSION="${PROJECT_VERSION}")
@@ -117,3 +122,13 @@ set_tests_properties(tm_import_live PROPERTIES TIMEOUT 180)
 add_executable(test_tm_datagram_framing tests/test_tm_datagram_framing.cpp)
 target_link_libraries(test_tm_datagram_framing PRIVATE vtsuite_tm_core Qt6::Test)
 add_test(NAME tm_datagram_framing COMMAND test_tm_datagram_framing)
+
+foreach(test IN ITEMS monitoring_service monitoring_modes_counter monitoring_session_manager monitoring_event_archive)
+  add_executable(test_${test} tests/test_${test}.cpp)
+  target_link_libraries(test_${test} PRIVATE vtsuite_runtime_core Qt6::Test)
+  add_test(NAME ${test} COMMAND test_${test})
+endforeach()
+
+if(WIN32)
+  target_link_libraries(test_monitoring_event_archive PRIVATE psapi)
+endif()

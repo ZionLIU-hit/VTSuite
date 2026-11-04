@@ -63,7 +63,7 @@ await copyFile('packages/vtsuite-library-ui/dist/client.js', uiDir + '/client.js
 console.log('Built VTSuite Client UI and Host Remote adapter.');
 
 // Professional Host modules remain independent of every client UI package.
-for (const folder of ['vtsuite-runtime-host', 'vtsuite-events', 'vtsuite-telecommand', 'vtsuite-telecommand-ui', 'vtsuite-telemetry', 'vtsuite-telemetry-ui']) {
+for (const folder of ['vtsuite-runtime-host', 'vtsuite-events', 'vtsuite-telecommand', 'vtsuite-telecommand-ui', 'vtsuite-telemetry', 'vtsuite-telemetry-ui', 'vtsuite-monitoring']) {
   await build({ entryPoints: [`packages/${folder}/src/index.ts`], bundle: true, platform: 'node', format: 'esm', target: 'node22', external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-typert-protocol'], outfile: `packages/${folder}/dist/index.js` });
 }
 await build({ entryPoints: ['packages/vtsuite-events/src/client.tsx'], bundle: true, platform: 'browser', format: 'esm', target: 'es2022', external: ['react', 'react/jsx-runtime'], loader: { '.css': 'text' }, outfile: 'packages/vtsuite-events/dist/client.js' });
@@ -72,3 +72,6 @@ await writeFile('packages/vtsuite-telecommand-ui/dist/client.js', `window.__Modu
 console.log('Built Runtime Host, public events, TC Host/Tools and TC Client UI.');
 await writeFile('packages/vtsuite-telemetry-ui/dist/client.js', `window.__ModuleLoader__.load({id:'@vtsuite/telemetry-ui',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${tmClient.outputFiles[0].text}\nreturn module.exports;}});\n`);
 console.log('Built TM Host/Tools and Telemetry Client UI.');
+
+const monitorClient = await build({entryPoints:['packages/vtsuite-monitoring/src/client.tsx'],bundle:true,platform:'browser',format:'cjs',target:'es2022',external:['react','react/jsx-runtime'],loader:{'.css':'text'},write:false});
+await writeFile('packages/vtsuite-monitoring/dist/client.js',`window.__ModuleLoader__.load({id:'@vtsuite/monitoring',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${monitorClient.outputFiles[0].text}\nreturn module.exports;}});\n`);

@@ -1,0 +1,4 @@
+import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol';
+import { z } from 'zod';
+const args=z.record(z.string(),z.json()),result=z.object({status:z.string()}).catchall(z.json());
+export const monitoringRemote:TypertRemoteContribution={package:'@vtsuite/monitoring',descriptors:[{id:'@vtsuite/monitoring#vtsuiteMonitoring/request',service:'vtsuiteMonitoringUi',namespace:'vtsuiteMonitoring',method:'request',invocation:{kind:'direct'},cancellation:{parameter:'signal'},parameters:[{name:'operation',wire:'operation',source:'json',codec:{mode:'strict',typeSymbol:'@vtsuite/monitoring#operation',create:()=>z.string()}},{name:'args',wire:'args',source:'json',codec:{mode:'strict',typeSymbol:'@vtsuite/monitoring#args',create:()=>args}}],result:{mode:'strict',typeSymbol:'@vtsuite/monitoring#result',create:()=>result}}]};

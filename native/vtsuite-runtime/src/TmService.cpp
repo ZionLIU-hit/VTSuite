@@ -1,6 +1,7 @@
 #include "RpcPageBudget.h"
 #include <optional>
 #include "TmService.h"
+#include "MonitoringService.h"
 #include "ResourceScope.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
@@ -92,6 +93,7 @@ struct Model {
   std::shared_ptr<const PreparedImport> preparedImport;
   std::unique_ptr<HistoryStore> recording;std::unique_ptr<VtmHistory::ObservationRecorder> observations;QString recordingPath;bool automaticRecording=false;quint64 liveSequence=0,generation=1;TelemetryRecordToken rawToken;
   QJsonObject receiver;
+  std::unique_ptr<MonitoringService> monitoring;
   ~Model(){for(auto& [id,receiver]:receivers)receiver->stop();if(source)source->stop();if(recording)recording->stop();if(observations)observations->stop();}
 };
 bool receiving(const Model& model){for(const auto& [id,receiver]:model.receivers)if(receiver->isRunning())return true;return false;}
@@ -256,14 +258,15 @@ ImportedDraft readImportDraft(const QJsonObject& p,const QString& stateDirectory
 }
 class TmWorker final : public QObject {
 public:
-  explicit TmWorker(QString state):stateDirectory(std::move(state)){}
+  explicit TmWorker(QString state, MonitoringEventSink sink):stateDirectory(std::move(state)),eventSink(std::move(sink)){}
+  MonitoringEventSink eventSink;
   QJsonObject call(const QString&,const QJsonObject&);
   QJsonObject acceptImport(QJsonObject draft,const QString& rid,const QString& version,const QJsonObject& p){ResourceScope scope(p);return stageImport(model(scope),std::move(draft),rid,version,p);}
   ImportSnapshot importSnapshot(const QJsonObject& p){ResourceScope scope(p);auto& m=model(scope);require(!m.activeImportDraft.isEmpty()&&p.value("draftId").toString()==m.importDraftId,"IMPORT_DRAFT_REPLACED","导入草稿已被新导入替换，请重新读取。");return {m.importDraftId,m.activeImportDraft,m.preparedImport};}
   QJsonObject acceptImportReview(const ImportSnapshot&,std::shared_ptr<const PreparedImport>,const QJsonObject&,bool confirm);
   QString stateDirectory;std::map<QString,std::unique_ptr<Model>> models;
 private:
-  Model& model(const ResourceScope& scope){auto& m=models[scope.modelId];if(!m)m=std::make_unique<Model>();return *m;}
+  Model& model(const ResourceScope& scope){auto& m=models[scope.modelId];if(!m){m=std::make_unique<Model>();m->monitoring=std::make_unique<MonitoringService>(&m->store,QDir(stateDirectory).filePath("monitoring/"+scope.modelId),scope.modelId,eventSink);}return *m;}
   Document& document(Model& m,const ResourceScope& scope,const QString& rid,bool reload=false){auto actual=rid.isEmpty()?m.active:rid;require(!actual.isEmpty(),"PROTOCOL_REQUIRED","请先打开遥测协议。");auto it=m.documents.find(actual);if(it==m.documents.end()||reload){auto d=readDocument(scope,actual);m.documents[actual]=std::move(d);}else scope.resolveKind(actual,"tm_protocol");return m.documents.at(actual);}
   bool isActiveDocument(Model& m,const ResourceScope& scope,const QString& rid){if(m.active.isEmpty())return false;if(rid.isEmpty()||rid==m.active)return true;return samePhysicalDocument(document(m,scope,rid),m.documents.at(m.active));}
   void activate(Model&,const Document&);
@@ -278,6 +281,7 @@ private:
 void TmWorker::activate(Model& m,const Document& d){
   const auto active=m.documents.find(m.active);if(active!=m.documents.end()&&samePhysicalDocument(active->second,d))return;
   require(!receiving(m),"RECEIVER_RUNNING","请先停止接收，再切换或修改生效协议。");require(!m.recording,"RECORDING_RUNNING","请先停止记录，再切换协议。");
+  require(!m.monitoring->active(),"MONITOR_RUNNING","请先停止状态监视，再切换生效协议。");
   TelemetryStore candidate;QString error;require(candidate.initialize(d.definitions,&error),"PROTOCOL_INVALID",error);FormulaEngine formulas;QStringList errors;require(formulas.configure(d.definitions,&errors),"FORMULA_INVALID",errors.join('\n'));
   UdpTelemetrySource::Config config;config.mainEnabled=true;config.dynamicsEnabled=false;auto source=makeReceiver(m,d,config);
   const auto path=QDir::cleanPath(QFileInfo(d.path).absoluteFilePath());for(auto it=m.documents.begin();it!=m.documents.end();)if(it->first!=d.resourceId&&it->second.version!=d.version&&QDir::cleanPath(QFileInfo(it->second.path).absoluteFilePath()).compare(path,Qt::CaseInsensitive)==0)it=m.documents.erase(it);else ++it;
@@ -300,6 +304,11 @@ void TmWorker::recordRaw(Model& m,const QByteArray& bytes,const QString& sender,
   if(m.observations&&m.rawToken.isValid())m.observations->packetStarted(m.rawToken,m.generation,sender,channel,ns,epoch);
 }void TmWorker::apply(Model& m,TelemetryBatch batch){
   batch.batchSequence=++m.liveSequence;QSet<int> changed;for(const auto& u:batch.updates)changed.insert(u.telemetryIndex);m.store.applyBatch(batch);QStringList errors;const auto calculated=m.formulas.evaluateChanged(&m.store,changed,&errors);for(int i:calculated)changed.insert(i);if(!errors.isEmpty())m.lastError=errors.join('\n');
+  if(m.monitoring){
+    auto effective=batch;
+    for(int index:calculated){TelemetryUpdate update; update.telemetryIndex=index; effective.updates.append(update);}
+    m.monitoring->applyBatch(effective);
+  }
   if(m.observations&&batch.rawRecord.isValid())m.observations->recordDecodedFrame(batch.rawRecord,m.generation,batch.logicalFrameOrdinal,batch.timestampNs,batch);
 }QJsonObject TmWorker::status(Model& m){
   bool main=false,dynamics=false;quint64 received=0,decoded=0,rejected=0;int port=0,dynamicsPort=0;QJsonArray receivers;
@@ -394,6 +403,11 @@ QJsonObject TmWorker::acceptImportReview(const ImportSnapshot& snapshot,std::sha
 QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
   auto p=importArguments(incoming);ResourceScope scope(p);
   auto& m=model(scope);
+  if(method.startsWith("tm.monitor.")){
+    QJsonObject binding;
+    if(!m.active.isEmpty()){const auto& d=m.documents.at(m.active);binding={{"protocol_set_id",d.metadata.value("protocolSetId")},{"protocol_set_name",d.metadata.value("protocolSetName")},{"resource_id",d.resourceId},{"version",d.version}};}
+    return m.monitoring->call(method,p,scope,binding);
+  }
   if(method=="tm.runtime.status"||method=="tm.source.status")return status(m);
   if(method=="tm.recording.status")return status(m);
   if(method=="tm.protocol.importPage"){if(!m.importResourceId.isEmpty())scope.resolveKind(m.importResourceId,"tm_protocol");return importPage(m,p);}
@@ -411,6 +425,7 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     return result;
   }
   if(method=="tm.protocol.close"){
+    require(!m.monitoring->active(),"MONITOR_RUNNING","请先停止状态监视，再取消加载协议。");
     const auto id=p.value("resourceId").toString(m.active);
     const auto active=m.documents.find(m.active);
     const auto requested=m.documents.find(id);
@@ -751,7 +766,7 @@ PreparedRecording TmWorker::prepareRecording(Model& m,const QString& root,const 
   QObject::connect(typed.get(),&VtmHistory::ObservationRecorder::failed,this,[&m](const QString& error){m.lastError=error;});
   return {std::move(raw),std::move(typed),QDir(root).filePath(session+".sqlite")};
 }
-TmService::TmService(QString state):stateDirectory_(state),worker_(new TmWorker(std::move(state))){worker_->moveToThread(&thread_);thread_.start();}
+TmService::TmService(QString state,std::function<void(QJsonObject)> sink):stateDirectory_(state),worker_(new TmWorker(std::move(state),std::move(sink))){worker_->moveToThread(&thread_);thread_.start();}
 TmService::~TmService(){QMetaObject::invokeMethod(worker_,[this]{delete worker_;worker_=nullptr;},Qt::BlockingQueuedConnection);thread_.quit();thread_.wait();}
 QJsonObject TmService::call(const QString& method,const QJsonObject& parameters){
   QJsonObject result;std::exception_ptr error;const auto cancellation=RequestGuard::cancellation();const auto deadline=RequestGuard::deadline();

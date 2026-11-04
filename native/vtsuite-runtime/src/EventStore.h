@@ -9,6 +9,7 @@ public:
   ~EventStore();
   QJsonObject append(QJsonObject event);
   QJsonObject query(const QString& modelId, const QJsonObject& filter) const;
+  QJsonObject clearDisplay(const QString& modelId);
   QJsonObject describe(const QString& modelId, const QString& eventId) const;
   QJsonObject exportOptions(const QString& modelId, const QJsonObject& scope) const;
   QJsonObject exportEvents(const QString& modelId, const QJsonObject& filter, const QJsonObject& scope);

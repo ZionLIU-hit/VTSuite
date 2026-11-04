@@ -35,7 +35,7 @@ try {
   if (!temp.startsWith(path.resolve('.local') + path.sep)) throw new Error('Unexpected staging directory');
   await rm(temp, { recursive: true, force: true });
 }
-const delivery = path.join(output, 'VTSuite-' + version + '-telemetry'); await mkdir(delivery, { recursive: true });
+const delivery = path.join(output, 'VTSuite-' + version + '-state-monitor'); await mkdir(delivery, { recursive: true });
 await copyFile(path.join(output, `vtsuite-all-${version}.tgz`), path.join(delivery, `vtsuite-all-${version}.tgz`));
 await cp('docs', path.join(delivery, 'docs'), { recursive: true });
 await copyFile('README.md', path.join(delivery, 'README.md'));
@@ -44,5 +44,5 @@ await cp('patches', path.join(delivery, 'patches'), { recursive: true });
 const entries = {};
 async function collect(dir, relative) { for (const entry of await readdir(dir, { withFileTypes: true })) { const name = relative + '/' + entry.name; if (entry.isDirectory()) await collect(path.join(dir, entry.name), name); else entries[name] = new Uint8Array(await readFile(path.join(dir, entry.name))); } }
 await collect(delivery, path.basename(delivery));
-await writeFile(path.join(output, `VTSuite-${version}-telemetry.zip`), zipSync(entries));
+await writeFile(path.join(output, `VTSuite-${version}-state-monitor.zip`), zipSync(entries));
 console.log('Delivery:', delivery);

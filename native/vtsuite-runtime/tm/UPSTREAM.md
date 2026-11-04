@@ -22,3 +22,13 @@ VTSuite 自己编译这些源码，不加载或启动 VTM、VTC、VTP 的程序�
 正式记录在所选目录下创建 VTM 原有的会话 UUID `.sqlite` 文件，同一数据库包含原始报文与 typed 观测、汇总/状态索引；另存同名 `.protocol.json` 协议快照。停止时先排空原始报文队列，再排空受原始提交上界约束的 typed 队列。
 
 新增的 `test_tm_core` 覆盖精确 UInt64、无数据、协议集来源离线重开、局部修改/版本冲突、主/动力学同时接收及正式 SQLite 读取。`test_tm_rpc_scheduler` 使用实际 JSON-RPC 管道检查 TM 请求占用时生产 TC 查询仍可完成及取消后的提交边界；测试用占用 callback 不进入产品。
+
+## 状态监视迁移（2026-11-04）
+
+`monitoring/MonitoringProfile*`、`MonitoringRuntime*`、`MonitoringSessionManager*`、`MonitoringTemplateStore*` 原样取自同一固定提交；`core/TelemetryRawComparison.h`、`testverdict` 的判读器及其编译依赖也来自该提交。没有新增第二套表达式或状态机算法。
+
+`monitoring/MonitoringWorkspaceEventFeed.*` 来自原 `src/ui`；唯一解耦是将其 `MonitoringEventPresentation.h` 包含替换为已经定义所需事件分类函数的 `MonitoringProfile.h`。不依赖 QtGui / QtWidgets。
+
+`../src/MonitoringService.*` 提供每型号的运行态和 API、协议绑定核对、公共事件发布。判读使用同一个 TelemetryStore，在完整数据批次和公式更新后同步评估，独立于网页是否打开。公式依赖通知使用批次副本，原始/typed 记录的批次保持原样。
+
+`test_monitoring_modes_counter.cpp`、`test_monitoring_session_manager.cpp` 原样迁入；`test_monitoring_event_archive.cpp` 仅将 EventFeed 包含路径从 ui 改为 monitoring。`test_monitoring_service.cpp` 是 VTSuite 集成回归。
