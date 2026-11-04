@@ -64,10 +64,16 @@
 | A03 | 监视工具实际注册/调用，型号权限及状态变更授权 | 部分通过；真实审批弹窗未验收 | 隔离 DSH tools.execute + sessionController.resolveAgent：A读OK，A会话读B MODEL_SCOPE_DENIED；13注册工具和批准前后复核由单测覆盖。实际授权弹窗/LLM派发未验收 |
 | V01 | 浅/深主题，同尺寸前后图，常用窗口尺寸 | 部分通过；全页面尺寸组合未验收 | 基线/整改1280×800同尺寸；1024×768、1440×900编辑器实测；浅/深常用工作台及编辑器，未穷举每个弹窗全部尺寸 |
 | V02 | 100% / 125% / 150% 缩放 | 未验收 | 100%视口已测；125%/150%不能由viewport或DPR推定，IAB键盘缩放未获得有效缩放证据 |
-| D01 | TypeScript、Node、Native 全套及新增回归 | 通过；一项可选oracle跳过 | TypeScript通过；Native19/19；完整Node257通过/0失败/1跳过（解码器原版oracle缺额外程序）；最终收尾后另附最新计数 |
-| D02 | 最终 Release 包、解压 smoke、源码标识与提交一致 | 未验收 | |
+| D01 | TypeScript、Node、Native 全套及新增回归 | 通过；一项可选oracle跳过 | TypeScript通过；Native19/19；完整Node267通过/0失败/1跳过（解码器原版oracle缺额外程序）；React DOM13/13包含七计算实际Native链 |
+| D02 | Release 包、解压 smoke、源码标识与提交一致 | 通过 | 从ZIP解压TGZ，最终目录Runtime执行11项专项通过；Release、sourceDirty=false且完整sourceRevision与提交一致。随包`delivery-result.json`记录最终文档提交后的完整SHA及复验结果 |
 
 最终提交完整 SHA、实际测试结果及截图索引在完成后补入本报告或伴随的验收结果文件。发布包仅包含运行所需组件和用户文档；参考程序、测试工具、合成录制及缓存单独存放在验收证据目录。
+
+## 安装与运行
+
+VTSuite 是 DSH 插件，运行包包含 Native EXE、Qt/MinGW/Python运行库、资源和插件；GUI通过已安装的 DSH 0.2.1-rc.3 提供，不需要 IDE 或编译器。`vtsuite-runtime.exe` 是后台组件，用户应通过 `Start-VTSuite.ps1` 或本机验收启动器进入界面。
+
+本机整改验收实例使用独立 `monitoring-after` Profile 与独立数据目录，仅含合成型号和合成协议；未覆盖日常安装。通用ZIP提供 `Install-VTSuite.ps1`、`Start-VTSuite.ps1`、`Uninstall-VTSuite.ps1`。完整SHA、安装路径、测试日志、所有辅助截图真实尺寸和未验收项随独立验收证据包交付。
 
 ## 同尺寸前后图
 
