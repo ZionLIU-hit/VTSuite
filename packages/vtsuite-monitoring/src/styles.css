@@ -79,6 +79,7 @@
 @media(max-width:820px){.vtsm-shell.with-agent{grid-template-columns:minmax(0,1fr) minmax(230px,36vw)}.vtsm-heading{height:auto;min-height:44px}.vtsm-explorer-tabs button{font-size:10px}.vtsm-template-insert{grid-template-columns:minmax(0,1fr);max-height:55vh}.vtsm-template-insert>div,.vtsm-template-insert>section{max-height:25vh}}
 .vtsm-dialog>footer:has(.vtsm-editor-action-row){flex-direction:column;align-items:stretch}
 .vtsm-editor-action-row,.vtsm-editor-save-row{width:100%;min-width:0}
+.vtsm-dialog>footer:has(.vtsm-editor-action-row) .vtsm-editor-save-row>button:last-child{background:var(--sm-accent);color:white;border-color:var(--sm-accent)}
 .vtsm-group-row{display:flex;align-items:center;gap:3px;min-width:0}
 .vtsm-rule-tree .vtsm-group-row>.vtsm-group-toggle{flex:0 0 24px;width:24px;padding:0;text-align:center}
 .vtsm-rule-tree .vtsm-group-row>button:not(.vtsm-group-toggle){flex:1;width:auto;min-width:0}

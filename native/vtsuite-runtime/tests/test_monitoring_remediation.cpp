@@ -157,6 +157,51 @@ private slots:
         catch (const std::exception& error) { QFAIL(qPrintable(QString("runtime: ") + error.what())); }
     }
 
+    void sameNamedCalculationRulesReportIssuesAtTheExactCriterionLocation()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        TmService tm(root.path());
+        auto p = scope(root.path());
+        p["protocol"] = QJsonObject{{"schemaVersion", "2.0"}, {"protocolId", "issue-locations"},
+            {"protocolName", "Validation issue locations"},
+            {"telemetry", QJsonArray{numericField("A", 0, "Float64")}}};
+        p["saveTo"] = QJsonObject{{"sourceId", "tm"}, {"relativePath", "issue-locations.json"}};
+        p["activate"] = true;
+        tm.call("tm.protocol.create", p);
+        p.remove("protocol"); p.remove("saveTo"); p.remove("activate");
+
+        auto validCriterion = calculationCriterion("valid", "SUM", {"A"});
+        validCriterion["telemetry_definition_snapshot"] = QJsonObject{{"dependencies",
+            QJsonArray{QJsonObject{{"telemetry_id", "A"}, {"fields", QJsonObject{{"dataType", "Float64"}}}}}}};
+        auto invalidCriterion = calculationCriterion("invalid", "SUM", {"A"});
+        invalidCriterion["telemetry_definition_snapshot"] = QJsonObject{{"dependencies",
+            QJsonArray{QJsonObject{{"telemetry_id", "A"}, {"fields", QJsonObject{{"dataType", "Boolean"}}}}}}};
+        auto first = rule("rule-valid", validCriterion); first["name"] = "重复规则";
+        auto second = rule("rule-invalid", invalidCriterion); second["name"] = "重复规则";
+        auto draft = profile("same-name-rules", {first, second});
+        draft["telemetry_protocol"] = tm.call("tm.monitor.list", p).value("binding").toObject();
+        p["profile"] = draft;
+        const auto validation = tm.call("tm.monitor.validate", p).value("validation").toObject();
+        QCOMPARE(validation.value("status").toString(), QString("ERROR"));
+        QCOMPARE(validation.value("errors").toArray().size(), 1);
+        QCOMPARE(validation.value("errors").toArray().first().toString(),
+                 QString("重复规则：计算输入 A 的类型不再兼容。"));
+
+        const auto issues = validation.value("issues").toArray();
+        QCOMPARE(issues.size(), 1);
+        const auto issue = issues.first().toObject();
+        QCOMPARE(issue.value("severity").toString(), QString("error"));
+        QCOMPARE(issue.value("message").toString(), validation.value("errors").toArray().first().toString());
+        const auto location = issue.value("location").toObject();
+        QCOMPARE(location.value("ruleId").toString(), QString("rule-invalid"));
+        QCOMPARE(location.value("ruleName").toString(), QString("重复规则"));
+        QCOMPARE(location.value("criterionId").toString(), QString("criterion-invalid"));
+        QCOMPARE(location.value("section").toString(), QString("assertion"));
+        QCOMPARE(location.value("field").toString(), QString("telemetry"));
+        QCOMPARE(location.value("telemetryId").toString(), QString("A"));
+    }
+
     void rawDecimalAndHexTargetsRoundTripWithoutDoubleConversion()
     {
         QTemporaryDir root;

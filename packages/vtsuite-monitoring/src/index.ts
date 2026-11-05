@@ -1,16 +1,14 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import path from 'node:path';
-import { access, realpath } from 'node:fs/promises';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
-import { inspectSourcePath } from '../../vtsuite-library/src/catalog/catalog.js';
-import { ResourceResolver, resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
+import { ResourceResolver, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 import { LibraryScopeResolver } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 import { createMonitoringTools } from './tools.js';
+import { resolveExpectedSavePath, resolveRegisteredImport, resolveRegisteredSavePath } from './native-picker.js';
+import { runWinFormsSaveDialog } from './winforms-save-picker.js';
 import type { TelemetryService } from '../../vtsuite-telemetry/src/service.js';
 import type {} from '../../vtsuite-telemetry/src/index.js';
 import type {} from '../../vtsuite-runtime-host/src/index.js';
@@ -26,36 +24,36 @@ export class MonitoringGateway extends TypertRemoteService {
     const telemetry=this.ctx.vtsuiteTelemetry,library=telemetry.library;
     if(operation==='pick_import'){
       const scope=await new LibraryScopeResolver(library).forModel(args.modelId,signal);
-      const picker=this.ctx.get('vtsuiteLibraryUi') as {request(operation:string,args:Record<string,unknown>,signal:AbortSignal):Promise<unknown>}|undefined;
-      if(!picker)throw new RuntimeFailure('PICKER_UNAVAILABLE','原生文件选择器不可用。');
-      const picked=typeof args.path==='string'?{status:'OK',path:args.path}:await picker.request('pick_file',{},signal) as Record<string,unknown>;
-      if(picked.status!=='OK'||typeof picked.path!=='string'||!picked.path)return {status:'OK',cancelled:true};
-      const selected=await inspectSourcePath(picked.path,signal);if(selected.type!=='file')throw new RuntimeFailure('FORMAT_UNSUPPORTED','请选择监视准则或模板 JSON 文件。');
-      const actual=await realpath(selected.absolutePath);
-      if(path.extname(actual).toLowerCase()!=='.json')throw new RuntimeFailure('FORMAT_UNSUPPORTED','监视准则和模板文件必须为 JSON 格式。');
-      for(const source of scope.sources){
-        let root:string;try{root=await sourceRoot(source,signal);}catch{continue;}
-        const relative=path.relative(root,actual),inside=relative===''||(!path.isAbsolute(relative)&&relative!=='..'&&!relative.startsWith('..'+path.sep));
-        if(source.type==='file'?actual===root:inside&&relative!==''){
-          const id=resourceId(source.id,source.type==='file'?'':relative.replaceAll('\\','/'));
-          await new ResourceResolver(library.catalog).resolve(id,signal);
-          return {status:'OK',resourceId:id,sourceName:path.basename(actual)};
-        }
+      let selectedPath=typeof args.path==='string'&&args.path?args.path:undefined;
+      if(!selectedPath){
+        const picker=this.ctx.get('vtsuiteLibraryUi') as {request(operation:string,args:Record<string,unknown>,signal:AbortSignal):Promise<unknown>}|undefined;
+        if(!picker)throw new RuntimeFailure('PICKER_UNAVAILABLE','原生文件选择器不可用。');
+        const picked=await picker.request('pick_file',{},signal) as Record<string,unknown>;
+        if(picked.status!=='OK'||typeof picked.path!=='string'||!picked.path)return {status:'OK',cancelled:true};
+        selectedPath=picked.path;
       }
-      throw new RuntimeFailure('REGISTRATION_REQUIRED','所选文件不在当前型号已登记的资源范围内；请先在型号库登记该文件或其所在目录。');
+      const selected=await resolveRegisteredImport(selectedPath,scope.sources,signal);
+      await new ResourceResolver(library.catalog).resolve(selected.resourceId,signal);
+      return {status:'OK',...selected};
     }
     if(operation==='pick_save'){
-      if(process.platform!=='win32')throw new RuntimeFailure('UNSUPPORTED_PLATFORM','此平台无法打开 Windows 保存对话框。');
       const scope=await new LibraryScopeResolver(library).forModel(args.modelId,signal);
+      if(typeof args.path==='string'&&args.path){const destination=await resolveRegisteredSavePath({sourceId:args.sourceId,path:args.path,filename:args.filename},scope.sources,signal);return {status:'OK',...destination,expectedPath:destination.path};}
+      if(process.platform!=='win32')throw new RuntimeFailure('UNSUPPORTED_PLATFORM','当前Host没有原生保存选择器。');
       const source=scope.sources.find(item=>item.id===args.sourceId&&item.type==='directory');
       if(!source)throw new RuntimeFailure('MODEL_LIBRARY_REQUIRED','请选择当前型号已登记的数据目录。');
-      const root=await sourceRoot(source,signal),script="[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); Add-Type -AssemblyName System.Windows.Forms; $picker=New-Object System.Windows.Forms.SaveFileDialog; $picker.Title='导出状态监视数据'; $picker.Filter='JSON (*.json)|*.json|JSON Lines (*.jsonl)|*.jsonl|所有文件 (*.*)|*.*'; $picker.AddExtension=$false; $picker.OverwritePrompt=$false; $picker.InitialDirectory=$env:VTSUITE_PICK_SAVE_DIR; $picker.FileName=$env:VTSUITE_PICK_SAVE_NAME; $owner=New-Object System.Windows.Forms.Form; $owner.TopMost=$true; $owner.ShowInTaskbar=$false; $owner.Opacity=0; $owner.Show(); try{if($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($picker.FileName)}}finally{$picker.Dispose();$owner.Dispose()}";
-      const result=await promisify(execFile)('powershell.exe',['-NoProfile','-STA','-Command',script],{windowsHide:true,signal,encoding:'utf8',env:{...process.env,VTSUITE_PICK_SAVE_DIR:root,VTSUITE_PICK_SAVE_NAME:path.basename(String(args.filename??'monitor.json'))}});
-      const selected=result.stdout.trim();if(!selected)return {status:'OK',cancelled:true};
-      const parent=await realpath(path.dirname(selected)),relative=path.relative(root,path.join(parent,path.basename(selected)));
-      if(path.isAbsolute(relative)||relative==='..'||relative.startsWith('..'+path.sep)||!relative)throw new RuntimeFailure('OUTSIDE_REGISTERED_SCOPE','请将文件保存在所选的当前型号登记目录内。');
-      try{await access(path.join(parent,path.basename(selected)));throw new RuntimeFailure('FILE_EXISTS','目标文件已存在；请在保存对话框中选择新文件名。');}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
-      return {status:'OK',sourceId:source.id,relativePath:relative.replaceAll('\\','/')};
+      const root=await sourceRoot(source,signal);
+      const selected=await runWinFormsSaveDialog({initialDirectory:root,filename:path.basename(String(args.filename??'monitor.json')),ownerPid:process.ppid,signal});
+      if(!selected)return {status:'OK',cancelled:true};
+      const destination=await resolveRegisteredSavePath({sourceId:source.id,path:selected,filename:args.filename},scope.sources,signal);return {status:'OK',...destination,expectedPath:destination.path};
+    }
+    if(['export','template.export','exportEvents'].includes(operation)&&'expectedPath' in args){
+      const saveTo=args.saveTo as Record<string,unknown>|undefined;
+      if(!saveTo)throw new RuntimeFailure('INVALID_ARGUMENT','导出请求缺少保存目标。');
+      const scope=await new LibraryScopeResolver(library).forModel(args.modelId,signal);
+      await resolveExpectedSavePath({sourceId:saveTo.sourceId,relativePath:saveTo.relativePath,expectedPath:args.expectedPath},scope.sources,signal);
+      const nativeArgs={...args};delete nativeArgs.expectedPath;
+      return JSON.parse(JSON.stringify(await telemetry.forModel('tm.monitor.'+operation,nativeArgs,signal)));
     }
     return JSON.parse(JSON.stringify(await telemetry.forModel('tm.monitor.'+operation,args,signal)));
   }catch(error){return runtimeErrorResult(error,signal);}}

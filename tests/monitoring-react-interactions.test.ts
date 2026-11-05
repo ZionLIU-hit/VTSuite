@@ -5,6 +5,7 @@ import React from 'react';
 import {JSDOM} from 'jsdom';
 import {MonitorController,type MonitorState} from '../packages/vtsuite-monitoring/src/controller.js';
 import {Modal,ProfileEditor,DialogErrorContext,type Picker} from '../packages/vtsuite-monitoring/src/editor.js';
+import {Explorer} from '../packages/vtsuite-monitoring/src/explorer.js';
 import {TemplateInsert} from '../packages/vtsuite-monitoring/src/template-insert.js';
 import {copy,independent,newCriterion,newProfile,newRule,normalizeCriterion,persistableProfile,type Json} from '../packages/vtsuite-monitoring/src/model.js';
 import {remediationFixture,field} from './monitoring-correctness-fixture.js';
@@ -17,6 +18,8 @@ Object.defineProperties(globalThis,{
  HTMLElement:{value:dom.window.HTMLElement,configurable:true},
  HTMLInputElement:{value:dom.window.HTMLInputElement,configurable:true},
  HTMLDialogElement:{value:dom.window.HTMLDialogElement,configurable:true},
+ innerWidth:{get:()=>dom.window.innerWidth,configurable:true},
+ innerHeight:{get:()=>dom.window.innerHeight,configurable:true},
  MutationObserver:{value:dom.window.MutationObserver,configurable:true},
  IS_REACT_ACT_ENVIRONMENT:{value:true,writable:true,configurable:true},
 });
@@ -55,7 +58,13 @@ function Harness({controller,picker,definitions}:{controller:MonitorController;p
   state.dialog?.kind==='insert-templates'?React.createElement(TemplateInsert,{controller,state,definitions,onClose:close}):null,
   confirm);
 }
-async function createHarness(profile:Json,options:{runtime?:string;templates?:Json[];definitions?:Json[];deferTemplateCompose?:boolean}={}){
+function ExplorerTemplateDialogHost({controller}:{controller:MonitorController}){
+ const state=React.useSyncExternalStore(controller.subscribe,controller.getSnapshot,controller.getSnapshot);
+ if(state.dialog?.kind!=='template-detail')return null;
+ const close=()=>controller.patch({dialog:undefined});
+ return React.createElement('div',{role:'dialog','aria-label':'监视模板'},React.createElement('p',null,state.dialog.template.name),React.createElement('button',{onClick:close},'关闭详情'));
+}
+async function createHarness(profile:Json,options:{runtime?:string;templates?:Json[];definitions?:Json[];deferTemplateCompose?:boolean;validation?:Json}={}){
  const definitions=options.definitions??[{id:'A',name:'Channel A',dataType:'Float64',unit:'V'},{id:'B',name:'Channel B',dataType:'Float64',unit:'V'}],templates=options.templates??[],calls:ServiceCall[]=[],saves:Json[]=[],templateCompositions:TemplateComposition[]=[];
  const call=async(op:string,args:Json):Promise<Json>=>{
   calls.push({op,args:copy(args)});
@@ -63,7 +72,7 @@ async function createHarness(profile:Json,options:{runtime?:string;templates?:Js
   if(op==='templates')return {status:'OK',templates:copy(templates),folders:['Examples']};
   if(op==='workspace')return {status:'OK',sessions:[],activeCount:0,activeAlarmCount:0};
   if(op==='events')return {status:'OK',events:[]};
-  if(op==='validate')return {status:'OK',profile:args.profile,validation:{status:'OK',errors:[],warnings:[]}};
+  if(op==='validate')return {status:'OK',profile:args.profile,validation:options.validation??{status:'OK',errors:[],warnings:[]}};
   if(op==='save'){saves.push(copy(args.profile));return {status:'OK',profile:args.profile};}
   if(op==='template.compose'){
    const result=copy(args.profile),ids=(args.templateIds??[]) as string[];result.groups??=[];
@@ -135,6 +144,25 @@ test('criterion mode drafts and nested tolerance modal keep cancellation isolate
  const saved=h.controller.getSnapshot().editor!.profile.groups[0].rules[0].assertion.criteria[0];assert.equal(saved.tolerance_mode,'none');assert.equal(saved.relative_tolerance,undefined);
 });
 
+test('condition and criterion dialogs cancel one level at a time and block Ctrl+S',async()=>{
+ const definition={id:'A',name:'Channel A',dataType:'Float64'},startCriterion=criterion(definition,5),profile=makeProfile([criterion(definition,2)]),rule=profile.groups[0].rules[0];rule.judgement_interval.start.type='CONDITION';rule.judgement_interval.start.criteria=[startCriterion];
+ const h=await createHarness(profile,{definitions:[definition]}),before=h.calls.filter(call=>['save','validate'].includes(call.op)).length;
+ fireEvent.click(screen.getByRole('button',{name:'编辑条件'}));const boundary=screen.getByRole('dialog',{name:'编辑开始条件'});fireEvent.click(within(boundary).getByRole('button',{name:/^新增$/}));const criterionDialog=screen.getByRole('dialog',{name:'新增判据'});
+ fireEvent.keyDown(window,{key:'s',ctrlKey:true});await new Promise(resolve=>setTimeout(resolve,0));assert.ok(screen.getByRole('dialog',{name:'新增判据'}));assert.equal(h.calls.filter(call=>['save','validate'].includes(call.op)).length,before);
+ fireEvent(criterionDialog,new dom.window.Event('cancel',{bubbles:true,cancelable:true}));await waitFor(()=>assert.equal(screen.queryByRole('dialog',{name:'新增判据'}),null));
+ assert.ok(screen.getByRole('dialog',{name:'编辑开始条件'}));assert.equal(h.controller.getSnapshot().editor!.profile.groups[0].rules[0].judgement_interval.start.criteria.length,1);
+ const openBoundary=screen.getByRole('dialog',{name:'编辑开始条件'});fireEvent(openBoundary,new dom.window.Event('cancel',{bubbles:true,cancelable:true}));await waitFor(()=>assert.equal(screen.queryByRole('dialog',{name:'编辑开始条件'}),null));
+ assert.ok(screen.getByRole('dialog',{name:'监视准则编辑器'}));assert.equal(h.controller.getSnapshot().editor!.boundary,undefined);assert.equal(h.calls.filter(call=>['save','validate'].includes(call.op)).length,before);
+});
+
+test('advanced-settings cancel does not apply changes to the outer criterion draft',async()=>{
+ const definitions=[{id:'A',name:'Channel A',dataType:'Float64'},{id:'B',name:'Channel B',dataType:'Float64'}],calculated=normalizeCriterion({...newCriterion(),calculation:{method:'SUM',telemetry_ids:['A','B']},op:'equal',target_configured:true,value:3},false,undefined,definitions),profile=makeProfile([calculated]),h=await createHarness(profile,{definitions});
+ const row=within(screen.getByRole('table')).getAllByRole('row')[1];fireEvent.click(row);fireEvent.click(screen.getByRole('button',{name:'编辑'}));const criterionDialog=screen.getByRole('dialog',{name:'编辑判据'});
+ fireEvent.click(within(criterionDialog).getByRole('button',{name:'高级设置…'}));const advanced=screen.getByRole('dialog',{name:'高级设置'}),skew=within(advanced).getByLabelText(/最大采样时差/);fireEvent.change(skew,{target:{value:'250'}});
+ fireEvent.click(within(advanced).getByRole('button',{name:'关闭高级设置'}));await waitFor(()=>assert.equal(screen.queryByRole('dialog',{name:'高级设置'}),null));
+ fireEvent.click(within(criterionDialog).getByRole('button',{name:'应用判据'}));assert.equal(h.controller.getSnapshot().editor!.profile.groups[0].rules[0].assertion.criteria[0].calculation.maximum_skew_ms,undefined);
+});
+
 test('criterion context actions and Delete key operate on the selected row; invalid target focuses its field',async()=>{
  const definition={id:'A',name:'Channel A',dataType:'Float64'},profile=makeProfile([criterion(definition,2)]),h=await createHarness(profile,{definitions:[definition]});
  let row=within(screen.getByRole('table')).getAllByRole('row')[1];fireEvent.contextMenu(row);assert.ok(screen.getByRole('button',{name:'删除判据'}));fireEvent.click(screen.getByRole('button',{name:'复制判据'}));
@@ -157,15 +185,29 @@ test('template search, telemetry reference filtering and insertion preserve sepa
  assert.equal(h.controller.getSnapshot().editor!.profile.profile_id,'profile-current');assert.equal(h.templates[0].profile.profile_id,'template-profile-template-alpha');assert.notEqual(h.controller.getSnapshot().editor!.profile.groups[1].group_id,h.templates[0].profile.groups[0].group_id);
 });
 
+test('template insertion X close discards the picker state without changing the editor profile',async()=>{
+ const definition={id:'A',name:'Channel A',dataType:'Float64'},template=makeTemplate('template-close','Template Close',definition),profile=makeProfile([criterion(definition,2)]),h=await createHarness(profile,{templates:[template],definitions:[definition]});act(()=>h.controller.patch({dialog:{kind:'insert-templates',ids:[]}}));
+ fireEvent.change(screen.getByLabelText('搜索模板名称或文件夹'),{target:{value:'Template'}});assert.ok(screen.getByRole('checkbox',{name:/Template Close/}));fireEvent.click(screen.getByRole('button',{name:'关闭插入监视模板'}));
+ assert.equal(h.controller.getSnapshot().dialog,undefined);assert.equal(h.controller.getSnapshot().editor!.profile.groups.length,1);assert.equal(h.controller.getSnapshot().editor!.profile.groups[0].rules.length,1);assert.equal(h.calls.some(call=>call.op==='template.compose'),false);assert.ok(screen.getByRole('dialog',{name:'监视准则编辑器'}));
+});
+
+test('actual Explorer left-click closes its template context menu before opening details',async()=>{
+ const definition={id:'A',name:'Channel A',dataType:'Float64'},template=makeTemplate('template-menu','Alpha template',definition),profile=makeProfile([criterion(definition,1)]),h=await createHarness(profile,{templates:[template],definitions:[definition]});cleanup();h.controller.setExplorer('templates');
+ render(React.createElement(React.Fragment,null,React.createElement(Explorer,{controller:h.controller}),React.createElement(ExplorerTemplateDialogHost,{controller:h.controller})));
+ const row=screen.getByRole('button',{name:/Alpha template/});fireEvent.contextMenu(row);assert.ok(document.querySelector('.vtsm-context[role="menu"]'));
+ fireEvent.click(row);assert.equal(h.controller.getSnapshot().dialog?.kind,'template-detail');assert.ok(screen.getByRole('dialog',{name:'监视模板'}));assert.equal(Boolean(document.querySelector('.vtsm-context[role="menu"]')),false,'template context menu remained under the detail dialog');
+ fireEvent.click(screen.getByRole('button',{name:'关闭详情'}));assert.equal(h.controller.getSnapshot().dialog,undefined);assert.equal(screen.queryByRole('dialog',{name:'监视模板'}),null);assert.equal(document.querySelector('.vtsm-context[role="menu"]'),null);
+});
+
 test('monitoring editor CSS keeps template telemetry multi-column, previews bounded, and rows separated',async()=>{
- const cssDom=new JSDOM('<!doctype html><html><head></head><body></body></html>'),cssDocument=cssDom.window.document,stylesheet=await readFile(new URL('../packages/vtsuite-monitoring/src/styles.css',import.meta.url),'utf8'),style=cssDocument.createElement('style'),dialog=cssDocument.createElement('dialog');style.textContent=stylesheet;cssDocument.head.append(style);dialog.className='vtsm-dialog';
- const footer=cssDocument.createElement('footer'),actions=cssDocument.createElement('div'),save=cssDocument.createElement('div');actions.className='vtsm-editor-action-row';save.className='vtsm-editor-save-row';footer.append(actions,save);dialog.append(footer);
+ const cssDom=new JSDOM('<!doctype html><html><head></head><body></body></html>'),cssDocument=cssDom.window.document,stylesheet=await readFile(new URL('../packages/vtsuite-monitoring/src/styles.css',import.meta.url),'utf8'),style=cssDocument.createElement('style'),dialog=cssDocument.createElement('dialog');style.textContent=stylesheet;cssDocument.head.append(style);dialog.className='vtsm-dialog wide';
+ const bodyRegion=cssDocument.createElement('div');bodyRegion.className='vtsm-dialog-body';const footer=cssDocument.createElement('footer'),actions=cssDocument.createElement('div'),save=cssDocument.createElement('div');actions.className='vtsm-editor-action-row';save.className='vtsm-editor-save-row';footer.append(actions,save);dialog.append(bodyRegion,footer);
  const template=cssDocument.createElement('div'),section=cssDocument.createElement('section'),preview=cssDocument.createElement('div'),references=cssDocument.createElement('div');template.className='vtsm-template-insert';section.className='vtsm-template-section';preview.className='vtsm-template-insert-preview';references.className='vtsm-telemetry-references';
  const tablist=cssDocument.createElement('div');tablist.setAttribute('role','tablist');section.append(tablist,preview);preview.append(references);template.append(section);
  for(let i=0;i<120;i++){const item=cssDocument.createElement('article'),id=cssDocument.createElement('strong'),name=cssDocument.createElement('span');id.textContent='LONG_TELEMETRY_REFERENCE_'+i;name.textContent='Long telemetry name '+i;item.append(id,name);references.append(item);}
  const tree=cssDocument.createElement('nav');tree.className='vtsm-rule-tree';const groupRow=cssDocument.createElement('div');groupRow.className='vtsm-group-row';const toggle=cssDocument.createElement('button');toggle.className='vtsm-group-toggle';const groupName=cssDocument.createElement('button');groupRow.append(toggle,groupName);tree.append(groupRow);
  const criteria=cssDocument.createElement('div');criteria.className='vtsm-criteria-scroll';const table=cssDocument.createElement('table'),body=cssDocument.createElement('tbody'),row=cssDocument.createElement('tr'),cell=cssDocument.createElement('td'),name=cssDocument.createElement('span'),id=cssDocument.createElement('small');name.textContent='Very long telemetry name';id.textContent='VERY_LONG_ID';cell.append(name,id);row.append(cell);body.append(row);table.append(body);criteria.append(table);dialog.append(template,tree,criteria);cssDocument.body.append(dialog);
- try{const computed=cssDom.window.getComputedStyle;const referenceStyle=computed(references),footerStyle=computed(footer);assert.equal(references.querySelectorAll('article').length,120);assert.equal(referenceStyle.display,'grid');assert.match(referenceStyle.gridTemplateColumns,/repeat\(auto-fill/);assert.equal(computed(preview).overflow,'auto');assert.match(computed(preview).maxHeight,/55vh/);assert.equal(footerStyle.flexDirection,'column');assert.equal(computed(groupRow).display,'flex');assert.equal(computed(name).display,'block');assert.equal(computed(id).display,'block');}
+ try{const computed=cssDom.window.getComputedStyle;const referenceStyle=computed(references),footerStyle=computed(footer),dialogStyle=computed(dialog),bodyStyle=computed(bodyRegion);assert.equal(references.querySelectorAll('article').length,120);assert.equal(referenceStyle.display,'grid');assert.match(referenceStyle.gridTemplateColumns,/repeat\(auto-fill/);assert.equal(computed(preview).overflow,'auto');assert.match(computed(preview).maxHeight,/55vh/);assert.equal(footerStyle.flexDirection,'column');assert.equal(dialogStyle.maxWidth,'calc(100vw - 24px)');assert.equal(dialogStyle.maxHeight,'calc(100vh - 32px)');assert.equal(bodyStyle.overflow,'auto');assert.equal(bodyStyle.maxHeight,'calc(100vh - 140px)');assert.equal(computed(groupRow).display,'flex');assert.equal(computed(name).display,'block');assert.equal(computed(id).display,'block');}
  finally{style.remove();dialog.remove();cssDom.window.close();}
 });
 
@@ -193,6 +235,15 @@ test('Native missing-telemetry validation locates the rule and focuses its telem
   const dialog=screen.getByRole('dialog',{name:'编辑判据'}),telemetry=within(dialog).getByLabelText('搜索遥测变量') as HTMLInputElement;
   assert.equal(controller.getSnapshot().editor?.criterion?.value.criterion_id,'criterion-last');assert.equal(controller.getSnapshot().errorLocation?.field,'telemetry');assert.equal(controller.getSnapshot().errorLocation?.telemetryId,'MISSING');assert.equal(document.activeElement,telemetry);assert.ok(scrollTargets.includes(telemetry));
  }finally{cleanup();await f.dispose();}
+});
+
+test('Native validation issues target the exact second rule when rule names are duplicated',async()=>{
+ const definition={id:'A',name:'Channel A',dataType:'Float64'},profile=makeProfile([criterion(definition,1)]),first=profile.groups[0].rules[0];first.rule_id='duplicate-first';first.name='Duplicate rule';
+ const second=newRule(definition);second.rule_id='duplicate-second';second.name='Duplicate rule';second.assertion.criteria[0]={...criterion(definition,1),criterion_id:'criterion-second',telemetry_id:'MISSING'};profile.groups[0].rules=[first,second];
+ const message='Duplicate rule：遥测不存在或不唯一：MISSING',h=await createHarness(profile,{definitions:[definition],validation:{status:'ERROR',errors:[message],warnings:[],issues:[{severity:'error',message,location:{ruleId:'duplicate-second',ruleName:'Duplicate rule',criterionId:'criterion-second',section:'assertion',field:'telemetry',telemetryId:'MISSING'}}]}});scrollTargets=[];let saveTask=Promise.resolve();const run=h.controller.run.bind(h.controller);h.controller.run=((label,fn,modelId)=>{const task=run(label,fn,modelId);if(label==='保存准则')saveTask=task;return task;}) as MonitorController['run'];
+ await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'保存'}));await saveTask;});
+ assert.equal(h.controller.getSnapshot().editor?.selected,'duplicate-second');assert.equal(h.controller.getSnapshot().editor?.criterion?.ruleId,'duplicate-second');assert.equal(h.controller.getSnapshot().editor?.criterion?.value.criterion_id,'criterion-second');
+ const dialog=screen.getByRole('dialog',{name:'编辑判据'}),telemetry=within(dialog).getByLabelText('搜索遥测变量');assert.equal(document.activeElement,telemetry);assert.ok(scrollTargets.includes(telemetry));
 });
 
 test('timing error on rule 150 keeps a NaN data-age draft enabled and focuses it after save',async()=>{

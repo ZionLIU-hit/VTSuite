@@ -1,0 +1,8 @@
+{"environment":"Isolated DSH Electron Desktop 0.2.1-rc.3","method":"Actual system Open dialog cancelled with Escape; original monitoring import dialog kept, no selected resource, busy cleared","status":"PASS","id":"native-open-cancel"}
+{"detail":"Nested criterion save remains in start-condition dialog; cancelling parent leaves 0 conditions","environment":"DSH actual web UI","id":"popup-start-nesting","status":"PASS"}
+{"detail":"Changed skew to500 then Escape; reopened -1; confirmed100 then criterion returned to end condition","environment":"DSH actual web UI","id":"popup-advanced-cancel","status":"PASS"}
+{"detail":"Dirty close confirmation Cancel retained unsaved name; Discard restored original stored name","environment":"DSH actual web UI","id":"popup-main-close","status":"PASS"}
+{"detail":"MANY_120 search yielded1; X retained main draft name; insert appended independent copy and produced duplicate rule names2","environment":"DSH actual web UI","id":"popup-template","status":"PASS"}
+{"detail":"Actual CUA browser wheel on focused number blurred input and preserved0.3","environment":"DSH actual web UI","id":"browser-wheel-tolerance","status":"PASS"}
+{"detail":"Main footer bottom540.5; template footer bottom535; inside560 viewport. Effective CSS viewport preflight only, not a125/150 zoom claim","environment":"DSH actual web UI","id":"popup-preflight-960x560","status":"PASS"}
+{"id":"native-template-context-menu-roundtrip","environment":"DSH native Electron DPR1.5 dark","status":"PASS","detail":"Right click resource, left click visible resource text, close template details; old context menu is absent."}

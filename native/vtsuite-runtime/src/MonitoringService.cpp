@@ -119,12 +119,21 @@ void MonitoringService::bind(MonitoringProfile& profile,const QJsonObject& bindi
   }
 }
 QJsonObject MonitoringService::validation(const MonitoringProfile& profile,const QJsonObject& binding) const {
-  QString error; QJsonArray errors,warnings;
+  QString error; QJsonArray errors,warnings,issues;
+  const auto appendCriterionError=[&](const MonitoringRule& rule,const MonitoringCriterion& criterion,
+                                      const QString& section,const QString& message,
+                                      const QString& telemetryId=QString{}){
+    errors.append(message);
+    QJsonObject location{{"ruleId",rule.ruleId},{"ruleName",rule.name},
+      {"criterionId",criterion.criterionId},{"section",section},{"field","telemetry"}};
+    if(!telemetryId.isEmpty())location.insert("telemetryId",telemetryId);
+    issues.append(QJsonObject{{"location",location},{"severity","error"},{"message",message}});
+  };
   if(!MonitoringProfileCodec::validate(profile,&error))errors.append(error);
   if(!telemetry_||!telemetry_->size())errors.append("尚未加载遥测协议。");
   if(!profile.telemetryProtocol.isEmpty()&&profile.telemetryProtocol!=binding)warnings.append("当前协议与准则保存时不同；请核对遥测定义，必要时重新绑定。");
   if (!telemetry_ || !telemetry_->size())
-    return {{"status", errors.isEmpty() ? "OK" : "ERROR"}, {"errors", errors}, {"warnings", warnings}};
+    return {{"status", errors.isEmpty() ? "OK" : "ERROR"}, {"errors", errors}, {"warnings", warnings},{"issues",issues}};
   for(const auto& group:profile.groups)for(const auto& rule:group.rules){
     // Preserve drafts on disabled rules and inactive interval boundaries without
     // treating those references as dependencies of the current run.
@@ -135,18 +144,20 @@ QJsonObject MonitoringService::validation(const MonitoringProfile& profile,const
     if (rule.intervalEndType == QStringLiteral("CONDITION"))
       activeCriteria.append(&rule.intervalEndCriteria);
     for(const auto* criteria:activeCriteria)for(const auto& c:*criteria){
+      const QString section=criteria==&rule.assertionCriteria?QStringLiteral("assertion")
+        :criteria==&rule.intervalStartCriteria?QStringLiteral("start"):QStringLiteral("end");
       const bool calculated = !c.calculation.isEmpty();
       if (calculated && c.telemetryType.compare(QStringLiteral("Double"), Qt::CaseInsensitive) != 0)
-        errors.append(rule.name+"：计算结果类型必须为Double。");
+        appendCriterionError(rule,c,section,rule.name+"：计算结果类型必须为Double。");
       auto savedDependencies=c.telemetryDefinitionSnapshot.value("dependencies").toArray();
       if(c.telemetryDefinitionSnapshot.contains("fields"))savedDependencies.append(c.telemetryDefinitionSnapshot);
       for(const auto& id:c.telemetryIds()){
         const int i=telemetry_->indexForReference(id);
-        if(i<0){errors.append(rule.name+"：遥测不存在或不唯一："+id);continue;}
+        if(i<0){appendCriterionError(rule,c,section,rule.name+"：遥测不存在或不唯一："+id,id);continue;}
         const auto& d=telemetry_->definition(i);
         const auto type=ProtocolJsonCodec::dataTypeToString(d.dataType);
         if (!isSupportedScalarType(type)) {
-          errors.append(rule.name+"：遥测 "+id+" 的类型不支持判读。");
+          appendCriterionError(rule,c,section,rule.name+"：遥测 "+id+" 的类型不支持判读。",id);
           continue;
         }
         // For calculations telemetry_type is the result type (Double). Check
@@ -165,15 +176,15 @@ QJsonObject MonitoringService::validation(const MonitoringProfile& profile,const
           if(!c.telemetryType.isEmpty())expectedTypes.append(c.telemetryType);
           if(!savedInputType.isEmpty()&&!expectedTypes.contains(savedInputType,Qt::CaseInsensitive))expectedTypes.append(savedInputType);
           for(const auto& expectedType:expectedTypes){
-            if(!compatibleTelemetryTypes(expectedType,type))errors.append(rule.name+"：遥测 "+id+" 的类型不再兼容。");
+            if(!compatibleTelemetryTypes(expectedType,type))appendCriterionError(rule,c,section,rule.name+"：遥测 "+id+" 的类型不再兼容。",id);
             else if(expectedType.compare(type,Qt::CaseInsensitive)!=0)warnings.append(rule.name+"：遥测 "+id+" 的类型已变化。");
           }
           if(c.op.startsWith("enum_")&&d.enumMapping.isEmpty())
-            errors.append(rule.name+"：遥测 "+id+" 缺少枚举映射。");
+            appendCriterionError(rule,c,section,rule.name+"：遥测 "+id+" 缺少枚举映射。",id);
         }else if(savedInputType.isEmpty()){
           warnings.append(rule.name+"：计算输入 "+id+" 缺少输入类型快照，按当前类型支持性校验。");
         }else if(!compatibleTelemetryTypes(savedInputType,type)){
-          errors.append(rule.name+"：计算输入 "+id+" 的类型不再兼容。");
+          appendCriterionError(rule,c,section,rule.name+"：计算输入 "+id+" 的类型不再兼容。",id);
         }else if(savedInputType.compare(type,Qt::CaseInsensitive)!=0){
           warnings.append(rule.name+"：计算输入 "+id+" 的类型已变化。");
         }
@@ -181,7 +192,7 @@ QJsonObject MonitoringService::validation(const MonitoringProfile& profile,const
       }
     }
   }
-  return {{"status",errors.isEmpty()?(warnings.isEmpty()?"OK":"WARNING"):"ERROR"},{"errors",errors},{"warnings",warnings}};
+  return {{"status",errors.isEmpty()?(warnings.isEmpty()?"OK":"WARNING"):"ERROR"},{"errors",errors},{"warnings",warnings},{"issues",issues}};
 }
 QJsonObject MonitoringService::snapshot(const QString& id) const {
   auto* r=sessions_.existingRuntime(id);QJsonArray rules,reminders;

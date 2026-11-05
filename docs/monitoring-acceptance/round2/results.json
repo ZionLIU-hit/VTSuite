@@ -1,0 +1,44 @@
+{
+  "typescript": "PASS",
+  "node": {
+    "tests": 293,
+    "passed": 292,
+    "failed": 0,
+    "skipped": 1
+  },
+  "react": {
+    "tests": 18,
+    "includes": "actual Explorer menu state and seven rendered calculations through the formal Native runtime"
+  },
+  "native": {
+    "tests": 19,
+    "passed": 19,
+    "failed": 0
+  },
+  "scale": [
+    {
+      "application": "native Electron",
+      "factor": 1,
+      "viewport": "1280x820",
+      "theme": "light",
+      "scope": "Open/import/save"
+    },
+    {
+      "application": "native Electron",
+      "factor": 1.25,
+      "viewport": "1282x822",
+      "theme": "light",
+      "scope": "workspace, editor, start condition, criterion, advanced, telemetry basket, template120, history, pause, native Save"
+    },
+    {
+      "application": "native Electron",
+      "factor": 1.5,
+      "viewport": "1280x768",
+      "theme": "dark",
+      "scope": "workspace, Agent, editor, end condition, criterion, tolerance, save-as roundtrip, template120/import/save, context menu fix"
+    }
+  ],
+  "deviceConnections": 0,
+  "telecommandsSent": 0,
+  "externalLlmRequests": 0
+}

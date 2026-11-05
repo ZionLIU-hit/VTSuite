@@ -28,7 +28,13 @@ interface CapturedState {
 
 const profileSignature = (profile: Record<string, any>) => {
   const { runtime: _runtime, validation: _validation, ...definition } = profile;
-  return JSON.stringify(definition);
+  // Preserve the last session identity/state even after STOPPED. Comparing only
+  // active workspace sessions misses a start-stop ABA while approval is pending.
+  const runtime = profile.runtime ?? {};
+  return JSON.stringify({
+    definition,
+    runtimeIdentity: [String(runtime.sessionId ?? ''), String(runtime.state ?? 'STOPPED')],
+  });
 };
 const sessionSignature = (sessions: CapturedState['sessions']) => JSON.stringify(
   sessions.map(session => [session.profileId, session.sessionId, session.state]).sort((a, b) => `${a[0]}:${a[1]}`.localeCompare(`${b[0]}:${b[1]}`)),

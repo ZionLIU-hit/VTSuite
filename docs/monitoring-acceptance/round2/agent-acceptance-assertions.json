@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 1,
+  "sourceReport": ".local/acceptance-round2/agent-loopback-before-fixture-restart.json",
+  "archivedAtUtc": "2026-11-05T02:02:07.718503Z",
+  "scope": "real DSH ToolRuntime and official approval UI; synthetic VTSuite models only; no external LLM/provider calls or device/telecommand use",
+  "loopbackSummary": {
+    "providerRequests": 17,
+    "externalProviderRequests": 0,
+    "blockedExternalProviderAttempts": 0
+  },
+  "assertions": [
+    {
+      "id": "agent-start-allowed",
+      "planId": "sdk-agent-start-2",
+      "model": "A",
+      "tool": "start",
+      "approvalOutcome": "allowed-once",
+      "nativeToolStatus": "OK",
+      "afterState": "RUNNING",
+      "sessionId": "MON-SESSION-0581a7c8-7393-4d47-b907-482166bf5efe",
+      "pass": true
+    },
+    {
+      "id": "agent-stop-allowed",
+      "planId": "sdk-agent-stop-1",
+      "model": "A",
+      "tool": "stop",
+      "approvalOutcome": "allowed-once",
+      "nativeToolStatus": "OK",
+      "afterActiveSessionCount": 0,
+      "sessionId": "MON-SESSION-0581a7c8-7393-4d47-b907-482166bf5efe",
+      "pass": true
+    },
+    {
+      "id": "protocol-change-refused",
+      "planId": "sdk-agent-start-protocol-1",
+      "model": "A",
+      "tool": "start",
+      "approvalOutcome": "allowed-once",
+      "nativeToolStatus": "MONITOR_REQUEST_STALE",
+      "oldProtocolVersion": "93143d174a4991a905bbb0ac09ddb2902aab15b05bdeeb98f517aae60397e4c8",
+      "newProtocolVersion": "d54f0f489f4df28cd62aade46319e1a518323be03aa7ed9cc5060c9ddcd905b7",
+      "expectedRejectionPass": true,
+      "note": "QA plan status FAIL means expected stale refusal, not an acceptance failure."
+    },
+    {
+      "id": "same-profile-session-aba-refused",
+      "planId": "sdk-agent-start-aba-1",
+      "mutationId": "session-aba-1",
+      "model": "A",
+      "tool": "start",
+      "approvalOutcome": "allowed-once",
+      "nativeToolStatus": "MONITOR_REQUEST_STALE",
+      "externalSessionId": "MON-SESSION-e3bc081c-c16e-4df4-808c-dec2c01a6359",
+      "afterActiveSessionCount": 0,
+      "expectedRejectionPass": true,
+      "note": "Synthetic start-stop changed the stopped profile last-session id before the user allowed start."
+    },
+    {
+      "id": "agent-start-rejected",
+      "planId": "sdk-agent-start-reject-1",
+      "model": "A",
+      "tool": "start",
+      "approvalOutcome": "rejected",
+      "nativeToolStatus": "APPROVAL_REQUIRED",
+      "afterActiveSessionCount": 0,
+      "pass": true
+    },
+    {
+      "id": "agent-model-switch-cancelled",
+      "planId": "sdk-agent-model-switch-cancel-1",
+      "model": "A",
+      "tool": "start",
+      "approvalOutcome": "cancelled",
+      "sessionId": "session-17594811-9b78-442d-b8a5-86a93777c263",
+      "nativeToolText": "Error: tool call aborted",
+      "uiScreenshots": [
+        ".local/acceptance-round2/screenshots/agent-pending-A-switch-B.jpg",
+        ".local/acceptance-round2/screenshots/agent-pending-A-restored.jpg",
+        ".local/acceptance-round2/screenshots/agent-cancel-A-preserves-B.jpg"
+      ],
+      "nativeAfterSnapshot": "UNAVAILABLE_AFTER_CANCEL: telemetry Runtime unavailable",
+      "uiAssertion": "While model B was selected, its Agent pane had no pending A approval; returning to A restored the request, and official SessionController.cancel withdrew it.",
+      "pass": true
+    },
+    {
+      "id": "agent-model-switch-cancel-c2",
+      "planId": "sdk-agent-model-switch-cancel-2",
+      "model": "A",
+      "tool": "start",
+      "officialSessionControllerCancel": "accepted",
+      "approvalOutcome": "cancelled",
+      "toolResult": "ABORTED",
+      "whileModelBSelected": "B Agent pane showed only its independent draft and no pending A approval.",
+      "returnedToModelA": "A draft restored intact; pending approvals 0; active monitoring 0; no Failed to fetch.",
+      "afterActiveSessionCount": 0,
+      "uiScreenshots": [
+        ".local/acceptance-round2/screenshots/agent-pending-A-switch-B.jpg",
+        ".local/acceptance-round2/screenshots/agent-cancel-fixed-A-draft-restored.jpg"
+      ],
+      "pass": true
+    }
+  ],
+  "preservedSource": {
+    "path": ".local/acceptance-round2/agent-loopback-before-fixture-restart.json",
+    "modified": false
+  },
+  "postRestartLoopback": {
+    "status": "PASSED",
+    "reportPath": ".local/acceptance-round2/agent-loopback-final-report-20261105.json",
+    "planId": "sdk-agent-model-switch-cancel-2",
+    "completedCommandId": "sdk-agent-cancel-model-switch-2",
+    "toolCalls": 2,
+    "approvalOutcome": "cancelled",
+    "nativeLifecycleMutation": "none; cancellation arrived before the approved start could invoke Native",
+    "afterActiveSessionCount": 0,
+    "externalProviderRequests": 0,
+    "blockedExternalProviderAttempts": 0,
+    "note": "Final report contains the settled DSH AgentLoop and approval audit; the official UI separately confirmed restored A draft and no active/pending state."
+  },
+  "newHarnessRegression": {
+    "path": "scripts/qa/monitoring-agent-loopback.test.mjs",
+    "passed": 6,
+    "failed": 0,
+    "coverage": [
+      "addition-only tool list reuse",
+      "response failure/retry does not advance the step",
+      "active session id in pause/stop action",
+      "missing action result/audit fails",
+      "cross-session A/B plan routing",
+      "concurrent seed report readiness"
+    ]
+  },
+  "finalLoopbackRun": {
+    "reportSnapshot": ".local/acceptance-round2/agent-loopback-final-report-20261105.json",
+    "commandArchive": ".local/acceptance-round2/agent-loopback-command-sdk-agent-cancel-model-switch-2.json",
+    "providerRequests": 2,
+    "externalProviderRequests": 0,
+    "blockedExternalProviderAttempts": 0,
+    "planId": "sdk-agent-model-switch-cancel-2",
+    "approvalOutcome": "cancelled",
+    "toolResult": "Error: tool call aborted",
+    "beforeActiveSessionCount": 0,
+    "afterActiveSessionCount": 0
+  },
+  "fixtureStatus": "FROZEN",
+  "activeReplayCommand": false,
+  "finalizedAtUtc": "2026-11-05T02:10:41.1442448Z",
+  "agentToolRegression": {
+    "path": "tests/monitoring-agent-tools.test.ts",
+    "command": "pnpm exec tsx --test tests/monitoring-agent-tools.test.ts",
+    "passed": 6,
+    "failed": 0,
+    "assertions": [
+      "scoped tool surface",
+      "protocol/session identity stale guard",
+      "approved dispatch once",
+      "rejection blocks dispatch",
+      "AbortSignal cancels pending approval",
+      "start-stop ABA stale guard"
+    ]
+  },
+  "typecheck": {
+    "command": "pnpm typecheck",
+    "passed": true,
+    "output": "$ tsc -p packages/vtsuite-library/tsconfig.build.json && tsc --noEmit"
+  }
+}

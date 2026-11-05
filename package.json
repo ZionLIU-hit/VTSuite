@@ -10,7 +10,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc -p packages/vtsuite-library/tsconfig.build.json && tsc --noEmit",
-    "test": "node scripts/build.mjs && tsx --test --test-concurrency=4 tests/*.test.ts",
+    "test": "node scripts/build.mjs && tsx --test --test-concurrency=4 tests/*.test.ts scripts/qa/*.test.mjs",
     "pack:bundle": "node scripts/package.mjs"
   },
   "devDependencies": {

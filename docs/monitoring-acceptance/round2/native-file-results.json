@@ -1,0 +1,21 @@
+{
+  "scope": "DSH native desktop, synthetic registered resources only",
+  "profile": {
+    "documentType": "vtm.monitoring-profile",
+    "rules": 2
+  },
+  "template": {
+    "documentType": "vtm.monitoring-template",
+    "name": "电源监视模板"
+  },
+  "history": {
+    "rows": 12,
+    "first": "SESSION_STARTED",
+    "last": "SESSION_STOPPED",
+    "sessions": 1
+  },
+  "existingFileUnchanged": true,
+  "otherModelDestinationCreated": false,
+  "selectionCreatesFileBeforeExport": false,
+  "defaultTemplateFilenameUsed": true
+}

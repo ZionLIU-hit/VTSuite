@@ -133,7 +133,7 @@ export class MonitorController {
     if (profileToValidate) {
       const validation = await this.request('validate', { profile: profileToValidate }, modelId);
       const errors: string[] = validation.validation?.errors ?? [];
-      if (errors.length) throw new Error(errors.join('\n'));
+      if (errors.length) throw this.makeValidationError(validation.validation, profileToValidate);
     }
     const result = await this.call(op, { ...requestArgs, modelId });
     if (this.state.modelId !== modelId || this.selectionVersion !== selectionVersion) throw abortRequest();
@@ -145,6 +145,36 @@ export class MonitorController {
     if (op === 'events' && this.eventVersion !== eventVersion) throw abortRequest();
     if (result.status !== 'OK') throw new Error(result.message ?? result.status);
     return result;
+  }
+
+  private makeValidationError(validation: Json, profile: Json) {
+    const errors: string[] = validation?.errors ?? [];
+    const error = new Error(errors.join('\n') || '监视准则校验失败。');
+    const issues: Json[] = Array.isArray(validation?.issues) ? validation.issues : [];
+    const rules: Json[] = profile.groups?.flatMap((group: Json) => group.rules ?? []) ?? [];
+    const supportedSections = new Set(['assertion', 'start', 'end']);
+    const supportedFields = new Set(['telemetry', 'telemetry_id', 'telemetry_ids', 'value', 'lower', 'upper', 'raw_target', 'raw_lower', 'raw_upper']);
+    let resolved: MonitoringEditLocation | undefined;
+    for (const issue of issues) {
+      if (issue.severity !== 'error') continue;
+      const location = issue.location;
+      if (!location || !supportedSections.has(location.section) || !supportedFields.has(location.field)
+        || typeof location.ruleId !== 'string' || typeof location.criterionId !== 'string') continue;
+      const rule = rules.find(value => value.rule_id === location.ruleId);
+      if (!rule || location.ruleName && location.ruleName !== rule.name) continue;
+      const criteria: Json[] = location.section === 'assertion' ? rule.assertion?.criteria ?? [] : rule.judgement_interval?.[location.section]?.criteria ?? [];
+      const criterion = criteria.find(value => value.criterion_id === location.criterionId);
+      if (!criterion) continue;
+      const ids: string[] = criterion.calculation?.telemetry_ids ?? (criterion.telemetry_id ? [criterion.telemetry_id] : []);
+      if (location.telemetryId && !ids.includes(location.telemetryId)) continue;
+      const field = location.field === 'telemetry_id' || location.field === 'telemetry_ids' ? 'telemetry' : location.field;
+      resolved = {
+        ruleId: rule.rule_id, ruleName: rule.name, criterionId: criterion.criterion_id,
+        section: location.section, field, ...(location.telemetryId ? { telemetryId: location.telemetryId } : {}),
+      } satisfies MonitoringEditLocation;
+      break;
+    }
+    return Object.assign(error, { location: resolved, hasNativeErrorIssues: issues.some(issue => issue.severity === 'error') });
   }
 
   async run(label: string, fn: () => Promise<void>, modelId = this.state.modelId) {
@@ -161,8 +191,11 @@ export class MonitorController {
       if (this.state.modelId === modelId && this.selectionVersion === version) {
         const message = error instanceof Error ? error.message : String(error);
         const state = this.forModel(modelId), rules = state.editor?.profile?.groups?.flatMap((g: Json) => g.rules) ?? [];
-        const location = error instanceof MonitoringProfileValueError ? error.location : this.locateNativeCriterionError(message, state.editor?.profile);
-        const targetRule = location?.ruleId ? rules.find((rule: Json) => rule.rule_id === location.ruleId) : rules.find((rule: Json) => rule.name && (message.includes('“' + rule.name + '”') || message.includes(rule.name + '：')));
+        const nativeValidationError = error as Error & { location?: MonitoringEditLocation; hasNativeErrorIssues?: boolean };
+        const location = error instanceof MonitoringProfileValueError ? error.location : nativeValidationError.location ?? (nativeValidationError.hasNativeErrorIssues ? undefined : this.locateNativeCriterionError(message, state.editor?.profile));
+        const targetRule = location?.ruleId ? rules.find((rule: Json) => rule.rule_id === location.ruleId)
+          : nativeValidationError.hasNativeErrorIssues ? undefined
+          : rules.find((rule: Json) => rule.name && (message.includes('“' + rule.name + '”') || message.includes(rule.name + '：')));
         const nextEditor = targetRule && state.editor ? this.editorAtLocation(state.editor, targetRule, location) : undefined;
         this.patch({ error: message, errorLocation: location, ...(nextEditor ? { editor: nextEditor } : {}) }, modelId);
       }
