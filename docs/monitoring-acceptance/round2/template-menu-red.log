@@ -1,0 +1,32 @@
+TAP version 13
+# Subtest: actual Explorer left-click closes its template context menu before opening details
+not ok 1 - actual Explorer left-click closes its template context menu before opening details
+  ---
+  duration_ms: 136.676
+  type: 'test'
+  location: 'D:\\Data\\AIFile\\codexWorkTree\\VTSuite-monitor-remediation-20261104\\tests\\monitoring-react-interactions.test.ts:194:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    template context menu remained under the detail dialog
+    
+    true !== false
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: false
+  actual: true
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (D:\Data\AIFile\codexWorkTree\VTSuite-monitor-remediation-20261104\tests\monitoring-react-interactions.test.ts:198:154)
+    async Test.run (node:internal/test_runner/test:1054:7)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1820.285

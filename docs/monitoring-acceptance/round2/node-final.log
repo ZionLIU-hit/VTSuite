@@ -1,0 +1,1775 @@
+$ node scripts/build.mjs && tsx --test --test-concurrency=4 tests/*.test.ts scripts/qa/*.test.mjs
+Built standalone Library and self-contained VTSuite bundle.
+Built VTSuite Client UI and Host Remote adapter.
+Built Runtime Host, public events, TC Host/Tools and TC Client UI.
+Built TM Host/Tools and Telemetry Client UI.
+TAP version 13
+# Subtest: loopback report schema initializes the finite command log used by cancel and mutations
+ok 1 - loopback report schema initializes the finite command log used by cancel and mutations
+  ---
+  duration_ms: 1.2246
+  type: 'test'
+  ...
+# Subtest: loopback QA waits for the concurrent seed report to become READY
+ok 2 - loopback QA waits for the concurrent seed report to become READY
+  ---
+  duration_ms: 127.3413
+  type: 'test'
+  ...
+# Subtest: addition-only reuses the initial tool list and failed responses do not advance the loopback step
+ok 3 - addition-only reuses the initial tool list and failed responses do not advance the loopback step
+  ---
+  duration_ms: 47.7044
+  type: 'test'
+  ...
+# Subtest: pause and stop tool responses use the active session captured from workspace.sessions
+ok 4 - pause and stop tool responses use the active session captured from workspace.sessions
+  ---
+  duration_ms: 12.5041
+  type: 'test'
+  ...
+# Subtest: AgentLoop plan cannot report SETTLED without both Tools results and the matching approval audit pair
+ok 5 - AgentLoop plan cannot report SETTLED without both Tools results and the matching approval audit pair
+  ---
+  duration_ms: 1.8097
+  type: 'test'
+  ...
+# Subtest: loopback responses route to the exact DSH session so two model plans cannot cross
+ok 6 - loopback responses route to the exact DSH session so two model plans cannot cross
+  ---
+  duration_ms: 7.0668
+  type: 'test'
+  ...
+# Subtest: BIN decode presents the compact business result without technical status/JSON or duplicate copy controls
+ok 7 - BIN decode presents the compact business result without technical status/JSON or duplicate copy controls
+  ---
+  duration_ms: 2.5056
+  type: 'test'
+  ...
+# Subtest: ambiguous and invalid decoded data cannot be copied as one confirmed result
+ok 8 - ambiguous and invalid decoded data cannot be copied as one confirmed result
+  ---
+  duration_ms: 0.6889
+  type: 'test'
+  ...
+# Subtest: opening and cancelling Save BIN takes a parameter snapshot without generating or registering anything
+ok 9 - opening and cancelling Save BIN takes a parameter snapshot without generating or registering anything
+  ---
+  duration_ms: 1.1391
+  type: 'test'
+  ...
+# Subtest: named BIN save writes the real encoded bytes, registers only the final file and supports directory worksets
+ok 10 - named BIN save writes the real encoded bytes, registers only the final file and supports directory worksets
+  ---
+  duration_ms: 667.2611
+  type: 'test'
+  ...
+# Subtest: memory BIN saves retain physical order and reject a batch collision before any file is written
+ok 11 - memory BIN saves retain physical order and reject a batch collision before any file is written
+  ---
+  duration_ms: 307.5673
+  type: 'test'
+  ...
+# Subtest: 500 BIN imports are registered from paged receipts and retries reuse the same outputs
+ok 12 - 500 BIN imports are registered from paged receipts and retries reuse the same outputs
+  ---
+  duration_ms: 10013.1041
+  type: 'test'
+  ...
+# Subtest: about 1,000 physical memory dump BINs return compact, paged receipts and register completely
+ok 13 - about 1,000 physical memory dump BINs return compact, paged receipts and register completely
+  ---
+  duration_ms: 8269.284
+  type: 'test'
+  ...
+# Subtest: two models export into their own registered data folders and do not mix events
+ok 14 - two models export into their own registered data folders and do not mix events
+  ---
+  duration_ms: 341.558
+  type: 'test'
+  ...
+# Subtest: temporarily unavailable registered data directory fails explicitly and never falls back
+ok 15 - temporarily unavailable registered data directory fails explicitly and never falls back
+  ---
+  duration_ms: 233.2979
+  type: 'test'
+  ...
+# Subtest: an ACL-denied registered data folder reports a write failure without any fallback directory
+ok 16 - an ACL-denied registered data folder reports a write failure without any fallback directory
+  ---
+  duration_ms: 2044.2645
+  type: 'test'
+  ...
+# Subtest: public Host event API uses existing Catalog/Session bindings and the real shared native Event Store
+ok 17 - public Host event API uses existing Catalog/Session bindings and the real shared native Event Store
+  ---
+  duration_ms: 323.102
+  type: 'test'
+  ...
+# Subtest: memory send details show actual Core data cells instead of zero-valued template placeholders
+ok 18 - memory send details show actual Core data cells instead of zero-valued template placeholders
+  ---
+  duration_ms: 14.1727
+  type: 'test'
+  ...
+# Subtest: protocol merge detects case-insensitive ID conflicts and exposes both sides without changing either snapshot
+ok 19 - protocol merge detects case-insensitive ID conflicts and exposes both sides without changing either snapshot
+  ---
+  duration_ms: 1.0401
+  type: 'test'
+  ...
+# Subtest: protocol merge requires one conflict choice and never overwrites; copies get unique IDs and preserve definitions
+ok 20 - protocol merge requires one conflict choice and never overwrites; copies get unique IDs and preserve definitions
+  ---
+  duration_ms: 0.5177
+  type: 'test'
+  ...
+# Subtest: large protocol merge changes use bounded chunks and reject one oversized definition
+ok 21 - large protocol merge changes use bounded chunks and reject one oversized definition
+  ---
+  duration_ms: 5.8424
+  type: 'test'
+  ...
+# Subtest: catalog survives reload; model IDs stable; source update/unregister preserve original files
+ok 22 - catalog survives reload; model IDs stable; source update/unregister preserve original files
+  ---
+  duration_ms: 135.1057
+  type: 'test'
+  ...
+# Subtest: on-demand Chinese, English, spaces, metadata, model isolation, new files and renames
+ok 23 - on-demand Chinese, English, spaces, metadata, model isolation, new files and renames
+  ---
+  duration_ms: 110.8817
+  type: 'test'
+  ...
+# Subtest: single file registration, fresh text reads and bounded pagination
+ok 24 - single file registration, fresh text reads and bounded pagination
+  ---
+  duration_ms: 104.2278
+  type: 'test'
+  ...
+# Subtest: actual DOCX, XLSX and selectable PDF extraction; changed DOCX is reread
+ok 25 - actual DOCX, XLSX and selectable PDF extraction; changed DOCX is reread
+  ---
+  duration_ms: 1736.0809
+  type: 'test'
+  ...
+# Subtest: traversal entry/depth/result/time limits return partial, not an empty success
+ok 26 - traversal entry/depth/result/time limits return partial, not an empty success
+  ---
+  duration_ms: 68.1608
+  type: 'test'
+  ...
+# Subtest: forged IDs, traversal, absolute paths and Windows junctions cannot leave registered scope
+ok 27 - forged IDs, traversal, absolute paths and Windows junctions cannot leave registered scope
+  ---
+  duration_ms: 54.2449
+  type: 'test'
+  ...
+# Subtest: missing sources are retained; deleted files, unsupported/binary files have clear failures
+ok 28 - missing sources are retained; deleted files, unsupported/binary files have clear failures
+  ---
+  duration_ms: 68.6021
+  type: 'test'
+  ...
+# Subtest: native adapter receives verified paths; no desktop and executable opening are refused
+ok 29 - native adapter receives verified paths; no desktop and executable opening are refused
+  ---
+  duration_ms: 62.3009
+  type: 'test'
+  ...
+# Subtest: BOM, GB18030 fallback and cancellation are observable
+ok 30 - BOM, GB18030 fallback and cancellation are observable
+  ---
+  duration_ms: 62.0978
+  type: 'test'
+  ...
+# Subtest: parallel catalog mutations persist; corrupt catalog is preserved
+ok 31 - parallel catalog mutations persist; corrupt catalog is preserved
+  ---
+  duration_ms: 234.6988
+  type: 'test'
+  ...
+# Subtest: real local file permission failure maps to PERMISSION_DENIED
+ok 32 - real local file permission failure maps to PERMISSION_DENIED
+  ---
+  duration_ms: 160.0305
+  type: 'test'
+  ...
+# Subtest: real DSH ToolRuntime dispatch, structured output, validation and plugin disposal
+ok 33 - real DSH ToolRuntime dispatch, structured output, validation and plugin disposal
+  ---
+  duration_ms: 64.8956
+  type: 'test'
+  ...
+# Subtest: UI session association preserves schema 1 catalogs and existing tools see the same model
+ok 34 - UI session association preserves schema 1 catalogs and existing tools see the same model
+  ---
+  duration_ms: 80.7861
+  type: 'test'
+  ...
+# Subtest: UI source actions resolve registered directories and retain executable restrictions for files
+ok 35 - UI source actions resolve registered directories and retain executable restrictions for files
+  ---
+  duration_ms: 77.0914
+  type: 'test'
+  ...
+# Subtest: Native memory write and dump return per-symbol operation summaries for adjacent symbols
+ok 36 - Native memory write and dump return per-symbol operation summaries for adjacent symbols
+  ---
+  duration_ms: 269.4762
+  type: 'test'
+  ...
+# Subtest: a model communication revision invalidates old command previews and pending review dialogs
+ok 37 - a model communication revision invalidates old command previews and pending review dialogs
+  ---
+  duration_ms: 1.0094
+  type: 'test'
+  ...
+# Subtest: legacy interface state migrates once into each model root and drops retired byte caps
+ok 38 - legacy interface state migrates once into each model root and drops retired byte caps
+  ---
+  duration_ms: 90.2516
+  type: 'test'
+  ...
+# Subtest: existing model file wins over stale Runtime state; old maxDatagramBytes is ignored and removed at next save
+ok 39 - existing model file wins over stale Runtime state; old maxDatagramBytes is ignored and removed at next save
+  ---
+  duration_ms: 53.294
+  type: 'test'
+  ...
+# Subtest: revision compare-and-swap permits only one concurrent save and the stale Native binding cannot overwrite
+ok 40 - revision compare-and-swap permits only one concurrent save and the stale Native binding cannot overwrite
+  ---
+  duration_ms: 93.9994
+  type: 'test'
+  ...
+# Subtest: copying the model root carries its interface file, while rootless models receive only nonpersistent simulation defaults
+ok 41 - copying the model root carries its interface file, while rootless models receive only nonpersistent simulation defaults
+  ---
+  duration_ms: 116.0804
+  type: 'test'
+  ...
+# Subtest: failed legacy reads and invalid JSON never initialize or overwrite communication settings
+ok 42 - failed legacy reads and invalid JSON never initialize or overwrite communication settings
+  ---
+  duration_ms: 34.3335
+  type: 'test'
+  ...
+# Subtest: firmware reparse calls Native with forceReparse and advances the workspace invalidation revision
+ok 43 - firmware reparse calls Native with forceReparse and advances the workspace invalidation revision
+  ---
+  duration_ms: 1.4483
+  type: 'test'
+  ...
+# Subtest: explicit zlq common packet initial values are usable for display and generation validation only
+ok 44 - explicit zlq common packet initial values are usable for display and generation validation only
+  ---
+  duration_ms: 1.1822
+  type: 'test'
+  ...
+# Subtest: ordinary legacy definition_default and input_value are not restored as generation input
+ok 45 - ordinary legacy definition_default and input_value are not restored as generation input
+  ---
+  duration_ms: 0.2308
+  type: 'test'
+  ...
+# Subtest: explicit user values and explicit empty values both override packet initial values
+ok 46 - explicit user values and explicit empty values both override packet initial values
+  ---
+  duration_ms: 0.11
+  type: 'test'
+  ...
+# Subtest: field name labels use name for regular fields and localized roles only for Native packet_role fields
+ok 47 - field name labels use name for regular fields and localized roles only for Native packet_role fields
+  ---
+  duration_ms: 0.5465
+  type: 'test'
+  ...
+# Subtest: Native packet_format conversion extracts only canonical packet_role headers and preserves every payload field
+ok 48 - Native packet_format conversion extracts only canonical packet_role headers and preserves every payload field
+  ---
+  duration_ms: 0.8593
+  type: 'test'
+  ...
+# Subtest: an incomplete or duplicate Native role schema is rejected before changing the command
+ok 49 - an incomplete or duplicate Native role schema is rejected before changing the command
+  ---
+  duration_ms: 0.4068
+  type: 'test'
+  ...
+# Subtest: Native sendability follows the actual format-specific gate for TW2 and zlq
+ok 50 - Native sendability follows the actual format-specific gate for TW2 and zlq
+  ---
+  duration_ms: 0.8766
+  type: 'test'
+  ...
+# Subtest: successful operation notices float for three seconds, clear on navigation, and leave errors available
+ok 51 - successful operation notices float for three seconds, clear on navigation, and leave errors available
+  ---
+  duration_ms: 3116.3939
+  type: 'test'
+  ...
+# Subtest: model-root interface settings flow through Host and Native Runtime to a real loopback datagram
+ok 52 - model-root interface settings flow through Host and Native Runtime to a real loopback datagram
+  ---
+  duration_ms: 766.2289
+  type: 'test'
+  ...
+# Subtest: Native JSON-RPC creates, previews, generates, reads and decodes a zlq protocol using only explicit header initial_value
+ok 53 - Native JSON-RPC creates, previews, generates, reads and decodes a zlq protocol using only explicit header initial_value
+  ---
+  duration_ms: 400.8176
+  type: 'test'
+  ...
+# Subtest: Native zlq memory dump uses saved header initial_value without UI overrides for ordered BINs
+ok 54 - Native zlq memory dump uses saved header initial_value without UI overrides for ordered BINs
+  ---
+  duration_ms: 410.9214
+  type: 'test'
+  ...
+# Subtest: Native zlq memory write uses saved header initial_value without UI overrides for decodable BINs
+ok 55 - Native zlq memory write uses saved header initial_value without UI overrides for decodable BINs
+  ---
+  duration_ms: 349.3309
+  type: 'test'
+  ...
+# Subtest: removing a model revokes model access for its catalog and workspace sessions until explicit rebind
+ok 56 - removing a model revokes model access for its catalog and workspace sessions until explicit rebind
+  ---
+  duration_ms: 129.3308
+  type: 'test'
+  ...
+# Subtest: Git diagnosis distinguishes non-repository, unborn branch, dirty branch, detached HEAD and unreadable state
+ok 57 - Git diagnosis distinguishes non-repository, unborn branch, dirty branch, detached HEAD and unreadable state
+  ---
+  duration_ms: 3129.8443
+  type: 'test'
+  ...
+# Subtest: monitoring Agent exposes only scoped monitoring query and approved lifecycle/acknowledgement tools
+ok 58 - monitoring Agent exposes only scoped monitoring query and approved lifecycle/acknowledgement tools
+  ---
+  duration_ms: 2.8976
+  type: 'test'
+  ...
+# Subtest: a session operation is not applied if the approved model protocol or session identity changed while approval was pending
+ok 59 - a session operation is not applied if the approved model protocol or session identity changed while approval was pending
+  ---
+  duration_ms: 8.9379
+  type: 'test'
+  ...
+# Subtest: an approved monitoring operation reaches the model-scoped Native tool exactly once
+ok 60 - an approved monitoring operation reaches the model-scoped Native tool exactly once
+  ---
+  duration_ms: 3.286
+  type: 'test'
+  ...
+# Subtest: a rejected monitoring approval fails closed without calling the Native lifecycle operation
+ok 61 - a rejected monitoring approval fails closed without calling the Native lifecycle operation
+  ---
+  duration_ms: 2.2346
+  type: 'test'
+  ...
+# Subtest: withdrawing the DSH call signal cancels the pending approval without starting monitoring
+ok 62 - withdrawing the DSH call signal cancels the pending approval without starting monitoring
+  ---
+  duration_ms: 2.5763
+  type: 'test'
+  ...
+# Subtest: a start-stop session identity change during approval is rejected even after state returns to STOPPED
+ok 63 - a start-stop session identity change during approval is rejected even after state returns to STOPPED
+  ---
+  duration_ms: 3.2995
+  type: 'test'
+  ...
+# Subtest: all seven VTM calculation methods cross UI normalization, Native validation and live monitoring
+ok 64 - all seven VTM calculation methods cross UI normalization, Native validation and live monitoring
+  ---
+  duration_ms: 753.3496
+  type: 'test'
+  ...
+# Subtest: decimal RAW 9007199254740993 and UInt64 maximum survive form normalization exactly
+ok 65 - decimal RAW 9007199254740993 and UInt64 maximum survive form normalization exactly
+  ---
+  duration_ms: 3.0093
+  type: 'test'
+  ...
+# Subtest: criterion summaries retain enum meanings, counter comparison, and both tolerance components
+ok 66 - criterion summaries retain enum meanings, counter comparison, and both tolerance components
+  ---
+  duration_ms: 0.6685
+  type: 'test'
+  ...
+# Subtest: the seven VTM calculation methods validate each supported dependency separately from their Double result
+ok 67 - the seven VTM calculation methods validate each supported dependency separately from their Double result
+  ---
+  duration_ms: 1.2021
+  type: 'test'
+  ...
+# Subtest: direct record-changes single and batch modes serialize as valid VTM criteria immediately
+ok 68 - direct record-changes single and batch modes serialize as valid VTM criteria immediately
+  ---
+  duration_ms: 0.4155
+  type: 'test'
+  ...
+# Subtest: Native save accepts the single and bulk record-changes mode transition without an editor round trip
+ok 69 - Native save accepts the single and bulk record-changes mode transition without an editor round trip
+  ---
+  duration_ms: 381.6965
+  type: 'test'
+  ...
+# Subtest: inactive start and end conditions do not make a disabled rule block profile validation inputs
+ok 70 - inactive start and end conditions do not make a disabled rule block profile validation inputs
+  ---
+  duration_ms: 0.3149
+  type: 'test'
+  ...
+# Subtest: saveable record-change and mixed disabled-condition drafts retain formal profile schema
+ok 71 - saveable record-change and mixed disabled-condition drafts retain formal profile schema
+  ---
+  duration_ms: 0.3618
+  type: 'test'
+  ...
+# Subtest: Native validation checks each calculation input type and accepts the Double calculation result independently
+ok 72 - Native validation checks each calculation input type and accepts the Double calculation result independently
+  ---
+  duration_ms: 252.0441
+  type: 'test'
+  ...
+# Subtest: Native calculation checks saved input type families and Double result type independently
+ok 73 - Native calculation checks saved input type families and Double result type independently
+  ---
+  duration_ms: 269.0804
+  type: 'test'
+  ...
+# Subtest: Native monitoring isolates profile files and active sessions by model scope
+ok 74 - Native monitoring isolates profile files and active sessions by model scope
+  ---
+  duration_ms: 341.8212
+  type: 'test'
+  ...
+# Subtest: operand round trip preserves separate values, invalid input, dependencies, tolerance and sample skew
+ok 75 - operand round trip preserves separate values, invalid input, dependencies, tolerance and sample skew
+  ---
+  duration_ms: 2.224
+  type: 'test'
+  ...
+# Subtest: selection basket rejects excess without replacing or truncating, preserves order and allows empty finish
+ok 76 - selection basket rejects excess without replacing or truncating, preserves order and allows empty finish
+  ---
+  duration_ms: 0.4742
+  type: 'test'
+  ...
+# Subtest: criterion rejects missing dependencies, invalid change thresholds, negative spread and raw counters
+ok 77 - criterion rejects missing dependencies, invalid change thresholds, negative spread and raw counters
+  ---
+  duration_ms: 0.8104
+  type: 'test'
+  ...
+# Subtest: zero/combined tolerance and empty timing retain original VTM save behavior
+ok 78 - zero/combined tolerance and empty timing retain original VTM save behavior
+  ---
+  duration_ms: 0.7122
+  type: 'test'
+  ...
+# Subtest: save cannot bypass open condition/criterion dialogs or telemetry browsing, and model return restores the draft
+ok 79 - save cannot bypass open condition/criterion dialogs or telemetry browsing, and model return restores the draft
+  ---
+  duration_ms: 4.3174
+  type: 'test'
+  ...
+# Subtest: template editing saves the visible template name and description rather than stale wrapper metadata
+ok 80 - template editing saves the visible template name and description rather than stale wrapper metadata
+  ---
+  duration_ms: 2.7619
+  type: 'test'
+  ...
+# Subtest: direct profile, template-save, and template-update requests share the same Native reference validation
+ok 81 - direct profile, template-save, and template-update requests share the same Native reference validation
+  ---
+  duration_ms: 16.4512
+  type: 'test'
+  ...
+# Subtest: removing a populated group retains its rules in the VTM ungrouped group
+ok 82 - removing a populated group retains its rules in the VTM ungrouped group
+  ---
+  duration_ms: 4.1778
+  type: 'test'
+  ...
+# Subtest: running and paused states lock editing and counter delta is only selectable for direct HOLD assertions
+ok 83 - running and paused states lock editing and counter delta is only selectable for direct HOLD assertions
+  ---
+  duration_ms: 0.2573
+  type: 'test'
+  ...
+# Subtest: switching to record changes preserves a usable maximum-data-age field
+ok 84 - switching to record changes preserves a usable maximum-data-age field
+  ---
+  duration_ms: 0.329
+  type: 'test'
+  ...
+# Subtest: RAW decimal and hexadecimal targets keep exact text through editor display, normalization, and save projection
+ok 85 - RAW decimal and hexadecimal targets keep exact text through editor display, normalization, and save projection
+  ---
+  duration_ms: 1.672
+  type: 'test'
+  ...
+# Subtest: each calculated operand is checked as an input and DOUBLE remains the calculated result type
+ok 86 - each calculated operand is checked as an input and DOUBLE remains the calculated result type
+  ---
+  duration_ms: 0.2062
+  type: 'test'
+  ...
+# Subtest: monitoring publishes persistent public events while multiple profiles run without a client
+ok 87 - monitoring publishes persistent public events while multiple profiles run without a client
+  ---
+  duration_ms: 364.6568
+  type: 'test'
+  ...
+# Subtest: monitor editor saves canonical profiles and template instances preserve criteria independently
+ok 88 - monitor editor saves canonical profiles and template instances preserve criteria independently
+  ---
+  duration_ms: 286.5982
+  type: 'test'
+  ...
+# Subtest: quick-add and mode changes preserve comparison drafts and avoid duplicate empty groups
+ok 89 - quick-add and mode changes preserve comparison drafts and avoid duplicate empty groups
+  ---
+  duration_ms: 1.3871
+  type: 'test'
+  ...
+# Subtest: criterion editor translates tolerance and raw targets to VTM semantics without losing invalid input
+ok 90 - criterion editor translates tolerance and raw targets to VTM semantics without losing invalid input
+  ---
+  duration_ms: 1.0624
+  type: 'test'
+  ...
+# Subtest: monitoring host prefers official Desktop paths and retains the legacy save fallback until real picker acceptance
+ok 91 - monitoring host prefers official Desktop paths and retains the legacy save fallback until real picker acceptance
+  ---
+  duration_ms: 1.6371
+  type: 'test'
+  ...
+# Subtest: native picker output distinguishes cancellation from a selected path
+ok 92 - native picker output distinguishes cancellation from a selected path
+  ---
+  duration_ms: 0.1432
+  type: 'test'
+  ...
+# Subtest: legacy save fallback owns its modal dialog with the Electron parent HWND and passes paths only through environment
+ok 93 - legacy save fallback owns its modal dialog with the Electron parent HWND and passes paths only through environment
+  ---
+  duration_ms: 0.2696
+  type: 'test'
+  ...
+# Subtest: the IWin32Window owner C\# type compiles in Windows PowerShell without opening a dialog
+ok 94 - the IWin32Window owner C\# type compiles in Windows PowerShell without opening a dialog
+  ---
+  duration_ms: 570.5016
+  type: 'test'
+  ...
+# Subtest: a native Save dialog process error is reduced to SAVE_PICKER_FAILED without exposing its command
+ok 95 - a native Save dialog process error is reduced to SAVE_PICKER_FAILED without exposing its command
+  ---
+  duration_ms: 0.6326
+  type: 'test'
+  ...
+# Subtest: an aborted Save dialog preserves its abort error instead of translating it to a picker failure
+ok 96 - an aborted Save dialog preserves its abort error instead of translating it to a picker failure
+  ---
+  duration_ms: 0.1657
+  type: 'test'
+  ...
+# Subtest: registered import keeps a Unicode file path and rejects files from another model scope
+ok 97 - registered import keeps a Unicode file path and rejects files from another model scope
+  ---
+  duration_ms: 13.7714
+  type: 'test'
+  ...
+# Subtest: save selection is limited to the selected registered directory and refuses overwrite
+ok 98 - save selection is limited to the selected registered directory and refuses overwrite
+  ---
+  duration_ms: 14.3563
+  type: 'test'
+  ...
+# Subtest: save confirmation rejects a moved source root that reuses the same sourceId and relative path
+ok 99 - save confirmation rejects a moved source root that reuses the same sourceId and relative path
+  ---
+  duration_ms: 11.0783
+  type: 'test'
+  ...
+# Subtest: CatalogService.source_update keeps sourceId while changing the absolute root and invalidates a picked save path
+ok 100 - CatalogService.source_update keeps sourceId while changing the absolute root and invalidates a picked save path
+  ---
+  duration_ms: 52.2571
+  type: 'test'
+  ...
+# Subtest: RAW UInt64 target remains exact in the rendered editor and formal save
+ok 101 - RAW UInt64 target remains exact in the rendered editor and formal save
+  ---
+  duration_ms: 510.806
+  type: 'test'
+  ...
+# Subtest: removing a group through the real editor dialog retains both rules in ungrouped
+ok 102 - removing a group through the real editor dialog retains both rules in ungrouped
+  ---
+  duration_ms: 114.2441
+  type: 'test'
+  ...
+# Subtest: RUNNING and PAUSED disable every visible profile and rule edit entry
+ok 103 - RUNNING and PAUSED disable every visible profile and rule edit entry
+  ---
+  duration_ms: 333.2986
+  type: 'test'
+  ...
+# Subtest: record-changes mode keeps editable data-validity age and wheel does not change it
+ok 104 - record-changes mode keeps editable data-validity age and wheel does not change it
+  ---
+  duration_ms: 83.4072
+  type: 'test'
+  ...
+# Subtest: criterion mode drafts and nested tolerance modal keep cancellation isolated
+ok 105 - criterion mode drafts and nested tolerance modal keep cancellation isolated
+  ---
+  duration_ms: 122.0586
+  type: 'test'
+  ...
+# Subtest: condition and criterion dialogs cancel one level at a time and block Ctrl+S
+ok 106 - condition and criterion dialogs cancel one level at a time and block Ctrl+S
+  ---
+  duration_ms: 112.2328
+  type: 'test'
+  ...
+# Subtest: advanced-settings cancel does not apply changes to the outer criterion draft
+ok 107 - advanced-settings cancel does not apply changes to the outer criterion draft
+  ---
+  duration_ms: 123.022
+  type: 'test'
+  ...
+# Subtest: criterion context actions and Delete key operate on the selected row; invalid target focuses its field
+ok 108 - criterion context actions and Delete key operate on the selected row; invalid target focuses its field
+  ---
+  duration_ms: 229.7558
+  type: 'test'
+  ...
+# Subtest: template search, telemetry reference filtering and insertion preserve separate identities
+ok 109 - template search, telemetry reference filtering and insertion preserve separate identities
+  ---
+  duration_ms: 206.0021
+  type: 'test'
+  ...
+# Subtest: template insertion X close discards the picker state without changing the editor profile
+ok 110 - template insertion X close discards the picker state without changing the editor profile
+  ---
+  duration_ms: 99.6631
+  type: 'test'
+  ...
+# Subtest: actual Explorer left-click closes its template context menu before opening details
+ok 111 - actual Explorer left-click closes its template context menu before opening details
+  ---
+  duration_ms: 102.6754
+  type: 'test'
+  ...
+# Subtest: monitoring editor CSS keeps template telemetry multi-column, previews bounded, and rows separated
+ok 112 - monitoring editor CSS keeps template telemetry multi-column, previews bounded, and rows separated
+  ---
+  duration_ms: 89.5417
+  type: 'test'
+  ...
+# Subtest: save locates an invalid target in the last rule and focuses it after opening the criterion editor
+ok 113 - save locates an invalid target in the last rule and focuses it after opening the criterion editor
+  ---
+  duration_ms: 155.5261
+  type: 'test'
+  ...
+# Subtest: Native missing-telemetry validation locates the rule and focuses its telemetry field
+ok 114 - Native missing-telemetry validation locates the rule and focuses its telemetry field
+  ---
+  duration_ms: 393.4706
+  type: 'test'
+  ...
+# Subtest: Native validation issues target the exact second rule when rule names are duplicated
+ok 115 - Native validation issues target the exact second rule when rule names are duplicated
+  ---
+  duration_ms: 96.5518
+  type: 'test'
+  ...
+# Subtest: timing error on rule 150 keeps a NaN data-age draft enabled and focuses it after save
+ok 116 - timing error on rule 150 keeps a NaN data-age draft enabled and focuses it after save
+  ---
+  duration_ms: 420.4454
+  type: 'test'
+  ...
+# Subtest: successful telemetry polling does not clear an editor validation error
+ok 117 - successful telemetry polling does not clear an editor validation error
+  ---
+  duration_ms: 86.3518
+  type: 'test'
+  ...
+# Subtest: seven calculation methods generated by the rendered editor pass Native validation and live judgment
+ok 118 - seven calculation methods generated by the rendered editor pass Native validation and live judgment
+  ---
+  duration_ms: 1337.5759
+  type: 'test'
+  ...
+# Subtest: late telemetry selection operation failure cannot overwrite model B notice/error/dialog
+ok 119 - late telemetry selection operation failure cannot overwrite model B notice/error/dialog
+  ---
+  duration_ms: 0.9448
+  type: 'test'
+  ...
+# Subtest: selection completion holds request model, resource and version; stale A completion cannot finish B
+ok 120 - selection completion holds request model, resource and version; stale A completion cannot finish B
+  ---
+  duration_ms: 0.5244
+  type: 'test'
+  ...
+# Subtest: activity view requests all live sessions and resolves a model switch without dropping the new model poll
+ok 121 - activity view requests all live sessions and resolves a model switch without dropping the new model poll
+  ---
+  duration_ms: 6.5729
+  type: 'test'
+  ...
+# Subtest: VTM acknowledgement candidates exclude recoveries, acknowledged occurrences and deduplicate across the whole model
+ok 122 - VTM acknowledgement candidates exclude recoveries, acknowledged occurrences and deduplicate across the whole model
+  ---
+  duration_ms: 1.8682
+  type: 'test'
+  ...
+# Subtest: resource explorer has activity/library tabs without permanent template-manager rows
+ok 123 - resource explorer has activity/library tabs without permanent template-manager rows
+  ---
+  duration_ms: 0.9568
+  type: 'test'
+  ...
+# Subtest: normal import and export file dialogs can use the native picker without typing a path
+ok 124 - normal import and export file dialogs can use the native picker without typing a path
+  ---
+  duration_ms: 0.6999
+  type: 'test'
+  ...
+# Subtest: RUNNING and PAUSED lock every profile editor mutation at the controller boundary
+ok 125 - RUNNING and PAUSED lock every profile editor mutation at the controller boundary
+  ---
+  duration_ms: 0.4709
+  type: 'test'
+  ...
+# Subtest: a repeated identical controller action is ignored while its first request is busy
+ok 126 - a repeated identical controller action is ignored while its first request is busy
+  ---
+  duration_ms: 1.2259
+  type: 'test'
+  ...
+# Subtest: a history response for one profile is aborted after selection changes within the same model
+ok 127 - a history response for one profile is aborted after selection changes within the same model
+  ---
+  duration_ms: 1.3042
+  type: 'test'
+  ...
+# Subtest: a protocol-dependent response is aborted when the model binding changes in flight
+ok 128 - a protocol-dependent response is aborted when the model binding changes in flight
+  ---
+  duration_ms: 1.4851
+  type: 'test'
+  ...
+# Subtest: a response started for model A is aborted instead of resolving after switching to model B
+ok 129 - a response started for model A is aborted instead of resolving after switching to model B
+  ---
+  duration_ms: 2.2082
+  type: 'test'
+  ...
+# Subtest: a list refresh may discover a new binding and is retried for the still-current profile selection
+ok 130 - a list refresh may discover a new binding and is retried for the still-current profile selection
+  ---
+  duration_ms: 6.4414
+  type: 'test'
+  ...
+# Subtest: save, template-save and template-update reject invalid draft numbers before calling the gateway
+ok 131 - save, template-save and template-update reject invalid draft numbers before calling the gateway
+  ---
+  duration_ms: 2.1278
+  type: 'test'
+  ...
+# Subtest: new Chinese/spaced model root creates four sources, preserves existing data, and survives reload
+ok 132 - new Chinese/spaced model root creates four sources, preserves existing data, and survives reload
+  ---
+  duration_ms: 40.1123
+  type: 'test'
+  ...
+# Subtest: legacy model root setup preserves ids, outside sources and all old session references
+ok 133 - legacy model root setup preserves ids, outside sources and all old session references
+  ---
+  duration_ms: 82.2131
+  type: 'test'
+  ...
+# Subtest: Git initialization is optional, reuses root repo and refuses a nested repo
+ok 134 - Git initialization is optional, reuses root repo and refuses a nested repo
+  ---
+  duration_ms: 661.2517
+  type: 'test'
+  ...
+# Subtest: invalid paths and occupied child files fail without catalog registration or overwriting files
+ok 135 - invalid paths and occupied child files fail without catalog registration or overwriting files
+  ---
+  duration_ms: 7.6036
+  type: 'test'
+  ...
+# Subtest: real Agent identity enforces scope for model/source/resource operations while ordinary DSH remains unscoped
+ok 136 - real Agent identity enforces scope for model/source/resource operations while ordinary DSH remains unscoped
+  ---
+  duration_ms: 60.4234
+  type: 'test'
+  ...
+# Subtest: on-demand search pagination returns more than 50 files without duplicates
+ok 137 - on-demand search pagination returns more than 50 files without duplicates
+  ---
+  duration_ms: 193.4239
+  type: 'test'
+  ...
+# Subtest: a real Windows directory write denial prevents initialization and catalog writes
+ok 138 - a real Windows directory write denial prevents initialization and catalog writes
+  ---
+  duration_ms: 99.6215
+  type: 'test'
+  ...
+# Subtest: an unreadable VTSuite catalog does not break native DSH prompt assembly
+ok 139 - an unreadable VTSuite catalog does not break native DSH prompt assembly
+  ---
+  duration_ms: 10.8726
+  type: 'test'
+  ...
+# Subtest: an existing DSH Workspace title does not prevent a same-name model using a different root
+ok 140 - an existing DSH Workspace title does not prevent a same-name model using a different root
+  ---
+  duration_ms: 21.9512
+  type: 'test'
+  ...
+# Subtest: legacy sources remain unclassified and byte-unchanged until their existing identity is explicitly updated
+ok 141 - legacy sources remain unclassified and byte-unchanged until their existing identity is explicitly updated
+  ---
+  duration_ms: 67.5772
+  type: 'test'
+  ...
+# Subtest: native protocol/BIN lists use declared purposes, deduplicate directory/file overlap and read no payloads
+ok 142 - native protocol/BIN lists use declared purposes, deduplicate directory/file overlap and read no payloads
+  ---
+  duration_ms: 266.9475
+  type: 'test'
+  ...
+# Subtest: reclassifying a parsed protocol invalidates cached commands and an already prepared send request
+ok 143 - reclassifying a parsed protocol invalidates cached commands and an already prepared send request
+  ---
+  duration_ms: 202.7145
+  type: 'test'
+  ...
+# Subtest: Host-created protocols and generated BINs receive authoritative kinds in the existing Catalog
+ok 144 - Host-created protocols and generated BINs receive authoritative kinds in the existing Catalog
+  ---
+  duration_ms: 365.014
+  type: 'test'
+  ...
+# Subtest: real native Runtime handshake, health, version and graceful stop from packaged dependencies
+ok 145 - real native Runtime handshake, health, version and graceful stop from packaged dependencies
+  ---
+  duration_ms: 235.4111
+  type: 'test'
+  ...
+# Subtest: same Profile rejects duplicate process; different Profiles are isolated; crash is visible
+ok 146 - same Profile rejects duplicate process; different Profiles are isolated; crash is visible
+  ---
+  duration_ms: 506.9971
+  type: 'test'
+  ...
+# Subtest: RPC structured errors, resource scope, request size, timeouts and cancellation
+ok 147 - RPC structured errors, resource scope, request size, timeouts and cancellation
+  ---
+  duration_ms: 166.271
+  type: 'test'
+  ...
+# Subtest: native IPC rejects wrong credentials, Profile and protocol; frame reads are bounded
+ok 148 - native IPC rejects wrong credentials, Profile and protocol; frame reads are bounded
+  ---
+  duration_ms: 227.6472
+  type: 'test'
+  ...
+# Subtest: event-only consumer keeps TC unloaded; a later TC consumer activates the same native process
+ok 149 - event-only consumer keeps TC unloaded; a later TC consumer activates the same native process
+  ---
+  duration_ms: 151.4417
+  type: 'test'
+  ...
+# Subtest: Runtime observes Host process exit and saves clean state independently of the Host console
+ok 150 - Runtime observes Host process exit and saves clean state independently of the Host console
+  ---
+  duration_ms: 1362.052
+  type: 'test'
+  ...
+# Subtest: 25 default tools call real Native TC, register artifacts in the original Catalog and preserve all 11 library tools
+ok 151 - 25 default tools call real Native TC, register artifacts in the original Catalog and preserve all 11 library tools
+  ---
+  duration_ms: 535.9778
+  type: 'test'
+  ...
+# Subtest: Agent context cannot override model/source/operator; prepare/confirm/abort remain audited and cannot physically send
+ok 152 - Agent context cannot override model/source/operator; prepare/confirm/abort remain audited and cannot physically send
+  ---
+  duration_ms: 520.938
+  type: 'test'
+  ...
+# Subtest: prepare-by-name requires exact names and disambiguates duplicates; Native rejects illegal fields without sending
+ok 153 - prepare-by-name requires exact names and disambiguates duplicates; Native rejects illegal fields without sending
+  ---
+  duration_ms: 336.721
+  type: 'test'
+  ...
+# Subtest: JSON proposal preserves source, metadata and diff; only trusted approval applies the immutable draft atomically
+ok 154 - JSON proposal preserves source, metadata and diff; only trusted approval applies the immutable draft atomically
+  ---
+  duration_ms: 475.2081
+  type: 'test'
+  ...
+# Subtest: proposal reads long command fields by page and preserves unloaded tail metadata
+ok 155 - proposal reads long command fields by page and preserves unloaded tail metadata
+  ---
+  duration_ms: 377.7541
+  type: 'test'
+  ...
+# Subtest: Agent proposal validation does not cancel an in-flight UI protocol upload
+ok 156 - Agent proposal validation does not cancel an in-flight UI protocol upload
+  ---
+  duration_ms: 316.6794
+  type: 'test'
+  ...
+# Subtest: repointing a registered source to identical bytes invalidates the old proposal even after Runtime restart
+ok 157 - repointing a registered source to identical bytes invalidates the old proposal even after Runtime restart
+  ---
+  duration_ms: 495.0406
+  type: 'test'
+  ...
+# Subtest: invalid proposals and external version conflicts retain drafts across Host/Runtime restart; XML is never silently converted
+ok 158 - invalid proposals and external version conflicts retain drafts across Host/Runtime restart; XML is never silently converted
+  ---
+  duration_ms: 581.4555
+  type: 'test'
+  ...
+# Subtest: explicit firmware searches do not change persistent selection; same symbol names stay version and resource bound
+ok 159 - explicit firmware searches do not change persistent selection; same symbol names stay version and resource bound
+  ---
+  duration_ms: 576.8237
+  type: 'test'
+  ...
+# Subtest: memory generation returns actual registered BINs in Native physical order, rejects old versions and mismatched symbol IDs
+ok 160 - memory generation returns actual registered BINs in Native physical order, rejects old versions and mismatched symbol IDs
+  ---
+  duration_ms: 572.6256
+  type: 'test'
+  ...
+# Subtest: GUI inputs aliases share CommandValueStore across restart without editing definitions; no Agent input API is exposed
+ok 161 - GUI inputs aliases share CommandValueStore across restart without editing definitions; no Agent input API is exposed
+  ---
+  duration_ms: 477.6094
+  type: 'test'
+  ...
+# Subtest: read-only send status and event describe recover original bytes after BIN edits; duplicates and denied approval never resend
+ok 162 - read-only send status and event describe recover original bytes after BIN edits; duplicates and denied approval never resend
+  ---
+  duration_ms: 636.0076
+  type: 'test'
+  ...
+# Subtest: ordinary generation, artifact bytes and send prepare all use the validated empty optional input
+ok 163 - ordinary generation, artifact bytes and send prepare all use the validated empty optional input
+  ---
+  duration_ms: 254.7404
+  type: 'test'
+  ...
+# Subtest: full-library export snapshots include the selected editor draft, even when another command is selected in the explorer
+ok 164 - full-library export snapshots include the selected editor draft, even when another command is selected in the explorer
+  ---
+  duration_ms: 2.6422
+  type: 'test'
+  ...
+# Subtest: renaming a command ID becomes an atomic old-ID removal and new-ID definition in the library draft
+ok 165 - renaming a command ID becomes an atomic old-ID removal and new-ID definition in the library draft
+  ---
+  duration_ms: 0.3643
+  type: 'test'
+  ...
+# Subtest: discard restores the saved definition and compatible recent values without calling a persistence write
+ok 166 - discard restores the saved definition and compatible recent values without calling a persistence write
+  ---
+  duration_ms: 1.3684
+  type: 'test'
+  ...
+# Subtest: command copy and category copy/move preserve field metadata and stay as in-memory library drafts
+ok 167 - command copy and category copy/move preserve field metadata and stay as in-memory library drafts
+  ---
+  duration_ms: 2.2101
+  type: 'test'
+  ...
+# Subtest: reopening the same protocol resource preserves its explorer and scroll state, while opening another resource resets them
+ok 168 - reopening the same protocol resource preserves its explorer and scroll state, while opening another resource resets them
+  ---
+  duration_ms: 1.1484
+  type: 'test'
+  ...
+# Subtest: a native library can be empty; three definitions share one file, categories and full metadata survive atomic save/as/export
+ok 169 - a native library can be empty; three definitions share one file, categories and full metadata survive atomic save/as/export
+  ---
+  duration_ms: 527.5057
+  type: 'test'
+  ...
+# Subtest: 1500-field paginated library edits retain unseen metadata and detect external save conflicts
+ok 170 - 1500-field paginated library edits retain unseen metadata and detect external save conflicts
+  ---
+  duration_ms: 359.3268
+  type: 'test'
+  ...
+# Subtest: firmware selection survives restart and changed bytes never silently rebind old symbols
+ok 171 - firmware selection survives restart and changed bytes never silently rebind old symbols
+  ---
+  duration_ms: 471.5781
+  type: 'test'
+  ...
+# Subtest: business events hide protocol diagnostics and preserve request-time command/parameters/bytes
+ok 172 - business events hide protocol diagnostics and preserve request-time command/parameters/bytes
+  ---
+  duration_ms: 215.6594
+  type: 'test'
+  ...
+# Subtest: directory BIN import is a reviewed atomic copy plan; source changes invalidate approval and originals stay intact
+ok 173 - directory BIN import is a reviewed atomic copy plan; source changes invalidate approval and originals stay intact
+  ---
+  duration_ms: 434.9357
+  type: 'test'
+  ...
+# Subtest: large whole-library changes upload in bounded segments and commit once; cancel never writes a partial library
+ok 174 - large whole-library changes upload in bounded segments and commit once; cancel never writes a partial library
+  ---
+  duration_ms: 1153.2799
+  type: 'test'
+  ...
+# Subtest: fixed protocol constants edit the actual encoded field after save/reopen, and events keep the effective value
+ok 175 - fixed protocol constants edit the actual encoded field after save/reopen, and events keep the effective value
+  ---
+  duration_ms: 237.1589
+  type: 'test'
+  ...
+# Subtest: memory commands enter their dedicated workspace from generator_type
+ok 176 - memory commands enter their dedicated workspace from generator_type
+  ---
+  duration_ms: 0.7059
+  type: 'test'
+  ...
+# Subtest: memory write drafts become native operations without reimplementing command encoding
+ok 177 - memory write drafts become native operations without reimplementing command encoding
+  ---
+  duration_ms: 0.8749
+  type: 'test'
+  ...
+# Subtest: memory dump drafts keep the core selected symbol and only send an explicit length
+ok 178 - memory dump drafts keep the core selected symbol and only send an explicit length
+  ---
+  duration_ms: 0.1993
+  type: 'test'
+  ...
+# Subtest: explicit address operations retain requested length and write type for the core
+ok 179 - explicit address operations retain requested length and write type for the core
+  ---
+  duration_ms: 0.2664
+  type: 'test'
+  ...
+# Subtest: generated artifact send uses Native artifact identity over the catalog source resourceId
+ok 180 - generated artifact send uses Native artifact identity over the catalog source resourceId
+  ---
+  duration_ms: 0.1087
+  type: 'test'
+  ...
+# Subtest: parameter HEX comes from the encoded byte ranges, including paged previews
+ok 181 - parameter HEX comes from the encoded byte ranges, including paged previews
+  ---
+  duration_ms: 0.2601
+  type: 'test'
+  ...
+# Subtest: decoder copy-result is enabled only for the Core UNIQUE_MATCH result with one candidate
+ok 182 - decoder copy-result is enabled only for the Core UNIQUE_MATCH result with one candidate
+  ---
+  duration_ms: 0.2345
+  type: 'test'
+  ...
+# Subtest: memory table Ctrl+C copies the focused cell and respects a text selection in an input
+ok 183 - memory table Ctrl+C copies the focused cell and respects a text selection in an input
+  ---
+  duration_ms: 0.1056
+  type: 'test'
+  ...
+# Subtest: generation checks required, integer, wire width, range, and lookup selections before preview
+ok 184 - generation checks required, integer, wire width, range, and lookup selections before preview
+  ---
+  duration_ms: 0.8449
+  type: 'test'
+  ...
+# Subtest: fixed protocol inputs validate and use fixed_value instead of instance defaults
+ok 185 - fixed protocol inputs validate and use fixed_value instead of instance defaults
+  ---
+  duration_ms: 0.4184
+  type: 'test'
+  ...
+# Subtest: resource context menus expose actions for the clicked resource type only
+ok 186 - resource context menus expose actions for the clicked resource type only
+  ---
+  duration_ms: 1.0017
+  type: 'test'
+  ...
+# Subtest: protocol menus are file-agnostic and cover category and command editing
+ok 187 - protocol menus are file-agnostic and cover category and command editing
+  ---
+  duration_ms: 0.5818
+  type: 'test'
+  ...
+# Subtest: BIN menus never show protocol library or command-definition operations
+ok 188 - BIN menus never show protocol library or command-definition operations
+  ---
+  duration_ms: 0.1263
+  type: 'test'
+  ...
+# Subtest: protocol and BIN tree selection helper retains Ctrl and Shift extended-selection semantics
+ok 189 - protocol and BIN tree selection helper retains Ctrl and Shift extended-selection semantics
+  ---
+  duration_ms: 0.2068
+  type: 'test'
+  ...
+# Subtest: BIN explorer preserves Chinese directory labels and round-trips their registered identities
+ok 190 - BIN explorer preserves Chinese directory labels and round-trips their registered identities
+  ---
+  duration_ms: 0.6396
+  type: 'test'
+  ...
+# Subtest: BIN explorer builds nested registered directories without flattening relative paths
+ok 191 - BIN explorer builds nested registered directories without flattening relative paths
+  ---
+  duration_ms: 0.4374
+  type: 'test'
+  ...
+# Subtest: BIN folder locate and remove dispatch never asks the file-only BIN description route to read a directory
+ok 192 - BIN folder locate and remove dispatch never asks the file-only BIN description route to read a directory
+  ---
+  duration_ms: 0.239
+  type: 'test'
+  ...
+# Subtest: whole-library drafts add, clone, move, rename, and delete commands without writing per-command files
+ok 193 - whole-library drafts add, clone, move, rename, and delete commands without writing per-command files
+  ---
+  duration_ms: 0.8693
+  type: 'test'
+  ...
+# Subtest: editing a saved definition and then deleting it still persists a removal; cancelling a new command leaves no disk operation
+ok 194 - editing a saved definition and then deleting it still persists a removal; cancelling a new command leaves no disk operation
+  ---
+  duration_ms: 0.6071
+  type: 'test'
+  ...
+# Subtest: protocol import merges into the current JSON draft, handles ID conflicts, and can be undone after save
+ok 195 - protocol import merges into the current JSON draft, handles ID conflicts, and can be undone after save
+  ---
+  duration_ms: 0.6792
+  type: 'test'
+  ...
+# Subtest: protocol command changes split below the bounded IPC payload and reject a single oversized definition
+ok 196 - protocol command changes split below the bounded IPC payload and reject a single oversized definition
+  ---
+  duration_ms: 8.6386
+  type: 'test'
+  ...
+# Subtest: field IDs follow surviving and inserted fields when the protocol draft is saved
+ok 197 - field IDs follow surviving and inserted fields when the protocol draft is saved
+  ---
+  duration_ms: 0.2009
+  type: 'test'
+  ...
+# Subtest: send source follows the explicit action, not the selected Protocol/BIN explorer tab
+ok 198 - send source follows the explicit action, not the selected Protocol/BIN explorer tab
+  ---
+  duration_ms: 1.1527
+  type: 'test'
+  ...
+# Subtest: batch move and delete actions stay inside the whole-library draft until explicit save
+ok 199 - batch move and delete actions stay inside the whole-library draft until explicit save
+  ---
+  duration_ms: 1.1528
+  type: 'test'
+  ...
+# Subtest: requesting a new library with a dirty draft asks first; cancelling preserves the current document and makes no file request
+ok 200 - requesting a new library with a dirty draft asks first; cancelling preserves the current document and makes no file request
+  ---
+  duration_ms: 0.2688
+  type: 'test'
+  ...
+# Subtest: saving a searched tail field retains the active filter and stable field identity
+ok 201 - saving a searched tail field retains the active filter and stable field identity
+  ---
+  duration_ms: 39.5349
+  type: 'test'
+  ...
+# Subtest: native TC is available without UI; multiple consumers share one process; disabled capability is explicit
+ok 202 - native TC is available without UI; multiple consumers share one process; disabled capability is explicit
+  ---
+  duration_ms: 195.4842
+  type: 'test'
+  ...
+# Subtest: protocol open, metadata/search, preview, generation, readback, optimistic edits and export use native Core
+ok 203 - protocol open, metadata/search, preview, generation, readback, optimistic edits and export use native Core
+  ---
+  duration_ms: 290.8117
+  type: 'test'
+  ...
+# Subtest: recent command inputs persist by model, registered protocol identity and compatible field identity without changing protocol files
+ok 204 - recent command inputs persist by model, registered protocol identity and compatible field identity without changing protocol files
+  ---
+  duration_ms: 404.5608
+  type: 'test'
+  ...
+# Subtest: the API never uses ordinary protocol definition defaults as missing command inputs
+ok 205 - the API never uses ordinary protocol definition defaults as missing command inputs
+  ---
+  duration_ms: 214.266
+  type: 'test'
+  ...
+# Subtest: a saved command ID edit atomically replaces the old definition ID and does not transfer its recent-input scope
+ok 206 - a saved command ID edit atomically replaces the old definition ID and does not transfer its recent-input scope
+  ---
+  duration_ms: 228.8454
+  type: 'test'
+  ...
+# Subtest: protocol command subset export emits only the explicitly selected IDs and preserves JSON metadata
+ok 207 - protocol command subset export emits only the explicitly selected IDs and preserves JSON metadata
+  ---
+  duration_ms: 243.6048
+  type: 'test'
+  ...
+# Subtest: BIN worksets are metadata-only, paged and persistent; verify/read see actual external bytes
+ok 208 - BIN worksets are metadata-only, paged and persistent; verify/read see actual external bytes
+  ---
+  duration_ms: 670.4629
+  type: 'test'
+  ...
+# Subtest: native resource resolution rejects traversal, foreign sources and Windows Junctions
+ok 209 - native resource resolution rejects traversal, foreign sources and Windows Junctions
+  ---
+  duration_ms: 168.9196
+  type: 'test'
+  ...
+# Subtest: persistent send authorization binds bytes, target and action; only one loopback datagram across restart
+ok 210 - persistent send authorization binds bytes, target and action; only one loopback datagram across restart
+  ---
+  duration_ms: 993.4662
+  type: 'test'
+  ...
+# Subtest: changed files/configuration, stale preview, expired approval, cancellation and oversized datagrams cannot send
+ok 211 - changed files/configuration, stale preview, expired approval, cancellation and oversized datagrams cannot send
+  ---
+  duration_ms: 360.4697
+  type: 'test'
+  ...
+# Subtest: long protocol field patches preserve unloaded rows; target overrides and parameter validation remain in Core
+ok 212 - long protocol field patches preserve unloaded rows; target overrides and parameter validation remain in Core
+  ---
+  duration_ms: 440.7783
+  type: 'test'
+  ...
+# Subtest: real ELF symbol parsing and address/symbol memory generation return ordered physical packets without sending
+ok 213 - real ELF symbol parsing and address/symbol memory generation return ordered physical packets without sending
+  ---
+  duration_ms: 343.5238
+  type: 'test'
+  ...
+# Subtest: metadata list succeeds with actual Windows payload-read denial while explicit verify fails
+ok 214 - metadata list succeeds with actual Windows payload-read denial while explicit verify fails
+  ---
+  duration_ms: 381.2896
+  type: 'test'
+  ...
+# Subtest: VTCBIN01 import reviews copies, preserves the source and extracts separate native-managed physical BINs
+ok 215 - VTCBIN01 import reviews copies, preserves the source and extracts separate native-managed physical BINs
+  ---
+  duration_ms: 270.0984
+  type: 'test'
+  ...
+# Subtest: public events page by cursor, filter, export and recover after an actual Runtime crash
+ok 216 - public events page by cursor, filter, export and recover after an actual Runtime crash
+  ---
+  duration_ms: 367.8302
+  type: 'test'
+  ...
+# Subtest: IPC cancellation reaches an active native read and does not commit a verify result
+ok 217 - IPC cancellation reaches an active native read and does not commit a verify result
+  ---
+  duration_ms: 186.9209
+  type: 'test'
+  ...
+# Subtest: native protocol templates and command CRUD preserve all fields and support searched partial edits
+ok 218 - native protocol templates and command CRUD preserve all fields and support searched partial edits
+  ---
+  duration_ms: 439.5989
+  type: 'test'
+  ...
+# Subtest: large real UDP events page within IPC bounds while describe and export retain every actual byte
+ok 219 - large real UDP events page within IPC bounds while describe and export retain every actual byte
+  ---
+  duration_ms: 972.8957
+  type: 'test'
+  ...
+# Subtest: catalog source path changes invalidate cached protocol writes and approvals even for identical content
+ok 220 - catalog source path changes invalidate cached protocol writes and approvals even for identical content
+  ---
+  duration_ms: 224.4745
+  type: 'test'
+  ...
+# Subtest: 25 default tools call real Native TC, register artifacts in the original Catalog and preserve all 11 library tools
+ok 221 - 25 default tools call real Native TC, register artifacts in the original Catalog and preserve all 11 library tools
+  ---
+  duration_ms: 1022.0926
+  type: 'test'
+  ...
+# Subtest: Agent context cannot override model/source/operator; prepare/confirm/abort remain audited and cannot physically send
+ok 222 - Agent context cannot override model/source/operator; prepare/confirm/abort remain audited and cannot physically send
+  ---
+  duration_ms: 430.6151
+  type: 'test'
+  ...
+# Subtest: UI adopts Agent activation through snapshots, preserves live samples and protects local drafts
+ok 223 - UI adopts Agent activation through snapshots, preserves live samples and protects local drafts
+  ---
+  duration_ms: 689.102
+  type: 'test'
+  ...
+# Subtest: off insertion/deletion preserve existing IDs, positions and hidden definitions
+ok 224 - off insertion/deletion preserve existing IDs, positions and hidden definitions
+  ---
+  duration_ms: 2.207
+  type: 'test'
+  ...
+# Subtest: on insertion reflows bits and IDs together and keeps formulas on original identities
+ok 225 - on insertion reflows bits and IDs together and keeps formulas on original identities
+  ---
+  duration_ms: 0.6156
+  type: 'test'
+  ...
+# Subtest: on deletion reflows later fields and deleted dependency cannot bind to reused ID
+ok 226 - on deletion reflows later fields and deleted dependency cannot bind to reused ID
+  ---
+  duration_ms: 0.2161
+  type: 'test'
+  ...
+# Subtest: width changes respect single toggle and do not renumber IDs
+ok 227 - width changes respect single toggle and do not renumber IDs
+  ---
+  duration_ms: 0.4425
+  type: 'test'
+  ...
+# Subtest: source, packet and route constrain reflow; explicit positions move with field
+ok 228 - source, packet and route constrain reflow; explicit positions move with field
+  ---
+  duration_ms: 0.3238
+  type: 'test'
+  ...
+# Subtest: cross-packet formulas follow original identities and duplicate source IDs stay isolated
+ok 229 - cross-packet formulas follow original identities and duplicate source IDs stay isolated
+  ---
+  duration_ms: 0.3703
+  type: 'test'
+  ...
+# Subtest: copy uses visible logical ordering, Chinese, empty values and exact UInt64
+ok 230 - copy uses visible logical ordering, Chinese, empty values and exact UInt64
+  ---
+  duration_ms: 0.4255
+  type: 'test'
+  ...
+# Subtest: one shared definition remains reachable from each source and packet identity
+ok 231 - one shared definition remains reachable from each source and packet identity
+  ---
+  duration_ms: 0.2187
+  type: 'test'
+  ...
+# Subtest: rectangular cell copy preserves selected columns, and paired ranges emit logical rows once
+ok 232 - rectangular cell copy preserves selected columns, and paired ranges emit logical rows once
+  ---
+  duration_ms: 0.5046
+  type: 'test'
+  ...
+# Subtest: 6000-field linked insertion reflows all later definitions and preserves formula identity
+ok 233 - 6000-field linked insertion reflows all later definitions and preserves formula identity
+  ---
+  duration_ms: 48.4389
+  type: 'test'
+  ...
+# Subtest: metadata packet conditions follow renamed identities, deleted targets are diagnosed, labels and comparison values stay unchanged
+ok 234 - metadata packet conditions follow renamed identities, deleted targets are diagnosed, labels and comparison values stay unchanged
+  ---
+  duration_ms: 0.886
+  type: 'test'
+  ...
+# Subtest: full definition clipboard matches pinned VTM canonical Unicode TSV rather than JSON
+ok 235 - full definition clipboard matches pinned VTM canonical Unicode TSV rather than JSON
+  ---
+  duration_ms: 0.2511
+  type: 'test'
+  ...
+# Subtest: configured packet sequences, per-packet suffixes and numeric end limits govern generation and linked edits
+ok 236 - configured packet sequences, per-packet suffixes and numeric end limits govern generation and linked edits
+  ---
+  duration_ms: 1.3806
+  type: 'test'
+  ...
+# Subtest: linked insertion derives its position from the preceding field in the same route
+ok 237 - linked insertion derives its position from the preceding field in the same route
+  ---
+  duration_ms: 0.254
+  type: 'test'
+  ...
+# Subtest: packet export preserves the selected wire definition and excludes unrelated packets
+ok 238 - packet export preserves the selected wire definition and excludes unrelated packets
+  ---
+  duration_ms: 299.9699
+  type: 'test'
+  ...
+# Subtest: semantic decode preserves complete protocol-sized frames, mixed aggregates and atomic rejection
+ok 239 - semantic decode preserves complete protocol-sized frames, mixed aggregates and atomic rejection
+  ---
+  duration_ms: 282.0732
+  type: 'test'
+  ...
+# Subtest: formal JSON round trip retains inferred primary length semantics and explicit framing controls
+ok 240 - formal JSON round trip retains inferred primary length semantics and explicit framing controls
+  ---
+  duration_ms: 283.6667
+  type: 'test'
+  ...
+# Subtest: dynamics marker envelopes accept protocol-declared variable lengths and reject inconsistent totals
+ok 241 - dynamics marker envelopes accept protocol-declared variable lengths and reject inconsistent totals
+  ---
+  duration_ms: 276.9223
+  type: 'test'
+  ...
+# Subtest: two live channels share semantic framing, capture inner frame and record complete UDP bytes
+ok 242 - two live channels share semantic framing, capture inner frame and record complete UDP bytes
+  ---
+  duration_ms: 886.0952
+  type: 'test'
+  ...
+# Subtest: recording keeps every accepted synthetic datagram during receiver startup and burst
+ok 243 - recording keeps every accepted synthetic datagram during receiver startup and burst
+  ---
+  duration_ms: 607.3545
+  type: 'test'
+  ...
+# Subtest: Protocol Set Tool results are lossless JSON with omitted options and generated source identity stays fixed through apply
+ok 244 - Protocol Set Tool results are lossless JSON with omitted options and generated source identity stays fixed through apply
+  ---
+  duration_ms: 498.6967
+  type: 'test'
+  ...
+# Subtest: Agent Protocol Set mutation is a persistent dry-run draft, approval applies it, restart requires no source file
+ok 245 - Agent Protocol Set mutation is a persistent dry-run draft, approval applies it, restart requires no source file
+  ---
+  duration_ms: 527.5599
+  type: 'test'
+  ...
+# Subtest: Protocol Set proposal rejects unregistered and cross-model source resource IDs before Native mutation
+ok 246 - Protocol Set proposal rejects unregistered and cross-model source resource IDs before Native mutation
+  ---
+  duration_ms: 257.0915
+  type: 'test'
+  ...
+# Subtest: Protocol Set page save uses reviewed views and scoped packet-resource decode uses the same Native core
+ok 247 - Protocol Set page save uses reviewed views and scoped packet-resource decode uses the same Native core
+  ---
+  duration_ms: 351.2028
+  type: 'test'
+  ...
+# Subtest: Protocol Set source-file changes after dry run invalidate application and preserve the set
+ok 248 - Protocol Set source-file changes after dry run invalidate application and preserve the set
+  ---
+  duration_ms: 258.9368
+  type: 'test'
+  ...
+# Subtest: 5000-field linked-editor-sized patches retain every field through bounded IPC and clean temporary payloads
+ok 249 - 5000-field linked-editor-sized patches retain every field through bounded IPC and clean temporary payloads
+  ---
+  duration_ms: 1344.0519
+  type: 'test'
+  ...
+# Subtest: Unloading a telemetry protocol preserves Catalog registration and disk contents
+ok 250 - Unloading a telemetry protocol preserves Catalog registration and disk contents
+  ---
+  duration_ms: 303.8217
+  type: 'test'
+  ...
+# Subtest: Protocol listing paginates the complete filtered Catalog without duplicates
+ok 251 - Protocol listing paginates the complete filtered Catalog without duplicates
+  ---
+  duration_ms: 1164.3961
+  type: 'test'
+  ...
+# Subtest: Busy runtime status Tool result is lossless JSON during actual XML import
+ok 252 - Busy runtime status Tool result is lossless JSON during actual XML import
+  ---
+  duration_ms: 6356.44
+  type: 'test'
+  ...
+# Subtest: 6000-field XML imports remain complete through Host and Agent paging, source-aware validation and confirmation
+ok 253 - 6000-field XML imports remain complete through Host and Agent paging, source-aware validation and confirmation
+  ---
+  duration_ms: 52447.3228
+  type: 'test'
+  ...
+# Subtest: Word import tables and field remapping use the same retained Native draft before confirmation
+ok 254 - Word import tables and field remapping use the same retained Native draft before confirmation
+  ---
+  duration_ms: 1490.1409
+  type: 'test'
+  ...
+# Subtest: UI import confirmation saves a pending version without replacing the recording snapshot
+ok 255 - UI import confirmation saves a pending version without replacing the recording snapshot
+  ---
+  duration_ms: 318.203
+  type: 'test'
+  ...
+# Subtest: picked unregistered XML creates only the saved JSON catalog entry
+ok 256 - picked unregistered XML creates only the saved JSON catalog entry
+  ---
+  duration_ms: 276.3755
+  type: 'test'
+  ...
+# Subtest: TM shared pages preserve three-part identity, explicit saves, conflicts and restart
+ok 257 - TM shared pages preserve three-part identity, explicit saves, conflicts and restart
+  ---
+  duration_ms: 73.2578
+  type: 'test'
+  ...
+# Subtest: TM remembers relative save locations per model and merges each purpose without changing other preferences
+ok 258 - TM remembers relative save locations per model and merges each purpose without changing other preferences
+  ---
+  duration_ms: 69.3428
+  type: 'test'
+  ...
+# Subtest: TM receive settings are model owned, validated, versioned and separate from telecommand
+ok 259 - TM receive settings are model owned, validated, versioned and separate from telecommand
+  ---
+  duration_ms: 54.9057
+  type: 'test'
+  ...
+# Subtest: discarding a page restores its saved revision or removes an unsaved temporary page
+ok 260 - discarding a page restores its saved revision or removes an unsaved temporary page
+  ---
+  duration_ms: 48.5486
+  type: 'test'
+  ...
+# Subtest: TM tools resolve real Session before business calls and cannot bypass draft writes
+ok 261 - TM tools resolve real Session before business calls and cannot bypass draft writes
+  ---
+  duration_ms: 43.8187
+  type: 'test'
+  ...
+# Subtest: Telemetry exposes model categories without changing Catalog registration
+ok 262 - Telemetry exposes model categories without changing Catalog registration
+  ---
+  duration_ms: 55.8202
+  type: 'test'
+  ...
+# Subtest: TM decoder matches pinned VTM values field by field
+ok 263 - TM decoder matches pinned VTM values field by field # SKIP Build the pinned oracle and set the two oracle executable paths.
+  ---
+  duration_ms: 0.518
+  type: 'test'
+  ...
+# Subtest: cross-source packet move preserves header decoding and rewrites saved/temporary page and plot references
+ok 264 - cross-source packet move preserves header decoding and rewrites saved/temporary page and plot references
+  ---
+  duration_ms: 447.4322
+  type: 'test'
+  ...
+# Subtest: nested packet folders persist, reject duplicate siblings and delete only organization
+ok 265 - nested packet folders persist, reject duplicate siblings and delete only organization
+  ---
+  duration_ms: 298.132
+  type: 'test'
+  ...
+# Subtest: manual XY selection preserves B then A despite DOM order and appends reselected items
+ok 266 - manual XY selection preserves B then A despite DOM order and appends reselected items
+  ---
+  duration_ms: 1.0297
+  type: 'test'
+  ...
+# Subtest: XYZ selection and template round trip retain ordered X/Y/Z references across filtering
+ok 267 - XYZ selection and template round trip retain ordered X/Y/Z references across filtering
+  ---
+  duration_ms: 0.6542
+  type: 'test'
+  ...
+# Subtest: automatic and manual axis ranges keep finite, negative, and constant data usable
+ok 268 - automatic and manual axis ranges keep finite, negative, and constant data usable
+  ---
+  duration_ms: 0.2947
+  type: 'test'
+  ...
+# Subtest: pan and anchored zoom change bounds while preserving their range span rules
+ok 269 - pan and anchored zoom change bounds while preserving their range span rules
+  ---
+  duration_ms: 0.1518
+  type: 'test'
+  ...
+# Subtest: line and staircase geometry preserve missing-sample breaks
+ok 270 - line and staircase geometry preserve missing-sample breaks
+  ---
+  duration_ms: 0.2576
+  type: 'test'
+  ...
+# Subtest: XYZ projection responds to azimuth, elevation, and zoom with orthographic points
+ok 271 - XYZ projection responds to azimuth, elevation, and zoom with orthographic points
+  ---
+  duration_ms: 0.2349
+  type: 'test'
+  ...
+# Subtest: template round trip retains source identity, axis split, visibility, guide lines, and 3D view
+ok 272 - template round trip retains source identity, axis split, visibility, guide lines, and 3D view
+  ---
+  duration_ms: 0.4092
+  type: 'test'
+  ...
+# Subtest: invalid templates are rejected instead of losing telemetry identity
+ok 273 - invalid templates are rejected instead of losing telemetry identity
+  ---
+  duration_ms: 0.4396
+  type: 'test'
+  ...
+# Subtest: direct integer engineering strings plot exactly within Number safe range; larger UInt64 stays excluded
+ok 274 - direct integer engineering strings plot exactly within Number safe range; larger UInt64 stays excluded
+  ---
+  duration_ms: 0.6323
+  type: 'test'
+  ...
+# Subtest: polling does not create samples; observation timestamps merge axes and later axis updates retain previous counterparts
+ok 275 - polling does not create samples; observation timestamps merge axes and later axis updates retain previous counterparts
+  ---
+  duration_ms: 1.5043
+  type: 'test'
+  ...
+# Subtest: TM tools and UI service share Native protocol, values, pages and reviewed edits; TC keeps the process alive
+ok 276 - TM tools and UI service share Native protocol, values, pages and reviewed edits; TC keeps the process alive
+  ---
+  duration_ms: 359.6868
+  type: 'test'
+  ...
+# Subtest: TM receives actual loopback UDP and updates latest values without any UI refresh
+ok 277 - TM receives actual loopback UDP and updates latest values without any UI refresh
+  ---
+  duration_ms: 881.9265
+  type: 'test'
+  ...
+# Subtest: Large definition pages stay within the RPC limit and continue without gaps
+ok 278 - Large definition pages stay within the RPC limit and continue without gaps
+  ---
+  duration_ms: 355.6627
+  type: 'test'
+  ...
+# Subtest: TM loads 6000 definitions, searches and saves one field without dropping the rest
+ok 279 - TM loads 6000 definitions, searches and saves one field without dropping the rest
+  ---
+  duration_ms: 813.5469
+  type: 'test'
+  ...
+# Subtest: bundled Word and XLS adapters export and import Chinese protocol definitions without system Python
+ok 280 - bundled Word and XLS adapters export and import Chinese protocol definitions without system Python
+  ---
+  duration_ms: 3020.5786
+  type: 'test'
+  ...
+# Subtest: Word and XLS round trips retain canonical conversion and independent bitfields
+ok 281 - Word and XLS round trips retain canonical conversion and independent bitfields
+  ---
+  duration_ms: 3053.1587
+  type: 'test'
+  ...
+# Subtest: first-use protocol and recording/raw destinations select their model resource directory
+ok 282 - first-use protocol and recording/raw destinations select their model resource directory
+  ---
+  duration_ms: 0.6009
+  type: 'test'
+  ...
+# Subtest: remembered directory is reused with a new protocol-derived filename, independently by operation
+ok 283 - remembered directory is reused with a new protocol-derived filename, independently by operation
+  ---
+  duration_ms: 0.5364
+  type: 'test'
+  ...
+# Subtest: removed or file-only remembered sources fall back normally and do not retain a stale directory
+ok 284 - removed or file-only remembered sources fall back normally and do not retain a stale directory
+  ---
+  duration_ms: 0.163
+  type: 'test'
+  ...
+# Subtest: UI editor drafts remain separate from the live protocol, and saved bytes decode
+ok 285 - UI editor drafts remain separate from the live protocol, and saved bytes decode
+  ---
+  duration_ms: 812.5446
+  type: 'test'
+  ...
+# {"hex":"6307","baseline":{"TM001":{"raw":"99","engineering":"99","display":"99","quality":"VALID","unit":"V"},"TM002":{"raw":"7","engineering":"7","display":"正常运行","quality":"VALID","unit":""}},"afterRemapping":{"TM001":{"raw":"99","engineering":"99","display":"99","quality":"VALID","unit":"V"},"TM002":{"raw":"7","engineering":"7","display":"正常运行","quality":"VALID","unit":""}}}
+# Subtest: actual Desktop-shaped identity and enum definitions retain HEX 6307 semantics after Word original/name-only remapping
+ok 286 - actual Desktop-shaped identity and enum definitions retain HEX 6307 semantics after Word original/name-only remapping
+  ---
+  duration_ms: 2287.5563
+  type: 'test'
+  ...
+# {"hex":"6307D602","baseline":{"TM001":{"raw":"99","engineering":"99","display":"99","quality":"VALID","unit":"V"},"TM002":{"raw":"7","engineering":"7","display":"正常运行","quality":"VALID","unit":""},"BIT3":{"raw":"5","engineering":"5","display":"位域五","quality":"VALID","unit":""},"LIN":{"raw":"2","engineering":"13","display":"13","quality":"VALID","unit":""}},"afterRemapping":{"TM001":{"raw":"99","engineering":"99","display":"99","quality":"VALID","unit":"V"},"TM002":{"raw":"7","engineering":"7","display":"正常运行","quality":"VALID","unit":""},"BIT3":{"raw":"5","engineering":"5","display":"位域五","quality":"VALID","unit":""},"LIN":{"raw":"2","engineering":"13","display":"13","quality":"VALID","unit":""}}}
+# Subtest: Word remapping preserves 3-bit MSB0 enum and Linear formula semantics
+ok 287 - Word remapping preserves 3-bit MSB0 enum and Linear formula semantics
+  ---
+  duration_ms: 2202.3789
+  type: 'test'
+  ...
+# Subtest: explicitly unconfigured scale does not return a fabricated identity engineering value
+ok 288 - explicitly unconfigured scale does not return a fabricated identity engineering value
+  ---
+  duration_ms: 220.8195
+  type: 'test'
+  ...
+# Subtest: 25 default tools call real Native TC, register artifacts in the original Catalog and preserve all 11 library tools
+ok 289 - 25 default tools call real Native TC, register artifacts in the original Catalog and preserve all 11 library tools
+  ---
+  duration_ms: 535.1321
+  type: 'test'
+  ...
+# Subtest: Agent context cannot override model/source/operator; prepare/confirm/abort remain audited and cannot physically send
+ok 290 - Agent context cannot override model/source/operator; prepare/confirm/abort remain audited and cannot physically send
+  ---
+  duration_ms: 411.7471
+  type: 'test'
+  ...
+# Subtest: VT policy persists independently, reports all missing values, labels inference, and cannot authorize physical sending
+ok 291 - VT policy persists independently, reports all missing values, labels inference, and cannot authorize physical sending
+  ---
+  duration_ms: 399.5427
+  type: 'test'
+  ...
+# Subtest: ordinary existing edits need no missing-field questionnaire; VT infer applies the reviewed draft without a DSH access-mode approval
+ok 292 - ordinary existing edits need no missing-field questionnaire; VT infer applies the reviewed draft without a DSH access-mode approval
+  ---
+  duration_ms: 339.607
+  type: 'test'
+  ...
+# Subtest: workbench reloads Agent and direct-file updates, preserves selected command/input/page, protects local drafts, and refreshes generated BINs
+ok 293 - workbench reloads Agent and direct-file updates, preserves selected command/input/page, protects local drafts, and refreshes generated BINs
+  ---
+  duration_ms: 586.9742
+  type: 'test'
+  ...
+1..293
+# tests 293
+# suites 0
+# pass 292
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 84137.1074

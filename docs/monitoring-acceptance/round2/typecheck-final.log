@@ -1,0 +1,1 @@
+$ tsc -p packages/vtsuite-library/tsconfig.build.json && tsc --noEmit

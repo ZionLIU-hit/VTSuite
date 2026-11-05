@@ -1,0 +1,129 @@
+TAP version 13
+# Subtest: monitoring host prefers official Desktop paths and retains the legacy save fallback until real picker acceptance
+ok 1 - monitoring host prefers official Desktop paths and retains the legacy save fallback until real picker acceptance
+  ---
+  duration_ms: 1.26
+  type: 'test'
+  ...
+# Subtest: native picker output distinguishes cancellation from a selected path
+ok 2 - native picker output distinguishes cancellation from a selected path
+  ---
+  duration_ms: 0.1093
+  type: 'test'
+  ...
+# Subtest: legacy save fallback owns its modal dialog with the Electron parent HWND and passes paths only through environment
+ok 3 - legacy save fallback owns its modal dialog with the Electron parent HWND and passes paths only through environment
+  ---
+  duration_ms: 0.2108
+  type: 'test'
+  ...
+# Subtest: the IWin32Window owner C\# type compiles in Windows PowerShell without opening a dialog
+ok 4 - the IWin32Window owner C\# type compiles in Windows PowerShell without opening a dialog
+  ---
+  duration_ms: 474.9631
+  type: 'test'
+  ...
+# Subtest: a native Save dialog process error is reduced to SAVE_PICKER_FAILED without exposing its command
+not ok 5 - a native Save dialog process error is reduced to SAVE_PICKER_FAILED without exposing its command
+  ---
+  duration_ms: 1.0385
+  type: 'test'
+  location: 'D:\\Data\\AIFile\\codexWorkTree\\VTSuite-monitor-remediation-20261104\\tests\\monitoring-native-picker.test.ts:35:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    The validation function is expected to return "true". Received false
+    
+    Caught error:
+    
+    Error: Command failed: powershell.exe [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new()
+    Add-Type -AssemblyName System.Windows.Forms
+    $ownerType = @'
+    using System;
+    using System.Windows.Forms;
+    public sealed class DshExternalWindow : IWin32Window {
+      private readonly IntPtr handle;
+      public DshExternalWindow(IntPtr value) { handle = value; }
+      public IntPtr Handle { get { return handle; } }
+    }
+    '@
+    Add-Type -TypeDefinition $ownerType -ReferencedAssemblies @('System.Windows.Forms')
+    $picker = New-Object System.Windows.Forms.SaveFileDialog
+    $picker.Title = '导出状态监视数据'
+    $picker.Filter = 'JSON (*.json)|*.json|JSON Lines (*.jsonl)|*.jsonl|所有文件 (*.*)|*.*'
+    $picker.AddExtension = $false
+    $picker.OverwritePrompt = $false
+    $picker.InitialDirectory = $env:VTSUITE_PICK_SAVE_DIR
+    $picker.FileName = $env:VTSUITE_PICK_SAVE_NAME
+    $ownerProcess = $null
+    $fallbackOwner = $null
+    try {
+      $ownerHandle = [IntPtr]::Zero
+      try {
+        $ownerProcess = [System.Diagnostics.Process]::GetProcessById([int]$env:VTSUITE_PICK_OWNER_PID)
+        $ownerHandle = $ownerProcess.MainWindowHandle
+      } catch { $ownerHandle = [IntPtr]::Zero }
+      if ($ownerHandle -ne [IntPtr]::Zero) {
+        $dialogOwner = [DshExternalWindow]::new($ownerHandle)
+      } else {
+        $fallbackOwner = New-Object System.Windows.Forms.Form
+        $fallbackOwner.TopMost = $true
+        $fallbackOwner.ShowInTaskbar = $false
+        $fallbackOwner.Opacity = 0
+        $fallbackOwner.Show()
+        $dialogOwner = $fallbackOwner
+      }
+      if ($picker.ShowDialog($dialogOwner) -eq [System.Windows.Forms.DialogResult]::OK) {
+        [Console]::Write($picker.FileName)
+      }
+    } finally {
+      $picker.Dispose()
+      if ($fallbackOwner) { $fallbackOwner.Dispose() }
+      if ($ownerProcess) { $ownerProcess.Dispose() }
+    }
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  stack: |-
+    process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    async TestContext.<anonymous> (D:\Data\AIFile\codexWorkTree\VTSuite-monitor-remediation-20261104\tests\monitoring-native-picker.test.ts:37:2)
+    async Test.run (node:internal/test_runner/test:1054:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: an aborted Save dialog preserves its abort error instead of translating it to a picker failure
+ok 6 - an aborted Save dialog preserves its abort error instead of translating it to a picker failure
+  ---
+  duration_ms: 0.1991
+  type: 'test'
+  ...
+# Subtest: registered import keeps a Unicode file path and rejects files from another model scope
+ok 7 - registered import keeps a Unicode file path and rejects files from another model scope
+  ---
+  duration_ms: 10.3815
+  type: 'test'
+  ...
+# Subtest: save selection is limited to the selected registered directory and refuses overwrite
+ok 8 - save selection is limited to the selected registered directory and refuses overwrite
+  ---
+  duration_ms: 8.532
+  type: 'test'
+  ...
+# Subtest: save confirmation rejects a moved source root that reuses the same sourceId and relative path
+ok 9 - save confirmation rejects a moved source root that reuses the same sourceId and relative path
+  ---
+  duration_ms: 5.3923
+  type: 'test'
+  ...
+# Subtest: CatalogService.source_update keeps sourceId while changing the absolute root and invalidates a picked save path
+ok 10 - CatalogService.source_update keeps sourceId while changing the absolute root and invalidates a picked save path
+  ---
+  duration_ms: 43.4517
+  type: 'test'
+  ...
+1..10
+# tests 10
+# suites 0
+# pass 9
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 877.845

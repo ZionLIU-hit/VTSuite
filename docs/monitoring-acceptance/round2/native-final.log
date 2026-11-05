@@ -1,0 +1,44 @@
+Internal ctest changing into directory: D:/Data/AIFile/codexWorkTree/VTSuite-monitor-remediation-20261104/.local/native-release
+Test project D:/Data/AIFile/codexWorkTree/VTSuite-monitor-remediation-20261104/.local/native-release
+      Start  1: command_decoder
+ 1/19 Test  #1: command_decoder ..................   Passed    0.48 sec
+      Start  2: block_template_import
+ 2/19 Test  #2: block_template_import ............   Passed    0.26 sec
+      Start  3: memory_symbols
+ 3/19 Test  #3: memory_symbols ...................   Passed    0.36 sec
+      Start  4: core_cancellation
+ 4/19 Test  #4: core_cancellation ................   Passed    0.12 sec
+      Start  5: send_gate
+ 5/19 Test  #5: send_gate ........................   Passed    0.48 sec
+      Start  6: event_export
+ 6/19 Test  #6: event_export .....................   Passed    0.58 sec
+      Start  7: command_presentation
+ 7/19 Test  #7: command_presentation .............   Passed    0.22 sec
+      Start  8: ccsds_workflow
+ 8/19 Test  #8: ccsds_workflow ...................   Passed    0.11 sec
+      Start  9: sparc_elf
+ 9/19 Test  #9: sparc_elf ........................   Passed    0.19 sec
+      Start 10: symbol_identity
+10/19 Test #10: symbol_identity ..................   Passed    0.20 sec
+      Start 11: tm_core
+11/19 Test #11: tm_core ..........................   Passed   57.61 sec
+      Start 12: tm_rpc_scheduler
+12/19 Test #12: tm_rpc_scheduler .................   Passed    0.69 sec
+      Start 13: tm_import_live
+13/19 Test #13: tm_import_live ...................   Passed  124.90 sec
+      Start 14: tm_datagram_framing
+14/19 Test #14: tm_datagram_framing ..............   Passed    0.34 sec
+      Start 15: monitoring_service
+15/19 Test #15: monitoring_service ...............   Passed    0.54 sec
+      Start 16: monitoring_modes_counter
+16/19 Test #16: monitoring_modes_counter .........   Passed    0.64 sec
+      Start 17: monitoring_session_manager
+17/19 Test #17: monitoring_session_manager .......   Passed    0.62 sec
+      Start 18: monitoring_event_archive
+18/19 Test #18: monitoring_event_archive .........   Passed    4.27 sec
+      Start 19: monitoring_remediation
+19/19 Test #19: monitoring_remediation ...........   Passed    0.66 sec
+
+100% tests passed, 0 tests failed out of 19
+
+Total Test time (real) = 193.31 sec
