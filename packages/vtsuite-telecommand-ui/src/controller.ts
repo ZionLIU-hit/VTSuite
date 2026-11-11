@@ -694,14 +694,19 @@ export class TelecommandController {
     try { if (!navigator.clipboard?.writeText) throw new Error('当前页面不允许访问剪贴板。'); await navigator.clipboard.writeText(value); this.patch({ notice: '已复制到剪贴板。' }); }
     catch { this.patch({ error: '无法访问剪贴板，请手动选择并复制。' }); }
   }
-  editField(index: number, patch: Record<string, any>) {
+  editField(index: number, patch: Record<string, any>, remove: readonly string[] = []) {
     const state = this.getSnapshot(), before = index >= state.fieldCount ? state.added[index - state.fieldCount] : state.edits[index] ?? state.fields.find(field => field.index === index)?.field;
+    const field = { ...before, ...patch };
+    for (const key of remove) delete field[key];
+    if (remove.includes('definition_default') && field.metadata) {
+      field.metadata = { ...field.metadata };
+      delete field.metadata.definition_default;
+    }
     if (index >= state.fieldCount) {
-      const offset = index - state.fieldCount, added = [...state.added], addedFieldIds = [...state.addedFieldIds]; added[offset] = { ...added[offset], ...patch }; if (!addedFieldIds[offset]) addedFieldIds[offset] = crypto.randomUUID(); this.patch({ added, addedFieldIds, dirty: true, previewStale: !!state.preview });
-    } else this.patch({ edits: { ...state.edits, [index]: { ...(before ?? {}), ...patch } }, dirty: true, previewStale: !!state.preview });
-    if (before && ['name', 'input_type', 'input_mode', 'type', 'data_type'].some(key => key in patch)) this.patch({ values: this.visibleCommandValues(this.getSnapshot()) });
+      const offset = index - state.fieldCount, added = [...state.added], addedFieldIds = [...state.addedFieldIds]; added[offset] = field; if (!addedFieldIds[offset]) addedFieldIds[offset] = crypto.randomUUID(); this.patch({ added, addedFieldIds, dirty: true, previewStale: !!state.preview });
+    } else this.patch({ edits: { ...state.edits, [index]: field }, dirty: true, previewStale: !!state.preview });
+    if (before && ['name', 'input_type', 'input_mode', 'output_type', 'type', 'data_type'].some(key => key in patch)) this.patch({ values: this.visibleCommandValues(this.getSnapshot()) });
   }
-  clearFieldProperty(index: number, key: string) { const s = this.getSnapshot(), field = { ...(index >= s.fieldCount ? s.added[index - s.fieldCount] : s.edits[index] ?? s.fields.find(f => f.index === index)?.field) }; delete field[key]; if (key === 'definition_default' && field.metadata) { field.metadata = { ...field.metadata }; delete field.metadata.definition_default; } if (index >= s.fieldCount) { const added = [...s.added]; added[index - s.fieldCount] = field; this.patch({ added, dirty: true, previewStale: !!s.preview }); } else this.patch({ edits: { ...s.edits, [index]: field }, dirty: true, previewStale: !!s.preview }); }
   removeField(index: number) { const s = this.getSnapshot(); if (index >= s.fieldCount) { const offset = index - s.fieldCount; this.patch({ added: s.added.filter((_, i) => i !== offset), addedFieldIds: s.addedFieldIds.filter((_, i) => i !== offset), dirty: true, previewStale: !!s.preview }); } else this.patch({ removed: [...new Set([...s.removed, index])], dirty: true, previewStale: !!s.preview }); this.patch({ values: this.visibleCommandValues(this.getSnapshot()) }); }
   currentField(row: FieldRow) { const s = this.getSnapshot(); return row.index >= s.fieldCount ? s.added[row.index - s.fieldCount] : s.edits[row.index] ?? row.field; }
   private draftWithEditor(state: TcState) {
