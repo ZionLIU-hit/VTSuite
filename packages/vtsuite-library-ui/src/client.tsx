@@ -179,6 +179,9 @@ function mountUi(root: Context) {
   function DshSessionContext(props: { sessionId: string | undefined }) {
     const sessionId = props.sessionId;
     const sessionIdRef = useRef(sessionId); sessionIdRef.current = sessionId;
+    const panel = useRef<HTMLDetailsElement>(null);
+    const trigger = useRef<HTMLElement>(null);
+    const closePanel = () => { panel.current?.removeAttribute('open'); };
     const [context, setContext] = useState<{ linked: boolean; model?: { modelId: string; name: string; rootPath?: string | null }; sources?: { sourceId: string; name: string; category: string; path: string; exists: boolean }[]; errorCode?: string; message?: string }>();
     const [gitStatus, setGitStatus] = useState<UiResult>();
     const [models, setModels] = useState<UiModel[]>([]), [targetModelId, setTargetModelId] = useState(''), [busy, setBusy] = useState(false);
@@ -195,7 +198,18 @@ function mountUi(root: Context) {
       try { const result = await controller.call('project_git_diagnose', { sessionId: requestedSessionId }); if (sessionIdRef.current === requestedSessionId) setGitStatus(result); }
       catch (error) { if (sessionIdRef.current === requestedSessionId) setGitStatus({ status: 'OK', available: false, gitState: 'STATUS_READ_FAILED', target: { kind: 'session', sessionId: requestedSessionId, workingDirectory: null }, message: message(error) }); }
     };
-    useEffect(() => { setTargetModelId(''); setContext(undefined); setGitStatus(undefined); if (!sessionId) return; void refresh(); void refreshModels(); }, [sessionId]);
+    useEffect(() => { closePanel(); setTargetModelId(''); setContext(undefined); setGitStatus(undefined); if (!sessionId) return; void refresh(); void refreshModels(); }, [sessionId]);
+    useEffect(() => {
+      const outside = (event: PointerEvent) => {
+        if (panel.current?.open && event.target instanceof Node && !panel.current.contains(event.target)) closePanel();
+      };
+      document.addEventListener('pointerdown', outside, true);
+      window.addEventListener('blur', closePanel);
+      return () => {
+        document.removeEventListener('pointerdown', outside, true);
+        window.removeEventListener('blur', closePanel);
+      };
+    }, []);
     const rebind = async () => {
       if (!sessionId || !targetModelId || busy) return;
       setBusy(true);
@@ -207,7 +221,49 @@ function mountUi(root: Context) {
     const canRebind = context?.errorCode === 'MODEL_CONTEXT_REQUIRED' || context?.errorCode === 'SESSION_MODEL_REBIND_REQUIRED';
     const target = gitStatus?.target as { workingDirectory?: string | null } | undefined;
     const gitStateText = gitStatus?.gitState === 'BRANCH' ? `分支 ${String(gitStatus.branch ?? '未知')}${gitStatus.hasUncommittedChanges ? ` · ${String(gitStatus.changedCount ?? 0)} 项未提交修改` : ' · 工作区干净'}` : gitStatus?.gitState === 'NO_INITIAL_COMMIT' ? '仓库尚未首次提交' : gitStatus?.gitState === 'DETACHED_HEAD' ? '当前为分离 HEAD' : gitStatus?.gitState === 'NOT_A_REPOSITORY' ? '此会话工作目录不是 Git 仓库' : gitStatus?.gitState === 'SESSION_CWD_UNAVAILABLE' ? '无法读取此 DSH 会话的实际工作目录' : gitStatus?.gitState === 'STATUS_READ_FAILED' ? `Git 状态读取失败：${String(gitStatus.message ?? '')}` : '正在读取 Git 状态…';
-    return <details className="vt-session-model-context" onToggle={event => { if (event.currentTarget.open) { void refreshModels(); void refreshGit(); } }}><summary>{context?.linked && context.model ? `关联型号：${context.model.name} · 查看上下文` : '当前会话未关联型号 · 查看关联'}</summary><div className="vt-session-context-body">{context?.linked && context.model ? <><code>型号主目录：{context.model.rootPath || '尚未设置'}</code><small>{context.sources?.length ?? 0} 项登记资料来源</small>{context.sources?.map(source => <div key={source.sourceId} className={source.exists ? '' : 'is-missing'}><span>{source.name} · {source.category}</span><code>{source.path}</code></div>)}</> : <><p>{context?.message ?? '正在读取当前会话关联…'}</p>{canRebind && models.length > 0 && <div className="vt-session-rebind"><select aria-label="重新关联型号" value={targetModelId} onChange={event => setTargetModelId(event.target.value)}><option value="">选择要关联的型号</option>{models.map(model => <option key={model.id} value={model.id}>{model.name}{model.code ? ` · ${model.code}` : ''}</option>)}</select><button className="vt-primary" disabled={!targetModelId || busy} onClick={() => void rebind()}>{busy ? '正在绑定…' : '重新绑定'}</button></div>}{context?.errorCode === 'MODEL_CONTEXT_REQUIRED' && models.length === 0 && <small>请先在型号工作台创建型号，再回来关联。</small>}</>}<section className="vt-session-git-state" aria-label="DSH 会话工作目录 Git 状态"><strong>当前会话工作目录</strong><code>{target?.workingDirectory ?? '不可用'}</code><span>{gitStateText}</span>{typeof gitStatus?.repoRoot === 'string' && <small>Git 仓库：{gitStatus.repoRoot}</small>}</section></div></details>;
+    return <details ref={panel} className="vt-session-model-context"
+      onToggle={event => {
+        if (event.currentTarget.open) { void refreshModels(); void refreshGit(); }
+      }}
+      onBlur={event => {
+        if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) closePanel();
+      }}
+      onKeyDown={event => {
+        if (event.key !== 'Escape' || !event.currentTarget.open) return;
+        event.stopPropagation();
+        closePanel();
+        trigger.current?.focus();
+      }}>
+      <summary ref={trigger}>{context?.linked && context.model ? `关联型号：${context.model.name} · 查看上下文` : '当前会话未关联型号 · 查看关联'}</summary>
+      <div className="vt-session-context-body">
+        <section className="vt-session-context-section" aria-label="型号关联">
+          <strong>型号关联</strong>
+          {context?.linked && context.model ? <>
+            <span>{context.model.name} · {context.sources?.length ?? 0} 项登记资料</span>
+            <code>{context.model.rootPath || '尚未设置型号主目录'}</code>
+            {context.sources?.map(source => <div key={source.sourceId} className={'vt-session-source' + (source.exists ? '' : ' is-missing')}>
+              <span>{source.name} · {source.category}</span>
+              <code>{source.path}</code>
+            </div>)}
+          </> : <>
+            {context?.errorCode === 'SESSION_MODEL_REBIND_REQUIRED' && models.length > 0 && <p>{context.message}</p>}
+            {canRebind && models.length > 0 ? <div className="vt-session-rebind">
+              <select aria-label="选择要关联的型号" value={targetModelId} onChange={event => setTargetModelId(event.target.value)}>
+                <option value="">选择要关联的型号</option>
+                {models.map(model => <option key={model.id} value={model.id}>{model.name}{model.code ? ` · ${model.code}` : ''}</option>)}
+              </select>
+              <button disabled={!targetModelId || busy} onClick={() => void rebind()}>{busy ? '正在绑定…' : '关联型号'}</button>
+            </div> : <p>{canRebind ? '请先在型号工作台创建型号。' : context?.message ?? '正在读取当前会话关联…'}</p>}
+          </>}
+        </section>
+        <section className="vt-session-context-section vt-session-git-state" aria-label="DSH 会话工作目录 Git 状态">
+          <strong>当前会话工作目录</strong>
+          <code>{target?.workingDirectory ?? (gitStatus ? '不可用' : '读取中…')}</code>
+          <span>{gitStateText}</span>
+          {typeof gitStatus?.repoRoot === 'string' && <div className="vt-session-repo"><small>Git 仓库</small><code>{gitStatus.repoRoot}</code></div>}
+        </section>
+      </div>
+    </details>;
   }
 
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.agent' | 'vtsuite.model-resource-actions'> & PropsRenderFactories) {

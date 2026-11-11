@@ -10,12 +10,17 @@ test('VT policy persists independently, reports all missing values, labels infer
   const f = await setup();
   try {
     await f.service.policy.set('ask');
+    const unlinked = await f.service.policyForUi({ sessionId: 'unrelated-session' }, f.signal);
+    assert.equal(unlinked.available, true);
+    assert.equal(unlinked.mode, 'ask');
+    assert.equal(f.service.promptForScope({ id: 'unrelated-session' }), '');
     const args = { protocolResourceId: f.protocol, commandId: 'TC-DEMO', parameters: { Mode: 1 } };
     const missing = await f.run('command_preview', { ...args, permissionMode: 'danger-full-access' });
     assert.equal(missing.status, 'VT_INPUT_REQUIRED'); assert.equal(missing.detail.action, 'ask_user');
     assert.deepEqual(missing.detail.missingFields, ['parameters.Value']);
     assert.equal((await f.run('runtime_status', { mode: 'infer' })).vtPolicy.mode, 'ask');
     await f.service.policy.set('infer');
+    assert.equal((await f.service.policyForUi({}, f.signal)).mode, 'infer');
     const again = await f.run('command_preview', args); assert.equal(again.detail.action, 'infer_and_label');
     assert.equal((await f.run('command_generate', { ...args, parameters: { Mode: 1, Value: 7 } })).status, 'VT_INFERENCES_REQUIRED');
     const generated = await f.run('command_generate', { ...args, parameters: { Mode: 1, Value: 7 }, inferences: [{ field: 'parameters.Value', value: 7, basis: '本次隔离测试采用 7' }] });
