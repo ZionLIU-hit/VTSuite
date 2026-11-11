@@ -98,7 +98,10 @@ export class TelecommandService {
     if (!this.release) { this.startup = undefined; this.startupError = undefined; await this.initialize(); }
     return this.status();
   }
-  async request(method: string, args: Record<string, unknown>, scope: NativeModelScope, signal: AbortSignal): Promise<Record<string, unknown>> {
+  createPickedProtocol(destination: { sourceId: string; relativePath: string }, registration: { absolutePath: string; category: string }, scope: NativeModelScope, signal: AbortSignal) {
+    return this.request('tc.protocol.create', { ...destination, commands: [], categories: [] }, scope, signal, registration);
+  }
+  async request(method: string, args: Record<string, unknown>, scope: NativeModelScope, signal: AbortSignal, pickedFile?: { absolutePath: string; category: string }): Promise<Record<string, unknown>> {
     signal.throwIfAborted();
     if (!api.has(method)) throw new RuntimeFailure('METHOD_NOT_FOUND', '未开放此遥控 API。');
     await this.startup;
@@ -190,10 +193,16 @@ export class TelecommandService {
       result = { ...result, entries, nextOffset: null };
     }
     if (writesProtocol && method !== 'tc.protocol.export' && result.status === 'OK' && typeof result.resourceId === 'string') {
-      const produced = await new ResourceResolver(this.library.catalog).resolve(result.resourceId, signal);
-      if (/\.(json|xml)$/i.test(produced.absolutePath)) {
-        const registered = await this.library.catalog.register({ modelId: scope.modelId, path: produced.absolutePath, displayName: path.basename(produced.absolutePath), category: '协议与配置', resourceKind: 'tc_protocol', tags: ['遥控协议'] }, signal);
-        result.resourceId = resourceId(registered.id, ''); result.sourceId = registered.id;
+      const absolutePath = pickedFile?.absolutePath ?? (await new ResourceResolver(this.library.catalog).resolve(result.resourceId, signal)).absolutePath;
+      if (/\.(json|xml)$/i.test(absolutePath)) {
+        try {
+          const registered = await this.library.catalog.register({ modelId: scope.modelId, path: absolutePath, displayName: path.basename(absolutePath), category: pickedFile?.category ?? '协议与配置', resourceKind: 'tc_protocol', tags: ['遥控协议'] }, signal);
+          result.resourceId = resourceId(registered.id, ''); result.sourceId = registered.id;
+          if (pickedFile) result.path = registered.absolutePath;
+        } catch (error) {
+          if (!pickedFile) throw error;
+          throw new RuntimeFailure('CATALOG_REGISTRATION_PENDING', `协议已保存到 ${absolutePath}，登记失败。请在型号库添加此文件。`, { cause: error instanceof Error ? error.message : String(error) });
+        }
       }
     }
     const artifacts = result.artifacts as Record<string, unknown>[] | undefined;

@@ -61,9 +61,6 @@ function mount(root: Context) {
       <EventLog modelId={state.modelId} modelCode={model?.code} onReviewRequest={requestId => void controller.reviewRequest(requestId)} collapsed={state.eventsCollapsed} height={state.eventHeight} onCollapsedChange={eventsCollapsed => controller.patch({ eventsCollapsed })} onHeightChange={eventHeight => controller.patch({ eventHeight })}/>
     </main><NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tc-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/><Modals controller={controller} library={library} pickDirectory={pickDirectory}/></div>;
   }
-  ctx.slots.inject('vtsuite.model-resource-actions', () => ctx.slots.register({ name: 'vtsuite.model-resource-actions', id: PANEL }, () =>
-    <button onClick={() => { controller.requestNewLibrary(); ctx.layout.selectPanel(PANEL); }}>新建遥控协议库…</button>
-  ));
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -90, label: '遥控' }, () => <TcMark/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, (props: PropsRuntime<'vtsuite.explorer'> & { active: boolean }) => <Explorer controller={controller} library={library} active={props.active}/>));
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tc-agent': { kind: 'single', scope: 'session' } } }, Workspace));

@@ -537,23 +537,6 @@ export class TelecommandController {
       this.patch({ fields: rows, originalFields: { ...current.originalFields, ...Object.fromEntries(rows.map((row: FieldRow) => [row.index, row.field])) }, fieldMatchedCount: result.matchedFieldCount, nextFieldOffset: result.nextFieldOffset ?? undefined, values: { ...result.initialValues, ...current.values } }, id);
     } catch (error) { this.patch({ error: String(error) }, id); }
   }
-  async createEmptyProtocol(sourceId: string, relativePath: string) {
-    if (this.getSnapshot().dirty) return this.patch({ modal: { kind: 'unsaved', next: { type: 'create-empty', sourceId, relativePath } } });
-    let resourceId = '';
-    await this.work('新建协议库', async id => {
-      const result = await this.api('tc.protocol.create', { sourceId, relativePath, commands: [], categories: [] }, id);
-      resourceId = result.resourceId;
-    });
-    if (!resourceId) return;
-    await this.library.refresh();
-    this.patch({ dirty: false, mode: 'protocol', page: 'generate' });
-    await this.openProtocol(resourceId, true, 'protocol');
-  }
-  requestNewLibrary() {
-    if (this.getSnapshot().dirty) return this.patch({ modal: { kind: 'unsaved', next: { type: 'new-library-form' } } });
-    this.showNewLibraryForm();
-  }
-  showNewLibraryForm() { this.patch({ mode: 'protocol', modal: { kind: 'new-protocol', name: '新协议库.json' } }); }
   async createCommand(definition: CommandDefinition) {
     const state = this.getSnapshot(), draft = state.protocolDraft;
     if (!draft) return this.patch({ error: '请先打开一个协议库。' });
@@ -805,7 +788,7 @@ export class TelecommandController {
   }
   async afterUnsaved(next: Record<string, any>) {
     let state = this.getSnapshot();
-    const changesFile = next.type === 'open' || next.type === 'close' || next.type === 'create-empty' || next.type === 'new-library-form';
+    const changesFile = next.type === 'open' || next.type === 'close';
     if (changesFile && state.protocolDraft) { await this.discardDefinitionChanges(true); state = this.getSnapshot(); }
     const protocolDraft = changesFile && state.protocolDraft ? discardProtocolDraft(state.protocolDraft) : state.protocolDraft;
     this.patch({ modal: null, ...(protocolDraft ? { protocolDraft, protocol: { ...state.protocol!, status: state.protocol?.status ?? 'OK', version: protocolDraft.baseVersion, categories: protocolDraft.categories, commandCount: protocolDraft.commands.length } } : {}), dirty: protocolDraft?.dirty ?? false, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {} });
@@ -818,8 +801,6 @@ export class TelecommandController {
     else if (next.type === 'rename-category') this.stageCategoryRename(next.from, next.to);
     else if (next.type === 'remove-category') this.stageCategoryRemove(next.category);
     else if (next.type === 'move-commands') this.stageMoveCommands(next.commandIds, next.category);
-    else if (next.type === 'create-empty') await this.createEmptyProtocol(next.sourceId, next.relativePath);
-    else if (next.type === 'new-library-form') this.showNewLibraryForm();
     else if (next.type === 'create-category') this.stageNewCategory(next.category);
     else if (next.type === 'import-protocol') await this.importProtocol(next.resourceId, next.replaceLastImport);
     else if (next.type === 'undo-import') this.requestUndoProtocolImport();

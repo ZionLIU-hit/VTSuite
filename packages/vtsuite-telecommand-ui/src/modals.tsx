@@ -13,7 +13,7 @@ export function Modals(props: Props) {
   if (modal.kind === 'save-bin') return <SaveBinModal {...props}/>;
   if (modal.kind === 'field') return <FieldSettings {...props}/>;
   if (modal.kind === 'bin-settings') return <BinSettings {...props}/>;
-  if (modal.kind === 'new-protocol' || modal.kind === 'command-new' || modal.kind === 'command-clone') return <NewDefinition {...props}/>;
+  if (modal.kind === 'command-new' || modal.kind === 'command-clone') return <NewDefinition {...props}/>;
   return <SimpleModal {...props}/>;
 }
 function BinSettings({ controller }: Props) {
@@ -24,22 +24,13 @@ function BinSettings({ controller }: Props) {
     <label>内容语义<select aria-label="BIN 内容语义" value={state.binSettings.payloadSemantics ?? 'unknown'} onChange={e => controller.patch({ binSettings: { ...state.binSettings, payloadSemantics: e.target.value }, binSettingsDirty: true })}><option value="command_payload">指令内容（按接口封装）</option><option value="full_datagram">完整通信报文（不再封装）</option><option value="unknown">未确认</option></select></label>
   </Frame>;
 }
-function NewDefinition({ controller, library }: Props) {
-  const state = useTc(controller), modal = state.modal!, newFile = modal.kind === 'new-protocol', clone = modal.kind === 'command-clone';
-  const directories = library.getSnapshot().sources.filter(s => s.modelId === state.modelId && s.type === 'directory' && (!s.resourceKind || s.resourceKind === 'unspecified' || s.resourceKind === 'tc_protocol'));
-  const sourceId = modal.sourceId ?? directories.find(s => s.category === '协议与配置')?.id ?? directories[0]?.id ?? '';
+function NewDefinition({ controller }: Props) {
+  const state = useTc(controller), modal = state.modal!, clone = modal.kind === 'command-clone';
   useEffect(() => {
-    if (newFile || clone || modal.template) return;
+    if (clone || modal.template) return;
     void controller.api('tc.protocol.template', { generatorType: modal.generatorType ?? 'normal' }).then(result => controller.modal({ template: result.definition })).catch(error => controller.patch({ error: String(error) }));
   }, [modal.kind, modal.generatorType]);
   const submit = async () => {
-    if (newFile) {
-      const name = String(modal.name ?? '').trim();
-      if (!sourceId || !name || /[\\/]/.test(name) || name.includes('..')) return controller.patch({ error: '请使用当前型号允许目录中的单个 JSON 文件名。' });
-      await controller.createEmptyProtocol(sourceId, /\.json$/i.test(name) ? name : name + '.json');
-      controller.patch({ modal: null });
-      return;
-    }
     if (clone) {
       await controller.cloneCommand(modal.sourceCommandId, modal.commandId, modal.name);
       controller.patch({ modal: null });
@@ -49,8 +40,8 @@ function NewDefinition({ controller, library }: Props) {
     await controller.createCommand(definition);
     controller.patch({ modal: null });
   };
-  return <Frame title={newFile ? '新建协议库' : clone ? '复制指令' : '新建指令'} controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-primary" disabled={!!state.busy || (newFile ? !sourceId || !modal.name : !modal.commandId || !modal.name || !clone && !modal.template)} onClick={() => void submit()}>{newFile ? '创建空协议库' : clone ? '加入当前协议库' : '加入当前协议库'}</button></>}>
-    {newFile ? <><label>目标登记目录<select aria-label="协议库目标目录" value={sourceId} onChange={e => controller.modal({ sourceId: e.target.value })}>{!directories.length && <option value="">请先在型号库登记目录</option>}{directories.map(s => <option key={s.id} value={s.id}>{s.displayName || s.absolutePath}</option>)}</select></label><label>协议库文件名<input aria-label="协议库文件名" value={modal.name} onChange={e => controller.modal({ name: e.target.value })}/></label><p className="vtc-help">将创建一个可保存空指令集合的 JSON 协议库。创建后从协议资源树添加指令。</p></> : <><label>指令 ID<input aria-label="新指令 ID" value={modal.commandId} onChange={e => controller.modal({ commandId: e.target.value })}/></label><label>指令名称<input aria-label="新指令名称" value={modal.name ?? ''} onChange={e => controller.modal({ name: e.target.value })}/></label>{!clone && <><label>生成方式<select value={modal.generatorType ?? 'normal'} onChange={e => controller.modal({ generatorType: e.target.value, template: undefined })}><option value="normal">普通指令</option><option value="memory_write">内存修改指令</option><option value="memory_dump">内存下卸指令</option></select></label><label>分类<input list="vtc-category-options" value={modal.category ?? '未分类'} onChange={e => controller.modal({ category: e.target.value })}/><datalist id="vtc-category-options">{state.protocolDraft?.categories.map(category => <option key={category}>{category}</option>)}</datalist></label><p className="vtc-help">指令会加入当前 JSON 协议库草稿；保存协议库后写入文件。</p></>}</>}
+  return <Frame title={clone ? '复制指令' : '新建指令'} controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-primary" disabled={!!state.busy || !modal.commandId || !modal.name || (!clone && !modal.template)} onClick={() => void submit()}>加入当前协议库</button></>}>
+    <><label>指令 ID<input aria-label="新指令 ID" value={modal.commandId} onChange={e => controller.modal({ commandId: e.target.value })}/></label><label>指令名称<input aria-label="新指令名称" value={modal.name ?? ''} onChange={e => controller.modal({ name: e.target.value })}/></label>{!clone && <><label>生成方式<select value={modal.generatorType ?? 'normal'} onChange={e => controller.modal({ generatorType: e.target.value, template: undefined })}><option value="normal">普通指令</option><option value="memory_write">内存修改指令</option><option value="memory_dump">内存下卸指令</option></select></label><label>分类<input list="vtc-category-options" value={modal.category ?? '未分类'} onChange={e => controller.modal({ category: e.target.value })}/><datalist id="vtc-category-options">{state.protocolDraft?.categories.map(category => <option key={category}>{category}</option>)}</datalist></label><p className="vtc-help">指令会加入当前 JSON 协议库草稿；保存协议库后写入文件。</p></>}</>
   </Frame>;
 }function FieldSettings({ controller }: Props) {
   const state = useTc(controller), modal = state.modal!, field = modal.field as Record<string, any>;

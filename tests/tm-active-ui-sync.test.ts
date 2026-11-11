@@ -7,7 +7,7 @@ import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
 import { RuntimeManager } from '../packages/vtsuite-runtime-host/src/manager.js';
 import { TelemetryService } from '../packages/vtsuite-telemetry/src/service.js';
 import { TelemetryController } from '../packages/vtsuite-telemetry-ui/src/controller.js';
-import { newTelemetryProtocol } from '../packages/vtsuite-telemetry-ui/src/protocol-defaults.js';
+import { newTelemetryProtocol } from '../packages/vtsuite-telemetry/src/protocol-defaults.js';
 import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
 
 test('UI adopts Agent activation through snapshots, preserves live samples and protects local drafts', async () => {

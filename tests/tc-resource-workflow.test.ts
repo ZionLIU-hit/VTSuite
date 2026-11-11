@@ -218,7 +218,7 @@ test('batch move and delete actions stay inside the whole-library draft until ex
   }
 });
 
-test('requesting a new library with a dirty draft asks first; cancelling preserves the current document and makes no file request', () => {
+test('loading a registered library with a dirty draft asks first; cancelling preserves the current document', async () => {
   const oldWindow = (globalThis as any).window;
   (globalThis as any).window = { innerWidth: 1280 };
   const library = { subscribe: () => () => {}, getSnapshot: () => ({ selectedId: 'model-a' }) };
@@ -228,14 +228,14 @@ test('requesting a new library with a dirty draft asks first; cancelling preserv
     const draft = createProtocolDraft({ resourceId: 'existing-library', version: 'v1', commands: [{ command_id: 'UNSAVED', name: 'Unsaved', parameters: [] }], categories: ['Working'] });
     const changed = addCommand(draft, { command_id: 'NEW', name: 'Draft command', parameters: [] });
     controller.patch({ protocol: { status: 'OK', resourceId: 'existing-library' }, protocolDraft: changed, dirty: true, commandId: 'NEW', definition: changed.commands[1] });
-    controller.requestNewLibrary();
+    await controller.openProtocol('other-library');
     assert.equal(controller.getSnapshot().modal?.kind, 'unsaved');
     assert.deepEqual(controller.getSnapshot().protocolDraft?.commands.map(command => command.command_id), ['UNSAVED', 'NEW']);
     controller.patch({ modal: null });
     assert.equal(controller.getSnapshot().protocol?.resourceId, 'existing-library');
     assert.equal(controller.getSnapshot().dirty, true);
     assert.equal(controller.getSnapshot().protocolDraft?.commands.some(command => command.command_id === 'NEW'), true);
-    assert.equal(calls.some(call => call.operation === 'api' && call.args.method === 'tc.protocol.create'), false);
+    assert.equal(calls.some(call => call.operation === 'api' && call.args.method === 'tc.protocol.open'), false);
   } finally {
     controller.dispose();
     if (oldWindow === undefined) delete (globalThis as any).window;

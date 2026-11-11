@@ -91,6 +91,7 @@ export class LibraryController {
     this.patch({ busy: true, error: '', notice: '' });
     try {
       const result = await this.call(operation, args);
+      if (result.cancelled === true) return;
       if (this.refreshTask) await this.refreshTask;
       await this.refresh();
       if (['model_create', 'project_initialize'].includes(operation) && result.modelId) this.select(result.modelId);
@@ -444,6 +445,15 @@ function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNulla
     try { const value = file ? await (pickDesktopFile() ?? controller.call('pick_file', {}).then(result => result.path)) : await pickDirectory(); if (value) setPath(value); }
     catch (reason) { setError(message(reason)); }
   };
+  const createFile = () => {
+    if (dialog.kind !== 'source' || dialog.source || type !== 'file') return;
+    setError('');
+    void controller.perform('create_protocol_file', {
+      modelId: dialog.modelId,
+      resourceKind,
+      category: category === '工程资料' && !dialog.category ? '协议与配置' : category,
+    }, '协议文件已创建并登记。', true);
+  };
   async function submit(event: React.FormEvent) {
     event.preventDefault(); setError('');
     if (dialog.kind === 'copy-model') {
@@ -467,7 +477,7 @@ function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNulla
   return <div className="vt-modal-backdrop" onKeyDown={event => { if (event.key === 'Escape') close(); }}><section className={removing ? 'vt-dialog vt-remove-dialog' : 'vt-dialog'} role="dialog" aria-modal="true" aria-labelledby="vt-dialog-title" aria-describedby={removing ? 'vt-remove-description' : undefined}><header><h2 id="vt-dialog-title">{title}</h2><button aria-label="关闭编辑窗口" onClick={close} disabled={state.busy}>×</button></header><form onSubmit={event => void submit(event)}>
     {(dialog.kind === 'model' || dialog.kind === 'copy-model') && <><label>{dialog.kind === 'copy-model' ? '副本型号名称' : '型号名称'} *<input autoFocus required aria-label="型号名称" value={name} onChange={event => setName(event.target.value)} maxLength={256}/></label><label>型号编码<input aria-label="型号编码" value={code} onChange={event => setCode(event.target.value)} maxLength={128}/></label><label>型号说明<textarea aria-label="型号说明" value={description} onChange={event => setDescription(event.target.value)} maxLength={2048}/></label>{dialog.kind === 'model' && dialog.model?.rootPath && <p className="vt-form-help">主文件夹：{dialog.model.rootPath}</p>}</>}
     {(dialog.kind === 'root' || dialog.kind === 'copy-model' || dialog.kind === 'model' && !dialog.model) && <><label>主文件夹 *<div className="vt-path-input"><input required aria-label="主文件夹" value={rootPath} onChange={event => setRootPath(event.target.value)} placeholder="例如 D:\Projects\TW2"/><button type="button" onClick={() => void pickDirectory().then(value => { if (value) setRootPath(value); }).catch(reason => setError(message(reason)))}>选择目录…</button></div></label><p className="vt-form-help">{dialog.kind === 'copy-model' ? '副本使用新的主目录和 DSH 工作区，不复制文件或历史会话。外部资料引用会创建新的登记 ID；主目录内资料需手动重新登记。' : '可选择已有目录，或填写要创建的新目录。保留已有资料，并关联型号工作区。'}</p>{dialog.kind !== 'copy-model' && <><label className="vt-checkbox"><input type="checkbox" checked={initializeGit} onChange={event => setInitializeGit(event.target.checked)}/>初始化本地 Git 仓库</label><p className="vt-form-help">仅初始化本地仓库，不提交或推送。主目录外登记的资料不自动纳入此仓库。</p></>}</>}
-    {dialog.kind === 'source' && <><label>资料类型<select aria-label="资料类型" value={type} onChange={event => setType(event.target.value as 'file' | 'directory')}><option value="file">文件</option><option value="directory">目录</option></select></label><label>Windows 本地路径<div className="vt-path-input"><input autoFocus aria-label="Windows 本地路径" value={path} onChange={event => setPath(event.target.value)} placeholder={type === 'directory' ? String.raw`例如 D:\资料\技术文档` : String.raw`例如 D:\资料\设计说明.docx`}/><button type="button" onClick={() => void choose(type === 'file')}>{type === 'file' ? '选择文件…' : '选择目录…'}</button></div></label><label>显示名称<input aria-label="资料显示名称" value={displayName} onChange={event => setDisplayName(event.target.value)}/></label><label>资料用途<select aria-label="资料用途" value={resourceKind} onChange={event => setResourceKind(event.target.value as ResourceKind)}>{RESOURCE_KINDS.map(kind => <option key={kind} value={kind}>{RESOURCE_KIND_LABELS[kind]}{type === 'directory' && (kind === 'tc_protocol' || kind === 'tm_protocol') ? '目录' : ''}</option>)}</select></label><label>资料分类<select aria-label="资料分类" value={category} onChange={event => setCategory(event.target.value)}>{!categoryOptions.includes(category) && <option>{category}</option>}{categoryOptions.map(c => <option key={c}>{c}</option>)}</select></label><label>标签<input aria-label="资料标签" value={tags} onChange={event => setTags(event.target.value)} placeholder="使用逗号分隔"/></label></>}
+    {dialog.kind === 'source' && <><label>资料类型<select aria-label="资料类型" value={type} onChange={event => setType(event.target.value as 'file' | 'directory')}><option value="file">文件</option><option value="directory">目录</option></select></label><label>Windows 本地路径<div className="vt-path-input"><input autoFocus aria-label="Windows 本地路径" value={path} onChange={event => setPath(event.target.value)} placeholder={type === 'directory' ? String.raw`例如 D:\资料\技术文档` : String.raw`例如 D:\资料\设计说明.docx`}/><button type="button" onClick={() => void choose(type === 'file')}>{type === 'file' ? '选择文件…' : '选择目录…'}</button>{!dialog.source && type === 'file' && <button type="button" onClick={createFile} disabled={state.busy}>新建文件…</button>}</div></label><label>显示名称<input aria-label="资料显示名称" value={displayName} onChange={event => setDisplayName(event.target.value)}/></label><label>资料用途<select aria-label="资料用途" value={resourceKind} onChange={event => setResourceKind(event.target.value as ResourceKind)}>{RESOURCE_KINDS.map(kind => <option key={kind} value={kind}>{RESOURCE_KIND_LABELS[kind]}{type === 'directory' && (kind === 'tc_protocol' || kind === 'tm_protocol') ? '目录' : ''}</option>)}</select></label><label>资料分类<select aria-label="资料分类" value={category} onChange={event => setCategory(event.target.value)}>{!categoryOptions.includes(category) && <option>{category}</option>}{categoryOptions.map(c => <option key={c}>{c}</option>)}</select></label><label>标签<input aria-label="资料标签" value={tags} onChange={event => setTags(event.target.value)} placeholder="使用逗号分隔"/></label></>}
     {removing && <>
       <div className="vt-remove-target">
         <strong>{dialog.kind === 'remove-model' ? dialog.model.name : sourceName}</strong>

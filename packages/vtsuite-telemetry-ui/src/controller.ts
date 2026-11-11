@@ -46,7 +46,7 @@ export interface TmState {
   selectionRequest?: {max:number;ids:string[];protocolVersion?:string;protocolId?:string;completed(definitions:Definition[]):void;cancelled():void};
   dirty: boolean; editorIssues: EditorIssue[]; externalChange: boolean; busy: string; error: string; notice: string; status?: TmResult; pages: Page[]; plotReferences: Reference[]; plotSamples: PlotSample[]; plotType: 'time' | 'step' | 'xy' | 'xyz'; plotTemplates: any[]; tableDisplay: Definition; agentExpanded: boolean; modal: { kind: string; [key: string]: any } | null;
 }
-type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'metadata' | 'originalMetadata' | 'dirty' | 'editorIssues'> & { creating?: boolean; importDraft?: TmResult; sourceName?: string };
+type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'metadata' | 'originalMetadata' | 'dirty' | 'editorIssues'> & { importDraft?: TmResult; sourceName?: string };
 const initial = (modelId: string): TmState => ({ modelId, resources: [], libraryCategories: [], saveLocations: {}, definitions: [], originals: [], page: 'live', packet: '', query: '', selected: [], values: {}, paused: false, twoColumns: true, autoUpdateFollowing: false, dirty: false, editorIssues: [], externalChange: false, busy: '', error: '', notice: '', pages: [], plotReferences: [], plotSamples: [], plotType: 'time', plotTemplates: [], tableDisplay: {}, agentExpanded: false, modal: null });
 export class TelemetryController {
   addToMonitoring?: (definitions: Definition[]) => void;
@@ -212,16 +212,15 @@ export class TelemetryController {
     const editor = this.getSnapshot().editor;
     if (editor) this.patch({ editor: { ...editor, ...value } });
   }
-  async openEditor(metadata?: Definition) {
+  async openEditor() {
     const state = this.getSnapshot();
-    if (state.editor) return;
-    if (metadata === undefined && state.protocol && state.status?.pendingApply) {
+    if (state.editor || !state.protocol) return;
+    if (state.status?.pendingApply) {
       await this.editSource('');
       return;
     }
-    const creating = metadata !== undefined, definitions = creating ? [] : state.definitions;
-    const header = metadata ?? state.metadata;
-    this.patch({ editor: { creating, protocol: creating ? undefined : state.protocol, definitions, originals: definitions, metadata: header, originalMetadata: header, dirty: false, editorIssues: [] } });
+    const { protocol, definitions, metadata } = state;
+    this.patch({ editor: { protocol, definitions, originals: definitions, metadata, originalMetadata: metadata, dirty: false, editorIssues: [] } });
   }
   closeEditor() {
     if (this.getSnapshot().editor?.dirty) this.patch({ modal: { kind: 'close-editor' } });
@@ -318,14 +317,7 @@ export class TelemetryController {
       this.patch({ notice: result.pendingApply ? '协议已保存，待重新加载后生效。' : '已保存规范化协议。可在协议集中选择加载。' }, state.modelId);
       return;
     }
-    if (!state.protocol) {
-      if (!state.editor?.creating || !saveTo) return;
-      await this.request('tm.protocol.create', { protocol: { ...state.metadata, telemetry: state.definitions.map(storedDefinition) }, saveTo, overwrite, activate: false });
-      this.patch({ editor: undefined, modal: null });
-      await this.refresh();
-      this.patch({ notice: '协议已保存到协议集。' }, state.modelId);
-      return;
-    }
+    if (!state.protocol) return;
     if (state.definitions.some(d => JSON.stringify(d).includes('__deleted__')) || JSON.stringify(state.metadata ?? {}).includes('__deleted__')) throw new Error('协议含有已删除遥测的公式或条件引用，请修复后再保存。');
     if (state.metadata?.documentType === 'vtm.protocol-set' && !state.protocol.protocolSourceId) throw new Error('请在协议集来源管理中选择“编辑来源”，再修改来源内的遥测。');
     const changes = this.changes(state);

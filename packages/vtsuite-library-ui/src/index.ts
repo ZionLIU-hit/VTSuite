@@ -17,6 +17,9 @@ import { constants } from 'node:fs';
 import { decodeResourceId, resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 import { buildProtocolImportChanges, chunkProtocolImportChanges, protocolImportConflicts, type ProtocolDefinition } from './protocol-import.js';
 import type { TelecommandService } from '../../vtsuite-telecommand/src/service.js';
+import type { TelemetryService } from '../../vtsuite-telemetry/src/service.js';
+import { createProtocolFile } from './create-protocol-file.js';
+import { runtimeErrorResult } from '../../vtsuite-runtime-host/src/access.js';
 import type { EventsService } from '../../vtsuite-events/src/index.js';
 import { ModelCommunicationSettingsService, type CommunicationTarget } from '../../vtsuite-library/src/catalog/communication-settings.js';
 export { libraryRemote } from './remote.js';
@@ -62,7 +65,7 @@ export class LibraryUiHost extends TypertRemoteService {
       await copyFile(file,target,constants.COPYFILE_EXCL);
       try {
         const registered = await catalog.register({modelId:source.modelId,path:target,displayName:filename,category:folder.category,resourceKind:'tm_protocol'},signal);
-        return {status:'OK',sourceId:registered.id};
+        return {status:'OK',sourceId:registered.id,resourceId:resourceId(registered.id, '')};
       } catch {
         return {status:'CATALOG_REGISTRATION_PENDING',message:`副本已保存到 ${target}，请在型号库重新登记该文件。`};
       }
@@ -204,6 +207,12 @@ export class LibraryUiHost extends TypertRemoteService {
           copied.push(source.absolutePath);
         }
         return { ...result, copiedSourceCount: copied.length, skippedModelRootSources: skipped, originalFilesUnchanged: true, sessionsCopied: false };
+      }
+      if (operation === 'create_protocol_file') {
+        let tm: TelemetryService | undefined;
+        try { tm = this.ctx.get('vtsuiteTelemetry') as TelemetryService | undefined; } catch { /* TM can be disabled independently. */ }
+        try { return await createProtocolFile(this.ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>, { tc, tm }, args, signal); }
+        catch (error) { return runtimeErrorResult(error, signal); }
       }
       if (operation === 'pick_file') {
         if (process.platform !== 'win32') return { status: 'UNSUPPORTED_PLATFORM', message: '文件选择需要 Windows Desktop；也可手动填写 Host 绝对路径。' };

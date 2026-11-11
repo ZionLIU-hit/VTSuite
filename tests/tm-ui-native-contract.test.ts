@@ -7,7 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
 import { RuntimeManager } from '../packages/vtsuite-runtime-host/src/manager.js';
 import { TelemetryService } from '../packages/vtsuite-telemetry/src/service.js';
-import { newTelemetryProtocol } from '../packages/vtsuite-telemetry-ui/src/protocol-defaults.js';
+import { newTelemetryProtocol } from '../packages/vtsuite-telemetry/src/protocol-defaults.js';
+import { createProtocolFile } from '../packages/vtsuite-library-ui/src/create-protocol-file.js';
 import { TelemetryController } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
 
@@ -27,16 +28,19 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
   });
   try {
     assert.equal(controller.getSnapshot().twoColumns, true);
-    await controller.openEditor(newTelemetryProtocol({ protocolId: 'UI01', protocolName: 'UI新协议' }));
+    const created = await createProtocolFile(library, { tm: service }, { modelId: model.id, resourceKind: 'tm_protocol' }, signal,
+      async () => ({ path: path.join(root, 'ui-created.json'), kind: 'tm_protocol' }));
+    assert.equal(created.status, 'OK');
+    assert.ok(created.resourceId);
+    await controller.editRegisteredProtocol(created.resourceId);
     assert.equal(controller.getSnapshot().protocol, undefined);
     controller.operate({ kind: 'insert', index: 0, definition: { id: 'TM001', name: '电压', dataType: 'UInt8', streamPosition: 0, streamBit: 7, declaredLength: 1, bitWidth: 8 } });
     controller.operate({ kind: 'insert', index: 1, definition: { id: 'TM002', name: '状态', dataType: 'UInt8', streamPosition: 1, streamBit: 7, declaredLength: 1, bitWidth: 8, enumMapping: { '5': '正常' } } });
     assert.equal(controller.getSnapshot().definitions.length, 0);
-    await controller.save({ sourceId: source.id, relativePath: 'ui-created.json' });
+    await controller.save();
     assert.equal(controller.getSnapshot().error, '');
     assert.equal(controller.getSnapshot().editor, undefined);
     assert.equal((await call('tm.source.status')).activeResourceId, '');
-    const created = (await call('tm.protocol.list')).items.find((item: any) => item.name === 'ui-created.json');
     const disk = JSON.parse(await readFile(path.join(root, 'ui-created.json'), 'utf8')); assert.equal(disk.telemetry.length, 2); assert.ok(disk.telemetry.every((d: any) => !('identity' in d) && !('index' in d)), 'UI辅助字段不进入正式协议');
     await controller.openNow(created.resourceId); assert.equal(controller.getSnapshot().definitions.length, 2);
     const decoded = await call('tm.decode', { resourceId: created.resourceId, hex: '2A05' }); assert.equal(decoded.status, 'OK', JSON.stringify(decoded)); assert.equal(decoded.items[0].rawValue, '42'); assert.equal(decoded.items[1].displayValue, '正常');
