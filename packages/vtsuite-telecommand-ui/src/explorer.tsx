@@ -103,10 +103,38 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     const children = categoryPaths.filter(path => path.includes('/') && path.slice(0, path.lastIndexOf('/')) === category);
     const direct = state.commands.filter(command => (command.category ?? '未分类') === category);
     const collapsed = state.collapsedCategories.includes(category);
+    const categoryName = category.split('/').at(-1);
     const depth = category.split('/').length - 1;
-    return <section className="vtc-category-node" key={category} role="treeitem" aria-expanded={!collapsed} onContextMenu={event => openMenu(event, 'protocol-category', { category })}>
-      <button className="vtc-category" data-category={category} style={{ paddingInlineStart: 5 + depth * 13 }} aria-expanded={!collapsed} onClick={() => controller.patch({ collapsedCategories: collapsed ? state.collapsedCategories.filter(value => value !== category) : [...state.collapsedCategories, category] })}><span>{collapsed ? '▸' : '▾'}</span>{category.split('/').at(-1)}<small>{direct.length}</small></button>
-      {!collapsed && <div role="group">{direct.map(command => { const multiSelected = state.selectedCommandIds.includes(command.command_id); return <button className={'vtc-command-row ' + (command.command_id === state.commandId || multiSelected ? 'is-selected' : '')} data-command-id={command.command_id} aria-selected={multiSelected} key={command.command_id} title={command.description || command.name} onClick={event => selectCommandRow(event, command.command_id)} onDoubleClick={() => { controller.patch({ selectedCommandIds: [command.command_id] }); void controller.selectCommand(command.command_id, true, 'generate'); }} onContextMenu={event => { if (state.selectedCommandIds.length > 1 && multiSelected) openMenu(event, 'protocol-commands', { commandId: command.command_id, commandIds: state.selectedCommandIds, category, name: command.name }); else { controller.patch({ selectedCommandIds: [command.command_id] }); openMenu(event, 'protocol-command', { commandId: command.command_id, category, name: command.name }); } }}><span className="vtc-command-name">{command.name}</span><span className="vtc-command-id">{command.command_id}</span></button>; })}{children.map(renderCategory)}</div>}
+    return <section className="vtc-category-node" key={category} role="treeitem" aria-expanded={!collapsed}
+      style={{ '--tc-category-depth': depth } as React.CSSProperties}
+      onContextMenu={event => openMenu(event, 'protocol-category', { category })}>
+      <button className="vtc-category" data-category={category} title={category} aria-expanded={!collapsed} onClick={() => controller.patch({ collapsedCategories: collapsed ? state.collapsedCategories.filter(value => value !== category) : [...state.collapsedCategories, category] })}>
+        <span aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
+        <span className="vtc-category-name">{categoryName}</span>
+      </button>
+      {!collapsed && <div role="group">
+        {direct.map(command => {
+          const multiSelected = state.selectedCommandIds.includes(command.command_id);
+          const selected = command.command_id === state.commandId || multiSelected;
+          return <button className={'vtc-command-row' + (selected ? ' is-selected' : '')} data-command-id={command.command_id} aria-selected={selected} key={command.command_id}
+            title={[command.name, command.command_id, command.description].filter(Boolean).join('\n')}
+            onClick={event => selectCommandRow(event, command.command_id)}
+            onDoubleClick={() => { controller.patch({ selectedCommandIds: [command.command_id] }); void controller.selectCommand(command.command_id, true, 'generate'); }}
+            onContextMenu={event => {
+              const row = { commandId: command.command_id, category, name: command.name };
+              if (state.selectedCommandIds.length > 1 && multiSelected) {
+                openMenu(event, 'protocol-commands', { ...row, commandIds: state.selectedCommandIds });
+              } else {
+                controller.patch({ selectedCommandIds: [command.command_id] });
+                openMenu(event, 'protocol-command', row);
+              }
+            }}>
+            <span className="vtc-command-name">{command.name}</span>
+            <span className="vtc-command-id">{command.command_id}</span>
+          </button>;
+        })}
+        {children.map(renderCategory)}
+      </div>}
     </section>;
   };
   const binTree = buildBinTree(state.bins, library.getSnapshot().sources);
