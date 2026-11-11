@@ -738,13 +738,48 @@
   padding-top:16px}
 .vt-dialog .vt-left{
   margin-right:auto}
-.vt-dialog .vt-danger-solid{
-  background:var(--vt-danger);
-  border-color:var(--vt-danger);
-  color:var(--vt-accent-text)}
-.vt-dialog form>p>strong{
-  display:block;
-  margin-top:12px}
+.vt-remove-dialog{
+  width:min(420px,100%);
+  --vt-remove-ink:color-mix(in srgb,var(--vt-danger,#b42318) 68%,var(--vt-text));
+  --vt-remove-fill:color-mix(in srgb,var(--vt-remove-ink) 12%,var(--vt-layer2))}
+.vt-remove-dialog>header{
+  padding:14px 16px;
+  border-bottom:0}
+.vt-remove-dialog h2{
+  font-weight:600}
+.vt-remove-dialog form{
+  padding:0 16px 16px}
+.vt-remove-target{
+  display:grid;
+  gap:4px;
+  padding:10px 12px;
+  border:1px solid var(--vt-border);
+  border-radius:8px;
+  background:var(--vt-layer);
+  overflow-wrap:anywhere}
+.vt-remove-target span,.vt-remove-description{
+  color:var(--dsw-alias-label-secondary,var(--vt-text));
+  font-size:var(--vtsuite-font-detail,13px)}
+.vt-remove-description{
+  margin:10px 0 0}
+.vt-remove-dialog form>footer{
+  margin-top:16px;
+  padding-top:0;
+  border-top:0}
+.vt-dialog .vt-remove-confirm{
+  min-inline-size:9.5em;
+  color:var(--vt-remove-ink);
+  background:var(--vt-remove-fill);
+  border-color:color-mix(in srgb,var(--vt-remove-ink) 28%,var(--vt-layer2));
+  font-weight:600}
+.vt-dialog .vt-remove-confirm:hover:not(:disabled){
+  background:color-mix(in srgb,var(--vt-remove-ink) 18%,var(--vt-layer2))}
+.vt-dialog .vt-remove-confirm:active:not(:disabled){
+  background:color-mix(in srgb,var(--vt-remove-ink) 22%,var(--vt-layer2))}
+.vt-dialog .vt-remove-confirm:disabled{
+  background:var(--vt-remove-fill);
+  opacity:1;
+  cursor:wait}
 .vt-form-error{
   color:var(--vt-danger);
   font-size:var(--vtsuite-font-detail,13px);
