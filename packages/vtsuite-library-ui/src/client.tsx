@@ -331,6 +331,7 @@ function mountUi(root: Context) {
     }
     const [agentExpanded, setAgentExpanded] = useState(controller.agentExpanded), [query, setQuery] = useState(controller.resourceQuery);
     const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
+    const [expandedDirectories, setExpandedDirectories] = useState<Set<string>>(() => new Set());
     const [firmwareStatus, setFirmwareStatus] = useState<UiResult | undefined>();
     const [gitStatus, setGitStatus] = useState<UiResult | undefined>();
     const [protocolImport, setProtocolImport] = useState<{ sourceName: string; sourceFiles: ImportProtocolFile[]; targets: ImportProtocolTarget[]; initialSourceResourceId?: string } | null>(null);
@@ -405,12 +406,27 @@ function mountUi(root: Context) {
     const renderSource = (source: UiSource, nested = false): React.ReactNode => {
       if (!model) return null;
       const directory = source.type === 'directory';
+      const expandable = directory && source.exists;
+      const expanded = expandable && expandedDirectories.has(source.id);
       const label = source.displayName || source.absolutePath.split(/[\\/]/).at(-1) || source.absolutePath;
       const canImport = source.resourceKind === 'tc_protocol' && (directory || /\.(json|xml)$/i.test(source.absolutePath));
       return <article className={nested ? 'vt-source vt-registered-child' : 'vt-source'} key={source.id} onContextMenu={event => openResourceMenu(event, source)}>
-        <span className="vt-source-icon"><Glyph kind={source.type}/></span>
+        {!expandable && <span className="vt-source-icon"><Glyph kind={source.type}/></span>}
         <div className="vt-source-detail">
-          <div><strong>{label}</strong><span className={'vt-status ' + (source.exists ? '' : 'warning')}>{source.exists ? '可访问' : '不可访问'}</span>
+          <div>{expandable
+            ? <button type="button" className="vt-directory-toggle" title={label} aria-expanded={expanded}
+                onClick={() => setExpandedDirectories(current => {
+                  const next = new Set(current);
+                  if (next.has(source.id)) next.delete(source.id);
+                  else next.add(source.id);
+                  return next;
+                })}>
+                <span className="vt-directory-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+                <Glyph kind="directory"/>
+                <strong>{label}</strong>
+              </button>
+            : <strong>{label}</strong>}
+            <span className={'vt-status ' + (source.exists ? '' : 'warning')}>{source.exists ? '可访问' : '不可访问'}</span>
             <small>{directory ? '目录' : '文件'} · {RESOURCE_KIND_LABELS[source.resourceKind ?? 'unspecified']}</small></div>
           {source.tags.length > 0 && <small>{source.tags.join(' / ')}</small>}
         </div>
@@ -422,7 +438,7 @@ function mountUi(root: Context) {
           <button aria-label={'修改 ' + label} onClick={() => controller.patch({ dialog: { kind: 'source', modelId: model.id, type: source.type, source } })}>修改</button>
           <button className="vt-danger" aria-label={'取消登记 ' + label} onClick={() => controller.patch({ dialog: { kind: 'remove-source', source } })}>取消登记</button>
         </div>
-        {directory && source.exists && <DirectoryPreview source={source} controller={controller}
+        {expanded && <DirectoryPreview source={source} controller={controller}
           registered={resourceTree.children.get(source.id) ?? []} renderRegistered={file => renderSource(file, true)}/>}
       </article>;
     };
@@ -521,22 +537,19 @@ function mountUi(root: Context) {
 
 function DirectoryPreview({ source, controller, registered, renderRegistered }: { source: UiSource; controller: LibraryController; registered: UiSource[]; renderRegistered(source: UiSource): React.ReactNode }) {
   type Child = { name: string; directory: boolean; resourceId?: string };
-  const [open, setOpen] = useState(false);
   const [result, setResult] = useState<{ children?: Child[]; partial?: boolean; error?: string }>({});
   useEffect(() => {
-    if (!open) return;
     let active = true;
     setResult({});
     void controller.call('source_children', { modelId: source.modelId, sourceId: source.id }).then(reply => {
       if (active) setResult({ children: reply.children as Child[], partial: reply.partial });
     }).catch(error => { if (active) setResult({ error: message(error) }); });
     return () => { active = false; };
-  }, [open, source.id, source.absolutePath, source.modelId, controller]);
+  }, [source.id, source.absolutePath, source.modelId, controller]);
   const registeredNames = registeredFileNames(registered);
   const unregistered = result.children?.filter(child => child.directory || !registeredNames.has(child.name.toLowerCase()));
-  return <details className="vt-directory-preview" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>查看目录内容</summary>
-    {open && <div className="vt-directory-content">
+  return <div className="vt-directory-preview">
+    <div className="vt-directory-content">
       {registered.map(renderRegistered)}
       {result.error ? <p role="alert">{result.error}</p> : !result.children ? <p>正在读取…</p>
         : !unregistered?.length ? !registered.length && <p>此目录为空。</p> : <ul>
@@ -547,8 +560,8 @@ function DirectoryPreview({ source, controller, registered, renderRegistered }: 
           </li>)}
         </ul>}
       {result.partial && <p>仅显示前 100 项，可在文件资源管理器中查看全部。</p>}
-    </div>}
-  </details>;
+    </div>
+  </div>;
 }
 
 function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNullable<Dialog>; state: ViewState; controller: LibraryController; pickDirectory(): Promise<string | null> }) {
