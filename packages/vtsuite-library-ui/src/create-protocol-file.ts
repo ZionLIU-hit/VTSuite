@@ -4,7 +4,6 @@ import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { createServices } from '../../vtsuite-library/src/index.js';
-import { resourceId } from '../../vtsuite-library/src/search/resources.js';
 import { LibraryScopeResolver } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 import type { TelecommandService } from '../../vtsuite-telecommand/src/service.js';
@@ -89,10 +88,5 @@ export async function createProtocolFile(
     ? await services.tm.request('tm.protocolSet.create', { saveTo: destination, name, overwrite: false }, scope, signal)
     : await services.tm.request('tm.protocol.create', { saveTo: destination, protocol: newTelemetryProtocol({ protocolName: name }), overwrite: false }, scope, signal);
   if (result.status !== 'OK') return result;
-  try {
-    const source = await library.catalog.register({ modelId: scope.modelId, path: absolutePath, displayName: filename, category, resourceKind }, signal);
-    return { status: 'OK', sourceId: source.id, resourceId: resourceId(source.id, ''), path: absolutePath };
-  } catch (error) {
-    throw new RuntimeFailure('CATALOG_REGISTRATION_PENDING', `协议已保存到 ${absolutePath}，登记失败。请在型号库添加此文件。`, { cause: error instanceof Error ? error.message : String(error) });
-  }
+  return { status: 'OK', sourceId: result.sourceId, resourceId: result.catalogResourceId, path: result.file.path };
 }

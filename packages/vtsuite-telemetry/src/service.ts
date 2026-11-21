@@ -202,9 +202,10 @@ export class TelemetryService {
       if (result.status !== 'OK') return result;
       const saved = await this.local('tm.page.save', args, scope); return { ...result, page: saved.page };
     }
-    if (args.saveTo && ['tm.protocol.create', 'tm.protocol.update', 'tm.protocol.patch', 'tm.protocol.importConfirm', 'tm.protocolSet.create'].includes(method)) {
-      const target = scope.sources.find(source => source.id === args.saveTo.sourceId);
-      requireValue(target?.type === 'directory' && target.resourceKind === 'tm_protocol',
+    const createsProtocol = method === 'tm.protocol.create' || method === 'tm.protocolSet.create';
+    const destination = args.saveTo && scope.sources.find(source => source.id === args.saveTo.sourceId);
+    if (args.saveTo && (createsProtocol || ['tm.protocol.update', 'tm.protocol.patch', 'tm.protocol.importConfirm'].includes(method))) {
+      requireValue(destination?.type === 'directory' && destination.resourceKind === 'tm_protocol',
         'MODEL_LIBRARY_REQUIRED', '请先在型号库登记目标目录，并将用途设为遥测协议。');
     }
     if (!nativeMethods.includes(method)) return this.local(method, args, scope);
@@ -265,10 +266,17 @@ export class TelemetryService {
       }
       result = await this.runtime.call(method, input, signal, timeoutMs) as Json;
     } finally { if (payloadFile) await rm(payloadFile, { force: true }); }
-    if (method === 'tm.protocol.importConfirm' && result.status === 'OK' && result.registerOutput) {
+    if (result.status === 'OK' && (createsProtocol || (method === 'tm.protocol.importConfirm' && result.registerOutput))) {
       const file = String(result.file?.path ?? '');
       try {
-        const source = await this.library.catalog.register({ modelId: scope.modelId, path: file, resourceKind: 'tm_protocol', category: '协议与配置' }, signal);
+        const source = await this.library.catalog.register({
+          modelId: scope.modelId,
+          path: file,
+          displayName: path.basename(file),
+          resourceKind: 'tm_protocol',
+          category: createsProtocol ? destination?.category || '协议与配置' : '协议与配置',
+        }, signal);
+        result.sourceId = source.id;
         result.catalogResourceId = resourceId(source.id, '');
       } catch (error) {
         throw new RuntimeFailure('CATALOG_REGISTRATION_PENDING', `协议已保存到 ${file}，型号库登记失败，请在型号库添加此文件。`, { path: file, cause: error instanceof Error ? error.message : String(error) });

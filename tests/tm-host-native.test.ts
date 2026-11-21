@@ -27,6 +27,38 @@ async function fixture() {
 }
 const protocol = { schemaVersion: '2.0', protocolId: 'source', protocolName: '来源协议', telemetry: [{ id: 'A', name: '来源遥测', dataType: 'UInt8', streamPosition: 0, declaredLength: 1 }] };
 
+test('Agent-created telemetry protocols and sets record their file identities in the model Catalog', async () => {
+  const f = await fixture();
+  try {
+    const directoryPath = path.join(f.root, '协议');
+    await mkdir(directoryPath);
+    const directory = await f.library.catalog.register({
+      modelId: f.model.id, path: directoryPath, resourceKind: 'tm_protocol', category: '协议与配置',
+    }, f.signal);
+    const args = { protocol, saveTo: { sourceId: directory.id, relativePath: 'TM.json' } };
+    const saved = await f.run('protocol_create', args);
+    const set = await f.run('protocol_set', { operation: 'create', name: '遥测协议集', saveTo: { sourceId: directory.id, relativePath: 'TM-set.json' } });
+    for (const result of [saved, set]) {
+      assert.equal(result.status, 'OK', JSON.stringify(result));
+      const registered = (await f.library.catalog.load(f.signal)).sources.find(source => source.id === result.sourceId);
+      assert.equal(registered?.modelId, f.model.id);
+      assert.equal(registered?.resourceKind, 'tm_protocol');
+      assert.equal(registered?.category, directory.category);
+      assert.equal(registered?.type, 'file');
+      assert.equal(path.dirname(registered!.absolutePath), directoryPath);
+      assert.equal(registered?.displayName, path.basename(result.file.path));
+      assert.equal(result.catalogResourceId, resourceId(registered!.id, ''));
+      assert.equal((await f.call('protocol.snapshot', { resourceId: result.catalogResourceId, saved: true })).status, 'OK');
+    }
+    const before = await readFile(path.join(directoryPath, 'TM.json'));
+    assert.notEqual((await f.run('protocol_create', args)).status, 'OK');
+    assert.deepEqual(await readFile(path.join(directoryPath, 'TM.json')), before);
+    const catalog = await f.library.catalog.load(f.signal);
+    assert.equal(catalog.sources.filter(source => source.type === 'file').length, 2);
+    assert.ok(catalog.sources.filter(source => source.type === 'file').every(source => source.modelId === f.model.id));
+  } finally { await f.dispose(); }
+});
+
 test('Protocol Set Tool results are lossless JSON with omitted options and generated source identity stays fixed through apply', async () => {
   const f = await fixture();
   const lossless = (value: Record<string, any>) => assert.deepEqual(JSON.parse(JSON.stringify(value)), value, 'Tool返回值必须已是无损JSON，不能依赖出口stringify删除undefined');
@@ -161,8 +193,8 @@ test('Unloading a telemetry protocol preserves Catalog registration and disk con
   try {
     const file = path.join(f.root, 'entry-a.json');
     const created = await f.call('protocol.create', { protocol, saveTo: { sourceId: f.source.id, relativePath: 'entry-a.json' }, activate: true });
-    const exact = await f.library.catalog.register({ modelId: f.model.id, path: file, displayName: '协议甲', category: '接收协议', resourceKind: 'tm_protocol' }, f.signal);
-    const id = resourceId(exact.id, '');
+    await f.library.catalog.updateSource({ sourceId: created.sourceId, displayName: '协议甲', category: '接收协议' }, f.signal);
+    const id = created.catalogResourceId;
     assert.equal((await f.call('protocol.list')).items.find((item: any) => item.resourceId === id).displayName, '协议甲');
     await f.call('protocol.open', { resourceId: id });
     const catalog = await f.library.catalog.load(f.signal), bytes = await readFile(file);

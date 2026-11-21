@@ -70,13 +70,13 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     const combined = await call('tm.protocolSet.add', { resourceId: set.resourceId, version: set.version, source: { sourceId: 'primary', name: '主遥测', channel: 'onboard', protocol: disk } });
     assert.equal(combined.status, 'OK', JSON.stringify(combined));
     const sets = await call('tm.protocol.list', { protocolSetsOnly: true });
-    assert.ok(sets.items.some((entry: any) => entry.resourceId === set.resourceId));
+    assert.ok(sets.items.some((entry: any) => entry.resourceId === set.catalogResourceId));
     assert.ok(!sets.items.some((entry: any) => entry.resourceId === created.resourceId));
     await controller.loadProtocolSet(created.resourceId);
     assert.match(controller.getSnapshot().error, /PROTOCOL_SET_REQUIRED|单份协议/);
     assert.equal((await call('tm.source.status')).activeResourceId, created.resourceId);
-    await controller.loadProtocolSet(set.resourceId);
-    assert.equal(controller.getSnapshot().protocol?.resourceId, set.resourceId);
+    await controller.loadProtocolSet(set.catalogResourceId);
+    assert.equal(controller.getSnapshot().protocol?.resourceId, set.catalogResourceId);
     assert.equal(controller.getSnapshot().metadata?.documentType, 'vtm.protocol-set');
     await controller.editSource('primary'); await controller.preference(true);
     controller.operate({ kind: 'insert', index: 1, definition: { id: 'NEW', name: '插入来源字段', dataType: 'UInt8', streamPosition: 1, streamBit: 7, bitWidth: 8, declaredLength: 1 } });

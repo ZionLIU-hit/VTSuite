@@ -1038,6 +1038,8 @@
 .vt-agent-toolbar { display:flex; flex-wrap:wrap; gap:5px; padding:8px 12px; border-bottom:1px solid var(--vt-border); flex:none; }
 .vt-agent-toolbar button,.vt-agent-toolbar select { min-height:28px; font:inherit; font-size:var(--vtsuite-font-ui,14px); color:var(--vt-text); background:var(--vt-bg); border:1px solid var(--vt-border); border-radius:6px; padding:4px 6px; }
 .vt-agent-toolbar select { min-width:0; max-width:100%; flex:1; }
+:is(.vt-sidebar,.vt-agent) :is(button,select,[role=button]):not(:disabled):not([aria-disabled=true]) { cursor:pointer; }
+:is(.vt-sidebar,.vt-agent) :is(button,select,[role=button]):is(:disabled,[aria-disabled=true]) { cursor:default; }
 .vt-native-agent [data-conversation-scroll] > [data-composer-seat] { margin-top:auto; }
 .vt-feature-pane{padding:0;min-height:0;overflow:hidden;display:flex;flex-direction:column}
 .vt-feature-pane[hidden]{display:none}
