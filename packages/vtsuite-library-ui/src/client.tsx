@@ -1,3 +1,4 @@
+import { groupRegisteredFiles, registeredFileNames } from './registered-directory.js';
 import { categoryPaths, COMMAND_CATEGORY, RESOURCE_CATEGORIES, RESOURCE_KINDS, RESOURCE_KIND_LABELS, resourceCategory, type ResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
@@ -318,7 +319,9 @@ function mountUi(root: Context) {
     const [popupLayout, setPopupLayout] = useState({ height: 300, above: false, left: 0, width: 300, top: 0, bottom: 0 });
     useLayoutEffect(() => { if (mainScroll.current) mainScroll.current.scrollTop = controller.mainScrollTop; }, []);
     const sources = state.sources.filter(source => source.modelId === state.selectedId);
-    const categories = categoryPaths([...CATEGORIES, ...(model?.telemetryCategories ?? []), ...sources.filter(source => !isFirmware(source)).map(resourceCategory)]);
+    const regularSources = sources.filter(source => !isFirmware(source));
+    const resourceTree = groupRegisteredFiles(regularSources);
+    const categories = categoryPaths([...CATEGORIES, ...(model?.telemetryCategories ?? []), ...regularSources.map(resourceCategory)]);
     const childrenByCategory = new Map<string, string[]>();
     for (const category of categories) {
       const parent = category.slice(0, Math.max(0, category.lastIndexOf('/')));
@@ -399,9 +402,33 @@ function mountUi(root: Context) {
       const desktop = (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: { pick(): Promise<string | null> } }).__DSH_DIRECTORY_PICKER__;
       return desktop ? desktop.pick() : ctx.uiWorkspace.pickDirectory();
     };
-    const renderResourceGroup = (category: string): React.ReactNode => { const entries = sources.filter(source => !isFirmware(source) && resourceCategory(source) === category); const collapsed = collapsedGroups.includes(category);
+    const renderSource = (source: UiSource, nested = false): React.ReactNode => {
+      if (!model) return null;
+      const directory = source.type === 'directory';
+      const label = source.displayName || source.absolutePath.split(/[\\/]/).at(-1) || source.absolutePath;
+      const canImport = source.resourceKind === 'tc_protocol' && (directory || /\.(json|xml)$/i.test(source.absolutePath));
+      return <article className={nested ? 'vt-source vt-registered-child' : 'vt-source'} key={source.id} onContextMenu={event => openResourceMenu(event, source)}>
+        <span className="vt-source-icon"><Glyph kind={source.type}/></span>
+        <div className="vt-source-detail">
+          <div><strong>{label}</strong><span className={'vt-status ' + (source.exists ? '' : 'warning')}>{source.exists ? '可访问' : '不可访问'}</span>
+            <small>{directory ? '目录' : '文件'} · {RESOURCE_KIND_LABELS[source.resourceKind ?? 'unspecified']}</small></div>
+          {source.tags.length > 0 && <small>{source.tags.join(' / ')}</small>}
+        </div>
+        <div className="vt-source-actions">
+          <button aria-label={'资源操作 ' + label} title="资源操作" aria-haspopup="menu" onClick={event => openResourceMenu(event, source)}>⋯</button>
+          {canImport && <button disabled={!source.exists} onClick={() => void openProtocolImport(source)}>合并导入协议…</button>}
+          <button aria-label={'打开 ' + label} disabled={state.busy || !source.exists} onClick={() => void controller.perform('source_open', { sourceId: source.id }, '系统已接收打开请求。')}>{directory ? '打开文件夹' : '打开文件'}</button>
+          <button aria-label={'定位 ' + label} onClick={() => void controller.perform('source_locate', { sourceId: source.id }, '系统已接收定位请求。')}>{directory ? '定位文件夹' : '定位文件'}</button>
+          <button aria-label={'修改 ' + label} onClick={() => controller.patch({ dialog: { kind: 'source', modelId: model.id, type: source.type, source } })}>修改</button>
+          <button className="vt-danger" aria-label={'取消登记 ' + label} onClick={() => controller.patch({ dialog: { kind: 'remove-source', source } })}>取消登记</button>
+        </div>
+        {directory && source.exists && <DirectoryPreview source={source} controller={controller}
+          registered={resourceTree.children.get(source.id) ?? []} renderRegistered={file => renderSource(file, true)}/>}
+      </article>;
+    };
+    const renderResourceGroup = (category: string): React.ReactNode => { const entries = resourceTree.topLevel.filter(source => resourceCategory(source) === category); const collapsed = collapsedGroups.includes(category);
       const children = childrenByCategory.get(category) ?? [];
-      if (!model) return null; return <section className="vt-resource-group" key={category}><header onContextMenu={event=>{event.preventDefault();setCategoryMenu({category,x:Math.min(event.clientX,window.innerWidth-190),y:Math.min(event.clientY,window.innerHeight-180)});}}><button className="vt-group-toggle" aria-expanded={!collapsed} onClick={() => toggleGroup(category)}><span aria-hidden="true">{collapsed ? '▸' : '▾'}</span><h3 title={category}>{category.split('/').at(-1)}<span>{entries.length}</span></h3></button><div className="vt-resource-group-actions">{category === COMMAND_CATEGORY && model.rootPath && <button className="vt-group-folder-action" onClick={() => void controller.perform('model_commands_open', { modelId: model.id }, '')}><Glyph kind="directory"/>打开指令文件夹</button>}<button aria-label={`添加${category}`} onClick={() => add('file', category)}>＋ 添加</button></div></header>{!collapsed && <>{entries.length ? entries.map(source => <article className="vt-source" key={source.id} onContextMenuCapture={event=>openResourceMenu(event,source)}><span className="vt-source-icon"><Glyph kind={source.type}/></span><div className="vt-source-detail"><div><strong>{source.displayName || source.absolutePath.split(/[\\/]/).at(-1)}</strong><span className={'vt-status ' + (source.exists ? '' : 'warning')}>{source.exists ? '可访问' : '不可访问'}</span><small>{source.type === 'directory' ? '目录' : '文件'} · {RESOURCE_KIND_LABELS[source.resourceKind ?? 'unspecified']}</small></div>{source.tags.length > 0 && <small>{source.tags.join(' / ')}</small>}</div><div className="vt-source-actions"><button aria-label={`资源操作 ${source.displayName || source.absolutePath}`} title="资源操作" aria-haspopup="menu" onClick={event=>openResourceMenu(event,source)}>⋯</button>{source.resourceKind === 'tc_protocol' && (source.type === 'directory' || /\.(json|xml)$/i.test(source.absolutePath)) && <button disabled={!source.exists} onClick={() => void openProtocolImport(source)}>合并导入协议…</button>}<button aria-label={`打开 ${source.displayName || source.absolutePath}`} disabled={state.busy || !source.exists} onClick={() => void controller.perform('source_open', { sourceId: source.id }, '系统已接收打开请求。')}>{source.type === 'directory' ? '打开文件夹' : '打开文件'}</button><button aria-label={`定位 ${source.displayName || source.absolutePath}`} onClick={() => void controller.perform('source_locate', { sourceId: source.id }, '系统已接收定位请求。')}>{source.type === 'directory' ? '定位文件夹' : '定位文件'}</button><button aria-label={`修改 ${source.displayName || source.absolutePath}`} onClick={() => controller.patch({ dialog: { kind: 'source', modelId: model.id, type: source.type, source } })}>修改</button><button className="vt-danger" aria-label={`取消登记 ${source.displayName || source.absolutePath}`} onClick={() => controller.patch({ dialog: { kind: 'remove-source', source } })}>取消登记</button></div>{source.type === 'directory' && source.exists && <DirectoryPreview source={source} controller={controller}/>}</article>) : !children.length && <p className="vt-group-empty">尚未登记{category}，可添加文件或目录。</p>}
+      if (!model) return null; return <section className="vt-resource-group" key={category}><header onContextMenu={event=>{event.preventDefault();setCategoryMenu({category,x:Math.min(event.clientX,window.innerWidth-190),y:Math.min(event.clientY,window.innerHeight-180)});}}><button className="vt-group-toggle" aria-expanded={!collapsed} onClick={() => toggleGroup(category)}><span aria-hidden="true">{collapsed ? '▸' : '▾'}</span><h3 title={category}>{category.split('/').at(-1)}<span>{entries.reduce((count, source) => count + 1 + (resourceTree.children.get(source.id)?.length ?? 0), 0)}</span></h3></button><div className="vt-resource-group-actions">{category === COMMAND_CATEGORY && model.rootPath && <button className="vt-group-folder-action" onClick={() => void controller.perform('model_commands_open', { modelId: model.id }, '')}><Glyph kind="directory"/>打开指令文件夹</button>}<button aria-label={`添加${category}`} onClick={() => add('file', category)}>＋ 添加</button></div></header>{!collapsed && <>{entries.length ? entries.map(source => renderSource(source)) : !children.length && <p className="vt-group-empty">尚未登记{category}，可添加文件或目录。</p>}
         {!!children.length && <div className="vt-resource-children">{children.map(renderResourceGroup)}</div>}
       </>}</section>;
     };
@@ -492,7 +519,7 @@ function mountUi(root: Context) {
   ctx.effect(() => { const off = ctx.layout.panelInfo.subscribe(sync); sync(); const timer = setInterval(() => { if (ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && !controller.getSnapshot().busy) void controller.refresh(); }, 3000); return () => { off(); clearInterval(timer); controller.dispose(); }; });
 }
 
-function DirectoryPreview({ source, controller }: { source: UiSource; controller: LibraryController }) {
+function DirectoryPreview({ source, controller, registered, renderRegistered }: { source: UiSource; controller: LibraryController; registered: UiSource[]; renderRegistered(source: UiSource): React.ReactNode }) {
   type Child = { name: string; directory: boolean; resourceId?: string };
   const [open, setOpen] = useState(false);
   const [result, setResult] = useState<{ children?: Child[]; partial?: boolean; error?: string }>({});
@@ -505,12 +532,15 @@ function DirectoryPreview({ source, controller }: { source: UiSource; controller
     }).catch(error => { if (active) setResult({ error: message(error) }); });
     return () => { active = false; };
   }, [open, source.id, source.absolutePath, source.modelId, controller]);
+  const registeredNames = registeredFileNames(registered);
+  const unregistered = result.children?.filter(child => child.directory || !registeredNames.has(child.name.toLowerCase()));
   return <details className="vt-directory-preview" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>查看目录内容</summary>
     {open && <div className="vt-directory-content">
+      {registered.map(renderRegistered)}
       {result.error ? <p role="alert">{result.error}</p> : !result.children ? <p>正在读取…</p>
-        : !result.children.length ? <p>此目录为空。</p> : <ul>
-          {result.children.map(child => <li key={child.name}>
+        : !unregistered?.length ? !registered.length && <p>此目录为空。</p> : <ul>
+          {unregistered.map(child => <li key={child.name}>
             <Glyph kind={child.directory ? 'directory' : 'file'}/>
             <span title={child.name}>{child.name}</span>
             {child.resourceId && <button onClick={() => void controller.perform('resource_locate', { resourceId: child.resourceId!, revealInExplorer: true }, '')}>定位文件</button>}

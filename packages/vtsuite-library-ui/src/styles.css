@@ -971,6 +971,10 @@
 .vt-directory-content li span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .vt-main .vt-directory-content li button { min-height:26px; padding:2px 6px; border-color:transparent; background:transparent; color:var(--vt-accent); font-size:inherit; }
 .vt-main .vt-directory-content li button:hover { background:var(--vt-layer); }
+.vt-directory-content .vt-registered-child { padding:5px 4px; gap:6px; }
+.vt-registered-child .vt-source-icon { width:16px; height:20px; }
+.vt-registered-child .vt-source-icon svg { width:16px; height:16px; }
+.vt-registered-child .vt-source-actions { max-width:100%; flex-wrap:wrap; padding-inline-start:0; }
 @media(max-width:650px){
   .vt-directory-preview summary { margin-inline-start:20px; }
   .vt-directory-content { margin-inline-start:28px; }
