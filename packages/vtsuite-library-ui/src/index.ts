@@ -12,7 +12,7 @@ import type {} from '@deepseek-ai/dsh-tools';
 import { projectFolders, type createServices } from '../../vtsuite-library/src/index.js';
 import { libraryRemote } from './remote.js';
 import path from 'node:path';
-import { copyFile, readFile, realpath, stat } from 'node:fs/promises';
+import { copyFile, opendir, readFile, realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { decodeResourceId, resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 import { buildProtocolImportChanges, chunkProtocolImportChanges, protocolImportConflicts, type ProtocolDefinition } from './protocol-import.js';
@@ -181,11 +181,34 @@ export class LibraryUiHost extends TypertRemoteService {
         if (!model) return { status: 'NOT_FOUND', message: '型号不存在或已取消登记。' };
         return { ...(await project.diagnoseGit(args.modelId, signal)), target: { kind: 'model-root', modelId: model.id, workingDirectory: model.rootPath ?? null } };
       }
-      if (operation === 'model_root_open' || operation === 'model_root_locate') {
+      if (operation === 'model_root_open' || operation === 'model_root_locate' || operation === 'model_commands_open') {
         const data = await catalog.load(signal), model = data.models.find(row => row.id === args.modelId);
         if (!model) return { status: 'NOT_FOUND', message: '型号不存在或已取消登记。' };
         if (!model.rootPath) return { status: 'ROOT_REQUIRED', message: '此型号尚未设置主文件夹。' };
+        if (operation === 'model_commands_open') {
+          const root = await sourceRoot({ absolutePath: model.rootPath, type: 'directory' }, signal);
+          const folder = path.join(root, '指令');
+          await sourceRoot({ absolutePath: folder, type: 'directory' }, signal);
+          return await native.modelRootAction(folder, 'open', signal);
+        }
         return await native.modelRootAction(model.rootPath, operation === 'model_root_open' ? 'open' : 'locate', signal);
+      }
+      if (operation === 'source_children') {
+        const data = await catalog.load(signal);
+        const source = data.sources.find(item => item.id === args.sourceId && item.modelId === args.modelId && item.type === 'directory');
+        if (!source) return { status: 'NOT_FOUND', message: '当前型号没有此登记目录。' };
+        const root = await sourceRoot(source, signal);
+        const items: { name: string; directory: boolean; resourceId?: string }[] = [];
+        const directory = await opendir(root);
+        let partial = false;
+        for await (const child of directory) {
+          signal.throwIfAborted();
+          if (!child.isDirectory() && !child.isFile()) continue;
+          if (items.length === 100) { partial = true; break; }
+          items.push({ name: child.name, directory: child.isDirectory(), ...(child.isFile() ? { resourceId: resourceId(source.id, child.name) } : {}) });
+        }
+        items.sort((a,b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name, 'zh-CN'));
+        return { status: 'OK', children: items, partial };
       }
       if (operation === 'model_copy') {
         const sourceId = typeof args.sourceModelId === 'string' ? args.sourceModelId : '';

@@ -417,7 +417,9 @@ bool ArtifactService::createBinaryBatch(const QList<BinaryInput> &inputs, QJsonA
         // Validate before deduplication: a matching payload must not bypass
         // the current root restriction or silently ignore a selected filename.
         if (customPath) {
-            if (context.relativeToBinRoot(input.outputPath, error).isEmpty()) {
+            const auto relativePath = input.saveInModelCommands ? context.relativeToModelCommands(input.outputPath, error)
+                                                               : context.relativeToBinRoot(input.outputPath, error);
+            if (relativePath.isEmpty()) {
                 if (error) *error = QStringLiteral(
                     "目标路径超出当前 bin_root，请在 BIN 根目录内保存；外部目录请使用“导出 BIN 副本”。\n%1")
                     .arg(input.outputPath);
@@ -581,7 +583,8 @@ bool ArtifactService::createBinaryBatch(const QList<BinaryInput> &inputs, QJsonA
         item.input = input;
         item.artifactId = artifactId;
         item.absolutePath = absolutePath;
-        item.relativePath = context.relativeToBinRoot(absolutePath, error);
+        item.relativePath = input.saveInModelCommands ? context.relativeToModelCommands(absolutePath, error)
+                                                      : context.relativeToBinRoot(absolutePath, error);
         if (item.relativePath.isEmpty()) return false;
         item.contentSha256 = contentSha;
         item.resource.commandId = artifactId;
@@ -605,8 +608,8 @@ bool ArtifactService::createBinaryBatch(const QList<BinaryInput> &inputs, QJsonA
         item.resource.createdAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
         item.resource.createdBy = input.createdBy.trimmed().isEmpty()
             ? QStringLiteral("manual") : input.createdBy.trimmed();
-        item.resource.metadata = BinaryResourceContext::withPathBase(
-            identityMetadata, QLatin1String(BinaryResourceContext::BinRootBase));
+        item.resource.metadata = BinaryResourceContext::withPathBase(identityMetadata,
+            QLatin1String(input.saveInModelCommands ? BinaryResourceContext::ModelCommandsBase : BinaryResourceContext::BinRootBase));
         const int index = prepared.size();
         prepared.append(item);
         byHash.insert(hashKey, index);

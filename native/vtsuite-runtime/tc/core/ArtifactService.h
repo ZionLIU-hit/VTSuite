@@ -36,6 +36,7 @@ public:
         // Optional GUI-selected destination.  Empty keeps the managed
         // artifact directory used by External API calls.
         QString outputPath;
+        bool saveInModelCommands{false};
     };
 
     ArtifactService(CommandCatalog *catalog = nullptr, QString catalogPath = {},

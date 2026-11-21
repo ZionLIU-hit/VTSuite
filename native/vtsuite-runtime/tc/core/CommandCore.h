@@ -319,6 +319,7 @@ public:
         binaryContextExplicit_ = true;
     }
     const BinaryResourceContext& binaryContext() const { return binaryContext_; }
+    void setModelCommandsDirectory(QString directory) { binaryContext_.setModelCommands(std::move(directory)); }
     bool load(const QString &path, QString *error);
     bool loadBinaryRegistry(QString *error = nullptr);
     bool save(const QString &path, QString *error);

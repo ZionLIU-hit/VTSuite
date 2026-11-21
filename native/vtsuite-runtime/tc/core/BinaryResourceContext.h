@@ -9,6 +9,7 @@ class BinaryResourceContext final {
 public:
     static constexpr auto PathBaseKey = "resource_path_base";
     static constexpr auto BinRootBase = "bin_root";
+    static constexpr auto ModelCommandsBase = "model_commands";
     static constexpr auto LegacyCatalogBase = "legacy_catalog";
 
     BinaryResourceContext() = default;
@@ -20,6 +21,9 @@ public:
     bool isConfigured() const;
     QString protocolPath() const { return protocolPath_; }
     QString binRoot() const { return binRoot_; }
+    QString modelCommands() const { return modelCommands_; }
+    void setModelCommands(QString directory) { modelCommands_ = std::move(directory); }
+    QString relativeToModelCommands(const QString& absolutePath, QString* error = nullptr) const;
 
     QString resolveReadPath(const QString& resourcePath,
                             const QJsonObject& metadata,
@@ -47,6 +51,7 @@ private:
     QString normalizedRelative(const QString& path, QString* error) const;
     QString protocolPath_;
     QString binRoot_;
+    QString modelCommands_;
 };
 
 } // namespace vtc

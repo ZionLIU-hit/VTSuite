@@ -2796,8 +2796,9 @@ bool CommandCatalog::loadBinaryRegistry(QString *error) {
                     .arg(resource.resourceId);
             return false;
         }
-        resource.metadata = BinaryResourceContext::withPathBase(
-            object.value(QStringLiteral("metadata")).toObject(), pathBase);
+        resource.metadata = object.value(QStringLiteral("metadata")).toObject();
+        if (!resource.metadata.contains(QLatin1String(BinaryResourceContext::PathBaseKey)))
+            resource.metadata = BinaryResourceContext::withPathBase(resource.metadata, pathBase);
         if (resource.resourceId.isEmpty() || resource.filePath.isEmpty()) return true;
         for (const auto &existing : std::as_const(nonBinaryResources))
             if (existing.resourceId.compare(resource.resourceId, Qt::CaseInsensitive) == 0)

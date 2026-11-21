@@ -76,6 +76,8 @@ void TcService::event(const ResourceScope& scope, const QString& type, const QSt
 }
 TcModel& TcService::model(const ResourceScope& scope) {
   auto& result = models_[scope.modelId];
+  const auto root = QFileInfo(scope.rootPath).canonicalFilePath();
+  const auto commands = root.isEmpty() ? QString{} : QDir(root).filePath("指令");
   if (!result) {
     result = std::make_unique<TcModel>(); result->id = scope.modelId;
     result->directory = QDir(stateDirectory_).filePath("models/" + QString::fromLatin1(QUrl::toPercentEncoding(scope.modelId)));
@@ -85,8 +87,12 @@ TcModel& TcService::model(const ResourceScope& scope) {
     result->commandValues->configure(result->directory, &commandValuesError);
     result->catalogPath = QDir(result->directory).filePath("generated-catalog.json");
     result->catalog.configureBinaryResources(result->catalogPath, QDir(result->directory).filePath("generated"));
-    if (QFileInfo::exists(result->catalogPath)) { QString error; require(result->catalog.load(result->catalogPath, &error), "ARTIFACT_CATALOG_INVALID", error); }
-  }
+    result->catalog.setModelCommandsDirectory(commands);
+    QString error;
+    const bool loaded = QFileInfo::exists(result->catalogPath)
+      ? result->catalog.load(result->catalogPath, &error) : result->catalog.loadBinaryRegistry(&error);
+    require(loaded, "ARTIFACT_CATALOG_INVALID", error);
+  } else result->catalog.setModelCommandsDirectory(commands);
   return *result;
 }
 ProtocolDocument& TcService::document(TcModel& model, const ResourceScope& scope, const QString& resourceId, bool reload) {

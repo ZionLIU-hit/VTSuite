@@ -120,12 +120,14 @@ test('Host-created protocols and generated BINs receive authoritative kinds in t
     assert.equal(protocol.resourceKind, 'tc_protocol'); assert.equal(created.resourceId, resourceId(protocol.id, ''));
     assert.equal((await call('tc.protocol.list')).total, 1);
     const opened = await call('tc.protocol.open', { protocolResourceId: created.resourceId }); assert.equal(opened.commandCount, 1);
+    const legacy = (await call('tc.command.generate', { protocolResourceId: created.resourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 9 } })).artifacts as any[];
+    await library.catalog.change(signal(), data => { data.models.find(item => item.id === model.id)!.rootPath = f.resources; });
     const generated = await call('tc.command.generate', { protocolResourceId: created.resourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 7 } });
     const artifact = (generated.artifacts as any[])[0];
     const generatedSource = (await library.catalog.load(signal())).sources.find(source => source.id === artifact.sourceId);
     assert.equal(generatedSource?.resourceKind, 'command_library');
     assert.equal(generatedSource?.category, COMMAND_CATEGORY);
-    assert.equal(path.basename(path.dirname(artifact.path)), '指令');
+    assert.equal(path.relative(f.resources, path.dirname(artifact.path)), '指令');
     assert.equal(path.basename(artifact.path), `测试指令_${artifact.sha256.slice(0, 10)}.bin`);
     const original = await readFile(artifact.path);
     const repeat = await call('tc.command.generate', { protocolResourceId: created.resourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 7 } });
@@ -136,6 +138,12 @@ test('Host-created protocols and generated BINs receive authoritative kinds in t
     assert.equal(path.basename(alternative.path), `测试指令_${artifact.sha256.slice(0, 16)}.bin`);
     assert.deepEqual(await readFile(alternative.path), original);
     assert.deepEqual(await readFile(artifact.path), Buffer.alloc(original.length, 0));
+    await f.manager.restart();
+    for (const entry of [legacy[0], alternative]) {
+      const read = await call('tc.artifact.read', { artifactId: entry.artifact_id });
+      assert.equal(read.status, 'OK');
+      assert.equal((read.artifact as any).path, entry.path.replaceAll('\\', '/'));
+    }
     assert.ok((await call('tc.bin.list')).items);
     await library.catalog.change(signal(), data => { delete data.sources.find(source => source.id === artifact.sourceId)!.resourceKind; });
     assert.ok(((await call('tc.bin.list')).items as any[]).some(row => row.resourceId === artifact.resourceId), 'older Runtime BIN producer metadata remains recognized without changing the catalog');

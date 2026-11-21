@@ -66,6 +66,17 @@ QString BinaryResourceContext::resolveReadPath(const QString& resourcePath,
         fail(error, QStringLiteral("BIN 资源路径为空。"));
         return {};
     }
+    if (metadata.value(QLatin1String(PathBaseKey)).toString() == QLatin1String(ModelCommandsBase)) {
+        const auto target = QDir(modelCommands_).filePath(raw);
+        const auto relative = relativeToModelCommands(target, error);
+        if (relative.isEmpty() || relative != raw) return {};
+        if (QFileInfo(target).isSymLink() || QFileInfo(QFileInfo(target).absolutePath()).isSymLink()
+            || QFileInfo(modelCommands_).isSymLink()) {
+            fail(error, QStringLiteral("指令文件或目录不能重定向。"));
+            return {};
+        }
+        return target;
+    }
     if (QFileInfo(raw).isAbsolute()) {
         if (!isLegacyCatalogRelative(metadata)) {
             fail(error, QStringLiteral(
@@ -158,6 +169,21 @@ QString BinaryResourceContext::relativeToBinRoot(const QString& absolutePath,
         return {};
     }
     return normalizedRelative(relative, error);
+}
+
+QString BinaryResourceContext::relativeToModelCommands(const QString& absolutePath, QString* error) const {
+    if (!modelCommands_.isEmpty()) {
+        const auto relative = QDir::fromNativeSeparators(QDir(modelCommands_).relativeFilePath(absolutePath));
+        if (!QFileInfo(relative).isAbsolute() && !relative.contains(QLatin1Char(':'))
+            && !relative.startsWith(QLatin1Char('/')) && !relative.startsWith(QStringLiteral("../"))
+            && QFileInfo(relative).suffix().compare(QStringLiteral("bin"), Qt::CaseInsensitive) == 0
+            && (QFileInfo(relative).path() == QStringLiteral(".") || QFileInfo(relative).path() == QStringLiteral("动力学"))) {
+            if (error) error->clear();
+            return relative;
+        }
+    }
+    fail(error, QStringLiteral("BIN 路径不在当前型号的指令目录内。"));
+    return {};
 }
 
 QString BinaryResourceContext::artifactMetadataDirectory() const

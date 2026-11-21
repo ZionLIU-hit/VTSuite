@@ -121,8 +121,12 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
     scope.destination(outputSource, relative);
   }
   activate(m, doc); QList<vtc::ArtifactService::BinaryInput> inputs;
-  const QDir outputDirectory(QDir(m.catalog.binaryContext().binRoot()).filePath("指令"));
-  require(!QFileInfo(outputDirectory.absolutePath()).isSymLink(), "BIN_SAVE_FAILED", "指令目录不能重定向。");
+  const auto& context = m.catalog.binaryContext();
+  const bool modelOutput = !namedSave && !scope.rootPath.isEmpty();
+  require(!modelOutput || (!context.modelCommands().isEmpty() && QFileInfo(scope.rootPath).isDir() && !QFileInfo(scope.rootPath).isSymLink()),
+      "BIN_SAVE_FAILED", "型号主目录不可用，请在型号库检查主文件夹。");
+  const QDir outputDirectory(modelOutput ? context.modelCommands() : QDir(context.binRoot()).filePath("指令"));
+  if (!namedSave) require(!QFileInfo(outputDirectory.absolutePath()).isSymLink(), "BIN_SAVE_FAILED", "指令目录不能重定向。");
   QHash<QString, QByteArray> planned;
   for (const auto& g : generated) {
     vtc::PreviewResult encoded;
@@ -143,6 +147,7 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
       const QDir directory(c->targetType == "dynamics" ? outputDirectory.filePath("动力学") : outputDirectory.absolutePath());
       require(!QFileInfo(directory.absolutePath()).isSymLink(), "BIN_SAVE_FAILED", "指令目录不能重定向。");
       input.outputPath = generatedPath(directory, c->name, input.verifiedContentSha256, r.encoded, planned);
+      input.saveInModelCommands = modelOutput;
     }
     input.metadata = {{"target_type", c->targetType}, {"binary_payload_semantics", "command_payload"}, {"protocol_resource_id", doc.resourceId}, {"protocol_version", doc.version}, {"parameters", g.parameters}, {"model_id", scope.modelId}};
     inputs.append(input);
