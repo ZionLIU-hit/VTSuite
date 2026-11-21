@@ -272,7 +272,7 @@ function mountUi(root: Context) {
     const [categoryMenu, setCategoryMenu] = useState<{category:string;x:number;y:number}>();
     const [categoryDialog, setCategoryDialog] = useState<{action:'create'|'rename'|'remove';category:string;name:string}>();
 
-    const [resourceMenu, setResourceMenu] = useState<{ source: UiSource; x: number; y: number; protocolKind?: string }>();
+    const [resourceMenu, setResourceMenu] = useState<{ source: UiSource; x: number; y: number }>();
     const [copyResource, setCopyResource] = useState<{source:UiSource;destinationId:string;filename:string;error?:string}>();
     const resourceMenuElement = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
@@ -290,13 +290,7 @@ function mountUi(root: Context) {
       setCategoryMenu(undefined);
       newResource.current?.removeAttribute('open');
       const anchor = event.currentTarget.getBoundingClientRect();
-      const menu = { source, x: event.clientX || anchor.left, y: event.clientY || anchor.bottom };
-      setResourceMenu(menu);
-      if(source.exists && source.type==='file' && source.resourceKind==='tm_protocol'){
-        void controller.call('telemetry_resource_kind',{modelId:source.modelId,sourceId:source.id}).then(result=>{
-          setResourceMenu(current=>current===menu?{...current,protocolKind:String(result.kind)}:current);
-        }).catch(()=>{});
-      }
+      setResourceMenu({ source, x: event.clientX || anchor.left, y: event.clientY || anchor.bottom });
     };
     const newResource = useRef<HTMLDetailsElement>(null);
     useEffect(() => {
@@ -404,6 +398,9 @@ function mountUi(root: Context) {
       return desktop ? desktop.pick() : ctx.uiWorkspace.pickDirectory();
     };
     const renderSource = (source: UiSource, nested = false): React.ReactNode => {
+      const catalogKindLabel = RESOURCE_KIND_LABELS[source.resourceKind ?? 'unspecified'];
+      const kindLabel = source.telemetryKind === 'set' ? '遥测协议集' : catalogKindLabel;
+      const tags = source.tags.filter(tag => tag !== catalogKindLabel && tag !== kindLabel);
       if (!model) return null;
       const directory = source.type === 'directory';
       const expandable = directory && source.exists;
@@ -427,11 +424,13 @@ function mountUi(root: Context) {
               </button>
             : <strong>{label}</strong>}
             <span className={'vt-status ' + (source.exists ? '' : 'warning')}>{source.exists ? '可访问' : '不可访问'}</span>
-            <small>{directory ? '目录' : '文件'} · {RESOURCE_KIND_LABELS[source.resourceKind ?? 'unspecified']}</small></div>
-          {source.tags.length > 0 && <small>{source.tags.join(' / ')}</small>}
+            <small>{directory ? '目录' : '文件'} · {kindLabel}</small></div>
+          {tags.length > 0 && <small>{tags.join(' / ')}</small>}
         </div>
         <div className="vt-source-actions">
           <button aria-label={'资源操作 ' + label} title="资源操作" aria-haspopup="menu" onClick={event => openResourceMenu(event, source)}>⋯</button>
+          {source.telemetryKind === 'set' && ctx.vtsuiteWorkbench.telemetryResource &&
+            <button onClick={() => ctx.vtsuiteWorkbench.telemetryResource?.('add-source', resourceId(source.id), label)}>添加遥测协议…</button>}
           {canImport && <button disabled={!source.exists} onClick={() => void openProtocolImport(source)}>合并导入协议…</button>}
           <button aria-label={'打开 ' + label} disabled={state.busy || !source.exists} onClick={() => void controller.perform('source_open', { sourceId: source.id }, '系统已接收打开请求。')}>{directory ? '打开文件夹' : '打开文件'}</button>
           <button aria-label={'定位 ' + label} onClick={() => void controller.perform('source_locate', { sourceId: source.id }, '系统已接收定位请求。')}>{directory ? '定位文件夹' : '定位文件'}</button>
@@ -458,7 +457,26 @@ function mountUi(root: Context) {
             <form onSubmit={event => { event.preventDefault(); void controller.search(query); }}><input aria-label="搜索资料文件名" placeholder="搜索文件名、相对路径或标签" value={query} onChange={event => { setQuery(event.target.value); controller.resourceQuery = event.target.value; }}/><button className="vt-primary" type="submit">搜索文件</button></form>
             {state.searchOpen && <section className="vt-search-popup" ref={searchPopup} {...{ popover: 'auto' }} aria-label="文件搜索结果" style={{ maxHeight: popupLayout.height, left: popupLayout.left, width: popupLayout.width, ...(popupLayout.above ? { top: 'auto', bottom: popupLayout.bottom } : { top: popupLayout.top, bottom: 'auto' }) }}><header><strong>{state.searchStatus || '正在搜索…'}</strong><button aria-label="关闭搜索结果" onClick={() => controller.patch({ searchOpen: false })}>×</button></header><div className="vt-search-scroll">{state.results.map(resource => <article className="vt-search-result" key={resource.resourceId}><div><strong>{resource.filename}</strong><small>{resource.extension || "文件"}</small></div><button onClick={() => void controller.read(resource)}>读取正文</button><button onClick={() => void controller.perform('resource_open', { resourceId: resource.resourceId }, '')}>打开文件</button><button onClick={() => void controller.perform('resource_locate', { resourceId: resource.resourceId, revealInExplorer: true }, '')}>定位文件</button>{state.previewResourceId === resource.resourceId && state.preview && <pre className="vt-preview" aria-label={`资料正文 ${resource.filename}`}>{state.preview}</pre>}</article>)}</div>{state.nextOffset !== null && <footer><span>已显示 {state.results.length} 项</span><button onClick={() => void controller.search(query, state.nextOffset!)}>查看全部 / 加载更多</button></footer>}</section>}
           </section>
-          <section className="vt-resources"><header className="vt-section-title" onContextMenu={event=>{if(model){event.preventDefault();newResource.current?.setAttribute('open','');}}}><h2>工程资源</h2>{model && <details ref={newResource} className="vt-model-settings-menu vt-create-resource-menu"><summary>新建</summary><div role="menu" aria-label="新建工程资源" onClick={event=>{if((event.target as Element).closest('button'))event.currentTarget.closest('details')?.removeAttribute('open');}}>{props.renderSlot('vtsuite.model-resource-actions', {})}<button onClick={()=>setCategoryDialog({action:'create',category:'',name:''})}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M3 6h7l2 2h9v11H3z"/></svg> 新建分类…</button></div></details>}<button onClick={() => void controller.refresh()}>↻ 刷新资料</button></header>{(childrenByCategory.get('') ?? []).map(renderResourceGroup)}
+          <section className="vt-resources">
+            <header className="vt-section-title" onContextMenu={event => {
+              if (model) { event.preventDefault(); newResource.current?.setAttribute('open', ''); }
+            }}>
+              <h2>工程资源</h2>
+              {model && <div className="vt-resource-toolbar">
+                {props.renderSlot('vtsuite.model-resource-actions', {})}
+                <details ref={newResource} className="vt-model-settings-menu vt-create-resource-menu">
+                  <summary>新建</summary>
+                  <div role="menu" aria-label="新建工程资源">
+                    <button onClick={() => {
+                      newResource.current?.removeAttribute('open');
+                      setCategoryDialog({ action: 'create', category: '', name: '' });
+                    }}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M3 6h7l2 2h9v11H3z"/></svg> 新建分类…</button>
+                  </div>
+                </details>
+                <button onClick={() => void controller.refresh()}>↻ 刷新资料</button>
+              </div>}
+            </header>
+            {(childrenByCategory.get('') ?? []).map(renderResourceGroup)}
             {(() => { const entries = sources.filter(isFirmware), active = firmwareStatus?.status === 'OK' && typeof firmwareStatus.resourceId === 'string'; return <section className="vt-resource-group vt-firmware-group"><header><button className="vt-group-toggle" aria-expanded={!collapsedGroups.includes(FIRMWARE_CATEGORY)} onClick={() => toggleGroup(FIRMWARE_CATEGORY)}><span aria-hidden="true">{collapsedGroups.includes(FIRMWARE_CATEGORY) ? '▸' : '▾'}</span><h3>{FIRMWARE_CATEGORY}<span>{entries.length}</span></h3></button><button onClick={() => add('file', FIRMWARE_CATEGORY)}>＋ 登记固件</button></header>{!collapsedGroups.includes(FIRMWARE_CATEGORY) && <>{entries.length ? entries.map(source => { const resourceId = 'vts1.' + btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify([source.sourceId, ''])))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/g, ''); const selected = active === true && (firmwareStatus?.sourceId === source.id || firmwareStatus.resourceId === resourceId); const parseState = selected && typeof firmwareStatus?.parseState === 'string' ? firmwareStatus.parseState : selected ? 'UNSELECTED' : 'NOT_LOADED'; return <article className="vt-source vt-firmware-source" key={source.id}><span className="vt-source-icon"><Glyph kind="file"/></span><div className="vt-source-detail"><div><strong>{source.displayName || source.absolutePath.split(/[\\/]/).at(-1)}</strong><span className={'vt-status ' + (!source.exists ? 'warning' : '')}>{source.exists ? '已登记' : '不可访问'}</span><small>{selected ? parseState === 'PARSED' ? '已解析' : parseState === 'STALE' ? '文件已变化，需重新解析' : '当前固件' : '未解析'}</small></div>{selected && Boolean(firmwareStatus?.version) && <small>固件指纹：{String(firmwareStatus.version).slice(0, 16)}… · {Number(firmwareStatus.symbolCount ?? 0)} 个符号</small>}</div><div className="vt-source-actions"><button aria-label={`资源操作 ${source.displayName || source.absolutePath}`} title="资源操作" aria-haspopup="menu" onClick={event=>openResourceMenu(event,source)}>⋯</button>{source.resourceKind === 'tc_protocol' && (source.type === 'directory' || /\.(json|xml)$/i.test(source.absolutePath)) && <button disabled={!source.exists} onClick={() => void openProtocolImport(source)}>合并导入协议…</button>}<button disabled={!source.exists || state.busy} onClick={() => void controller.perform('firmware_select', { modelId: model.id, sourceId: source.id }, '当前固件已解析并写入 Runtime 状态。').then(() => controller.call('firmware_status', { modelId: model.id }).then(setFirmwareStatus).catch(() => {}))}>设为当前固件</button><button disabled={!source.exists || state.busy || !selected} onClick={() => void controller.perform('firmware_select', { modelId: model.id, sourceId: source.id, forceReparse: true }, '固件已重新解析。').then(() => controller.call('firmware_status', { modelId: model.id }).then(setFirmwareStatus).catch(() => {}))}>重新解析</button><button onClick={() => void controller.perform('source_locate', { sourceId: source.id }, '')}>定位</button><button className="vt-danger" onClick={() => controller.patch({ dialog: { kind: 'remove-source', source } })}>取消登记</button></div></article>; }) : <p className="vt-group-empty">登记当前型号的 ELF、OUT 或 AXF 文件后，可从内存操作中按需选择符号。</p>}<div className="vt-firmware-status"><span>Runtime 固件状态：{firmwareStatus?.status === 'TC_UNAVAILABLE' ? '遥控服务未启用' : firmwareStatus?.status === 'OK' ? typeof firmwareStatus.parseState === 'string' ? firmwareStatus.parseState === 'PARSED' ? '已解析' : firmwareStatus.parseState === 'STALE' ? '需重新解析' : firmwareStatus.parseState : '未选择' : String(firmwareStatus?.message ?? '读取中')}</span>{firmwareStatus?.status === 'OK' && Boolean(firmwareStatus.firmware) && <small>{String((firmwareStatus.firmware as Record<string, unknown>).file_name ?? (firmwareStatus.firmware as Record<string, unknown>).firmware_name ?? '')}</small>}</div></>}</section>; })()}
           </section>
           {model.rootPath && <section className="vt-git-state" aria-label="型号主目录 Git 状态"><strong>型号主目录 Git 状态</strong><span>{gitStatus?.gitState === 'BRANCH' ? `分支 ${gitStatus.branch}${gitStatus.hasUncommittedChanges ? ` · ${gitStatus.changedCount} 项未提交修改` : ' · 工作区干净'}` : gitStatus?.gitState === 'NO_INITIAL_COMMIT' ? '尚未首次提交' : gitStatus?.gitState === 'DETACHED_HEAD' ? '当前确为分离 HEAD' : gitStatus?.gitState === 'NOT_A_REPOSITORY' ? '此目录不是 Git 仓库' : gitStatus?.gitState === 'STATUS_READ_FAILED' ? `读取状态失败：${gitStatus.message}` : '正在读取状态'}</span><button onClick={() => void controller.call('project_git_diagnose', { modelId: model.id }).then(setGitStatus).catch(error => setGitStatus({ status: 'STATUS_READ_FAILED', message: message(error) }))}>刷新状态</button></section>}
@@ -480,10 +498,10 @@ function mountUi(root: Context) {
         </form>
       </section></div>}
       {model && resourceMenu && <div ref={resourceMenuElement} className="vt-resource-context vt-source-context" role="menu" aria-label="工程资源操作">
-        {resourceMenu.protocolKind && ctx.vtsuiteWorkbench.telemetryResource && <>
-          {(resourceMenu.protocolKind==='set' ? [['load','加载协议集'],['sources','编辑协议集来源…'],['export','导出协议集…']] as const
-            : resourceMenu.protocolKind==='protocol' ? [['edit','编辑遥测协议…'],['export','导出遥测协议…']] as const : []).map(([action,label])=>
-            <button key={action} role="menuitem" onClick={()=>{const id=resourceId(resourceMenu.source.id);setResourceMenu(undefined);ctx.vtsuiteWorkbench.telemetryResource?.(action,id);}}>{label}</button>)}
+        {resourceMenu.source.telemetryKind && ctx.vtsuiteWorkbench.telemetryResource && <>
+          {(resourceMenu.source.telemetryKind==='set' ? [['load','加载协议集'],['add-source','添加遥测协议…'],['sources','编辑协议集来源…'],['export','导出协议集…']] as const
+            : resourceMenu.source.telemetryKind==='protocol' ? [['edit','编辑遥测协议…'],['export','导出遥测协议…']] as const : []).map(([action,label])=>
+            <button key={action} role="menuitem" onClick={()=>{const id=resourceId(resourceMenu.source.id);setResourceMenu(undefined);ctx.vtsuiteWorkbench.telemetryResource?.(action,id,resourceMenu.source.displayName || resourceMenu.source.absolutePath.split(/[\\/]/).at(-1));}}>{label}</button>)}
           <button role="menuitem" onClick={()=>{
             const source=resourceMenu.source, name=source.absolutePath.split(/[\\/]/).at(-1)??source.displayName;
             const dot=name.lastIndexOf('.');

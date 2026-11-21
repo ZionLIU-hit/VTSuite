@@ -9,6 +9,7 @@ import { RuntimeManager } from '../packages/vtsuite-runtime-host/src/manager.js'
 import { TelemetryService } from '../packages/vtsuite-telemetry/src/service.js';
 import { newTelemetryProtocol } from '../packages/vtsuite-telemetry/src/protocol-defaults.js';
 import { createProtocolFile } from '../packages/vtsuite-library-ui/src/create-protocol-file.js';
+import { TelemetryFileKinds } from '../packages/vtsuite-library-ui/src/telemetry-file-kind.js';
 import { TelemetryController } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
 
@@ -66,19 +67,36 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     assert.equal((await call('tm.source.status')).activeResourceId, created.resourceId);
     assert.equal(await readFile(xmlPath, 'utf8'), sourceBefore);
     assert.equal(JSON.parse(await readFile(path.join(root, 'ui-imported.json'), 'utf8')).telemetry[0].name, '导入后编辑');
-    const set = await call('tm.protocolSet.create', { name: 'UI来源编辑', saveTo: { sourceId: source.id, relativePath: 'ui-set.json' } });
-    const combined = await call('tm.protocolSet.add', { resourceId: set.resourceId, version: set.version, source: { sourceId: 'primary', name: '主遥测', channel: 'onboard', protocol: disk } });
-    assert.equal(combined.status, 'OK', JSON.stringify(combined));
+    const setFile = path.join(root, 'ui-set.json');
+    const set = await createProtocolFile(library, { tm: service }, { modelId: model.id, resourceKind: 'tm_protocol_set' }, signal,
+      async (_directory, kind) => {
+        assert.equal(kind, 'tm_protocol_set');
+        return { path: setFile, kind: 'tm_protocol_set' };
+      });
+    const kinds = new TelemetryFileKinds();
+    assert.equal(await kinds.read(setFile), 'set');
+    const singlePath = path.join(root, 'ui-created.json');
+    assert.equal(await kinds.read(singlePath), 'protocol');
+    const sourceBytes = await readFile(singlePath);
+    const original = await service.importPickedProtocol(await service.access.forModel(model.id, signal), singlePath, signal);
+    assert.equal(original.total, 2);
+    await controller.addProtocolToSet(set.resourceId!, created.resourceId!, 'onboard');
+    assert.equal(controller.getSnapshot().error, '');
+    const setWithSource = JSON.parse(await readFile(setFile, 'utf8'));
+    assert.equal(setWithSource.sources.length, 1);
+    assert.equal(setWithSource.sources[0].originalFilename, 'ui-created.json');
+    assert.deepEqual(await readFile(singlePath), sourceBytes);
+    assert.equal((await call('tm.source.status')).activeResourceId, created.resourceId, 'adding from the library does not activate an inactive set');
     const sets = await call('tm.protocol.list', { protocolSetsOnly: true });
-    assert.ok(sets.items.some((entry: any) => entry.resourceId === set.catalogResourceId));
+    assert.ok(sets.items.some((entry: any) => entry.resourceId === set.resourceId!));
     assert.ok(!sets.items.some((entry: any) => entry.resourceId === created.resourceId));
     await controller.loadProtocolSet(created.resourceId);
     assert.match(controller.getSnapshot().error, /PROTOCOL_SET_REQUIRED|单份协议/);
     assert.equal((await call('tm.source.status')).activeResourceId, created.resourceId);
-    await controller.loadProtocolSet(set.catalogResourceId);
-    assert.equal(controller.getSnapshot().protocol?.resourceId, set.catalogResourceId);
+    await controller.loadProtocolSet(set.resourceId!);
+    assert.equal(controller.getSnapshot().protocol?.resourceId, set.resourceId!);
     assert.equal(controller.getSnapshot().metadata?.documentType, 'vtm.protocol-set');
-    await controller.editSource('primary'); await controller.preference(true);
+    await controller.editSource(setWithSource.sources[0].sourceId); await controller.preference(true);
     controller.operate({ kind: 'insert', index: 1, definition: { id: 'NEW', name: '插入来源字段', dataType: 'UInt8', streamPosition: 1, streamBit: 7, bitWidth: 8, declaredLength: 1 } });
     assert.equal(controller.editorState().definitions[2].id, 'TM003'); assert.equal(controller.editorState().definitions[2].streamPosition, 2);
     await controller.save(); assert.equal(controller.getSnapshot().error, '');

@@ -8,7 +8,7 @@ export interface VTSuiteWorkbench {
     browse(request: { max: number; ids: string[]; completed(definitions: Record<string, any>[]): void; cancelled(): void }): void;
   };
   library: LibraryController;
-  telemetryResource?: (action: 'load' | 'edit' | 'sources' | 'export', resourceId: string) => void;
+  telemetryResource?: (action: 'load' | 'edit' | 'sources' | 'export' | 'add-source', resourceId: string, name?: string) => void;
   /** Shared model-scoped event view for professional workspaces. */
   EventLog: ComponentType<Omit<EventPanelProps, 'request' | 'onPickDirectory'>>;
 }

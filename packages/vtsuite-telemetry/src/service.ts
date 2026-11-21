@@ -178,7 +178,7 @@ export class TelemetryService {
       return { ...result, revision: next.revision };
     });
   }
-  async importPickedXml(scope: NativeModelScope, file: string, signal: AbortSignal) {
+  async importPickedProtocol(scope: NativeModelScope, file: string, signal: AbortSignal) {
     const sourceId = randomUUID();
     const selectedScope: NativeModelScope = { ...scope, sources: [...scope.sources, {
       id: sourceId, modelId: scope.modelId, absolutePath: file, type: 'file', displayName: path.basename(file),

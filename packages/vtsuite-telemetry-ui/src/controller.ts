@@ -123,6 +123,21 @@ export class TelemetryController {
         packet: '', comparison: undefined, page: 'live', externalChange: false, notice: '已取消加载遥测协议。' }, state.modelId);
     });
   }
+  async addProtocolToSet(resourceId: string, sourceResourceId: string, channel: string) {
+    const state = this.getSnapshot();
+    await this.run('添加遥测协议', async () => {
+      if ((state.dirty && state.protocol?.resourceId === resourceId) ||
+          (state.editor?.dirty && state.editor.protocol?.resourceId === resourceId)) {
+        throw new Error('请先保存或放弃此协议集的草稿。');
+      }
+      const target = await this.request('tm.protocol.describe', { resourceId, saved: true, limit: 1 }, state.modelId);
+      const result = await this.request('tm.protocolSet.add', {
+        resourceId, sourceResourceId, channel, version: target.version,
+      }, state.modelId);
+      if (result.status !== 'OK') throw new Error(result.message ?? result.status);
+      this.patch({ modal: null, notice: result.pendingApply ? '已添加遥测协议，待重新加载后生效。' : '已添加遥测协议。' }, state.modelId);
+    });
+  }
   async loadProtocolSet(resourceId: string) {
     const state = this.getSnapshot();
     if (state.editor?.dirty || state.dirty) {
@@ -162,9 +177,9 @@ export class TelemetryController {
       await this.loadImportDraft(draft, path.split(/[\\/]/).at(-1));
     });
   }
-  async pickImportXml() {
-    await this.run('导入 XML 遥测协议', async () => {
-      const draft = await this.call('pick_import_xml', { modelId: this.selectedId });
+  async pickImportProtocol() {
+    await this.run('导入遥测协议', async () => {
+      const draft = await this.call('pick_import_protocol', { modelId: this.selectedId });
       if (draft.status !== 'OK') throw new Error(draft.message ?? draft.status);
       if (draft.draftId) await this.loadImportDraft(draft, draft.sourceName);
     });

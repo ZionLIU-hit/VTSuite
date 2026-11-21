@@ -378,7 +378,7 @@ test('picked unregistered XML creates only the saved JSON catalog entry', async 
     const bytes = await readFile(filename);
     const scope = await f.service.access.forModel(f.model.id, f.signal);
     const before = await f.library.catalog.load(f.signal);
-    const draft = await f.service.importPickedXml(scope, filename, f.signal);
+    const draft = await f.service.importPickedProtocol(scope, filename, f.signal);
     assert.equal(draft.total, 1);
     assert.deepEqual(await f.library.catalog.load(f.signal), before);
     const page = await f.call('protocol.importPage', { draftId: draft.draftId });

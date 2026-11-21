@@ -16,6 +16,7 @@ type PickProtocolPath = (directory: string, kind: ProtocolKind, signal: AbortSig
 
 const pickProtocolPath: PickProtocolPath = async (directory, kind, signal) => {
   if (process.platform !== 'win32') throw new RuntimeFailure('UNSUPPORTED_PLATFORM', '新建协议文件需要 Windows 保存对话框。');
+  const fixedKind = kind === 'tm_protocol_set';
   const script = `
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
 Add-Type -AssemblyName System.Windows.Forms
@@ -23,6 +24,11 @@ $picker = New-Object System.Windows.Forms.SaveFileDialog
 $picker.Title = '新建协议文件'
 $picker.Filter = '遥控协议库 (*.json)|*.json|遥测协议 (*.json)|*.json|遥测协议集 (*.json)|*.json'
 $picker.FilterIndex = [int]$env:VTSUITE_PROTOCOL_FILTER
+if ($env:VTSUITE_FIXED_PROTOCOL_KIND -eq 'true') {
+  $picker.Title = '新建遥测协议集'
+  $picker.Filter = '遥测协议集 (*.json)|*.json'
+  $picker.FilterIndex = 1
+}
 $picker.InitialDirectory = $env:VTSUITE_PROTOCOL_DIRECTORY
 $picker.DefaultExt = 'json'
 $picker.AddExtension = $true
@@ -42,11 +48,11 @@ try {
 }`;
   const { stdout } = await promisify(execFile)('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
     windowsHide: true, signal, encoding: 'utf8',
-    env: { ...process.env, VTSUITE_PROTOCOL_DIRECTORY: directory, VTSUITE_PROTOCOL_FILTER: String(protocolKinds.indexOf(kind) + 1) },
+    env: { ...process.env, VTSUITE_PROTOCOL_DIRECTORY: directory, VTSUITE_PROTOCOL_FILTER: String(protocolKinds.indexOf(kind) + 1), VTSUITE_FIXED_PROTOCOL_KIND: String(Boolean(fixedKind)) },
   });
   if (!stdout.trim()) return null;
   const selected = JSON.parse(stdout) as { path: string; filter: number };
-  return { path: selected.path, kind: protocolKinds[selected.filter - 1] ?? kind };
+  return { path: selected.path, kind: fixedKind ? kind : protocolKinds[selected.filter - 1] ?? kind };
 };
 
 export async function createProtocolFile(
@@ -58,11 +64,12 @@ export async function createProtocolFile(
 ) {
   const access = new LibraryScopeResolver(library);
   const original = await access.forModel(args.modelId, signal);
-  const preferredKind = args.resourceKind === 'tm_protocol' ? 'tm_protocol' : 'tc_protocol';
+  const createSet = args.resourceKind === 'tm_protocol_set';
+  const preferredKind = args.resourceKind === 'tm_protocol' || createSet ? 'tm_protocol' : 'tc_protocol';
   const folders = original.sources.filter(source => source.type === 'directory');
   const preferred = folders.find(source => source.resourceKind === preferredKind)
     ?? folders.find(source => source.category === '协议与配置');
-  const picked = await pick(preferred?.absolutePath ?? original.rootPath ?? '', preferredKind, signal);
+  const picked = await pick(preferred?.absolutePath ?? original.rootPath ?? '', createSet ? 'tm_protocol_set' : preferredKind, signal);
   if (!picked) return { status: 'OK', cancelled: true };
   if (!path.isAbsolute(picked.path) || path.extname(picked.path).toLowerCase() !== '.json') {
     throw new RuntimeFailure('INVALID_FORMAT', '请为新协议选择 .json 文件。');
@@ -71,7 +78,8 @@ export async function createProtocolFile(
   const directory = await realpath(path.dirname(picked.path));
   const filename = path.basename(picked.path);
   const absolutePath = path.join(directory, filename);
-  const resourceKind = picked.kind === 'tc_protocol' ? 'tc_protocol' : 'tm_protocol';
+  const kind = createSet ? 'tm_protocol_set' : picked.kind;
+  const resourceKind = kind === 'tc_protocol' ? 'tc_protocol' : 'tm_protocol';
   const category = typeof args.category === 'string' && args.category ? args.category : '协议与配置';
   // The native picker grants this request its destination. Only the new file
   // is registered in Catalog, and the directory is never published as a source.
@@ -84,7 +92,7 @@ export async function createProtocolFile(
   }
   if (!services.tm) throw new RuntimeFailure('TM_UNAVAILABLE', '请启用遥测服务后新建遥测协议。');
   const name = path.basename(filename, path.extname(filename));
-  const result = picked.kind === 'tm_protocol_set'
+  const result = kind === 'tm_protocol_set'
     ? await services.tm.request('tm.protocolSet.create', { saveTo: destination, name, overwrite: false }, scope, signal)
     : await services.tm.request('tm.protocol.create', { saveTo: destination, protocol: newTelemetryProtocol({ protocolName: name }), overwrite: false }, scope, signal);
   if (result.status !== 'OK') return result;

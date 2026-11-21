@@ -10,9 +10,10 @@ import type {} from '@deepseek-ai/dsh-api-workspace-controller';
 import type {} from '@deepseek-ai/dsh-workspace';
 import type {} from '@deepseek-ai/dsh-tools';
 import { projectFolders, type createServices } from '../../vtsuite-library/src/index.js';
-import { libraryRemote } from './remote.js';
+import { libraryRemote, type UiSource } from './remote.js';
+import { TelemetryFileKinds } from './telemetry-file-kind.js';
 import path from 'node:path';
-import { copyFile, opendir, readFile, realpath, stat } from 'node:fs/promises';
+import { copyFile, opendir, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { decodeResourceId, resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 import { buildProtocolImportChanges, chunkProtocolImportChanges, protocolImportConflicts, type ProtocolDefinition } from './protocol-import.js';
@@ -27,6 +28,7 @@ export const name = 'vtsuite-library-ui';
 export const inject = ['vtsuiteLibrary', 'typert', 'tools', 'sessionController', 'workspaceRegistry'];
 export class LibraryUiHost extends TypertRemoteService {
   static inject = inject;
+  private readonly telemetryKinds = new TelemetryFileKinds();
   private readonly communicationSettings: ModelCommunicationSettingsService;
   constructor(ctx: Context) {
     super(ctx, 'vtsuiteLibraryUi', { namespace: 'vtsuiteLibrary' });
@@ -47,17 +49,11 @@ export class LibraryUiHost extends TypertRemoteService {
       return result.value as Record<string, unknown>;
     };
     const requireTelecommand = () => { if (!tc) throw Object.assign(new Error('遥控服务未启用，已登记资料仍可保留；请启用遥控能力后继续。'), { status: 'TC_UNAVAILABLE' }); return tc; };
-    if (operation === 'telemetry_resource_kind' || operation === 'telemetry_resource_copy') {
+    if (operation === 'telemetry_resource_copy') {
       const data = await catalog.load(signal);
       const source = data.sources.find(item=>item.id===args.sourceId && item.modelId===args.modelId);
       if (!source || source.type !== 'file' || sourceResourceKind(source) !== 'tm_protocol') return {status:'MODEL_SCOPE_DENIED',message:'请选择当前型号已登记的遥测协议文件。'};
       const file = await sourceRoot(source,signal);
-      if (operation === 'telemetry_resource_kind') {
-        if (!/\.json$/i.test(file)) return {status:'OK',kind:'external'};
-        if ((await stat(file)).size>64*1024*1024) return {status:'INVALID_ARGUMENT',message:'协议文件超过读取上限。'};
-        const content=JSON.parse((await readFile(file,'utf8')).replace(/^\uFEFF/,''));
-        return {status:'OK',kind:content.documentType==='vtm.protocol-set'&&Array.isArray(content.sources)?'set':'protocol'};
-      }
       const folder = data.sources.find(item=>item.id===args.destinationId && item.modelId===source.modelId && item.type==='directory' && sourceResourceKind(item)==='tm_protocol');
       const filename = String(args.filename??'').trim();
       if (!folder || !filename || /[<>:"/\\|?*]/.test(filename) || path.extname(filename).toLowerCase()!==path.extname(file).toLowerCase()) return {status:'INVALID_ARGUMENT',message:'请选择已登记的遥测目录，并保留源文件扩展名。'};
@@ -150,7 +146,14 @@ export class LibraryUiHost extends TypertRemoteService {
           const result = await search.search({ query: '', modelId: model.id, limit: 1 }, signal);
           return { ...model, hasFiles: result.results.length > 0, contentUnknown: result.reasons.some(reason => reason !== 'MAX_RESULTS') };
         }));
-        return { status: 'OK', models: enhanced, sources: sources.sources };
+        const identified = await Promise.all((sources.sources as UiSource[]).map(async source => {
+          if (!source.exists || source.type !== 'file' || source.resourceKind !== 'tm_protocol') return source;
+          const file = await sourceRoot(source, signal).catch(() => { signal.throwIfAborted(); return undefined; });
+          if (!file) return source;
+          const telemetryKind = await this.telemetryKinds.read(file);
+          return telemetryKind ? { ...source, telemetryKind } : source;
+        }));
+        return { status: 'OK', models: enhanced, sources: identified };
       }
       if (operation === 'project_initialize') return await project.initialize(args, signal);
       if (operation === 'project_git_diagnose') {
