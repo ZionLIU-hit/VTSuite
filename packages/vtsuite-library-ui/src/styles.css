@@ -939,6 +939,8 @@
 .vt-status.neutral { color:var(--vt-muted); background:var(--vt-layer2); }
 .vt-root-path { display:block; margin-top:10px; max-width:100%; overflow-wrap:anywhere; font-size:var(--vtsuite-font-detail,13px); color:var(--vt-muted); }
 .vt-resource-group>header .vt-group-toggle { display:flex; align-items:center; gap:8px; border:0; background:transparent; padding:4px 2px; color:var(--vt-text); text-align:left; }
+.vt-resource-children { margin:0 10px 0 16px; padding-top:8px; }
+.vt-resource-children>.vt-resource-group:last-child { margin-bottom:8px; }
 .vt-group-toggle>span { width:14px; color:var(--vt-muted); }
 .vt-group-toggle h3 { display:flex; align-items:center; gap:9px; margin:0; font:inherit; font-size:var(--vtsuite-font-ui,14px); font-weight:600; }
 .vt-firmware-status,.vt-git-state { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; border-top:1px solid var(--vt-border); padding:10px 14px; color:var(--vt-muted); font-size:var(--vtsuite-font-detail,13px); }

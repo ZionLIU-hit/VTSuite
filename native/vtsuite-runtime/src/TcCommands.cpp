@@ -5,8 +5,33 @@
 #include "presentation/CommandParameterPresentation.h"
 #include <QCryptographicHash>
 #include <QFileInfo>
+#include <QFile>
 #include <QDir>
+#include <QHash>
 namespace vtsuite {
+namespace {
+QString generatedPath(const QDir& directory, const QString& name, const QString& digest,
+    const QByteArray& bytes, QHash<QString, QByteArray>& planned) {
+  const int filenameBudget = 259 - QDir::toNativeSeparators(directory.absolutePath()).size() - 1;
+  for (const int length : {10, 16, 24, 32, 64}) {
+    const auto suffix = "_" + digest.left(length) + ".bin";
+    const int stemBudget = qMin(80, filenameBudget - suffix.size());
+    if (stemBudget < 2) break;
+    const auto file = directory.filePath(vtc::ArtifactService::safeBinaryStem(name, stemBudget) + suffix);
+    const auto key = file.toCaseFolded();
+    if (planned.contains(key) && planned.value(key) != bytes) continue;
+    if (QFileInfo(file).isSymLink()) continue;
+    QFile existing(file);
+    // Read only a size-matched BIN, so a short prefix collision cannot
+    // replace an existing artifact or a file changed outside VTSuite.
+    if (existing.exists() && (existing.size() != bytes.size() || !existing.open(QIODevice::ReadOnly)
+        || existing.read(bytes.size() + 1) != bytes)) continue;
+    planned.insert(key, bytes);
+    return file;
+  }
+  throw RuntimeError("BIN_SAVE_FAILED", "无法分配指令文件名，目标目录过长或已有同名文件。");
+}
+}
 QJsonObject withProtocolRemarks(QJsonObject decoded, const ProtocolDocument& document) {
   decoded["protocolName"] = QFileInfo(document.path).fileName();
   decoded["protocolResourceId"] = document.resourceId;
@@ -96,6 +121,9 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
     scope.destination(outputSource, relative);
   }
   activate(m, doc); QList<vtc::ArtifactService::BinaryInput> inputs;
+  const QDir outputDirectory(QDir(m.catalog.binaryContext().binRoot()).filePath("指令"));
+  require(!QFileInfo(outputDirectory.absolutePath()).isSymLink(), "BIN_SAVE_FAILED", "指令目录不能重定向。");
+  QHash<QString, QByteArray> planned;
   for (const auto& g : generated) {
     vtc::PreviewResult encoded;
     if (sourceType == QStringLiteral("command")) {
@@ -112,7 +140,9 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
     vtc::ArtifactService::BinaryInput input; input.bytes = r.encoded; input.sourceType = sourceType; input.sourceCommandId = c->commandId; input.name = c->name; input.category = c->category; input.checksumKnown = r.checksumKnown; input.checksumValid = r.checksumValid; input.sourceProtocolVersion = doc.version; input.physicalIndex = inputs.size(); input.createdBy = scope.actor.value("kind").toString("api");
     if (!namedSave) {
       input.verifiedContentSha256 = QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex());
-      input.outputPath = QDir(m.catalog.binaryContext().binRoot()).filePath("artifact_" + input.verifiedContentSha256.left(24) + "_" + c->targetType + ".bin");
+      const QDir directory(c->targetType == "dynamics" ? outputDirectory.filePath("动力学") : outputDirectory.absolutePath());
+      require(!QFileInfo(directory.absolutePath()).isSymLink(), "BIN_SAVE_FAILED", "指令目录不能重定向。");
+      input.outputPath = generatedPath(directory, c->name, input.verifiedContentSha256, r.encoded, planned);
     }
     input.metadata = {{"target_type", c->targetType}, {"binary_payload_semantics", "command_payload"}, {"protocol_resource_id", doc.resourceId}, {"protocol_version", doc.version}, {"parameters", g.parameters}, {"model_id", scope.modelId}};
     inputs.append(input);

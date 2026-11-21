@@ -4,7 +4,8 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, copyFile } from 'node:fs/promi
 import path from 'node:path';
 import os from 'node:os';
 import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
-import { sourceResourceKind } from '../packages/vtsuite-library/src/resource-kinds.js';
+import { categoryPaths, COMMAND_CATEGORY, resourceCategory, sourceResourceKind } from '../packages/vtsuite-library/src/resource-kinds.js';
+import { buildBinTree } from '../packages/vtsuite-telecommand-ui/src/resource-tree.js';
 import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
 import { TelecommandService } from '../packages/vtsuite-telecommand/src/service.js';
 import { EventsService } from '../packages/vtsuite-events/src/index.js';
@@ -12,6 +13,22 @@ import { tcFixture } from './tc-fixtures.js';
 
 const signal = () => new AbortController().signal;
 const code = (expected: string) => (error: any) => (error.code ?? error.status) === expected;
+
+test('registered resource categories retain their ancestors and legacy generated BINs are grouped without changing their reference', () => {
+  const source = { id: 'source', modelId: 'model', type: 'file', category: '协议与配置',
+    displayName: '新指令', absolutePath: 'D:/runtime/generated/artifact_0123456789abcdef01234567_standard.bin',
+    tags: ['遥控', 'BIN', 'Runtime 产物'] };
+  assert.equal(resourceCategory(source), COMMAND_CATEGORY);
+  assert.equal(resourceCategory({ ...source, category: '试验数据/姿态' }), '试验数据/姿态');
+  assert.equal(resourceCategory({ ...source, tags: [] }), '协议与配置');
+  assert.deepEqual(categoryPaths(['指令/姿态/主机']), ['指令', '指令/姿态', '指令/姿态/主机']);
+  const id = resourceId(source.id, '');
+  const [folder] = buildBinTree([{ resourceId: id, file: { path: source.absolutePath, name: path.basename(source.absolutePath) } }], [source]);
+  assert.equal(folder.name, '指令');
+  assert.deepEqual([...folder.children.values()].map(node => [node.name, node.resourceId, node.path]), [
+    ['新指令_0123456789.bin', id, source.absolutePath],
+  ]);
+});
 
 test('legacy sources remain unclassified and byte-unchanged until their existing identity is explicitly updated', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'vtsuite-kind-catalog-'));
@@ -105,7 +122,20 @@ test('Host-created protocols and generated BINs receive authoritative kinds in t
     const opened = await call('tc.protocol.open', { protocolResourceId: created.resourceId }); assert.equal(opened.commandCount, 1);
     const generated = await call('tc.command.generate', { protocolResourceId: created.resourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 7 } });
     const artifact = (generated.artifacts as any[])[0];
-    assert.equal((await library.catalog.load(signal())).sources.find(source => source.id === artifact.sourceId)?.resourceKind, 'command_library');
+    const generatedSource = (await library.catalog.load(signal())).sources.find(source => source.id === artifact.sourceId);
+    assert.equal(generatedSource?.resourceKind, 'command_library');
+    assert.equal(generatedSource?.category, COMMAND_CATEGORY);
+    assert.equal(path.basename(path.dirname(artifact.path)), '指令');
+    assert.equal(path.basename(artifact.path), `测试指令_${artifact.sha256.slice(0, 10)}.bin`);
+    const original = await readFile(artifact.path);
+    const repeat = await call('tc.command.generate', { protocolResourceId: created.resourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 7 } });
+    assert.equal((repeat.artifacts as any[])[0].resourceId, artifact.resourceId);
+    await writeFile(artifact.path, Buffer.alloc(original.length, 0));
+    const recovered = await call('tc.command.generate', { protocolResourceId: created.resourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 7 } });
+    const alternative = (recovered.artifacts as any[])[0];
+    assert.equal(path.basename(alternative.path), `测试指令_${artifact.sha256.slice(0, 16)}.bin`);
+    assert.deepEqual(await readFile(alternative.path), original);
+    assert.deepEqual(await readFile(artifact.path), Buffer.alloc(original.length, 0));
     assert.ok((await call('tc.bin.list')).items);
     await library.catalog.change(signal(), data => { delete data.sources.find(source => source.id === artifact.sourceId)!.resourceKind; });
     assert.ok(((await call('tc.bin.list')).items as any[]).some(row => row.resourceId === artifact.resourceId), 'older Runtime BIN producer metadata remains recognized without changing the catalog');

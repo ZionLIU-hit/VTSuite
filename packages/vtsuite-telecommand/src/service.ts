@@ -10,6 +10,7 @@ import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/
 import type { EventsService } from '../../vtsuite-events/src/index.js';
 import { AgentWorkflows, type ProtocolProposal } from './agent-workflows.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { COMMAND_CATEGORY } from '../../vtsuite-library/src/resource-kinds.js';
 import { ModelCommunicationSettingsService, type ModelCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 const api = new Set([
   'protocol.patch.begin', 'protocol.patch.append', 'protocol.patch.cancel',
@@ -213,7 +214,7 @@ export class TelecommandService {
         const files = generated.filter(file => typeof file.path === 'string');
         const registered = await this.library.catalog.registerMany(files.map(file => ({
           modelId: scope.modelId, path: file.path, displayName: file.name ?? file.source_command_id ?? '遥控 BIN',
-          category: '协议与配置', resourceKind: 'command_library', tags: ['遥控', 'BIN', 'Runtime 产物'],
+          category: COMMAND_CATEGORY, resourceKind: 'command_library', tags: ['遥控', 'BIN', 'Runtime 产物'],
         })), signal);
         const rows = files.map((file, index) => {
           const source = registered[index];

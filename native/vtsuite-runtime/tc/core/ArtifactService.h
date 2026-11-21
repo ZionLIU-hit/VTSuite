@@ -43,6 +43,7 @@ public:
 
     void configure(CommandCatalog *catalog, QString catalogPath,
                    QString binRoot = {});
+    static QString safeBinaryStem(const QString &name, int maximumLength);
     bool createBinary(const QByteArray &bytes, const QString &sourceType,
                      const QString &sourceCommandId, const QString &name,
                      const QString &category, QJsonObject *result,

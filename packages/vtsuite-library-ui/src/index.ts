@@ -1,4 +1,4 @@
-import { sourceResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
+import { categoryPaths, RESOURCE_CATEGORIES, resourceCategory, sourceResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import type { Context } from '@deepseek-ai/cordis';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
@@ -75,13 +75,13 @@ export class LibraryUiHost extends TypertRemoteService {
       if (!['create','rename','remove'].includes(kind) || (kind !== 'remove' && (!name || name.length > 64 || /[\\/]/.test(name)))) {
         return { status: 'INVALID_ARGUMENT', message: '分类名称不能为空、包含斜杠或超过 64 字。' };
       }
-      const defaults = ['协议与配置','工程资料','代码与脚本','试验数据'];
+      const defaults: readonly string[] = RESOURCE_CATEGORIES;
       if (kind !== 'create' && (!oldPath || defaults.includes(oldPath))) return { status: 'INVALID_ARGUMENT', message: '内置分类不可重命名或删除。' };
       await catalog.change(signal, data => {
         const model = data.models.find(item => item.id === args.modelId);
         if (!model) throw Object.assign(new Error('型号不存在。'), { status: 'NOT_FOUND' });
         const sources = data.sources.filter(item => item.modelId === model.id);
-        const categories = new Set([...defaults, ...(model.telemetryCategories ?? []), ...sources.map(item=>item.category).filter(Boolean)]);
+        const categories = new Set(categoryPaths([...defaults, ...(model.telemetryCategories ?? []), ...sources.map(resourceCategory)]));
         const belongs = (value: string) => value === oldPath || value.startsWith(oldPath + '/');
         const parent = oldPath.includes('/') ? oldPath.slice(0,oldPath.lastIndexOf('/')) : '';
         if (oldPath && !categories.has(oldPath)) throw Object.assign(new Error('分类不存在。'), { status: 'NOT_FOUND' });

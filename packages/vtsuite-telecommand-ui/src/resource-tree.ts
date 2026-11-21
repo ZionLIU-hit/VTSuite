@@ -1,3 +1,5 @@
+import { COMMAND_CATEGORY, isGeneratedBin } from '../../vtsuite-library/src/resource-kinds.js';
+
 export type BinTreeNode = {
   key: string;
   name: string;
@@ -30,6 +32,20 @@ export function buildBinTree(rows: Record<string, any>[], sources: Record<string
       const actual = String(file?.path ?? source.absolutePath ?? '').replaceAll('\\', '/');
       const parents = sources.filter(entry => entry.modelId === source!.modelId && entry.type === 'directory' && entry.resourceKind === 'command_library' && actual.toLocaleLowerCase().startsWith(String(entry.absolutePath).replaceAll('\\', '/').replace(/\/$/, '').toLocaleLowerCase() + '/')).sort((a, b) => b.absolutePath.length - a.absolutePath.length);
       if (parents[0]) { source = parents[0]; const root = String(source.absolutePath).replaceAll('\\', '/').replace(/\/$/, ''); pathInfo = { sourceId: String(source.sourceId ?? source.id), relativePath: actual.slice(root.length + 1) }; }
+      else if (isGeneratedBin(source)) {
+        const key = `generated:${source.modelId}`;
+        let group = roots.get(key);
+        if (!group) {
+          group = { key, name: COMMAND_CATEGORY, path: '', children: new Map() };
+          roots.set(key, group);
+        }
+        const filename = String(file?.name ?? actual.split('/').at(-1));
+        const legacy = /^artifact_([0-9a-f]{10})[0-9a-f]*_(?:standard|dynamics)\.bin$/i.exec(filename);
+        const name = legacy && source.displayName && source.displayName !== filename
+          ? `${source.displayName}_${legacy[1]}.bin` : filename;
+        group.children.set(resourceId, { key: resourceId, name, path: actual, resourceId, row, children: new Map() });
+        continue;
+      }
     }
     if (!pathInfo) { roots.set(resourceId, { key: resourceId, name: String(file?.name ?? file?.path?.split(/[\\/]/).at(-1) ?? 'BIN'), path: String(file?.path ?? ''), resourceId, row, children: new Map() }); continue; }
     const sourceId = pathInfo.sourceId, rootName = String(source?.displayName || source?.absolutePath?.split(/[\\/]/).at(-1) || file?.path?.split(/[\\/]/).at(-2) || 'BIN');

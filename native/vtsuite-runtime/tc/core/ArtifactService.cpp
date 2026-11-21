@@ -173,6 +173,12 @@ QJsonObject stepMapping(const ArtifactService::BinaryInput &input,
 
 } // namespace
 
+QString ArtifactService::safeBinaryStem(const QString &name, int maximumLength) {
+    auto stem = safeFileComponent(name, QStringLiteral("指令"), maximumLength);
+    if (!stem.isEmpty() && stem.back().isHighSurrogate()) stem.chop(1);
+    return stem.isEmpty() ? QStringLiteral("指令") : stem;
+}
+
 ArtifactService::ArtifactService(CommandCatalog *catalog, QString catalogPath,
                                  QString binRoot)
     : catalog_(catalog) {
