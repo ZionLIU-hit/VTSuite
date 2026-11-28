@@ -1,3 +1,4 @@
+import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { createVtModeControl } from './vt-mode-control.js';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
@@ -49,14 +50,27 @@ function mount(root: Context) {
       ctx.layout.selectPanel('vtsuite-library' as MainPanelId);
     };
     const editing = state.page === 'edit', active = controller.runtime.status === 'OK';
-    return <div className="vt-workbench vtc-workbench" data-agent-expanded={state.agentExpanded} data-testid="telecommand-workbench"><main className="vtc-main" aria-label="遥控工作区"><header className="vtc-page-header"><div><strong>遥控</strong><span className="vtc-library-indicator" title={state.protocol?.file?.path}>{state.protocol ? <>{state.protocol.file?.name}{state.dirty && <span className="vtc-library-dirty">未保存</span>}</> : '未加载协议库'}</span><span>{model?.name ?? '尚未选择型号'}{model?.code ? ` · ${model.code}` : ''}</span><span className={'vtc-runtime-status ' + (active ? 'is-ready' : '')}>{active ? controller.runtime.health?.state === 'BUSY' ? '服务忙' : '运行服务就绪' : controller.runtime.status === 'STARTING' ? '服务启动中' : '遥控服务不可用'}</span></div><div className="vtc-page-actions"><FileMenu controller={controller} state={state} model={model} active={active} onOpenInterface={openModelCommunicationSettings}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></div></header>
-      {!active && controller.runtime.status !== 'STARTING' && <div className="vtc-service-error" role="alert"><strong>遥控服务不可用</strong><span>{controller.runtime.message ?? '请检查 Runtime 和 TC 插件依赖。'}</span><button onClick={() => controller.patch({ modal: { kind: 'restart' } })}>重启服务</button></div>}
+    return <div className="vt-workbench vtc-workbench" data-agent-expanded={state.agentExpanded} data-testid="telecommand-workbench"><main className="vtc-main vt-message-anchor" aria-label="遥控工作区"><header className="vtc-page-header"><div><strong>遥控</strong><span className="vtc-library-indicator" title={state.protocol?.file?.path}>{state.protocol ? <>{state.protocol.file?.name}{state.dirty && <span className="vtc-library-dirty">未保存</span>}</> : '未加载协议库'}</span><span>{model?.name ?? '尚未选择型号'}{model?.code ? ` · ${model.code}` : ''}</span><span className={'vtc-runtime-status ' + (active ? 'is-ready' : '')}>{active ? controller.runtime.health?.state === 'BUSY' ? '服务忙' : '运行服务就绪' : controller.runtime.status === 'STARTING' ? '服务启动中' : '遥控服务不可用'}</span></div><div className="vtc-page-actions"><FileMenu controller={controller} state={state} model={model} active={active} onOpenInterface={openModelCommunicationSettings}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></div></header>
       <div className="vtc-work-tabs" role="tablist" aria-label="遥控工作页面"><button role="tab" aria-selected={state.page === 'edit'} onClick={() => controller.patch({ page: 'edit', protocolTab: 'edit', eventsCollapsed: true })}>指令编辑{state.dirty ? ' *' : ''}</button><button role="tab" aria-selected={state.page === 'generate'} onClick={() => controller.patch({ page: 'generate', protocolTab: 'generate' })}>指令生成</button><button role="tab" aria-selected={state.page === 'decode'} onClick={() => controller.patch({ page: 'decode', binTab: 'decode' })}>指令解析</button><span/>{state.protocol && <button onClick={() => controller.patch({ modal: { kind: 'protocol-info' } })}>库信息{state.protocol.warnings?.length ? `（${state.protocol.warnings.length}）` : ''}</button>}</div>
-      {state.protocol?.saveConvertsFormat && editing && <div className="vtc-inline-warning">此 XML 导入格式保存时需明确确认转换。建议先导出副本编辑。</div>}
-      {state.externalChange && <div className="vtc-inline-warning" role="status">协议文件已更新，本地草稿已保留。<button onClick={() => void controller.reloadProtocol()}>重新加载</button></div>}
-      {state.error && <div className="vtc-error" role="alert"><span>{state.error}</span>{controller.errorField() && <button onClick={() => { const field = controller.errorField(); if (field) controller.patch({ fieldQuery: field.name, highlightedField: field.index }); }}>定位字段</button>}<button aria-label="关闭错误提示" onClick={() => controller.patch({ error: '' })}>×</button></div>}
-      {state.notice && <div className="vtc-notice" role="status"><span>{state.notice}</span><button aria-label="关闭提示" onClick={() => controller.dismissNotice()}>×</button></div>}
-      {state.busy && <div className="vtc-busy" role="status">{state.busy}…</div>}
+      <FloatingMessages>
+        {!active && controller.runtime.status !== 'STARTING' && <FloatingMessage
+          text={controller.runtime.message || '遥控服务不可用。'} tone="error">
+          <button onClick={() => controller.patch({ modal: { kind: 'restart' } })}>重启服务</button>
+        </FloatingMessage>}
+        {state.protocol?.saveConvertsFormat && editing && <FloatingMessage
+          text="保存此 XML 导入协议时需确认格式转换。" tone="warning"/>}
+        {state.externalChange && <FloatingMessage text="协议文件已更新，本地草稿已保留。" tone="warning">
+          <button onClick={() => void controller.reloadProtocol()}>重新加载</button>
+        </FloatingMessage>}
+        {!state.modal && <FloatingMessage text={state.error} tone="error" dismiss={() => controller.patch({ error: '' })}>
+          {controller.errorField() && <button onClick={() => {
+            const field = controller.errorField();
+            if (field) controller.patch({ fieldQuery: field.name, highlightedField: field.index });
+          }}>定位字段</button>}
+        </FloatingMessage>}
+        <FloatingMessage text={state.notice} dismiss={() => controller.dismissNotice()}/>
+        <FloatingMessage text={state.busy ? state.busy + '…' : ''} tone="progress"/>
+      </FloatingMessages>
       <div className="vtc-editor-area">{!model ? <div className="vtc-central-empty"><TcMark size={42}/><h2>选择型号开始遥控工作</h2><p>协议、BIN 和固件继续由综合库统一登记。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>到型号库创建或选择型号</button></div> : <CommandView controller={controller} state={state}/>}</div>
       <EventLog modelId={state.modelId} modelCode={model?.code} onReviewRequest={requestId => void controller.reviewRequest(requestId)} collapsed={state.eventsCollapsed} height={state.eventHeight} onCollapsedChange={eventsCollapsed => controller.patch({ eventsCollapsed })} onHeightChange={eventHeight => controller.patch({ eventHeight })}/>
     </main><NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tc-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/><Modals controller={controller} library={library} pickDirectory={pickDirectory}/></div>;

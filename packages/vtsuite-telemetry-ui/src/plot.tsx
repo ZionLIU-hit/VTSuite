@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { identity, refKey, type Definition, type Page, type PlotSample as StatePlotSample, type Reference, type TmState, type TelemetryController } from './controller.js';
 import {
   PLOT_COLORS, createPlotTemplate, defaultPlotSettings, exportVtmPlotTemplate, finiteExtent, importVtmPlotTemplate, linePath, niceTicks,
@@ -8,7 +9,6 @@ import {
   type PlotSettings, type PlotTemplate, type PlotType,
 } from './plot-model.js';
 
-const SVG = { width: 960, height: 500, x: 76, y: 38, widthPlot: 820, heightPlot: 380 };
 const storageKey = (modelId: string) => `vtsuite.tm.livePlot.${encodeURIComponent(modelId)}`;
 const safeGet = (modelId: string): unknown => {
   try { const text = globalThis.sessionStorage?.getItem(storageKey(modelId)); return text ? JSON.parse(text) : undefined; }
@@ -35,7 +35,25 @@ export function LivePlot(props:LivePlotProps) {
   const [panels,setPanels]=useState<PlotPanelState[]>(()=>savedPanels?.length?savedPanels.map(panel=>structuredClone(panel)):[{id:'panel-1',settings:restorePlotSettings(legacySettings,legacySettings?.references??page?.references??[],legacySettings?.type??'time')}]);
   const [layout,setLayout]=useState<PlotWorkspaceLayout>(()=>page?.layout?.plotLayout??{rows:1,columns:1});
   const [fileError,setFileError]=useState('');
-  const fileInput=useRef<HTMLInputElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const workspace = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const closeMenus = (event: PointerEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
+      for (const menu of workspace.current?.querySelectorAll('details.vtm-plot-menu[open]') ?? []) {
+        if (event instanceof KeyboardEvent || !menu.contains(event.target as Node)) {
+          menu.removeAttribute('open');
+          if (event instanceof KeyboardEvent) menu.querySelector('summary')?.focus();
+        }
+      }
+    };
+    document.addEventListener('pointerdown', closeMenus);
+    document.addEventListener('keydown', closeMenus);
+    return () => {
+      document.removeEventListener('pointerdown', closeMenus);
+      document.removeEventListener('keydown', closeMenus);
+    };
+  }, []);
   const latest=useRef({panels,layout,page});latest.current={panels,layout,page};
   useEffect(()=>{
     setPanels(savedPanels?.length?savedPanels.map(panel=>structuredClone(panel)):[{id:'panel-1',settings:restorePlotSettings(legacySettings,legacySettings?.references??page?.references??[],legacySettings?.type??'time')}]);
@@ -106,34 +124,58 @@ export function LivePlot(props:LivePlotProps) {
     try{const file=exportVtmPlotTemplate(page.name,panels,layout),blob=new Blob([JSON.stringify(file,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),anchor=document.createElement('a');anchor.href=url;anchor.download=`${page.name.replace(/[<>:"/\\|?*]/g,'_')}.vtplot`;anchor.click();URL.revokeObjectURL(url);setFileError('');}
     catch(error){setFileError(error instanceof Error?error.message:'无法导出 .vtplot 模板。');}
   };
-  return <section className="vtm-plot-workspace" aria-label={page.name}>
-    <div className="vtm-toolbar vtm-plot-layout-toolbar">
-      <strong>{page.name}</strong>
-      <button onClick={() => void withSavedSettings(savedPage => controller.savePage(savedPage))}>保存常用页面</button>
+  return <section className="vtm-plot-workspace vt-message-anchor" aria-label={page.name} ref={workspace}>
+    <div className="vtm-toolbar vtm-plot-layout-toolbar" role="toolbar" aria-label="绘图页面工具">
+      <button onClick={() => void withSavedSettings(savedPage => controller.savePage(savedPage))}>保存常用</button>
       <button aria-pressed={!!page.layout?.paused}
         onClick={() => void withSavedSettings(savedPage => controller.setPlotPaused(savedPage, !savedPage.layout?.paused))}>
-        {page.layout?.paused ? '恢复绘图' : '暂停绘图'}
+        {page.layout?.paused ? '恢复本图' : '暂停本图'}
       </button>
-      <button onClick={() => controller.clearPlotPage(page.id)}>清空本页数据</button>
-      <button onClick={() => controller.patch({ modal: { kind: 'rename-page', page } })}>重命名</button>
-      <button onClick={() => void withSavedSettings(savedPage => controller.copyPage(savedPage))}>复制</button>
-      <button onClick={() => fileInput.current?.click()}>导入 .vtplot</button>
-      <button onClick={exportWorkspace}>导出 .vtplot</button>
-      <input ref={fileInput} hidden type="file" accept=".vtplot,.json" onChange={event => void importWorkspace(event.target.files?.[0])}/>
-      {(state.metadata?.documentType === 'vtm.protocol-set' || state.protocol?.setMetadata?.documentType === 'vtm.protocol-set') &&
-        <button onClick={() => void withSavedSettings(saveWorkspaceToSet)}>保存到协议集</button>}
+      <button onClick={() => controller.clearPlotPage(page.id)}>清空曲线</button>
       <span className="vtm-flex"/>
-      <button aria-pressed={layout.rows === 2 && layout.columns === 1} onClick={() => resize(2, 1)}>2 × 1</button>
-      <button aria-pressed={layout.rows === 2 && layout.columns === 2} onClick={() => resize(2, 2)}>2 × 2</button>
-      <button aria-pressed={layout.rows === 3 && layout.columns === 2} onClick={() => resize(3, 2)}>3 × 2</button>
-      <label>行<select value={layout.rows} onChange={event => resize(Number(event.target.value), layout.columns)}>
-        {[1, 2, 3].map(value => <option key={value} value={value}>{value}</option>)}
-      </select></label>
-      <label>列<select value={layout.columns} onChange={event => resize(layout.rows, Number(event.target.value))}>
-        {[1, 2, 3].map(value => <option key={value} value={value}>{value}</option>)}
-      </select></label>
+      <details className="vtm-plot-menu">
+        <summary>布局</summary>
+        <div className="vtm-dropdown" aria-label="子图布局">
+          <button onClick={event => { resize(1, 1); event.currentTarget.closest('details')?.removeAttribute('open'); }}>单图</button>
+          {[[2, 1], [2, 2], [3, 2]].map(([rows, columns]) =>
+            <button key={`${rows}-${columns}`} aria-pressed={layout.rows === rows && layout.columns === columns}
+              onClick={event => { resize(rows, columns); event.currentTarget.closest('details')?.removeAttribute('open'); }}>
+              {rows} × {columns}
+            </button>
+          )}
+          <div className="vtm-plot-custom-layout">
+            <label>行<select value={layout.rows} onChange={event => resize(Number(event.target.value), layout.columns)}>
+              {[1, 2, 3].map(value => <option key={value} value={value}>{value}</option>)}
+            </select></label>
+            <label>列<select value={layout.columns} onChange={event => resize(layout.rows, Number(event.target.value))}>
+              {[1, 2, 3].map(value => <option key={value} value={value}>{value}</option>)}
+            </select></label>
+          </div>
+        </div>
+      </details>
+      <details className="vtm-plot-menu">
+        <summary>更多</summary>
+        <div className="vtm-dropdown" aria-label="绘图页面操作" onClick={event => {
+          if ((event.target as Element).closest('button')) event.currentTarget.closest('details')?.removeAttribute('open');
+        }}>
+          <button onClick={() => controller.patch({ modal: { kind: 'rename-page', page } })}>重命名页面…</button>
+          <button onClick={() => void withSavedSettings(savedPage => controller.copyPage(savedPage))}>复制页面</button>
+          {(state.metadata?.documentType === 'vtm.protocol-set' || state.protocol?.setMetadata?.documentType === 'vtm.protocol-set') &&
+            <button onClick={() => void withSavedSettings(saveWorkspaceToSet)}>保存到协议集</button>}
+          <hr/>
+          <button onClick={() => fileInput.current?.click()}>导入绘图模板…</button>
+          <button onClick={exportWorkspace}>导出绘图模板…</button>
+        </div>
+      </details>
+      <input ref={fileInput} hidden type="file" accept=".vtplot,.json" onChange={event => {
+        void importWorkspace(event.currentTarget.files?.[0]);
+        event.currentTarget.value = '';
+      }}/>
     </div>
-    {fileError&&<div className="vtm-error" role="alert"><span>{fileError}</span><button onClick={()=>setFileError('')}>×</button></div>}
+    <FloatingMessages>
+      <FloatingMessage text={fileError} tone="error" dismiss={() => setFileError('')}/>
+      {state.plotStreams[page.id]?.gap && <FloatingMessage text="实时采样有缺口。" tone="warning"/>}
+    </FloatingMessages>
     <div className="vtm-plot-grid" style={{gridTemplateColumns:`repeat(${layout.columns},minmax(0,1fr))`,gridTemplateRows:`repeat(${layout.rows},minmax(260px,1fr))`}}>{panels.slice(0,layout.rows*layout.columns).map(panel=><div className="vtm-plot-panel" key={panel.id}><LivePlotPanel {...props} panelId={panel.id} settingsOverride={panel.settings} onSettingsChange={changePanel}/></div>)}</div>
   </section>;
 }
@@ -176,6 +218,26 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const svg = useRef<SVGSVGElement>(null);
+  const [canvas, setCanvas] = useState({ width: 960, height: 500 });
+  useLayoutEffect(() => {
+    const element = svg.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) {
+        setCanvas(previous => previous.width === width && previous.height === height ? previous : { width, height });
+      }
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const SVG = {
+    ...canvas, x: 46, y: 18,
+    widthPlot: Math.max(1, canvas.width - 78),
+    heightPlot: Math.max(1, canvas.height - 54),
+  };
+  const settingsDialog = useRef<HTMLDialogElement>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const drag = useRef<DragState>();
   const legendDrag=useRef<{x:number;y:number;layout:PlotSettings['legend']}>(undefined);
 
@@ -215,7 +277,6 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
   const definitions = useMemo(() => state.definitions.map((definition, index) => ({ definition, index, reference: identity(definition) })), [state.definitions]);
   const definitionByKey = useMemo(() => new Map(definitions.map(item => [refKey(item.reference), item.definition])), [definitions]);
   const samples = (page ? state.plotStreams[page.id]?.samples ?? [] : state.plotSamples) as StatePlotSample[];
-  const sampleGap=!!(page&&state.plotStreams[page.id]?.gap);
   const references = settings.references;
   const type = settings.type;
   const xReference = references[0];
@@ -461,24 +522,42 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
   const yLabel = type === 'xyz' ? definitionName(definitionByKey.get(refKey(references[1] ?? { sourceId: '', packetId: '', telemetryId: '' })), references[1])
     : type === 'xy' ? definitionName(definitionByKey.get(refKey(references[1] ?? { sourceId: '', packetId: '', telemetryId: '' })), references[1]) : '工程值';
 
-  return <section className="vtm-plot" aria-label="实时临时图" style={{ minHeight: 0 }}>
-    <div className="vtm-toolbar" role="toolbar" aria-label="实时图表工具">
-      <strong>{page ? `${page.name}${panelId ? ` · 子图 ${Number(panelId.split('-').at(-1))||1}` : ''}` : '实时临时图'}</strong>
+  const visibleLegendSeries = settings.series.filter(series =>
+    type !== 'xy' || plotReferenceKey(series.reference) !== plotReferenceKey(references[0]!));
+  const { x, y, width, height } = settings.legend;
+  const legendStyle = { left: `${x}%`, top: `${y}%`, maxWidth: `${width}%`, maxHeight: `${height}%` };
+  const curveControls = settings.series.map(series => {
+    const key = plotReferenceKey(series.reference);
+    const label = seriesLabel(definitionByKey.get(refKey(series.reference)), series.reference);
+    return <div className="vtm-curve-settings-row" key={key}>
+      <span title={label}>{label}</span>
+      <select aria-label={`${label} 绘图轴`} value={series.axis}
+        onChange={event => patchSeries(key, { axis: event.target.value as 'left' | 'right' })}>
+        <option value="left">左轴</option><option value="right">右轴</option>
+      </select>
+      <select aria-label={`${label} 线型`} value={series.style}
+        onChange={event => patchSeries(key, { style: event.target.value as 'line' | 'step' })}>
+        <option value="line">曲线</option><option value="step">阶梯</option>
+      </select>
+    </div>;
+  });
 
+  return <section className="vtm-plot vt-message-anchor" aria-label="实时绘图">
+    <div className="vtm-toolbar vtm-plot-panel-toolbar" role="toolbar" aria-label="子图工具">
+      {panelId && <strong>子图 {Number(panelId.split('-').at(-1)) || 1}</strong>}
       <select aria-label="图表类型" value={type} onChange={event => changeType(event.target.value as PlotType)}>
-        <option value="time">时间曲线</option><option value="step">状态阶梯图</option><option value="xy" disabled={references.length < 2}>XY</option><option value="xyz" disabled={references.length !== 3}>XYZ 三维轨迹</option>
+        <option value="time">时间曲线</option><option value="step">状态阶梯图</option>
+        <option value="xy" disabled={references.length < 2}>XY</option>
+        <option value="xyz" disabled={references.length !== 3}>XYZ</option>
       </select>
-      <select aria-label="已保存图表模板" value={selectedTemplate} onChange={event => { if (event.target.value) applyTemplate(event.target.value); }}>
-        <option value="">选择当前型号模板…</option>{templates.map(template => <option key={template.id} value={template.id}>{template.name} · {template.type.toUpperCase()}</option>)}
-      </select>
-      <button disabled={!selectedTemplate || !onSaveTemplates} onClick={() => void removeTemplate()}>删除模板</button>
-      <button onClick={resetView}>自动范围 / 重置视图</button>
-      {!page&&<button onClick={() => controller.patch({ plotSamples: [] })}>清空曲线</button>}
+      <span className="vtm-flex"/>
+      <button onClick={() => { setSettingsOpen(true); settingsDialog.current?.showModal(); }}>曲线设置…</button>
+      {!page && <button onClick={() => controller.patch({ plotSamples: [] })}>清空曲线</button>}
       {!panelId && <button onClick={onClose ?? (() => controller.patch({ page: 'live' }))}>关闭图表</button>}
     </div>
 
-    <details className="vtm-plot-controls" open={false}>
-      <summary>变量组合、模板和曲线选项</summary>
+    <dialog ref={settingsDialog} className="vtm-modal vtm-plot-settings" aria-label="曲线设置" onClose={() => setSettingsOpen(false)}>
+      <header><strong>曲线设置</strong><button aria-label="关闭曲线设置" onClick={() => settingsDialog.current?.close()}>×</button></header>
       <div className="vtm-plot-controls-grid">
         <section aria-label="手动变量组合">
           <h3>变量组合</h3>
@@ -494,19 +573,34 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
           <h3>当前型号模板</h3>
           <label>模板名称<input aria-label="图表模板名称" value={templateName} onChange={event => setTemplateName(event.target.value)} placeholder="如：温度与压力"/></label>
           <button disabled={!templateName.trim() || !onSaveTemplates || !references.length} onClick={() => void saveTemplate()}>{templates.some(item => item.name.toLocaleLowerCase() === templateName.trim().toLocaleLowerCase()) ? '更新同名模板' : '保存模板'}</button>
-          {!onSaveTemplates && <small>当前型号模板保存接口尚未连接。</small>}
+          <div className="vtm-plot-template-actions">
+            <select aria-label="已保存图表模板" value={selectedTemplate} onChange={event => {
+              if (event.target.value) applyTemplate(event.target.value);
+            }}>
+              <option value="">选择模板…</option>
+              {templates.map(template => <option key={template.id} value={template.id}>{template.name}</option>)}
+            </select>
+            <button disabled={!selectedTemplate || !onSaveTemplates} onClick={() => void removeTemplate()}>删除模板</button>
+          </div>
+          {!!curveControls.length && <><h3>曲线</h3>{curveControls}</>}
           <h3>坐标范围</h3>
+          <button onClick={resetView}>恢复自动范围</button>
           {type !== 'xyz' && axisControl('x', type === 'time' || type === 'step' ? '时间轴' : 'X 轴')}
           {type === 'xyz' ? <>{axisControl('x', 'X 轴')}{axisControl('y', 'Y 轴')}{axisControl('z', 'Z 轴')}</> : type === 'xy' ? <>{axisControl('y', 'Y 轴')}{settings.series.some(series => series.axis === 'right') && axisControl('right', 'Y 右轴')}</> : <>{axisControl('left', yAxisLabel('left'))}{settings.series.some(series => series.axis === 'right') && axisControl('right', yAxisLabel('right'))}</>}
           <label><input type="checkbox" aria-label="显示图例" checked={settings.showLegend} onChange={event => updateSettings(current => { current.showLegend = event.target.checked; return current; })}/>显示图例</label>
-          {type !== 'xyz' && <div className="vtm-plot-guide-controls"><strong>辅助线</strong><button disabled={!hover} onClick={() => addGuide('x')}>在指针位置添加竖线</button><button disabled={!hover} onClick={() => addGuide(type === 'xy' ? 'y' : 'left')}>在指针位置添加横线</button><button disabled={!settings.referenceLines.length} onClick={() => updateSettings(current => { current.referenceLines = []; return current; })}>清除全部</button></div>}
+          {type !== 'xyz' && <div className="vtm-plot-guide-controls"><strong>辅助线</strong><button disabled={!hover} onClick={() => addGuide('x')}>在指针位置添加竖线</button><button disabled={!hover} onClick={() => addGuide(type === 'xy' ? 'y' : 'left')}>在指针位置添加横线</button><button disabled={!settings.referenceLines.length} onClick={() => updateSettings(current => { current.referenceLines = []; return current; })}>清除全部</button>{settings.referenceLines.map(line => <button key={line.id} onClick={() => removeGuide(line.id)} title="删除辅助线">{line.label} ×</button>)}</div>}
         </section>
       </div>
-      {error && <div role="alert" className="vtm-error">{error}</div>}{notice && <div role="status" className="vtm-notice">{notice}</div>}
-    </details>
+      {settingsOpen && error && <div role="alert" className="vtm-error">{error}</div>}
+      {settingsOpen && notice && <div role="status" className="vtm-notice">{notice}</div>}
+      {containsUnsafeInteger && <div className="vtm-muted">超出安全绘图范围的 UInt64 在图例中显示精确原始值。</div>}
+    </dialog>
 
-    {error && <div role="alert" className="vtm-error">{error}</div>}{notice && <div role="status" className="vtm-notice">{notice}</div>}
-    <svg ref={svg} viewBox={`0 0 ${SVG.width} ${SVG.height}`} role="img" aria-label={`实时 ${type === 'step' ? '阶梯' : type.toUpperCase()} 图`} style={{ width: '100%', minHeight: 300, flex: 1, touchAction: 'none', userSelect: 'none' }}
+    <FloatingMessages>
+      {!settingsOpen && <FloatingMessage text={error} tone="error" dismiss={() => setError('')}/>}
+      {!settingsOpen && <FloatingMessage text={notice} timeout={5000} dismiss={() => setNotice('')}/>}
+    </FloatingMessages>
+    <svg ref={svg} viewBox={`0 0 ${SVG.width} ${SVG.height}`} role="img" aria-label={`实时 ${type === 'step' ? '阶梯' : type.toUpperCase()} 图`} className="vtm-plot-canvas"
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onPointerLeave={() => { if (!drag.current) setHover(undefined); }} onWheel={onWheel} onContextMenu={event => event.preventDefault()}>
       {type === 'xyz' ? <>
         <path d={linePath(project3D([{ x: xRange[0], y: leftRange[0], z: zRange[0] }, { x: xRange[1], y: leftRange[0], z: zRange[0] }], projectedRanges, settings.view3d, projectedExtent).filter(Boolean) as PlotPoint[], 'line')} stroke="#72839a" fill="none"/>
@@ -519,9 +613,9 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
         <text x={SVG.x + 10} y={SVG.y + 35}>{definitionName(definitionByKey.get(refKey(references[2]!)), references[2])}</text>
         <text x={SVG.x} y={SVG.height - 12}>拖动旋转 · 滚轮缩放</text>
       </> : <>
-        {ticksY.map(tick => <g key={`yg-${tick}`}><path d={`M${SVG.x} ${screenY(tick)}H${plotEndX}`} stroke="#667487" strokeOpacity=".28" strokeDasharray="3 4"/><text x={SVG.x - 7} y={screenY(tick) + 4} textAnchor="end" fill="#91a0b3" fontSize="10">{numberText(tick)}</text></g>)}
-        {settings.series.some(series => series.axis === 'right') && ticksRight.map(tick => <text key={`yr-${tick}`} x={plotEndX + 8} y={screenY(tick, rightRange) + 4} fill="#91a0b3" fontSize="10">{numberText(tick)}</text>)}
-        {ticksX.map(tick => <g key={`xg-${tick}`}><path d={`M${screenX(tick)} ${SVG.y}V${plotEndY}`} stroke="#667487" strokeOpacity=".18" strokeDasharray="3 4"/><text x={screenX(tick)} y={plotEndY + 17} textAnchor="middle" fill="#91a0b3" fontSize="10">{type === 'time' || type === 'step' ? timeText(tick,!!page) : numberText(tick)}</text></g>)}
+        {ticksY.map(tick => <g key={`yg-${tick}`}><path d={`M${SVG.x} ${screenY(tick)}H${plotEndX}`} stroke="#667487" strokeOpacity=".28" strokeDasharray="3 4"/><text x={SVG.x - 7} y={screenY(tick) + 4} textAnchor="end" fill="#91a0b3" fontSize="11">{numberText(tick)}</text></g>)}
+        {settings.series.some(series => series.axis === 'right') && ticksRight.map(tick => <text key={`yr-${tick}`} x={plotEndX + 8} y={screenY(tick, rightRange) + 4} fill="#91a0b3" fontSize="11">{numberText(tick)}</text>)}
+        {ticksX.map(tick => <g key={`xg-${tick}`}><path d={`M${screenX(tick)} ${SVG.y}V${plotEndY}`} stroke="#667487" strokeOpacity=".18" strokeDasharray="3 4"/><text x={screenX(tick)} y={plotEndY + 17} textAnchor="middle" fill="#91a0b3" fontSize="11">{type === 'time' || type === 'step' ? timeText(tick,!!page) : numberText(tick)}</text></g>)}
         <path d={`M${SVG.x} ${SVG.y}V${plotEndY}H${plotEndX}`} stroke="#91a0b3" fill="none"/>
         {lineGroups.map(({ series, path }) => <path key={refKey(series.reference)} d={path} fill="none" stroke={series.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"/>)}
         {settings.referenceLines.map(line => {
@@ -538,24 +632,23 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
       </>}
     </svg>
 
-    {settings.showLegend && type !== 'xyz' && <div className="vtm-legend" aria-label="图例" style={{left:`${settings.legend.x}%`,top:`${settings.legend.y}%`,width:`${settings.legend.width}%`,height:`${settings.legend.height}%`}}>
+    {settings.showLegend && visibleLegendSeries.length > 0 && type !== 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle}>
       <button className="vtm-legend-grip" aria-label="移动图例" onPointerDown={beginLegendDrag} onPointerMove={moveLegendDrag} onPointerUp={()=>{legendDrag.current=undefined;}}>⠿</button>
-      {settings.series.filter(series => type !== 'xy' || plotReferenceKey(series.reference) !== plotReferenceKey(references[0]!)).map(series => {
+      {visibleLegendSeries.map(series => {
         const latest = [...samples].reverse().find(sample => Number.isFinite(valueAt(sample, series.reference)));
         const definition = definitionByKey.get(refKey(series.reference));
         const exactRaw = String(state.values[refKey(series.reference)]?.rawInteger ?? '');
-        return <div key={refKey(series.reference)} style={{ display: 'flex', gap: 5, alignItems: 'center', opacity: series.visible ? 1 : .55 }}>
-          <button type="button" aria-pressed={series.visible} title={`${seriesLabel(definition, series.reference)} 曲线显示`} onClick={() => toggleSeries(plotReferenceKey(series.reference))} style={{ padding: '2px 5px', border: '0', background: 'transparent' }}><i style={{ background: series.color, width: 16, height: 3, display: 'inline-block' }}/>{seriesLabel(definition, series.reference)} ({series.reference.telemetryId}) · {latest ? numberText(valueAt(latest, series.reference)!) : '无数据'}</button>
-          <select aria-label={`${series.reference.telemetryId} 绘图轴`} value={series.axis} onChange={event => patchSeries(plotReferenceKey(series.reference), { axis: event.target.value as 'left' | 'right' })}><option value="left">左轴</option><option value="right">右轴</option></select>
-          <select aria-label={`${series.reference.telemetryId} 绘图线型`} value={series.style} onChange={event => patchSeries(plotReferenceKey(series.reference), { style: event.target.value as 'line' | 'step' })}><option value="line">曲线</option><option value="step">阶梯</option></select>
-          {unsafeIntegerRaw(state.values[refKey(series.reference)]) && <small title="精确原始整数未转换为图表坐标">原始 UInt64: {exactRaw}</small>}
-        </div>;
+        const label = seriesLabel(definition, series.reference);
+        const value = unsafeIntegerRaw(state.values[refKey(series.reference)])
+          ? exactRaw : latest ? numberText(valueAt(latest, series.reference)!) : '—';
+        return <button key={refKey(series.reference)} type="button" className="vtm-legend-entry"
+          aria-pressed={series.visible} title={`${label} (${series.reference.telemetryId}) · ${value}`}
+          onClick={() => toggleSeries(plotReferenceKey(series.reference))}>
+          <i style={{ background: series.color }}/><span>{label}</span><small>{value}</small>
+        </button>;
       })}
     </div>}
-    {settings.showLegend && type === 'xyz' && <div className="vtm-legend" style={{left:`${settings.legend.x}%`,top:`${settings.legend.y}%`,width:`${settings.legend.width}%`,height:`${settings.legend.height}%`}}><button className="vtm-legend-grip" aria-label="移动图例" onPointerDown={beginLegendDrag} onPointerMove={moveLegendDrag} onPointerUp={()=>{legendDrag.current=undefined;}}>⠿</button><button aria-pressed={settings.series[0]?.visible ?? true} onClick={() => { const first = settings.series[0]; if (first) toggleSeries(plotReferenceKey(first.reference)); }}><i style={{ background: settings.series[0]?.color, width: 16, height: 3, display: 'inline-block' }}/>三维轨迹 {settings.view3d.azimuth.toFixed(0)}° / {settings.view3d.elevation.toFixed(0)}° · 缩放 {settings.view3d.zoom.toFixed(2)}x</button></div>}
-    {settings.referenceLines.length > 0 && <div className="vtm-plot-guide-list" aria-label="辅助线">{settings.referenceLines.map(line => <button key={line.id} onClick={() => removeGuide(line.id)} title="删除辅助线">{line.label} ×</button>)}</div>}
-    {containsUnsafeInteger && <div className="vtm-muted" role="note">图表只使用有效的数值工程值。精确 UInt64 原始整数保留为十进制文本显示，不会转成图表坐标。</div>}
-    {sampleGap&&<div className="vtm-error" role="status">实时样本缓冲区已越过未读取的数据，曲线存在缺口。</div>}
-    {!samples.length && <p className="vtm-empty">等待有效的实时数值样本。保持遥测接收运行并稍候；图表仅采集有效的数值工程值。</p>}
+    {settings.showLegend && type === 'xyz' && <div className="vtm-legend" style={legendStyle}><button className="vtm-legend-grip" aria-label="移动图例" onPointerDown={beginLegendDrag} onPointerMove={moveLegendDrag} onPointerUp={()=>{legendDrag.current=undefined;}}>⠿</button><button aria-pressed={settings.series[0]?.visible ?? true} onClick={() => { const first = settings.series[0]; if (first) toggleSeries(plotReferenceKey(first.reference)); }}><i style={{ background: settings.series[0]?.color, width: 16, height: 3, display: 'inline-block' }}/>三维轨迹 {settings.view3d.azimuth.toFixed(0)}° / {settings.view3d.elevation.toFixed(0)}° · 缩放 {settings.view3d.zoom.toFixed(2)}x</button></div>}
+    {!samples.length && <span className="vtm-plot-empty">等待实时样本</span>}
   </section>;
 }

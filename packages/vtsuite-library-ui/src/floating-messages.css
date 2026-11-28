@@ -1,0 +1,19 @@
+.vt-message-anchor{position:relative}
+.vt-floating-messages{
+  position:absolute;inset:auto 14px var(--vt-messages-bottom,40px) auto;z-index:60;
+  display:grid;justify-items:end;gap:6px;width:min(390px,calc(100% - 28px));
+  pointer-events:none}
+.vt-floating-message{
+  display:flex;align-items:center;gap:8px;min-width:0;max-width:100%;
+  padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,#c3ced8);
+  border-inline-start:3px solid var(--dsw-alias-state-business-primary,#386ca8);
+  border-radius:5px;background:var(--dsw-alias-bg-layer-1,#fff);
+  color:var(--dsw-alias-label-primary,#243444);
+  box-shadow:0 4px 18px #0003;font:inherit;line-height:1.4;
+  pointer-events:auto}
+.vt-floating-message[data-tone=error]{border-inline-start-color:var(--dsw-alias-state-error-primary,#b73539)}
+.vt-floating-message[data-tone=warning]{border-inline-start-color:#cc8b2d}
+.vt-floating-message[data-tone=progress]{pointer-events:none;color:var(--dsw-alias-label-secondary,#506377)}
+.vt-floating-message>span{min-width:0;max-height:7em;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}
+.vt-floating-messages .vt-floating-message>button{flex:none;min-height:24px;padding:1px 6px}
+.vt-floating-messages .vt-floating-message>button[aria-label="????"]{font-size:16px;border-color:transparent;background:transparent}

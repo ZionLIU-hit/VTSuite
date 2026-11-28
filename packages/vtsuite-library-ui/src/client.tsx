@@ -1,3 +1,4 @@
+import { FloatingMessage, FloatingMessages } from './floating-messages.js';
 import { groupRegisteredFiles, registeredFileNames } from './registered-directory.js';
 import { categoryPaths, COMMAND_CATEGORY, RESOURCE_CATEGORIES, RESOURCE_KINDS, RESOURCE_KIND_LABELS, resourceCategory, type ResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -447,10 +448,13 @@ function mountUi(root: Context) {
         {!!children.length && <div className="vt-resource-children">{children.map(renderResourceGroup)}</div>}
       </>}</section>;
     };
-    return <div className="vt-workbench" data-agent-expanded={agentExpanded} data-testid="library-workbench">
+    return <div className="vt-workbench vt-message-anchor" data-agent-expanded={agentExpanded} data-testid="library-workbench">
+      <FloatingMessages>
+        {!state.dialog && <FloatingMessage text={state.error} tone="error" dismiss={() => controller.patch({ error: '' })}/>}
+        <FloatingMessage text={state.notice} dismiss={() => controller.patch({ notice: '' })} timeout={5000}/>
+      </FloatingMessages>
       <main className="vt-main" ref={mainScroll} onScroll={event => { controller.mainScrollTop = event.currentTarget.scrollTop; }} aria-label="综合库工作区">
         <header className="vt-page-header"><div><p className="vt-breadcrumb">综合库 / 型号</p><h1>{model?.name ?? '型号库'}</h1><div className="vt-model-meta"><span>{model?.code || '未填写型号编码'}</span><span>{sources.length} 项资料来源</span><span className={'vt-status ' + statusClass}>{status}</span></div></div><div className="vt-header-actions"><button onClick={() => setAgentExpanded(value => !value)} aria-pressed={agentExpanded}>DSH Agent</button>{model && <><details className="vt-model-settings-menu"><summary>型号设置</summary><div role="menu" aria-label="型号设置"><button type="button" role="menuitem" aria-haspopup="dialog" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); controller.patch({ dialog: { kind: 'communication-settings', model } }); }}>通信接口</button><button type="button" role="menuitem" aria-haspopup="dialog" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); setBinImportSourceOpen(true); }}>导入 BIN…</button><button type="button" role="menuitem" aria-haspopup="dialog" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); setEventExportOpen(true); }}>导出事件记录…</button></div></details><button onClick={() => controller.patch({ dialog: { kind: 'model', model } })}>编辑型号</button>{!model.rootPath && <button onClick={() => controller.patch({ dialog: { kind: 'root', model } })}>设置主文件夹</button>}<button onClick={() => add('file')}>＋ 添加文件</button><button className="vt-primary" onClick={() => add('directory')}>＋ 添加目录</button></>}</div></header>
-        {state.error && <div className="vt-alert" role="alert">{state.error}<button aria-label="关闭错误提示" onClick={() => controller.patch({ error: '' })}>×</button></div>}{state.notice && <div className="vt-notice" role="status">{state.notice}<button aria-label="关闭操作提示" onClick={() => controller.patch({ notice: '' })}>×</button></div>}
         {!model ? <section className="vt-empty"><SatelliteMark size={40}/><h2>{state.loading ? '正在读取综合库' : '先创建一个型号'}</h2><p>选择主文件夹，集中管理资料与型号会话。</p><button className="vt-primary" onClick={() => controller.patch({ dialog: { kind: 'model' } })}>新建型号</button></section> : <>
           {model.description && <p className="vt-description">{model.description}</p>}
           <section className="vt-search vt-floating-search" ref={searchAnchor} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); controller.patch({ searchOpen: false }); } }}>
