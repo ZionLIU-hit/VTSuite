@@ -156,6 +156,7 @@ private:
     QJsonObject protocolMetadata_;
     QJsonObject selectedTelemetryModel_;
     quint64 malformedEnvelopeCount_ = 0;
+    QHash<QString, quint64> rejectionReasons_;
     QJsonArray recentRejections_;
     QJsonObject lastDatagramDiagnostic_;
     QHash<QUdpSocket*, QString> channelEpochs_;

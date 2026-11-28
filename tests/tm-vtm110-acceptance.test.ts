@@ -179,6 +179,9 @@ test('five physical receivers isolate the same APID and capture one rejected dat
     assert.equal(captured.capture.diagnostic.channelId, 'port-0');
     assert.equal(captured.capture.diagnostic.sliceOffset, 11);
     assert.equal(captured.capture.diagnostic.sliceLength, unknown.length);
+    assert.equal(captured.capture.diagnostic.apidOrFrameHex, '0655');
+    const rejectedReceiver = (await call('source.status')).receivers.find((item: any) => item.configurationId === 'port-0');
+    assert.equal(rejectedReceiver.rejectionReasons[captured.capture.diagnostic.reasonCode], 1);
     assert.ok(captured.capture.diagnostic.reason);
     assert.deepEqual(await readFile(path.join(root, 'rejected.bin')), mixed);
     const deferred = await call('source.captureNextRejected', {

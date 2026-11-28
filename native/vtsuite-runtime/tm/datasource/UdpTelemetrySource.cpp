@@ -9,13 +9,16 @@
 #include <QFileInfo>
 #include <QDir>
 #include <QSaveFile>
+#include <QRegularExpression>
 #include <algorithm>
 namespace {
 QString rejectionCode(const QString& reason)
 {
-    if (reason.contains(QStringLiteral("多个无包含关系")))
+    if (reason.contains(QStringLiteral("多个无包含关系"))
+        || reason.contains(QStringLiteral("多个无条件布局")))
         return QStringLiteral("ambiguous_route");
-    if (reason.contains(QStringLiteral("报文标识已匹配")))
+    if (reason.contains(QStringLiteral("报文标识已匹配"))
+        || reason.contains(QStringLiteral("数据长度不足")))
         return QStringLiteral("frame_too_short");
     if (reason.contains(QStringLiteral("长度字段"))
         || reason.contains(QStringLiteral("长度声明")))
@@ -63,12 +66,15 @@ void UdpTelemetrySource::clearProtocol()
 
 QJsonObject UdpTelemetrySource::channelDiagnostics() const
 {
+    QJsonObject rejectionReasons;
+    for (auto entry = rejectionReasons_.cbegin(); entry != rejectionReasons_.cend(); ++entry)
+        rejectionReasons.insert(entry.key(), double(entry.value()));
     return QJsonObject{
         {QStringLiteral("channelId"), channelId_},
         {QStringLiteral("name"), channelName_},
-        {QStringLiteral("port"), int(localPort())},
-        {QStringLiteral("enabled"), config_.mainEnabled},
-        {QStringLiteral("running"), isMainRunning()},
+        {QStringLiteral("port"), int(localPort() ? localPort() : localDynamicsPort())},
+        {QStringLiteral("enabled"), config_.mainEnabled || config_.dynamicsEnabled},
+        {QStringLiteral("running"), isRunning()},
         {QStringLiteral("protocolSourceIds"), QJsonArray::fromStringList(sourceIds_)},
         {QStringLiteral("receivedDatagrams"), double(receivedDatagramCount_)},
         {QStringLiteral("logicalFrames"), double(logicalFrameCount_)},
@@ -81,6 +87,7 @@ QJsonObject UdpTelemetrySource::channelDiagnostics() const
         {QStringLiteral("localFieldErrorFrames"), double(localFieldErrorFrameCount_)},
         {QStringLiteral("rejectedFrames"), double(rejectedPacketCount_)},
         {QStringLiteral("malformedEnvelopes"), double(malformedEnvelopeCount_)},
+        {QStringLiteral("rejectionReasons"), rejectionReasons},
         {QStringLiteral("recentRejections"), recentRejections_},
         {QStringLiteral("lastRejectedCapture"), lastRejectedCapture_}
     };
@@ -234,6 +241,7 @@ bool UdpTelemetrySource::configure(const Config& config,
         protocolMetadata_ = protocolMetadata;
         selectedTelemetryModel_ = selectedModel;
         malformedEnvelopeCount_ = 0;
+        rejectionReasons_.clear();
         recentRejections_ = {};
         batchSequence_ = 0;
         receivedDatagramCount_ = receivedMainDatagramCount_ = receivedDynamicsDatagramCount_ = 0;
@@ -314,6 +322,8 @@ bool UdpTelemetrySource::configure(const Config& config,
     rejectedPacketCount_ = 0;
     rejectedMainPacketCount_ = 0;
     rejectedDynamicsPacketCount_ = 0;
+    rejectionReasons_.clear();
+    recentRejections_ = {};
     logicalFrameCount_ = matchedFrameCount_ = updateFrameCount_ = 0;
     matchedNoUpdateFrameCount_ = conditionalNotApplicableFrameCount_ = 0;
     localFieldErrorFrameCount_ = 0;
@@ -596,15 +606,28 @@ void UdpTelemetrySource::readPendingDatagrams(QUdpSocket* receiver)
                 const bool accepted = decodeAndEmit(
                     frame, timestampNs, selected, logicalDynamics, ordinal, canonical, report);
                 if (!accepted && report) {
-                    rejectionDetails.append(QJsonObject{
+                    QJsonObject rejection{
                         {QStringLiteral("logicalFrameOrdinal"), ordinal},
                         {QStringLiteral("sliceOffset"), activeSlice.offset},
                         {QStringLiteral("sliceLength"), activeSlice.length},
+                        {QStringLiteral("header"), QString::fromLatin1(frame.left(8).toHex(' ').toUpper())},
                         {QStringLiteral("reason"), lastDecodeError_},
                         {QStringLiteral("reasonCode"), rejectionCode(lastDecodeError_)},
                         {QStringLiteral("routeSelection"), selected
                             ? selected->lastRouteSelection() : QJsonObject{}}
-                    });
+                    };
+                    if (frame.size() >= 2)
+                        rejection.insert(QStringLiteral("apidOrFrameHex"),
+                            QString::fromLatin1(frame.left(2).toHex().toUpper()));
+                    static const QRegularExpression routeFields(
+                        QStringLiteral("APID=([0-9A-F]{2}(?: [0-9A-F]{2})*)(?: Frame=([0-9A-F]+))?"));
+                    const auto route = routeFields.match(lastDecodeError_);
+                    if (route.hasMatch()) {
+                        rejection.insert(QStringLiteral("apid"), route.captured(1).remove(QLatin1Char(' ')));
+                        if (!route.captured(2).isEmpty())
+                            rejection.insert(QStringLiteral("frame"), route.captured(2));
+                    }
+                    rejectionDetails.append(rejection);
                 }
                 return accepted;
             }, nullptr, &activeSlice, &summary);
@@ -643,6 +666,7 @@ void UdpTelemetrySource::readPendingDatagrams(QUdpSocket* receiver)
                 QJsonObject diagnostic = baseDiagnostic;
                 for (auto it = detail.constBegin(); it != detail.constEnd(); ++it)
                     diagnostic.insert(it.key(), it.value());
+                ++rejectionReasons_[diagnostic.value(QStringLiteral("reasonCode")).toString()];
                 lastDatagramDiagnostic_ = diagnostic;
                 recentRejections_.append(diagnostic);
                 while (recentRejections_.size() > 8) recentRejections_.removeAt(0);
