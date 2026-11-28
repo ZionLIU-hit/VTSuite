@@ -67,6 +67,25 @@ test('TM receive settings are model owned, validated, versioned and separate fro
   assert.equal(Object.values(disk.receivers).length, 1); assert.equal('standard' in disk, false);
 });
 
+test('TM channel settings expose registered protocol-set source choices and reject foreign bindings before save', async () => {
+  const f = await fixture();
+  const protocolSetPath = path.join(f.root, 'channel-set.json');
+  await writeFile(protocolSetPath, JSON.stringify({
+    documentType: 'vtm.protocol-set', schemaVersion: '1.0', protocolSetId: 'set', protocolSetName: '测试集',
+    sources: [{ sourceId: 'source-a', groupName: 'A', originalFilename: 'A.json', protocol: { schemaVersion: '2.0', protocolId: 'A', protocolName: 'A', telemetry: [] } }],
+  }));
+  const source = await f.library.catalog.register({ modelId: f.model.id, path: protocolSetPath, resourceKind: 'tm_protocol' }, f.signal);
+  const setId = resourceId(source.id, '');
+  const choices = await f.call('source.list');
+  assert.equal(choices.protocolSets[0].resourceId, setId);
+  assert.deepEqual(choices.protocolSets[0].sources.map((item: any) => item.sourceId), ['source-a']);
+  await assert.rejects(f.call('source.configure', {
+    expectedRevision: choices.revision,
+    configuration: { id: 'invalid-binding', name: '错误来源', protocolResourceId: setId, listenAddress: '127.0.0.1', port: 31003, protocolSourceIds: ['source-outside'] },
+  }), { code: 'INVALID_SOURCE_BINDING' });
+  assert.equal((await f.call('source.list')).configurations.length, 0);
+});
+
 test('discarding a page restores its saved revision or removes an unsaved temporary page', async () => {
   const f = await fixture();
   const created = await f.call('page.create', { name: '已保存页面', references: [] });
@@ -83,7 +102,9 @@ test('discarding a page restores its saved revision or removes an unsaved tempor
 });
 test('TM tools resolve real Session before business calls and cannot bypass draft writes', async () => {
   const f = await fixture(), tools = createTelemetryTools(f.service);
-  assert.equal(tools.length, 25); assert.equal(new Set(tools.map(t => t.name)).size, 25);
+  assert.equal(new Set(tools.map(t => t.name)).size, tools.length);
+  assert.ok(tools.some(t => t.name === 'vtsuite_tm_source_failed_capture'));
+  assert.ok(tools.some(t => t.name === 'vtsuite_tm_source_capture_cancel'));
   const run = (name: string, args: Record<string, unknown> = {}, session = 'tm-session') => tools.find(t => t.name === 'vtsuite_tm_' + name)!.execute(args, { signal: f.signal, agent: { id: session } } as never) as Promise<Record<string, any>>;
   assert.equal((await run('page_list', {}, 'unbound')).status, 'MODEL_CONTEXT_REQUIRED');
   assert.equal((await run('page_list', { modelId: f.other.id })).status, 'MODEL_SCOPE_DENIED');

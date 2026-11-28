@@ -79,6 +79,7 @@ public:
     // Read-only configuration diagnostics; does not decode or inject frames.
     QJsonArray routeConfiguration() const;
     QJsonObject lastRouteSelection() const;
+    bool validateChannelSourceMatches(QString* error) const;
 
     // History-only output projection, called after complete route planning.
     // Routing candidates, conditions and shared-field proofs remain unchanged.
@@ -139,6 +140,7 @@ private:
         QByteArray groupId;
         int frameSelector = -1;
         QString protocolSetSourceId;
+        QStringList protocolSetSourceIds;
         int dataLength = 0;
         int decodeByteStarted = 6;
         bool satellite = false;

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <queue>
 
 namespace {
 using RegisteredCallback = std::function<bool(const QVector<double>&, double*, QString*)>;
@@ -317,6 +318,8 @@ public:
     };
     QVector<Compiled> formulas;
     QVector<int> order;
+    QHash<int, QVector<int>> dependents;
+    QVector<int> position;
 };
 
 FormulaEngine::FormulaEngine() : impl_(std::make_unique<Impl>()) {}
@@ -382,7 +385,8 @@ bool FormulaEngine::evaluatePreview(const QString& expression, const QHash<QStri
 
 bool FormulaEngine::configure(const QVector<TelemetryDefinition>& definitions, QStringList* errors)
 {
-    impl_->formulas.clear(); impl_->order.clear(); if (errors) errors->clear();
+    impl_->formulas.clear(); impl_->order.clear(); impl_->dependents.clear();
+    impl_->position.clear(); if (errors) errors->clear();
     QHash<QString, int> indices;
     struct ParsedExpression {
         std::shared_ptr<Node> ast;
@@ -530,18 +534,39 @@ bool FormulaEngine::configure(const QVector<TelemetryDefinition>& definitions, Q
     };
     bool ok = true;
     for (const auto& formula : impl_->formulas) ok = visit(formula.index) && ok;
+    impl_->position.fill(-1, impl_->formulas.size());
+    for (int position = 0; position < impl_->order.size(); ++position)
+        impl_->position[impl_->order.at(position)] = position;
+    for (int compiledIndex = 0; compiledIndex < impl_->formulas.size(); ++compiledIndex)
+        for (int dependency : impl_->formulas.at(compiledIndex).dependencies)
+            impl_->dependents[dependency].append(compiledIndex);
     return ok && (!errors || errors->isEmpty());
 }
 
 QVector<int> FormulaEngine::evaluateChanged(TelemetryStore* store, const QSet<int>& changedIndices,
                                             QStringList* errors) const
 {
-    QVector<int> updated; if (!store) return updated; QSet<int> changed = changedIndices;
-    for (int compiledIndex : impl_->order) {
+    QVector<int> updated;
+    if (!store) return updated;
+    QVector<bool> evaluated(impl_->formulas.size(), false);
+    using Pending = QPair<int, int>;
+    std::priority_queue<Pending, std::vector<Pending>, std::greater<Pending>> pending;
+    const auto enqueueDependents = [&](int variableIndex) {
+        const auto found = impl_->dependents.constFind(variableIndex);
+        if (found == impl_->dependents.cend()) return;
+        for (int compiledIndex : found.value()) {
+            ++dependencyVisitCount_;
+            const int position = impl_->position.at(compiledIndex);
+            if (position >= 0) pending.push({position, compiledIndex});
+        }
+    };
+    for (int index : changedIndices) enqueueDependents(index);
+    while (!pending.empty()) {
+        const int compiledIndex = pending.top().second;
+        pending.pop();
+        if (evaluated.at(compiledIndex)) continue;
+        evaluated[compiledIndex] = true;
         const auto& compiled = impl_->formulas.at(compiledIndex);
-        bool affected = false;
-        for (int dependency : compiled.dependencies) affected = affected || changed.contains(dependency);
-        if (!affected) continue;
         const auto& definition = store->definition(compiled.index);
         const auto applicability = store->runtimeValue(compiled.index).applicability;
         if (applicability == TelemetryApplicability::NotApplicable
@@ -611,7 +636,8 @@ QVector<int> FormulaEngine::evaluateChanged(TelemetryStore* store, const QSet<in
         }
         store->setCalculatedValue(compiled.index, result, ok ? (stale ? DataQuality::Stale : DataQuality::Valid) : DataQuality::Invalid, timestamp, definition.isDerived, &observation);
         if (!ok && errors) errors->append(QStringLiteral("%1: %2").arg(definition.id, error));
-        changed.insert(compiled.index); updated.append(compiled.index);
+        updated.append(compiled.index);
+        enqueueDependents(compiled.index);
     }
     return updated;
 }

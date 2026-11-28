@@ -65,6 +65,25 @@ private slots:
    int calls=0;bool correct=true;routeTelemetryDatagram(b,true,framing,[&](const QByteArray& f,bool dyn,bool,bool){++calls;correct &= dyn && f==b.mid(8);return true;});QCOMPARE(calls,1);QVERIFY(correct);
   }
  }
+ void markerEnvelopePreservesPhysicalIngressAndReportsMalformedEnvelope() {
+  auto model=primary();ProtocolDatagramFraming framing;framing.configure(model);
+  QByteArray enveloped=QByteArray::fromHex("FEFEFEFE0B000000")+QByteArray::fromHex("0610AA");
+  bool called=false;bool logicalDynamics=true;bool innerMatches=false;DatagramRoutingSummary summary;
+  routeTelemetryDatagram(enveloped,false,framing,[&](const QByteArray& inner,bool dynamics,bool,bool){
+   called=true;logicalDynamics=dynamics;innerMatches=inner==QByteArray::fromHex("0610AA");return true;
+  },nullptr,nullptr,&summary);
+  QVERIFY(called);QVERIFY(innerMatches);QVERIFY(!logicalDynamics);QCOMPARE(summary.logicalFrames,1);
+  QCOMPARE(summary.outerEnvelope,QStringLiteral("FEFEFEFE"));QVERIFY(!summary.malformedEnvelope);
+
+  for(const QByteArray& malformed:{QByteArray::fromHex("FEFEFEFE"),
+                                    QByteArray::fromHex("FEFEFEFE0C0000000610AA")}) {
+   called=false;summary={};
+   routeTelemetryDatagram(malformed,false,framing,[&](const QByteArray&,bool,bool,bool){called=true;return true;},
+                          nullptr,nullptr,&summary);
+   QVERIFY(!called);QVERIFY(summary.malformedEnvelope);QCOMPARE(summary.logicalFrames,0);
+   QCOMPARE(summary.outerEnvelope,QStringLiteral("FEFEFEFE"));QVERIFY(summary.failureOffset>=0);
+  }
+ }
  void malformedAggregateDoesNotPublishPartialFrames() {
   ProtocolDatagramFraming framing;framing.configure(primary());
   auto broken=aggregate({packet(182),packet(204)});broken.chop(1);broken[0]=char((broken.size()-2)>>8);broken[1]=char(broken.size()-2);

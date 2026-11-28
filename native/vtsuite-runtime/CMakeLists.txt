@@ -110,6 +110,10 @@ add_executable(test_tm_core tests/test_tm_core.cpp)
 target_link_libraries(test_tm_core PRIVATE vtsuite_runtime_core Qt6::Test)
 add_test(NAME tm_core COMMAND test_tm_core)
 
+add_executable(test_tm_identity_formula tests/test_tm_identity_formula.cpp)
+target_link_libraries(test_tm_identity_formula PRIVATE vtsuite_tm_core Qt6::Test)
+add_test(NAME tm_identity_formula COMMAND test_tm_identity_formula)
+
 add_executable(test_tm_rpc_scheduler tests/test_tm_rpc_scheduler.cpp)
 target_link_libraries(test_tm_rpc_scheduler PRIVATE vtsuite_runtime_core Qt6::Test)
 add_test(NAME tm_rpc_scheduler COMMAND test_tm_rpc_scheduler)
@@ -122,6 +126,10 @@ set_tests_properties(tm_import_live PROPERTIES TIMEOUT 180)
 add_executable(test_tm_datagram_framing tests/test_tm_datagram_framing.cpp)
 target_link_libraries(test_tm_datagram_framing PRIVATE vtsuite_tm_core Qt6::Test)
 add_test(NAME tm_datagram_framing COMMAND test_tm_datagram_framing)
+
+add_executable(test_route_safety tests/test_route_safety.cpp)
+target_link_libraries(test_route_safety PRIVATE vtsuite_tm_core Qt6::Test)
+add_test(NAME route_safety COMMAND test_route_safety)
 
 foreach(test IN ITEMS monitoring_service monitoring_modes_counter monitoring_session_manager monitoring_event_archive)
   add_executable(test_${test} tests/test_${test}.cpp)

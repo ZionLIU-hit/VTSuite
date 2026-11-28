@@ -1,4 +1,4 @@
-import type { Reference } from './controller.js';
+import { definitionReferences, type Definition, type Reference } from './controller.js';
 
 export type PlotType = 'time' | 'step' | 'xy' | 'xyz';
 export type PlotAxis = 'x' | 'left' | 'right' | 'y' | 'z';
@@ -14,6 +14,7 @@ export interface PlotSeries {
 }
 export interface PlotReferenceLine { id: string; axis: PlotAxis; value: number; label: string }
 export interface View3DSpec { azimuth: number; elevation: number; zoom: number }
+export interface LegendLayout { x: number; y: number; width: number; height: number }
 export interface PlotSettings {
   type: PlotType;
   references: Reference[];
@@ -22,6 +23,7 @@ export interface PlotSettings {
   view3d: View3DSpec;
   referenceLines: PlotReferenceLine[];
   showLegend: boolean;
+  legend: LegendLayout;
 }
 export interface PlotTemplate {
   id: string;
@@ -34,8 +36,10 @@ export interface PlotTemplate {
     view3d: View3DSpec;
     referenceLines: PlotReferenceLine[];
     showLegend: boolean;
+    legend?: LegendLayout;
   };
 }
+export interface PlotPanelState { id:string; settings:PlotSettings }
 export interface PlotPoint { x: number; y: number }
 export interface PlotPoint3D { x: number; y: number; z: number }
 export interface ScreenPoint { x: number; y: number }
@@ -43,6 +47,56 @@ export interface ScreenPoint { x: number; y: number }
 export const PLOT_COLORS = ['#36b7d3', '#f0ad4e', '#b986ee', '#62c58c', '#ed8177', '#8ca7f0', '#d6ca61', '#58c6bd'];
 export const plotReferenceKey = (reference: Reference) => JSON.stringify([reference.sourceId, reference.packetId, reference.telemetryId]);
 export const emptyAxis = (): AxisRange => ({ automatic: true });
+export function updatePlotPanelSettings(panels:PlotPanelState[],id:string,settings:PlotSettings):PlotPanelState[]{return panels.map(panel=>panel.id===id?{...panel,settings:structuredClone(settings)}:panel);}
+export function resizePlotPanels(panels:PlotPanelState[],rows:number,columns:number):PlotPanelState[]{
+  const count=Math.max(1,Math.min(6,Math.trunc(rows)*Math.trunc(columns)));
+  const result=[...panels];
+  while(result.length<count)result.push({id:`panel-${result.length+1}`,settings:defaultPlotSettings('time',[])});
+  return result;
+}
+export function plotWorkspaceReferences(panels:PlotPanelState[]):Reference[]{
+  const references:Reference[]=panels.flatMap(panel=>panel.settings.references);
+  return [...new Map<string,Reference>(references.map(reference=>[plotReferenceKey(reference),reference])).values()];
+}
+export function importVtmPlotTemplate(document:unknown,definitions:Definition[]){
+  if(!document||typeof document!=='object')throw new Error('VTM 绘图模板内容无效。');
+  const template=document as any,spec=template.compiledSpec;
+  if(template.schemaVersion!==1||!spec||typeof spec!=='object'||!Array.isArray(spec.panels))throw new Error('不支持此 .vtplot 模板版本。');
+  const findReference=(id:string):Reference=>{
+    const matches=definitions.flatMap(definition=>definitionReferences(definition).filter(reference=>reference.telemetryId===id||definition.aliases?.includes(id)));
+    const unique=[...new Map(matches.map(reference=>[plotReferenceKey(reference),reference])).values()];
+    if(unique.length!==1)throw new Error(unique.length?'模板中的遥测 ID 存在多个来源，请先消除歧义后导入：'+id:'当前协议中找不到模板遥测：'+id);
+    return unique[0]!;
+  };
+  const panels:PlotPanelState[]=spec.panels.map((panel:any,index:number)=>{
+    const type=String(panel.type).toUpperCase()==='STATE'?'step':String(panel.type).toLowerCase() as PlotType;
+    if(!['time','step','xy','xyz'].includes(type))throw new Error(`子图 ${index+1} 的类型不受支持。`);
+    const rawRefs=type==='xy'?[panel.xTelemetryId,...(panel.series??[]).map((series:any)=>series.telemetryId)]:type==='xyz'?(panel.trajectories3d?.[0]?[panel.trajectories3d[0].xTelemetryId,panel.trajectories3d[0].yTelemetryId,panel.trajectories3d[0].zTelemetryId]:[]):(panel.series??[]).map((series:any)=>series.telemetryId);
+    const references:Reference[]=[...new Map<string,Reference>(rawRefs.filter(Boolean).map((id:string)=>{const reference=findReference(id);return[plotReferenceKey(reference),reference] as [string,Reference]})).values()];
+    const settings=defaultPlotSettings(type,references);
+    const axis=(name:string)=>{const value=panel[name];return value&&typeof value==='object'?{automatic:value.automatic!==false,min:Number.isFinite(value.min)?value.min:value.minimum,max:Number.isFinite(value.max)?value.max:value.maximum}:settings.axes[name==='leftAxis'?'left':name==='rightAxis'?'right':name==='zAxis'?'z':'x'];};
+    settings.axes.x=axis('xAxis');settings.axes.left=axis('leftAxis');settings.axes.right=axis('rightAxis');settings.axes.z=axis('zAxis');
+    for(const series of panel.series??[]){const reference=findReference(String(series.telemetryId??'')),target=settings.series.find(item=>plotReferenceKey(item.reference)===plotReferenceKey(reference));if(target){if(typeof series.color==='string')target.color=series.color;target.visible=series.visible!==false;target.axis=String(series.axis).toUpperCase()==='RIGHT'?'right':'left';target.style=String(series.style).toUpperCase()==='STAIRS'?'step':'line';}}
+    settings.showLegend=panel.legend!==false;
+    const rect=panel.legendSpec?.figureRect;if(rect&&[rect.x,rect.y,rect.width,rect.height].every(Number.isFinite))settings.legend={x:rect.x*100,y:rect.y*100,width:rect.width*100,height:rect.height*100};
+    if(panel.view3d)settings.view3d={azimuth:Number(panel.view3d.azimuth??45),elevation:Number(panel.view3d.elevation??28),zoom:Number(panel.view3d.zoom??1)};
+    return{id:String(panel.id??`panel-${index+1}`),settings};
+  });
+  if(!panels.length)throw new Error('.vtplot 模板未包含子图。');
+  return {name:String(template.name??spec.title??'导入绘图'),panels,layout:{rows:Math.max(1,Number(spec.layout?.rows??1)),columns:Math.max(1,Number(spec.layout?.columns??1))}};
+}
+export function exportVtmPlotTemplate(name:string,panels:PlotPanelState[],layout:{rows:number;columns:number}){
+  const compiledSpec={title:name,layout:{rows:layout.rows,columns:layout.columns},windowSeconds:600,panels:panels.map(({id,settings})=>{
+    const type=settings.type==='step'?'STATE':settings.type.toUpperCase();
+    const series=settings.series.map(item=>({telemetryId:item.reference.telemetryId,label:item.reference.telemetryId,color:item.color,style:item.style==='step'?'STAIRS':'LINE',axis:item.axis.toUpperCase(),visible:item.visible,id:crypto.randomUUID()}));
+    const legendRect={x:settings.legend.x/100,y:settings.legend.y/100,width:settings.legend.width/100,height:settings.legend.height/100};
+    const panel:any={id,type,title:'',xTelemetryId:settings.type==='xy'?settings.references[0]?.telemetryId:'',series,xAxis:{automatic:settings.axes.x.automatic,min:settings.axes.x.min??0,max:settings.axes.x.max??1,label:''},leftAxis:{automatic:settings.axes.left.automatic,min:settings.axes.left.min??0,max:settings.axes.left.max??1,label:''},rightAxis:{automatic:settings.axes.right.automatic,min:settings.axes.right.min??0,max:settings.axes.right.max??1,label:''},zAxis:{automatic:settings.axes.z.automatic,min:settings.axes.z.min??0,max:settings.axes.z.max??1,label:''},grid:true,legend:settings.showLegend,toleranceNs:'0',view3d:{...settings.view3d,projection:'orthographic'}};
+    panel.legendSpec={positionMode:'custom',sizeMode:'manual',figureRect:legendRect};
+    if(settings.type==='xyz'&&settings.references.length===3)panel.trajectories3d=[{xTelemetryId:settings.references[0]!.telemetryId,yTelemetryId:settings.references[1]!.telemetryId,zTelemetryId:settings.references[2]!.telemetryId,label:'',color:settings.series[0]?.color??PLOT_COLORS[0],visible:settings.series[0]?.visible??true,id:crypto.randomUUID()}];
+    return panel;
+  })};
+  return {schemaVersion:1,name,authoringMode:'plotspec',bindingMode:'fixedIds',compiledSpec};
+}
 /** selectedOptions is in DOM order; keep previous click order and append new selections. */
 export function retainPlotSelectionOrder(previous: string[], selectedOptions: string[], visibleOptions: string[] = [...previous,...selectedOptions]): string[] {
   const selected=new Set(selectedOptions),visible=new Set(visibleOptions),ordered=previous.filter(key=>!visible.has(key)||selected.has(key)),seen=new Set(ordered);
@@ -59,7 +113,7 @@ export function defaultPlotSettings(type: PlotType, references: Reference[]): Pl
       axis: 'left', style: type === 'step' ? 'step' : 'line',
     })),
     view3d: { azimuth: 45, elevation: 28, zoom: 1 },
-    referenceLines: [], showLegend: true,
+    referenceLines: [], showLegend: true, legend: {x:4,y:68,width:92,height:27},
   };
 }
 
@@ -92,6 +146,7 @@ export function createPlotTemplate(name: string, settings: PlotSettings, id = cr
     view3d: { ...settings.view3d },
     referenceLines: settings.referenceLines.map(line => ({ ...line })),
     showLegend: settings.showLegend,
+    legend: {...settings.legend},
   };
   const axes = Object.fromEntries((['x', 'left', 'right', 'y', 'z'] as const)
     .map(axis => [axis, { ...settings.axes[axis] }])) as Record<PlotAxis, AxisRange>;
@@ -127,6 +182,7 @@ export function settingsFromTemplate(template: unknown): PlotSettings | undefine
     && typeof line.id === 'string' && Number.isFinite(line.value)
     && ['x', 'left', 'right', 'y', 'z'].includes(line.axis) && typeof line.label === 'string').map(line => ({ ...line }));
   if (typeof options?.showLegend === 'boolean') base.showLegend = options.showLegend;
+  if (options?.legend && [options.legend.x,options.legend.y,options.legend.width,options.legend.height].every(Number.isFinite)) base.legend = {...options.legend};
   return base;
 }
 
@@ -135,7 +191,7 @@ export function restorePlotSettings(value: unknown, references: Reference[], typ
     const session = value as Partial<PlotSettings>;
     const restored = settingsFromTemplate({
       id: 'session', name: 'session', type: session.type, references: session.references, axes: session.axes,
-      options: { series: session.series, view3d: session.view3d, referenceLines: session.referenceLines, showLegend: session.showLegend },
+      options: { series: session.series, view3d: session.view3d, referenceLines: session.referenceLines, showLegend: session.showLegend, legend:session.legend },
     });
     if (restored) return restored;
   }

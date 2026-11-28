@@ -13,7 +13,7 @@ export interface TelemetryReference { sourceId: string; packetId: string; teleme
 export interface TelemetryPage { id: string; name: string; references: TelemetryReference[]; layout: Json; order: number; saved: boolean; dirty?: boolean; revision: string; protocolResourceId?: string }
 interface ModelState { schemaVersion: 1; revision: string; receivers: Record<string, Json>; pages: TelemetryPage[]; preferences: Json }
 export interface TelemetryProposal { draftId: string; modelId: string; protocolResourceId: string; expectedVersion: string; protocolSourceId?: string; operation?: string; operationArguments?: Json; changes: Json[]; metadata?: Json; diff: Json[]; validation: Json; state: 'PROPOSED' | 'INVALID' | 'APPLIED'; result?: Json }
-const nativeMethods = [...['list','get','save','validate','bind','remove','start','pause','resume','stop','stopAll','status','acknowledge','sessions','events','clearEvents','export','exportEvents','import','templates','template.save','template.update','template.export','template.import','template.remove','template.instantiate','template.compose','template.folder'].map(m => 'monitor.' + m), 'protocol.list', 'protocol.describe', 'protocol.open', 'protocol.close', 'protocol.snapshot', 'protocol.create', 'protocol.import', 'protocol.importPage', 'protocol.importValidate', 'protocol.importConfirm', 'protocol.importTablePage', 'protocol.importRemap', 'protocol.export', 'protocol.validate', 'protocol.update', 'protocol.patch', 'protocolSet.create', 'protocolSet.add', 'protocolSet.remove', 'protocolSet.rename', 'protocolSet.channel', 'protocolSet.replace', 'protocolSet.reimport', 'protocolSet.exportSource', 'protocolSet.pageSave', 'protocolSet.pageRemove', 'telemetry.search', 'telemetry.describe', 'telemetry.values', 'decode', 'formula.preview', 'source.start', 'source.stop', 'source.status', 'source.raw', 'source.captureNext', 'recording.start', 'recording.stop', 'recording.status', 'runtime.status', 'operation.status'].map(m => 'tm.' + m);
+const nativeMethods = [...['list','get','save','validate','bind','remove','start','pause','resume','stop','stopAll','status','acknowledge','sessions','events','clearEvents','export','exportEvents','import','templates','template.save','template.update','template.export','template.import','template.remove','template.instantiate','template.compose','template.folder'].map(m => 'monitor.' + m), 'protocol.list', 'protocol.describe', 'protocol.open', 'protocol.close', 'protocol.snapshot', 'protocol.create', 'protocol.import', 'protocol.importPage', 'protocol.importValidate', 'protocol.importConfirm', 'protocol.importTablePage', 'protocol.importRemap', 'protocol.export', 'protocol.validate', 'protocol.update', 'protocol.patch', 'protocolSet.create', 'protocolSet.add', 'protocolSet.remove', 'protocolSet.rename', 'protocolSet.channel', 'protocolSet.replace', 'protocolSet.reimport', 'protocolSet.exportSource', 'protocolSet.pageSave', 'protocolSet.pageRemove', 'telemetry.search', 'telemetry.describe', 'telemetry.values', 'samples.read', 'decode', 'formula.preview', 'source.validate', 'source.start', 'source.stop', 'source.status', 'source.raw', 'source.captureNext', 'source.captureNextRejected', 'source.captureStatus', 'source.captureCancel', 'recording.start', 'recording.stop', 'recording.status', 'runtime.status', 'operation.status'].map(m => 'tm.' + m);
 export const telemetryMethods = ['tm.packet.organize', ...nativeMethods, ...['source.list', 'source.configure', 'source.remove', 'page.list', 'page.create', 'page.update', 'page.save', 'page.discard', 'page.saveToProtocolSet', 'page.remove', 'preferences.get', 'preferences.update', 'library.category.list', 'library.category.create', 'library.category.rename', 'library.category.remove', 'library.resource.rename', 'library.resource.move', 'library.resource.remove', 'library.resource.copy'].map(m => 'tm.' + m)];
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 const requireValue = (ok: unknown, code: string, message: string): void => { if (!ok) throw new RuntimeFailure(code, message); };
@@ -64,6 +64,16 @@ export class TelemetryService {
       const stored = JSON.parse(await readFile(path.join(scope.rootPath!, '.vtsuite', 'telemetry.json'), 'utf8'));
       requireValue(stored.schemaVersion === 1 && Array.isArray(stored.pages) && stored.receivers && typeof stored.receivers === 'object', 'CONFIGURATION_INVALID', '型号遥测配置格式无效，原文件已保留。');
       value = { ...value, ...stored };
+      value.receivers = Object.fromEntries(Object.entries(value.receivers).map(([id, raw]) => {
+        const receiver = raw as Json;
+        if (typeof receiver.listenAddress === 'string') return [id, receiver];
+        // Existing model files stored one telemetry/dynamics endpoint per entry.
+        // Preserve those endpoints and leave their source binding explicit.
+        return [id, { id, name: receiver.name ?? id,
+          listenAddress: receiver.bindAddress ?? '0.0.0.0', port: receiver.port,
+          multicastGroup: receiver.multicastGroup ?? '', interfaceName: receiver.interfaceName ?? receiver.interfaceAddress ?? '',
+          shareAddress: receiver.shareAddress !== false, protocolSourceIds: receiver.protocolSourceIds ?? [], enabled: receiver.enabled !== false }];
+      }));
     } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
     this.savedPages.set(scope.modelId, clone(value.pages));
     this.state.set(scope.modelId, { root: scope.rootPath!, value }); return value;
@@ -103,12 +113,18 @@ export class TelemetryService {
       let result: Json = { status: 'OK' }, persist = true;
       if (method === 'tm.source.configure') {
         requireValue(args.expectedRevision === next.revision, 'VERSION_CONFLICT', '接收配置已变化，请重新读取。');
-        const c = args.configuration;
-        requireValue(c && typeof c === 'object' && ['telemetry', 'dynamics'].includes(c.channel) && typeof c.bindAddress === 'string' && isIP(c.bindAddress) && Number.isInteger(c.port) && c.port > 0 && c.port <= 65535, 'INVALID_CONFIGURATION', '接收配置需要 channel、bindAddress 和 1–65535 端口。');
+        const input = args.configuration;
+        requireValue(input && typeof input === 'object' && !Array.isArray(input), 'INVALID_CONFIGURATION', '接收通道配置格式无效。');
+        const legacy = typeof input.channel === 'string';
+        const id = typeof input.id === 'string' && input.id ? input.id : randomUUID();
+        const c = legacy ? { ...input, id, name: input.name || input.id || input.channel, listenAddress: input.bindAddress, interfaceName: input.interfaceName ?? input.interfaceAddress, protocolSourceIds: input.protocolSourceIds ?? [] } : { ...input, id };
+        requireValue(typeof c.name === 'string' && c.name.trim() && typeof c.listenAddress === 'string' && isIP(c.listenAddress) && Number.isInteger(c.port) && c.port > 0 && c.port <= 65535, 'INVALID_CONFIGURATION', '接收通道需要名称、监听地址和 1–65535 端口。');
+        requireValue(c.enabled === undefined || typeof c.enabled === 'boolean', 'INVALID_CONFIGURATION', 'enabled 必须为布尔值。');
+        requireValue(c.shareAddress === undefined || typeof c.shareAddress === 'boolean', 'INVALID_CONFIGURATION', 'shareAddress 必须为布尔值。');
+        requireValue(c.protocolSourceIds === undefined || Array.isArray(c.protocolSourceIds) && c.protocolSourceIds.every((id: unknown) => typeof id === 'string' && id.trim()) && new Set(c.protocolSourceIds).size === c.protocolSourceIds.length, 'INVALID_CONFIGURATION', '协议来源必须为不重复的来源 ID 数组。');
         if (c.multicastGroup) requireValue(isIP(c.multicastGroup) === 4 && Number(c.multicastGroup.split('.')[0]) >= 224 && Number(c.multicastGroup.split('.')[0]) <= 239, 'INVALID_CONFIGURATION', 'multicastGroup 必须为 IPv4 组播地址。');
-        if (c.interfaceAddress) requireValue(isIP(c.interfaceAddress), 'INVALID_CONFIGURATION', 'interfaceAddress 必须为本机 IP 地址。');
-        const id = typeof c.id === 'string' && c.id ? c.id : randomUUID();
-        next.receivers[id] = { id, name: String(c.name ?? id), channel: c.channel, bindAddress: c.bindAddress, port: c.port, multicastGroup: c.multicastGroup ?? '', interfaceAddress: c.interfaceAddress ?? '', enabled: c.enabled !== false };
+        if (c.interfaceName) requireValue(typeof c.interfaceName === 'string' && c.interfaceName.trim().length <= 128, 'INVALID_CONFIGURATION', 'interfaceName 必须为本机网卡名称或 IP 地址。');
+        next.receivers[id] = { id, name: c.name.trim(), protocolResourceId: c.protocolResourceId ?? '', listenAddress: c.listenAddress, port: c.port, multicastGroup: c.multicastGroup ?? '', interfaceName: c.interfaceName ?? '', shareAddress: c.shareAddress !== false, protocolSourceIds: [...(c.protocolSourceIds ?? [])], enabled: c.enabled !== false, ...(legacy ? { channel: input.channel, bindAddress: c.listenAddress, interfaceAddress: c.interfaceName ?? '' } : {}) };
         result.configuration = next.receivers[id];
       } else if (method === 'tm.source.remove') {
         requireValue(args.expectedRevision === next.revision, 'VERSION_CONFLICT', '接收配置已变化。');
@@ -152,8 +168,7 @@ export class TelemetryService {
         }
         result.preferences = next.preferences;
       } else if (method === 'tm.page.create') {
-        requireValue(typeof args.name === 'string' && args.name.trim(), 'INVALID_ARGUMENT', '请填写页面名称。');
-        const page: TelemetryPage = { id: randomUUID(), name: args.name.trim(), references: this.references(args.references ?? []), layout: clone(args.layout ?? {}), order: next.pages.length, saved: false, revision: randomUUID(), ...(args.protocolResourceId ? { protocolResourceId: args.protocolResourceId } : {}) };
+        const page: TelemetryPage = { id: randomUUID(), name: typeof args.name === 'string' && args.name.trim() ? args.name.trim() : '临时页面', references: this.references(args.references ?? []), layout: clone(args.layout ?? {}), order: next.pages.length, saved: false, revision: randomUUID(), ...(args.protocolResourceId ? { protocolResourceId: args.protocolResourceId } : {}) };
         next.pages.push(page); result.page = page; persist = false;
       } else if (method.startsWith('tm.page.')) {
         const index = next.pages.findIndex(p => p.id === args.pageId), page = next.pages[index];
@@ -196,6 +211,46 @@ export class TelemetryService {
         'SOURCE_IN_USE', '临时页面仍引用此来源，请先移除相应的遥测引用。');
     }
     if (method.startsWith('tm.library.')) return this.libraryOperation(method, scope, signal);
+    if (method === 'tm.source.list') {
+      const model = await this.modelState(scope);
+      const catalog = await this.library.catalog.load(signal);
+      const sets: Json[] = [];
+      const resolver = new ResourceResolver(this.library.catalog);
+      for (const source of catalog.sources.filter(item => item.modelId === scope.modelId && item.resourceKind === 'tm_protocol' && item.type === 'file' && /\.json$/i.test(item.absolutePath))) {
+        try {
+          const resource = await resolver.resolve(resourceId(source.id, ''), signal);
+          const parsed = JSON.parse(await readFile(resource.absolutePath, 'utf8')) as Json;
+          if (parsed.documentType === 'vtm.protocol-set' && Array.isArray(parsed.sources)) {
+            sets.push({ resourceId: resource.resourceId, name: parsed.protocolSetName ?? source.displayName,
+              sources: parsed.sources.map((entry: Json) => ({ sourceId: entry.sourceId, groupName: entry.groupName, originalFilename: entry.originalFilename })) });
+          }
+        } catch (error) {
+          if (signal.aborted) throw error;
+        }
+      }
+      return { status: 'OK', configurations: Object.values(model.receivers), revision: model.revision, protocolSets: sets };
+    }
+    if (method === 'tm.source.configure') {
+      const configuration = args.configuration as Json;
+      const sourceIds = configuration?.protocolSourceIds;
+      const protocolResourceId = configuration?.protocolResourceId;
+      if (protocolResourceId) {
+        this.access.checkReferences(scope, { protocolResourceId });
+        const resource = await new ResourceResolver(this.library.catalog).resolve(protocolResourceId, signal);
+        const source = scope.sources.find(item => item.id === resource.sourceId);
+        requireValue(source?.resourceKind === 'tm_protocol', 'MODEL_LIBRARY_REQUIRED', '协议集必须属于当前型号登记的遥测协议资源。');
+        const protocol = JSON.parse(await readFile(resource.absolutePath, 'utf8')) as Json;
+        requireValue(protocol.documentType === 'vtm.protocol-set' && Array.isArray(protocol.sources), 'PROTOCOL_SET_REQUIRED', '接收通道只能绑定正式协议集。');
+        const available = new Set(protocol.sources.map((entry: Json) => entry.sourceId).filter((id: unknown): id is string => typeof id === 'string'));
+        requireValue(Array.isArray(sourceIds) && sourceIds.length > 0 && sourceIds.every((id: string) => available.has(id)), 'INVALID_SOURCE_BINDING', '请为接收通道选择属于该协议集的来源。');
+      } else requireValue(!Array.isArray(sourceIds) || sourceIds.length === 0, 'PROTOCOL_SET_REQUIRED', '选择协议来源前请先指定协议集。');
+      const model = await this.modelState(scope);const id=typeof configuration.id==='string'&&configuration.id?configuration.id:randomUUID();
+      const candidate:Json={...configuration,id};const receivers={...model.receivers,[id]:candidate};
+      const addressOf=(value:Json)=>String(value.listenAddress??value.bindAddress??'0.0.0.0'),wildcard=(address:string)=>address==='0.0.0.0'||address==='::';
+      for(const [otherId,otherValue] of Object.entries(receivers))if(otherId!==id){const other=otherValue as Json;const samePort=other.port===candidate.port;const a=addressOf(other),b=addressOf(candidate);const overlap=a===b||wildcard(a)||wildcard(b);if(samePort&&overlap)requireValue(candidate.shareAddress===true&&other.shareAddress===true&&Boolean(candidate.multicastGroup)&&Boolean(other.multicastGroup),'ENDPOINT_CONFLICT','同地址和端口只能在双方启用地址复用并配置组播时共享。');}
+      if(protocolResourceId){await this.initialize();requireValue(this.runtime.status().state==='READY','RUNTIME_UNAVAILABLE',this.startupError?.message??'遥测 Runtime 不可用。');const validationScope={...scope,receiverConfigurations:receivers};await this.runtime.call('tm.source.validate',this.checkedArguments(validationScope,{configuration:candidate,configurationId:id,protocolResourceId}),signal);}
+      args.configuration=candidate;
+    }
     if (method === 'tm.page.saveToProtocolSet') {
       const page = await this.pageForSet(args, scope);
       const result = await this.request('tm.protocolSet.pageSave', { ...args, page }, scope, signal);
@@ -224,7 +279,7 @@ export class TelemetryService {
         return { ...source, state: operation!.state, operation, health, runtime };
       }
     }
-    if (method.startsWith('tm.source.')) {
+    if (method.startsWith('tm.source.') || method === 'tm.decode') {
       const model = await this.modelState(scope);
       scope = { ...scope, receiverConfigurations: model.receivers };
       if (method === 'tm.source.start') {

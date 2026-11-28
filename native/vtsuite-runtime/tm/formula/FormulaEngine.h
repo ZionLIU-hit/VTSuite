@@ -23,7 +23,8 @@ public:
     // Actual affected, applicable formula evaluations. Includes failed/default/
     // KeepLast attempts; excludes preview/validation and unaffected formulas.
     quint64 evaluationCount() const { return evaluationCount_; }
-    void resetEvaluationCount() { evaluationCount_ = 0; }
+    quint64 dependencyVisitCount() const { return dependencyVisitCount_; }
+    void resetEvaluationCount() { evaluationCount_ = 0; dependencyVisitCount_ = 0; }
     bool evaluatePreview(const QString& expression, const QHash<QString, double>& variables,
                          double* result, QString* error) const;
     bool validateExpression(const QString& expression, const QSet<QString>& variables,
@@ -37,4 +38,5 @@ private:
     class Impl;
     std::unique_ptr<Impl> impl_;
     mutable quint64 evaluationCount_ = 0;
+    mutable quint64 dependencyVisitCount_ = 0;
 };

@@ -250,6 +250,12 @@ void LegacyFrameDecoder::setRecordIdentity(
 
 QString LegacyFrameDecoder::routeSourceIdentity(const Route& route)
 {
+    if (!route.protocolSetSourceIds.isEmpty()) {
+        QStringList sources = route.protocolSetSourceIds;
+        sources.removeDuplicates();
+        sources.sort();
+        return sources.join(QChar(0x1e));
+    }
     if (route.records.isEmpty()) return {};
     const QString source = route.records.first().sourceIdentity;
     if (source.isEmpty()) return {};
@@ -257,6 +263,171 @@ QString LegacyFrameDecoder::routeSourceIdentity(const Route& route)
         if (record.sourceIdentity != source) return {};
     }
     return source;
+}
+
+bool LegacyFrameDecoder::validateChannelSourceMatches(QString* error) const
+{
+    struct Candidate {
+        QString name;
+        QString source;
+        const Route* route = nullptr;
+        QHash<qint64, bool> bits;
+        QStringList predicates;
+    };
+    QVector<Candidate> candidates;
+    const auto appendCandidate = [&](const QString& name, const QStringList& sources,
+                                     const Route* route, const QVector<CanonicalMatch>& matches) {
+        for (const QString& source : sources) {
+            Candidate candidate{name, source, route, {}, {}};
+            for (const CanonicalMatch& match : matches) {
+                candidate.predicates.append(QStringLiteral("起始位 %1、宽度 %2 = 0x%3")
+                    .arg(match.startBit).arg(match.width)
+                    .arg(QString::fromLatin1(match.expected.toHex().toUpper())));
+                QByteArray expected = match.expected;
+                if (match.littleEndian) std::reverse(expected.begin(), expected.end());
+                const int padding = (8 - match.width % 8) % 8;
+                for (int bit = 0; bit < match.width; ++bit) {
+                    const qint64 logical = qint64(padding) + bit;
+                    const auto byte = quint8(expected.at(logical / 8));
+                    candidate.bits.insert(qint64(match.startBit) + bit,
+                                          (byte >> (7 - logical % 8)) & 1);
+                }
+            }
+            candidates.append(std::move(candidate));
+        }
+    };
+    const auto splitSources = [](const QString& identity) {
+        return identity.split(QChar(0x1e), Qt::SkipEmptyParts);
+    };
+    for (const CanonicalRoute& route : canonicalRoutes_) {
+        appendCandidate(route.name.isEmpty() ? route.id : route.name,
+                        splitSources(routeSourceIdentity(route.decode)),
+                        &route.decode, route.matches);
+    }
+    for (const auto& route : routes_) {
+        QVector<CanonicalMatch> matches{{0, 16, false, route.groupId}};
+        if (!route.satellite && route.groupId.size() == 2
+            && quint8(route.groupId.at(0)) == 0x06
+            && routeKeysByGroup_.value(route.groupId).size() > 1)
+            matches.append({80, 8, false, QByteArray(1, char(route.frameSelector))});
+        appendCandidate(route.label, splitSources(routeSourceIdentity(route)), &route,
+                        matches);
+    }
+    QSet<QString> directSources;
+    for (const Record& record : directRecords_)
+        for (const QString& source : splitSources(record.sourceIdentity))
+            directSources.insert(source);
+    for (const QString& source : directSources)
+        appendCandidate(QStringLiteral("直读字段"), {source}, nullptr, {});
+
+    const auto sameRawField = [](const Route& left, const QString& leftId,
+                                  const Route& right, const QString& rightId) {
+        const auto l = left.conditionDependencies.constFind(leftId);
+        const auto r = right.conditionDependencies.constFind(rightId);
+        if (l == left.conditionDependencies.cend() || r == right.conditionDependencies.cend()
+            || l->inputKind == InputKind::Float32 || l->inputKind == InputKind::Float64
+            || l->inputKind != r->inputKind || l->bitCount != r->bitCount
+            || l->elementCount != r->elementCount || l->endianness != r->endianness
+            || l->bitNumbering != r->bitNumbering || l->bitOffset != r->bitOffset
+            || l->bitWidth != r->bitWidth || l->signedBitField != r->signedBitField
+            || l->logicalBitField != r->logicalBitField
+            || l->positionsSelectLogicalBits != r->positionsSelectLogicalBits
+            || l->positions.size() != r->positions.size()) return false;
+        for (int i = 0; i < l->positions.size(); ++i) {
+            const auto& a = l->positions.at(i);
+            const auto& b = r->positions.at(i);
+            if (a.byte + left.decodeByteStarted != b.byte + right.decodeByteStarted
+                || a.bit != b.bit) return false;
+        }
+        return true;
+    };
+    const auto disjointCriteria = [&](const QJsonObject& left, const Route& leftRoute,
+                                       const QJsonObject& right, const Route& rightRoute) {
+        const QString leftValue = left.value(QStringLiteral("value")).toString();
+        const QString rightValue = right.value(QStringLiteral("value")).toString();
+        const auto isInteger = [](const QString& value) {
+            bool signedOk = false, unsignedOk = false;
+            value.toLongLong(&signedOk); value.toULongLong(&unsignedOk);
+            return signedOk || unsignedOk;
+        };
+        if (!isInteger(leftValue) || !isInteger(rightValue)
+            || !sameRawField(leftRoute, left.value(QStringLiteral("telemetryId")).toString(),
+                             rightRoute, right.value(QStringLiteral("telemetryId")).toString()))
+            return false;
+        const auto evaluate = [](const QJsonObject& criterion, const QString& raw) {
+            return ProtocolCondition::evaluateNormalized(
+                criterion, [&](const QString&) { return raw; }, {});
+        };
+        const QString leftOperator = left.value(QStringLiteral("operator")).toString();
+        const QString rightOperator = right.value(QStringLiteral("operator")).toString();
+        if (leftOperator == QStringLiteral("="))
+            return evaluate(right, leftValue) == ProtocolCondition::Truth::False;
+        if (rightOperator == QStringLiteral("="))
+            return evaluate(left, rightValue) == ProtocolCondition::Truth::False;
+        const auto upperBeforeLower = [&](const QString& upperOperator,
+                                           const QString& upper,
+                                           const QString& lowerOperator,
+                                           QJsonObject lower) {
+            if (!upperOperator.startsWith(QLatin1Char('<'))
+                || !lowerOperator.startsWith(QLatin1Char('>'))) return false;
+            const bool separated = upperOperator == QStringLiteral("<=")
+                && lowerOperator == QStringLiteral(">=");
+            lower.insert(QStringLiteral("operator"),
+                         separated ? QStringLiteral("<") : QStringLiteral("<="));
+            return evaluate(lower, upper) == ProtocolCondition::Truth::True;
+        };
+        return upperBeforeLower(leftOperator, leftValue, rightOperator, right)
+            || upperBeforeLower(rightOperator, rightValue, leftOperator, left);
+    };
+    const auto disjointConditions = [&](auto&& self, const QJsonObject& left,
+                                        const Route& leftRoute, const QJsonObject& right,
+                                        const Route& rightRoute) -> bool {
+        if (left.isEmpty() || right.isEmpty()) return false;
+        const auto children = left.value(QStringLiteral("children")).toArray();
+        if (!children.isEmpty()) {
+            const bool all = left.value(QStringLiteral("kind")).toString()
+                == QStringLiteral("all");
+            for (const auto& child : children)
+                if (self(self, child.toObject(), leftRoute, right, rightRoute) == all)
+                    return all;
+            return !all;
+        }
+        if (!right.value(QStringLiteral("children")).toArray().isEmpty())
+            return self(self, right, rightRoute, left, leftRoute);
+        return disjointCriteria(left, leftRoute, right, rightRoute);
+    };
+    const auto describe = [](const Candidate& candidate) {
+        QStringList conditions = candidate.predicates;
+        if (candidate.route && !candidate.route->packetCondition.isEmpty())
+            conditions.append(ProtocolCondition::summary(candidate.route->packetCondition));
+        return conditions.isEmpty() ? QStringLiteral("无固定匹配条件")
+                                    : conditions.join(QStringLiteral("；"));
+    };
+    for (qsizetype i = 0; i < candidates.size(); ++i) {
+        const auto& left = candidates.at(i);
+        for (qsizetype j = i + 1; j < candidates.size(); ++j) {
+            const auto& right = candidates.at(j);
+            if (left.source == right.source) continue;
+            bool separated = false;
+            for (auto bit = left.bits.cbegin(); bit != left.bits.cend(); ++bit) {
+                const auto other = right.bits.constFind(bit.key());
+                if (other != right.bits.cend() && other.value() != bit.value()) {
+                    separated = true;
+                    break;
+                }
+            }
+            if (separated || (left.route && right.route
+                && disjointConditions(disjointConditions,
+                    left.route->packetCondition, *left.route,
+                    right.route->packetCondition, *right.route))) continue;
+            return fail(error, QStringLiteral(
+                "来源 %1 的 %2（%3）与来源 %4 的 %5（%6）存在重叠的报文匹配条件。")
+                .arg(left.source, left.name, describe(left),
+                     right.source, right.name, describe(right)));
+        }
+    }
+    if (error) error->clear();
+    return true;
 }
 
 bool LegacyFrameDecoder::sharedRecordMatches(
@@ -851,10 +1022,9 @@ bool LegacyFrameDecoder::configure(const QVector<TelemetryDefinition>& definitio
             addedRoutes.insert(key);
             Route& route = routes[key];
             if (!binding.sourceId.isEmpty()) {
-                if (!route.protocolSetSourceId.isEmpty() && route.protocolSetSourceId != binding.sourceId)
-                    return fail(error, QStringLiteral("Protocol Set 同一接收通道存在歧义路由：%1（来源 %2 与 %3）。")
-                        .arg(key, route.protocolSetSourceId, binding.sourceId));
                 route.protocolSetSourceId = binding.sourceId;
+                if (!route.protocolSetSourceIds.contains(binding.sourceId))
+                    route.protocolSetSourceIds.append(binding.sourceId);
             }
             route.label = key;
             route.groupId = packet->groupId;
@@ -1275,11 +1445,13 @@ bool LegacyFrameDecoder::prepareHistoryPacket(const QByteArray& packet, qint64 t
     QStringList canonicalUnknown;
     const CanonicalRoute* canonicalPacket = nullptr;
     const CanonicalRoute* canonicalFallback = nullptr;
+    const CanonicalRoute* conflictingFallback = nullptr;
     bool canonicalHeaderMatched = false;
     int matchedMinimumBytes = 0;
     bool canonicalConditionMatched = false;
     bool canonicalConditionFalse = false;
     bool canonicalConditionUnknown = false;
+    int incompleteUnknownMinimum = 0;
     for (int candidateIndex : canonicalCandidates(packet)) {
         const auto& candidate=canonicalRoutes_[candidateIndex];
         bool matched = true;
@@ -1294,8 +1466,10 @@ bool LegacyFrameDecoder::prepareHistoryPacket(const QByteArray& packet, qint64 t
         canonicalHeaderMatched = true;
         matchedMinimumBytes = matchedMinimumBytes ? qMin(matchedMinimumBytes,candidate.minimumBytes) : candidate.minimumBytes;
         if (!candidate.decode.hasCondition) {
-            if (packet.size() >= candidate.minimumBytes && !canonicalFallback)
+            if (!canonicalFallback)
                 canonicalFallback = &candidate;
+            else
+                conflictingFallback = &candidate;
             continue;
         }
         const QByteArray payload = queryPayload(packet,candidate.payloadOffsetBit / 8);
@@ -1313,11 +1487,15 @@ bool LegacyFrameDecoder::prepareHistoryPacket(const QByteArray& packet, qint64 t
         case ProtocolCondition::Truth::Unknown:
             canonicalConditionUnknown = true;
             canonicalUnknown.append(candidate.decode.label);
+            if (packet.size() < candidate.minimumBytes)
+                incompleteUnknownMinimum = incompleteUnknownMinimum
+                    ? qMin(incompleteUnknownMinimum, candidate.minimumBytes)
+                    : candidate.minimumBytes;
             markRouteApplicability(candidate.decode, TelemetryApplicability::Unknown);
             break;
         }
     }
-    if(canonicalHeaderMatched && !canonicalConditionMatched && matchedMinimumBytes>packet.size())
+    if (canonicalHeaderMatched && matchedMinimumBytes > packet.size())
         return fail(error,QStringLiteral("报文标识已匹配，但实际 %1 字节小于当前协议字段布局要求的 %2 字节。")
             .arg(packet.size()).arg(matchedMinimumBytes));
     const QVector<const Route*> canonicalRemaining = mostSpecific(canonicalTrue);
@@ -1330,7 +1508,17 @@ bool LegacyFrameDecoder::prepareHistoryPacket(const QByteArray& packet, qint64 t
         for (const CanonicalRoute& candidate : canonicalRoutes_)
             if (&candidate.decode == canonicalRemaining.first()) { canonicalPacket = &candidate; break; }
     }
-    if (!canonicalPacket && !canonicalConditionUnknown) canonicalPacket = canonicalFallback;
+    if (!canonicalPacket && !canonicalConditionUnknown) {
+        if (conflictingFallback)
+            return fail(error, QStringLiteral("PacketTemplate 条件匹配到多个无条件布局：%1 / %2。")
+                .arg(canonicalFallback->id, conflictingFallback->id));
+        canonicalPacket = canonicalFallback;
+    }
+    const int requiredBytes = qMax(canonicalPacket ? canonicalPacket->minimumBytes : 0,
+                                  incompleteUnknownMinimum);
+    if (packet.size() < requiredBytes)
+        return fail(error, QStringLiteral("报文标识已匹配，但实际 %1 字节小于当前协议字段布局要求的 %2 字节。")
+            .arg(packet.size()).arg(requiredBytes));
     for (const Route* candidate : canonicalTrue)
         if (!canonicalPacket || candidate != &canonicalPacket->decode)
             markRouteApplicability(*candidate, TelemetryApplicability::NotApplicable);
@@ -1412,12 +1600,13 @@ bool LegacyFrameDecoder::prepareHistoryPacket(const QByteArray& packet, qint64 t
     // another multiplexed packet arrived.
     bool routeConditionMatched = false;
     bool routeConditionUnknown = false;
+    int incompleteLegacyUnknownMinimum = 0;
     if (!canonicalRoute && iterator == routes_.cend() && !canonicalConditionPreventsRouteFallback) {
         QString selectedKey;
         QVector<const Route*> routeTrue;
         QStringList routeUnknown;
         QString fallbackKey;
-        int fallbackIndex = std::numeric_limits<int>::max();
+        const Route* conflictingLegacyFallback = nullptr;
         const auto candidatePayload = [this,&packet](const Route& route) {
             return queryPayload(packet,route.decodeByteStarted);
         };
@@ -1427,7 +1616,6 @@ bool LegacyFrameDecoder::prepareHistoryPacket(const QByteArray& packet, qint64 t
             if (!route.satellite || route.groupId != groupId
                 || route.dataLength <= route.decodeByteStarted)
                 continue;
-            const int packetIndex = route.frameSelector;
             const QByteArray payload = candidatePayload(route);
             if (route.hasCondition) {
                 routeConditionMatched = true;
@@ -1440,13 +1628,18 @@ bool LegacyFrameDecoder::prepareHistoryPacket(const QByteArray& packet, qint64 t
                 } else if (truth == ProtocolCondition::Truth::Unknown) {
                     routeConditionUnknown = true;
                     routeUnknown.append(route.label);
+                    if (packet.size() < route.dataLength)
+                        incompleteLegacyUnknownMinimum = incompleteLegacyUnknownMinimum
+                            ? qMin(incompleteLegacyUnknownMinimum, route.dataLength)
+                            : route.dataLength;
                     markRouteApplicability(route, TelemetryApplicability::Unknown);
                 }
-            } else if (packet.size() >= route.dataLength
-                       && (packetIndex < fallbackIndex
-                       || (packetIndex == fallbackIndex && fallbackKey.isEmpty()))) {
-                fallbackKey = candidate.key();
-                fallbackIndex = packetIndex;
+            } else {
+                if (fallbackKey.isEmpty()) {
+                    fallbackKey = candidate.key();
+                } else {
+                    conflictingLegacyFallback = &route;
+                }
             }
         }
         const QVector<const Route*> routeRemaining = mostSpecific(routeTrue);
@@ -1459,7 +1652,22 @@ bool LegacyFrameDecoder::prepareHistoryPacket(const QByteArray& packet, qint64 t
             for (auto candidate = routes_.cbegin(); candidate != routes_.cend(); ++candidate)
                 if (&candidate.value() == routeRemaining.first()) { selectedKey = candidate.key(); break; }
         }
-        if (selectedKey.isEmpty() && !routeConditionUnknown) selectedKey = fallbackKey;
+        const int selectedMinimum = qMax(
+            routeRemaining.isEmpty() ? 0 : routeRemaining.first()->dataLength,
+            incompleteLegacyUnknownMinimum);
+        if (packet.size() < selectedMinimum)
+            return fail(error, QStringLiteral(
+                "报文标识已匹配，但实际 %1 字节小于当前协议字段布局要求的 %2 字节。")
+                .arg(packet.size()).arg(selectedMinimum));
+        if (selectedKey.isEmpty() && !routeConditionUnknown) {
+            if (conflictingLegacyFallback)
+                return fail(error, QStringLiteral(
+                    "Legacy 条件匹配到多个无条件布局：%1 / %2。")
+                    .arg(routes_.value(fallbackKey).label, conflictingLegacyFallback->label));
+            const auto fallback = routes_.constFind(fallbackKey);
+            if (fallback != routes_.cend() && packet.size() >= fallback->dataLength)
+                selectedKey = fallbackKey;
+        }
         for (const Route* candidate : routeTrue)
             if (selectedKey.isEmpty() || candidate != &routes_.constFind(selectedKey).value())
                 markRouteApplicability(*candidate, TelemetryApplicability::NotApplicable);

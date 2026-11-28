@@ -24,7 +24,7 @@ $dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
 .\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-runtime-telecommand-dev
 ```
 
-交付文件：`artifacts/vtsuite-all-0.6.0.tgz` 和 `artifacts/VTSuite-0.6.0-state-monitor.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和九个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
+交付文件：`artifacts/vtsuite-all-0.6.0.tgz` 和 `artifacts/VTSuite-0.6.0-telemetry-1.10.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和九个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
 
 在“型号”中创建/选择型号、登记协议/BIN/固件。点击“遥控 ▾”管理整份协议库文件：先新建空 JSON，再在协议树中添加多条指令，统一保存。协议树只管理分类和指令，BIN 树只管理文件与工作集；中央“指令编辑／指令生成／指令解析”独立切换，保留草稿。选择内存修改或下卸类型的指令后，生成页自动进入对应专业工作区；底部公共事件默认展示发令和告警，右侧继续使用当前型号原生 DSH 会话。关闭遥控 UI 后 Host Tools/TC Core 仍可供消费者使用。
 

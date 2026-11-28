@@ -126,14 +126,130 @@ void appendUnique(QJsonArray* array, const QString& value)
     array->append(value);
 }
 
-void replaceFormulaReference(QString* expression, const QString& oldId,
-                             const QString& newId)
+QString remapFormulaReferences(const QString& expression,
+                               const QHash<QString, QString>& ids)
 {
-    if (!expression || oldId.isEmpty()) return;
-    const QRegularExpression token(
-        QStringLiteral("(?<![\\p{L}\\p{N}_.])%1(?![\\p{L}\\p{N}_.])")
-            .arg(QRegularExpression::escape(oldId)));
-    expression->replace(token, newId);
+    if (expression.isEmpty() || ids.isEmpty()) return expression;
+    QStringList originalIds = ids.keys();
+    std::sort(originalIds.begin(), originalIds.end(),
+        [](const QString& left, const QString& right) { return left.size() > right.size(); });
+    QStringList alternatives;
+    alternatives.reserve(originalIds.size());
+    for (const QString& id : originalIds)
+        alternatives.append(QRegularExpression::escape(id));
+    const QString boundary = QStringLiteral("[\\p{L}\\p{N}_.]");
+    const QRegularExpression tokens(QStringLiteral("(?<!%1)(?:%2)(?!%1)")
+        .arg(boundary, alternatives.join(QLatin1Char('|'))));
+    QString remapped;
+    remapped.reserve(expression.size());
+    qsizetype position = 0;
+    auto matches = tokens.globalMatch(expression);
+    while (matches.hasNext()) {
+        const auto match = matches.next();
+        remapped.append(expression.mid(position, match.capturedStart() - position));
+        remapped.append(ids.value(match.captured()));
+        position = match.capturedEnd();
+    }
+    remapped.append(expression.mid(position));
+    return remapped;
+}
+
+QString sourceRuntimeId(const QString& sourceId, const QString& id)
+{
+    const QByteArray bytes = sourceId.toUtf8();
+    return QStringLiteral("__vtm_source_%1_%2__%3")
+        .arg(bytes.size()).arg(QString::fromLatin1(bytes.toHex()), id);
+}
+
+QString sourceRuntimeModelId(const QString& sourceId, const QString& kind,
+                             const QString& id)
+{
+    return QStringLiteral("__vtm_source_%1_%2__%3")
+        .arg(QString::fromLatin1(sourceId.toUtf8().toHex()), kind, id);
+}
+
+QJsonObject remapConditionIds(QJsonObject condition,
+                              const QHash<QString, QString>& ids)
+{
+    const QString id = condition.value(QStringLiteral("telemetryId")).toString();
+    if (ids.contains(id)) condition.insert(QStringLiteral("telemetryId"), ids.value(id));
+    if (condition.value(QStringLiteral("children")).isArray()) {
+        QJsonArray children;
+        for (const QJsonValue& child : condition.value(QStringLiteral("children")).toArray())
+            children.append(remapConditionIds(child.toObject(), ids));
+        condition.insert(QStringLiteral("children"), children);
+    }
+    return condition;
+}
+
+void remapPacketModelIds(QJsonObject* model,
+                         const QHash<QString, QString>& templateIds,
+                         const QHash<QString, QString>& packetIds)
+{
+    QJsonArray templates;
+    for (const QJsonValue& value : model->value(QStringLiteral("templates")).toArray()) {
+        QJsonObject item = value.toObject();
+        const QString id = item.value(QStringLiteral("id")).toString();
+        if (templateIds.contains(id)) item.insert(QStringLiteral("id"), templateIds.value(id));
+        templates.append(item);
+    }
+    if (model->value(QStringLiteral("templates")).isArray())
+        model->insert(QStringLiteral("templates"), templates);
+    QJsonArray packets;
+    for (const QJsonValue& value : model->value(QStringLiteral("packets")).toArray()) {
+        QJsonObject item = value.toObject();
+        const QString id = item.value(QStringLiteral("id")).toString();
+        const QString templateId = item.value(QStringLiteral("templateId")).toString();
+        if (packetIds.contains(id)) item.insert(QStringLiteral("id"), packetIds.value(id));
+        if (templateIds.contains(templateId))
+            item.insert(QStringLiteral("templateId"), templateIds.value(templateId));
+        packets.append(item);
+    }
+    if (model->value(QStringLiteral("packets")).isArray())
+        model->insert(QStringLiteral("packets"), packets);
+}
+
+void remapSourceDefinitions(QVector<TelemetryDefinition>* definitions,
+                            const QString& sourceId,
+                            const QHash<QString, QString>& ids)
+{
+    if (!definitions || ids.isEmpty()) return;
+    for (TelemetryDefinition& definition : *definitions) {
+        const QString originalId = definition.id;
+        if (!ids.contains(originalId)) continue;
+        if (definition.originalId.isEmpty()) definition.originalId = originalId;
+        if (!definition.aliases.contains(originalId)) definition.aliases.append(originalId);
+        const QString sourceAlias = sourceId + QLatin1Char('/') + originalId;
+        if (!definition.aliases.contains(sourceAlias)) definition.aliases.append(sourceAlias);
+        definition.id = ids.value(originalId);
+        definition.decodeCondition = remapConditionIds(definition.decodeCondition, ids);
+        if (ids.contains(definition.sourceFieldId))
+            definition.sourceFieldId = ids.value(definition.sourceFieldId);
+        if (ids.contains(definition.signTelemetryId))
+            definition.signTelemetryId = ids.value(definition.signTelemetryId);
+        if (!definition.formula) continue;
+        for (QString& dependency : definition.formula->dependencies)
+            if (ids.contains(dependency)) dependency = ids.value(dependency);
+        definition.formula->expression = remapFormulaReferences(
+            definition.formula->expression, ids);
+    }
+}
+
+QJsonObject remapSourceConditions(QJsonObject model,
+                                  const QHash<QString, QString>& ids)
+{
+    if (!model.value(QStringLiteral("packets")).isArray()) return model;
+    QJsonArray packets;
+    for (const QJsonValue& value : model.value(QStringLiteral("packets")).toArray()) {
+        QJsonObject packet = value.toObject();
+        if (packet.value(QStringLiteral("condition")).isObject())
+            packet.insert(QStringLiteral("condition"),
+                          remapConditionIds(packet.value(QStringLiteral("condition")).toObject(),
+                                            ids));
+        packets.append(packet);
+    }
+    model.insert(QStringLiteral("packets"), packets);
+    return model;
 }
 
 bool readNumber(const QJsonObject& object, const char* key, double defaultValue,
@@ -1424,8 +1540,12 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
             QString originalFilename;
             QString nameSpace;
             QString channel;
+            QJsonObject originalTelemetryModel;
             QJsonObject telemetryModel;
             QVector<TelemetryDefinition> definitions;
+            QJsonArray telemetryIdMappings;
+            QJsonArray packetIdMappings;
+            QJsonArray templateIdMappings;
         };
         QVector<ProtocolSetDefinitions> parsedSources;
         QSet<QString> sourceIds;
@@ -1481,20 +1601,127 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
             const QString nameSpace = sourceNamespace(channel, sourceId);
             const QString displayName = QStringLiteral("%1（%2）")
                 .arg(groupName, originalFilename);
+            const QJsonObject sourceModel = TelemetryProtocolModel::withStablePacketDefinitionIds(
+                sourceMetadata.value(QStringLiteral("telemetryModel")).toObject(),
+                stableProtocolIdentity(sourceMetadata));
             parsedSources.append({sourceId, groupName, displayName, originalFilename,
-                                  nameSpace, channel,
-                                  TelemetryProtocolModel::withStablePacketDefinitionIds(
-                                      sourceMetadata.value(QStringLiteral("telemetryModel")).toObject(),
-                                      stableProtocolIdentity(sourceMetadata)),
-                                  std::move(sourceDefinitions)});
+                                  nameSpace, channel, sourceModel, sourceModel,
+                                  std::move(sourceDefinitions), {}, {}, {}});
+        }
+        QHash<QString, QSet<QString>> ownersById;
+        QHash<QString, bool> sourceHasFormalRoutes;
+        QHash<QString, QSet<QString>> templateOwners;
+        QHash<QString, QSet<QString>> packetOwners;
+        for (const ProtocolSetDefinitions& source : std::as_const(parsedSources)) {
+            bool formal = !source.telemetryModel.value(QStringLiteral("packets")).toArray().isEmpty();
+            if (!formal) {
+                formal = std::any_of(source.definitions.cbegin(), source.definitions.cend(),
+                    [](const TelemetryDefinition& definition) {
+                        return std::any_of(definition.packetBindings.cbegin(),
+                            definition.packetBindings.cend(),
+                            [](const TelemetryPacketBinding& binding) {
+                                return bool(binding.resolvedPacket);
+                            });
+                    });
+            }
+            sourceHasFormalRoutes.insert(source.sourceId, formal);
+            for (const auto& definition : source.definitions)
+                ownersById[definition.id].insert(source.sourceId);
+            for (const auto& value : source.telemetryModel.value(QStringLiteral("templates")).toArray())
+                templateOwners[value.toObject().value(QStringLiteral("id")).toString()]
+                    .insert(source.sourceId);
+            for (const auto& value : source.telemetryModel.value(QStringLiteral("packets")).toArray())
+                packetOwners[value.toObject().value(QStringLiteral("id")).toString()]
+                    .insert(source.sourceId);
+        }
+        QSet<QString> reservedTemplates;
+        QSet<QString> reservedPackets;
+        for (const auto& source : std::as_const(parsedSources)) {
+            for (const auto& value : source.telemetryModel.value(QStringLiteral("templates")).toArray())
+                reservedTemplates.insert(value.toObject().value(QStringLiteral("id")).toString());
+            for (const auto& value : source.telemetryModel.value(QStringLiteral("packets")).toArray())
+                reservedPackets.insert(value.toObject().value(QStringLiteral("id")).toString());
+        }
+        QSet<QString> usedTemplates;
+        QSet<QString> usedPackets;
+        for (ProtocolSetDefinitions& source : parsedSources) {
+            QHash<QString, QString> templateIds;
+            QHash<QString, QString> packetIds;
+            for (const auto& value : source.telemetryModel.value(QStringLiteral("templates")).toArray()) {
+                const QString original = value.toObject().value(QStringLiteral("id")).toString();
+                if (templateOwners.value(original).size() < 2) continue;
+                QString runtime = sourceRuntimeModelId(source.sourceId, QStringLiteral("template"), original);
+                int suffix = 1;
+                while (reservedTemplates.contains(runtime) || usedTemplates.contains(runtime))
+                    runtime = sourceRuntimeModelId(source.sourceId, QStringLiteral("template"),
+                        original + QLatin1Char('_') + QString::number(++suffix));
+                templateIds.insert(original, runtime);
+                usedTemplates.insert(runtime);
+                source.templateIdMappings.append(QJsonObject{
+                    {QStringLiteral("originalId"), original},
+                    {QStringLiteral("runtimeId"), runtime}});
+            }
+            for (const auto& value : source.telemetryModel.value(QStringLiteral("packets")).toArray()) {
+                const QString original = value.toObject().value(QStringLiteral("id")).toString();
+                if (packetOwners.value(original).size() < 2) continue;
+                QString runtime = sourceRuntimeModelId(source.sourceId, QStringLiteral("packet"), original);
+                int suffix = 1;
+                while (reservedPackets.contains(runtime) || usedPackets.contains(runtime))
+                    runtime = sourceRuntimeModelId(source.sourceId, QStringLiteral("packet"),
+                        original + QLatin1Char('_') + QString::number(++suffix));
+                packetIds.insert(original, runtime);
+                usedPackets.insert(runtime);
+                source.packetIdMappings.append(QJsonObject{
+                    {QStringLiteral("originalId"), original},
+                    {QStringLiteral("runtimeId"), runtime}});
+            }
+            remapPacketModelIds(&source.telemetryModel, templateIds, packetIds);
+            for (auto& definition : source.definitions)
+                for (auto& binding : definition.packetBindings)
+                    if (packetIds.contains(binding.packetId))
+                        binding.packetId = packetIds.value(binding.packetId);
+
+            QHash<QString, QString> telemetryIds;
+            QSet<QString> occupiedTelemetryIds;
+            for (const ProtocolSetDefinitions& candidateSource : std::as_const(parsedSources))
+                for (const TelemetryDefinition& definition : candidateSource.definitions)
+                    occupiedTelemetryIds.insert(definition.id);
+            for (const auto& definition : source.definitions) {
+                const auto owners = ownersById.value(definition.id);
+                if (owners.size() < 2 || std::any_of(owners.cbegin(), owners.cend(),
+                    [&](const QString& owner) { return !sourceHasFormalRoutes.value(owner); }))
+                    continue;
+                QString runtime = sourceRuntimeId(source.sourceId, definition.id);
+                int suffix = 1;
+                while (occupiedTelemetryIds.contains(runtime))
+                    runtime = sourceRuntimeId(source.sourceId,
+                        definition.id + QLatin1Char('_') + QString::number(++suffix));
+                telemetryIds.insert(definition.id, runtime);
+                occupiedTelemetryIds.insert(runtime);
+            }
+            for (const auto& definition : source.definitions) {
+                if (telemetryIds.contains(definition.id))
+                    source.telemetryIdMappings.append(QJsonObject{
+                        {QStringLiteral("originalId"), definition.id},
+                        {QStringLiteral("runtimeId"), telemetryIds.value(definition.id)}});
+            }
+            remapSourceDefinitions(&source.definitions, source.sourceId, telemetryIds);
+            source.telemetryModel = remapSourceConditions(source.telemetryModel, telemetryIds);
         }
         QVector<TelemetryDefinition> merged;
         QHash<QString, int> mergedIndexById;
         QHash<QString, QJsonObject> identityById;
         QHash<QString, QString> sourceById;
         for (ProtocolSetDefinitions& source : parsedSources) {
+            QHash<QString, QString> originalIdByRuntimeId;
+            for (const QJsonValue& mapping : source.telemetryIdMappings) {
+                const QJsonObject entry = mapping.toObject();
+                originalIdByRuntimeId.insert(entry.value(QStringLiteral("runtimeId")).toString(),
+                                             entry.value(QStringLiteral("originalId")).toString());
+            }
             for (TelemetryDefinition& definition : source.definitions) {
-                const QString originalId = definition.id;
+                const QString runtimeId = definition.id;
+                const QString originalId = originalIdByRuntimeId.value(runtimeId, runtimeId);
                 const QString slashId = source.nameSpace + QLatin1Char('/') + originalId;
                 const QString dotId = dotQualifiedId(source.nameSpace, originalId);
                 if (!definition.aliases.contains(slashId)) definition.aliases.append(slashId);
@@ -1508,15 +1735,14 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
                     if (!definition.aliases.contains(legacyDotId))
                         definition.aliases.append(legacyDotId);
                 }
-                if (definition.originalId == definition.id) definition.originalId.clear();
                 if (!definition.sourceIds.contains(source.sourceId))
                     definition.sourceIds.append(source.sourceId);
                 for (TelemetryPacketBinding& binding : definition.packetBindings)
                     if (binding.sourceId.isEmpty()) binding.sourceId = source.sourceId;
-                const auto existing = mergedIndexById.constFind(originalId);
+                const auto existing = mergedIndexById.constFind(runtimeId);
                 if (existing == mergedIndexById.cend()) {
-                    mergedIndexById.insert(originalId, merged.size());
-                    sourceById.insert(originalId, source.displayName);
+                    mergedIndexById.insert(runtimeId, merged.size());
+                    sourceById.insert(runtimeId, source.displayName);
                     merged.push_back(std::move(definition));
                     continue;
                 }
@@ -1527,14 +1753,14 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
                 // collision; the conflict/equivalence rules remain exactly
                 // the same for duplicate IDs.
                 const QJsonObject identity = runtimeSemanticIdentity(definition);
-                if (!identityById.contains(originalId))
-                    identityById.insert(originalId,
+                if (!identityById.contains(runtimeId))
+                    identityById.insert(runtimeId,
                         runtimeSemanticIdentity(merged.at(existing.value())));
-                if (identityById.value(originalId) != identity) {
+                if (identityById.value(runtimeId) != identity) {
                     return fail(error, QStringLiteral(
                         "Protocol Set 遥测 ID“%1”在来源“%2”和“%3”中的定义不同（%4）。")
-                            .arg(originalId, sourceById.value(originalId), source.displayName,
-                                 semanticDifferenceSummary(identityById.value(originalId), identity)));
+                            .arg(originalId, sourceById.value(runtimeId), source.displayName,
+                                 semanticDifferenceSummary(identityById.value(runtimeId), identity)));
                 }
                 TelemetryDefinition& retained = merged[existing.value()];
                 for (const QString& alias : std::as_const(definition.aliases))
@@ -1630,7 +1856,12 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
                     {QStringLiteral("displayName"), source.displayName},
                     {QStringLiteral("groupName"), source.groupName},
                     {QStringLiteral("originalFilename"), source.originalFilename},
-                    {QStringLiteral("channel"), source.channel}});
+                    {QStringLiteral("channel"), source.channel},
+                    {QStringLiteral("telemetryModel"), source.telemetryModel},
+                    {QStringLiteral("originalTelemetryModel"), source.originalTelemetryModel},
+                    {QStringLiteral("telemetryIds"), source.telemetryIdMappings},
+                    {QStringLiteral("packetIds"), source.packetIdMappings},
+                    {QStringLiteral("templateIds"), source.templateIdMappings}});
             }
             metadata->insert(QStringLiteral("protocolSources"), protocolSources);
             metadata->insert(QStringLiteral("protocolName"), setName);

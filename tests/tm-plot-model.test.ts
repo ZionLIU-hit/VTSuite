@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Reference } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 import {
-  createPlotTemplate, defaultPlotSettings, finiteExtent, linePath, panRange, plotReferenceKey,
-  project3D, resolveRange, restorePlotSettings, settingsFromTemplate, zoomRange, retainPlotSelectionOrder,
-  type PlotReferenceLine,
+  createPlotTemplate, defaultPlotSettings, exportVtmPlotTemplate, finiteExtent, importVtmPlotTemplate, linePath, panRange, plotReferenceKey,
+  plotWorkspaceReferences, project3D, resizePlotPanels, resolveRange, restorePlotSettings,
+  settingsFromTemplate, updatePlotPanelSettings, zoomRange, retainPlotSelectionOrder,
+  type PlotPanelState, type PlotReferenceLine,
 } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
 
 const refs: Reference[] = [
@@ -93,4 +94,48 @@ test('invalid templates are rejected instead of losing telemetry identity', () =
   assert.equal(settingsFromTemplate({ id: 'x', name: 'bad xyz', type: 'xyz', references: refs.slice(0, 2) }), undefined);
   assert.equal(settingsFromTemplate({ id: 'x', name: 'duplicate', type: 'time', references: [refs[0], refs[0]] }), undefined);
   assert.throws(() => createPlotTemplate('  ', defaultPlotSettings('time', [refs[0]!])));
+});
+
+test('plot workspace retains independent panel settings and subscriptions when resized', () => {
+  const first: PlotPanelState = { id: 'panel-1', settings: defaultPlotSettings('time', [refs[0]!]) };
+  const second: PlotPanelState = { id: 'panel-2', settings: defaultPlotSettings('xy', [refs[1]!, refs[2]!]) };
+  second.settings.axes.x = { automatic: false, min: -4, max: 8 };
+  second.settings.legend = { x: 12, y: 34, width: 50, height: 30 };
+  const grid = resizePlotPanels([first, second], 2, 2);
+  assert.equal(grid.length, 4);
+  assert.deepEqual(grid[1]!.settings.axes.x, { automatic: false, min: -4, max: 8 });
+  assert.deepEqual(grid[1]!.settings.legend, { x: 12, y: 34, width: 50, height: 30 });
+  const changed = structuredClone(grid[0]!.settings);
+  changed.axes.left = { automatic: false, min: 0, max: 10 };
+  const updated = updatePlotPanelSettings(grid, 'panel-1', changed);
+  assert.deepEqual(updated[0]!.settings.axes.left, { automatic: false, min: 0, max: 10 });
+  assert.deepEqual(updated[1]!.settings.axes.left, { automatic: true });
+  assert.deepEqual(plotWorkspaceReferences(updated), refs);
+  assert.equal(resizePlotPanels(updated, 1, 1).length, 4, 'hidden panels retain their state when the layout is reduced');
+});
+
+test('VTM .vtplot import/export maps multi-panel spec to stable VTSuite references',()=>{
+  const definitions=refs.map(reference=>({id:reference.telemetryId,name:reference.telemetryId,sourceId:reference.sourceId,packetBindings:[{sourceId:reference.sourceId,packetId:reference.packetId}]}));
+  const panels:PlotPanelState[]=[
+    {id:'panel-a',settings:defaultPlotSettings('time',[refs[0]!])},
+    {id:'panel-b',settings:defaultPlotSettings('xy',[refs[1]!,refs[2]!])},
+  ];
+  panels[1]!.settings.series[1]!.color='#e57373';
+  panels[1]!.settings.legend={x:20,y:25,width:45,height:35};
+  const file=exportVtmPlotTemplate('multi',panels,{rows:1,columns:2});
+  const imported=importVtmPlotTemplate(JSON.parse(JSON.stringify(file)),definitions);
+  assert.equal(imported.name,'multi');
+  assert.deepEqual(imported.layout,{rows:1,columns:2});
+  assert.deepEqual(imported.panels.map(panel=>panel.settings.references),panels.map(panel=>panel.settings.references));
+  assert.equal(imported.panels[1]!.settings.series[1]!.color,'#e57373');
+  assert.deepEqual(imported.panels[1]!.settings.legend,panels[1]!.settings.legend);
+});
+
+test('VTM .vtplot import rejects ambiguous duplicate source telemetry IDs',()=>{
+  const file=exportVtmPlotTemplate('fixed', [{id:'panel-1',settings:defaultPlotSettings('time',[refs[0]!])}], {rows:1,columns:1});
+  const definitions=[
+    {id:'x',sourceId:'source-A',packetBindings:[{sourceId:'source-A',packetId:'packet-1'}]},
+    {id:'x',sourceId:'source-B',packetBindings:[{sourceId:'source-B',packetId:'packet-2'}]},
+  ];
+  assert.throws(()=>importVtmPlotTemplate(file,definitions),/多个来源/);
 });

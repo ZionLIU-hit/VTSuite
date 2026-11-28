@@ -32,3 +32,14 @@ VTSuite 自己编译这些源码，不加载或启动 VTM、VTC、VTP 的程序�
 `../src/MonitoringService.*` 提供每型号的运行态和 API、协议绑定核对、公共事件发布。判读使用同一个 TelemetryStore，在完整数据批次和公式更新后同步评估，独立于网页是否打开。公式依赖通知使用批次副本，原始/typed 记录的批次保持原样。
 
 `test_monitoring_modes_counter.cpp`、`test_monitoring_session_manager.cpp` 原样迁入；`test_monitoring_event_archive.cpp` 仅将 EventFeed 包含路径从 ui 改为 monitoring。`test_monitoring_service.cpp` 是 VTSuite 集成回归。
+
+## VTM 1.10.0 遥测差异升级
+
+参考为 [VT-Testing 3f6468d4](https://github.com/ZionLIU-hit/VT-Testing/tree/3f6468d4aa38482a438ca81934053e3c6b9cd49c/Software/VTMonitor_pure_1.1)。VTSuite 的开发起点为 [4da82314](https://github.com/ZionLIU-hit/VTSuite/tree/4da82314a9d12d4a5611706591e7d4081e007f1b)。上面的 VTM 1.9.0 提交仍是初次迁移的来源。
+
+- `protocol/ProtocolJsonCodec.cpp` 同步来源身份隔离，改写冲突的模板、包、定义和内部引用。对外三元引用仍使用来源协议的原始 ID。保留无正式路由的旧协议兼容、正式 JSON 的 framing 规范化及 Word/XLS 草稿重映射行为。
+- `protocol/LegacyFrameDecoder.cpp` 同步条件判别字段截断、实际字段布局长度及无条件候选冲突检查。测试中保留参考提交原始 `test_route_safety.cpp` 和 `CanonicalTelemetryFixture.h`。
+- `protocol/DatagramRouting.h` 识别外层封装后沿用入口通道，记录失败偏移和逻辑帧数。长度字段已知但非法时，继续使用 VTSuite 的负值拒绝分支。
+- `core/TelemetryProtocolAccess.h`、`datasource/UdpTelemetrySource.cpp/.h` 按接收配置筛选协议来源和报文模型，保留旧主遥测和动力学配置的兼容入口。
+- `formula/FormulaEngine.cpp/.h` 使用拓扑位置和反向依赖索引，只处理本批受影响的公式。
+- 协议文件、会话范围、独立 Native Runtime、接收中保存待应用、分页、原始与 typed 数据记录沿用 VTSuite 的现有架构。VTM 的独立协议库、应用内 Agent Server、状态监视升级、数据库重构及历史功能归属各自模块。
