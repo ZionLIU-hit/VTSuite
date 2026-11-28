@@ -79,6 +79,7 @@
 .vtm-explorer :is(.vtm-protocol-category,.vtm-loaded-tree,.vtm-source-node)>summary::before{content:"▸";width:9px;color:var(--tm-muted)}
 .vtm-explorer :is(.vtm-protocol-category,.vtm-loaded-tree,.vtm-source-node)[open]>summary::before{content:"▾"}
 .vtm-explorer .vtm-protocol-category>button{padding-inline-start:19px}
+.vtm-loaded-tree-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vtm-loaded-tree>button{padding-inline-start:19px}
 .vtm-loaded-tree>button.vtm-packet-node,.vtm-source-node>button{padding-inline-start:25px}
 .vtm-source-node>summary{color:var(--tm-muted)}

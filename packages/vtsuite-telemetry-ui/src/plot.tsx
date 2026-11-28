@@ -41,20 +41,62 @@ export function LivePlot(props:LivePlotProps) {
     setPanels(savedPanels?.length?savedPanels.map(panel=>structuredClone(panel)):[{id:'panel-1',settings:restorePlotSettings(legacySettings,legacySettings?.references??page?.references??[],legacySettings?.type??'time')}]);
     setLayout(page?.layout?.plotLayout??{rows:1,columns:1});
   },[page?.id]);
-  useEffect(()=>{
-    if(!page)return;
-    const timer=window.setTimeout(()=>{
-      const current=latest.current,refs=plotWorkspaceReferences(current.panels);
-      void controller.updatePage(page,{references:refs,layout:{...(page.layout??{}),kind:'plot',plotLayout:current.layout,plotPanels:current.panels,plotSettings:current.panels[0]?.settings,paused:!!page.layout?.paused}});
-    },450);
-    return()=>window.clearTimeout(timer);
-  },[controller,page?.id,panels,layout]);
+  const persistence = useRef(Promise.resolve());
+  const persistWorkspace = () => {
+    const next = persistence.current.then(async () => {
+      const current = latest.current;
+      const snapshot = controller.getSnapshot();
+      if (snapshot.modelId !== state.modelId) return;
+      const savedPage = snapshot.pages.find(item => item.id === current.page?.id);
+      if (!savedPage) return;
+      const references = plotWorkspaceReferences(current.panels);
+      const nextLayout = { ...savedPage.layout, kind: 'plot', plotLayout: current.layout,
+        plotPanels: current.panels, plotSettings: current.panels[0]?.settings };
+      if (JSON.stringify(nextLayout) !== JSON.stringify(savedPage.layout)
+          || !sameRefs(references, savedPage.references)) {
+        await controller.updatePage(savedPage, { references, layout: nextLayout });
+      }
+    });
+    persistence.current = next;
+    return next;
+  };
+  const timer = useRef<number>(undefined);
+  useEffect(() => {
+    if (!page) return;
+    timer.current = window.setTimeout(() => void persistWorkspace(), 450);
+    return () => window.clearTimeout(timer.current);
+  }, [controller, page?.id, panels, layout]);
+  const withSavedSettings = async (action: (savedPage: Page) => Promise<void>) => {
+    window.clearTimeout(timer.current);
+    await persistWorkspace();
+    const snapshot = controller.getSnapshot();
+    const savedPage = snapshot.pages.find(item => item.id === page?.id);
+    if (savedPage && snapshot.modelId === state.modelId && !snapshot.error) await action(savedPage);
+  };
+  const saveWorkspaceToSet = (savedPage: Page) => controller.run('保存绘图页面到协议集', async () => {
+    const active = controller.getSnapshot().protocol;
+    const result = await controller.request('tm.page.saveToProtocolSet', {
+      pageId: savedPage.id, expectedRevision: savedPage.revision,
+      protocolResourceId: active?.resourceId, expectedVersion: active?.version,
+    });
+    controller.patch({ protocol: { ...active, version: result.version ?? active?.version } as any,
+      notice: '绘图页面已保存到当前协议集。' });
+    await controller.refresh();
+  });
   if(!page)return <LivePlotPanel {...props}/>;
   const resize=(rows:number,columns:number)=>{
     setPanels(current=>resizePlotPanels(current,rows,columns));
     setLayout({rows,columns});
   };
-  const changePanel=(id:string,settings:PlotSettings)=>setPanels(current=>JSON.stringify(current.find(panel=>panel.id===id)?.settings)===JSON.stringify(settings)?current:updatePlotPanelSettings(current,id,settings));
+  const changePanel = (id: string, update: React.SetStateAction<PlotSettings>) => {
+    setPanels(current => {
+      const panel = current.find(item => item.id === id);
+      if (!panel) return current;
+      const settings = typeof update === 'function' ? update(panel.settings) : update;
+      return JSON.stringify(panel.settings) === JSON.stringify(settings)
+        ? current : updatePlotPanelSettings(current, id, settings);
+    });
+  };
   const importWorkspace=async(file?:File)=>{
     if(!file)return;
     try{const imported=importVtmPlotTemplate(JSON.parse(await file.text()),state.definitions);setPanels(imported.panels);setLayout(imported.layout);setFileError('');}
@@ -65,7 +107,32 @@ export function LivePlot(props:LivePlotProps) {
     catch(error){setFileError(error instanceof Error?error.message:'无法导出 .vtplot 模板。');}
   };
   return <section className="vtm-plot-workspace" aria-label={page.name}>
-    <div className="vtm-toolbar vtm-plot-layout-toolbar"><strong>{page.name}</strong><button onClick={()=>void controller.savePage(page)}>保存常用页面</button><button onClick={()=>controller.patch({modal:{kind:'rename-page',page}})}>重命名</button><button onClick={()=>void controller.copyPage(page)}>复制</button><button onClick={()=>fileInput.current?.click()}>导入 .vtplot</button><button onClick={exportWorkspace}>导出 .vtplot</button><input ref={fileInput} hidden type="file" accept=".vtplot,.json" onChange={event=>void importWorkspace(event.target.files?.[0])}/>{(state.metadata?.documentType==='vtm.protocol-set'||state.protocol?.setMetadata?.documentType==='vtm.protocol-set')&&<button onClick={()=>void controller.run('保存绘图页面到协议集',async()=>{const result=await controller.request('tm.page.saveToProtocolSet',{pageId:page.id,expectedRevision:page.revision,protocolResourceId:state.protocol?.resourceId,expectedVersion:state.protocol?.version});controller.patch({protocol:{...state.protocol,version:result.version??state.protocol?.version} as any,notice:'绘图页面已保存到当前协议集。'});await controller.refresh();})}>保存到协议集</button>}<span className="vtm-flex"/><button aria-pressed={layout.rows===2&&layout.columns===1} onClick={()=>resize(2,1)}>2 × 1</button><button aria-pressed={layout.rows===2&&layout.columns===2} onClick={()=>resize(2,2)}>2 × 2</button><button aria-pressed={layout.rows===3&&layout.columns===2} onClick={()=>resize(3,2)}>3 × 2</button><label>行<select value={layout.rows} onChange={event=>resize(Number(event.target.value),layout.columns)}>{[1,2,3].map(value=><option key={value} value={value}>{value}</option>)}</select></label><label>列<select value={layout.columns} onChange={event=>resize(layout.rows,Number(event.target.value))}>{[1,2,3].map(value=><option key={value} value={value}>{value}</option>)}</select></label></div>
+    <div className="vtm-toolbar vtm-plot-layout-toolbar">
+      <strong>{page.name}</strong>
+      <button onClick={() => void withSavedSettings(savedPage => controller.savePage(savedPage))}>保存常用页面</button>
+      <button aria-pressed={!!page.layout?.paused}
+        onClick={() => void withSavedSettings(savedPage => controller.setPlotPaused(savedPage, !savedPage.layout?.paused))}>
+        {page.layout?.paused ? '恢复绘图' : '暂停绘图'}
+      </button>
+      <button onClick={() => controller.clearPlotPage(page.id)}>清空本页数据</button>
+      <button onClick={() => controller.patch({ modal: { kind: 'rename-page', page } })}>重命名</button>
+      <button onClick={() => void withSavedSettings(savedPage => controller.copyPage(savedPage))}>复制</button>
+      <button onClick={() => fileInput.current?.click()}>导入 .vtplot</button>
+      <button onClick={exportWorkspace}>导出 .vtplot</button>
+      <input ref={fileInput} hidden type="file" accept=".vtplot,.json" onChange={event => void importWorkspace(event.target.files?.[0])}/>
+      {(state.metadata?.documentType === 'vtm.protocol-set' || state.protocol?.setMetadata?.documentType === 'vtm.protocol-set') &&
+        <button onClick={() => void withSavedSettings(saveWorkspaceToSet)}>保存到协议集</button>}
+      <span className="vtm-flex"/>
+      <button aria-pressed={layout.rows === 2 && layout.columns === 1} onClick={() => resize(2, 1)}>2 × 1</button>
+      <button aria-pressed={layout.rows === 2 && layout.columns === 2} onClick={() => resize(2, 2)}>2 × 2</button>
+      <button aria-pressed={layout.rows === 3 && layout.columns === 2} onClick={() => resize(3, 2)}>3 × 2</button>
+      <label>行<select value={layout.rows} onChange={event => resize(Number(event.target.value), layout.columns)}>
+        {[1, 2, 3].map(value => <option key={value} value={value}>{value}</option>)}
+      </select></label>
+      <label>列<select value={layout.columns} onChange={event => resize(layout.rows, Number(event.target.value))}>
+        {[1, 2, 3].map(value => <option key={value} value={value}>{value}</option>)}
+      </select></label>
+    </div>
     {fileError&&<div className="vtm-error" role="alert"><span>{fileError}</span><button onClick={()=>setFileError('')}>×</button></div>}
     <div className="vtm-plot-grid" style={{gridTemplateColumns:`repeat(${layout.columns},minmax(0,1fr))`,gridTemplateRows:`repeat(${layout.rows},minmax(260px,1fr))`}}>{panels.slice(0,layout.rows*layout.columns).map(panel=><div className="vtm-plot-panel" key={panel.id}><LivePlotPanel {...props} panelId={panel.id} settingsOverride={panel.settings} onSettingsChange={changePanel}/></div>)}</div>
   </section>;
@@ -83,7 +150,7 @@ interface LivePlotProps {
   page?: Page;
   panelId?: string;
   settingsOverride?: PlotSettings;
-  onSettingsChange?: (panelId:string,settings:PlotSettings)=>void;
+  onSettingsChange?: (panelId: string, update: React.SetStateAction<PlotSettings>) => void;
   templates?: PlotTemplate[];
   onSaveTemplates?: (templates: PlotTemplate[]) => Promise<void>;
   onClose?: () => void;
@@ -95,8 +162,12 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
   const saved = useRef(safeGet(state.modelId));
   const initialReferences=settingsOverride?.references ?? page?.layout?.plotSettings?.references ?? state.plotReferences;
   const initialType=settingsOverride?.type ?? page?.layout?.plotSettings?.type ?? state.plotType;
-  const [settings, setSettings] = useState<PlotSettings>(() => restorePlotSettings(settingsOverride ?? page?.layout?.plotSettings ?? saved.current, initialReferences, initialType));
-  const [paused, setPaused] = useState(!!page?.layout?.paused);
+  const [localSettings, setLocalSettings] = useState<PlotSettings>(() => restorePlotSettings(page?.layout?.plotSettings ?? saved.current, initialReferences, initialType));
+  const settings = settingsOverride ?? localSettings;
+  const setSettings = (update: React.SetStateAction<PlotSettings>) => {
+    if (panelId && onSettingsChange) onSettingsChange(panelId, update);
+    else setLocalSettings(update);
+  };
   const [manualQuery, setManualQuery] = useState('');
   const [manualSelection, setManualSelection] = useState<string[]>([]);
   const [templateName, setTemplateName] = useState('');
@@ -110,8 +181,7 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
 
   useEffect(() => {
     const restored = restorePlotSettings(settingsOverride ?? page?.layout?.plotSettings ?? safeGet(state.modelId), settingsOverride?.references ?? page?.layout?.plotSettings?.references ?? state.plotReferences, settingsOverride?.type ?? page?.layout?.plotSettings?.type ?? state.plotType);
-    setSettings(restored);
-    setPaused(!!page?.layout?.paused);
+    if (!settingsOverride) setLocalSettings(restored);
   }, [state.modelId, page?.id,panelId]);
 
   useEffect(() => {
@@ -119,9 +189,6 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
     const timer=window.setTimeout(()=>void controller.updatePlotPage(page,{plotSettings:settings}),300);
     return ()=>window.clearTimeout(timer);
   },[controller,page?.id,settings,onSettingsChange]);
-
-  useEffect(()=>{if(panelId&&onSettingsChange&&JSON.stringify(settings)!==JSON.stringify(settingsOverride))onSettingsChange(panelId,settings);},[panelId,settings,onSettingsChange,settingsOverride]);
-  useEffect(()=>{if(settingsOverride)setSettings(restorePlotSettings(settingsOverride,settingsOverride.references,settingsOverride.type));},[settingsOverride]);
 
   useEffect(() => {
     if (!page && state.plotReferences.length) {
@@ -202,6 +269,11 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
     return [item.definition.id, item.definition.name, item.definition.variableName, item.definition.subsystem]
       .some(value => String(value ?? '').toLocaleLowerCase().includes(q));
   });
+  const sources = state.protocol?.setMetadata?.sources ?? state.protocol?.protocol?.sources ?? [];
+  const sourceNames = new Map<string, string>(sources.map((source: Definition) =>
+    [source.sourceId, source.groupName || source.displayName || source.sourceId]));
+  const seriesLabel = (definition: Definition | undefined, reference: Reference) =>
+    [sourceNames.get(reference.sourceId), definitionName(definition, reference)].filter(Boolean).join(' · ');
   const manualDefinitionsByKey=useMemo(()=>new Map(definitions.map(item=>[refKey(item.reference),item])),[definitions]);
   const selectedDefinitions = manualSelection.flatMap(key=>{const item=manualDefinitionsByKey.get(key);return item?[item]:[];});
   const containsUnsafeInteger = references.some(reference => unsafeIntegerRaw(state.values[refKey(reference)]));
@@ -226,12 +298,12 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
         const old = current.series.find(series => plotReferenceKey(series.reference) === plotReferenceKey(item.reference));
         if (old) Object.assign(item, old, { reference: item.reference });
       }
-      safeSet(state.modelId, next);
       return next;
     });
-    if(onSettingsChange&&panelId) onSettingsChange(panelId,next);
-    else if(page) void controller.updatePlotPage(page,{plotSettings:next,references:nextReferences});
-    else controller.patch({ plotReferences: nextReferences, plotSamples: [], plotType: nextType, page: 'plot' });
+    if (!panelId) {
+      if (page) void controller.updatePlotPage(page, { plotSettings: next, references: nextReferences });
+      else controller.patch({ plotReferences: nextReferences, plotSamples: [], plotType: nextType, page: 'plot' });
+    }
     setManualSelection(nextReferences.map(refKey));
     setError('');
   };
@@ -241,9 +313,10 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
     const next = settingsFromTemplate(template);
     if (!next) { setError('图表模板已损坏或缺少有效遥测引用。'); return; }
     setSettings(next);
-    if(onSettingsChange&&panelId)onSettingsChange(panelId,next);
-    else if(page)void controller.updatePlotPage(page,{plotSettings:next,references:next.references});
-    else controller.patch({ plotReferences: next.references, plotSamples: [], plotType: next.type, page: 'plot' });
+    if (!panelId) {
+      if (page) void controller.updatePlotPage(page, { plotSettings: next, references: next.references });
+      else controller.patch({ plotReferences: next.references, plotSamples: [], plotType: next.type, page: 'plot' });
+    }
     setSelectedTemplate(id);
     setManualSelection(next.references.map(refKey));
     setError('');
@@ -391,7 +464,7 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
   return <section className="vtm-plot" aria-label="实时临时图" style={{ minHeight: 0 }}>
     <div className="vtm-toolbar" role="toolbar" aria-label="实时图表工具">
       <strong>{page ? `${page.name}${panelId ? ` · 子图 ${Number(panelId.split('-').at(-1))||1}` : ''}` : '实时临时图'}</strong>
-      {page && <><button aria-pressed={paused} onClick={() => { const next=!paused; setPaused(next); void controller.setPlotPaused(page,next); }}>{paused?'恢复绘图':'暂停绘图'}</button><button onClick={() => controller.clearPlotPage(page.id)}>清空本页数据</button><button onClick={() => void controller.savePage(page)}>保存常用页面</button></>}
+
       <select aria-label="图表类型" value={type} onChange={event => changeType(event.target.value as PlotType)}>
         <option value="time">时间曲线</option><option value="step">状态阶梯图</option><option value="xy" disabled={references.length < 2}>XY</option><option value="xyz" disabled={references.length !== 3}>XYZ 三维轨迹</option>
       </select>
@@ -401,7 +474,7 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
       <button disabled={!selectedTemplate || !onSaveTemplates} onClick={() => void removeTemplate()}>删除模板</button>
       <button onClick={resetView}>自动范围 / 重置视图</button>
       {!page&&<button onClick={() => controller.patch({ plotSamples: [] })}>清空曲线</button>}
-      <button onClick={onClose ?? (() => controller.patch({ page: 'live' }))}>关闭图表</button>
+      {!panelId && <button onClick={onClose ?? (() => controller.patch({ page: 'live' }))}>关闭图表</button>}
     </div>
 
     <details className="vtm-plot-controls" open={false}>
@@ -411,7 +484,7 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
           <h3>变量组合</h3>
           <label>搜索遥测<input aria-label="搜索绘图遥测" value={manualQuery} onChange={event => setManualQuery(event.target.value)} placeholder="ID、名称、变量名、分包"/></label>
           <select aria-label="绘图遥测列表" multiple size={7} value={manualSelection} onChange={event => {const selected=Array.from(event.target.selectedOptions,option=>option.value),visible=Array.from(event.target.options,option=>option.value);setManualSelection(previous=>retainPlotSelectionOrder(previous,selected,visible));}}>
-            {manualOptions.map(item => <option key={`${refKey(item.reference)}:${item.index}`} value={refKey(item.reference)}>{definitionName(item.definition, item.reference)} · {item.reference.telemetryId} [{item.definition.subsystem ?? item.reference.packetId}]</option>)}
+            {manualOptions.map(item => <option key={`${refKey(item.reference)}:${item.index}`} value={refKey(item.reference)}>{seriesLabel(item.definition, item.reference)} · {item.reference.telemetryId} [{item.definition.subsystem ?? item.reference.packetId}]</option>)}
           </select>
           <button onClick={addManualSelection}>应用选择的 {manualSelection.length} 项</button>
           {!!selectedDefinitions.length&&<small>当前顺序：{selectedDefinitions.map(item=>item.reference.telemetryId).join(' → ')}</small>}
@@ -472,7 +545,7 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
         const definition = definitionByKey.get(refKey(series.reference));
         const exactRaw = String(state.values[refKey(series.reference)]?.rawInteger ?? '');
         return <div key={refKey(series.reference)} style={{ display: 'flex', gap: 5, alignItems: 'center', opacity: series.visible ? 1 : .55 }}>
-          <button type="button" aria-pressed={series.visible} title={`${definitionName(definition, series.reference)} 曲线显示`} onClick={() => toggleSeries(plotReferenceKey(series.reference))} style={{ padding: '2px 5px', border: '0', background: 'transparent' }}><i style={{ background: series.color, width: 16, height: 3, display: 'inline-block' }}/>{definitionName(definition, series.reference)} ({series.reference.telemetryId}) · {latest ? numberText(valueAt(latest, series.reference)!) : '无数据'}</button>
+          <button type="button" aria-pressed={series.visible} title={`${seriesLabel(definition, series.reference)} 曲线显示`} onClick={() => toggleSeries(plotReferenceKey(series.reference))} style={{ padding: '2px 5px', border: '0', background: 'transparent' }}><i style={{ background: series.color, width: 16, height: 3, display: 'inline-block' }}/>{seriesLabel(definition, series.reference)} ({series.reference.telemetryId}) · {latest ? numberText(valueAt(latest, series.reference)!) : '无数据'}</button>
           <select aria-label={`${series.reference.telemetryId} 绘图轴`} value={series.axis} onChange={event => patchSeries(plotReferenceKey(series.reference), { axis: event.target.value as 'left' | 'right' })}><option value="left">左轴</option><option value="right">右轴</option></select>
           <select aria-label={`${series.reference.telemetryId} 绘图线型`} value={series.style} onChange={event => patchSeries(plotReferenceKey(series.reference), { style: event.target.value as 'line' | 'step' })}><option value="line">曲线</option><option value="step">阶梯</option></select>
           {unsafeIntegerRaw(state.values[refKey(series.reference)]) && <small title="精确原始整数未转换为图表坐标">原始 UInt64: {exactRaw}</small>}
