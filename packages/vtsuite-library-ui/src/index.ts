@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import type {} from '@deepseek-ai/dsh-api-session-controller';
 import type {} from '@deepseek-ai/dsh-api-workspace-controller';
 import type {} from '@deepseek-ai/dsh-workspace';
-import type {} from '@deepseek-ai/dsh-tools';
+import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools';
 import { projectFolders, type createServices } from '../../vtsuite-library/src/index.js';
 import { libraryRemote, type UiSource } from './remote.js';
 import { TelemetryFileKinds } from './telemetry-file-kind.js';
@@ -44,7 +44,18 @@ export class LibraryUiHost extends TypertRemoteService {
     const tc = (() => { try { return this.ctx.get('vtsuiteTelecommand') as TelecommandService | undefined; } catch { return undefined; } })();
     const tools = ['model_create', 'model_list', 'model_update', 'source_register', 'source_list', 'source_update', 'source_unregister', 'resource_search', 'resource_read', 'resource_locate', 'resource_open'];
     const call = async (op: string, input: Record<string, unknown>) => {
-      const result = await this.ctx.tools.execute({ name: 'vtsuite_' + op, arguments: input, signal, callId: randomUUID() as never });
+      const name = 'vtsuite_' + op, callId = randomUUID() as never;
+      // rc.3 executes one parsed call. rc.5 accepts a batch of raw model calls.
+      // Supply both shapes to dispatch once, including for operations that write.
+      const request = {
+        name, arguments: input, signal, callId,
+        calls: [{ type: 'tool-call', name, id: callId, arguments: JSON.stringify(input) }],
+      };
+      const response = await this.ctx.tools.execute(request) as ToolExecutionResult
+        | { results: readonly { callId: string; result: ToolExecutionResult }[] };
+      const result = 'results' in response
+        ? response.results.find(entry => entry.callId === callId)?.result : response;
+      if (!result) return { status: 'REQUEST_FAILED', message: 'DSH 未返回工具调用结果。' };
       if (result.isError) return { status: 'REQUEST_FAILED', message: result.error.message };
       return result.value as Record<string, unknown>;
     };
