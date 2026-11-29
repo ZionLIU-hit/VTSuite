@@ -12,19 +12,19 @@
 
 0.5.4 为资料登记增加“遥控协议／遥测协议／指令库（BIN）”用途；遥控打开列表仅显示当前型号登记的遥控协议，并去除重叠登记。旧资料不自动分类，使用前可在型号页“修改”中指定用途。详见 [资料用途与遥控资源选择](docs/resource-kinds.md)。
 
-VTSuite 是安装在 DSH Desktop 0.2.1-rc.3 中的统一工作台。一个 `@vtsuite/all` Bundle 包含综合库、型号工作台、统一运行服务、公共事件、遥控服务与 Agent 工具、可独立关闭的遥控工作台。插件管理页使用中文名称，并展示各组件职责。
+VTSuite 是安装在 DSH 0.2.1-rc.3 或 0.2.2-rc.5 中的统一工作台。一个 `@vtsuite/all` Bundle 包含综合库、型号工作台、统一运行服务、公共事件、遥控服务与 Agent 工具、可独立关闭的遥控工作台。插件管理页使用中文名称，并展示各组件职责。
 
 本版继承 0.4.2 专业工作流与 25 个遥控 Agent Tools，继续迁移固定 VTC 参考的 tw2/zlq、大端 ELF/SPARC、型号通信配置和自定义外层前缀。通信接口权威文件位于型号主目录 `.vtsuite/communications.json`；本机真实发送权限仍由 Runtime/Profile 控制。编辑器固定两列，成功消息采用悬浮 Toast，协议定义、编辑草稿与最近输入独立保存。导入由型号库管理，事件 JSONL 导出到型号数据来源。所有功能由 VTSuite 自身的 QCoreApplication Runtime 提供，不启动或连接独立 VTC/VTP/VTM，也不加载 QtGui/QtWidgets。UI 与 Agent 使用同一 API 和 CatalogService。
 
-安装已构建的本地包（目标机只需已安装的 DSH，不需 Qt SDK、编译器、Python 或旧 VTC 源码）：
+## Windows 安装
 
-```powershell
-$dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
-.\Install-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-runtime-telecommand-dev
-.\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-runtime-telecommand-dev
-```
+1. 完整解压 `VTSuite-0.6.0-telemetry-1.10-setup.zip`。
+2. 双击 **`Install-VTSuite.cmd`**。安装器会查找已安装的 DSH，必要时弹出文件选择框。
+3. 安装成功后会打开 VTSuite 专用工作区。以后双击 **`Start-VTSuite.cmd`** 启动。
 
-交付文件：`artifacts/vtsuite-all-0.6.0.tgz` 和 `artifacts/VTSuite-0.6.0-telemetry-1.10.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和九个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
+安装作用于专用 Profile `vtsuite-runtime-telecommand-dev`。更新前请关闭该 Profile 的窗口及其启动终端。定位 DSH、已有自定义 Profile 和命令行选项见 [安装说明](docs/installation.md)。
+
+ZIP 中有插件 Bundle、安装／启动入口及说明。Bundle 包含 Windows Release Runtime、运行库和插件资源。
 
 在“型号”中创建/选择型号、登记协议/BIN/固件。点击“遥控 ▾”管理整份协议库文件：先新建空 JSON，再在协议树中添加多条指令，统一保存。协议树只管理分类和指令，BIN 树只管理文件与工作集；中央“指令编辑／指令生成／指令解析”独立切换，保留草稿。选择内存修改或下卸类型的指令后，生成页自动进入对应专业工作区；底部公共事件默认展示发令和告警，右侧继续使用当前型号原生 DSH 会话。关闭遥控 UI 后 Host Tools/TC Core 仍可供消费者使用。
 

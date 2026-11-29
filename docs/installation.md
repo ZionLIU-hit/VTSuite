@@ -1,15 +1,19 @@
 # Windows 安装与开发
 
-本机兼容基线是 **DeepSeek Harness Desktop 0.2.1-rc.3**、Cordis 4.0.5、`dsh-tools`/`dsh-native-command` 0.2.1-rc.3。Desktop 随附 CLI 和 Node，不要求用户安装另一套 Electron 应用。本机 Desktop 随附 Node 24.21.0、pnpm 11.28.5；源码构建验证使用 Node 22.23.2、pnpm 12.4.2。
+Windows 安装包支持 DSH **0.2.1-rc.3** 和 **0.2.2-rc.5**。安装包包含 VTSuite Native Runtime、依赖和 DSH 插件，目标机需要已安装的 DSH。
 
-这是 DSH 插件交付，运行入口是已经安装的 DSH，不另外提供独立 VTSuite.exe。ZIP 内带真实可安装的 `.tgz` Bundle、安装/启动脚本和文档。mammoth、ExcelJS、固定 PDF.js 解析器及其所需 JS 已随子插件打包，目标机不需要源码 workspace、TypeScript、IDE 或 Python。
+## 双击安装
 
-从 ZIP 解压后，在 PowerShell 中执行（`$dsh` 替换为实际 DSH Desktop CLI 路径）：
+完整解压 ZIP，再双击 `Install-VTSuite.cmd`。安装器会查找已安装的 DSH。若弹出选择框，请选 `DeepSeek Harness.exe` 或 `resources\runtime\cli\bin\dsh.cmd`。安装完成后会打开专用工作区。之后双击 `Start-VTSuite.cmd`。
+
+用普通用户权限运行即可。双击入口为本次脚本进程设置执行策略。在更新已安装的版本前，请关闭 VTSuite 专用 Profile 的窗口及其启动终端。
+
+## 指定既有 Profile
+
+默认使用 `vtsuite-runtime-telecommand-dev`。指定其他已有 Profile 时可使用下面的参数。若 DSH 无法自动找到，还可以提供 `-DshCommand`。
 
 ```powershell
-$dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
-.\Install-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-model-workspace-dev
-.\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-model-workspace-dev
+.\Install-VTSuite.ps1 -Profile vtsuite-model-workspace-dev -Launch
 ```
 
 安装脚本只初始化不存在的专用开发 Profile，不覆盖已有 Profile，不接受 desktop/web/tui/headless 作为目标。Bundle 安装由官方 `dsh plugin` 执行。脚本为首次启用的综合库写入隔离 catalogPath；已有综合库配置保持原样。
@@ -19,7 +23,7 @@ $dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
 ```powershell
 # 仅当专用 Profile 尚不存在时使用 from-default-profile；已有 Profile 不要执行此行。
 & $dsh --profile vtsuite-model-workspace-dev --from-default-profile web --dump-config
-& $dsh plugin --profile vtsuite-model-workspace-dev add '<包目录>\vtsuite-all-0.3.0.tgz'
+& $dsh plugin --profile vtsuite-model-workspace-dev add '<包目录>\vtsuite-all-0.6.0.tgz'
 & $dsh --profile vtsuite-model-workspace-dev --dump-config
 & $dsh --profile vtsuite-model-workspace-dev
 ```
@@ -45,7 +49,7 @@ pnpm test
 pnpm pack:bundle
 ```
 
-`test` 会先构建，因此测试的是本次生成的 Library 产物。`pack:bundle` 生成 `artifacts/vtsuite-all-0.3.0.tgz` 和 `artifacts/VTSuite-Library-0.3.0.zip`。测试文件在系统临时目录创建并清理，不将真实工程资料加入仓库。打包只包含运行文件、第三方许可和用户文档。
+`test` 会先构建，因此测试的是本次生成的 Library 产物。`pack:bundle` 生成 `artifacts/vtsuite-all-0.6.0.tgz` 和 `artifacts/VTSuite-Library-0.3.0.zip`。测试文件在系统临时目录创建并清理，不将真实工程资料加入仓库。打包只包含运行文件、第三方许可和用户文档。
 
 更新：停止这个开发 Profile，重新构建/取得新版包，再运行安装脚本。脚本通过官方插件命令先移除旧 `@vtsuite/all` 再添加新 tarball，避免同版本同路径包仍被 pnpm 缓存；catalog 和其他插件不受影响。手动更新也应 remove 后再 add。之后重启 Profile。
 

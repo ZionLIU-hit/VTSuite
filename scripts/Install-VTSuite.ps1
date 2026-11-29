@@ -1,18 +1,24 @@
 param(
-  [string]$DshCommand = 'dsh',
+  [string]$DshCommand,
   [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')][string]$Profile = 'vtsuite-runtime-telecommand-dev',
-  [string]$StoreDirectory
+  [string]$StoreDirectory,
+  [switch]$Interactive,
+  [switch]$Launch
 )
 $ErrorActionPreference = 'Stop'
 if ($Profile -in @('desktop', 'web', 'tui', 'headless')) { throw 'Choose a dedicated development Profile; built-in daily profiles are not installer targets.' }
-if (-not (Get-Command $DshCommand -ErrorAction SilentlyContinue)) { throw 'DSH was not found. Pass -DshCommand with the absolute path to the Desktop installation resources\runtime\cli\bin\dsh.cmd.' }
+$dshDataRoot = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
+$profileDir = Join-Path $dshDataRoot "profiles\$Profile"
+. (Join-Path $PSScriptRoot 'Find-VTSuiteDsh.ps1')
+$DshCommand = Resolve-VTSuiteDsh -Command $DshCommand -ProfileDirectory $profileDir -Interactive:$Interactive
 $version = (& $DshCommand --version | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or $version -ne '0.2.1-rc.3') { throw "Requires DSH 0.2.1-rc.3; detected: $version" }
+$supported = @('0.2.1-rc.3', '0.2.2-rc.5')
+if ($LASTEXITCODE -ne 0 -or $version -notin $supported) {
+  throw "Detected DSH $version. This package supports $($supported -join ' and ')."
+}
 $bundle = Join-Path $PSScriptRoot 'vtsuite-all-0.6.0.tgz'
 if (-not (Test-Path -LiteralPath $bundle)) { $bundle = Join-Path $PSScriptRoot '..\artifacts\vtsuite-all-0.6.0.tgz' }
 if (-not (Test-Path -LiteralPath $bundle)) { throw 'Build with pnpm pack:bundle or use the unpacked delivery directory.' }
-$dshDataRoot = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
-$profileDir = Join-Path $dshDataRoot "profiles\$Profile"
 if (-not (Test-Path -LiteralPath (Join-Path $profileDir 'package.json'))) {
   & $DshCommand --profile $Profile --from-default-profile web --dump-config | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'Could not initialize the development Profile.' }
@@ -57,3 +63,8 @@ if ($updated -ne $existing) {
 Write-Host "Installed VTSuite in Profile '$Profile'."
 Write-Host 'Close and restart this Profile after updates. Existing VTSuite configuration was preserved.'
 Write-Host "Start: & '$DshCommand' --profile '$Profile'"
+[IO.File]::WriteAllText((Join-Path $profileDir 'vtsuite-dsh-command.txt'), $DshCommand, [Text.UTF8Encoding]::new($false))
+if ($Launch) {
+  & (Join-Path $PSScriptRoot 'Start-VTSuite.ps1') -DshCommand $DshCommand -Profile $Profile
+  exit $LASTEXITCODE
+}

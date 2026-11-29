@@ -6,7 +6,7 @@
   "main": "dist/index.js",
   "exports": { ".": "./dist/index.js", "./client": "./dist/client.js", "./package.json": "./package.json", "./locale/*.json": "./locale/*.json" },
   "files": ["dist", "locale"],
-  "engines": { "dsh": "0.2.1-rc.3" },
+  "engines": { "dsh": "0.2.1-rc.3 || 0.2.2-rc.5" },
   "dsh": { "client": { "platform": "web", "inject": ["@vtsuite/library-ui", "@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-api-remotes"], "external": ["react", "react/jsx-runtime", "@deepseek-ai/dsh-client-ui-conversation/client"] } },
   "peerDependencies": { "@deepseek-ai/cordis": "~4.0.5", "@deepseek-ai/dsh-typert-protocol": "0.2.1-rc.3" }
 }
