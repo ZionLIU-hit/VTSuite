@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile, mkdir, open, rename, rm, lstat, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { homedir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import lockfile from 'proper-lockfile';
 import { type Catalog, type Model, type Source, checkSignal, fail, text, tags } from '../types.js';
 import { RESOURCE_KINDS, parseResourceKind, sourceResourceKind } from '../resource-kinds.js';
@@ -86,9 +87,19 @@ export class CatalogService {
         const file = await open(temp, 'wx');
         try { await file.writeFile(JSON.stringify(data, null, 2), { encoding: 'utf8', signal }); await file.sync(); }
         finally { await file.close(); }
-        checkSignal(signal);
-        if (compromised) throw compromised;
-        await rename(temp, this.filename);
+        for (let attempt = 0; ; ++attempt) {
+          checkSignal(signal);
+          if (compromised) throw compromised;
+          try {
+            await rename(temp, this.filename);
+            break;
+          } catch (error) {
+            // On Windows an open reader may temporarily prevent replacing the catalog.
+            const code = (error as NodeJS.ErrnoException).code;
+            if (process.platform !== 'win32' || attempt >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(code ?? '')) throw error;
+            await delay(50, undefined, { signal });
+          }
+        }
         return result;
       } finally {
         try { await rm(temp, { force: true }); }

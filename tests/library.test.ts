@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rename, rm, symlink } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
@@ -55,6 +56,23 @@ test('independent catalog services serialize concurrent changes to one file', as
   assert.notEqual(await desktop.revision(signal()), before);
   assert.deepEqual((await desktop.load(signal())).models.map(item => item.id), [model.id, second.id]);
   assert.deepEqual((await web.load(signal())).models.map(item => item.description), ['Desktop edit', '']);
+});
+test('Windows catalog replacement retries while another process briefly holds a read handle', { skip: process.platform !== 'win32' }, async t => {
+  const { services, model } = await setup(t);
+  const reader = execFile('powershell.exe', ['-NoProfile', '-Command', [
+    "$file = [IO.File]::Open($env:VTSUITE_TEST_CATALOG, 'Open', 'Read', 'Read')",
+    "try { [Console]::WriteLine('open'); Start-Sleep -Milliseconds 300 } finally { $file.Dispose() }",
+  ].join('\n')], { env: { ...process.env, VTSUITE_TEST_CATALOG: services.catalog.filename }, windowsHide: true });
+  const closed = once(reader, 'close');
+  try {
+    const ready = await Promise.race([
+      once(reader.stdout!, 'data').then(([line]) => String(line).trim()),
+      closed.then(([code]) => `reader exited with ${code}`),
+    ]);
+    assert.equal(ready, 'open');
+    await services.catalog.updateModel({ modelId: model.id, description: 'Saved during a competing read' }, signal());
+    assert.equal((await services.catalog.load(signal())).models[0].description, 'Saved during a competing read');
+  } finally { await closed; }
 });
 test('on-demand Chinese, English, spaces, metadata, model isolation, new files and renames', async t => {
   const { docs, services, model, source } = await setup(t);

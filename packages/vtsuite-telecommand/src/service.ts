@@ -303,7 +303,6 @@ export class TelecommandService {
           result.resourceId = resourceId(registered.id, ''); result.sourceId = registered.id;
           if (pickedFile) result.path = registered.absolutePath;
         } catch (error) {
-          if (!pickedFile) throw error;
           throw new RuntimeFailure('CATALOG_REGISTRATION_PENDING', `协议已保存到 ${absolutePath}，登记失败。请在型号库添加此文件。`, { cause: error instanceof Error ? error.message : String(error) });
         }
       }
