@@ -73,6 +73,8 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     assert.equal((await call('tm.source.status')).activeResourceId, created.resourceId);
     assert.equal(await readFile(xmlPath, 'utf8'), sourceBefore);
     assert.equal(JSON.parse(await readFile(path.join(root, 'ui-imported.json'), 'utf8')).telemetry[0].name, '导入后编辑');
+    const importedSource = (await library.catalog.load(signal)).sources.find(item => item.absolutePath === path.join(root, 'ui-imported.json'));
+    assert.equal(importedSource?.resourceKind, 'tm_protocol', '导入已登记的源仍应自动登记新的目标文件');
     const setFile = path.join(root, 'ui-set.json');
     const set = await createProtocolFile(library, { tm: service }, { modelId: model.id, resourceKind: 'tm_protocol_set' }, signal,
       async (_directory, kind) => {

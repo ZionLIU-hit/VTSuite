@@ -260,6 +260,7 @@ export class TelemetryService {
     }
     const createsProtocol = method === 'tm.protocol.create' || method === 'tm.protocolSet.create';
     const savesProtocolCopy = method === 'tm.protocol.patch' && !!args.saveTo;
+    const savesImport = method === 'tm.protocol.importConfirm' && !!args.saveTo;
     const destination = args.saveTo && scope.sources.find(source => source.id === args.saveTo.sourceId);
     if (args.saveTo && (createsProtocol || ['tm.protocol.update', 'tm.protocol.patch', 'tm.protocol.importConfirm'].includes(method))) {
       requireValue(destination && isProtocolDirectory(destination, 'tm_protocol'),
@@ -329,7 +330,7 @@ export class TelemetryService {
       }
       result = await this.runtime.call(method, input, signal, timeoutMs) as Json;
     } finally { if (payloadFile) await rm(payloadFile, { force: true }); }
-    if (result.status === 'OK' && (createsProtocol || savesProtocolCopy || (method === 'tm.protocol.importConfirm' && result.registerOutput))) {
+    if (result.status === 'OK' && (createsProtocol || savesProtocolCopy || savesImport)) {
       const file = String(result.file?.path ?? '');
       try {
         const source = await this.library.catalog.register({
