@@ -1,14 +1,98 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TelecommandController } from '../packages/vtsuite-telecommand-ui/src/controller.js';
-import { commandChanges, createProtocolDraft } from '../packages/vtsuite-telecommand-ui/src/protocol-draft.js';
+import { addCommand, commandChanges, createProtocolDraft } from '../packages/vtsuite-telecommand-ui/src/protocol-draft.js';
 
 function controllerFixture(call: (operation: string, args: Record<string, any>) => Promise<any> = async () => ({ status: 'OK' })) {
   const originalWindow = (globalThis as any).window; (globalThis as any).window = { innerWidth: 1280 };
-  const library = { subscribe: () => () => {}, getSnapshot: () => ({ selectedId: 'model-a' }) };
+  const library = { subscribe: () => () => {}, getSnapshot: () => ({ selectedId: 'model-a' }), refresh: async () => {} };
   const instance = new TelecommandController(library as any, call as any);
   return { instance, restore() { if (originalWindow === undefined) delete (globalThis as any).window; else (globalThis as any).window = originalWindow; } };
 }
+
+test('Save As opens and binds the new protocol only after the save work finishes', async () => {
+  const calls: Array<{ operation: string; method?: string; protocolResourceId?: string }> = [];
+  const f = controllerFixture(async (operation, args) => {
+    const method = operation === 'api' ? String(args.method) : undefined;
+    calls.push({ operation, method, protocolResourceId: String(args.protocolResourceId ?? '') });
+    if (method === 'tc.protocol.saveAs') return { status: 'OK', resourceId: 'copy-resource', version: 'v2' };
+    if (method === 'tc.protocol.open') return { status: 'OK', resourceId: args.protocolResourceId, version: 'v2', categories: [], commandCount: 0 };
+    if (method === 'tc.protocol.snapshot') return { status: 'OK', resourceId: args.protocolResourceId, version: 'v2', commands: [], categories: [], total: 0, nextOffset: null };
+    if (method === 'tc.command.list') return { status: 'OK', commands: [], total: 0, nextOffset: null };
+    return { status: 'OK' };
+  });
+  try {
+    const draft = createProtocolDraft({ resourceId: 'source-resource', version: 'v1', commands: [{ command_id: 'A', name: 'A', parameters: [] }] });
+    f.instance.patch({ protocol: { status: 'OK', resourceId: 'source-resource', version: 'v1' }, protocolDraft: draft });
+    await f.instance.saveAsProtocol('destination', 'copy.json');
+    const saveIndex = calls.findIndex(call => call.method === 'tc.protocol.saveAs');
+    const openIndex = calls.findIndex(call => call.method === 'tc.protocol.open' && call.protocolResourceId === 'copy-resource');
+    assert.ok(saveIndex >= 0 && openIndex > saveIndex, 'the saved target is opened after the save request returns');
+    assert.equal(f.instance.getSnapshot().protocol?.resourceId, 'copy-resource');
+    assert.equal(f.instance.getSnapshot().busy, '');
+  } finally { await f.instance.dispose(); f.restore(); }
+});
+
+test('a Save As target conflict leaves the original protocol bound and the confirmation available', async () => {
+  const calls: string[] = [];
+  const f = controllerFixture(async (operation, args) => {
+    const method = operation === 'api' ? String(args.method) : '';
+    calls.push(method);
+    if (method === 'tc.protocol.saveAs') return { status: 'RESOURCE_EXISTS', message: 'target exists' };
+    return { status: 'OK' };
+  });
+  try {
+    const draft = createProtocolDraft({ resourceId: 'source-resource', version: 'v1', commands: [{ command_id: 'A', name: 'A', parameters: [] }] });
+    f.instance.patch({ protocol: { status: 'OK', resourceId: 'source-resource', version: 'v1' }, protocolDraft: draft,
+      modal: { kind: 'save-as-overwrite' } });
+    await f.instance.saveAsProtocol('destination', 'copy.json', true, 'old-target-version');
+    assert.equal(f.instance.getSnapshot().protocol?.resourceId, 'source-resource');
+    assert.equal(f.instance.getSnapshot().modal?.kind, 'save-as-overwrite');
+    assert.equal(calls.includes('tc.protocol.open'), false, 'failed writes never switch the current binding');
+  } finally { await f.instance.dispose(); f.restore(); }
+});
+
+test('opening a library from Model Library reaches the editor tab after unsaved changes are discarded', async () => {
+  const f = controllerFixture(async (operation, args) => {
+    const method = operation === 'api' ? String(args.method) : '';
+    if (method === 'tc.protocol.open') return { status: 'OK', resourceId: args.protocolResourceId, version: 'other-v1', categories: [] };
+    if (method === 'tc.protocol.snapshot') return { status: 'OK', resourceId: args.protocolResourceId, version: 'other-v1', commands: [], categories: [], total: 0, nextOffset: null };
+    return { status: 'OK', commands: [], values: {}, bindings: [] };
+  });
+  try {
+    const current = addCommand(createProtocolDraft({ resourceId: 'current-resource', version: 'current-v1', commands: [] }),
+      { command_id: 'UNSAVED', name: 'Unsaved', parameters: [] });
+    f.instance.patch({ protocol: { status: 'OK', resourceId: 'current-resource', version: 'current-v1' },
+      protocolDraft: current, dirty: true });
+    await f.instance.openProtocol('other-resource', false, 'protocol', 'open', 'edit');
+    assert.equal(f.instance.getSnapshot().modal?.next?.page, 'edit');
+    await f.instance.afterUnsaved(f.instance.getSnapshot().modal!.next);
+    assert.equal(f.instance.getSnapshot().protocol?.resourceId, 'other-resource');
+    assert.equal(f.instance.getSnapshot().page, 'edit');
+  } finally { await f.instance.dispose(); f.restore(); }
+});
+
+test('copying a different registered protocol restores and retains the currently open library', async () => {
+  const calls: Array<{ method?: string; protocolResourceId?: string }> = [];
+  const f = controllerFixture(async (operation, args) => {
+    const method = operation === 'api' ? String(args.method) : undefined;
+    const protocolResourceId = String(args.protocolResourceId ?? '');
+    calls.push({ method, protocolResourceId });
+    if (method === 'tc.protocol.open' && protocolResourceId === 'other-resource') return { status: 'OK', resourceId: protocolResourceId, version: 'other-v1', categories: [] };
+    if (method === 'tc.protocol.saveAs') return { status: 'OK', resourceId: 'copy-resource', version: 'copy-v1' };
+    return { status: 'OK' };
+  });
+  try {
+    const current = createProtocolDraft({ resourceId: 'current-resource', version: 'current-v1', commands: [{ command_id: 'C', name: 'Current', parameters: [] }] });
+    f.instance.patch({ protocol: { status: 'OK', resourceId: 'current-resource', version: 'current-v1' }, protocolDraft: current,
+      modal: { kind: 'copy-protocol', sourceResourceId: 'other-resource' } });
+    assert.equal(await f.instance.copyProtocolLibrary('other-resource', 'destination', 'other-copy.json'), true);
+    assert.ok(calls.some(call => call.method === 'tc.protocol.open' && call.protocolResourceId === 'current-resource'), 'restore native active library');
+    assert.ok(calls.some(call => call.method === 'tc.protocol.close' && call.protocolResourceId === 'other-resource'), 'close the temporary source document');
+    assert.equal(f.instance.getSnapshot().protocol?.resourceId, 'current-resource', 'copy does not switch the UI binding');
+    assert.equal(f.instance.getSnapshot().modal, null);
+  } finally { await f.instance.dispose(); f.restore(); }
+});
 
 test('full-library export snapshots include the selected editor draft, even when another command is selected in the explorer', async () => {
   const f = controllerFixture();

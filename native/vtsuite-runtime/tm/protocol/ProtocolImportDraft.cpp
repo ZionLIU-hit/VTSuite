@@ -1,6 +1,7 @@
 #include "ProtocolImportDraft.h"
 #include "ProtocolJsonCodec.h"
 #include "PhysicalBitOverlapIndex.h"
+#include "Float32Padding.h"
 #include "formula/FormulaEngine.h"
 
 #include <QFile>
@@ -35,6 +36,43 @@ bool writeJson(const QString& filePath, const QJsonObject& object, QString* erro
     }
     if (error) error->clear();
     return true;
+}
+
+void normalizeFloat32PaddingMode(QJsonObject* definition, bool replaceExisting)
+{
+    if (!definition) return;
+    const QString type = definition->value(QStringLiteral("dataType")).toString();
+    const bool scalarFloat32 = type == QStringLiteral("Float32")
+        && definition->value(QStringLiteral("elementCount")).toInt(1) == 1
+        && !definition->value(QStringLiteral("isDerived")).toBool(false)
+        && !definition->value(QStringLiteral("isDerivedBitField")).toBool(false);
+    if (!scalarFloat32) {
+        definition->remove(QStringLiteral("rawFloatPaddingMode"));
+        return;
+    }
+
+    const qint64 declaredBytes = definition->value(QStringLiteral("declaredLength")).toInteger(-1);
+    const int bitWidth = definition->value(QStringLiteral("bitWidth")).toInt(0);
+    const int streamBit = definition->value(QStringLiteral("streamBit")).toInt(7);
+    const int effectiveWidth = bitWidth > 0
+        ? bitWidth : declaredBytes > 0 && declaredBytes <= 4
+            ? static_cast<int>(declaredBytes * 8) : 0;
+    if (effectiveWidth == 32) {
+        definition->remove(QStringLiteral("rawFloatPaddingMode"));
+        return;
+    }
+    if (effectiveWidth < 1 || effectiveWidth >= 32) {
+        if (replaceExisting) definition->remove(QStringLiteral("rawFloatPaddingMode"));
+        return;
+    }
+
+    const QString mode = Float32Padding::modeForLayout(declaredBytes, bitWidth, streamBit);
+    if (!mode.isEmpty()) {
+        if (replaceExisting || definition->value(QStringLiteral("rawFloatPaddingMode")).toString().isEmpty())
+            definition->insert(QStringLiteral("rawFloatPaddingMode"), mode);
+        return;
+    }
+    if (replaceExisting) definition->remove(QStringLiteral("rawFloatPaddingMode"));
 }
 
 QString mappedType(const QString& input, int* elementCount, int* elementLength)
@@ -176,6 +214,10 @@ bool normalizeDraftDefinition(QJsonObject* definition, QString* error)
     }
     if (!semanticType.isEmpty()) definition->insert(QStringLiteral("semanticType"), semanticType);
     if (!conversion.isEmpty()) definition->insert(QStringLiteral("conversion"), conversion);
+    // Source imports that explicitly declare a scalar Float32 shorter than
+    // 32 bits use the same zero-extension rule as fields created in the UI.
+    // Invalid or undersized layouts remain untouched for validation below.
+    normalizeFloat32PaddingMode(definition, false);
     if (error) error->clear();
     return true;
 }
@@ -223,8 +265,8 @@ bool typedPositionsMatchLayout(const QJsonArray& positions, const QJsonObject& d
 
 bool hasPhysicalBitLayout(const QJsonObject& definition)
 {
-    if (definition.value(QStringLiteral("rawFloatPaddingMode")).toString()
-        == QStringLiteral("zero_extend_high_16")) return false;
+    if (Float32Padding::isShortMode(definition.value(
+            QStringLiteral("rawFloatPaddingMode")).toString())) return false;
     if (definition.value(QStringLiteral("bitWidth")).toInt(0) > 0
         || definition.value(QStringLiteral("isDerivedBitField")).toBool(false)) return true;
     for (const QJsonValue& value : definition.value(QStringLiteral("positions")).toArray()) {
@@ -438,6 +480,7 @@ bool ProtocolImportDraft::loadFromJson(const QJsonObject& object, QString* error
     // width from appearing clean before the user edits the row.  Subsequent
     // edits continue to use rebuildValidation().
     const QJsonArray telemetry = protocol_.value(QStringLiteral("telemetry")).toArray();
+    QSet<QString> validShortFloatRows;
     for (const QJsonValue& value : telemetry) {
         const QJsonObject definition = value.toObject();
         const QString type = definition.value(QStringLiteral("dataType")).toString();
@@ -450,15 +493,26 @@ bool ProtocolImportDraft::loadFromJson(const QJsonObject& object, QString* error
         const int expectedBits = type == QStringLiteral("Float32") ? 32 : 64;
         const int actualBits = bitWidth > 0 ? bitWidth : declaredLength * 8;
         const int streamBit = definition.value(QStringLiteral("streamBit")).toInt(7);
-        const bool zeroExtended16 = type == QStringLiteral("Float32")
-            && definition.value(QStringLiteral("rawFloatPaddingMode")).toString()
-                == QStringLiteral("zero_extend_high_16")
-            && declaredLength == 2 && (bitWidth == 0 || bitWidth == 16);
+        const QString paddingMode = definition.value(
+            QStringLiteral("rawFloatPaddingMode")).toString();
+        const bool paddedFloat32 = type == QStringLiteral("Float32")
+            && definition.value(QStringLiteral("elementCount")).toInt(1) == 1
+            && Float32Padding::matches(paddingMode, declaredLength, bitWidth, streamBit);
         const bool invalidPaddingMode = !definition.value(
             QStringLiteral("rawFloatPaddingMode")).toString().isEmpty()
-            && !zeroExtended16;
-        if ((actualBits == expectedBits || zeroExtended16)
-            && streamBit == 7 && !invalidPaddingMode) continue;
+            && !paddedFloat32;
+        const bool standardFloat = actualBits == expectedBits && streamBit == 7;
+        if (paddedFloat32) {
+            const qint64 tableIndex = definition.value(
+                QStringLiteral("sourceTableIndex")).toInteger(-1);
+            const qint64 rowIndex = definition.value(
+                QStringLiteral("sourceRowIndex")).toInteger(-1);
+            if (tableIndex >= 0 && rowIndex >= 0)
+                validShortFloatRows.insert(QStringLiteral("%1:%2")
+                    .arg(tableIndex).arg(rowIndex));
+            continue;
+        }
+        if (standardFloat && !invalidPaddingMode) continue;
         bool alreadyReported = false;
         for (const QJsonValue& issue : issues_) {
             const QJsonObject issueObject = issue.toObject();
@@ -478,10 +532,26 @@ bool ProtocolImportDraft::loadFromJson(const QJsonObject& object, QString* error
                 {QStringLiteral("row_index"), definition.value(QStringLiteral("sourceRowIndex"))},
                 {QStringLiteral("field"), QStringLiteral("bitWidth")},
                 {QStringLiteral("message"), QStringLiteral(
-                    "遥测 %1 的浮点原始物理长度必须为 %2 bit 且从 D7 对齐，当前为 %3 bit、D%4。")
+                    "遥测 %1 的浮点原始位宽必须为 %2 bit 并从 D7 对齐，或配置有效的短 Float32；当前为 %3 bit、D%4。")
                     .arg(definition.value(QStringLiteral("id")).toString())
                     .arg(expectedBits).arg(actualBits).arg(streamBit)}});
         }
+    }
+    if (!validShortFloatRows.isEmpty()) {
+        QJsonArray filteredIssues;
+        for (const QJsonValue& value : issues_) {
+            const QJsonObject issue = value.toObject();
+            const qint64 tableIndex = issue.value(QStringLiteral("table_index")).toInteger(
+                issue.value(QStringLiteral("sourceTableIndex")).toInteger(-1));
+            const qint64 rowIndex = issue.value(QStringLiteral("row_index")).toInteger(
+                issue.value(QStringLiteral("sourceRowIndex")).toInteger(-1));
+            const bool staleFloatWidthIssue = issue.value(QStringLiteral("code")).toString()
+                    == QStringLiteral("DATA_TYPE_BIT_WIDTH_MISMATCH")
+                && validShortFloatRows.contains(QStringLiteral("%1:%2")
+                    .arg(tableIndex).arg(rowIndex));
+            if (!staleFloatWidthIssue) filteredIssues.append(value);
+        }
+        issues_ = std::move(filteredIssues);
     }
     int loadErrors = 0;
     int loadWarnings = 0;
@@ -793,12 +863,14 @@ bool ProtocolImportDraft::updateTelemetryDefinitions(
                 return fail(error, QStringLiteral("平移后的精确 positions 范围无效。"));
             definition.insert(QStringLiteral("declaredLength"), lastByte - firstByte + 1);
         }
-        if ((changed(QStringLiteral("dataType")) || changed(QStringLiteral("declaredLength"))
-             || changed(QStringLiteral("elementCount")))
-            && (definition.value(QStringLiteral("dataType")).toString() != QStringLiteral("Float32")
-                || definition.value(QStringLiteral("declaredLength")).toInteger() != 2
-                || definition.value(QStringLiteral("elementCount")).toInt(1) != 1))
-            definition.remove(QStringLiteral("rawFloatPaddingMode"));
+        const bool floatLayoutChanged = changed(QStringLiteral("dataType"))
+            || changed(QStringLiteral("declaredLength"))
+            || changed(QStringLiteral("bitWidth"))
+            || changed(QStringLiteral("streamBit"))
+            || changed(QStringLiteral("elementCount"))
+            || changed(QStringLiteral("elementLength"))
+            || changed(QStringLiteral("positions"));
+        if (floatLayoutChanged) normalizeFloat32PaddingMode(&definition, true);
         if (original.value(QStringLiteral("availability")).toString()
                 == QStringLiteral("conversion_unsupported")
             && fields.contains(QStringLiteral("conversion"))) {
@@ -1169,14 +1241,17 @@ void ProtocolImportDraft::rebuildValidation()
             const int bitWidth = definition.value(QStringLiteral("bitWidth")).toInt(0);
             const int actualBits = bitWidth > 0 ? bitWidth : length * 8;
             const int streamBit = definition.value(QStringLiteral("streamBit")).toInt(7);
-            const bool zeroExtended16 = type == QStringLiteral("Float32")
-                && definition.value(QStringLiteral("rawFloatPaddingMode")).toString()
-                    == QStringLiteral("zero_extend_high_16")
-                && length == 2 && (bitWidth == 0 || bitWidth == 16);
-            if ((!zeroExtended16 && actualBits != expectedBits) || streamBit != 7)
+            const QString paddingMode = definition.value(
+                QStringLiteral("rawFloatPaddingMode")).toString();
+            const bool paddedFloat32 = type == QStringLiteral("Float32")
+                && definition.value(QStringLiteral("elementCount")).toInt(1) == 1
+                && Float32Padding::matches(paddingMode, length, bitWidth, streamBit);
+            const bool invalidPaddingMode = !paddingMode.isEmpty() && !paddedFloat32;
+            if (!paddedFloat32
+                && (actualBits != expectedBits || streamBit != 7 || invalidPaddingMode))
                 addIssue(QStringLiteral("error"), QStringLiteral("DATA_TYPE_BIT_WIDTH_MISMATCH"),
                          definition, QStringLiteral("bitWidth"),
-                         QStringLiteral("遥测 %1 的浮点原始物理长度必须为 %2 bit 且从 D7 对齐，当前为 %3 bit、D%4。")
+                         QStringLiteral("遥测 %1 的浮点原始位宽必须为 %2 bit 并从 D7 对齐，或配置有效的短 Float32；当前为 %3 bit、D%4。")
                              .arg(id, QString::number(expectedBits), QString::number(actualBits),
                                   QString::number(streamBit)));
         }

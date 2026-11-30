@@ -2,6 +2,7 @@ param(
   [string]$DshCommand,
   [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')][string]$Profile = 'vtsuite-runtime-telecommand-dev',
   [string]$StoreDirectory,
+  [string]$CatalogPath,
   [switch]$Interactive,
   [switch]$Launch
 )
@@ -10,6 +11,11 @@ if ($Profile -in @('desktop', 'web', 'tui', 'headless')) { throw 'Choose a dedic
 $dshDataRoot = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
 $profileDir = Join-Path $dshDataRoot "profiles\$Profile"
 . (Join-Path $PSScriptRoot 'Find-VTSuiteDsh.ps1')
+. (Join-Path $PSScriptRoot 'VTSuiteCatalogPatch.ps1')
+if ($CatalogPath) {
+  if ($CatalogPath -notmatch '^(?:[A-Za-z]:[/\\]|\\\\)') { throw 'CatalogPath must be an absolute path.' }
+  $CatalogPath = [IO.Path]::GetFullPath($CatalogPath)
+}
 $DshCommand = Resolve-VTSuiteDsh -Command $DshCommand -ProfileDirectory $profileDir -Interactive:$Interactive
 $version = (& $DshCommand --version | Out-String).Trim()
 $supported = @('0.2.1-rc.3', '0.2.2-rc.5')
@@ -34,34 +40,12 @@ if ($manifest.dependencies -and $manifest.dependencies.PSObject.Properties.Name 
 }
 & $DshCommand plugin --profile $Profile add --offline --ignore-scripts @storeArgs ([IO.Path]::GetFullPath($bundle))
 if ($LASTEXITCODE -ne 0) { throw 'DSH Bundle installation failed.' }
-$patch = Join-Path $profileDir 'cordis.patch.yml'
-[string]$existing = if (Test-Path -LiteralPath $patch) { Get-Content -LiteralPath $patch -Raw } else { '' }
-$libraryBlock = [regex]::Match($existing, '(?ms)^- id:\s*vtsuite-library[^\S\r\n]*\r?\n(?<body>.*?)(?=^- |\z)')
-$catalogPathLine = "    catalogPath: !!js `"process.env.LOCALAPPDATA + '/VTSuite/profiles/$Profile/catalog.json'`""
-$updated = $existing
-if ($libraryBlock.Success) {
-  $body = $libraryBlock.Groups['body'].Value
-  if ($body -notmatch '(?m)^    catalogPath:') {
-    $configured = if ($body -match '(?m)^  config:[ \t]*(?:\{\})?[ \t]*\r?$') {
-      [regex]::Replace($body, '(?m)^  config:[ \t]*(?:\{\})?[ \t]*\r?$', "  config:`n$catalogPathLine")
-    } elseif ($body -match '(?m)^  config:') {
-      throw 'Cannot insert catalogPath into this vtsuite-library configuration. Existing configuration was retained.'
-    } else { $body.TrimEnd() + "`n  config:`n$catalogPathLine`n" }
-    $updated = $existing.Substring(0, $libraryBlock.Groups['body'].Index) + $configured + $existing.Substring($libraryBlock.Index + $libraryBlock.Length)
-  }
-} elseif ($existing -match '(?m)^\s*-?\s*id:\s*vtsuite-library\s*$') {
-  throw 'Unrecognized vtsuite-library configuration. Existing configuration was retained.'
-} else {
-  $withoutComments = ($existing -replace '(?m)^\s*#.*$', '').Trim()
-  if ($withoutComments -eq '[]') { $existing = '' }
-  $updated = $existing.TrimEnd() + "`n- id: vtsuite-library`n  config:`n$catalogPathLine`n"
-}
-if ($updated -ne $existing) {
-  if (Test-Path -LiteralPath $patch) { Copy-Item -LiteralPath $patch -Destination ($patch + '.before-vtsuite-' + (Get-Date -Format 'yyyyMMddHHmmssfff')) }
-  [IO.File]::WriteAllText($patch, $updated, [Text.UTF8Encoding]::new($false))
+if ($CatalogPath) {
+  $plan = Get-VTSuiteCatalogPatch -Patch (Join-Path $profileDir 'cordis.patch.yml') -CatalogPath $CatalogPath
+  Set-VTSuiteCatalogPatch -Plan $plan
 }
 Write-Host "Installed VTSuite in Profile '$Profile'."
-Write-Host 'Close and restart this Profile after updates. Existing VTSuite configuration was preserved.'
+Write-Host 'Close and restart this Profile after updates.'
 Write-Host "Start: & '$DshCommand' --profile '$Profile'"
 [IO.File]::WriteAllText((Join-Path $profileDir 'vtsuite-dsh-command.txt'), $DshCommand, [Text.UTF8Encoding]::new($false))
 if ($Launch) {

@@ -8,7 +8,8 @@ export interface VTSuiteWorkbench {
     browse(request: { max: number; ids: string[]; completed(definitions: Record<string, any>[]): void; cancelled(): void }): void;
   };
   library: LibraryController;
-  telemetryResource?: (action: 'load' | 'edit' | 'sources' | 'export' | 'add-source', resourceId: string, name?: string) => void;
+  telemetryResource?: (action: 'load' | 'edit' | 'import' | 'sources' | 'export' | 'add-source', resourceId: string, name?: string) => void;
+  telecommandResource?: (action: 'edit' | 'copy', resourceId: string, name?: string) => void;
   /** Shared model-scoped event view for professional workspaces. */
   EventLog: ComponentType<Omit<EventPanelProps, 'request' | 'onPickDirectory'>>;
 }
@@ -16,7 +17,8 @@ declare module '@deepseek-ai/cordis' { interface Context { vtsuiteWorkbench: VTS
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     /** Declared once by SharedSidebar. Optional professional UI panes fill it. */
-    'vtsuite.model-resource-actions': { kind: 'list'; scope: 'root' };
+    'vtsuite.model-file-create': { kind: 'list'; scope: 'root' };
+    'vtsuite.model-file-import': { kind: 'list'; scope: 'root' };
     'vtsuite.explorer': { kind: 'list'; scope: 'root'; owner: { active: boolean } };
   }
 }

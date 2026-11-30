@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type {} from '../../vtsuite-library-ui/src/workbench.js';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
+import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { telecommandRemote, type TcCall } from './remote.js';
 import { TelecommandController, type TcState } from './controller.js';
 import { CommandView, TcMark, useTc } from './components.js';
@@ -30,6 +31,33 @@ function mount(root: Context) {
   const remote = ctx.remote as unknown as { vtsuiteTc: { request(operation: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; value?: any; error?: { message: string } }> } };
   const call: TcCall = async (operation, args, signal) => { const result = await remote.vtsuiteTc.request(operation, args, signal); if (!result.ok) throw new Error(result.error?.message ?? '遥控 Host 连接失败。'); return result.value; };
   const { library, EventLog } = ctx.vtsuiteWorkbench, controller = new TelecommandController(library, call);
+  const openModelFileDialog = (action: 'create' | 'import') => {
+    if (!library.getSnapshot().selectedId) return;
+    controller.patch({ modal: { kind: 'protocol-file', action } });
+    ctx.layout.selectPanel(PANEL);
+  };
+  const telecommandResource = (action: 'edit' | 'copy', resourceId: string, name = '') => {
+    ctx.layout.selectPanel(PANEL);
+    if (action === 'edit') {
+      if (controller.getSnapshot().protocol?.resourceId === resourceId) {
+        controller.patch({ mode: 'protocol', page: 'edit', protocolTab: 'edit' });
+        return;
+      }
+      void controller.openProtocol(resourceId, false, 'protocol', 'open', 'edit');
+      return;
+    }
+    const baseName = name.replace(/\.[^.]+$/, '') || '遥控协议库';
+    controller.patch({ error: '', modal: { kind: 'copy-protocol', sourceResourceId: resourceId,
+      sourceName: name, filename: baseName + ' 副本.json' } });
+  };
+  ctx.vtsuiteWorkbench.telecommandResource = telecommandResource;
+  ctx.effect(() => () => {
+    if (ctx.vtsuiteWorkbench.telecommandResource === telecommandResource) delete ctx.vtsuiteWorkbench.telecommandResource;
+  });
+  ctx.slots.inject('vtsuite.model-file-create', () => ctx.slots.register({ name: 'vtsuite.model-file-create', id: PANEL, order: 10 },
+    () => <button role="menuitem" onClick={() => openModelFileDialog('create')}>新建遥控协议库…</button>));
+  ctx.slots.inject('vtsuite.model-file-import', () => ctx.slots.register({ name: 'vtsuite.model-file-import', id: PANEL, order: 10 },
+    () => <button role="menuitem" onClick={() => openModelFileDialog('import')}>导入遥控协议…</button>));
   const VtModeControl = createVtModeControl(call);
   ctx.slots.inject('conversation.input.left', () => ctx.slots.register({ name: 'conversation.input.left', id: 'vtsuite-vt-mode', order: 80 }, (props: PropsRuntime<'conversation.input.left'>) => <VtModeControl sessionId={props.sessionId}/>));
   ctx.effect(() => {
@@ -94,10 +122,20 @@ function FileMenu({ controller, state, model, active, onOpenInterface }: { contr
   const run = (action: () => void) => { setMenuOpen(false); action(); };
   const openLibrary = () => controller.patch({ mode: 'protocol', modal: { kind: 'resource', resourceType: 'protocol', action: 'open', path: '', candidates: [], returnMode: 'protocol' } });
   const basename = String(state.protocol?.file?.name ?? '新协议库.json').replace(/\.[^.]+$/, '');
+  const createNew = () => controller.patch({ modal: { kind: 'protocol-file', action: 'create' } });
+  const importIntoCurrent = () => controller.patch({ modal: { kind: 'resource', resourceType: 'protocol', action: 'import', path: '', candidates: [], returnMode: 'protocol' } });
+  const copyProtocol = () => controller.patch({ error: '', modal: { kind: 'copy-protocol',
+    sourceResourceId: state.protocol?.resourceId, sourceName: state.protocol?.file?.name,
+    filename: basename + ' 副本.json' } });
+  const saveAs = () => { const directory = controller.library.getSnapshot().sources.find(source => source.modelId === state.modelId && isProtocolDirectory(source, 'tc_protocol')); controller.patch({ modal: { kind: 'save-as', directory: directory?.absolutePath ?? '', filename: basename + ' 副本.json' } }); };
   const protocolExport = (extension: 'json' | 'xml' | 'docx') => controller.patch({ modal: { kind: 'export', exportType: 'protocol', directory: '', filename: basename + '.' + extension } });
   return <div className="vtc-heading-file"><details ref={rootMenu} open={menuOpen} onToggle={event => setMenuOpen(event.currentTarget.open)} className="vtc-file-menu"><summary>文件</summary><div className="vtc-file-dropdown" role="menu">
-    <button role="menuitem" onClick={() => run(openLibrary)}>加载协议库…</button>
+    <button role="menuitem" onClick={() => run(createNew)}>新建协议库…</button>
+    <button role="menuitem" disabled={!model} onClick={() => run(importIntoCurrent)}>合并导入协议…</button>
+    <button role="menuitem" onClick={() => run(openLibrary)}>打开已登记协议库…</button>
     <button role="menuitem" disabled={!state.protocol || !state.dirty} onClick={() => run(() => void controller.saveProtocol())}>保存协议库 <kbd>Ctrl+S</kbd></button>
+    <button role="menuitem" disabled={!state.protocol} onClick={() => run(copyProtocol)}>复制协议库…</button>
+    <button role="menuitem" disabled={!state.protocol} onClick={() => run(saveAs)}>另存为…</button>
     <button role="menuitem" disabled={!state.protocol} onClick={() => run(() => void controller.closeProtocol())}>取消加载协议库</button>
     <hr/>
     <details open={submenu === 'export'}><summary onClick={event => { event.preventDefault(); setSubmenu(submenu === 'export' ? null : 'export'); }}>导出</summary><div className="vtc-submenu" role="menu" aria-label="导出"><button role="menuitem" disabled={!state.protocol} onClick={() => run(() => protocolExport('json'))}>遥控协议库（JSON）…</button><button role="menuitem" disabled={!state.protocol} onClick={() => run(() => protocolExport('xml'))}>遥控协议库（XML）…</button><button role="menuitem" disabled={!state.protocol} onClick={() => run(() => protocolExport('docx'))}>遥控协议库（DOCX）…</button></div></details>

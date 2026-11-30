@@ -6,7 +6,7 @@
 
 只保存引用，不复制资料、不重命名、不建立 Git 仓库，不修改 Word、Excel、PDF。取消登记只删除 JSON 来源记录。文件暂时丢失或无权限时登记保留，来源列表显示不可访问状态。
 
-默认登记文件为 `%LOCALAPPDATA%\VTSuite\library\catalog.json`。开发 Profile 使用独立 `catalogPath`，见 installation.md。JSON 带 `schemaVersion: 1`。所有修改在单个服务内串行执行，写入同目录唯一临时文件、flush、关闭后 rename 替换。无效 JSON 或不支持的 schema 拒绝修改并保留原文件。一个 catalog 文件应只由一个运行中的 Host 写入；不同 Profile 应分配不同文件。
+默认登记文件为 `%LOCALAPPDATA%\VTSuite\library\catalog.json`。不同 Profile 可以共用它，或通过 `catalogPath` 显式选择其他库，见 [安装说明](installation.md#共用网页端和桌面端的型号库)。JSON 带 `schemaVersion: 1`。每次修改持有跨进程文件锁，在锁内读取最新内容，写入同目录临时文件并原子替换。无效 JSON 或不支持的 schema 拒绝修改并保留原文件。
 
 搜索在请求时遍历登记目录，匹配文件名、相对路径、来源名称、分类、标签。它不会匹配正文，也不会预先登记每个文件。新文件和改名在下一次搜索生效；不代表存在后台自动索引。跳过 `.git`、`~$` Office 临时文件以及符号链接/Junction。
 

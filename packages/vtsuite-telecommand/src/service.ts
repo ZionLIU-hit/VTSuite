@@ -10,7 +10,7 @@ import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/
 import type { EventsService } from '../../vtsuite-events/src/index.js';
 import { AgentWorkflows, type ProtocolProposal } from './agent-workflows.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { COMMAND_CATEGORY } from '../../vtsuite-library/src/resource-kinds.js';
+import { COMMAND_CATEGORY, isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { ModelCommunicationSettingsService, type ModelCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 const api = new Set([
   'protocol.patch.begin', 'protocol.patch.append', 'protocol.patch.cancel',
@@ -23,11 +23,21 @@ const api = new Set([
   'operation.result', 'artifact.create', 'artifact.list', 'artifact.describe', 'artifact.read', 'artifact.verify', 'artifact.decode', 'artifact.readback', 'artifact.export', 'artifact.send',
   'interface.list', 'interface.describe', 'interface.update', 'interface.review', 'interface.check', 'send.prepare', 'send.review', 'send.confirm',
 ].map(name => 'tc.' + name));
+interface PickedProtocolImport {
+  modelId: string;
+  sourceFile: string;
+  sourceId: string;
+  sourceResourceId: string;
+  sourceVersion: string;
+  restoreResourceId: string;
+  committing: boolean;
+}
 export class TelecommandService {
   readonly policy: VtPolicy;
   private readonly changeEpoch = randomUUID();
   private readonly revisions = new Map<string, number>();
   private readonly linkedSessions = new Set<string>();
+  private readonly pickedProtocolImports = new Map<string, PickedProtocolImport>();
   async refreshPolicySessions() {
     const catalog = await this.library.catalog.load(new AbortController().signal);
     this.linkedSessions.clear(); for (const model of catalog.models) for (const id of [...(model.agentSessionIds ?? []), ...(model.agentSessionId ? [model.agentSessionId] : [])]) this.linkedSessions.add(id);
@@ -84,7 +94,7 @@ export class TelecommandService {
     this.startup = this.runtime.acquire('vtsuite-telecommand-host', ['tc']).then(async release => { if (this.disposed) await release(); else this.release = release; }).catch(error => { this.startupError = { code: error.code ?? 'RUNTIME_UNAVAILABLE', message: error.message ?? String(error) }; });
     return this.startup;
   }
-  async dispose() { this.disposed = true; await this.startup; await this.release?.(); this.release = undefined; }
+  async dispose() { this.disposed = true; this.pickedProtocolImports.clear(); await this.startup; await this.release?.(); this.release = undefined; }
   async status() {
     await this.startup;
     const state = this.runtime.status();
@@ -101,6 +111,95 @@ export class TelecommandService {
   }
   createPickedProtocol(destination: { sourceId: string; relativePath: string }, registration: { absolutePath: string; category: string }, scope: NativeModelScope, signal: AbortSignal) {
     return this.request('tc.protocol.create', { ...destination, commands: [], categories: [] }, scope, signal, registration);
+  }
+  private pickedProtocolScope(picked: PickedProtocolImport, scope: NativeModelScope): NativeModelScope {
+    return { ...scope, sources: [...scope.sources, {
+      id: picked.sourceId, modelId: scope.modelId, absolutePath: picked.sourceFile, type: 'file',
+      displayName: path.basename(picked.sourceFile), category: '协议与配置', resourceKind: 'tc_protocol',
+    }] };
+  }
+  private async closePickedProtocolDocument(picked: PickedProtocolImport, importScope: NativeModelScope, scope: NativeModelScope) {
+    const cleanupSignal = new AbortController().signal;
+    const input = this.access.nativeArguments(importScope, { protocolResourceId: picked.sourceResourceId });
+    await this.runtime.call('tc.protocol.close', input, cleanupSignal).catch(() => {});
+    if (picked.restoreResourceId && picked.restoreResourceId !== picked.sourceResourceId) {
+      await this.request('tc.protocol.open', { protocolResourceId: picked.restoreResourceId }, scope, cleanupSignal).catch(() => {});
+    }
+  }
+  async preparePickedProtocolImport(sourceFile: string, restoreResourceId: string, scope: NativeModelScope, signal: AbortSignal) {
+    const sourceId = randomUUID(), sourceResourceId = resourceId(sourceId, '');
+    const picked: PickedProtocolImport = { modelId: scope.modelId, sourceFile, sourceId, sourceResourceId,
+      sourceVersion: '', restoreResourceId, committing: false };
+    const importScope = this.pickedProtocolScope(picked, scope);
+    let imported = false;
+    try {
+      const preview = await this.request('tc.protocol.import', { protocolResourceId: sourceResourceId }, importScope, signal);
+      imported = true;
+      const version = typeof preview.version === 'string' ? preview.version : '';
+      if (preview.status !== 'OK' || !version) throw new RuntimeFailure('INVALID_PROTOCOL', '遥控协议导入没有返回有效版本，无法安全确认。');
+      picked.sourceVersion = version;
+      for (const [token, pending] of this.pickedProtocolImports) {
+        if (pending.modelId === scope.modelId) this.pickedProtocolImports.delete(token);
+      }
+      const token = randomUUID();
+      this.pickedProtocolImports.set(token, picked);
+      const sourceName = path.basename(sourceFile);
+      const suggestedFilename = path.basename(sourceName, path.extname(sourceName)) + ' - 导入.json';
+      return { status: 'OK', token, sourceName, sourceFormat: String(preview.sourceFormat ?? path.extname(sourceFile).slice(1).toUpperCase()),
+        sourceVersion: version, commandCount: Number(preview.commandCount ?? 0), categories: Array.isArray(preview.categories) ? preview.categories.map(String) : [],
+        warnings: Array.isArray(preview.warnings) ? preview.warnings.map(String) : [], suggestedFilename };
+    } finally {
+      if (imported) await this.closePickedProtocolDocument(picked, importScope, scope);
+    }
+  }
+  cancelPickedProtocolImport(token: string, modelId: string) {
+    const picked = this.pickedProtocolImports.get(token);
+    if (!picked) return { status: 'OK', cancelled: true };
+    if (picked.modelId !== modelId) throw new RuntimeFailure('MODEL_SCOPE_DENIED', '导入预览不属于当前型号。');
+    if (picked.committing) throw new RuntimeFailure('IMPORT_IN_PROGRESS', '导入正在提交，不能同时取消。');
+    this.pickedProtocolImports.delete(token);
+    return { status: 'OK', cancelled: true };
+  }
+  async commitPickedProtocolImport(token: string, destinationSourceId: string, relativePath: string, scope: NativeModelScope, signal: AbortSignal) {
+    const picked = this.pickedProtocolImports.get(token);
+    if (!picked || picked.modelId !== scope.modelId) throw new RuntimeFailure('IMPORT_TOKEN_EXPIRED', '导入预览已取消或失效，请重新选择源文件。');
+    if (picked.committing) throw new RuntimeFailure('IMPORT_IN_PROGRESS', '此导入预览正在提交，请稍候。');
+    const destination = scope.sources.find(source => source.id === destinationSourceId);
+    if (!destination || !isProtocolDirectory(destination, 'tc_protocol')) {
+      throw new RuntimeFailure('RESOURCE_NOT_REGISTERED', '请选择型号库中已登记的遥控协议目录。');
+    }
+    if (!relativePath || path.basename(relativePath) !== relativePath || /[\\/]/.test(relativePath) ||
+      relativePath === '.' || relativePath === '..' || path.extname(relativePath).toLowerCase() !== '.json') {
+      throw new RuntimeFailure('INVALID_ARGUMENT', '新遥控协议库必须使用当前目录中的单个 .json 文件名。');
+    }
+    let imported = false;
+    let completed = false;
+    picked.committing = true;
+    const importScope = this.pickedProtocolScope(picked, scope);
+    try {
+      const preview = await this.request('tc.protocol.import', { protocolResourceId: picked.sourceResourceId }, importScope, signal);
+      imported = true;
+      const version = typeof preview.version === 'string' ? preview.version : '';
+      if (!version || version !== picked.sourceVersion) {
+        this.pickedProtocolImports.delete(token);
+        throw new RuntimeFailure('PROTOCOL_CHANGED', '源协议在预览后发生变化，请重新选择并解析。');
+      }
+      const result = await this.request('tc.protocol.saveAs', {
+        protocolResourceId: picked.sourceResourceId, expectedVersion: picked.sourceVersion,
+        sourceId: destinationSourceId, relativePath, overwrite: false,
+      }, importScope, signal);
+      if (result.status !== 'OK') throw new RuntimeFailure(String(result.status ?? 'IMPORT_FAILED'), String(result.message ?? '导入并保存遥控协议失败。'));
+      completed = true;
+      return result;
+    } catch (error) {
+      const code = String((error as { code?: string }).code ?? '');
+      if (['PROTOCOL_CHANGED', 'PROTOCOL_PARSE_FAILED', 'PROTOCOL_INVALID', 'INVALID_PROTOCOL'].includes(code)) this.pickedProtocolImports.delete(token);
+      throw error;
+    } finally {
+      if (imported) await this.closePickedProtocolDocument(picked, importScope, scope);
+      if (completed) this.pickedProtocolImports.delete(token);
+      else if (this.pickedProtocolImports.has(token)) picked.committing = false;
+    }
   }
   async request(method: string, args: Record<string, unknown>, scope: NativeModelScope, signal: AbortSignal, pickedFile?: { absolutePath: string; category: string }): Promise<Record<string, unknown>> {
     signal.throwIfAborted();
@@ -124,6 +223,9 @@ export class TelecommandService {
     if (writesProtocol && typeof args.sourceId === 'string' && typeof args.relativePath === 'string') {
       const directory = scope.sources.find(source => source.id === args.sourceId);
       if (directory) {
+        if (method !== 'tc.protocol.export' && !isProtocolDirectory(directory, 'tc_protocol')) {
+          throw new RuntimeFailure('RESOURCE_KIND_MISMATCH', '遥控协议库必须保存到型号库登记的遥控协议目录。');
+        }
         const target = path.resolve(directory.absolutePath, args.relativePath);
         const existing = scope.sources.find(source => source.type === 'file' && source.absolutePath.toLocaleLowerCase() === target.toLocaleLowerCase());
         if (existing && existing.resourceKind !== 'tc_protocol') throw new RuntimeFailure('RESOURCE_KIND_MISMATCH', '目标已有其他用途登记，请先在型号库确认其用途，不能直接覆盖。');
@@ -138,7 +240,7 @@ export class TelecommandService {
           value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value)).digest('hex')
         : randomUUID())) : undefined;
     const input = this.access.nativeArguments(scope, operationId ? { ...args, operationId } : args);
-    const timeout = method === 'tc.firmware.select' || method.startsWith('tc.memory.') || method === 'tc.symbol.search' || importCommit ? 120000 : 30000;
+    const timeout = method === 'tc.firmware.select' || method.startsWith('tc.memory.') || method === 'tc.symbol.search' || method === 'tc.protocol.import' || importCommit ? 120000 : 30000;
     const readReceipt = async () => {
       let offset = 0;
       const rows: unknown[] = [];

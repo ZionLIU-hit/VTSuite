@@ -10,23 +10,24 @@ if (process.argv.includes('--native')) {
   execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/Build-Native.ps1', '-QtRoot', qt, '-CompilerBin', compiler, '-BuildDirectory', '.local/native-release', ...(process.env.VTSUITE_NINJA ? ['-NinjaCommand', process.env.VTSUITE_NINJA] : [])], { stdio: 'inherit', windowsHide: true });
 }
 
+const nodeBanner = { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" };
 const options = {
   entryPoints: ['packages/vtsuite-library/src/index.ts'],
   bundle: true, platform: 'node', format: 'esm', target: 'node22',
   external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-native-command'],
-  banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" },
-  outfile: 'packages/vtsuite-library/dist/index.js',
+  banner: nodeBanner,
+  outfile: 'packages/vtsuite-library/dist/index.js', metafile: true,
 };
-await build(options);
+const library = await build(options);
 const readers = await build({
   entryPoints: ['packages/vtsuite-library/src/readers/reader-worker.ts'], bundle: true,
   platform: 'node', format: 'cjs', target: 'node22', outfile: 'packages/vtsuite-library/dist/reader-worker.cjs', metafile: true,
 });
-const uiHost = await build({ entryPoints: ['packages/vtsuite-library-ui/src/index.ts'], bundle: true, platform: 'node', format: 'esm', target: 'node22', external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-typert-protocol'], outfile: 'packages/vtsuite-library-ui/dist/index.js', metafile: true });
+const uiHost = await build({ entryPoints: ['packages/vtsuite-library-ui/src/index.ts'], bundle: true, platform: 'node', format: 'esm', target: 'node22', banner: nodeBanner, external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-typert-protocol'], outfile: 'packages/vtsuite-library-ui/dist/index.js', metafile: true });
 const client = await build({ entryPoints: ['packages/vtsuite-library-ui/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs', target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client', '@deepseek-ai/dsh-client-ui-primitives'], loader: { '.css': 'text' }, write: false, metafile: true });
 const tmClient = await build({ entryPoints: ['packages/vtsuite-telemetry-ui/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs', target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client'], loader: { '.css': 'text' }, write: false, metafile: true });
 const licenses = new Map();
-for (const input of new Set([...Object.keys(readers.metafile.inputs), ...Object.keys(uiHost.metafile.inputs), ...Object.keys(client.metafile.inputs), ...Object.keys(tmClient.metafile.inputs)])) {
+for (const input of new Set([library, readers, uiHost, client, tmClient].flatMap(result => Object.keys(result.metafile.inputs)))) {
   if (!input.includes('node_modules/')) continue;
   let dir = path.dirname(path.resolve(input));
   while (dir !== path.dirname(dir)) {
@@ -64,7 +65,7 @@ console.log('Built VTSuite Client UI and Host Remote adapter.');
 
 // Professional Host modules remain independent of every client UI package.
 for (const folder of ['vtsuite-runtime-host', 'vtsuite-events', 'vtsuite-telecommand', 'vtsuite-telecommand-ui', 'vtsuite-telemetry', 'vtsuite-telemetry-ui', 'vtsuite-monitoring']) {
-  await build({ entryPoints: [`packages/${folder}/src/index.ts`], bundle: true, platform: 'node', format: 'esm', target: 'node22', external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-typert-protocol'], outfile: `packages/${folder}/dist/index.js` });
+  await build({ entryPoints: [`packages/${folder}/src/index.ts`], bundle: true, platform: 'node', format: 'esm', target: 'node22', banner: nodeBanner, external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-typert-protocol'], outfile: `packages/${folder}/dist/index.js` });
 }
 await build({ entryPoints: ['packages/vtsuite-events/src/client.tsx'], bundle: true, platform: 'browser', format: 'esm', target: 'es2022', external: ['react', 'react/jsx-runtime'], loader: { '.css': 'text' }, outfile: 'packages/vtsuite-events/dist/client.js' });
 const tcClient = await build({ entryPoints: ['packages/vtsuite-telecommand-ui/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs', target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client', '@deepseek-ai/dsh-client-ui-primitives'], loader: { '.css': 'text' }, write: false });

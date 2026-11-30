@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, mkdir, open, rename, rm, lstat } from 'node:fs/promises';
+import { readFile, mkdir, open, rename, rm, lstat, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { homedir } from 'node:os';
+import lockfile from 'proper-lockfile';
 import { type Catalog, type Model, type Source, checkSignal, fail, text, tags } from '../types.js';
 import { RESOURCE_KINDS, parseResourceKind, sourceResourceKind } from '../resource-kinds.js';
 
@@ -30,6 +31,17 @@ export async function inspectSourcePath(value: unknown, signal: AbortSignal): Pr
 export class CatalogService {
   private pending: Promise<unknown> = Promise.resolve();
   constructor(readonly filename = defaultCatalogPath()) {}
+  async revision(signal: AbortSignal) {
+    checkSignal(signal);
+    try {
+      const info = await stat(this.filename, { bigint: true });
+      checkSignal(signal);
+      return `${info.ino}:${info.mtimeNs}:${info.size}`;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
+      throw error;
+    }
+  }
   async load(signal: AbortSignal): Promise<Catalog> {
     checkSignal(signal);
     let raw: string;
@@ -55,19 +67,33 @@ export class CatalogService {
   }
   change<T>(signal: AbortSignal, change: (data: Catalog) => T | Promise<T>): Promise<T> {
     const operation = this.pending.then(async () => {
-      const data = await this.load(signal);
-      const result = await change(data);
       checkSignal(signal);
       await mkdir(path.dirname(this.filename), { recursive: true });
+      let compromised: Error | undefined;
+      const release = await lockfile.lock(this.filename, {
+        realpath: false,
+        retries: { retries: 120, minTimeout: 100, maxTimeout: 100, factor: 1 },
+        onCompromised: error => { compromised = error; },
+      }).catch(error => {
+        if (error.code === 'ELOCKED') fail('CATALOG_BUSY', '另一个 VTSuite 窗口正在保存型号库，请稍后重试。');
+        throw error;
+      });
       const temp = `${this.filename}.${randomUUID()}.tmp`;
       try {
+        const data = await this.load(signal);
+        const result = await change(data);
+        checkSignal(signal);
         const file = await open(temp, 'wx');
         try { await file.writeFile(JSON.stringify(data, null, 2), { encoding: 'utf8', signal }); await file.sync(); }
         finally { await file.close(); }
         checkSignal(signal);
+        if (compromised) throw compromised;
         await rename(temp, this.filename);
-      } finally { await rm(temp, { force: true }); }
-      return result;
+        return result;
+      } finally {
+        try { await rm(temp, { force: true }); }
+        finally { if (!compromised) await release(); }
+      }
     });
     this.pending = operation.catch(() => {});
     return operation;

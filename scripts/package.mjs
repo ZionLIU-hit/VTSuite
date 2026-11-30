@@ -40,7 +40,7 @@ const delivery = path.join(output, deliveryName); await mkdir(delivery, { recurs
 await copyFile(path.join(output, `vtsuite-all-${version}.tgz`), path.join(delivery, `vtsuite-all-${version}.tgz`));
 await cp('docs', path.join(delivery, 'docs'), { recursive: true });
 await copyFile('README.md', path.join(delivery, 'README.md'));
-for (const name of ['Install-VTSuite.cmd', 'Start-VTSuite.cmd', 'Find-VTSuiteDsh.ps1', 'Install-VTSuite.ps1', 'Start-VTSuite.ps1', 'Uninstall-VTSuite.ps1', 'Repair-DSHGitPicker.ps1']) await copyFile('scripts/' + name, path.join(delivery, name));
+for (const name of ['Install-VTSuite.cmd', 'Start-VTSuite.cmd', 'Share-VTSuiteCatalog.cmd', 'Find-VTSuiteDsh.ps1', 'Install-VTSuite.ps1', 'Start-VTSuite.ps1', 'Share-VTSuiteCatalog.ps1', 'VTSuiteCatalogPatch.ps1', 'Uninstall-VTSuite.ps1', 'Repair-DSHGitPicker.ps1']) await copyFile('scripts/' + name, path.join(delivery, name));
 await cp('patches', path.join(delivery, 'patches'), { recursive: true });
 const entries = {};
 async function collect(dir, relative) { for (const entry of await readdir(dir, { withFileTypes: true })) { const name = relative + '/' + entry.name; if (entry.isDirectory()) await collect(path.join(dir, entry.name), name); else entries[name] = new Uint8Array(await readFile(path.join(dir, entry.name))); } }

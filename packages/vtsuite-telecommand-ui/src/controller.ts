@@ -357,9 +357,9 @@ export class TelecommandController {
       this.patch({ commands: offset ? [...current.commands, ...result.commands] : result.commands, commandTotal: result.total, commandOffset: result.nextOffset ?? undefined }, id);
     } catch (error) { this.patch({ error: String(error) }, id); }
   }
-  async openProtocol(resourceId: string, discard = false, returnMode: 'protocol' | 'bin' = 'protocol', action: 'open' | 'import' = 'open') {
+  async openProtocol(resourceId: string, discard = false, returnMode: 'protocol' | 'bin' = 'protocol', action: 'open' | 'import' = 'open', pageOverride?: 'edit' | 'generate') {
     const beforeOpen = this.getSnapshot(), sameResource = beforeOpen.protocol?.resourceId === resourceId;
-    if (beforeOpen.dirty && !discard) return this.patch({ modal: { kind: 'unsaved', next: { type: 'open', resourceId, returnMode, action } } });
+    if (beforeOpen.dirty && !discard) return this.patch({ modal: { kind: 'unsaved', next: { type: 'open', resourceId, returnMode, action, page: pageOverride } } });
     if (sameResource) await this.flushValues(beforeOpen.modelId);
     await this.work(action === 'import' ? '导入遥控协议' : '打开协议库', async id => {
       const result = await this.api(action === 'import' ? 'tc.protocol.import' : 'tc.protocol.open', { protocolResourceId: resourceId }, id);
@@ -382,7 +382,8 @@ export class TelecommandController {
       const restoreCommand = sameResource && commandIds.has(beforeOpen.commandId) ? beforeOpen.commandId : '';
       const selectedCommandIds = sameResource ? beforeOpen.selectedCommandIds.filter(commandId => commandIds.has(commandId)) : [];
       const collapsedCategories = sameResource ? beforeOpen.collapsedCategories.filter(category => categoryNames.has(category)) : [];
-      this.patch({ externalChange: false, protocol, protocolDraft, fieldIdsByCommand: sameResource ? live.fieldIdsByCommand : {}, decoded: undefined, commandId: '', definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, values: {}, valuesByCommand: sameResource ? live.valuesByCommand : {}, valueBindingsByCommand: sameResource ? live.valueBindingsByCommand : {}, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, commandQuery: sameResource ? beforeOpen.commandQuery : '', collapsedCategories, selectedCommandIds, protocolScroll: sameResource ? beforeOpen.protocolScroll : 0, page: sameResource ? beforeOpen.page : 'generate', protocolTab: sameResource ? beforeOpen.protocolTab : 'generate', binTab: sameResource ? beforeOpen.binTab : 'info', modal: null, notice: result.warnings?.length ? `协议已打开，${result.warnings.length} 条导入警告可在协议信息中查看。` : `已打开协议库，包含 ${commands.length} 条指令。` }, id);
+      const selectedPage = pageOverride ?? (sameResource ? beforeOpen.page : 'generate');
+      this.patch({ externalChange: false, protocol, protocolDraft, fieldIdsByCommand: sameResource ? live.fieldIdsByCommand : {}, decoded: undefined, commandId: '', definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, values: {}, valuesByCommand: sameResource ? live.valuesByCommand : {}, valueBindingsByCommand: sameResource ? live.valueBindingsByCommand : {}, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, commandQuery: sameResource ? beforeOpen.commandQuery : '', collapsedCategories, selectedCommandIds, protocolScroll: sameResource ? beforeOpen.protocolScroll : 0, page: selectedPage, protocolTab: selectedPage === 'decode' ? 'generate' : selectedPage, binTab: sameResource ? beforeOpen.binTab : 'info', modal: null, notice: result.warnings?.length ? `协议已打开，${result.warnings.length} 条导入警告可在协议信息中查看。` : `已打开协议库，包含 ${commands.length} 条指令。` }, id);
       if (returnMode === 'protocol') this.patch({ mode: 'protocol' }, id);
       await this.refreshCommands();
       if (restoreCommand) {
@@ -797,7 +798,7 @@ export class TelecommandController {
     if (changesFile && state.protocolDraft) { await this.discardDefinitionChanges(true); state = this.getSnapshot(); }
     const protocolDraft = changesFile && state.protocolDraft ? discardProtocolDraft(state.protocolDraft) : state.protocolDraft;
     this.patch({ modal: null, ...(protocolDraft ? { protocolDraft, protocol: { ...state.protocol!, status: state.protocol?.status ?? 'OK', version: protocolDraft.baseVersion, categories: protocolDraft.categories, commandCount: protocolDraft.commands.length } } : {}), dirty: protocolDraft?.dirty ?? false, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {} });
-    if (next.type === 'open') await this.openProtocol(next.resourceId, true, next.returnMode, next.action);
+    if (next.type === 'open') await this.openProtocol(next.resourceId, true, next.returnMode, next.action, next.page);
     else if (next.type === 'command') await this.selectCommand(next.commandId, true, next.page);
     else if (next.type === 'remove-command') this.deleteCommand(next.commandId, true);
     else if (next.type === 'remove-commands') this.deleteCommands(next.commandIds, true);
@@ -812,6 +813,63 @@ export class TelecommandController {
     else if (next.type === 'close') await this.closeProtocol(true);
     else { await this.refreshCommands(); }
   }
+  async createProtocolLibrary(sourceId: string, relativePath: string) {
+    const state = this.getSnapshot(), modelId = state.modelId;
+    if (!modelId || !sourceId || !relativePath) { this.patch({ error: '请选择协议目录并填写 JSON 文件名。' }); return false; }
+    if (state.dirty || state.binSettingsDirty || this.hasEditorChanges(state) || state.protocolDraft?.dirty) {
+      this.patch({ error: '请先保存或放弃当前协议草稿和 BIN 设置，再新建协议库。' }); return false;
+    }
+    let resourceId = '';
+    await this.work('新建遥控协议库', async id => {
+      const created = await this.api('tc.protocol.create', {
+        sourceId, relativePath, commands: [], categories: [],
+      }, id);
+      resourceId = String(created.resourceId ?? '');
+      if (created.status !== 'OK' || !resourceId) throw new Error(created.message ?? '新建协议库失败。');
+    });
+    if (!resourceId) return false;
+    await this.library.refresh();
+    await this.openProtocol(resourceId, true, 'protocol');
+    this.patch({ mode: 'protocol', page: 'edit', protocolTab: 'edit', notice: '遥控协议库已创建并登记。' }, modelId);
+    return true;
+  }
+
+  async preparePickedProtocolImport(restoreResourceId = this.getSnapshot().protocol?.resourceId ?? '') {
+    const state = this.getSnapshot(); let preview: TcResult | undefined;
+    await this.work('解析遥控协议', async id => {
+      const result = await this.request('prepare_picked_protocol_import', { restoreProtocolResourceId: restoreResourceId }, id);
+      if (!result.cancelled) preview = result;
+    }, true, state.modelId);
+    return preview;
+  }
+  async cancelPickedProtocolImport(token: string, modelId = this.activeId) {
+    if (!token || !modelId) return;
+    try { await this.request('cancel_picked_protocol_import', { token }, modelId); }
+    catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId); }
+  }
+  async importUnregisteredProtocol(token: string, destinationId: string, relativePath: string) {
+    const state = this.getSnapshot(), modelId = state.modelId;
+    if (!modelId || !token || !destinationId || !relativePath) { this.patch({ error: '先选择并解析源协议，再选择协议目录并填写 JSON 文件名。' }); return false; }
+    if (state.dirty || state.binSettingsDirty || this.hasEditorChanges(state) || state.protocolDraft?.dirty) {
+      this.patch({ error: '请先保存或放弃当前协议草稿和 BIN 设置，再导入新协议库。' }); return false;
+    }
+    let resourceId = '';
+    await this.work('导入遥控协议库', async id => {
+      const imported = await this.request('commit_picked_protocol_import', {
+        token, destinationSourceId: destinationId, relativePath,
+      }, id);
+      if (imported.cancelled) return;
+      resourceId = String(imported.resourceId ?? '');
+      if (imported.status !== 'OK' || !resourceId) throw new Error(imported.message ?? '保存导入的遥控协议库失败。');
+    });
+    if (!resourceId) return false;
+    await this.library.refresh();
+    await this.openProtocol(resourceId, true, 'protocol');
+    this.patch({ mode: 'protocol', page: 'edit', protocolTab: 'edit',
+      notice: '遥控协议已转换为 JSON 协议库并登记。原始文件保持不变。' }, modelId);
+    return true;
+  }
+
   async saveAsProtocol(sourceId: string, relativePath: string, overwrite = false, expectedTargetVersion?: string) {
     const state = this.getSnapshot();
     if (!state.protocol || !state.protocolDraft) return;
@@ -827,6 +885,54 @@ export class TelecommandController {
     const copiedDraft = this.getSnapshot().protocolDraft;
     if (copiedDraft) { copiedDraft.lastImport = draft.lastImport; this.patch({ protocolDraft: copiedDraft }); }
     this.patch({ mode: 'protocol', notice: '协议库副本已创建，当前绑定已切换到新文件。' });
+  }
+  async copyProtocolLibrary(sourceResourceId: string, destinationSourceId: string, relativePath: string) {
+    const state = this.getSnapshot(), modelId = state.modelId;
+    if (!modelId || !sourceResourceId || !destinationSourceId || !relativePath) {
+      this.patch({ error: '请选择要复制的遥控协议、目标目录并填写 JSON 文件名。' }, modelId); return false;
+    }
+    if (!relativePath.toLowerCase().endsWith('.json') || /[\\/]/.test(relativePath) || relativePath.includes('..')) {
+      this.patch({ error: '遥控协议库副本必须使用当前目录中的单个 .json 文件名。' }, modelId); return false;
+    }
+    const sourceIsCurrent = state.protocol?.resourceId === sourceResourceId && !!state.protocolDraft;
+    const draft = sourceIsCurrent ? this.draftWithEditor(state) : undefined;
+    let copiedResourceId = '';
+    await this.work('复制遥控协议库', async id => {
+      let openedSource = false;
+      try {
+        let expectedVersion = draft?.baseVersion ?? '';
+        let categories = draft?.categories ?? [];
+        if (!draft) {
+          const opened = await this.api('tc.protocol.open', { protocolResourceId: sourceResourceId }, id);
+          openedSource = sourceResourceId !== state.protocol?.resourceId;
+          if (opened.status !== 'OK' || typeof opened.version !== 'string' || !opened.version) {
+            throw new Error(opened.message ?? '无法读取待复制的遥控协议库。');
+          }
+          expectedVersion = opened.version;
+          categories = Array.isArray(opened.categories) ? opened.categories.map(String) : [];
+        }
+        const args = { protocolResourceId: sourceResourceId, expectedVersion, sourceId: destinationSourceId,
+          relativePath, categories, overwrite: false };
+        const copied = draft
+          ? await this.apiWithCommandChanges('tc.protocol.saveAs', args, commandChanges(draft), id)
+          : await this.api('tc.protocol.saveAs', args, id);
+        const targetResourceId = String(copied.resourceId ?? '');
+        if (copied.status !== 'OK' || !targetResourceId) throw new Error(copied.message ?? '复制遥控协议库失败。');
+        copiedResourceId = targetResourceId;
+      } finally {
+        const restoreResourceId = state.protocol?.resourceId;
+        if (restoreResourceId && restoreResourceId !== sourceResourceId) {
+          await this.api('tc.protocol.open', { protocolResourceId: restoreResourceId }, id).catch(() => {});
+        }
+        if (openedSource && sourceResourceId !== restoreResourceId) {
+          await this.api('tc.protocol.close', { protocolResourceId: sourceResourceId }, id).catch(() => {});
+        }
+      }
+    }, true, modelId);
+    if (!copiedResourceId) return false;
+    await this.library.refresh();
+    this.patch({ modal: null, notice: '遥控协议库副本已创建。原文件和当前打开的协议库保持不变。' }, modelId);
+    return true;
   }
   async encode(byteOffset = 0) {
     const s = this.getSnapshot(); if (s.dirty) return this.patch({ error: '协议修改尚未保存，请先保存，再校验预览。' });

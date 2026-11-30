@@ -1,4 +1,5 @@
 #include "ProtocolJsonCodec.h"
+#include "Float32Padding.h"
 #include "TelemetryProtocolModel.h"
 #include "ProtocolDatagramFraming.h"
 #include "ProtocolCondition.h"
@@ -2236,12 +2237,14 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
         }
         normalizeLegacyDefinition(&definition);
         const QString normalizedType = dataTypeToString(definition.dataType);
-        if (!definition.rawFloatPaddingMode.isEmpty()
-            && (definition.rawFloatPaddingMode != QStringLiteral("zero_extend_high_16")
-                || normalizedType != QStringLiteral("Float32")
-                || definition.elementCount != 1 || definition.declaredLength != 2))
+        const bool paddedFloat32 = normalizedType == QStringLiteral("Float32")
+            && definition.elementCount == 1
+            && (definition.elementLength <= 0 || definition.elementLength == definition.declaredLength)
+            && Float32Padding::matches(definition.rawFloatPaddingMode,
+                definition.declaredLength, definition.bitWidth, definition.streamBit);
+        if (!definition.rawFloatPaddingMode.isEmpty() && !paddedFloat32)
             return fail(error, QStringLiteral(
-                "遥测 %1 的 rawFloatPaddingMode 只允许用于两字节标量 Float32 零扩展。")
+                "遥测 %1 的 Float32 零扩展模式与位宽或实际物理覆盖长度不匹配。")
                 .arg(definition.id));
         if (!normalizedType.endsWith(QStringLiteral("Array"))
             && (normalizedType == QStringLiteral("Float32")
@@ -2250,16 +2253,11 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
             const int expectedBits = normalizedType == QStringLiteral("Float32") ? 32 : 64;
             const int actualBits = definition.bitWidth > 0
                 ? definition.bitWidth : static_cast<int>(definition.declaredLength * 8);
-            const bool zeroExtended16 = normalizedType == QStringLiteral("Float32")
-                && definition.rawFloatPaddingMode == QStringLiteral("zero_extend_high_16")
-                && definition.declaredLength == 2
-                && (definition.bitWidth == 0 || definition.bitWidth == 16);
-            if ((!zeroExtended16 && actualBits != expectedBits)
-                || definition.streamBit != 7
-                || (!definition.rawFloatPaddingMode.isEmpty() && !zeroExtended16))
+            if ((!paddedFloat32 && actualBits != expectedBits)
+                || (!paddedFloat32 && definition.streamBit != 7))
                 return fail(error, QStringLiteral(
-                    "遥测 %1 的浮点原始物理长度必须为 %2 bit 且从 D7 对齐；仅允许显式的 16-bit Float32 零扩展模式，当前为 %3 bit、D%4。")
-                    .arg(definition.id).arg(expectedBits).arg(actualBits)
+                    "遥测 %1 的浮点原始位长为 %2 bit，需标准 %3 bit 或有效的 Float32 短位宽零扩展，起始位为 D%4。")
+                    .arg(definition.id).arg(actualBits).arg(expectedBits)
                     .arg(definition.streamBit));
         }
         ids.insert(definition.id);

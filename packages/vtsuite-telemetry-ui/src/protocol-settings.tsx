@@ -39,11 +39,42 @@ export function MappingEditor({ title, value, onChange }: { title: string; value
 }
 const rawTypes = ['UInt8', 'Int8', 'UInt16', 'Int16', 'UInt32', 'Int32', 'UInt64', 'Int64', 'Float32', 'Float64', 'Boolean', 'Enum', 'FixedPoint', 'BitField', 'UInt8Array', 'Int8Array', 'UInt16Array', 'Int16Array', 'UInt32Array', 'Int32Array', 'Float32Array', 'Float64Array'];
 
-export function FieldSettings({ value, onChange, definitions, packets }: { value: Definition; onChange(value: Definition): void; definitions: Definition[]; packets: Definition[] }) {
+function normalizeFloat32Padding(field: Definition): Definition {
+  const next = { ...field };
+  const declaredBytes = Number(next.declaredLength ?? 0);
+  const bitWidth = Number(next.bitWidth ?? 0);
+  const streamBit = Number(next.streamBit ?? 7);
+  const scalarFloat32 = next.dataType === 'Float32'
+    && Number(next.elementCount ?? 1) === 1
+    && !next.isDerived
+    && !next.isDerivedBitField
+    && !(Number(next.elementLength ?? 0) > 0 && Number(next.elementLength) !== declaredBytes);
+  if (!scalarFloat32) {
+    delete next.rawFloatPaddingMode;
+    return next;
+  }
+
+  const width = bitWidth > 0 ? bitWidth : declaredBytes * 8;
+  if (width === 32 || width < 1 || width > 32 || streamBit < 0 || streamBit > 7) {
+    delete next.rawFloatPaddingMode;
+    return next;
+  }
+  const requiredBytes = Math.max(1, Math.floor((width + 14 - streamBit) / 8));
+  if (streamBit === 7 && declaredBytes === 2 && (bitWidth === 0 || width === 16))
+    next.rawFloatPaddingMode = 'zero_extend_high_16';
+  else if (streamBit === 7 && declaredBytes === 3 && (bitWidth === 0 || width === 24))
+    next.rawFloatPaddingMode = 'zero_extend_high_8';
+  else if (width < 32 && declaredBytes >= requiredBytes)
+    next.rawFloatPaddingMode = 'zero_extend_high_bits';
+  else delete next.rawFloatPaddingMode;
+  return next;
+}
+
+export function FieldSettings({ value, onChange, definitions, packets, focusField }: { value: Definition; onChange(value: Definition): void; definitions: Definition[]; packets: Definition[]; focusField?: string }) {
   const [advanced, setAdvanced] = useState(false);
-  const update = (patch: Definition) => onChange({ ...value, ...patch });
-  const textField = (key: string, label: string) => <label>{label}<input value={value[key] ?? ''} onChange={event => update({ [key]: event.target.value })}/></label>;
-  const numberField = (key: string, label: string, min: number) => <label>{label}<input type="number" min={min} value={value[key] ?? ''} onChange={event => update({ [key]: event.target.value === '' ? undefined : Number(event.target.value) })}/></label>;
+  const update = (patch: Definition) => onChange(normalizeFloat32Padding({ ...value, ...patch }));
+  const textField = (key: string, label: string) => <label>{label}<input autoFocus={focusField === key} value={value[key] ?? ''} onChange={event => update({ [key]: event.target.value })}/></label>;
+  const numberField = (key: string, label: string, min: number) => <label>{label}<input autoFocus={focusField === key} type="number" min={min} value={value[key] ?? ''} onChange={event => update({ [key]: event.target.value === '' ? undefined : Number(event.target.value) })}/></label>;
   const startByte = Number(value.streamPosition ?? 0), startBit = Number(value.streamBit ?? 7);
   const wholeByte = !value.bitWidth && startBit === 7;
   const width = Number(value.bitWidth || Number(value.declaredLength ?? 1) * 8);

@@ -4,6 +4,7 @@
 #include "ProtocolImportDraft.h"
 #include "ProtocolJsonCodec.h"
 #include "TelemetryProtocolModel.h"
+#include "Float32Padding.h"
 #include "formula/FormulaEngine.h"
 
 #include <QCryptographicHash>
@@ -62,6 +63,7 @@ QJsonObject baseDefinition(const QXmlStreamAttributes& attributes)
         {QStringLiteral("name"), attribute(attributes, "name")},
         {QStringLiteral("subsystem"), attribute(attributes, "subsystem")},
         {QStringLiteral("dataType"), type},
+        {QStringLiteral("rawFloatPaddingMode"), attribute(attributes, "rawFloatPaddingMode")},
         {QStringLiteral("semanticType"), semanticType},
         {QStringLiteral("engineeringType"), attribute(attributes, "engineeringType")},
         {QStringLiteral("unit"), attribute(attributes, "unit")},
@@ -290,21 +292,28 @@ static bool importDraftImpl(const QString& filePath, QJsonObject* draft, QString
         const int fixed = fixedScalarByteLength(type);
         const int bitWidth = definition.value(QStringLiteral("bitWidth")).toInt(0);
         const int actualBits = bitWidth > 0 ? bitWidth : static_cast<int>(declared * 8);
+        const int streamBit = definition.value(QStringLiteral("streamBit")).toInt(7);
         const bool array = definition.value(QStringLiteral("dataType")).toString()
                                .endsWith(QStringLiteral("Array"));
-        if (!array && fixed > 0 && declared > 0 && declared != fixed)
+        const QString paddingMode = definition.value(
+            QStringLiteral("rawFloatPaddingMode")).toString();
+        const bool paddedFloat32 = !array && type == TelemetryDataType::Float32
+            && definition.value(QStringLiteral("elementCount")).toInt(1) == 1
+            && Float32Padding::matches(paddingMode, declared, bitWidth, streamBit);
+        if (!array && fixed > 0 && declared > 0 && declared != fixed && !paddedFloat32)
             addIssue(&issues, QStringLiteral("error"), QStringLiteral("DATA_TYPE_LENGTH_MISMATCH"),
                 QStringLiteral("遥测 %1 的 dataType 与 declaredLength 不匹配。").arg(id), id,
                 node, QStringLiteral("declaredLength"), line, column);
         const QString typeName = definition.value(QStringLiteral("dataType")).toString();
         const bool floatingPoint = typeName == QStringLiteral("Float32")
             || typeName == QStringLiteral("Float64");
+        const bool invalidPaddingMode = !paddingMode.isEmpty() && !paddedFloat32;
         if (!array && floatingPoint && fixed > 0
-            && (actualBits != fixed * 8
-                || definition.value(QStringLiteral("streamBit")).toInt(7) != 7))
+            && !paddedFloat32
+            && (actualBits != fixed * 8 || streamBit != 7 || invalidPaddingMode))
             addIssue(&issues, QStringLiteral("error"), QStringLiteral("DATA_TYPE_BIT_WIDTH_MISMATCH"),
-                QStringLiteral("遥测 %1 的浮点原始物理长度必须为 %2 bit 且从 D7 对齐，当前为 %3 bit。")
-                    .arg(id).arg(fixed * 8).arg(bitWidth), id,
+                QStringLiteral("遥测 %1 的浮点原始位宽必须为 %2 bit 并从 D7 对齐，或配置有效的短 Float32；当前为 %3 bit。")
+                    .arg(id).arg(fixed * 8).arg(actualBits), id,
                 node, QStringLiteral("bitWidth"), line, column);
         if (array) {
             const qint64 elementLength = definition.value(QStringLiteral("elementLength")).toInteger(-1);
@@ -748,8 +757,20 @@ static bool importDraftImpl(const QString& filePath, QJsonObject* draft, QString
                             sourceLine, sourceColumn,
                             definition.value(QStringLiteral("streamBit")).toInt(7),
                             definition.value(QStringLiteral("bitWidth")).toInt(0));
-                    if (!derived) validateDataLength(definition, telemetryNode,
-                                                     telemetryLine, telemetryColumn);
+                    if (!derived) {
+                        if (definition.value(QStringLiteral("dataType")).toString()
+                                == QStringLiteral("Float32")
+                            && definition.value(QStringLiteral("rawFloatPaddingMode")).toString().isEmpty()) {
+                            const QString inferredMode = Float32Padding::modeForLayout(
+                                definition.value(QStringLiteral("declaredLength")).toInteger(-1),
+                                definition.value(QStringLiteral("bitWidth")).toInt(0),
+                                definition.value(QStringLiteral("streamBit")).toInt(7));
+                            if (!inferredMode.isEmpty())
+                                definition.insert(QStringLiteral("rawFloatPaddingMode"), inferredMode);
+                        }
+                        validateDataLength(definition, telemetryNode,
+                                           telemetryLine, telemetryColumn);
+                    }
                     acceptDefinition(definition, telemetryNode, telemetryLine, telemetryColumn);
                 } else if (xml.name() == QLatin1String("PhysicalField")) {
                     const qint64 physicalLine = xml.lineNumber();
@@ -1391,6 +1412,9 @@ bool XmlProtocolCodec::saveToFile(
         xml.writeAttribute(QStringLiteral("sourceSymbol"), definition.sourceSymbol);
         xml.writeAttribute(QStringLiteral("subsystem"), definition.subsystem);
         xml.writeAttribute(QStringLiteral("dataType"), ProtocolJsonCodec::dataTypeToString(definition.dataType));
+        if (!definition.rawFloatPaddingMode.isEmpty())
+            xml.writeAttribute(QStringLiteral("rawFloatPaddingMode"),
+                               definition.rawFloatPaddingMode);
         xml.writeAttribute(QStringLiteral("semanticType"),
             definition.semanticType == TelemetrySemanticType::Enum ? QStringLiteral("Enum")
                 : definition.semanticType == TelemetrySemanticType::BitField

@@ -21,7 +21,7 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
   const runtime = new RuntimeManager({ executable: path.resolve(process.env.VTSUITE_TEST_RUNTIME ?? 'packages/vtsuite-all/runtime/vtsuite-runtime.exe'), stateDirectory: path.join(root, 'runtime') }), service = new TelemetryService(runtime, library);
   await service.initialize();
   const call = (method: string, args: Record<string, unknown> = {}) => service.forModel(method, { ...args, modelId: model.id }, signal);
-  const uiLibrary = { getSnapshot: () => ({ selectedId: model.id, sources: [], models: [model] }), subscribe: () => () => {} } as unknown as LibraryController;
+  const uiLibrary = { getSnapshot: () => ({ selectedId: model.id, sources: [], models: [model] }), subscribe: () => () => {}, refresh: async () => {} } as unknown as LibraryController;
   const controller = new TelemetryController(uiLibrary, async (operation, args): Promise<any> => {
     if (operation === 'api') return call(String(args.method), args);
     if (operation === 'synchronize') return service.synchronize(args, signal);
@@ -60,6 +60,12 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     assert.ok(controller.getSnapshot().editor?.importDraft?.errorTotal > 0);
     controller.operate({ kind: 'replace', index: 0, definition: { ...validDraft, name: '导入后编辑' } });
     assert.equal(controller.getSnapshot().definitions[0].name, '电压');
+    await controller.confirmImport();
+    const warningDraft = controller.getSnapshot().editor?.importDraft;
+    assert.equal(warningDraft?.valid, true);
+    assert.ok(warningDraft?.warningTotal > 0);
+    assert.equal(controller.getSnapshot().modal, null, '导入警告需要用户查看并确认');
+    controller.patchEditor({ importDraft: { ...warningDraft, warningReviewAccepted: true } });
     await controller.confirmImport();
     assert.equal(controller.getSnapshot().modal?.kind, 'save-as');
     await controller.save({ sourceId: source.id, relativePath: 'ui-imported.json' });

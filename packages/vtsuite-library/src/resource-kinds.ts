@@ -18,6 +18,11 @@ export function sourceResourceKind(source: { resourceKind?: ResourceKind; tags?:
   return source.tags?.includes('Runtime 产物') && source.tags.includes('BIN') ? 'command_library' : 'unspecified';
 }
 
+export function isProtocolDirectory(source: { type: string; category?: string; resourceKind?: ResourceKind }, kind: 'tc_protocol' | 'tm_protocol') {
+  return source.type === 'directory' && (source.resourceKind === kind
+    || (sourceResourceKind(source) === 'unspecified' && source.category === '协议与配置'));
+}
+
 export function isGeneratedBin(source: { type?: string; resourceKind?: ResourceKind; tags?: string[] }) {
   return source.type === 'file' && sourceResourceKind(source) === 'command_library'
     && !!source.tags?.includes('Runtime 产物') && source.tags.includes('BIN');

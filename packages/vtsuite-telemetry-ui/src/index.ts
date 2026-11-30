@@ -6,6 +6,7 @@ import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import type { TelemetryService } from '../../vtsuite-telemetry/src/service.js';
 import { inspectSourcePath } from '../../vtsuite-library/src/catalog/catalog.js';
+import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 import { LibraryScopeResolver, runtimeErrorResult } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
@@ -39,7 +40,7 @@ export class TelemetryGateway extends TypertRemoteService {
       }
       if (operation === 'pick_save_protocol') {
         if (process.platform !== 'win32') throw new RuntimeFailure('UNSUPPORTED_PLATFORM', '此平台无法打开 Windows 保存对话框。');
-        const directories = scope.sources.filter(source => source.type === 'directory' && source.resourceKind === 'tm_protocol');
+        const directories = scope.sources.filter(source => isProtocolDirectory(source, 'tm_protocol'));
         const preferred = directories.find(source => source.id === args.sourceId) ?? directories[0];
         if (!preferred) throw new RuntimeFailure('MODEL_LIBRARY_REQUIRED', '请先在型号库登记遥测协议目录。');
         const directory = await sourceRoot(preferred, signal);

@@ -8,7 +8,7 @@
 
 安装使用本地 TGZ、`--offline --ignore-scripts`，所有正式子插件嵌入同一 TGZ。DSH SDK 从 DSH 安装包解析；目标机不需要开发依赖。没有运行时 EXE 或其版本不匹配时打包失败，不用 Mock 替代。源码重建需要 Qt/CMake/Ninja/MinGW，但安装构建好的包无需这些工具。
 
-只初始化尚不存在的 Profile；已有 patch 不覆盖。若已有 catalogPath 则沿用；否则为新 Profile 创建独立路径。更新同版本本地包时只移除再添加 `@vtsuite/all`，不删除资料或会话。操作前关闭对应 Profile，不能同时有两个 Host 写同一 catalog。
+只初始化尚不存在的 Profile，已有补丁中的 `catalogPath` 继续有效，未设置的 Profile 使用本机默认型号库。更新同版本本地包时只移除再添加 `@vtsuite/all`。操作前关闭对应 Profile。关联旧 Web/Desktop 的型号库见 [安装说明](installation.md#共用网页端和桌面端的型号库)。
 
 ## 组件与生命周期
 

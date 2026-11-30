@@ -59,6 +59,71 @@ test('Agent-created telemetry protocols and sets record their file identities in
   } finally { await f.dispose(); }
 });
 
+test('telemetry Save As uses the standard protocol folder and registers a full set without switching reception', async () => {
+  const f = await fixture();
+  try {
+    const directoryPath = path.join(f.root, '协议 另存验收');
+    await mkdir(directoryPath);
+    const directory = await f.library.catalog.register({ modelId: f.model.id, path: directoryPath, category: '协议与配置' }, f.signal);
+    const saveTo = (relativePath: string) => ({ sourceId: directory.id, relativePath });
+    const single = await f.call('protocol.create', { protocol, saveTo: saveTo('单份协议.json'), activate: true, limit: 1 });
+    const original = await readFile(path.join(directoryPath, '单份协议.json'));
+    const field = { ...protocol.telemetry[0], name: '只修改另存副本' };
+    const saved = await f.call('protocol.patch', {
+      resourceId: single.catalogResourceId, version: single.version, changes: [{ index: 0, definition: field }],
+      saveTo: saveTo('单份协议 副本.json'), limit: 1,
+    });
+    assert.equal(saved.definitions[0].name, field.name);
+    assert.deepEqual(await readFile(path.join(directoryPath, '单份协议.json')), original);
+    assert.equal((await f.call('runtime.status')).activeVersion, single.version);
+    const target = await f.library.resolver.resolve(saved.catalogResourceId, f.signal);
+    assert.equal(target.filename, '单份协议 副本.json');
+    await assert.rejects(f.call('protocol.patch', {
+      resourceId: single.catalogResourceId, version: single.version,
+      saveTo: saveTo('单份协议.json'), overwrite: true,
+    }), { code: 'SAME_PROTOCOL_DESTINATION' });
+
+    const set = await f.call('protocolSet.create', {
+      protocol: { documentType: 'vtm.protocol-set', schemaVersion: '1.0', protocolSetId: 'set-a', protocolSetName: '组合协议',
+        sources: ['a', 'b'].map(sourceId => ({ sourceId, groupName: sourceId, originalFilename: sourceId + '.json',
+          protocol: { ...protocol, protocolId: sourceId, telemetry: [{ ...protocol.telemetry[0], id: 'TM-' + sourceId }] } })) },
+      saveTo: saveTo('组合协议.protocol-set.json'), limit: 1,
+    });
+    const savedSet = await f.call('protocol.patch', {
+      resourceId: set.catalogResourceId, version: set.version, saveTo: saveTo('组合协议 副本.protocol-set.json'), limit: 1,
+    });
+    await f.manager.restart();
+    const reopened = await f.call('protocol.snapshot', { resourceId: savedSet.catalogResourceId, saved: true, limit: 1 });
+    assert.equal(reopened.total, 2);
+    assert.deepEqual(reopened.protocol.sources.map((source: { sourceId: string }) => source.sourceId), ['a', 'b']);
+  } finally { await f.dispose(); }
+});
+
+test('a short Float32 preserves the following byte, Float64, formula and Float32 array on the Runtime API', async () => {
+  const f = await fixture();
+  try {
+    const created = await f.call('protocol.create', {
+      protocol: { ...protocol, telemetry: [
+        { id: 'F3', name: '短浮点', dataType: 'Float32', streamPosition: 0, streamBit: 7, declaredLength: 1,
+          bitWidth: 3, rawFloatPaddingMode: 'zero_extend_high_bits' },
+        { id: 'NEXT', name: '紧邻字节', dataType: 'UInt8', streamPosition: 1, declaredLength: 1 },
+        { id: 'F64', name: '双精度', dataType: 'Float64', streamPosition: 2, declaredLength: 8,
+          conversion: { formula: { type: 'ArithmeticExpression', expression: 'raw * 2', dependencies: ['raw'] } } },
+        { id: 'ARR', name: '浮点数组', dataType: 'Float32Array', streamPosition: 10, declaredLength: 8,
+          bitWidth: 32, elementCount: 2, elementLength: 4 },
+      ] },
+      saveTo: { sourceId: f.source.id, relativePath: 'short-float-array.json' }, limit: 1,
+    });
+    const decoded = await f.call('decode', { resourceId: created.catalogResourceId, hex: 'A0073FF80000000000003F80000040000000' });
+    assert.equal(decoded.status, 'OK', JSON.stringify(decoded));
+    assert.equal(Number(decoded.items[0].rawValue), Math.fround(5 * 2 ** -149));
+    assert.equal(decoded.items[1].rawValue, '7');
+    assert.equal(decoded.items[2].rawValue, 1.5);
+    assert.equal(Number(decoded.items[2].engineeringValue), 3);
+    assert.deepEqual(decoded.items[3].rawValue, [1, 2]);
+  } finally { await f.dispose(); }
+});
+
 test('Protocol Set Tool results are lossless JSON with omitted options and generated source identity stays fixed through apply', async () => {
   const f = await fixture();
   const lossless = (value: Record<string, any>) => assert.deepEqual(JSON.parse(JSON.stringify(value)), value, 'Tool返回值必须已是无损JSON，不能依赖出口stringify删除undefined');

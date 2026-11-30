@@ -39,6 +39,23 @@ test('catalog survives reload; model IDs stable; source update/unregister preser
   assert.deepEqual(await readFile(path.join(docs, '姿态控制 技术说明.docx')), before);
   assert.equal(await readFile(replacement, 'utf8'), '新路径');
 });
+test('independent catalog services serialize concurrent changes to one file', async t => {
+  const { services, model } = await setup(t);
+  const desktop = services.catalog, web = new plugin.CatalogService(desktop.filename);
+  const before = await web.revision(signal());
+  const [first, second] = await Promise.all([
+    desktop.change(signal(), async data => {
+      await new Promise(resolve => setTimeout(resolve, 150));
+      data.models[0].description = 'Desktop edit';
+      return data.models[0].id;
+    }),
+    web.create({ name: 'Created in Web' }, signal()),
+  ]);
+  assert.equal(first, model.id);
+  assert.notEqual(await desktop.revision(signal()), before);
+  assert.deepEqual((await desktop.load(signal())).models.map(item => item.id), [model.id, second.id]);
+  assert.deepEqual((await web.load(signal())).models.map(item => item.description), ['Desktop edit', '']);
+});
 test('on-demand Chinese, English, spaces, metadata, model isolation, new files and renames', async t => {
   const { docs, services, model, source } = await setup(t);
   assert.equal((await services.search.search({ query: '姿态控制', modelId: model.id }, signal())).results.length, 1);

@@ -114,6 +114,10 @@ add_executable(test_tm_identity_formula tests/test_tm_identity_formula.cpp)
 target_link_libraries(test_tm_identity_formula PRIVATE vtsuite_tm_core Qt6::Test)
 add_test(NAME tm_identity_formula COMMAND test_tm_identity_formula)
 
+add_executable(test_tm_protocol_issue_query tests/test_tm_protocol_issue_query.cpp)
+target_link_libraries(test_tm_protocol_issue_query PRIVATE vtsuite_runtime_core Qt6::Test)
+add_test(NAME tm_protocol_issue_query COMMAND test_tm_protocol_issue_query)
+
 add_executable(test_tm_rpc_scheduler tests/test_tm_rpc_scheduler.cpp)
 target_link_libraries(test_tm_rpc_scheduler PRIVATE vtsuite_runtime_core Qt6::Test)
 add_test(NAME tm_rpc_scheduler COMMAND test_tm_rpc_scheduler)
@@ -140,3 +144,7 @@ endforeach()
 if(WIN32)
   target_link_libraries(test_monitoring_event_archive PRIVATE psapi)
 endif()
+
+add_executable(test_tm_float32_padding tests/test_tm_float32_padding.cpp)
+target_link_libraries(test_tm_float32_padding PRIVATE vtsuite_runtime_core Qt6::Test)
+add_test(NAME tm_float32_padding COMMAND test_tm_float32_padding)

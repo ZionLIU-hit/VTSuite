@@ -1,5 +1,6 @@
 #include "core/TelemetryProtocolAccess.h"
 #include "LegacyFrameDecoder.h"
+#include "Float32Padding.h"
 #include "PacketIdentifierValue.h"
 #include "BitFieldCodec.h"
 #include "TelemetryProtocolModel.h"
@@ -833,20 +834,20 @@ bool LegacyFrameDecoder::configure(const QVector<TelemetryDefinition>& definitio
             ? definition.elementLength : definition.elementCount > 1
                 ? definition.declaredLength / definition.elementCount
                 : definition.declaredLength;
-        const bool zeroExtendedFloat32 = definition.dataType == TelemetryDataType::Float32
-            && definition.elementCount == 1 && floatElementLength == 2
-            && definition.streamBit == 7
-            && (definition.bitWidth == 0 || definition.bitWidth == 16)
-            && !definition.isDerivedBitField
-            && definition.rawFloatPaddingMode == QStringLiteral("zero_extend_high_16");
-        if (hasFloatPaddingMode && !zeroExtendedFloat32)
-            return fail(error, QStringLiteral("遥测 %1 的 rawFloatPaddingMode 与 Float32 两字节布局不匹配。")
+        const bool paddedFloat32 = definition.dataType == TelemetryDataType::Float32
+            && definition.elementCount == 1 && floatElementLength == definition.declaredLength
+            && !definition.isDerived && !definition.isDerivedBitField
+            && Float32Padding::matches(definition.rawFloatPaddingMode,
+                                       floatElementLength, definition.bitWidth,
+                                       definition.streamBit);
+        if (hasFloatPaddingMode && !paddedFloat32)
+            return fail(error, QStringLiteral("遥测 %1 的 rawFloatPaddingMode 与 Float32 短字段位宽或物理覆盖长度不匹配。")
                 .arg(definition.id));
         const bool scalarFloat = definition.dataType == TelemetryDataType::Float32
             && definition.elementCount == 1 && !definition.isDerivedBitField
             && definition.semanticType != TelemetrySemanticType::BitField;
-        if (scalarFloat && floatElementLength != 4 && !zeroExtendedFloat32)
-            return fail(error, QStringLiteral("遥测 %1 的 Float32 必须占用 4 字节；两字节仅支持显式零扩展模式。")
+        if (scalarFloat && floatElementLength != 4 && !paddedFloat32)
+            return fail(error, QStringLiteral("遥测 %1 的 Float32 必须占用 4 字节，或使用有效的短字段零扩展模式。")
                 .arg(definition.id));
         QJsonObject normalized;
         QString conditionError;
@@ -903,10 +904,20 @@ bool LegacyFrameDecoder::configure(const QVector<TelemetryDefinition>& definitio
     // canonical field layout and never consult raw XML attributes.
     const auto makeRecord = [&](int index, const TelemetryPacketRoute* packet) {
         const auto& definition = definitions.at(index);
-        const bool zeroExtendedFloat32 = definition.rawFloatPaddingMode
-            == QStringLiteral("zero_extend_high_16");
+        const bool scalarRawFloat32 = definition.dataType == TelemetryDataType::Float32
+            && definition.elementCount == 1 && !definition.isDerived
+            && !definition.isDerivedBitField;
+        const bool paddedFloat32 = definition.dataType == TelemetryDataType::Float32
+            && scalarRawFloat32
+            && definition.rawFloatPaddingMode == QStringLiteral("zero_extend_high_bits");
+        const bool paddedShortFloat32 = definition.dataType == TelemetryDataType::Float32
+            && Float32Padding::isShortMode(definition.rawFloatPaddingMode);
+        const int logicalFloat32Width = paddedFloat32
+            ? Float32Padding::effectiveBitWidth(definition.rawFloatPaddingMode,
+                definition.declaredLength, definition.bitWidth)
+            : definition.bitWidth;
         const bool standaloneBitField = hasExplicitBitRange(definition)
-            && !definition.isDerivedBitField && !zeroExtendedFloat32;
+            && !definition.isDerivedBitField && !paddedShortFloat32;
         InputKind kind = InputKind::UnsignedInteger;
         switch (definition.dataType) {
         case TelemetryDataType::Int8: case TelemetryDataType::Int16:
@@ -921,14 +932,17 @@ bool LegacyFrameDecoder::configure(const QVector<TelemetryDefinition>& definitio
         }
         const bool fullFloat = (definition.dataType == TelemetryDataType::Float32
             && ((definition.bitWidth == 32 && definition.streamBit == 7)
-                || zeroExtendedFloat32))
+                || paddedShortFloat32))
             || (definition.dataType == TelemetryDataType::Float64
                 && definition.bitWidth == 64 && definition.streamBit == 7);
         if ((standaloneBitField || definition.isDerivedBitField) && !fullFloat)
             kind = isSignedIntegerType(definition.dataType)
                 ? InputKind::SignedInteger : InputKind::UnsignedInteger;
-        const qint64 standaloneLength = standaloneBitField && definition.bitWidth > 0
-            ? qMax<qint64>(1, (definition.bitWidth + 14 - definition.streamBit) / 8)
+        const qint64 standaloneLength = (standaloneBitField || paddedFloat32)
+                && definition.bitWidth > 0
+            ? (paddedFloat32
+                ? Float32Padding::physicalBytesForRange(definition.bitWidth, definition.streamBit)
+                : qMax(1, (definition.bitWidth + 14 - definition.streamBit) / 8))
             : definition.declaredLength;
         const qint64 sourceLength = definition.isDerivedBitField
             ? qMax(definition.declaredLength, qint64((definition.bitLsb + definition.bitWidth + 7) / 8))
@@ -956,15 +970,19 @@ bool LegacyFrameDecoder::configure(const QVector<TelemetryDefinition>& definitio
             bits = static_cast<int>(qMin<qint64>(sourceLength * 8, 64));
         }
         Record record{telemetryIndices.at(index), std::move(positions), bits, kind};
-        record.logicalBitField = definition.isDerivedBitField || standaloneBitField;
+        record.logicalBitField = definition.isDerivedBitField || standaloneBitField
+            || paddedFloat32;
         record.positionsSelectLogicalBits = record.logicalBitField && !definition.positions.isEmpty()
-            && (standaloneBitField || bits == definition.bitWidth);
-        record.signedBitField = definition.bitFieldSigned
-            || (record.logicalBitField && isSignedIntegerType(definition.dataType));
-        record.bitOffset = standaloneBitField
-            ? static_cast<int>(sourceLength * 8 - 7 + definition.streamBit - definition.bitWidth)
+            && (standaloneBitField || bits == logicalFloat32Width);
+        // A short Float32 is a raw IEEE-754 bit pattern. A legacy signed-bit
+        // marker must not turn its selected bits into a signed integer first.
+        record.signedBitField = !scalarRawFloat32 && (definition.bitFieldSigned
+            || (record.logicalBitField && isSignedIntegerType(definition.dataType)));
+        record.bitOffset = (standaloneBitField || paddedFloat32)
+            ? static_cast<int>(sourceLength * 8 - 7 + definition.streamBit
+                - (paddedFloat32 ? logicalFloat32Width : definition.bitWidth))
             : definition.bitLsb;
-        record.bitWidth = record.positionsSelectLogicalBits ? bits : definition.bitWidth;
+        record.bitWidth = record.positionsSelectLogicalBits ? bits : logicalFloat32Width;
         record.endianness = valueEndianness;
         record.bitNumbering = definition.bitNumbering;
         record.telemetryId = definition.id;

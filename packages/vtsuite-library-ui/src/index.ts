@@ -1,4 +1,4 @@
-import { categoryPaths, RESOURCE_CATEGORIES, resourceCategory, sourceResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
+import { categoryPaths, isProtocolDirectory, RESOURCE_CATEGORIES, resourceCategory, sourceResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import type { Context } from '@deepseek-ai/cordis';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
@@ -62,17 +62,20 @@ export class LibraryUiHost extends TypertRemoteService {
     const requireTelecommand = () => { if (!tc) throw Object.assign(new Error('遥控服务未启用，已登记资料仍可保留；请启用遥控能力后继续。'), { status: 'TC_UNAVAILABLE' }); return tc; };
     if (operation === 'telemetry_resource_copy') {
       const data = await catalog.load(signal);
-      const source = data.sources.find(item=>item.id===args.sourceId && item.modelId===args.modelId);
-      if (!source || source.type !== 'file' || sourceResourceKind(source) !== 'tm_protocol') return {status:'MODEL_SCOPE_DENIED',message:'请选择当前型号已登记的遥测协议文件。'};
-      const file = await sourceRoot(source,signal);
-      const folder = data.sources.find(item=>item.id===args.destinationId && item.modelId===source.modelId && item.type==='directory' && sourceResourceKind(item)==='tm_protocol');
+      const [id, relative] = typeof args.resourceId === 'string' ? decodeResourceId(args.resourceId) : [args.sourceId, ''];
+      const source = data.sources.find(item=>item.id===id && item.modelId===args.modelId);
+      if (!source || sourceResourceKind(source) !== 'tm_protocol' || (source.type === 'file' ? !!relative : !relative)) {
+        return {status:'MODEL_SCOPE_DENIED',message:'请选择当前型号已登记的遥测协议文件。'};
+      }
+      const file = (await resolver.resolve(resourceId(source.id, relative), signal)).absolutePath;
+      const folder = data.sources.find(item=>item.id===args.destinationId && item.modelId===source.modelId && isProtocolDirectory(item, 'tm_protocol'));
       const filename = String(args.filename??'').trim();
       if (!folder || !filename || /[<>:"/\\|?*]/.test(filename) || path.extname(filename).toLowerCase()!==path.extname(file).toLowerCase()) return {status:'INVALID_ARGUMENT',message:'请选择已登记的遥测目录，并保留源文件扩展名。'};
       const target = path.join(await sourceRoot(folder,signal),filename);
       await copyFile(file,target,constants.COPYFILE_EXCL);
       try {
         const registered = await catalog.register({modelId:source.modelId,path:target,displayName:filename,category:folder.category,resourceKind:'tm_protocol'},signal);
-        return {status:'OK',sourceId:registered.id,resourceId:resourceId(registered.id, '')};
+        return {status:'OK',sourceId:registered.id,resourceId:resourceId(registered.id, ''),path:target};
       } catch {
         return {status:'CATALOG_REGISTRATION_PENDING',message:`副本已保存到 ${target}，请在型号库重新登记该文件。`};
       }
@@ -149,7 +152,9 @@ export class LibraryUiHost extends TypertRemoteService {
     };
     if (!args || typeof args !== 'object' || Array.isArray(args)) return { status: 'INVALID_ARGUMENT', message: '需要参数对象。' };
     try {
+      if (operation === 'catalog_status') return { status: 'OK', catalogRevision: await catalog.revision(signal) };
       if (operation === 'snapshot') {
+        const catalogRevision = await catalog.revision(signal);
         const models = await call('model_list', {}), sources = await call('source_list', {});
         if (models.status !== 'OK') return models;
         if (sources.status !== 'OK') return sources;
@@ -164,7 +169,7 @@ export class LibraryUiHost extends TypertRemoteService {
           const telemetryKind = await this.telemetryKinds.read(file);
           return telemetryKind ? { ...source, telemetryKind } : source;
         }));
-        return { status: 'OK', models: enhanced, sources: identified };
+        return { status: 'OK', models: enhanced, sources: identified, catalogPath: catalog.filename, catalogRevision };
       }
       if (operation === 'project_initialize') return await project.initialize(args, signal);
       if (operation === 'project_git_diagnose') {
@@ -273,6 +278,9 @@ export class LibraryUiHost extends TypertRemoteService {
         }
         if (sessionId && !ids.includes(sessionId as never)) return { status: 'MODEL_SCOPE_DENIED', message: '会话不属于当前型号。' };
         if (!sessionId) {
+          if (!workspace && model.rootPath && model.workspaceId) return {
+            status: 'WORKSPACE_REFRESH_REQUIRED', message: '此型号已有 DSH 工作区。请重启当前 DSH 窗口，重新载入工作区后再打开会话。',
+          };
           if (!workspace) return { status: 'ROOT_REQUIRED', message: '请先在型号库设置主文件夹并绑定 DSH 工作区。' };
           sessionId = (await this.ctx.sessionController.create({ workspaceId: workspace.id })).sessionId;
         }

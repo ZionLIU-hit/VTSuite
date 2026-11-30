@@ -26,7 +26,7 @@ UI 通过 DSH 正式 Typert Remote 调用 Host，不直接访问 JSON。Host 将
 
 UI 增加、修改或取消登记后立即刷新。型号模式每 3 秒刷新登记和可访问状态，也有手动刷新按钮，因此 Agent 新登记的资料会出现在工作台。刷新会按已有扫描上限探测是否存在实际文件，不监听文件、不读取全文或建立正文索引。
 
-默认 JSON 仍是 `%LOCALAPPDATA%\VTSuite\library\catalog.json`；安装脚本为专用 Profile 配置 `%LOCALAPPDATA%\VTSuite\profiles\<profile>\catalog.json`。升级已有 Profile 时保留其 catalogPath。不同运行中的 Profile 不应同时写同一个文件。
+默认 JSON 是 `%LOCALAPPDATA%\VTSuite\library\catalog.json`。更新后的 Profile 可以共用登记文件，打开的界面会检测文件变化并刷新。升级已有 Profile 时保留原 `catalogPath`，旧库可按[安装说明](installation.md#共用网页端和桌面端的型号库)手动关联。
 
 型号名称和编码修改时内部 ID 保持不变。取消来源只删除登记；取消型号同时删除该型号和来源登记，原文件、目录及 DSH 会话均保留。
 

@@ -127,9 +127,8 @@ struct TelemetryDefinition
     QString unit;
     TelemetryDataType dataType = TelemetryDataType::Float64;
     std::optional<TelemetryDataType> engineeringType;
-    // Explicit XML compatibility for a Float32 bit pattern stored in a
-    // physically 16-bit field. The high 16 bits are zero-extended before
-    // IEEE-754 reinterpretation; this never changes the field's wire width.
+    // Explicit scalar Float32 raw-bit compatibility for short fields.
+    // High missing bits are zero-extended before IEEE-754 reinterpretation.
     QString rawFloatPaddingMode;
     std::optional<double> scale = 1.0;
     double bias = 0.0;

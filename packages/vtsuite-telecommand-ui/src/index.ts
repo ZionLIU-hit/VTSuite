@@ -44,6 +44,30 @@ export class TelecommandGateway extends TypertRemoteService {
         if (!picker) throw new RuntimeFailure('PICKER_UNAVAILABLE', '请手动填写路径，或启用型号工作台的原生路径选择能力。');
         return await picker.request('pick_file', {}, signal);
       }
+      if (operation === 'prepare_picked_protocol_import') {
+        if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
+        const picker = this.ctx.get('vtsuiteLibraryUi') as { request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> } | undefined;
+        if (!picker) throw new RuntimeFailure('PICKER_UNAVAILABLE', '原生文件选择器不可用。');
+        const picked = await picker.request('pick_file', {}, signal) as { status?: string; path?: string | null; message?: string };
+        if (picked.status !== 'OK') throw new RuntimeFailure('FILE_PICK_FAILED', picked.message ?? '无法读取选择的协议文件。');
+        if (!picked.path) return { status: 'OK', cancelled: true };
+        const selected = await inspectSourcePath(picked.path, signal);
+        if (selected.type !== 'file' || !/\.(json|xml)$/i.test(selected.absolutePath)) {
+          throw new RuntimeFailure('FORMAT_UNSUPPORTED', '请选择 JSON 或 XML 遥控协议文件。');
+        }
+        return JSON.parse(JSON.stringify(await service.preparePickedProtocolImport(
+          selected.absolutePath, String(args.restoreProtocolResourceId ?? ''), scope, signal,
+        )));
+      }
+      if (operation === 'commit_picked_protocol_import') {
+        if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
+        return JSON.parse(JSON.stringify(await service.commitPickedProtocolImport(String(args.token ?? ''),
+          String(args.destinationSourceId ?? ''), String(args.relativePath ?? ''), scope, signal)));
+      }
+      if (operation === 'cancel_picked_protocol_import') {
+        if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
+        return service.cancelPickedProtocolImport(String(args.token ?? ''), scope.modelId);
+      }
       if (operation === 'locate') { access.checkReferences(scope, args); return await library.native.locate(String(args.resourceId), true, signal); }
       if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用或缺少依赖。');
       if (operation === 'api') return JSON.parse(JSON.stringify(await service.forModel(String(args.method), args, signal)));

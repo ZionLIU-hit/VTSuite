@@ -16,7 +16,19 @@ Windows 安装包支持 DSH **0.2.1-rc.3** 和 **0.2.2-rc.5**。安装包包含 
 .\Install-VTSuite.ps1 -Profile vtsuite-model-workspace-dev -Launch
 ```
 
-安装脚本只初始化不存在的专用开发 Profile，不覆盖已有 Profile，不接受 desktop/web/tui/headless 作为目标。Bundle 安装由官方 `dsh plugin` 执行。脚本为首次启用的综合库写入隔离 catalogPath；已有综合库配置保持原样。
+安装脚本只初始化不存在的专用开发 Profile，不接受 desktop/web/tui/headless 作为目标。Bundle 安装由官方 `dsh plugin` 执行。首次安装默认使用本机型号库 `%LOCALAPPDATA%\VTSuite\library\catalog.json`。升级沿用已显式设置的 `catalogPath`。开发或验收需要隔离数据时，传入 `-CatalogPath` 指定独立的绝对文件路径。
+
+## 共用网页端和桌面端的型号库
+
+同一 Windows 用户下，采用默认型号库且已更新到本包的两个 DSH Profile 可以直接共享型号。早期版本为专用网页 Profile 配过独立型号库。两个 Profile 仍使用旧路径时，重启会分别读回各自的文件。
+
+1. 将两个 Profile 的 VTSuite 更新到本包，然后关闭两端的 DSH。
+2. 双击 `Share-VTSuiteCatalog.cmd`，选取要继续使用的 `catalog.json` 并确认。工具会为 Desktop 与默认 VTSuite 网页 Profile 设置同一个路径，备份原 Profile 设置并保留原型号库文件。
+3. 重新启动两端。在一端新增或修改型号后，另一端打开的型号库会自动刷新。将鼠标移到「综合库 / 型号」上可查看当前使用的登记文件。
+
+如果两份旧库各有记录，请先决定以哪份为准。共用设置只引用所选文件，未选中的库仍可通过再次选择访问。自定义 Profile 可通过 `Share-VTSuiteCatalog.ps1 -Profile <名称数组> -CatalogPath <文件绝对路径>` 关联。操作使用同一个 Windows 账户与 DSH Home，连接其他机器的网页端由远端 Host 决定其型号库。
+
+型号登记和 DSH 原生工作区有各自的刷新机制。若另一端刚新建型号，已运行的 DSH 有时需要重启才能把新工作区加到原生会话列表。型号库会先显示新型号及其资料。
 
 也可以手动安装：
 
@@ -28,7 +40,7 @@ Windows 安装包支持 DSH **0.2.1-rc.3** 和 **0.2.2-rc.5**。安装包包含 
 & $dsh --profile vtsuite-model-workspace-dev
 ```
 
-手动方式应在该 Profile 的 `cordis.patch.yml` 设置独立登记文件，避免与其他 Profile 共用 catalog：
+手动开发需要隔离型号数据时，可在该 Profile 的 `cordis.patch.yml` 设置独立登记文件：
 
 ```yaml
 - id: vtsuite-library
@@ -38,7 +50,7 @@ Windows 安装包支持 DSH **0.2.1-rc.3** 和 **0.2.2-rc.5**。安装包包含 
 
 不要在 `!!js` 表达式中调用 `require`：本机当前版本表达式上下文没有这个函数。相对插件入口不需要手写绝对路径，Bundle 的 `dsh.bundle.patch` 会让 DSH 正确解析。
 
-Profile 插件和补丁默认位于 `%USERPROFILE%\.dsh\profiles\<profile>`；`DSH_HOME` 可改变 DSH 根目录。专用 Profile 的插件配置和 catalog 被隔离，但 DSH 的账号、会话和工作区服务可能仍共享 DSH Home。登录使用现有 DSH 账号，安装脚本不复制或打印凭证。
+Profile 插件和补丁默认位于 `%USERPROFILE%\.dsh\profiles\<profile>`，`DSH_HOME` 可改变 DSH 根目录。登录使用现有 DSH 账号，安装脚本不复制或打印凭证。
 
 源码开发只在独立 worktree 中进行：
 
@@ -49,7 +61,7 @@ pnpm test
 pnpm pack:bundle
 ```
 
-`test` 会先构建，因此测试的是本次生成的 Library 产物。`pack:bundle` 生成 `artifacts/vtsuite-all-0.6.0.tgz` 和 `artifacts/VTSuite-Library-0.3.0.zip`。测试文件在系统临时目录创建并清理，不将真实工程资料加入仓库。打包只包含运行文件、第三方许可和用户文档。
+`test` 会先构建，因此测试的是本次生成的 Library 产物。`pack:bundle` 生成 `artifacts/vtsuite-all-0.6.0.tgz` 和 `artifacts/VTSuite-0.6.0-telemetry-1.10-setup.zip`。测试文件在系统临时目录创建并清理，不将真实工程资料加入仓库。打包只包含运行文件、第三方许可和用户文档。
 
 更新：停止这个开发 Profile，重新构建/取得新版包，再运行安装脚本。脚本通过官方插件命令先移除旧 `@vtsuite/all` 再添加新 tarball，避免同版本同路径包仍被 pnpm 缓存；catalog 和其他插件不受影响。手动更新也应 remove 后再 add。之后重启 Profile。
 
@@ -64,7 +76,5 @@ pnpm pack:bundle
 - [Native command](https://github.com/deepseek-ai/deepseek-harness/blob/22ddee3792402c3e70ec5f86a63c3e3e895a2f60/packages/util/native-command/README.zh.md)
 
 用户给定文档提交不是当前 Desktop 版本的保证。开发时核对了本机 0.2.1-rc.3 的 ToolRuntime、参数 schema、Bundle composition、CLI 和原生路径 API。历史 Web 0.2.0-rc.2 不作为本版兼容承诺。
-
-升级第一阶段已有 Profile 时，可显式传入其原有 Profile 名称；安装脚本保留已有 catalogPath。无需复制或改写 JSON，也不要在另一个运行中的 Profile 中同时使用该文件。
 
 日常 Desktop 更新需先退出 Electron 管理的 Profile，备份后再更新固定构建目录链接。pnpm link 可能通过 workspace overrides 更新实际链接并保留旧 dependencies 字段；应只对齐本插件的新路径，并在重启后核对实际加载版本。详细步骤见 [工作区整合说明](model-workspace.md)。

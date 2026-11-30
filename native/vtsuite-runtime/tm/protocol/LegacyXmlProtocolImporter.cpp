@@ -2,6 +2,7 @@
 #include "ProtocolCondition.h"
 #include "TelemetryProtocolModel.h"
 #include "PacketIdentifierValue.h"
+#include "Float32Padding.h"
 #include "formula/FormulaEngine.h"
 
 #include <QCryptographicHash>
@@ -112,8 +113,8 @@ int logicalBitCount(const QVector<QPair<qint64, int>>& positions)
 
 bool hasPhysicalBitLayout(const QJsonObject& definition)
 {
-    if (definition.value(QStringLiteral("rawFloatPaddingMode")).toString()
-        == QStringLiteral("zero_extend_high_16")) return false;
+    if (Float32Padding::isShortMode(definition.value(
+            QStringLiteral("rawFloatPaddingMode")).toString())) return false;
     if (definition.value(QStringLiteral("bitWidth")).toInt(0) > 0
         || definition.value(QStringLiteral("isDerivedBitField")).toBool(false)) return true;
     for (const QJsonValue& value : definition.value(QStringLiteral("positions")).toArray()) {
@@ -690,17 +691,17 @@ QJsonObject makeDefinition(const QJsonObject& values, const QJsonObject& raw,
     const bool signedValue = dataType.startsWith(QStringLiteral("Int"), Qt::CaseInsensitive)
         || values.value(QStringLiteral("InputType")).toString().trimmed()
             == QStringLiteral("补码整数");
-    bool zeroExtendFloat32 = false;
-    if (dataType == QStringLiteral("Float32") && bitCount == 16
-        && layout.declaredLength == 2 && !hasExplicitBits
-        && layout.streamBit == 7 && bytePositionsMatchSpan(positions, endianness)) {
-        zeroExtendFloat32 = true;
-    }
+    const QString floatPaddingMode = dataType == QStringLiteral("Float32")
+        ? Float32Padding::modeForLayout(layout.declaredLength, bitCount, layout.streamBit)
+        : QString{};
+    const bool zeroExtendFloat32 = !floatPaddingMode.isEmpty();
     if (dataType == QStringLiteral("Float32") || dataType == QStringLiteral("Float64")) {
         const int expectedWidth = dataType == QStringLiteral("Float32") ? 32 : 64;
+        const bool invalidExplicitFloatLayout = hasExplicitBits && !allExplicitBits;
+        const bool invalidStandardFloatLayout = !zeroExtendFloat32 && hasExplicitBits
+            && (layout.streamBit != 7 || !bitPositionsAreContiguous(positions));
         if ((bitCount != expectedWidth && !zeroExtendFloat32)
-            || (hasExplicitBits && (!allExplicitBits || layout.streamBit != 7
-                                    || !bitPositionsAreContiguous(positions)))) {
+            || invalidExplicitFloatLayout || invalidStandardFloatLayout) {
             issues->append(issue(QStringLiteral("error"),
                                  QStringLiteral("FLOAT_BIT_WIDTH_INVALID"), tableIndex,
                                  rowIndex, QStringLiteral("ParaPos"),
@@ -835,7 +836,9 @@ QJsonObject makeDefinition(const QJsonObject& values, const QJsonObject& raw,
             && bitPositionsAreContiguous(positions)
             ? qMax(0, static_cast<int>(layout.declaredLength * 8 - 7
                 + layout.streamBit - bitCount)) : 0},
-        {QStringLiteral("bitWidth"), hasExplicitBits ? bitCount : 0},
+        {QStringLiteral("bitWidth"), hasExplicitBits ? bitCount
+            : floatPaddingMode == QString::fromLatin1(Float32Padding::ModeBits)
+                ? bitCount : 0},
         {QStringLiteral("bitFieldSigned"), signedValue},
         {QStringLiteral("endianness"), endianness == Endianness::LittleEndian
             ? QStringLiteral("LittleEndian") : QStringLiteral("BigEndian")},
@@ -844,8 +847,7 @@ QJsonObject makeDefinition(const QJsonObject& values, const QJsonObject& raw,
                                                     : QStringLiteral("Unspecified")},
         {QStringLiteral("enabled"), true}, {QStringLiteral("availability"), QStringLiteral("available")}};
     if (zeroExtendFloat32)
-        definition.insert(QStringLiteral("rawFloatPaddingMode"),
-                          QStringLiteral("zero_extend_high_16"));
+        definition.insert(QStringLiteral("rawFloatPaddingMode"), floatPaddingMode);
     if (unsupportedFunction) {
         definition.insert(QStringLiteral("enabled"), false);
         definition.insert(QStringLiteral("availability"), QStringLiteral("conversion_unsupported"));

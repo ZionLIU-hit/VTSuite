@@ -5,6 +5,7 @@ import { mkdir, readFile, rename, writeFile, stat, rm, realpath } from 'node:fs/
 import { isIP } from 'node:net';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { ResourceResolver, resourceId } from '../../vtsuite-library/src/search/resources.js';
+import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 
@@ -258,10 +259,17 @@ export class TelemetryService {
       const saved = await this.local('tm.page.save', args, scope); return { ...result, page: saved.page };
     }
     const createsProtocol = method === 'tm.protocol.create' || method === 'tm.protocolSet.create';
+    const savesProtocolCopy = method === 'tm.protocol.patch' && !!args.saveTo;
     const destination = args.saveTo && scope.sources.find(source => source.id === args.saveTo.sourceId);
     if (args.saveTo && (createsProtocol || ['tm.protocol.update', 'tm.protocol.patch', 'tm.protocol.importConfirm'].includes(method))) {
-      requireValue(destination?.type === 'directory' && destination.resourceKind === 'tm_protocol',
-        'MODEL_LIBRARY_REQUIRED', '请先在型号库登记目标目录，并将用途设为遥测协议。');
+      requireValue(destination && isProtocolDirectory(destination, 'tm_protocol'),
+        'MODEL_LIBRARY_REQUIRED', '请选择型号库中的协议目录或已登记的遥测协议目录。');
+      if (destination && typeof args.saveTo.relativePath === 'string') {
+        const target = path.resolve(destination.absolutePath, args.saveTo.relativePath).toLocaleLowerCase();
+        requireValue(!scope.sources.some(source => source.type === 'file' && source.resourceKind !== 'tm_protocol'
+          && source.absolutePath.toLocaleLowerCase() === target), 'RESOURCE_KIND_MISMATCH',
+        '目标文件已登记为其他用途，请选择其他文件名。');
+      }
     }
     if (!nativeMethods.includes(method)) return this.local(method, args, scope);
     await this.initialize(); requireValue(this.runtime.status().state === 'READY', 'RUNTIME_UNAVAILABLE', this.startupError?.message ?? '遥测 Runtime 不可用。');
@@ -321,7 +329,7 @@ export class TelemetryService {
       }
       result = await this.runtime.call(method, input, signal, timeoutMs) as Json;
     } finally { if (payloadFile) await rm(payloadFile, { force: true }); }
-    if (result.status === 'OK' && (createsProtocol || (method === 'tm.protocol.importConfirm' && result.registerOutput))) {
+    if (result.status === 'OK' && (createsProtocol || savesProtocolCopy || (method === 'tm.protocol.importConfirm' && result.registerOutput))) {
       const file = String(result.file?.path ?? '');
       try {
         const source = await this.library.catalog.register({
@@ -329,7 +337,7 @@ export class TelemetryService {
           path: file,
           displayName: path.basename(file),
           resourceKind: 'tm_protocol',
-          category: createsProtocol ? destination?.category || '协议与配置' : '协议与配置',
+          category: destination?.category || '协议与配置',
         }, signal);
         result.sourceId = source.id;
         result.catalogResourceId = resourceId(source.id, '');

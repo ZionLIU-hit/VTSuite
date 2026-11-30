@@ -24,6 +24,8 @@ VTSuite 是安装在 DSH 0.2.1-rc.3 或 0.2.2-rc.5 中的统一工作台。一�
 
 安装作用于专用 Profile `vtsuite-runtime-telecommand-dev`。更新前请关闭该 Profile 的窗口及其启动终端。定位 DSH、已有自定义 Profile 和命令行选项见 [安装说明](docs/installation.md)。
 
+Web 与 Desktop 可以共用同一份型号库。已有两端数据目录各自独立时，先更新并关闭两端，再双击 `Share-VTSuiteCatalog.cmd` 选择要共用的登记文件。详见 [型号库共用说明](docs/installation.md#共用网页端和桌面端的型号库)。
+
 ZIP 中有插件 Bundle、安装／启动入口及说明。Bundle 包含 Windows Release Runtime、运行库和插件资源。
 
 在“型号”中创建/选择型号、登记协议/BIN/固件。点击“遥控 ▾”管理整份协议库文件：先新建空 JSON，再在协议树中添加多条指令，统一保存。协议树只管理分类和指令，BIN 树只管理文件与工作集；中央“指令编辑／指令生成／指令解析”独立切换，保留草稿。选择内存修改或下卸类型的指令后，生成页自动进入对应专业工作区；底部公共事件默认展示发令和告警，右侧继续使用当前型号原生 DSH 会话。关闭遥控 UI 后 Host Tools/TC Core 仍可供消费者使用。

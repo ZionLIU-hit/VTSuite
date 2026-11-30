@@ -4,10 +4,12 @@ import { FieldDialog, type FieldDialogState } from './field-dialogs.js';
 import { Frame, Cancel, type ModalProps as Props } from './modal-frame.js';
 import { SimpleModal } from './simple-modals.js';
 import { RegisteredResourcePicker } from './registered-resource-picker.js';
+import { ProtocolFileModal } from './protocol-file-modal.js';
 import { SaveBinModal } from './save-bin-modal.js';
 export function Modals(props: Props) {
   const state = useTc(props.controller), modal = state.modal; if (!modal) return null;
   if (modal.kind === 'resource') return <RegisteredResourcePicker {...props}/>;
+  if (modal.kind === 'protocol-file') return <ProtocolFileModal {...props}/>;
   if (modal.kind === 'save-bin') return <SaveBinModal {...props}/>;
   if (modal.kind === 'field-editor') return <FieldDialog key={state.commandId + ':' + modal.index + ':' + modal.editor} controller={props.controller} modal={modal as FieldDialogState}/>;
   if (modal.kind === 'bin-settings') return <BinSettings {...props}/>;

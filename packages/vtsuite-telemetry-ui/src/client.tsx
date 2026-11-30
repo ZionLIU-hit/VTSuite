@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type {} from '../../vtsuite-library-ui/src/workbench.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
+import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { TelemetryMark } from '../../vtsuite-library-ui/src/icons.js';
 import { telemetryRemote, type TmCall } from './remote.js';
@@ -20,6 +21,7 @@ import { initialSaveLocation, saveLocationGroup } from './save-locations.js';
 import { TelemetryDock } from './workspace-tabs.js';
 import { LivePlot } from './plot.js';
 import { ProtocolSettings, FieldSettings } from './protocol-settings.js';
+import { IssuePanel, type IssueSeverity, type ProtocolIssue } from './issue-panel.js';
 import styles from './styles.css';
 const PANEL = 'vtsuite-telemetry' as MainPanelId;
 declare module '@deepseek-ai/dsh-client-ui-slots' { interface SlotMap { 'vtsuite.tm-agent': { kind: 'single'; scope: 'session' } } }
@@ -58,7 +60,7 @@ function mount(root: Context) {
     }, [state.editor, state.modal]);
     return <div className={'vtm-shell ' + (state.agentExpanded ? 'with-agent' : '')}><main className="vtm-workspace vt-message-anchor"><header className="vtm-heading"><div className="vtm-heading-brand"><TelemetryMark/><strong>遥测</strong><span>{model?.name ?? '未选择型号'}</span><span className={'vtm-live-badge ' + (state.status?.running ? 'active' : '')}>{state.paused ? '显示暂停' : 'LIVE'}</span></div><div className="vtm-menubar"><details><summary>文件</summary><div className="vtm-dropdown" onClick={event => {
       if (event.target instanceof Element && event.target.closest('button')) event.currentTarget.closest('details')?.removeAttribute('open');
-    }}><button onClick={() => controller.patch({ modal: { kind: 'open' } })}>加载协议集…</button><button disabled={!state.protocol} onClick={() => controller.openEditor()}>编辑协议…</button><button disabled={!state.protocol} onClick={() => void controller.unloadProtocol()}>取消加载协议</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'export' } })}>导出…</button><hr/><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'set-source' } })}>协议集来源管理…</button><button disabled={!state.protocol} onClick={() => void controller.run('打开所在目录', async () => { await call('locate', { modelId: state.modelId, resourceId: state.protocol!.resourceId }); })}>打开所在目录</button></div></details><button onClick={() => controller.patch({ page: 'source' })}>接收与记录</button><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></div></header>
+    }}><button onClick={() => controller.patch({ modal: { kind: 'open' } })}>加载协议集…</button><button disabled={!state.protocol} onClick={() => controller.openEditor()}>编辑协议…</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'library-copy' } })}>复制协议文件…</button><button disabled={!state.protocol} onClick={() => void controller.unloadProtocol()}>取消加载协议</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'export' } })}>导出…</button><hr/><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'set-source' } })}>协议集来源管理…</button><button disabled={!state.protocol} onClick={() => void controller.run('打开所在目录', async () => { await call('locate', { modelId: state.modelId, resourceId: state.protocol!.resourceId }); })}>打开所在目录</button></div></details><button onClick={() => controller.patch({ page: 'source' })}>接收与记录</button><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></div></header>
       <FloatingMessages key={state.modelId}>
         {!state.modal && !state.editor && <FloatingMessage text={state.error} tone="error" dismiss={() => controller.patch({ error: '' })}/>}
         <FloatingMessage text={state.notice} dismiss={() => controller.patch({ notice: '' })} timeout={5000}/>
@@ -84,8 +86,15 @@ function mount(root: Context) {
     </main>{state.agentExpanded && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tm-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}{state.editor && <div className="vtm-modal-backdrop vtm-editor-backdrop"><section className="vtm-modal vtm-editor-dialog" role="dialog" aria-modal="true" aria-label="遥测协议编辑器"><header><strong>{state.editor.importDraft ? '导入并确认遥测协议' : '编辑遥测协议'}</strong><button aria-label="关闭协议编辑器" onClick={() => controller.closeEditor()}>×</button></header>{state.error && <div role="alert" className="vtm-error">{state.error}</div>}<Editor controller={controller} state={{ ...state, ...state.editor }}/><footer>{state.editor.importDraft ? <>
         <span className="vtm-import-source" title={state.editor.sourceName}>{state.editor.sourceName}</span>
         <span className="vtm-flex"/>
-        <button onClick={() => controller.closeEditor()}>返回</button><button disabled={!!state.busy} onClick={() => void controller.confirmImport()}>确认导入并选择保存位置</button>
-      </> : <><button onClick={() => controller.closeEditor()}>关闭</button><button onClick={() => void controller.save()}>保存</button></>}</footer></section></div>}<Modals controller={controller} state={state}/></div>;
+        <button onClick={() => controller.closeEditor()}>返回</button><button
+          disabled={!!state.busy || (!!state.editor.importDraft.warningReviewRequired
+            && Number(state.editor.importDraft.warningTotal) > 0
+            && !state.editor.importDraft.warningReviewAccepted)}
+          onClick={() => void controller.confirmImport()}>
+          {state.editor.importDraft.warningReviewRequired && Number(state.editor.importDraft.warningTotal) > 0
+            ? '已查看警告，继续导入' : '确认导入并选择保存位置'}
+        </button>
+      </> : <><button onClick={() => controller.closeEditor()}>关闭</button><button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button onClick={() => void controller.save()}>保存</button></>}</footer></section></div>}<Modals controller={controller} state={state}/></div>;
   }
   ctx.effect(() => {
     ctx.vtsuiteWorkbench.telemetrySelection = {
@@ -95,6 +104,7 @@ function mount(root: Context) {
     ctx.vtsuiteWorkbench.telemetryResource = (action, resourceId, name) => {
       ctx.layout.selectPanel(PANEL);
       if(action==='edit')void controller.editRegisteredProtocol(resourceId);
+      else if(action==='import')void controller.openFile(name ?? '',{resourceId},true);
       else if(action==='add-source')controller.patch({modal:{kind:'add-set-source',resourceId,name}});
       else if(action==='export')controller.patch({modal:{kind:'export',resourceId}});
       else void controller.loadProtocolSet(resourceId).then(()=>{
@@ -104,15 +114,23 @@ function mount(root: Context) {
     };
     return () => { delete ctx.vtsuiteWorkbench.telemetryResource; delete ctx.vtsuiteWorkbench.telemetrySelection; };
   });
-  ctx.slots.inject('vtsuite.model-resource-actions', () => ctx.slots.register({ name: 'vtsuite.model-resource-actions', id: PANEL }, () => <>
-    <button onClick={() => {
-      const { selectedId } = library.getSnapshot();
-      if (selectedId) void library.perform('create_protocol_file', {
-        modelId: selectedId, resourceKind: 'tm_protocol_set', category: '协议与配置',
-      }, '遥测协议集已创建并登记。');
-    }}>新建遥测协议集…</button>
-    <button onClick={() => { controller.patch({ modal: { kind: 'open', importResource: true } }); ctx.layout.selectPanel(PANEL); }}>导入遥测协议…</button>
+  const createModelProtocol = async (resourceKind: 'tm_protocol' | 'tm_protocol_set') => {
+    const modelId = library.getSnapshot().selectedId;
+    if (!modelId) return;
+    const result = await library.perform('create_protocol_file', {
+      modelId, resourceKind, category: '协议与配置',
+    }, resourceKind === 'tm_protocol_set' ? '遥测协议集已创建并登记。' : '遥测协议已创建并登记。');
+    if (resourceKind === 'tm_protocol' && typeof result?.resourceId === 'string' && modelId === library.getSnapshot().selectedId) {
+      ctx.layout.selectPanel(PANEL);
+      await controller.editRegisteredProtocol(result.resourceId);
+    }
+  };
+  ctx.slots.inject('vtsuite.model-file-create', () => ctx.slots.register({ name: 'vtsuite.model-file-create', id: PANEL, order: 20 }, () => <>
+    <button role="menuitem" onClick={() => void createModelProtocol('tm_protocol')}>新建遥测协议…</button>
+    <button role="menuitem" onClick={() => void createModelProtocol('tm_protocol_set')}>新建遥测协议集…</button>
   </>));
+  ctx.slots.inject('vtsuite.model-file-import', () => ctx.slots.register({ name: 'vtsuite.model-file-import', id: PANEL, order: 20 }, () =>
+    <button role="menuitem" onClick={() => { controller.patch({ modal: { kind: 'open', importResource: true } }); ctx.layout.selectPanel(PANEL); }}>导入遥测协议／协议集…</button>));
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -89, label: '遥测' }, () => <TelemetryMark/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, () => <Explorer controller={controller}/>));
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tm-agent': { kind: 'single', scope: 'session' } } }, Workspace));
@@ -373,7 +391,33 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
     setScroll(0);
   };
   useDismissContext(setContext);
-  useEffect(() => { if (state.editorFocus !== undefined) { selectPacket(-1); setQuery(state.editorFocus); if (table.current) table.current.scrollTop = 0; setScroll(0); controller.patch({ editorFocus: undefined }); } }, [state.editorFocus]);
+  useEffect(() => {
+    const focus = state.editorFocus;
+    if (!focus) return;
+    const focusPacketIndex = focus.packetId
+      ? packets.findIndex(item => String(item.id ?? '') === focus.packetId) : -1;
+    const focusPacket = packets[focusPacketIndex];
+    selectPacket(focusPacketIndex);
+    setQuery('');
+    const visibleIndex = state.definitions
+      .map((definition, index) => ({ definition, index }))
+      .filter(({ definition }) => !focusPacket || matchesPacket(definition, focusPacket))
+      .findIndex(item => item.index === focus.rowIndex);
+    const top = Math.max(0, (Math.max(0, visibleIndex) - 5) * 30);
+    if (table.current) {
+      table.current.scrollTop = top;
+      table.current.focus();
+    }
+    setScroll(top);
+    setSelected([focus.rowIndex]);
+    controller.patch({ editorFocus: undefined });
+    if (focus.edit) {
+      const definition = state.definitions[focus.rowIndex];
+      if (definition) window.setTimeout(() => controller.patch({
+        modal: { kind: 'field', index: focus.rowIndex, definition, focusField: focus.field },
+      }), 0);
+    }
+  }, [state.editorFocus, state.definitions, packets]);
   const filtered = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
     return state.definitions.map((d, index) => ({ d, index })).filter(({ d }) => (!packet || matchesPacket(d, packet)) && (!term || [d.id, d.name, d.sourceSymbol, d.subsystem].some(v => String(v ?? '').toLocaleLowerCase().includes(term))));
@@ -433,23 +477,38 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
   const move = (delta: number) => { const definitions = [...state.definitions]; const indices = delta < 0 ? [...selected].sort((a,b) => a-b) : [...selected].sort((a,b) => b-a); for (const index of indices) { if (index + delta < 0 || index + delta >= definitions.length) return; [definitions[index], definitions[index + delta]] = [definitions[index + delta], definitions[index]]; } controller.patchEditor({ definitions, dirty: true }); setSelected(selected.map(i => i + delta)); };
   return <section className="vtm-editor">{isSetRoot && <div className="vtm-notice">请选择协议集中的来源进行编辑。<select aria-label="编辑协议集来源" defaultValue="" onChange={e => void controller.editSource(e.target.value)}><option value="" disabled>选择来源…</option>{(state.metadata?.sources ?? []).map((source: Definition) => <option key={source.sourceId} value={source.sourceId}>{source.groupName ?? source.sourceId}</option>)}</select></div>}<div className="vtm-editor-header"><fieldset className="vtm-protocol-meta"><legend>协议基本信息</legend>{[['protocolId', '协议 ID'], ['protocolName', '协议名称'], ['version', '版本'], ['createdAt', '创建时间'], ['description', '协议说明']].map(([key, label]) => <label key={key}>{label}{key === 'description' ? <textarea rows={2} value={String(state.metadata?.[key] ?? '')} onChange={e => controller.metadata({ ...state.metadata, [key]: e.target.value })}/> : <input readOnly={key === 'createdAt'} value={String(state.metadata?.[key] ?? '')} onChange={e => controller.metadata({ ...state.metadata, [key]: e.target.value })}/>}</label>)}</fieldset><fieldset><legend>协议与分包设置</legend><ProtocolSettings value={state.metadata ?? {}} onChange={metadata=>controller.metadata(metadata)} definitions={state.definitions} packetIndex={packetIndex} setPacketIndex={selectPacket}/></fieldset></div>
     <div className="vtm-toolbar vtm-editor-toolbar"><button disabled={isSetRoot} onClick={() => add(true)}>添加遥测</button><button disabled={selected.length !== 1 || isSetRoot} onClick={() => editRow(selected[0])}>编辑遥测…</button><button disabled={selected.length !== 1 || isSetRoot} onClick={duplicateRow}>复制</button><button disabled={!selected.length} onClick={remove}>删除</button><button disabled={!selected.length} onClick={() => move(-1)}>上移</button><button disabled={!selected.length} onClick={() => move(1)}>下移</button><button onClick={() => void controller.validate()}>验证公式 / 协议</button><button onClick={() => controller.patch({ modal: { kind: 'paste' } })}>粘贴定义…</button><button onClick={() => controller.patch({ modal: { kind: 'formula-preview' } })}>公式试算</button><label className="vtm-linked"><input type="checkbox" checked={state.autoUpdateFollowing} onChange={e => void controller.preference(e.target.checked)}/>自动更新后续遥测 ID 和报文位置</label><input placeholder="筛选编辑列表" aria-label="筛选编辑列表" value={query} onChange={e => { setQuery(e.target.value); if (table.current) table.current.scrollTop = 0; }}/><span>{filtered.length} 项</span></div>
-    {state.editor?.importDraft && <details className="vtm-inline-review" key={String(state.editor.importDraft.valid)} open={state.editor.importDraft.valid === false}>
+    {state.editor?.importDraft && <details className="vtm-inline-review" key={String(state.editor.importDraft.draftId)} open>
       <summary>导入校验 · 错误 {state.editor.importDraft.errorTotal ?? 0} · 警告 {state.editor.importDraft.warningTotal ?? 0}</summary>
-      <div className="vtm-review-issues">
-        {(state.editor.importDraft.issues ?? []).map((issue: Definition, index: number) => {
-          const level = String(issue.severity ?? '').toLowerCase();
-          const id = issue.telemetryId ?? issue.telemetry_id ?? issue.id;
-          return <button key={index} className={'vtm-issue vtm-issue-' + level} onClick={() => { if (id) controller.patch({ editorFocus: String(id) }); }}>
-            <strong>{level === 'error' ? '错误' : level === 'warning' ? '警告' : '提示'}</strong> {id ? id + ' · ' : ''}{issue.message ?? issue.code}
-          </button>;
-        })}
-        {state.editor.importDraft.nextIssueOffset != null && <button onClick={() => void controller.nextImportIssues()}>下一页问题</button>}
-      </div>
+      {state.editor.importDraft.warningReviewRequired && Number(state.editor.importDraft.warningTotal) > 0 &&
+        Number(state.editor.importDraft.errorTotal) === 0 && <label className="vtm-warning-review-ack">
+          <input type="checkbox" checked={!!state.editor.importDraft.warningReviewAccepted}
+            onChange={event => {
+              const draft = state.editor?.importDraft;
+              if (draft) controller.patchEditor({ importDraft: {
+                ...draft, warningReviewAccepted: event.target.checked,
+              } });
+            }}/>
+          我已查看以上警告，确认继续导入
+        </label>}
+      <IssuePanel issues={state.editor.importDraft.issues ?? []}
+        severity={(state.editor.importDraft.issueSeverity ?? 'all') as IssueSeverity}
+        query={String(state.editor.importDraft.issueQuery ?? '')}
+        errorTotal={Number(state.editor.importDraft.errorTotal ?? 0)}
+        warningTotal={Number(state.editor.importDraft.warningTotal ?? 0)}
+        issueTotal={Number(state.editor.importDraft.issueTotal ?? 0)}
+        matchedTotal={Number(state.editor.importDraft.matchedIssueTotal ?? 0)}
+        offset={Number(state.editor.importDraft.issueOffset ?? 0)}
+        nextOffset={state.editor.importDraft.nextIssueOffset}
+        loading={state.busy === '筛选导入诊断'}
+        onSeverity={severity => void controller.filterIssues(severity, String(state.editor?.importDraft?.issueQuery ?? ''))}
+        onQuery={query => void controller.filterIssues((state.editor?.importDraft?.issueSeverity ?? 'all') as IssueSeverity, query)}
+        onNext={() => void controller.nextImportIssues()}
+        onLocate={(issue, edit) => controller.locateIssue(issue, edit)}/>
     </details>}
     <div className="vtm-table-scroll" ref={table} onScroll={e => setScroll(e.currentTarget.scrollTop)}><table className="vtm-editor-table" style={{width:40 + editorColumns.reduce((width, column) => width + column[1], 0)}}>
       <colgroup><col style={{width:40}}/>{editorColumns.map(([label,width])=><col key={label} style={{width}}/>)}</colgroup><thead><tr><th scope="col" className="vtm-editor-row-number">序号</th>{editorColumns.map(([label, width]) => <th key={label} style={{minWidth:width}}>{label}</th>)}</tr></thead><tbody>
       {start > 0 && <tr style={{ height: start * 30 }}><td colSpan={editorColumns.length + 1}/></tr>}
-      {shown.map(({ d, index }) => <tr className={selected.includes(index) ? 'selected' : ''} key={index} onDoubleClick={() => editRow(index)} onClick={event => setSelected(event.ctrlKey || event.metaKey ? selected.includes(index) ? selected.filter(i => i !== index) : [...selected, index] : [index])} onContextMenu={event => { event.preventDefault(); if (!selected.includes(index)) setSelected([index]); setContext({ x: Math.min(event.clientX, window.innerWidth - 200), y: Math.min(event.clientY, window.innerHeight - 260) }); }}>
+      {shown.map(({ d, index }) => <tr data-definition-index={index} className={selected.includes(index) ? 'selected' : ''} key={index} onDoubleClick={() => editRow(index)} onClick={event => setSelected(event.ctrlKey || event.metaKey ? selected.includes(index) ? selected.filter(i => i !== index) : [...selected, index] : [index])} onContextMenu={event => { event.preventDefault(); if (!selected.includes(index)) setSelected([index]); setContext({ x: Math.min(event.clientX, window.innerWidth - 200), y: Math.min(event.clientY, window.innerHeight - 260) }); }}>
         <th scope="row" className="vtm-editor-row-number">{index + 1}</th>
         {editorColumns.map(([label, , read]) => { const text = String(read(d) ?? ''); return <td key={label} title={text}>{text}</td>; })}
       </tr>)}
@@ -501,10 +560,33 @@ function Sources({ controller, state }: { controller: TelemetryController; state
 }
 function Modals({ controller, state }: { controller: TelemetryController; state: TmState }) { const modal = state.modal; const view = state.editor ? { ...state, ...state.editor } : state; return modal && !modal.kind.startsWith('dock-close') ? <ModalForm key={modal.kind + String(modal.index ?? '')} controller={controller} state={view} modal={modal}/> : null; }
 function ModalForm({ controller, state, modal }: { controller: TelemetryController; state: TmState; modal: NonNullable<TmState['modal']> }) {
-  const group = saveLocationGroup(modal.kind), sources = controller.library.getSnapshot().sources.filter(s => s.modelId === state.modelId && s.exists && (group !== 'saveAs' || s.resourceKind === 'tm_protocol')), baseName = String(state.editor?.sourceName ?? state.protocol?.file?.name ?? state.metadata?.protocolName ?? state.metadata?.protocolSetName ?? 'telemetry').replace(/\.[^.]+$/, '').replace(/[<>:"/\\|?*]/g, '_'), defaultFilename = modal.kind === 'open' ? 'telemetry.json' : modal.kind === 'raw' ? baseName + '-frame.bin' : baseName + '.json', location = initialSaveLocation(sources,modal.kind === 'save-as' && state.editor?.importDraft ? {} : state.saveLocations,group??'new',defaultFilename), [path, setPath] = useState(modal.kind === 'open' ? modal.resource?.path ?? '' : ''), [name, setName] = useState(modal.page?.name ?? modal.resource?.displayName ?? modal.resource?.name ?? modal.category ?? modal.name ?? ''), [sourceId, setSourceId] = useState(location.sourceId), [relativePath, setRelativePath] = useState(group === 'record' ? location.relativeDirectory : location.relativePath), [overwrite, setOverwrite] = useState(false), [json, setJson] = useState(JSON.stringify(modal.definition ?? (modal.kind === 'paste' ? [] : {}), null, 2)), [field, setField] = useState<Definition>(structuredClone(modal.definition ?? {})), [protocolSourceId, setProtocolSourceId] = useState(String(modal.kind === 'set-source' ? modal.protocolSourceId ?? '' : '')), [channel, setChannel] = useState('onboard'), [result, setResult] = useState<Definition>(), [pageReferences,setPageReferences] = useState<import('./controller.js').Reference[]>(structuredClone(modal.page?.references ?? []));
+  const group = saveLocationGroup(modal.kind);
+  const copyFile = modal.kind === 'library-copy';
+  const sources = controller.library.getSnapshot().sources.filter(s =>
+    s.modelId === state.modelId && s.exists && ((group !== 'saveAs' && !copyFile) || isProtocolDirectory(s, 'tm_protocol')));
+  const originalName = String(state.editor?.sourceName ?? state.protocol?.file?.name ?? state.metadata?.protocolName ?? state.metadata?.protocolSetName ?? 'telemetry.json');
+  const baseName = originalName.replace(/\.[^.]+$/, '').replace(/[<>:"/\\|?*]/g, '_');
+  const extension = originalName.match(/\.[^.]+$/)?.[0] ?? '.json';
+  const defaultFilename = modal.kind === 'open' ? 'telemetry.json' : modal.kind === 'raw' ? baseName + '-frame.bin'
+    : copyFile ? baseName + '-副本' + extension : baseName + '.json';
+  const location = initialSaveLocation(sources, state.saveLocations, group ?? 'new', defaultFilename);
+  const [path, setPath] = useState(modal.kind === 'open' ? modal.resource?.path ?? '' : '');
+  const [name, setName] = useState(modal.page?.name ?? modal.resource?.displayName ?? modal.resource?.name ?? modal.category ?? modal.name ?? '');
+  const [sourceId, setSourceId] = useState(location.sourceId);
+  const [relativePath, setRelativePath] = useState(group === 'record' ? location.relativeDirectory : copyFile ? defaultFilename : location.relativePath);
+  const [overwrite, setOverwrite] = useState(false);
+  const [json, setJson] = useState(JSON.stringify(modal.definition ?? (modal.kind === 'paste' ? [] : {}), null, 2));
+  const [field, setField] = useState<Definition>(structuredClone(modal.definition ?? {}));
+  const [protocolSourceId, setProtocolSourceId] = useState(String(modal.kind === 'set-source' ? modal.protocolSourceId ?? '' : ''));
+  const [channel, setChannel] = useState('onboard'), [result, setResult] = useState<Definition>();
+  const [pageReferences,setPageReferences] = useState<import('./controller.js').Reference[]>(structuredClone(modal.page?.references ?? []));
   const [formula, setFormula] = useState('raw'), [variables, setVariables] = useState('{"raw":0}'), [formulaResult, setFormulaResult] = useState('');
   const [pageCategory,setPageCategory]=useState(String(modal.page?.layout?.category??''));
   const [settingsPacket, setSettingsPacket] = useState(-1);
+  const [issueSeverity, setIssueSeverity] = useState<IssueSeverity>(
+    modal.issueSeverity ?? (Number(modal.result?.errorTotal) > 0 ? 'error'
+      : Number(modal.result?.warningTotal) > 0 ? 'warning' : 'all'));
+  const [issueQuery, setIssueQuery] = useState(String(modal.issueQuery ?? ''));
   const [protocolSets, setProtocolSets] = useState<Definition[]>([]);
   const [listingSets, setListingSets] = useState(false);
   useEffect(() => {
@@ -533,10 +615,17 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
   const movePackets: Definition[] = (modal.protocolSourceId
     ? currentProtocol?.sources?.find((source:Definition)=>source.sourceId===modal.protocolSourceId)?.protocol
     : currentProtocol)?.telemetryModel?.packets ?? [];
-  const title: Record<string, string> = { 'add-set-source': '添加遥测协议', 'packet-organize':({move:'跨来源移动分包',assign:'分包归组',create:'新建分包文件夹',rename:'重命名分包文件夹',remove:'删除分包文件夹'} as Definition)[modal.action], open: modal.importResource ? '导入遥测协议' : '加载遥测协议集', 'import-mapping': '来源与字段映射', 'save-as': state.editor?.importDraft ? '保存导入协议' : '协议另存为', export: '导出协议', 'rename-page': '重命名页面', 'page-category':'设置页面分类', 'delete-page': '删除页面？', 'move-packet': '移动分包', 'page-refs': '页面遥测成员与顺序', 'source-export': '单独导出来源协议', 'set-source': '协议集来源管理', field: modal.insert ? '添加遥测' : ['编辑遥测', modal.definition?.id, modal.definition?.name].filter(Boolean).join(' · '), metadata: '协议报文与高级设置', paste: '粘贴遥测定义', issues: '校验结果', 'formula-preview': '公式试算', unsaved: '协议有未保存的修改', 'close-page': '页面有未保存的修改', 'close-editor': '协议有未保存的修改', 'record-location': '自动记录目录', record: '开始记录遥测', raw: modal.captureKind === 'rejected' ? '捕获失败 UDP 数据报' : '原始报文与下一帧导出' };
+  const title: Record<string, string> = { 'add-set-source': '添加遥测协议', 'packet-organize':({move:'跨来源移动分包',assign:'分包归组',create:'新建分包文件夹',rename:'重命名分包文件夹',remove:'删除分包文件夹'} as Definition)[modal.action], open: modal.importResource ? '导入遥测协议' : '加载遥测协议集', 'import-mapping': '来源与字段映射', 'save-as': state.editor?.importDraft ? '保存导入协议' : '协议另存为', export: '导出协议', 'library-copy': '复制遥测协议文件', 'rename-page': '重命名页面', 'page-category':'设置页面分类', 'delete-page': '删除页面？', 'move-packet': '移动分包', 'page-refs': '页面遥测成员与顺序', 'source-export': '单独导出来源协议', 'set-source': '协议集来源管理', field: modal.insert ? '添加遥测' : ['编辑遥测', modal.definition?.id, modal.definition?.name].filter(Boolean).join(' · '), metadata: '协议报文与高级设置', paste: '粘贴遥测定义', issues: '校验结果', 'formula-preview': '公式试算', unsaved: '协议有未保存的修改', 'close-page': '页面有未保存的修改', 'close-editor': '协议有未保存的修改', 'record-location': '自动记录目录', record: '开始记录遥测', raw: modal.captureKind === 'rejected' ? '捕获失败 UDP 数据报' : '原始报文与下一帧导出' };
   const close = () => controller.patch({ modal: null }), saveTo = { sourceId, relativePath: group === 'record' ? (relativePath.replaceAll('\\','/').replace(/\/$/,'') ? relativePath.replaceAll('\\','/').replace(/\/$/,'')+'/' : '')+'recording.sqlite' : relativePath };
   const remember = async () => { if(group) await controller.rememberSaveLocation(group,saveTo.sourceId,saveTo.relativePath,state.modelId); };
   const saveProtocol = async () => { await controller.save(saveTo, overwrite); if (!controller.getSnapshot().editor?.dirty && !controller.getSnapshot().error) await remember(); };
+  const copyProtocol = () => controller.run('复制遥测协议文件', async () => {
+    const result = await controller.library.call('telemetry_resource_copy', {
+      modelId: state.modelId, resourceId: state.protocol?.resourceId, destinationId: sourceId, filename: relativePath,
+    });
+    await controller.library.refresh();
+    controller.patch({ modal: null, notice: '副本已保存并登记：' + (result.path ?? relativePath) });
+  });
   const pickProtocolFile = () => controller.pickImportProtocol();
   const pickRegisteredProtocol = () => controller.run('选择已登记文件', async () => {
     const result = await controller.call('pick_path', { modelId: state.modelId });
@@ -568,13 +657,13 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
       <label>变量 JSON<textarea rows={3} value={variables} onChange={event => setVariables(event.target.value)}/></label>
       {formulaResult && <output aria-live="polite">{formulaResult}</output>}
     </>}
-    {['save-as', 'export', 'record', 'record-location', 'raw', 'source-export'].includes(modal.kind) && <><Destination sources={sources} sourceId={sourceId} setSourceId={setSourceId} relativePath={relativePath} setRelativePath={setRelativePath} directoryOnly={group === 'record'} compact={modal.kind === 'save-as' && !!state.editor?.importDraft}/>{modal.kind === 'save-as' && state.editor?.importDraft && <button className="vtm-pick-save" onClick={()=>void controller.run('选择保存位置',async()=>{
+    {['save-as', 'export', 'record', 'record-location', 'raw', 'source-export', 'library-copy'].includes(modal.kind) && <><Destination sources={sources} sourceId={sourceId} setSourceId={setSourceId} relativePath={relativePath} setRelativePath={setRelativePath} directoryOnly={group === 'record'} compact={modal.kind === 'save-as' || copyFile}/>{modal.kind === 'save-as' && <button className="vtm-pick-save" onClick={()=>void controller.run('选择保存位置',async()=>{
       const result=await controller.call('pick_save_protocol',{modelId:state.modelId,sourceId,filename:relativePath});
       if(result.status!=='OK')throw new Error(result.message??result.status);
       if(result.sourceId&&result.relativePath){setSourceId(result.sourceId);setRelativePath(result.relativePath);setOverwrite(false);}
-    })}>选择保存位置…</button>}{group !== 'record' && <label className="vtm-inline-check"><input type="checkbox" checked={overwrite} onChange={e => setOverwrite(e.target.checked)}/>确认覆盖同名目标文件</label>}</>}
+    })}>选择保存位置…</button>}{group !== 'record' && !copyFile && <label className="vtm-inline-check"><input type="checkbox" checked={overwrite} onChange={e => setOverwrite(e.target.checked)}/>确认覆盖同名目标文件</label>}</>}
     {modal.kind === 'rename-page' && <label>页面名称<input value={name} onChange={e=>setName(e.target.value)}/></label>}{modal.kind==='page-category'&&<label>分类<input value={pageCategory} onChange={e=>setPageCategory(e.target.value)} placeholder="如：温控 / 总线"/></label>}{modal.kind === 'page-refs' && <><div className="vtm-toolbar"><button onClick={()=>setPageReferences([...new Map([...pageReferences,...controller.selectedDefinitions().map(identity)].map(r=>[refKey(r),r])).values()])}>加入当前所选遥测</button><span>{pageReferences.length} 项</span></div><div className="vtm-page-references">{pageReferences.map((reference,index)=><div key={refKey(reference)}><span>{index+1}</span><strong>{reference.telemetryId}</strong><small>{reference.sourceId} / {reference.packetId}</small><button disabled={!index} onClick={()=>setPageReferences(value=>{const next=[...value];[next[index-1],next[index]]=[next[index],next[index-1]];return next;})}>上移</button><button disabled={index===pageReferences.length-1} onClick={()=>setPageReferences(value=>{const next=[...value];[next[index+1],next[index]]=[next[index],next[index+1]];return next;})}>下移</button><button onClick={()=>setPageReferences(value=>value.filter((_,i)=>i!==index))}>移除</button></div>)}</div></>}
-    {modal.kind === 'field' && <FieldSettings value={field} onChange={setField} definitions={state.definitions} packets={state.metadata?.telemetryModel?.packets ?? []}/>}
+    {modal.kind === 'field' && <FieldSettings value={field} onChange={setField} definitions={state.definitions} packets={state.metadata?.telemetryModel?.packets ?? []} focusField={modal.focusField}/>}
     {modal.kind==='packet-organize'&&<>
       {['create','rename'].includes(modal.action)&&<label>文件夹名称<input value={name} onChange={e=>setName(e.target.value)}/></label>}
       {modal.action==='move'&&<label>目标协议来源<select value={organizationTarget} onChange={e=>setOrganizationTarget(e.target.value)}><option value="">请选择</option>{currentProtocol?.sources?.filter((v:Definition)=>v.sourceId!==modal.protocolSourceId).map((v:Definition)=><option key={v.sourceId} value={v.sourceId}>{v.groupName??v.sourceId}</option>)}</select></label>}
@@ -590,20 +679,30 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
     {modal.kind === 'close-editor' && <p>关闭前可以保存协议。放弃修改会丢弃这次尚未保存的编辑。</p>}
     {['paste'].includes(modal.kind) && <><p className="vtm-muted">{modal.kind === 'metadata' ? 'telemetryModel 包含报文模板、分包条件、包级字节序、位序及路由。未显示的定义字段会完整保留。' : '粘贴遥测定义 JSON 数组；新定义在列表末尾加入，按照联动选项处理。'}</p><textarea className="vtm-json" aria-label={modal.kind === 'metadata' ? '报文与分包配置 JSON' : '粘贴遥测定义 JSON'} value={json} onChange={e => setJson(e.target.value)}/></>}
     {modal.kind === 'metadata' && <><ProtocolSettings value={field} onChange={setField} definitions={state.definitions} packetIndex={settingsPacket} setPacketIndex={setSettingsPacket}/><details><summary>完整配置 JSON</summary><textarea className="vtm-json" aria-label="完整协议配置 JSON" value={JSON.stringify(field, null, 2)} onChange={e => { try { setField(JSON.parse(e.target.value)); } catch { setJson(e.target.value); } }}/></details></>}{modal.kind === 'set-source' && <><label>协议来源<select value={protocolSourceId} onChange={e => setProtocolSourceId(e.target.value)}><option value="">选择来源</option>{packetSources.map((s: Definition) => <option key={s.sourceId} value={s.sourceId}>{s.groupName ?? s.name ?? s.sourceId}</option>)}</select></label><label>新名称<input value={name} onChange={e => setName(e.target.value)}/></label><label>通道<select value={channel} onChange={e => setChannel(e.target.value)}><option value="onboard">主遥测</option><option value="dynamics">动力学</option><option value="unbound">未绑定</option></select></label><label>添加 / 替换的已登记协议<select value={path} onChange={e => setPath(e.target.value)}><option value="">选择已登记协议</option>{state.resources.map((r: Definition) => <option key={r.resourceId} value={r.resourceId}>{r.name ?? r.filename ?? r.relativePath ?? r.resourceId}</option>)}</select></label><div className="vtm-toolbar"><button disabled={!path} onClick={() => void setOperation('add')}>添加来源</button><button disabled={!protocolSourceId || !name.trim()} onClick={() => void setOperation('rename')}>重命名</button><button disabled={!protocolSourceId} onClick={() => void setOperation('channel')}>设置通道</button><button disabled={!protocolSourceId || !path} onClick={() => void setOperation('replace')}>替换来源</button><button disabled={!protocolSourceId || !path} onClick={() => void setOperation('reimport')}>重新导入</button><button disabled={!protocolSourceId} onClick={() => { close(); void controller.editSource(protocolSourceId); }}>编辑来源</button><button disabled={!protocolSourceId} onClick={() => controller.patch({modal:{kind:'source-export',protocolSourceId}})}>单独导出来源…</button><button disabled={!protocolSourceId} onClick={() => { if (window.confirm('从协议集中移除此来源？原文件不会删除。')) void setOperation('remove'); }}>移除来源</button></div><p className="vtm-muted">来源协议内嵌在协议集中。移除外部原始文件后仍能重新打开协议集。</p></>}
-    {modal.kind === 'issues' && <>{modal.result.valid && <p className="vtm-success">协议校验通过。</p>}{(result?.issues ?? modal.result.issues ?? []).map((issue: Definition, index: number) => <button className="vtm-issue" key={index} onClick={() => {
-      const id = issue.telemetryId ?? issue.telemetry_id ?? issue.id;
-      const row = id == null ? state.definitions.find(d => issue.source_table_index != null && issue.source_row_index != null && d.sourceTableIndex === issue.source_table_index && d.sourceRowIndex === issue.source_row_index) : undefined;
-      if (id ?? row?.id) controller.patch({ modal: null, editorFocus: String(id ?? row?.id) });
-    }}>{issue.telemetryId ?? issue.telemetry_id ?? issue.id ?? issue.code}: {issue.message ?? JSON.stringify(issue)}</button>)}
-    {modal.imported && (result ?? modal.result).nextIssueOffset != null && <button onClick={()=>void controller.run('读取下一页导入问题', async()=>{
-      setResult(await controller.request('tm.protocol.importPage',{draftId:state.editor?.importDraft?.draftId,offset:0,limit:1,issueOffset:(result ?? modal.result).nextIssueOffset,issueLimit:100}));
-    })}>下一页问题</button>}</>}
+    {modal.kind === 'issues' && <><p className="vtm-diagnostic-validity">{modal.result.valid
+      ? Number(modal.result.warningTotal) > 0 ? '协议校验通过，存在提示信息。' : '协议校验通过。'
+      : '存在未解决错误，修正后重新验证。'}</p>
+      <IssuePanel issues={(result?.issues ?? modal.result.issues ?? []) as ProtocolIssue[]}
+        severity={issueSeverity} query={issueQuery}
+        errorTotal={Number(modal.result.errorTotal ?? 0)}
+        warningTotal={Number(modal.result.warningTotal ?? 0)}
+        issueTotal={Number(modal.result.issueTotal ?? 0)}
+        matchedTotal={Number(modal.result.matchedIssueTotal ?? modal.result.issueTotal ?? (modal.result.issues ?? []).length)}
+        offset={Number(modal.result.issueOffset ?? 0)}
+        nextOffset={modal.result.nextIssueOffset}
+        loading={state.busy === '筛选协议诊断'}
+        onSeverity={value => { setIssueSeverity(value); void controller.validateIssuePage(value, issueQuery); }}
+        onQuery={value => { setIssueQuery(value); void controller.validateIssuePage(issueSeverity, value); }}
+        onNext={() => void controller.validateIssuePage(issueSeverity, issueQuery,
+          Number(modal.result.nextIssueOffset ?? 0))}
+        onLocate={(issue, edit) => controller.locateIssue(issue, edit)}/></>}
 
     {modal.kind === 'unsaved' && <p>当前协议草稿尚未保存。请保存或放弃后继续打开其他协议。</p>}
     {modal.kind === 'close-page' && <p>页面“{modal.page.name}”尚未保存。保存到当前型号后可从侧栏重新打开。</p>}
     {modal.kind === 'raw' && <><p>{modal.captureKind === 'rejected' ? '保存完整 UDP 数据报，失败切片和原因见通道诊断。' : '下一帧导出保存成功解码的内部报文。'}</p><button onClick={() => void controller.run('读取原始报文', async () => setResult(await controller.request('tm.source.raw')))}>查看最近 UDP 原始报文</button>{result && <pre className="vtm-diagnostics">{JSON.stringify(result, null, 2)}</pre>}</>}
   </div><footer><button onClick={close}>{['issues', 'set-source', 'raw'].includes(modal.kind) ? '关闭' : '取消'}</button>
     {modal.kind === 'save-as' && <button disabled={!sourceId || !relativePath || state.busy !== ''} onClick={() => void saveProtocol()}>保存</button>}
+    {copyFile && <button disabled={!sourceId || !relativePath || !!state.busy} onClick={() => void copyProtocol()}>复制</button>}
     {['rename-page','page-category','page-refs'].includes(modal.kind) && <button disabled={modal.kind==='rename-page'&&!name.trim()} onClick={()=>void controller.updatePage(modal.page,modal.kind==='rename-page'?{name}:modal.kind==='page-category'?{layout:{...(modal.page.layout??{}),category:pageCategory.trim()||undefined}}:{references:pageReferences}).then(()=>{if(!controller.getSnapshot().error)controller.patch({modal:null});})}>应用页面修改</button>}
     {modal.kind === 'source-export' && <button onClick={()=>void controller.run('导出来源协议',async()=>{await controller.request('tm.protocolSet.exportSource',{resourceId:state.protocol?.resourceId,protocolSourceId:modal.protocolSourceId,saveTo,overwrite});await remember();controller.patch({notice:'来源协议已导出：'+relativePath,modal:null});})}>导出来源</button>}
     {modal.kind === 'export' && <button onClick={() => void controller.run('导出协议', async () => { const exported = await controller.request('tm.protocol.export', { resourceId: modal.resourceId ?? state.protocol?.resourceId, protocolSourceId: modal.protocolSourceId, packetId: modal.packetId, saveTo, overwrite }); await remember(); controller.patch({ notice: '协议已导出：' + (exported.file?.path ?? relativePath), modal: null }); })}>导出</button>}
