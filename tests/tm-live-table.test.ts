@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { defaultHiddenColumns, definitionClipboard, displayCell, displayColumns, fitColumnWidths, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths } from '../packages/vtsuite-telemetry-ui/src/table.js';
+import { telemetrySearch } from '../packages/vtsuite-telemetry-ui/src/telemetry-search.js';
 
 const definition = { id: 'TM001', name: '温度', sourceSymbol: 'Temperature', unit: '℃', enumMapping: { '0': '关闭', '1': '开启' } };
+
+test('telemetry search requires every whitespace-separated term across identity fields in any order', () => {
+  const row = { ...definition, subsystem: '整星包' };
+  assert.ok(telemetrySearch('  整星　TEMP\t tm001  温度 ')(row));
+  assert.ok(telemetrySearch('001 temp')(row));
+  assert.ok(telemetrySearch(' \t　 ')(row));
+  assert.equal(telemetrySearch('TM001 压力')(row), false);
+  assert.equal(telemetrySearch('温度 未分类')(row), false);
+});
 
 test('live table shows exact raw values, engineering values, enum text, logical codes, bytes and invalid state', () => {
   const value = {

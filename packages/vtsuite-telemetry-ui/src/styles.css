@@ -106,6 +106,8 @@
 
 .vtm-context details>summary{cursor:pointer;padding:4px 9px}
 .vtm-context details>button{margin-inline-start:10px}
+.vtm-context.vtm-table-menu,.vtm-dock .vtm-dock-menu{max-width:calc(100vw - 8px);max-height:calc(100vh - 12px);overflow:auto}
+.vtm-dock-menu hr{width:100%;margin:4px 0;border:0;border-top:1px solid var(--tm-border)}
 .vtm-compact-dialog .vtm-modal-body>p{margin:0}
 .vtm-modal>footer .vtm-danger-action{color:var(--tm-error)}
 

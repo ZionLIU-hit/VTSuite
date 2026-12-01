@@ -8,6 +8,8 @@ import { TelemetryService } from '../packages/vtsuite-telemetry/src/service.js';
 import { createTelemetryTools } from '../packages/vtsuite-telemetry/src/tools.js';
 import { RuntimeManager } from '../packages/vtsuite-runtime-host/src/manager.js';
 import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
+import { TelemetryController, identity, refKey } from '../packages/vtsuite-telemetry-ui/src/controller.js';
+import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
 
 // These exercise real Catalog/session binding and disk persistence without
 // starting Native; decoder/UDP evidence belongs to Native integration tests.
@@ -38,6 +40,46 @@ test('TM shared pages preserve three-part identity, explicit saves, conflicts an
   assert.equal(restored.pages[0].name, '跨来源页面'); assert.deepEqual(restored.pages[0].references, references);
   assert.equal((await reopened.forModel('tm.preferences.get', { modelId: f.model.id }, f.signal)).preferences.autoUpdateFollowing, true);
   assert.equal(f.manager.status().state, 'STOPPED');
+});
+test('row-created plots save their latest layout as a favorite and stay deleted after reopening', async () => {
+  const f = await fixture();
+  const modelList = { getSnapshot: () => ({ selectedId: f.model.id }), subscribe: () => () => {} };
+  const controller = new TelemetryController(modelList as unknown as LibraryController, async (_, args) => {
+    const method = String(args.method);
+    if (method === 'tm.protocol.list') return { status: 'OK', items: [] };
+    return f.call(method.slice(3), args) as Promise<any>;
+  });
+  try {
+    const definition = { id: 'TM-001', name: '温度', sourceId: 'source-a', packetId: 'packet-1' };
+    const reference = identity(definition);
+    controller.patch({ definitions: [definition], selected: [refKey(reference)] });
+    await controller.plot('step');
+    const plot = controller.getSnapshot().pages[0]!;
+    assert.equal(controller.getSnapshot().page, plot.id);
+    assert.equal(plot.layout?.kind, 'plot');
+    assert.equal(plot.layout?.plotSettings.type, 'step');
+    assert.deepEqual(plot.references, [reference]);
+    assert.equal(plot.saved, false);
+
+    const unregister = controller.registerPlotEdits(f.model.id, plot.id, () =>
+      controller.updatePage(plot, { layout: { ...plot.layout, plotLayout: { rows: 2, columns: 1 } } }));
+    await controller.savePage(plot);
+    unregister();
+
+    const reopen = () => new TelemetryService(f.manager, f.library);
+    const readPages = (service: TelemetryService) => service.forModel('tm.page.list', { modelId: f.model.id }, f.signal);
+    const restarted = reopen();
+    const saved = (await readPages(restarted)).pages[0];
+    assert.equal(saved.saved, true);
+    assert.deepEqual(saved.layout.plotLayout, { rows: 2, columns: 1 });
+    assert.deepEqual(saved.references, [reference]);
+    await restarted.forModel('tm.page.remove', {
+      modelId: f.model.id, pageId: saved.id, expectedRevision: saved.revision,
+    }, f.signal);
+    assert.deepEqual((await readPages(reopen())).pages, []);
+  } finally {
+    controller.dispose();
+  }
 });
 test('TM remembers relative save locations per model and merges each purpose without changing other preferences', async () => {
   const f = await fixture();

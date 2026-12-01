@@ -1,6 +1,7 @@
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { identity, refKey, type Definition, type Page, type PlotSample as StatePlotSample, type Reference, type TmState, type TelemetryController } from './controller.js';
+import { telemetrySearch } from './telemetry-search.js';
 import {
   PLOT_COLORS, createPlotTemplate, defaultPlotSettings, exportVtmPlotTemplate, finiteExtent, importVtmPlotTemplate, linePath, niceTicks,
   panRange, plotReferenceKey, project3D, resolveRange, restorePlotSettings, scalePoint, resizePlotPanels, updatePlotPanelSettings, plotWorkspaceReferences,
@@ -81,6 +82,13 @@ export function LivePlot(props:LivePlotProps) {
   const timer = useRef<number>(undefined);
   useEffect(() => {
     if (!page) return;
+    return controller.registerPlotEdits(state.modelId, page.id, async () => {
+      window.clearTimeout(timer.current);
+      await persistWorkspace();
+    });
+  }, [controller, state.modelId, page?.id]);
+  useEffect(() => {
+    if (!page) return;
     timer.current = window.setTimeout(() => void persistWorkspace(), 450);
     return () => window.clearTimeout(timer.current);
   }, [controller, page?.id, panels, layout]);
@@ -91,16 +99,6 @@ export function LivePlot(props:LivePlotProps) {
     const savedPage = snapshot.pages.find(item => item.id === page?.id);
     if (savedPage && snapshot.modelId === state.modelId && !snapshot.error) await action(savedPage);
   };
-  const saveWorkspaceToSet = (savedPage: Page) => controller.run('保存绘图页面到协议集', async () => {
-    const active = controller.getSnapshot().protocol;
-    const result = await controller.request('tm.page.saveToProtocolSet', {
-      pageId: savedPage.id, expectedRevision: savedPage.revision,
-      protocolResourceId: active?.resourceId, expectedVersion: active?.version,
-    });
-    controller.patch({ protocol: { ...active, version: result.version ?? active?.version } as any,
-      notice: '绘图页面已保存到当前协议集。' });
-    await controller.refresh();
-  });
   if(!page)return <LivePlotPanel {...props}/>;
   const resize=(rows:number,columns:number)=>{
     setPanels(current=>resizePlotPanels(current,rows,columns));
@@ -126,7 +124,6 @@ export function LivePlot(props:LivePlotProps) {
   };
   return <section className="vtm-plot-workspace vt-message-anchor" aria-label={page.name} ref={workspace}>
     <div className="vtm-toolbar vtm-plot-layout-toolbar" role="toolbar" aria-label="绘图页面工具">
-      <button onClick={() => void withSavedSettings(savedPage => controller.savePage(savedPage))}>保存常用</button>
       <button aria-pressed={!!page.layout?.paused}
         onClick={() => void withSavedSettings(savedPage => controller.setPlotPaused(savedPage, !savedPage.layout?.paused))}>
         {page.layout?.paused ? '恢复本图' : '暂停本图'}
@@ -158,11 +155,6 @@ export function LivePlot(props:LivePlotProps) {
         <div className="vtm-dropdown" aria-label="绘图页面操作" onClick={event => {
           if ((event.target as Element).closest('button')) event.currentTarget.closest('details')?.removeAttribute('open');
         }}>
-          <button onClick={() => controller.patch({ modal: { kind: 'rename-page', page } })}>重命名页面…</button>
-          <button onClick={() => void withSavedSettings(savedPage => controller.copyPage(savedPage))}>复制页面</button>
-          {(state.metadata?.documentType === 'vtm.protocol-set' || state.protocol?.setMetadata?.documentType === 'vtm.protocol-set') &&
-            <button onClick={() => void withSavedSettings(saveWorkspaceToSet)}>保存到协议集</button>}
-          <hr/>
           <button onClick={() => fileInput.current?.click()}>导入绘图模板…</button>
           <button onClick={exportWorkspace}>导出绘图模板…</button>
         </div>
@@ -324,12 +316,8 @@ function LivePlotPanel({ state, controller, page, panelId, settingsOverride, onS
     return { series, path: linePath(points, series.style) };
   });
   const ticksX = niceTicks(xRange), ticksY = niceTicks(leftRange), ticksRight = niceTicks(rightRange), ticksZ = niceTicks(zRange);
-  const manualOptions = definitions.filter(item => {
-    if (!manualQuery.trim()) return true;
-    const q = manualQuery.toLocaleLowerCase();
-    return [item.definition.id, item.definition.name, item.definition.variableName, item.definition.subsystem]
-      .some(value => String(value ?? '').toLocaleLowerCase().includes(q));
-  });
+  const matchesManualSearch = telemetrySearch(manualQuery);
+  const manualOptions = definitions.filter(item => matchesManualSearch(item.definition));
   const sources = state.protocol?.setMetadata?.sources ?? state.protocol?.protocol?.sources ?? [];
   const sourceNames = new Map<string, string>(sources.map((source: Definition) =>
     [source.sourceId, source.groupName || source.displayName || source.sourceId]));

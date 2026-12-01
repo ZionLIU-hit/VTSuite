@@ -19,6 +19,8 @@ import { definitionClipboard, displayCell, displayColumns, defaultHiddenColumns,
 import { nextTelemetryId, renumberTelemetryIds, telemetryInsertionStart, telemetryOccupiedBits } from '../../vtsuite-telemetry/src/editor-operations.js';
 import { initialSaveLocation, saveLocationGroup } from './save-locations.js';
 import { TelemetryDock } from './workspace-tabs.js';
+import { newTelemetryPageActions, telemetryPageActions } from './page-actions.js';
+import { telemetrySearch } from './telemetry-search.js';
 import { LivePlot } from './plot.js';
 import { ProtocolSettings, FieldSettings } from './protocol-settings.js';
 import { IssuePanel, type IssueSeverity, type ProtocolIssue } from './issue-panel.js';
@@ -219,10 +221,13 @@ function Explorer({ controller }: { controller: TelemetryController }) {
   const [context, setContext] = useState<{ x: number; y: number; actions: { label: string; run(): void }[] }>();
   useDismissContext(setContext);
   const tree = useRef<HTMLDetailsElement>(null);
-  const openContext = (event: React.MouseEvent, actions: { label: string; run(): void }[]) => {
+  const openContext = (event: React.MouseEvent | React.KeyboardEvent, actions: { label: string; run(): void }[]) => {
     event.preventDefault();
     event.stopPropagation();
-    setContext({ x: Math.max(4, Math.min(event.clientX, window.innerWidth - 220)), y: Math.max(4, Math.min(event.clientY, window.innerHeight - 240)), actions });
+    const anchor = event.currentTarget.getBoundingClientRect();
+    const x = 'clientX' in event ? event.clientX : anchor.left;
+    const y = 'clientY' in event ? event.clientY : anchor.bottom;
+    setContext({ x: Math.max(4, Math.min(x, window.innerWidth - 220)), y: Math.max(4, Math.min(y, window.innerHeight - 315)), actions });
   };
   const state = useTm(controller);
   const active = state.protocol?.setMetadata ?? state.protocol?.protocol;
@@ -263,15 +268,25 @@ function Explorer({ controller }: { controller: TelemetryController }) {
         ])} title={source.groupName ?? source.protocol?.protocolName ?? '协议来源'}><span className="vtm-tree-label">{source.groupName ?? source.protocol?.protocolName ?? '协议来源'}</span></summary>{organized}</details> : <React.Fragment key={sourceId}>{organized}</React.Fragment>;
       })}
     </details> : <p className="vtm-muted">尚未加载协议</p>}
-    <div className="vtm-explorer-title"><strong>临时页面</strong><button title="新建空白表页面" onClick={() => void controller.addPage()}>＋</button><button title="新建实时绘图页面" onClick={() => void controller.addPlotPage()}>⌁</button></div>{groupedPages(false).flatMap(([category,pages])=><React.Fragment key={'temporary-'+category}>{category!=='临时页面'&&<div className="vtm-page-category">{category}</div>}{pages.map(page => <button className={state.page === page.id ? 'active' : ''} key={page.id} onContextMenu={event=>openContext(event,[
-      {label:'打开页面',run:()=>controller.patch({page:page.id})},
-      {label:'重命名…',run:()=>controller.patch({modal:{kind:'rename-page',page}})},
-      {label:'设置分类…',run:()=>controller.patch({modal:{kind:'page-category',page}})},
-      {label:'复制页面…',run:()=>void controller.copyPage(page)},
-      {label:'保存为常用页面',run:()=>void controller.savePage(page)},
-      {label:'删除页面…',run:()=>controller.patch({modal:{kind:'delete-page',page}})},
-    ])} onClick={() => controller.patch({ page: page.id })}>▦ {page.name}{page.dirty ? ' *' : ''}</button>)}</React.Fragment>)}
-    {state.pages.some(page=>page.saved)&&<><div className="vtm-explorer-title"><strong>常用页面</strong></div>{groupedPages(true).flatMap(([category,pages])=><React.Fragment key={'saved-'+category}><div className="vtm-page-category">{category}</div>{pages.map(page => <button className={state.page === page.id ? 'active' : ''} key={page.id} onContextMenu={event=>openContext(event,[{label:'按需打开页面',run:()=>controller.patch({page:page.id})},{label:'重命名…',run:()=>controller.patch({modal:{kind:'rename-page',page}})},{label:'设置分类…',run:()=>controller.patch({modal:{kind:'page-category',page}})},{label:'复制页面…',run:()=>void controller.copyPage(page)},{label:'删除常用页面…',run:()=>controller.patch({modal:{kind:'delete-page',page}})}])} onClick={() => controller.patch({ page: page.id })}>▦ {page.name}{page.dirty ? ' *' : ''}</button>)}</React.Fragment>)}</>}
+    <div className="vtm-explorer-title" tabIndex={0} title="右键新建临时表页或绘图"
+      onContextMenu={event => openContext(event, newTelemetryPageActions(controller))}
+      onKeyDown={event => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openContext(event, newTelemetryPageActions(controller)); }}>
+      <strong>临时页面</strong>
+    </div>
+    {[false, true].map(saved => (!saved || state.pages.some(page => page.saved)) && <React.Fragment key={String(saved)}>
+      {saved && <div className="vtm-explorer-title"><strong>常用页面</strong></div>}
+      {groupedPages(saved).map(([category, pages]) => <React.Fragment key={category}>
+        {(saved || category !== '临时页面') && <div className="vtm-page-category">{category}</div>}
+        {pages.map(page => {
+          const openPage = () => controller.patch({ page: page.id });
+          const actions = [{ label: '打开页面', run: openPage }, ...telemetryPageActions(controller, state, page)];
+          return <button className={state.page === page.id ? 'active' : ''} key={page.id}
+            onContextMenu={event => openContext(event, actions)}
+            onKeyDown={event => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openContext(event, actions); }}
+            onClick={openPage}>{page.layout?.kind === 'plot' ? '⌁' : '▦'} {page.name}{page.dirty ? ' *' : ''}</button>;
+        })}
+      </React.Fragment>)}
+    </React.Fragment>)}
     {context && <div className="vtm-context" role="menu" style={{left:context.x,top:context.y}}>
       {context.actions.map(action=><button key={action.label} role="menuitem" onClick={()=>{setContext(undefined);action.run();}}>{action.label}</button>)}
     </div>}
@@ -315,9 +330,8 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   const [sort, setSort] = useState<{ key: string; descending: boolean }>();
   const [hidden, setHidden] = useState<string[]>(defaultHiddenColumns), [widths, setWidths] = useState<Record<string, number>>({});
   const [dragWidths, setDragWidths] = useState<Record<string, number>>();
-  const [menu, setMenu] = useState<{ x: number; y: number }>();
+  const [menu, setMenu] = useState<{ x: number; y: number; row: boolean }>();
   const root = useRef<HTMLDivElement>(null), toolbarRoot = useRef<HTMLDivElement>(null), currentPage = state.pages.find(p => p.id === state.page);
-  const pairedPreference = currentPage?.layout?.twoColumns ?? state.tableDisplay.twoColumns ?? state.twoColumns;
   const definitionIndex = useMemo(() => indexDefinitions(state.definitions), [state.definitions]);
   const candidates = useMemo<Definition[]>(() => currentPage ? currentPage.references.flatMap(reference => {
     const definition = definitionIndex.get(refKey(reference));
@@ -327,8 +341,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     .map(reference => ({ ...definition, identity: reference }))), [currentPage, definitionIndex, state.definitions, state.packet]);
   const sortedValues = sort && ['rawValue', 'engineeringValue', 'displayValue', 'quality', 'time', 'unit', 'rawHex', 'sourceRawHex'].includes(sort.key) ? state.values : undefined;
   const rows = useMemo(() => {
-    const query = state.query.toLocaleLowerCase();
-    const data = candidates.filter(d => !query || [d.id, d.name, d.variableName, d.sourceSymbol, d.subsystem].some(v => String(v ?? '').toLocaleLowerCase().includes(query)));
+    const data = candidates.filter(telemetrySearch(state.query));
     if (sort) data.sort((a,b) => displayCell(a, sortedValues?.[refKey(identity(a))], sort.key, 0).localeCompare(displayCell(b, sortedValues?.[refKey(identity(b))], sort.key, 0), 'zh-CN', { numeric: true }) * (sort.descending ? -1 : 1));
     return data;
   }, [candidates, state.query, sort, sortedValues]);
@@ -339,7 +352,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     setDragWidths(undefined);
   }, [state.modelId, JSON.stringify(state.tableDisplay.widths), JSON.stringify(state.tableDisplay.hiddenColumns)]);
   const columns = displayColumns.filter(c => !hidden.includes(c.key));
-  const paired = pairedDisplayEnabled(pairedPreference, viewportWidth, columns, singleColumn);
+  const paired = pairedDisplayEnabled(true, viewportWidth, columns, singleColumn);
   const fittedWidths = useMemo(() => fitColumnWidths(columns, widths, viewportWidth, paired),
     [columns, widths, viewportWidth, paired]);
   const visibleWidths = dragWidths ?? fittedWidths;
@@ -437,6 +450,12 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   };
   const missing = useMemo(() => currentPage?.references.filter(ref => !definitionIndex.has(refKey(ref))) ?? [], [currentPage, definitionIndex]);
   const selectedKeys = useMemo(() => new Set(state.selected), [state.selected]);
+  const selectedRow = rows.find(row => selectedKeys.has(refKey(identity(row))));
+  const openTableMenu = (x: number, y: number, row: boolean) => setMenu({
+    x: Math.max(4, Math.min(x, window.innerWidth - 255)),
+    y: Math.max(4, Math.min(y, window.innerHeight - 355)),
+    row,
+  });
   const renderRow = (definition: Definition | undefined, logicalIndex: number) => {
     if (!definition) return columns.map(column => <td key={"empty-" + column.key}/>);
     const rowKey = refKey(identity(definition));
@@ -483,17 +502,45 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
             controller.select(rowKey, false);
             setCellSelection({ anchor: coordinate, focus: coordinate });
           }
-          setMenu({ x: Math.min(event.clientX, window.innerWidth - 230), y: Math.min(event.clientY, window.innerHeight - 420) });
+          event.stopPropagation();
+          openTableMenu(event.clientX, event.clientY, true);
         }}>
         {displayCell(definition, value, column.key, logicalIndex)}
       </td>;
     });
   };
-  return <section className="vtm-table-view"><div ref={toolbarRoot} className="vtm-toolbar" onClick={event => {
-    if (event.target instanceof Element && event.target.closest('button'))
-      toolbarRoot.current?.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(details => details.removeAttribute('open'));
-  }}><input aria-label="跨包搜索遥测" placeholder="搜索 ID、名称、变量名" value={state.query} onChange={e => controller.patch({ query: e.target.value })}/><button className="vtm-pause-button" title={state.paused ? '恢复显示' : '暂停显示'} aria-label={state.paused ? '恢复显示' : '暂停显示'} aria-pressed={state.paused} onClick={() => controller.patch({ paused: !state.paused })}><svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="currentColor">{state.paused ? <path d="M5 2.5 13 8l-8 5.5z"/> : <path d="M4 3h3v10H4zm5 0h3v10H9z"/>}</svg></button>{!singleColumn && <label><input type="checkbox" checked={pairedPreference} title={pairedPreference && !paired ? "窄窗口自动切换为单栏" : "双栏显示"} onChange={e => { if (currentPage) void controller.updatePage(currentPage, { layout: { ...currentPage.layout, twoColumns: e.target.checked } }); else controller.display({ twoColumns: e.target.checked }); }}/>双栏显示</label>}{onCompare && <button onClick={onCompare}>并排对比</button>}<details><summary>显示设置</summary><div className="vtm-dropdown"><label>字体<input type="number" min={10} max={24} value={state.tableDisplay.fontSize ?? 12} onChange={e => controller.display({ fontSize: Number(e.target.value) })}/></label><label>行高<input type="number" min={22} max={48} value={rowHeight} onChange={e => controller.display({ rowHeight: Number(e.target.value) })}/></label>{displayColumns.map(c => <label key={c.key}><input type="checkbox" checked={!hidden.includes(c.key)} onChange={e => { const next = e.target.checked ? hidden.filter(k => k !== c.key) : [...hidden, c.key]; setHidden(next); controller.display({ hiddenColumns: next }); }}/>{c.label}</label>)}</div></details><details className="vtm-hierarchical-menu"><summary>复制 ▸</summary><div className="vtm-dropdown"><button disabled={!state.selected.length} onClick={() => clipboard(false)}>复制选中行</button><button disabled={!state.selected.length && !cellSelection} onClick={() => clipboard(false, true)}>复制单元格</button><button disabled={!state.selected.length && !cellSelection} onClick={() => clipboard(true, true)}>复制含表头</button><hr/><button disabled={!state.selected.length} onClick={() => void copy(controller, liveTelemetryClipboard(rows, state.selected, state.values))}>复制实时值、原码与物理字节</button></div></details><button disabled={!state.selected.length} onClick={chooseTargetPage}>加入目标页面…</button>{currentPage && <><button onClick={() => void controller.savePage(currentPage)}>保存页面</button><button onClick={() => controller.patch({modal:{kind:'rename-page',page:currentPage}})}>页面名称…</button><button onClick={() => controller.patch({modal:{kind:'page-refs',page:currentPage}})}>遥测顺序 / 页面成员…</button>{(state.metadata?.documentType === 'vtm.protocol-set' || state.protocol?.setMetadata?.documentType === 'vtm.protocol-set') && <button onClick={() => void controller.run('保存页面到协议集', async () => { const saved = await controller.request('tm.page.saveToProtocolSet', { pageId: currentPage.id, expectedRevision: currentPage.revision, protocolResourceId: state.protocol?.resourceId, expectedVersion: state.protocol?.version }); controller.patch({ protocol: { ...state.protocol, version: saved.version ?? state.protocol?.version } as any, notice: '页面已保存到当前协议集。' }); await controller.refresh(); })}>保存到当前协议集</button>}<button onClick={() => void controller.run('页面另存为', async () => { const created = await controller.request('tm.page.create', { name: currentPage.name + ' 副本', references: currentPage.references, layout: currentPage.layout }); await controller.request('tm.page.save', { pageId: created.page.id, expectedRevision: created.page.revision }); await controller.refresh(); controller.patch({ page: created.page.id }); })}>页面另存为</button><button onClick={() => void controller.updatePage(currentPage, { references: currentPage.references.filter(r => !state.selected.includes(refKey(r))) })}>从页面移除</button></>}<span className="vtm-flex"/><span>{rows.length} 项</span></div>{missing.length > 0 && <div className="vtm-error">页面有 {missing.length} 项失效引用：{missing.map(r => r.telemetryId).join('、')}</div>}
-    <div className="vtm-table-scroll" style={{ fontSize: Number(state.tableDisplay.fontSize ?? 12), ['--vtm-row-height' as any]: rowHeight + 'px' }} ref={root} tabIndex={0} onScroll={e => setScroll(e.currentTarget.scrollTop)} onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); clipboard(false, true); } if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); setCellSelection(undefined); controller.patch({ selected: rows.map(d => refKey(identity(d))), activeCell: undefined }); } }}><table style={{ width: columns.reduce((sum, column) => sum + visibleWidths[column.key], 0) * (paired ? 2 : 1) + (paired ? 16 : 0), minWidth: 0, tableLayout: 'fixed' }}>
+  return <section className="vtm-table-view">
+    <div ref={toolbarRoot} className="vtm-toolbar">
+      <input aria-label="跨包搜索遥测" placeholder="搜索 ID、名称、变量名" title="多个关键词用空格分隔"
+        value={state.query} onChange={event => controller.patch({ query: event.target.value })}/>
+      <button className="vtm-pause-button" title={state.paused ? '恢复显示' : '暂停显示'}
+        aria-label={state.paused ? '恢复显示' : '暂停显示'} aria-pressed={state.paused}
+        onClick={() => controller.patch({ paused: !state.paused })}>
+        <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+          {state.paused ? <path d="M5 2.5 13 8l-8 5.5z"/> : <path d="M4 3h3v10H4zm5 0h3v10H9z"/>}
+        </svg>
+      </button>
+      <details><summary>显示设置</summary><div className="vtm-dropdown">
+        <label>字体<input type="number" min={10} max={24} value={state.tableDisplay.fontSize ?? 12} onChange={e => controller.display({ fontSize: Number(e.target.value) })}/></label>
+        <label>行高<input type="number" min={22} max={48} value={rowHeight} onChange={e => controller.display({ rowHeight: Number(e.target.value) })}/></label>
+        {displayColumns.map(column => <label key={column.key}><input type="checkbox" checked={!hidden.includes(column.key)} onChange={event => {
+          const next = event.target.checked ? hidden.filter(key => key !== column.key) : [...hidden, column.key];
+          setHidden(next);
+          controller.display({ hiddenColumns: next });
+        }}/>{column.label}</label>)}
+      </div></details>
+      <span className="vtm-flex"/><span>{rows.length} 项</span>
+    </div>
+    {missing.length > 0 && <div className="vtm-error">页面有 {missing.length} 项失效引用：{missing.map(r => r.telemetryId).join('、')}</div>}
+    <div className="vtm-table-scroll" style={{ fontSize: Number(state.tableDisplay.fontSize ?? 12), ['--vtm-row-height' as any]: rowHeight + 'px' }} ref={root} tabIndex={0}
+      onContextMenu={event => { event.preventDefault(); openTableMenu(event.clientX, event.clientY, false); }}
+      onScroll={e => setScroll(e.currentTarget.scrollTop)} onKeyDown={e => {
+        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+          e.preventDefault();
+          const anchor = e.currentTarget.getBoundingClientRect();
+          openTableMenu(anchor.left + 16, anchor.top + 30, !!selectedRow);
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); clipboard(false, true); } if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); setCellSelection(undefined); controller.patch({ selected: rows.map(d => refKey(identity(d))), activeCell: undefined }); } }}><table style={{ width: columns.reduce((sum, column) => sum + visibleWidths[column.key], 0) * (paired ? 2 : 1) + (paired ? 16 : 0), minWidth: 0, tableLayout: 'fixed' }}>
       <colgroup>{[0, ...(paired ? [1] : [])].flatMap(side => [
         ...(side ? [<col key="gutter" style={{ width: 16 }}/>] : []),
         ...columns.map(column => <col key={side + column.key} style={{ width: visibleWidths[column.key] }}/>)
@@ -525,12 +572,43 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
         {end < logicalCount && <tr aria-hidden="true" style={{ height: (logicalCount - end) * rowHeight }}><td colSpan={columns.length * (paired ? 2 : 1) + (paired ? 1 : 0)}/></tr>}
       </tbody>
     </table>{!rows.length && <div className="vtm-empty">{state.protocol ? '当前页面没有匹配的遥测。' : '点击「加载协议集」选择型号库中的协议集。新建和导入请到型号库。'}</div>}</div>
-    {menu && <div className="vtm-context" role="menu" style={{ left: menu.x, top: menu.y }} onPointerDown={e => e.stopPropagation()}><details><summary>复制 ▸</summary><button onClick={() => { clipboard(false, true); setMenu(undefined); }}>复制单元格 <kbd>Ctrl+C</kbd></button><button onClick={() => { clipboard(false); setMenu(undefined); }}>复制选中行</button><button onClick={() => { clipboard(true, true); setMenu(undefined); }}>复制含表头</button><hr/>{(['id', 'variable', 'formula', 'id-name', 'full'] as const).map((kind, i) => <button key={kind} onClick={() => { void copy(controller, definitionClipboard(rows.filter(d=>state.selected.includes(refKey(identity(d)))), kind)); setMenu(undefined); }}>复制{['遥测 ID', '变量名', '公式', 'ID 与名称', '完整信息'][i]}</button>)}</details><hr/><button onClick={() => { controller.addToMonitoring?.(controller.selectedDefinitions()); setMenu(undefined); }}>加入状态监视…</button><button onClick={() => { void controller.addPage(true); setMenu(undefined); }}>新建页面并加入所选遥测</button><button disabled={!state.selected.length} onClick={chooseTargetPage}>加入目标页面…</button>{currentPage && <button onClick={()=>{void controller.updatePage(currentPage,{references:currentPage.references.filter(ref=>!state.selected.includes(refKey(ref)))});setMenu(undefined);}}>从当前临时页面移除</button>}
-    {state.selected.length===1 && <button onClick={()=>{
-      const row=rows.find(item=>refKey(identity(item))===state.selected[0]);
-      if(row)controller.patch({page:'live',packet:packetKey(identity(row),row),comparison:undefined,query:String(row.id??'')});
-      setMenu(undefined);
-    }}>跳转所属分包</button>}<hr/><details><summary>画图 ▸</summary>{(['time', 'step', 'xy', 'xyz'] as const).map((kind, i) => <button key={kind} onClick={() => { controller.plot(kind); setMenu(undefined); }}>{['时间曲线', '状态阶梯图', 'XY', 'XYZ'][i]}</button>)}</details></div>}
+    {menu && <div className="vtm-context vtm-table-menu" role="menu" style={{ left: menu.x, top: menu.y }} onPointerDown={event => event.stopPropagation()}>
+      {menu.row && <>
+        <details><summary>复制 ▸</summary>
+          <button role="menuitem" onClick={() => { clipboard(false, true); setMenu(undefined); }}>复制单元格 <kbd>Ctrl+C</kbd></button>
+          <button role="menuitem" onClick={() => { clipboard(false); setMenu(undefined); }}>复制选中行</button>
+          <button role="menuitem" onClick={() => { clipboard(true, true); setMenu(undefined); }}>复制含表头</button>
+          <button role="menuitem" onClick={() => { void copy(controller, liveTelemetryClipboard(rows, state.selected, state.values)); setMenu(undefined); }}>复制实时值、原码与物理字节</button>
+          <hr/>
+          {(['id', 'variable', 'formula', 'id-name', 'full'] as const).map((kind, index) => <button role="menuitem" key={kind} onClick={() => {
+            void copy(controller, definitionClipboard(rows.filter(row => selectedKeys.has(refKey(identity(row)))), kind));
+            setMenu(undefined);
+          }}>复制{['遥测 ID', '变量名', '公式', 'ID 与名称', '完整信息'][index]}</button>)}
+        </details>
+        <button role="menuitem" onClick={() => { controller.addToMonitoring?.(controller.selectedDefinitions()); setMenu(undefined); }}>加入状态监视…</button>
+        <button role="menuitem" onClick={() => { void controller.addPage(true); setMenu(undefined); }}>新建临时表页并加入</button>
+        <button role="menuitem" onClick={chooseTargetPage}>加入目标页面…</button>
+        {currentPage && <button role="menuitem" onClick={() => {
+          void controller.updatePage(currentPage, { references: currentPage.references.filter(ref => !selectedKeys.has(refKey(ref))) });
+          setMenu(undefined);
+        }}>从当前页面移除</button>}
+        {state.selected.length === 1 && selectedRow && <button role="menuitem" onClick={() => {
+          controller.patch({ packet: packetKey(identity(selectedRow), selectedRow), comparison: undefined, page: 'live', query: String(selectedRow.id ?? '') });
+          setMenu(undefined);
+        }}>跳转所属分包</button>}
+        <details><summary>新建临时绘图 ▸</summary>
+          {(['time', 'step', 'xy', 'xyz'] as const).map((kind, index) => <button role="menuitem" key={kind} onClick={() => {
+            void controller.plot(kind);
+            setMenu(undefined);
+          }}>{['时间曲线', '状态阶梯图', 'XY', 'XYZ'][index]}</button>)}
+        </details>
+      </>}
+      {!menu.row && newTelemetryPageActions(controller).map(action => <button role="menuitem" key={action.label} onClick={() => {
+        setMenu(undefined);
+        action.run();
+      }}>{action.label}</button>)}
+      {onCompare && <button role="menuitem" onClick={() => { onCompare(); setMenu(undefined); }}>分包并排对比</button>}
+    </div>}
   </section>;
 }
 const editorColumns: { key: string; label: string; width: number; optional?: boolean; read(d: Definition): unknown }[] = [
@@ -620,8 +698,8 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
     }
   }, [state.editorFocus, state.definitions, packets]);
   const filtered = useMemo(() => {
-    const term = query.trim().toLocaleLowerCase();
-    return state.definitions.map((d, index) => ({ d, index })).filter(({ d }) => (!packet || matchesPacket(d, packet)) && (!term || [d.id, d.name, d.sourceSymbol, d.subsystem].some(v => String(v ?? '').toLocaleLowerCase().includes(term))));
+    const matchesSearch = telemetrySearch(query);
+    return state.definitions.map((d, index) => ({ d, index })).filter(({ d }) => (!packet || matchesPacket(d, packet)) && matchesSearch(d));
   }, [state.definitions, query, packet]), start = Math.max(0, Math.min(filtered.length - 1, Math.floor(scroll / 30) - 6)), shown = filtered.slice(start, start + 45);
   const add = (below: boolean) => {
     if (isSetRoot) return;

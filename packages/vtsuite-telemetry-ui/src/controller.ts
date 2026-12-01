@@ -70,6 +70,25 @@ type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'm
 const initial = (modelId: string): TmState => ({ modelId, resources: [], libraryCategories: [], saveLocations: {}, definitions: [], originals: [], page: 'live', packet: '', query: '', selected: [], values: {}, paused: false, twoColumns: true, autoUpdateFollowing: false, dirty: false, editorIssues: [], externalChange: false, busy: '', error: '', notice: '', pages: [], plotStreams: {}, plotReferences: [], plotSamples: [], plotType: 'time', plotTemplates: [], tableDisplay: {}, agentExpanded: false, modal: null });
 export class TelemetryController {
   addToMonitoring?: (definitions: Definition[]) => void;
+  private readonly plotEdits = new Map<string, () => Promise<void>>();
+
+  registerPlotEdits(modelId: string, pageId: string, flush: () => Promise<void>) {
+    const key = JSON.stringify([modelId, pageId]);
+    this.plotEdits.set(key, flush);
+    return () => { if (this.plotEdits.get(key) === flush) this.plotEdits.delete(key); };
+  }
+
+  async flushPageEdits(page: Page) {
+    const modelId = this.selectedId;
+    const flush = this.plotEdits.get(JSON.stringify([modelId, page.id]));
+    if (flush) {
+      if (this.getSnapshot().error) this.patch({ error: '' }, modelId);
+      await flush();
+      if (this.getSnapshot().error) return undefined;
+    }
+    if (modelId !== this.selectedId) return undefined;
+    return this.getSnapshot().pages.find(item => item.id === page.id);
+  }
 
   private states = new Map<string, TmState>(); private empty = initial(''); private listeners = new Set<() => void>(); private off: () => void; private selectedId: string; private polling = false; private visibleReferences = new Map<string, Reference[]>(); private disposed = false; private displayTimers = new Map<string, ReturnType<typeof setTimeout>>(); private syncCount = 0; private stamps = new Map<string, string>(); private resourceSync = new Map<string,string>(); private plotCursors = new Map<string,Map<string,string>>(); private plotOrigins = new Map<string,Map<string,string>>(); private activePlotPages = new Map<string,Set<string>>(); private issueRequest = 0;
   constructor(readonly library: LibraryController, readonly call: TmCall) { this.selectedId = library.getSnapshot().selectedId; this.off = library.subscribe(() => { const id = library.getSnapshot().selectedId; if (id !== this.selectedId) { const old=this.states.get(this.selectedId);if(old?.selectionRequest){old.selectionRequest.cancelled();this.states.set(this.selectedId,{...old,selectionRequest:undefined});} this.selectedId = id; this.visibleReferences.clear(); this.emit(); void this.refresh(); } }); }
@@ -672,7 +691,22 @@ export class TelemetryController {
   discard() { const state = this.getSnapshot(); this.patch({ definitions: structuredClone(state.originals), metadata: structuredClone(state.originalMetadata), dirty: false, externalChange: false, modal: null }); }
   async rememberSaveLocation(group:SaveLocationGroup,sourceId:string,relativePath:string,modelId=this.selectedId) { const location={sourceId,relativeDirectory:destinationDirectory(relativePath)},state=this.states.get(modelId)??initial(modelId);this.patch({saveLocations:{...state.saveLocations,[group]:location}},modelId);try {await this.request('tm.preferences.update',{preferences:{saveLocations:{[group]:location}}},modelId);}catch(error){this.patch({notice:'文件操作已完成，但保存位置偏好未能持久化：'+(error instanceof Error?error.message:String(error))},modelId);} }
   async addPage(includeSelection = false) { await this.run('创建临时页面', async () => { const state = this.getSnapshot(); const names = new Set(state.pages.map(page => page.name)); let number = 1; while (names.has('临时页面 ' + number)) number++; const name = '临时页面 ' + number; const result = await this.request('tm.page.create', { name, references: includeSelection ? this.selectedDefinitions().map(identity) : [], layout: { twoColumns: state.twoColumns }, protocolResourceId: state.protocol?.resourceId }); const page = result.page ?? result; await this.refresh(); this.patch({ page: page.id, modal: null }); }); }
-  async addPlotPage() { await this.run('创建实时绘图页面', async () => { const state=this.getSnapshot(), names=new Set(state.pages.map(page=>page.name)); let number=1; while(names.has('实时绘图 '+number)) number++; const references=this.selectedDefinitions().map(identity); const result=await this.request('tm.page.create',{name:'实时绘图 '+number,references,layout:{kind:'plot',plotSettings:{type:'time',references,axes:{x:{automatic:true},left:{automatic:true},right:{automatic:true},y:{automatic:true},z:{automatic:true}},series:[],view3d:{azimuth:45,elevation:28,zoom:1},referenceLines:[],showLegend:true},paused:false},protocolResourceId:state.protocol?.resourceId}); const page=result.page??result; await this.refresh(); this.patch({page:page.id,modal:null}); }); }
+  async addPlotPage(type: TmState['plotType'] = 'time', references: Reference[] = []) {
+    await this.run('创建临时绘图', async () => {
+      const state = this.getSnapshot(), names = new Set(state.pages.map(page => page.name));
+      let number = 1;
+      while (names.has('实时绘图 ' + number)) number++;
+      const result = await this.request('tm.page.create', {
+        name: '实时绘图 ' + number, references,
+        layout: { kind: 'plot', paused: false, plotSettings: { type, references } },
+        protocolResourceId: state.protocol?.resourceId,
+      }, state.modelId);
+      const page = result.page ?? result;
+      if (this.selectedId !== state.modelId) return;
+      await this.refresh();
+      this.patch({ page: page.id, modal: null }, state.modelId);
+    });
+  }
   async updatePlotPage(page: Page, patch: { plotSettings?: Definition; paused?: boolean; references?: Reference[] }) { const layout={...(page.layout??{}),kind:'plot' as const,...(patch.plotSettings?{plotSettings:patch.plotSettings}:{}),...(patch.paused!==undefined?{paused:patch.paused}:{})}; await this.updatePage(page,{layout,references:patch.references??page.references}); }
   clearPlotPage(pageId: string) { const streams={...this.getSnapshot().plotStreams,[pageId]:{samples:[],cursor:this.getSnapshot().plotStreams[pageId]?.cursor,gap:false}}; this.patch({plotStreams:streams}); }
   async addSelectionToPage(targetPageId?: string) {
@@ -687,11 +721,51 @@ export class TelemetryController {
     if (targetPageId && !this.getSnapshot().error) this.patch({ page: page.id, modal: null });
   }
   async updatePage(page: Page, value: Record<string, unknown>) { await this.run('更新页面', async () => { await this.request('tm.page.update', { pageId: page.id, expectedRevision: page.revision, ...value }); await this.refresh(); }); }
-  async copyPage(page: Page) { await this.run('复制页面', async () => { const result=await this.request('tm.page.create',{name:page.name+' 副本',references:page.references,layout:page.layout,protocolResourceId:this.getSnapshot().protocol?.resourceId}); const created=result.page??result; if(page.saved) await this.request('tm.page.save',{pageId:created.id,expectedRevision:created.revision}); await this.refresh(); this.patch({page:created.id,notice:page.saved?'已复制为常用页面。':'已复制临时页面。'}); }); }
+  async copyPage(page: Page, saveAsFavorite = page.saved) {
+    const current = await this.flushPageEdits(page);
+    if (!current) return;
+    await this.run('复制页面', async () => {
+      const result = await this.request('tm.page.create', { name: current.name + ' 副本', references: current.references,
+        layout: current.layout, protocolResourceId: current.protocolResourceId ?? this.getSnapshot().protocol?.resourceId });
+      const created = result.page ?? result;
+      if (saveAsFavorite) await this.request('tm.page.save', { pageId: created.id, expectedRevision: created.revision });
+      await this.refresh();
+      this.patch({ page: created.id, notice: saveAsFavorite ? '已复制为常用页面。' : '已复制临时页面。' });
+    });
+  }
   async setPlotPaused(page: Page, paused: boolean) { await this.updatePlotPage(page,{paused}); }
   async closePage(page: Page, discard = false) { if ((!page.saved || page.dirty) && !discard) { this.patch({ modal: { kind: 'close-page', page } }); return; } this.patch({ page: 'live', modal: null }); }
-  async savePage(page: Page) { await this.run('保存页面', async () => { await this.request('tm.page.save', { pageId: page.id, expectedRevision: page.revision }); await this.refresh(); this.patch({ modal: null, notice: '页面已保存到当前型号。' }); }); }
-  plot(type: TmState['plotType']) { const selected = this.selectedDefinitions().map(identity); if (!selected.length) { this.patch({ error: '请先选择需要绘图的遥测。' }); return; } if (type === 'xy' && selected.length !== 2 || type === 'xyz' && selected.length !== 3) { this.patch({ error: type === 'xy' ? 'XY 图需要选择两个遥测。' : 'XYZ 图需要选择三个遥测。' }); return; } this.patch({ plotReferences: selected, plotSamples: [], plotType: type, page: 'plot', modal: null }); }
+  async savePage(page: Page) {
+    const current = await this.flushPageEdits(page);
+    if (!current) return;
+    await this.run('保存页面', async () => {
+      await this.request('tm.page.save', { pageId: current.id, expectedRevision: current.revision });
+      await this.refresh();
+      this.patch({ modal: null, notice: '页面已保存到当前型号。' });
+    });
+  }
+  async savePageToProtocolSet(page: Page) {
+    const current = await this.flushPageEdits(page);
+    const active = this.getSnapshot().protocol;
+    if (!current || !active) return;
+    await this.run('保存页面到协议集', async () => {
+      const saved = await this.request('tm.page.saveToProtocolSet', {
+        pageId: current.id, expectedRevision: current.revision,
+        protocolResourceId: active.resourceId, expectedVersion: active.version,
+      });
+      this.patch({ protocol: { ...active, version: saved.version ?? active.version }, notice: '页面已保存到当前协议集。' });
+      await this.refresh();
+    });
+  }
+  async plot(type: TmState['plotType']) {
+    const selected = this.selectedDefinitions().map(identity);
+    if (!selected.length) { this.patch({ error: '请先选择需要绘图的遥测。' }); return; }
+    if (type === 'xy' && selected.length !== 2 || type === 'xyz' && selected.length !== 3) {
+      this.patch({ error: type === 'xy' ? 'XY 图需要选择两个遥测。' : 'XYZ 图需要选择三个遥测。' });
+      return;
+    }
+    await this.addPlotPage(type, selected);
+  }
   hasUnsavedChanges() { return [...this.states.values()].some(s => s.editor?.dirty || s.dirty || s.pages.some(page=>!page.saved||page.dirty)); }
   dispose() { this.disposed = true; for (const timer of this.displayTimers.values()) clearTimeout(timer); this.off(); this.listeners.clear(); }
 }
