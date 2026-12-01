@@ -69,7 +69,7 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
     </div>}
     {state.modal?.kind === 'dock-close' && <div className="vtm-modal-backdrop"><section role="dialog" aria-modal="true" aria-label="保存修改？" className="vtm-modal vtm-compact-dialog" onKeyDown={event=>{if(event.key==='Escape')controller.patch({modal:null});}}>
       <header><strong>保存修改？</strong></header>
-      <div className="vtm-modal-body"><p>临时页面「{state.modal.page.name}」包含未保存的修改。</p>{state.error && <p role="alert">{state.error}</p>}</div>
+      <div className="vtm-modal-body"><p>页面「{state.modal.page.name}」包含未保存的修改。</p>{state.error && <p role="alert">{state.error}</p>}</div>
       <footer>
         <button autoFocus disabled={!!state.busy} onClick={()=>controller.patch({modal:null})}>取消</button>
         <button disabled={!!state.busy} className="vtm-danger-action" onClick={()=>void controller.run('放弃修改',async()=>{

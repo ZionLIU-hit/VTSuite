@@ -1070,7 +1070,7 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
       <option value={-1}>选择同来源的位置</option>
       {movePackets.map((packet,index)=><option key={packet.id} value={index}>{index+1} · {packet.name??packet.id}</option>)}
     </select></label>}
-    {modal.kind === 'delete-page' && <p>删除临时页面「{modal.page.name}」？原协议和遥测数据会保留。</p>}
+    {modal.kind === 'delete-page' && <p>删除{modal.page.saved ? '常用' : '临时'}{modal.page.layout?.kind === 'plot' ? '绘图' : '表页'}「{modal.page.name}」？</p>}
     {modal.kind === 'close-editor' && <p>关闭前可以保存协议。放弃修改会丢弃这次尚未保存的编辑。</p>}
     {['paste'].includes(modal.kind) && <><p className="vtm-muted">{modal.kind === 'metadata' ? 'telemetryModel 包含报文模板、分包条件、包级字节序、位序及路由。未显示的定义字段会完整保留。' : '粘贴遥测定义 JSON 数组；新定义在列表末尾加入，按照联动选项处理。'}</p><button type="button" onClick={() => void readDefinitionClipboard()}>读取系统剪贴板</button><textarea className="vtm-json" aria-label={modal.kind === 'metadata' ? '报文与分包配置 JSON' : '粘贴遥测定义 JSON'} value={json} onChange={e => setJson(e.target.value)}/></>}
     {modal.kind === 'metadata' && <><ProtocolSettings value={field} onChange={setField} definitions={state.definitions} packetIndex={settingsPacket} setPacketIndex={setSettingsPacket}/><details><summary>完整配置 JSON</summary><textarea className="vtm-json" aria-label="完整协议配置 JSON" value={JSON.stringify(field, null, 2)} onChange={e => { try { setField(JSON.parse(e.target.value)); } catch { setJson(e.target.value); } }}/></details></>}
