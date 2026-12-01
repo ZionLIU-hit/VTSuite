@@ -611,6 +611,7 @@ export class TelemetryController {
     this.patch({ modal: { kind: 'issues', result, issueSeverity, issueQuery: '' }, notice: result.valid ? '协议校验通过。' : '' }); }); }
   private changes(state: TmState) { const changes: Definition[] = []; for (let index = state.originals.length - 1; index >= 0; index--) if (index >= state.definitions.length) changes.push({ index, definition: null }); state.definitions.forEach((definition, index) => { const stored = storedDefinition(definition); if (JSON.stringify(stored) !== JSON.stringify(storedDefinition(state.originals[index] ?? {}))) changes.push({ index, definition: stored }); }); return changes; }
   async save(saveTo?: Record<string, unknown>, overwrite = false) {
+    const isNew = this.getSnapshot().editor?.isNew;
     let savedCopy: { modelId: string; resourceId: string; protocolSourceId?: string } | undefined;
     await this.run('保存遥测协议', async () => {
       const state = this.editorState();
@@ -622,12 +623,10 @@ export class TelemetryController {
         });
         if (created.status !== 'OK' || typeof created.catalogResourceId !== 'string')
           throw new Error(created.message ?? '新建遥测协议保存或型号库登记失败。');
+        savedCopy = { modelId: state.modelId, resourceId: created.catalogResourceId };
+        this.patch({ editor: undefined, modal: null }, state.modelId);
         await this.library.refresh();
         await this.refresh();
-        await this.loadProtocol(created.catalogResourceId, 'tm.protocol.open', state.modelId, false);
-        this.patch({ editor: undefined, modal: null }, state.modelId);
-        await this.openEditor();
-        this.patch({ notice: '遥测协议已保存并登记。' }, state.modelId);
         return;
       }
       if (state.editor?.importDraft && saveTo) {
@@ -658,7 +657,10 @@ export class TelemetryController {
       this.patch({ notice: result.pendingApply ? '协议已保存，下次启动接收时生效。'
         : savedCopy ? '协议已另存并登记。' : '协议已保存。' }, state.modelId);
     });
-    if (savedCopy && savedCopy.modelId === this.selectedId) await this.editRegisteredProtocol(savedCopy.resourceId, savedCopy.protocolSourceId);
+    if (savedCopy && savedCopy.modelId === this.selectedId) {
+      await this.editRegisteredProtocol(savedCopy.resourceId, savedCopy.protocolSourceId);
+      if (!this.getSnapshot().error) this.patch({ notice: isNew ? '遥测协议已保存并登记。' : '协议已另存并登记。' }, savedCopy.modelId);
+    }
   }
   reloadChangedProtocol() { return this.run('重新加载协议', async () => {
     const state = this.getSnapshot(), modelId = this.selectedId;

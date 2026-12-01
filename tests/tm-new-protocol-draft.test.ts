@@ -56,10 +56,27 @@ test('single telemetry New creates an unsaved editor draft and registers its JSO
     assert.equal(registered?.resourceKind, 'tm_protocol');
     assert.equal(registered?.modelId, model.id);
     assert.equal(JSON.parse(await readFile(registered!.absolutePath, 'utf8')).telemetry[0].id, 'TM001');
-    assert.equal(controller.getSnapshot().protocol?.resourceId, resourceId(registered!.id, ''),
-      'saving registers the protocol, opens it and leaves the user in its editor');
+    assert.equal(controller.getSnapshot().editor?.protocol?.resourceId, resourceId(registered!.id, ''),
+      'saving registers the protocol and returns to its editor');
+    assert.equal(controller.getSnapshot().protocol, undefined);
+    assert.equal((await service.forModel('tm.runtime.status', { modelId: model.id }, signal)).activeResourceId, '',
+      'creating a protocol does not activate the file');
     assert.equal(controller.getSnapshot().editor?.isNew, undefined);
     assert.equal(controller.getSnapshot().editor?.definitions[0].id, 'TM001');
+    controller.closeEditor();
+    const set = await service.forModel('tm.protocolSet.create', { modelId: model.id, name: '当前协议集',
+      saveTo: { sourceId: folder.id, relativePath: '当前协议集.json' } }, signal);
+    await controller.loadProtocolSet(set.catalogResourceId);
+    assert.equal(controller.beginNewProtocolDraft(), true);
+    controller.operate({ kind: 'insert', index: 0, definition: {
+      id: 'TM011', name: '活动协议集外新建', dataType: 'UInt8', streamPosition: 0, declaredLength: 1,
+    } });
+    await controller.save({ sourceId: folder.id, relativePath: '第二个草稿.json' });
+    assert.equal(controller.getSnapshot().error, '');
+    assert.equal(controller.getSnapshot().protocol?.resourceId, set.catalogResourceId);
+    assert.equal(controller.getSnapshot().editor?.definitions[0].id, 'TM011');
+    assert.equal((await service.forModel('tm.runtime.status', { modelId: model.id }, signal)).activeResourceId,
+      set.catalogResourceId, 'saving a new ordinary protocol preserves the already loaded set');
   } finally {
     controller.dispose();
     await service.dispose();

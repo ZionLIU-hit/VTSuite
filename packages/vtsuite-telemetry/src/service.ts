@@ -273,24 +273,40 @@ export class TelemetryService {
     if (method.startsWith('tm.library.')) return this.libraryOperation(method, scope, signal);
     if (method === 'tm.source.list') {
       const model = await this.modelState(scope);
-      const sets: Json[] = [];
-      const listed = await this.request('tm.protocol.list', { protocolSetsOnly: true, limit: 200 }, scope, signal);
-      const candidates = [...(listed.items ?? [])] as Json[];
-      let nextOffset = listed.nextOffset;
-      while (nextOffset != null) {
-        const page = await this.request('tm.protocol.list', { protocolSetsOnly: true, offset: nextOffset, limit: 200 }, scope, signal);
-        candidates.push(...(page.items ?? []));
-        if (page.nextOffset === nextOffset) throw new RuntimeFailure('PROTOCOL_PAGE_INCOMPLETE', '接收通道协议集分页没有前进。');
-        nextOffset = page.nextOffset;
+      const authorized = scope.sources.filter(source => source.resourceKind === 'tm_protocol');
+      const candidates = new Set(authorized.filter(source => source.type === 'file').map(source => resourceId(source.id, '')));
+      if (authorized.some(source => source.type === 'directory')) {
+        try {
+          let offset = 0;
+          for (;;) {
+            const page = await this.request('tm.protocol.list', { protocolSetsOnly: true, offset, limit: 200 }, scope, signal);
+            for (const item of page.items ?? []) candidates.add(item.resourceId);
+            if (page.nextOffset == null) break;
+            requireValue(page.nextOffset > offset, 'PROTOCOL_PAGE_INCOMPLETE', '接收通道协议集分页没有前进。');
+            offset = page.nextOffset;
+          }
+        } catch (error) {
+          if (signal.aborted || !(error instanceof RuntimeFailure) || error.code !== 'RUNTIME_UNAVAILABLE') throw error;
+        }
       }
-      for (const candidate of candidates) {
-        const document = await this.request('tm.protocol.describe', {
-          resourceId: candidate.resourceId, saved: true, limit: 1,
-        }, scope, signal);
-        const protocol = document.protocol ?? document.metadata ?? {};
-        if (protocol.documentType !== 'vtm.protocol-set' || !protocol.sources?.length) continue;
-        sets.push({ resourceId: document.resourceId, name: protocol.protocolSetName ?? candidate.telemetryName ?? candidate.name,
-          sources: protocol.sources.map((entry: Json) => ({ sourceId: entry.sourceId, groupName: entry.groupName, originalFilename: entry.originalFilename })) });
+      const resolver = new ResourceResolver(this.library.catalog);
+      const sets: Json[] = [], emitted = new Set<string>();
+      for (const id of candidates) {
+        try {
+          const file = await resolver.resolve(id, signal);
+          if (emitted.has(file.absolutePath)) continue;
+          const classification = await this.telemetryDocumentKinds.inspect(file.absolutePath);
+          if (classification?.kind !== 'set') continue;
+          const protocol = JSON.parse((await readFile(file.absolutePath, 'utf8')).replace(/^﻿/, '')) as Json;
+          if (protocol.documentType !== 'vtm.protocol-set' || !Array.isArray(protocol.sources) || !protocol.sources.length) continue;
+          emitted.add(file.absolutePath);
+          sets.push({ resourceId: file.resourceId, name: protocol.protocolSetName ?? classification.name,
+            sources: protocol.sources.map((entry: Json) => ({
+              sourceId: entry.sourceId, groupName: entry.groupName, originalFilename: entry.originalFilename,
+            })) });
+        } catch (error) {
+          if (signal.aborted) throw error;
+        }
       }
       return { status: 'OK', configurations: Object.values(model.receivers), revision: model.revision, protocolSets: sets };
     }
