@@ -1010,6 +1010,9 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
           auto embedded=p.value("source").toObject().value("protocol").toObject();
           if(p.contains("sourceResourceId")){
             QString filename;embedded=readOrdinaryProtocolSource(scope,p.value("sourceResourceId").toString(),&filename);source["originalFilename"]=filename;
+          }else{
+            const QString filename=QFileInfo(p.value("source").toObject().value("originalFilename").toString()).fileName();
+            if(!filename.isEmpty())source["originalFilename"]=filename;
           }
           require(!embedded.isEmpty(),"SOURCE_PROTOCOL_MISSING",QString("协议集“%1”的来源“%2”缺少 protocol 对象。").arg(protocol.value("protocolSetName").toString(),source.value("groupName").toString()));
           require(embedded.value("documentType")!="vtm.protocol-set","SOURCE_IS_PROTOCOL_SET",QString("协议集“%1”的来源“%2”不能替换为另一个协议集。").arg(protocol.value("protocolSetName").toString(),source.value("groupName").toString()));

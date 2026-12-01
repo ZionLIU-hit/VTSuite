@@ -5,6 +5,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
+import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
 import { RuntimeManager } from '../packages/vtsuite-runtime-host/src/manager.js';
 import { TelemetryService } from '../packages/vtsuite-telemetry/src/service.js';
 import { newTelemetryProtocol } from '../packages/vtsuite-telemetry/src/protocol-defaults.js';
@@ -82,6 +83,21 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
         assert.equal(kind, 'tm_protocol_set');
         return { path: setFile, kind: 'tm_protocol_set' };
       });
+    const nestedProtocolDirectory = path.join(root, '子目录');
+    await mkdir(nestedProtocolDirectory);
+    const deepSetPath = path.join(nestedProtocolDirectory, 'deep-set.json');
+    await writeFile(deepSetPath, JSON.stringify({
+      documentType: 'vtm.protocol-set', schemaVersion: '1.0', protocolSetId: 'deep-set',
+      protocolSetName: '深层未单独登记协议集',
+      sources: [{ sourceId: 'deep-source', groupName: '深层来源', originalFilename: 'ui-created.json',
+        channel: 'unbound', protocol: JSON.parse(await readFile(path.join(root, 'ui-created.json'), 'utf8')) }],
+    }));
+    const receiveList = await call('tm.source.list');
+    const deepSetResourceId = resourceId(source.id, '子目录/deep-set.json');
+    assert.ok(receiveList.protocolSets.some((item: any) => item.resourceId === deepSetResourceId),
+      '接收通道选择器应通过已登记根目录发现深层协议集，无需单独登记文件');
+    assert.ok(!receiveList.protocolSets.some((item: any) => item.resourceId === set.resourceId),
+      '空协议集可管理，但不能作为接收通道候选');
     const kinds = new TelemetryFileKinds();
     assert.equal(await kinds.read(setFile), 'set');
     const singlePath = path.join(root, 'ui-created.json');

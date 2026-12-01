@@ -272,21 +272,24 @@ export class TelemetryService {
     if (method.startsWith('tm.library.')) return this.libraryOperation(method, scope, signal);
     if (method === 'tm.source.list') {
       const model = await this.modelState(scope);
-      const catalog = await this.library.catalog.load(signal);
       const sets: Json[] = [];
-      const resolver = new ResourceResolver(this.library.catalog);
-      for (const source of catalog.sources.filter(item => item.modelId === scope.modelId && item.resourceKind === 'tm_protocol' && item.type === 'file')) {
-        try {
-          const resource = await resolver.resolve(resourceId(source.id, ''), signal);
-          const classification = await this.telemetryDocumentKinds.inspect(resource.absolutePath);
-          if (classification?.kind === 'set') {
-            const parsed = JSON.parse(await readFile(resource.absolutePath, 'utf8')) as Json;
-            if (parsed.sources.length) sets.push({ resourceId: resource.resourceId, name: classification.name ?? source.displayName,
-              sources: parsed.sources.map((entry: Json) => ({ sourceId: entry.sourceId, groupName: entry.groupName, originalFilename: entry.originalFilename })) });
-          }
-        } catch (error) {
-          if (signal.aborted) throw error;
-        }
+      const listed = await this.request('tm.protocol.list', { protocolSetsOnly: true, limit: 200 }, scope, signal);
+      const candidates = [...(listed.items ?? [])] as Json[];
+      let nextOffset = listed.nextOffset;
+      while (nextOffset != null) {
+        const page = await this.request('tm.protocol.list', { protocolSetsOnly: true, offset: nextOffset, limit: 200 }, scope, signal);
+        candidates.push(...(page.items ?? []));
+        if (page.nextOffset === nextOffset) throw new RuntimeFailure('PROTOCOL_PAGE_INCOMPLETE', '接收通道协议集分页没有前进。');
+        nextOffset = page.nextOffset;
+      }
+      for (const candidate of candidates) {
+        const document = await this.request('tm.protocol.describe', {
+          resourceId: candidate.resourceId, saved: true, limit: 1,
+        }, scope, signal);
+        const protocol = document.protocol ?? document.metadata ?? {};
+        if (protocol.documentType !== 'vtm.protocol-set' || !protocol.sources?.length) continue;
+        sets.push({ resourceId: document.resourceId, name: protocol.protocolSetName ?? candidate.telemetryName ?? candidate.name,
+          sources: protocol.sources.map((entry: Json) => ({ sourceId: entry.sourceId, groupName: entry.groupName, originalFilename: entry.originalFilename })) });
       }
       return { status: 'OK', configurations: Object.values(model.receivers), revision: model.revision, protocolSets: sets };
     }
