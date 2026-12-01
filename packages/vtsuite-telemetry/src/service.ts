@@ -255,7 +255,8 @@ export class TelemetryService {
     if (method === 'tm.protocolSet.remove') {
       const sourceId = args.protocolSourceId ?? args.sourceId;
       const model = await this.modelState(scope);
-      requireValue(!model.pages.some(page => page.references.some(ref => ref.sourceId === sourceId)),
+      requireValue(!model.pages.some(page => (!page.protocolResourceId || page.protocolResourceId === args.resourceId)
+        && page.references.some(ref => ref.sourceId === sourceId)),
         'SOURCE_IN_USE', '临时页面仍引用此来源，请先移除相应的遥测引用。');
       requireValue(!Object.values(model.receivers).some(receiver => (!receiver.protocolResourceId || receiver.protocolResourceId === args.resourceId)
         && (receiver.protocolSourceIds ?? []).includes(sourceId)),
@@ -264,9 +265,9 @@ export class TelemetryService {
     if (['tm.protocolSet.replace', 'tm.protocolSet.reimport'].includes(method) && args.dryRun !== true) {
       const impact = await this.sourceReplacementImpact(String(args.resourceId), String(args.protocolSourceId),
         String(args.sourceResourceId ?? ''), scope, signal, args.source?.protocol);
-      const impactMessage = '替换来源会影响 ' + impact.pageReferences.length + ' 项页面引用和 '
+      const impactMessage = '替换来源会影响 ' + impact.affectedReferences.length + ' 项页面引用和 '
         + impact.receiverChannels.length + ' 个接收通道绑定。请先查看替换预览并明确确认。';
-      requireValue((impact.pageReferences.length === 0 && impact.receiverChannels.length === 0)
+      requireValue((impact.affectedReferences.length === 0 && impact.receiverChannels.length === 0)
         || args.acknowledgeSourceImpact === true, 'SOURCE_REFERENCES_AFFECTED', impactMessage);
     }
     if (method.startsWith('tm.library.')) return this.libraryOperation(method, scope, signal);
@@ -429,9 +430,9 @@ export class TelemetryService {
         throw new RuntimeFailure('CATALOG_REGISTRATION_PENDING', `协议已保存到 ${file}，型号库登记失败，请在型号库添加此文件。`, { path: file, cause: error instanceof Error ? error.message : String(error) });
       }
     }
-    if (result.status === 'OK' && method === 'tm.protocolSet.replace' && args.dryRun === true && args.source?.protocol) {
+    if (result.status === 'OK' && method === 'tm.protocolSet.replace' && args.dryRun === true) {
       result.sourceReplacementPreview = await this.sourceReplacementImpact(String(args.resourceId),
-        String(args.protocolSourceId), String(args.sourceResourceId ?? ''), scope, signal, args.source.protocol);
+        String(args.protocolSourceId), String(args.sourceResourceId ?? ''), scope, signal, args.source?.protocol);
     }
     if (result.status === 'OK' && /tm\.(protocol\.(create|update|patch|importConfirm)|protocolSet\.)/.test(method)) {
       const file = String(result.file?.path ?? '');
@@ -516,19 +517,20 @@ export class TelemetryService {
       else if (!newRows.length) { deleted.push(describe(id, oldRows[0])); impactedIds.add(id); }
       else if (comparable(oldRows[0]) !== comparable(newRows[0])) { modified.push(describe(id, newRows[0])); impactedIds.add(id); }
     }
-    const pageReferences = model.pages.flatMap(page => page.references
-      .filter(ref => page.protocolResourceId === resourceId && ref.sourceId === sourceId && impactedIds.has(ref.telemetryId))
-      .map(ref => page.name + ' · ' + ref.telemetryId));
+    const affectedReferences = model.pages.flatMap(page => page.references
+      .filter(ref => (!page.protocolResourceId || page.protocolResourceId === resourceId)
+        && ref.sourceId === sourceId && impactedIds.has(ref.telemetryId))
+      .map(ref => ({ page: page.name, telemetryId: ref.telemetryId, saved: page.saved })));
     for (const view of protocol.displayViews ?? []) for (const reference of view.telemetry ?? view.references ?? []) {
       if (reference.sourceId === sourceId && impactedIds.has(String(reference.telemetryId ?? '')))
-        pageReferences.push(String(view.name ?? view.pageId ?? '协议集显示页') + ' · ' + reference.telemetryId);
+        affectedReferences.push({ page: String(view.name ?? view.pageId ?? '协议集显示页'), telemetryId: String(reference.telemetryId), saved: true });
     }
     const receiverChannels = Object.values(model.receivers)
       .filter(receiver => (!receiver.protocolResourceId || receiver.protocolResourceId === resourceId)
         && (receiver.protocolSourceIds ?? []).includes(sourceId))
       .map(receiver => String(receiver.name ?? receiver.id ?? '接收通道'));
     return { targetVersion: target.version, sourceVersion: after.version, sourceName: current.groupName,
-      added, modified, deleted, conflicts, affectedReferences: pageReferences, pageReferences, receiverChannels };
+      added, modified, deleted, conflicts, affectedReferences, receiverChannels };
   }
   private async packetOrganization(args:Json,scope:NativeModelScope,signal:AbortSignal):Promise<Json> {
     const rid=String(args.resourceId??'');this.access.checkReferences(scope,{resourceId:rid});

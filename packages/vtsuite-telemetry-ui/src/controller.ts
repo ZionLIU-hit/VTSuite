@@ -24,12 +24,6 @@ export function indexDefinitions(definitions: Definition[]) {
 }
 export function matchesReference(d: Definition, ref: Reference) { return (String(d.id) === ref.telemetryId || d.aliases?.includes(ref.telemetryId)) && definitionReferences(d).some(r => r.sourceId === ref.sourceId && r.packetId === ref.packetId); }
 const storedDefinition = (definition: Definition) => { const result = structuredClone(definition); delete result.identity; delete result.index; return result; };
-const stableJson = (value: unknown): string => {
-  if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']';
-  if (value && typeof value === 'object') return '{' + Object.keys(value as Definition).sort()
-    .map(key => JSON.stringify(key) + ':' + stableJson((value as Definition)[key])).join(',') + '}';
-  return JSON.stringify(value) ?? 'undefined';
-};
 export const refKey = (r: Reference) => JSON.stringify([r.sourceId, r.packetId, r.telemetryId]);
 export interface Page { id: string; name: string; references: Reference[]; layout?: Record<string, any>; order?: number; saved: boolean; dirty?: boolean; revision: string; protocolResourceId?: string }
 export interface PlotSample { time: number; timeNs: string; batchSequence: string; gapBefore?: boolean; values: Record<string, number>; rawValues: Record<string, string>; quality: Record<string, string>; sourceChannels: Record<string, string> }
@@ -208,96 +202,13 @@ export class TelemetryController {
     if (root.documentType !== 'vtm.protocol-set') throw new Error('替换目标不是遥测协议集。');
     const source = root.sources?.find((item: Definition) => item.sourceId === protocolSourceId);
     if (!source) throw new Error('协议集来源已经变化，请重新打开来源管理。');
-    if (sourceFileToken) {
-      const preview = await this.request('tm.protocolSet.replace', {
-        resourceId, version: target.version, protocolSourceId, sourceFileToken, dryRun: true,
-      }, state.modelId);
-      if (preview.valid === false) throw new Error(preview.message ?? '替换来源未通过完整协议集校验。');
-      if (!preview.sourceReplacementPreview) throw new Error('Host 未返回单文件替换影响预览。');
-      return preview.sourceReplacementPreview;
-    }
-    if (!sourceResourceId) throw new Error('请选择普通遥测协议文件。');
-
-    const readDefinitions = async (targetResourceId: string, targetSourceId?: string) => {
-      const definitions: Definition[] = [];
-      let offset = 0;
-      let version = '';
-      for (;;) {
-        const page = await this.request('tm.protocol.snapshot', {
-          resourceId: targetResourceId,
-          ...(targetSourceId ? { protocolSourceId: targetSourceId } : {}),
-          saved: true, offset, limit: 500,
-        }, state.modelId);
-        if (offset === 0) version = String(page.version ?? '');
-        definitions.push(...(page.definitions ?? page.telemetry ?? []));
-        const total = Number(page.total ?? definitions.length);
-        if (definitions.length >= total) break;
-        if (definitions.length <= offset) throw new Error('来源定义分页不完整。');
-        offset = definitions.length;
-      }
-      return { definitions, version };
-    };
-    const [before, after] = await Promise.all([
-      readDefinitions(resourceId, protocolSourceId), readDefinitions(sourceResourceId),
-    ]);
-    const validation = await this.request('tm.protocolSet.replace', {
-      resourceId, version: target.version, protocolSourceId, sourceResourceId, dryRun: true,
+    if (!sourceResourceId && !sourceFileToken) throw new Error('请选择普通遥测协议文件。');
+    const preview = await this.request('tm.protocolSet.replace', {
+      resourceId, version: target.version, protocolSourceId, sourceResourceId, sourceFileToken, dryRun: true,
     }, state.modelId);
-    if (validation.valid === false) throw new Error(validation.message ?? '替换来源未通过完整协议集校验。');
-
-    const indexById = (definitions: Definition[]) => {
-      const result = new Map<string, Definition[]>();
-      for (const definition of definitions) {
-        const id = String(definition.id ?? definition.telemetryId ?? '');
-        if (!id) continue;
-        const entries = result.get(id) ?? [];
-        entries.push(definition);
-        result.set(id, entries);
-      }
-      return result;
-    };
-    const oldById = indexById(before.definitions), newById = indexById(after.definitions);
-    const added: Definition[] = [], modified: Definition[] = [], deleted: Definition[] = [], conflicts: Definition[] = [];
-    const changedIds = new Set<string>();
-    const summarize = (id: string, definition?: Definition) => ({ id,
-      name: String(definition?.name ?? definition?.telemetryName ?? ''),
-    });
-    const comparable = (definition: Definition) => {
-      const value = { ...definition };
-      delete value.identity;
-      delete value.index;
-      delete value.sourceId;
-      delete value.protocolSourceId;
-      return stableJson(value);
-    };
-    for (const id of new Set([...oldById.keys(), ...newById.keys()])) {
-      const oldRows = oldById.get(id) ?? [], newRows = newById.get(id) ?? [];
-      if (oldRows.length > 1 || newRows.length > 1) {
-        conflicts.push(summarize(id, newRows[0] ?? oldRows[0]));
-        changedIds.add(id);
-      } else if (!oldRows.length) {
-        added.push(summarize(id, newRows[0]));
-      } else if (!newRows.length) {
-        deleted.push(summarize(id, oldRows[0]));
-        changedIds.add(id);
-      } else if (comparable(oldRows[0]) !== comparable(newRows[0])) {
-        modified.push(summarize(id, newRows[0]));
-        changedIds.add(id);
-      }
-    }
-    const affectedReferences = state.pages.flatMap(page => page.references
-      .filter(ref => page.protocolResourceId === resourceId && ref.sourceId === protocolSourceId && changedIds.has(ref.telemetryId))
-      .map(ref => ({ page: page.name, telemetryId: ref.telemetryId, saved: page.saved })));
-    for (const view of root.displayViews ?? []) for (const ref of view.telemetry ?? view.references ?? []) {
-      if (ref.sourceId === protocolSourceId && changedIds.has(String(ref.telemetryId ?? '')))
-        affectedReferences.push({ page: String(view.name ?? view.pageId ?? '协议集显示页'), telemetryId: String(ref.telemetryId), saved: true });
-    }
-    const receiverState = await this.request('tm.source.list', {}, state.modelId).catch(() => ({} as Definition));
-    const receiverChannels = (receiverState.configurations ?? []).filter((item: Definition) =>
-      item.protocolResourceId === resourceId && (item.protocolSourceIds ?? []).includes(protocolSourceId))
-      .map((item: Definition) => item.name ?? item.configurationId ?? '接收通道');
-    return { targetVersion: target.version, sourceVersion: after.version, added, modified, deleted, conflicts,
-      affectedReferences, receiverChannels, protocolSetName: root.protocolSetName, sourceName: source.groupName };
+    if (preview.valid === false) throw new Error(preview.message ?? '替换来源未通过完整协议集校验。');
+    if (!preview.sourceReplacementPreview) throw new Error('Host 未返回替换影响预览。');
+    return preview.sourceReplacementPreview;
   }
   async loadProtocolSet(resourceId: string) {
     const state = this.getSnapshot();
