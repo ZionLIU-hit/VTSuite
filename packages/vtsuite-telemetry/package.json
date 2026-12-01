@@ -1,6 +1,6 @@
 {
   "name": "@vtsuite/telemetry",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "VTSuite 遥测共享业务服务和 DSH Agent Tools",
   "type": "module",
   "main": "dist/index.js",

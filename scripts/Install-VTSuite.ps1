@@ -22,8 +22,8 @@ $supported = @('0.2.1-rc.3', '0.2.2-rc.5')
 if ($LASTEXITCODE -ne 0 -or $version -notin $supported) {
   throw "Detected DSH $version. This package supports $($supported -join ' and ')."
 }
-$bundle = Join-Path $PSScriptRoot 'vtsuite-all-0.6.0.tgz'
-if (-not (Test-Path -LiteralPath $bundle)) { $bundle = Join-Path $PSScriptRoot '..\artifacts\vtsuite-all-0.6.0.tgz' }
+$bundle = Join-Path $PSScriptRoot 'vtsuite-all-0.6.1.tgz'
+if (-not (Test-Path -LiteralPath $bundle)) { $bundle = Join-Path $PSScriptRoot '..\artifacts\vtsuite-all-0.6.1.tgz' }
 if (-not (Test-Path -LiteralPath $bundle)) { throw 'Build with pnpm pack:bundle or use the unpacked delivery directory.' }
 if (-not (Test-Path -LiteralPath (Join-Path $profileDir 'package.json'))) {
   & $DshCommand --profile $Profile --from-default-profile web --dump-config | Out-Null

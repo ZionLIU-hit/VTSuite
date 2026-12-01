@@ -1,6 +1,6 @@
 {
   "name": "@vtsuite/monitoring",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "VTSuite 状态监视：准则、模板、实时判读与事件",
   "type": "module",
   "main": "dist/index.js",

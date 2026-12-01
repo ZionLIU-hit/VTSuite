@@ -1,8 +1,8 @@
-# VTSuite 0.6.0
+# VTSuite 0.6.1
 
-本开发分支增加独立“状态监视”插件：VTM 原版监视引擎、准则/模板、遥测页面联动和公共事件。通过已有 DSH 0.2.1-rc.3 启动工作台；`runtime/vtsuite-runtime.exe` 由 Host 管理，不是独立 GUI。实现与验证边界见 `docs/state-monitor-migration.md`。
+0.6.1 完善遥测协议集来源操作、导入诊断、多级目录和实时接收。Host 管理 Windows Release Runtime，界面从 DSH 打开。操作说明见 docs/telemetry-protocol-lifecycle.md。
 
-VTSuite 是安装在 DSH Desktop 0.2.1-rc.3 中的统一工作台。一个 `@vtsuite/all` Bundle 包含综合库、型号工作台、统一运行服务、公共事件、遥控服务与 Agent 工具、可独立关闭的遥控工作台。插件管理页使用中文名称，并展示各组件职责。
+VTSuite 是安装在 DSH 0.2.1-rc.3 / 0.2.2-rc.5 中的统一工作台。一个 `@vtsuite/all` Bundle 包含综合库、型号工作台、统一运行服务、公共事件、遥控服务与 Agent 工具、可独立关闭的遥控工作台。插件管理页使用中文名称，并展示各组件职责。
 
 本版继承 0.4.2 专业工作流与 25 个遥控 Agent Tools，继续迁移固定 VTC 参考的 tw2/zlq、大端 ELF/SPARC、型号通信配置和自定义外层前缀。通信接口权威文件位于型号主目录 `.vtsuite/communications.json`；本机真实发送权限仍由 Runtime/Profile 控制。编辑器固定两列，成功消息采用悬浮 Toast，协议定义、编辑草稿与最近输入独立保存。导入由型号库管理，事件 JSONL 导出到型号数据来源。所有功能由 VTSuite 自身的 QCoreApplication Runtime 提供，不启动或连接独立 VTC/VTP/VTM，也不加载 QtGui/QtWidgets。UI 与 Agent 使用同一 API 和 CatalogService。
 
@@ -14,7 +14,7 @@ $dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
 .\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-runtime-telecommand-dev
 ```
 
-交付文件：`artifacts/vtsuite-all-0.6.0.tgz` 和 `artifacts/VTSuite-0.6.0-state-monitor.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和九个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
+交付文件：`artifacts/vtsuite-all-0.6.1.tgz` 和 `artifacts/VTSuite-0.6.1-telemetry-1.10-setup.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和九个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
 
 在“型号”中创建/选择型号、登记协议/BIN/固件。点击“遥控 ▾”管理整份协议库文件：先新建空 JSON，再在协议树中添加多条指令，统一保存。协议树只管理分类和指令，BIN 树只管理文件与工作集；中央“指令编辑／指令生成／指令解析”独立切换，保留草稿。选择内存修改或下卸类型的指令后，生成页自动进入对应专业工作区；底部公共事件默认展示发令和告警，右侧继续使用当前型号原生 DSH 会话。关闭遥控 UI 后 Host Tools/TC Core 仍可供消费者使用。
 

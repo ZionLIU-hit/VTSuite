@@ -1,6 +1,6 @@
-# VTSuite 0.6.0
+# VTSuite 0.6.1
 
-`codex/feature/vtsuite-state-monitor` 从 `2a92feb9a287ac12ebbd4dfba0ed4ba4f8f7e18f` 创建。新增独立“状态监视”插件，复用 VTM 1.9.0 的准则、模板、判读引擎、多会话与事件归档；接入遥测右键加入、浏览选取返回和公共事件。修复公共事件清空显示、遥测列宽拖动。实现映射、验证边界及遥测/遥控迁移缺口见 [状态监视迁移与验收](docs/state-monitor-migration.md)。版本维持 0.6.0，本分支不替换日常 Profile。
+0.6.1 将遥测协议生命周期改进合入主线，包含协议集来源管理、导入错误定位、精确取位、多通道接收和实时显示。型号库支持多级目录浏览。操作说明见 [遥测协议生命周期与型号库](docs/telemetry-protocol-lifecycle.md)。
 
 0.6.0 增加独立 VT 询问／自动推理设置，Agent 修改与 BIN 生成后同步已打开的工作台；参数表增加增删复制按钮并修复备注对齐。保留 0.5.5 的命名 BIN 保存流程。
 
@@ -18,7 +18,7 @@ VTSuite 是安装在 DSH 0.2.1-rc.3 或 0.2.2-rc.5 中的统一工作台。一�
 
 ## Windows 安装
 
-1. 完整解压 `VTSuite-0.6.0-telemetry-1.10-setup.zip`。
+1. 完整解压 `VTSuite-0.6.1-telemetry-1.10-setup.zip`。
 2. 双击 **`Install-VTSuite.cmd`**。安装器会查找已安装的 DSH，必要时弹出文件选择框。
 3. 安装成功后会打开 VTSuite 专用工作区。以后双击 **`Start-VTSuite.cmd`** 启动。
 

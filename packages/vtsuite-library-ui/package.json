@@ -1,6 +1,6 @@
 {
   "name": "@vtsuite/library-ui",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "VTSuite 型号与工程资源工作台及原生 DSH Agent 面板",
   "type": "module",
   "main": "dist/index.js",

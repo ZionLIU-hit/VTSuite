@@ -1,6 +1,6 @@
 {
   "name": "@vtsuite/telemetry-ui",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "VTSuite 遥测工作台：协议、实时显示、页面和实时图",
   "type": "module",
   "main": "dist/index.js",
