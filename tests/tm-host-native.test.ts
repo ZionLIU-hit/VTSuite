@@ -9,6 +9,7 @@ import { resourceId } from '../packages/vtsuite-library/src/search/resources.js'
 import { RuntimeManager } from '../packages/vtsuite-runtime-host/src/manager.js';
 import { TelemetryService } from '../packages/vtsuite-telemetry/src/service.js';
 import { createTelemetryTools } from '../packages/vtsuite-telemetry/src/tools.js';
+import { applyEditorOperation } from '../packages/vtsuite-telemetry/src/editor-operations.js';
 
 async function fixture() {
   const root = path.resolve('.local/tests/tm-host-native', randomUUID()); await mkdir(root, { recursive: true });
@@ -121,6 +122,120 @@ test('a short Float32 preserves the following byte, Float64, formula and Float32
     assert.equal(decoded.items[2].rawValue, 1.5);
     assert.equal(Number(decoded.items[2].engineeringValue), 3);
     assert.deepEqual(decoded.items[3].rawValue, [1, 2]);
+  } finally { await f.dispose(); }
+});
+
+test('editing exact bit positions rejects a stale physical layout before writing the protocol', async () => {
+  const f = await fixture();
+  try {
+    const field = { id: 'F3', name: '离散三位', dataType: 'Float32', streamPosition: 0, streamBit: 2, bitWidth: 3,
+      declaredLength: 4, elementLength: 4, endianness: 'BigEndian', bitNumbering: 'LSB0',
+      rawFloatPaddingMode: 'zero_extend_high_bits', positions: [
+        { byteOffset: 0, bit: 2 }, { byteOffset: 2, bit: 6 }, { byteOffset: 3, bit: 4 },
+      ] };
+    const file = 'precise-positions.json';
+    const created = await f.call('protocol.create', { protocol: { ...protocol, telemetry: [field] },
+      saveTo: { sourceId: f.source.id, relativePath: file }, limit: 1 });
+    const originalBytes = await readFile(path.join(f.root, file));
+    const patch = (definition: Record<string, unknown>) => f.call('protocol.patch', {
+      resourceId: created.catalogResourceId, version: created.version,
+      changes: [{ index: 0, definition }], limit: 1,
+    });
+    for (const stale of [{ streamPosition: 1 }, { streamBit: 1 }, { bitWidth: 4 }, { declaredLength: 5 }]) {
+      await assert.rejects(patch({ ...field, ...stale }), { code: 'EXPLICIT_POSITIONS_MISMATCH' });
+    }
+    assert.deepEqual(await readFile(path.join(f.root, file)), originalBytes);
+    const positions = field.positions.map(position => ({ ...position, byteOffset: position.byteOffset + 1 }));
+    const moved = await patch({ ...field, streamPosition: 1, positions });
+    assert.deepEqual(moved.definitions[0].positions, positions);
+    assert.equal(moved.definitions[0].streamPosition, 1);
+    const decoded = await f.call('decode', { resourceId: created.catalogResourceId, hex: '0004000010' });
+    assert.equal(Number(decoded.items[0].rawValue), 5 * 2 ** -149);
+  } finally { await f.dispose(); }
+});
+
+test('manual creation, XML import and editor saves agree for short Float32 in both byte orders and sparse positions', async () => {
+  const f = await fixture();
+  try {
+    const fields: Record<string, any>[] = [];
+    const frameBytes: Buffer[] = [];
+    const patterns = [5, 0x53, 0x1234, 0x56789a, 0x3f800000, 0x40400000];
+    const widths = [3, 7, 16, 24, 31, 32];
+    let streamPosition = 0;
+    for (const endianness of ['BigEndian', 'LittleEndian']) {
+      for (const [index, bitWidth] of widths.entries()) {
+        const declaredLength = Math.ceil(bitWidth / 8);
+        const id = endianness[0] + bitWidth;
+        const rawFloatPaddingMode = bitWidth === 16 ? 'zero_extend_high_16' : bitWidth === 24 ? 'zero_extend_high_8'
+          : bitWidth < 32 ? 'zero_extend_high_bits' : undefined;
+        fields.push({ id, name: id, description: id, subsystem: '短浮点验收', dataType: 'Float32',
+          streamPosition, streamBit: 7, bitWidth, declaredLength, elementLength: declaredLength,
+          endianness, bitNumbering: 'LSB0', ...(rawFloatPaddingMode ? { rawFloatPaddingMode } : {}) });
+        const shifted = Number(BigInt(patterns[index]) << BigInt(declaredLength * 8 - bitWidth));
+        const bytes = Buffer.alloc(declaredLength);
+        if (endianness === 'BigEndian') bytes.writeUIntBE(shifted, 0, declaredLength);
+        else bytes.writeUIntLE(shifted, 0, declaredLength);
+        frameBytes.push(bytes);
+        streamPosition += declaredLength;
+      }
+    }
+    const sparse = { id: 'SPARSE', name: '非连续', description: '三位跨四字节', subsystem: '短浮点验收',
+      dataType: 'Float32', streamPosition, streamBit: 2, bitWidth: 3, declaredLength: 4,
+      elementLength: 4, endianness: 'BigEndian', bitNumbering: 'LSB0', rawFloatPaddingMode: 'zero_extend_high_bits',
+      positions: [{ byteOffset: streamPosition, bit: 2 },
+        { byteOffset: streamPosition + 2, bit: 6 }, { byteOffset: streamPosition + 3, bit: 4 }] };
+    fields.push(sparse);
+    frameBytes.push(Buffer.from('04000010', 'hex'));
+    const hex = Buffer.concat(frameBytes).toString('hex');
+    const destination = (relativePath: string) => ({ sourceId: f.source.id, relativePath });
+    const create = (relativePath: string, telemetry = fields) => f.call('protocol.create', {
+      protocol: { ...protocol, telemetry }, saveTo: destination(relativePath), limit: 1,
+    });
+    const manual = await create('manual-floats.json');
+    const xml = await f.call('protocol.export', { resourceId: manual.catalogResourceId,
+      saveTo: destination('float-wire.xml') });
+    const draft = await f.call('protocol.import', { resourceId: xml.resourceId, limit: 16 });
+    const imported = await f.call('protocol.importConfirm', { draftId: draft.draftId,
+      saveTo: destination('import-floats.json'), limit: 16 });
+    assert.equal(imported.status, 'OK', JSON.stringify(imported.issues));
+
+    const displaced = fields.map(row => ({ ...row, streamPosition: row.streamPosition + 1,
+      ...(row.positions ? { positions: row.positions.map((item: { byteOffset: number; bit: number }) =>
+        ({ ...item, byteOffset: item.byteOffset + 1 })) } : {}) }));
+    const editable = await create('editor-floats.json', displaced);
+    let edited: Record<string, any>[] = displaced;
+    for (const [index, row] of fields.entries()) {
+      edited = applyEditorOperation(edited, { kind: 'replace', index,
+        definition: { ...edited[index], streamPosition: row.streamPosition } }, false).definitions;
+    }
+    await f.call('protocol.patch', { version: editable.version, resourceId: editable.catalogResourceId,
+      changes: edited.map((definition, index) => ({ index, definition })), limit: 1 });
+
+    const physicalLayout = (telemetry: Record<string, any>[]) => telemetry.map(row => ({
+      id: row.id, dataType: row.dataType, streamPosition: row.streamPosition, streamBit: row.streamBit ?? 7,
+      bitWidth: row.bitWidth ?? 0, declaredLength: row.declaredLength,
+      elementLength: row.elementLength > 0 ? row.elementLength : row.declaredLength,
+      endianness: row.endianness ?? 'BigEndian', bitNumbering: row.bitNumbering ?? 'Unspecified',
+      rawFloatPaddingMode: row.rawFloatPaddingMode ?? '', positions: row.positions ?? [],
+    })).sort((a, b) => a.id.localeCompare(b.id));
+    const verify = async (relativePath: string, rid: string) => {
+      const formal = JSON.parse(await readFile(path.join(f.root, relativePath), 'utf8'));
+      assert.deepEqual(physicalLayout(formal.telemetry), physicalLayout(fields), relativePath);
+      const decoded = await f.call('decode', { resourceId: rid, hex, limit: 16 });
+      const byId = new Map(decoded.items.map((item: any) => [item.telemetryId, item]));
+      const raw32 = Buffer.alloc(4);
+      for (const [index, row] of fields.entries()) {
+        const expected = index < 12 ? patterns[index % patterns.length] : 5;
+        raw32.writeUInt32BE(expected);
+        const item = byId.get(row.id) as any;
+        assert.equal(Number(item?.rawValue), raw32.readFloatBE(), relativePath + ' ' + row.id);
+        assert.equal(parseInt(item?.rawHex, 16), expected, relativePath + ' ' + row.id);
+        assert.equal(item?.quality, 'VALID');
+      }
+    };
+    await verify('manual-floats.json', manual.catalogResourceId);
+    await verify('import-floats.json', imported.catalogResourceId);
+    await verify('editor-floats.json', editable.catalogResourceId);
   } finally { await f.dispose(); }
 });
 

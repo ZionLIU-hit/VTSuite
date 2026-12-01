@@ -84,6 +84,17 @@ export function IssuePanel({ issues, severity, query, errorTotal, warningTotal,
           <footer>
             <button type="button" onClick={() => onLocate(issue, false)}>定位</button>
             <button type="button" onClick={() => onLocate(issue, true)}>定位并编辑</button>
+            <button type="button" onClick={() => {
+              const text = [
+                valueText(id), valueText(issue.name), valueText(field),
+                positionText(issue), valueText(issue.code),
+                String(issue.message ?? issue.text ?? ''),
+              ].join(' · ');
+              void navigator.clipboard?.writeText(text);
+            }}>复制问题位置</button>
+            <button type="button" onClick={() => {
+              void navigator.clipboard?.writeText(JSON.stringify(issue, null, 2));
+            }}>复制完整问题</button>
           </footer>
         </article>;
       })}

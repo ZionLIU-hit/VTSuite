@@ -1,12 +1,36 @@
 import { identity, refKey, type Definition } from './controller.js';
-export interface DisplayColumn { key: string; label: string; width: number }
+export interface DisplayColumn { key: string; label: string; width: number; minimumWidth?: number }
 export const displayColumns: DisplayColumn[] = [
-  { key: 'index', label: '序号', width: 52 }, { key: 'id', label: '遥测 ID', width: 120 }, { key: 'name', label: '名称', width: 160 }, { key: 'variable', label: '变量名', width: 100 }, { key: 'rawValue', label: '原始值', width: 130 }, { key: 'engineeringValue', label: '工程值', width: 130 }, { key: 'displayValue', label: '状态 / 对查', width: 130 }, { key: 'unit', label: '单位', width: 65 }, { key: 'time', label: '更新时间', width: 130 }, { key: 'quality', label: '有效性', width: 95 },
-  { key: 'formula', label: '计算方法', width: 180 }, { key: 'dataDescription', label: '数据说明', width: 220 }, { key: 'rawHex', label: '报文字节', width: 150 }, { key: 'sourceRawHex', label: '来源原始字节', width: 170 },
+  { key: 'index', label: '序号', width: 52, minimumWidth: 40 },
+  { key: 'id', label: '遥测 ID', width: 120, minimumWidth: 72 },
+  { key: 'name', label: '名称', width: 160, minimumWidth: 80 },
+  { key: 'variable', label: '变量名', width: 100, minimumWidth: 70 },
+  { key: 'rawValue', label: '原始值', width: 130, minimumWidth: 78 },
+  { key: 'engineeringValue', label: '工程值', width: 130, minimumWidth: 78 },
+  { key: 'displayValue', label: '状态 / 对查', width: 130, minimumWidth: 90 },
+  { key: 'unit', label: '单位', width: 65, minimumWidth: 48 },
+  { key: 'time', label: '更新时间', width: 130, minimumWidth: 84 },
+  { key: 'quality', label: '有效性', width: 95, minimumWidth: 58 },
+  { key: 'formula', label: '计算方法', width: 180, minimumWidth: 100 },
+  { key: 'dataDescription', label: '数据说明', width: 220, minimumWidth: 112 },
+  { key: 'rawHex', label: '逻辑原码', width: 150, minimumWidth: 80 },
+  { key: 'sourceRawHex', label: '物理字节', width: 170, minimumWidth: 90 },
 ];
-export const defaultHiddenColumns = ['formula','dataDescription','rawHex','sourceRawHex'];
+export const defaultHiddenColumns = ['unit', 'time', 'formula', 'dataDescription', 'rawHex', 'sourceRawHex'];
+const qualityLabels: Record<string, string> = {
+  VALID: '有效',
+  INVALID: '无效',
+  PARSE_ERROR: '解析错误',
+  NO_DATA: '无数据',
+  STALE: '过期',
+};
+function displayText(value: unknown): string {
+  if (value == null) return '';
+  if (Array.isArray(value)) return value.map(displayText).join(', ');
+  return typeof value === 'object' ? JSON.stringify(value) : String(value);
+}
 export function displayCell(definition: Definition, value: Definition | undefined, column: string, index: number): string {
-  const text = (v: unknown) => v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+  const text = displayText;
   if (column === 'index') return String(index + 1);
   if (column === 'id') return identity(definition).telemetryId;
   if (column === 'name') return text(definition.name);
@@ -15,7 +39,12 @@ export function displayCell(definition: Definition, value: Definition | undefine
   if (column === 'formula') { const formula=definition.conversion?.formula??definition.formula,conversion=definition.conversion??{};if(formula?.expression)return String(formula.expression);if(formula?.type==='Linear')return `raw × ${formula.parameters?.k??1} + ${formula.parameters?.b??0}`;if(formula&&formula.type!=='Direct')return formula.type+': '+JSON.stringify(formula.parameters??{});if(conversion.scale===null)return '未配置工程换算';const scale=conversion.scale??definition.scale??1,bias=conversion.bias??definition.bias??0;return scale===1&&bias===0?'raw':`raw × ${scale} ${bias<0?'-':'+'} ${Math.abs(bias)}`; }
   if (column === 'dataDescription') return [definition.description,definition.notes,definition.enumMapping&&Object.keys(definition.enumMapping).length?'对查值：'+Object.entries(definition.enumMapping).map(([key,label])=>`${key}=${label}`).join('；'):''].filter(Boolean).join('；');
   if (!value?.hasData) return column === 'quality' ? '无数据' : '';
-  if (column === 'engineeringValue' && typeof value.engineeringValue === 'number') { const magnitude = Math.abs(value.engineeringValue); return magnitude > 0 && (magnitude < 1e-6 || magnitude >= 1e12) ? value.engineeringValue.toPrecision(17) : value.engineeringValue.toFixed(6); }
+  if (column === 'quality') return qualityLabels[String(value.quality ?? 'NO_DATA')] ?? text(value.quality);
+  if (value.quality === 'INVALID' || value.quality === 'PARSE_ERROR') {
+    if (column === 'engineeringValue' || column === 'displayValue' || column === 'rawValue') return '';
+  }
+  if (column === 'engineeringValue' && typeof value.engineeringValue === 'number')
+    return Number.isFinite(value.engineeringValue) ? String(value.engineeringValue) : text(value.engineeringValue);
   if (column === 'time') { const ns = value.receiveTimeNs; if (ns == null || !/^\d+$/.test(String(ns))) return text(ns); const ms = Number(BigInt(String(ns)) / 1000000n); return new Date(ms).toLocaleTimeString('zh-CN', { hour12: false }); }
   return text(value[column]);
 }
@@ -41,8 +70,86 @@ export function selectedCellMap(rowCount: number, columnCount: number, selection
   }
   return result;
 }
+export function resizeAdjacentWidths(
+  widths: Record<string, number>,
+  leftKey: string,
+  rightKey: string,
+  delta: number,
+  leftDefault: number,
+  rightDefault: number,
+  minimum = 50,
+): Record<string, number> {
+  const left = widths[leftKey] ?? leftDefault;
+  const right = widths[rightKey] ?? rightDefault;
+  const adjustedLeft = Math.max(minimum, Math.min(left + right - minimum, left + delta));
+  return { ...widths, [leftKey]: adjustedLeft, [rightKey]: left + right - adjustedLeft };
+}
+export function fitColumnWidths(
+  columns: DisplayColumn[],
+  preferred: Record<string, number>,
+  viewportWidth: number,
+  paired: boolean,
+  minimum = 48,
+): Record<string, number> {
+  if (!columns.length) return {};
+  const groupCount = paired ? 2 : 1;
+  const gutter = paired ? 16 : 0;
+  const minimumFor = (column: DisplayColumn) => column.minimumWidth ?? minimum;
+  const minimumTotal = columns.reduce((sum, column) => sum + minimumFor(column), 0);
+  const target = Math.max(minimumTotal,
+    Math.floor(Math.max(0, viewportWidth - gutter) / groupCount));
+  const sizes = columns.map(column => Math.max(minimumFor(column), preferred[column.key] ?? column.width));
+  let excess = sizes.reduce((sum, size) => sum + size, 0) - target;
+  while (excess > 0) {
+    const flexible = sizes.map((size, index) => size > minimumFor(columns[index]) ? index : -1).filter(index => index >= 0);
+    if (!flexible.length) break;
+    const weight = flexible.reduce((sum, index) => sum + sizes[index] - minimumFor(columns[index]), 0);
+    let removed = 0;
+    for (const index of flexible) {
+      const columnMinimum = minimumFor(columns[index]);
+      const share = Math.max(1, Math.ceil(excess * (sizes[index] - columnMinimum) / weight));
+      const reduction = Math.min(share, sizes[index] - columnMinimum, excess - removed);
+      sizes[index] -= reduction;
+      removed += reduction;
+      if (removed >= excess) break;
+    }
+    if (!removed) break;
+    excess -= removed;
+  }
+  const spare = Math.max(0, target - sizes.reduce((sum, size) => sum + size, 0));
+  const flexible = columns.map((column, index) =>
+    ['name', 'variable', 'engineeringValue', 'displayValue'].includes(column.key) ? index : -1
+  ).filter(index => index >= 0);
+  if (flexible.length && spare > 0) {
+    const share = Math.floor(spare / flexible.length), remainder = spare % flexible.length;
+    flexible.forEach((index, order) => { sizes[index] += share + (order < remainder ? 1 : 0); });
+  }
+  return Object.fromEntries(columns.map((column, index) => [column.key, sizes[index]]));
+}
+export function pairedDisplayEnabled(preference: boolean, viewportWidth: number, columns: DisplayColumn[], singleColumn = false): boolean {
+  const minimumGroupWidth = columns.reduce((sum, column) => sum + (column.minimumWidth ?? 48), 0);
+  return !singleColumn && preference && viewportWidth >= Math.max(860, minimumGroupWidth * 2 + 16);
+}
 export function cellSelectionClipboard(rows: Definition[], columns: DisplayColumn[], values: Record<string, Definition>, selection: CellSelection, paired: boolean, includeHeaders = false): string {
   const cells = selectedCellMap(rows.length, columns.length, selection, paired), visibleColumns = [...new Set([...cells.values()].flatMap(cols => [...cols]))].sort((a,b) => a-b);
   const lines = [...cells.entries()].sort(([a],[b]) => a-b).map(([index, selected]) => visibleColumns.map(column => selected.has(column) ? displayCell(rows[index], values[refKey(identity(rows[index]))], columns[column].key, index).replaceAll('\t', ' ').replaceAll('\r', '').replaceAll('\n', ' ') : '').join('\t'));
   return [...(includeHeaders ? [visibleColumns.map(i => columns[i].label).join('\t')] : []), ...lines].join('\r\n');
+}
+export function liveTelemetryClipboard(rows: Definition[], selected: string[], values: Record<string, Definition>): string {
+  const columns = [
+    { key: 'id', label: '遥测 ID' },
+    { key: 'rawValue', label: '原始值' },
+    { key: 'engineeringValue', label: '工程值' },
+    { key: 'displayValue', label: '状态 / 对查' },
+    { key: 'rawHex', label: '逻辑原码' },
+    { key: 'sourceRawHex', label: '物理字节' },
+    { key: 'quality', label: '有效性' },
+  ];
+  const keys = new Set(selected);
+  const chosen = rows.filter(row => keys.has(refKey(identity(row))));
+  return [columns.map(column => column.label).join('\t'),
+    ...chosen.map(row => columns.map(column =>
+      displayCell(row, values[refKey(identity(row))], column.key, rows.indexOf(row))
+        .replaceAll('\t', ' ').replaceAll('\r', '').replaceAll('\n', '')
+    ).join('\t'))].join('\r\n');
 }

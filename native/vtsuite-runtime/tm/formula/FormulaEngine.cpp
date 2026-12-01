@@ -409,6 +409,7 @@ bool FormulaEngine::configure(const QVector<TelemetryDefinition>& definitions, Q
     }
     QHash<int, int> compiledByIndex;
     for (int i = 0; i < definitions.size(); ++i) {
+        if (!definitions.at(i).enabled) continue;
         const QString signTelemetryId = definitions.at(i).signTelemetryId.trimmed();
         if (!definitions.at(i).formula && signTelemetryId.isEmpty()) continue;
         Impl::Compiled compiled;

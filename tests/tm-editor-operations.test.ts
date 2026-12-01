@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyEditorOperation, rewriteProtocolReferences, nextTelemetryId, telemetryInsertionStart } from '../packages/vtsuite-telemetry/src/editor-operations.js';
+import { applyEditorOperation, renumberTelemetryIds, rewriteProtocolReferences, nextTelemetryId, telemetryInsertionStart } from '../packages/vtsuite-telemetry/src/editor-operations.js';
 import { tableClipboard, displayColumns, cellSelectionClipboard, selectedCellMap, definitionClipboard } from '../packages/vtsuite-telemetry-ui/src/table.js';
 import { definitionReferences, identity, matchesReference } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 const fields = () => [
@@ -32,6 +32,29 @@ test('on deletion reflows later fields and deleted dependency cannot bind to reu
   assert.equal(result.definitions[1].formula.expression, 'TM001 + __deleted__TM002');
   assert.equal(result.issues[0].telemetryId, 'TM002');
 });
+test('manual ID renumber follows packet and table order and rewrites unambiguous references', () => {
+  const input = [
+    { id: 'OLD-A', name: 'A first', subsystem: '包 A', sourceId: 'S', packetBindings: [{ packetId: 'PA' }] },
+    { id: 'OLD-A2', name: 'A second', subsystem: '包 A', sourceId: 'S', packetBindings: [{ packetId: 'PA' }],
+      conversion: { formula: { type: 'ArithmeticExpression', expression: 'OLD-A + raw', dependencies: ['OLD-A', 'raw'] } } },
+    { id: 'OLD-B', name: 'B first', subsystem: '包 B', sourceId: 'S', packetBindings: [{ packetId: 'PB' }],
+      decodeCondition: { kind: 'criterion', telemetryId: 'OLD-A2', operator: '>', value: '0' } },
+  ];
+  const metadata = {
+    telemetryIdFixedPrefix: 'TM', telemetryIdIncludesPacketNumber: true,
+    telemetryIdNumberWidth: 3, telemetryIdNumberStart: 4, telemetryIdNumberEnd: 9,
+    telemetryIdPacketSequences: { '包 A': 7, '包 B': 7 },
+    telemetryIdPacketSuffixes: { '包 A': '_A', '包 B': '_B' },
+    conditionDefinitions: { '按 A2': { kind: 'criterion', telemetryId: 'OLD-A2', operator: '=', value: '1' } },
+  };
+  const result = renumberTelemetryIds(input, metadata);
+  assert.deepEqual(result.definitions.map(row => row.id), ['TM7004_A', 'TM7005_A', 'TM7004_B']);
+  assert.deepEqual(result.definitions[1].conversion.formula.dependencies, ['TM7004_A', 'raw']);
+  assert.match(result.definitions[1].conversion.formula.expression, /TM7004_A/);
+  assert.equal(result.definitions[2].decodeCondition.telemetryId, 'TM7005_A');
+  assert.equal(result.metadata.conditionDefinitions['按 A2'].telemetryId, 'TM7005_A');
+  assert.deepEqual(input.map(row => row.id), ['OLD-A', 'OLD-A2', 'OLD-B']);
+});
 test('width changes respect single toggle and do not renumber IDs', () => {
   const input = fields(), replacement = { ...input[1], bitWidth: 8 };
   const off = applyEditorOperation(input, { kind: 'replace', index: 1, definition: replacement }, false);
@@ -46,6 +69,90 @@ test('source, packet and route constrain reflow; explicit positions move with fi
   const result = applyEditorOperation(input, { kind: 'replace', index: 1, definition: { ...input[1], bitWidth: 8 } }, true);
   assert.deepEqual(result.definitions[2].positions, [{ byteOffset: 2, bit: 7 }, { byteOffset: 2, bit: 6 }]);
   assert.deepEqual(result.definitions[3], input[3]);
+});
+test('precise sparse positions move as a unit and reject width or span edits', () => {
+  const precise = {
+    id: 'SPARSE', name: '稀疏取位', sourceId: 'A', packetId: 'P',
+    dataType: 'UInt8', streamPosition: 5, streamBit: 6, declaredLength: 4, bitWidth: 3,
+    positions: [{ byteOffset: 5, bit: 6 }, { byteOffset: 7, bit: 2 }, { byteOffset: 8, bit: 1 }],
+  };
+  const movedByte = applyEditorOperation([precise], {
+    kind: 'replace', index: 0, definition: { ...precise, streamPosition: 7 },
+  }, false).definitions[0]!;
+  assert.equal(movedByte.streamPosition, 7);
+  assert.deepEqual(movedByte.positions, [
+    { byteOffset: 7, bit: 6 }, { byteOffset: 9, bit: 2 }, { byteOffset: 10, bit: 1 },
+  ]);
+  assert.equal(movedByte.declaredLength, 4);
+
+  const movedStartBit = applyEditorOperation([precise], {
+    kind: 'replace', index: 0, definition: { ...precise, streamBit: 5 },
+  }, false).definitions[0]!;
+  assert.deepEqual(movedStartBit.positions, [
+    { byteOffset: 5, bit: 5 }, { byteOffset: 7, bit: 1 }, { byteOffset: 8, bit: 0 },
+  ]);
+  assert.equal(movedStartBit.declaredLength, 4);
+
+  assert.throws(() => applyEditorOperation([precise], {
+    kind: 'replace', index: 0, definition: { ...precise, bitWidth: 4 },
+  }, false), /精确 positions/);
+  assert.throws(() => applyEditorOperation([precise], {
+    kind: 'replace', index: 0, definition: { ...precise, declaredLength: 3 },
+  }, false), /精确 positions/);
+});
+test('short Float32 explicit positions translate without changing the padded bit selection', () => {
+  const float = { id: 'F3', name: '三位短浮点', dataType: 'Float32', streamPosition: 2, streamBit: 5,
+    declaredLength: 3, bitWidth: 3, rawFloatPaddingMode: 'zero_extend_high_bits',
+    positions: [{ byteOffset: 2, bit: 5 }, { byteOffset: 3, bit: 2 }, { byteOffset: 4, bit: 1 }] };
+  const shifted = applyEditorOperation([float], {
+    kind: 'replace', index: 0, definition: { ...float, streamPosition: 3 },
+  }, false).definitions[0]!;
+  assert.equal(shifted.rawFloatPaddingMode, 'zero_extend_high_bits');
+  assert.equal(shifted.bitWidth, 3);
+  assert.deepEqual(shifted.positions, [
+    { byteOffset: 3, bit: 5 }, { byteOffset: 4, bit: 2 }, { byteOffset: 5, bit: 1 },
+  ]);
+  assert.throws(() => applyEditorOperation([float], {
+    kind: 'replace', index: 0, definition: { ...float, bitWidth: 4 },
+  }, false), /精确 positions/);
+});
+test('full byte exact positions move by byte and cannot slide one start bit', () => {
+  const whole = { id: 'WHOLE', name: '字节位置', dataType: 'UInt16', streamPosition: 1,
+    streamBit: 7, declaredLength: 2, bitWidth: 16, positions: [{ byteOffset: 1, bit: -1 }, { byteOffset: 2, bit: -1 }] };
+  const shifted = applyEditorOperation([whole], {
+    kind: 'replace', index: 0, definition: { ...whole, streamPosition: 4 },
+  }, false).definitions[0]!;
+  assert.deepEqual(shifted.positions, [{ byteOffset: 4, bit: -1 }, { byteOffset: 5, bit: -1 }]);
+  assert.throws(() => applyEditorOperation([whole], {
+    kind: 'replace', index: 0, definition: { ...whole, streamBit: 6 },
+  }, false), /整字节 positions/);
+});
+test('following precise fields retain physical span during linked reflow', () => {
+  const input = [
+    { id: 'FIRST', name: '先前字段', streamPosition: 0, streamBit: 7, declaredLength: 1, bitWidth: 8, sourceId: 'A', packetId: 'P' },
+    { id: 'EXACT', name: '精确稀疏字段', streamPosition: 3, streamBit: 7, declaredLength: 4, bitWidth: 2, sourceId: 'A', packetId: 'P',
+      positions: [{ byteOffset: 3, bit: 7 }, { byteOffset: 6, bit: 2 }] },
+  ];
+  const result = applyEditorOperation(input, {
+    kind: 'insert', index: 0,
+    definition: { id: 'NEW', name: '新增', streamPosition: 0, streamBit: 7, declaredLength: 2, bitWidth: 16, sourceId: 'A', packetId: 'P' },
+  }, true);
+  const shifted = result.definitions.find(item => item.id === 'EXACT')!;
+  assert.equal(shifted.streamPosition, 5);
+  assert.equal(shifted.declaredLength, 4);
+  assert.deepEqual(shifted.positions, [{ byteOffset: 5, bit: 7 }, { byteOffset: 8, bit: 2 }]);
+});
+test('ordered whole byte Float32 span can be resized as implicit byte layout', () => {
+  const float = { id: 'FLOAT', name: '短浮点', dataType: 'Float32', streamPosition: 5, streamBit: 7,
+    declaredLength: 2, elementLength: 2, bitWidth: 16, rawFloatPaddingMode: 'zero_extend_high_16',
+    positions: [{ byteOffset: 5, bit: -1 }, { byteOffset: 6, bit: -1 }] };
+  const result = applyEditorOperation([float], {
+    kind: 'replace', index: 0,
+    definition: { ...float, declaredLength: 3, elementLength: 3, bitWidth: 24, rawFloatPaddingMode: 'zero_extend_high_8' },
+  }, false).definitions[0]!;
+  assert.equal(result.declaredLength, 3);
+  assert.equal(result.rawFloatPaddingMode, 'zero_extend_high_8');
+  assert.equal('positions' in result, false);
 });
 test('cross-packet formulas follow original identities and duplicate source IDs stay isolated', () => {
   const input = fields();

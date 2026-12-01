@@ -3,6 +3,7 @@ import { destinationDirectory, type SaveLocations, type SaveLocationGroup } from
 import type { TmCall, TmResult } from './remote.js';
 import { applyEditorOperation, rewriteProtocolReferences, type EditorIssue, type EditorOperation } from '../../vtsuite-telemetry/src/editor-operations.js';
 import type { IssueSeverity, ProtocolIssue } from './issue-panel.js';
+import { newTelemetryProtocol } from '../../vtsuite-telemetry/src/protocol-defaults.js';
 export type Definition = Record<string, any>;
 export interface Reference { sourceId: string; packetId: string; telemetryId: string }
 export const identity = (d: Definition): Reference => ({ sourceId: String(d.identity?.sourceId ?? d.sourceId ?? d.sourceIds?.[0] ?? ''), packetId: String(d.identity?.packetId ?? d.packetId ?? d.packetBindings?.[0]?.packetId ?? ''), telemetryId: String(d.identity?.telemetryId ?? d.id ?? d.telemetryId ?? '') });
@@ -65,7 +66,7 @@ export interface TmState {
   selectionRequest?: {max:number;ids:string[];protocolVersion?:string;protocolId?:string;completed(definitions:Definition[]):void;cancelled():void};
   dirty: boolean; editorIssues: EditorIssue[]; externalChange: boolean; busy: string; error: string; notice: string; status?: TmResult; pages: Page[]; plotStreams: Record<string, { samples: PlotSample[]; originNs?: string; cursor?: string; gap?: boolean; streamEpoch?: string }>; plotReferences: Reference[]; plotSamples: PlotSample[]; plotType: 'time' | 'step' | 'xy' | 'xyz'; plotTemplates: any[]; tableDisplay: Definition; agentExpanded: boolean; modal: { kind: string; [key: string]: any } | null;
 }
-type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'metadata' | 'originalMetadata' | 'dirty' | 'editorIssues'> & { importDraft?: TmResult; sourceName?: string };
+type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'metadata' | 'originalMetadata' | 'dirty' | 'editorIssues'> & { importDraft?: TmResult; sourceName?: string; isNew?: boolean };
 const initial = (modelId: string): TmState => ({ modelId, resources: [], libraryCategories: [], saveLocations: {}, definitions: [], originals: [], page: 'live', packet: '', query: '', selected: [], values: {}, paused: false, twoColumns: true, autoUpdateFollowing: false, dirty: false, editorIssues: [], externalChange: false, busy: '', error: '', notice: '', pages: [], plotStreams: {}, plotReferences: [], plotSamples: [], plotType: 'time', plotTemplates: [], tableDisplay: {}, agentExpanded: false, modal: null });
 export class TelemetryController {
   addToMonitoring?: (definitions: Definition[]) => void;
@@ -229,6 +230,19 @@ export class TelemetryController {
       if (draft.draftId) await this.loadImportDraft(draft, draft.sourceName);
     });
   }
+  async switchImportSetSource(protocolSourceId: string) {
+    const state = this.getSnapshot(), editor = state.editor, draft = editor?.importDraft;
+    if (!draft?.protocolSetResourceId || !protocolSourceId
+        || protocolSourceId === draft.protocolSetSourceId) return;
+    const sourceEdited=!!editor?.dirty||draft.sourceEdited===true;
+    await this.run('切换协议集导入来源', async () => {
+      const next = await this.request('tm.protocol.importSource', {
+        draftId: draft.draftId, protocolSourceId, sourceEdited,
+        ...(sourceEdited?{protocol:this.importProtocol()}:{}),
+      });
+      await this.loadImportDraft(next, next.sourceName);
+    });
+  }
   private async loadImportDraft(draft: TmResult, sourceName?: string) {
       const protocol = draft.protocol ?? draft.draft?.protocol ?? {};
       const telemetry = [...(draft.definitions ?? protocol.telemetry ?? [])];
@@ -266,13 +280,37 @@ export class TelemetryController {
         : Number(result.warningTotal) > 0 ? 'warning' : 'all';
       const warningReviewRequired = Number(result.warningTotal) > 0;
       const warningReviewAccepted = warningReviewRequired && !!draft.warningReviewAccepted;
-      this.patchEditor({ importDraft: { ...draft, ...result, issueSeverity, issueQuery: '',
-        warningReviewRequired, warningReviewAccepted, definitions: undefined } });
+      const displayedDraft = { ...draft, ...result, issueSeverity, issueQuery: '',
+        warningReviewRequired, warningReviewAccepted, definitions: undefined };
+      this.patchEditor({ importDraft: displayedDraft });
+      if (draft.protocolSetResourceId && result.valid === true
+          && (!warningReviewRequired || warningReviewAccepted)) {
+        const completed = await this.request('tm.protocol.importValidate', {
+          draftId: draft.draftId, protocol: this.importProtocol(),
+          confirmSource: true, confirmWarnings: warningReviewAccepted,
+          issueSeverity, issueQuery: '', issueOffset: 0, issueLimit: 50,
+        });
+        const completedDraft = { ...displayedDraft, ...completed,
+          warningReviewRequired, warningReviewAccepted, sourceEdited: false, definitions: undefined };
+        this.patchEditor({ importDraft: completedDraft, dirty: false });
+        if (completed.protocolSetAllSourcesReviewed === true) {
+          this.patch({ modal: { kind: 'save-as' } });
+          return;
+        }
+        const nextSource = (completed.protocolSetSources ?? []).find((source: Definition) => source.reviewed !== true);
+        if (!nextSource?.sourceId) throw new Error('协议集来源状态不完整，请逐项检查后再保存。');
+        const switched = await this.request('tm.protocol.importSource', {
+          draftId: String(completed.draftId ?? draft.draftId),
+          protocolSourceId: String(nextSource.sourceId), sourceEdited: false,
+        });
+        await this.loadImportDraft(switched, switched.sourceName);
+        this.patch({ notice: '当前来源已确认，已定位下一项需要修正或确认的来源。' });
+        return;
+      }
       this.patch({ modal: result.valid && (!warningReviewRequired || warningReviewAccepted)
         ? { kind: 'save-as' } : null });
     });
-  }
-  async nextImportIssues() {
+  }  async nextImportIssues() {
     const draft = this.getSnapshot().editor?.importDraft;
     if (draft?.nextIssueOffset == null) return;
     await this.filterIssues((draft.issueSeverity ?? 'all') as IssueSeverity,
@@ -354,9 +392,11 @@ export class TelemetryController {
     const table = readIndex(issue.table_index ?? issue.source_table_index ?? issue.sourceTableIndex);
     const row = readIndex(issue.row_index ?? issue.source_row_index ?? issue.sourceRowIndex);
     const telemetryId = String(issue.telemetryId ?? issue.telemetry_id ?? issue.id ?? '');
+    const editorSourceId = String(state.editor?.importDraft?.protocolSetSourceId
+      ?? state.protocol?.protocolSourceId ?? '');
     let matches = state.definitions.map((definition, rowIndex) => ({ definition, rowIndex })).filter(item => {
       const definition = item.definition;
-      if (sourceId && !definitionReferences(definition).some(ref => ref.sourceId === sourceId)) return false;
+      if (sourceId && sourceId !== editorSourceId && !definitionReferences(definition).some(ref => ref.sourceId === sourceId)) return false;
       if (Number.isInteger(table) && Number.isInteger(row)) {
         return Number(definition.sourceTableIndex) === table && Number(definition.sourceRowIndex) === row;
       }
@@ -399,6 +439,19 @@ export class TelemetryController {
     }
     const { protocol, definitions, metadata } = state;
     this.patch({ editor: { protocol, definitions, originals: definitions, metadata, originalMetadata: metadata, dirty: false, editorIssues: [] } });
+  }
+  beginNewProtocolDraft() {
+    const state = this.getSnapshot();
+    if (state.editor?.dirty || state.dirty) {
+      this.patch({ error: '请先保存或放弃当前协议草稿。' });
+      return false;
+    }
+    const metadata = newTelemetryProtocol({ protocolName: '新遥测协议' });
+    this.patch({ editor: {
+      protocol: undefined, definitions: [], originals: [], metadata,
+      originalMetadata: structuredClone(metadata), dirty: false, editorIssues: [], isNew: true,
+    }, modal: null, error: '', notice: '' }, state.modelId);
+    return true;
   }
   closeEditor() {
     if (this.getSnapshot().editor?.dirty) this.patch({ modal: { kind: 'close-editor' } });
@@ -498,6 +551,22 @@ export class TelemetryController {
     let savedCopy: { modelId: string; resourceId: string; protocolSourceId?: string } | undefined;
     await this.run('保存遥测协议', async () => {
       const state = this.editorState();
+      if (state.editor?.isNew) {
+        if (!saveTo) throw new Error('请选择遥测协议保存目录和文件名。');
+        const created = await this.request('tm.protocol.create', {
+          protocol: { ...state.metadata, telemetry: state.definitions.map(storedDefinition) },
+          saveTo, overwrite: false, limit: 1,
+        });
+        if (created.status !== 'OK' || typeof created.catalogResourceId !== 'string')
+          throw new Error(created.message ?? '新建遥测协议保存或型号库登记失败。');
+        await this.library.refresh();
+        await this.refresh();
+        await this.loadProtocol(created.catalogResourceId, 'tm.protocol.open', state.modelId, false);
+        this.patch({ editor: undefined, modal: null }, state.modelId);
+        await this.openEditor();
+        this.patch({ notice: '遥测协议已保存并登记。' }, state.modelId);
+        return;
+      }
       if (state.editor?.importDraft && saveTo) {
         const result = await this.request('tm.protocol.importConfirm', { draftId: state.editor.importDraft.draftId, protocol: this.importProtocol(), saveTo, overwrite });
         if (result.status !== 'OK' || result.valid === false) { this.patchEditor({ importDraft: { ...state.editor.importDraft, ...result } }); this.patch({ modal: null }); return; }

@@ -65,3 +65,57 @@ test('explicitly unconfigured scale does not return a fabricated identity engine
     assert.equal(decoded.items[0].rawValue, '99');assert.equal(decoded.items[0].engineeringValue, null);assert.equal(decoded.items[0].displayValue, '');
   } finally { await f.dispose(); }
 });
+
+test('Word source remapping preserves a blank scale and the disabled planned row in the saved protocol', async () => {
+  const f = await fixture();
+  try {
+    const sourceName = 'blank-scale-planned.docx';
+    const sourceFile = path.join(f.root, sourceName);
+    await execute(path.join(path.dirname(runtime), 'python/python.exe'), ['-c', `
+from docx import Document
+import sys
+doc = Document()
+headers = ['序号', '编号', '名称', '数学符号', '位数', '长度', '类型', '当量', '备用名称']
+for heading, values in [
+    ('1 普通遥测', ['1', 'LIVE', '原始测量', 'live', '0', '1', 'UInt8', '', '重映射测量']),
+    ('2 建议补充', ['2', 'PLAN', '计划测量', 'planned', '1', '1', 'UInt8', '1', '计划测量']),
+]:
+    doc.add_heading(heading, level=1)
+    table = doc.add_table(rows=2, cols=len(headers))
+    for row, texts in zip(table.rows, [headers, values]):
+        for cell, text in zip(row.cells, texts):
+            cell.text = text
+doc.save(sys.argv[1])
+`, sourceFile]);
+    const before = await readFile(sourceFile);
+    const imported = await f.call('protocol.import', { resourceId: resourceId(f.source.id, sourceName) });
+    const draftId = imported.draftId;
+    const source = await f.call('protocol.importTablePage', { draftId });
+    assert.equal(source.tables.length, 2);
+    const tableIndex = source.table.table_index;
+    const mapping = source.table.header_mapping;
+    assert.equal(source.rows[0].cells[mapping.scale], '');
+    assert.equal(source.table.headers.at(-1), '备用名称');
+    await f.call('protocol.importRemap', { draftId, tableIndex,
+      fieldToColumn: { ...mapping, name: source.table.headers.length - 1 } });
+    const checked = await f.call('protocol.importValidate', { draftId });
+    assert.equal(checked.valid, true, JSON.stringify(checked.issues));
+    const saved = await f.call('protocol.importConfirm', { draftId,
+      saveTo: { sourceId: f.source.id, relativePath: 'mapped-blank-scale.json' } });
+    const formal = JSON.parse(await readFile(path.join(f.root, 'mapped-blank-scale.json'), 'utf8'));
+    const live = formal.telemetry.find((row: { id: string }) => row.id === 'LIVE');
+    const planned = formal.telemetry.find((row: { id: string }) => row.id === 'PLAN');
+    assert.equal(live.name, '重映射测量');
+    assert.equal(live.conversion.scale, null);
+    assert.equal(planned.availability, 'planned');
+    assert.equal(planned.enabled, false);
+    const values = await f.call('decode', { resourceId: saved.catalogResourceId || saved.resourceId, hex: '6307' });
+    const received = values.items.find((item: any) => item.telemetryId === 'LIVE');
+    const notReceived = values.items.find((item: any) => item.telemetryId === 'PLAN');
+    assert.equal(Number(received.rawValue), 99);
+    assert.equal(received.engineeringValue, null);
+    assert.ok(!notReceived || (!notReceived.hasValidSample && notReceived.rawValue === null),
+      'planned row should not decode: ' + JSON.stringify(notReceived));
+    assert.deepEqual(await readFile(sourceFile), before);
+  } finally { await f.dispose(); }
+});

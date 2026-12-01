@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { Definition } from './controller.js';
+import { hasPrecisePositions, hasWholeBytePositions } from '../../vtsuite-telemetry/src/editor-operations.js';
 export function ConditionEditor({ value, onChange, definitions }: { value?: Definition; onChange(value: Definition): void; definitions: Definition[] }) {
   const condition = value ?? {}, group = condition.kind === 'all' || condition.kind === 'any';
   return <div className="vtm-condition"><div className="vtm-toolbar"><select aria-label="条件组合方式" value={condition.kind ?? 'none'} onChange={e => onChange(e.target.value === 'none' ? {} : e.target.value === 'criterion' ? { kind: 'criterion', telemetryId: definitions[0]?.id ?? '', operator: '=', value: '0' } : { kind: e.target.value, children: [] })}><option value="none">无条件</option><option value="criterion">遥测条件</option><option value="all">全部满足（AND）</option><option value="any">任一满足（OR）</option></select>{group && <button onClick={() => onChange({ ...condition, children: [...(condition.children ?? []), { kind: 'criterion', telemetryId: definitions[0]?.id ?? '', operator: '=', value: '0' }] })}>＋ 条件</button>}</div>
@@ -74,9 +75,17 @@ export function FieldSettings({ value, onChange, definitions, packets, focusFiel
   const [advanced, setAdvanced] = useState(false);
   const update = (patch: Definition) => onChange(normalizeFloat32Padding({ ...value, ...patch }));
   const textField = (key: string, label: string) => <label>{label}<input autoFocus={focusField === key} value={value[key] ?? ''} onChange={event => update({ [key]: event.target.value })}/></label>;
-  const numberField = (key: string, label: string, min: number) => <label>{label}<input autoFocus={focusField === key} type="number" min={min} value={value[key] ?? ''} onChange={event => update({ [key]: event.target.value === '' ? undefined : Number(event.target.value) })}/></label>;
+  const numberField = (key: string, label: string, min: number, disabled = false) => <label>{label}<input autoFocus={focusField === key} disabled={disabled} type="number" min={min} value={value[key] ?? ''} onChange={event => update({ [key]: event.target.value === '' ? undefined : Number(event.target.value) })}/></label>;
   const startByte = Number(value.streamPosition ?? 0), startBit = Number(value.streamBit ?? 7);
   const wholeByte = !value.bitWidth && startBit === 7;
+  const precisePositions = hasPrecisePositions(value);
+  const wholeBytePositions = hasWholeBytePositions(value);
+  const positions = precisePositions ? value.positions as Definition[] : [];
+  const exactBytes = positions.map(position => Number(position.byteOffset));
+  const selectedPositionBits = positions.reduce((count, position) => count + (Number(position.bit) < 0 ? 8 : 1), 0);
+  const exactRange = precisePositions && exactBytes.length
+    ? `精确 positions：第 ${Math.min(...exactBytes)} 至第 ${Math.max(...exactBytes)} 字节，${selectedPositionBits} 个取位`
+    : '';
   const width = Number(value.bitWidth || Number(value.declaredLength ?? 1) * 8);
   const last = startByte * 8 + 7 - startBit + width - 1;
   const endByte = Math.floor(last / 8), endBit = 7 - last % 8;
@@ -101,13 +110,14 @@ export function FieldSettings({ value, onChange, definitions, packets, focusFiel
       <label>位编号规则<select value={value.bitNumbering ?? ''} onChange={event => update({ bitNumbering: event.target.value || undefined })}><option value="">自动识别</option><option value="LSB0">最低位为 D0</option><option value="MSB0">最高位为 D0</option></select></label>
       {numberField('streamPosition','起始字节',0)}
       <div className="vtm-detail-field"><span>起止位</span><div className="vtm-bit-range">
-        <select aria-label="起始位" value={startBit} disabled={wholeByte} onChange={event => update({ streamBit: Number(event.target.value) })}>{Array.from({ length:8 },(_,i)=><option key={i} value={7-i}>D{7-i}</option>)}</select><span>至</span>
-        <select aria-label="结束位" value={endByte === startByte ? endBit : 'cross'} disabled={wholeByte} onChange={event => update({ bitWidth: startBit - Number(event.target.value) + 1 })}>{endByte !== startByte && <option value="cross" disabled>跨字节</option>}{Array.from({ length:startBit+1 },(_,i)=><option key={i} value={startBit-i}>D{startBit-i}</option>)}</select>
+        <select aria-label="起始位" value={startBit} disabled={wholeByte || wholeBytePositions} onChange={event => update({ streamBit: Number(event.target.value) })}>{Array.from({ length:8 },(_,i)=><option key={i} value={7-i}>D{7-i}</option>)}</select><span>至</span>
+        <select aria-label="结束位" value={precisePositions ? 'exact' : endByte === startByte ? endBit : 'cross'} disabled={wholeByte || precisePositions} onChange={event => update({ bitWidth: startBit - Number(event.target.value) + 1 })}>{precisePositions && <option value="exact">精确位置列表</option>}{!precisePositions && endByte !== startByte && <option value="cross" disabled>跨字节</option>}{!precisePositions && Array.from({ length:startBit+1 },(_,i)=><option key={i} value={startBit-i}>D{startBit-i}</option>)}</select>
       </div></div>
-      {!wholeByte && numberField('bitWidth','位长度',1)}
-      <label>整字节模式<span className="vtm-inline-check"><input type="checkbox" checked={wholeByte} onChange={event => update(event.target.checked ? { streamBit: 7, bitWidth: undefined, declaredLength: Math.max(1, endByte-startByte+1) } : { bitWidth: width })}/>启用</span></label>
-      {numberField('declaredLength','占用字节数',1)}
-      <div className="vtm-detail-field"><span>结束位置与占用</span><output>第 {endByte} 字节 D{endBit}，占用 {endByte-startByte+1} 字节</output></div>
+      {!wholeByte && numberField('bitWidth','位长度',1,precisePositions)}
+      <label>整字节模式<span className="vtm-inline-check"><input type="checkbox" disabled={precisePositions} checked={wholeByte} onChange={event => update(event.target.checked ? { streamBit: 7, bitWidth: undefined, declaredLength: Math.max(1, endByte-startByte+1) } : { bitWidth: width })}/>启用</span></label>
+      {numberField('declaredLength','占用字节数',1,precisePositions)}
+      <div className="vtm-detail-field"><span>结束位置与占用</span><output>{precisePositions ? exactRange + ' · 位宽与跨度已锁定' : `第 ${endByte} 字节 D${endBit}，占用 ${endByte-startByte+1} 字节`}</output></div>
+      {precisePositions && <p className="vtm-muted">此遥测使用精确 positions。可移动起始字节，位宽及占用跨度保持原样；仅含逐位位置时可整体调整起始位。</p>}
       <label>参与解码<span className="vtm-inline-check"><input type="checkbox" checked={value.enabled !== false} onChange={event => update({ enabled:event.target.checked })}/>启用</span></label>
     </div><details><summary>解码条件</summary><ConditionEditor value={value.decodeCondition} definitions={definitions} onChange={decodeCondition => update({ decodeCondition })}/></details></fieldset>
     <MappingEditor title="对查值" value={value.enumMapping} onChange={enumMapping => update({ enumMapping })}/>
@@ -149,25 +159,221 @@ function FormulaSettings({ value, onChange, title, definitions }: { title: strin
       <label>符号遥测<select value={value.signTelemetryId ?? ''} onChange={event=>onChange({...value,signTelemetryId:event.target.value||undefined})}><option value="">无</option>{visible.map((item,index)=><option key={index} value={item.id}>{item.id} · {item.name}</option>)}</select></label>
     </div></fieldset>;
 }
-export function ProtocolSettings({ value, onChange, definitions, packetIndex, setPacketIndex }: { value: Definition; onChange(value: Definition): void; definitions: Definition[]; packetIndex: number; setPacketIndex(index: number): void }) {
-  const [tab, setTab] = useState<'summary' | 'id' | 'packets' | 'templates' | 'condition' | 'advanced'>('summary'), [templateIndex, setTemplateIndex] = useState(0), model = value.telemetryModel ?? { schemaVersion: '1.0', offsetBase: 'packet_start', templates: [], packets: [] }, packets: Definition[] = model.packets ?? [], templates: Definition[] = model.templates ?? [], packet = packets[packetIndex], template = templates[templateIndex];
+export function replacePacketIdReferences(value: unknown, oldId: string, newId: string): unknown {
+  if (Array.isArray(value)) return value.map(item => replacePacketIdReferences(item, oldId, newId));
+  if (!value || typeof value !== 'object') return value;
+  const result: Definition = {};
+  for (const [key, item] of Object.entries(value as Definition)) {
+    if (key === 'packetId' && item === oldId) result[key] = newId;
+    else if (key === 'packetIds' && Array.isArray(item)) result[key] = item.map(id => id === oldId ? newId : id);
+    else result[key] = replacePacketIdReferences(item, oldId, newId);
+  }
+  return result;
+}
+
+export function remapTemplateReferences(packets: Definition[], oldTemplateId: string, newTemplateId: string, fieldIds: Map<string, string>) {
+  return packets.map(packet => {
+    let result = packet;
+    if (packet.templateId === oldTemplateId && oldTemplateId !== newTemplateId)
+      result = { ...result, templateId: newTemplateId };
+    if (packet.templateId === oldTemplateId && fieldIds.size)
+      result = { ...result, match: (result.match ?? []).map((match: Definition) =>
+        fieldIds.has(String(match.fieldId)) ? { ...match, fieldId: fieldIds.get(String(match.fieldId)) } : match) };
+    return result;
+  });
+}
+
+function hasPacketReference(value: unknown, packetId: string): boolean {
+  if (Array.isArray(value)) return value.some(item => hasPacketReference(item, packetId));
+  if (!value || typeof value !== 'object') return false;
+  const item = value as Definition;
+  if (item.packetId === packetId || Array.isArray(item.packetIds) && item.packetIds.includes(packetId)) return true;
+  return Object.values(item).some(child => hasPacketReference(child, packetId));
+}
+
+export function protocolPacketHasReferences(packet: Definition, definitions: Definition[], metadata: Definition, externalPacketIds: string[] = []) {
+  const id = String(packet.id ?? ''), name = String(packet.name ?? '');
+  return externalPacketIds.includes(id)
+    || definitions.some(definition => definition.packetId === id
+      || definition.identity?.packetId === id
+      || definition.packetBindings?.some((binding: Definition) => binding.packetId === id)
+      || !!name && definition.subsystem === name)
+    || hasPacketReference(metadata.packetConditions, id)
+    || hasPacketReference(metadata.displayViews, id)
+    || hasPacketReference(metadata.telemetryModel?.packetConditions, id);
+}
+
+export function protocolTemplateHasReferences(templateId: string, packets: Definition[]) {
+  return packets.some(packet => packet.templateId === templateId);
+}
+
+export function protocolTemplateFieldHasReferences(templateId: string, fieldId: string, packets: Definition[]) {
+  return packets.some(packet => packet.templateId === templateId
+    && packet.match?.some((match: Definition) => String(match.fieldId) === fieldId));
+}
+
+export function formatExample(value: Definition, packetName: string) {
+  const width = Math.max(1, Math.min(9, Number(value.telemetryIdNumberWidth ?? 3)));
+  const start = Math.max(0, Number(value.telemetryIdNumberStart ?? 1));
+  const end = Math.max(start, Math.min(10 ** width - 1, Number(value.telemetryIdNumberEnd ?? (10 ** width - 1))));
+  const prefix = String(value.telemetryIdFixedPrefix ?? 'TMK');
+  const packets = value.telemetryModel?.packets ?? [];
+  const index = packets.findIndex((item: Definition) => String(item.name ?? item.id) === packetName);
+  const sequence = Number(value.telemetryIdPacketSequences?.[packetName] ?? Math.max(1, index + 1));
+  const packet = value.telemetryIdIncludesPacketNumber === false ? '' : String(sequence);
+  const suffix = String(value.telemetryIdPacketSuffixes?.[packetName] ?? value.telemetryIdFixedSuffix ?? '');
+  return prefix + packet + String(start).padStart(width, '0') + suffix + '（编号 ' + String(start).padStart(width, '0') + '–' + String(end).padStart(width, '0') + '）';
+}
+
+export function ProtocolSettings({ value, onChange, definitions, packetIndex, setPacketIndex, onDefinitionsChange, onRenumber, onError, externalPacketIds = [] }: {
+  value: Definition; onChange(value: Definition): void; definitions: Definition[]; packetIndex: number; setPacketIndex(index: number): void;
+  onDefinitionsChange?(definitions: Definition[]): void; onRenumber?(): void; onError?(message: string): void; externalPacketIds?: string[];
+}) {
+  const [tab, setTab] = useState<'summary' | 'id' | 'packets' | 'templates' | 'condition' | 'advanced'>('summary'), [templateIndex, setTemplateIndex] = useState(0);
+  const model: Definition = value.telemetryModel ?? { schemaVersion: '1.0', offsetBase: 'packet_start', templates: [], packets: [] };
+  const packets: Definition[] = model.packets ?? [], templates: Definition[] = model.templates ?? [], packet = packets[packetIndex], template = templates[templateIndex];
   const changeModel = (patch: Definition) => onChange({ ...value, telemetryModel: { ...model, ...patch } });
-  const changePacket = (patch: Definition) => changeModel({ packets: packets.map((p, i) => i === packetIndex ? { ...p, ...patch } : p) });
-  const changeTemplate = (patch: Definition) => changeModel({ templates: templates.map((p, i) => i === templateIndex ? { ...p, ...patch } : p) });
+  const changePacket = (patch: Definition) => {
+    if (!packet) return;
+    const previousId = String(packet.id ?? ''), nextId = patch.id === undefined ? previousId : String(patch.id).trim();
+    if (patch.id !== undefined && (!nextId || packets.some((item, index) => index !== packetIndex && String(item.id) === nextId))) {
+      showError('分包 ID 不能为空或与其他分包重复。'); return;
+    }
+    if (patch.id !== undefined && nextId !== previousId && externalPacketIds.includes(previousId)) {
+      showError('此分包 ID 已被协议集显示页或型号页面引用。请先解除页面引用，再修改分包 ID。'); return;
+    }
+    const previousName = String(packet.name ?? ''), nextName = patch.name === undefined ? previousName : String(patch.name);
+    if (patch.templateId !== undefined && patch.templateId !== packet.templateId) {
+      const targetTemplate = templates.find(item => item.id === patch.templateId);
+      const targetFields = new Set((targetTemplate?.fields ?? []).map((field: Definition) => String(field.id)));
+      if ((packet.match ?? []).some((match: Definition) => !targetFields.has(String(match.fieldId)))) {
+        showError('新模板缺少当前分包的包头匹配字段。请先清除匹配条件，再切换模板。'); return;
+      }
+    }
+    const nextPackets = packets.map((item, index) => index === packetIndex ? { ...item, ...patch, ...(patch.id !== undefined ? { id: nextId } : {}) } : item);
+    let nextValue: Definition = { ...value, telemetryModel: { ...model, packets: nextPackets } };
+    if (patch.id !== undefined && nextId !== previousId) {
+      onDefinitionsChange?.(definitions.map(definition => {
+        const next = { ...definition };
+        if (Array.isArray(next.packetBindings)) next.packetBindings = next.packetBindings.map((binding: Definition) => binding.packetId === previousId ? { ...binding, packetId: nextId } : binding);
+        if (next.packetId === previousId) next.packetId = nextId;
+        if (next.identity?.packetId === previousId) next.identity = { ...next.identity, packetId: nextId };
+        return next;
+      }));
+      nextValue = replacePacketIdReferences(nextValue, previousId, nextId) as Definition;
+    }
+    if (patch.name !== undefined && nextName !== previousName) {
+      const moveKey = (map: Definition | undefined) => {
+        if (!map || !(previousName in map)) return map;
+        const copy = { ...map, [nextName]: map[previousName] }; delete copy[previousName]; return copy;
+      };
+      nextValue = {
+        ...nextValue,
+        telemetryIdPacketSequences: moveKey(value.telemetryIdPacketSequences),
+        telemetryIdPacketSuffixes: moveKey(value.telemetryIdPacketSuffixes),
+      };
+      onDefinitionsChange?.(definitions.map(definition => definition.subsystem === previousName
+        ? { ...definition, subsystem: nextName } : definition));
+    }
+    onChange(nextValue);
+  };
+  const changeTemplate = (patch: Definition) => {
+    if (!template) return;
+    const oldId = String(template.id ?? ''), newId = patch.id === undefined ? oldId : String(patch.id).trim();
+    if (patch.id !== undefined && (!newId || templates.some((item, index) => index !== templateIndex && String(item.id) === newId))) {
+      showError('模板 ID 不能为空或与其他模板重复。'); return;
+    }
+    const fields = patch.fields as Definition[] | undefined, oldFields = template.fields ?? [];
+    const fieldIds = new Map<string, string>();
+    if (fields) oldFields.forEach((oldField: Definition, index: number) => {
+      const nextField = fields[index];
+      if (nextField && oldField.id !== nextField.id) fieldIds.set(String(oldField.id), String(nextField.id));
+    });
+    const nextTemplates = templates.map((item, index) => index === templateIndex ? { ...item, ...patch, ...(patch.id !== undefined ? { id: newId } : {}) } : item);
+    const nextPackets = remapTemplateReferences(packets, oldId, newId, fieldIds);
+    onChange({ ...value, telemetryModel: { ...model, templates: nextTemplates, packets: nextPackets } });
+  };
+  const showError = (message: string) => onError ? onError(message) : undefined;
+  const deletePacket = () => {
+    if (!packet) return;
+    const packetId = String(packet.id ?? ''), packetName = String(packet.name ?? '');
+    const referenced = protocolPacketHasReferences(packet, definitions, value, externalPacketIds)
+      || packets.some((item, index) => index !== packetIndex && hasPacketReference(item.condition, packetId));
+    if (referenced) { showError('该分包仍被遥测、分包条件或配置引用。请先解除引用，再删除分包。'); return; }
+    changeModel({ packets: packets.filter((_, index) => index !== packetIndex) });
+    setPacketIndex(-1);
+  };
+  const deleteTemplate = () => {
+    if (!template) return;
+    const templateId = String(template.id ?? '');
+    if (protocolTemplateHasReferences(templateId, packets)) { showError('仍有分包使用此报文模板。请先为这些分包选择其他模板，再删除。'); return; }
+    changeModel({ templates: templates.filter((_, index) => index !== templateIndex) });
+    setTemplateIndex(-1);
+  };
+  const updateTemplateField = (fieldIndex: number, key: string, raw: string) => {
+    if (!template) return;
+    const current = [...(template.fields ?? [])], oldField = current[fieldIndex];
+    let nextValue: unknown = ['startBit', 'width'].includes(key) ? Number(raw) : raw;
+    if (key === 'id') {
+      nextValue = raw.trim();
+      if (!nextValue || current.some((field: Definition, index: number) => index !== fieldIndex && String(field.id) === nextValue)) {
+        showError('模板字段 ID 不能为空或在同一模板中重复。'); return;
+      }
+      if (current.some((field: Definition, index: number) => index !== fieldIndex && String(field.id) === String(oldField.id))) {
+        showError('同一模板中已有重复字段 ID，无法安全修改引用。'); return;
+      }
+    }
+    if (key === 'role') {
+      if (['packet_identifier', 'packet_length'].includes(String(oldField.role))
+        && raw !== oldField.role && packets.some(item => item.templateId === template.id)) {
+        showError('此模板字段仍供已配置分包作路由或包长使用。请先为分包选择其他模板，再修改字段角色。'); return;
+      }
+      const next = { ...oldField, role: raw };
+      if (raw === 'packet_length') next.lengthInterpretation = next.lengthInterpretation ?? 'pending_real_packet_validation';
+      else delete next.lengthInterpretation;
+      current[fieldIndex] = next;
+    } else current[fieldIndex] = { ...oldField, [key]: nextValue };
+    changeTemplate({ fields: current });
+  };
+  const deleteTemplateField = (fieldIndex: number) => {
+    if (!template) return;
+    const field = template.fields?.[fieldIndex];
+    if (!field) return;
+    if (['packet_identifier', 'packet_length'].includes(String(field.role))) {
+      showError('此字段承担报文路由或长度解释角色，不能直接删除。'); return;
+    }
+    if (protocolTemplateFieldHasReferences(String(template.id), String(field.id), packets)) {
+      showError('有分包匹配规则引用此字段，不能直接删除。'); return;
+    }
+    changeTemplate({ fields: template.fields.filter((_: unknown, index: number) => index !== fieldIndex) });
+  };
   const move = (type: 'packets' | 'templates', index: number, delta: number) => { const rows = [...(model[type] ?? [])]; if (index + delta < 0 || index + delta >= rows.length) return; [rows[index], rows[index + delta]] = [rows[index + delta], rows[index]]; changeModel({ [type]: rows }); if (type === 'packets') setPacketIndex(index + delta); else setTemplateIndex(index + delta); };
   return <div className="vtm-protocol-settings">
     {tab === 'summary' ? <div className="vtm-detail-fields">
-      <div className="vtm-detail-field"><span>遥测 ID 格式</span><div className="vtm-setting-row"><span>{value.telemetryIdFixedPrefix ?? 'TM'} + 编号{value.telemetryIdIncludesPacketNumber ? '（含分包序号）' : ''}</span><button onClick={()=>setTab('id')}>设置…</button></div></div>
+      <div className="vtm-detail-field"><span>遥测 ID 格式</span><div className="vtm-setting-row"><span>{value.telemetryIdFixedPrefix ?? 'TMK'} + 编号{value.telemetryIdIncludesPacketNumber === false ? '' : '（含分包序号）'} · 示例 {formatExample(value, packet?.name ?? packet?.id ?? String(value.telemetryIdDefaultPacket ?? '1'))}</span><button onClick={()=>setTab('id')}>设置…</button></div></div>
       <label>分包<select aria-label="选择分包" value={packetIndex} onChange={event=>setPacketIndex(Number(event.target.value))}><option value={-1}>全部分包</option>{packets.map((item,index)=><option key={item.id} value={index}>{item.name ?? item.id}</option>)}</select></label>
       <div className="vtm-detail-field"><span>包设置</span><div className="vtm-setting-row"><span>{packet ? templates.find(item=>item.id===packet.templateId)?.name ?? packet.templateId ?? '无报文模板' : '请选择具体分包'}</span><button onClick={()=>{if(packetIndex<0&&packets.length)setPacketIndex(0);setTab('packets');}}>管理分包…</button><button onClick={()=>setTab('templates')}>报文模板…</button></div></div>
       <div className="vtm-detail-field"><span>分包条件</span><div className="vtm-setting-row"><span>{!packet ? '请选择具体分包' : packet.condition?.kind && packet.condition.kind!=='none' ? '已设置' : '不限制'}</span><button disabled={!packet} onClick={()=>setTab('condition')}>设置…</button></div></div>
       <div className="vtm-detail-field"><span>高级设置</span><div><button onClick={()=>setTab('advanced')}>设置…</button></div></div>
     </div> : <div className="vtm-toolbar"><button onClick={()=>setTab('summary')}>返回协议与分包设置</button></div>}
-    {tab === 'id' && <PacketIdSettings value={value} onChange={onChange} packetName={packet?.name ?? packet?.id ?? ''}/>}
+    {tab === 'id' && <section className="vtm-id-format-settings">
+      <div className="vtm-form-grid">
+        <label>固定前段<input aria-label="遥测 ID 固定前段" value={value.telemetryIdFixedPrefix ?? 'TMK'} onChange={event => onChange({ ...value, telemetryIdFixedPrefix: event.target.value })}/></label>
+        <label><input type="checkbox" checked={value.telemetryIdIncludesPacketNumber !== false} onChange={event => onChange({ ...value, telemetryIdIncludesPacketNumber: event.target.checked })}/>包含分包序号</label>
+        <label>自动编号位数<input type="number" min={1} max={9} value={value.telemetryIdNumberWidth ?? 3} onChange={event => onChange({ ...value, telemetryIdNumberWidth: Math.max(1, Math.min(9, Number(event.target.value) || 1)) })}/></label>
+        <label>自动编号起始值<input type="number" min={0} value={value.telemetryIdNumberStart ?? 1} onChange={event => onChange({ ...value, telemetryIdNumberStart: Math.max(0, Number(event.target.value) || 0) })}/></label>
+        <label>自动编号结束值<input type="number" min={Number(value.telemetryIdNumberStart ?? 1)} max={10 ** Number(value.telemetryIdNumberWidth ?? 3) - 1} value={value.telemetryIdNumberEnd ?? (10 ** Number(value.telemetryIdNumberWidth ?? 3) - 1)} onChange={event => onChange({ ...value, telemetryIdNumberEnd: Number(event.target.value) })}/></label>
+        {!packet && <label>默认固定后段<input value={value.telemetryIdFixedSuffix ?? ''} onChange={event => onChange({ ...value, telemetryIdFixedSuffix: event.target.value })}/></label>}
+      </div>
+      <p className="vtm-id-format-preview">当前示例：{formatExample(value, packet?.name ?? packet?.id ?? String(value.telemetryIdDefaultPacket ?? '1'))} · 后续新增使用新格式，现有定义保持不变。</p>
+      {packet && <PacketIdSettings value={value} onChange={onChange} packetName={packet.name ?? packet.id}/>}
+      <button disabled={!definitions.length || !onRenumber} onClick={onRenumber}>立即按分包和表格顺序重新编号现有遥测</button>
+      <p className="vtm-muted">重新编号会检查编号容量，并更新可唯一定位的公式、条件和来源引用。</p>
+    </section>}
     {tab === 'condition' && packet && <ConditionEditor value={packet.condition} definitions={definitions} onChange={condition=>changePacket({condition})}/>}
-    {tab === 'packets' && <><div className="vtm-toolbar"><label>分包<select aria-label="选择分包" value={packetIndex} onChange={e => setPacketIndex(Number(e.target.value))}>{packets.map((p, i) => <option key={p.id} value={i}>{p.name || p.id}</option>)}</select></label><button onClick={() => { changeModel({ packets: [...packets, { id: 'packet_' + crypto.randomUUID(), name: '新分包', templateId: templates[0]?.id ?? '', byte_order: 'inherit', match: [] }] }); setPacketIndex(packets.length); }}>新建分包</button><button disabled={!packet} onClick={() => { changeModel({ packets: packets.filter((_, i) => i !== packetIndex) }); setPacketIndex(0); }}>删除分包</button><button disabled={!packet} onClick={() => move('packets', packetIndex, -1)}>上移</button><button disabled={!packet} onClick={() => move('packets', packetIndex, 1)}>下移</button></div>{packet && <><details><summary>遥测 ID 格式</summary><PacketIdSettings value={value} onChange={onChange} packetName={packet.name||packet.id}/></details><div className="vtm-form-grid vtm-packet-fields"><label>分包名称<input value={packet.name ?? ''} onChange={e => changePacket({ name: e.target.value })}/></label><label>分包 ID<input value={packet.id ?? ''} onChange={e => changePacket({ id: e.target.value })}/></label><label>报文模板<select value={packet.templateId ?? ''} onChange={e => changePacket({ templateId: e.target.value })}><option value="">无模板</option>{templates.map(t => <option key={t.id} value={t.id}>{t.name ?? t.id}</option>)}</select></label><label>包级字节序<select value={packet.byte_order ?? 'inherit'} onChange={e => changePacket({ byte_order: e.target.value })}><option value="inherit">继承字段设置</option><option value="big">大端</option><option value="little">小端</option></select></label><label>最小报文长度<input type="number" min={1} value={packet.minimumFrameBytes ?? ''} onChange={e => { const next = { ...packet }; if (e.target.value) next.minimumFrameBytes = Number(e.target.value); else delete next.minimumFrameBytes; changeModel({ packets: packets.map((p, i) => i === packetIndex ? next : p) }); }}/></label></div><details><summary>包头字段匹配</summary><table className="vtm-settings-table"><thead><tr><th>模板字段</th><th>期望值（支持精确整数文本）</th><th/></tr></thead><tbody>{(packet.match ?? []).map((match: Definition, index: number) => <tr key={index}><td><select value={match.fieldId} onChange={e => changePacket({ match: packet.match.map((m: Definition, i: number) => i === index ? { ...m, fieldId: e.target.value } : m) })}>{(templates.find(t => t.id === packet.templateId)?.fields ?? []).map((f: Definition) => <option key={f.id} value={f.id}>{f.name ?? f.id}</option>)}</select></td><td><input value={match.value ?? ''} onChange={e => changePacket({ match: packet.match.map((m: Definition, i: number) => i === index ? { ...m, value: e.target.value } : m) })}/></td><td><button onClick={() => changePacket({ match: packet.match.filter((_: unknown, i: number) => i !== index) })}>删除</button></td></tr>)}</tbody></table><button disabled={!packet.templateId} onClick={() => changePacket({ match: [...(packet.match ?? []), { fieldId: templates.find(t => t.id === packet.templateId)?.fields?.[0]?.id ?? '', value: '0' }] })}>添加匹配</button></details><details><summary>分包条件</summary><ConditionEditor value={packet.condition} definitions={definitions} onChange={condition => changePacket({ condition })}/></details></>}</>}
-    {tab === 'templates' && <><div className="vtm-toolbar"><select aria-label="选择报文模板" value={templateIndex} onChange={e => setTemplateIndex(Number(e.target.value))}>{templates.map((t, i) => <option key={t.id} value={i}>{t.name ?? t.id}</option>)}</select><button onClick={() => { changeModel({ templates: [...templates, { id: 'template_' + crypto.randomUUID(), name: '新模板', fields: [], payload: { offsetBit: 0 } }] }); setTemplateIndex(templates.length); }}>新建模板</button><button disabled={!template} onClick={() => { changeModel({ templates: templates.filter((_, i) => i !== templateIndex) }); setTemplateIndex(0); }}>删除模板</button></div>{template && <><div className="vtm-form-grid"><label>模板名称<input value={template.name ?? ''} onChange={e => changeTemplate({ name: e.target.value })}/></label><label>模板 ID<input value={template.id} onChange={e => changeTemplate({ id: e.target.value })}/></label><label>有效载荷起始位<input type="number" min={0} value={template.payload?.offsetBit ?? 0} onChange={e => changeTemplate({ payload: { ...template.payload, offsetBit: Number(e.target.value) } })}/></label></div><table className="vtm-settings-table"><thead><tr>{['字段 ID', '名称', '起始位', '位宽', '字节序', '位序', '角色', ''].map((s, i) => <th key={i}>{s}</th>)}</tr></thead><tbody>{(template.fields ?? []).map((f: Definition, index: number) => <tr key={index}>{['id', 'name', 'startBit', 'width', 'byteOrder', 'bitNumbering', 'role'].map(key => <td key={key}>{['byteOrder', 'bitNumbering', 'role'].includes(key) ? <select value={f[key] ?? ''} onChange={e => changeTemplate({ fields: template.fields.map((v: Definition, i: number) => i === index ? { ...v, [key]: e.target.value } : v) })}>{(key === 'byteOrder' ? ['BigEndian', 'LittleEndian'] : key === 'bitNumbering' ? ['MSB0', 'LSB0'] : ['normal', 'magic', 'packet_identifier', 'sequence_counter', 'packet_length', 'timestamp', 'checksum', 'reserved']).map(v => <option key={v}>{v}</option>)}</select> : <input type={['startBit', 'width'].includes(key) ? 'number' : 'text'} value={f[key] ?? ''} onChange={e => changeTemplate({ fields: template.fields.map((v: Definition, i: number) => i === index ? { ...v, [key]: ['startBit', 'width'].includes(key) ? Number(e.target.value) : e.target.value } : v) })}/>}</td>)}<td><button onClick={() => changeTemplate({ fields: template.fields.filter((_: unknown, i: number) => i !== index) })}>删除</button></td></tr>)}</tbody></table><button onClick={() => changeTemplate({ fields: [...(template.fields ?? []), { id: 'field_' + crypto.randomUUID(), name: '新字段', startBit: 0, width: 8, byteOrder: 'BigEndian', bitNumbering: 'MSB0', role: 'normal' }] })}>添加模板字段</button></>}</>}
-    {tab === 'advanced' && <div className="vtm-form-grid"><label>位置参考<select value={model.offsetBase ?? 'packet_start'} onChange={e => changeModel({ offsetBase: e.target.value })}><option value="packet_start">报文起始</option><option value="payload_start">有效载荷起始</option></select></label><label>默认字节序<select value={value.defaultEndianness ?? 'BigEndian'} onChange={e => onChange({ ...value, defaultEndianness: e.target.value })}><option value="BigEndian">大端</option><option value="LittleEndian">小端</option></select></label><label>遥测 ID 前缀<input value={value.telemetryIdFixedPrefix ?? 'TMK'} onChange={e => onChange({ ...value, telemetryIdFixedPrefix: e.target.value })}/></label><label>新遥测起点策略<select value={value.defaultNewTelemetryStart ?? 'NextByte'} onChange={e => onChange({ ...value, defaultNewTelemetryStart: e.target.value })}><option value="NextByte">下一字节 D7</option><option value="NextBit">紧接上一遥测下一位</option></select></label><label>默认位序<select value={value.defaultBitNumbering ?? 'LSB0'} onChange={e => onChange({ ...value, defaultBitNumbering: e.target.value })}><option value="LSB0">LSB0</option><option value="MSB0">MSB0</option></select></label><label>ID 数字位数<input type="number" min={1} max={9} value={value.telemetryIdNumberWidth ?? 3} onChange={e => onChange({ ...value, telemetryIdNumberWidth: Number(e.target.value) })}/></label><label>ID 起始编号<input type="number" min={0} value={value.telemetryIdNumberStart ?? 1} onChange={e => onChange({ ...value, telemetryIdNumberStart: Number(e.target.value) })}/></label><label>ID 结束编号<input type="number" min={Number(value.telemetryIdNumberStart??1)} max={10**Number(value.telemetryIdNumberWidth??3)-1} value={value.telemetryIdNumberEnd??10**Number(value.telemetryIdNumberWidth??3)-1} onChange={e=>onChange({...value,telemetryIdIncludesPacketNumber:true,telemetryIdNumberEnd:Number(e.target.value)})}/></label><label>ID 固定后缀<input value={value.telemetryIdFixedSuffix ?? ''} onChange={e => onChange({ ...value, telemetryIdFixedSuffix: e.target.value })}/></label></div>}
+    {tab === 'packets' && <><div className="vtm-toolbar"><label>分包<select aria-label="选择分包" value={packetIndex} onChange={e => setPacketIndex(Number(e.target.value))}>{packets.map((p, i) => <option key={p.id} value={i}>{p.name || p.id}</option>)}</select></label><button onClick={() => { changeModel({ packets: [...packets, { id: 'packet_' + crypto.randomUUID(), name: '新分包', templateId: templates[0]?.id ?? '', byte_order: 'inherit', match: [] }] }); setPacketIndex(packets.length); }}>新建分包</button><button disabled={!packet} onClick={deletePacket}>删除分包</button><button disabled={!packet} onClick={() => move('packets', packetIndex, -1)}>上移</button><button disabled={!packet} onClick={() => move('packets', packetIndex, 1)}>下移</button></div>{packet && <><details><summary>遥测 ID 格式</summary><PacketIdSettings value={value} onChange={onChange} packetName={packet.name||packet.id}/></details><div className="vtm-form-grid vtm-packet-fields"><label>分包名称<input value={packet.name ?? ''} onChange={e => changePacket({ name: e.target.value })}/></label><label>分包 ID<input value={packet.id ?? ''} onChange={e => changePacket({ id: e.target.value })}/></label><label>报文模板<select value={packet.templateId ?? ''} onChange={e => changePacket({ templateId: e.target.value })}><option value="">无模板</option>{templates.map(t => <option key={t.id} value={t.id}>{t.name ?? t.id}</option>)}</select></label><label>包级字节序<select value={packet.byte_order ?? 'inherit'} onChange={e => changePacket({ byte_order: e.target.value })}><option value="inherit">继承字段设置</option><option value="big">大端</option><option value="little">小端</option></select></label><label>最小报文长度<input type="number" min={1} value={packet.minimumFrameBytes ?? ''} onChange={e => { const next = { ...packet }; if (e.target.value) next.minimumFrameBytes = Number(e.target.value); else delete next.minimumFrameBytes; changePacket({ minimumFrameBytes: next.minimumFrameBytes }); }}/></label></div><details><summary>包头字段匹配</summary><table className="vtm-settings-table"><thead><tr><th>模板字段</th><th>期望值（支持精确整数文本）</th><th/></tr></thead><tbody>{(packet.match ?? []).map((match: Definition, index: number) => <tr key={index}><td><select value={match.fieldId} onChange={e => changePacket({ match: packet.match.map((m: Definition, i: number) => i === index ? { ...m, fieldId: e.target.value } : m) })}>{(templates.find(t => t.id === packet.templateId)?.fields ?? []).map((f: Definition) => <option key={f.id} value={f.id}>{f.name ?? f.id}</option>)}</select></td><td><input value={match.value ?? ''} onChange={e => changePacket({ match: packet.match.map((m: Definition, i: number) => i === index ? { ...m, value: e.target.value } : m) })}/></td><td><button onClick={() => changePacket({ match: packet.match.filter((_: unknown, i: number) => i !== index) })}>删除</button></td></tr>)}</tbody></table><button disabled={!packet.templateId} onClick={() => changePacket({ match: [...(packet.match ?? []), { fieldId: templates.find(t => t.id === packet.templateId)?.fields?.[0]?.id ?? '', value: '0' }] })}>添加匹配</button></details><details><summary>分包条件</summary><ConditionEditor value={packet.condition} definitions={definitions} onChange={condition => changePacket({ condition })}/></details></>}</>}
+    {tab === 'templates' && <><div className="vtm-toolbar"><select aria-label="选择报文模板" value={templateIndex} onChange={e => setTemplateIndex(Number(e.target.value))}>{templates.map((t, i) => <option key={t.id} value={i}>{t.name ?? t.id}</option>)}</select><button onClick={() => { changeModel({ templates: [...templates, { id: 'template_' + crypto.randomUUID(), name: '新模板', fields: [], payload: { offsetBit: 0 } }] }); setTemplateIndex(templates.length); }}>新建模板</button><button disabled={!template} onClick={deleteTemplate}>删除模板</button></div>{template && <><div className="vtm-form-grid"><label>模板名称<input value={template.name ?? ''} onChange={e => changeTemplate({ name: e.target.value })}/></label><label>模板 ID<input value={template.id} onChange={e => changeTemplate({ id: e.target.value })}/></label><label>有效载荷起始位<input type="number" min={0} value={template.payload?.offsetBit ?? 0} onChange={e => changeTemplate({ payload: { ...template.payload, offsetBit: Number(e.target.value) } })}/></label></div><table className="vtm-settings-table"><thead><tr>{['字段 ID', '名称', '起始位', '位宽', '字节序', '位序', '角色', '包长解释', ''].map((s, i) => <th key={i}>{s}</th>)}</tr></thead><tbody>{(template.fields ?? []).map((f: Definition, index: number) => <tr key={index}>{['id', 'name', 'startBit', 'width', 'byteOrder', 'bitNumbering', 'role'].map(key => <td key={key}>{['byteOrder', 'bitNumbering', 'role'].includes(key) ? <select value={f[key] ?? ''} onChange={e => { const fields = [...template.fields]; const next = { ...fields[index], [key]: e.target.value }; if (key === 'role') { if (e.target.value === 'packet_length') next.lengthInterpretation = next.lengthInterpretation ?? 'pending_real_packet_validation'; else delete next.lengthInterpretation; } fields[index] = next; changeTemplate({ fields }); }}>{(key === 'byteOrder' ? ['BigEndian', 'LittleEndian'] : key === 'bitNumbering' ? ['MSB0', 'LSB0'] : ['normal', 'magic', 'packet_identifier', 'sequence_counter', 'packet_length', 'timestamp', 'checksum', 'reserved']).map(v => <option key={v}>{v}</option>)}</select> : <input type={['startBit', 'width'].includes(key) ? 'number' : 'text'} value={f[key] ?? ''} onChange={e => updateTemplateField(index,key,e.target.value)}/>}</td>)}<td>{f.role === 'packet_length' ? <select aria-label={String(f.name ?? f.id) + '包长解释'} value={f.lengthInterpretation ?? 'pending_real_packet_validation'} onChange={e => { const fields = [...template.fields]; fields[index] = { ...fields[index], lengthInterpretation: e.target.value }; changeTemplate({ fields }); }}><option value="frame_bytes">字段值等于完整报文长度</option><option value="data_bytes_minus_one">字段值加 1 等于报文数据长度</option><option value="pending_real_packet_validation">待实际报文验证</option></select> : <span>—</span>}</td><td><button onClick={() => deleteTemplateField(index)}>删除</button></td></tr>)}</tbody></table><button onClick={() => changeTemplate({ fields: [...(template.fields ?? []), { id: 'field_' + crypto.randomUUID(), name: '新字段', startBit: 0, width: 8, byteOrder: 'BigEndian', bitNumbering: 'MSB0', role: 'normal' }] })}>添加模板字段</button></>}</>}
+    {tab === 'advanced' && <><div className="vtm-form-grid"><label>位置参考<select value={model.offsetBase ?? 'packet_start'} onChange={e => changeModel({ offsetBase: e.target.value })}><option value="packet_start">报文起始</option><option value="payload_start">有效载荷起始</option></select></label><label>默认字节序<select value={value.defaultEndianness ?? 'BigEndian'} onChange={e => onChange({ ...value, defaultEndianness: e.target.value })}><option value="BigEndian">大端</option><option value="LittleEndian">小端</option></select></label><label>新遥测起点策略<select value={value.defaultNewTelemetryStart ?? 'NextByte'} onChange={e => onChange({ ...value, defaultNewTelemetryStart: e.target.value })}><option value="NextByte">下一字节 D7</option><option value="NextBit">紧接上一遥测下一位</option></select></label><label>默认位序<select value={value.defaultBitNumbering ?? 'LSB0'} onChange={e => onChange({ ...value, defaultBitNumbering: e.target.value })}><option value="LSB0">LSB0</option><option value="MSB0">MSB0</option></select></label></div><fieldset className="vtm-framing-settings"><legend>报文封装与拆包</legend><label><input type="checkbox" checked={model.datagramFraming?.lengthPrefix16 ?? false} onChange={e => changeModel({ datagramFraming: { ...(model.datagramFraming ?? {}), lengthPrefix16: e.target.checked } })}/>16 位长度前缀</label><label><input type="checkbox" checked={model.datagramFraming?.markerLength32 ?? false} onChange={e => changeModel({ datagramFraming: { ...(model.datagramFraming ?? {}), markerLength32: e.target.checked } })}/>FEFEFEFE 长度封装</label><label><input type="checkbox" checked={model.datagramFraming?.concatenatedPackets ?? false} onChange={e => changeModel({ datagramFraming: { ...(model.datagramFraming ?? {}), concatenatedPackets: e.target.checked } })}/>允许组合报文</label><label>尾部零填充字节数<select value={model.datagramFraming?.trailingZeroPaddingBytes ?? 0} onChange={e => changeModel({ datagramFraming: { ...(model.datagramFraming ?? {}), trailingZeroPaddingBytes: Number(e.target.value) } })}><option value={0}>0</option><option value={2}>2</option></select></label><p className="vtm-muted">修改时保留现有封装解释；包长字段的单位按对应模板的“包长解释”确定。</p></fieldset></>}
   </div>;
 }
 

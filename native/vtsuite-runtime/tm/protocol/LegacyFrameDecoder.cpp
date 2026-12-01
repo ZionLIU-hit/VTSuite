@@ -1003,7 +1003,7 @@ bool LegacyFrameDecoder::configure(const QVector<TelemetryDefinition>& definitio
         const auto& definition = definitions.at(index);
         if (telemetryIndices.at(index) < 0)
             return fail(error, QStringLiteral("遥测定义的全局索引不能为负数。"));
-        if (definition.isDerived || definition.streamPosition < 0 || definition.declaredLength <= 0
+        if (!definition.enabled || definition.isDerived || definition.streamPosition < 0 || definition.declaredLength <= 0
             || (definition.elementCount <= 1 && definition.declaredLength > 8
                 && definition.bitWidth <= 0 && definition.positions.isEmpty())) continue;
         if (definition.packetBindings.isEmpty()) {
@@ -1114,7 +1114,7 @@ bool LegacyFrameDecoder::configure(const QVector<TelemetryDefinition>& definitio
             return false;
         for (int definitionIndex = 0; definitionIndex < definitions.size(); ++definitionIndex) {
             const TelemetryDefinition& definition = definitions.at(definitionIndex);
-            if (!TelemetryProtocolAccess::belongsToPacket(definition, canonical.id,
+            if (!definition.enabled || !TelemetryProtocolAccess::belongsToPacket(definition, canonical.id,
                     canonical.name, packetSourceIds) || definition.isDerived
                 || definition.streamPosition < 0 || definition.declaredLength <= 0) continue;
             Record record = makeRecord(definitionIndex, &packetRoute);

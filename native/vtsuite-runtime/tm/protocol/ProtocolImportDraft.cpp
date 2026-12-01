@@ -932,7 +932,7 @@ bool ProtocolImportDraft::remapTableFields(
     static const QStringList required{
         QStringLiteral("source_order"), QStringLiteral("id"), QStringLiteral("name"),
         QStringLiteral("stream_position"), QStringLiteral("declared_length"),
-        QStringLiteral("data_type"), QStringLiteral("scale"), QStringLiteral("source_symbol")};
+        QStringLiteral("data_type"), QStringLiteral("scale")};
     QSet<int> usedColumns;
     for (const QString& field : required) {
         if (!fieldToColumn.value(field).isDouble())
@@ -957,6 +957,12 @@ bool ProtocolImportDraft::remapTableFields(
     if (tableArrayIndex < 0) return fail(error, QStringLiteral("找不到 Word 表 %1。")
                                                .arg(sourceTableIndex));
     const QJsonArray headers = table.value(QStringLiteral("headers")).toArray();
+    const int optionalSymbolColumn=fieldToColumn.value(QStringLiteral("source_symbol")).toInt(-1);
+    if(optionalSymbolColumn>=0){
+      if(usedColumns.contains(optionalSymbolColumn))
+        return fail(error,QStringLiteral("字段映射列必须有效且不能重复：source_symbol"));
+      usedColumns.insert(optionalSymbolColumn);
+    }
     for (int column : usedColumns) {
         if (column >= headers.size())
             return fail(error, QStringLiteral("字段映射列 %1 超出表头范围。 ").arg(column));
@@ -1013,7 +1019,8 @@ bool ProtocolImportDraft::remapTableFields(
                 conversion.insert(QStringLiteral("scale"), scaleNumber);
         }
         QJsonObject values = rowObject.value(QStringLiteral("values")).toObject();
-        for (const QString& field : required) values.insert(field, cell(field));
+        for (auto it=fieldToColumn.constBegin();it!=fieldToColumn.constEnd();++it)
+            if(it.value().isDouble()) values.insert(it.key(),cell(it.key()));
         rowObject.insert(QStringLiteral("values"), values);
         mappedRows.append(rowObject);
         // A column mapping changes the mapped fields. Start with the already
@@ -1042,7 +1049,8 @@ bool ProtocolImportDraft::remapTableFields(
         update(QStringLiteral("id"), QStringLiteral("id"), cell(QStringLiteral("id")).trimmed());
         update(QStringLiteral("name"), QStringLiteral("name"), cell(QStringLiteral("name")).trimmed());
         update(QStringLiteral("source_order"), QStringLiteral("sourceOrder"), orderOk ? sourceOrder : 0);
-        update(QStringLiteral("source_symbol"), QStringLiteral("sourceSymbol"), cell(QStringLiteral("source_symbol")).trimmed());
+        if(fieldToColumn.value(QStringLiteral("source_symbol")).isDouble())
+            update(QStringLiteral("source_symbol"), QStringLiteral("sourceSymbol"), cell(QStringLiteral("source_symbol")).trimmed());
         if (changed(QStringLiteral("stream_position")) && positionOk && !previous.isEmpty()) {
             const qint64 delta = qint64(position) - previous.value(QStringLiteral("streamPosition")).toInteger();
             QJsonArray positions = previous.value(QStringLiteral("positions")).toArray();
@@ -1076,6 +1084,8 @@ bool ProtocolImportDraft::remapTableFields(
         }
     }
     QJsonObject mergedMapping = previousMapping;
+    if(!fieldToColumn.value(QStringLiteral("source_symbol")).isDouble())
+        mergedMapping.remove(QStringLiteral("source_symbol"));
     for (auto it = fieldToColumn.begin(); it != fieldToColumn.end(); ++it) mergedMapping.insert(it.key(), it.value());
     table.insert(QStringLiteral("header_mapping"), mergedMapping);
     table.insert(QStringLiteral("rows"), mappedRows);
