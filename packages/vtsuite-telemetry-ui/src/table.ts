@@ -29,6 +29,15 @@ function displayText(value: unknown): string {
   if (Array.isArray(value)) return value.map(displayText).join(', ');
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
+function descriptionIncludesMapping(description: string, value: string, label: string): boolean {
+  if (!label.trim()) return false;
+  const compact = (text: string) => text.replace(/\s+/g, '');
+  const expression = new RegExp(
+    `(?:^|[;；,，、:：(（])${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[:=：]`
+      + `${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[;；,，、。:：)）])`,
+  );
+  return expression.test(compact(description));
+}
 export function displayCell(definition: Definition, value: Definition | undefined, column: string, index: number): string {
   const text = displayText;
   if (column === 'index') return String(index + 1);
@@ -37,7 +46,14 @@ export function displayCell(definition: Definition, value: Definition | undefine
   if (column === 'variable') return text(definition.variableName ?? definition.sourceSymbol ?? definition.variable);
   if (column === 'unit') return text(value?.unit ?? definition.unit);
   if (column === 'formula') { const formula=definition.conversion?.formula??definition.formula,conversion=definition.conversion??{};if(formula?.expression)return String(formula.expression);if(formula?.type==='Linear')return `raw × ${formula.parameters?.k??1} + ${formula.parameters?.b??0}`;if(formula&&formula.type!=='Direct')return formula.type+': '+JSON.stringify(formula.parameters??{});if(conversion.scale===null)return '未配置工程换算';const scale=conversion.scale??definition.scale??1,bias=conversion.bias??definition.bias??0;return scale===1&&bias===0?'raw':`raw × ${scale} ${bias<0?'-':'+'} ${Math.abs(bias)}`; }
-  if (column === 'dataDescription') return [definition.description,definition.notes,definition.enumMapping&&Object.keys(definition.enumMapping).length?'对查值：'+Object.entries(definition.enumMapping).map(([key,label])=>`${key}=${label}`).join('；'):''].filter(Boolean).join('；');
+  if (column === 'dataDescription') {
+    const description = text(definition.description);
+    const mappings = Object.entries(definition.enumMapping ?? {})
+      .filter(([key, label]) => !descriptionIncludesMapping(description, key, String(label)))
+      .map(([key, label]) => `${key}=${label}`);
+    return [description, text(definition.notes), mappings.length ? '对查值：' + mappings.join('；') : '']
+      .filter(Boolean).join('；');
+  }
   if (!value?.hasData) return column === 'quality' ? '无数据' : '';
   if (column === 'quality') return qualityLabels[String(value.quality ?? 'NO_DATA')] ?? text(value.quality);
   if (value.quality === 'INVALID' || value.quality === 'PARSE_ERROR') {

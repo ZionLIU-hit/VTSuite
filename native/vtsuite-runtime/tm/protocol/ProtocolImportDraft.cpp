@@ -24,6 +24,71 @@ bool fail(QString* error, const QString& message)
     return false;
 }
 
+QString sourceRowKey(const QJsonObject& definition)
+{
+    const int table = definition.value(QStringLiteral("sourceTableIndex")).toInt(-1);
+    const int row = definition.value(QStringLiteral("sourceRowIndex")).toInt(-1);
+    if (table < 0 || row < 0) return {};
+    return QStringLiteral("%1:%2").arg(table).arg(row);
+}
+
+QJsonObject resolveUnsupportedConversions(const QJsonObject& previous,
+                                          const QJsonObject& edited)
+{
+    QHash<QString, QJsonObject> previousByRow;
+    for (const QJsonValue& value : previous.value(QStringLiteral("telemetry")).toArray()) {
+        const QJsonObject definition = value.toObject();
+        const QString key = sourceRowKey(definition);
+        if (!key.isEmpty()) previousByRow.insert(key, definition);
+    }
+
+    QJsonArray telemetry = edited.value(QStringLiteral("telemetry")).toArray();
+    for (qsizetype index = 0; index < telemetry.size(); ++index) {
+        QJsonObject definition = telemetry.at(index).toObject();
+        const QJsonObject original = previousByRow.value(sourceRowKey(definition));
+        const QJsonObject recovery = definition.value(
+            QStringLiteral("unsupportedConversion")).toObject();
+        const bool carriesUnsupportedState = definition.value(QStringLiteral("availability")).toString()
+                == QStringLiteral("conversion_unsupported")
+            || !recovery.isEmpty();
+        const bool alreadyResolved = carriesUnsupportedState
+            && original.value(QStringLiteral("availability")).toString()
+                != QStringLiteral("conversion_unsupported")
+            && original.value(QStringLiteral("conversion"))
+                == definition.value(QStringLiteral("conversion"));
+        if (alreadyResolved) {
+            definition.remove(QStringLiteral("unsupportedConversion"));
+            definition.insert(QStringLiteral("availability"), original.value(
+                QStringLiteral("availability")));
+            definition.insert(QStringLiteral("enabled"), original.value(
+                QStringLiteral("enabled")));
+            telemetry.replace(index, definition);
+            continue;
+        }
+        if (original.value(QStringLiteral("availability")).toString()
+                != QStringLiteral("conversion_unsupported")
+            || !carriesUnsupportedState
+            || original.value(QStringLiteral("conversion"))
+                == definition.value(QStringLiteral("conversion"))) {
+            continue;
+        }
+
+        const bool enabledWasEdited = definition.value(QStringLiteral("enabled"))
+            != original.value(QStringLiteral("enabled"));
+        if (!enabledWasEdited) {
+            definition.insert(QStringLiteral("enabled"), recovery.value(
+                QStringLiteral("enabledBeforeUnsupported")).toBool(
+                    original.value(QStringLiteral("enabled")).toBool(false)));
+        }
+        definition.remove(QStringLiteral("unsupportedConversion"));
+        definition.insert(QStringLiteral("availability"), QStringLiteral("available"));
+        telemetry.replace(index, definition);
+    }
+    QJsonObject protocol = edited;
+    protocol.insert(QStringLiteral("telemetry"), telemetry);
+    return protocol;
+}
+
 bool writeJson(const QString& filePath, const QJsonObject& object, QString* error)
 {
     QSaveFile file(filePath);
@@ -480,6 +545,24 @@ bool ProtocolImportDraft::loadFromJson(const QJsonObject& object, QString* error
     // width from appearing clean before the user edits the row.  Subsequent
     // edits continue to use rebuildValidation().
     const QJsonArray telemetry = protocol_.value(QStringLiteral("telemetry")).toArray();
+    QHash<QString, int> telemetryIdCounts;
+    for (const QJsonValue& value : telemetry) {
+        const QString id = value.toObject().value(QStringLiteral("id")).toString().trimmed();
+        if (!id.isEmpty()) ++telemetryIdCounts[id];
+    }
+    QSet<QString> reportedFloatRows;
+    QSet<QString> reportedFloatIds;
+    for (const QJsonValue& value : issues_) {
+        const QJsonObject issue = value.toObject();
+        if (issue.value(QStringLiteral("code")).toString()
+                != QStringLiteral("DATA_TYPE_BIT_WIDTH_MISMATCH")) continue;
+        const QJsonValue table = issue.value(QStringLiteral("table_index"));
+        const QJsonValue row = issue.value(QStringLiteral("row_index"));
+        if (table.isDouble() && row.isDouble())
+            reportedFloatRows.insert(QStringLiteral("%1:%2").arg(table.toInt()).arg(row.toInt()));
+        const QString id = issue.value(QStringLiteral("telemetry_id")).toString();
+        if (!id.isEmpty() && telemetryIdCounts.value(id) == 1) reportedFloatIds.insert(id);
+    }
     QSet<QString> validShortFloatRows;
     for (const QJsonValue& value : telemetry) {
         const QJsonObject definition = value.toObject();
@@ -513,17 +596,14 @@ bool ProtocolImportDraft::loadFromJson(const QJsonObject& object, QString* error
             continue;
         }
         if (standardFloat && !invalidPaddingMode) continue;
-        bool alreadyReported = false;
-        for (const QJsonValue& issue : issues_) {
-            const QJsonObject issueObject = issue.toObject();
-            alreadyReported = alreadyReported
-                || (issueObject.value(QStringLiteral("code")).toString()
-                        == QStringLiteral("DATA_TYPE_BIT_WIDTH_MISMATCH")
-                    && issueObject.value(QStringLiteral("table_index"))
-                        == definition.value(QStringLiteral("sourceTableIndex"))
-                    && issueObject.value(QStringLiteral("row_index"))
-                        == definition.value(QStringLiteral("sourceRowIndex")));
-        }
+        const qint64 tableIndex = definition.value(QStringLiteral("sourceTableIndex")).toInteger(-1);
+        const qint64 rowIndex = definition.value(QStringLiteral("sourceRowIndex")).toInteger(-1);
+        const QString sourceKey = tableIndex >= 0 && rowIndex >= 0
+            ? QStringLiteral("%1:%2").arg(tableIndex).arg(rowIndex) : QString{};
+        const QString id = definition.value(QStringLiteral("id")).toString();
+        const bool alreadyReported = !sourceKey.isEmpty()
+            ? reportedFloatRows.contains(sourceKey)
+            : !id.isEmpty() && telemetryIdCounts.value(id) == 1 && reportedFloatIds.contains(id);
         if (!alreadyReported) {
             issues_.append(QJsonObject{
                 {QStringLiteral("severity"), QStringLiteral("error")},
@@ -535,6 +615,8 @@ bool ProtocolImportDraft::loadFromJson(const QJsonObject& object, QString* error
                     "遥测 %1 的浮点原始位宽必须为 %2 bit 并从 D7 对齐，或配置有效的短 Float32；当前为 %3 bit、D%4。")
                     .arg(definition.value(QStringLiteral("id")).toString())
                     .arg(expectedBits).arg(actualBits).arg(streamBit)}});
+            if (!sourceKey.isEmpty()) reportedFloatRows.insert(sourceKey);
+            else if (!id.isEmpty() && telemetryIdCounts.value(id) == 1) reportedFloatIds.insert(id);
         }
     }
     if (!validShortFloatRows.isEmpty()) {
@@ -873,9 +955,14 @@ bool ProtocolImportDraft::updateTelemetryDefinitions(
         if (floatLayoutChanged) normalizeFloat32PaddingMode(&definition, true);
         if (original.value(QStringLiteral("availability")).toString()
                 == QStringLiteral("conversion_unsupported")
-            && fields.contains(QStringLiteral("conversion"))) {
+            && changed(QStringLiteral("conversion"))) {
+            const QJsonObject recovery = original.value(
+                QStringLiteral("unsupportedConversion")).toObject();
             definition.remove(QStringLiteral("unsupportedConversion"));
-            definition.insert(QStringLiteral("enabled"), true);
+            if (!fields.contains(QStringLiteral("enabled")))
+                definition.insert(QStringLiteral("enabled"), recovery.value(
+                    QStringLiteral("enabledBeforeUnsupported")).toBool(
+                        original.value(QStringLiteral("enabled")).toBool(false)));
             definition.insert(QStringLiteral("availability"), QStringLiteral("available"));
         }
         if (!originalPositions.isEmpty()) {
@@ -915,7 +1002,7 @@ bool ProtocolImportDraft::replaceProtocol(const QJsonObject& protocol, QString* 
     if (!isValid()) return fail(error, QStringLiteral("当前没有可编辑的协议导入草稿。"));
     if (!protocol.value(QStringLiteral("telemetry")).isArray())
         return fail(error, QStringLiteral("统一编辑器返回的协议缺少 telemetry 数组。"));
-    protocol_ = protocol;
+    protocol_ = resolveUnsupportedConversions(protocol_, protocol);
     document_.insert(QStringLiteral("protocol"), protocol_);
     confirmed_ = false;
     document_.insert(QStringLiteral("confirmed"), false);
@@ -1169,37 +1256,118 @@ void ProtocolImportDraft::rebuildValidation()
             || !regeneratedCodes.contains(issue.value(QStringLiteral("code")).toString()))
             rebuilt.append(issue);
     }
-    auto addIssue = [this, &rebuilt](const QString& severity, const QString& code,
+    QHash<QString, int> idCounts;
+    QHash<QString, QVector<QJsonObject>> formulaDefinitionsById;
+    for (qsizetype row = 0; row < telemetry.size(); ++row) {
+        const QJsonObject definition = telemetry.at(row).toObject();
+        const QString id = definition.value(QStringLiteral("id")).toString().trimmed();
+        if (!id.isEmpty()) ++idCounts[id];
+        if (!definition.value(QStringLiteral("conversion")).toObject()
+                 .value(QStringLiteral("formula")).toObject().isEmpty()) {
+            QJsonObject indexed = definition;
+            indexed.insert(QStringLiteral("draftRowIndex"), static_cast<int>(row));
+            formulaDefinitionsById[id].append(indexed);
+        }
+    }
+    QHash<QString, QJsonObject> importedBySourceRow;
+    QHash<QString, QJsonObject> importedByUniqueId;
+    const auto issueKey = [](const QString& code, const QJsonValue& first,
+                             const QJsonValue& second) {
+        return code + QChar(0x1f) + QString::fromLatin1(
+            QJsonDocument(QJsonArray{first, second}).toJson(QJsonDocument::Compact));
+    };
+    const auto idIssueKey = [](const QString& code, const QString& id) {
+        return code + QChar(0x1f) + id;
+    };
+    for (const QJsonValue& value : issues_) {
+        const QJsonObject previous = value.toObject();
+        const QString code = previous.value(QStringLiteral("code")).toString();
+        const QJsonValue table = previous.value(QStringLiteral("table_index"));
+        const QJsonValue row = previous.value(QStringLiteral("row_index"));
+        if (table.isDouble() && row.isDouble() && table.toInt(-1) >= 0 && row.toInt(-1) >= 0) {
+            const QString key = issueKey(code, table, row);
+            if (!importedBySourceRow.contains(key)) importedBySourceRow.insert(key, previous);
+        }
+        const QString id = previous.value(QStringLiteral("telemetry_id")).toString();
+        if (!id.isEmpty() && idCounts.value(id) == 1) {
+            const QString key = idIssueKey(code, id);
+            if (!importedByUniqueId.contains(key)) importedByUniqueId.insert(key, previous);
+        }
+    }
+    QHash<QString, QString> packetNames;
+    for (const QJsonValue& value : protocol_.value(QStringLiteral("telemetryModel"))
+             .toObject().value(QStringLiteral("packets")).toArray()) {
+        const QJsonObject packet = value.toObject();
+        const QString packetId = packet.value(QStringLiteral("id")).toString();
+        if (!packetId.isEmpty() && !packetNames.contains(packetId))
+            packetNames.insert(packetId, packet.value(QStringLiteral("name")).toString());
+    }
+    auto addIssue = [this, &rebuilt, &idCounts, &importedBySourceRow, &importedByUniqueId,
+                     &issueKey, &idIssueKey, &packetNames](const QString& severity, const QString& code,
                                const QJsonObject& definition, const QString& field,
                                const QString& message) {
+        const QString id = definition.value(QStringLiteral("id")).toString();
+        const int draftRow = definition.value(QStringLiteral("draftRowIndex")).toInt(-1);
+        const int table = definition.value(QStringLiteral("sourceTableIndex")).toInt(-1);
+        const int sourceRow = definition.value(QStringLiteral("sourceRowIndex")).toInt(-1);
+        QString stableDefinitionId;
+        if (table >= 0 && sourceRow >= 0)
+            stableDefinitionId = QStringLiteral("%1:%2:%3").arg(sourceDocument_).arg(table).arg(sourceRow);
+        else if (draftRow >= 0)
+            stableDefinitionId = QStringLiteral("%1:draft:%2").arg(draftId_).arg(draftRow);
+        QString packetId = definition.value(QStringLiteral("packetId")).toString();
+        if (packetId.isEmpty()) {
+            const QJsonArray bindings = definition.value(QStringLiteral("packetBindings")).toArray();
+            if (!bindings.isEmpty()) packetId = bindings.first().toObject().value(QStringLiteral("packetId")).toString();
+        }
+        const QString packetName = packetNames.value(packetId);
         QJsonObject diagnostic{
             {QStringLiteral("severity"), severity}, {QStringLiteral("code"), code},
             {QStringLiteral("table_index"), definition.value(QStringLiteral("sourceTableIndex"))},
             {QStringLiteral("row_index"), definition.value(QStringLiteral("sourceRowIndex"))},
             {QStringLiteral("telemetry_id"), definition.value(QStringLiteral("id"))},
+            {QStringLiteral("telemetryId"), definition.value(QStringLiteral("id"))},
+            {QStringLiteral("telemetryName"), definition.value(QStringLiteral("name"))},
+            {QStringLiteral("name"), definition.value(QStringLiteral("name"))},
+            {QStringLiteral("draftRowIndex"), definition.value(QStringLiteral("draftRowIndex"))},
+            {QStringLiteral("draftId"), draftId_},
+            {QStringLiteral("stableDefinitionId"), stableDefinitionId},
+            {QStringLiteral("packetId"), packetId},
+            {QStringLiteral("packetName"), packetName},
             {QStringLiteral("source_document"), sourceDocument_},
             {QStringLiteral("field"), field}, {QStringLiteral("message"), message}};
-        for (const auto& previousValue : issues_) {
-            const QJsonObject previous = previousValue.toObject();
-            const bool sameSource = previous.contains(QStringLiteral("table_index"))
-                && previous.contains(QStringLiteral("row_index"))
-                && previous.value(QStringLiteral("table_index")) == diagnostic.value(QStringLiteral("table_index"))
-                && previous.value(QStringLiteral("row_index")) == diagnostic.value(QStringLiteral("row_index"));
-            const bool sameId = !definition.value(QStringLiteral("id")).toString().isEmpty()
-                && previous.value(QStringLiteral("telemetry_id")) == definition.value(QStringLiteral("id"));
-            if (previous.value(QStringLiteral("code")).toString() != code || (!sameSource && !sameId)) continue;
+        const QString protocolSetSourceId = document_.value(QStringLiteral("protocolSetSourceId")).toString();
+        if (!protocolSetSourceId.isEmpty()) diagnostic.insert(QStringLiteral("sourceId"), protocolSetSourceId);
+        QJsonObject previous;
+        const QJsonValue diagnosticTable = diagnostic.value(QStringLiteral("table_index"));
+        const QJsonValue row = diagnostic.value(QStringLiteral("row_index"));
+        if (diagnosticTable.isDouble() && row.isDouble() && diagnosticTable.toInt(-1) >= 0 && row.toInt(-1) >= 0)
+            previous = importedBySourceRow.value(issueKey(code, table, row));
+        const QString diagnosticId = definition.value(QStringLiteral("id")).toString();
+        if (previous.isEmpty() && !diagnosticId.isEmpty() && idCounts.value(diagnosticId) == 1)
+            previous = importedByUniqueId.value(idIssueKey(code, diagnosticId));
+        if (!previous.isEmpty()) {
             for (const QString& key : {QStringLiteral("line"), QStringLiteral("column"),
                     QStringLiteral("node"), QStringLiteral("attribute"), QStringLiteral("suggestion")})
                 if (previous.contains(key)) diagnostic.insert(key, previous.value(key));
-            break;
         }
         rebuilt.append(diagnostic);
     };
-    QHash<QString, int> idCounts;
-    for (const QJsonValue& value : telemetry) {
-        const QString id = value.toObject().value(QStringLiteral("id")).toString().trimmed();
-        if (!id.isEmpty()) ++idCounts[id];
-    }
+    auto addIssueContext = [&rebuilt](const QString& code, const QJsonObject& definition,
+                                      const QJsonObject& context) {
+        const int table = definition.value(QStringLiteral("sourceTableIndex")).toInt(-1);
+        const int row = definition.value(QStringLiteral("sourceRowIndex")).toInt(-1);
+        if (rebuilt.isEmpty()) return;
+        const qsizetype index = rebuilt.size() - 1;
+        QJsonObject issue = rebuilt.at(index).toObject();
+        if (issue.value(QStringLiteral("code")).toString() != code) return;
+        if (table >= 0 && row >= 0
+            && (issue.value(QStringLiteral("table_index")).toInt(-1) != table
+                || issue.value(QStringLiteral("row_index")).toInt(-1) != row)) return;
+        for (auto it = context.constBegin(); it != context.constEnd(); ++it)
+            issue.insert(it.key(), it.value());
+        rebuilt.replace(index, issue);
+    };
     int scalarCount = 0, arrayCount = 0, bitfieldCount = 0, enumCount = 0, plannedCount = 0;
     int skippedConversionCount = 0;
     QSet<QString> subsystems;
@@ -1207,7 +1375,8 @@ void ProtocolImportDraft::rebuildValidation()
     QHash<QString, PhysicalBitOverlapIndex> physicalBitRanges;
     const QHash<QString, qint64> payloadLengths = knownPacketPayloadLengths(protocol_);
     for (qsizetype definitionRow = 0; definitionRow < telemetry.size(); ++definitionRow) {
-        const QJsonObject definition = telemetry.at(definitionRow).toObject();
+        QJsonObject definition = telemetry.at(definitionRow).toObject();
+        definition.insert(QStringLiteral("draftRowIndex"), static_cast<int>(definitionRow));
         const QString id = definition.value(QStringLiteral("id")).toString().trimmed();
         const QString type = definition.value(QStringLiteral("dataType")).toString();
         const bool unsupportedConversion = definition.value(QStringLiteral("availability"))
@@ -1216,10 +1385,30 @@ void ProtocolImportDraft::rebuildValidation()
             ++skippedConversionCount;
             const QJsonObject skipped = definition.value(
                 QStringLiteral("unsupportedConversion")).toObject();
-            addIssue(QStringLiteral("warning"), QStringLiteral("CONVERSION_FUNCTION_SKIPPED"),
+            const QString functionCode = skipped.value(QStringLiteral("code")).toString();
+            const QString functionName = skipped.value(QStringLiteral("name")).toString();
+            const QJsonObject parameters = skipped.value(QStringLiteral("parameters")).toObject();
+            const QString parameterText = QString::fromUtf8(
+                QJsonDocument(parameters).toJson(QJsonDocument::Compact));
+            addIssue(QStringLiteral("error"), QStringLiteral("CONVERSION_FUNCTION_SKIPPED"),
                 definition, QStringLiteral("conversion"),
-                QStringLiteral("遥测 %1 的换算函数 %2 暂不支持；保留草稿字段，正式协议会跳过该遥测。")
-                    .arg(id, skipped.value(QStringLiteral("code")).toString()));
+                QStringLiteral("遥测 %1 的换算函数 %2（%3）暂不支持；参数 %4。修正换算后才能保存正式协议。")
+                    .arg(id, functionName, functionCode, parameterText));
+            const int sourceTable = definition.value(QStringLiteral("sourceTableIndex")).toInt(-1);
+            const int sourceRow = definition.value(QStringLiteral("sourceRowIndex")).toInt(-1);
+            const QString stableId = sourceTable >= 0 && sourceRow >= 0
+                ? QStringLiteral("%1:%2:%3").arg(sourceDocument_).arg(sourceTable).arg(sourceRow)
+                : QStringLiteral("%1:%2").arg(sourceDocument_, id);
+            addIssueContext(QStringLiteral("CONVERSION_FUNCTION_SKIPPED"), definition,
+                QJsonObject{{QStringLiteral("name"), definition.value(QStringLiteral("name"))},
+                    {QStringLiteral("telemetryName"), definition.value(QStringLiteral("name"))},
+                    {QStringLiteral("functionCode"), functionCode},
+                    {QStringLiteral("functionName"), functionName},
+                    {QStringLiteral("parameters"), parameters},
+                    {QStringLiteral("originalValue"), skipped.value(QStringLiteral("rawCoefficient"))},
+                    {QStringLiteral("suggestion"), QStringLiteral("原换算函数代码及参数已保留。请选择受支持的换算方式，或输入经过校验的等价公式。")},
+                    {QStringLiteral("stableDefinitionId"), stableId},
+                    {QStringLiteral("draft_id"), draftId_}});
         }
         if (id.isEmpty()) addIssue(QStringLiteral("error"), QStringLiteral("TELEMETRY_ID_EMPTY"),
             definition, QStringLiteral("id"), QStringLiteral("遥测 ID 为空。"));
@@ -1537,13 +1726,20 @@ void ProtocolImportDraft::rebuildValidation()
                             }
                         }
                         const QString id = formulaError.section(QLatin1Char(':'), 0, 0);
-                        const auto definition = std::find_if(telemetry.cbegin(), telemetry.cend(),
-                            [&](const QJsonValue& item) {
-                                return item.toObject().value(QStringLiteral("id")).toString() == id;
-                            });
-                        addIssue(QStringLiteral("error"), code,
-                            definition == telemetry.cend() ? QJsonObject{} : definition->toObject(),
-                            QStringLiteral("formula"), formulaError);
+                        const QVector<QJsonObject> matches = formulaDefinitionsById.value(id);
+                        if (matches.isEmpty()) {
+                            addIssue(QStringLiteral("error"), code,
+                                QJsonObject{{QStringLiteral("id"), id}},
+                                QStringLiteral("formula"), formulaError);
+                        } else if (matches.size() == 1) {
+                            addIssue(QStringLiteral("error"), code, matches.first(),
+                                QStringLiteral("formula"), formulaError);
+                        } else {
+                            addIssue(QStringLiteral("error"), code,
+                                QJsonObject{{QStringLiteral("id"), id}},
+                                QStringLiteral("formula"), formulaError + QStringLiteral(
+                                    "（多个遥测共用此 ID，公式错误无法唯一定位。请先修正重复 ID，再检查对应公式。）"));
+                        }
                     }
                 }
             }

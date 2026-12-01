@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { Definition } from './controller.js';
-import { hasPrecisePositions, hasWholeBytePositions } from '../../vtsuite-telemetry/src/editor-operations.js';
+import { explicitPositionLayout, hasPrecisePositions, hasWholeBytePositions, type ExactPosition } from '../../vtsuite-telemetry/src/editor-operations.js';
 export function ConditionEditor({ value, onChange, definitions }: { value?: Definition; onChange(value: Definition): void; definitions: Definition[] }) {
   const condition = value ?? {}, group = condition.kind === 'all' || condition.kind === 'any';
   return <div className="vtm-condition"><div className="vtm-toolbar"><select aria-label="条件组合方式" value={condition.kind ?? 'none'} onChange={e => onChange(e.target.value === 'none' ? {} : e.target.value === 'criterion' ? { kind: 'criterion', telemetryId: definitions[0]?.id ?? '', operator: '=', value: '0' } : { kind: e.target.value, children: [] })}><option value="none">无条件</option><option value="criterion">遥测条件</option><option value="all">全部满足（AND）</option><option value="any">任一满足（OR）</option></select>{group && <button onClick={() => onChange({ ...condition, children: [...(condition.children ?? []), { kind: 'criterion', telemetryId: definitions[0]?.id ?? '', operator: '=', value: '0' }] })}>＋ 条件</button>}</div>
@@ -81,11 +81,10 @@ export function FieldSettings({ value, onChange, definitions, packets, focusFiel
   const precisePositions = hasPrecisePositions(value);
   const wholeBytePositions = hasWholeBytePositions(value);
   const positions = precisePositions ? value.positions as Definition[] : [];
-  const exactBytes = positions.map(position => Number(position.byteOffset));
-  const selectedPositionBits = positions.reduce((count, position) => count + (Number(position.bit) < 0 ? 8 : 1), 0);
-  const exactRange = precisePositions && exactBytes.length
-    ? `精确 positions：第 ${Math.min(...exactBytes)} 至第 ${Math.max(...exactBytes)} 字节，${selectedPositionBits} 个取位`
-    : '';
+  const exactLayout = explicitPositionLayout(positions as ExactPosition[]);
+  const exactRange = exactLayout
+    ? `精确取位：第 ${exactLayout.streamPosition} 至第 ${exactLayout.streamPosition + exactLayout.declaredLength - 1} 字节，${exactLayout.bitWidth} 位`
+    : '精确取位列表含无效项';
   const width = Number(value.bitWidth || Number(value.declaredLength ?? 1) * 8);
   const last = startByte * 8 + 7 - startBit + width - 1;
   const endByte = Math.floor(last / 8), endBit = 7 - last % 8;
@@ -100,7 +99,7 @@ export function FieldSettings({ value, onChange, definitions, packets, focusFiel
         const [first,...rest] = value.packetBindings ?? [];
         update({ subsystem: packet?.name ?? '', packetBindings: packetId ? [{ ...first, packetId }, ...rest] : rest });
       }}><option value="">未绑定</option>{packets.map(packet => <option key={packet.id} value={packet.id}>{packet.name ?? packet.id}</option>)}</select></label> : textField('subsystem','分包')}
-      <label>原始数据类型<select value={value.dataType ?? 'UInt8'} onChange={event => update({ dataType: event.target.value })}>{rawTypes.map(type => <option key={type}>{type}</option>)}</select></label>
+      <label>原始数据类型<select autoFocus={focusField === "dataType"} value={value.dataType ?? 'UInt8'} onChange={event => update({ dataType: event.target.value })}>{rawTypes.map(type => <option key={type}>{type}</option>)}</select></label>
       {array && <>{numberField('elementCount','元素数',1)}{numberField('elementLength','元素长度',1)}</>}
       {textField('unit','单位')}
       <label>数据说明<textarea rows={3} value={value.description ?? ''} onChange={event => update({ description: event.target.value })}/></label>
@@ -117,11 +116,12 @@ export function FieldSettings({ value, onChange, definitions, packets, focusFiel
       <label>整字节模式<span className="vtm-inline-check"><input type="checkbox" disabled={precisePositions} checked={wholeByte} onChange={event => update(event.target.checked ? { streamBit: 7, bitWidth: undefined, declaredLength: Math.max(1, endByte-startByte+1) } : { bitWidth: width })}/>启用</span></label>
       {numberField('declaredLength','占用字节数',1,precisePositions)}
       <div className="vtm-detail-field"><span>结束位置与占用</span><output>{precisePositions ? exactRange + ' · 位宽与跨度已锁定' : `第 ${endByte} 字节 D${endBit}，占用 ${endByte-startByte+1} 字节`}</output></div>
-      {precisePositions && <p className="vtm-muted">此遥测使用精确 positions。可移动起始字节，位宽及占用跨度保持原样；仅含逐位位置时可整体调整起始位。</p>}
       <label>参与解码<span className="vtm-inline-check"><input type="checkbox" checked={value.enabled !== false} onChange={event => update({ enabled:event.target.checked })}/>启用</span></label>
-    </div><details><summary>解码条件</summary><ConditionEditor value={value.decodeCondition} definitions={definitions} onChange={decodeCondition => update({ decodeCondition })}/></details></fieldset>
+    </div>{!array && Array.isArray(value.positions) && value.positions.length > 0 && <ExactPositionEditor
+      value={value.positions} focus={focusField === 'positions'} onApply={(positions, layout) => update({ positions, ...layout })}/>}
+      <details><summary>解码条件</summary><ConditionEditor value={value.decodeCondition} definitions={definitions} onChange={decodeCondition => update({ decodeCondition })}/></details></fieldset>
     <MappingEditor title="对查值" value={value.enumMapping} onChange={enumMapping => update({ enumMapping })}/>
-    <FormulaSettings title="公式与符号位" value={value} onChange={onChange} definitions={definitions}/>
+    <FormulaSettings title="公式与符号位" value={value} onChange={onChange} definitions={definitions} focusField={focusField}/>
     <details className="vtm-detail-advanced" onToggle={event=>setAdvanced(event.currentTarget.open)}><summary>位域与来源配置</summary>{advanced && <>
       <label>所属来源<input value={(value.sourceIds ?? []).join(',')} onChange={event => update({ sourceIds:event.target.value.split(',').map(item=>item.trim()).filter(Boolean) })}/></label>
       <label>工程值类型<select value={value.conversion?.outputType ?? ''} onChange={event => update({ conversion:{...value.conversion,outputType:event.target.value||undefined} })}><option value="">继承原始类型</option>{rawTypes.map(type=><option key={type}>{type}</option>)}</select></label>
@@ -130,7 +130,23 @@ export function FieldSettings({ value, onChange, definitions, packets, focusFiel
     </>} </details>
   </div>;
 }
-function FormulaSettings({ value, onChange, title, definitions }: { title: string; value: Definition; onChange(value: Definition): void; definitions: Definition[] }) {
+function ExactPositionEditor({ value, focus, onApply }: { value: Definition[]; focus: boolean; onApply(positions: ExactPosition[], layout: NonNullable<ReturnType<typeof explicitPositionLayout>>): void }) {
+  const [rows, setRows] = useState(() => value.map(position => ({ byteOffset: String(position?.byteOffset ?? ''), bit: String(position?.bit ?? '') })));
+  const positions = rows.map(row => ({ byteOffset: row.byteOffset.trim() ? Number(row.byteOffset) : NaN, bit: row.bit.trim() ? Number(row.bit) : NaN }));
+  const layout = explicitPositionLayout(positions);
+  const setCell = (index: number, key: 'byteOffset' | 'bit', text: string) =>
+    setRows(previous => previous.map((row, rowIndex) => rowIndex === index ? { ...row, [key]: text } : row));
+  return <details open={focus || undefined}><summary>精确取位</summary>
+    <table className="vtm-settings-table"><thead><tr><th>字节偏移</th><th>取位</th><th/></tr></thead><tbody>
+      {rows.map((row, index) => <tr key={index}><td><input aria-label={`第 ${index + 1} 项字节偏移`} autoFocus={focus && index === 0} type="number" min={0} value={row.byteOffset} onChange={e => setCell(index, 'byteOffset', e.target.value)}/></td>
+        <td><select aria-label={`第 ${index + 1} 项取位`} value={row.bit} onChange={e => setCell(index, 'bit', e.target.value)}><option value="">选择位</option><option value="-1">整字节</option>{Array.from({ length: 8 }, (_, bit) => <option key={bit} value={7 - bit}>D{7 - bit}</option>)}</select></td>
+        <td><button type="button" disabled={rows.length === 1} onClick={() => setRows(previous => previous.filter((_, rowIndex) => rowIndex !== index))}>移除</button></td></tr>)}
+    </tbody></table>
+    <div className="vtm-toolbar"><button type="button" onClick={() => setRows(previous => [...previous, { byteOffset: '', bit: '' }])}>新增取位</button>
+      <button type="button" disabled={!layout} onClick={() => { if (layout) onApply(positions, layout); }}>应用取位</button></div>
+  </details>;
+}
+function FormulaSettings({ value, onChange, title, definitions, focusField }: { title: string; value: Definition; onChange(value: Definition): void; definitions: Definition[]; focusField?: string }) {
   const [search, setSearch] = useState('');
   const term = search.trim().toLocaleLowerCase();
   const choices = definitions.filter(item=>item.id!==value.id && (
@@ -147,7 +163,7 @@ function FormulaSettings({ value, onChange, title, definitions }: { title: strin
     update({ type: 'ArithmeticExpression', expression: (formula?.expression ?? '') + token, dependencies });
   };
 
-  return <fieldset><legend>{title}</legend><div className="vtm-detail-fields"><label>公式（可留空）<textarea rows={3} value={formula?.expression ?? ''} onChange={event=>{
+  return <fieldset><legend>{title}</legend><div className="vtm-detail-fields"><label>公式（可留空）<textarea autoFocus={/formula|conversion|TmFunc/i.test(focusField ?? "")} rows={3} value={formula?.expression ?? ''} onChange={event=>{
     const expression=event.target.value;
     if (expression.trim()) update({type:'ArithmeticExpression',expression,dependencies:formula?.dependencies??['raw']});
     else if (formula?.type==='ArithmeticExpression') { const next: Definition={...value,conversion:{...conversion}};delete next.formula;delete next.conversion.formula;onChange(next); }

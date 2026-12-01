@@ -1611,6 +1611,7 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
         }
         QHash<QString, QSet<QString>> ownersById;
         QHash<QString, bool> sourceHasFormalRoutes;
+        QHash<QString, QHash<QString, QSet<QString>>> semanticIdentitiesBySourceAndId;
         QHash<QString, QSet<QString>> templateOwners;
         QHash<QString, QSet<QString>> packetOwners;
         for (const ProtocolSetDefinitions& source : std::as_const(parsedSources)) {
@@ -1626,8 +1627,12 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
                     });
             }
             sourceHasFormalRoutes.insert(source.sourceId, formal);
-            for (const auto& definition : source.definitions)
+            for (const auto& definition : source.definitions) {
                 ownersById[definition.id].insert(source.sourceId);
+                const auto semanticIdentity = runtimeSemanticIdentity(definition);
+                semanticIdentitiesBySourceAndId[definition.id][source.sourceId]
+                    .insert(QString::fromUtf8(QJsonDocument(semanticIdentity).toJson(QJsonDocument::Compact)));
+            }
             for (const auto& value : source.telemetryModel.value(QStringLiteral("templates")).toArray())
                 templateOwners[value.toObject().value(QStringLiteral("id")).toString()]
                     .insert(source.sourceId);
@@ -1689,8 +1694,21 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
                     occupiedTelemetryIds.insert(definition.id);
             for (const auto& definition : source.definitions) {
                 const auto owners = ownersById.value(definition.id);
-                if (owners.size() < 2 || std::any_of(owners.cbegin(), owners.cend(),
-                    [&](const QString& owner) { return !sourceHasFormalRoutes.value(owner); }))
+                if (owners.size() < 2)
+                    continue;
+                bool allOwnersHaveRoutes = true;
+                bool semanticConflict = false;
+                const auto semanticIdentity = QString::fromUtf8(
+                    QJsonDocument(runtimeSemanticIdentity(definition)).toJson(QJsonDocument::Compact));
+                for (const QString& owner : owners) {
+                    allOwnersHaveRoutes = allOwnersHaveRoutes && sourceHasFormalRoutes.value(owner);
+                    for (const QString& ownerIdentity : semanticIdentitiesBySourceAndId.value(definition.id).value(owner))
+                        semanticConflict = semanticConflict || ownerIdentity != semanticIdentity;
+                }
+                // Preserve legacy merging of equivalent unrouted definitions.
+                // Distinct definitions with the same ID need a source-local
+                // runtime ID even when their protocols have no packet routes.
+                if (!allOwnersHaveRoutes && !semanticConflict)
                     continue;
                 QString runtime = sourceRuntimeId(source.sourceId, definition.id);
                 int suffix = 1;

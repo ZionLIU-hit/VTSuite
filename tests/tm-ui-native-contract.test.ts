@@ -1,7 +1,7 @@
 import { telemetryInsertionStart } from '../packages/vtsuite-telemetry/src/editor-operations.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
@@ -15,6 +15,7 @@ import type { LibraryController } from '../packages/vtsuite-library-ui/src/clien
 
 test('UI editor drafts remain separate from the live protocol, and saved bytes decode', async () => {
   const root = path.resolve('.local/tests/tm-ui-native', randomUUID()); await mkdir(root, { recursive: true });
+  const pickedDirectory = path.join(path.dirname(root), path.basename(root) + '-picked');
   const signal = new AbortController().signal, library = createServices({ catalogPath: path.join(root, 'catalog.json') }), model = await library.catalog.create({ name: 'UI原生契约' }, signal);
   await library.catalog.change(signal, c => { c.models.find(m => m.id === model.id)!.rootPath = root; });
   const source = await library.catalog.register({ modelId: model.id, path: root, resourceKind: 'tm_protocol' }, signal);
@@ -88,13 +89,38 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     const sourceBytes = await readFile(singlePath);
     const original = await service.importPickedProtocol(await service.access.forModel(model.id, signal), singlePath, signal);
     assert.equal(original.total, 2);
-    await controller.addProtocolToSet(set.resourceId!, created.resourceId!, 'onboard');
+    const registeredSourceId = await controller.addProtocolToSet(set.resourceId!, created.resourceId!);
     assert.equal(controller.getSnapshot().error, '');
+    assert.ok(registeredSourceId);
     const setWithSource = JSON.parse(await readFile(setFile, 'utf8'));
     assert.equal(setWithSource.sources.length, 1);
+    assert.equal(setWithSource.sources[0].sourceId, registeredSourceId);
     assert.equal(setWithSource.sources[0].originalFilename, 'ui-created.json');
+    assert.equal(setWithSource.sources[0].channel, 'unbound');
+    assert.equal(setWithSource.sources[0].groupName, JSON.parse(sourceBytes.toString('utf8')).protocolName);
     assert.deepEqual(await readFile(singlePath), sourceBytes);
     assert.equal((await call('tm.source.status')).activeResourceId, created.resourceId, 'adding from the library does not activate an inactive set');
+    const blankNameProtocol = JSON.parse(sourceBytes.toString('utf8'));
+    blankNameProtocol.protocolName = '   ';
+    await mkdir(pickedDirectory, { recursive: true });
+    const blankNamePath = path.join(pickedDirectory, 'C.json');
+    await writeFile(blankNamePath, JSON.stringify(blankNameProtocol));
+    assert.equal(await kinds.read(blankNamePath), 'protocol', '空白 protocolName 不应阻止普通协议类型识别');
+    const catalogSourcesBeforePick = (await library.catalog.load(signal)).sources.length;
+    const pickedSource = await service.authorizePickedProtocolSource(
+      await service.access.forModel(model.id, signal), blankNamePath, signal);
+    const pickedSourceId = await controller.addProtocolToSet(set.resourceId!, undefined, pickedSource.sourceFileToken);
+    assert.equal(controller.getSnapshot().error, '');
+    assert.ok(pickedSourceId);
+    const setWithBlankNameSource = JSON.parse(await readFile(setFile, 'utf8'));
+    assert.equal(setWithBlankNameSource.sources.length, 2);
+    assert.equal(setWithBlankNameSource.sources[1].sourceId, pickedSourceId);
+    assert.equal(setWithBlankNameSource.sources[1].sourceId === setWithBlankNameSource.sources[0].sourceId, false);
+    assert.equal(setWithBlankNameSource.sources[1].groupName, 'C.json');
+    assert.equal(setWithBlankNameSource.sources[1].protocol.protocolName, 'C.json');
+    assert.equal(JSON.parse(await readFile(blankNamePath, 'utf8')).protocolName, '   ', '添加来源不能改写原文件');
+    assert.equal((await library.catalog.load(signal)).sources.length, catalogSourcesBeforePick,
+      '从文件选择器授权添加普通协议不得登记其文件或文件夹');
     const sets = await call('tm.protocol.list', { protocolSetsOnly: true });
     assert.ok(sets.items.some((entry: any) => entry.resourceId === set.resourceId!));
     assert.ok(!sets.items.some((entry: any) => entry.resourceId === created.resourceId));
@@ -104,6 +130,36 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     await controller.loadProtocolSet(set.resourceId!);
     assert.equal(controller.getSnapshot().protocol?.resourceId, set.resourceId!);
     assert.equal(controller.getSnapshot().metadata?.documentType, 'vtm.protocol-set');
+    const secondarySourceId = setWithBlankNameSource.sources[1].sourceId;
+    await controller.request('tm.page.create', { name: 'C 来源引用', protocolResourceId: set.resourceId!,
+      references: [{ sourceId: secondarySourceId, packetId: '', telemetryId: 'TM002' }] });
+    await controller.refresh();
+    const replacementProtocol = JSON.parse(sourceBytes.toString('utf8'));
+    replacementProtocol.protocolName = 'C-replacement';
+    replacementProtocol.telemetry = replacementProtocol.telemetry.filter((field: any) => field.id === 'TM001')
+      .map((field: any) => ({ ...field, name: 'C 侧温度' }));
+    const replacementPath = path.join(pickedDirectory, 'replacement.json');
+    await writeFile(replacementPath, JSON.stringify(replacementProtocol));
+    const replacementAuthorization = await service.authorizePickedProtocolSource(
+      await service.access.forModel(model.id, signal), replacementPath, signal);
+    const replacementPreview = await controller.previewSourceReplacement(set.resourceId!, secondarySourceId,
+      undefined, replacementAuthorization.sourceFileToken);
+    assert.deepEqual(replacementPreview.deleted.map((item: any) => item.id), ['TM002']);
+    assert.ok(replacementPreview.modified.some((item: any) => item.id === 'TM001'));
+    assert.ok(replacementPreview.affectedReferences.some((item: any) => item.telemetryId === 'TM002'));
+    const unchangedSet = await readFile(setFile, 'utf8');
+    await assert.rejects(controller.request('tm.protocolSet.replace', { resourceId: set.resourceId!,
+      version: replacementPreview.targetVersion, protocolSourceId: secondarySourceId,
+      sourceFileToken: replacementAuthorization.sourceFileToken }), /SOURCE_REFERENCES_AFFECTED|替换来源会影响/);
+    assert.equal(await readFile(setFile, 'utf8'), unchangedSet, '未确认受影响引用时不得替换来源');
+    const replacement = await controller.request('tm.protocolSet.replace', { resourceId: set.resourceId!,
+      version: replacementPreview.targetVersion, protocolSourceId: secondarySourceId,
+      sourceFileToken: replacementAuthorization.sourceFileToken, acknowledgeSourceImpact: true });
+    assert.equal(replacement.status, 'OK');
+    const replacedSet = JSON.parse(await readFile(setFile, 'utf8'));
+    assert.equal(replacedSet.sources[1].sourceId, pickedSourceId, '替换来源要保留协议集内部 sourceId');
+    await controller.refreshActiveProtocolSet(set.resourceId!);
+    assert.equal((await call('tm.source.status')).activeResourceId, set.resourceId);
     await controller.editSource(setWithSource.sources[0].sourceId); await controller.preference(true);
     controller.operate({ kind: 'insert', index: 1, definition: { id: 'NEW', name: '插入来源字段', dataType: 'UInt8', streamPosition: 1, streamBit: 7, bitWidth: 8, declaredLength: 1 } });
     assert.equal(controller.editorState().definitions[2].id, 'TM003'); assert.equal(controller.editorState().definitions[2].streamPosition, 2);
@@ -169,5 +225,5 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     ]);
     await controller.openNow(gap.resourceId);
     assert.equal(controller.getSnapshot().definitions[1].streamPosition, 12);
-  } finally { controller.dispose(); await service.dispose(); await runtime.stop(); }
+  } finally { controller.dispose(); await service.dispose(); await runtime.stop(); await rm(pickedDirectory,{recursive:true,force:true}); }
 });

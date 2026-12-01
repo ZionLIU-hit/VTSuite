@@ -43,6 +43,16 @@ test('live telemetry clipboard includes exact values, decode codes, bytes and qu
     '遵循 VTM 既有变量复制语义，复制显示名称。');
 });
 
+test('description does not repeat enum mappings already written as values and labels', () => {
+  const row = {
+    ...definition,
+    description: '模式：0=关闭；1=开启',
+    enumMapping: { '0': '关闭', '1': '开启', '2': '未知' },
+  };
+  assert.equal(displayCell(row, undefined, 'dataDescription', 0),
+    '模式：0=关闭；1=开启；对查值：2=未知');
+});
+
 test('adjacent live columns keep their group width and matching paired widths on resize', () => {
   const selected = displayColumns.filter(column => !defaultHiddenColumns.includes(column.key));
   const fitted = fitColumnWidths(selected, {}, 1200, true);

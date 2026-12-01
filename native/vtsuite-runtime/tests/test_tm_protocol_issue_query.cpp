@@ -1,4 +1,5 @@
 #include "protocol/ProtocolIssueQuery.h"
+#include "protocol/ProtocolImportDraft.h"
 #include "ResourceScope.h"
 #include "TmService.h"
 
@@ -18,6 +19,264 @@ class ProtocolIssueQueryTest final : public QObject
     Q_OBJECT
 
 private slots:
+    void unsupportedConversionIsAFieldErrorAndClearsAfterEitherEditPath()
+    {
+        const auto makeDraft = [](bool enabledBeforeUnsupported) {
+            const QJsonObject definition{
+                {QStringLiteral("id"), QStringLiteral("TM-DIAG-1")},
+                {QStringLiteral("name"), QStringLiteral("待修正换算")},
+                {QStringLiteral("subsystem"), QStringLiteral("传感器")},
+                {QStringLiteral("sourceDocument"), QStringLiteral("conversion.xml")},
+                {QStringLiteral("sourceTableIndex"), 1},
+                {QStringLiteral("sourceRowIndex"), 7},
+                {QStringLiteral("streamPosition"), 0},
+                {QStringLiteral("streamBit"), 7},
+                {QStringLiteral("declaredLength"), 1},
+                {QStringLiteral("dataType"), QStringLiteral("UInt8")},
+                {QStringLiteral("bitWidth"), 8},
+                {QStringLiteral("endianness"), QStringLiteral("BigEndian")},
+                {QStringLiteral("bitNumbering"), QStringLiteral("LSB0")},
+                {QStringLiteral("enabled"), false},
+                {QStringLiteral("availability"), QStringLiteral("conversion_unsupported")},
+                {QStringLiteral("unsupportedConversion"), QJsonObject{
+                    {QStringLiteral("code"), QStringLiteral("Func9000")},
+                    {QStringLiteral("name"), QStringLiteral("厂商专用换算")},
+                    {QStringLiteral("parameters"), QJsonObject{{QStringLiteral("k"), 2}}},
+                    {QStringLiteral("rawCoefficient"), QStringLiteral("k=2")},
+                    {QStringLiteral("enabledBeforeUnsupported"), enabledBeforeUnsupported}}}
+            };
+            const QJsonObject protocol{
+                {QStringLiteral("schemaVersion"), QStringLiteral("2.0")},
+                {QStringLiteral("protocolId"), QStringLiteral("TM-DIAG-SET")},
+                {QStringLiteral("protocolName"), QStringLiteral("换算诊断验收")},
+                {QStringLiteral("telemetry"), QJsonArray{definition}}
+            };
+            const QJsonObject importedIssue{
+                {QStringLiteral("severity"), QStringLiteral("warning")},
+                {QStringLiteral("code"), QStringLiteral("CONVERSION_FUNCTION_SKIPPED")},
+                {QStringLiteral("table_index"), 1},
+                {QStringLiteral("row_index"), 7},
+                {QStringLiteral("field"), QStringLiteral("TmFunc/@code")},
+                {QStringLiteral("line"), 41},
+                {QStringLiteral("column"), 9}
+            };
+            return QJsonObject{
+                {QStringLiteral("schema_version"), QStringLiteral("1.0")},
+                {QStringLiteral("draft_id"), QStringLiteral("conversion-draft")},
+                {QStringLiteral("source_document"), QStringLiteral("conversion.xml")},
+                {QStringLiteral("protocol"), protocol},
+                {QStringLiteral("issues"), QJsonArray{importedIssue}},
+                {QStringLiteral("statistics"), QJsonObject{{QStringLiteral("warning_count"), 1}}}
+            };
+        };
+
+        QString error;
+        ProtocolImportDraft fieldEdit;
+        QVERIFY2(fieldEdit.loadFromJson(makeDraft(true), &error), qPrintable(error));
+        QVERIFY2(fieldEdit.replaceProtocol(fieldEdit.protocol(), &error), qPrintable(error));
+        QVERIFY(fieldEdit.hasErrors());
+        const auto conversionError = fieldEdit.issues().first().toObject();
+        QCOMPARE(conversionError.value(QStringLiteral("severity")).toString(), QStringLiteral("error"));
+        QCOMPARE(conversionError.value(QStringLiteral("telemetryId")).toString(), QStringLiteral("TM-DIAG-1"));
+        QCOMPARE(conversionError.value(QStringLiteral("telemetryName")).toString(), QStringLiteral("待修正换算"));
+        QCOMPARE(conversionError.value(QStringLiteral("table_index")).toInt(), 1);
+        QCOMPARE(conversionError.value(QStringLiteral("row_index")).toInt(), 7);
+        QCOMPARE(conversionError.value(QStringLiteral("line")).toInt(), 41);
+        QCOMPARE(conversionError.value(QStringLiteral("functionCode")).toString(), QStringLiteral("Func9000"));
+        QCOMPARE(conversionError.value(QStringLiteral("parameters")).toObject()
+                     .value(QStringLiteral("k")).toInt(), 2);
+        QVERIFY(!fieldEdit.confirm(&error));
+        QVERIFY2(fieldEdit.updateTelemetryDefinition(1, 7,
+            {{QStringLiteral("conversion"), QJsonObject{{QStringLiteral("scale"), 2.0}}}},
+            &error, QStringLiteral("TM-DIAG-1")), qPrintable(error));
+        QVERIFY(!fieldEdit.hasErrors());
+        const auto correctedField = fieldEdit.protocol().value(QStringLiteral("telemetry"))
+            .toArray().first().toObject();
+        QCOMPARE(correctedField.value(QStringLiteral("availability")).toString(), QStringLiteral("available"));
+        QVERIFY(correctedField.value(QStringLiteral("enabled")).toBool());
+        QVERIFY(!correctedField.contains(QStringLiteral("unsupportedConversion")));
+        QVERIFY2(fieldEdit.confirm(&error), qPrintable(error));
+        QJsonObject formal;
+        QVERIFY2(fieldEdit.toFormalProtocol(&formal, &error), qPrintable(error));
+        QCOMPARE(formal.value(QStringLiteral("telemetry")).toArray().size(), 1);
+
+        ProtocolImportDraft protocolEdit;
+        QVERIFY2(protocolEdit.loadFromJson(makeDraft(false), &error), qPrintable(error));
+        QVERIFY2(protocolEdit.replaceProtocol(protocolEdit.protocol(), &error), qPrintable(error));
+        QJsonObject protocol = protocolEdit.protocol();
+        QJsonObject disabled = protocol.value(QStringLiteral("telemetry")).toArray().first().toObject();
+        disabled.insert(QStringLiteral("conversion"), QJsonObject{{QStringLiteral("scale"), 2.0}});
+        protocol.insert(QStringLiteral("telemetry"), QJsonArray{disabled});
+        QVERIFY2(protocolEdit.replaceProtocol(protocol, &error), qPrintable(error));
+        QVERIFY(!protocolEdit.hasErrors());
+        const auto correctedProtocol = protocolEdit.protocol().value(QStringLiteral("telemetry"))
+            .toArray().first().toObject();
+        QVERIFY(!correctedProtocol.value(QStringLiteral("enabled")).toBool());
+        QVERIFY(!correctedProtocol.contains(QStringLiteral("unsupportedConversion")));
+    }
+
+    void legacyUnknownConversionsAreLocatedBeforeSaveAndClearIndividually()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString sourcePath = directory.filePath(QStringLiteral("unsupported-conversions.xml"));
+        QStringList xml{
+            QStringLiteral("<?xml version=\"1.0\" encoding=\"utf-8\"?>"),
+            QStringLiteral("<CRecordDB><GroupInfoList><CGroupInfo><GroupName>传感器</GroupName>"),
+            QStringLiteral("<FrameDataList><CFrameDataInfo><FrameIndex>1</FrameIndex><RecordList>")
+        };
+        for (int row = 0; row < 3; ++row) {
+            xml.append(QStringLiteral("<CRecordInfo><ParaCode>TM-DIAG-%1</ParaCode><ParaName>换算字段 %1</ParaName><ParaPos>%2</ParaPos><InputType>无符号整数</InputType><PhysicMean>十进制</PhysicMean><FuncStr>Func90%3</FuncStr><Coeff>k=%2</Coeff><GroupName>传感器</GroupName><BytesOrder>Motorola</BytesOrder><DataType>无符号整型</DataType></CRecordInfo>")
+                .arg(row + 1).arg(row).arg(row + 1));
+        }
+        xml.append(QStringLiteral("</RecordList></CFrameDataInfo></FrameDataList></CGroupInfo></GroupInfoList></CRecordDB>"));
+        QSaveFile source(sourcePath);
+        QVERIFY(source.open(QIODevice::WriteOnly));
+        const QByteArray sourceBytes = xml.join(QLatin1Char('\n')).toUtf8();
+        QCOMPARE(source.write(sourceBytes), qint64(sourceBytes.size()));
+        QVERIFY(source.commit());
+
+        TmService service(directory.filePath(QStringLiteral("runtime")));
+        const QJsonObject scope{
+            {QStringLiteral("modelId"), QStringLiteral("unsupported-conversion-test")},
+            {QStringLiteral("rootPath"), directory.path()},
+            {QStringLiteral("sources"), QJsonArray{QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("protocols")},
+                {QStringLiteral("modelId"), QStringLiteral("unsupported-conversion-test")},
+                {QStringLiteral("type"), QStringLiteral("directory")},
+                {QStringLiteral("absolutePath"), directory.path()},
+                {QStringLiteral("resourceKind"), QStringLiteral("tm_protocol")}
+            }}}
+        };
+        const QJsonObject parameters{
+            {QStringLiteral("modelId"), QStringLiteral("unsupported-conversion-test")},
+            {QStringLiteral("scope"), scope},
+            {QStringLiteral("resourceId"), ResourceScope::id(
+                QStringLiteral("protocols"), QStringLiteral("unsupported-conversions.xml"))},
+            {QStringLiteral("issueSeverity"), QStringLiteral("error")},
+            {QStringLiteral("issueLimit"), 10}
+        };
+        const QJsonObject imported = service.call(QStringLiteral("tm.protocol.import"), parameters);
+        const QString draftId = imported.value(QStringLiteral("draftId")).toString();
+        QVERIFY(!draftId.isEmpty());
+        QJsonObject protocol = imported.value(QStringLiteral("protocol")).toObject();
+        protocol.insert(QStringLiteral("telemetry"), imported.value(QStringLiteral("definitions")).toArray());
+
+        QJsonObject validationParameters = parameters;
+        validationParameters.insert(QStringLiteral("draftId"), draftId);
+        validationParameters.insert(QStringLiteral("protocol"), protocol);
+        const QJsonObject initial = service.call(
+            QStringLiteral("tm.protocol.importValidate"), validationParameters);
+        QCOMPARE(initial.value(QStringLiteral("errorTotal")).toInt(), 3);
+        QVERIFY(!initial.value(QStringLiteral("valid")).toBool());
+        const auto initialIssues = initial.value(QStringLiteral("issues")).toArray();
+        QCOMPARE(initialIssues.size(), 3);
+        QSet<int> rows;
+        for (const QJsonValue& value : initialIssues) {
+            const QJsonObject issue = value.toObject();
+            QCOMPARE(issue.value(QStringLiteral("severity")).toString(), QStringLiteral("error"));
+            QCOMPARE(issue.value(QStringLiteral("code")).toString(), QStringLiteral("CONVERSION_FUNCTION_SKIPPED"));
+            QVERIFY(!issue.value(QStringLiteral("telemetryName")).toString().isEmpty());
+            QVERIFY(!issue.value(QStringLiteral("functionCode")).toString().isEmpty());
+            QCOMPARE(issue.value(QStringLiteral("sourceTableIndex")).toInt(), 0);
+            rows.insert(issue.value(QStringLiteral("sourceRowIndex")).toInt(-1));
+        }
+        QCOMPARE(rows, QSet<int>({0, 1, 2}));
+
+        QJsonArray telemetry = protocol.value(QStringLiteral("telemetry")).toArray();
+        QJsonObject repaired = telemetry.at(1).toObject();
+        repaired.insert(QStringLiteral("conversion"), QJsonObject{{QStringLiteral("scale"), 2.0}});
+        telemetry.replace(1, repaired);
+        protocol.insert(QStringLiteral("telemetry"), telemetry);
+        validationParameters.insert(QStringLiteral("protocol"), protocol);
+        const QJsonObject partial = service.call(
+            QStringLiteral("tm.protocol.importValidate"), validationParameters);
+        QCOMPARE(partial.value(QStringLiteral("errorTotal")).toInt(), 2);
+        QSet<int> remainingRows;
+        for (const QJsonValue& value : partial.value(QStringLiteral("issues")).toArray())
+            remainingRows.insert(value.toObject().value(QStringLiteral("sourceRowIndex")).toInt(-1));
+        QCOMPARE(remainingRows, QSet<int>({0, 2}));
+
+        telemetry = protocol.value(QStringLiteral("telemetry")).toArray();
+        for (int row : {0, 2}) {
+            QJsonObject definition = telemetry.at(row).toObject();
+            definition.insert(QStringLiteral("conversion"), QJsonObject{{QStringLiteral("scale"), 2.0}});
+            telemetry.replace(row, definition);
+        }
+        protocol.insert(QStringLiteral("telemetry"), telemetry);
+        validationParameters.insert(QStringLiteral("protocol"), protocol);
+        const QJsonObject repairedAll = service.call(
+            QStringLiteral("tm.protocol.importValidate"), validationParameters);
+        QVERIFY2(repairedAll.value(QStringLiteral("errorTotal")).toInt() == 0,
+                 qPrintable(QString::fromUtf8(QJsonDocument(repairedAll).toJson(QJsonDocument::Compact))));
+        QVERIFY(repairedAll.value(QStringLiteral("valid")).toBool());
+        QVERIFY(repairedAll.value(QStringLiteral("issues")).toArray().isEmpty());
+        const auto repairedDefinitions = repairedAll.value(QStringLiteral("definitions")).toArray();
+        QCOMPARE(repairedDefinitions.size(), 3);
+        for (const QJsonValue& value : repairedDefinitions) {
+            const QJsonObject definition = value.toObject();
+            QCOMPARE(definition.value(QStringLiteral("availability")).toString(), QStringLiteral("available"));
+            QVERIFY(definition.value(QStringLiteral("enabled")).toBool());
+            QVERIFY(!definition.contains(QStringLiteral("unsupportedConversion")));
+        }
+    }
+
+    void fieldDiagnosticsUseDraftRowsWhenTheSourceHasNoTableRows()
+    {
+        const QJsonObject protocol{
+            {QStringLiteral("schemaVersion"), QStringLiteral("2.0")},
+            {QStringLiteral("protocolId"), QStringLiteral("formal-protocol" )},
+            {QStringLiteral("protocolName"), QStringLiteral("正式协议转导入草稿")},
+            {QStringLiteral("telemetry"), QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QString()},
+                    {QStringLiteral("name"), QString()},
+                    {QStringLiteral("dataType"), QStringLiteral("Unknown")},
+                    {QStringLiteral("streamPosition"), 0},
+                    {QStringLiteral("declaredLength"), 1},
+                    {QStringLiteral("elementCount"), 1},
+                    {QStringLiteral("elementLength"), 1},
+                    {QStringLiteral("enabled"), true}},
+                QJsonObject{
+                    {QStringLiteral("id"), QString()},
+                    {QStringLiteral("name"), QStringLiteral("第二条空 ID")},
+                    {QStringLiteral("dataType"), QStringLiteral("UInt8")},
+                    {QStringLiteral("streamPosition"), 1},
+                    {QStringLiteral("declaredLength"), 1},
+                    {QStringLiteral("elementCount"), 1},
+                    {QStringLiteral("elementLength"), 1},
+                    {QStringLiteral("enabled"), true}}
+            }}
+        };
+        const QJsonObject document{
+            {QStringLiteral("schema_version"), QStringLiteral("1.0")},
+            {QStringLiteral("draft_id"), QStringLiteral("formal-without-source-rows")},
+            {QStringLiteral("source_document"), QStringLiteral("formal.json")},
+            {QStringLiteral("protocol"), protocol},
+            {QStringLiteral("issues"), QJsonArray{}},
+            {QStringLiteral("statistics"), QJsonObject{}}
+        };
+
+        ProtocolImportDraft draft;
+        QString error;
+        QVERIFY2(draft.loadFromJson(document, &error), qPrintable(error));
+        QVERIFY2(draft.replaceProtocol(protocol, &error), qPrintable(error));
+        QVERIFY(draft.hasErrors());
+        int emptyIdCount = 0;
+        QSet<int> emptyIdRows;
+        for (const QJsonValue& value : draft.issues()) {
+            const QJsonObject issue = value.toObject();
+            QVERIFY(issue.value(QStringLiteral("draftRowIndex")).isDouble());
+            if (issue.value(QStringLiteral("code")).toString() == QStringLiteral("TELEMETRY_ID_EMPTY")) {
+                QCOMPARE(issue.value(QStringLiteral("telemetryId")).toString(), QString());
+                emptyIdRows.insert(issue.value(QStringLiteral("draftRowIndex")).toInt(-1));
+                ++emptyIdCount;
+            }
+        }
+        QCOMPARE(emptyIdCount, 2);
+        QCOMPARE(emptyIdRows, QSet<int>({0, 1}));
+    }
+
     void xmlImportRetainsLateDiagnosticLocation()
     {
         QTemporaryDir directory;

@@ -6,6 +6,8 @@ import { isIP } from 'node:net';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { ResourceResolver, resourceId } from '../../vtsuite-library/src/search/resources.js';
 import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
+import { TelemetryDocumentKinds } from '../../vtsuite-library/src/telemetry-document-kind.js';
+import { inspectSourcePath } from '../../vtsuite-library/src/catalog/catalog.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 
@@ -14,9 +16,16 @@ export interface TelemetryReference { sourceId: string; packetId: string; teleme
 export interface TelemetryPage { id: string; name: string; references: TelemetryReference[]; layout: Json; order: number; saved: boolean; dirty?: boolean; revision: string; protocolResourceId?: string }
 interface ModelState { schemaVersion: 1; revision: string; receivers: Record<string, Json>; pages: TelemetryPage[]; preferences: Json }
 export interface TelemetryProposal { draftId: string; modelId: string; protocolResourceId: string; expectedVersion: string; protocolSourceId?: string; operation?: string; operationArguments?: Json; changes: Json[]; metadata?: Json; diff: Json[]; validation: Json; state: 'PROPOSED' | 'INVALID' | 'APPLIED'; result?: Json }
+interface PickedProtocolSource { modelId: string; fileName: string; protocol: Json; expiresAt: number }
 const nativeMethods = [...['list','get','save','validate','bind','remove','start','pause','resume','stop','stopAll','status','acknowledge','sessions','events','clearEvents','export','exportEvents','import','templates','template.save','template.update','template.export','template.import','template.remove','template.instantiate','template.compose','template.folder'].map(m => 'monitor.' + m), 'protocol.list', 'protocol.describe', 'protocol.open', 'protocol.close', 'protocol.snapshot', 'protocol.create', 'protocol.import', 'protocol.importPage', 'protocol.importSource', 'protocol.importValidate', 'protocol.importConfirm', 'protocol.importTablePage', 'protocol.importRemap', 'protocol.export', 'protocol.validate', 'protocol.update', 'protocol.patch', 'protocolSet.create', 'protocolSet.add', 'protocolSet.remove', 'protocolSet.rename', 'protocolSet.channel', 'protocolSet.replace', 'protocolSet.reimport', 'protocolSet.exportSource', 'protocolSet.pageSave', 'protocolSet.pageRemove', 'telemetry.search', 'telemetry.describe', 'telemetry.values', 'samples.read', 'decode', 'formula.preview', 'source.validate', 'source.start', 'source.stop', 'source.status', 'source.raw', 'source.captureNext', 'source.captureNextRejected', 'source.captureStatus', 'source.captureCancel', 'recording.start', 'recording.stop', 'recording.status', 'runtime.status', 'operation.status'].map(m => 'tm.' + m);
 export const telemetryMethods = ['tm.packet.organize', ...nativeMethods, ...['source.list', 'source.configure', 'source.remove', 'page.list', 'page.create', 'page.update', 'page.save', 'page.discard', 'page.saveToProtocolSet', 'page.remove', 'preferences.get', 'preferences.update', 'library.category.list', 'library.category.create', 'library.category.rename', 'library.category.remove', 'library.resource.rename', 'library.resource.move', 'library.resource.remove', 'library.resource.copy'].map(m => 'tm.' + m)];
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
+const stableJson = (value: unknown): string => {
+  if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']';
+  if (value && typeof value === 'object') return '{' + Object.keys(value as Json).sort()
+    .map(key => JSON.stringify(key) + ':' + stableJson((value as Json)[key])).join(',') + '}';
+  return JSON.stringify(value) ?? 'undefined';
+};
 const requireValue = (ok: unknown, code: string, message: string): void => { if (!ok) throw new RuntimeFailure(code, message); };
 const freshState = (): ModelState => ({ schemaVersion: 1, revision: '', receivers: {}, pages: [], preferences: { autoUpdateFollowing: false } });
 
@@ -31,12 +40,14 @@ export class TelemetryService {
   private revisions = new Map<string, number>();
   private state = new Map<string, { root: string; value: ModelState }>();
   private savedPages = new Map<string, TelemetryPage[]>();
+  private readonly telemetryDocumentKinds = new TelemetryDocumentKinds();
+  private readonly pickedProtocolSources = new Map<string, PickedProtocolSource>();
   private locks = new Map<string, Promise<unknown>>();
   constructor(readonly runtime: RuntimeManager, readonly library: ReturnType<typeof createServices>) { this.access = new LibraryScopeResolver(library); }
   initialize() {
     return this.startup ??= this.runtime.acquire('vtsuite-telemetry-host', ['tm']).then(async release => { if (this.disposed) await release(); else this.release = release; }).catch(e => { this.startupError = e; });
   }
-  async dispose() { this.disposed = true; await this.startup; await this.release?.(); }
+  async dispose() { this.disposed = true; this.pickedProtocolSources.clear(); await this.startup; await this.release?.(); }
   async status() {
     await this.initialize(); const runtime = this.runtime.status();
     if (runtime.state !== 'READY') return { status: 'RUNTIME_UNAVAILABLE', message: this.startupError?.message ?? runtime.error ?? '遥测 Runtime 不可用。', runtime };
@@ -202,14 +213,61 @@ export class TelemetryService {
     }] };
     return this.request('tm.protocol.import', { resourceId: resourceId(sourceId, ''), limit: 200 }, selectedScope, signal, true);
   }
+  async authorizePickedProtocolSource(scope: NativeModelScope, file: string, signal: AbortSignal) {
+    const inspected = await inspectSourcePath(file, signal);
+    requireValue(inspected.type === 'file', 'SOURCE_FORMAT_UNSUPPORTED', '只能选择普通遥测协议文件。');
+    const classification = await this.telemetryDocumentKinds.inspect(inspected.absolutePath);
+    requireValue(classification?.kind === 'protocol' && classification.valid,
+      classification?.kind === 'set' ? 'SOURCE_IS_PROTOCOL_SET' : 'SOURCE_DOCUMENT_INVALID',
+      classification?.kind === 'set' ? '不能把遥测协议集作为普通协议来源。'
+        : classification?.reason ?? '所选文件不是有效的普通遥测 JSON 协议。');
+    const raw = JSON.parse((await readFile(inspected.absolutePath, 'utf8')).replace(/^\uFEFF/, '')) as Json;
+    const fileName = path.basename(inspected.absolutePath);
+    const protocol = clone(raw);
+    if (typeof protocol.protocolName !== 'string' || !protocol.protocolName.trim()) protocol.protocolName = fileName;
+    const validation = await this.request('tm.protocol.validate', { protocol }, scope, signal);
+    if (validation.valid !== true) {
+      const details = (validation.issues ?? []).filter((issue: Json) => issue.severity === 'error')
+        .slice(0, 5).map((issue: Json) => issue.message).filter(Boolean).join('；');
+      throw new RuntimeFailure('SOURCE_PROTOCOL_INVALID', details || '所选遥测协议未通过完整校验。');
+    }
+    const now = Date.now();
+    for (const [token, picked] of this.pickedProtocolSources) if (picked.expiresAt <= now) this.pickedProtocolSources.delete(token);
+    const sourceFileToken = randomUUID();
+    this.pickedProtocolSources.set(sourceFileToken, { modelId: scope.modelId, fileName, protocol, expiresAt: now + 10 * 60 * 1000 });
+    return { status: 'OK', sourceFileToken, fileName, protocolName: protocol.protocolName, telemetryCount: protocol.telemetry.length };
+  }
   async request(method: string, args: Json, scope: NativeModelScope, signal: AbortSignal, transientImport = false): Promise<Json> {
     signal.throwIfAborted(); requireValue(telemetryMethods.includes(method), 'METHOD_NOT_FOUND', '未开放此遥测 API。'); this.checkedArguments(scope, args);
+    let pickedProtocolSourceToken: string | undefined;
+    if (typeof args.sourceFileToken === 'string' && ['tm.protocolSet.add', 'tm.protocolSet.replace', 'tm.protocolSet.reimport'].includes(method)) {
+      requireValue(!args.sourceResourceId, 'INVALID_ARGUMENT', '普通协议来源不能同时指定文件资源和单文件授权。');
+      const token = args.sourceFileToken, picked = this.pickedProtocolSources.get(token);
+      if (picked && picked.expiresAt <= Date.now()) this.pickedProtocolSources.delete(token);
+      requireValue(picked && picked.modelId === scope.modelId && picked.expiresAt > Date.now(),
+        'SOURCE_AUTHORIZATION_EXPIRED', '所选普通协议文件的临时授权已过期，请重新选择文件。');
+      args = { ...args, source: { ...((args.source && typeof args.source === 'object') ? args.source : {}),
+        originalFilename: picked!.fileName, protocol: clone(picked!.protocol) } };
+      delete args.sourceFileToken;
+      pickedProtocolSourceToken = token;
+    }
     if (method === 'tm.packet.organize') return this.packetOrganization(args, scope, signal);
     if (method === 'tm.protocolSet.remove') {
       const sourceId = args.protocolSourceId ?? args.sourceId;
       const model = await this.modelState(scope);
       requireValue(!model.pages.some(page => page.references.some(ref => ref.sourceId === sourceId)),
         'SOURCE_IN_USE', '临时页面仍引用此来源，请先移除相应的遥测引用。');
+      requireValue(!Object.values(model.receivers).some(receiver => (!receiver.protocolResourceId || receiver.protocolResourceId === args.resourceId)
+        && (receiver.protocolSourceIds ?? []).includes(sourceId)),
+        'SOURCE_IN_USE', '接收通道仍绑定此来源，请先调整接收通道绑定。');
+    }
+    if (['tm.protocolSet.replace', 'tm.protocolSet.reimport'].includes(method) && args.dryRun !== true) {
+      const impact = await this.sourceReplacementImpact(String(args.resourceId), String(args.protocolSourceId),
+        String(args.sourceResourceId ?? ''), scope, signal, args.source?.protocol);
+      const impactMessage = '替换来源会影响 ' + impact.pageReferences.length + ' 项页面引用和 '
+        + impact.receiverChannels.length + ' 个接收通道绑定。请先查看替换预览并明确确认。';
+      requireValue((impact.pageReferences.length === 0 && impact.receiverChannels.length === 0)
+        || args.acknowledgeSourceImpact === true, 'SOURCE_REFERENCES_AFFECTED', impactMessage);
     }
     if (method.startsWith('tm.library.')) return this.libraryOperation(method, scope, signal);
     if (method === 'tm.source.list') {
@@ -217,12 +275,13 @@ export class TelemetryService {
       const catalog = await this.library.catalog.load(signal);
       const sets: Json[] = [];
       const resolver = new ResourceResolver(this.library.catalog);
-      for (const source of catalog.sources.filter(item => item.modelId === scope.modelId && item.resourceKind === 'tm_protocol' && item.type === 'file' && /\.json$/i.test(item.absolutePath))) {
+      for (const source of catalog.sources.filter(item => item.modelId === scope.modelId && item.resourceKind === 'tm_protocol' && item.type === 'file')) {
         try {
           const resource = await resolver.resolve(resourceId(source.id, ''), signal);
-          const parsed = JSON.parse(await readFile(resource.absolutePath, 'utf8')) as Json;
-          if (parsed.documentType === 'vtm.protocol-set' && Array.isArray(parsed.sources)) {
-            sets.push({ resourceId: resource.resourceId, name: parsed.protocolSetName ?? source.displayName,
+          const classification = await this.telemetryDocumentKinds.inspect(resource.absolutePath);
+          if (classification?.kind === 'set') {
+            const parsed = JSON.parse(await readFile(resource.absolutePath, 'utf8')) as Json;
+            if (parsed.sources.length) sets.push({ resourceId: resource.resourceId, name: classification.name ?? source.displayName,
               sources: parsed.sources.map((entry: Json) => ({ sourceId: entry.sourceId, groupName: entry.groupName, originalFilename: entry.originalFilename })) });
           }
         } catch (error) {
@@ -330,6 +389,27 @@ export class TelemetryService {
       }
       result = await this.runtime.call(method, input, signal, timeoutMs) as Json;
     } finally { if (payloadFile) await rm(payloadFile, { force: true }); }
+    if (pickedProtocolSourceToken && result.status === 'OK' && args.dryRun !== true)
+      this.pickedProtocolSources.delete(pickedProtocolSourceToken);
+    if (method === 'tm.protocol.list' && result.status === 'OK' && Array.isArray(result.items)) {
+      const resolver = new ResourceResolver(this.library.catalog);
+      const identified: Json[] = [];
+      for (const item of result.items as Json[]) {
+        try {
+          if (typeof item.resourceId !== 'string') { identified.push(item); continue; }
+          const resource = await resolver.resolve(item.resourceId, signal);
+          const classification = await this.telemetryDocumentKinds.inspect(resource.absolutePath);
+          if (!classification?.kind) continue;
+          if (args.protocolSetsOnly && classification.kind !== 'set') continue;
+          if (args.protocolsOnly && classification.kind !== 'protocol') continue;
+          identified.push({ ...item, telemetryKind: classification.kind, documentType: classification.documentType,
+            documentValid: classification.valid, telemetryName: classification.name, documentError: classification.reason });
+        } catch (error) {
+          if (signal.aborted) throw error;
+        }
+      }
+      result.items = identified;
+    }
     if (result.status === 'OK' && (createsProtocol || savesProtocolCopy || savesImport)) {
       const file = String(result.file?.path ?? '');
       try {
@@ -344,6 +424,18 @@ export class TelemetryService {
         result.catalogResourceId = resourceId(source.id, '');
       } catch (error) {
         throw new RuntimeFailure('CATALOG_REGISTRATION_PENDING', `协议已保存到 ${file}，型号库登记失败，请在型号库添加此文件。`, { path: file, cause: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    if (result.status === 'OK' && method === 'tm.protocolSet.replace' && args.dryRun === true && args.source?.protocol) {
+      result.sourceReplacementPreview = await this.sourceReplacementImpact(String(args.resourceId),
+        String(args.protocolSourceId), String(args.sourceResourceId ?? ''), scope, signal, args.source.protocol);
+    }
+    if (result.status === 'OK' && /tm\.(protocol\.(create|update|patch|importConfirm)|protocolSet\.)/.test(method)) {
+      const file = String(result.file?.path ?? '');
+      if (file) this.telemetryDocumentKinds.invalidate(file);
+      else if (typeof result.resourceId === 'string') {
+        try { this.telemetryDocumentKinds.invalidate((await new ResourceResolver(this.library.catalog).resolve(result.resourceId, signal)).absolutePath); }
+        catch (error) { if (signal.aborted) throw error; }
       }
     }
     if (operation) result.operation = operation;
@@ -368,6 +460,72 @@ export class TelemetryService {
 
     }
     return result;
+  }
+  private async sourceReplacementImpact(resourceId: string, sourceId: string, incomingResourceId: string,
+    scope: NativeModelScope, signal: AbortSignal, incomingProtocol?: Json) {
+    const target = await this.request('tm.protocol.describe', { resourceId, saved: true, limit: 1 }, scope, signal);
+    const protocol = target.protocol ?? target.metadata ?? {};
+    const current = protocol.sources?.find((item: Json) => item.sourceId === sourceId);
+    requireValue(current, 'SOURCE_NOT_FOUND', '替换来源已经改变，请重新读取协议集。');
+    const readDefinitions = async (targetResourceId: string, targetSourceId?: string) => {
+      const definitions: Json[] = [];
+      let offset = 0;
+      let version = '';
+      for (;;) {
+        const page = await this.request('tm.protocol.snapshot', { resourceId: targetResourceId,
+          ...(targetSourceId ? { protocolSourceId: targetSourceId } : {}), saved: true, offset, limit: 500 }, scope, signal);
+        if (offset === 0) version = String(page.version ?? '');
+        definitions.push(...(page.definitions ?? page.telemetry ?? []));
+        const total = Number(page.total ?? definitions.length);
+        if (definitions.length >= total) return { definitions, version };
+        requireValue(definitions.length > offset, 'PROTOCOL_PAGE_INCOMPLETE', '来源替换检查的定义分页不完整。');
+        offset = definitions.length;
+      }
+    };
+    const [before, after, model] = await Promise.all([
+      readDefinitions(resourceId, sourceId),
+      incomingResourceId ? readDefinitions(incomingResourceId) : Promise.resolve({
+        definitions: (incomingProtocol?.telemetry ?? []) as Json[], version: 'picked',
+      }),
+      this.modelState(scope),
+    ]);
+    const indexById = (definitions: Json[]) => {
+      const index = new Map<string, Json[]>();
+      for (const definition of definitions) {
+        const id = String(definition.id ?? definition.telemetryId ?? '');
+        if (id) index.set(id, [...(index.get(id) ?? []), definition]);
+      }
+      return index;
+    };
+    const oldById = indexById(before.definitions), newById = indexById(after.definitions);
+    const added: Json[] = [], modified: Json[] = [], deleted: Json[] = [], conflicts: Json[] = [];
+    const impactedIds = new Set<string>();
+    const describe = (id: string, definition?: Json) => ({ id, name: String(definition?.name ?? definition?.telemetryName ?? '') });
+    const comparable = (definition: Json) => {
+      const value = { ...definition }; delete value.identity; delete value.index; delete value.sourceId; delete value.protocolSourceId;
+      return stableJson(value);
+    };
+    for (const id of new Set([...oldById.keys(), ...newById.keys()])) {
+      const oldRows = oldById.get(id) ?? [], newRows = newById.get(id) ?? [];
+      if (oldRows.length > 1 || newRows.length > 1) {
+        conflicts.push(describe(id, newRows[0] ?? oldRows[0])); impactedIds.add(id);
+      } else if (!oldRows.length) added.push(describe(id, newRows[0]));
+      else if (!newRows.length) { deleted.push(describe(id, oldRows[0])); impactedIds.add(id); }
+      else if (comparable(oldRows[0]) !== comparable(newRows[0])) { modified.push(describe(id, newRows[0])); impactedIds.add(id); }
+    }
+    const pageReferences = model.pages.flatMap(page => page.references
+      .filter(ref => page.protocolResourceId === resourceId && ref.sourceId === sourceId && impactedIds.has(ref.telemetryId))
+      .map(ref => page.name + ' · ' + ref.telemetryId));
+    for (const view of protocol.displayViews ?? []) for (const reference of view.telemetry ?? view.references ?? []) {
+      if (reference.sourceId === sourceId && impactedIds.has(String(reference.telemetryId ?? '')))
+        pageReferences.push(String(view.name ?? view.pageId ?? '协议集显示页') + ' · ' + reference.telemetryId);
+    }
+    const receiverChannels = Object.values(model.receivers)
+      .filter(receiver => (!receiver.protocolResourceId || receiver.protocolResourceId === resourceId)
+        && (receiver.protocolSourceIds ?? []).includes(sourceId))
+      .map(receiver => String(receiver.name ?? receiver.id ?? '接收通道'));
+    return { targetVersion: target.version, sourceVersion: after.version, sourceName: current.groupName,
+      added, modified, deleted, conflicts, affectedReferences: pageReferences, pageReferences, receiverChannels };
   }
   private async packetOrganization(args:Json,scope:NativeModelScope,signal:AbortSignal):Promise<Json> {
     const rid=String(args.resourceId??'');this.access.checkReferences(scope,{resourceId:rid});

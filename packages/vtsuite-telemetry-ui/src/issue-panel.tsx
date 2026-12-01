@@ -26,12 +26,16 @@ const valueText = (value: unknown) =>
 function positionText(issue: ProtocolIssue) {
   const table = issue.table_index ?? issue.source_table_index ?? issue.sourceTableIndex;
   const row = issue.row_index ?? issue.source_row_index ?? issue.sourceRowIndex;
+  const draftRow = issue.draftRowIndex ?? issue.draft_row_index;
   const line = issue.xml_line ?? issue.line ?? issue.lineNumber;
   const column = issue.xml_column ?? issue.column ?? issue.columnNumber;
   const cells: string[] = [];
   if (table !== undefined) cells.push('表 ' + (Number(table) + 1));
   if (row !== undefined) cells.push('行 ' + (Number(row) + 1));
+  if (draftRow !== undefined) cells.push('草稿行 ' + (Number(draftRow) + 1));
   if (line !== undefined) cells.push('XML ' + line + (column !== undefined ? ':' + column : ''));
+  const packet = issue.packetName ?? issue.packet_name ?? issue.packetId ?? issue.packet_id;
+  if (packet) cells.push('分包 ' + String(packet));
   return cells.join(' · ') || '协议级问题';
 }
 
@@ -65,6 +69,7 @@ export function IssuePanel({ issues, severity, query, errorTotal, warningTotal,
       {issues.map((issue, index) => {
         const level = String(issue.severity ?? 'info').toLowerCase();
         const id = issue.telemetryId ?? issue.telemetry_id ?? issue.id;
+        const name = issue.name ?? issue.telemetryName ?? issue.telemetry_name;
         const label = level === 'error' ? '错误' : level === 'warning' ? '警告' : '提示';
         const field = issue.field ?? issue.field_name ?? issue.fieldName;
         const source = issue.sourceName ?? issue.groupName ?? issue.sourceId ?? issue.source_id;
@@ -74,13 +79,23 @@ export function IssuePanel({ issues, severity, query, errorTotal, warningTotal,
           <div className="vtm-diagnostic-summary">
             <span className="vtm-diagnostic-level">{label}</span>
             <strong>{valueText(id)}</strong>
-            {issue.name && <span>{String(issue.name)}</span>}
+            {name && <span>{String(name)}</span>}
             {field && <span>字段 {String(field)}</span>}
             {source && <span>{String(source)}</span>}
             <small>{positionText(issue)}</small>
           </div>
           <p>{String(issue.message ?? issue.text ?? issue.code ?? '未提供问题说明。')}</p>
+          {(issue.functionCode || issue.functionName || issue.parameters)
+            && <details><summary>原始换算信息</summary>
+              {issue.functionCode && <p>函数代码：{String(issue.functionCode)}</p>}
+              {issue.functionName && <p>函数名称：{String(issue.functionName)}</p>}
+              {issue.parameters && <p>函数参数：{JSON.stringify(issue.parameters)}</p>}
+              {issue.originalValue !== undefined && issue.originalValue !== null
+                && <p>原始系数：{valueText(issue.originalValue)}</p>}
+            </details>}
           {issue.hint && <details><summary>修正建议</summary><p>{String(issue.hint)}</p></details>}
+          {issue.suggestion && !issue.hint
+            && <details><summary>修正建议</summary><p>{String(issue.suggestion)}</p></details>}
           <footer>
             <button type="button" onClick={() => onLocate(issue, false)}>定位</button>
             <button type="button" onClick={() => onLocate(issue, true)}>定位并编辑</button>

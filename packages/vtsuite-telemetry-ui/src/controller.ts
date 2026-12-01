@@ -24,8 +24,14 @@ export function indexDefinitions(definitions: Definition[]) {
 }
 export function matchesReference(d: Definition, ref: Reference) { return (String(d.id) === ref.telemetryId || d.aliases?.includes(ref.telemetryId)) && definitionReferences(d).some(r => r.sourceId === ref.sourceId && r.packetId === ref.packetId); }
 const storedDefinition = (definition: Definition) => { const result = structuredClone(definition); delete result.identity; delete result.index; return result; };
+const stableJson = (value: unknown): string => {
+  if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']';
+  if (value && typeof value === 'object') return '{' + Object.keys(value as Definition).sort()
+    .map(key => JSON.stringify(key) + ':' + stableJson((value as Definition)[key])).join(',') + '}';
+  return JSON.stringify(value) ?? 'undefined';
+};
 export const refKey = (r: Reference) => JSON.stringify([r.sourceId, r.packetId, r.telemetryId]);
-export interface Page { id: string; name: string; references: Reference[]; layout?: Record<string, any>; order?: number; saved: boolean; dirty?: boolean; revision: string }
+export interface Page { id: string; name: string; references: Reference[]; layout?: Record<string, any>; order?: number; saved: boolean; dirty?: boolean; revision: string; protocolResourceId?: string }
 export interface PlotSample { time: number; timeNs: string; batchSequence: string; gapBefore?: boolean; values: Record<string, number>; rawValues: Record<string, string>; quality: Record<string, string>; sourceChannels: Record<string, string> }
 export function plotEngineeringValue(item: Definition): number | undefined {
   if (!item.hasData || item.quality !== 'VALID') return undefined;
@@ -166,20 +172,132 @@ export class TelemetryController {
         packet: '', comparison: undefined, page: 'live', externalChange: false, notice: '已取消加载遥测协议。' }, state.modelId);
     });
   }
-  async addProtocolToSet(resourceId: string, sourceResourceId: string, channel: string) {
+  async addProtocolToSet(resourceId: string, sourceResourceId?: string, sourceFileToken?: string) {
     const state = this.getSnapshot();
+    let addedProtocolSourceId = '';
     await this.run('添加遥测协议', async () => {
       if ((state.dirty && state.protocol?.resourceId === resourceId) ||
           (state.editor?.dirty && state.editor.protocol?.resourceId === resourceId)) {
         throw new Error('请先保存或放弃此协议集的草稿。');
       }
       const target = await this.request('tm.protocol.describe', { resourceId, saved: true, limit: 1 }, state.modelId);
+      const metadata = target.protocol ?? target.metadata ?? {};
+      if (metadata.documentType !== 'vtm.protocol-set') throw new Error('添加来源的目标必须是正式遥测协议集。');
+      if (!sourceResourceId && !sourceFileToken) throw new Error('请选择普通遥测协议文件。');
       const result = await this.request('tm.protocolSet.add', {
-        resourceId, sourceResourceId, channel, version: target.version,
+        resourceId, ...(sourceResourceId ? { sourceResourceId } : { sourceFileToken }), version: target.version,
       }, state.modelId);
       if (result.status !== 'OK') throw new Error(result.message ?? result.status);
-      this.patch({ modal: null, notice: result.pendingApply ? '已添加遥测协议，待重新加载后生效。' : '已添加遥测协议。' }, state.modelId);
+      addedProtocolSourceId = String(result.addedProtocolSourceId ?? '');
+      const stillActive = this.getSnapshot().protocol?.resourceId === resourceId;
+      if (stillActive && !result.pendingApply) await this.loadProtocol(resourceId, 'tm.protocol.open', state.modelId, true, true);
+      await this.refreshResources(state.modelId);
+      this.patch({ modal: null, notice: result.pendingApply ? '来源已保存，正在接收的数据继续使用原解码配置，停止后重新启动即应用。'
+        : stillActive ? '来源已添加并应用到当前协议集。' : '来源已添加到型号库协议集。' }, state.modelId);
     });
+    return addedProtocolSourceId || undefined;
+  }
+  async previewSourceReplacement(resourceId: string, protocolSourceId: string, sourceResourceId?: string, sourceFileToken?: string) {
+    const state = this.getSnapshot();
+    if ((state.dirty && state.protocol?.resourceId === resourceId) ||
+        (state.editor?.dirty && state.editor.protocol?.resourceId === resourceId)) {
+      throw new Error('请先保存或放弃此协议集的草稿，再预览替换来源。');
+    }
+    const target = await this.request('tm.protocol.describe', { resourceId, saved: true, limit: 1 }, state.modelId);
+    const root = target.protocol ?? target.metadata ?? {};
+    if (root.documentType !== 'vtm.protocol-set') throw new Error('替换目标不是遥测协议集。');
+    const source = root.sources?.find((item: Definition) => item.sourceId === protocolSourceId);
+    if (!source) throw new Error('协议集来源已经变化，请重新打开来源管理。');
+    if (sourceFileToken) {
+      const preview = await this.request('tm.protocolSet.replace', {
+        resourceId, version: target.version, protocolSourceId, sourceFileToken, dryRun: true,
+      }, state.modelId);
+      if (preview.valid === false) throw new Error(preview.message ?? '替换来源未通过完整协议集校验。');
+      if (!preview.sourceReplacementPreview) throw new Error('Host 未返回单文件替换影响预览。');
+      return preview.sourceReplacementPreview;
+    }
+    if (!sourceResourceId) throw new Error('请选择普通遥测协议文件。');
+
+    const readDefinitions = async (targetResourceId: string, targetSourceId?: string) => {
+      const definitions: Definition[] = [];
+      let offset = 0;
+      let version = '';
+      for (;;) {
+        const page = await this.request('tm.protocol.snapshot', {
+          resourceId: targetResourceId,
+          ...(targetSourceId ? { protocolSourceId: targetSourceId } : {}),
+          saved: true, offset, limit: 500,
+        }, state.modelId);
+        if (offset === 0) version = String(page.version ?? '');
+        definitions.push(...(page.definitions ?? page.telemetry ?? []));
+        const total = Number(page.total ?? definitions.length);
+        if (definitions.length >= total) break;
+        if (definitions.length <= offset) throw new Error('来源定义分页不完整。');
+        offset = definitions.length;
+      }
+      return { definitions, version };
+    };
+    const [before, after] = await Promise.all([
+      readDefinitions(resourceId, protocolSourceId), readDefinitions(sourceResourceId),
+    ]);
+    const validation = await this.request('tm.protocolSet.replace', {
+      resourceId, version: target.version, protocolSourceId, sourceResourceId, dryRun: true,
+    }, state.modelId);
+    if (validation.valid === false) throw new Error(validation.message ?? '替换来源未通过完整协议集校验。');
+
+    const indexById = (definitions: Definition[]) => {
+      const result = new Map<string, Definition[]>();
+      for (const definition of definitions) {
+        const id = String(definition.id ?? definition.telemetryId ?? '');
+        if (!id) continue;
+        const entries = result.get(id) ?? [];
+        entries.push(definition);
+        result.set(id, entries);
+      }
+      return result;
+    };
+    const oldById = indexById(before.definitions), newById = indexById(after.definitions);
+    const added: Definition[] = [], modified: Definition[] = [], deleted: Definition[] = [], conflicts: Definition[] = [];
+    const changedIds = new Set<string>();
+    const summarize = (id: string, definition?: Definition) => ({ id,
+      name: String(definition?.name ?? definition?.telemetryName ?? ''),
+    });
+    const comparable = (definition: Definition) => {
+      const value = { ...definition };
+      delete value.identity;
+      delete value.index;
+      delete value.sourceId;
+      delete value.protocolSourceId;
+      return stableJson(value);
+    };
+    for (const id of new Set([...oldById.keys(), ...newById.keys()])) {
+      const oldRows = oldById.get(id) ?? [], newRows = newById.get(id) ?? [];
+      if (oldRows.length > 1 || newRows.length > 1) {
+        conflicts.push(summarize(id, newRows[0] ?? oldRows[0]));
+        changedIds.add(id);
+      } else if (!oldRows.length) {
+        added.push(summarize(id, newRows[0]));
+      } else if (!newRows.length) {
+        deleted.push(summarize(id, oldRows[0]));
+        changedIds.add(id);
+      } else if (comparable(oldRows[0]) !== comparable(newRows[0])) {
+        modified.push(summarize(id, newRows[0]));
+        changedIds.add(id);
+      }
+    }
+    const affectedReferences = state.pages.flatMap(page => page.references
+      .filter(ref => page.protocolResourceId === resourceId && ref.sourceId === protocolSourceId && changedIds.has(ref.telemetryId))
+      .map(ref => ({ page: page.name, telemetryId: ref.telemetryId, saved: page.saved })));
+    for (const view of root.displayViews ?? []) for (const ref of view.telemetry ?? view.references ?? []) {
+      if (ref.sourceId === protocolSourceId && changedIds.has(String(ref.telemetryId ?? '')))
+        affectedReferences.push({ page: String(view.name ?? view.pageId ?? '协议集显示页'), telemetryId: String(ref.telemetryId), saved: true });
+    }
+    const receiverState = await this.request('tm.source.list', {}, state.modelId).catch(() => ({} as Definition));
+    const receiverChannels = (receiverState.configurations ?? []).filter((item: Definition) =>
+      item.protocolResourceId === resourceId && (item.protocolSourceIds ?? []).includes(protocolSourceId))
+      .map((item: Definition) => item.name ?? item.configurationId ?? '接收通道');
+    return { targetVersion: target.version, sourceVersion: after.version, added, modified, deleted, conflicts,
+      affectedReferences, receiverChannels, protocolSetName: root.protocolSetName, sourceName: source.groupName };
   }
   async loadProtocolSet(resourceId: string) {
     const state = this.getSnapshot();
@@ -189,6 +307,15 @@ export class TelemetryController {
     }
     await this.run('加载遥测协议集', () => this.loadProtocol(resourceId, 'tm.protocol.open', state.modelId, false, true));
   }
+  async refreshActiveProtocolSet(resourceId: string) {
+    const state = this.getSnapshot();
+    if (state.protocol?.resourceId !== resourceId) return;
+    if ((state.dirty && state.protocol.resourceId === resourceId) ||
+        (state.editor?.dirty && state.editor.protocol?.resourceId === resourceId)) {
+      throw new Error('当前协议集有未保存的草稿，不能应用刚保存的来源修改。');
+    }
+    await this.loadProtocol(resourceId, 'tm.protocol.open', state.modelId, true, true);
+  }
   async open(resourceId: string) { if (this.getSnapshot().dirty) { this.patch({ modal: { kind: 'unsaved', action: 'open', resourceId } }); return; } await this.openNow(resourceId); }
   async openNow(resourceId: string) { await this.run('打开遥测协议', async () => {
     await this.loadProtocol(resourceId, 'tm.protocol.open', this.selectedId, false);
@@ -197,7 +324,10 @@ export class TelemetryController {
     const info = await this.request(method, { resourceId, offset: 0, limit: 1000, ...(requireProtocolSet ? { requireProtocolSet } : {}) }, modelId), definitions = [...(info.definitions ?? info.telemetry ?? [])];
     for (let offset = definitions.length; offset < Number(info.total ?? definitions.length);) { const part = await this.request('tm.protocol.snapshot', { resourceId, offset, limit: 1000 }, modelId), rows = part.definitions ?? part.telemetry ?? []; if (!rows.length) throw new Error('协议分页未返回剩余遥测定义。'); definitions.push(...rows); offset = definitions.length; }
     const current = this.states.get(modelId) ?? initial(modelId);
-    if (preserveView && (current.dirty || current.busy)) { if (current.dirty) this.patch({ externalChange: true }, modelId); return; }
+    if (preserveView && (current.dirty || current.editor?.dirty || (method === 'tm.protocol.snapshot' && current.busy))) {
+      if (current.dirty || current.editor?.dirty) this.patch({ externalChange: true }, modelId);
+      return;
+    }
     const normalizedPath = (value: unknown) => String(value ?? '').replaceAll('\\', '/').toLowerCase();
     const sameDocument = current.protocol?.version === info.version && normalizedPath(current.protocol?.file?.path) === normalizedPath(info.file?.path);
     this.patch({ ...(!sameDocument ? { plotSamples: [], plotStreams:{}, values: {}, comparison: undefined } : {}), protocol: info, definitions, originals: structuredClone(definitions), metadata: structuredClone(info.protocol ?? info.metadata ?? {}), originalMetadata: structuredClone(info.protocol ?? info.metadata ?? {}), dirty: false, externalChange: false, error: '', ...(preserveView ? {} : { selected: [], packet: '', comparison: undefined, page: 'live', modal: null }) }, modelId);
@@ -394,15 +524,33 @@ export class TelemetryController {
     const telemetryId = String(issue.telemetryId ?? issue.telemetry_id ?? issue.id ?? '');
     const editorSourceId = String(state.editor?.importDraft?.protocolSetSourceId
       ?? state.protocol?.protocolSourceId ?? '');
-    let matches = state.definitions.map((definition, rowIndex) => ({ definition, rowIndex })).filter(item => {
+    if (sourceId && editorSourceId && sourceId !== editorSourceId && state.editor?.importDraft?.draftId) {
+      void this.switchImportSetSource(sourceId).then(() => {
+        const current = this.getSnapshot();
+        if (!current.error && current.editor?.importDraft?.protocolSetSourceId === sourceId) this.locateIssue(issue, edit);
+      });
+      return;
+    }
+    const draftRow = readIndex(issue.draftRowIndex ?? issue.draft_row_index);
+    const packetId = String(issue.packetId ?? issue.packet_id ?? '');
+    const field = String(issue.field ?? issue.field_name ?? '');
+    const matches = state.definitions.map((definition, rowIndex) => ({ definition, rowIndex })).filter(item => {
       const definition = item.definition;
       if (sourceId && sourceId !== editorSourceId && !definitionReferences(definition).some(ref => ref.sourceId === sourceId)) return false;
       if (Number.isInteger(table) && Number.isInteger(row)) {
         return Number(definition.sourceTableIndex) === table && Number(definition.sourceRowIndex) === row;
       }
+      if (Number.isInteger(draftRow)) return item.rowIndex === draftRow
+        && (!telemetryId || String(definition.id ?? definition.telemetryId ?? '') === telemetryId);
+      if (packetId && !definitionReferences(definition).some(ref => ref.packetId === packetId)) return false;
       return !!telemetryId && (String(definition.id ?? definition.telemetryId ?? '') === telemetryId
         || (definition.aliases ?? []).includes(telemetryId));
     });
+    if (!matches.length && state.editor && !telemetryId && !Number.isInteger(draftRow)
+        && !Number.isInteger(row) && /protocol|packet|template|schema|framing|source/i.test(field)) {
+      this.patch({ modal: { kind: 'metadata', definition: state.metadata, packetId } });
+      return;
+    }
     if (matches.length !== 1) {
       this.patch({ error: matches.length > 1
         ? '该问题对应多条遥测，不能唯一定位。请查看来源和行号。'
@@ -412,7 +560,7 @@ export class TelemetryController {
     }
     this.patch({ modal: null, editorFocus: {
       rowIndex: matches[0]!.rowIndex,
-      field: String(issue.field ?? issue.field_name ?? ''), edit,
+      field, edit,
       packetId: String(issue.packetId ?? issue.packet_id
         ?? definitionReferences(matches[0]!.definition)[0]?.packetId ?? '') || undefined,
     } });
@@ -498,7 +646,11 @@ export class TelemetryController {
   }
   async editRegisteredProtocol(resourceId: string, protocolSourceId?: string) {
     const state = this.getSnapshot();
-    if (state.editor?.dirty || state.dirty) { this.patch({error:'请先保存或放弃当前协议草稿。'}); return; }
+    if ((state.dirty && state.protocol?.resourceId === resourceId) ||
+        (state.editor?.dirty && state.editor.protocol?.resourceId === resourceId)) {
+      this.patch({error:'请先保存或放弃此协议文件的草稿。'});
+      return;
+    }
     await this.run('读取协议编辑草稿', async () => {
       const info = await this.request('tm.protocol.snapshot', { resourceId, protocolSourceId, saved:true, limit:1000 }, state.modelId);
       const definitions = [...(info.definitions ?? [])];
@@ -610,12 +762,16 @@ export class TelemetryController {
   async addPlotPage() { await this.run('创建实时绘图页面', async () => { const state=this.getSnapshot(), names=new Set(state.pages.map(page=>page.name)); let number=1; while(names.has('实时绘图 '+number)) number++; const references=this.selectedDefinitions().map(identity); const result=await this.request('tm.page.create',{name:'实时绘图 '+number,references,layout:{kind:'plot',plotSettings:{type:'time',references,axes:{x:{automatic:true},left:{automatic:true},right:{automatic:true},y:{automatic:true},z:{automatic:true}},series:[],view3d:{azimuth:45,elevation:28,zoom:1},referenceLines:[],showLegend:true},paused:false},protocolResourceId:state.protocol?.resourceId}); const page=result.page??result; await this.refresh(); this.patch({page:page.id,modal:null}); }); }
   async updatePlotPage(page: Page, patch: { plotSettings?: Definition; paused?: boolean; references?: Reference[] }) { const layout={...(page.layout??{}),kind:'plot' as const,...(patch.plotSettings?{plotSettings:patch.plotSettings}:{}),...(patch.paused!==undefined?{paused:patch.paused}:{})}; await this.updatePage(page,{layout,references:patch.references??page.references}); }
   clearPlotPage(pageId: string) { const streams={...this.getSnapshot().plotStreams,[pageId]:{samples:[],cursor:this.getSnapshot().plotStreams[pageId]?.cursor,gap:false}}; this.patch({plotStreams:streams}); }
-  async addSelectionToPage() {
+  async addSelectionToPage(targetPageId?: string) {
     const state = this.getSnapshot();
-    const page = state.pages.find(item => item.id === state.page) ?? state.pages.find(item => item.id === state.recentPageId);
+    const page = targetPageId
+      ? state.pages.find(item => item.id === targetPageId && item.layout?.kind !== 'plot')
+      : state.pages.find(item => item.id === state.page) ?? state.pages.find(item => item.id === state.recentPageId);
+    if (targetPageId && !page) { this.patch({ error: '目标遥测页面已经关闭。' }); return; }
     if (!page) { await this.addPage(true); return; }
     const references = [...new Map([...page.references, ...this.selectedDefinitions().map(identity)].map(ref => [refKey(ref), ref])).values()];
     await this.updatePage(page, { references });
+    if (targetPageId && !this.getSnapshot().error) this.patch({ page: page.id, modal: null });
   }
   async updatePage(page: Page, value: Record<string, unknown>) { await this.run('更新页面', async () => { await this.request('tm.page.update', { pageId: page.id, expectedRevision: page.revision, ...value }); await this.refresh(); }); }
   async copyPage(page: Page) { await this.run('复制页面', async () => { const result=await this.request('tm.page.create',{name:page.name+' 副本',references:page.references,layout:page.layout,protocolResourceId:this.getSnapshot().protocol?.resourceId}); const created=result.page??result; if(page.saved) await this.request('tm.page.save',{pageId:created.id,expectedRevision:created.revision}); await this.refresh(); this.patch({page:created.id,notice:page.saved?'已复制为常用页面。':'已复制临时页面。'}); }); }

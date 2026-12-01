@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyEditorOperation, renumberTelemetryIds, rewriteProtocolReferences, nextTelemetryId, telemetryInsertionStart } from '../packages/vtsuite-telemetry/src/editor-operations.js';
+import { applyEditorOperation, explicitPositionLayout, renumberTelemetryIds, rewriteProtocolReferences, nextTelemetryId, telemetryInsertionStart } from '../packages/vtsuite-telemetry/src/editor-operations.js';
 import { tableClipboard, displayColumns, cellSelectionClipboard, selectedCellMap, definitionClipboard } from '../packages/vtsuite-telemetry-ui/src/table.js';
 import { definitionReferences, identity, matchesReference } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 const fields = () => [
@@ -70,6 +70,18 @@ test('source, packet and route constrain reflow; explicit positions move with fi
   assert.deepEqual(result.definitions[2].positions, [{ byteOffset: 2, bit: 7 }, { byteOffset: 2, bit: 6 }]);
   assert.deepEqual(result.definitions[3], input[3]);
 });
+test('corrected precise positions keep wire order and replace a malformed imported layout', () => {
+  const positions = [{ byteOffset: 3, bit: 0 }, { byteOffset: 1, bit: 2 }, { byteOffset: 2, bit: 5 }];
+  const layout = explicitPositionLayout(positions);
+  assert.deepEqual(layout, { streamPosition: 1, streamBit: 2, declaredLength: 3, bitWidth: 3 });
+  assert.equal(explicitPositionLayout([{ byteOffset: 1, bit: -1 }, { byteOffset: 1, bit: 5 }]), undefined);
+  const original = { id: 'SPARSE', name: '离散位', dataType: 'UInt8', streamPosition: 1,
+    streamBit: 2, declaredLength: 3, bitWidth: 3, positions: [{ byteOffset: 1, bit: 12 }] };
+  const result = applyEditorOperation([original], { kind: 'replace', index: 0,
+    definition: { ...original, ...layout, positions } }, false);
+  assert.deepEqual(result.definitions[0].positions, positions);
+});
+
 test('precise sparse positions move as a unit and reject width or span edits', () => {
   const precise = {
     id: 'SPARSE', name: '稀疏取位', sourceId: 'A', packetId: 'P',

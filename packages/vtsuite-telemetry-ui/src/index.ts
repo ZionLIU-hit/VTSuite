@@ -28,10 +28,17 @@ export class TelemetryGateway extends TypertRemoteService {
       if (operation === 'restart') return JSON.parse(JSON.stringify(await service.restartForOperator()));
       if (operation === 'synchronize') return JSON.parse(JSON.stringify(await service.synchronize(args, signal)));
       const access = new LibraryScopeResolver(library), scope = await access.forModel(args.modelId, signal);
-      if (operation === 'pick_path' || operation === 'pick_import_protocol') {
+      if (operation === 'pick_path' || operation === 'pick_import_protocol' || operation === 'pick_protocol_source') {
         const picker = this.ctx.get('vtsuiteLibraryUi') as { request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> } | undefined;
-        if (!picker) throw new RuntimeFailure('PICKER_UNAVAILABLE', '原生文件选择器不可用，请输入文件路径。');
+        if (!picker) throw new RuntimeFailure('PICKER_UNAVAILABLE', '原生文件选择器不可用。');
         const picked = await picker.request('pick_file', {}, signal) as { status: string; path?: string };
+        if (operation === 'pick_protocol_source') {
+          if (picked.status !== 'OK' || !picked.path) return picked;
+          const source = await inspectSourcePath(picked.path, signal);
+          if (source.type !== 'file')
+            throw new RuntimeFailure('SOURCE_FORMAT_UNSUPPORTED', '请选择普通遥测协议文件。原始 XML、LZP、DOCX 或 XLS 请先通过导入流程保存为正式协议。');
+          return JSON.parse(JSON.stringify(await service.authorizePickedProtocolSource(scope, source.absolutePath, signal)));
+        }
         if (operation === 'pick_path' || picked.status !== 'OK' || !picked.path) return picked;
         const source = await inspectSourcePath(picked.path, signal);
         if (source.type !== 'file' || !/\.(json|xml|lzp|docx|xls)$/i.test(source.absolutePath)) throw new RuntimeFailure('FORMAT_UNSUPPORTED', '请选择 JSON、XML、LZP、DOCX 或 XLS 遥测协议文件。');

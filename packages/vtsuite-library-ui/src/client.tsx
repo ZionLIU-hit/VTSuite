@@ -1,5 +1,6 @@
 import { FloatingMessage, FloatingMessages } from './floating-messages.js';
-import { groupRegisteredFiles, registeredFileNames } from './registered-directory.js';
+import { groupRegisteredFiles } from './registered-directory.js';
+import { directoryFileActions } from './directory-file-actions.js';
 import { categoryPaths, COMMAND_CATEGORY, isProtocolDirectory, RESOURCE_CATEGORIES, RESOURCE_KINDS, RESOURCE_KIND_LABELS, resourceCategory, type ResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
@@ -430,7 +431,7 @@ function mountUi(root: Context) {
     };
     const renderSource = (source: UiSource, nested = false): React.ReactNode => {
       const catalogKindLabel = RESOURCE_KIND_LABELS[source.resourceKind ?? 'unspecified'];
-      const kindLabel = source.telemetryKind === 'set' ? '遥测协议集' : catalogKindLabel;
+      const kindLabel = source.telemetryKind === 'set' ? '遥测协议集' : source.telemetryKind === 'invalid' ? '遥测格式错误' : catalogKindLabel;
       const tags = source.tags.filter(tag => tag !== catalogKindLabel && tag !== kindLabel);
       if (!model) return null;
       const directory = source.type === 'directory';
@@ -454,8 +455,8 @@ function mountUi(root: Context) {
                 <strong>{label}</strong>
               </button>
             : <strong>{label}</strong>}
-            <span className={'vt-status ' + (source.exists ? '' : 'warning')}>{source.exists ? '可访问' : '不可访问'}</span>
-            <small>{directory ? '目录' : '文件'} · {kindLabel}</small></div>
+            <span className={'vt-status ' + (source.exists && source.documentValid !== false ? '' : 'warning')}>{!source.exists ? '不可访问' : source.documentValid === false ? '格式错误' : '可访问'}</span>
+            <small title={source.documentError}>{directory ? '目录' : '文件'} · {kindLabel}{source.documentError ? ' · ' + source.documentError : ''}</small></div>
           {tags.length > 0 && <small>{tags.join(' / ')}</small>}
         </div>
         <div className="vt-source-actions">
@@ -468,8 +469,9 @@ function mountUi(root: Context) {
           <button aria-label={'修改 ' + label} onClick={() => controller.patch({ dialog: { kind: 'source', modelId: model.id, type: source.type, source } })}>修改</button>
           <button className="vt-danger" aria-label={'取消登记 ' + label} onClick={() => controller.patch({ dialog: { kind: 'remove-source', source } })}>取消登记</button>
         </div>
-        {expanded && <DirectoryPreview source={source} controller={controller}
-          registered={resourceTree.children.get(source.id) ?? []} renderRegistered={file => renderSource(file, true)}/>}
+        {expanded && <DirectoryPreview key={`${source.modelId}:${source.id}`} source={source} controller={controller}
+          registered={state.sources} renderRegistered={file => renderSource(file, true)}
+          openResource={ctx.vtsuiteWorkbench.telemetryResource}/>}
       </article>;
     };
     const renderResourceGroup = (category: string): React.ReactNode => { const entries = resourceTree.topLevel.filter(source => resourceCategory(source) === category); const collapsed = collapsedGroups.includes(category);
@@ -621,32 +623,214 @@ function mountUi(root: Context) {
   });
 }
 
-function DirectoryPreview({ source, controller, registered, renderRegistered }: { source: UiSource; controller: LibraryController; registered: UiSource[]; renderRegistered(source: UiSource): React.ReactNode }) {
-  type Child = { name: string; directory: boolean; resourceId?: string };
-  const [result, setResult] = useState<{ children?: Child[]; partial?: boolean; error?: string }>({});
-  useEffect(() => {
-    let active = true;
-    setResult({});
-    void controller.call('source_children', { modelId: source.modelId, sourceId: source.id }).then(reply => {
-      if (active) setResult({ children: reply.children as Child[], partial: reply.partial });
-    }).catch(error => { if (active) setResult({ error: message(error) }); });
-    return () => { active = false; };
-  }, [source.id, source.absolutePath, source.modelId, controller]);
-  const registeredNames = registeredFileNames(registered);
-  const unregistered = result.children?.filter(child => child.directory || !registeredNames.has(child.name.toLowerCase()));
+type BrowseChild = { browseId: string; name: string; directory: boolean; relativePath: string; resourceId?: string; registeredSourceId?: string };
+type BrowsePage = { children: BrowseChild[]; nextCursor: string | null; loading: boolean; error?: string };
+type BrowseFileMenu = { child: BrowseChild; x: number; y: number; loading: boolean; kind?: string | null; name?: string; detail?: string };
+
+function DirectoryPreview({ source, controller, registered, renderRegistered, openResource }: {
+  source: UiSource;
+  controller: LibraryController;
+  registered: UiSource[];
+  renderRegistered(source: UiSource): React.ReactNode;
+  openResource?: (action: 'load' | 'edit' | 'import' | 'sources' | 'export' | 'add-source', resourceId: string, name?: string) => void;
+}) {
   return <div className="vt-directory-preview">
     <div className="vt-directory-content">
-      {registered.map(renderRegistered)}
-      {result.error ? <p role="alert">{result.error}</p> : !result.children ? <p>正在读取…</p>
-        : !unregistered?.length ? !registered.length && <p>此目录为空。</p> : <ul>
-          {unregistered.map(child => <li key={child.name}>
-            <Glyph kind={child.directory ? 'directory' : 'file'}/>
-            <span title={child.name}>{child.name}</span>
-            {child.resourceId && <button onClick={() => void controller.perform('resource_locate', { resourceId: child.resourceId!, revealInExplorer: true }, '')}>定位文件</button>}
-          </li>)}
-        </ul>}
-      {result.partial && <p>仅显示前 100 项，可在文件资源管理器中查看全部。</p>}
+      <DirectoryChildren rootSource={source} relativePath="" depth={0} expanded registered={registered}
+        controller={controller} renderRegistered={renderRegistered} openResource={openResource}/>
     </div>
+  </div>;
+}
+
+function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, registered, controller, renderRegistered, openResource }: {
+  rootSource: UiSource;
+  relativePath: string;
+  depth: number;
+  expanded?: boolean;
+  registered: UiSource[];
+  controller: LibraryController;
+  renderRegistered(source: UiSource): React.ReactNode;
+  openResource?: (action: 'load' | 'edit' | 'import' | 'sources' | 'export' | 'add-source', resourceId: string, name?: string) => void;
+}) {
+  const [page, setPage] = useState<BrowsePage>({ children: [], nextCursor: null, loading: false });
+  const [loaded, setLoaded] = useState(false);
+  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set());
+  const [fileMenu, setFileMenu] = useState<BrowseFileMenu>();
+  const requestId = useRef(0);
+  const fileMenuRequest = useRef(0);
+  const browsePath = `${rootSource.id}\0${rootSource.absolutePath}\0${relativePath}`;
+  const previousBrowsePath = useRef(browsePath);
+
+  const readPage = async (cursor: string | null, replace: boolean) => {
+    const currentRequest = ++requestId.current;
+    setPage(previous => ({ ...previous, loading: true, error: undefined }));
+    try {
+      const result = await controller.call('source_children', {
+        modelId: rootSource.modelId,
+        sourceId: rootSource.id,
+        relativePath,
+        ...(cursor ? { cursor } : {}),
+      });
+      if (result.status !== 'OK') throw new Error(result.message ?? '读取目录失败。');
+      if (currentRequest !== requestId.current) return;
+      const nextChildren = Array.isArray(result.children) ? result.children as BrowseChild[] : [];
+      setPage(previous => {
+        const merged = replace ? nextChildren : [...previous.children, ...nextChildren];
+        const unique = new Map(merged.map(child => [child.relativePath, child]));
+        return { children: [...unique.values()], nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null, loading: false };
+      });
+      setLoaded(true);
+    } catch (error) {
+      if (currentRequest !== requestId.current) return;
+      setPage(previous => ({ ...previous, loading: false, error: message(error) }));
+    }
+  };
+
+  useEffect(() => {
+    if (previousBrowsePath.current !== browsePath) {
+      previousBrowsePath.current = browsePath;
+      requestId.current++;
+      setPage({ children: [], nextCursor: null, loading: false });
+      setLoaded(false);
+    }
+  }, [browsePath]);
+  useEffect(() => {
+    if (expanded && !loaded) void readPage(null, true);
+  }, [expanded, loaded, rootSource.id, rootSource.modelId, rootSource.absolutePath, relativePath, registered, controller]);
+  useEffect(() => () => { requestId.current++; }, []);
+  useEffect(() => {
+    if (!fileMenu) return;
+    const pointer = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element) || !target.closest('.vt-browse-file-context')) { fileMenuRequest.current++; setFileMenu(undefined); }
+    };
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') { fileMenuRequest.current++; setFileMenu(undefined); } };
+    document.addEventListener('pointerdown', pointer);
+    document.addEventListener('keydown', key);
+    return () => {
+      document.removeEventListener('pointerdown', pointer);
+      document.removeEventListener('keydown', key);
+    };
+  }, [fileMenu]);
+
+  const matchingRegistered = (child: BrowseChild) => child.registeredSourceId
+    ? registered.find(source => source.id === child.registeredSourceId && source.modelId === rootSource.modelId)
+    : undefined;
+  const fullPath = relativePath ? `${rootSource.absolutePath.replace(/[\\/]$/, '')}/${relativePath}` : rootSource.absolutePath;
+  const inspectFile = (child: BrowseChild) => controller.call('source_child_inspect', { modelId: rootSource.modelId, resourceId: child.resourceId });
+  const openFile = async (child: BrowseChild, intent: 'open' | 'add-source' | 'sources' | 'export') => {
+    if (!child.resourceId) return;
+    try {
+      const result = await inspectFile(child);
+      if (result.status !== 'OK') throw new Error(result.message ?? '读取文件类型失败。');
+      const kind = result.telemetryKind;
+      if (kind === 'protocol' || kind === 'set' || kind === 'external') {
+        if (intent === 'add-source' && kind !== 'protocol') throw new Error('只能将普通遥测协议加入协议集。');
+        if (intent === 'sources' && kind !== 'set') throw new Error('只有遥测协议集可以编辑来源。');
+        if (intent === 'export' && kind === 'external') throw new Error('原始导入文件不能作为正式遥测协议导出。');
+        const action = intent === 'add-source' ? 'add-source' : intent === 'sources' ? 'sources' : intent === 'export' ? 'export' : kind === 'set' ? 'load' : kind === 'protocol' ? 'edit' : 'import';
+        if (!openResource) throw new Error('遥测插件尚未启用，无法打开此遥测协议文件。');
+        const name = typeof result.name === 'string' && result.name.trim() ? result.name : child.name;
+        openResource(action, child.resourceId, name);
+        return;
+      }
+      if (intent === 'add-source') throw new Error('此文件不是普通遥测协议，不能加入协议集。');
+      await controller.perform('resource_open', { resourceId: child.resourceId }, '系统已接收打开请求。');
+    } catch (error) {
+      controller.patch({ error: message(error) });
+    }
+  };
+
+  const showFileMenu = async (event: React.MouseEvent, child: BrowseChild) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!child.resourceId) return;
+    const currentRequest = ++fileMenuRequest.current;
+    const x = Math.max(4, Math.min(event.clientX, window.innerWidth - 260));
+    const y = Math.max(4, Math.min(event.clientY, window.innerHeight - 210));
+    setFileMenu({ child, x, y, loading: true });
+    try {
+      const result = await inspectFile(child);
+      if (result.status !== 'OK') throw new Error(result.message ?? '读取文件类型失败。');
+      if (currentRequest !== fileMenuRequest.current) return;
+      const detail = typeof result.reason === 'string' ? result.reason
+        : result.documentValid === false && /\.json$/i.test(child.name) ? 'JSON 内容未识别为有效遥测协议。打开文件将使用默认程序。' : undefined;
+      setFileMenu({ child, x, y, loading: false, kind: typeof result.telemetryKind === 'string' ? result.telemetryKind : null,
+        name: typeof result.name === 'string' ? result.name : child.name, detail });
+    } catch (error) {
+      if (currentRequest !== fileMenuRequest.current) return;
+      setFileMenu({ child, x, y, loading: false, kind: null, name: child.name, detail: message(error) });
+    }
+  };
+
+  const useFileMenu = (intent: 'open' | 'add-source' | 'sources' | 'export') => {
+    if (!fileMenu) return;
+    const child = fileMenu.child;
+    fileMenuRequest.current++;
+    setFileMenu(undefined);
+    void openFile(child, intent);
+  };
+
+  const locateFile = (child: BrowseChild) => {
+    fileMenuRequest.current++;
+    setFileMenu(undefined);
+    if (child.resourceId) void controller.perform('resource_locate', { resourceId: child.resourceId, revealInExplorer: true }, '');
+  };
+
+  const rows = page.children.map(child => {
+    const registeredSource = matchingRegistered(child);
+    if (registeredSource) return resourceCategory(registeredSource) === resourceCategory(rootSource)
+      ? <React.Fragment key={child.browseId}>{renderRegistered(registeredSource)}</React.Fragment>
+      : null;
+    if (child.directory) {
+      const childExpanded = expandedPaths.has(child.relativePath);
+      return <div className="vt-browse-directory" key={child.browseId}>
+      <div className="vt-browse-directory-row" style={{ paddingInlineStart: Math.min(depth * 16, 320) }}>
+        <button type="button" className="vt-directory-toggle" title={`${fullPath}/${child.name}`} aria-expanded={childExpanded}
+          onClick={() => setExpandedPaths(previous => {
+            const next = new Set(previous);
+            if (next.has(child.relativePath)) next.delete(child.relativePath);
+            else next.add(child.relativePath);
+            return next;
+          })}>
+          <span className="vt-directory-chevron" aria-hidden="true">{childExpanded ? '▾' : '▸'}</span>
+          <Glyph kind="directory"/>
+          <strong>{child.name}</strong>
+        </button>
+      </div>
+      <div hidden={!childExpanded}>
+        <DirectoryChildren rootSource={rootSource} relativePath={child.relativePath} depth={depth + 1} expanded={childExpanded}
+          registered={registered} controller={controller} renderRegistered={renderRegistered} openResource={openResource}/>
+      </div>
+    </div>;
+    }
+    return <div className="vt-browse-file" key={child.browseId} style={{ paddingInlineStart: Math.min(depth * 16, 320) }} onContextMenu={event => void showFileMenu(event, child)}>
+      <Glyph kind="file"/>
+      <span title={`${fullPath}/${child.name}`}>{child.name}</span>
+      {child.resourceId && <>
+        <button type="button" aria-label={`打开 ${child.name}`} onClick={() => void openFile(child, 'open')}>打开</button>
+        <button type="button" aria-label={`定位 ${child.name}`} onClick={() => locateFile(child)}>定位</button>
+      </>}
+    </div>;
+  });
+
+  return <div className="vt-browse-children">
+    <div className="vt-browse-directory-tools">
+      <span title={fullPath}>{relativePath || rootSource.displayName || rootSource.absolutePath.split(/[\\/]/).at(-1)}</span>
+      <button type="button" aria-label={`刷新目录 ${relativePath || rootSource.displayName}`} title="刷新目录" disabled={page.loading} onClick={() => void readPage(null, true)}>↻</button>
+    </div>
+    {!page.children.length && page.loading ? <p>正在读取…</p> : null}
+    {page.error && <p role="alert">{page.error}<button type="button" onClick={() => void readPage(page.children.length ? page.nextCursor : null, !page.children.length)}>重试</button></p>}
+    {rows}
+    {!page.loading && !page.error && loaded && !page.children.length && <p>此目录为空。</p>}
+    {page.nextCursor && <button type="button" className="vt-browse-more" disabled={page.loading} onClick={() => void readPage(page.nextCursor, false)}>{page.loading ? '正在读取…' : '加载更多'}</button>}
+    {fileMenu && <div className="vt-resource-context vt-browse-file-context" role="menu" aria-label={`${fileMenu.child.name} 文件操作`} style={{ left: fileMenu.x, top: fileMenu.y }} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}>
+      {fileMenu.loading ? <span role="status">正在检查文件类型…</span> : <>
+        {fileMenu.detail && <span className="vt-browse-file-context-detail" title={fileMenu.detail}>{fileMenu.detail}</span>}
+        {directoryFileActions(fileMenu.kind).map(action => <button key={action.label} role="menuitem" onClick={() => useFileMenu(action.intent)}>{action.label}</button>)}
+        <button role="menuitem" onClick={() => locateFile(fileMenu.child)}>定位文件</button>
+      </>}
+    </div>}
   </div>;
 }
 

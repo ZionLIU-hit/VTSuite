@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TelemetryProtocol schemaVersion="1.0" protocolId="TM-GUI-SHORT-FLOAT32" protocolName="GUI 短浮点与换算验收" defaultEndianness="BigEndian" defaultBitNumbering="LSB0">
+  <TelemetryDefinitions>
+    <Telemetry id="BE003" name="大端 3 bit Float32" dataType="Float32" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="0" declaredLength="1" streamBit="7" bitWidth="3" endianness="BigEndian" bitNumbering="LSB0"/>
+      <Conversion scale="1" bias="0"/>
+      <Description>3 个有效位补零后按 IEEE-754 解码</Description>
+    </Telemetry>
+    <Telemetry id="NEXT" name="紧邻字节" dataType="UInt8" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="1" declaredLength="1" streamBit="7" bitWidth="0" endianness="BigEndian" bitNumbering="LSB0"/>
+      <Conversion scale="1" bias="0"/>
+      <Description>检查短浮点不覆盖后一字段</Description>
+    </Telemetry>
+    <Telemetry id="BE007" name="大端 7 bit Float32" dataType="Float32" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="2" declaredLength="1" streamBit="7" bitWidth="7" endianness="BigEndian" bitNumbering="LSB0"/>
+      <Conversion scale="1" bias="0"/>
+      <Description>7 个有效位补零后按 IEEE-754 解码</Description>
+    </Telemetry>
+    <Telemetry id="BE016" name="大端 16 bit Float32" dataType="Float32" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="3" declaredLength="2" streamBit="7" bitWidth="16" endianness="BigEndian" bitNumbering="LSB0"/>
+      <Conversion scale="1" bias="0"/>
+      <Description>16 个有效位补零后按 IEEE-754 解码</Description>
+    </Telemetry>
+    <Telemetry id="BE024" name="大端 24 bit Float32" dataType="Float32" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="5" declaredLength="3" streamBit="7" bitWidth="24" endianness="BigEndian" bitNumbering="LSB0"/>
+      <Conversion scale="1" bias="0"/>
+      <Description>24 个有效位补零后按 IEEE-754 解码</Description>
+    </Telemetry>
+    <Telemetry id="BE031" name="大端 31 bit Float32" dataType="Float32" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="8" declaredLength="4" streamBit="7" bitWidth="31" endianness="BigEndian" bitNumbering="LSB0"/>
+      <Conversion scale="1" bias="0"/>
+      <Description>31 个有效位补零后按 IEEE-754 解码</Description>
+    </Telemetry>
+    <Telemetry id="BE032" name="大端标准 Float32" dataType="Float32" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="12" declaredLength="4" streamBit="7" bitWidth="32" endianness="BigEndian" bitNumbering="LSB0"/>
+      <Conversion scale="1" bias="0"/>
+      <Description>标准 32 bit Float32 对照</Description>
+    </Telemetry>
+    <Telemetry id="LE003" name="小端 3 bit Float32" dataType="Float32" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="16" declaredLength="1" streamBit="7" bitWidth="3" endianness="LittleEndian" bitNumbering="LSB0"/>
+      <Conversion scale="1" bias="0"/>
+      <Description>3 个有效位补零后按 IEEE-754 解码</Description>
+    </Telemetry>
+    <Telemetry id="LE007" name="小端 7 bit Float32" dataType="Float32" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="17" declaredLength="1" streamBit="7" bitWidth="7" endianness="LittleEndian" bitNumbering="LSB0"/>
+      <Conversion scale="1" bias="0"/>
+      <Description>7 个有效位补零后按 IEEE-754 解码</Description>
+    </Telemetry>
+    <Telemetry id="LE016" name="小端 16 bit Float32" dataType="Float32" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="18" declaredLength="2" streamBit="7" bitWidth="16" endianness="LittleEndian" bitNumbering="LSB0"/>
+      <Conversion scale="1" bias="0"/>
+      <Description>16 个有效位补零后按 IEEE-754 解码</Description>
+    </Telemetry>
+    <Telemetry id="LE024" name="小端 24 bit Float32" dataType="Float32" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="20" declaredLength="3" streamBit="7" bitWidth="24" endianness="LittleEndian" bitNumbering="LSB0"/>
+      <Conversion scale="1" bias="0"/>
+      <Description>24 个有效位补零后按 IEEE-754 解码</Description>
+    </Telemetry>
+    <Telemetry id="LE031" name="小端 31 bit Float32" dataType="Float32" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="23" declaredLength="4" streamBit="7" bitWidth="31" endianness="LittleEndian" bitNumbering="LSB0"/>
+      <Conversion scale="1" bias="0"/>
+      <Description>31 个有效位补零后按 IEEE-754 解码</Description>
+    </Telemetry>
+    <Telemetry id="LE032" name="小端标准 Float32" dataType="Float32" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="27" declaredLength="4" streamBit="7" bitWidth="32" endianness="LittleEndian" bitNumbering="LSB0"/>
+      <Conversion scale="1" bias="0"/>
+      <Description>标准 32 bit Float32 对照</Description>
+    </Telemetry>
+    <Telemetry id="FORMULA001" name="公式验收值" dataType="UInt16" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="31" declaredLength="2" streamBit="7" bitWidth="16" endianness="BigEndian" bitNumbering="LSB0"/>
+      <Formula type="ArithmeticExpression" formulaId="GUI-FORMULA-001" expression="raw * 2 + 1" outputUnit="raw" missingPolicy="Invalid">
+        <Dependency id="raw"/>
+      </Formula>
+      <Description>验证 GUI 保存的公式与最终工程值</Description>
+    </Telemetry>
+    <Telemetry id="ENUM001" name="枚举验收值" dataType="UInt8" unit="raw" subsystem="GUI 短浮点验收">
+      <SourceField streamPosition="33" declaredLength="1" streamBit="7" bitWidth="8" endianness="BigEndian" bitNumbering="LSB0"/>
+      <Conversion scale="1" bias="0"/>
+      <Description>值映射也应显示原始状态码</Description>
+      <ValueMap value="0" text="关闭"/>
+      <ValueMap value="1" text="有效"/>
+    </Telemetry>
+  </TelemetryDefinitions>
+</TelemetryProtocol>

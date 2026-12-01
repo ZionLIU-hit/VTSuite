@@ -10,26 +10,30 @@ export function registeredFileNames(files: readonly UiSource[]) {
 }
 
 export function groupRegisteredFiles(sources: readonly UiSource[]) {
-  const placements = new Map<string, UiSource>();
-  for (const directory of sources) {
-    if (directory.type === 'directory' && directory.exists) {
-      placements.set(JSON.stringify([directory.modelId, resourceCategory(directory), pathKey(directory.absolutePath)]), directory);
-    }
-  }
+  const directories = sources.filter(source => source.type === 'directory' && source.exists)
+    .map(source => ({ source, path: pathKey(source.absolutePath), category: resourceCategory(source) }));
   const topLevel: UiSource[] = [];
   const children = new Map<string, UiSource[]>();
-  for (const file of sources) {
-    const filename = pathKey(file.absolutePath);
-    const parent = file.type === 'file' && placements.get(JSON.stringify([
-      file.modelId, resourceCategory(file), filename.slice(0, filename.lastIndexOf('/')),
-    ]));
+  for (const entry of sources) {
+    const itemPath = pathKey(entry.absolutePath);
+    const category = resourceCategory(entry);
+    const parent = directories
+      .filter(directory => directory.source.modelId === entry.modelId
+        && directory.category === category
+        && directory.path !== itemPath
+        && itemPath.startsWith(directory.path + '/'))
+      .sort((left, right) => right.path.length - left.path.length)[0]?.source;
     if (!parent) {
-      topLevel.push(file);
+      topLevel.push(entry);
       continue;
     }
     const siblings = children.get(parent.id) ?? [];
-    siblings.push(file);
+    siblings.push(entry);
     children.set(parent.id, siblings);
   }
+  const sort = (left: UiSource, right: UiSource) => Number(right.type === 'directory') - Number(left.type === 'directory')
+    || (left.displayName || pathKey(left.absolutePath)).localeCompare(right.displayName || pathKey(right.absolutePath), 'zh-CN');
+  topLevel.sort(sort);
+  for (const siblings of children.values()) siblings.sort(sort);
   return { topLevel, children };
 }

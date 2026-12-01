@@ -43,3 +43,12 @@ VTSuite 自己编译这些源码，不加载或启动 VTM、VTC、VTP 的程序�
 - `core/TelemetryProtocolAccess.h`、`datasource/UdpTelemetrySource.cpp/.h` 按接收配置筛选协议来源和报文模型，保留旧主遥测和动力学配置的兼容入口。
 - `formula/FormulaEngine.cpp/.h` 使用拓扑位置和反向依赖索引，只处理本批受影响的公式。
 - 协议文件、会话范围、独立 Native Runtime、接收中保存待应用、分页、原始与 typed 数据记录沿用 VTSuite 的现有架构。VTM 的独立协议库、应用内 Agent Server、状态监视升级、数据库重构及历史功能归属各自模块。
+
+## 协议生命周期与导入修复（2026-12-01）
+
+本轮 VTSuite 基线为 `8a09bf3fb70139d20dec399a26ed3df9584bab30`。VTM 增量对照使用 [2c2973b5](https://github.com/ZionLIU-hit/VT-Testing/tree/2c2973b5b27f2c61f03154db661113ff48b0de67/Software/VTMonitor_pure_1.1)，并检查相对固定参考 `3f6468d4` 的同一目录。重点核对 XML 导入、草稿、正式协议 codec、Float32 补零与实时数值表示。协议集绑定、Catalog、Host 和文件保存仍由 VTSuite 管理。
+
+- `LegacyXmlProtocolImporter.cpp` 和 `ProtocolImportDraft.cpp` 保留 VTM 的已知换算映射。本轮在 VTSuite 草稿的预检查中把确实无法正式化的换算关联到原定义、源行和函数参数，由用户修正后重新验证。正式化继续检查定义数量完整性。
+- `../src/TmService.cpp` 负责协议集来源校验、选择正确目标文件和保存版本。嵌入来源使用独立且持久的身份，实例接收配置另行绑定来源。保留接收中的运行快照和停止重启后应用新版本的约定。
+- 精确 `positions`、Float32 高位补零及不同字节序采用已移植的现有核心逻辑回归。实时数据显示所用的精确整数通过十进制字符串跨 IPC 传输。
+- 监视、数据库、历史查询、回放和绘图属于各自模块，本轮的 VTM 对照不纳入这些变化。

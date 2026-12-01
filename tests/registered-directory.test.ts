@@ -17,7 +17,7 @@ test('the original file registration is displayed under its direct registered di
   assert.ok(registeredFileNames(result.children.get(folder.id)!).has('test_tc.json'));
 });
 
-test('unavailable directories, sibling paths, different classifications and other models keep independent rows', () => {
+test('nested registered resources follow the nearest accessible ancestor without crossing models or classifications', () => {
   const folder = source('协议', 'D:/型号/协议', { type: 'directory' });
   const files = [
     source('同名前缀', 'D:/型号/协议备份/Test_TC.json'),
@@ -25,7 +25,9 @@ test('unavailable directories, sibling paths, different classifications and othe
     source('另一型号', 'D:/型号/协议/Test_TC.json', { modelId: 'B' }),
     source('更深层', 'D:/型号/协议/旧版/Test_TC.json'),
   ];
-  assert.deepEqual(groupRegisteredFiles([folder, ...files]).topLevel, [folder, ...files]);
+  const result = groupRegisteredFiles([folder, ...files]);
+  assert.deepEqual(result.topLevel.map(item => item.id).sort(), [folder, ...files.slice(0, 3)].map(item => item.id).sort());
+  assert.deepEqual(result.children.get(folder.id), [files[3]]);
   const missingFolder = { ...folder, exists: false };
   const direct = source('直接子项', 'D:/型号/协议/Test_TC.json');
   assert.deepEqual(groupRegisteredFiles([missingFolder, direct]).topLevel, [missingFolder, direct]);

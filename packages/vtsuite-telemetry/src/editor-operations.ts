@@ -10,7 +10,7 @@ const scope = (d: TelemetryDefinition) => JSON.stringify([sourceScope(d), d.pack
 const start = (d: TelemetryDefinition) => Number(d.streamPosition ?? 0) * 8 + 7 - Number(d.streamBit ?? 7);
 const isArray = (d:TelemetryDefinition) => String(d.dataType??'').endsWith('Array')||Number(d.elementCount)>1;
 const width = (d: TelemetryDefinition) => isArray(d) ? Number(d.declaredLength??Number(d.elementCount)*Number(d.elementLength))*8 : Number(d.bitWidth) > 0 ? Number(d.bitWidth) : Number(d.declaredLength ?? 1) * 8;
-type ExactPosition = { byteOffset: number; bit: number };
+export type ExactPosition = { byteOffset: number; bit: number };
 
 function exactPositions(definition: TelemetryDefinition): ExactPosition[] {
   if (!Array.isArray(definition.positions)) return [];
@@ -48,22 +48,30 @@ export function hasWholeBytePositions(definition: TelemetryDefinition): boolean 
 }
 
 function precisePositionsMatchLayout(positions: ExactPosition[], definition: TelemetryDefinition): boolean {
-  const streamPosition = Number(definition.streamPosition ?? -1);
-  const declaredLength = Number(definition.declaredLength ?? -1);
-  const streamBit = Number(definition.streamBit ?? 7);
+  const layout = explicitPositionLayout(positions);
   const bitWidth = Number(definition.bitWidth ?? 0);
-  if (!positions.length || !Number.isInteger(streamPosition) || streamPosition < 0
-      || !Number.isInteger(declaredLength) || declaredLength <= 0
-      || !Number.isInteger(streamBit) || streamBit < 0 || streamBit > 7) return false;
-  const firstByte = Math.min(...positions.map(position => position.byteOffset));
-  const lastByte = Math.max(...positions.map(position => position.byteOffset));
-  const selectedBits = positions.reduce((sum, position) => sum + (position.bit < 0 ? 8 : 1), 0);
-  if (firstByte !== streamPosition || lastByte - firstByte + 1 !== declaredLength
-      || bitWidth > 0 && bitWidth !== selectedBits) return false;
-  const highestBitInFirstByte = positions
-    .filter(position => position.byteOffset === firstByte && position.bit >= 0)
-    .reduce((highest, position) => Math.max(highest, position.bit), -1);
-  return streamBit === (highestBitInFirstByte >= 0 ? highestBitInFirstByte : 7);
+  return !!layout && layout.streamPosition === Number(definition.streamPosition ?? -1)
+    && layout.declaredLength === Number(definition.declaredLength ?? -1)
+    && layout.streamBit === Number(definition.streamBit ?? 7)
+    && (bitWidth <= 0 || layout.bitWidth === bitWidth);
+}
+
+export function explicitPositionLayout(positions: ExactPosition[]) {
+  if (!positions.length || exactPositions({ positions }).length !== positions.length) return undefined;
+  const usedBits = new Map<number, number>();
+  let streamPosition = Infinity, lastByte = -1, bitWidth = 0;
+  for (const { byteOffset, bit } of positions) {
+    if (!Number.isSafeInteger(byteOffset)) return undefined;
+    const mask = bit === -1 ? 255 : 1 << bit;
+    const used = usedBits.get(byteOffset) ?? 0;
+    if (used & mask) return undefined;
+    usedBits.set(byteOffset, used | mask);
+    streamPosition = Math.min(streamPosition, byteOffset);
+    lastByte = Math.max(lastByte, byteOffset);
+    bitWidth += bit === -1 ? 8 : 1;
+  }
+  const streamBit = 31 - Math.clz32(usedBits.get(streamPosition)!);
+  return { streamPosition, streamBit, declaredLength: lastByte - streamPosition + 1, bitWidth };
 }
 
 function preservePrecisePositionLayout(original: TelemetryDefinition, edited: TelemetryDefinition): TelemetryDefinition {
@@ -77,6 +85,7 @@ function preservePrecisePositionLayout(original: TelemetryDefinition, edited: Te
     return edited;
   }
   if (!originalPositions.length) {
+    if (positionsChanged && precisePositionsMatchLayout(exactPositions(edited), edited)) return edited;
     const physicalFields = ['streamPosition', 'streamBit', 'declaredLength', 'bitWidth'];
     if (positionsChanged || physicalFields.some(key => original[key] !== edited[key]))
       throw new Error('原 positions 数据不完整，不能更改物理位置、跨度或位宽。');

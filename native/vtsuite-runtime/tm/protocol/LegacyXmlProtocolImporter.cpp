@@ -849,18 +849,21 @@ QJsonObject makeDefinition(const QJsonObject& values, const QJsonObject& raw,
     if (zeroExtendFloat32)
         definition.insert(QStringLiteral("rawFloatPaddingMode"), floatPaddingMode);
     if (unsupportedFunction) {
+        const bool enabledBeforeUnsupported = definition.value(QStringLiteral("enabled")).toBool(true);
         definition.insert(QStringLiteral("enabled"), false);
         definition.insert(QStringLiteral("availability"), QStringLiteral("conversion_unsupported"));
         definition.insert(QStringLiteral("unsupportedConversion"), QJsonObject{
             {QStringLiteral("code"), function},
             {QStringLiteral("name"), raw.value(QStringLiteral("TmFuncName")).toString()},
             {QStringLiteral("parameters"), raw.value(QStringLiteral("TmFuncParameters")).toObject()},
-            {QStringLiteral("rawCoefficient"), coefficient}});
-        issues->append(issue(QStringLiteral("warning"),
+            {QStringLiteral("rawCoefficient"), coefficient},
+            {QStringLiteral("enabledBeforeUnsupported"), enabledBeforeUnsupported}});
+        issues->append(issue(QStringLiteral("error"),
             QStringLiteral("CONVERSION_FUNCTION_SKIPPED"), tableIndex, rowIndex,
             QStringLiteral("TmFunc/@code"),
-            QStringLiteral("遥测 %1 的换算函数 %2 暂不支持；保留草稿字段，正式协议会跳过该遥测。")
-                .arg(telemetryId, function)));
+            QStringLiteral("遥测 %1 的换算函数 %2 暂不支持，必须修正后才能保存正式协议。")
+                .arg(telemetryId, function),
+            QStringLiteral("原换算函数代码和参数已保留。请配置受支持的换算方式或输入等价公式。")));
     }
     if (needsPositions)
         definition.insert(QStringLiteral("positions"), positionsJson(positions));

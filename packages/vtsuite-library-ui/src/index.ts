@@ -13,7 +13,7 @@ import { projectFolders, type createServices } from '../../vtsuite-library/src/i
 import { libraryRemote, type UiSource } from './remote.js';
 import { TelemetryFileKinds } from './telemetry-file-kind.js';
 import path from 'node:path';
-import { copyFile, opendir, realpath } from 'node:fs/promises';
+import { copyFile, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { decodeResourceId, resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 import { buildProtocolImportChanges, chunkProtocolImportChanges, protocolImportConflicts, type ProtocolDefinition } from './protocol-import.js';
@@ -23,6 +23,7 @@ import { createProtocolFile } from './create-protocol-file.js';
 import { runtimeErrorResult } from '../../vtsuite-runtime-host/src/access.js';
 import type { EventsService } from '../../vtsuite-events/src/index.js';
 import { ModelCommunicationSettingsService, type CommunicationTarget } from '../../vtsuite-library/src/catalog/communication-settings.js';
+import { listRegisteredDirectoryChildren, DirectoryBrowseError } from './directory-browser.js';
 export { libraryRemote } from './remote.js';
 export const name = 'vtsuite-library-ui';
 export const inject = ['vtsuiteLibrary', 'typert', 'tools', 'sessionController', 'workspaceRegistry'];
@@ -166,8 +167,9 @@ export class LibraryUiHost extends TypertRemoteService {
           if (!source.exists || source.type !== 'file' || source.resourceKind !== 'tm_protocol') return source;
           const file = await sourceRoot(source, signal).catch(() => { signal.throwIfAborted(); return undefined; });
           if (!file) return source;
-          const telemetryKind = await this.telemetryKinds.read(file);
-          return telemetryKind ? { ...source, telemetryKind } : source;
+          const classification = await this.telemetryKinds.inspect(file);
+          return classification ? { ...source, telemetryKind: classification.kind, telemetryName: classification.name,
+            documentType: classification.documentType, documentValid: classification.valid, documentError: classification.reason } : source;
         }));
         return { status: 'OK', models: enhanced, sources: identified, catalogPath: catalog.filename, catalogRevision };
       }
@@ -216,18 +218,42 @@ export class LibraryUiHost extends TypertRemoteService {
         const data = await catalog.load(signal);
         const source = data.sources.find(item => item.id === args.sourceId && item.modelId === args.modelId && item.type === 'directory');
         if (!source) return { status: 'NOT_FOUND', message: '当前型号没有此登记目录。' };
-        const root = await sourceRoot(source, signal);
-        const items: { name: string; directory: boolean; resourceId?: string }[] = [];
-        const directory = await opendir(root);
-        let partial = false;
-        for await (const child of directory) {
-          signal.throwIfAborted();
-          if (!child.isDirectory() && !child.isFile()) continue;
-          if (items.length === 100) { partial = true; break; }
-          items.push({ name: child.name, directory: child.isDirectory(), ...(child.isFile() ? { resourceId: resourceId(source.id, child.name) } : {}) });
+        try {
+          return { ...await listRegisteredDirectoryChildren({
+            source,
+            relativePath: args.relativePath,
+            cursor: args.cursor,
+            limit: args.limit,
+            registeredSources: data.sources,
+            signal,
+          }) };
+        } catch (error) {
+          if (error instanceof DirectoryBrowseError) return { status: error.status, message: error.message };
+          throw error;
         }
-        items.sort((a,b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name, 'zh-CN'));
-        return { status: 'OK', children: items, partial };
+      }
+      if (operation === 'source_child_inspect') {
+        const modelId = typeof args.modelId === 'string' ? args.modelId : '';
+        const id = typeof args.resourceId === 'string' ? args.resourceId : '';
+        if (!modelId || !id) return { status: 'INVALID_ARGUMENT', message: '需要型号和文件资源 ID。' };
+        try {
+          const resource = await resolver.resolve(id, signal);
+          if (resource.modelId !== modelId) return { status: 'MODEL_SCOPE_DENIED', message: '文件不属于当前型号。' };
+          const document = await this.telemetryKinds.inspect(resource.absolutePath);
+          return {
+            status: 'OK',
+            resourceId: resource.resourceId,
+            filename: resource.filename,
+            telemetryKind: document?.kind ?? null,
+            documentType: document?.documentType ?? null,
+            documentValid: document?.valid ?? false,
+            name: document?.name || resource.filename,
+            reason: document?.reason ?? null,
+          };
+        } catch (error) {
+          if (signal.aborted) throw error;
+          return { status: (error as { status?: string }).status ?? 'READ_FAILED', message: error instanceof Error ? error.message : String(error) };
+        }
       }
       if (operation === 'model_copy') {
         const sourceId = typeof args.sourceModelId === 'string' ? args.sourceModelId : '';
