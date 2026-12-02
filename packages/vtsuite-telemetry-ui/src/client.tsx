@@ -63,6 +63,7 @@ function mount(root: Context) {
   const { library, EventLog } = ctx.vtsuiteWorkbench, controller = new TelemetryController(library, call);
   const monitoring = ctx.vtsuiteWorkbench.monitoring;
   controller.addToMonitoring = monitoring ? definitions => monitoring.add(definitions) : undefined;
+  controller.historySelection = () => ctx.vtsuiteWorkbench.history;
   ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telemetry-ui'; style.textContent = styles; document.head.append(style);
     const timer = setInterval(() => { void controller.poll(false); }, 400); void controller.refresh();
     const before = (e: BeforeUnloadEvent) => { if (controller.hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; } };
@@ -128,6 +129,19 @@ function mount(root: Context) {
   ctx.effect(() => {
     ctx.vtsuiteWorkbench.telemetrySelection = {
       definitions: () => controller.getSnapshot().definitions,
+      historyContext: async () => {
+        const state = controller.getSnapshot();
+        if (!state.protocol) throw new Error('请先在遥测工作区加载协议。');
+        const snapshot = await controller.request('tm.protocol.snapshot', {
+          resourceId: state.protocol.resourceId, limit: 1, includeHistoryFingerprint: true,
+        }, state.modelId);
+        if (typeof snapshot.historyFingerprint !== 'string'
+            || snapshot.version !== state.protocol.version
+            || controller.getSnapshot().modelId !== state.modelId) {
+          throw new Error('当前遥测协议已变化，请重新选择。');
+        }
+        return { protocolHash: snapshot.historyFingerprint, variables: state.definitions };
+      },
       browse: request => { controller.patch({selectionRequest:{...request,ids:[...request.ids],protocolVersion:controller.getSnapshot().protocol?.version,protocolId:controller.getSnapshot().protocol?.resourceId},selected:[]});ctx.layout.selectPanel(PANEL); }
     };
     ctx.vtsuiteWorkbench.telemetryResource = (action, resourceId, name) => {
@@ -713,6 +727,18 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
           controller.addToMonitoring?.(controller.selectedDefinitions());
           setMenu(undefined);
           }}>加入监视准则…</button>
+        </>}
+        {controller.historySelection?.() && <>
+          <hr/>
+          <button role="menuitem" disabled={!state.selected.length} onClick={() => {
+            controller.historySelection?.()?.append(controller.selectedDefinitions().map(definition => ({
+              ...identity(definition),
+              name: String(definition.name ?? ''),
+              variableName: String(definition.sourceSymbol ?? definition.variableName ?? ''),
+              unit: String(definition.unit ?? ''),
+            })));
+            setMenu(undefined);
+          }}>加入历史查询…</button>
         </>}
         <hr/>
         <details className={'vtm-context-submenu vtm-submenu-' + menu.submenuSide}><summary>临时绘图 ▸</summary><div className="vtm-dropdown" role="menu" aria-label="新建临时绘图">

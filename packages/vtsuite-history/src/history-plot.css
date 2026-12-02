@@ -1,0 +1,158 @@
+.vh-plot {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 240px;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--tm-text, #1f2937);
+  background: var(--tm-bg, #fff);
+}
+
+.vh-plot-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--tm-border, #d9dee7);
+}
+
+.vh-plot-toolbar label,
+.vh-plot-xyz {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.vh-plot-toolbar select {
+  min-width: 100px;
+  max-width: 200px;
+}
+
+.vh-plot-toolbar > span {
+  margin-left: auto;
+  color: var(--tm-muted, #667085);
+  font-size: 12px;
+}
+
+.vh-plot-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 220px;
+  flex: 1;
+  color: var(--tm-muted, #667085);
+  font: 11px var(--dsw-font-sans, system-ui, sans-serif);
+  touch-action: pan-y;
+}
+
+.vh-plot-svg text {
+  fill: currentColor;
+}
+
+.vh-plot-axes {
+  display: flex;
+  flex:none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 8px;
+  border-top: 1px solid var(--tm-border, #d9dee7);
+  font-size: 12px;
+}
+
+.vh-plot-axes label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vh-plot-axes select {
+  min-width: 100px;
+  max-width: 210px;
+}
+
+.vh-plot-legend {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 5px 8px;
+  border-top: 1px solid var(--tm-border, #d9dee7);
+}
+
+.vh-plot-legend button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 5px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.vh-plot-legend button[aria-pressed='false'] {
+  opacity: .48;
+}
+
+.vh-plot-legend i {
+  width: 15px;
+  height: 3px;
+  border-radius: 2px;
+}
+
+.vh-plot-legend small {
+  color: var(--tm-muted, #667085);
+}
+
+.vh-plot-point {
+  position: absolute;
+  top: 44px;
+  right: 10px;
+  max-width: min(520px, 80%);
+  overflow: hidden;
+  padding: 5px 8px;
+  border: 1px solid var(--tm-border, #d9dee7);
+  border-radius: 4px;
+  background: var(--tm-bg, #fff);
+  color: var(--tm-text, #1f2937);
+  box-shadow: var(--dsw-elevation-subtle, 0 2px 8px #0002);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vh-plot-empty {
+  position: absolute;
+  top: 52%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: var(--tm-muted, #667085);
+  pointer-events: none;
+}
+
+@media (max-width: 640px) {
+  .vh-plot-toolbar {
+    gap: 5px;
+    padding: 5px;
+  }
+
+  .vh-plot-toolbar select {
+    min-width: 82px;
+    max-width: 140px;
+  }
+
+  .vh-plot-xyz {
+    flex-wrap: wrap;
+  }
+
+  .vh-plot-point {
+    max-width: calc(100% - 20px);
+    font-size: 11px;
+  }
+}

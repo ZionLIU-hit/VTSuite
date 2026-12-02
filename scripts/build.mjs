@@ -26,8 +26,13 @@ const readers = await build({
 const uiHost = await build({ entryPoints: ['packages/vtsuite-library-ui/src/index.ts'], bundle: true, platform: 'node', format: 'esm', target: 'node22', banner: nodeBanner, external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-typert-protocol'], outfile: 'packages/vtsuite-library-ui/dist/index.js', metafile: true });
 const client = await build({ entryPoints: ['packages/vtsuite-library-ui/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs', target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client', '@deepseek-ai/dsh-client-ui-primitives'], loader: { '.css': 'text' }, write: false, metafile: true });
 const tmClient = await build({ entryPoints: ['packages/vtsuite-telemetry-ui/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs', target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client'], loader: { '.css': 'text' }, write: false, metafile: true });
+const historyHost = await build({
+  entryPoints: ['packages/vtsuite-history/src/index.ts'], bundle: true, platform: 'node', format: 'esm',
+  target: 'node22', banner: nodeBanner, external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-typert-protocol'],
+  outfile: 'packages/vtsuite-history/dist/index.js', metafile: true,
+});
 const licenses = new Map();
-for (const input of new Set([library, readers, uiHost, client, tmClient].flatMap(result => Object.keys(result.metafile.inputs)))) {
+for (const input of new Set([library, readers, uiHost, client, tmClient, historyHost].flatMap(result => Object.keys(result.metafile.inputs)))) {
   if (!input.includes('node_modules/')) continue;
   let dir = path.dirname(path.resolve(input));
   while (dir !== path.dirname(dir)) {
@@ -76,3 +81,9 @@ console.log('Built TM Host/Tools and Telemetry Client UI.');
 
 const monitorClient = await build({entryPoints:['packages/vtsuite-monitoring/src/client.tsx'],bundle:true,platform:'browser',format:'cjs',target:'es2022',external:['react','react/jsx-runtime'],loader:{'.css':'text'},write:false});
 await writeFile('packages/vtsuite-monitoring/dist/client.js',`window.__ModuleLoader__.load({id:'@vtsuite/monitoring',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${monitorClient.outputFiles[0].text}\nreturn module.exports;}});\n`);
+const historyClient = await build({
+  entryPoints: ['packages/vtsuite-history/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs',
+  target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client'],
+  loader: { '.css': 'text' }, write: false,
+});
+await writeFile('packages/vtsuite-history/dist/client.js', `window.__ModuleLoader__.load({id:'@vtsuite/history',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${historyClient.outputFiles[0].text}\nreturn module.exports;}});\n`);

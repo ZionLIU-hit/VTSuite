@@ -298,6 +298,9 @@ importers:
       '@vtsuite/events':
         specifier: workspace:*
         version: link:../vtsuite-events
+      '@vtsuite/history':
+        specifier: workspace:*
+        version: link:../vtsuite-history
       '@vtsuite/library':
         specifier: workspace:*
         version: link:../vtsuite-library
@@ -324,6 +327,15 @@ importers:
         version: link:../vtsuite-telemetry-ui
 
   packages/vtsuite-events:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: ~4.0.5
+        version: 4.0.5(@deepseek-ai/cordis-plugin-include@1.0.10)(@deepseek-ai/cordis-plugin-loader@1.0.6)
+      '@deepseek-ai/dsh-typert-protocol':
+        specifier: 0.2.1-rc.3
+        version: 0.2.1-rc.3(@deepseek-ai/cordis@4.0.5)
+
+  packages/vtsuite-history:
     dependencies:
       '@deepseek-ai/cordis':
         specifier: ~4.0.5

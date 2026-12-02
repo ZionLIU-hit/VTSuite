@@ -25,6 +25,7 @@ foreach ($name in @('libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll'
 $sqliteDir = Join-Path $OutputDirectory 'plugins/sqldrivers'
 New-Item -ItemType Directory -Path $sqliteDir -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $QtRoot 'plugins/sqldrivers/qsqlite.dll') -Destination $sqliteDir
+Copy-Item -LiteralPath (Join-Path $QtRoot 'plugins/sqldrivers/qsqlodbc.dll') -Destination $sqliteDir
 @('[Paths]', 'Plugins=plugins') | Set-Content -LiteralPath (Join-Path $OutputDirectory 'qt.conf') -Encoding ascii
 if (-not $DocumentPythonRoot) { throw 'Set VTSUITE_DOCUMENT_PYTHON_ROOT to the Python 3.13 document runtime with python-docx, lxml, xlrd and xlwt.' }
 & node (Join-Path $root 'scripts/package-document-runtime.mjs') $DocumentPythonRoot $OutputDirectory

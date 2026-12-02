@@ -456,8 +456,14 @@
   gap:11px;
   align-items:flex-start;
   padding:15px;
+  background:var(--vt-layer);
   border-top:1px solid var(--vt-border);
   flex-wrap:wrap}
+.vt-resource-group{--vt-resource-stripe:color-mix(in srgb,var(--vt-layer2) 42%,var(--vt-layer))}
+.vt-source-striped,.vt-browse-directory-row.vt-resource-striped,.vt-browse-file.vt-resource-striped{
+  background:var(--vt-resource-stripe,var(--vt-layer))}
+.vt-firmware-group>article.vt-source:nth-of-type(odd){background:var(--vt-resource-stripe,var(--vt-layer))}
+.vt-source:hover{background:var(--vt-layer2)}
 .vt-source:first-of-type{
   border-top:0}
 .vt-source-icon{
@@ -479,10 +485,12 @@
   align-items:center;
   flex-wrap:wrap}
 .vt-source-detail strong{
-  font-size:var(--vtsuite-font-ui,14px);
-  font-weight:600}
+  font-size:15px;
+  line-height:1.35;
+  font-weight:650}
 .vt-source-detail small{
-  font-size:var(--vtsuite-font-detail,13px);
+  font-size:12px;
+  line-height:1.4;
   color:var(--vt-muted)}
 .vt-source-detail code,.vt-search-result code{
   display:block;
@@ -999,7 +1007,11 @@
   .vt-directory-content { margin-inline-start:28px; }
 }
 .vt-group-toggle>span { width:14px; color:var(--vt-muted); }
-.vt-group-toggle h3 { display:flex; align-items:center; gap:9px; margin:0; font:inherit; font-size:var(--vtsuite-font-ui,14px); font-weight:600; }
+.vt-group-toggle h3 { display:flex; align-items:center; gap:9px; margin:0; font:inherit; font-size:15px; font-weight:650; }
+.vt-resource-group h3>span { font-size:12px; }
+.vt-directory-toggle strong { font-size:14px; font-weight:600; }
+.vt-registered-child .vt-source-detail strong { font-size:13px; font-weight:600; }
+.vt-registered-child .vt-source-detail small { font-size:11.5px; }
 .vt-firmware-status,.vt-git-state { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; border-top:1px solid var(--vt-border); padding:10px 14px; color:var(--vt-muted); font-size:var(--vtsuite-font-detail,13px); }
 .vt-firmware-status small { overflow-wrap:anywhere; }
 .vt-git-state { margin:18px 0; border:1px solid var(--vt-border); border-radius:7px; background:var(--vt-layer); }

@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { unzipSync } from 'fflate';
+import ExcelJS from 'exceljs';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { test } from 'node:test';
+import { buildHistoryReport, exportHistory, type HistoryExportPage } from '../packages/vtsuite-history/src/history-export.js';
+import { HistoryPlot } from '../packages/vtsuite-history/src/history-plot.js';
+
+const columns = [{ id: 'U64', name: '精确整数', unit: 'count' }, { id: 'A', name: '姿态,轴 A' }];
+const firstPage: HistoryExportPage = {
+  columns,
+  rows: [{
+    timeNs: '1700000000123456789',
+    source: '归档, A',
+    channel: '星上',
+    session: 'session-1',
+    sequence: '18446744073709551614',
+    frame: 7,
+    values: {
+      U64: { raw: '18446744073709551614', engineering: '18446744073709551614.0', quality: 'VALID' },
+      A: { raw: '0A,FF', engineering: '12.5', quality: 'STALE' },
+    },
+  }],
+};
+const secondPage: HistoryExportPage = {
+  columns,
+  rows: [{
+    timeNs: '1700000001123456789', source: '归档, A', channel: '星上',
+    session: 'session-1', sequence: '2', frame: 8,
+    values: { U64: { raw: '9', engineering: '9', quality: 'VALID' }, A: { raw: '01', engineering: '1', quality: 'VALID' } },
+  }],
+};
+async function* twoPages() {
+  yield firstPage;
+  yield secondPage;
+}
+
+test('CSV export streams every page and preserves exact telemetry strings and sample identity', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'vtsuite-history-export-'));
+  const destination = path.join(root, 'history.csv');
+  try {
+    const progress: number[] = [];
+    const result = await exportHistory({
+      format: 'csv', mode: 'both', columns, pages: twoPages(), destination,
+      onProgress: update => progress.push(update.rows),
+    });
+    const contents = await readFile(destination, 'utf8');
+    assert.equal(result.rows, 2);
+    assert.ok(progress.includes(1) && progress.includes(2));
+    assert.match(contents, /18446744073709551614/);
+    assert.match(contents, /1700000000123456789/);
+    assert.match(contents, /"归档, A"/);
+    assert.match(contents, /精确整数 · U64 · count · 源码/);
+    assert.match(contents, /18446744073709551614.0/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('XLSX export stores timestamps and 64-bit values as text without precision loss', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'vtsuite-history-xlsx-'));
+  const destination = path.join(root, 'history.xlsx');
+  try {
+    const result = await exportHistory({ format: 'xlsx', mode: 'raw', columns, pages: twoPages(), destination });
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.readFile(destination);
+    const sheet = workbook.getWorksheet('历史数据')!;
+    assert.equal(result.rows, 2);
+    assert.equal(sheet.getCell('A2').value, '1700000000123456789');
+    assert.equal(sheet.getCell('E2').value, '18446744073709551614');
+    assert.equal(sheet.getCell('G2').value, '18446744073709551614');
+    assert.equal(sheet.getCell('H2').value, 'VALID');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('DOCX report includes the frozen query summary, sample preview and captured chart image', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'vtsuite-history-report-'));
+  const destination = path.join(root, 'report.docx');
+  const chart = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+  try {
+    const result = await buildHistoryReport({
+      destination, title: '姿态历史查询', sourceLabel: 'VTM 共享录制 · session-1',
+      queryId: 'query-1', fromNs: '1700000000000000000', toNs: '1700000002000000000',
+      displayFrom: '2023-11-14 22:13:20', displayTo: '2023-11-14 22:13:22',
+      columns, pages: twoPages(), valueMode: 'both', plotPng: chart,
+    });
+    assert.equal(result.rows, 2);
+    assert.ok((await stat(destination)).size > 500);
+    const archive = unzipSync(await readFile(destination));
+    const document = new TextDecoder().decode(archive['word/document.xml']);
+    assert.match(document, /姿态历史查询/);
+    assert.match(document, /VTM 共享录制/);
+    assert.match(document, /1700000000123456789/);
+    assert.deepEqual([...archive['word/media/history.png']!], [...chart]);
+    assert.match(new TextDecoder().decode(archive['word/_rels/document.xml.rels']), /history\.png/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('cancelled export removes its incomplete output file', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'vtsuite-history-cancel-'));
+  const destination = path.join(root, 'cancelled.csv');
+  const controller = new AbortController();
+  async function* pages() {
+    yield firstPage;
+    controller.abort(new Error('cancelled by test'));
+    yield secondPage;
+  }
+  try {
+    await assert.rejects(exportHistory({
+      format: 'csv', mode: 'raw', columns, pages: pages(), destination, signal: controller.signal,
+    }));
+    await assert.rejects(stat(destination), { code: 'ENOENT' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('existing export targets require explicit replacement and remain intact on failure', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'vtsuite-history-overwrite-'));
+  const destination = path.join(root, 'existing.csv');
+  try {
+    await writeFile(destination, 'prior report');
+    await assert.rejects(exportHistory({ format: 'csv', mode: 'raw', columns, pages: twoPages(), destination }),
+      /目标文件已存在/);
+    assert.equal(await readFile(destination, 'utf8'), 'prior report');
+    const result = await exportHistory({
+      format: 'csv', mode: 'raw', columns, pages: twoPages(), destination, replaceExisting: true,
+    });
+    assert.equal(result.rows, 2);
+    assert.notEqual(await readFile(destination, 'utf8'), 'prior report');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('historical time, step and XY plots preserve invalid gaps and sample pairing', () => {
+  const points = [
+    { receiveNs: '1700000000000000000', source: 'source-a', channel: 'main', session: 'one', sequence: '1', frame: 0, raw: '10', engineering: '1', quality: 'VALID' },
+    { receiveNs: '1700000001000000000', source: 'source-a', channel: 'main', session: 'one', sequence: '2', frame: 0, raw: '', engineering: '', quality: 'INVALID' },
+    { receiveNs: '1700000002000000000', source: 'source-a', channel: 'main', session: 'one', sequence: '3', frame: 0, raw: '30', engineering: '3', quality: 'VALID' },
+  ];
+  const time = renderToStaticMarkup(createElement(HistoryPlot, {
+    data: { series: [{ variableId: 'A', name: '姿态 A', unit: 'deg', points }], generation: 1 },
+    mode: 'time',
+  }));
+  const timePath = time.match(/<path[^>]*d="([^"]*)"/g)?.at(-1) ?? '';
+  assert.equal((timePath.match(/M/g) ?? []).length, 2, 'invalid values split the time curve');
+  const step = renderToStaticMarkup(createElement(HistoryPlot, {
+    data: { series: [{ variableId: 'A', name: '姿态 A', points: points.map((point, index) =>
+      index === 1 ? { ...point, raw: '20', engineering: '2', quality: 'VALID' } : point) }] }, mode: 'step',
+  }));
+  assert.match(step, /H[\d.]+V[\d.]+/, 'step plots use horizontal hold then transition');
+  const paired = points.filter(point => point.quality === 'VALID');
+  const xy = renderToStaticMarkup(createElement(HistoryPlot, {
+    data: { series: [
+      { variableId: 'X', name: '横轴', points: paired.map(point => ({ ...point, raw: String(Number(point.raw) * 2) })) },
+      { variableId: 'Y', name: '纵轴', points: paired.map(point => ({ ...point, raw: String(Number(point.raw) + 1) })) },
+    ] }, mode: 'xy', valueMode: 'raw',
+  }));
+  assert.match(xy, /横轴/);
+  assert.match(xy, /纵轴/);
+  assert.match(xy, /XY X 轴变量/);
+  assert.match(xy, /接收时间|工程值|源码值/);
+  const nativeShape = renderToStaticMarkup(createElement(HistoryPlot, {
+    data: { series: [
+      { variableId: 'X', name: '横轴', points: [
+        { receive_ns: '1700000000000000000', source: 'source-a', channel: 'main', session: 'one', sequence: '1',
+          logical_frame: 0, raw_value: '2', engineering_value: '2.5', quality: 1, is_valid: true },
+      ] },
+      { variableId: 'Y', name: '纵轴', points: [
+        { receive_ns: '1700000000000000000', source: 'source-a', channel: 'main', session: 'one', sequence: '1',
+          logical_frame: 0, raw_value: '3', engineering_value: '3.5', quality: 1, is_valid: true },
+      ] },
+    ] }, mode: 'xy', valueMode: 'engineering', showControls: false,
+  }));
+  assert.match(nativeShape, /M[\d.]+,[\d.]+/, 'raw Native query.plot rows are normalized and rendered');
+});

@@ -49,8 +49,10 @@ target_include_directories(vtsuite_tm_core PUBLIC tm tm/core tm/protocol tm/form
 target_link_libraries(vtsuite_tm_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
 target_compile_definitions(vtsuite_tm_core PRIVATE VTSUITE_RUNTIME_VERSION="${PROJECT_VERSION}")
 add_library(vtsuite_runtime_core STATIC
-  src/MonitoringService.cpp src/TmService.cpp src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp)
-target_include_directories(vtsuite_runtime_core PUBLIC src)
+  src/MonitoringService.cpp src/HistoryService.cpp src/TmService.cpp src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp
+  history/oracle/OracleConnection.cpp history/oracle/OracleHistory.cpp history/oracle/TdmHistory.cpp
+  history/oracle/OracleValueCodec.cpp history/oracle/HistoryResultSample.cpp)
+target_include_directories(vtsuite_runtime_core PUBLIC src . tm tm/core tm/protocol tm/formula)
 target_link_libraries(vtsuite_runtime_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql vtsuite_tc_core vtsuite_tm_core)
 target_compile_definitions(vtsuite_runtime_core PUBLIC VTSUITE_RUNTIME_VERSION="${PROJECT_VERSION}")
 add_executable(vtsuite-runtime src/main.cpp)
@@ -148,3 +150,7 @@ endif()
 add_executable(test_tm_float32_padding tests/test_tm_float32_padding.cpp)
 target_link_libraries(test_tm_float32_padding PRIVATE vtsuite_runtime_core Qt6::Test)
 add_test(NAME tm_float32_padding COMMAND test_tm_float32_padding)
+
+add_executable(test_history_service tests/test_history_service.cpp)
+target_link_libraries(test_history_service PRIVATE vtsuite_runtime_core Qt6::Test)
+add_test(NAME history_service COMMAND test_history_service)

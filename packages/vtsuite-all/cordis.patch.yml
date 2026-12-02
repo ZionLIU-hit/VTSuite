@@ -31,3 +31,6 @@
     - id: vtsuite-monitoring
       name: '@vtsuite/monitoring'
       config: {}
+    - id: vtsuite-history
+      name: '@vtsuite/history'
+      config: {}

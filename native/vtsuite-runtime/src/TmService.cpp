@@ -19,6 +19,7 @@
 #include "history/HistoryStore.h"
 #include "history/simple/ObservationRecorder.h"
 #include <QDateTime>
+#include <QCryptographicHash>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -348,6 +349,13 @@ QJsonObject documentJson(const Document& d,const QJsonObject& p) {
   QJsonObject result{{"status","OK"},{"resourceId",d.resourceId},{"version",d.version},{"file",fileMetadata(d.path)},
     {"protocol",compactProtocol(d.protocol)},{"metadata",compactMetadata(d.metadata)},
     {"definitions",QJsonArray{}},{"telemetry",QJsonArray{}},{"total",d.definitions.size()},{"offset",offset},{"limit",limit}};
+  if(p.value("includeHistoryFingerprint").toBool()){
+    QJsonArray fields;
+    for(const auto& definition:d.definitions) fields.append(ProtocolJsonCodec::definitionToJsonObject(definition));
+    const QJsonObject configuration{{"definitions",fields},{"metadata",d.metadata},{"datagram_framing_schema",2}};
+    result["historyFingerprint"]=QString::fromLatin1(QCryptographicHash::hash(
+      QJsonDocument(configuration).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex());
+  }
   RpcPageBudget budget(result);
   QJsonArray definitions;
   for(int index=offset;index<d.definitions.size()&&definitions.size()<limit;++index){
@@ -1483,6 +1491,7 @@ TmService::TmService(QString state,std::function<void(QJsonObject)> sink):stateD
 TmService::~TmService(){QMetaObject::invokeMethod(worker_,[this]{delete worker_;worker_=nullptr;},Qt::BlockingQueuedConnection);thread_.quit();thread_.wait();}
 QJsonObject TmService::call(const QString& method,const QJsonObject& parameters){
   QJsonObject result;std::exception_ptr error;const auto cancellation=RequestGuard::cancellation();const auto deadline=RequestGuard::deadline();
+  if(method.startsWith("tm.history."))return history_.call(method,parameters,cancellation);
   auto onModel=[&](auto operation){QMetaObject::invokeMethod(worker_,[&]{try{RequestGuard guard(cancellation,deadline);RequestGuard::checkpoint();operation();RequestGuard::checkpoint();}catch(...){error=std::current_exception();}},Qt::BlockingQueuedConnection);if(error)std::rethrow_exception(error);};
   if(method=="tm.protocol.importValidate"||method=="tm.protocol.importConfirm"){
     RequestGuard guard(cancellation,deadline);RequestGuard::checkpoint();auto p=importArguments(parameters);ImportSnapshot snapshot;onModel([&]{snapshot=worker_->importSnapshot(p);});auto prepared=prepareImportReview(snapshot,p);RequestGuard::checkpoint();onModel([&]{result=worker_->acceptImportReview(snapshot,prepared,p,method=="tm.protocol.importConfirm");});return result;

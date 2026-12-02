@@ -3,8 +3,13 @@ import type { EventPanelProps } from '../../vtsuite-events/src/client.js';
 import type { LibraryController } from './client.js';
 export interface VTSuiteWorkbench {
   monitoring?: { add(definitions: Record<string, any>[]): void };
+  history?: {
+    append(references: { telemetryId: string; sourceId: string; packetId: string; name?: string; variableName?: string; unit?: string }[]): void;
+    fromEvent(event: Record<string, unknown>): void;
+  };
   telemetrySelection?: {
     definitions(): Record<string, any>[];
+    historyContext?(): Promise<{ protocolHash: string; variables: Record<string, unknown>[] }>;
     browse(request: { max: number; ids: string[]; completed(definitions: Record<string, any>[]): void; cancelled(): void }): void;
   };
   library: LibraryController;

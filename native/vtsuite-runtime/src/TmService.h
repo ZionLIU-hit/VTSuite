@@ -1,4 +1,5 @@
 #pragma once
+#include "HistoryService.h"
 #include <QJsonObject>
 #include <QThread>
 #include <memory>
@@ -14,6 +15,7 @@ public:
   QJsonObject call(const QString& method, const QJsonObject& parameters);
 private:
   QString stateDirectory_;
+  HistoryService history_;
   QThread thread_;
   TmWorker* worker_;
 };

@@ -16,5 +16,7 @@
   disabled: true
 - id: vtsuite-monitoring
   disabled: true
+- id: vtsuite-history
+  disabled: true
 - id: ui-sidebar
   disabled: false

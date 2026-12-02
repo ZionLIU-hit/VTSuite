@@ -422,7 +422,7 @@ function mountUi(root: Context) {
         void controller.perform('source_open', { sourceId: source.id }, '系统已接收打开请求。');
       }
     };
-    const renderSource = (source: UiSource, nested = false): React.ReactNode => {
+    const renderSource = (source: UiSource, nested = false, striped = false): React.ReactNode => {
       const catalogKindLabel = RESOURCE_KIND_LABELS[source.resourceKind ?? 'unspecified'];
       const kindLabel = source.telemetryKind === 'set' ? '遥测协议集' : source.telemetryKind === 'invalid' ? '遥测格式错误' : catalogKindLabel;
       const tags = source.tags.filter(tag => tag !== catalogKindLabel && tag !== kindLabel);
@@ -432,7 +432,7 @@ function mountUi(root: Context) {
       const expanded = expandable && expandedDirectories.has(source.id);
       const label = source.displayName || source.absolutePath.split(/[\\/]/).at(-1) || source.absolutePath;
       const canImport = source.resourceKind === 'tc_protocol' && (directory || /\.(json|xml)$/i.test(source.absolutePath));
-      return <article className={nested ? 'vt-source vt-registered-child' : 'vt-source'} key={source.id} onContextMenu={event => openResourceMenu(event, source)}>
+      return <article className={'vt-source' + (nested ? ' vt-registered-child' : '') + (striped ? ' vt-source-striped' : '')} key={source.id} onContextMenu={event => openResourceMenu(event, source)}>
         {!expandable && <span className="vt-source-icon"><Glyph kind={source.type}/></span>}
         <div className="vt-source-detail">
           <div>{expandable
@@ -463,7 +463,7 @@ function mountUi(root: Context) {
           <button className="vt-danger" aria-label={'取消登记 ' + label} onClick={() => controller.patch({ dialog: { kind: 'remove-source', source } })}>取消登记</button>
         </div>
         {expanded && <DirectoryPreview key={`${source.modelId}:${source.id}`} source={source} controller={controller}
-          registered={state.sources} renderRegistered={file => renderSource(file, true)}
+          registered={state.sources} renderRegistered={(file, index) => renderSource(file, true, index % 2 === 1)}
           openResource={ctx.vtsuiteWorkbench.telemetryResource}/>}
       </article>;
     };
@@ -475,9 +475,9 @@ function mountUi(root: Context) {
       const children = childrenByCategory.get(category) ?? [];
       if (!model) return null; return <section className="vt-resource-group" key={category}><header onContextMenu={event=>{if(primary){openResourceMenu(event,primary);return;}event.preventDefault();setCategoryMenu({category,x:Math.min(event.clientX,window.innerWidth-190),y:Math.min(event.clientY,window.innerHeight-180)});}}><button className="vt-group-toggle" aria-expanded={!collapsed} onClick={() => toggleGroup(category)}><span aria-hidden="true">{collapsed ? '▸' : '▾'}</span><h3 title={primary?.absolutePath ?? category}>{category.split('/').at(-1)}<span>{roots.reduce((count, source) => count + 1 + (resourceTree.children.get(source.id)?.length ?? 0), 0)}</span></h3></button><div className="vt-resource-group-actions">{category === COMMAND_CATEGORY && model.rootPath && <button className="vt-group-folder-action" onClick={() => void controller.perform('model_commands_open', { modelId: model.id }, '')}><Glyph kind="directory"/>打开指令文件夹</button>}<button aria-label={`添加${category}`} onClick={() => add('file', category)}>＋ 添加</button></div></header>{!collapsed && <>
         {primary?.exists && <DirectoryPreview key={primary.id} source={primary} controller={controller} registered={state.sources}
-          renderRegistered={file => renderSource(file, true)} openResource={ctx.vtsuiteWorkbench.telemetryResource}/>}
+          renderRegistered={(file, index) => renderSource(file, true, index % 2 === 1)} openResource={ctx.vtsuiteWorkbench.telemetryResource}/>}
         {primary && !primary.exists && <p className="vt-group-empty">默认目录不可访问。</p>}
-        {entries.length ? entries.map(source => renderSource(source)) : !primary && !children.length && <p className="vt-group-empty">尚未登记{category}，可添加文件或目录。</p>}
+        {entries.length ? entries.map((source, index) => renderSource(source, false, index % 2 === 1)) : !primary && !children.length && <p className="vt-group-empty">尚未登记{category}，可添加文件或目录。</p>}
         {!!children.length && <div className="vt-resource-children">{children.map(renderResourceGroup)}</div>}
       </>}</section>;
     };
@@ -637,7 +637,7 @@ function DirectoryPreview({ source, controller, registered, renderRegistered, op
   source: UiSource;
   controller: LibraryController;
   registered: UiSource[];
-  renderRegistered(source: UiSource): React.ReactNode;
+  renderRegistered(source: UiSource, index: number): React.ReactNode;
   openResource?: (action: 'load' | 'edit' | 'import' | 'sources' | 'export' | 'add-source', resourceId: string, name?: string) => void;
 }) {
   return <div className="vt-directory-preview">
@@ -655,7 +655,7 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
   expanded?: boolean;
   registered: UiSource[];
   controller: LibraryController;
-  renderRegistered(source: UiSource): React.ReactNode;
+  renderRegistered(source: UiSource, index: number): React.ReactNode;
   openResource?: (action: 'load' | 'edit' | 'import' | 'sources' | 'export' | 'add-source', resourceId: string, name?: string) => void;
 }) {
   const revision = useSyncExternalStore(controller.subscribe, () => controller.getSnapshot().directoryRevision);
@@ -820,15 +820,16 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
     }
   };
 
-  const rows = page.children.map(child => {
+  const rows = page.children.map((child, index) => {
+    const striped = index % 2 === 1;
     const registeredSource = matchingRegistered(child);
     if (registeredSource) return resourceCategory(registeredSource) === resourceCategory(rootSource)
-      ? <React.Fragment key={child.browseId}>{renderRegistered(registeredSource)}</React.Fragment>
+      ? <React.Fragment key={child.browseId}>{renderRegistered(registeredSource, index)}</React.Fragment>
       : null;
     if (child.directory) {
       const childExpanded = expandedPaths.has(child.relativePath);
       return <div className="vt-browse-directory" key={child.browseId}>
-      <div className="vt-browse-directory-row" style={{ paddingInlineStart: Math.min(depth * 16, 320) }} onContextMenu={event => void showFileMenu(event, child)}>
+      <div className={'vt-browse-directory-row' + (striped ? ' vt-resource-striped' : '')} style={{ paddingInlineStart: Math.min(depth * 16, 320) }} onContextMenu={event => void showFileMenu(event, child)}>
         <button type="button" className="vt-directory-toggle" title={`${fullPath}/${child.name}`} aria-expanded={childExpanded}
           onClick={() => setExpandedPaths(previous => {
             const next = new Set(previous);
@@ -847,7 +848,7 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
       </div>
     </div>;
     }
-    return <div className="vt-browse-file" key={child.browseId} style={{ paddingInlineStart: Math.min(depth * 16, 320) }} onContextMenu={event => void showFileMenu(event, child)}>
+    return <div className={'vt-browse-file' + (striped ? ' vt-resource-striped' : '')} key={child.browseId} style={{ paddingInlineStart: Math.min(depth * 16, 320) }} onContextMenu={event => void showFileMenu(event, child)}>
       <Glyph kind="file"/>
       <span title={`${fullPath}/${child.name}`}>{child.name}</span>
       {child.resourceId && <>

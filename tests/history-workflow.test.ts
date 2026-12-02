@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { HistoryController, localInputToNs, type HistoryVariable } from '../packages/vtsuite-history/src/controller.js';
+import type { HistoryCall, HistoryResult } from '../packages/vtsuite-history/src/remote.js';
+
+test('an ending second uses an exclusive boundary one second past its start', () => {
+  const value = '2026-12-03T11:22:33';
+  assert.equal(BigInt(localInputToNs(value, true)) - BigInt(localInputToNs(value)), 1_000_000_000n);
+});
+
+test('a slow recording directory response cannot overwrite the newly selected TDM source', async () => {
+  let resolvePrevious: (result: HistoryResult) => void = () => {};
+  const call: HistoryCall = async (operation, args) => {
+    if (operation !== 'sources.list') return { status: 'OK', variables: [] };
+    if (args.sourceType === 'native') return new Promise(resolve => { resolvePrevious = resolve; });
+    return { status: 'OK', sources: [{ id: 'tdm:new', name: '当前试验' }] };
+  };
+  const controller = new HistoryController(call);
+  try {
+    const previous = controller.loadSources('native');
+    await controller.loadSources('tdm');
+    resolvePrevious({ status: 'OK', sources: [{ id: 'older', name: '旧录制' }] });
+    await previous;
+    assert.equal(controller.getSnapshot().sourceType, 'tdm');
+    assert.deepEqual(controller.getSnapshot().sources.map(item => item.id), ['tdm:new']);
+  } finally { controller.dispose(); }
+});
+
+test('two frozen results keep their own identity, input range and continuation cursor', async () => {
+  const requests: { operation: string; args: Record<string, unknown> }[] = [];
+  let sequence = 0;
+  const call: HistoryCall = async (operation, args) => {
+    requests.push({ operation, args });
+    if (operation === 'query.open') return {
+      status: 'OK', queryId: 'query-' + ++sequence, fromNs: args.fromNs, toNs: args.toNs,
+      sourceIds: args.sourceIds, columns: args.columns, rows: [], nextCursor: String(sequence), hasMore: true,
+    };
+    return { status: 'OK', rows: [], hasMore: false };
+  };
+  const first: HistoryVariable = { id: 'record1-A', name: '温度', telemetryId: 'A', sourceId: 'record1', sourceType: 'native' };
+  const second: HistoryVariable = { ...first, id: 'record2-A', sourceId: 'record2' };
+  const controller = new HistoryController(call, 'unit-model');
+  try {
+    controller.patch({ selectedSourceIds: ['record1'], selectedVariables: [first],
+      queryFrom: '2026-12-03T10:09:00', queryTo: '2026-12-03T10:09:01' });
+    await controller.openQuery();
+    controller.patch({ selectedSourceIds: ['record2'], selectedVariables: [second],
+      queryFrom: '2026-12-03T10:09:10', queryTo: '2026-12-03T10:09:11' });
+    await controller.openQuery();
+    assert.equal(controller.getSnapshot().activeTabId, 'query-2');
+    controller.activateTab('query-1');
+    await controller.loadMore('query-1');
+    assert.equal(requests.at(-1)?.args.queryId, 'query-1');
+    assert.equal(requests.at(-1)?.args.afterCursor, '1');
+    const [older, newer] = controller.getSnapshot().tabs;
+    assert.deepEqual(older?.sourceIds, ['record1']);
+    assert.deepEqual(newer?.sourceIds, ['record2']);
+    assert.notEqual(older?.fromNs, newer?.fromNs);
+  } finally { controller.dispose(); }
+});
