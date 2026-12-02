@@ -51,8 +51,18 @@ export function LivePlot(props:LivePlotProps) {
   const [selectedPanelId,setSelectedPanelId]=useState(()=>savedPanels?.[0]?.id??'panel-1');
   const [settingsRequest,setSettingsRequest]=useState(0);
   const [fileError,setFileError]=useState('');
+  const [compactToolbar, setCompactToolbar] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const workspace = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const element = workspace.current;
+    if (!element) return;
+    const measure = () => setCompactToolbar(element.clientWidth < 650);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [page?.id]);
   useEffect(() => {
     const closeMenus = (event: PointerEvent | KeyboardEvent) => {
       if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
@@ -188,15 +198,7 @@ export function LivePlot(props:LivePlotProps) {
     try{const file=exportVtmPlotTemplate(page.name,panels,layout),blob=new Blob([JSON.stringify(file,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),anchor=document.createElement('a');anchor.href=url;anchor.download=`${page.name.replace(/[<>:"/\\|?*]/g,'_')}.vtplot`;anchor.click();URL.revokeObjectURL(url);setFileError('');}
     catch(error){setFileError(error instanceof Error?error.message:'无法导出 .vtplot 模板。');}
   };
-  return <section className="vtm-plot-workspace vt-message-anchor" aria-label={page.name} ref={workspace}>
-    <div className="vtm-toolbar vtm-plot-layout-toolbar" role="toolbar" aria-label="绘图页面工具">
-      <button aria-pressed={!!page.layout?.paused}
-        onClick={() => void withSavedSettings(savedPage => controller.setPlotPaused(savedPage, !savedPage.layout?.paused))}>
-        {page.layout?.paused ? '恢复本图' : '暂停本图'}
-      </button>
-      <button onClick={() => controller.clearPlotPage(page.id)}>清空</button>
-      <button onClick={fitAll}>适应全图</button>
-      <span className="vtm-plot-toolbar-divider" aria-hidden="true"/>
+  const plotSelectors = <>
       <label className="vtm-plot-toolbar-select">子图
         <select aria-label="当前子图" value={activePanel?.id??''} onChange={event=>setSelectedPanelId(event.target.value)}>
           {panels.slice(0,layout.rows*layout.columns).map((panel,index)=><option key={panel.id} value={panel.id}>子图 {index+1}</option>)}
@@ -207,10 +209,8 @@ export function LivePlot(props:LivePlotProps) {
         <option value="xy" disabled={(activePanel?.settings.references.length??0)<2}>XY</option>
         <option value="xyz" disabled={(activePanel?.settings.references.length??0)!==3}>XYZ</option>
       </select>
-      <button disabled={!activePanel} onClick={()=>setSettingsRequest(value=>value+1)}>曲线设置</button>
-      <details className="vtm-plot-menu" onToggle={positionToolbarMenu}>
-        <summary>布局</summary>
-        <div className="vtm-dropdown" aria-label="子图布局">
+  </>;
+  const layoutOptions = <>
           <button onClick={event => { resize(1, 1); event.currentTarget.closest('details')?.removeAttribute('open'); }}>单图</button>
           {[[2, 1], [2, 2], [3, 2]].map(([rows, columns]) =>
             <button key={`${rows}-${columns}`} aria-pressed={layout.rows === rows && layout.columns === columns}
@@ -226,19 +226,45 @@ export function LivePlot(props:LivePlotProps) {
               {[1, 2, 3].map(value => <option key={value} value={value}>{value}</option>)}
             </select></label>
           </div>
-        </div>
-      </details>
-      <details className="vtm-plot-menu" onToggle={positionToolbarMenu}>
-        <summary>模板</summary>
-        <div className="vtm-dropdown" aria-label="当前型号绘图模板" onClick={event=>{if((event.target as Element).closest('button'))event.currentTarget.closest('details')?.removeAttribute('open');}}>
-          {(props.templates??[]).length?props.templates!.map(template=><button key={template.id} onClick={()=>applyTemplate(template.id)}>{template.name}</button>):<span className="vtm-plot-menu-empty">暂无模板</span>}
-        </div>
-      </details>
+  </>;
+  const templateOptions = props.templates?.length
+    ? props.templates.map(template => <button key={template.id} onClick={() => applyTemplate(template.id)}>{template.name}</button>)
+    : <span className="vtm-plot-menu-empty">暂无模板</span>;
+  return <section className="vtm-plot-workspace vt-message-anchor" aria-label={page.name} ref={workspace}>
+    <div className="vtm-toolbar vtm-plot-layout-toolbar" role="toolbar" aria-label="绘图页面工具">
+      <button aria-pressed={!!page.layout?.paused}
+        onClick={() => void withSavedSettings(savedPage => controller.setPlotPaused(savedPage, !savedPage.layout?.paused))}>
+        {page.layout?.paused ? '恢复本图' : '暂停本图'}
+      </button>
+      <button onClick={() => controller.clearPlotPage(page.id)}>清空</button>
+      <button onClick={fitAll}>适应全图</button>
+      {!compactToolbar && <><span className="vtm-plot-toolbar-divider" aria-hidden="true"/>{plotSelectors}</>}
+      <button disabled={!activePanel} onClick={() => setSettingsRequest(value => value + 1)}>曲线设置</button>
+      {!compactToolbar && <>
+        <details className="vtm-plot-menu" onToggle={positionToolbarMenu}>
+          <summary>布局</summary>
+          <div className="vtm-dropdown" aria-label="子图布局">{layoutOptions}</div>
+        </details>
+        <details className="vtm-plot-menu" onToggle={positionToolbarMenu}>
+          <summary>模板</summary>
+          <div className="vtm-dropdown" aria-label="当前型号绘图模板" onClick={event => {
+            if ((event.target as Element).closest('button')) event.currentTarget.closest('details')?.removeAttribute('open');
+          }}>{templateOptions}</div>
+        </details>
+      </>}
       <details className="vtm-plot-menu" onToggle={positionToolbarMenu}>
         <summary>更多</summary>
         <div className="vtm-dropdown" aria-label="绘图页面操作" onClick={event => {
           if ((event.target as Element).closest('button')) event.currentTarget.closest('details')?.removeAttribute('open');
         }}>
+          {compactToolbar && <>
+            {plotSelectors}
+            <span className="vtm-plot-menu-empty">布局</span>
+            {layoutOptions}
+            <span className="vtm-plot-menu-empty">模板</span>
+            {templateOptions}
+            <hr/>
+          </>}
           <button onClick={() => fileInput.current?.click()}>导入绘图模板…</button>
           <button onClick={exportWorkspace}>导出绘图模板…</button>
         </div>

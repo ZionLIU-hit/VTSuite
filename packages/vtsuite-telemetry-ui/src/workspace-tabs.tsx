@@ -36,7 +36,7 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
     redraw(n => n + 1);
     if (persist) controller.saveWorkspaceDock(serializedDock(dock));
   };
-  const title = (id: string) => id === 'live' ? '遥测显示' : id === 'editor' ? '协议编辑' : id === 'plot' ? '实时临时图' : state.pages.find(p => p.id === id)?.name ?? id;
+  const title = (id: string) => id === 'live' ? '遥测显示' : id === 'source' ? '接收与记录' : id === 'editor' ? '协议编辑' : id === 'plot' ? '实时临时图' : state.pages.find(p => p.id === id)?.name ?? id;
   const available = ['live','source','editor', ...(state.plotReferences.length ? ['plot'] : []), ...[...state.pages].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map(p => p.id)];
   const rightPages = [...new Set(dock.rightPages)].filter(id => available.includes(id) && id !== dock.primary && !dock.detached.includes(id));
   const activeRight = rightPages.includes(dock.activeRight ?? '') ? dock.activeRight : rightPages.at(-1);
