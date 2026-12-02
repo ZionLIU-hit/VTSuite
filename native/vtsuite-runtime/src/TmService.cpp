@@ -27,6 +27,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QNetworkInterface>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QSqlDatabase>
@@ -1232,25 +1233,41 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     require(isActiveDocument(m,scope,p.value("resourceId").toString()),"PROTOCOL_NOT_ACTIVE","请求的协议不是当前生效协议。");
     const auto refs=p.value("references").toArray();
     require(refs.size()<=PageLimit,"PAGE_LIMIT","一次最多读取 1000 个遥测。");
+    const auto knownValues=p.value("knownValues").toArray();
     const auto version=m.documents.at(m.active).version;
     const int total=refs.isEmpty()?m.store.size():refs.size();
     const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(refs.isEmpty()?200:PageLimit),PageLimit);
     QJsonObject result{{"status","OK"},{"items",QJsonArray{}},{"total",m.store.size()},{"protocolVersion",version},{"offset",offset},{"limit",limit}};
     RpcPageBudget budget(result);
     QJsonArray items;
-    for(int index=offset;index<total&&items.size()<limit;++index){
+    int nextIndex=offset;
+    for(;nextIndex<total&&items.size()<limit;++nextIndex){
       QJsonObject item;
       const auto& activeDocument=m.documents.at(m.active);
-      if(refs.isEmpty())item=valueJson(m.store,index,version,{},activeDocument.metadata);
+      if(refs.isEmpty())item=valueJson(m.store,nextIndex,version,{},activeDocument.metadata);
       else {
-        const auto ref=refs[index].toObject();
-        for(int i=0;i<m.store.size();++i)if(matches(m.store.definition(i),ref,activeDocument.metadata)){item=valueJson(m.store,i,version,ref,activeDocument.metadata);break;}
+        const auto ref=refs[nextIndex].toObject();
+        const QString sourceId=ref.value("sourceId").toString();
+        const QString telemetryId=runtimeProtocolId(activeDocument.metadata,sourceId,ref.value("telemetryId").toString(),"telemetryIds");
+        int definitionIndex=m.store.indexForId(telemetryId);
+        if(definitionIndex<0&&telemetryId!=ref.value("telemetryId").toString())definitionIndex=m.store.indexForId(ref.value("telemetryId").toString());
+        if(definitionIndex>=0&&matches(m.store.definition(definitionIndex),ref,activeDocument.metadata))item=valueJson(m.store,definitionIndex,version,ref,activeDocument.metadata);
         if(item.isEmpty())item={{"identity",ref},{"hasData",false},{"quality","REFERENCE_INVALID"},{"rawValue",QJsonValue(QJsonValue::Null)},{"engineeringValue",QJsonValue(QJsonValue::Null)}};
+      }
+      if(nextIndex<knownValues.size()){
+        const auto known=knownValues[nextIndex].toObject();
+        const bool unchanged=known.value("identity")==item.value("identity")
+          &&known.value("updateSequence")==item.value("updateSequence")
+          &&known.value("quality")==item.value("quality")
+          &&known.value("hasData")==item.value("hasData")
+          &&known.value("streamEpoch")==item.value("streamEpoch");
+        if(unchanged)continue;
       }
       if(!budget.append(items,item))break;
     }
     result["items"]=items;
-    result["nextOffset"]=offset<total-items.size()?QJsonValue(offset+items.size()):QJsonValue(QJsonValue::Null);
+    result["total"]=refs.isEmpty()?m.store.size():refs.size();
+    result["nextOffset"]=nextIndex<total?QJsonValue(nextIndex):QJsonValue(QJsonValue::Null);
     return result;
   }
   if(method=="tm.samples.read"){
@@ -1324,17 +1341,74 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     return result;
   }
   if(method=="tm.source.list")return {{"status","OK"},{"items",p.value("scope").toObject().value("receiverConfigurations")}};
+  if(method=="tm.source.interfaces") {
+    QJsonArray interfaces;
+    auto entries=QNetworkInterface::allInterfaces();
+    std::sort(entries.begin(),entries.end(),[](const QNetworkInterface& left,const QNetworkInterface& right){
+      const auto leftName=left.humanReadableName().isEmpty()?left.name():left.humanReadableName();
+      const auto rightName=right.humanReadableName().isEmpty()?right.name():right.humanReadableName();
+      const auto compared=QString::localeAwareCompare(leftName,rightName);
+      return compared==0?left.name()<right.name():compared<0;
+    });
+    for(const auto& iface:entries){
+      QJsonArray addresses;
+      for(const auto& entry:iface.addressEntries())
+        if(entry.ip().protocol()==QAbstractSocket::IPv4Protocol)
+          addresses.append(QJsonObject{{"address",entry.ip().toString()},{"prefixLength",entry.prefixLength()}});
+      if(addresses.isEmpty())continue;
+      const auto flags=iface.flags();
+      bool hasUsableIpv4=false;
+      for(const auto& entry:iface.addressEntries())
+        hasUsableIpv4=hasUsableIpv4||entry.ip().protocol()==QAbstractSocket::IPv4Protocol;
+      const auto humanName=iface.humanReadableName().trimmed();
+      interfaces.append(QJsonObject{{"id",iface.name()},{"name",humanName.isEmpty()?iface.name():humanName},
+        {"interfaceName",iface.name()},{"addresses",addresses},{"up",flags.testFlag(QNetworkInterface::IsUp)},
+        {"running",flags.testFlag(QNetworkInterface::IsRunning)},{"available",hasUsableIpv4
+          &&flags.testFlag(QNetworkInterface::IsUp)&&flags.testFlag(QNetworkInterface::IsRunning)},
+        {"loopback",flags.testFlag(QNetworkInterface::IsLoopBack)}});
+    }
+    return {{"status","OK"},{"interfaces",interfaces}};
+  }
   if(method=="tm.source.validate"){
-    const auto configuration=p.value("configuration").toObject();const auto id=p.value("configurationId").toString();require(!id.isEmpty()&&configuration.value("id").toString()==id,"CONFIGURATION_INVALID","接收通道 ID 无效。");
-    const auto resourceId=configuration.value("protocolResourceId").toString();if(resourceId.isEmpty()&&!configuration.contains("legacyChannel"))return {{"status","OK"},{"configurationId",id},{"validated",true}};
+    auto configuration=p.value("configuration").toObject();const auto id=p.value("configurationId").toString();require(!id.isEmpty()&&configuration.value("id").toString()==id,"CONFIGURATION_INVALID","接收通道 ID 无效。");
+    const auto address=QHostAddress(configuration.value("listenAddress").toString(configuration.value("bindAddress").toString("0.0.0.0")));require(!address.isNull(),"CONFIGURATION_INVALID","监听地址无效。");
+    const int port=configuration.value("port").toInt();require(port>=1&&port<=65535,"CONFIGURATION_INVALID","接收端口必须为 1 到 65535。");
+    const QString selectedInterface=configuration.value("interfaceName").toString(configuration.value("interfaceAddress").toString()).trimmed();
+    QString canonicalInterface;
+    if(!selectedInterface.isEmpty()){
+      const QHostAddress legacyAddress(selectedInterface);
+      bool found=false;
+      for(const auto& iface:QNetworkInterface::allInterfaces()){
+        bool hasUsableIpv4=false;
+        for(const auto& entry:iface.addressEntries())hasUsableIpv4=hasUsableIpv4||entry.ip().protocol()==QAbstractSocket::IPv4Protocol;
+        if(iface.name()==selectedInterface){canonicalInterface=iface.name();found=hasUsableIpv4&&iface.flags().testFlag(QNetworkInterface::IsUp)&&iface.flags().testFlag(QNetworkInterface::IsRunning);break;}
+        if(!legacyAddress.isNull())for(const auto& entry:iface.addressEntries())if(entry.ip()==legacyAddress){canonicalInterface=iface.name();found=hasUsableIpv4&&iface.flags().testFlag(QNetworkInterface::IsUp)&&iface.flags().testFlag(QNetworkInterface::IsRunning);break;}
+        if(!canonicalInterface.isEmpty())break;
+      }
+      require(found,"NETWORK_INTERFACE_UNAVAILABLE",QString("网络接口“%1”不存在、未连接或不可用；请选择可用网卡或自动选择。").arg(selectedInterface));
+    }
+    if(!configuration.value("multicastGroup").toString().isEmpty()){const QHostAddress group(configuration.value("multicastGroup").toString());require(!group.isNull()&&group.protocol()==QAbstractSocket::IPv4Protocol&&group.isMulticast(),"CONFIGURATION_INVALID","组播地址必须是 IPv4 组播地址。");}
+    configuration["interfaceName"]=canonicalInterface;
+    const auto resourceId=configuration.value("protocolResourceId").toString();if(resourceId.isEmpty()&&!configuration.contains("legacyChannel"))return {{"status","OK"},{"configurationId",id},{"interfaceName",canonicalInterface},{"validated",true}};
     auto& d=document(m,scope,resourceId);require(d.protocol.value("documentType")=="vtm.protocol-set","PROTOCOL_SET_REQUIRED","接收通道只能绑定正式协议集。");require(!d.definitions.isEmpty(),"PROTOCOL_SET_EMPTY","空协议集可以保存和管理来源，但不能配置接收通道。");
     UdpTelemetrySource::Config candidate;candidate.configurationId=id;UdpTelemetrySource::Channel channel;channel.id=id;channel.name=configuration.value("name").toString(id);channel.legacyChannel=configuration.value("legacyChannel").toString();channel.listenAddress=QHostAddress(configuration.value("listenAddress").toString("0.0.0.0"));channel.port=0;channel.enabled=true;channel.shareAddress=configuration.value("shareAddress").toBool(true);channel.networkInterfaceName=configuration.value("interfaceName").toString();for(const auto& value:configuration.value("protocolSourceIds").toArray())if(value.isString())channel.protocolSourceIds.append(value.toString());const auto group=configuration.value("multicastGroup").toString();if(!group.isEmpty())channel.multicastGroup=QHostAddress(group);candidate.channels.append(channel);candidate.mainEnabled=true;candidate.dynamicsEnabled=false;candidate.port=0;candidate.dynamicsPort=0;
-    UdpTelemetrySource validator;QString error;require(validator.configure(candidate,d.definitions,&error,d.metadata.value("telemetryModel").toObject(),d.metadata),"DECODER_CONFIGURATION_FAILED",error);return {{"status","OK"},{"configurationId",id},{"sourceCount",channel.protocolSourceIds.size()},{"validated",true}};
+    UdpTelemetrySource validator;QString error;require(validator.configure(candidate,d.definitions,&error,d.metadata.value("telemetryModel").toObject(),d.metadata),"DECODER_CONFIGURATION_FAILED",error);return {{"status","OK"},{"configurationId",id},{"interfaceName",canonicalInterface},{"sourceCount",channel.protocolSourceIds.size()},{"validated",true}};
   }
   if(method=="tm.source.start"){
     require(m.active.isEmpty()||!m.documents.at(m.active).definitions.isEmpty(),"PROTOCOL_SET_EMPTY","空协议集不能启动遥测接收。");
     require(m.source&&!m.active.isEmpty(),"PROTOCOL_REQUIRED","请先激活遥测协议。");require(isActiveDocument(m,scope,p.value("resourceId").toString()),"PROTOCOL_NOT_ACTIVE","请求的协议不是当前生效协议。");auto configs=p.value("scope").toObject().value("receiverConfigurations").toObject();const auto id=p.value("configurationId").toString();require(configs.contains(id),"CONFIGURATION_NOT_FOUND","请选择型号中已登记的遥测接收通道。");const auto c=configs.value(id).toObject();require(c.value("enabled").toBool(true),"CONFIGURATION_DISABLED","该遥测接收通道已禁用。");if(!c.value("protocolResourceId").toString().isEmpty())require(isActiveDocument(m,scope,c.value("protocolResourceId").toString()),"PROTOCOL_BINDING_MISMATCH","当前激活的协议集与接收通道绑定不一致。");UdpTelemetrySource::Config config;config.configurationId=id;UdpTelemetrySource::Channel channel;channel.id=id;channel.name=c.value("name").toString(id);channel.legacyChannel=c.value("channel").toString();channel.listenAddress=QHostAddress(c.value("listenAddress").toString(c.value("bindAddress").toString("0.0.0.0")));require(!channel.listenAddress.isNull(),"CONFIGURATION_INVALID","监听地址无效。");const int port=c.value("port").toInt();require(port>=1&&port<=65535,"CONFIGURATION_INVALID","接收端口必须为 1 到 65535。");channel.port=quint16(port);channel.enabled=true;channel.shareAddress=c.value("shareAddress").toBool(true);for(const auto& source:c.value("protocolSourceIds").toArray())if(source.isString())channel.protocolSourceIds.append(source.toString());channel.networkInterfaceName=c.value("interfaceName").toString(c.value("interfaceAddress").toString());config.channels.append(channel);config.mainEnabled=true;config.dynamicsEnabled=false;config.port=channel.port;config.dynamicsPort=0;config.listenAddress=channel.listenAddress;config.shareAddress=channel.shareAddress;config.networkInterfaceName=channel.networkInterfaceName;
-    const QHostAddress interfaceAddress(config.networkInterfaceName);if(!interfaceAddress.isNull()){bool found=false;for(const auto& iface:QNetworkInterface::allInterfaces())for(const auto& entry:iface.addressEntries())if(entry.ip()==interfaceAddress){config.networkInterfaceName=iface.name();channel.networkInterfaceName=iface.name();found=true;break;}require(found,"CONFIGURATION_INVALID","指定的接收网卡地址不属于本机接口。");}
+    if(!config.networkInterfaceName.isEmpty()){
+      const QHostAddress interfaceAddress(config.networkInterfaceName);bool found=false;
+      for(const auto& iface:QNetworkInterface::allInterfaces()){
+        bool hasIpv4=false;for(const auto& entry:iface.addressEntries())hasIpv4=hasIpv4||entry.ip().protocol()==QAbstractSocket::IPv4Protocol;
+        bool addressMatches=iface.name()==config.networkInterfaceName;
+        if(!addressMatches&&!interfaceAddress.isNull())for(const auto& entry:iface.addressEntries())addressMatches=addressMatches||entry.ip()==interfaceAddress;
+        if(!addressMatches)continue;
+        require(hasIpv4&&iface.flags().testFlag(QNetworkInterface::IsUp)&&iface.flags().testFlag(QNetworkInterface::IsRunning),"NETWORK_INTERFACE_UNAVAILABLE",QString("网络接口“%1”不存在、未连接或不可用；请选择可用网卡或自动选择。").arg(config.networkInterfaceName));
+        config.networkInterfaceName=iface.name();channel.networkInterfaceName=iface.name();found=true;break;
+      }
+      require(found,"NETWORK_INTERFACE_UNAVAILABLE",QString("网络接口“%1”不存在于当前设备。").arg(config.networkInterfaceName));
+    }
     if(!c.value("multicastGroup").toString().isEmpty()){channel.multicastGroup=QHostAddress(c.value("multicastGroup").toString());require(channel.multicastGroup.isMulticast(),"CONFIGURATION_INVALID","组播地址无效。");config.multicastGroup=channel.multicastGroup;}config.channels[0]=channel;if(m.receivers.contains(id)&&m.receivers.at(id)->isRunning())return status(m);
     const auto& active=m.documents.at(m.active);
     std::optional<Document> saved;

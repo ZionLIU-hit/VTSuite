@@ -15,17 +15,42 @@ import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { TelemetryMark } from '../../vtsuite-library-ui/src/icons.js';
 import { telemetryRemote, type TmCall } from './remote.js';
 import { TelemetryController, identity, definitionReferences, indexDefinitions, refKey, type TmState, type Definition, type Page } from './controller.js';
-import { definitionClipboard, displayCell, displayColumns, defaultHiddenColumns, fitColumnWidths, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
+import { definitionClipboard, displayCell, displayColumns, defaultHiddenColumns, fitColumnWidths, liveRowStripe, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
 import { nextTelemetryId, renumberTelemetryIds, telemetryInsertionStart, telemetryOccupiedBits } from '../../vtsuite-telemetry/src/editor-operations.js';
 import { initialSaveLocation, saveLocationGroup } from './save-locations.js';
 import { TelemetryDock } from './workspace-tabs.js';
 import { newTelemetryPageActions, telemetryPageActions } from './page-actions.js';
-import { telemetrySearch } from './telemetry-search.js';
+import { createSearchMatcher, telemetrySearch } from './telemetry-search.js';
 import { LivePlot } from './plot.js';
+import { SourcesWorkspace } from './sources-workspace.js';
 import { ProtocolSettings, FieldSettings } from './protocol-settings.js';
 import { IssuePanel, type IssueSeverity, type ProtocolIssue } from './issue-panel.js';
 import { ImportTableMapper } from './import-mapping.js';
 import styles from './styles.css';
+
+interface TelemetryContextAction {
+  label: string;
+  run?: () => void;
+  children?: TelemetryContextAction[];
+  disabled?: boolean;
+  dividerBefore?: boolean;
+}
+
+function TelemetryContextActions({ actions, onChoose, submenuSide = 'right' }: {
+  actions: TelemetryContextAction[];
+  onChoose(action: TelemetryContextAction): void;
+  submenuSide?: 'left' | 'right';
+}) {
+  return <>{actions.map((action, index) => <React.Fragment key={action.label + index}>
+    {action.dividerBefore && <hr/>}
+    {action.children?.length ? <details className={'vtm-context-submenu vtm-submenu-' + submenuSide}>
+      <summary role="menuitem" aria-haspopup="menu">{action.label}<span aria-hidden="true">▸</span></summary>
+      <div className="vtm-dropdown" role="menu" aria-label={action.label} onPointerDown={event => event.stopPropagation()}>
+        <TelemetryContextActions actions={action.children} onChoose={onChoose} submenuSide={submenuSide}/>
+      </div>
+    </details> : <button type="button" role="menuitem" disabled={action.disabled} onClick={() => onChoose(action)}>{action.label}</button>}
+  </React.Fragment>)}</>;
+}
 const PANEL = 'vtsuite-telemetry' as MainPanelId;
 declare module '@deepseek-ai/dsh-client-ui-slots' { interface SlotMap { 'vtsuite.tm-agent': { kind: 'single'; scope: 'session' } } }
 export const inject = ['slots', 'layout', 'remote', 'sessions', 'uiWorkspace', 'vtsuiteWorkbench'];
@@ -36,7 +61,8 @@ function mount(root: Context) {
   const remote = ctx.remote as unknown as { vtsuiteTm: { request(operation: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; value?: any; error?: { message: string } }> } };
   const call: TmCall = async (operation, args, signal) => { const result = await remote.vtsuiteTm.request(operation, args, signal); if (!result.ok) throw new Error(result.error?.message ?? '遥测 Host 连接失败。'); return result.value; };
   const { library, EventLog } = ctx.vtsuiteWorkbench, controller = new TelemetryController(library, call);
-  controller.addToMonitoring = definitions => { if(ctx.vtsuiteWorkbench.monitoring) ctx.vtsuiteWorkbench.monitoring.add(definitions); else controller.patch({error:'请启用状态监视插件。'}); };
+  const monitoring = ctx.vtsuiteWorkbench.monitoring;
+  controller.addToMonitoring = monitoring ? definitions => monitoring.add(definitions) : undefined;
   ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telemetry-ui'; style.textContent = styles; document.head.append(style);
     const timer = setInterval(() => { void controller.poll(); }, 400); void controller.refresh();
     const before = (e: BeforeUnloadEvent) => { if (controller.hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; } };
@@ -218,10 +244,13 @@ function useDismissContext(dismiss: (value: undefined) => void) {
   }, [dismiss]);
 }
 function Explorer({ controller }: { controller: TelemetryController }) {
-  const [context, setContext] = useState<{ x: number; y: number; actions: { label: string; run(): void }[] }>();
+  const [context, setContext] = useState<{ x: number; y: number; actions: TelemetryContextAction[] }>();
+  const [treeQuery, setTreeQuery] = useState('');
+  const [collapsedSources, setCollapsedSources] = useState<Set<string>>(() => new Set());
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
   useDismissContext(setContext);
   const tree = useRef<HTMLDetailsElement>(null);
-  const openContext = (event: React.MouseEvent | React.KeyboardEvent, actions: { label: string; run(): void }[]) => {
+  const openContext = (event: React.MouseEvent | React.KeyboardEvent, actions: TelemetryContextAction[]) => {
     event.preventDefault();
     event.stopPropagation();
     const anchor = event.currentTarget.getBoundingClientRect();
@@ -232,37 +261,77 @@ function Explorer({ controller }: { controller: TelemetryController }) {
   const state = useTm(controller);
   const active = state.protocol?.setMetadata ?? state.protocol?.protocol;
   const packetsBySource = usePacketGroups(state);
-  const groupedPages=(saved:boolean)=>{const groups=new Map<string,Page[]>();for(const page of state.pages.filter(item=>item.saved===saved)){const category=String(page.layout?.category??'').trim()||(saved?'未分类':'临时页面');if(!groups.has(category))groups.set(category,[]);groups.get(category)!.push(page);}return [...groups].sort(([a],[b])=>a.localeCompare(b,'zh-CN'));};
+  const terms = treeQuery.toLocaleLowerCase().trim().split(/\s+/u).filter(Boolean);
+  const matchesValues = useMemo(() => createSearchMatcher(treeQuery), [treeQuery]);
+  const matches = (...values: unknown[]) => matchesValues(values);
+  const pageMatches = (page: Page) => matches(page.name, page.layout?.category, page.id, page.layout?.kind === 'plot' ? '绘图' : '表页');
+  const groupedPages=(saved:boolean)=>{const groups=new Map<string,Page[]>();for(const page of state.pages.filter(item=>item.saved===saved)){const category=String(page.layout?.category??'').trim()||(saved?'未分类':'临时页面');if(!groups.has(category))groups.set(category,[]);groups.get(category)!.push(page);}return [...groups].map(([category,pages])=>[category,terms.length&&matches(category)?pages:pages.filter(page=>pageMatches(page))] as const).filter(([,pages])=>pages.length>0).sort(([a],[b])=>a.localeCompare(b,'zh-CN'));};
   return <div className="vtm-explorer">
+    <label className="vtm-explorer-search-wrap"><span>搜索分包或页面</span><input aria-label="搜索分包或页面" placeholder="名称或 ID" value={treeQuery} onChange={event => setTreeQuery(event.target.value)}/></label>
+    {terms.length > 0 && <p className="vtm-search-scope">显示匹配节点及其上级目录</p>}
     <div className="vtm-explorer-title">
       <strong>{active?.documentType === 'vtm.protocol-set' || !state.protocol ? '已加载协议集' : '已加载协议'}</strong>
     </div>
     {state.protocol ? <details className="vtm-loaded-tree" ref={tree} open><summary onContextMenu={event=>openContext(event,[
       ...(active?.documentType === 'vtm.protocol-set' && state.protocol ? [{label:'添加协议来源…',run:()=>controller.patch({modal:{kind:'add-set-source',resourceId:state.protocol!.resourceId,name:active.protocolSetName}})}] : []),
+      ...(active?.documentType !== 'vtm.protocol-set' ? [{label:'新建分包文件夹…',run:()=>controller.patch({modal:{kind:'packet-organize',action:'create',protocolSourceId:state.protocol?.protocolSourceId??'',folderId:'',parentId:'',name:''}})}] : []),
       {label:'导出完整协议…',run:()=>controller.patch({modal:{kind:'export'}})},
       {label:'展开全部',run:()=>tree.current?.querySelectorAll('details').forEach(node=>node.open=true)},
       {label:'折叠全部',run:()=>tree.current?.querySelectorAll('details').forEach(node=>node.open=false)},
       {label:'取消加载',run:()=>void controller.unloadProtocol()},
     ])}><span className="vtm-loaded-tree-label" title={active?.protocolSetName ?? active?.protocolName ?? state.protocol.file?.name}>{active?.protocolSetName ?? active?.protocolName ?? state.protocol.file?.name ?? '遥测协议'}</span></summary>
-      <button className={!state.packet ? 'active' : ''} onClick={() => controller.patch({ packet: '', comparison: undefined, page: 'live' })}>全部遥测</button>
-      {[...packetsBySource].map(([sourceId, packets]) => {
-        const buttons = [...packets].map(([key, packet]) => <button key={key} className={'vtm-packet-node' + (state.packet === key ? ' active' : '')} onClick={() => controller.patch({ packet: key, comparison: undefined, page: 'live' })} onContextMenu={event=>openContext(event,[
-          {label:'打开分包',run:()=>controller.patch({ packet:key,comparison:undefined,page:'live' })},
-          ...(JSON.parse(key)[1] ? [
-            {label:'导出分包…',run:()=>controller.patch({modal:{kind:'export',protocolSourceId:sourceId,packetId:JSON.parse(key)[1]}})},
-            {label:'移动到同来源的位置…',run:()=>controller.patch({modal:{kind:'move-packet',protocolSourceId:sourceId,packetId:JSON.parse(key)[1]}})},
-            ...(active?.documentType==='vtm.protocol-set'?[{label:'移动到其他来源…',run:()=>controller.patch({modal:{kind:'packet-organize',action:'move',protocolSourceId:sourceId,packetId:JSON.parse(key)[1],packetName:packet.name}})}]:[]),
-            {label:'移入文件夹…',run:()=>controller.patch({modal:{kind:'packet-organize',action:'assign',protocolSourceId:sourceId,packetId:JSON.parse(key)[1]}})},
-          ] : []),
-        ])} title={packet.name}>▤ <span className="vtm-tree-label">{packet.name}</span></button>);
+      {[...packetsBySource].filter(([sourceId,packets])=>{
+        if(!terms.length)return true;
+        const source=active?.sources?.find((entry:Definition)=>entry.sourceId===sourceId);
+        const organization=state.packetOrganizations?.[JSON.stringify([state.protocol?.resourceId,sourceId])]??{folders:[]};
+        return matches(source?.groupName,source?.protocol?.protocolName,source?.originalFilename,sourceId)
+          ||[...packets].some(([key,packet])=>matches(packet.name,String(JSON.parse(key)[1]??'')))
+          ||organization.folders.some((folder:Definition)=>matches(folder.name,folder.id));
+      }).map(([sourceId, packets]) => {
+        const source = active?.sources?.find((entry: Definition) => entry.sourceId === sourceId);
+        const sourceMatches = terms.length === 0 || matches(source?.groupName, source?.protocol?.protocolName, source?.originalFilename, sourceId);
+        const packetId = (key: string) => String(JSON.parse(key)[1] ?? '');
+        const packetMatches = (key: string, packet: Definition) => matches(packet.name, packetId(key), source?.groupName, source?.originalFilename);
+        const buttons = new Map([...packets].map(([key, packet]) => [key, <button key={key}
+          className={'vtm-packet-node' + (state.packet === key ? ' active' : '')}
+          onClick={() => controller.showPacket(key)} onContextMenu={event=>openContext(event,[
+            {label:'打开分包',run:()=>controller.showPacket(key)},
+            {label:'导出分包…',disabled:!packetId(key),run:()=>controller.patch({modal:{kind:'export',protocolSourceId:sourceId,packetId:packetId(key)}})},
+            {label:'移动到同来源的位置…',disabled:!packetId(key),run:()=>controller.patch({modal:{kind:'move-packet',protocolSourceId:sourceId,packetId:packetId(key)}})},
+            ...(active?.documentType==='vtm.protocol-set'?[{label:'移动到其他来源…',disabled:!packetId(key),run:()=>controller.patch({modal:{kind:'packet-organize',action:'move',protocolSourceId:sourceId,packetId:packetId(key),packetName:packet.name}})}]:[]),
+            {label:'移入文件夹…',disabled:!packetId(key),run:()=>controller.patch({modal:{kind:'packet-organize',action:'assign',protocolSourceId:sourceId,packetId:packetId(key)}})},
+          ])} title={packet.name}>▤ <span className="vtm-tree-label">{packet.name}</span><small>{packet.count}</small></button>] as const));
         const org=state.packetOrganizations?.[JSON.stringify([state.protocol?.resourceId,sourceId])]??{folders:[],assignments:{}};
         const folderDialog=(action:string,folder?:Definition)=>controller.patch({modal:{kind:'packet-organize',action,protocolSourceId:sourceId,folderId:folder?.id,parentId:action==='create'?folder?.id:folder?.parentId,name:action==='rename'?folder?.name:''}});
-        const nodes=(parentId:string):React.ReactNode=><>{org.folders.filter((f:Definition)=>f.parentId===parentId).map((folder:Definition)=><details key={folder.id} open><summary onContextMenu={event=>openContext(event,[{label:'新建子文件夹…',run:()=>folderDialog('create',folder)},{label:'重命名文件夹…',run:()=>folderDialog('rename',folder)},{label:'删除文件夹…',run:()=>folderDialog('remove',folder)}])}>▸ {folder.name}</summary>{nodes(folder.id)}</details>)}{buttons.filter((_,index)=>{const packetId=JSON.parse([...packets.keys()][index])[1];return (org.assignments[packetId]??'')===parentId;})}</>;
-        const organized=<><button onClick={()=>folderDialog('create')}>＋ 新建分包文件夹</button>{nodes('')}</>;
-        const source = active?.sources?.find((entry: Definition) => entry.sourceId === sourceId);
-        return source ? <details className="vtm-source-node" key={sourceId} open><summary onContextMenu={event=>openContext(event,[
+        const folders=org.folders as Definition[];
+        const folderKey=(id:string)=>JSON.stringify([state.protocol?.resourceId,sourceId,id]);
+        const folderSearchMemo=new Map<string,boolean>();
+        const folderMatches=(id:string):boolean=>{
+          if(folderSearchMemo.has(id))return folderSearchMemo.get(id)!;
+          const folder=folders.find((item:Definition)=>item.id===id);
+          if(!folder)return false;
+          const found=matches(folder.name,id,source?.groupName)
+            ||[...packets].some(([key,packet])=>(org.assignments[packetId(key)]??'')===id&&packetMatches(key,packet))
+            ||folders.filter((child:Definition)=>child.parentId===id).some((child:Definition)=>folderMatches(child.id));
+          folderSearchMemo.set(id,found);
+          return found;
+        };
+        const packetInMatchedFolder=(key:string)=>{
+          let parent=String(org.assignments[packetId(key)]??'');
+          while(parent){if(matches(folders.find((folder:Definition)=>folder.id===parent)?.name,parent))return true;parent=String(folders.find((folder:Definition)=>folder.id===parent)?.parentId??'');}
+          return false;
+        };
+        const showPacket=(key:string,packet:Definition)=>!terms.length||sourceMatches||packetMatches(key,packet)||packetInMatchedFolder(key);
+        const nodes=(parentId:string):React.ReactNode=><>{folders.filter((f:Definition)=>f.parentId===parentId&&(!terms.length||sourceMatches||folderMatches(f.id))).map((folder:Definition)=>{
+          const key=folderKey(folder.id),open=terms.length?folderMatches(folder.id):!collapsedFolders.has(key);
+          return <details key={key} open={open} onToggle={event=>{if(!terms.length){const expanded=event.currentTarget.open;setCollapsedFolders(previous=>{const next=new Set(previous);expanded?next.delete(key):next.add(key);return next;});}}}><summary onContextMenu={event=>openContext(event,[{label:'新建子文件夹…',run:()=>folderDialog('create',folder)},{label:'重命名文件夹…',run:()=>folderDialog('rename',folder)},{label:'删除文件夹…',run:()=>folderDialog('remove',folder)}])}>▸ {folder.name}</summary>{nodes(folder.id)}</details>;
+        })}{[...packets.keys()].filter(key=>(org.assignments[packetId(key)]??'')===parentId&&showPacket(key,packets.get(key)!)).map(key=>buttons.get(key))}</>;
+        const organized=<>{nodes('')}</>;
+        const sourceOpen=terms.length>0&&sourceMatches||!collapsedSources.has(String(sourceId));
+        return source ? <details className="vtm-source-node" key={sourceId} open={sourceOpen} onToggle={event=>{if(!terms.length){const expanded=event.currentTarget.open;setCollapsedSources(previous=>{const next=new Set(previous);expanded?next.delete(sourceId):next.add(sourceId);return next;});}}}><summary onContextMenu={event=>openContext(event,[
           {label:'编辑来源…',run:()=>void controller.editSource(sourceId)},
           {label:'来源操作…',run:()=>controller.patch({modal:{kind:'set-source',resourceId:state.protocol?.resourceId,version:state.protocol?.version,protocol:active,name:active?.protocolSetName}})},
+          {label:'新建分包文件夹…',run:()=>folderDialog('create')},
           {label:'导出来源 JSON…',run:()=>controller.patch({modal:{kind:'source-export',protocolSourceId:sourceId}})},
           {label:'导出完整协议集…',run:()=>controller.patch({modal:{kind:'export'}})},
         ])} title={source.groupName ?? source.protocol?.protocolName ?? '协议来源'}><span className="vtm-tree-label">{source.groupName ?? source.protocol?.protocolName ?? '协议来源'}</span></summary>{organized}</details> : <React.Fragment key={sourceId}>{organized}</React.Fragment>;
@@ -288,7 +357,8 @@ function Explorer({ controller }: { controller: TelemetryController }) {
       </React.Fragment>)}
     </React.Fragment>)}
     {context && <div className="vtm-context" role="menu" style={{left:context.x,top:context.y}}>
-      {context.actions.map(action=><button key={action.label} role="menuitem" onClick={()=>{setContext(undefined);action.run();}}>{action.label}</button>)}
+      <TelemetryContextActions actions={context.actions} onChoose={action=>{setContext(undefined);action.run?.();}}
+        submenuSide={context.x>window.innerWidth-430?'left':'right'}/>
     </div>}
   </div>;
 }
@@ -327,19 +397,21 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   const [cellSelection,setCellSelection] = useState<CellSelection>();
   const dragging = useRef(false), dragSelection = useRef<CellSelection>(), dragFrame = useRef<number>();
   const [scroll, setScroll] = useState(0), [height, setHeight] = useState(600), [viewportWidth, setViewportWidth] = useState(0);
+  const scrollDirection = useRef<1 | -1>(1), previousScroll = useRef(0);
   const [sort, setSort] = useState<{ key: string; descending: boolean }>();
   const [hidden, setHidden] = useState<string[]>(defaultHiddenColumns), [widths, setWidths] = useState<Record<string, number>>({});
   const [dragWidths, setDragWidths] = useState<Record<string, number>>();
-  const [menu, setMenu] = useState<{ x: number; y: number; row: boolean; copyOpen: boolean }>();
+  const [menu, setMenu] = useState<{ x: number; y: number; row: boolean; copyOpen: boolean; submenuSide: 'left' | 'right' }>();
   const copyMenuId = useId();
   const root = useRef<HTMLDivElement>(null), toolbarRoot = useRef<HTMLDivElement>(null), currentPage = state.pages.find(p => p.id === state.page);
   const definitionIndex = useMemo(() => indexDefinitions(state.definitions), [state.definitions]);
+  const crossPacketSearch = state.query.trim().length > 0;
   const candidates = useMemo<Definition[]>(() => currentPage ? currentPage.references.flatMap(reference => {
     const definition = definitionIndex.get(refKey(reference));
     return definition ? [{ ...definition, identity: reference }] : [];
   }) : state.definitions.flatMap(definition => definitionReferences(definition)
-    .filter(ref => !state.packet || packetKey(ref, definition) === state.packet)
-    .map(reference => ({ ...definition, identity: reference }))), [currentPage, definitionIndex, state.definitions, state.packet]);
+    .filter(ref => crossPacketSearch || !state.packet || packetKey(ref, definition) === state.packet)
+    .map(reference => ({ ...definition, identity: reference }))), [currentPage, crossPacketSearch, definitionIndex, state.definitions, state.packet]);
   const sortedValues = sort && ['rawValue', 'engineeringValue', 'displayValue', 'quality', 'time', 'unit', 'rawHex', 'sourceRawHex'].includes(sort.key) ? state.values : undefined;
   const rows = useMemo(() => {
     const data = candidates.filter(telemetrySearch(state.query));
@@ -357,8 +429,23 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   const fittedWidths = useMemo(() => fitColumnWidths(columns, widths, viewportWidth, paired),
     [columns, widths, viewportWidth, paired]);
   const visibleWidths = dragWidths ?? fittedWidths;
-  const logicalCount = paired ? Math.ceil(rows.length / 2) : rows.length, start = Math.max(0, Math.floor(scroll / rowHeight) - 8), end = Math.min(logicalCount, start + Math.ceil(height / rowHeight) + 16), indices = Array.from({ length: Math.max(0, end - start) }, (_, i) => i + start), visibleRows = indices.flatMap(i => paired ? [rows[i], rows[i + logicalCount]].filter(Boolean) : [rows[i]]);
-  useEffect(() => { controller.visible(visibleRows.map(identity), consumerId); return () => controller.visible([], consumerId); }, [consumerId, state.modelId, visibleRows.map(d => refKey(identity(d))).join('|')]);
+  const logicalCount = paired ? Math.ceil(rows.length / 2) : rows.length;
+  const start = Math.max(0, Math.floor(scroll / rowHeight) - 8);
+  const end = Math.min(logicalCount, start + Math.ceil(height / rowHeight) + 16);
+  const indices = Array.from({ length: Math.max(0, end - start) }, (_, i) => i + start);
+  const visibleRows = indices.flatMap(i => paired ? [rows[i], rows[i + logicalCount]].filter(Boolean) : [rows[i]]);
+  const prefetchCount = Math.min(100, Math.max(12, Math.ceil(height / rowHeight)));
+  const prefetchIndices = scrollDirection.current >= 0
+    ? Array.from({ length: Math.min(prefetchCount, Math.max(0, logicalCount - end)) }, (_, i) => end + i)
+    : Array.from({ length: Math.min(prefetchCount, start) }, (_, i) => start - i - 1);
+  const prefetchRows = prefetchIndices.flatMap(i => paired ? [rows[i], rows[i + logicalCount]].filter(Boolean) : [rows[i]]);
+  const visibleKey = visibleRows.map(d => refKey(identity(d))).join('|');
+  const prefetchKey = prefetchRows.map(d => refKey(identity(d))).join('|');
+  useEffect(() => {
+    const hint = { prefetchReferences: prefetchRows.map(identity), viewportRevision: [state.page, state.packet, state.query, paired, start, end, logicalCount].join('|'), startIndex: start, endIndex: end, totalRows: logicalCount };
+    controller.visible(visibleRows.map(identity), consumerId, hint, state.modelId);
+    return () => controller.visible([], consumerId, {}, state.modelId);
+  }, [controller, consumerId, state.modelId, state.page, state.packet, state.query, paired, start, end, logicalCount, visibleKey, prefetchKey]);
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
       setHeight(entry.contentRect.height);
@@ -367,7 +454,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     if (root.current) observer.observe(root.current);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => { setScroll(0); if (root.current) root.current.scrollTop = 0; }, [state.page, state.packet, state.query]);
+  useEffect(() => { setScroll(0); previousScroll.current = 0; scrollDirection.current = 1; if (root.current) root.current.scrollTop = 0; }, [state.page, state.packet, state.query]);
   useDismissContext(setMenu);
   useEffect(() => {
     const closeMenus = (event: PointerEvent) => {
@@ -400,9 +487,9 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   }, [rows, columns.length, paired]);
   useEffect(() => setCellSelection(undefined), [state.page, state.packet, state.query, paired, sort?.key, sort?.descending, columns.map(c=>c.key).join('|')]);
   useEffect(() => () => { if (dragFrame.current !== undefined) cancelAnimationFrame(dragFrame.current); }, []);
-  const chooseTargetPage = () => {
+  const chooseTargetPage = (pageKind: 'table' | 'plot' = 'table', mode: 'add' | 'open' = 'add') => {
     setMenu(undefined);
-    controller.patch({ modal: { kind: 'add-target-page' } });
+    controller.patch({ modal: { kind: 'add-target-page', pageKind, pageMode: mode } });
   };
   const rangeSelect = (selection: CellSelection) => {
     dragSelection.current = selection;
@@ -457,9 +544,10 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     y: Math.max(4, Math.min(y, window.innerHeight - 355)),
     row,
     copyOpen: false,
+    submenuSide: x > window.innerWidth - 430 ? 'left' : 'right',
   });
   const renderRow = (definition: Definition | undefined, logicalIndex: number) => {
-    if (!definition) return columns.map(column => <td key={"empty-" + column.key}/>);
+    if (!definition) return columns.map(column => <td className={liveRowStripe(paired ? logicalIndex % logicalCount : logicalIndex)} key={"empty-" + column.key}/>);
     const rowKey = refKey(identity(definition));
     const value = state.values[rowKey];
     return columns.map((column, columnIndex) => {
@@ -476,7 +564,8 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
       const qualityClass = column.key !== 'quality' || !value?.quality ? ''
         : ['INVALID', 'PARSE_ERROR'].includes(String(value.quality)) ? 'vtm-cell-quality-invalid'
         : value.quality === 'STALE' ? 'vtm-cell-quality-warning' : '';
-      return <td key={rowKey + column.key} className={[selected ? 'selected' : '', qualityClass].filter(Boolean).join(' ')}
+      const stripeClass=liveRowStripe(paired ? logicalIndex % logicalCount : logicalIndex);
+      return <td key={rowKey + column.key} className={[stripeClass,selected ? 'selected' : '', qualityClass].filter(Boolean).join(' ')}
         title={displayCell(definition, value, column.key, logicalIndex)}
         onPointerDown={event => {
           if (event.button !== 0) return;
@@ -536,7 +625,13 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     {missing.length > 0 && <div className="vtm-error">页面有 {missing.length} 项失效引用：{missing.map(r => r.telemetryId).join('、')}</div>}
     <div className="vtm-table-scroll" style={{ fontSize: Number(state.tableDisplay.fontSize ?? 12), ['--vtm-row-height' as any]: rowHeight + 'px' }} ref={root} tabIndex={0}
       onContextMenu={event => { event.preventDefault(); openTableMenu(event.clientX, event.clientY, false); }}
-      onScroll={e => setScroll(e.currentTarget.scrollTop)} onKeyDown={e => {
+      onScroll={e => {
+        const nextScroll = e.currentTarget.scrollTop;
+        const delta = nextScroll - previousScroll.current;
+        if (Math.abs(delta) > rowHeight / 2) scrollDirection.current = delta > 0 ? 1 : -1;
+        previousScroll.current = nextScroll;
+        setScroll(nextScroll);
+      }} onKeyDown={e => {
         if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
           e.preventDefault();
           const anchor = e.currentTarget.getBoundingClientRect();
@@ -594,23 +689,43 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
             setMenu(undefined);
           }}>{['遥测 ID', '变量名', '公式', 'ID 与名称', '完整信息'][index]}</button>)}
         </div>}
-        <button role="menuitem" onClick={() => { controller.addToMonitoring?.(controller.selectedDefinitions()); setMenu(undefined); }}>加入状态监视…</button>
-        <button role="menuitem" onClick={() => { void controller.addPage(true); setMenu(undefined); }}>新建临时表页并加入</button>
-        <button role="menuitem" onClick={chooseTargetPage}>加入目标页面…</button>
-        {currentPage && <button role="menuitem" onClick={() => {
-          void controller.updatePage(currentPage, { references: currentPage.references.filter(ref => !selectedKeys.has(refKey(ref))) });
-          setMenu(undefined);
-        }}>从当前页面移除</button>}
+        {state.selected.length === 1 && selectedRow && Object.keys(selectedRow.enumMapping ?? {}).length > 0
+          && <button role="menuitem" onClick={() => { controller.patch({ modal: { kind: 'view-enum', definition: selectedRow } }); setMenu(undefined); }}>查看对查值…</button>}
         {state.selected.length === 1 && selectedRow && <button role="menuitem" onClick={() => {
-          controller.patch({ packet: packetKey(identity(selectedRow), selectedRow), comparison: undefined, page: 'live', query: String(selectedRow.id ?? '') });
+          controller.showPacket(packetKey(identity(selectedRow), selectedRow), { selected: [refKey(identity(selectedRow))], query: '' });
           setMenu(undefined);
         }}>跳转所属分包</button>}
-        <details><summary>新建临时绘图 ▸</summary>
-          {(['time', 'step', 'xy', 'xyz'] as const).map((kind, index) => <button role="menuitem" key={kind} onClick={() => {
-            void controller.plot(kind);
+        <hr/>
+        <details className={'vtm-context-submenu vtm-submenu-' + menu.submenuSide}><summary>临时及常用页面 ▸</summary><div className="vtm-dropdown" role="menu" aria-label="临时及常用页面">
+          <button role="menuitem" onClick={() => { void controller.addPage(true); setMenu(undefined); }}>新建临时表页并加入</button>
+          <button role="menuitem" disabled={!state.selected.length} onClick={() => chooseTargetPage('table')}>加入目标表页…</button>
+          <button role="menuitem" disabled={!state.selected.length} onClick={() => chooseTargetPage('plot')}>加入目标绘图页面…</button>
+          <button role="menuitem" disabled={!state.pages.some(page => page.saved && page.layout?.kind === 'plot')}
+            onClick={() => chooseTargetPage('plot','open')}>打开常用绘图页面…</button>
+          {currentPage && <button role="menuitem" disabled={!state.selected.length} onClick={() => {
+            void controller.updatePage(currentPage, { references: currentPage.references.filter(ref => !selectedKeys.has(refKey(ref))) });
             setMenu(undefined);
-          }}>{['时间曲线', '状态阶梯图', 'XY', 'XYZ'][index]}</button>)}
-        </details>
+          }}>从当前页面移除</button>}
+        </div></details>
+        {controller.addToMonitoring && <>
+          <hr/>
+          <button role="menuitem" disabled={!state.selected.length} onClick={() => {
+          controller.addToMonitoring?.(controller.selectedDefinitions());
+          setMenu(undefined);
+          }}>加入监视准则…</button>
+        </>}
+        <hr/>
+        <details className={'vtm-context-submenu vtm-submenu-' + menu.submenuSide}><summary>临时绘图 ▸</summary><div className="vtm-dropdown" role="menu" aria-label="新建临时绘图">
+          {(['time', 'step', 'xy', 'xyz'] as const).map((kind, index) => {
+            const count=state.selected.length;
+            const disabled=count===0||(kind==='xy'&&count!==2)||(kind==='xyz'&&count!==3);
+            return <button role="menuitem" key={kind} disabled={disabled} onClick={() => {
+              void controller.plot(kind);
+              setMenu(undefined);
+            }}>{['时间曲线', '状态阶梯图', 'XY', 'XYZ'][index]}</button>;
+          })}
+          <button role="menuitem" onClick={() => { controller.patch({ modal: { kind: 'plot-templates' } }); setMenu(undefined); }}>加载绘图模板…</button>
+        </div></details>
       </>}
       {!menu.row && newTelemetryPageActions(controller).map(action => <button role="menuitem" key={action.label} onClick={() => {
         setMenu(undefined);
@@ -850,45 +965,7 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
   </section>;
 }
 function Sources({ controller, state }: { controller: TelemetryController; state: TmState }) {
-  const [configuration, setConfiguration] = useState<Definition>({ name: '遥测 UDP', listenAddress: '0.0.0.0', port: 9000, multicastGroup: '', interfaceName: '', enabled: true, shareAddress: false, protocolSourceIds: [] }), [items, setItems] = useState<Definition[]>([]), [sets, setSets] = useState<Definition[]>([]), [revision, setRevision] = useState(''), [recording, setRecording] = useState<Definition>(), [capture, setCapture] = useState<Definition>(state.status?.capture);
-  const status = state.status;
-  const load = async () => { const data = await controller.request('tm.source.list'); const nextItems: Definition[] = data.items ?? data.configurations ?? data.receivers ?? []; setItems(nextItems); setSets(data.protocolSets ?? []); setRevision(data.revision); const s = await controller.request('tm.source.status'); controller.patch({ status: s }, state.modelId); const rec = await controller.request('tm.recording.status'); setRecording(rec); };
-  useEffect(() => { void controller.run('读取接收配置', load); }, [state.modelId]);
-  useEffect(() => { if (state.status?.capture) setCapture(state.status.capture); }, [state.status?.capture]);
-  const protocolSources = state.protocol?.sources ?? state.protocol?.setMetadata?.sources ?? state.metadata?.sources ?? [];
-  const receiverStatus = (state.status?.receivers ?? []).find((receiver: Definition) => receiver.configurationId === configuration.id || receiver.id === configuration.id);
-  const setId = String(configuration.protocolResourceId ?? state.protocol?.resourceId ?? '');
-  const selectedSet=sets.find((item:Definition)=>item.resourceId===setId);
-  const sources=selectedSet?.sources?.length?selectedSet.sources:protocolSources;
-  const availableSources: Definition[] = sources.filter((source: Definition) => !source.resourceId || source.resourceId === setId);
-  const update = (key: string, value: unknown) => setConfiguration((current: Definition) => ({ ...current, [key]: value }));
-  const selectProtocolSet = (resourceId: string) => {
-    const nextSet = sets.find((item: Definition) => item.resourceId === resourceId);
-    setConfiguration((current: Definition) => ({ ...current, protocolResourceId: resourceId, protocolSourceIds: (current.protocolSourceIds ?? []).filter((id: string) => nextSet?.sources?.some((source: Definition) => source.sourceId === id)) }));
-  };
-  const newReceiver = () => setConfiguration({ name: '新接收通道', listenAddress: '0.0.0.0', port: 9000, multicastGroup: '', interfaceName: '', enabled: true, shareAddress: false, protocolSourceIds: [] });
-  useEffect(() => {
-    if (!capture?.captureId) return;
-    let cancelled = false;
-    let timer=0;
-    const pollCapture = async () => {
-      try {
-        const result = await controller.request('tm.source.captureStatus', { captureId: capture.captureId, configurationId: capture.configurationId }, state.modelId);
-        if (!cancelled) setCapture(result);
-        if(['COMPLETED','FAILED','CANCELLED'].includes(String(result.state??result.status).toUpperCase()))window.clearInterval(timer);
-      } catch (error) {
-        if (!cancelled) setCapture({ ...capture, error: error instanceof Error ? error.message : String(error) });
-        window.clearInterval(timer);
-      }
-    };
-    timer = window.setInterval(() => void pollCapture(), 500);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [capture?.captureId, state.modelId]);
-  return <section className="vtm-sources"><h2>接收与记录</h2><div className="vtm-source-layout vtm-receiver-layout"><nav aria-label="UDP 接收通道">{items.map((item, i) => <button className={item.id === configuration.id ? 'active' : ''} key={item.id ?? i} onClick={() => setConfiguration({ ...item, listenAddress: item.listenAddress ?? item.bindAddress, interfaceName: item.interfaceName ?? item.interfaceAddress, protocolSourceIds: item.protocolSourceIds ?? [] })}><span>{item.name ?? item.id ?? `接收通道 ${i + 1}`}</span><small>{item.listenAddress ?? item.bindAddress}:{item.port}</small></button>)}<button onClick={newReceiver}>＋ 新建通道</button></nav><div className="vtm-receiver-editor"><div className="vtm-receiver-grid">{[['name', '通道名称'], ['listenAddress', '监听地址'], ['port', 'UDP 端口'], ['multicastGroup', '组播地址'], ['interfaceName', '网络接口']].map(([key, label]) => <label key={key}>{label}<input type={key === 'port' ? 'number' : 'text'} value={configuration[key] ?? ''} onChange={e => update(key, key === 'port' ? Number(e.target.value) : e.target.value)}/></label>)}<label><input type="checkbox" checked={configuration.enabled !== false} onChange={e => update('enabled', e.target.checked)}/>启用通道</label><label><input type="checkbox" checked={!!configuration.shareAddress} onChange={e => update('shareAddress', e.target.checked)}/>允许地址复用</label></div>
-    <fieldset className="vtm-source-bindings"><legend>协议来源绑定</legend>{sets.length > 0 && <label>协议集<select value={setId} onChange={event => selectProtocolSet(event.target.value)}><option value="">选择协议集</option>{sets.map((set: Definition) => <option key={set.resourceId} value={set.resourceId}>{set.name ?? set.protocolSetName ?? set.resourceId}</option>)}</select></label>}{availableSources.length ? availableSources.map((source: Definition) => { const sourceId = String(source.sourceId ?? source.id ?? ''); const selected = (configuration.protocolSourceIds ?? []).includes(sourceId); return <label key={sourceId} title={source.originalFilename}><input type="checkbox" checked={selected} onChange={event => setConfiguration((current:Definition)=>({...current,protocolResourceId:current.protocolResourceId??setId,protocolSourceIds:event.target.checked?[...new Set([...(current.protocolSourceIds??[]),sourceId])]:(current.protocolSourceIds??[]).filter((id:string)=>id!==sourceId)}))}/>{source.groupName ?? source.name ?? source.originalFilename ?? sourceId}<small>{sourceId}</small></label>; }) : <p className="vtm-muted">加载协议集后可为通道选择一个或多个来源。</p>}</fieldset>
-    {receiverStatus?.diagnostics?.conflicts?.length > 0 && <div className="vtm-error" role="alert">{receiverStatus.diagnostics.conflicts.join('；')}</div>}
-    <div className="vtm-toolbar"><button onClick={() => void controller.run('保存接收通道', async () => { const result = await controller.request('tm.source.configure', { configuration: { ...configuration, protocolSourceIds: configuration.protocolSourceIds ?? [] }, expectedRevision: revision }); setConfiguration(result.configuration ?? configuration); await load(); })}>保存通道</button><button disabled={!configuration.id || configuration.enabled === false || receiverStatus?.running} onClick={() => void controller.run('启动接收通道', async () => { await controller.request('tm.source.start', { configurationId: configuration.id }); await load(); })}>开始</button><button disabled={!configuration.id || !receiverStatus?.running} onClick={() => void controller.run('停止接收通道', async () => { await controller.request('tm.source.stop', { configurationId: configuration.id }); await load(); })}>停止</button><button disabled={!configuration.id} onClick={() => void controller.run('删除接收通道', async () => { await controller.request('tm.source.remove', { configurationId: configuration.id, expectedRevision: revision }); newReceiver(); await load(); })}>删除</button><span className="vtm-flex"/><span>{receiverStatus?.running ? '正在接收' : '已停止'}</span><button onClick={() => void controller.run('刷新接收诊断', load)}>刷新状态</button></div>
-    <details><summary>通道诊断</summary><pre className="vtm-diagnostics">{JSON.stringify(receiverStatus?.diagnostics ?? receiverStatus ?? state.status, null, 2)}</pre></details></div></div><ReceiverStatus status={state.status ?? status}/><div className="vtm-toolbar"><strong>数据记录</strong><button onClick={() => controller.patch({ modal: { kind: 'record-location' } })}>自动记录目录…</button><button disabled={!state.protocol || !!state.status?.recording?.active} onClick={() => controller.patch({ modal: { kind: 'record' } })}>开始记录…</button><button onClick={() => void controller.run('停止记录', async () => { await controller.request('tm.recording.stop'); await load(); })}>停止记录</button><button onClick={() => controller.patch({ modal: { kind: 'raw' } })}>查看原始数据</button><button disabled={!configuration.id || !receiverStatus?.running} onClick={() => controller.patch({ modal: { kind: 'raw', captureKind: 'decoded', configurationId: configuration.id } })}>保存下一条解码帧</button><button disabled={!configuration.id || !receiverStatus?.running} onClick={() => controller.patch({ modal: { kind: 'raw', captureKind: 'rejected', configurationId: configuration.id } })}>捕获下一条失败数据报</button><span>{recordingLabel(state.status?.recording ?? recording?.recording)}</span>{capture && <span role="status">{capture.error ?? capture.state ?? capture.status ?? '等待下一条匹配报文'}</span>}{capture?.captureId&&String(capture.state??capture.status).toUpperCase()==='WAITING'&&<button onClick={()=>void controller.run('取消报文捕获',async()=>{await controller.request('tm.source.captureCancel',{captureId:capture.captureId,configurationId:capture.configurationId});setCapture({...capture,state:'CANCELLED'});})}>取消捕获</button>}</div></section>;
+  return <SourcesWorkspace controller={controller} state={state} recordingLabel={recordingLabel}/>;
 }
 function Modals({ controller, state }: { controller: TelemetryController; state: TmState }) { const modal = state.modal; const view = state.editor ? { ...state, ...state.editor } : state; return modal && !modal.kind.startsWith('dock-close') ? <ModalForm key={modal.kind + String(modal.index ?? '')} controller={controller} state={view} modal={modal}/> : null; }
 function ModalForm({ controller, state, modal }: { controller: TelemetryController; state: TmState; modal: NonNullable<TmState['modal']> }) {
@@ -919,7 +996,10 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
   const [formula, setFormula] = useState('raw'), [variables, setVariables] = useState('{"raw":0}'), [formulaResult, setFormulaResult] = useState('');
   const [pageCategory,setPageCategory]=useState(String(modal.page?.layout?.category??''));
   const [targetPageId, setTargetPageId] = useState('');
-  const targetPages = modal.kind === 'add-target-page' ? state.pages.filter(page => page.layout?.kind !== 'plot') : [];
+  const targetPlot = modal.pageKind === 'plot';
+  const openFavorite = modal.pageMode === 'open';
+  const targetPages = modal.kind === 'add-target-page' ? state.pages.filter(page =>
+    (page.layout?.kind === 'plot') === targetPlot && (!openFavorite || page.saved)) : [];
   const [settingsPacket, setSettingsPacket] = useState(() => modal.packetId
     ? (state.metadata?.telemetryModel?.packets ?? []).findIndex((packet: Definition) => packet.id === modal.packetId)
     : -1);
@@ -963,7 +1043,7 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
   const movePackets: Definition[] = (modal.protocolSourceId
     ? currentProtocol?.sources?.find((source:Definition)=>source.sourceId===modal.protocolSourceId)?.protocol
     : currentProtocol)?.telemetryModel?.packets ?? [];
-  const title: Record<string, string> = { 'add-set-source': '添加遥测协议', 'packet-organize':({move:'跨来源移动分包',assign:'分包归组',create:'新建分包文件夹',rename:'重命名分包文件夹',remove:'删除分包文件夹'} as Definition)[modal.action], open: modal.importResource ? '导入遥测协议' : '加载遥测协议集', 'import-mapping': '来源与字段映射', 'save-as': state.editor?.isNew ? '保存新遥测协议' : state.editor?.importDraft ? '保存导入协议' : '协议另存为', export: '导出协议', 'library-copy': '复制遥测协议文件', 'add-target-page': '加入目标页面', 'rename-page': '重命名页面', 'page-category':'设置页面分类', 'delete-page': '删除页面？', 'move-packet': '移动分包', 'page-refs': '页面遥测成员与顺序', 'source-export': '单独导出来源协议', 'set-source': '协议集来源', 'rename-set-source': '重命名协议来源', 'replace-set-source': '替换协议来源', field: modal.insert ? '添加遥测' : ['编辑遥测', modal.definition?.id, modal.definition?.name].filter(Boolean).join(' · '), metadata: '协议报文与高级设置', paste: '粘贴遥测定义', issues: '校验结果', 'formula-preview': '公式试算', unsaved: '协议有未保存的修改', 'close-page': '页面有未保存的修改', 'close-editor': '协议有未保存的修改', 'record-location': '自动记录目录', record: '开始记录遥测', raw: modal.captureKind === 'rejected' ? '捕获失败 UDP 数据报' : '原始报文与下一帧导出' };
+  const title: Record<string, string> = { 'add-set-source': '添加遥测协议', 'packet-organize':({move:'跨来源移动分包',assign:'分包归组',create:'新建分包文件夹',rename:'重命名分包文件夹',remove:'删除分包文件夹'} as Definition)[modal.action], open: modal.importResource ? '导入遥测协议' : '加载遥测协议集', 'import-mapping': '来源与字段映射', 'save-as': state.editor?.isNew ? '保存新遥测协议' : state.editor?.importDraft ? '保存导入协议' : '协议另存为', export: '导出协议', 'library-copy': '复制遥测协议文件', 'add-target-page': openFavorite ? '打开常用绘图' : targetPlot ? '加入目标绘图页面' : '加入目标页面', 'view-enum': ['对查值', modal.definition?.id, modal.definition?.name].filter(Boolean).join(' · '), 'rename-page': '重命名页面', 'page-category':'设置页面分类', 'delete-page': '删除页面？', 'move-packet': '移动分包', 'page-refs': '页面遥测成员与顺序', 'source-export': '单独导出来源协议', 'set-source': '协议集来源', 'rename-set-source': '重命名协议来源', 'replace-set-source': '替换协议来源', field: modal.insert ? '添加遥测' : ['编辑遥测', modal.definition?.id, modal.definition?.name].filter(Boolean).join(' · '), metadata: '协议报文与高级设置', paste: '粘贴遥测定义', issues: '校验结果', 'formula-preview': '公式试算', unsaved: '协议有未保存的修改', 'close-page': '页面有未保存的修改', 'close-editor': '协议有未保存的修改', 'record-location': '自动记录目录', record: '开始记录遥测', raw: modal.captureKind === 'rejected' ? '捕获失败 UDP 数据报' : '原始报文与下一帧导出' };
   const close = () => controller.patch({ modal: null }), saveTo = { sourceId, relativePath: group === 'record' ? (relativePath.replaceAll('\\','/').replace(/\/$/,'') ? relativePath.replaceAll('\\','/').replace(/\/$/,'')+'/' : '')+'recording.sqlite' : relativePath };
   const remember = async () => { if(group) await controller.rememberSaveLocation(group,saveTo.sourceId,saveTo.relativePath,state.modelId); };
   const saveProtocol = async () => { await controller.save(saveTo, overwrite); if (!controller.getSnapshot().editor?.dirty && !controller.getSnapshot().error) await remember(); };
@@ -1056,9 +1136,9 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
       if(result.status!=='OK')throw new Error(result.message??result.status);
       if(result.sourceId&&result.relativePath){setSourceId(result.sourceId);setRelativePath(result.relativePath);setOverwrite(false);}
     })}>选择保存位置…</button>}{group !== 'record' && !copyFile && <label className="vtm-inline-check"><input type="checkbox" checked={overwrite} onChange={e => setOverwrite(e.target.checked)}/>确认覆盖同名目标文件</label>}</>}
-    {modal.kind === 'add-target-page' && <label>遥测页面<select value={targetPageId} onChange={e => setTargetPageId(e.target.value)}>
-      <option value="">{targetPages.length ? '选择目标页面' : '没有现有表页'}</option>
-      <option value="new">新建临时页面</option>
+    {modal.kind === 'add-target-page' && <label>{targetPlot ? '绘图页面' : '遥测页面'}<select value={targetPageId} onChange={e => setTargetPageId(e.target.value)}>
+      <option value="">{targetPages.length ? '选择目标页面' : '暂无可选页面'}</option>
+      {!openFavorite && <option value="new">{targetPlot ? '新建临时绘图' : '新建临时页面'}</option>}
       {[true, false].map(saved => {
         const pages = targetPages.filter(page => page.saved === saved);
         return pages.length > 0 && <optgroup key={String(saved)} label={saved ? '常用页面' : '临时页面'}>
@@ -1066,6 +1146,11 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
         </optgroup>;
       })}
     </select></label>}
+    {modal.kind === 'view-enum' && <table className="vtm-settings-table vtm-enum-view">
+      <thead><tr><th scope="col">数值</th><th scope="col">含义</th></tr></thead>
+      <tbody>{Object.entries(modal.definition?.enumMapping ?? {}).map(([raw, meaning]) =>
+        <tr key={raw}><td>{raw}</td><td>{String(meaning ?? '')}</td></tr>)}</tbody>
+    </table>}
     {modal.kind === 'rename-page' && <label>页面名称<input value={name} onChange={e=>setName(e.target.value)}/></label>}{modal.kind==='page-category'&&<label>分类<input value={pageCategory} onChange={e=>setPageCategory(e.target.value)} placeholder="如：温控 / 总线"/></label>}{modal.kind === 'page-refs' && <><div className="vtm-toolbar"><button onClick={()=>setPageReferences([...new Map([...pageReferences,...controller.selectedDefinitions().map(identity)].map(r=>[refKey(r),r])).values()])}>加入当前所选遥测</button><span>{pageReferences.length} 项</span></div><div className="vtm-page-references">{pageReferences.map((reference,index)=><div key={refKey(reference)}><span>{index+1}</span><strong>{reference.telemetryId}</strong><small>{reference.sourceId} / {reference.packetId}</small><button disabled={!index} onClick={()=>setPageReferences(value=>{const next=[...value];[next[index-1],next[index]]=[next[index],next[index-1]];return next;})}>上移</button><button disabled={index===pageReferences.length-1} onClick={()=>setPageReferences(value=>{const next=[...value];[next[index+1],next[index]]=[next[index],next[index+1]];return next;})}>下移</button><button onClick={()=>setPageReferences(value=>value.filter((_,i)=>i!==index))}>移除</button></div>)}</div></>}
     {modal.kind === 'field' && <FieldSettings value={field} onChange={setField} definitions={state.definitions} packets={state.metadata?.telemetryModel?.packets ?? []} focusField={modal.focusField}/>}
     {modal.kind==='packet-organize'&&<>
@@ -1113,8 +1198,15 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
     {modal.kind === 'save-as' && <button disabled={!sourceId || !relativePath || state.busy !== ''} onClick={() => void saveProtocol()}>{state.editor?.isNew ? '创建并登记' : '保存'}</button>}
     {copyFile && <button disabled={!sourceId || !relativePath || !!state.busy} onClick={() => void copyProtocol()}>复制</button>}
     {['rename-page','page-category','page-refs'].includes(modal.kind) && <button disabled={modal.kind==='rename-page'&&!name.trim()} onClick={()=>void controller.updatePage(modal.page,modal.kind==='rename-page'?{name}:modal.kind==='page-category'?{layout:{...(modal.page.layout??{}),category:pageCategory.trim()||undefined}}:{references:pageReferences}).then(()=>{if(!controller.getSnapshot().error)controller.patch({modal:null});})}>应用页面修改</button>}
-    {modal.kind === 'add-target-page' && <button disabled={!targetPageId || !!state.busy}
-      onClick={() => void (targetPageId === 'new' ? controller.addPage(true) : controller.addSelectionToPage(targetPageId))}>加入</button>}
+    {modal.kind === 'add-target-page' && <button disabled={!targetPageId || !!state.busy} onClick={() => {
+      if (openFavorite) {
+        controller.patch({ page: targetPageId, modal: null });
+      } else if (targetPlot) {
+        void (targetPageId === 'new' ? controller.addPlotPage('time', controller.selectedDefinitions().map(identity)) : controller.addSelectionToPlotPage(targetPageId));
+      } else {
+        void (targetPageId === 'new' ? controller.addPage(true) : controller.addSelectionToPage(targetPageId));
+      }
+    }}>{openFavorite ? '打开' : '加入'}</button>}
     {modal.kind === 'source-export' && <button onClick={()=>void controller.run('导出来源协议',async()=>{await controller.request('tm.protocolSet.exportSource',{resourceId:modal.resourceId ?? state.protocol?.resourceId,protocolSourceId:modal.protocolSourceId,saveTo,overwrite});await remember();controller.patch({notice:'来源协议已导出：'+relativePath,modal:null});})}>导出来源</button>}
     {modal.kind === 'rename-set-source' && <button disabled={!protocolSourceId || !name.trim() || !!state.busy} onClick={() => void setOperation('rename')}>保存名称</button>}
     {modal.kind === 'replace-set-source' && sourceReplacement && <button disabled={!!state.busy || ((sourceReplacement.conflicts.length > 0 || sourceReplacement.affectedReferences.length > 0 || sourceReplacement.receiverChannels.length > 0) && !acknowledgeSourceImpact)} onClick={() => void setOperation('replace')}>确认替换来源</button>}
@@ -1148,6 +1240,5 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
 }
 function Destination({ sources, sourceId, setSourceId, relativePath, setRelativePath, directoryOnly = false, compact = false }: { sources: any[]; sourceId: string; setSourceId(value: string): void; relativePath: string; setRelativePath(value: string): void; directoryOnly?: boolean; compact?: boolean }) { return <div className="vtm-form-grid"><label>当前型号资料目录<select value={sourceId} onChange={e => setSourceId(e.target.value)}><option value="">{compact && !sources.some(s=>s.type==='directory') ? '请先在型号库登记遥测协议目录' : '请选择已登记目录'}</option>{sources.filter(s => s.type === 'directory').map(s => <option key={s.id} value={s.id}>{s.displayName ?? s.name ?? s.absolutePath ?? s.path}</option>)}</select></label><label>{directoryOnly?'记录子目录（可空）':'文件名 / 相对路径'}<input value={relativePath} onChange={e => setRelativePath(e.target.value)}/></label>{!compact && <p className="vtm-muted">{directoryOnly?'记录写入所选资料目录及子目录，文件名由记录会话自动生成。启动后显示实际路径。':'保存到所选资料目录下。原文件保持原位。'}</p>}</div>; }
 
-function ReceiverStatus({status}:{status?:Definition}) { if (!status) return <p>正在读取接收状态…</p>; return <dl className="vtm-receiver-status">{[['接收状态',status.running ? '运行中' : '已停止'],['主遥测端口',status.port ?? '—'],['动力学端口',status.dynamicsPort ?? '—'],['接收报文',status.receivedDatagrams ?? 0],['解码成功',status.decodedPackets ?? 0],['拒绝 / 解码失败',status.rejectedPackets ?? 0],['当前值更新',status.valueUpdates ?? 0],['原始报文记录',status.recording?.raw?.committed ?? 0],['Typed 观测记录',status.recording?.typed?.stored_rows ?? 0]].map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{String(value)}</dd></div>)}{status.lastError && <div className="vtm-error"><dt>最近错误</dt><dd>{status.lastError}</dd></div>}</dl>; }
 
 function recordingLabel(value?:Definition) { const states=[value?.raw?.state,value?.typed?.state].filter(Boolean);if(states.includes('FAULT'))return '记录故障 · 请停止后处理';if(states.includes('DRAINING'))return '正在完成记录写入';return value?.active?'正在记录':'未记录'; }

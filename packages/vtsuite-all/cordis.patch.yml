@@ -1,5 +1,3 @@
-- id: ui-sidebar
-  disabled: true
 - insert:
     - id: vtsuite-library
       name: '@vtsuite/library'

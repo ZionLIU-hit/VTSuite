@@ -109,6 +109,39 @@ test('TM receive settings are model owned, validated, versioned and separate fro
   assert.equal(Object.values(disk.receivers).length, 1); assert.equal('standard' in disk, false);
 });
 
+test('a fresh workbench restores the last protocol and packet without starting reception', async () => {
+  const f = await fixture();
+  const file = path.join(f.root, '恢复协议.json');
+  await writeFile(file, '{}');
+  const source = await f.library.catalog.register({ modelId: f.model.id, path: file, resourceKind: 'tm_protocol' }, f.signal);
+  const id = resourceId(source.id, '');
+  const packet = JSON.stringify(['source-a', 'packet-1', '']);
+  await f.call('preferences.update', { preferences: { workspaceView: { resourceId: id, version: 'previous', packet } } });
+  const libraryController = { getSnapshot: () => ({ selectedId: f.model.id }), subscribe: () => () => {} };
+  const calls: string[] = [];
+  const controller = new TelemetryController(libraryController as unknown as LibraryController, async (_, args) => {
+    const method = String(args.method);
+    calls.push(method);
+    if (method === 'tm.protocol.list') return { status: 'OK', items: [] };
+    if (method === 'tm.runtime.status') return { status: 'OK', activeResourceId: '' };
+    if (method === 'tm.protocol.open') {
+      assert.equal(args.resourceId, id);
+      assert.equal(args.requireProtocolSet, true);
+      return { status: 'OK', resourceId: id, version: 'latest', protocol: { documentType: 'vtm.protocol-set' },
+        definitions: [{ id: 'A', sourceId: 'source-a', packetId: 'packet-1' }] };
+    }
+    return f.call(method.slice(3), args) as Promise<any>;
+  });
+  try {
+    await controller.refresh();
+    await controller.refresh();
+    assert.equal(controller.getSnapshot().protocol?.version, 'latest');
+    assert.equal(controller.getSnapshot().packet, packet);
+    assert.equal(calls.filter(method => method === 'tm.protocol.open').length, 1);
+    assert.ok(!calls.some(method => method.startsWith('tm.source.start')));
+  } finally { controller.dispose(); }
+});
+
 test('TM channel settings expose registered protocol-set source choices and reject foreign bindings before save', async () => {
   const f = await fixture();
   const protocolSetPath = path.join(f.root, 'channel-set.json');
@@ -126,6 +159,26 @@ test('TM channel settings expose registered protocol-set source choices and reje
     configuration: { id: 'invalid-binding', name: '错误来源', protocolResourceId: setId, listenAddress: '127.0.0.1', port: 31003, protocolSourceIds: ['source-outside'] },
   }), { code: 'INVALID_SOURCE_BINDING' });
   assert.equal((await f.call('source.list')).configurations.length, 0);
+});
+
+test('TM batch receiver edits require explicit deletions and allow deleting the last row', async () => {
+  const f = await fixture();
+  const initial = await f.call('source.list');
+  const created = await f.call('source.configure', {
+    expectedRevision: initial.revision,
+    configuration: { id: 'legacy-channel', name: '旧通道', listenAddress: '127.0.0.1', port: 31040, protocolSourceIds: [] },
+  });
+  await assert.rejects(f.call('source.configureBatch', {
+    protocolResourceId: '', expectedRevision: created.revision, removeIds: [],
+    configurations: [{ id: 'new-channel', name: '新通道', listenAddress: '127.0.0.1', port: 31041, protocolSourceIds: [] }],
+  }), { code: 'INVALID_CONFIGURATION' });
+  assert.equal((await f.call('source.list')).configurations[0].id, 'legacy-channel');
+
+  const deleted = await f.call('source.configureBatch', {
+    protocolResourceId: '', expectedRevision: created.revision, removeIds: ['legacy-channel'], configurations: [],
+  });
+  assert.deepEqual(deleted.removedIds, ['legacy-channel']);
+  assert.deepEqual((await f.call('source.list')).configurations, []);
 });
 
 test('discarding a page restores its saved revision or removes an unsaved temporary page', async () => {

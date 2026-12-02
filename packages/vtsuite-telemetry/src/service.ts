@@ -17,8 +17,8 @@ export interface TelemetryPage { id: string; name: string; references: Telemetry
 interface ModelState { schemaVersion: 1; revision: string; receivers: Record<string, Json>; pages: TelemetryPage[]; preferences: Json }
 export interface TelemetryProposal { draftId: string; modelId: string; protocolResourceId: string; expectedVersion: string; protocolSourceId?: string; operation?: string; operationArguments?: Json; changes: Json[]; metadata?: Json; diff: Json[]; validation: Json; state: 'PROPOSED' | 'INVALID' | 'APPLIED'; result?: Json }
 interface PickedProtocolSource { modelId: string; fileName: string; protocol: Json; expiresAt: number }
-const nativeMethods = [...['list','get','save','validate','bind','remove','start','pause','resume','stop','stopAll','status','acknowledge','sessions','events','clearEvents','export','exportEvents','import','templates','template.save','template.update','template.export','template.import','template.remove','template.instantiate','template.compose','template.folder'].map(m => 'monitor.' + m), 'protocol.list', 'protocol.describe', 'protocol.open', 'protocol.close', 'protocol.snapshot', 'protocol.create', 'protocol.import', 'protocol.importPage', 'protocol.importSource', 'protocol.importValidate', 'protocol.importConfirm', 'protocol.importTablePage', 'protocol.importRemap', 'protocol.export', 'protocol.validate', 'protocol.update', 'protocol.patch', 'protocolSet.create', 'protocolSet.add', 'protocolSet.remove', 'protocolSet.rename', 'protocolSet.channel', 'protocolSet.replace', 'protocolSet.reimport', 'protocolSet.exportSource', 'protocolSet.pageSave', 'protocolSet.pageRemove', 'telemetry.search', 'telemetry.describe', 'telemetry.values', 'samples.read', 'decode', 'formula.preview', 'source.validate', 'source.start', 'source.stop', 'source.status', 'source.raw', 'source.captureNext', 'source.captureNextRejected', 'source.captureStatus', 'source.captureCancel', 'recording.start', 'recording.stop', 'recording.status', 'runtime.status', 'operation.status'].map(m => 'tm.' + m);
-export const telemetryMethods = ['tm.packet.organize', ...nativeMethods, ...['source.list', 'source.configure', 'source.remove', 'page.list', 'page.create', 'page.update', 'page.save', 'page.discard', 'page.saveToProtocolSet', 'page.remove', 'preferences.get', 'preferences.update', 'library.category.list', 'library.category.create', 'library.category.rename', 'library.category.remove', 'library.resource.rename', 'library.resource.move', 'library.resource.remove', 'library.resource.copy'].map(m => 'tm.' + m)];
+const nativeMethods = [...['list','get','save','validate','bind','remove','start','pause','resume','stop','stopAll','status','acknowledge','sessions','events','clearEvents','export','exportEvents','import','templates','template.save','template.update','template.export','template.import','template.remove','template.instantiate','template.compose','template.folder'].map(m => 'monitor.' + m), 'protocol.list', 'protocol.describe', 'protocol.open', 'protocol.close', 'protocol.snapshot', 'protocol.create', 'protocol.import', 'protocol.importPage', 'protocol.importSource', 'protocol.importValidate', 'protocol.importConfirm', 'protocol.importTablePage', 'protocol.importRemap', 'protocol.export', 'protocol.validate', 'protocol.update', 'protocol.patch', 'protocolSet.create', 'protocolSet.add', 'protocolSet.remove', 'protocolSet.rename', 'protocolSet.channel', 'protocolSet.replace', 'protocolSet.reimport', 'protocolSet.exportSource', 'protocolSet.pageSave', 'protocolSet.pageRemove', 'telemetry.search', 'telemetry.describe', 'telemetry.values', 'samples.read', 'decode', 'formula.preview', 'source.validate', 'source.interfaces', 'source.start', 'source.stop', 'source.status', 'source.raw', 'source.captureNext', 'source.captureNextRejected', 'source.captureStatus', 'source.captureCancel', 'recording.start', 'recording.stop', 'recording.status', 'runtime.status', 'operation.status'].map(m => 'tm.' + m);
+export const telemetryMethods = ['tm.packet.organize', ...nativeMethods, ...['source.list', 'source.configure', 'source.configureBatch', 'source.startAll', 'source.stopAll', 'source.remove', 'page.list', 'page.create', 'page.update', 'page.save', 'page.discard', 'page.saveToProtocolSet', 'page.remove', 'preferences.get', 'preferences.update', 'library.category.list', 'library.category.create', 'library.category.rename', 'library.category.remove', 'library.resource.rename', 'library.resource.move', 'library.resource.remove', 'library.resource.copy'].map(m => 'tm.' + m)];
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 const stableJson = (value: unknown): string => {
   if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']';
@@ -116,6 +116,184 @@ export class TelemetryService {
       ...catalog.sources.filter(source => source.modelId === scope.modelId && source.resourceKind === 'tm_protocol').map(source => source.category).filter(Boolean)])];
     return { status: 'OK', categories };
   }
+  private normalizeReceiver(input: Json, protocolResourceId: string): Json {
+    requireValue(input && typeof input === 'object' && !Array.isArray(input), 'INVALID_CONFIGURATION', '接收通道配置格式无效。');
+    const legacy = typeof input.channel === 'string';
+    const id = typeof input.id === 'string' && input.id.trim() ? input.id : randomUUID();
+    const configuration: Json = legacy
+      ? { ...input, id, name: input.name || input.id || input.channel,
+        listenAddress: input.bindAddress, interfaceName: input.interfaceName ?? input.interfaceAddress,
+        protocolSourceIds: input.protocolSourceIds ?? [] }
+      : { ...input, id };
+    configuration.protocolResourceId = protocolResourceId;
+    const listenAddress = String(configuration.listenAddress ?? '');
+    const multicastGroup = String(configuration.multicastGroup ?? '');
+    const port = Number(configuration.port);
+    requireValue(typeof configuration.name === 'string' && configuration.name.trim()
+      && isIP(listenAddress) && Number.isInteger(port) && port >= 1 && port <= 65535,
+    'INVALID_CONFIGURATION', '接收通道需要名称、合法监听地址和 1–65535 的 UDP 端口。');
+    requireValue(configuration.enabled === undefined || typeof configuration.enabled === 'boolean',
+      'INVALID_CONFIGURATION', 'enabled 必须为布尔值。');
+    requireValue(configuration.shareAddress === undefined || typeof configuration.shareAddress === 'boolean',
+      'INVALID_CONFIGURATION', 'shareAddress 必须为布尔值。');
+    requireValue(Array.isArray(configuration.protocolSourceIds)
+      && (protocolResourceId ? configuration.protocolSourceIds.length > 0 : configuration.protocolSourceIds.length === 0)
+      && configuration.protocolSourceIds.every((sourceId: unknown) => typeof sourceId === 'string' && sourceId.trim())
+      && new Set(configuration.protocolSourceIds).size === configuration.protocolSourceIds.length,
+    'INVALID_CONFIGURATION', '每个启用的接收通道都必须绑定至少一个不重复的协议来源。');
+    requireValue(!multicastGroup || isIP(multicastGroup) === 4
+      && Number(multicastGroup.split('.')[0]) >= 224 && Number(multicastGroup.split('.')[0]) <= 239,
+    'INVALID_CONFIGURATION', '组播地址必须是 IPv4 组播目的地址。');
+    requireValue(configuration.interfaceName === undefined || typeof configuration.interfaceName === 'string'
+      && configuration.interfaceName.trim().length <= 128,
+    'INVALID_CONFIGURATION', '网络接口必须是 Native Runtime 枚举的本机接口名称。');
+    return { ...configuration, name: configuration.name.trim(), listenAddress, port,
+      multicastGroup, interfaceName: String(configuration.interfaceName ?? '').trim(),
+      shareAddress: configuration.shareAddress === true,
+      enabled: configuration.enabled !== false,
+      protocolSourceIds: [...configuration.protocolSourceIds] };
+  }
+  private validateReceiverEndpoints(receivers: Record<string, Json>) {
+    const active = Object.values(receivers).filter(receiver => receiver.enabled !== false);
+    const wildcard = (address: string) => address === '0.0.0.0' || address === '::';
+    for (let index = 0; index < active.length; index++) for (let otherIndex = index + 1; otherIndex < active.length; otherIndex++) {
+      const left = active[index]!, right = active[otherIndex]!;
+      if (String(left.protocolResourceId ?? '') !== String(right.protocolResourceId ?? '')) continue;
+      const samePort = left.port === right.port;
+      const overlaps = left.listenAddress === right.listenAddress || wildcard(left.listenAddress) || wildcard(right.listenAddress);
+      if (samePort && overlaps) requireValue(left.shareAddress && right.shareAddress
+        && !!left.multicastGroup && !!right.multicastGroup,
+      'ENDPOINT_CONFLICT', `接收通道“${left.name}”和“${right.name}”的监听地址与端口冲突。`);
+    }
+  }
+  private async validateReceiverConfiguration(configuration: Json, receiverConfigurations: Record<string, Json>,
+    scope: NativeModelScope, signal: AbortSignal) {
+    const protocolResourceId = String(configuration.protocolResourceId ?? '');
+    if (protocolResourceId) {
+      this.access.checkReferences(scope, { protocolResourceId });
+      const resource = await new ResourceResolver(this.library.catalog).resolve(protocolResourceId, signal);
+      const resourceScope = scope.sources.find(source => source.id === resource.sourceId);
+      requireValue(resourceScope?.resourceKind === 'tm_protocol', 'MODEL_LIBRARY_REQUIRED', '协议集必须属于当前型号已登记的遥测协议目录。');
+      const document = await this.telemetryDocumentKinds.inspect(resource.absolutePath);
+      requireValue(document?.kind === 'set' && document.valid, 'PROTOCOL_SET_REQUIRED', '接收通道只能绑定有效的遥测协议集。');
+      const protocol = JSON.parse((await readFile(resource.absolutePath, 'utf8')).replace(/^\uFEFF/, '')) as Json;
+      const available = new Set<string>((protocol.sources ?? []).map((source: Json) => source.sourceId).filter((id: unknown): id is string => typeof id === 'string'));
+      requireValue(configuration.protocolSourceIds.every((id: string) => available.has(id)),
+        'INVALID_SOURCE_BINDING', '请为接收通道选择属于所选协议集的来源。');
+    } else {
+      requireValue(configuration.protocolSourceIds.length === 0, 'PROTOCOL_SET_REQUIRED', '独立协议通道不能绑定协议集来源。');
+      await this.initialize();
+      requireValue(this.runtime.status().state === 'READY', 'RUNTIME_UNAVAILABLE', this.startupError?.message ?? '遥测 Runtime 不可用。');
+      const result = await this.request('tm.source.validate', { configuration, configurationId: configuration.id },
+        { ...scope, receiverConfigurations }, signal);
+      configuration.interfaceName = String(result.interfaceName ?? configuration.interfaceName ?? '');
+      return result;
+    }
+    await this.initialize();
+    requireValue(this.runtime.status().state === 'READY', 'RUNTIME_UNAVAILABLE', this.startupError?.message ?? '遥测 Runtime 不可用。');
+    const result = await this.request('tm.source.validate', { configuration, configurationId: configuration.id, protocolResourceId },
+      { ...scope, receiverConfigurations }, signal);
+    configuration.interfaceName = String(result.interfaceName ?? configuration.interfaceName ?? '');
+    return result;
+  }
+  private async configureReceiverBatch(args: Json, scope: NativeModelScope, signal: AbortSignal) {
+    return this.serial(scope.modelId, async () => {
+      const current = await this.modelState(scope);
+      requireValue(args.expectedRevision === current.revision, 'VERSION_CONFLICT', '数据源配置已变化，请重新读取后再保存。');
+      const protocolResourceId = String(args.protocolResourceId ?? '');
+      requireValue(!protocolResourceId || typeof protocolResourceId === 'string', 'PROTOCOL_SET_REQUIRED', '请先选择目标协议集。');
+      if (protocolResourceId) this.access.checkReferences(scope, { protocolResourceId });
+      const currentIds = Object.values(current.receivers)
+        .filter(receiver => String(receiver.protocolResourceId ?? '') === protocolResourceId).map(receiver => String(receiver.id));
+      const removeIds = Array.isArray(args.removeIds) ? args.removeIds.map(String) : [];
+      requireValue(new Set(removeIds).size === removeIds.length && removeIds.every(id => currentIds.includes(id)),
+        'CONFIGURATION_NOT_FOUND', '待删除的通道已变化，请重新读取后再保存。');
+      const incoming = Array.isArray(args.configurations) ? args.configurations : [];
+      requireValue(incoming.length > 0 || removeIds.length > 0, 'INVALID_CONFIGURATION', '配置表必须至少包含一条通道。');
+      const configurations = incoming.map((value: Json) => this.normalizeReceiver(value, protocolResourceId));
+      const incomingIds = configurations.map(configuration => String(configuration.id));
+      requireValue(new Set(incomingIds).size === incomingIds.length, 'INVALID_CONFIGURATION', '通道 ID 不能重复。');
+      requireValue(incomingIds.every(id => !removeIds.includes(id)), 'INVALID_CONFIGURATION', '同一通道不能同时保存和删除。');
+      requireValue(incomingIds.every(id => !current.receivers[id] || currentIds.includes(id)),
+        'MODEL_SCOPE_DENIED', '不能从其他协议集覆盖接收通道。');
+      const omittedIds = currentIds.filter(id => !incomingIds.includes(id));
+      requireValue(omittedIds.length === removeIds.length && omittedIds.every(id => removeIds.includes(id)),
+        'INVALID_CONFIGURATION', '必须明确提交已删除的通道，避免保存时意外丢失配置。');
+      const nextReceivers = Object.fromEntries(Object.entries(current.receivers)
+        .filter(([id]) => !removeIds.includes(id)));
+      for (const configuration of configurations) nextReceivers[configuration.id] = configuration;
+      this.validateReceiverEndpoints(nextReceivers);
+      const status = this.runtime.status().state === 'READY'
+        ? await this.request('tm.source.status', {}, scope, signal) : { receivers: [] };
+      const running = new Set<string>((status.receivers ?? []).filter((item: Json) => item.running).map((item: Json) => String(item.configurationId ?? item.channelId ?? item.id ?? '')));
+      requireValue(removeIds.every(id => !running.has(id)), 'RECEIVER_RUNNING', '请先断开正在运行的通道，再删除该通道。');
+      for (const configuration of configurations) {
+        await this.validateReceiverConfiguration(configuration, nextReceivers, scope, signal);
+      }
+      const next = { ...clone(current), receivers: nextReceivers, revision: randomUUID() };
+      await this.persist(scope, next);
+      this.state.set(scope.modelId, { root: scope.rootPath!, value: next });
+      this.changed(scope.modelId);
+      return { status: 'OK', revision: next.revision, configurations, removedIds: removeIds };
+    });
+  }
+  private async connectReceiverSet(protocolResourceId: string, scope: NativeModelScope, signal: AbortSignal) {
+    requireValue(protocolResourceId, 'PROTOCOL_REQUIRED', '请先加载要连接的遥测协议。');
+    const model = await this.modelState(scope);
+    const description = await this.request('tm.protocol.describe', { resourceId: protocolResourceId, saved: true, limit: 1 }, scope, signal);
+    const document = description.protocol ?? description.metadata ?? {};
+    requireValue(document.documentType === 'vtm.protocol-set', 'PROTOCOL_SET_REQUIRED', '批量连接只适用于当前已加载的遥测协议集。');
+    const boundSetId = protocolResourceId;
+    const target = Object.values(model.receivers).filter(receiver => receiver.enabled !== false
+      && String(receiver.protocolResourceId ?? '') === boundSetId);
+    requireValue(target.length > 0, 'NO_ENABLED_CHANNELS', boundSetId
+      ? '所选协议集没有启用的接收通道。' : '当前独立协议没有启用的接收通道。');
+    this.validateReceiverEndpoints(Object.fromEntries(target.map(configuration => [configuration.id, configuration])));
+    const status = await this.request('tm.source.status', {}, scope, signal);
+    requireValue(status.activeResourceId === protocolResourceId, 'PROTOCOL_NOT_ACTIVE', '请先加载此遥测协议，再统一连接它的通道。');
+    const running = new Set<string>((status.receivers ?? []).filter((item: Json) => item.running)
+      .map((item: Json) => String(item.configurationId ?? item.channelId ?? item.id ?? '')));
+    for (const configuration of target) await this.validateReceiverConfiguration(configuration, model.receivers, scope, signal);
+    const started: string[] = [], alreadyRunning = target.filter(configuration => running.has(configuration.id)).map(configuration => configuration.name);
+    try {
+      for (const configuration of target) {
+        if (running.has(configuration.id)) continue;
+        const result = await this.request('tm.source.start', { configurationId: configuration.id, resourceId: protocolResourceId }, scope, signal);
+        const channel = (result.receivers ?? []).find((item: Json) => item.configurationId === configuration.id);
+        requireValue(channel?.running === true, 'RECEIVER_START_FAILED', `通道“${configuration.name}”没有成功启动。`);
+        started.push(configuration.id);
+      }
+    } catch (error) {
+      const rollbackErrors: string[] = [];
+      for (const id of started.reverse()) {
+        try { await this.request('tm.source.stop', { configurationId: id }, scope, new AbortController().signal); }
+        catch (rollbackError) { rollbackErrors.push(String(rollbackError)); }
+      }
+      const failure = error instanceof Error ? error.message : String(error);
+      throw new RuntimeFailure('SOURCE_CONNECT_FAILED', `接收通道启动失败，已回滚本次启动的通道。${failure}${rollbackErrors.length ? ' 回滚错误：' + rollbackErrors.join('；') : ''}`);
+    }
+    return { status: 'OK', started, alreadyRunning, connected: target.map(configuration => configuration.name) };
+  }
+  private async disconnectReceiverSet(protocolResourceId: string, scope: NativeModelScope, signal: AbortSignal) {
+    requireValue(protocolResourceId, 'PROTOCOL_REQUIRED', '请选择要断开的遥测协议。');
+    const model = await this.modelState(scope);
+    const description = await this.request('tm.protocol.describe', { resourceId: protocolResourceId, saved: true, limit: 1 }, scope, signal);
+    const document = description.protocol ?? description.metadata ?? {};
+    requireValue(document.documentType === 'vtm.protocol-set', 'PROTOCOL_SET_REQUIRED', '批量断开只适用于当前已加载的遥测协议集。');
+    const boundSetId = protocolResourceId;
+    const target = new Set(Object.values(model.receivers).filter(receiver => String(receiver.protocolResourceId ?? '') === boundSetId)
+      .map(receiver => String(receiver.id)));
+    const status = await this.request('tm.source.status', {}, scope, signal);
+    const running = (status.receivers ?? []).filter((item: Json) => item.running && target.has(String(item.configurationId ?? item.channelId ?? item.id ?? '')));
+    const stopped: string[] = [], failures: string[] = [];
+    for (const receiver of running) {
+      const id = String(receiver.configurationId ?? receiver.channelId ?? receiver.id);
+      try { await this.request('tm.source.stop', { configurationId: id }, scope, signal); stopped.push(String(receiver.name ?? id)); }
+      catch (error) { failures.push(`${receiver.name ?? id}：${error instanceof Error ? error.message : String(error)}`); }
+    }
+    if (failures.length) throw new RuntimeFailure('SOURCE_DISCONNECT_FAILED', `已断开 ${stopped.length} 条通道，以下通道断开失败：${failures.join('；')}`);
+    return { status: 'OK', stopped };
+  }
   private async local(method: string, args: Json, scope: NativeModelScope): Promise<Json> {
     return this.serial(scope.modelId, async () => {
       const previous = await this.modelState(scope), next = clone(previous);
@@ -165,6 +343,26 @@ export class TelemetryService {
           for (const key of ['fontSize', 'rowHeight']) if (display[key] !== undefined) requireValue(typeof display[key] === 'number' && Number.isFinite(display[key]) && display[key] > 0, 'INVALID_ARGUMENT', key + ' 必须为正数。');
           next.preferences.tableDisplay = { ...(next.preferences.tableDisplay ?? {}), ...clone(display) };
         }
+        if ('workspaceDock' in preferences) {
+          const dock = preferences.workspaceDock;
+          requireValue(dock && typeof dock === 'object' && !Array.isArray(dock),
+            'INVALID_ARGUMENT', 'workspaceDock 必须为页面工作区状态对象。');
+          const ratio = dock.splitRatio;
+          requireValue(typeof ratio === 'number' && Number.isFinite(ratio) && ratio >= 0.25 && ratio <= 0.75,
+            'INVALID_ARGUMENT', 'workspaceDock.splitRatio 必须在 0.25 到 0.75 之间。');
+          requireValue(typeof dock.primary === 'string' && dock.primary.trim(),
+            'INVALID_ARGUMENT', 'workspaceDock.primary 不能为空。');
+          for (const field of ['rightPages', 'detached'])
+            requireValue(Array.isArray(dock[field]) && dock[field].every((id: unknown) => typeof id === 'string' && id),
+              'INVALID_ARGUMENT', `workspaceDock.${field} 必须为页面 ID 数组。`);
+          const savedIds = new Set(next.pages.filter(page => page.saved && !page.dirty).map(page => page.id));
+          const primary = dock.primary === 'live' || savedIds.has(dock.primary) ? dock.primary : 'live';
+          const rightPages = [...new Set((dock.rightPages as string[]).filter(id => savedIds.has(id) && id !== primary))];
+          const detached = [...new Set((dock.detached as string[]).filter(id => savedIds.has(id) && id !== primary && !rightPages.includes(id)))];
+          const activeRight = typeof dock.activeRight === 'string' && rightPages.includes(dock.activeRight)
+            ? dock.activeRight : rightPages.at(-1);
+          next.preferences.workspaceDock = { primary, rightPages, activeRight, detached, splitRatio: ratio };
+        }
         if ('saveLocations' in preferences) {
           const locations = preferences.saveLocations, remembered: Json = {};
           requireValue(locations && typeof locations === 'object' && !Array.isArray(locations), 'INVALID_ARGUMENT', 'saveLocations 必须为保存位置对象。');
@@ -177,6 +375,19 @@ export class TelemetryService {
           // Remembering a choice grants no destination access. The next save
           // still resolves its source and relative path against the live scope.
           next.preferences.saveLocations = { ...(next.preferences.saveLocations ?? {}), ...remembered };
+        }
+        if ('workspaceView' in preferences) {
+          const view = preferences.workspaceView;
+          if (view === null) delete next.preferences.workspaceView;
+          else {
+            requireValue(view && typeof view === 'object' && !Array.isArray(view)
+              && typeof view.resourceId === 'string' && view.resourceId
+              && typeof view.version === 'string' && view.version.length <= 256
+              && typeof view.packet === 'string' && view.packet.length <= 4096,
+              'INVALID_ARGUMENT', '遥测工作区需要协议集资源、版本和分包。');
+            this.access.checkReferences(scope, { resourceId: view.resourceId });
+            next.preferences.workspaceView = { resourceId: view.resourceId, version: view.version, packet: view.packet };
+          }
         }
         result.preferences = next.preferences;
       } else if (method === 'tm.page.create') {
@@ -271,6 +482,12 @@ export class TelemetryService {
         || args.acknowledgeSourceImpact === true, 'SOURCE_REFERENCES_AFFECTED', impactMessage);
     }
     if (method.startsWith('tm.library.')) return this.libraryOperation(method, scope, signal);
+    if (method === 'tm.source.configureBatch')
+      return this.configureReceiverBatch(args, scope, signal);
+    if (method === 'tm.source.startAll')
+      return this.connectReceiverSet(String(args.protocolResourceId ?? ''), scope, signal);
+    if (method === 'tm.source.stopAll')
+      return this.disconnectReceiverSet(String(args.protocolResourceId ?? ''), scope, signal);
     if (method === 'tm.source.list') {
       const model = await this.modelState(scope);
       const authorized = scope.sources.filter(source => source.resourceKind === 'tm_protocol');

@@ -1,5 +1,5 @@
 import { FloatingMessage, FloatingMessages } from './floating-messages.js';
-import { groupRegisteredFiles } from './registered-directory.js';
+import { defaultCategoryDirectory, groupRegisteredFiles } from './registered-directory.js';
 import { directoryFileActions } from './directory-file-actions.js';
 import { categoryPaths, COMMAND_CATEGORY, isProtocolDirectory, RESOURCE_CATEGORIES, RESOURCE_KINDS, RESOURCE_KIND_LABELS, resourceCategory, type ResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -14,13 +14,11 @@ import type { ISessions, SessionReference } from '@deepseek-ai/dsh-api-session-c
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client';
 import { libraryRemote, type UiModel, type UiSource, type UiResource, type UiResult } from './remote.js';
 import { uiResourceId as resourceId } from './remote.js';
-import { BinImportDialog, BinImportSourceDialog, ProtocolImportDialog, type ImportProtocolFile, type ImportProtocolTarget } from './resource-import-dialogs.js';
-import { EventExportDialog } from '../../vtsuite-events/src/export-dialog.js';
+import { ProtocolImportDialog, type ImportProtocolFile, type ImportProtocolTarget } from './resource-import-dialogs.js';
 import type { EventRequest } from '../../vtsuite-events/src/types.js';
 import { EventPanel } from '../../vtsuite-events/src/client.js';
 import { eventsRemote } from '../../vtsuite-events/src/remote.js';
 import type { VTSuiteWorkbench } from './workbench.js';
-import { CommunicationSettingsDialog } from './communication-settings.js';
 import type { ModelCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 import styles from './styles.css';
 import typography from './typography.css';
@@ -42,8 +40,8 @@ const CATEGORIES: readonly string[] = RESOURCE_CATEGORIES;
 const FIRMWARE_CATEGORY = '固件与符号';
 const FIRMWARE_EXTENSIONS = new Set(['.out', '.elf', '.axf']);
 const isFirmware = (source: UiSource) => source.type === 'file' && FIRMWARE_EXTENSIONS.has(source.absolutePath.match(/\.[^.\\/]+$/)?.[0]?.toLocaleLowerCase() ?? '');
-type Dialog = { kind: 'model'; model?: UiModel } | { kind: 'copy-model'; model: UiModel } | { kind: 'root'; model: UiModel } | { kind: 'source'; modelId: string; type: 'file' | 'directory'; source?: UiSource; category?: string } | { kind: 'communication-settings'; model: UiModel } | { kind: 'remove-source'; source: UiSource } | { kind: 'remove-model'; model: UiModel } | null;
-interface ViewState { models: UiModel[]; sources: UiSource[]; selectedId: string; loading: boolean; busy: boolean; error: string; notice: string; dialog: Dialog; results: UiResource[]; searchStatus: string; preview: string; previewResourceId: string; sidebarCollapsed: boolean; searchOpen: boolean; nextOffset: number | null; communicationRevisionByModel: Record<string, string>; catalogPath?: string }
+type Dialog = { kind: 'model'; model?: UiModel } | { kind: 'copy-model'; model: UiModel } | { kind: 'root'; model: UiModel } | { kind: 'source'; modelId: string; type: 'file' | 'directory'; source?: UiSource; category?: string; draft?: { path: string; name: string; resourceKind: ResourceKind } } | { kind: 'remove-source'; source: UiSource } | { kind: 'remove-model'; model: UiModel } | null;
+interface ViewState { directoryRevision: number; models: UiModel[]; sources: UiSource[]; selectedId: string; loading: boolean; busy: boolean; error: string; notice: string; dialog: Dialog; results: UiResource[]; searchStatus: string; preview: string; previewResourceId: string; sidebarCollapsed: boolean; searchOpen: boolean; nextOffset: number | null; communicationRevisionByModel: Record<string, string>; catalogPath?: string }
 type Call = (operation: string, args: Record<string, unknown>) => Promise<UiResult>;
 export class LibraryController {
   mainScrollTop = 0;
@@ -52,9 +50,10 @@ export class LibraryController {
   private searchEpoch = 0;
   private readEpoch = 0;
   agentExpanded = window.innerWidth >= 1240;
-  private state: ViewState = { models: [], sources: [], selectedId: '', loading: true, busy: false, error: '', notice: '', dialog: null, results: [], searchStatus: '', preview: '', previewResourceId: '', sidebarCollapsed: false, searchOpen: false, nextOffset: null, communicationRevisionByModel: {} };
+  private state: ViewState = { directoryRevision: 0, models: [], sources: [], selectedId: '', loading: true, busy: false, error: '', notice: '', dialog: null, results: [], searchStatus: '', preview: '', previewResourceId: '', sidebarCollapsed: false, searchOpen: false, nextOffset: null, communicationRevisionByModel: {} };
   private listeners = new Set<() => void>();
   private refreshTask?: Promise<void>;
+  private refreshDirectories = false;
   private catalogRevision?: string;
   private checkingCatalog = false;
   private noticeTimer?: ReturnType<typeof setTimeout>;
@@ -79,20 +78,24 @@ export class LibraryController {
     this.readEpoch++;
     this.patch({ ...snapshot, selectedId: id, results: [], searchStatus: '', preview: '', previewResourceId: '', error: '', notice: '', searchOpen: false, nextOffset: null });
   }
-  refresh() {
+  refresh(refreshDirectories = true) {
+    this.refreshDirectories ||= refreshDirectories;
     if (this.refreshTask) return this.refreshTask;
     this.refreshTask = (async () => {
       try {
         const result = await this.call('snapshot', {});
-        this.catalogRevision = typeof result.catalogRevision === 'string' ? result.catalogRevision : undefined;
+        const catalogRevision = typeof result.catalogRevision === 'string' ? result.catalogRevision : undefined;
+        const changeDirectories = this.refreshDirectories || catalogRevision !== this.catalogRevision;
+        this.catalogRevision = catalogRevision;
         const models = result.models ?? [], sources = result.sources ?? [];
         const selectedId = models.some(m => m.id === this.state.selectedId) ? this.state.selectedId : models[0]?.id ?? '';
         const catalogPath = typeof result.catalogPath === 'string' ? result.catalogPath : undefined;
-        const snapshot = { models, sources, catalogPath, loading: false };
+        const snapshot = { models, sources, catalogPath, loading: false,
+          directoryRevision: this.state.directoryRevision + (changeDirectories ? 1 : 0) };
         if (selectedId !== this.state.selectedId) this.select(selectedId, snapshot);
         else this.patch(snapshot);
       } catch (error) { this.patch({ loading: false, error: message(error) }); }
-      finally { this.refreshTask = undefined; }
+      finally { this.refreshDirectories = false; this.refreshTask = undefined; }
     })();
     return this.refreshTask;
   }
@@ -326,7 +329,6 @@ function mountUi(root: Context) {
       return () => { document.removeEventListener('pointerdown',pointer); document.removeEventListener('keydown',key); };
     }, []);
     useEffect(()=>setResourceMenu(undefined),[state.selectedId]);
-    const communicationModel = state.dialog?.kind === 'communication-settings' ? state.dialog.model : null;
     const mainScroll = useRef<HTMLElement>(null);
     const searchAnchor = useRef<HTMLElement>(null);
     const searchPopup = useRef<HTMLElement>(null);
@@ -349,9 +351,6 @@ function mountUi(root: Context) {
     const [firmwareStatus, setFirmwareStatus] = useState<UiResult | undefined>();
     const [gitStatus, setGitStatus] = useState<UiResult | undefined>();
     const [protocolImport, setProtocolImport] = useState<{ sourceName: string; sourceFiles: ImportProtocolFile[]; targets: ImportProtocolTarget[]; initialSourceResourceId?: string } | null>(null);
-    const [binImport, setBinImport] = useState<{ resourceId: string; name: string } | null>(null);
-    const [binImportSourceOpen, setBinImportSourceOpen] = useState(false);
-    const [eventExportOpen, setEventExportOpen] = useState(false);
     useEffect(() => {
       if (!model) { setCollapsedGroups([]); setFirmwareStatus(undefined); setGitStatus(undefined); return; }
       try { const raw = localStorage.getItem(`vtsuite.resource-groups.${model.id}`); setCollapsedGroups(raw ? JSON.parse(raw) as string[] : []); }
@@ -406,12 +405,6 @@ function mountUi(root: Context) {
         if (!targets.length) throw new Error('请先在“协议与配置”中登记一个 JSON 协议库，作为明确的合并目标。');
         setProtocolImport({ sourceName: source.displayName || source.absolutePath.split(/[\\/]/).at(-1) || '协议来源', sourceFiles, targets, ...(source.type === 'file' ? { initialSourceResourceId: resourceId(source.sourceId, '') } : {}) });
       } catch (error) { controller.patch({ error: message(error) }); }
-    };
-    const openBinImport = (source: UiSource) => setBinImport({ resourceId: resourceId(source.sourceId, ''), name: source.displayName || source.absolutePath.split(/[\\/]/).at(-1) || 'BIN 来源' });
-    const requestEventExport: EventRequest = async (operation, args) => {
-      const operations: Record<string, string> = { 'export.options': 'event_export_options', 'export.resolve': 'event_export_resolve', export: 'event_export' };
-      const result = await controller.call(operations[operation] ?? operation, { ...args, modelId: model?.id });
-      return result as unknown as Awaited<ReturnType<EventRequest>>;
     };
     const pickDirectory = () => {
       const desktop = (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: { pick(): Promise<string | null> } }).__DSH_DIRECTORY_PICKER__;
@@ -474,9 +467,17 @@ function mountUi(root: Context) {
           openResource={ctx.vtsuiteWorkbench.telemetryResource}/>}
       </article>;
     };
-    const renderResourceGroup = (category: string): React.ReactNode => { const entries = resourceTree.topLevel.filter(source => resourceCategory(source) === category); const collapsed = collapsedGroups.includes(category);
+    const renderResourceGroup = (category: string): React.ReactNode => {
+      const roots = resourceTree.topLevel.filter(source => resourceCategory(source) === category);
+      const primary = defaultCategoryDirectory(roots, model?.rootPath, category);
+      const entries = roots.filter(source => source.id !== primary?.id);
+      const collapsed = collapsedGroups.includes(category);
       const children = childrenByCategory.get(category) ?? [];
-      if (!model) return null; return <section className="vt-resource-group" key={category}><header onContextMenu={event=>{event.preventDefault();setCategoryMenu({category,x:Math.min(event.clientX,window.innerWidth-190),y:Math.min(event.clientY,window.innerHeight-180)});}}><button className="vt-group-toggle" aria-expanded={!collapsed} onClick={() => toggleGroup(category)}><span aria-hidden="true">{collapsed ? '▸' : '▾'}</span><h3 title={category}>{category.split('/').at(-1)}<span>{entries.reduce((count, source) => count + 1 + (resourceTree.children.get(source.id)?.length ?? 0), 0)}</span></h3></button><div className="vt-resource-group-actions">{category === COMMAND_CATEGORY && model.rootPath && <button className="vt-group-folder-action" onClick={() => void controller.perform('model_commands_open', { modelId: model.id }, '')}><Glyph kind="directory"/>打开指令文件夹</button>}<button aria-label={`添加${category}`} onClick={() => add('file', category)}>＋ 添加</button></div></header>{!collapsed && <>{entries.length ? entries.map(source => renderSource(source)) : !children.length && <p className="vt-group-empty">尚未登记{category}，可添加文件或目录。</p>}
+      if (!model) return null; return <section className="vt-resource-group" key={category}><header onContextMenu={event=>{if(primary){openResourceMenu(event,primary);return;}event.preventDefault();setCategoryMenu({category,x:Math.min(event.clientX,window.innerWidth-190),y:Math.min(event.clientY,window.innerHeight-180)});}}><button className="vt-group-toggle" aria-expanded={!collapsed} onClick={() => toggleGroup(category)}><span aria-hidden="true">{collapsed ? '▸' : '▾'}</span><h3 title={primary?.absolutePath ?? category}>{category.split('/').at(-1)}<span>{roots.reduce((count, source) => count + 1 + (resourceTree.children.get(source.id)?.length ?? 0), 0)}</span></h3></button><div className="vt-resource-group-actions">{category === COMMAND_CATEGORY && model.rootPath && <button className="vt-group-folder-action" onClick={() => void controller.perform('model_commands_open', { modelId: model.id }, '')}><Glyph kind="directory"/>打开指令文件夹</button>}<button aria-label={`添加${category}`} onClick={() => add('file', category)}>＋ 添加</button></div></header>{!collapsed && <>
+        {primary?.exists && <DirectoryPreview key={primary.id} source={primary} controller={controller} registered={state.sources}
+          renderRegistered={file => renderSource(file, true)} openResource={ctx.vtsuiteWorkbench.telemetryResource}/>}
+        {primary && !primary.exists && <p className="vt-group-empty">默认目录不可访问。</p>}
+        {entries.length ? entries.map(source => renderSource(source)) : !primary && !children.length && <p className="vt-group-empty">尚未登记{category}，可添加文件或目录。</p>}
         {!!children.length && <div className="vt-resource-children">{children.map(renderResourceGroup)}</div>}
       </>}</section>;
     };
@@ -486,7 +487,7 @@ function mountUi(root: Context) {
         <FloatingMessage text={state.notice} dismiss={() => controller.patch({ notice: '' })} timeout={5000}/>
       </FloatingMessages>
       <main className="vt-main" ref={mainScroll} onScroll={event => { controller.mainScrollTop = event.currentTarget.scrollTop; }} aria-label="综合库工作区">
-        <header className="vt-page-header"><div><p className="vt-breadcrumb" title={state.catalogPath}>综合库 / 型号</p><h1>{model?.name ?? '型号库'}</h1><div className="vt-model-meta"><span>{model?.code || '未填写型号编码'}</span><span>{sources.length} 项资料来源</span><span className={'vt-status ' + statusClass}>{status}</span></div></div><div className="vt-header-actions"><button onClick={() => setAgentExpanded(value => !value)} aria-pressed={agentExpanded}>DSH Agent</button>{model && <><details className="vt-model-settings-menu"><summary>型号设置</summary><div role="menu" aria-label="型号设置"><button type="button" role="menuitem" aria-haspopup="dialog" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); controller.patch({ dialog: { kind: 'communication-settings', model } }); }}>通信接口</button><button type="button" role="menuitem" aria-haspopup="dialog" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); setBinImportSourceOpen(true); }}>导入 BIN…</button><button type="button" role="menuitem" aria-haspopup="dialog" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); setEventExportOpen(true); }}>导出事件记录…</button></div></details><button onClick={() => controller.patch({ dialog: { kind: 'model', model } })}>编辑型号</button>{!model.rootPath && <button onClick={() => controller.patch({ dialog: { kind: 'root', model } })}>设置主文件夹</button>}<button onClick={() => add('file')}>＋ 添加文件</button><button className="vt-primary" onClick={() => add('directory')}>＋ 添加目录</button></>}</div></header>
+        <header className="vt-page-header"><div><p className="vt-breadcrumb" title={state.catalogPath}>综合库 / 型号</p><h1>{model?.name ?? '型号库'}</h1><div className="vt-model-meta"><span>{model?.code || '未填写型号编码'}</span><span>{sources.length} 项资料来源</span><span className={'vt-status ' + statusClass}>{status}</span></div></div><div className="vt-header-actions"><button onClick={() => setAgentExpanded(value => !value)} aria-pressed={agentExpanded}>DSH Agent</button>{model && <><button onClick={() => controller.patch({ dialog: { kind: 'model', model } })}>型号设置</button>{!model.rootPath && <button onClick={() => controller.patch({ dialog: { kind: 'root', model } })}>设置主文件夹</button>}<button onClick={() => add('file')}>＋ 添加文件</button><button className="vt-primary" onClick={() => add('directory')}>＋ 添加目录</button></>}</div></header>
         {!model ? <section className="vt-empty"><SatelliteMark size={40}/><h2>{state.loading ? '正在读取综合库' : '先创建一个型号'}</h2><p>选择主文件夹，集中管理资料与型号会话。</p><button className="vt-primary" onClick={() => controller.patch({ dialog: { kind: 'model' } })}>新建型号</button></section> : <>
           {model.description && <p className="vt-description">{model.description}</p>}
           <section className="vt-search vt-floating-search" ref={searchAnchor} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); controller.patch({ searchOpen: false }); } }}>
@@ -561,6 +562,13 @@ function mountUi(root: Context) {
             setResourceMenu(undefined);
           }}>复制遥测资源…</button>
         </>}
+        {resourceMenu.source.type === 'directory' && <button role="menuitem" onClick={() => {
+          setResourceMenu(undefined); void controller.refresh();
+        }}>刷新目录</button>}
+        {resourceMenu.source.type === 'directory' && <button role="menuitem" onClick={() => {
+          const category = resourceCategory(resourceMenu.source);
+          setResourceMenu(undefined); setCategoryDialog({ action: 'create', category, name: '' });
+        }}>新建子分类…</button>}
         <button role="menuitem" disabled={!resourceMenu.source.exists} onClick={() => {
           setResourceMenu(undefined);
           openRegisteredResource(resourceMenu.source);
@@ -578,11 +586,9 @@ function mountUi(root: Context) {
           <footer><button type="button" onClick={()=>setCopyResource(undefined)}>取消</button><button className="vt-primary" disabled={!copyResource.destinationId||!copyResource.filename.trim()}>复制</button></footer>
         </form>
       </section></div>}
-      {communicationModel ? <CommunicationSettingsDialog model={communicationModel} call={controller.call} onClose={() => controller.patch({ dialog: null })} onChanged={settings => controller.publishCommunicationRevision(communicationModel.id, settings)}/> : state.dialog && <Editor dialog={state.dialog} state={state} controller={controller} pickDirectory={pickDirectory}/>}
+      {state.dialog && <Editor dialog={state.dialog} state={state} controller={controller} pickDirectory={pickDirectory}/>}
       {model && protocolImport && <ProtocolImportDialog modelId={model.id} sourceFiles={protocolImport.sourceFiles} targets={protocolImport.targets} initialSourceResourceId={protocolImport.initialSourceResourceId} request={controller.call} onClose={() => setProtocolImport(null)} onComplete={text => { setProtocolImport(null); void controller.refresh(); controller.patch({ notice: text }); }}/>}
-      {model && binImportSourceOpen && <BinImportSourceDialog sources={sources} onClose={() => setBinImportSourceOpen(false)} onSelect={source => { setBinImportSourceOpen(false); openBinImport(source); }}/> }
-      {model && binImport && <BinImportDialog modelId={model.id} resourceId={binImport.resourceId} name={binImport.name} request={controller.call} onClose={() => setBinImport(null)} onComplete={text => { setBinImport(null); void controller.refresh(); controller.patch({ notice: text }); }}/>}
-      {model && eventExportOpen && <EventExportDialog modelId={model.id} modelCode={model.code} request={requestEventExport} onPickDirectory={() => pickDirectory()} onClose={() => setEventExportOpen(false)} onComplete={exportPath => { setEventExportOpen(false); controller.patch({ notice: "事件记录已导出至 " + exportPath }); }}/>}
+
     </div>;
   }
 
@@ -616,7 +622,7 @@ function mountUi(root: Context) {
       if (ctx.layout.panelInfo.getSnapshot().activePanelId !== PANEL) {
         void controller.checkCatalog();
       } else if (!controller.getSnapshot().busy) {
-        void controller.refresh();
+        void controller.refresh(false);
       }
     }, 3000);
     return () => { off(); clearInterval(timer); controller.dispose(); };
@@ -652,6 +658,8 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
   renderRegistered(source: UiSource): React.ReactNode;
   openResource?: (action: 'load' | 'edit' | 'import' | 'sources' | 'export' | 'add-source', resourceId: string, name?: string) => void;
 }) {
+  const revision = useSyncExternalStore(controller.subscribe, () => controller.getSnapshot().directoryRevision);
+  const loadedRevision = useRef(-1);
   const [page, setPage] = useState<BrowsePage>({ children: [], nextCursor: null, loading: false });
   const [loaded, setLoaded] = useState(false);
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set());
@@ -661,42 +669,49 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
   const browsePath = `${rootSource.id}\0${rootSource.absolutePath}\0${relativePath}`;
   const previousBrowsePath = useRef(browsePath);
 
-  const readPage = async (cursor: string | null, replace: boolean) => {
+  const readPage = async (cursor: string | null, replace: boolean, keepCount = 0) => {
     const currentRequest = ++requestId.current;
     setPage(previous => ({ ...previous, loading: true, error: undefined }));
     try {
-      const result = await controller.call('source_children', {
-        modelId: rootSource.modelId,
-        sourceId: rootSource.id,
-        relativePath,
-        ...(cursor ? { cursor } : {}),
-      });
-      if (result.status !== 'OK') throw new Error(result.message ?? '读取目录失败。');
-      if (currentRequest !== requestId.current) return;
-      const nextChildren = Array.isArray(result.children) ? result.children as BrowseChild[] : [];
+      const nextChildren: BrowseChild[] = [];
+      let nextCursor = cursor;
+      do {
+        const result = await controller.call('source_children', {
+          modelId: rootSource.modelId, sourceId: rootSource.id, relativePath,
+          ...(nextCursor ? { cursor: nextCursor } : {}),
+        });
+        if (currentRequest !== requestId.current) return;
+        if (result.status !== 'OK') throw new Error(result.message ?? '读取目录失败。');
+        if (Array.isArray(result.children)) nextChildren.push(...result.children as BrowseChild[]);
+        const following = typeof result.nextCursor === 'string' ? result.nextCursor : null;
+        if (following && following === nextCursor) throw new Error('目录分页没有前进。');
+        nextCursor = following;
+      } while (replace && nextCursor && nextChildren.length < keepCount);
       setPage(previous => {
         const merged = replace ? nextChildren : [...previous.children, ...nextChildren];
-        const unique = new Map(merged.map(child => [child.relativePath, child]));
-        return { children: [...unique.values()], nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null, loading: false };
+        return { children: [...new Map(merged.map(child => [child.relativePath, child])).values()], nextCursor, loading: false };
       });
       setLoaded(true);
     } catch (error) {
       if (currentRequest !== requestId.current) return;
-      setPage(previous => ({ ...previous, loading: false, error: message(error) }));
+      setPage(previous => ({ ...previous, ...(replace ? { children: [], nextCursor: null } : {}), loading: false, error: message(error) }));
     }
   };
 
   useEffect(() => {
     if (previousBrowsePath.current !== browsePath) {
       previousBrowsePath.current = browsePath;
+      loadedRevision.current = -1;
       requestId.current++;
       setPage({ children: [], nextCursor: null, loading: false });
       setLoaded(false);
     }
   }, [browsePath]);
   useEffect(() => {
-    if (expanded && !loaded) void readPage(null, true);
-  }, [expanded, loaded, rootSource.id, rootSource.modelId, rootSource.absolutePath, relativePath, registered, controller]);
+    if (!expanded || loadedRevision.current === revision) return;
+    loadedRevision.current = revision;
+    void readPage(null, true, page.children.length);
+  }, [expanded, browsePath, revision]);
   useEffect(() => () => { requestId.current++; }, []);
   useEffect(() => {
     if (!fileMenu) return;
@@ -744,11 +759,12 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
   const showFileMenu = async (event: React.MouseEvent, child: BrowseChild) => {
     event.preventDefault();
     event.stopPropagation();
-    if (!child.resourceId) return;
+    if (!child.resourceId && !child.directory) return;
     const currentRequest = ++fileMenuRequest.current;
     const x = Math.max(4, Math.min(event.clientX, window.innerWidth - 260));
     const y = Math.max(4, Math.min(event.clientY, window.innerHeight - 210));
-    setFileMenu({ child, x, y, loading: true });
+    setFileMenu({ child, x, y, loading: !child.directory });
+    if (child.directory) return;
     try {
       const result = await inspectFile(child);
       if (result.status !== 'OK') throw new Error(result.message ?? '读取文件类型失败。');
@@ -777,6 +793,33 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
     if (child.resourceId) void controller.perform('resource_locate', { resourceId: child.resourceId, revealInExplorer: true }, '');
   };
 
+  const registerFile = async (child: BrowseChild) => {
+    setFileMenu(undefined);
+    const modelId = rootSource.modelId;
+    try {
+      const inspected = await inspectFile(child);
+      if (controller.getSnapshot().selectedId !== modelId) return;
+      if (inspected.status !== 'OK' || typeof inspected.absolutePath !== 'string') {
+        throw new Error(inspected.message ?? '无法读取待登记文件。');
+      }
+      const key = (path: string) => path.replaceAll('\\', '/').toLowerCase();
+      const existing = controller.getSnapshot().sources.find(source =>
+        source.modelId === modelId && key(source.absolutePath) === key(inspected.absolutePath as string));
+      if (existing) {
+        controller.patch({ dialog: { kind: 'source', modelId, type: 'file', source: existing } });
+        return;
+      }
+      const kind: ResourceKind = /\.bin$/i.test(child.name) ? 'command_library'
+        : inspected.telemetryKind === 'set' || inspected.telemetryKind === 'protocol'
+          || inspected.telemetryKind === 'external' && rootSource.resourceKind !== 'tc_protocol' ? 'tm_protocol'
+          : rootSource.resourceKind === 'tc_protocol' && /\.(json|xml|docx)$/i.test(child.name) ? 'tc_protocol' : 'unspecified';
+      controller.patch({ dialog: { kind: 'source', modelId, type: 'file', category: resourceCategory(rootSource),
+        draft: { path: inspected.absolutePath, name: child.name, resourceKind: kind } } });
+    } catch (error) {
+      controller.patch({ error: message(error) });
+    }
+  };
+
   const rows = page.children.map(child => {
     const registeredSource = matchingRegistered(child);
     if (registeredSource) return resourceCategory(registeredSource) === resourceCategory(rootSource)
@@ -785,7 +828,7 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
     if (child.directory) {
       const childExpanded = expandedPaths.has(child.relativePath);
       return <div className="vt-browse-directory" key={child.browseId}>
-      <div className="vt-browse-directory-row" style={{ paddingInlineStart: Math.min(depth * 16, 320) }}>
+      <div className="vt-browse-directory-row" style={{ paddingInlineStart: Math.min(depth * 16, 320) }} onContextMenu={event => void showFileMenu(event, child)}>
         <button type="button" className="vt-directory-toggle" title={`${fullPath}/${child.name}`} aria-expanded={childExpanded}
           onClick={() => setExpandedPaths(previous => {
             const next = new Set(previous);
@@ -815,10 +858,6 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
   });
 
   return <div className="vt-browse-children">
-    <div className="vt-browse-directory-tools">
-      <span title={fullPath}>{relativePath || rootSource.displayName || rootSource.absolutePath.split(/[\\/]/).at(-1)}</span>
-      <button type="button" aria-label={`刷新目录 ${relativePath || rootSource.displayName}`} title="刷新目录" disabled={page.loading} onClick={() => void readPage(null, true)}>↻</button>
-    </div>
     {!page.children.length && page.loading ? <p>正在读取…</p> : null}
     {page.error && <p role="alert">{page.error}<button type="button" onClick={() => void readPage(page.children.length ? page.nextCursor : null, !page.children.length)}>重试</button></p>}
     {rows}
@@ -827,8 +866,15 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
     {fileMenu && <div className="vt-resource-context vt-browse-file-context" role="menu" aria-label={`${fileMenu.child.name} 文件操作`} style={{ left: fileMenu.x, top: fileMenu.y }} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}>
       {fileMenu.loading ? <span role="status">正在检查文件类型…</span> : <>
         {fileMenu.detail && <span className="vt-browse-file-context-detail" title={fileMenu.detail}>{fileMenu.detail}</span>}
+        {fileMenu.child.directory ? <button role="menuitem" onClick={() => {
+          setExpandedPaths(paths => new Set([...paths, fileMenu.child.relativePath]));
+          setFileMenu(undefined);
+          void controller.refresh();
+        }}>刷新目录</button> : <>
         {directoryFileActions(fileMenu.kind).map(action => <button key={action.label} role="menuitem" onClick={() => useFileMenu(action.intent)}>{action.label}</button>)}
         <button role="menuitem" onClick={() => locateFile(fileMenu.child)}>定位文件</button>
+        <button role="menuitem" onClick={() => void registerFile(fileMenu.child)}>登记此文件…</button>
+        </>}
       </>}
     </div>}
   </div>;
@@ -843,8 +889,8 @@ function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNulla
   const initialModel = dialog.kind === 'model' || dialog.kind === 'copy-model' ? dialog.model : undefined;
   const [name, setName] = useState(dialog.kind === 'copy-model' ? `${dialog.model.name} 副本` : initialModel?.name ?? ''), [code, setCode] = useState(initialModel?.code ?? ''), [description, setDescription] = useState(initialModel?.description ?? '');
   const [rootPath, setRootPath] = useState(''), [initializeGit, setInitializeGit] = useState(false);
-  const [path, setPath] = useState(dialog.kind === 'source' ? dialog.source?.absolutePath ?? '' : ''), [displayName, setDisplayName] = useState(dialog.kind === 'source' ? dialog.source?.displayName ?? '' : ''), [category, setCategory] = useState(dialog.kind === 'source' ? dialog.source ? resourceCategory(dialog.source) : dialog.category || '工程资料' : '工程资料'), [tags, setTags] = useState(dialog.kind === 'source' ? dialog.source?.tags.join(', ') ?? '' : ''), [type, setType] = useState<'file' | 'directory'>(dialog.kind === 'source' ? dialog.type : 'file');
-  const [resourceKind, setResourceKind] = useState<ResourceKind>(dialog.kind === 'source' ? dialog.source?.resourceKind ?? (dialog.category === COMMAND_CATEGORY || dialog.category?.startsWith(COMMAND_CATEGORY + '/') ? 'command_library' : 'unspecified') : 'unspecified');
+  const [path, setPath] = useState(dialog.kind === 'source' ? dialog.source?.absolutePath ?? dialog.draft?.path ?? '' : ''), [displayName, setDisplayName] = useState(dialog.kind === 'source' ? dialog.source?.displayName ?? dialog.draft?.name ?? '' : ''), [category, setCategory] = useState(dialog.kind === 'source' ? dialog.source ? resourceCategory(dialog.source) : dialog.category || '工程资料' : '工程资料'), [tags, setTags] = useState(dialog.kind === 'source' ? dialog.source?.tags.join(', ') ?? '' : ''), [type, setType] = useState<'file' | 'directory'>(dialog.kind === 'source' ? dialog.type : 'file');
+  const [resourceKind, setResourceKind] = useState<ResourceKind>(dialog.kind === 'source' ? dialog.source?.resourceKind ?? dialog.draft?.resourceKind ?? (dialog.category === COMMAND_CATEGORY || dialog.category?.startsWith(COMMAND_CATEGORY + '/') ? 'command_library' : 'unspecified') : 'unspecified');
   const removing = dialog.kind === 'remove-model' || dialog.kind === 'remove-source';
   const sourcePath = dialog.kind === 'remove-source' ? dialog.source.absolutePath : '';
   const sourceName = dialog.kind === 'remove-source'

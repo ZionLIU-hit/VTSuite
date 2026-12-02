@@ -42,7 +42,12 @@ if ($manifest.dependencies -and $manifest.dependencies.PSObject.Properties.Name 
 if ($LASTEXITCODE -ne 0) { throw 'DSH Bundle installation failed.' }
 if ($CatalogPath) {
   $plan = Get-VTSuiteCatalogPatch -Patch (Join-Path $profileDir 'cordis.patch.yml') -CatalogPath $CatalogPath
-  Set-VTSuiteCatalogPatch -Plan $plan
+  if ($plan.Original -cne $plan.Updated) {
+    $statePath = Join-Path $profileDir 'vtsuite-managed-catalog.json'
+    $state = Get-VTSuiteManagedCatalogState -Plan $plan -StatePath $statePath
+    Set-VTSuiteCatalogPatch -Plan $plan
+    [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+  }
 }
 Write-Host "Installed VTSuite in Profile '$Profile'."
 Write-Host 'Close and restart this Profile after updates.'

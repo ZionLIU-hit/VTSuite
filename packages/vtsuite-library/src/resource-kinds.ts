@@ -38,3 +38,6 @@ export function categoryPaths(categories: readonly string[]) {
     return parts.map((_, index) => parts.slice(0, index + 1).join('/'));
   }).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
 }
+export const projectFolders = [
+  ['协议', '协议与配置'], ['工程资料', '工程资料'], ['代码', '代码与脚本'], ['数据', '试验数据'],
+] as const;

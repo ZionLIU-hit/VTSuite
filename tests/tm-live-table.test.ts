@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { defaultHiddenColumns, definitionClipboard, displayCell, displayColumns, fitColumnWidths, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths } from '../packages/vtsuite-telemetry-ui/src/table.js';
-import { telemetrySearch } from '../packages/vtsuite-telemetry-ui/src/telemetry-search.js';
+import { defaultHiddenColumns, definitionClipboard, displayCell, displayColumns, fitColumnWidths, liveRowStripe, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths } from '../packages/vtsuite-telemetry-ui/src/table.js';
+import { createSearchMatcher, telemetrySearch } from '../packages/vtsuite-telemetry-ui/src/telemetry-search.js';
 
 const definition = { id: 'TM001', name: '温度', sourceSymbol: 'Temperature', unit: '℃', enumMapping: { '0': '关闭', '1': '开启' } };
 
@@ -12,6 +12,17 @@ test('telemetry search requires every whitespace-separated term across identity 
   assert.ok(telemetrySearch(' \t　 ')(row));
   assert.equal(telemetrySearch('TM001 压力')(row), false);
   assert.equal(telemetrySearch('温度 未分类')(row), false);
+});
+
+test('resource search applies every token across node fields and keeps logical row stripes stable', () => {
+  const matches = createSearchMatcher('  Sensor-A  temp-02 ');
+  assert.equal(matches(['Sensor-A', 'TEMP-02']), true);
+  assert.equal(matches(['Sensor-A', 'TEMP-01']), false);
+  assert.equal(createSearchMatcher(' \t　 ')(['anything']), true);
+  assert.deepEqual([0, 1, 2, 3].map(liveRowStripe), [
+    'vtm-row-even', 'vtm-row-alt', 'vtm-row-even', 'vtm-row-alt',
+  ]);
+  assert.equal(liveRowStripe(101), 'vtm-row-alt');
 });
 
 test('live table shows exact raw values, engineering values, enum text, logical codes, bytes and invalid state', () => {

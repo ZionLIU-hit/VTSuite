@@ -1,5 +1,6 @@
 import { identity, refKey, type Definition } from './controller.js';
 export interface DisplayColumn { key: string; label: string; width: number; minimumWidth?: number }
+export function liveRowStripe(index: number) { return Math.max(0, Math.trunc(index)) % 2 === 1 ? 'vtm-row-alt' : 'vtm-row-even'; }
 export const displayColumns: DisplayColumn[] = [
   { key: 'index', label: '序号', width: 52, minimumWidth: 40 },
   { key: 'id', label: '遥测 ID', width: 120, minimumWidth: 72 },

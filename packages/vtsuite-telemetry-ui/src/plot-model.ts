@@ -1,4 +1,4 @@
-import { definitionReferences, type Definition, type Reference } from './controller.js';
+import { definitionReferences, type Definition, type Page, type Reference } from './controller.js';
 
 export type PlotType = 'time' | 'step' | 'xy' | 'xyz';
 export type PlotAxis = 'x' | 'left' | 'right' | 'y' | 'z';
@@ -40,6 +40,10 @@ export interface PlotTemplate {
   };
 }
 export interface PlotPanelState { id:string; settings:PlotSettings }
+export interface PlotPageLayout extends Record<string, any> {
+  kind: 'plot'; plotPanels: PlotPanelState[]; plotSettings: PlotSettings;
+  plotLayout?: { rows: number; columns: number };
+}
 export interface PlotPoint { x: number; y: number }
 export interface PlotPoint3D { x: number; y: number; z: number }
 export interface ScreenPoint { x: number; y: number }
@@ -115,6 +119,28 @@ export function defaultPlotSettings(type: PlotType, references: Reference[]): Pl
     view3d: { azimuth: 45, elevation: 28, zoom: 1 },
     referenceLines: [], showLegend: true, legend: {x:4,y:68,width:92,height:27},
   };
+}
+
+export function appendPlotPageReferences(page: Page, additions: Reference[]): { references: Reference[]; layout: PlotPageLayout } {
+  if (page.layout?.kind !== 'plot') throw new Error('请选择实时绘图页面。');
+  const layout = page.layout;
+  const panels = Array.isArray(layout.plotPanels) && layout.plotPanels.length
+    ? (layout.plotPanels as PlotPanelState[]).map(panel => ({ ...panel, settings: structuredClone(panel.settings) }))
+    : [{ id: 'panel-1', settings: restorePlotSettings(layout.plotSettings as PlotSettings | undefined,
+      layout.plotSettings?.references ?? page.references, layout.plotSettings?.type ?? 'time') }];
+  const panel = panels[0];
+  if (!panel) throw new Error('绘图页面没有可用子图。');
+  const known = new Set(panels.flatMap(item => item.settings.references.map(plotReferenceKey)));
+  const added = additions.filter(reference => !known.has(plotReferenceKey(reference)));
+  const references = [...panel.settings.references.map(reference => ({ ...reference })), ...added.map(reference => ({ ...reference }))];
+  if (panel.settings.type === 'xy' && references.length !== 2) throw new Error('目标 XY 图需要恰好 2 条遥测。');
+  if (panel.settings.type === 'xyz' && references.length !== 3) throw new Error('目标 XYZ 图需要恰好 3 条遥测。');
+  const addedSeries = defaultPlotSettings(panel.settings.type, added).series;
+  panel.settings = { ...panel.settings, references, series: [...panel.settings.series, ...addedSeries] };
+  const allReferences = [...new Map(panels.flatMap(item => item.settings.references)
+    .map(reference => [plotReferenceKey(reference), reference])).values()];
+  return { references: allReferences,
+    layout: { ...layout, kind: 'plot', plotPanels: panels, plotSettings: panel.settings } };
 }
 
 const isPlotType = (value: unknown): value is PlotType => value === 'time' || value === 'step' || value === 'xy' || value === 'xyz';

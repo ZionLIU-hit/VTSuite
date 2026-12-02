@@ -244,6 +244,7 @@ export class LibraryUiHost extends TypertRemoteService {
             status: 'OK',
             resourceId: resource.resourceId,
             filename: resource.filename,
+            absolutePath: resource.absolutePath,
             telemetryKind: document?.kind ?? null,
             documentType: document?.documentType ?? null,
             documentValid: document?.valid ?? false,

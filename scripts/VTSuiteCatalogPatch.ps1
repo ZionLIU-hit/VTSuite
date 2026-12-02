@@ -39,3 +39,48 @@ function Set-VTSuiteCatalogPatch {
   }
   [IO.File]::WriteAllText($Plan.Patch, $Plan.Updated, [Text.UTF8Encoding]::new($false))
 }
+
+function Get-VTSuiteManagedCatalogState {
+  param($Plan, [string]$StatePath)
+  $entryPattern = '(?ms)^- id:[ \t]*(?:vtsuite-library|"vtsuite-library"|''vtsuite-library'')[ \t]*(?:\r?\n|\z).*?(?=^- |\z)'
+  $keyPattern = '(?m)^    catalogPath:[^\r\n]*(?:\r?\n {6,}[^\r\n]*)*(?=\r?$)'
+  $beforeBlock = [regex]::Match($Plan.Original, $entryPattern).Value
+  $appliedBlock = [regex]::Match($Plan.Updated, $entryPattern).Value
+  $beforeKey = [regex]::Match($beforeBlock, $keyPattern).Value
+  if (Test-Path -LiteralPath $StatePath -PathType Leaf) {
+    $previous = Get-Content -Raw -LiteralPath $StatePath | ConvertFrom-Json
+    if ([regex]::Match($beforeBlock, $keyPattern).Value -ceq $previous.AppliedKey) {
+      if ($beforeBlock -ceq $previous.AppliedBlock) { $beforeBlock = [string]$previous.BeforeBlock }
+      $beforeKey = [string]$previous.BeforeKey
+    }
+  }
+  [pscustomobject]@{
+    BeforeBlock = $beforeBlock
+    AppliedBlock = $appliedBlock
+    BeforeKey = $beforeKey
+    AppliedKey = [regex]::Match($appliedBlock, $keyPattern).Value
+  }
+}
+
+function Restore-VTSuiteManagedCatalogPatch {
+  param([string]$Patch, [string]$StatePath)
+  if (-not (Test-Path -LiteralPath $Patch -PathType Leaf) -or -not (Test-Path -LiteralPath $StatePath -PathType Leaf)) { return }
+  $state = Get-Content -Raw -LiteralPath $StatePath | ConvertFrom-Json
+  $original = [IO.File]::ReadAllText($Patch)
+  $entryPattern = '(?ms)^- id:[ \t]*(?:vtsuite-library|"vtsuite-library"|''vtsuite-library'')[ \t]*(?:\r?\n|\z).*?(?=^- |\z)'
+  $entry = [regex]::Match($original, $entryPattern)
+  if (-not $entry.Success) { return }
+  if ($entry.Value -ceq $state.AppliedBlock) { $restored = [string]$state.BeforeBlock }
+  else {
+    $keyPattern = '(?m)^    catalogPath:[^\r\n]*(?:\r?\n {6,}[^\r\n]*)*(?=\r?$)'
+    $key = [regex]::Match($entry.Value, $keyPattern)
+    if (-not $key.Success -or $key.Value -cne $state.AppliedKey) { return }
+    $restored = $entry.Value.Substring(0, $key.Index) + [string]$state.BeforeKey + $entry.Value.Substring($key.Index + $key.Length)
+    if (-not $state.BeforeKey) {
+      $restored = [regex]::Replace($restored, '(?m)^  config:[ \t]*(?:\r?\n[ \t]*)*(?=\z)', "  config: {}`n")
+    }
+  }
+  $content = $original.Substring(0, $entry.Index) + $restored + $original.Substring($entry.Index + $entry.Length)
+  if (($content -replace '(?m)^\s*#.*$', '').Trim() -eq '') { $content = $content.TrimEnd() + "`n[]`n" }
+  Set-VTSuiteCatalogPatch -Plan ([pscustomobject]@{ Patch = $Patch; Exists = $true; Original = $original; Updated = $content })
+}

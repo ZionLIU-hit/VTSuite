@@ -5,11 +5,10 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { CatalogService } from './catalog.js';
 import { checkSignal, fail, text, type Model, type Source } from '../types.js';
+import { projectFolders } from '../resource-kinds.js';
+export { projectFolders } from '../resource-kinds.js';
 
 const exec = promisify(execFile);
-export const projectFolders = [
-  ['协议', '协议与配置'], ['工程资料', '工程资料'], ['代码', '代码与脚本'], ['数据', '试验数据'],
-] as const;
 export interface ProjectRuntime {
   createWorkspace(root: string, title: string): Promise<{ workspaceId: string }>;
   sessionWorkspace(sessionId: string): Promise<string | undefined>;

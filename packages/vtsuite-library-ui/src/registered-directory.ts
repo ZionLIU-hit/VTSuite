@@ -1,4 +1,4 @@
-import { resourceCategory } from '../../vtsuite-library/src/resource-kinds.js';
+import { projectFolders, resourceCategory } from '../../vtsuite-library/src/resource-kinds.js';
 import type { UiSource } from './remote.js';
 
 function pathKey(value: string) {
@@ -7,6 +7,14 @@ function pathKey(value: string) {
 
 export function registeredFileNames(files: readonly UiSource[]) {
   return new Set(files.map(file => pathKey(file.absolutePath).split('/').at(-1)));
+}
+
+export function defaultCategoryDirectory(sources: readonly UiSource[], rootPath: string | undefined, category: string) {
+  const folder = projectFolders.find(([, label]) => label === category)?.[0];
+  if (!folder || !rootPath) return undefined;
+  const expectedPath = pathKey(rootPath) + '/' + pathKey(folder);
+  return sources.find(source => source.type === 'directory' && resourceCategory(source) === category
+    && pathKey(source.absolutePath) === expectedPath);
 }
 
 export function groupRegisteredFiles(sources: readonly UiSource[]) {

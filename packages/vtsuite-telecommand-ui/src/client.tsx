@@ -10,6 +10,9 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type {} from '../../vtsuite-library-ui/src/workbench.js';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
+import { CommunicationSettingsDialog } from '../../vtsuite-library-ui/src/communication-settings.js';
+import { BinImportDialog, BinImportSourceDialog } from '../../vtsuite-library-ui/src/resource-import-dialogs.js';
+import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { telecommandRemote, type TcCall } from './remote.js';
 import { TelecommandController, type TcState } from './controller.js';
@@ -70,15 +73,14 @@ function mount(root: Context) {
   function Agent(props: PropsRuntime<'vtsuite.tc-agent'> & PropsRenderFactories) { return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>; }
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.tc-agent'> & PropsRenderFactories) {
     const state = useTc(controller), shared = useSyncExternalStore(library.subscribe, library.getSnapshot), model = shared.models.find(m => m.id === state.modelId);
+    const [interfacesOpen, setInterfacesOpen] = useState(false);
+    const [binSourceOpen, setBinSourceOpen] = useState(false);
+    const [binImport, setBinImport] = useState<{ resourceId: string; name: string }>();
+    useEffect(() => { setInterfacesOpen(false); setBinSourceOpen(false); setBinImport(undefined); }, [state.modelId]);
     useEffect(() => { void controller.refreshStatus(); }, []);
     useEffect(() => () => controller.dismissNotice(state.modelId), [controller, state.modelId]);
-    const openModelCommunicationSettings = () => {
-      if (!model) return;
-      library.patch({ dialog: { kind: 'communication-settings', model } });
-      ctx.layout.selectPanel('vtsuite-library' as MainPanelId);
-    };
     const editing = state.page === 'edit', active = controller.runtime.status === 'OK';
-    return <div className="vt-workbench vtc-workbench" data-agent-expanded={state.agentExpanded} data-testid="telecommand-workbench"><main className="vtc-main vt-message-anchor" aria-label="遥控工作区"><header className="vtc-page-header"><div><strong>遥控</strong><span className="vtc-library-indicator" title={state.protocol?.file?.path}>{state.protocol ? <>{state.protocol.file?.name}{state.dirty && <span className="vtc-library-dirty">未保存</span>}</> : '未加载协议库'}</span><span>{model?.name ?? '尚未选择型号'}{model?.code ? ` · ${model.code}` : ''}</span><span className={'vtc-runtime-status ' + (active ? 'is-ready' : '')}>{active ? controller.runtime.health?.state === 'BUSY' ? '服务忙' : '运行服务就绪' : controller.runtime.status === 'STARTING' ? '服务启动中' : '遥控服务不可用'}</span></div><div className="vtc-page-actions"><FileMenu controller={controller} state={state} model={model} active={active} onOpenInterface={openModelCommunicationSettings}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></div></header>
+    return <div className="vt-workbench vtc-workbench" data-agent-expanded={state.agentExpanded} data-testid="telecommand-workbench"><main className="vtc-main vt-message-anchor" aria-label="遥控工作区"><header className="vtc-page-header"><div><strong>遥控</strong><span className="vtc-library-indicator" title={state.protocol?.file?.path}>{state.protocol ? <>{state.protocol.file?.name}{state.dirty && <span className="vtc-library-dirty">未保存</span>}</> : '未加载协议库'}</span><span>{model?.name ?? '尚未选择型号'}{model?.code ? ` · ${model.code}` : ''}</span><span className={'vtc-runtime-status ' + (active ? 'is-ready' : '')}>{active ? controller.runtime.health?.state === 'BUSY' ? '服务忙' : '运行服务就绪' : controller.runtime.status === 'STARTING' ? '服务启动中' : '遥控服务不可用'}</span></div><div className="vtc-page-actions"><FileMenu controller={controller} state={state} model={model} active={active} onOpenInterface={() => setInterfacesOpen(true)} onImportBin={() => setBinSourceOpen(true)}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></div></header>
       <div className="vtc-work-tabs" role="tablist" aria-label="遥控工作页面"><button role="tab" aria-selected={state.page === 'edit'} onClick={() => controller.patch({ page: 'edit', protocolTab: 'edit', eventsCollapsed: true })}>指令编辑{state.dirty ? ' *' : ''}</button><button role="tab" aria-selected={state.page === 'generate'} onClick={() => controller.patch({ page: 'generate', protocolTab: 'generate' })}>指令生成</button><button role="tab" aria-selected={state.page === 'decode'} onClick={() => controller.patch({ page: 'decode', binTab: 'decode' })}>指令解析</button><span/>{state.protocol && <button onClick={() => controller.patch({ modal: { kind: 'protocol-info' } })}>库信息{state.protocol.warnings?.length ? `（${state.protocol.warnings.length}）` : ''}</button>}</div>
       <FloatingMessages>
         {!active && controller.runtime.status !== 'STARTING' && <FloatingMessage
@@ -101,7 +103,21 @@ function mount(root: Context) {
       </FloatingMessages>
       <div className="vtc-editor-area">{!model ? <div className="vtc-central-empty"><TcMark size={42}/><h2>选择型号开始遥控工作</h2><p>协议、BIN 和固件继续由综合库统一登记。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>到型号库创建或选择型号</button></div> : <CommandView controller={controller} state={state}/>}</div>
       <EventLog modelId={state.modelId} modelCode={model?.code} onReviewRequest={requestId => void controller.reviewRequest(requestId)} collapsed={state.eventsCollapsed} height={state.eventHeight} onCollapsedChange={eventsCollapsed => controller.patch({ eventsCollapsed })} onHeightChange={eventHeight => controller.patch({ eventHeight })}/>
-    </main><NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tc-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/><Modals controller={controller} library={library} pickDirectory={pickDirectory}/></div>;
+    </main><NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tc-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/><Modals controller={controller} library={library} pickDirectory={pickDirectory}/>
+      {model && interfacesOpen && <CommunicationSettingsDialog model={model} call={library.call}
+        onClose={() => setInterfacesOpen(false)} onChanged={settings => library.publishCommunicationRevision(model.id, settings)}/>}
+      {model && binSourceOpen && <BinImportSourceDialog sources={shared.sources.filter(source => source.modelId === model.id)}
+        onClose={() => setBinSourceOpen(false)} onSelect={source => {
+          setBinSourceOpen(false);
+          setBinImport({ resourceId: uiResourceId(source.id, ''), name: source.displayName || source.absolutePath });
+        }}/>}
+      {model && binImport && <BinImportDialog modelId={model.id} resourceId={binImport.resourceId} name={binImport.name}
+        request={library.call} onClose={() => setBinImport(undefined)} onComplete={notice => {
+          setBinImport(undefined);
+          void library.refresh().then(() => controller.synchronizeResources());
+          controller.patch({ notice });
+        }}/>}
+    </div>;
   }
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -90, label: '遥控' }, () => <TcMark/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, (props: PropsRuntime<'vtsuite.explorer'> & { active: boolean }) => <Explorer controller={controller} library={library} active={props.active}/>));
@@ -109,7 +125,7 @@ function mount(root: Context) {
   ctx.slots.inject('vtsuite.tc-agent', () => ctx.slots.register({ name: 'vtsuite.tc-agent' }, Agent));
 }
 
-function FileMenu({ controller, state, model, active, onOpenInterface }: { controller: TelecommandController; state: TcState; model?: { name: string; code?: string }; active: boolean; onOpenInterface(): void }) {
+function FileMenu({ controller, state, model, active, onOpenInterface, onImportBin }: { controller: TelecommandController; state: TcState; model?: { name: string; code?: string }; active: boolean; onOpenInterface(): void; onImportBin(): void }) {
   const [menuOpen, setMenuOpen] = useState(false), rootMenu = useRef<HTMLDetailsElement>(null);
   const [submenu, setSubmenu] = useState<'export' | null>(null);
   useEffect(() => {
@@ -139,6 +155,7 @@ function FileMenu({ controller, state, model, active, onOpenInterface }: { contr
     <button role="menuitem" disabled={!state.protocol} onClick={() => run(() => void controller.closeProtocol())}>取消加载协议库</button>
     <hr/>
     <details open={submenu === 'export'}><summary onClick={event => { event.preventDefault(); setSubmenu(submenu === 'export' ? null : 'export'); }}>导出</summary><div className="vtc-submenu" role="menu" aria-label="导出"><button role="menuitem" disabled={!state.protocol} onClick={() => run(() => protocolExport('json'))}>遥控协议库（JSON）…</button><button role="menuitem" disabled={!state.protocol} onClick={() => run(() => protocolExport('xml'))}>遥控协议库（XML）…</button><button role="menuitem" disabled={!state.protocol} onClick={() => run(() => protocolExport('docx'))}>遥控协议库（DOCX）…</button></div></details>
-    <hr/><button role="menuitem" disabled={!model} onClick={() => run(onOpenInterface)}>接口设置…</button>
+    <hr/><button role="menuitem" disabled={!model} onClick={() => run(onImportBin)}>导入 BIN…</button>
+    <button role="menuitem" disabled={!model} onClick={() => run(onOpenInterface)}>接口设置…</button>
   </div></details></div>;
 }

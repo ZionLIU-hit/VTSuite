@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Reference } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 import {
-  createPlotTemplate, defaultPlotSettings, exportVtmPlotTemplate, finiteExtent, importVtmPlotTemplate, linePath, panRange, plotReferenceKey,
+  appendPlotPageReferences, createPlotTemplate, defaultPlotSettings, exportVtmPlotTemplate, finiteExtent, importVtmPlotTemplate, linePath, panRange, plotReferenceKey,
   plotWorkspaceReferences, project3D, resizePlotPanels, resolveRange, restorePlotSettings,
   settingsFromTemplate, updatePlotPanelSettings, zoomRange, retainPlotSelectionOrder,
   type PlotPanelState, type PlotReferenceLine,
@@ -13,6 +13,22 @@ const refs: Reference[] = [
   { sourceId: 'source-A', packetId: 'packet-1', telemetryId: 'y' },
   { sourceId: 'source-B', packetId: 'packet-2', telemetryId: 'z' },
 ];
+
+test('adding selected telemetry to a target plot keeps panel state and deduplicates three-part identity', () => {
+  const page = { id: 'plot-page', name: '常用曲线', references: [refs[0]!], layout: { kind: 'plot',
+    plotLayout: { rows: 1, columns: 1 }, plotPanels: [{ id: 'panel-1', settings: defaultPlotSettings('time', [refs[0]!]) }] } };
+  const added = appendPlotPageReferences(page as any, [refs[0]!, refs[1]!]);
+  assert.deepEqual(added.references, refs.slice(0, 2));
+  assert.deepEqual(added.layout.plotPanels[0]!.settings.references, refs.slice(0, 2));
+  assert.deepEqual(added.layout.plotPanels[0]!.settings.series.map(series => series.reference), refs.slice(0, 2));
+  assert.deepEqual(added.layout.plotLayout, { rows: 1, columns: 1 });
+});
+
+test('target XY and XYZ plot type keeps its variable count contract', () => {
+  const xy = { id: 'xy', name: 'XY', references: refs.slice(0, 2), layout: { kind: 'plot',
+    plotPanels: [{ id: 'panel-1', settings: defaultPlotSettings('xy', refs.slice(0, 2)) }] } };
+  assert.throws(() => appendPlotPageReferences(xy as any, [refs[2]!]), /恰好 2 条遥测/);
+});
 test('manual XY selection preserves B then A despite DOM order and appends reselected items',()=>{
   const visible=['A','B','C'];let selection=retainPlotSelectionOrder([],['B'],visible);
   selection=retainPlotSelectionOrder(selection,['A','B'],visible);assert.deepEqual(selection,['B','A']);

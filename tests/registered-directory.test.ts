@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { groupRegisteredFiles, registeredFileNames } from '../packages/vtsuite-library-ui/src/registered-directory.js';
+import { defaultCategoryDirectory, groupRegisteredFiles, registeredFileNames } from '../packages/vtsuite-library-ui/src/registered-directory.js';
 import type { UiSource } from '../packages/vtsuite-library-ui/src/remote.js';
 
 function source(id: string, absolutePath: string, patch: Partial<UiSource> = {}): UiSource {
@@ -15,6 +15,15 @@ test('the original file registration is displayed under its direct registered di
   assert.deepEqual(result.topLevel, [folder]);
   assert.equal(result.children.get(folder.id)?.[0], protocol);
   assert.ok(registeredFileNames(result.children.get(folder.id)!).has('test_tc.json'));
+});
+
+test('category headers merge only the standard directory relative to the exact model root', () => {
+  const archived = source('旧协议', 'd:/型号/archive/协议', { type: 'directory' });
+  const external = source('外部协议', 'd:/其它/协议', { type: 'directory' });
+  const local = source('默认协议', 'd:/型号/协议', { type: 'directory' });
+  assert.equal(defaultCategoryDirectory([archived, external, local], 'D:/型号', '协议与配置'), local);
+  assert.equal(defaultCategoryDirectory([archived, external], 'D:/型号', '协议与配置'), undefined);
+  assert.equal(defaultCategoryDirectory([local], 'D:/型号', '工程资料'), undefined);
 });
 
 test('nested registered resources follow the nearest accessible ancestor without crossing models or classifications', () => {

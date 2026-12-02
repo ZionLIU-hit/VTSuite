@@ -4,6 +4,7 @@ import type { TmCall, TmResult } from './remote.js';
 import { applyEditorOperation, rewriteProtocolReferences, type EditorIssue, type EditorOperation } from '../../vtsuite-telemetry/src/editor-operations.js';
 import type { IssueSeverity, ProtocolIssue } from './issue-panel.js';
 import { newTelemetryProtocol } from '../../vtsuite-telemetry/src/protocol-defaults.js';
+import { currentValueHint, LiveValueCache, type LiveValue } from './live-value-cache.js';
 export type Definition = Record<string, any>;
 export interface Reference { sourceId: string; packetId: string; telemetryId: string }
 export const identity = (d: Definition): Reference => ({ sourceId: String(d.identity?.sourceId ?? d.sourceId ?? d.sourceIds?.[0] ?? ''), packetId: String(d.identity?.packetId ?? d.packetId ?? d.packetBindings?.[0]?.packetId ?? ''), telemetryId: String(d.identity?.telemetryId ?? d.id ?? d.telemetryId ?? '') });
@@ -26,6 +27,14 @@ export function matchesReference(d: Definition, ref: Reference) { return (String
 const storedDefinition = (definition: Definition) => { const result = structuredClone(definition); delete result.identity; delete result.index; return result; };
 export const refKey = (r: Reference) => JSON.stringify([r.sourceId, r.packetId, r.telemetryId]);
 export interface Page { id: string; name: string; references: Reference[]; layout?: Record<string, any>; order?: number; saved: boolean; dirty?: boolean; revision: string; protocolResourceId?: string }
+export interface WorkspaceDockPreference { primary: string; rightPages: string[]; activeRight?: string; detached: string[]; splitRatio: number }
+export interface VisibleWindowHint {
+  prefetchReferences?: Reference[];
+  viewportRevision?: string;
+  startIndex?: number;
+  endIndex?: number;
+  totalRows?: number;
+}
 export interface PlotSample { time: number; timeNs: string; batchSequence: string; gapBefore?: boolean; values: Record<string, number>; rawValues: Record<string, string>; quality: Record<string, string>; sourceChannels: Record<string, string> }
 export function plotEngineeringValue(item: Definition): number | undefined {
   if (!item.hasData || item.quality !== 'VALID') return undefined;
@@ -64,12 +73,13 @@ export interface TmState {
   modelId: string; resources: Definition[]; libraryCategories: string[]; packetOrganizations?: Record<string, any>; saveLocations: SaveLocations; protocol?: TmResult; definitions: Definition[]; originals: Definition[]; metadata?: Definition; originalMetadata?: Definition;
   editor?: ProtocolDraft; editorFocus?: { rowIndex: number; field?: string; edit?: boolean; packetId?: string }; recentPageId?: string; page: string; packet: string; comparison?: { left: string; right: string }; query: string; selected: string[]; activeCell?: { key: string; column: string }; values: Record<string, Definition>; paused: boolean; twoColumns: boolean; autoUpdateFollowing: boolean;
   selectionRequest?: {max:number;ids:string[];protocolVersion?:string;protocolId?:string;completed(definitions:Definition[]):void;cancelled():void};
-  dirty: boolean; editorIssues: EditorIssue[]; externalChange: boolean; busy: string; error: string; notice: string; status?: TmResult; pages: Page[]; plotStreams: Record<string, { samples: PlotSample[]; originNs?: string; cursor?: string; gap?: boolean; streamEpoch?: string }>; plotReferences: Reference[]; plotSamples: PlotSample[]; plotType: 'time' | 'step' | 'xy' | 'xyz'; plotTemplates: any[]; tableDisplay: Definition; agentExpanded: boolean; modal: { kind: string; [key: string]: any } | null;
+  dirty: boolean; editorIssues: EditorIssue[]; externalChange: boolean; busy: string; error: string; notice: string; status?: TmResult; pages: Page[]; workspaceDock?: WorkspaceDockPreference; workspaceDockLoaded: boolean; plotStreams: Record<string, { samples: PlotSample[]; originNs?: string; cursor?: string; gap?: boolean; streamEpoch?: string }>; plotReferences: Reference[]; plotSamples: PlotSample[]; plotType: 'time' | 'step' | 'xy' | 'xyz'; plotTemplates: any[]; tableDisplay: Definition; agentExpanded: boolean; modal: { kind: string; [key: string]: any } | null;
 }
 type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'metadata' | 'originalMetadata' | 'dirty' | 'editorIssues'> & { importDraft?: TmResult; sourceName?: string; isNew?: boolean };
-const initial = (modelId: string): TmState => ({ modelId, resources: [], libraryCategories: [], saveLocations: {}, definitions: [], originals: [], page: 'live', packet: '', query: '', selected: [], values: {}, paused: false, twoColumns: true, autoUpdateFollowing: false, dirty: false, editorIssues: [], externalChange: false, busy: '', error: '', notice: '', pages: [], plotStreams: {}, plotReferences: [], plotSamples: [], plotType: 'time', plotTemplates: [], tableDisplay: {}, agentExpanded: false, modal: null });
+const initial = (modelId: string): TmState => ({ modelId, resources: [], libraryCategories: [], saveLocations: {}, definitions: [], originals: [], page: 'live', packet: '', query: '', selected: [], values: {}, paused: false, twoColumns: true, autoUpdateFollowing: false, dirty: false, editorIssues: [], externalChange: false, busy: '', error: '', notice: '', pages: [], workspaceDockLoaded: false, plotStreams: {}, plotReferences: [], plotSamples: [], plotType: 'time', plotTemplates: [], tableDisplay: {}, agentExpanded: false, modal: null });
 export class TelemetryController {
   addToMonitoring?: (definitions: Definition[]) => void;
+  private readonly restoredViews = new Set<string>();
   private readonly plotEdits = new Map<string, () => Promise<void>>();
 
   registerPlotEdits(modelId: string, pageId: string, flush: () => Promise<void>) {
@@ -90,8 +100,20 @@ export class TelemetryController {
     return this.getSnapshot().pages.find(item => item.id === page.id);
   }
 
-  private states = new Map<string, TmState>(); private empty = initial(''); private listeners = new Set<() => void>(); private off: () => void; private selectedId: string; private polling = false; private visibleReferences = new Map<string, Reference[]>(); private disposed = false; private displayTimers = new Map<string, ReturnType<typeof setTimeout>>(); private syncCount = 0; private stamps = new Map<string, string>(); private resourceSync = new Map<string,string>(); private plotCursors = new Map<string,Map<string,string>>(); private plotOrigins = new Map<string,Map<string,string>>(); private activePlotPages = new Map<string,Set<string>>(); private issueRequest = 0;
-  constructor(readonly library: LibraryController, readonly call: TmCall) { this.selectedId = library.getSnapshot().selectedId; this.off = library.subscribe(() => { const id = library.getSnapshot().selectedId; if (id !== this.selectedId) { const old=this.states.get(this.selectedId);if(old?.selectionRequest){old.selectionRequest.cancelled();this.states.set(this.selectedId,{...old,selectionRequest:undefined});} this.selectedId = id; this.visibleReferences.clear(); this.emit(); void this.refresh(); } }); }
+  private states = new Map<string, TmState>(); private empty = initial(''); private listeners = new Set<() => void>(); private off: () => void; private selectedId: string;
+  private visibleReferences = new Map<string, { modelId: string; visible: Reference[]; prefetch: Reference[]; revision: string }>();
+  private valueCaches = new Map<string, LiveValueCache>();
+  private valueRequestMetrics = new Map<string, { requests: number; returnedItems: number; responseBytes: number; latencyMs: number[] }>();
+  private valueFlights = new Map<string, Promise<void>>();
+  private valueAbort = new Map<string, AbortController>();
+  private pendingValues = new Set<string>();
+  private viewportRevision = new Map<string, number>();
+  private laneFlights = new Map<string, Map<string, Promise<void>>>();
+  private laneLastRun = new Map<string, Map<string, number>>();
+  private disposed = false;
+  private stamps = new Map<string, string>(); private resourceSync = new Map<string,string>(); private plotCursors = new Map<string,Map<string,string>>(); private plotOrigins = new Map<string,Map<string,string>>(); private activePlotPages = new Map<string,Set<string>>(); private issueRequest = 0; private workspaceDockTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly valueCacheCapacity = 12000;
+  constructor(readonly library: LibraryController, readonly call: TmCall) { this.selectedId = library.getSnapshot().selectedId; this.off = library.subscribe(() => { const id = library.getSnapshot().selectedId; if (id !== this.selectedId) { const previousId=this.selectedId,old=this.states.get(previousId);if(old?.selectionRequest){old.selectionRequest.cancelled();this.states.set(previousId,{...old,selectionRequest:undefined});} this.valueAbort.get(previousId)?.abort(); this.valueCaches.get(previousId)?.clear();this.valueCaches.delete(previousId);this.pendingValues.delete(previousId);if(old?.values&&Object.keys(old.values).length)this.states.set(previousId,{...old,values:{}});for(const[key,viewport]of this.visibleReferences)if(viewport.modelId===previousId)this.visibleReferences.delete(key);this.selectedId = id; this.emit(); void this.refresh(); } }); }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
   getSnapshot = () => { if (!this.selectedId) return this.empty; if (!this.states.has(this.selectedId)) this.states.set(this.selectedId, initial(this.selectedId)); return this.states.get(this.selectedId)!; };
   private emit() { for (const listener of this.listeners) listener(); }
@@ -101,7 +123,7 @@ export class TelemetryController {
     if (value.page && next.pages.some(page => page.id === value.page)) next.recentPageId = value.page;
     this.states.set(modelId, next);
   } this.emit(); }
-  async request(method: string, args: Record<string, unknown> = {}, modelId = this.selectedId) { const result = await this.call('api', JSON.parse(JSON.stringify({ ...args, modelId, method }))); if (!['OK', 'VALIDATION_FAILED', 'IMPORT_REVIEW_REQUIRED', 'REVIEW_REQUIRED'].includes(result.status)) throw new Error(result.message ?? result.status); return result; }
+  async request(method: string, args: Record<string, unknown> = {}, modelId = this.selectedId, signal?: AbortSignal) { const result = await this.call('api', JSON.parse(JSON.stringify({ ...args, modelId, method })), signal); if (!['OK', 'VALIDATION_FAILED', 'IMPORT_REVIEW_REQUIRED', 'REVIEW_REQUIRED'].includes(result.status)) throw new Error(result.message ?? result.status); return result; }
   async run(label: string, action: () => Promise<void>) { this.patch({ busy: label, error: '', notice: '' }); try { await action(); } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }); } finally { this.patch({ busy: '' }); } }
   async refresh() {
     const modelId = this.selectedId;
@@ -111,65 +133,351 @@ export class TelemetryController {
       const resourceItems = [...(resources.items ?? resources.protocols ?? [])];
       let nextOffset = resources.nextOffset;
       while (nextOffset != null) { const page = await this.request('tm.protocol.list', { offset: nextOffset, limit: 200 }, modelId); resourceItems.push(...(page.items ?? [])); if (page.nextOffset === nextOffset) throw new Error('协议资源分页没有前进。'); nextOffset = page.nextOffset; }
-      this.patch({ packetOrganizations: preferences.preferences?.packetOrganizations ?? {}, saveLocations: preferences.preferences?.saveLocations ?? {}, resources: resourceItems, libraryCategories: categories.categories ?? [], pages: pages.pages ?? pages.items ?? [], autoUpdateFollowing: !!preferences.preferences?.autoUpdateFollowing, plotTemplates: preferences.preferences?.plotTemplates ?? [], tableDisplay: preferences.preferences?.tableDisplay ?? {}, twoColumns: preferences.preferences?.tableDisplay?.twoColumns ?? this.states.get(modelId)?.twoColumns ?? true }, modelId);
+      this.patch({ packetOrganizations: preferences.preferences?.packetOrganizations ?? {}, saveLocations: preferences.preferences?.saveLocations ?? {}, resources: resourceItems, libraryCategories: categories.categories ?? [], pages: pages.pages ?? pages.items ?? [], workspaceDock: preferences.preferences?.workspaceDock, workspaceDockLoaded: true, autoUpdateFollowing: !!preferences.preferences?.autoUpdateFollowing, plotTemplates: preferences.preferences?.plotTemplates ?? [], tableDisplay: preferences.preferences?.tableDisplay ?? {}, twoColumns: preferences.preferences?.tableDisplay?.twoColumns ?? this.states.get(modelId)?.twoColumns ?? true }, modelId);
+      await this.restoreWorkspaceView(modelId, preferences.preferences?.workspaceView);
     } catch (error) {
       this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId);
     }
   }
-  private async refreshResources(modelId: string) { const [first,categories]=await Promise.all([this.request('tm.protocol.list',{},modelId),this.request('tm.library.category.list',{},modelId)]),items=[...(first.items??[])];let offset=first.nextOffset;while(offset!=null){const part=await this.request('tm.protocol.list',{offset,limit:200},modelId);items.push(...(part.items??[]));if(part.nextOffset===offset)throw new Error('协议资源分页没有前进。');offset=part.nextOffset;}this.patch({resources:items,libraryCategories:categories.categories??[]},modelId); }
-  async poll() {
-    if (!this.selectedId || this.polling || this.disposed) return; this.polling = true; const modelId = this.selectedId; let state = this.getSnapshot();
+  private async restoreWorkspaceView(modelId: string, view?: Definition) {
+    if (this.disposed || modelId !== this.selectedId || this.restoredViews.has(modelId)) return;
+    const initialView = this.getSnapshot();
+    if (initialView.busy || initialView.dirty || initialView.editor?.dirty) return;
+    this.restoredViews.add(modelId);
+    if (!view?.resourceId || initialView.protocol) return;
     try {
-      const status = await this.request('tm.runtime.status', {}, modelId); this.patch({ status }, modelId);
-      const pages = await this.request('tm.page.list', {}, modelId);
-      const incoming: Page[] = pages.pages ?? pages.items ?? [];
-      const previous = this.states.get(modelId)!.pages;
-      const priorById = new Map(previous.map(page => [page.id, page]));
-      const stable = incoming.map(page => priorById.get(page.id)?.revision === page.revision ? priorById.get(page.id)! : page);
-      if (stable.length !== previous.length || stable.some((page,index) => page !== previous[index])) this.patch({ pages: stable }, modelId);
-      const current = this.states.get(modelId)!;
-      if (!current.busy && status.activeResourceId && (current.protocol?.resourceId !== status.activeResourceId || current.protocol?.version !== status.protocolVersion)) {
-        if (current.dirty) this.patch({ externalChange: true }, modelId);
-        else { if (current.editor?.dirty) this.patch({ externalChange: true }, modelId); await this.loadProtocol(String(status.activeResourceId), 'tm.protocol.snapshot', modelId, true); }
-      }
-      state = this.states.get(modelId)!;
-      if (state.protocol) {
-        const active = this.activePlotPages.get(modelId) ?? new Set<string>();
-        const pages = state.pages.filter(page => page.layout?.kind === 'plot' && active.has(page.id));
-        if (state.plotReferences.length && active.has('plot')) pages.push({id:'plot',name:'实时临时图',references:state.plotReferences,layout:{kind:'plot',plotSettings:{references:state.plotReferences}},saved:false,revision:''});
-        const streams = { ...state.plotStreams };
-        const cursors = this.plotCursors.get(modelId) ?? new Map<string, string>();
-        const origins = this.plotOrigins.get(modelId) ?? new Map<string, string>();
-        this.plotCursors.set(modelId, cursors);
-        this.plotOrigins.set(modelId, origins);
-        for (const page of pages) {
-          const layout = page.layout ?? {}, references: Reference[] = layout.plotPanels?.length ? page.references ?? [] : layout.plotSettings?.references ?? page.references ?? [];
-          if (layout.paused || !references.length) continue;
-          const response = await this.request('tm.samples.read', { resourceId: state.protocol.resourceId, references, ...(cursors.has(page.id) ? { cursor: cursors.get(page.id) } : {}), limit: 256 }, modelId);
-          const before = streams[page.id] ?? { samples: [] };
-          const epochChanged=!!(before.streamEpoch&&response.streamEpoch&&before.streamEpoch!==response.streamEpoch);
-          const previousSamples=epochChanged?[]:before.samples;
-          if (epochChanged) origins.delete(page.id);
-          if (!origins.has(page.id) && (response.items ?? []).length) origins.set(page.id, String(response.items[0].timestampNs));
-          const appended = appendSampleBatches(previousSamples, response.items ?? [], origins.get(page.id), !!response.gap||epochChanged);
-          if (response.nextCursor != null) cursors.set(page.id, String(response.nextCursor));
-          streams[page.id] = { samples: appended.samples.slice(-10000), originNs: appended.originNs, cursor: cursors.get(page.id), gap: !!response.gap||epochChanged, streamEpoch:response.streamEpoch };
-        }
-        this.patch({ plotStreams: streams, ...(streams.plot ? { plotSamples:streams.plot.samples } : {}) }, modelId);
-      }
-      if (++this.syncCount % 5 === 0) { const sync = await this.call('synchronize', { modelId, ...(state.protocol ? { protocolResourceId: state.protocol.resourceId } : {}) }); const resourceRevision=String(sync.revision??'')+':'+String(sync.sourceRevision??'');if(this.resourceSync.get(modelId)!==resourceRevision){this.resourceSync.set(modelId,resourceRevision);await this.refreshResources(modelId);}const key = modelId + ':' + String(state.protocol?.resourceId ?? ''), previous = this.stamps.get(key); this.stamps.set(key, sync.protocolStamp ?? ''); if (previous !== undefined && previous !== sync.protocolStamp && state.protocol) { if (state.dirty) this.patch({ externalChange: true }, modelId); else if (state.editor?.dirty) this.patch({ externalChange: true }, modelId); } }
-      if (state.protocol && !(state.dirty && state.externalChange)) {
-        const refs = [...new Map([...[...this.visibleReferences.values()].flat(), ...state.plotReferences].map(r => [refKey(r), r])).values()];
-        if (refs.length) {
-          const result: TmResult = { status: 'OK', items: [] }; for(let offset=0;offset<refs.length;offset+=1000){const references=refs.slice(offset,offset+1000);let cursor=0;
-            for(;;){const page=await this.request('tm.telemetry.values',{resourceId:state.protocol.resourceId,references,offset:cursor},modelId);result.items.push(...(page.items??[]));if(page.nextOffset==null)break;if(page.nextOffset<=cursor)throw new Error('遥测值分页未前进。');cursor=page.nextOffset;}}
-          const next = { ...(this.states.get(modelId)?.values ?? {}) };for(const item of result.items??[])next[refKey(identity(item))]=item;
-          this.patch({ ...(!current.paused ? { values: next } : {}) }, modelId);
-        }
-      }
-    } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId); } finally { this.polling = false; }
+      const status = await this.request('tm.runtime.status', {}, modelId);
+      if (this.disposed || modelId !== this.selectedId || this.getSnapshot().busy || this.getSnapshot().protocol) return;
+      if (status.activeResourceId && status.activeResourceId !== view.resourceId) return;
+      await this.loadProtocol(view.resourceId,
+        status.activeResourceId ? 'tm.protocol.snapshot' : 'tm.protocol.open', modelId, true, true);
+      if (this.disposed || this.selectedId !== modelId) return;
+      const active = this.getSnapshot();
+      if (!active.protocol || active.protocol.resourceId !== view.resourceId) return;
+      const hasPacket = view.packet && active.definitions.some(definition => definitionReferences(definition).some(ref =>
+        JSON.stringify([ref.sourceId, ref.packetId, ref.packetId ? '' : definition.subsystem ?? '']) === view.packet));
+      this.patch({ packet: hasPacket ? view.packet : '', ...(active.protocol.version !== view.version
+        ? { notice: '协议文件已更新，已恢复当前保存版本。' } : {}) }, modelId);
+    } catch (error) {
+      this.patch({ notice: '未能恢复上次加载的协议集：' + (error instanceof Error ? error.message : String(error)) }, modelId);
+    } finally {
+      if (this.selectedId !== modelId) this.restoredViews.delete(modelId);
+    }
   }
-  visible(references: Reference[], consumerId = 'main') { if (references.length) this.visibleReferences.set(consumerId, references); else this.visibleReferences.delete(consumerId); }
+  private async rememberWorkspaceView(modelId: string, workspaceView: { resourceId: string; version: string; packet: string } | null) {
+    try { await this.request('tm.preferences.update', { preferences: { workspaceView } }, modelId); }
+    catch (error) {
+      this.patch({ notice: '工作区选择未保存：' + (error instanceof Error ? error.message : String(error)) }, modelId);
+    }
+  }
+  showPacket(packet: string, additional: Partial<TmState> = {}) {
+    const state = this.getSnapshot();
+    this.patch({ page: 'live', comparison: undefined, ...additional, packet });
+    if (state.protocol && (state.protocol.setMetadata ?? state.metadata)?.documentType === 'vtm.protocol-set') {
+      void this.rememberWorkspaceView(state.modelId, {
+        resourceId: state.protocol.resourceId, version: String(state.protocol.version ?? ''), packet,
+      });
+    }
+  }
+  private async refreshResources(modelId: string) { const [first,categories]=await Promise.all([this.request('tm.protocol.list',{},modelId),this.request('tm.library.category.list',{},modelId)]),items=[...(first.items??[])];let offset=first.nextOffset;while(offset!=null){const part=await this.request('tm.protocol.list',{offset,limit:200},modelId);items.push(...(part.items??[]));if(part.nextOffset===offset)throw new Error('协议资源分页没有前进。');offset=part.nextOffset;}this.patch({resources:items,libraryCategories:categories.categories??[]},modelId); }
+  private runLane(modelId: string, name: string, intervalMs: number, action: () => Promise<void>) {
+    let lastRuns = this.laneLastRun.get(modelId);
+    if (!lastRuns) this.laneLastRun.set(modelId, lastRuns = new Map());
+    let lanes = this.laneFlights.get(modelId);
+    if (!lanes) this.laneFlights.set(modelId, lanes = new Map());
+    const existing = lanes.get(name);
+    if (existing) return existing;
+    const now = Date.now();
+    if (now - (lastRuns.get(name) ?? 0) < intervalMs) return;
+    lastRuns.set(name, now);
+    const flight = Promise.resolve().then(action).catch(error => {
+      if (!this.disposed && this.selectedId === modelId && !(error instanceof DOMException && error.name === 'AbortError')) {
+        this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId);
+      }
+    }).finally(() => {
+      if (lanes!.get(name) === flight) lanes!.delete(name);
+    });
+    lanes.set(name, flight);
+    return flight;
+  }
+
+  async poll() {
+    if (!this.selectedId || this.disposed) return;
+    const modelId = this.selectedId;
+    const state = this.getSnapshot();
+    const values = !state.paused ? this.refreshCurrentValues(modelId) : undefined;
+    void this.runLane(modelId, 'runtime', 750, () => this.refreshRuntimeAndPages(modelId));
+    void this.runLane(modelId, 'plot-samples', 500, () => this.refreshPlotSamples(modelId));
+    void this.runLane(modelId, 'resources', 5000, () => this.refreshResourceState(modelId));
+    await values;
+  }
+
+  private async refreshRuntimeAndPages(modelId: string) {
+    const status = await this.request('tm.runtime.status', {}, modelId);
+    if (this.selectedId !== modelId || this.disposed) return;
+    this.patch({ status }, modelId);
+    const state = this.states.get(modelId) ?? initial(modelId);
+    if (status.activeResourceId && (state.protocol?.resourceId !== status.activeResourceId
+        || state.protocol?.version !== status.protocolVersion)) {
+      if (state.dirty || state.editor?.dirty) this.patch({ externalChange: true }, modelId);
+      else await this.loadProtocol(String(status.activeResourceId), 'tm.protocol.snapshot', modelId, true);
+    }
+    void this.runLane(modelId, 'pages', 1500, async () => {
+      const result = await this.request('tm.page.list', {}, modelId);
+      if (this.selectedId === modelId && !this.disposed) this.mergePages(modelId, result.pages ?? result.items ?? []);
+    });
+  }
+
+  private mergePages(modelId: string, incoming: Page[]) {
+    if (this.selectedId !== modelId || this.disposed) return;
+    const previous = (this.states.get(modelId) ?? initial(modelId)).pages;
+    const priorById = new Map(previous.map(page => [page.id, page]));
+    const stable = incoming.map(page => priorById.get(page.id)?.revision === page.revision ? priorById.get(page.id)! : page);
+    if (stable.length !== previous.length || stable.some((page, index) => page !== previous[index])) this.patch({ pages: stable }, modelId);
+  }
+
+  private async refreshResourceState(modelId: string) {
+    const state = this.states.get(modelId) ?? initial(modelId);
+    const sync = await this.call('synchronize', { modelId, ...(state.protocol ? { protocolResourceId: state.protocol.resourceId } : {}) });
+    if (this.selectedId !== modelId || this.disposed) return;
+    const resourceRevision = String(sync.revision ?? '') + ':' + String(sync.sourceRevision ?? '');
+    if (this.resourceSync.get(modelId) !== resourceRevision) {
+      this.resourceSync.set(modelId, resourceRevision);
+      await this.refreshResources(modelId);
+    }
+    const key = modelId + ':' + String(state.protocol?.resourceId ?? '');
+    const previous = this.stamps.get(key);
+    this.stamps.set(key, sync.protocolStamp ?? '');
+    if (previous !== undefined && previous !== sync.protocolStamp && state.protocol
+        && (state.dirty || state.editor?.dirty)) this.patch({ externalChange: true }, modelId);
+  }
+
+  private async refreshPlotSamples(modelId: string) {
+    let state = this.states.get(modelId) ?? initial(modelId);
+    if (!state.protocol) return;
+    const protocolKey = JSON.stringify([state.protocol.resourceId, state.protocol.version]);
+    const active = this.activePlotPages.get(modelId) ?? new Set<string>();
+    const pages = state.pages.filter(page => page.layout?.kind === 'plot' && active.has(page.id));
+    if (state.plotReferences.length && active.has('plot')) {
+      pages.push({ id: 'plot', name: '实时临时图', references: state.plotReferences,
+        layout: { kind: 'plot', plotSettings: { references: state.plotReferences } }, saved: false, revision: '' });
+    }
+    let streams = state.plotStreams;
+    let changed = false;
+    const cursors = this.plotCursors.get(modelId) ?? new Map<string, string>();
+    const origins = this.plotOrigins.get(modelId) ?? new Map<string, string>();
+    this.plotCursors.set(modelId, cursors);
+    this.plotOrigins.set(modelId, origins);
+    for (const page of pages) {
+      state = this.states.get(modelId) ?? state;
+      if (this.selectedId !== modelId || this.disposed || !state.protocol
+          || JSON.stringify([state.protocol.resourceId, state.protocol.version]) !== protocolKey) return;
+      const layout = page.layout ?? {};
+      const references: Reference[] = layout.plotPanels?.length
+        ? page.references ?? []
+        : layout.plotSettings?.references ?? page.references ?? [];
+      if (layout.paused || !references.length) continue;
+      const response = await this.request('tm.samples.read', {
+        resourceId: state.protocol.resourceId,
+        references,
+        ...(cursors.has(page.id) ? { cursor: cursors.get(page.id) } : {}),
+        limit: 128,
+      }, modelId);
+      if (this.selectedId !== modelId || this.disposed) return;
+      const before = streams[page.id] ?? { samples: [] };
+      const epochChanged = !!(before.streamEpoch && response.streamEpoch && before.streamEpoch !== response.streamEpoch);
+      const previousSamples = epochChanged ? [] : before.samples;
+      if (epochChanged) origins.delete(page.id);
+      if (!origins.has(page.id) && (response.items ?? []).length) origins.set(page.id, String(response.items[0].timestampNs));
+      const gap = !!response.gap || epochChanged;
+      const appended = appendSampleBatches(previousSamples, response.items ?? [], origins.get(page.id), gap);
+      if (response.nextCursor != null) cursors.set(page.id, String(response.nextCursor));
+      const next = { samples: appended.samples.slice(-10000), originNs: appended.originNs,
+        cursor: cursors.get(page.id), gap, streamEpoch: response.streamEpoch };
+      if (JSON.stringify(streams[page.id] ?? { samples: [] }) !== JSON.stringify(next)) {
+        if (!changed) streams = { ...streams };
+        streams[page.id] = next;
+        changed = true;
+      }
+    }
+    if (changed && this.selectedId === modelId && !this.disposed) {
+      this.patch({ plotStreams: streams, ...(streams.plot ? { plotSamples: streams.plot.samples } : {}) }, modelId);
+    }
+  }
+
+  private valueCache(modelId: string) {
+    let cache = this.valueCaches.get(modelId);
+    if (!cache) this.valueCaches.set(modelId, cache = new LiveValueCache(this.valueCacheCapacity));
+    return cache;
+  }
+
+  liveValueMetrics(modelId = this.selectedId) {
+    const cache = this.valueCache(modelId).metrics;
+    const requests = this.valueRequestMetrics.get(modelId) ?? { requests: 0, returnedItems: 0, responseBytes: 0, latencyMs: [] };
+    const sorted = [...requests.latencyMs].sort((left, right) => left - right);
+    return { ...cache, requests: requests.requests, returnedItems: requests.returnedItems,
+      responseBytes: requests.responseBytes, requestP95Ms: sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * .95) - 1)] : 0 };
+  }
+
+  refreshVisibleValues(modelId = this.selectedId) {
+    return this.refreshCurrentValues(modelId);
+  }
+
+  private desiredValues(modelId: string) {
+    const visible = new Map<string, Reference>(), prefetch = new Map<string, Reference>();
+    for (const viewport of this.visibleReferences.values()) {
+      if (viewport.modelId !== modelId) continue;
+      for (const reference of viewport.visible) visible.set(refKey(reference), reference);
+    }
+    for (const viewport of this.visibleReferences.values()) {
+      if (viewport.modelId !== modelId) continue;
+      for (const reference of viewport.prefetch) {
+        const key = refKey(reference);
+        if (!visible.has(key)) prefetch.set(key, reference);
+      }
+    }
+    const state = this.states.get(modelId) ?? initial(modelId);
+    const plot = new Map<string, Reference>();
+    const active = this.activePlotPages.get(modelId) ?? new Set<string>();
+    for (const page of state.pages) {
+      if (page.layout?.kind !== 'plot' || !active.has(page.id)) continue;
+      const references: Reference[] = page.layout.plotPanels?.length
+        ? page.references ?? []
+        : page.layout.plotSettings?.references ?? page.references ?? [];
+      for (const reference of references) plot.set(refKey(reference), reference);
+    }
+    if (state.plotReferences.length && active.has('plot')) {
+      for (const reference of state.plotReferences) plot.set(refKey(reference), reference);
+    }
+    const targets = new Map<string, { reference: Reference; priority: number }>();
+    for (const [key, reference] of visible) targets.set(key, { reference, priority: 3 });
+    for (const [key, reference] of prefetch) if (!targets.has(key)) targets.set(key, { reference, priority: 2 });
+    for (const [key, reference] of plot) if (!targets.has(key)) targets.set(key, { reference, priority: 1 });
+    return [...targets.entries()].slice(0, this.valueCacheCapacity)
+      .map(([key, value]) => ({ key, ...value }));
+  }
+
+  private async refreshCurrentValues(modelId: string): Promise<void> {
+    if (this.disposed || modelId !== this.selectedId) return;
+    const existing = this.valueFlights.get(modelId);
+    if (existing) return existing;
+    let state = this.states.get(modelId) ?? initial(modelId);
+    if (!state.protocol || state.paused) return;
+    const targets = this.desiredValues(modelId);
+    if (!targets.length) return;
+    const protocolKey = JSON.stringify([state.protocol.resourceId, state.protocol.version]);
+    const cache = this.valueCache(modelId);
+    if (cache.use({ resourceId: state.protocol.resourceId, protocolVersion: state.protocol.version })) {
+      this.patch({ values: {} }, modelId);
+    }
+    const viewRevision = this.viewportRevision.get(modelId) ?? 0;
+    const controller = new AbortController();
+    this.valueAbort.set(modelId, controller);
+    const work = async () => {
+      let offset = 0;
+      while (offset < targets.length) {
+        if (controller.signal.aborted) return;
+        state = this.states.get(modelId) ?? initial(modelId);
+        if (this.disposed || this.selectedId !== modelId || state.paused || !state.protocol
+            || JSON.stringify([state.protocol.resourceId, state.protocol.version]) !== protocolKey
+            || (this.viewportRevision.get(modelId) ?? 0) !== viewRevision) return;
+        const priority = targets[offset]!.priority;
+        const batch: typeof targets = [];
+        while (offset < targets.length && batch.length < 160 && targets[offset]!.priority === priority)
+          batch.push(targets[offset++]!);
+        const references = batch.map(item => item.reference);
+        const knownValues = batch.map(item => currentValueHint(item.reference, cache.get(item.key)));
+        let metrics = this.valueRequestMetrics.get(modelId);
+        if (!metrics) this.valueRequestMetrics.set(modelId, metrics = { requests: 0, returnedItems: 0, responseBytes: 0, latencyMs: [] });
+        const batchChanged: Record<string, LiveValue> = {};
+        let responseOffset = 0;
+        while (responseOffset < references.length) {
+          const startedAt = performance.now();
+          const response = await this.request('tm.telemetry.values', {
+            resourceId: state.protocol.resourceId, references, knownValues,
+            offset: responseOffset, limit: references.length,
+          }, modelId, controller.signal);
+          metrics.requests++;
+          metrics.returnedItems += response.items?.length ?? 0;
+          metrics.responseBytes += new TextEncoder().encode(JSON.stringify(response)).byteLength;
+          metrics.latencyMs.push(performance.now() - startedAt);
+          if (metrics.latencyMs.length > 256) metrics.latencyMs.shift();
+          if (this.disposed || this.selectedId !== modelId || controller.signal.aborted
+              || (this.viewportRevision.get(modelId) ?? 0) !== viewRevision) return;
+          const nextOffset = response.nextOffset == null ? references.length : Number(response.nextOffset);
+          if (!Number.isSafeInteger(nextOffset) || nextOffset <= responseOffset || nextOffset > references.length)
+            throw new Error('遥测当前值分页位置无效，刷新已停止。');
+          const stillWanted = new Set(this.desiredValues(modelId).map(item => item.key));
+          const current = this.states.get(modelId) ?? initial(modelId);
+          if (JSON.stringify([current.protocol?.resourceId, current.protocol?.version]) !== protocolKey) return;
+          for (const item of response.items ?? []) {
+            const key = refKey(identity(item));
+            if (!stillWanted.has(key) || item.protocolVersion && item.protocolVersion !== current.protocol?.version) continue;
+            cache.set(key, item);
+            batchChanged[key] = item;
+          }
+          responseOffset = nextOffset;
+        }
+        if (this.disposed || this.selectedId !== modelId || controller.signal.aborted
+            || (this.viewportRevision.get(modelId) ?? 0) !== viewRevision) return;
+        const stillWanted = new Set(this.desiredValues(modelId).map(item => item.key));
+        const current = this.states.get(modelId) ?? initial(modelId);
+        if (JSON.stringify([current.protocol?.resourceId, current.protocol?.version]) !== protocolKey) return;
+        for (const key of Object.keys(batchChanged)) if (!stillWanted.has(key)) delete batchChanged[key];
+        if (Object.keys(batchChanged).length && this.selectedId === modelId && !current.paused
+            && (this.viewportRevision.get(modelId) ?? 0) === viewRevision) {
+          this.patch({ values: cache.snapshot() }, modelId);
+        }
+      }
+    };
+    const flight = work().catch(error => {
+      if (!controller.signal.aborted && !(error instanceof DOMException && error.name === 'AbortError')
+          && !this.disposed && this.selectedId === modelId) this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId);
+    }).finally(() => {
+      if (this.valueFlights.get(modelId) === flight) this.valueFlights.delete(modelId);
+      if (this.valueAbort.get(modelId) === controller) this.valueAbort.delete(modelId);
+      if (this.pendingValues.has(modelId) && !this.disposed && this.selectedId === modelId) {
+        this.pendingValues.delete(modelId);
+        void this.refreshCurrentValues(modelId);
+      }
+    });
+    this.valueFlights.set(modelId, flight);
+    return flight;
+  }
+
+  visible(references: Reference[], consumerId = 'main', hint: VisibleWindowHint = {}, modelId = this.selectedId) {
+    const consumerKey = JSON.stringify([modelId, consumerId]);
+    const prefetch = hint.prefetchReferences ?? [];
+    const signature = JSON.stringify([references.map(refKey), prefetch.map(refKey), hint.viewportRevision,
+      hint.startIndex, hint.endIndex, hint.totalRows]);
+    const previous = this.visibleReferences.get(consumerKey);
+    if (!references.length && !prefetch.length) {
+      if (previous) {
+        this.visibleReferences.delete(consumerKey);
+        this.bumpViewport(modelId);
+        this.valueAbort.get(modelId)?.abort();
+        this.pendingValues.add(modelId);
+      }
+      return;
+    }
+    if (previous?.revision === signature) return;
+    this.visibleReferences.set(consumerKey, { modelId, visible: [...references], prefetch: [...prefetch], revision: signature });
+    if (modelId !== this.selectedId) return;
+    this.bumpViewport(modelId);
+    if (this.states.get(modelId)?.paused) return;
+    if (this.valueFlights.has(modelId)) {
+      this.pendingValues.add(modelId);
+      this.valueAbort.get(modelId)?.abort();
+    } else {
+      void this.refreshCurrentValues(modelId);
+    }
+  }
+
+  private bumpViewport(modelId: string) {
+    this.viewportRevision.set(modelId, (this.viewportRevision.get(modelId) ?? 0) + 1);
+  }
+
+
   setActivePlotPages(modelId:string,pageIds:string[]) { const previous=this.activePlotPages.get(modelId)??new Set<string>(),next=new Set(pageIds);for(const id of previous)if(!next.has(id)){this.plotCursors.get(modelId)?.delete(id);this.plotOrigins.get(modelId)?.delete(id);const state=this.states.get(modelId);if(state?.plotStreams[id]){const streams={...state.plotStreams};delete streams[id];this.patch({plotStreams:streams,...(id==='plot'?{plotSamples:[]}:{})},modelId);}}this.activePlotPages.set(modelId,next); }
   async unloadProtocol() {
     const state = this.getSnapshot();
@@ -183,6 +491,7 @@ export class TelemetryController {
       this.patch({ protocol: undefined, metadata: undefined, originalMetadata: undefined, editor: undefined,
         definitions: [], originals: [], values: {}, selected: [], activeCell: undefined, plotSamples: [],
         packet: '', comparison: undefined, page: 'live', externalChange: false, notice: '已取消加载遥测协议。' }, state.modelId);
+      await this.rememberWorkspaceView(state.modelId, null);
     });
   }
   async addProtocolToSet(resourceId: string, sourceResourceId?: string, sourceFileToken?: string) {
@@ -235,7 +544,13 @@ export class TelemetryController {
       this.patch({ error: '请先保存或放弃协议草稿，再加载其他协议集。' });
       return;
     }
-    await this.run('加载遥测协议集', () => this.loadProtocol(resourceId, 'tm.protocol.open', state.modelId, false, true));
+    await this.run('加载遥测协议集', async () => {
+      await this.loadProtocol(resourceId, 'tm.protocol.open', state.modelId, false, true);
+      const active = this.states.get(state.modelId)?.protocol;
+      if (active?.resourceId === resourceId) {
+        await this.rememberWorkspaceView(state.modelId, { resourceId, version: String(active.version ?? ''), packet: '' });
+      }
+    });
   }
   async refreshActiveProtocolSet(resourceId: string) {
     const state = this.getSnapshot();
@@ -600,7 +915,34 @@ export class TelemetryController {
   }); }
   async preference(value: boolean) { this.patch({ autoUpdateFollowing: value }); await this.run('保存编辑偏好', async () => { await this.request('tm.preferences.update', { preferences: { autoUpdateFollowing: value } }); }); }
   select(key: string, additive: boolean, column?: string) { const state = this.getSnapshot(); this.patch({ selected: additive ? state.selected.some(k => k === key) ? state.selected.filter(k => k !== key) : [...state.selected, key] : [key], ...(column ? { activeCell: { key, column } } : {}) }); }
-  display(patch: Definition) { const state = this.getSnapshot(), modelId = state.modelId, tableDisplay = { ...state.tableDisplay, ...patch }; this.patch({ tableDisplay, ...(typeof patch.twoColumns === 'boolean' ? { twoColumns: patch.twoColumns } : {}) }); clearTimeout(this.displayTimers.get(modelId)); this.displayTimers.set(modelId, setTimeout(() => { void this.request('tm.preferences.update', { preferences: { tableDisplay } }, modelId).catch(error => this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId)); }, 300)); }
+  display(patch: Definition) {
+    const state = this.getSnapshot(), modelId = state.modelId;
+    this.patch({ tableDisplay: { ...state.tableDisplay, ...patch },
+      ...(typeof patch.twoColumns === 'boolean' ? { twoColumns: patch.twoColumns } : {}) }, modelId);
+    if (modelId) void this.request('tm.preferences.update', { preferences: { tableDisplay: patch } }, modelId)
+      .catch(error => this.patch({ notice: '显示设置未保存：' + (error instanceof Error ? error.message : String(error)) }, modelId));
+  }
+  saveWorkspaceDock(value: WorkspaceDockPreference) {
+    const modelId = this.selectedId;
+    const pages = this.getSnapshot().pages;
+    const saved = new Set(pages.filter(page => page.saved && !page.dirty).map(page => page.id));
+    const primary = value.primary === 'live' || saved.has(value.primary) ? value.primary : 'live';
+    const rightPages = [...new Set(value.rightPages.filter(id => saved.has(id) && id !== primary))];
+    const detached = [...new Set(value.detached.filter(id => saved.has(id) && id !== primary && !rightPages.includes(id)))];
+    const dock: WorkspaceDockPreference = {
+      primary, rightPages,
+      ...(value.activeRight && rightPages.includes(value.activeRight) ? { activeRight: value.activeRight }
+        : rightPages.length ? { activeRight: rightPages.at(-1) } : {}),
+      detached,
+      splitRatio: Math.max(0.25, Math.min(0.75, Number(value.splitRatio) || 0.5)),
+    };
+    this.patch({ workspaceDock: dock }, modelId);
+    clearTimeout(this.workspaceDockTimers.get(modelId));
+    this.workspaceDockTimers.set(modelId, setTimeout(() => {
+      void this.request('tm.preferences.update', { preferences: { workspaceDock: dock } }, modelId)
+        .catch(error => this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId));
+    }, 250));
+  }
   selectedDefinitions() {
     const state = this.getSnapshot();
     if (!state.selected.length) return [];
@@ -718,7 +1060,29 @@ export class TelemetryController {
     if (!page) { await this.addPage(true); return; }
     const references = [...new Map([...page.references, ...this.selectedDefinitions().map(identity)].map(ref => [refKey(ref), ref])).values()];
     await this.updatePage(page, { references });
+    if (page.saved && !this.getSnapshot().error) {
+      const updated = this.getSnapshot().pages.find(item => item.id === page.id);
+      if (updated) await this.savePage(updated);
+    }
     if (targetPageId && !this.getSnapshot().error) this.patch({ page: page.id, modal: null });
+  }
+  async addSelectionToPlotPage(targetPageId: string) {
+    const snapshot = this.getSnapshot();
+    const page = snapshot.pages.find(item => item.id === targetPageId && item.layout?.kind === 'plot');
+    if (!page) { this.patch({ error: '目标绘图页面已经关闭。' }); return; }
+    const current = await this.flushPageEdits(page);
+    if (!current) return;
+    const references = this.selectedDefinitions().map(identity);
+    await this.run('加入目标绘图页面', async () => {
+      const { appendPlotPageReferences } = await import('./plot-model.js');
+      const update = appendPlotPageReferences(current, references);
+      await this.request('tm.page.update', { pageId: current.id, expectedRevision: current.revision, ...update });
+      await this.refresh();
+      const refreshed = this.getSnapshot().pages.find(item => item.id === current.id);
+      if (refreshed?.saved) await this.request('tm.page.save', { pageId: refreshed.id, expectedRevision: refreshed.revision });
+      await this.refresh();
+      this.patch({ page: current.id, modal: null, notice: refreshed?.saved ? '已加入并保存常用绘图。' : '已加入临时绘图。' });
+    });
   }
   async updatePage(page: Page, value: Record<string, unknown>) { await this.run('更新页面', async () => { await this.request('tm.page.update', { pageId: page.id, expectedRevision: page.revision, ...value }); await this.refresh(); }); }
   async copyPage(page: Page, saveAsFavorite = page.saved) {
@@ -767,5 +1131,5 @@ export class TelemetryController {
     await this.addPlotPage(type, selected);
   }
   hasUnsavedChanges() { return [...this.states.values()].some(s => s.editor?.dirty || s.dirty || s.pages.some(page=>!page.saved||page.dirty)); }
-  dispose() { this.disposed = true; for (const timer of this.displayTimers.values()) clearTimeout(timer); this.off(); this.listeners.clear(); }
+  dispose() { this.disposed = true; for (const controller of this.valueAbort.values()) controller.abort(); for (const timer of this.workspaceDockTimers.values()) clearTimeout(timer); this.off(); this.listeners.clear(); }
 }

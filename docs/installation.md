@@ -65,9 +65,9 @@ pnpm pack:bundle
 
 更新：停止这个开发 Profile，重新构建/取得新版包，再运行安装脚本。脚本通过官方插件命令先移除旧 `@vtsuite/all` 再添加新 tarball，避免同版本同路径包仍被 pnpm 缓存；catalog 和其他插件不受影响。手动更新也应 remove 后再 add。之后重启 Profile。
 
-禁用/卸载完整 Bundle 会恢复默认内置侧栏。若单独禁用 vtsuite-library-ui，还应在 Profile 补丁中恢复 ui-sidebar 的 disabled=false，确保有一个侧栏占位声明者。工具是否启用仍由 vtsuite-library 行控制。
+VTSuite 侧栏启用时显示在原生侧栏的位置。停用侧栏插件或卸载 Bundle 后，重启 Profile 即可显示 DSH 原生侧栏。
 
-卸载：停止 Profile，执行 `dsh plugin --profile <profile> remove @vtsuite/all`，并移除只属于本插件的补丁行。保留 catalog 和原始资料，除非用户另行决定删除登记数据。不要删除其他插件或日常 Profile。
+关闭安装时使用的 Profile，从解压目录运行 `Uninstall-VTSuite.ps1 -Profile <profile>`，随后重新启动该 Profile。卸载器撤销安装器记录的综合库路径设置；型号文件和 Catalog 资料可供后续重新安装使用。
 
 官方参考（运行接口以本机安装源码为准）：
 
