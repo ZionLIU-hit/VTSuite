@@ -359,12 +359,13 @@ bool UdpTelemetrySource::bindChannel(QUdpSocket* target, quint16 port,
                                      const QString& channel)
 {
     if (!target || target->state() == QAbstractSocket::BoundState) return true;
+    const QString label = explicitChannel_ && !channelName_.isEmpty() ? channelName_ : channel;
     QUdpSocket::BindMode mode = QUdpSocket::DefaultForPlatform;
     if (config_.shareAddress)
         mode = QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint;
     if (!target->bind(config_.listenAddress, port, mode)) {
         emit errorOccurred(QStringLiteral("%1 UDP 端口 %2 绑定失败：%3")
-            .arg(channel).arg(port).arg(target->errorString()));
+            .arg(label).arg(port).arg(target->errorString()));
         emit channelRunningChanged(channel, false);
         return false;
     }
@@ -377,8 +378,8 @@ bool UdpTelemetrySource::bindChannel(QUdpSocket* target, quint16 port,
                 config_.networkInterfaceName);
             if (!interface.isValid()) {
                 target->close();
-                emit errorOccurred(QStringLiteral("找不到网络接口：%1")
-                                   .arg(config_.networkInterfaceName));
+                emit errorOccurred(QStringLiteral("%1 找不到网络接口：%2")
+                                   .arg(label, config_.networkInterfaceName));
                 emit channelRunningChanged(channel, false);
                 return false;
             }
@@ -388,7 +389,7 @@ bool UdpTelemetrySource::bindChannel(QUdpSocket* target, quint16 port,
             const QString message = target->errorString();
             target->close();
             emit errorOccurred(QStringLiteral("%1 UDP 加入组播 %2 失败：%3")
-                .arg(channel, config_.multicastGroup.toString(), message));
+                .arg(label, config_.multicastGroup.toString(), message));
             emit channelRunningChanged(channel, false);
             return false;
         }
