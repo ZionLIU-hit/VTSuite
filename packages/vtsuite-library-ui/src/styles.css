@@ -459,11 +459,11 @@
   background:var(--vt-layer);
   border-top:1px solid var(--vt-border);
   flex-wrap:wrap}
-.vt-resource-group{--vt-resource-stripe:color-mix(in srgb,var(--vt-layer2) 42%,var(--vt-layer))}
+.vt-resource-group{--vt-resource-stripe:color-mix(in srgb,var(--vt-text) 5%,var(--vt-layer))}
 .vt-source-striped,.vt-browse-directory-row.vt-resource-striped,.vt-browse-file.vt-resource-striped{
   background:var(--vt-resource-stripe,var(--vt-layer))}
 .vt-firmware-group>article.vt-source:nth-of-type(odd){background:var(--vt-resource-stripe,var(--vt-layer))}
-.vt-source:hover{background:var(--vt-layer2)}
+.vt-source:hover{background:color-mix(in srgb,var(--vt-text) 8%,var(--vt-layer))}
 .vt-source:first-of-type{
   border-top:0}
 .vt-source-icon{
