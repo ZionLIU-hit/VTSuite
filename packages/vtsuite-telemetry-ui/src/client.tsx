@@ -330,7 +330,8 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   const [sort, setSort] = useState<{ key: string; descending: boolean }>();
   const [hidden, setHidden] = useState<string[]>(defaultHiddenColumns), [widths, setWidths] = useState<Record<string, number>>({});
   const [dragWidths, setDragWidths] = useState<Record<string, number>>();
-  const [menu, setMenu] = useState<{ x: number; y: number; row: boolean }>();
+  const [menu, setMenu] = useState<{ x: number; y: number; row: boolean; copyOpen: boolean }>();
+  const copyMenuId = useId();
   const root = useRef<HTMLDivElement>(null), toolbarRoot = useRef<HTMLDivElement>(null), currentPage = state.pages.find(p => p.id === state.page);
   const definitionIndex = useMemo(() => indexDefinitions(state.definitions), [state.definitions]);
   const candidates = useMemo<Definition[]>(() => currentPage ? currentPage.references.flatMap(reference => {
@@ -455,6 +456,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     x: Math.max(4, Math.min(x, window.innerWidth - 255)),
     y: Math.max(4, Math.min(y, window.innerHeight - 355)),
     row,
+    copyOpen: false,
   });
   const renderRow = (definition: Definition | undefined, logicalIndex: number) => {
     if (!definition) return columns.map(column => <td key={"empty-" + column.key}/>);
@@ -572,19 +574,26 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
         {end < logicalCount && <tr aria-hidden="true" style={{ height: (logicalCount - end) * rowHeight }}><td colSpan={columns.length * (paired ? 2 : 1) + (paired ? 1 : 0)}/></tr>}
       </tbody>
     </table>{!rows.length && <div className="vtm-empty">{state.protocol ? '当前页面没有匹配的遥测。' : '点击「加载协议集」选择型号库中的协议集。新建和导入请到型号库。'}</div>}</div>
-    {menu && <div className="vtm-context vtm-table-menu" role="menu" style={{ left: menu.x, top: menu.y }} onPointerDown={event => event.stopPropagation()}>
+    {menu && <div className="vtm-context vtm-table-menu" role="menu"
+      style={{ left: menu.x, top: menu.y, maxHeight: `calc(100vh - ${menu.y + 4}px)` }}
+      onPointerDown={event => event.stopPropagation()}>
       {menu.row && <>
-        <details><summary>复制 ▸</summary>
-          <button role="menuitem" onClick={() => { clipboard(false, true); setMenu(undefined); }}>复制单元格 <kbd>Ctrl+C</kbd></button>
-          <button role="menuitem" onClick={() => { clipboard(false); setMenu(undefined); }}>复制选中行</button>
-          <button role="menuitem" onClick={() => { clipboard(true, true); setMenu(undefined); }}>复制含表头</button>
-          <button role="menuitem" onClick={() => { void copy(controller, liveTelemetryClipboard(rows, state.selected, state.values)); setMenu(undefined); }}>复制实时值、原码与物理字节</button>
+        <button type="button" role="menuitem" className="vtm-copy-menu-trigger" aria-haspopup="menu"
+          aria-expanded={menu.copyOpen} aria-controls={menu.copyOpen ? copyMenuId : undefined}
+          onClick={() => setMenu({ ...menu, copyOpen: !menu.copyOpen })}>
+          复制<span aria-hidden="true">{menu.copyOpen ? '▾' : '▸'}</span>
+        </button>
+        {menu.copyOpen && <div id={copyMenuId} className="vtm-copy-menu-options" role="menu" aria-label="复制">
+          <button role="menuitem" onClick={() => { clipboard(false, true); setMenu(undefined); }}>单元格 <kbd>Ctrl+C</kbd></button>
+          <button role="menuitem" onClick={() => { clipboard(false); setMenu(undefined); }}>选中行</button>
+          <button role="menuitem" onClick={() => { clipboard(true, true); setMenu(undefined); }}>含表头</button>
+          <button role="menuitem" onClick={() => { void copy(controller, liveTelemetryClipboard(rows, state.selected, state.values)); setMenu(undefined); }}>实时值、原码与物理字节</button>
           <hr/>
           {(['id', 'variable', 'formula', 'id-name', 'full'] as const).map((kind, index) => <button role="menuitem" key={kind} onClick={() => {
             void copy(controller, definitionClipboard(rows.filter(row => selectedKeys.has(refKey(identity(row)))), kind));
             setMenu(undefined);
-          }}>复制{['遥测 ID', '变量名', '公式', 'ID 与名称', '完整信息'][index]}</button>)}
-        </details>
+          }}>{['遥测 ID', '变量名', '公式', 'ID 与名称', '完整信息'][index]}</button>)}
+        </div>}
         <button role="menuitem" onClick={() => { controller.addToMonitoring?.(controller.selectedDefinitions()); setMenu(undefined); }}>加入状态监视…</button>
         <button role="menuitem" onClick={() => { void controller.addPage(true); setMenu(undefined); }}>新建临时表页并加入</button>
         <button role="menuitem" onClick={chooseTargetPage}>加入目标页面…</button>
