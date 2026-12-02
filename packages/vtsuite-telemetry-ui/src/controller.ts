@@ -201,15 +201,14 @@ export class TelemetryController {
     return flight;
   }
 
-  async poll() {
+  async poll(waitForRuntime = true) {
     if (!this.selectedId || this.disposed) return;
     const modelId = this.selectedId;
-    const state = this.getSnapshot();
-    const values = !state.paused ? this.refreshCurrentValues(modelId) : undefined;
-    void this.runLane(modelId, 'runtime', 750, () => this.refreshRuntimeAndPages(modelId));
+    const runtime = this.runLane(modelId, 'runtime', waitForRuntime ? 0 : 750, () => this.refreshRuntimeAndPages(modelId));
     void this.runLane(modelId, 'plot-samples', 500, () => this.refreshPlotSamples(modelId));
     void this.runLane(modelId, 'resources', 5000, () => this.refreshResourceState(modelId));
-    await values;
+    if (waitForRuntime) await runtime;
+    await this.refreshCurrentValues(modelId);
   }
 
   private async refreshRuntimeAndPages(modelId: string) {

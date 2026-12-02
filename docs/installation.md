@@ -65,7 +65,13 @@ pnpm pack:bundle
 
 更新：停止这个开发 Profile，重新构建/取得新版包，再运行安装脚本。脚本通过官方插件命令先移除旧 `@vtsuite/all` 再添加新 tarball，避免同版本同路径包仍被 pnpm 缓存；catalog 和其他插件不受影响。手动更新也应 remove 后再 add。之后重启 Profile。
 
-VTSuite 侧栏启用时显示在原生侧栏的位置。停用侧栏插件或卸载 Bundle 后，重启 Profile 即可显示 DSH 原生侧栏。
+VTSuite 启用时使用自己的侧栏。要在保留安装的情况下停用整套插件，可关闭当前 Profile，从解压目录运行下面的命令。省略 `--patch` 后按原方式启动即可重新启用。
+
+```powershell
+dsh --profile vtsuite-runtime-telecommand-dev --patch .\patches\vtsuite-disabled.yml
+```
+
+停用补丁会关闭 VTSuite 的界面与 Host，并启用 DSH 原生侧栏。卸载 Bundle 后直接重启 Profile 即可回到原生侧栏。
 
 关闭安装时使用的 Profile，从解压目录运行 `Uninstall-VTSuite.ps1 -Profile <profile>`，随后重新启动该 Profile。卸载器撤销安装器记录的综合库路径设置；型号文件和 Catalog 资料可供后续重新安装使用。
 

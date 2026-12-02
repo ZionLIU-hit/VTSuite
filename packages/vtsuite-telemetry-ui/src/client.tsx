@@ -64,7 +64,7 @@ function mount(root: Context) {
   const monitoring = ctx.vtsuiteWorkbench.monitoring;
   controller.addToMonitoring = monitoring ? definitions => monitoring.add(definitions) : undefined;
   ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telemetry-ui'; style.textContent = styles; document.head.append(style);
-    const timer = setInterval(() => { void controller.poll(); }, 400); void controller.refresh();
+    const timer = setInterval(() => { void controller.poll(false); }, 400); void controller.refresh();
     const before = (e: BeforeUnloadEvent) => { if (controller.hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; } };
     const keys = (e: KeyboardEvent) => { if (ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void controller.save(); } };
     window.addEventListener('beforeunload', before); window.addEventListener('keydown', keys);
