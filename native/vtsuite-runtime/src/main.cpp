@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
     HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, DWORD(b.value("parentPid").toDouble()));
     vtsuite::require(parent != nullptr, "PARENT_PROCESS_UNAVAILABLE", "无法监视 Runtime Host 生命周期。");
     QTimer parentWatch;
-    QObject::connect(&parentWatch, &QTimer::timeout, &app, [&] { if (WaitForSingleObject(parent, 0) == WAIT_OBJECT_0) app.quit(); });
+    QObject::connect(&parentWatch, &QTimer::timeout, &app, [&] { if (WaitForSingleObject(parent, 0) == WAIT_OBJECT_0) server.requestShutdown(); });
     parentWatch.start(1000);
 #endif
     std::cout << "{\"state\":\"READY\",\"protocolVersion\":1}" << std::endl;

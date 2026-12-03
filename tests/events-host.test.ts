@@ -26,7 +26,7 @@ test('public Host event API uses existing Catalog/Session bindings and the real 
     assert.equal(sanitized.modelId, a.id); assert.equal((sanitized.scope as any).actor.kind, 'agent'); assert.equal(sanitized.operatorProof, undefined);
     assert.throws(() => access.nativeArguments(scope, { protocolResourceId: resourceId(sb.id, '') }), (e: any) => e.code === 'MODEL_SCOPE_DENIED');
     await f.manager.call('tc.interface.update', access.nativeArguments(scope, { configuration: { port: 54321, mode: 'simulation', host: '127.0.0.1' } }));
-    const result = await events.forAgent('query', {}, 'session-a', signal) as unknown as Record<string, any>; assert.ok((result.events as any[]).length); assert.ok((result.events as any[]).every(e => e.modelId === a.id)); assert.equal((result.events as any[])[0].source, 'agent');
+    const result = await events.forAgent('query', { category: 'diagnostic' }, 'session-a', signal) as unknown as Record<string, any>; assert.ok((result.events as any[]).length); assert.ok((result.events as any[]).every(e => e.modelId === a.id)); assert.equal((result.events as any[])[0].source, 'agent');
     const other = await events.forAgent('query', {}, 'session-b', signal) as unknown as Record<string, any>; assert.deepEqual(other.events, []);
     await assert.rejects(events.forAgent('query', { modelId: b.id }, 'session-a', signal), (e: any) => e.code === 'MODEL_SCOPE_DENIED');
     await assert.rejects(events.forAgent('query', {}, 'unbound-session', signal), (e: any) => e.code === 'MODEL_CONTEXT_REQUIRED');
@@ -37,7 +37,7 @@ test('public Host event API uses existing Catalog/Session bindings and the real 
     const chosen = await events.forAgent('export.resolve', { directory: dataA }, 'session-a', signal) as unknown as Record<string, any>;
     assert.equal((chosen.destination as any).sourceId, da.id); assert.equal((chosen.destination as any).relativePath, '');
     const destination = { sourceId: da.id, relativePath: '事件记录' }, fileName = '甲_事件记录_20300102_030405.jsonl';
-    const exported = await events.forAgent('export', { category: 'all', destination, fileName }, 'session-a', signal) as unknown as Record<string, any>;
+    const exported = await events.forAgent('export', { category: 'diagnostic', destination, fileName }, 'session-a', signal) as unknown as Record<string, any>;
     const normalizedExport = String(exported.path).replaceAll('\\', '/').toLocaleLowerCase(), normalizedData = dataA.replaceAll('\\', '/').toLocaleLowerCase();
     assert.equal(exported.count, 1); assert.ok(normalizedExport.startsWith(normalizedData + '/')); assert.ok(String(exported.path).endsWith(fileName));
     const lines = (await readFile(String(exported.path), 'utf8')).trim().split('\n').map(line => JSON.parse(line));

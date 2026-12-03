@@ -95,6 +95,10 @@ test('TM receives actual loopback UDP and updates latest values without any UI r
     assert.equal(afterFailure.running, false);
     assert.equal(afterFailure.activeVersion, created.version);
     assert.equal(afterFailure.pendingApply, true);
+    const recordingEvents = await f.manager.call('event.query', {
+      modelId: f.model.id, scope: { modelId: f.model.id }, category: 'alert', type: 'tm.recording.failed',
+    });
+    assert.equal((recordingEvents.events as any[]).length, 1);
     await f.call('preferences.update', { preferences: { saveLocations: { record: { sourceId: f.source.id, relativeDirectory: '' } } } });
     const restarted = await f.call('source.start', { configurationId: 'loopback', protocolResourceId: created.resourceId });
     assert.equal(restarted.activeVersion, applied.savedVersion);

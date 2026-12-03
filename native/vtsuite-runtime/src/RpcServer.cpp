@@ -35,11 +35,18 @@ RpcServer::~RpcServer() {
   QMetaObject::invokeMethod(tmReadExecutor_,[]{},Qt::BlockingQueuedConnection);tmReadRpcWorker_.quit();tmReadRpcWorker_.wait();
   QMetaObject::invokeMethod(tmExecutor_,[&]{QMutexLocker lock(&tmHandlerMutex_);tmHandler_={};},Qt::BlockingQueuedConnection);
   tmRpcWorker_.quit();tmRpcWorker_.wait();
-  QMetaObject::invokeMethod(executor_, [&] { handlers_.clear(); providers_.clear(); events_.reset(); }, Qt::BlockingQueuedConnection);
+  QMetaObject::invokeMethod(executor_, [&] { handlers_.clear(); providers_.clear(); }, Qt::BlockingQueuedConnection);
+  QMetaObject::invokeMethod(executor_, [&] { events_.reset(); }, Qt::BlockingQueuedConnection);
   worker_.quit(); worker_.wait();
 }
 void RpcServer::appendEvent(QJsonObject event) {
   QMetaObject::invokeMethod(executor_, [this,event]{try{if(events_)events_->append(event);}catch(const std::exception& e){qCritical() << "Monitoring event publication failed:" << e.what();}}, Qt::QueuedConnection);
+}
+void RpcServer::requestShutdown() {
+  if (stopping_) return;
+  stopping_ = true;
+  for (const auto& token : activeTokens_) token->store(true);
+  QTimer::singleShot(20, qApp, &QCoreApplication::quit);
 }
 void RpcServer::registerCapabilityProvider(const QString& name, const QString& version, CapabilityFactory factory) {
   require(!server_.isListening() && !providers_.contains(name), "DUPLICATE_CAPABILITY", "能力必须在启动监听前注册一次。");
@@ -54,7 +61,11 @@ void RpcServer::listen() {
       socket->setReadBufferSize(FrameLimit + 1);
       struct State { QByteArray buffer; bool authenticated = false; QHash<QString, std::shared_ptr<std::atomic_bool>> pending; };
       auto state = std::make_shared<State>();
-      connect(socket, &QLocalSocket::disconnected, socket, [socket, state] { for (const auto& token : state->pending) token->store(true); socket->deleteLater(); });
+      connect(socket, &QLocalSocket::disconnected, socket, [this, socket, state] {
+        for (const auto& token : state->pending) token->store(true);
+        if (state->authenticated) requestShutdown();
+        socket->deleteLater();
+      });
       connect(socket, &QLocalSocket::readyRead, socket, [this, socket, state] {
         state->buffer += socket->read(FrameLimit + 1 - state->buffer.size());
         if (state->buffer.size() > FrameLimit) { socket->abort(); return; }
@@ -85,8 +96,17 @@ void RpcServer::listen() {
             try { RequestGuard guard(std::make_shared<std::atomic_bool>(false), qint64(params.value("deadlineUtcMs").toDouble())); RequestGuard::checkpoint(); reply({{"jsonrpc", "2.0"}, {"id", id}, {"result", runtimeInformation(bootstrap_, method, mainCapabilities_, busy_.load(), stopping_)}}); } catch (const RuntimeError& e) { reject(e); }
             continue;
           }
-          if (method == "runtime.shutdown") { stopping_ = true; for (const auto& token : activeTokens_) token->store(true); }
-          else if (stopping_) { reject(RuntimeError("RUNTIME_STOPPING", "Runtime 正在安全停止。")); continue; }
+          if (method == "runtime.shutdown") {
+            try {
+              RequestGuard guard(std::make_shared<std::atomic_bool>(false), qint64(params.value("deadlineUtcMs").toDouble()));
+              RequestGuard::checkpoint();
+              requestShutdown();
+              reply({{"jsonrpc", "2.0"}, {"id", id}, {"result", QJsonObject{{"status", "STOPPING"}}}});
+              socket->flush();
+            } catch (const RuntimeError& e) { reject(e); }
+            continue;
+          }
+          if (stopping_) { reject(RuntimeError("RUNTIME_STOPPING", "Runtime 正在安全停止。")); continue; }
           auto cancelled = std::make_shared<std::atomic_bool>(false); state->pending[key] = cancelled;
           activeTokens_.insert(cancelled);
           const bool telemetry=method.startsWith("tm.");
@@ -116,7 +136,6 @@ QJsonObject RpcServer::invoke(const QString& method, const QJsonObject& p) {
     if (method == "runtime.requireCapabilities") for (const auto& value : p.value("capabilities").toArray()) { const auto name = value.toString(); require(providers_.contains(name), "CAPABILITY_UNAVAILABLE", "所需 Native 能力缺失或已禁用。"); if (!handlers_.contains(name)) { handlers_[name] = providers_[name](*events_);if(name=="tm"){QMutexLocker lock(&tmHandlerMutex_);tmHandler_=handlers_[name];}auto description = capabilities_[name].toObject(); description["loaded"] = true; capabilities_[name] = description; } }
     return {{"status", "OK"}, {"capabilities", capabilities_}};
   }
-  if (method == "runtime.shutdown") { QTimer::singleShot(20, qApp, &QCoreApplication::quit); return {{"status", "STOPPING"}}; }
   if (method.startsWith("event.")) {
     const auto scope = p.value("scope").toObject(); const auto model = p.value("modelId").toString(); require(!model.isEmpty() && model == scope.value("modelId").toString(), "MODEL_SCOPE_DENIED", "事件不属于当前授权型号。");
     if (method == "event.clear") return events_->clearDisplay(model);

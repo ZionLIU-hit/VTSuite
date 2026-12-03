@@ -35,11 +35,15 @@ export class RuntimeManager {
     } catch (error) { this.consumers.delete(id); throw error; }
   }
   async release(id: string) { this.consumers.delete(id); if (!this.consumers.size) await this.stop(); }
-  async start(signal?: AbortSignal) {
+  async start(signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     if (this.stopping) await this.stopping;
     if (this.state === 'READY') return;
     if (this.starting) return this.starting;
+    if (this.child && this.child.exitCode === null && this.child.signalCode === null) {
+      await this.stop();
+      return this.start(signal);
+    }
     this.starting = this.launch(signal).finally(() => { this.starting = undefined; });
     return this.starting;
   }
@@ -136,10 +140,15 @@ export class RuntimeManager {
   }
   private async shutdown() {
     if (this.starting) try { await this.starting; } catch {}
-    const child = this.child; if (!child || child.exitCode !== null) { this.state = 'STOPPED'; return; }
+    const child = this.child;
+    if (!child || child.exitCode !== null || child.signalCode !== null) { this.state = 'STOPPED'; return; }
     this.state = 'STOPPING';
-    try { if (this.socket && !this.socket.destroyed) await this.call('runtime.shutdown', {}, undefined, 3000); } catch {}
-    if (child.exitCode === null) await new Promise<void>(resolve => { const timer = setTimeout(() => { child.kill(); resolve(); }, 4000); child.once('exit', () => { clearTimeout(timer); resolve(); }); });
+    const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+    try { if (this.socket && !this.socket.destroyed) await this.call('runtime.shutdown', {}, undefined, 3000); }
+    catch { this.socket?.destroy(); }
+    const timer = setTimeout(() => child.kill(), 4000);
+    await exited;
+    clearTimeout(timer);
     this.socket?.destroy(); this.socket = undefined; this.child = undefined; this.state = 'STOPPED';
   }
   async restart(signal?: AbortSignal) { await this.stop(); if (this.consumers.size) await this.start(signal); return this.status(); }

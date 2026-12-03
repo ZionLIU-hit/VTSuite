@@ -39,9 +39,10 @@ UdpTelemetrySource::UdpTelemetrySource(QObject* parent)
     const auto forwardSocketError = [this](QUdpSocket* source, const QString& channel) {
         connect(source, &QUdpSocket::errorOccurred, this,
                 [this, source, channel](QAbstractSocket::SocketError) {
-            if (source->error() != QAbstractSocket::UnknownSocketError)
-                emit errorOccurred(QStringLiteral("%1 UDP：%2")
-                    .arg(channel, source->errorString()));
+            if (source->error() == QAbstractSocket::UnknownSocketError) return;
+            const auto message = QStringLiteral("%1 UDP：%2").arg(channel, source->errorString());
+            emit errorOccurred(message);
+            emit socketFailure(message);
         });
     };
     forwardSocketError(&socket_, QStringLiteral("主遥测"));

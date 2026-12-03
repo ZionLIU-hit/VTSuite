@@ -103,6 +103,7 @@ signals:
     void runningChanged(bool running);
     void channelRunningChanged(const QString& channel, bool running);
     void errorOccurred(const QString& message);
+    void socketFailure(const QString& message);
     void packetRejected(const QString& message);
     void frameCaptured(const QString& filePath, int byteCount);
     void rejectedDatagramCaptured(const QString& channelId, const QString& filePath,

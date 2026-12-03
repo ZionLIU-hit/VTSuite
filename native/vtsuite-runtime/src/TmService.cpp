@@ -155,6 +155,7 @@ struct ImportProtocolSet {
   std::map<QString,QJsonArray> sourceIssues;
 };
 struct Model {
+  QString id;
   std::map<QString,Document> documents;QString active;TelemetryStore store;FormulaEngine formulas;
   std::unique_ptr<UdpTelemetrySource> source;QString lastError;QByteArray lastRaw;QString lastChannel,lastSender; qint64 lastReceive=0;
   std::map<QString,std::unique_ptr<UdpTelemetrySource>> receivers;
@@ -621,7 +622,14 @@ public:
   QJsonObject acceptImportReview(const ImportSnapshot&,std::shared_ptr<const PreparedImport>,const QJsonObject&,bool confirm);
   QString stateDirectory;std::map<QString,std::unique_ptr<Model>> models;
 private:
-  Model& model(const ResourceScope& scope){auto& m=models[scope.modelId];if(!m){m=std::make_unique<Model>();m->monitoring=std::make_unique<MonitoringService>(&m->store,QDir(stateDirectory).filePath("monitoring/"+scope.modelId),scope.modelId,eventSink);}return *m;}
+  Model& model(const ResourceScope& scope){auto& m=models[scope.modelId];if(!m){m=std::make_unique<Model>();m->id=scope.modelId;m->monitoring=std::make_unique<MonitoringService>(&m->store,QDir(stateDirectory).filePath("monitoring/"+scope.modelId),scope.modelId,eventSink);}return *m;}
+  void reportFault(Model& model, const QString& type, const QString& summary, const QString& error, QJsonObject details = {}) {
+    model.lastError = error;
+    if (!eventSink) return;
+    details["error"] = error;
+    eventSink({{"modelId", model.id}, {"source", "telemetry"}, {"type", type},
+      {"status", "FAILED"}, {"severity", "error"}, {"summary", summary}, {"details", details}});
+  }
   Document& document(Model& m,const ResourceScope& scope,const QString& rid,bool reload=false){auto actual=rid.isEmpty()?m.active:rid;require(!actual.isEmpty(),"PROTOCOL_REQUIRED","请先打开遥测协议。");auto it=m.documents.find(actual);if(it==m.documents.end()||reload){auto d=readDocument(scope,actual);m.documents[actual]=std::move(d);}else scope.resolveKind(actual,"tm_protocol");return m.documents.at(actual);}
   bool isActiveDocument(Model& m,const ResourceScope& scope,const QString& rid){if(m.active.isEmpty())return false;if(rid.isEmpty()||rid==m.active)return true;return samePhysicalDocument(document(m,scope,rid),m.documents.at(m.active));}
   void activate(Model&,const Document&);
@@ -631,7 +639,7 @@ private:
   QJsonObject importPage(Model&,const QJsonObject&);
   QJsonObject stageImport(Model&,QJsonObject,const QString&,const QString&,const QJsonObject&);
   QJsonObject switchImportSource(Model&,const QJsonObject&);
-  PreparedRecording prepareRecording(Model&,const QString&,const Document&,quint64);
+  PreparedRecording prepareRecording(Model&,const ResourceScope&,const QJsonObject&,const Document&,quint64);
   void recordRaw(Model&,const QByteArray&,const QString&,const QString&,qint64,UdpTelemetrySource* receiver=nullptr);
 };
 void TmWorker::activate(Model& m,const Document& d){
@@ -649,6 +657,11 @@ std::unique_ptr<UdpTelemetrySource> TmWorker::makeReceiver(Model& m,const Docume
   QObject::connect(source.get(),&UdpTelemetrySource::batchReady,this,[this,&m](const TelemetryBatch& batch){apply(m,batch);});
   auto* receiver=source.get();QObject::connect(source.get(),&UdpTelemetrySource::rawDatagramReceived,this,[this,&m,receiver](const QByteArray& bytes,const QString& sender,const QString& channel,qint64 ns){m.lastRaw=bytes;m.lastSender=sender;m.lastChannel=channel;m.lastReceive=ns;recordRaw(m,bytes,sender,channel,ns,receiver);});
   QObject::connect(source.get(),&UdpTelemetrySource::errorOccurred,this,[&m](const QString& e){m.lastError=e;});QObject::connect(source.get(),&UdpTelemetrySource::packetRejected,this,[&m](const QString& e){m.lastError=e;});
+  QObject::connect(receiver, &UdpTelemetrySource::socketFailure, this, [this, &m, receiver, id = config.configurationId](const QString& error) {
+    const auto it = m.receivers.find(id);
+    if (it == m.receivers.end() || it->second.get() != receiver) return;
+    reportFault(m, "tm.source.interrupted", "遥测接收通道发生 UDP 错误。", error, {{"configurationId", id}});
+  });
   QObject::connect(source.get(),&UdpTelemetrySource::rejectedDatagramCaptured,this,[&m,receiver](const QString& channelId,const QString& path,const QJsonObject& diagnostic){auto result=receiver->lastRejectedCapture();result["channelId"]=channelId;result["path"]=path;result["diagnostic"]=diagnostic;for(auto it=m.captureRequests.begin();it!=m.captureRequests.end();++it)if(it.value().value("configurationId")==channelId&&it.value().value("state")=="WAITING"){result["captureId"]=it.key();it.value()=result;break;}});
   QObject::connect(source.get(),&UdpTelemetrySource::rawPacketProcessed,this,[&m](const TelemetryRecordToken& token,quint64 generation){if(m.observations)m.observations->packetProcessed(token,generation);});
   source->setDecodeGeneration(m.generation);return source;
@@ -1428,11 +1441,15 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     const auto& nextDocument=saved?*saved:active;
     auto receiver=makeReceiver(m,nextDocument,config);
     std::optional<PreparedRecording> recording;
-    if(!m.recording&&!automaticDestination.isEmpty()){
-      const auto target=scope.destination(automaticDestination.value("sourceId").toString(),automaticDestination.value("relativePath").toString());
-      recording=prepareRecording(m,QFileInfo(target).absolutePath(),nextDocument,m.generation+(saved?1:0));
+    if(!m.recording&&!automaticDestination.isEmpty())
+      recording=prepareRecording(m,scope,automaticDestination,nextDocument,m.generation+(saved?1:0));
+    m.lastError.clear();
+    receiver->start();
+    if (!receiver->isRunning()) {
+      reportFault(m, "tm.source.startFailed", QString("遥测接收通道「%1」启动失败。").arg(channel.name),
+        m.lastError, {{"configurationId", id}});
+      throw RuntimeError("RECEIVER_START_FAILED", m.lastError);
     }
-    m.lastError.clear();receiver->start();require(receiver->isRunning(),"RECEIVER_START_FAILED",m.lastError);
     if(saved){
       activate(m,*saved);
       receiver->setDecodeGeneration(m.generation);
@@ -1464,8 +1481,7 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
   }
   if(method=="tm.recording.start"){
     require(!m.active.isEmpty(),"PROTOCOL_REQUIRED","请先激活协议。");require(!m.recording,"RECORDING_RUNNING","记录已经启动，请先停止。");
-    const auto dest=p.value("saveTo").toObject();const auto target=scope.destination(dest.value("sourceId").toString(),dest.value("relativePath").toString());
-    auto recording=prepareRecording(m,QFileInfo(target).absolutePath(),m.documents.at(m.active),m.generation);
+    auto recording=prepareRecording(m,scope,p.value("saveTo").toObject(),m.documents.at(m.active),m.generation);
     m.recordingPath=recording.path;
     m.recording=std::move(recording.raw);
     m.observations=std::move(recording.typed);
@@ -1473,18 +1489,30 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
   }
   if(method=="tm.recording.stop"){if(m.recording)m.recording->stop();if(m.observations)m.observations->stop();m.recording.reset();m.observations.reset();m.automaticRecording=false;return status(m);}  throw RuntimeError("METHOD_NOT_FOUND","未实现的遥测业务方法。");
 }
-PreparedRecording TmWorker::prepareRecording(Model& m,const QString& root,const Document& d,quint64 generation){
+PreparedRecording TmWorker::prepareRecording(Model& m,const ResourceScope& scope,const QJsonObject& destination,const Document& d,quint64 generation){
   auto raw=std::make_unique<HistoryStore>();
   auto typed=std::make_unique<VtmHistory::ObservationRecorder>();
   QString error;
-  require(raw->start(root,&error),"RECORDING_FAILED",error);
-  const auto rawStatus=raw->status();
-  const auto session=rawStatus.value("session_id").toString(rawStatus.value("sessionId").toString());
-  require(typed->start(root,session,d.version,d.definitions,generation,&error),"RECORDING_FAILED",error);
-  writeJson(QDir(root).filePath(session+".protocol.json"),ProtocolJsonCodec::storageObject(d.protocol),false);
+  QString root, session;
+  try {
+    const auto target = scope.destination(destination.value("sourceId").toString(), destination.value("relativePath").toString());
+    root = QFileInfo(target).absolutePath();
+    require(raw->start(root,&error),"RECORDING_FAILED",error);
+    const auto rawStatus=raw->status();
+    session=rawStatus.value("session_id").toString(rawStatus.value("sessionId").toString());
+    require(typed->start(root,session,d.version,d.definitions,generation,&error),"RECORDING_FAILED",error);
+    writeJson(QDir(root).filePath(session+".protocol.json"),ProtocolJsonCodec::storageObject(d.protocol),false);
+  } catch (const RuntimeError& error) {
+    reportFault(m, "tm.recording.failed", "遥测记录启动失败。", error.message);
+    throw;
+  }
   QObject::connect(raw.get(),&HistoryStore::rawCommitted,typed.get(),&VtmHistory::ObservationRecorder::rawCommitted,Qt::DirectConnection);
-  QObject::connect(raw.get(),&HistoryStore::fault,this,[&m](const QString& error){m.lastError=error;});
-  QObject::connect(typed.get(),&VtmHistory::ObservationRecorder::failed,this,[&m](const QString& error){m.lastError=error;});
+  QObject::connect(raw.get(), &HistoryStore::fault, this, [this, &m](const QString& error) {
+    reportFault(m, "tm.recording.failed", "原始遥测报文记录失败。", error);
+  });
+  QObject::connect(typed.get(), &VtmHistory::ObservationRecorder::failed, this, [this, &m](const QString& error) {
+    reportFault(m, "tm.recording.failed", "遥测观测值记录失败。", error);
+  });
   return {std::move(raw),std::move(typed),QDir(root).filePath(session+".sqlite")};
 }
 TmService::TmService(QString state,std::function<void(QJsonObject)> sink):stateDirectory_(state),worker_(new TmWorker(std::move(state),std::move(sink))){worker_->moveToThread(&thread_);thread_.start();}

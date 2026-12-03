@@ -39,16 +39,25 @@ EventStore::EventStore(const QString& directory) : directory_(directory) {
   QList<QPair<QString, QString>> uncertain;
   if (!q.exec("SELECT requestId,modelId FROM send_requests WHERE state='LOCAL_SENDING'")) throw RuntimeError("EVENT_STORE_ERROR", q.lastError().text());
   while (q.next()) uncertain.append({q.value(0).toString(), q.value(1).toString()}); q.finish();
-  // A process may have died between durable intent and the UDP result. Never replay it.
-  if (!q.exec("UPDATE send_requests SET state='STATE_UNCERTAIN' WHERE state='LOCAL_SENDING'"))
-    throw RuntimeError("EVENT_STORE_ERROR", q.lastError().text());
-  for (const auto& item : uncertain) append({{"modelId", item.second}, {"source", "runtime"}, {"type", "tc.send.uncertain"}, {"status", "STATE_UNCERTAIN"}, {"severity", "warning"}, {"requestId", item.first}, {"summary", "上次运行在物理发送窗口中断，状态待确认，不会自动重发。"}});
+  if (!uncertain.isEmpty()) {
+    // Keep the interrupted intent and its alert together. Never replay it.
+    require(db_.transaction(), "EVENT_STORE_ERROR", db_.lastError().text());
+    try {
+      require(q.exec("UPDATE send_requests SET state='STATE_UNCERTAIN' WHERE state='LOCAL_SENDING'"), "EVENT_STORE_ERROR", q.lastError().text());
+      for (const auto& item : uncertain) append({{"modelId", item.second}, {"source", "runtime"}, {"type", "tc.send.uncertain"}, {"status", "STATE_UNCERTAIN"}, {"severity", "warning"}, {"requestId", item.first}, {"summary", "上次运行在物理发送窗口中断，状态待确认，不会自动重发。"}});
+      require(db_.commit(), "EVENT_STORE_ERROR", db_.lastError().text());
+    } catch (...) { db_.rollback(); throw; }
+  }
   QFile previous(QDir(directory_).filePath("run-state.json"));
-  if (previous.open(QIODevice::ReadOnly) && !QJsonDocument::fromJson(previous.readAll()).object().value("cleanShutdown").toBool()) {
+  QJsonValue cleanShutdown;
+  if (previous.open(QIODevice::ReadOnly)) {
+    cleanShutdown = QJsonDocument::fromJson(previous.readAll()).object().value("cleanShutdown");
+    previous.close();
+  }
+  if (cleanShutdown.isBool() && !cleanShutdown.toBool()) {
     QStringList models; require(q.exec("SELECT DISTINCT modelId FROM events UNION SELECT DISTINCT modelId FROM send_requests"), "EVENT_STORE_ERROR", q.lastError().text()); while (q.next()) models << q.value(0).toString(); q.finish();
     for (const auto& id : models) append({{"modelId", id}, {"source", "runtime"}, {"type", "runtime.recovered"}, {"status", "RECOVERED"}, {"severity", "warning"}, {"summary", "检测到上次 Runtime 未正常退出；历史记录已恢复，未执行自动重发。"}});
   }
-  previous.close();
   QSaveFile marker(QDir(directory_).filePath("run-state.json")); require(marker.open(QIODevice::WriteOnly), "STATE_DIRECTORY_ERROR", marker.errorString()); const auto mark = QJsonDocument(QJsonObject{{"cleanShutdown", false}, {"startedUtc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}}).toJson(QJsonDocument::Compact); require(marker.write(mark) == mark.size() && marker.commit(), "STATE_DIRECTORY_ERROR", "无法保存 Runtime 运行状态。");
 }
 EventStore::~EventStore() {
@@ -73,6 +82,23 @@ QJsonObject EventStore::clearDisplay(const QString& modelId) {
   q.addBindValue(modelId); q.addBindValue(modelId); execute(q);
   return {{"status","OK"}};
 }
+static QString categoryCondition(const QString& category) {
+  // Classify stored event types at read time, including rows from older builds.
+  const auto send = QStringLiteral("type LIKE 'tc.send.%'");
+  const auto verdict = QStringLiteral("type LIKE 'tm.verdict.%'");
+  const auto receptionOrRecordingFault = QStringLiteral(
+    "type IN ('tm.source.startFailed','tm.source.interrupted','tm.recording.failed')");
+  const auto business = QStringLiteral("(%1 OR %2 OR %3)").arg(send, verdict, receptionOrRecordingFault);
+  if (category.isEmpty() || category == "all" || category == "business") return business;
+  if (category == "send") return send;
+  if (category == "verdict") return verdict;
+  if (category == "diagnostic") return QStringLiteral("NOT ") + business;
+  if (category == "alert") return QStringLiteral(
+    "(%1 OR ((%2 OR %3) AND (json_extract(body,'$.severity') IN ('warning','error') "
+    "OR status IN ('STATE_UNCERTAIN','LOCAL_SEND_FAILED') OR type IN ('tc.send.uncertain','tc.send.failed'))))")
+    .arg(receptionOrRecordingFault, send, verdict);
+  throw RuntimeError("INVALID_ARGUMENT", "事件分类无效。");
+}
 QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) const {
   require(!modelId.isEmpty(), "MODEL_REQUIRED", "查询事件必须指定型号。");
   const int limit = f.value("limit").toInt(100);
@@ -87,13 +113,7 @@ QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) cons
   }
   if (f.value("before").toDouble() > 0) { sql += " AND seq<?"; args << qint64(f.value("before").toDouble()); }
   for (const auto& key : {"type", "status"}) if (!f.value(key).toString().isEmpty()) { sql += QString(" AND %1=?").arg(key); args << f.value(key).toString(); }
-  const auto category = f.value("category").toString();
-  if (category == "send") sql += " AND type LIKE 'tc.send.%'";
-  else if (category == "business") sql += " AND (type LIKE 'tc.send.%' OR type LIKE 'tm.verdict.%' OR json_extract(body,'$.severity') IN ('warning','error'))";
-  else if (category == "diagnostic") sql += " AND type NOT LIKE 'tc.send.%' AND type NOT LIKE 'tm.verdict.%' AND json_extract(body,'$.severity') NOT IN ('warning','error')";
-  else if (category == "alert") sql += " AND json_extract(body,'$.severity') IN ('warning','error')";
-  else if (category == "verdict") sql += " AND type LIKE 'tm.verdict.%'";
-  else require(category.isEmpty() || category == "all", "INVALID_ARGUMENT", "事件分类无效。");
+  sql += QStringLiteral(" AND ") + categoryCondition(f.value("category").toString());
   if (!f.value("from").toString().isEmpty()) { sql += " AND timestampUtc>=?"; args << f.value("from").toString(); }
   if (!f.value("to").toString().isEmpty()) { sql += " AND timestampUtc<=?"; args << f.value("to").toString(); }
   const bool latest = f.value("latest").toBool(); sql += latest ? " ORDER BY seq DESC LIMIT ?" : " ORDER BY seq LIMIT ?"; args << limit;
@@ -147,6 +167,7 @@ QJsonObject EventStore::exportEvents(const QString& modelId, const QJsonObject& 
   require(!fileName.isEmpty() && QFileInfo(fileName).fileName() == fileName && !fileName.contains(QLatin1Char('/')) && !fileName.contains(QLatin1Char('\\')) && fileName.endsWith(QStringLiteral(".jsonl"), Qt::CaseInsensitive), "INVALID_EXPORT_FILENAME", "请输入有效的 JSONL 文件名。");
   require(!relativeDirectory.startsWith(QLatin1Char('/')) && !relativeDirectory.startsWith(QLatin1Char('\\')) && !QFileInfo(relativeDirectory).isAbsolute(), "INVALID_EXPORT_PATH", "导出子目录必须相对于已登记的数据来源。");
   const auto cleanRelative = QDir::cleanPath(relativeDirectory);
+  const auto savedRelative = cleanRelative == QStringLiteral(".") || cleanRelative.isEmpty() ? QStringLiteral("") : cleanRelative;
   require(!QRegularExpression(QStringLiteral("(^|[/\\\\])\\.\\.?([/\\\\]|$)")).match(relativeDirectory).hasMatch(), "INVALID_EXPORT_PATH", "导出位置只能使用已登记来源内的相对目录。");
   require(!invalidWindowsFileName(fileName) && !fileName.endsWith(QLatin1Char('.')) && !fileName.endsWith(QLatin1Char(' ')), "INVALID_EXPORT_FILENAME", "文件名含有系统不支持的字符。");
   const auto base = source.value("path").toString();
@@ -163,10 +184,10 @@ QJsonObject EventStore::exportEvents(const QString& modelId, const QJsonObject& 
   }
   require(db_.transaction(), "EVENT_STORE_ERROR", db_.lastError().text());
   try {
-    QSqlQuery remember(db_); remember.prepare("INSERT INTO event_export_destinations(modelId,sourceId,relativePath) VALUES(?,?,?) ON CONFLICT(modelId) DO UPDATE SET sourceId=excluded.sourceId,relativePath=excluded.relativePath"); remember.addBindValue(modelId); remember.addBindValue(sourceId); remember.addBindValue(cleanRelative == QStringLiteral(".") ? QString() : cleanRelative); execute(remember);
+    QSqlQuery remember(db_); remember.prepare("INSERT INTO event_export_destinations(modelId,sourceId,relativePath) VALUES(?,?,?) ON CONFLICT(modelId) DO UPDATE SET sourceId=excluded.sourceId,relativePath=excluded.relativePath"); remember.addBindValue(modelId); remember.addBindValue(sourceId); remember.addBindValue(savedRelative); execute(remember);
     RequestGuard::checkpoint(); require(output.commit(), "EXPORT_FAILED", output.errorString());
     const bool preferenceSaved = db_.commit();
-    QJsonObject result{{"status", "OK"}, {"modelId", modelId}, {"sourceId", sourceId}, {"relativePath", cleanRelative == QStringLiteral(".") ? QString() : cleanRelative}, {"path", file}, {"format", "jsonl"}, {"count", count}, {"destinationRemembered", preferenceSaved}};
+    QJsonObject result{{"status", "OK"}, {"modelId", modelId}, {"sourceId", sourceId}, {"relativePath", savedRelative}, {"path", file}, {"format", "jsonl"}, {"count", count}, {"destinationRemembered", preferenceSaved}};
     if (!preferenceSaved) result["message"] = "文件已导出，但无法保存此型号的默认目录；下次请重新选择。";
     return result;
   } catch (...) { db_.rollback(); throw; }

@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
+#include <QMap>
 #include <QTemporaryDir>
 #include <QTest>
 #include <atomic>
@@ -19,6 +20,54 @@ class EventExportTest final : public QObject {
     }}};
   }
 private slots:
+  void classifiesLegacyRowsByEventTypeInPagesAndExport() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto scope = makeScope("model-a", temp.path(), temp.path(), temp.path());
+    EventStore events(temp.filePath("runtime"));
+    const auto add = [&events](const QString& type, const QString& severity, const QString& status = "OK") {
+      events.append({{"modelId", "model-a"}, {"type", type}, {"severity", severity}, {"status", status}});
+    };
+    add("runtime.recovered", "warning", "RECOVERED");
+    add("tc.send.requested", "info");
+    add("runtime.started", "info");
+    add("tc.send.uncertain", "info", "STATE_UNCERTAIN");
+    add("ipc.reconnected", "error");
+    add("tm.verdict.alarm_started", "warning");
+    add("plugin.loaded", "warning");
+    add("tm.source.interrupted", "info", "FAILED");
+    add("runtime.stopped", "error");
+    add("tm.recording.failed", "error");
+    add("tc.protocol.loaded", "warning");
+    const QStringList business{"tc.send.requested","tc.send.uncertain","tm.verdict.alarm_started","tm.source.interrupted","tm.recording.failed"};
+    const QMap<QString, QStringList> expected = {
+      {"all", business}, {"business", business},
+      {"send", {"tc.send.requested","tc.send.uncertain"}},
+      {"verdict", {"tm.verdict.alarm_started"}},
+      {"alert", {"tc.send.uncertain","tm.verdict.alarm_started","tm.source.interrupted","tm.recording.failed"}},
+      {"diagnostic", {"runtime.recovered","runtime.started","ipc.reconnected","plugin.loaded","runtime.stopped","tc.protocol.loaded"}}
+    };
+    const auto types = [](const QJsonArray& rows) {
+      QStringList result;
+      for (const auto& row : rows) result << row.toObject().value("type").toString();
+      return result;
+    };
+    QCOMPARE(types(events.query("model-a", {}).value("events").toArray()), business);
+    for (auto it = expected.cbegin(); it != expected.cend(); ++it) {
+      const auto category = it.key();
+      const auto latest = events.query("model-a", {{"category", category}, {"latest", true}, {"limit", 1}});
+      QCOMPARE(types(latest.value("events").toArray()), QStringList{it.value().last()});
+      const auto history = events.query("model-a", {{"category", category}, {"latest", true}, {"before", latest.value("firstCursor")}});
+      QCOMPARE(types(history.value("events").toArray()), it.value().mid(0, it.value().size() - 1));
+      const auto exported = events.exportEvents("model-a", {{"category", category},
+        {"destination", QJsonObject{{"sourceId", "data-source"}}}, {"fileName", category + ".jsonl"}}, scope);
+      QFile file(exported.value("path").toString());
+      QVERIFY(file.open(QIODevice::ReadOnly));
+      QJsonArray rows;
+      while (!file.atEnd()) rows.append(QJsonDocument::fromJson(file.readLine()).object());
+      QCOMPARE(types(rows), it.value());
+    }
+  }
   void exportsAllFilteredPagesAndFullEventDetailsToSelectedModelDataSource() {
     QTemporaryDir temp; QVERIFY(temp.isValid());
     const auto root = temp.filePath("model"), data = QDir(root).filePath("数据"), outside = temp.filePath("external-data");

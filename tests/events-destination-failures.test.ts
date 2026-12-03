@@ -62,7 +62,7 @@ test('two models export into their own registered data folders and do not mix ev
     const defaultA = await events.forModel('export.options', { modelId: a.id }, signal) as unknown as Record<string, any>;
     const defaultB = await events.forModel('export.options', { modelId: b.id }, signal) as unknown as Record<string, any>;
     assert.equal((defaultA.default as any).sourceId, sourceA.id); assert.equal((defaultB.default as any).sourceId, sourceB.id);
-    const exportedA = await events.forModel('export', { modelId: a.id, destination: { sourceId: sourceA.id, relativePath: '事件记录' }, fileName: 'model-a.jsonl', category: 'all' }, signal) as unknown as Record<string, any>;
+    const exportedA = await events.forModel('export', { modelId: a.id, destination: { sourceId: sourceA.id, relativePath: '事件记录' }, fileName: 'model-a.jsonl', category: 'diagnostic' }, signal) as unknown as Record<string, any>;
     const exportedB = await events.forModel('export', { modelId: b.id, destination: { sourceId: sourceB.id, relativePath: '事件记录' }, fileName: 'model-b.jsonl', category: 'all' }, signal) as unknown as Record<string, any>;
     assert.ok(norm(String(exportedA.path)).startsWith(norm(dataA) + '/')); assert.ok(norm(String(exportedB.path)).startsWith(norm(dataB) + '/'));
     const rowsA = (await readFile(String(exportedA.path), 'utf8')).trim().split('\n').map(line => JSON.parse(line));

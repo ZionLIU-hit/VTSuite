@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { copyFile, readFile, writeFile, symlink, mkdir, stat, access, open } from 'node:fs/promises';
 import { createSocket } from 'node:dgram';
@@ -342,7 +343,9 @@ test('public events page by cursor, filter, export and recover after an actual R
     const dataDirectory = path.join(f.resources, '数据'); await mkdir(dataDirectory, { recursive: true });
     f.scope.sources.push({ id: 'source-event-data', modelId: f.scope.modelId, absolutePath: dataDirectory, type: 'directory', displayName: '数据', category: '试验数据' });
     const request = { protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 2 } };
-    await f.call('tc.protocol.open', request); await f.call('tc.command.generate', request);
+    await f.call('tc.protocol.open', request);
+    for (const requestId of ['event-page-first', 'event-page-interrupted'])
+      assert.equal((await f.call('tc.send.prepare', { ...request, requestId })).status, 'PENDING_AUTH');
     const first = await f.call('event.query', { limit: 1 }); assert.equal((first.events as any[]).length, 1);
     const next = await f.call('event.subscribe', { after: first.cursor, limit: 1 }); assert.equal((next.events as any[]).length, 1); assert.ok(Number(next.cursor) > Number(first.cursor));
     const all = await f.call('event.query'); const ids = (all.events as any[]).map(e => e.seq); assert.deepEqual(ids, [...ids].sort((a, b) => a - b));
@@ -351,9 +354,35 @@ test('public events page by cursor, filter, export and recover after an actual R
     const destinations = await f.call('event.export.options'); assert.equal((destinations.default as any).sourceId, 'source-event-data');
     const exported = await f.call('event.export', { destination: { sourceId: 'source-event-data', relativePath: '事件记录' }, fileName: 'cursor_events.jsonl' }); assert.equal(exported.format, 'jsonl'); assert.ok(String(exported.path).replaceAll('\\', '/').toLowerCase().startsWith(dataDirectory.replaceAll('\\', '/').toLowerCase() + '/')); const rows = (await readFile(String(exported.path), 'utf8')).trim().split('\n').map(line => JSON.parse(line)); assert.equal(rows.length, (all.events as any[]).length); assert.ok(rows.every(row => row.modelId === 'model-a'));
     assert.equal((await f.call('event.query', { category: 'verdict' })).events instanceof Array, true); assert.equal((await f.call('event.query', { category: 'verdict' })).cursor, 0);
-    process.kill(f.manager.status().pid!); await new Promise<void>(resolve => { const timer = setInterval(() => { if (f.manager.status().state === 'FAILED') { clearInterval(timer); resolve(); } }, 10); });
-    await f.manager.start(); const recovered = await f.call('event.query'); assert.ok((recovered.events as any[]).some(row => row.type === 'runtime.recovered')); assert.ok((recovered.events as any[]).length > (all.events as any[]).length);
-    const alerts = await f.call('event.query', { category: 'alert' }); assert.ok((alerts.events as any[]).some(row => row.type === 'runtime.recovered'));
+    const recovered = () => f.call('event.query', { category: 'diagnostic', type: 'runtime.recovered' });
+    await f.manager.restart();
+    assert.deepEqual((await recovered()).events, [], 'a graceful restart must not report a recovery');
+
+    // Persist the state that exists just before a UDP write, without sending a datagram.
+    const db = new DatabaseSync(path.join(f.root, 'runtime/events.sqlite'));
+    try {
+      const changed = db.prepare("UPDATE send_requests SET state='LOCAL_SENDING' WHERE requestId=?")
+        .run('event-page-interrupted');
+      assert.equal(changed.changes, 1);
+    } finally { db.close(); }
+    process.kill(f.manager.status().pid!);
+    for (let attempts = 0; attempts < 100 && f.manager.status().state !== 'FAILED'; attempts++)
+      await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(f.manager.status().state, 'FAILED');
+    await f.manager.start();
+    assert.equal(((await recovered()).events as any[]).length, 1);
+    const business = (await f.call('event.query', { category: 'all' })).events as any[];
+    const alerts = (await f.call('event.query', { category: 'alert' })).events as any[];
+    assert.deepEqual(business.map(row => row.type), ['tc.send.requested', 'tc.send.requested', 'tc.send.uncertain']);
+    assert.deepEqual(alerts.map(row => row.type), ['tc.send.uncertain']);
+    assert.equal(alerts[0].status, 'STATE_UNCERTAIN');
+    assert.deepEqual(
+      ((await f.call('event.subscribe', { category: 'business', after: all.cursor })).events as any[]).map(row => row.type),
+      ['tc.send.uncertain'],
+    );
+    await f.manager.restart();
+    assert.equal(((await recovered()).events as any[]).length, 1, 'a clean restart leaves the historical recovery intact and adds no new one');
+    assert.equal(((await f.call('event.query', { category: 'alert' })).events as any[]).length, 1, 'the interrupted request is not reopened or resent');
     await f.manager.stop(); const marker = JSON.parse(await readFile(path.join(f.root, 'runtime/run-state.json'), 'utf8')); assert.equal(marker.cleanShutdown, true);
     assert.match(await readFile(path.join(f.root, 'runtime/runtime.log'), 'utf8'), /Runtime process started/);
   } finally { await f.dispose(); }

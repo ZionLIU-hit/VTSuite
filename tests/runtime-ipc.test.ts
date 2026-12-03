@@ -4,6 +4,7 @@ import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createConnection } from 'node:net';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { RuntimeManager, RuntimeFailure } from '../packages/vtsuite-runtime-host/src/manager.js';
@@ -26,6 +27,7 @@ test('real native Runtime handshake, health, version and graceful stop from pack
     assert.equal((await f.manager.call('runtime.health')).status, 'OK');
     assert.ok((await f.manager.call('runtime.capabilities')).capabilities);
     await f.manager.stop(); assert.equal(f.manager.status().state, 'STOPPED');
+    assert.equal(JSON.parse(await readFile(path.join(f.directory, 'run-state.json'), 'utf8')).cleanShutdown, true);
     const data = await readFile(path.join(f.directory, 'events.sqlite'));
     assert.equal(data.subarray(0, 15).toString(), 'SQLite format 3');
   } finally { await f.dispose(); }
@@ -83,7 +85,10 @@ test('native IPC rejects wrong credentials, Profile and protocol; frame reads ar
     assert.equal((await call({ protocolVersion: 1, profileId, token })).result.pid, child.pid);
     assert.equal((await call({ protocolVersion: 1, deadlineUtcMs: Date.now() - 60000 }, 'runtime.health')).error.data.code, 'REQUEST_TIMEOUT');
     const disconnected = new Promise<void>(resolve => socket!.once('close', () => resolve()));
+    const exited = once(child, 'exit', { signal: AbortSignal.timeout(5000) });
     socket.on('error', () => {}); socket.write('x'.repeat(1024 * 1024 + 1)); await disconnected;
+    assert.deepEqual(await exited, [0, null]);
+    assert.equal(JSON.parse(await readFile(path.join(directory, 'run-state.json'), 'utf8')).cleanShutdown, true);
   } finally {
     socket?.destroy(); if (child.exitCode === null) { const exit = new Promise<void>(resolve => child.once('exit', () => resolve())); child.kill(); await exit; }
     await rm(directory, { recursive: true, force: true });

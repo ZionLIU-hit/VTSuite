@@ -13,11 +13,13 @@ export function EventPanel(props: EventPanelProps) {
   const setHeight = (value: number) => props.onHeightChange ? props.onHeightChange(value) : setLocalHeight(value);
   const [events, setEvents] = useState<VTSuiteEvent[]>([]), [selected, setSelected] = useState<VTSuiteEvent | null>(null), [error, setError] = useState(''), [exported, setExported] = useState('');
   const [exportOpen, setExportOpen] = useState(false), [clearEpoch, setClearEpoch] = useState(0), [clearing, setClearing] = useState(false);
+  const querySignal = useRef<AbortSignal>();
   const clearDisplay = async () => { setClearing(true); try { const result = await request('clear', { modelId }); if (result.status !== 'OK') throw new Error(result.message ?? result.status); setEvents([]); setSelected(null); setClearEpoch(v => v + 1); } catch(e) { setError(String(e)); } finally { setClearing(false); } };
   const drag = useRef<{ y: number; height: number } | null>(null);
   useEffect(() => {
     if (!modelId || collapsed) return;
     const stop = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined, cursor = 0;
+    querySignal.current = stop.signal;
     setEvents([]); setSelected(null); setError(''); setExported('');
     const receive = async (initial: boolean) => {
       try {
@@ -45,9 +47,16 @@ export function EventPanel(props: EventPanelProps) {
     return () => stop.abort();
   }, [selected?.eventId, selected?.detailsDeferred, modelId, collapsed, request]);
   const older = async () => {
-    const result = await request('query', { modelId, category, latest: true, before: events[0]?.seq, limit: 100 });
-    if (result.status !== 'OK') setError(result.message ?? result.status);
-    else setEvents(old => { const ids = new Set(old.map(e => e.eventId)); return [...(result.events ?? []).filter(e => !ids.has(e.eventId)), ...old]; });
+    const signal = querySignal.current;
+    if (!signal || signal.aborted) return;
+    try {
+      const result = await request('query', { modelId, category, latest: true, before: events[0]?.seq, limit: 100 }, signal);
+      if (signal.aborted) return;
+      if (result.status !== 'OK') throw new Error(result.message ?? result.status);
+      setEvents(old => { const ids = new Set(old.map(e => e.eventId)); return [...(result.events ?? []).filter(e => !ids.has(e.eventId)), ...old]; });
+    } catch (error) {
+      if (!signal.aborted) setError(error instanceof Error ? error.message : String(error));
+    }
   };
   const beginExport = () => setExportOpen(true);
   return <section className={'vte-panel ' + (collapsed ? 'is-collapsed' : '')} aria-label="VTSuite 事件记录" style={{ height: collapsed ? 36 : height }}>

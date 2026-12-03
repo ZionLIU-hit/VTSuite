@@ -16,6 +16,7 @@ public:
   explicit RpcServer(QJsonObject bootstrap);
   ~RpcServer();
   void listen();
+  void requestShutdown();
   void appendEvent(QJsonObject event);
   void registerCapabilityProvider(const QString& name, const QString& version, CapabilityFactory factory);
   const QJsonObject& bootstrap() const { return bootstrap_; }
