@@ -20,7 +20,8 @@ import { nextTelemetryId, renumberTelemetryIds, telemetryInsertionStart, telemet
 import { initialSaveLocation, saveLocationGroup } from './save-locations.js';
 import { TelemetryDock } from './workspace-tabs.js';
 import { newTelemetryPageActions, telemetryPageActions } from './page-actions.js';
-import { telemetrySearch } from './telemetry-search.js';
+import { createSearchMatcher, telemetrySearch } from './telemetry-search.js';
+import { filterTelemetryExplorerTree } from './explorer-search.js';
 import { LivePlot } from './plot.js';
 import { SourcesWorkspace } from './sources-workspace.js';
 import { ProtocolSettings, FieldSettings } from './protocol-settings.js';
@@ -294,8 +295,11 @@ function useDismissContext(dismiss: (value: undefined) => void) {
 }
 function Explorer({ controller }: { controller: TelemetryController }) {
   const [context, setContext] = useState<{ x: number; y: number; actions: TelemetryContextAction[] }>();
+  const [query, setQuery] = useState('');
   const [collapsedSources, setCollapsedSources] = useState<Set<string>>(() => new Set());
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
+  const [searchCollapsedSources, setSearchCollapsedSources] = useState<Set<string>>(() => new Set());
+  const [searchCollapsedFolders, setSearchCollapsedFolders] = useState<Set<string>>(() => new Set());
   useDismissContext(setContext);
   const tree = useRef<HTMLDetailsElement>(null);
   const openContext = (event: React.MouseEvent | React.KeyboardEvent, actions: TelemetryContextAction[]) => {
@@ -307,8 +311,40 @@ function Explorer({ controller }: { controller: TelemetryController }) {
     setContext({ x: Math.max(4, Math.min(x, window.innerWidth - 220)), y: Math.max(4, Math.min(y, window.innerHeight - 315)), actions });
   };
   const state = useTm(controller);
+  const matches = createSearchMatcher(query);
+  const searching = !!query.trim();
+  const clearSearch = () => {
+    setQuery('');
+    setSearchCollapsedSources(new Set());
+    setSearchCollapsedFolders(new Set());
+  };
   const active = state.protocol?.setMetadata ?? state.protocol?.protocol;
   const packetsBySource = usePacketGroups(state);
+  const definitionsByReference = indexDefinitions(state.definitions);
+  const pageMatches = (page: Page) => {
+    const category = String(page.layout?.category ?? '').trim() || (page.saved ? '未分类' : '临时页面');
+    const referencedDefinitions = (page.references ?? []).flatMap(reference => {
+      const definition = definitionsByReference.get(refKey(reference));
+      return definition ? [definition.id, definition.name, definition.variableName] : [];
+    });
+    return matches([page.id, page.name, category, page.layout?.kind,
+      ...(page.references ?? []).flatMap(reference => [reference.sourceId, reference.packetId, reference.telemetryId]),
+      ...referencedDefinitions]);
+  };
+  const hasMatchingPage = state.pages.some(pageMatches);
+  const hasMatchingLoadedItem = !!active && (
+    matches([state.protocol?.file?.name, active.protocolSetName, active.protocolName, active.protocolId])
+    || active.telemetryModel?.packets?.some((packet: Definition) => matches([packet.id, packet.name]))
+    || active.sources?.some((source: Definition) => matches([source.sourceId, source.groupName, source.protocol?.protocolName, source.originalFilename]))
+    || active.sources?.some((source: Definition) => source.protocol?.telemetryModel?.packets?.some(
+      (packet: Definition) => matches([source.sourceId, packet.id, packet.name])))
+    || state.definitions.some((definition: Definition) => matches([
+      definition.id, definition.name, definition.variableName, definition.sourceSymbol,
+      definition.subsystem, definition.packetId, definition.sourceId, ...(definition.sourceIds ?? []),
+    ]))
+    || Object.values(state.packetOrganizations ?? {}).some((organization: Definition) =>
+      (organization.folders ?? []).some((folder: Definition) => matches([folder.id, folder.name])))
+  );
   const groupedPages = (saved: boolean) => {
     const groups = new Map<string, Page[]>();
     for (const page of state.pages.filter(item => item.saved === saved)) {
@@ -321,6 +357,15 @@ function Explorer({ controller }: { controller: TelemetryController }) {
     <div className="vtm-explorer-title">
       <strong>{active?.documentType === 'vtm.protocol-set' || !state.protocol ? '已加载协议集' : '已加载协议'}</strong>
     </div>
+    <label className="vtm-explorer-search-wrap">
+      <input aria-label="搜索分包或页面" placeholder="搜索分包或页面…" value={query}
+        onChange={event => {
+          const value = event.target.value;
+          setQuery(value);
+          if (!value.trim()) clearSearch();
+        }} />
+      {query && <button type="button" aria-label="清空资源搜索" onClick={clearSearch}>清空</button>}
+    </label>
     {state.protocol ? <details className="vtm-loaded-tree" ref={tree} open><summary onContextMenu={event=>openContext(event,[
       ...(active?.documentType === 'vtm.protocol-set' && state.protocol ? [{label:'添加协议来源…',run:()=>controller.patch({modal:{kind:'add-set-source',resourceId:state.protocol!.resourceId,name:active.protocolSetName}})}] : []),
       ...(active?.documentType !== 'vtm.protocol-set' ? [{label:'新建分包文件夹…',run:()=>controller.patch({modal:{kind:'packet-organize',action:'create',protocolSourceId:state.protocol?.protocolSourceId??'',folderId:'',parentId:'',name:''}})}] : []),
@@ -331,6 +376,8 @@ function Explorer({ controller }: { controller: TelemetryController }) {
     ])}><span className="vtm-loaded-tree-label" title={active?.protocolSetName ?? active?.protocolName ?? state.protocol.file?.name}>{active?.protocolSetName ?? active?.protocolName ?? state.protocol.file?.name ?? '遥测协议'}</span></summary>
       {[...packetsBySource].map(([sourceId, packets]) => {
         const source = active?.sources?.find((entry: Definition) => entry.sourceId === sourceId);
+        const rootMatches = searching && matches([state.protocol?.file?.name, active?.protocolSetName, active?.protocolName, active?.protocolId]);
+        const sourceMatches = rootMatches || (searching && matches([sourceId, source?.groupName, source?.protocol?.protocolName, source?.originalFilename]));
         const packetId = (key: string) => String(JSON.parse(key)[1] ?? '');
         const buttons = new Map([...packets].map(([key, packet]) => [key, <button key={key}
           className={'vtm-packet-node' + (state.packet === key ? ' active' : '')}
@@ -344,14 +391,33 @@ function Explorer({ controller }: { controller: TelemetryController }) {
         const org=state.packetOrganizations?.[JSON.stringify([state.protocol?.resourceId,sourceId])]??{folders:[],assignments:{}};
         const folderDialog=(action:string,folder?:Definition)=>controller.patch({modal:{kind:'packet-organize',action,protocolSourceId:sourceId,folderId:folder?.id,parentId:action==='create'?folder?.id:folder?.parentId,name:action==='rename'?folder?.name:''}});
         const folders=org.folders as Definition[];
+        const treeSearch = filterTelemetryExplorerTree(query,
+          folders.map((folder: Definition) => ({ id: String(folder.id), name: String(folder.name ?? ''), parentId: String(folder.parentId ?? '') })),
+          [...packets].map(([key, packet]) => ({ key, id: packetId(key), name: packet.name, parentId: String(org.assignments[packetId(key)] ?? '') })),
+          sourceMatches);
         const folderKey=(id:string)=>JSON.stringify([state.protocol?.resourceId,sourceId,id]);
-        const nodes=(parentId:string):React.ReactNode=><>{folders.filter((f:Definition)=>f.parentId===parentId).map((folder:Definition)=>{
+        const nodes=(parentId:string):React.ReactNode=><>{folders.filter((f:Definition)=>String(f.parentId ?? '')===parentId).map((folder:Definition)=>{
           const key=folderKey(folder.id),open=!collapsedFolders.has(key);
-          return <details key={key} open={open} onToggle={event=>{const expanded=event.currentTarget.open;setCollapsedFolders(previous=>{const next=new Set(previous);expanded?next.delete(key):next.add(key);return next;});}}><summary onContextMenu={event=>openContext(event,[{label:'新建子文件夹…',run:()=>folderDialog('create',folder)},{label:'重命名文件夹…',run:()=>folderDialog('rename',folder)},{label:'删除文件夹…',run:()=>folderDialog('remove',folder)}])}>▸ {folder.name}</summary>{nodes(folder.id)}</details>;
-        })}{[...packets.keys()].filter(key=>(org.assignments[packetId(key)]??'')===parentId).map(key=>buttons.get(key))}</>;
+          if (searching && !treeSearch.visibleFolders.has(String(folder.id))) return null;
+          const expanded = searching
+            ? treeSearch.expandedFolders.has(String(folder.id)) && !searchCollapsedFolders.has(key)
+            : open;
+          return <details key={key} open={expanded} onToggle={event=>{
+            const isOpen=event.currentTarget.open;
+            if(searching){setSearchCollapsedFolders(previous=>{const next=new Set(previous);isOpen?next.delete(key):next.add(key);return next;});return;}
+            setCollapsedFolders(previous=>{const next=new Set(previous);isOpen?next.delete(key):next.add(key);return next;});
+          }}><summary onContextMenu={event=>openContext(event,[{label:'新建子文件夹…',run:()=>folderDialog('create',folder)},{label:'重命名文件夹…',run:()=>folderDialog('rename',folder)},{label:'删除文件夹…',run:()=>folderDialog('remove',folder)}])}>▸ {folder.name}</summary>{nodes(String(folder.id))}</details>;
+        })}{[...packets.keys()].filter(key=>(org.assignments[packetId(key)]??'')===parentId && (!searching || treeSearch.visiblePackets.has(key))).map(key=>buttons.get(key))}</>;
         const organized=<>{nodes('')}</>;
         const sourceOpen=!collapsedSources.has(String(sourceId));
-        return source ? <details className="vtm-source-node" key={sourceId} open={sourceOpen} onToggle={event=>{const expanded=event.currentTarget.open;setCollapsedSources(previous=>{const next=new Set(previous);expanded?next.delete(sourceId):next.add(sourceId);return next;});}}><summary onContextMenu={event=>openContext(event,[
+        const hasResult = sourceMatches || treeSearch.visibleFolders.size > 0 || treeSearch.visiblePackets.size > 0;
+        if (searching && !hasResult) return null;
+        const expanded = searching ? hasResult && !searchCollapsedSources.has(String(sourceId)) : sourceOpen;
+        return source ? <details className="vtm-source-node" key={sourceId} open={expanded} onToggle={event=>{
+          const isOpen=event.currentTarget.open;
+          if(searching){setSearchCollapsedSources(previous=>{const next=new Set(previous);isOpen?next.delete(String(sourceId)):next.add(String(sourceId));return next;});return;}
+          setCollapsedSources(previous=>{const next=new Set(previous);isOpen?next.delete(String(sourceId)):next.add(String(sourceId));return next;});
+        }}><summary onContextMenu={event=>openContext(event,[
           {label:'编辑来源…',run:()=>void controller.editSource(sourceId)},
           {label:'来源操作…',run:()=>controller.patch({modal:{kind:'set-source',resourceId:state.protocol?.resourceId,version:state.protocol?.version,protocol:active,name:active?.protocolSetName}})},
           {label:'新建分包文件夹…',run:()=>folderDialog('create')},
@@ -367,9 +433,11 @@ function Explorer({ controller }: { controller: TelemetryController }) {
     </div>
     {[false, true].map(saved => (!saved || state.pages.some(page => page.saved)) && <React.Fragment key={String(saved)}>
       {saved && <div className="vtm-explorer-title"><strong>常用页面</strong></div>}
-      {groupedPages(saved).map(([category, pages]) => <React.Fragment key={category}>
+      {groupedPages(saved).map(([category, pages]) => {
+        const visiblePages = pages.filter(page => !searching || pageMatches(page));
+        return visiblePages.length ? <React.Fragment key={category}>
         {(saved || category !== '临时页面') && <div className="vtm-page-category">{category}</div>}
-        {pages.map(page => {
+        {visiblePages.map(page => {
           const openPage = () => controller.patch({ page: page.id });
           const actions = [{ label: '打开页面', run: openPage }, ...telemetryPageActions(controller, state, page)];
           return <button className={state.page === page.id ? 'active' : ''} key={page.id}
@@ -377,8 +445,10 @@ function Explorer({ controller }: { controller: TelemetryController }) {
             onKeyDown={event => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openContext(event, actions); }}
             onClick={openPage}>{page.layout?.kind === 'plot' ? '⌁' : '▦'} {page.name}{page.dirty ? ' *' : ''}</button>;
         })}
-      </React.Fragment>)}
+      </React.Fragment> : null; })}
     </React.Fragment>)}
+    {searching && !hasMatchingLoadedItem && !hasMatchingPage
+      && <p className="vtm-muted vtm-explorer-no-match">未找到匹配的分包或页面。</p>}
     {context && <div className="vtm-context" role="menu" style={{left:context.x,top:context.y}}>
       <TelemetryContextActions actions={context.actions} onChoose={action=>{setContext(undefined);action.run?.();}}/>
     </div>}

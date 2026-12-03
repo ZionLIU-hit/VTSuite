@@ -4,7 +4,7 @@ import { identity, refKey, type Definition, type Page, type PlotSample as StateP
 import { telemetrySearch } from './telemetry-search.js';
 import {
   PLOT_COLORS, createPlotTemplate, defaultPlotSettings, exportVtmPlotTemplate, finiteExtent, importVtmPlotTemplate, linePath, niceTicks,
-  panRange, plotReferenceKey, project3D, resolveRange, restorePlotSettings, scalePoint, resizePlotPanels, updatePlotPanelSettings, plotWorkspaceReferences,
+  movePlotSeries, panRange, plotReferenceKey, plotSampleValue, project3D, resolveRange, restorePlotPanel, restorePlotSettings, scalePoint, resizePlotPanels, updatePlotPanelSettings, plotWorkspaceReferences,
   settingsFromTemplate, zoomRange, retainPlotSelectionOrder,
   type AxisRange, type PlotAxis, type PlotPoint, type PlotPoint3D, type PlotReferenceLine,
   type PlotSettings, type PlotTemplate, type PlotType,
@@ -23,6 +23,7 @@ const timeText = (value: number, relative = false) => Number.isFinite(value) ? r
 const fullTimeText = (value: number, relative = false) => Number.isFinite(value) ? relative ? `${numberText(value / 1000)} s from first sample` : new Date(value).toLocaleString() : '—';
 const sameRefs = (a: Reference[], b: Reference[]) => a.length === b.length && a.every((ref, index) => plotReferenceKey(ref) === plotReferenceKey(b[index]!));
 const withAxis = (range: [number, number]): AxisRange => ({ automatic: false, min: range[0], max: range[1] });
+const dashForPattern=(pattern:PlotSettings['series'][number]['linePattern'])=>pattern==='dash'?'8 4':pattern==='dash-dot'?'7 3 1 3':pattern==='dot'?'2 3':undefined;
 function definitionName(value?: Definition, reference?: Reference) {
   return String(value?.name ?? value?.displayName ?? reference?.telemetryId ?? '遥测');
 }
@@ -32,6 +33,7 @@ function plotSettingsForType(current: PlotSettings, type: PlotType): PlotSetting
   next.axes = structuredClone(current.axes);
   next.view3d = { ...current.view3d };
   next.showLegend = current.showLegend;
+  next.legend = {...current.legend};
   next.referenceLines = structuredClone(current.referenceLines);
   for (const series of next.series) {
     const previous = current.series.find(item => plotReferenceKey(item.reference) === plotReferenceKey(series.reference));
@@ -46,7 +48,7 @@ export function LivePlot(props:LivePlotProps) {
   const {page,controller,state}=props;
   const savedPanels=page?.layout?.plotPanels as PlotPanelState[]|undefined;
   const legacySettings=page?.layout?.plotSettings as PlotSettings|undefined;
-  const [panels,setPanels]=useState<PlotPanelState[]>(()=>savedPanels?.length?savedPanels.map(panel=>structuredClone(panel)):[{id:'panel-1',settings:restorePlotSettings(legacySettings,legacySettings?.references??page?.references??[],legacySettings?.type??'time')}]);
+  const [panels,setPanels]=useState<PlotPanelState[]>(()=>savedPanels?.length?savedPanels.map(restorePlotPanel):[{id:'panel-1',settings:restorePlotSettings(legacySettings,legacySettings?.references??page?.references??[],legacySettings?.type??'time')}]);
   const [layout,setLayout]=useState<PlotWorkspaceLayout>(()=>page?.layout?.plotLayout??{rows:1,columns:1});
   const [selectedPanelId,setSelectedPanelId]=useState(()=>savedPanels?.[0]?.id??'panel-1');
   const [settingsRequest,setSettingsRequest]=useState(0);
@@ -71,7 +73,7 @@ export function LivePlot(props:LivePlotProps) {
     };
   }, []);
   const latest=useRef({panels,layout,page});latest.current={panels,layout,page};
-  const externalPanels=savedPanels?.length?savedPanels:[{id:'panel-1',settings:restorePlotSettings(legacySettings,legacySettings?.references??page?.references??[],legacySettings?.type??'time')}];
+  const externalPanels=savedPanels?.length?savedPanels.map(restorePlotPanel):[{id:'panel-1',settings:restorePlotSettings(legacySettings,legacySettings?.references??page?.references??[],legacySettings?.type??'time')}];
   const externalLayout=page?.layout?.plotLayout??{rows:1,columns:1};
   const externalSignature=JSON.stringify({panels:externalPanels,layout:externalLayout});
   const appliedExternal=useRef(externalSignature),lastPage=useRef(page?.id);
@@ -160,6 +162,7 @@ export function LivePlot(props:LivePlotProps) {
         ? current : updatePlotPanelSettings(current, id, settings);
     });
   };
+  const moveSeries=(sourcePanelId:string,reference:Reference,targetPanelId:string)=>setPanels(current=>movePlotSeries(current,sourcePanelId,reference,targetPanelId));
   const activePanel=panels.find(panel=>panel.id===selectedPanelId)??panels[0];
   const fitAll=()=>setPanels(current=>current.map(panel=>{
     const settings=structuredClone(panel.settings);
@@ -255,7 +258,10 @@ export function LivePlot(props:LivePlotProps) {
     </FloatingMessages>
     <div className="vtm-plot-grid" style={{gridTemplateColumns:`repeat(${layout.columns},minmax(0,1fr))`,gridTemplateRows:`repeat(${layout.rows},minmax(260px,1fr))`}}>{panels.slice(0,layout.rows*layout.columns).map((panel,index)=><div className={'vtm-plot-panel'+(panel.id===activePanel?.id?' selected':'')} key={panel.id}>
       <button className="vtm-plot-panel-select" type="button" aria-pressed={panel.id===activePanel?.id} onClick={()=>setSelectedPanelId(panel.id)}>子图 {index+1}</button>
-      <LivePlotPanel {...props} panelId={panel.id} selectedPanel={panel.id===activePanel?.id} settingsRequest={panel.id===activePanel?.id?settingsRequest:0} settingsOverride={panel.settings} onSettingsChange={changePanel}/>
+      <LivePlotPanel {...props} panelId={panel.id} panelIndex={index}
+        panelOptions={panels.slice(0,layout.rows*layout.columns).map((item,panelIndex)=>({id:item.id,label:`子图 ${panelIndex+1}`,type:item.settings.type,references:item.settings.references}))}
+        selectedPanel={panel.id===activePanel?.id} settingsRequest={panel.id===activePanel?.id?settingsRequest:0}
+        settingsOverride={panel.settings} onSettingsChange={changePanel} onMoveSeries={moveSeries}/>
     </div>)}</div>
   </section>;
 }
@@ -271,10 +277,13 @@ interface LivePlotProps {
   controller: TelemetryController;
   page?: Page;
   panelId?: string;
+  panelIndex?: number;
+  panelOptions?: {id:string;label:string;type:PlotType;references:Reference[]}[];
   selectedPanel?: boolean;
   settingsRequest?: number;
   settingsOverride?: PlotSettings;
   onSettingsChange?: (panelId: string, update: React.SetStateAction<PlotSettings>) => void;
+  onMoveSeries?: (sourcePanelId:string,reference:Reference,targetPanelId:string)=>void;
   templates?: PlotTemplate[];
   onSaveTemplates?: (templates: PlotTemplate[]) => Promise<void>;
   onClose?: () => void;
@@ -282,7 +291,7 @@ interface LivePlotProps {
 interface HoverPoint { x: number; y: number; dataX: number; dataY: number }
 interface DragState { pointerId: number; x: number; y: number; ranges: Record<PlotAxis, [number, number]>; mode: 'pan' | 'rotate' | 'guide'; view: PlotSettings['view3d']; guideId?: string }
 
-function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settingsRequest = 0, settingsOverride, onSettingsChange, templates = [], onSaveTemplates, onClose }: LivePlotProps) {
+function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOptions = [], selectedPanel, settingsRequest = 0, settingsOverride, onSettingsChange, onMoveSeries, templates = [], onSaveTemplates, onClose }: LivePlotProps) {
   const saved = useRef(safeGet(state.modelId));
   const initialReferences=settingsOverride?.references ?? page?.layout?.plotSettings?.references ?? state.plotReferences;
   const initialType=settingsOverride?.type ?? page?.layout?.plotSettings?.type ?? state.plotType;
@@ -293,7 +302,7 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
     else setLocalSettings(update);
   };
   const [manualQuery, setManualQuery] = useState('');
-  const [manualSelection, setManualSelection] = useState<string[]>([]);
+  const [manualSelection, setManualSelection] = useState<string[]>(() => settings.references.map(refKey));
   const [templateName, setTemplateName] = useState('');
   const [selectedTemplate, setSelectedTemplate] = useState('');
   const [hover, setHover] = useState<HoverPoint>();
@@ -319,26 +328,46 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
     heightPlot: Math.max(1, canvas.height - 54),
   };
   const settingsDialog = useRef<HTMLDialogElement>(null);
-  const [settingsTab, setSettingsTab] = useState<'curves' | 'variables' | 'advanced'>('curves');
+  const curveSelectionDialog=useRef<HTMLDialogElement>(null);
+  const plotExtrasDialog=useRef<HTMLDialogElement>(null);
+  const [settingsTab, setSettingsTab] = useState<'curves' | 'axes'>('curves');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const lastSettingsRequest = useRef(settingsRequest);
   const drag = useRef<DragState>();
-  const legendDrag = useRef<{ x: number; y: number; layout: PlotSettings['legend']; moved: boolean }>();
+  const legendDrag = useRef<{ x: number; y: number; boxWidth:number; boxHeight:number; leftPercent:number; topPercent:number; layout: PlotSettings['legend']; moved: boolean }>();
+  const legendResize = useRef<{x:number;y:number;width:number;height:number;rectWidth:number;rectHeight:number;leftPercent:number;topPercent:number}>();
+  const settingsWindowDrag=useRef<{x:number;y:number;left:number;top:number;width:number;height:number}>();
   const preventLegendClick = useRef(false);
+
+  const beginSettingsWindowDrag=(event:React.PointerEvent<HTMLElement>)=>{
+    if(event.button!==0||(event.target as HTMLElement).closest('button'))return;
+    const dialog=settingsDialog.current,rect=dialog?.getBoundingClientRect();if(!dialog||!rect)return;
+    settingsWindowDrag.current={x:event.clientX,y:event.clientY,left:rect.left,top:rect.top,width:rect.width,height:rect.height};
+    event.currentTarget.setPointerCapture(event.pointerId);event.preventDefault();
+  };
+  const moveSettingsWindowDrag=(event:React.PointerEvent<HTMLElement>)=>{
+    const start=settingsWindowDrag.current,dialog=settingsDialog.current;if(!start||!dialog||!event.buttons)return;
+    dialog.style.left=`${Math.max(8,Math.min(window.innerWidth-start.width-8,start.left+event.clientX-start.x))}px`;
+    dialog.style.top=`${Math.max(8,Math.min(window.innerHeight-start.height-8,start.top+event.clientY-start.y))}px`;
+    dialog.style.right='auto';
+  };
 
   useEffect(()=>{
     if(lastSettingsRequest.current===settingsRequest)return;
     lastSettingsRequest.current=settingsRequest;
     if(settingsRequest>0&&!settingsDialog.current?.open){
       setSettingsOpen(true);
-      settingsDialog.current?.showModal();
+      settingsDialog.current?.show();
     }
   },[settingsRequest]);
 
   useEffect(() => {
     const restored = restorePlotSettings(settingsOverride ?? page?.layout?.plotSettings ?? safeGet(state.modelId), settingsOverride?.references ?? page?.layout?.plotSettings?.references ?? state.plotReferences, settingsOverride?.type ?? page?.layout?.plotSettings?.type ?? state.plotType);
     if (!settingsOverride) setLocalSettings(restored);
+    setManualSelection(restored.references.map(refKey));
   }, [state.modelId, page?.id,panelId]);
+  const referenceSignature=settings.references.map(refKey).join('|');
+  useEffect(()=>setManualSelection(settings.references.map(refKey)),[referenceSignature]);
 
   useEffect(() => {
     if (!page || onSettingsChange) return;
@@ -376,17 +405,17 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
   const xReference = references[0];
   const xySeries = type === 'xy' ? settings.series.filter(series => plotReferenceKey(series.reference) !== plotReferenceKey(xReference!)) : settings.series;
   const visibleLines = type === 'xy' ? xySeries.filter(series => series.visible) : settings.series.filter(series => series.visible);
-  const valueAt = (sample: StatePlotSample, reference?: Reference) => reference ? sample.values[refKey(reference)] : undefined;
+  const valueAt = (sample: StatePlotSample, reference?: Reference, valueMode: 'decoded'|'raw' = 'decoded') => reference ? plotSampleValue(sample,reference,valueMode) : undefined;
 
   const xValues = type === 'time' || type === 'step' ? samples.map(sample => sample.time)
-    : type === 'xy' ? samples.map(sample => valueAt(sample, xReference)).filter((value): value is number => Number.isFinite(value))
-      : references.length ? samples.map(sample => valueAt(sample, references[0])).filter((value): value is number => Number.isFinite(value)) : [];
+    : type === 'xy' ? samples.map(sample => valueAt(sample, xReference,settings.series.find(series=>plotReferenceKey(series.reference)===plotReferenceKey(xReference!))?.valueMode)).filter((value): value is number => Number.isFinite(value))
+      : references.length ? samples.map(sample => valueAt(sample, references[0],settings.series.find(series=>plotReferenceKey(series.reference)===plotReferenceKey(references[0]!))?.valueMode)).filter((value): value is number => Number.isFinite(value)) : [];
   const yValuesForAxis = (axis: 'left' | 'right') => type === 'xyz'
-    ? references[1] ? samples.map(sample => valueAt(sample, references[1])).filter((value): value is number => Number.isFinite(value)) : []
+    ? references[1] ? samples.map(sample => valueAt(sample, references[1],settings.series.find(series=>plotReferenceKey(series.reference)===plotReferenceKey(references[1]!))?.valueMode)).filter((value): value is number => Number.isFinite(value)) : []
     : (type === 'xy' ? xySeries : settings.series)
       .filter(series => series.visible && series.axis === axis)
-      .flatMap(series => samples.map(sample => valueAt(sample, series.reference)).filter((value): value is number => Number.isFinite(value)));
-  const zValues = references.length >= 3 ? samples.map(sample => valueAt(sample, references[2])).filter((value): value is number => Number.isFinite(value)) : [];
+      .flatMap(series => samples.map(sample => valueAt(sample, series.reference,series.valueMode)).filter((value): value is number => Number.isFinite(value)));
+  const zValues = references.length >= 3 ? samples.map(sample => valueAt(sample, references[2],settings.series.find(series=>plotReferenceKey(series.reference)===plotReferenceKey(references[2]!))?.valueMode)).filter((value): value is number => Number.isFinite(value)) : [];
   const xRange = resolveRange(settings.axes.x, xValues, type === 'time' || type === 'step' ? [Date.now() - 60_000, Date.now()] : [0, 1]);
   const leftRange = resolveRange(type === 'xyz' || type === 'xy' ? settings.axes.y : settings.axes.left, yValuesForAxis('left'), [0, 1]);
   const rightRange = resolveRange(settings.axes.right, yValuesForAxis('right'), leftRange);
@@ -399,7 +428,7 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
   const projectedExtent = { x: SVG.x, y: SVG.y, width: SVG.widthPlot, height: SVG.heightPlot };
   const xyzInputs: (PlotPoint3D | null)[] = samples.map(sample => {
     if (references.length < 3) return null;
-    const [x, y, z] = references.map(reference => valueAt(sample, reference));
+    const [x, y, z] = references.map(reference => valueAt(sample, reference,settings.series.find(series=>plotReferenceKey(series.reference)===plotReferenceKey(reference))?.valueMode));
     return [x, y, z].every(value => Number.isFinite(value)) ? { x: x!, y: y!, z: z! } : null;
   });
   const xyzPoints = type === 'xyz' ? project3D(xyzInputs, projectedRanges, settings.view3d, projectedExtent) : [];
@@ -409,8 +438,8 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
     const points: (PlotPoint | null)[] = [];
     for(const sample of samples){
       if(sample.gapBefore)points.push(null);
-      const y=valueAt(sample,series.reference);
-      if((type==='time'||type==='step')&&!Number.isFinite(y)&&sample.quality[refKey(series.reference)]===undefined)continue;
+      const y=valueAt(sample,series.reference,series.valueMode);
+      if((type==='time'||type==='step')&&!Number.isFinite(y)&&sample.quality[refKey(series.reference)]===undefined){if(series.valueMode==='raw')points.push(null);continue;}
       const x=type==='time'||type==='step'?sample.time:type==='xy'?valueAt(sample,xReference):undefined;
       if(!Number.isFinite(x)||!Number.isFinite(y)){points.push(null);continue;}
       points.push({x:screenX(x!),y:screenY(y!,range)});
@@ -423,8 +452,8 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
   const sources = state.protocol?.setMetadata?.sources ?? state.protocol?.protocol?.sources ?? [];
   const sourceNames = new Map<string, string>(sources.map((source: Definition) =>
     [source.sourceId, source.groupName || source.displayName || source.sourceId]));
-  const seriesLabel = (definition: Definition | undefined, reference: Reference) =>
-    [sourceNames.get(reference.sourceId), definitionName(definition, reference)].filter(Boolean).join(' · ');
+  const seriesLabel = (definition: Definition | undefined, reference: Reference, series?:PlotSettings['series'][number]) =>
+    series?.label?.trim()||[sourceNames.get(reference.sourceId), definitionName(definition, reference)].filter(Boolean).join(' · ');
   const manualDefinitionsByKey=useMemo(()=>new Map(definitions.map(item=>[refKey(item.reference),item])),[definitions]);
   const selectedDefinitions = manualSelection.flatMap(key=>{const item=manualDefinitionsByKey.get(key);return item?[item]:[];});
   const containsUnsafeInteger = references.some(reference => unsafeIntegerRaw(state.values[refKey(reference)]));
@@ -435,9 +464,14 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
     return current;
   });
   const beginLegendDrag = (event: React.PointerEvent<HTMLElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || (event.target as HTMLElement).closest('.vtm-legend-resizer')) return;
     preventLegendClick.current = false;
-    legendDrag.current = { x: event.clientX, y: event.clientY, layout: { ...settings.legend }, moved: false };
+    const legendRect=event.currentTarget.getBoundingClientRect();
+    const containerRect=event.currentTarget.parentElement?.getBoundingClientRect();
+    const leftPercent=containerRect?.width?(legendRect.left-containerRect.left)/containerRect.width*100:settings.legend.x;
+    const topPercent=containerRect?.height?(legendRect.top-containerRect.top)/containerRect.height*100:settings.legend.y;
+    legendDrag.current = { x: event.clientX, y: event.clientY, boxWidth:legendRect.width, boxHeight:legendRect.height,
+      leftPercent,topPercent,layout: { ...settings.legend }, moved: false };
   };
   const moveLegendDrag = (event: React.PointerEvent<HTMLElement>) => {
     const start = legendDrag.current;
@@ -450,10 +484,28 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
       event.currentTarget.setPointerCapture(event.pointerId);
     }
     updateSettings(current => {
-      current.legend = { ...start.layout, x: Math.max(0, Math.min(100 - start.layout.width, start.layout.x + x / rect.width * 100)),
-        y: Math.max(0, Math.min(100 - start.layout.height, start.layout.y + y / rect.height * 100)) };
+      const actualWidth=Math.min(100,start.boxWidth/rect.width*100),actualHeight=Math.min(100,start.boxHeight/rect.height*100);
+      current.legend = { ...start.layout,positionMode:'free',x: Math.max(0, Math.min(100 - actualWidth, start.leftPercent + x / rect.width * 100)),
+        y: Math.max(0, Math.min(100 - actualHeight, start.topPercent + y / rect.height * 100)) };
       return current;
     });
+  };
+  const beginLegendResize=(event:React.PointerEvent<HTMLButtonElement>)=>{
+    event.preventDefault();event.stopPropagation();
+    const legend=event.currentTarget.parentElement,container=legend?.parentElement;
+    if(!legend||!container)return;
+    const size=legend.getBoundingClientRect(),rect=container.getBoundingClientRect();
+    if(!rect.width||!rect.height)return;
+    legendResize.current={x:event.clientX,y:event.clientY,width:size.width,height:size.height,rectWidth:rect.width,rectHeight:rect.height,
+      leftPercent:(size.left-rect.left)/rect.width*100,topPercent:(size.top-rect.top)/rect.height*100};
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const moveLegendResize=(event:React.PointerEvent<HTMLButtonElement>)=>{
+    const start=legendResize.current;if(!start||!event.buttons)return;
+    const maxWidth=start.rectWidth*(100-start.leftPercent)/100,maxHeight=start.rectHeight*(100-start.topPercent)/100;
+    const width=Math.min(maxWidth,Math.max(Math.min(80,maxWidth),start.width+(event.clientX-start.x)));
+    const height=Math.min(maxHeight,Math.max(Math.min(44,maxHeight),start.height+(event.clientY-start.y)));
+    updateSettings(current=>{current.legend={...current.legend,positionMode:'free',x:start.leftPercent,y:start.topPercent,width:width/start.rectWidth*100,height:height/start.rectHeight*100,sizeMode:'manual'};return current;});
   };
   const legendGestures = {
     onPointerDown: beginLegendDrag,
@@ -473,6 +525,8 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
       next.axes = current.axes;
       next.view3d = current.view3d;
       next.showLegend = current.showLegend;
+      next.legend = {...current.legend};
+      next.referenceLines = structuredClone(current.referenceLines);
       for (const item of next.series) {
         const old = current.series.find(series => plotReferenceKey(series.reference) === plotReferenceKey(item.reference));
         if (old) Object.assign(item, old, { reference: item.reference });
@@ -518,6 +572,28 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
     try { await onSaveTemplates(templates.filter(item => item.id !== selectedTemplate)); setSelectedTemplate(''); setNotice(`已删除模板“${template.name}”。`); }
     catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
   };
+  const updateXyReferences=(nextReferences:Reference[])=>{
+    if(type!=='xy'||nextReferences.length<2)return;
+    const next=defaultPlotSettings('xy',nextReferences);
+    next.axes=structuredClone(settings.axes);
+    next.axes.x={automatic:true};next.axes.y={automatic:true};
+    next.view3d={...settings.view3d};next.showLegend=settings.showLegend;next.legend={...settings.legend};
+    next.referenceLines=structuredClone(settings.referenceLines);
+    for(const item of next.series){const previous=settings.series.find(series=>plotReferenceKey(series.reference)===plotReferenceKey(item.reference));if(previous)Object.assign(item,previous,{reference:item.reference});}
+    setSettings(next);
+    setManualSelection(nextReferences.map(refKey));
+    if(!panelId){
+      if(page)void controller.updatePlotPage(page,{plotSettings:next,references:nextReferences});
+      else controller.patch({plotReferences:nextReferences,plotSamples:[],plotType:'xy',page:'plot'});
+    }
+  };
+  const swapXyVariables=()=>updateXyReferences([references[1]!,references[0]!,...references.slice(2)]);
+  const selectXyVariable=(referenceKey:string)=>{
+    const next=[...references],index=next.findIndex(reference=>plotReferenceKey(reference)===referenceKey);
+    if(index<1)return;
+    [next[0],next[index]]=[next[index]!,next[0]!];
+    updateXyReferences(next);
+  };
   const toggleSeries = (key: string) => updateSettings(current => {
     const item = current.series.find(series => plotReferenceKey(series.reference) === key);
     if (item) item.visible = !item.visible;
@@ -528,6 +604,12 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
     if (item) Object.assign(item, patch);
     return current;
   });
+  const colorControl=(label:string,color:string,onChange:(value:string)=>void)=><span className="vtm-plot-color-control" role="group" aria-label={`${label} 颜色`}>
+    <input type="color" aria-label={`${label} 自定义颜色`} value={color} onChange={event=>onChange(event.target.value)}/>
+    <select aria-label={`${label} 预置颜色`} value={PLOT_COLORS.includes(color)?color:''} onChange={event=>{if(event.target.value)onChange(event.target.value);}}>
+      <option value="">预置色</option>{PLOT_COLORS.map((preset,index)=><option key={preset} value={preset}>{['青','橙','紫','绿','红','蓝','黄','青绿'][index]} · {preset}</option>)}
+    </select>
+  </span>;
   const addGuide = (axis: 'x' | 'left' | 'right' | 'y') => {
     if (!hover) return;
     const value = axis === 'x' ? hover.dataX : axis === 'right' ? hover.dataY : hover.dataY;
@@ -630,35 +712,53 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
 
   const axisControl = (axis: PlotAxis, label: string) => <fieldset className="vtm-plot-axis" key={axis}>
     <legend>{label}</legend>
+    <label>轴名称<input aria-label={`${label} 轴名称`} value={settings.axes[axis].label??''} onChange={event=>updateAxis(axis,{label:event.target.value})}/></label>
     <label><input aria-label={`${label} 自动范围`} type="checkbox" checked={settings.axes[axis].automatic} onChange={event => updateAxis(axis, { automatic: event.target.checked })}/>自动</label>
     <label>最小<input aria-label={`${label} 最小`} type="number" value={settings.axes[axis].min ?? ''} disabled={settings.axes[axis].automatic} onChange={event => updateAxis(axis, { automatic: false, min: event.target.value === '' ? undefined : Number(event.target.value) })}/></label>
     <label>最大<input aria-label={`${label} 最大`} type="number" value={settings.axes[axis].max ?? ''} disabled={settings.axes[axis].automatic} onChange={event => updateAxis(axis, { automatic: false, max: event.target.value === '' ? undefined : Number(event.target.value) })}/></label>
   </fieldset>;
 
   const yAxisLabel = (axis: 'left' | 'right') => axis === 'left' ? 'Y 左轴' : 'Y 右轴';
-  const xLabel = type === 'time' || type === 'step' ? '时间' : definitionName(definitionByKey.get(refKey(references[0] ?? { sourceId: '', packetId: '', telemetryId: '' })), references[0]);
-  const yLabel = type === 'xyz' ? definitionName(definitionByKey.get(refKey(references[1] ?? { sourceId: '', packetId: '', telemetryId: '' })), references[1])
-    : type === 'xy' ? definitionName(definitionByKey.get(refKey(references[1] ?? { sourceId: '', packetId: '', telemetryId: '' })), references[1]) : '工程值';
+  const xLabel = settings.axes.x.label || (type === 'time' || type === 'step' ? '时间' : definitionName(definitionByKey.get(refKey(references[0] ?? { sourceId: '', packetId: '', telemetryId: '' })), references[0]));
+  const yLabel = type === 'xyz' ? settings.axes.y.label||definitionName(definitionByKey.get(refKey(references[1] ?? { sourceId: '', packetId: '', telemetryId: '' })), references[1])
+    : type === 'xy' ? settings.axes.y.label||definitionName(definitionByKey.get(refKey(references[1] ?? { sourceId: '', packetId: '', telemetryId: '' })), references[1]) : settings.axes.left.label||'工程值';
 
   const visibleLegendSeries = settings.series.filter(series =>
     type !== 'xy' || plotReferenceKey(series.reference) !== plotReferenceKey(references[0]!));
   const { x, y, width, height } = settings.legend;
-  const legendStyle = { left: `${x}%`, top: `${y}%`, maxWidth: `${width}%`, maxHeight: `${height}%` };
-  const curveControls = settings.series.map(series => {
+  const legendStyle:React.CSSProperties = { ...(settings.legend.positionMode==='right'?{left:'auto',right:'4%'}:{left:`${x}%`,right:'auto'}),top:`${y}%`,resize:'none',...(settings.legend.sizeMode==='manual'?{width:`${width}%`,height:`${height}%`}:{maxWidth:`${width}%`,maxHeight:`${height}%`}) };
+  const curveControls = type==='xyz' ? <section className="vtm-plot-xyz-controls" aria-label="三维轨迹设置">
+    <label><input type="checkbox" aria-label="三维轨迹启用" checked={settings.series.every(series=>series.visible)} onChange={event=>updateSettings(current=>{current.series.forEach(series=>{series.visible=event.target.checked;});return current;})}/>启用三维轨迹</label>
+    <label>轨迹颜色{colorControl('三维轨迹',settings.series[0]?.color??PLOT_COLORS[0],color=>{const first=settings.series[0];if(first)patchSeries(plotReferenceKey(first.reference),{color});})}</label>
+    <label>线型<select aria-label="三维轨迹线型" value={settings.series[0]?.linePattern??'solid'} onChange={event=>{const first=settings.series[0];if(first)patchSeries(plotReferenceKey(first.reference),{linePattern:event.target.value as PlotSettings['series'][number]['linePattern']});}}><option value="solid">实线</option><option value="dash">虚线</option><option value="dash-dot">点划线</option><option value="dot">点线</option></select></label>
+    <label>线宽<input type="number" aria-label="三维轨迹线宽" min="0.1" max="30" step="0.1" value={settings.series[0]?.lineWidth??2.5} onChange={event=>{const first=settings.series[0];if(first)patchSeries(plotReferenceKey(first.reference),{lineWidth:Math.min(30,Math.max(.1,Number(event.target.value)||.1))});}}/></label>
+    <strong>各轴显示值</strong>
+    {references.map((reference,index)=>{const series=settings.series.find(item=>plotReferenceKey(item.reference)===plotReferenceKey(reference));return <label key={plotReferenceKey(reference)}>{['X','Y','Z'][index]} · {seriesLabel(definitionByKey.get(refKey(reference)),reference,series)}<select aria-label={`${['X','Y','Z'][index]} 轴显示值`} value={series?.valueMode??'decoded'} onChange={event=>patchSeries(plotReferenceKey(reference),{valueMode:event.target.value as 'decoded'|'raw'})}><option value="decoded">解码值</option><option value="raw">源码</option></select></label>;})}
+  </section> : <div className="vtm-plot-series-table" role="table" aria-label="当前图曲线">
+    <div className="vtm-plot-series-header" role="row">
+      {['启用','曲线名称 / ID','子图','显示值','Y 轴','线型 / 连接','颜色','线宽'].map(title=><strong role="columnheader" key={title}>{title}</strong>)}
+    </div>
+    {settings.series.map(series => {
     const key = plotReferenceKey(series.reference);
-    const label = seriesLabel(definitionByKey.get(refKey(series.reference)), series.reference);
-    return <div className="vtm-curve-settings-row" key={key}>
-      <span title={label}>{label}</span>
-      <select aria-label={`${label} 绘图轴`} value={series.axis}
-        onChange={event => patchSeries(key, { axis: event.target.value as 'left' | 'right' })}>
-        <option value="left">左轴</option><option value="right">右轴</option>
-      </select>
-      <select aria-label={`${label} 线型`} value={series.style}
-        onChange={event => patchSeries(key, { style: event.target.value as 'line' | 'step' })}>
-        <option value="line">曲线</option><option value="step">阶梯</option>
-      </select>
+    const label = seriesLabel(definitionByKey.get(refKey(series.reference)), series.reference,series);
+    const isX=type==='xy'&&plotReferenceKey(references[0]!)===key;
+    const canMove=!isX&&(type!=='xy'||references.length>2);
+    const targets=panelOptions.filter(target=>target.id!==panelId&&!target.references.some(reference=>plotReferenceKey(reference)===key)
+      &&target.type!=='xyz'&&(target.type!=='xy'||target.references.length>=2));
+    return <div className="vtm-plot-series-row" role="row" aria-label={`${label} ${series.reference.telemetryId} 曲线`} data-series-reference={key} key={key}>
+      <span role="cell"><input type="checkbox" aria-label={`${label} 启用`} checked={series.visible} onChange={event=>patchSeries(key,{visible:event.target.checked})}/></span>
+      <span role="cell" title={`${label} · ${series.reference.telemetryId}`} className="vtm-plot-series-name">{label} · {series.reference.telemetryId}</span>
+      <span role="cell"><select aria-label={`${label} 子图`} disabled={!panelId||!onMoveSeries||!canMove||!targets.length}
+        value={panelId??''} onChange={event=>{if(panelId&&event.target.value)onMoveSeries?.(panelId,series.reference,event.target.value);}}>
+        {!panelId&&<option value="">当前图</option>}{panelOptions.filter(target=>target.id===panelId||targets.some(option=>option.id===target.id)).map(target=><option key={target.id} value={target.id}>{target.label}</option>)}
+      </select></span>
+      <span role="cell"><select aria-label={`${label} 显示值`} value={series.valueMode} onChange={event=>patchSeries(key,{valueMode:event.target.value as 'decoded'|'raw'})}><option value="decoded">解码值</option><option value="raw">源码</option></select></span>
+      <span role="cell">{isX?<span>X</span>:<select aria-label={`${label} Y 轴`} value={series.axis} onChange={event=>patchSeries(key,{axis:event.target.value as 'left'|'right'})}><option value="left">左轴</option><option value="right">右轴</option></select>}</span>
+      <span role="cell" className="vtm-plot-series-style"><select aria-label={`${label} 线型`} value={series.linePattern} onChange={event=>patchSeries(key,{linePattern:event.target.value as PlotSettings['series'][number]['linePattern']})}><option value="solid">实线</option><option value="dash">虚线</option><option value="dash-dot">点划线</option><option value="dot">点线</option></select><select aria-label={`${label} 连接方式`} value={series.style} onChange={event=>patchSeries(key,{style:event.target.value as 'line'|'step'})}><option value="line">折线</option><option value="step">阶梯</option></select></span>
+      <span role="cell">{colorControl(label,series.color,color=>patchSeries(key,{color}))}</span>
+      <span role="cell"><input type="number" aria-label={`${label} 线宽`} min="0.1" max="30" step="0.1" value={series.lineWidth} onChange={event=>patchSeries(key,{lineWidth:Math.min(30,Math.max(.1,Number(event.target.value)||.1))})}/></span>
     </div>;
-  });
+  })}</div>;
 
   return <section className="vtm-plot vt-message-anchor" aria-label={panelId ? '实时绘图子图' : '实时绘图'} data-selected={selectedPanel || undefined}>
     {!panelId && <div className="vtm-toolbar vtm-plot-panel-toolbar" role="toolbar" aria-label="实时绘图工具">
@@ -668,55 +768,66 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
         <option value="xyz" disabled={references.length !== 3}>XYZ</option>
       </select>
       <button onClick={resetView}>适应全图</button>
-      <button onClick={() => { setSettingsOpen(true); if(!settingsDialog.current?.open)settingsDialog.current?.showModal(); }}>曲线设置</button>
+      <button onClick={() => { setSettingsOpen(true); if(!settingsDialog.current?.open)settingsDialog.current?.show(); }}>曲线设置</button>
       {!page && <button onClick={() => controller.patch({ plotSamples: [] })}>清空</button>}
       {!panelId && <button onClick={onClose ?? (() => controller.patch({ page: 'live' }))}>关闭图表</button>}
     </div>}
 
-    <dialog ref={settingsDialog} className="vtm-modal vtm-plot-settings" aria-label="曲线设置" onClose={() => setSettingsOpen(false)}>
-      <header><strong>曲线设置</strong><button aria-label="关闭曲线设置" onClick={() => settingsDialog.current?.close()}>×</button></header>
-      <div className="vtm-plot-settings-tabs" role="group" aria-label="曲线设置栏目">
-        {(['curves','variables','advanced'] as const).map((tab,index)=><button key={tab} aria-pressed={tab===settingsTab}
-          onClick={()=>setSettingsTab(tab)}>{['曲线','变量组合','坐标、辅助线与模板'][index]}</button>)}
+    <dialog ref={settingsDialog} className={'vtm-modal vtm-plot-settings'+(page?' vtm-plot-settings-left':'')} aria-label="曲线设置" onClose={() => setSettingsOpen(false)}>
+      <style>{`.vtm-plot-settings[open]{position:fixed;inset:72px 14px auto auto;z-index:20;margin:0;width:min(1080px,calc(100vw - 28px));max-height:calc(100vh - 88px);overflow:auto;background:var(--tm-bg);color:var(--tm-text);border:1px solid var(--tm-border);box-shadow:var(--dsw-elevation-prominent,0 8px 30px #0003)}.vtm-plot-series-table{min-width:790px;border:1px solid var(--tm-border);overflow:auto}.vtm-plot-series-header,.vtm-plot-series-row{display:grid;grid-template-columns:36px minmax(150px,1fr) 88px 92px 72px minmax(156px,180px) 58px 76px;align-items:center;gap:6px;padding:5px 7px;min-height:34px}.vtm-plot-series-header{position:sticky;top:0;z-index:2;background:var(--tm-layer);border-bottom:1px solid var(--tm-border);font-size:11px}.vtm-plot-series-row:nth-child(odd){background:color-mix(in srgb,var(--tm-accent) 5%,var(--tm-bg))}.vtm-plot-series-row>span{min-width:0}.vtm-plot-series-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.vtm-plot-series-style{display:flex;gap:4px}.vtm-plot-series-row select,.vtm-plot-series-row input[type=number]{max-width:100%;box-sizing:border-box}.vtm-plot-series-row input[type=number]{width:70px}.vtm-plot-series-row input[type=color]{width:38px;height:26px;padding:1px}.vtm-plot-add-series{margin-top:8px;padding:6px;border:1px solid var(--tm-border)}.vtm-plot-add-series[open]{display:flex;flex-direction:column;gap:7px}.vtm-plot-settings .vtm-plot-controls-grid{max-height:none}.vtm-plot-settings>header{position:sticky;top:0;z-index:3;background:var(--tm-bg)}.vtm-plot .vtm-legend-resizer{position:absolute;right:0;bottom:0;width:14px;height:14px;padding:0;border:0;background:linear-gradient(135deg,transparent 48%,var(--tm-muted) 50%,transparent 58%);cursor:nwse-resize;touch-action:none}`}</style>
+      <style>{`.vtm-plot-settings[open]{display:flex;flex-direction:column;height:min(720px,78vh);max-height:calc(100vh - 88px);overflow:hidden}.vtm-plot-settings>header,.vtm-plot-settings-tabs,.vtm-plot-settings-footer{flex:none}.vtm-plot-settings .vtm-plot-controls-grid{flex:1;min-height:0;max-height:none;overflow:auto}.vtm-plot-series-table{max-height:calc(78vh - 210px)}.vtm-plot-settings-footer{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-top:1px solid var(--tm-border);background:var(--tm-bg)}.vtm-plot-tool-dialog[open]{position:fixed;inset:92px auto auto 20px;z-index:22;display:flex;flex-direction:column;margin:0;width:min(520px,calc(100vw - 40px));max-height:calc(100vh - 110px);overflow:hidden;background:var(--tm-bg);color:var(--tm-text);border:1px solid var(--tm-border);box-shadow:var(--dsw-elevation-prominent,0 8px 30px #0003)}.vtm-plot-tool-dialog>header,.vtm-plot-tool-dialog>footer{flex:none;display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--tm-border)}.vtm-plot-tool-dialog>footer{justify-content:flex-end;gap:8px;border-top:1px solid var(--tm-border);border-bottom:0}.vtm-plot-tool-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:12px}.vtm-plot-tool-body>select[multiple]{min-height:220px}.vtm-plot .vtm-legend-resizer{position:absolute;right:0;bottom:0;width:14px;height:14px;padding:0;border:0;background:linear-gradient(135deg,transparent 48%,var(--tm-muted) 50%,transparent 58%);cursor:nwse-resize;touch-action:none}`}</style>
+      <style>{`.vtm-plot-settings[open]{width:min(980px,calc(100vw - 390px))}.vtm-plot-tool-dialog[open]{width:min(340px,calc(100vw - 40px))}.vtm-plot-xyz-controls{display:flex;flex-direction:column;align-items:flex-start;gap:8px;max-width:460px}.vtm-plot-xyz-controls>label{display:flex;min-width:260px;justify-content:space-between}.vtm-plot-xyz-controls input[type=number]{width:80px}.vtm-plot-xyz-controls input[type=color]{width:42px;height:26px;padding:1px}`}</style>
+      <style>{`.vtm-plot-settings[open]{height:auto;min-height:0}.vtm-plot-settings-left[open]{left:14px;right:auto}.vtm-plot-settings>header{cursor:move;touch-action:none;user-select:none}.vtm-plot-series-table{min-width:870px}.vtm-plot-series-header,.vtm-plot-series-row{grid-template-columns:36px minmax(150px,1fr) 88px 92px 72px minmax(156px,180px) 116px 76px}.vtm-plot-color-control{display:inline-flex;align-items:center;gap:3px}.vtm-plot-series-row .vtm-plot-color-control input[type=color]{width:34px;height:26px;padding:1px}.vtm-plot-color-control select{max-width:78px;padding-inline:2px;font-size:10px}`}</style>
+      <header onPointerDown={beginSettingsWindowDrag} onPointerMove={moveSettingsWindowDrag} onPointerUp={()=>{settingsWindowDrag.current=undefined;}} onPointerCancel={()=>{settingsWindowDrag.current=undefined;}}><strong>曲线设置</strong><button aria-label="关闭曲线设置" onClick={() => settingsDialog.current?.close()}>×</button></header>
+      <div className="vtm-plot-settings-tabs" role="tablist" aria-label="绘图设置">
+        {(['curves','axes'] as const).map((tab,index)=><button key={tab} role="tab" aria-selected={tab===settingsTab} aria-pressed={tab===settingsTab}
+          onClick={()=>setSettingsTab(tab)}>{['曲线','坐标轴'][index]}</button>)}
       </div>
       <div className="vtm-plot-controls-grid">
-        {settingsTab === 'variables' && <section aria-label="手动变量组合">
-          <h3>变量组合</h3>
-          <label>搜索遥测<input aria-label="搜索绘图遥测" value={manualQuery} onChange={event => setManualQuery(event.target.value)} placeholder="ID、名称、变量名、分包"/></label>
-          <select aria-label="绘图遥测列表" multiple size={7} value={manualSelection} onChange={event => {const selected=Array.from(event.target.selectedOptions,option=>option.value),visible=Array.from(event.target.options,option=>option.value);setManualSelection(previous=>retainPlotSelectionOrder(previous,selected,visible));}}>
-            {manualOptions.map(item => <option key={`${refKey(item.reference)}:${item.index}`} value={refKey(item.reference)}>{seriesLabel(item.definition, item.reference)} · {item.reference.telemetryId} [{item.definition.subsystem ?? item.reference.packetId}]</option>)}
-          </select>
-          <button onClick={addManualSelection}>应用选择的 {manualSelection.length} 项</button>
-          {!!selectedDefinitions.length&&<small>当前顺序：{selectedDefinitions.map(item=>item.reference.telemetryId).join(' → ')}</small>}
-          <small>XY 按选择顺序使用第 1 项作为 X，后续项作为 Y；XYZ 依次使用 X、Y、Z。时间图可选择多条曲线。</small>
-        </section>}
         {settingsTab === 'curves' && <section aria-label="曲线和图例">
-          {curveControls.length ? curveControls : <p className="vtm-muted">尚未添加绘图变量。</p>}
+          {settings.series.length ? curveControls : <p className="vtm-muted">尚未添加绘图变量。</p>}
+          {type==='xy'&&<label>X 变量<select aria-label="XY X 变量" value={plotReferenceKey(references[0]!)} onChange={event=>selectXyVariable(event.target.value)}>{references.map(reference=><option key={plotReferenceKey(reference)} value={plotReferenceKey(reference)}>{seriesLabel(definitionByKey.get(refKey(reference)),reference)} · {reference.telemetryId}</option>)}</select></label>}
+          {type==='xy'&&<button aria-label="交换 X/Y" onClick={swapXyVariables}>交换 X / Y</button>}
           <label><input type="checkbox" aria-label="显示图例" checked={settings.showLegend} onChange={event => updateSettings(current => { current.showLegend = event.target.checked; return current; })}/>显示图例</label>
+          <div className="vtm-toolbar"><button onClick={()=>updateSettings(current=>{current.legend={...current.legend,sizeMode:'auto'};return current;})}>图例适应内容</button><button onClick={()=>updateSettings(current=>{current.legend=defaultPlotSettings(current.type,current.references).legend;return current;})}>图例恢复默认位置与大小</button></div>
         </section>}
-        {settingsTab === 'advanced' && <section aria-label="坐标、辅助线与模板">
-          <h3>当前型号模板</h3>
-          <label>模板名称<input aria-label="图表模板名称" value={templateName} onChange={event => setTemplateName(event.target.value)} placeholder="如：温度与压力"/></label>
-          <button disabled={!templateName.trim() || !onSaveTemplates || !references.length} onClick={() => void saveTemplate()}>{templates.some(item => item.name.toLocaleLowerCase() === templateName.trim().toLocaleLowerCase()) ? '更新同名模板' : '保存模板'}</button>
-          <div className="vtm-plot-template-actions">
-            <select aria-label="已保存图表模板" value={selectedTemplate} onChange={event => {
-              if (event.target.value) applyTemplate(event.target.value);
-            }}>
-              <option value="">选择模板…</option>
-              {templates.map(template => <option key={template.id} value={template.id}>{template.name}</option>)}
-            </select>
-            <button disabled={!selectedTemplate || !onSaveTemplates} onClick={() => void removeTemplate()}>删除模板</button>
-          </div>
+        {settingsTab === 'axes' && <section aria-label="坐标轴设置">
+          <button onClick={()=>plotExtrasDialog.current?.show()}>绘图辅助与模板…</button>
           <h3>坐标范围</h3>
           <button onClick={resetView}>恢复自动范围</button>
           {type !== 'xyz' && axisControl('x', type === 'time' || type === 'step' ? '时间轴' : 'X 轴')}
           {type === 'xyz' ? <>{axisControl('x', 'X 轴')}{axisControl('y', 'Y 轴')}{axisControl('z', 'Z 轴')}</> : type === 'xy' ? <>{axisControl('y', 'Y 轴')}{settings.series.some(series => series.axis === 'right') && axisControl('right', 'Y 右轴')}</> : <>{axisControl('left', yAxisLabel('left'))}{settings.series.some(series => series.axis === 'right') && axisControl('right', yAxisLabel('right'))}</>}
-          {type !== 'xyz' && <div className="vtm-plot-guide-controls"><strong>辅助线</strong><button disabled={!hover} onClick={() => addGuide('x')}>在指针位置添加竖线</button><button disabled={!hover} onClick={() => addGuide(type === 'xy' ? 'y' : 'left')}>在指针位置添加横线</button><button disabled={!settings.referenceLines.length} onClick={() => updateSettings(current => { current.referenceLines = []; return current; })}>清除全部</button>{settings.referenceLines.map(line => <button key={line.id} onClick={() => removeGuide(line.id)} title="删除辅助线">{line.label} ×</button>)}</div>}
         </section>}
       </div>
       {settingsOpen && error && <div role="alert" className="vtm-error">{error}</div>}
       {settingsOpen && notice && <div role="status" className="vtm-notice">{notice}</div>}
       {containsUnsafeInteger && <div className="vtm-muted">超出安全绘图范围的 UInt64 在图例中显示精确原始值。</div>}
+      <footer className="vtm-plot-settings-footer"><button onClick={()=>curveSelectionDialog.current?.show()}>当前图曲线…</button><button onClick={()=>settingsDialog.current?.close()}>关闭</button></footer>
+    </dialog>
+
+    <dialog ref={curveSelectionDialog} className="vtm-modal vtm-plot-tool-dialog" aria-label="当前图曲线">
+      <header><strong>当前图曲线 · {manualSelection.length} 项</strong><button aria-label="关闭当前图曲线" onClick={()=>curveSelectionDialog.current?.close()}>×</button></header>
+      <div className="vtm-plot-tool-body">
+        <label>搜索遥测<input aria-label="搜索绘图遥测" value={manualQuery} onChange={event=>setManualQuery(event.target.value)} placeholder="ID、名称、变量名、分包"/></label>
+        <select aria-label="绘图遥测列表" multiple size={9} value={manualSelection} onChange={event=>{const selected=Array.from(event.target.selectedOptions,option=>option.value),visible=Array.from(event.target.options,option=>option.value);setManualSelection(previous=>retainPlotSelectionOrder(previous,selected,visible));}}>
+          {manualOptions.map(item=><option key={`${refKey(item.reference)}:${item.index}`} value={refKey(item.reference)}>{seriesLabel(item.definition,item.reference)} · {item.reference.telemetryId} [{item.definition.subsystem??item.reference.packetId}]</option>)}
+        </select>
+        {!!selectedDefinitions.length&&<small>当前顺序：{selectedDefinitions.map(item=>item.reference.telemetryId).join(' → ')}</small>}
+        <small>XY 按选择顺序使用第 1 项作为 X，后续项作为 Y。XYZ 依次使用 X、Y、Z。</small>
+      </div>
+      <footer><button onClick={()=>{addManualSelection();curveSelectionDialog.current?.close();}}>应用选择的 {manualSelection.length} 项</button><button onClick={()=>curveSelectionDialog.current?.close()}>关闭</button></footer>
+    </dialog>
+
+    <dialog ref={plotExtrasDialog} className="vtm-modal vtm-plot-tool-dialog" aria-label="绘图辅助与模板">
+      <header><strong>绘图辅助与模板</strong><button aria-label="关闭绘图辅助与模板" onClick={()=>plotExtrasDialog.current?.close()}>×</button></header>
+      <div className="vtm-plot-tool-body">
+        <h3>当前型号模板</h3>
+        <label>模板名称<input aria-label="图表模板名称" value={templateName} onChange={event=>setTemplateName(event.target.value)} placeholder="如：温度与压力"/></label>
+        <button disabled={!templateName.trim()||!onSaveTemplates||!references.length} onClick={()=>void saveTemplate()}>{templates.some(item=>item.name.toLocaleLowerCase()===templateName.trim().toLocaleLowerCase())?'更新同名模板':'保存模板'}</button>
+        <div className="vtm-plot-template-actions"><select aria-label="已保存图表模板" value={selectedTemplate} onChange={event=>{if(event.target.value)applyTemplate(event.target.value);}}><option value="">选择模板…</option>{templates.map(template=><option key={template.id} value={template.id}>{template.name}</option>)}</select><button disabled={!selectedTemplate||!onSaveTemplates} onClick={()=>void removeTemplate()}>删除模板</button></div>
+        {type!=='xyz'&&<div className="vtm-plot-guide-controls"><strong>辅助线</strong><button disabled={!hover} onClick={()=>addGuide('x')}>在指针位置添加竖线</button><button disabled={!hover} onClick={()=>addGuide(type==='xy'?'y':'left')}>在指针位置添加横线</button><button disabled={!settings.referenceLines.length} onClick={()=>updateSettings(current=>{current.referenceLines=[];return current;})}>清除全部</button>{settings.referenceLines.map(line=><button key={line.id} onClick={()=>removeGuide(line.id)} title="删除辅助线">{line.label} ×</button>)}</div>}
+      </div>
+      <footer><button onClick={()=>plotExtrasDialog.current?.close()}>关闭</button></footer>
     </dialog>
 
     <FloatingMessages>
@@ -729,18 +840,18 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
         <path d={linePath(project3D([{ x: xRange[0], y: leftRange[0], z: zRange[0] }, { x: xRange[1], y: leftRange[0], z: zRange[0] }], projectedRanges, settings.view3d, projectedExtent).filter(Boolean) as PlotPoint[], 'line')} stroke="#72839a" fill="none"/>
         <path d={linePath(project3D([{ x: xRange[0], y: leftRange[0], z: zRange[0] }, { x: xRange[0], y: leftRange[1], z: zRange[0] }], projectedRanges, settings.view3d, projectedExtent).filter(Boolean) as PlotPoint[], 'line')} stroke="#72839a" fill="none"/>
         <path d={linePath(project3D([{ x: xRange[0], y: leftRange[0], z: zRange[0] }, { x: xRange[0], y: leftRange[0], z: zRange[1] }], projectedRanges, settings.view3d, projectedExtent).filter(Boolean) as PlotPoint[], 'line')} stroke="#72839a" fill="none"/>
-        {settings.series[0]?.visible !== false && <path d={linePath(xyzPoints, 'line')} stroke={settings.series[0]?.color ?? PLOT_COLORS[0]} strokeWidth="2.2" fill="none"/>}
+        {settings.series[0]?.visible !== false && <path d={linePath(xyzPoints, 'line')} stroke={settings.series[0]?.color ?? PLOT_COLORS[0]} strokeWidth={settings.series[0]?.lineWidth??2.5} strokeDasharray={dashForPattern(settings.series[0]?.linePattern??'solid')} fill="none"/>}
         {settings.series[0]?.visible !== false && xyzPoints.map((point, index) => point && index % Math.max(1, Math.floor(xyzPoints.length / 24)) === 0 ? <circle key={index} cx={point.x} cy={point.y} r="2.5" fill={settings.series[0]?.color ?? PLOT_COLORS[0]}/> : null)}
-        <text x={plotEndX - 28} y={plotEndY - 8}>{definitionName(definitionByKey.get(refKey(references[0]!)), references[0])}</text>
-        <text x={SVG.x + 8} y={SVG.y + 16}>{definitionName(definitionByKey.get(refKey(references[1]!)), references[1])}</text>
-        <text x={SVG.x + 10} y={SVG.y + 35}>{definitionName(definitionByKey.get(refKey(references[2]!)), references[2])}</text>
+        <text x={plotEndX - 28} y={plotEndY - 8}>{settings.axes.x.label||definitionName(definitionByKey.get(refKey(references[0]!)), references[0])}</text>
+        <text x={SVG.x + 8} y={SVG.y + 16}>{settings.axes.y.label||definitionName(definitionByKey.get(refKey(references[1]!)), references[1])}</text>
+        <text x={SVG.x + 10} y={SVG.y + 35}>{settings.axes.z.label||definitionName(definitionByKey.get(refKey(references[2]!)), references[2])}</text>
         <text x={SVG.x} y={SVG.height - 12}>拖动旋转 · 滚轮缩放</text>
       </> : <>
         {ticksY.map(tick => <g key={`yg-${tick}`}><path d={`M${SVG.x} ${screenY(tick)}H${plotEndX}`} stroke="#667487" strokeOpacity=".28" strokeDasharray="3 4"/><text x={SVG.x - 7} y={screenY(tick) + 4} textAnchor="end" fill="#91a0b3" fontSize="11">{numberText(tick)}</text></g>)}
         {settings.series.some(series => series.axis === 'right') && ticksRight.map(tick => <text key={`yr-${tick}`} x={plotEndX + 8} y={screenY(tick, rightRange) + 4} fill="#91a0b3" fontSize="11">{numberText(tick)}</text>)}
         {ticksX.map(tick => <g key={`xg-${tick}`}><path d={`M${screenX(tick)} ${SVG.y}V${plotEndY}`} stroke="#667487" strokeOpacity=".18" strokeDasharray="3 4"/><text x={screenX(tick)} y={plotEndY + 17} textAnchor="middle" fill="#91a0b3" fontSize="11">{type === 'time' || type === 'step' ? timeText(tick,!!page) : numberText(tick)}</text></g>)}
         <path d={`M${SVG.x} ${SVG.y}V${plotEndY}H${plotEndX}`} stroke="#91a0b3" fill="none"/>
-        {lineGroups.map(({ series, path }) => <path key={refKey(series.reference)} d={path} fill="none" stroke={series.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"/>)}
+        {lineGroups.map(({ series, path }) => <path key={refKey(series.reference)} d={path} fill="none" stroke={series.color} strokeWidth={series.lineWidth} strokeDasharray={dashForPattern(series.linePattern)} strokeLinejoin="round" strokeLinecap="round"/>)}
         {settings.referenceLines.map(line => {
           const isX = line.axis === 'x', axisRange = isX ? xRange : line.axis === 'right' ? rightRange : leftRange;
           const isVisible = line.value >= axisRange[0] && line.value <= axisRange[1];
@@ -751,26 +862,30 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
         {hover && hover.x >= SVG.x && hover.x <= plotEndX && hover.y >= SVG.y && hover.y <= plotEndY && <g className="vtm-crosshair" pointerEvents="none"><path d={`M${hover.x} ${SVG.y}V${plotEndY}M${SVG.x} ${hover.y}H${plotEndX}`} stroke="#e8edf688" strokeDasharray="3 3"/><rect x={Math.min(hover.x + 6, plotEndX - 145)} y={Math.max(SVG.y + 3, hover.y - 35)} width="138" height="30" rx="3" fill="#161b22dd"/><text x={Math.min(hover.x + 11, plotEndX - 140)} y={Math.max(SVG.y + 16, hover.y - 22)} fill="#dce4ec" fontSize="10">{type === 'time' || type === 'step' ? fullTimeText(hover.dataX,!!page) : `X ${numberText(hover.dataX)}`}</text><text x={Math.min(hover.x + 11, plotEndX - 140)} y={Math.max(SVG.y + 29, hover.y - 9)} fill="#dce4ec" fontSize="10">{yLabel}: {numberText(hover.dataY)}</text></g>}
         <text x={SVG.x + SVG.widthPlot / 2} y={SVG.height - 8} textAnchor="middle" fill="#a4b1c1" fontSize="11">{xLabel}</text>
         <text x="15" y={SVG.y + SVG.heightPlot / 2} transform={`rotate(-90 15 ${SVG.y + SVG.heightPlot / 2})`} textAnchor="middle" fill="#a4b1c1" fontSize="11">{yLabel}</text>
+        {settings.series.some(series=>series.axis==='right')&&<text x={SVG.width-12} y={SVG.y+SVG.heightPlot/2} transform={`rotate(90 ${SVG.width-12} ${SVG.y+SVG.heightPlot/2})`} textAnchor="middle" fill="#a4b1c1" fontSize="11">{settings.axes.right.label||'工程值'}</text>}
         {type === 'xy' && <text x={plotEndX} y={SVG.y - 8} textAnchor="end" fill="#8998aa" fontSize="10">左键指针读值 · Shift + 拖动平移 · 滚轮缩放</text>}
       </>}
     </svg>
 
     {settings.showLegend && visibleLegendSeries.length > 0 && type !== 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle} {...legendGestures}>
       {visibleLegendSeries.map(series => {
-        const latest = [...samples].reverse().find(sample => Number.isFinite(valueAt(sample, series.reference)));
+        const latest = [...samples].reverse().find(sample => Number.isFinite(valueAt(sample, series.reference,series.valueMode)));
         const definition = definitionByKey.get(refKey(series.reference));
         const exactRaw = String(state.values[refKey(series.reference)]?.rawInteger ?? '');
-        const label = seriesLabel(definition, series.reference);
-        const value = unsafeIntegerRaw(state.values[refKey(series.reference)])
-          ? exactRaw : latest ? numberText(valueAt(latest, series.reference)!) : '—';
+        const label = seriesLabel(definition, series.reference,series);
+        const rawDisplay=latest?.rawValues?.[refKey(series.reference)];
+        const value = series.valueMode==='raw'&&rawDisplay!==undefined?rawDisplay:unsafeIntegerRaw(state.values[refKey(series.reference)])
+          ? exactRaw : latest ? numberText(valueAt(latest, series.reference,series.valueMode)!) : '—';
         return <button key={refKey(series.reference)} type="button" className="vtm-legend-entry"
           aria-pressed={series.visible} title={`${label} (${series.reference.telemetryId}) · ${value}`}
           onClick={() => toggleSeries(plotReferenceKey(series.reference))}>
-          <i style={{ background: series.color }}/><span>{label}</span><small>{value}</small>
+          <i style={{ background: series.color,height:Math.max(1,series.lineWidth),borderTop:series.linePattern==='solid'?undefined:`${Math.max(1,series.lineWidth)}px dashed ${series.color}` }}/><span>{label}</span><small>{value}</small>
         </button>;
       })}
+      <button type="button" className="vtm-legend-resizer" aria-label="调整图例大小" title="拖动调整图例大小"
+        onPointerDown={beginLegendResize} onPointerMove={moveLegendResize} onPointerUp={()=>{legendResize.current=undefined;}} onPointerCancel={()=>{legendResize.current=undefined;}}/>
     </div>}
-    {settings.showLegend && type === 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle} {...legendGestures}><button aria-pressed={settings.series[0]?.visible ?? true} onClick={() => { const first = settings.series[0]; if (first) toggleSeries(plotReferenceKey(first.reference)); }}><i style={{ background: settings.series[0]?.color, width: 16, height: 3, display: 'inline-block' }}/>三维轨迹 {settings.view3d.azimuth.toFixed(0)}° / {settings.view3d.elevation.toFixed(0)}° · 缩放 {settings.view3d.zoom.toFixed(2)}x</button></div>}
+    {settings.showLegend && type === 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle} {...legendGestures}><button aria-pressed={settings.series[0]?.visible ?? true} onClick={() => { const first = settings.series[0]; if (first) toggleSeries(plotReferenceKey(first.reference)); }}><i style={{ background: settings.series[0]?.color, width: 16, height: settings.series[0]?.lineWidth??2.5, display: 'inline-block' }}/>三维轨迹 {settings.view3d.azimuth.toFixed(0)}° / {settings.view3d.elevation.toFixed(0)}° · 缩放 {settings.view3d.zoom.toFixed(2)}x</button><button type="button" className="vtm-legend-resizer" aria-label="调整图例大小" title="拖动调整图例大小" onPointerDown={beginLegendResize} onPointerMove={moveLegendResize} onPointerUp={()=>{legendResize.current=undefined;}} onPointerCancel={()=>{legendResize.current=undefined;}}/></div>}
     {!samples.length && <span className="vtm-plot-empty">等待实时样本</span>}
   </section>;
 }

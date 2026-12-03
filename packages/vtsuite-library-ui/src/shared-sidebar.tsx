@@ -35,6 +35,7 @@ function SharedSidebar(props: SidebarProps) {
   const state = useSyncExternalStore(library.subscribe, library.getSnapshot);
   const selectedPanel = props.usePanelInfo(info => info.activePanelId);
   const isModel = selectedPanel === props.modelPanel;
+  const railOnly = selectedPanel === 'vtsuite-history';
   const [filter, setFilter] = useState('');
   const [modelMenu, setModelMenu] = useState<{ model?: typeof state.models[number]; x: number; y: number } | null>(null);
   useSyncExternalStore(props.subscribePanels, props.panelRevision);
@@ -66,18 +67,18 @@ function SharedSidebar(props: SidebarProps) {
   const nativeScroll = useRef(new Map<HTMLElement, number>());
   const featureScroll = useRef(new Map<string, Map<HTMLElement, number>>());
   const rememberScroll = (event: React.UIEvent, visible: boolean, positions: Map<HTMLElement, number>) => {
-    if (visible && !collapsed && event.target instanceof HTMLElement) positions.set(event.target, event.target.scrollTop);
+    if (visible && !collapsed && !railOnly && event.target instanceof HTMLElement) positions.set(event.target, event.target.scrollTop);
   };
   useLayoutEffect(() => {
-    if (collapsed) return;
+    if (collapsed || railOnly) return;
     const positions = isModel ? modelScroll.current : featurePanel ? featureScroll.current.get(featurePanel) ?? new Map() : nativeScroll.current;
     const restore = () => { for (const [element, top] of positions) if (element.isConnected) element.scrollTop = top; };
     restore();
     const frame = requestAnimationFrame(restore);
     return () => cancelAnimationFrame(frame);
-  }, [selectedPanel, collapsed]);
+  }, [selectedPanel, collapsed, railOnly]);
 
-  return <aside className="vt-sidebar" data-testid="shared-sidebar" data-mode={isModel ? 'model' : featurePanel ?? 'dsh'} data-collapsed={collapsed}>
+  return <aside className="vt-sidebar" data-testid="shared-sidebar" data-mode={isModel ? 'model' : railOnly ? 'history' : featurePanel ?? 'dsh'} data-collapsed={collapsed} data-rail-only={railOnly || undefined}>
     <nav className="vt-rail" aria-label="VTSuite 导航">
       <span className="vt-monogram" title="VTSuite">VT</span>
       <button className={'vt-rail-link ' + (isModel ? 'is-active' : '')} aria-label="型号" aria-current={isModel ? 'page' : undefined} title="型号" onClick={() => props.selectPanel(props.modelPanel)}><SatelliteMark/><span>型号</span></button>
@@ -90,7 +91,7 @@ function SharedSidebar(props: SidebarProps) {
 
       <div className="vt-system-footer">{props.renderSlot('sidebar.settings', { wide: false })}{props.renderSlot('sidebar.footer.action', { wide: false })}</div>
     </nav>
-    <section className="vt-explorer" aria-label="资源管理器" hidden={collapsed}>
+    <section className="vt-explorer" aria-label="资源管理器" hidden={collapsed || railOnly}>
       <header><div><strong>VTSuite</strong><span>资源管理器</span></div></header>
       <div className="vt-resource-pane vt-model-pane" ref={modelPane} hidden={!isModel} onScrollCapture={event => rememberScroll(event, isModel, modelScroll.current)} data-testid="model-resource-pane">
         <div className="vt-explorer-heading"><h2>型号</h2><span>{state.models.length}</span></div>

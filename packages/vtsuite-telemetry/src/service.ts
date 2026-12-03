@@ -14,7 +14,7 @@ import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/
 type Json = Record<string, any>;
 export interface TelemetryReference { sourceId: string; packetId: string; telemetryId: string }
 export interface TelemetryPage { id: string; name: string; references: TelemetryReference[]; layout: Json; order: number; saved: boolean; dirty?: boolean; revision: string; protocolResourceId?: string }
-interface ModelState { schemaVersion: 1; revision: string; receivers: Record<string, Json>; pages: TelemetryPage[]; preferences: Json }
+interface ModelState { schemaVersion: 1; revision: string; receiverRevision: string; receivers: Record<string, Json>; pages: TelemetryPage[]; preferences: Json }
 export interface TelemetryProposal { draftId: string; modelId: string; protocolResourceId: string; expectedVersion: string; protocolSourceId?: string; operation?: string; operationArguments?: Json; changes: Json[]; metadata?: Json; diff: Json[]; validation: Json; state: 'PROPOSED' | 'INVALID' | 'APPLIED'; result?: Json }
 interface PickedProtocolSource { modelId: string; fileName: string; protocol: Json; expiresAt: number }
 const nativeMethods = [...['list','get','save','validate','bind','remove','start','pause','resume','stop','stopAll','status','acknowledge','sessions','events','clearEvents','export','exportEvents','import','templates','template.save','template.update','template.export','template.import','template.remove','template.instantiate','template.compose','template.folder'].map(m => 'monitor.' + m), 'protocol.list', 'protocol.describe', 'protocol.open', 'protocol.close', 'protocol.snapshot', 'protocol.create', 'protocol.import', 'protocol.importPage', 'protocol.importSource', 'protocol.importValidate', 'protocol.importConfirm', 'protocol.importTablePage', 'protocol.importRemap', 'protocol.export', 'protocol.validate', 'protocol.update', 'protocol.patch', 'protocolSet.create', 'protocolSet.add', 'protocolSet.remove', 'protocolSet.rename', 'protocolSet.channel', 'protocolSet.replace', 'protocolSet.reimport', 'protocolSet.exportSource', 'protocolSet.pageSave', 'protocolSet.pageRemove', 'telemetry.search', 'telemetry.describe', 'telemetry.values', 'samples.read', 'decode', 'formula.preview', 'source.validate', 'source.interfaces', 'source.start', 'source.stop', 'source.status', 'source.raw', 'source.captureNext', 'source.captureNextRejected', 'source.captureStatus', 'source.captureCancel', 'recording.start', 'recording.stop', 'recording.status', 'runtime.status', 'operation.status'].map(m => 'tm.' + m);
@@ -27,7 +27,7 @@ const stableJson = (value: unknown): string => {
   return JSON.stringify(value) ?? 'undefined';
 };
 const requireValue = (ok: unknown, code: string, message: string): void => { if (!ok) throw new RuntimeFailure(code, message); };
-const freshState = (): ModelState => ({ schemaVersion: 1, revision: '', receivers: {}, pages: [], preferences: { autoUpdateFollowing: false } });
+const freshState = (): ModelState => ({ schemaVersion: 1, revision: '', receiverRevision: '', receivers: {}, pages: [], preferences: { autoUpdateFollowing: false } });
 
 /** UI and Agent share this service and the same Native TM capability. */
 export class TelemetryService {
@@ -75,7 +75,7 @@ export class TelemetryService {
     try {
       const stored = JSON.parse(await readFile(path.join(scope.rootPath!, '.vtsuite', 'telemetry.json'), 'utf8'));
       requireValue(stored.schemaVersion === 1 && Array.isArray(stored.pages) && stored.receivers && typeof stored.receivers === 'object', 'CONFIGURATION_INVALID', '型号遥测配置格式无效，原文件已保留。');
-      value = { ...value, ...stored };
+      value = { ...value, ...stored, receiverRevision: stored.receiverRevision ?? stored.revision ?? '' };
       value.receivers = Object.fromEntries(Object.entries(value.receivers).map(([id, raw]) => {
         const receiver = raw as Json;
         if (typeof receiver.listenAddress === 'string') return [id, receiver];
@@ -116,8 +116,9 @@ export class TelemetryService {
       ...catalog.sources.filter(source => source.modelId === scope.modelId && source.resourceKind === 'tm_protocol').map(source => source.category).filter(Boolean)])];
     return { status: 'OK', categories };
   }
-  private normalizeReceiver(input: Json, protocolResourceId: string): Json {
-    requireValue(input && typeof input === 'object' && !Array.isArray(input), 'INVALID_CONFIGURATION', '接收通道配置格式无效。');
+  private normalizeReceiver(input: Json, protocolResourceId: string, rowIndex: number): Json {
+    const rowLabel = `第 ${rowIndex + 1} 行接收通道`;
+    requireValue(input && typeof input === 'object' && !Array.isArray(input), 'INVALID_CONFIGURATION', `${rowLabel}配置格式无效。`);
     const legacy = typeof input.channel === 'string';
     const id = typeof input.id === 'string' && input.id.trim() ? input.id : randomUUID();
     const configuration: Json = legacy
@@ -129,24 +130,25 @@ export class TelemetryService {
     const listenAddress = String(configuration.listenAddress ?? '');
     const multicastGroup = String(configuration.multicastGroup ?? '');
     const port = Number(configuration.port);
-    requireValue(typeof configuration.name === 'string' && configuration.name.trim()
-      && isIP(listenAddress) && Number.isInteger(port) && port >= 1 && port <= 65535,
-    'INVALID_CONFIGURATION', '接收通道需要名称、合法监听地址和 1–65535 的 UDP 端口。');
+    requireValue(typeof configuration.name === 'string' && configuration.name.trim(), 'INVALID_CONFIGURATION', `${rowLabel}缺少名称。`);
+    const channel = `通道「${configuration.name.trim()}」`;
+    requireValue(isIP(listenAddress), 'INVALID_CONFIGURATION', `${channel}的监听地址无效。`);
+    requireValue(Number.isInteger(port) && port >= 1 && port <= 65535, 'INVALID_CONFIGURATION', `${channel}的 UDP 端口必须在 1–65535 范围内。`);
     requireValue(configuration.enabled === undefined || typeof configuration.enabled === 'boolean',
-      'INVALID_CONFIGURATION', 'enabled 必须为布尔值。');
+      'INVALID_CONFIGURATION', `${channel}的启用状态无效。`);
     requireValue(configuration.shareAddress === undefined || typeof configuration.shareAddress === 'boolean',
-      'INVALID_CONFIGURATION', 'shareAddress 必须为布尔值。');
+      'INVALID_CONFIGURATION', `${channel}的地址复用设置无效。`);
     requireValue(Array.isArray(configuration.protocolSourceIds)
       && (protocolResourceId ? configuration.protocolSourceIds.length > 0 : configuration.protocolSourceIds.length === 0)
       && configuration.protocolSourceIds.every((sourceId: unknown) => typeof sourceId === 'string' && sourceId.trim())
       && new Set(configuration.protocolSourceIds).size === configuration.protocolSourceIds.length,
-    'INVALID_CONFIGURATION', '每个启用的接收通道都必须绑定至少一个不重复的协议来源。');
+    'INVALID_CONFIGURATION', protocolResourceId ? `${channel}必须绑定至少一个不重复的协议来源。` : `${channel}属于独立协议，不能绑定协议集来源。`);
     requireValue(!multicastGroup || isIP(multicastGroup) === 4
       && Number(multicastGroup.split('.')[0]) >= 224 && Number(multicastGroup.split('.')[0]) <= 239,
-    'INVALID_CONFIGURATION', '组播地址必须是 IPv4 组播目的地址。');
+    'INVALID_CONFIGURATION', `${channel}的组播地址必须是 IPv4 组播目的地址。`);
     requireValue(configuration.interfaceName === undefined || typeof configuration.interfaceName === 'string'
       && configuration.interfaceName.trim().length <= 128,
-    'INVALID_CONFIGURATION', '网络接口必须是 Native Runtime 枚举的本机接口名称。');
+    'INVALID_CONFIGURATION', `${channel}的网络接口必须是本机接口名称。`);
     return { ...configuration, name: configuration.name.trim(), listenAddress, port,
       multicastGroup, interfaceName: String(configuration.interfaceName ?? '').trim(),
       shareAddress: configuration.shareAddress === true,
@@ -199,7 +201,7 @@ export class TelemetryService {
   private async configureReceiverBatch(args: Json, scope: NativeModelScope, signal: AbortSignal) {
     return this.serial(scope.modelId, async () => {
       const current = await this.modelState(scope);
-      requireValue(args.expectedRevision === current.revision, 'VERSION_CONFLICT', '数据源配置已变化，请重新读取后再保存。');
+      requireValue(args.expectedRevision === current.receiverRevision, 'VERSION_CONFLICT', '数据源配置已变化，请重新读取后再保存。');
       const protocolResourceId = String(args.protocolResourceId ?? '');
       requireValue(!protocolResourceId || typeof protocolResourceId === 'string', 'PROTOCOL_SET_REQUIRED', '请先选择目标协议集。');
       if (protocolResourceId) this.access.checkReferences(scope, { protocolResourceId });
@@ -210,7 +212,7 @@ export class TelemetryService {
         'CONFIGURATION_NOT_FOUND', '待删除的通道已变化，请重新读取后再保存。');
       const incoming = Array.isArray(args.configurations) ? args.configurations : [];
       requireValue(incoming.length > 0 || removeIds.length > 0, 'INVALID_CONFIGURATION', '配置表必须至少包含一条通道。');
-      const configurations = incoming.map((value: Json) => this.normalizeReceiver(value, protocolResourceId));
+      const configurations = incoming.map((value: Json, index: number) => this.normalizeReceiver(value, protocolResourceId, index));
       const incomingIds = configurations.map(configuration => String(configuration.id));
       requireValue(new Set(incomingIds).size === incomingIds.length, 'INVALID_CONFIGURATION', '通道 ID 不能重复。');
       requireValue(incomingIds.every(id => !removeIds.includes(id)), 'INVALID_CONFIGURATION', '同一通道不能同时保存和删除。');
@@ -228,13 +230,19 @@ export class TelemetryService {
       const running = new Set<string>((status.receivers ?? []).filter((item: Json) => item.running).map((item: Json) => String(item.configurationId ?? item.channelId ?? item.id ?? '')));
       requireValue(removeIds.every(id => !running.has(id)), 'RECEIVER_RUNNING', '请先断开正在运行的通道，再删除该通道。');
       for (const configuration of configurations) {
-        await this.validateReceiverConfiguration(configuration, nextReceivers, scope, signal);
+        try {
+          await this.validateReceiverConfiguration(configuration, nextReceivers, scope, signal);
+        } catch (error) {
+          if (!(error instanceof RuntimeFailure)) throw error;
+          throw new RuntimeFailure(error.code, `通道「${configuration.name}」：${error.message}`, error.detail);
+        }
       }
-      const next = { ...clone(current), receivers: nextReceivers, revision: randomUUID() };
+      const revision = randomUUID();
+      const next = { ...clone(current), receivers: nextReceivers, revision, receiverRevision: revision };
       await this.persist(scope, next);
       this.state.set(scope.modelId, { root: scope.rootPath!, value: next });
       this.changed(scope.modelId);
-      return { status: 'OK', revision: next.revision, configurations, removedIds: removeIds };
+      return { status: 'OK', revision, configurations, removedIds: removeIds };
     });
   }
   private async connectReceiverSet(protocolResourceId: string, scope: NativeModelScope, signal: AbortSignal) {
@@ -297,12 +305,12 @@ export class TelemetryService {
   private async local(method: string, args: Json, scope: NativeModelScope, signal = new AbortController().signal): Promise<Json> {
     return this.serial(scope.modelId, async () => {
       const previous = await this.modelState(scope), next = clone(previous);
-      if (method === 'tm.source.list') return { status: 'OK', configurations: Object.values(next.receivers), revision: next.revision };
+      if (method === 'tm.source.list') return { status: 'OK', configurations: Object.values(next.receivers), revision: next.receiverRevision };
       if (method === 'tm.page.list') return { status: 'OK', pages: next.pages, revision: next.revision };
       if (method === 'tm.preferences.get') return { status: 'OK', preferences: next.preferences };
       let result: Json = { status: 'OK' }, persist = true;
       if (method === 'tm.source.configure') {
-        requireValue(args.expectedRevision === next.revision, 'VERSION_CONFLICT', '接收配置已变化，请重新读取。');
+        requireValue(args.expectedRevision === next.receiverRevision, 'VERSION_CONFLICT', '接收配置已变化，请重新读取。');
         const input = args.configuration;
         requireValue(input && typeof input === 'object' && !Array.isArray(input), 'INVALID_CONFIGURATION', '接收通道配置格式无效。');
         const legacy = typeof input.channel === 'string';
@@ -317,7 +325,7 @@ export class TelemetryService {
         next.receivers[id] = { id, name: c.name.trim(), protocolResourceId: c.protocolResourceId ?? '', listenAddress: c.listenAddress, port: c.port, multicastGroup: c.multicastGroup ?? '', interfaceName: c.interfaceName ?? '', shareAddress: c.shareAddress !== false, protocolSourceIds: [...(c.protocolSourceIds ?? [])], enabled: c.enabled !== false, ...(legacy ? { channel: input.channel, bindAddress: c.listenAddress, interfaceAddress: c.interfaceName ?? '' } : {}) };
         result.configuration = next.receivers[id];
       } else if (method === 'tm.source.remove') {
-        requireValue(args.expectedRevision === next.revision, 'VERSION_CONFLICT', '接收配置已变化。');
+        requireValue(args.expectedRevision === next.receiverRevision, 'VERSION_CONFLICT', '接收配置已变化。');
         requireValue(next.receivers[args.configurationId], 'CONFIGURATION_NOT_FOUND', '接收配置不存在。');
         if (this.runtime.status().state === 'READY') {
           const status = await this.request('tm.source.status', {}, scope, signal);
@@ -418,7 +426,9 @@ export class TelemetryService {
         } else if (method === 'tm.page.save') { page.saved = true; page.dirty = false; page.revision = randomUUID(); result.page = page; }
         else throw new RuntimeFailure('METHOD_NOT_FOUND', '未知页面操作。');
       } else throw new RuntimeFailure('METHOD_NOT_FOUND', '未知遥测业务操作。');
-      next.revision = randomUUID(); if (persist) await this.persist(scope, next);
+      next.revision = randomUUID();
+      if (method === 'tm.source.configure' || method === 'tm.source.remove') next.receiverRevision = next.revision;
+      if (persist) await this.persist(scope, next);
       this.state.set(scope.modelId, { root: scope.rootPath!, value: next }); this.changed(scope.modelId);
       return { ...result, revision: next.revision };
     });
@@ -532,7 +542,7 @@ export class TelemetryService {
           if (signal.aborted) throw error;
         }
       }
-      return { status: 'OK', configurations: Object.values(model.receivers), revision: model.revision, protocolSets: sets };
+      return { status: 'OK', configurations: Object.values(model.receivers), revision: model.receiverRevision, protocolSets: sets };
     }
     if (method === 'tm.source.configure') {
       const configuration = args.configuration as Json;

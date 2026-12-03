@@ -28,8 +28,27 @@
   font-size:var(--vtsuite-font-ui,14px);
   overflow:hidden}
 
-.vt-sidebar[data-collapsed=true]{
+.vt-sidebar[data-collapsed=true],.vt-sidebar[data-rail-only]{
   grid-template-columns:56px}
+
+/* History owns its conditions pane. Give it the explorer track without
+   changing the DSH sidebar preference or the Agent column. */
+div:has(> [data-shell-overlay]) > div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]){
+  grid-area:1 / 1;
+  inline-size:56px;
+  z-index:1;
+}
+div:has(> [data-shell-overlay]) > div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) + div{
+  grid-area:1 / 1 / 2 / 3;
+  margin-inline-start:56px;
+}
+div:has(> [data-shell-overlay]):has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-rightbar-col]{
+  grid-area:1 / 3;
+}
+div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-side=sidebar],
+div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-shell-overlay] .vt-window-sidebar-toggle{
+  display:none;
+}
 .vt-rail{
   display:flex;
   flex-direction:column;

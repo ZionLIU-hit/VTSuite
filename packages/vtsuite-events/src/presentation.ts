@@ -7,6 +7,24 @@ const states: Record<string, string> = {
   LOCAL_SEND_FAILED: '本机发送失败', STATE_UNCERTAIN: '发送状态待确认，不会自动重发', OK: '正常', RECOVERED: '服务已恢复',
 };
 export const eventStatus = (status: string) => states[status] ?? status;
+
+export interface EventTimestampDisplay { date: string; time: string; tooltip: string; timeZone: string }
+
+export function formatEventTimestamp(timestampUtc: string, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone): EventTimestampDisplay | null {
+  const timestamp = new Date(timestampUtc);
+  if (!Number.isFinite(timestamp.getTime())) return null;
+  const dateParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(timestamp);
+  const date = `${dateParts.find(part => part.type === 'year')?.value}-${dateParts.find(part => part.type === 'month')?.value}-${dateParts.find(part => part.type === 'day')?.value}`;
+  const time = new Intl.DateTimeFormat('zh-CN', {
+    timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).format(timestamp);
+  const zone = new Intl.DateTimeFormat('zh-CN', { timeZone, timeZoneName: 'short' }).formatToParts(timestamp)
+    .find(part => part.type === 'timeZoneName')?.value;
+  return { date, time, timeZone, tooltip: `${timestamp.toISOString()} · ${timeZone} (${zone ?? timeZone})` };
+}
+
 export function presentEvent(event: VTSuiteEvent) {
   const details = event.details ?? {};
   if(event.type.startsWith('tm.verdict.')) {

@@ -3,18 +3,23 @@ import { definitionReferences, type Definition, type Page, type Reference } from
 export type PlotType = 'time' | 'step' | 'xy' | 'xyz';
 export type PlotAxis = 'x' | 'left' | 'right' | 'y' | 'z';
 export type SeriesStyle = 'line' | 'step';
-export interface PlotSample { time: number; values: Record<string, number> }
-export interface AxisRange { automatic: boolean; min?: number; max?: number }
+export type SeriesLinePattern = 'solid' | 'dash' | 'dash-dot' | 'dot';
+export interface PlotSample { time: number; values: Record<string, number>; rawValues?: Record<string,string> }
+export interface AxisRange { automatic: boolean; min?: number; max?: number; label?:string }
 export interface PlotSeries {
   reference: Reference;
+  label?:string;
   color: string;
   visible: boolean;
   axis: 'left' | 'right';
   style: SeriesStyle;
+  valueMode: 'decoded' | 'raw';
+  linePattern: SeriesLinePattern;
+  lineWidth: number;
 }
 export interface PlotReferenceLine { id: string; axis: PlotAxis; value: number; label: string }
 export interface View3DSpec { azimuth: number; elevation: number; zoom: number }
-export interface LegendLayout { x: number; y: number; width: number; height: number }
+export interface LegendLayout { x: number; y: number; width: number; height: number; sizeMode?: 'auto' | 'manual'; positionMode?:'right'|'free' }
 export interface PlotSettings {
   type: PlotType;
   references: Reference[];
@@ -50,6 +55,17 @@ export interface ScreenPoint { x: number; y: number }
 
 export const PLOT_COLORS = ['#36b7d3', '#f0ad4e', '#b986ee', '#62c58c', '#ed8177', '#8ca7f0', '#d6ca61', '#58c6bd'];
 export const plotReferenceKey = (reference: Reference) => JSON.stringify([reference.sourceId, reference.packetId, reference.telemetryId]);
+export function plotSampleValue(sample:PlotSample,reference:Reference,valueMode:'decoded'|'raw'='decoded'):number|undefined {
+  if(valueMode==='decoded')return sample.values[plotReferenceKey(reference)];
+  const raw=sample.rawValues?.[plotReferenceKey(reference)];
+  if(raw===undefined)return undefined;
+  const numeric=Number(raw);
+  return Number.isFinite(numeric)?numeric:undefined;
+}
+function normalizeLegend(value:LegendLayout):LegendLayout {
+  const width=Math.max(8,Math.min(100,Number(value.width)||34)),height=Math.max(8,Math.min(100,Number(value.height)||42));
+  return {...value,width,height,x:Math.max(0,Math.min(100-width,Number(value.x)||0)),y:Math.max(0,Math.min(100-height,Number(value.y)||0)),sizeMode:value.sizeMode==='manual'?'manual':'auto',positionMode:value.positionMode==='right'?'right':'free'};
+}
 export const emptyAxis = (): AxisRange => ({ automatic: true });
 export function updatePlotPanelSettings(panels:PlotPanelState[],id:string,settings:PlotSettings):PlotPanelState[]{return panels.map(panel=>panel.id===id?{...panel,settings:structuredClone(settings)}:panel);}
 export function resizePlotPanels(panels:PlotPanelState[],rows:number,columns:number):PlotPanelState[]{
@@ -78,11 +94,17 @@ export function importVtmPlotTemplate(document:unknown,definitions:Definition[])
     const rawRefs=type==='xy'?[panel.xTelemetryId,...(panel.series??[]).map((series:any)=>series.telemetryId)]:type==='xyz'?(panel.trajectories3d?.[0]?[panel.trajectories3d[0].xTelemetryId,panel.trajectories3d[0].yTelemetryId,panel.trajectories3d[0].zTelemetryId]:[]):(panel.series??[]).map((series:any)=>series.telemetryId);
     const references:Reference[]=[...new Map<string,Reference>(rawRefs.filter(Boolean).map((id:string)=>{const reference=findReference(id);return[plotReferenceKey(reference),reference] as [string,Reference]})).values()];
     const settings=defaultPlotSettings(type,references);
-    const axis=(name:string)=>{const value=panel[name];return value&&typeof value==='object'?{automatic:value.automatic!==false,min:Number.isFinite(value.min)?value.min:value.minimum,max:Number.isFinite(value.max)?value.max:value.maximum}:settings.axes[name==='leftAxis'?'left':name==='rightAxis'?'right':name==='zAxis'?'z':'x'];};
+    const axis=(name:string)=>{const value=panel[name];return value&&typeof value==='object'?{automatic:value.automatic!==false,min:Number.isFinite(value.min)?value.min:value.minimum,max:Number.isFinite(value.max)?value.max:value.maximum,label:typeof value.label==='string'?value.label:''}:settings.axes[name==='leftAxis'?'left':name==='rightAxis'?'right':name==='zAxis'?'z':'x'];};
     settings.axes.x=axis('xAxis');settings.axes.left=axis('leftAxis');settings.axes.right=axis('rightAxis');settings.axes.z=axis('zAxis');
-    for(const series of panel.series??[]){const reference=findReference(String(series.telemetryId??'')),target=settings.series.find(item=>plotReferenceKey(item.reference)===plotReferenceKey(reference));if(target){if(typeof series.color==='string')target.color=series.color;target.visible=series.visible!==false;target.axis=String(series.axis).toUpperCase()==='RIGHT'?'right':'left';target.style=String(series.style).toUpperCase()==='STAIRS'?'step':'line';}}
+    if(type==='xy')settings.axes.y=axis('leftAxis');
+    for(const series of panel.series??[]){const reference=findReference(String(series.telemetryId??'')),target=settings.series.find(item=>plotReferenceKey(item.reference)===plotReferenceKey(reference));if(target){if(typeof series.label==='string')target.label=series.label;if(typeof series.color==='string')target.color=series.color;target.visible=series.visible!==false;target.axis=String(series.axis).toUpperCase()==='RIGHT'?'right':'left';target.style=String(series.style).toUpperCase()==='STAIRS'?'step':'line';target.valueMode=series.valueMode==='raw'?'raw':'decoded';target.lineWidth=Number.isFinite(series.lineWidth)?Math.min(30,Math.max(.1,Number(series.lineWidth))):2.5;target.linePattern=normalizeLinePattern(series.linePattern);}}
+    const trajectory=panel.trajectories3d?.[0];
+    if(type==='xyz'&&trajectory){
+      const first=settings.series[0];if(first){if(typeof trajectory.label==='string')first.label=trajectory.label;if(typeof trajectory.color==='string')first.color=trajectory.color;first.visible=trajectory.visible!==false;first.lineWidth=Number.isFinite(trajectory.lineWidth)?Math.min(30,Math.max(.1,Number(trajectory.lineWidth))):first.lineWidth;}
+      for(const [index,valueMode] of [trajectory.xValueMode,trajectory.yValueMode,trajectory.zValueMode].entries())if(settings.series[index])settings.series[index]!.valueMode=valueMode==='raw'?'raw':'decoded';
+    }
     settings.showLegend=panel.legend!==false;
-    const rect=panel.legendSpec?.figureRect;if(rect&&[rect.x,rect.y,rect.width,rect.height].every(Number.isFinite))settings.legend={x:rect.x*100,y:rect.y*100,width:rect.width*100,height:rect.height*100};
+    const rect=panel.legendSpec?.figureRect;if(rect&&[rect.x,rect.y,rect.width,rect.height].every(Number.isFinite))settings.legend=normalizeLegend({x:rect.x*100,y:rect.y*100,width:rect.width*100,height:rect.height*100,sizeMode:panel.legendSpec?.sizeMode==='auto'?'auto':'manual',positionMode:panel.legendSpec?.positionMode==='preset'?'right':'free'});
     if(panel.view3d)settings.view3d={azimuth:Number(panel.view3d.azimuth??45),elevation:Number(panel.view3d.elevation??28),zoom:Number(panel.view3d.zoom??1)};
     return{id:String(panel.id??`panel-${index+1}`),settings};
   });
@@ -92,11 +114,12 @@ export function importVtmPlotTemplate(document:unknown,definitions:Definition[])
 export function exportVtmPlotTemplate(name:string,panels:PlotPanelState[],layout:{rows:number;columns:number}){
   const compiledSpec={title:name,layout:{rows:layout.rows,columns:layout.columns},windowSeconds:600,panels:panels.map(({id,settings})=>{
     const type=settings.type==='step'?'STATE':settings.type.toUpperCase();
-    const series=settings.series.map(item=>({telemetryId:item.reference.telemetryId,label:item.reference.telemetryId,color:item.color,style:item.style==='step'?'STAIRS':'LINE',axis:item.axis.toUpperCase(),visible:item.visible,id:crypto.randomUUID()}));
+    const series=settings.series.map(item=>({telemetryId:item.reference.telemetryId,label:item.label||item.reference.telemetryId,color:item.color,style:item.style==='step'?'STAIRS':'LINE',axis:item.axis.toUpperCase(),visible:item.visible,valueMode:item.valueMode,lineWidth:item.lineWidth,linePattern:item.linePattern.toUpperCase().replace('-','_'),id:crypto.randomUUID()}));
     const legendRect={x:settings.legend.x/100,y:settings.legend.y/100,width:settings.legend.width/100,height:settings.legend.height/100};
-    const panel:any={id,type,title:'',xTelemetryId:settings.type==='xy'?settings.references[0]?.telemetryId:'',series,xAxis:{automatic:settings.axes.x.automatic,min:settings.axes.x.min??0,max:settings.axes.x.max??1,label:''},leftAxis:{automatic:settings.axes.left.automatic,min:settings.axes.left.min??0,max:settings.axes.left.max??1,label:''},rightAxis:{automatic:settings.axes.right.automatic,min:settings.axes.right.min??0,max:settings.axes.right.max??1,label:''},zAxis:{automatic:settings.axes.z.automatic,min:settings.axes.z.min??0,max:settings.axes.z.max??1,label:''},grid:true,legend:settings.showLegend,toleranceNs:'0',view3d:{...settings.view3d,projection:'orthographic'}};
-    panel.legendSpec={positionMode:'custom',sizeMode:'manual',figureRect:legendRect};
-    if(settings.type==='xyz'&&settings.references.length===3)panel.trajectories3d=[{xTelemetryId:settings.references[0]!.telemetryId,yTelemetryId:settings.references[1]!.telemetryId,zTelemetryId:settings.references[2]!.telemetryId,label:'',color:settings.series[0]?.color??PLOT_COLORS[0],visible:settings.series[0]?.visible??true,id:crypto.randomUUID()}];
+    const leftAxis=settings.type==='xy'?settings.axes.y:settings.axes.left;
+    const panel:any={id,type,title:'',xTelemetryId:settings.type==='xy'?settings.references[0]?.telemetryId:'',series,xAxis:{...settings.axes.x,min:settings.axes.x.min??0,max:settings.axes.x.max??1,label:settings.axes.x.label??''},leftAxis:{...leftAxis,min:leftAxis.min??0,max:leftAxis.max??1,label:leftAxis.label??''},rightAxis:{...settings.axes.right,min:settings.axes.right.min??0,max:settings.axes.right.max??1,label:settings.axes.right.label??''},zAxis:{...settings.axes.z,min:settings.axes.z.min??0,max:settings.axes.z.max??1,label:settings.axes.z.label??''},grid:true,legend:settings.showLegend,toleranceNs:'0',view3d:{...settings.view3d,projection:'orthographic'}};
+    panel.legendSpec={positionMode:settings.legend.positionMode==='right'?'preset':'custom',sizeMode:settings.legend.sizeMode??'auto',preset:'northeast',figureRect:legendRect};
+    if(settings.type==='xyz'&&settings.references.length===3)panel.trajectories3d=[{xTelemetryId:settings.references[0]!.telemetryId,yTelemetryId:settings.references[1]!.telemetryId,zTelemetryId:settings.references[2]!.telemetryId,label:settings.series[0]?.label??'',color:settings.series[0]?.color??PLOT_COLORS[0],visible:settings.series[0]?.visible??true,xValueMode:settings.series[0]?.valueMode??'decoded',yValueMode:settings.series[1]?.valueMode??'decoded',zValueMode:settings.series[2]?.valueMode??'decoded',lineWidth:settings.series[0]?.lineWidth??2.5,id:crypto.randomUUID()}];
     return panel;
   })};
   return {schemaVersion:1,name,authoringMode:'plotspec',bindingMode:'fixedIds',compiledSpec};
@@ -114,10 +137,10 @@ export function defaultPlotSettings(type: PlotType, references: Reference[]): Pl
     axes: { x: emptyAxis(), left: emptyAxis(), right: emptyAxis(), y: emptyAxis(), z: emptyAxis() },
     series: references.map((reference, index) => ({
       reference: { ...reference }, color: PLOT_COLORS[index % PLOT_COLORS.length], visible: true,
-      axis: 'left', style: type === 'step' ? 'step' : 'line',
+      axis: 'left', style: type === 'step' ? 'step' : 'line', valueMode: 'decoded', linePattern: 'solid', lineWidth: 2.5,
     })),
     view3d: { azimuth: 45, elevation: 28, zoom: 1 },
-    referenceLines: [], showLegend: true, legend: {x:4,y:68,width:92,height:27},
+    referenceLines: [], showLegend: true, legend: {x:62,y:4,width:34,height:42,sizeMode:'auto',positionMode:'right'},
   };
 }
 
@@ -125,7 +148,7 @@ export function appendPlotPageReferences(page: Page, additions: Reference[]): { 
   if (page.layout?.kind !== 'plot') throw new Error('请选择实时绘图页面。');
   const layout = page.layout;
   const panels = Array.isArray(layout.plotPanels) && layout.plotPanels.length
-    ? (layout.plotPanels as PlotPanelState[]).map(panel => ({ ...panel, settings: structuredClone(panel.settings) }))
+    ? (layout.plotPanels as PlotPanelState[]).map(restorePlotPanel)
     : [{ id: 'panel-1', settings: restorePlotSettings(layout.plotSettings as PlotSettings | undefined,
       layout.plotSettings?.references ?? page.references, layout.plotSettings?.type ?? 'time') }];
   const panel = panels[0];
@@ -168,11 +191,11 @@ export function createPlotTemplate(name: string, settings: PlotSettings, id = cr
   if (!isPlotType(settings.type) || !validSelection(settings.type, settings.references))
     throw new Error('图表模板必须包含有效类型和遥测引用。');
   const options = {
-    series: settings.series.map(series => ({ ...series, reference: { ...series.reference } })),
+    series: settings.series.map(series => ({ ...normalizePlotSeries(series), reference: { ...series.reference } })),
     view3d: { ...settings.view3d },
     referenceLines: settings.referenceLines.map(line => ({ ...line })),
     showLegend: settings.showLegend,
-    legend: {...settings.legend},
+    legend: {...settings.legend, sizeMode:settings.legend.sizeMode??'auto'},
   };
   const axes = Object.fromEntries((['x', 'left', 'right', 'y', 'z'] as const)
     .map(axis => [axis, { ...settings.axes[axis] }])) as Record<PlotAxis, AxisRange>;
@@ -199,7 +222,7 @@ export function settingsFromTemplate(template: unknown): PlotSettings | undefine
       if (!saved || typeof saved.color !== 'string' || typeof saved.visible !== 'boolean'
         || (saved.axis !== 'left' && saved.axis !== 'right')
         || (saved.style !== 'line' && saved.style !== 'step')) return base.series[index]!;
-      return { ...saved, reference: { ...reference } };
+      return { ...normalizePlotSeries(saved), reference: { ...reference } };
     });
   }
   if (options?.view3d && Number.isFinite(options.view3d.azimuth) && Number.isFinite(options.view3d.elevation)
@@ -208,13 +231,24 @@ export function settingsFromTemplate(template: unknown): PlotSettings | undefine
     && typeof line.id === 'string' && Number.isFinite(line.value)
     && ['x', 'left', 'right', 'y', 'z'].includes(line.axis) && typeof line.label === 'string').map(line => ({ ...line }));
   if (typeof options?.showLegend === 'boolean') base.showLegend = options.showLegend;
-  if (options?.legend && [options.legend.x,options.legend.y,options.legend.width,options.legend.height].every(Number.isFinite)) base.legend = {...options.legend};
+  if (options?.legend && [options.legend.x,options.legend.y,options.legend.width,options.legend.height].every(Number.isFinite)) base.legend = normalizeLegend(options.legend);
   return base;
 }
 
 export function restorePlotSettings(value: unknown, references: Reference[], type: PlotType): PlotSettings {
   if (value && typeof value === 'object') {
     const session = value as Partial<PlotSettings>;
+    if(isPlotType(session.type)&&Array.isArray(session.references)&&session.references.length===0){
+      const restored=defaultPlotSettings(session.type,[]);
+      if(session.axes&&(['x','left','right','y','z'] as const).every(axis=>finiteRangeSpec(session.axes![axis])))
+        restored.axes=Object.fromEntries((['x','left','right','y','z'] as const).map(axis=>[axis,{...session.axes![axis]}])) as Record<PlotAxis,AxisRange>;
+      if(session.view3d&&Number.isFinite(session.view3d.azimuth)&&Number.isFinite(session.view3d.elevation)&&Number.isFinite(session.view3d.zoom)&&session.view3d.zoom>0)
+        restored.view3d={...session.view3d};
+      if(Array.isArray(session.referenceLines))restored.referenceLines=session.referenceLines.filter(line=>line&&typeof line.id==='string'&&Number.isFinite(line.value)&&['x','left','right','y','z'].includes(line.axis)&&typeof line.label==='string').map(line=>({...line}));
+      if(typeof session.showLegend==='boolean')restored.showLegend=session.showLegend;
+      if(session.legend&&[session.legend.x,session.legend.y,session.legend.width,session.legend.height].every(Number.isFinite))restored.legend=normalizeLegend(session.legend);
+      return restored;
+    }
     const restored = settingsFromTemplate({
       id: 'session', name: 'session', type: session.type, references: session.references, axes: session.axes,
       options: { series: session.series, view3d: session.view3d, referenceLines: session.referenceLines, showLegend: session.showLegend, legend:session.legend },
@@ -224,8 +258,52 @@ export function restorePlotSettings(value: unknown, references: Reference[], typ
   return defaultPlotSettings(type, references);
 }
 
+export function restorePlotPanel(panel:PlotPanelState):PlotPanelState {
+  const settings=panel.settings;
+  return {...panel,settings:restorePlotSettings(settings,settings?.references??[],settings?.type??'time')};
+}
+
 function createTemplateId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `plot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function normalizeLinePattern(value: unknown): SeriesLinePattern {
+  const name=String(value??'').toLowerCase().replaceAll('_','-');
+  return name==='dash'||name==='dash-dot'||name==='dot'?name:'solid';
+}
+
+function normalizePlotSeries(value: PlotSeries): PlotSeries {
+  return {...value,
+    valueMode:value.valueMode==='raw'?'raw':'decoded',
+    linePattern:normalizeLinePattern(value.linePattern),
+    lineWidth:Number.isFinite(value.lineWidth)?Math.min(30,Math.max(.1,Number(value.lineWidth))):2.5,
+  };
+}
+
+/** Moves one curve without weakening the variable-count rules of XY or XYZ panels. */
+export function movePlotSeries(panels: PlotPanelState[], sourcePanelId: string, reference: Reference, targetPanelId: string): PlotPanelState[] {
+  if(sourcePanelId===targetPanelId)return panels;
+  const source=panels.find(panel=>panel.id===sourcePanelId),target=panels.find(panel=>panel.id===targetPanelId);
+  if(!source||!target)return panels;
+  const key=plotReferenceKey(reference),series=source.settings.series.find(item=>plotReferenceKey(item.reference)===key);
+  if(!series||source.settings.type==='xyz')return panels;
+  if(source.settings.type==='xy'&&plotReferenceKey(source.settings.references[0]!)===key)return panels;
+  if(source.settings.type==='xy'&&source.settings.references.length<=2)return panels;
+  if(target.settings.references.some(item=>plotReferenceKey(item)===key))return panels;
+  if(target.settings.type==='xy'&&target.settings.references.length<2)return panels;
+  if(target.settings.type==='xyz')return panels;
+  return panels.map(panel=>{
+    if(panel.id===sourcePanelId){
+      const references=source.settings.references.filter(item=>plotReferenceKey(item)!==key);
+      const settings={...source.settings,references,series:source.settings.series.filter(item=>plotReferenceKey(item.reference)!==key)};
+      return {...panel,settings};
+    }
+    if(panel.id===targetPanelId){
+      const settings={...target.settings,references:[...target.settings.references,{...series.reference}],series:[...target.settings.series,{...series,reference:{...series.reference}}]};
+      return {...panel,settings};
+    }
+    return panel;
+  });
 }
 
 export function finiteExtent(values: number[], fallback: [number, number] = [0, 1]): [number, number] {

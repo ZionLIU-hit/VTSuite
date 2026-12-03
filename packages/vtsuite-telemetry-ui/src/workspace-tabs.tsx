@@ -38,9 +38,10 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
   };
   const title = (id: string) => id === 'live' ? '遥测显示' : id === 'source' ? '接收与记录' : id === 'editor' ? '协议编辑' : id === 'plot' ? '实时临时图' : state.pages.find(p => p.id === id)?.name ?? id;
   const available = ['live','source','editor', ...(state.plotReferences.length ? ['plot'] : []), ...[...state.pages].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map(p => p.id)];
-  const rightPages = [...new Set(dock.rightPages)].filter(id => available.includes(id) && id !== dock.primary && !dock.detached.includes(id));
+  const rightPages = [...new Set(dock.rightPages)].filter(id => available.includes(id) && id !== 'source' && id !== dock.primary && !dock.detached.includes(id));
   const activeRight = rightPages.includes(dock.activeRight ?? '') ? dock.activeRight : rightPages.at(-1);
   const viewIds = [...new Set([...dock.open,dock.primary,...rightPages,...dock.detached])].filter(id=>available.includes(id));
+  const sourceFocused=dock.primary==='source';
   useEffect(()=>{if(!state.workspaceDockLoaded||dock.hydrated)return;Object.assign(dock,initialDock(state));redraw(n=>n+1);},[controller,state.modelId,state.workspaceDockLoaded,state.workspaceDock,state.pages]);
   useEffect(() => { controller.setActivePlotPages(state.modelId,viewIds.filter(id=>state.pages.some(page=>page.id===id&&page.layout?.kind==='plot'))); },[controller,state.modelId,state.pages,viewIds.join('|')]);
   const savedPageSignature=state.pages.filter(page=>page.saved&&!page.dirty).map(page=>page.id).sort().join('|');
@@ -140,18 +141,18 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
         </div>)}
     </div>
     <div className="vtm-dock-panes" ref={paneRoot}>
-      <div className="vtm-dock-pane" style={{flex: rightPages.length ? 'none' : '1 1 0', width: rightPages.length ? String(dock.splitRatio * 100) + '%' : '100%'}}>
+      <div className="vtm-dock-pane" style={{flex: rightPages.length&&!sourceFocused ? 'none' : '1 1 0', width: rightPages.length&&!sourceFocused ? String(dock.splitRatio * 100) + '%' : '100%'}}>
         {renderPageView(available.includes(dock.primary) ? dock.primary : 'live')}
       </div>
       {rightPages.length > 0 && <>
-        <div role="separator" aria-orientation="vertical" aria-label="调整左右工作区宽度" aria-valuemin={25} aria-valuemax={75}
+        <div style={{display:sourceFocused?'none':undefined}} role="separator" aria-orientation="vertical" aria-label="调整左右工作区宽度" aria-valuemin={25} aria-valuemax={75}
           aria-valuenow={Math.round(dock.splitRatio * 100)} tabIndex={0} className="vtm-dock-splitter"
           onPointerDown={event => {splitDrag.current=event.pointerId;event.currentTarget.setPointerCapture(event.pointerId);event.preventDefault();}}
           onPointerMove={event => {if(splitDrag.current!==event.pointerId||!paneRoot.current)return;const rect=paneRoot.current.getBoundingClientRect();change({splitRatio:Math.max(.25,Math.min(.75,(event.clientX-rect.left)/Math.max(rect.width,1)))},false);}}
           onPointerUp={event => {if(splitDrag.current!==event.pointerId)return;splitDrag.current=undefined;controller.saveWorkspaceDock(serializedDock(dock));}}
           onPointerCancel={event => {if(splitDrag.current===event.pointerId){splitDrag.current=undefined;controller.saveWorkspaceDock(serializedDock(dock));}}}
           onKeyDown={event=>{if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;event.preventDefault();change({splitRatio:Math.max(.25,Math.min(.75,dock.splitRatio+(event.key==='ArrowLeft'?-.025:.025)))});}}/>
-        <div className="vtm-dock-right" style={{flex:'1 1 0',minWidth:0}}>
+        <div className="vtm-dock-right" style={{display:sourceFocused?'none':'flex',flex:'1 1 0',minWidth:0}}>
           <div className="vtm-dock-right-tabs" role="tablist" aria-label="右侧工作区页面" onContextMenu={event=>openMenu(event,'')}>
             {rightPages.map(id=><div key={id} className={'vtm-dock-right-tab'+(activeRight===id?' active':'')} onContextMenu={event=>openMenu(event,id)}>
               <button role="tab" aria-selected={activeRight===id} title={title(id)} onClick={()=>selectRight(id)}
@@ -170,7 +171,7 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
       {newTelemetryPageActions(controller).map(action => <button role="menuitem" key={action.label} onClick={() => { setMenu(undefined); action.run(); }}>{action.label}</button>)}
       {menuPage && <><hr/>{telemetryPageActions(controller, state, menuPage).map(action => <button role="menuitem" key={action.label} onClick={() => { setMenu(undefined); action.run(); }}>{action.label}</button>)}</>}
       {menu.id && <><hr/>
-      {!rightPages.includes(menu.id) && <button onClick={() => { moveRight(menu.id); setMenu(undefined); }}>移到右侧工作区</button>}
+      {menu.id !== 'source' && !rightPages.includes(menu.id) && <button onClick={() => { moveRight(menu.id); setMenu(undefined); }}>移到右侧工作区</button>}
       {rightPages.includes(menu.id) && <button onClick={() => { moveLeft(menu.id); setMenu(undefined); }}>移到左侧工作区</button>}
       {!['live','source','editor'].includes(menu.id) && <button onClick={() => { detach(menu.id); setMenu(undefined); }}>移出窗口</button>}
       <button disabled={menu.id === 'live'} onClick={() => { void close(menu.id); setMenu(undefined); }}>关闭标签</button>

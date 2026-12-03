@@ -168,6 +168,17 @@ test('TM batch receiver edits require explicit deletions and allow deleting the 
     expectedRevision: initial.revision,
     configuration: { id: 'legacy-channel', name: '旧通道', listenAddress: '127.0.0.1', port: 31040, protocolSourceIds: [] },
   });
+  const layoutChange = await f.call('preferences.update', { preferences: { autoUpdateFollowing: true } });
+  assert.notEqual(layoutChange.revision, created.revision);
+  assert.equal((await f.call('source.list')).revision, created.revision);
+  await assert.rejects(f.call('source.configureBatch', {
+    protocolResourceId: '', expectedRevision: created.revision, removeIds: [],
+    configurations: [
+      { ...created.configuration, name: '待修改通道' },
+      { id: 'bad-port', name: '端口错误通道', listenAddress: '127.0.0.1', port: 0, protocolSourceIds: [] },
+    ],
+  }), { code: 'INVALID_CONFIGURATION', message: /端口错误通道.*UDP 端口/ });
+  assert.equal((await f.call('source.list')).configurations[0].name, '旧通道');
   await assert.rejects(f.call('source.configureBatch', {
     protocolResourceId: '', expectedRevision: created.revision, removeIds: [],
     configurations: [{ id: 'new-channel', name: '新通道', listenAddress: '127.0.0.1', port: 31041, protocolSourceIds: [] }],
@@ -179,6 +190,10 @@ test('TM batch receiver edits require explicit deletions and allow deleting the 
   });
   assert.deepEqual(deleted.removedIds, ['legacy-channel']);
   assert.deepEqual((await f.call('source.list')).configurations, []);
+  await assert.rejects(f.call('source.configureBatch', {
+    protocolResourceId: '', expectedRevision: created.revision, removeIds: [],
+    configurations: [{ id: 'stale-channel', name: '旧草稿', listenAddress: '127.0.0.1', port: 31041, protocolSourceIds: [] }],
+  }), { code: 'VERSION_CONFLICT' });
 });
 
 test('discarding a page restores its saved revision or removes an unsaved temporary page', async () => {

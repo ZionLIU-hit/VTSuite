@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { Definition, TmState, TelemetryController } from './controller.js';
 
 export function SourcesWorkspace({ controller, state, recordingLabel }: {
@@ -229,7 +230,8 @@ function ReceiveConfigurationDialog({ controller, state, items, sets, interfaces
   const [protocolResourceId, setProtocolResourceId] = useState(initialProtocolResourceId);
   const [drafts, setDrafts] = useState(() => structuredClone(items));
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [advancedRows, setAdvancedRows] = useState<string[]>([]);
+  const [networkEditing, setNetworkEditing] = useState('');
+  const [openSourceMenuId, setOpenSourceMenuId] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const rows = drafts.filter(item => String(item.protocolResourceId ?? '') === protocolResourceId);
@@ -282,7 +284,14 @@ function ReceiveConfigurationDialog({ controller, state, items, sets, interfaces
   };
   return <div className="vtm-modal-backdrop"
     onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }}
-    onKeyDown={event => { if (event.key === 'Escape' && !busy) onClose(); }}>
+    onKeyDown={event => {
+      if (event.key !== 'Escape' || busy) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (openSourceMenuId) setOpenSourceMenuId('');
+      else if (networkEditing) setNetworkEditing('');
+      else onClose();
+    }}>
     <section className="vtm-modal vtm-receiver-config-modal" role="dialog" aria-modal="true" aria-label="数据源设置">
       <header><strong>配置 UDP 接收通道</strong><button aria-label="关闭对话框" disabled={busy} onClick={onClose}>×</button></header>
       <div className="vtm-modal-body">
@@ -295,60 +304,26 @@ function ReceiveConfigurationDialog({ controller, state, items, sets, interfaces
         {interfaceError && <p role="alert" className="vtm-error">无法读取本机网络接口：{interfaceError}</p>}
         {!interfaces.length && !interfaceError && <p className="vtm-muted">网卡列表为空，选择「自动选择」或刷新后重试。</p>}
         <div className="vtm-channel-table-wrap"><table className="vtm-channel-table">
-          <thead><tr><th>选择</th><th>启用</th><th>通道名称</th><th>监听地址</th><th>组播目的地址</th><th>UDP 端口</th><th>协议来源</th><th>网络接口</th><th>地址复用</th><th>详细设置</th></tr></thead>
+          <thead><tr><th>选择</th><th>启用</th><th>通道名称</th><th>端口</th><th>协议来源</th><th>网络设置</th></tr></thead>
           <tbody>{rows.map(row => {
             const id = String(row.id), selected = selectedIds.includes(id);
             const running = statusReceivers.some((receiver: Definition) => receiver.configurationId === id && receiver.running);
-            const sourceText = sources.filter(source => (row.protocolSourceIds ?? []).includes(source.sourceId))
-              .map(source => source.groupName ?? source.sourceId).join('、');
-            const adapter = interfaces.find(iface => iface.interfaceName === row.interfaceName
-              || (iface.addresses ?? []).some((address: Definition) => address.address === row.interfaceName));
-            const unavailable = !!row.interfaceName && (!adapter || adapter.available === false);
-            const field = (label: string, value: string, change: (next: string) => void, type = 'text', placeholder = '') =>
-              <input aria-label={row.name + ' ' + label} type={type} placeholder={placeholder} value={value}
-                onClick={event => event.stopPropagation()} onChange={event => change(event.target.value)}/>;
             return <React.Fragment key={id}>
               <tr className={selected ? 'selected' : ''} onClick={() => toggle(id)}>
                 <td><input type="checkbox" aria-label={'选择 ' + row.name} checked={selected}
                   onClick={event => event.stopPropagation()} onChange={() => toggle(id)}/></td>
                 <td><input type="checkbox" aria-label={row.name + ' 启用'} checked={row.enabled !== false}
                   onClick={event => event.stopPropagation()} onChange={event => update(id, { enabled: event.target.checked })}/></td>
-                <td>{field('通道名称', row.name ?? '', value => update(id, { name: value }))}</td>
-                <td>{field('监听地址', row.listenAddress ?? '0.0.0.0', value => update(id, { listenAddress: value }))}</td>
-                <td>{field('组播目的地址', row.multicastGroup ?? '', value => update(id, { multicastGroup: value }), 'text', '无')}</td>
-                <td>{field('UDP 端口', String(row.port ?? 9000), value => update(id, { port: Number(value) }), 'number')}</td>
-                <td><details className="vtm-channel-source-menu"><summary onClick={event => event.stopPropagation()}>{sourceText || '选择来源'}</summary>
-                  <div className="vtm-dropdown">{sources.map(source => <label key={source.sourceId}>
-                    <input type="checkbox" checked={(row.protocolSourceIds ?? []).includes(source.sourceId)}
-                      onClick={event => event.stopPropagation()} onChange={event => update(id, {
-                        protocolSourceIds: event.target.checked ? [...new Set([...(row.protocolSourceIds ?? []), source.sourceId])]
-                          : (row.protocolSourceIds ?? []).filter((value: string) => value !== source.sourceId),
-                      })}/>{source.groupName ?? source.sourceId}
-                  </label>)}</div>
-                </details></td>
-                <td><select aria-label={row.name + ' 网络接口'} value={adapter?.interfaceName ?? row.interfaceName ?? ''}
-                  onClick={event => event.stopPropagation()} onChange={event => update(id, { interfaceName: event.target.value })}>
-                  <option value="">自动选择</option>{unavailable && <option value={row.interfaceName} disabled>不可用：{row.interfaceName}</option>}
-                  {interfaces.map(iface => <option key={iface.interfaceName} value={iface.interfaceName} disabled={!iface.available}>
-                    {iface.name} · {(iface.addresses ?? []).map((address: Definition) => address.address).join(', ')}
-                    {iface.available ? '' : '（未连接）'}
-                  </option>)}
-                </select></td>
-                <td><input type="checkbox" aria-label={row.name + ' 地址复用'} checked={!!row.shareAddress}
-                  onClick={event => event.stopPropagation()} onChange={event => update(id, { shareAddress: event.target.checked })}/></td>
-                <td><button type="button" onClick={event => { event.stopPropagation(); setAdvancedRows(current =>
-                  current.includes(id) ? current.filter(value => value !== id) : [...current, id]); }}>
-                  {advancedRows.includes(id) ? '收起' : '详情'}
-                </button></td>
+                <td><div className="vtm-channel-name-cell"><input aria-label={row.name + ' 通道名称'} value={row.name ?? ''}
+                  onClick={event => event.stopPropagation()} onChange={event => update(id, { name: event.target.value })}/>
+                  <small className={running ? 'running' : ''}>{running ? '运行中' : row.enabled === false ? '已禁用' : '已停止'}</small></div></td>
+                <td><input aria-label={row.name + ' UDP 端口'} type="number" value={String(row.port ?? 9000)}
+                  onClick={event => event.stopPropagation()} onChange={event => update(id, { port: Number(event.target.value) })}/></td>
+                <td><ProtocolSourcePicker channelName={String(row.name ?? '通道')} sources={sources} open={openSourceMenuId === id}
+                  onOpenChange={open => setOpenSourceMenuId(open ? id : '')} selectedIds={row.protocolSourceIds ?? []}
+                  onChange={protocolSourceIds => update(id, { protocolSourceIds })}/></td>
+                <td><button type="button" onClick={event => { event.stopPropagation(); setNetworkEditing(id); }}>网络设置…</button></td>
               </tr>
-              {advancedRows.includes(id) && <tr key={id + '-details'}><td colSpan={10}>
-                <p>监听地址用于绑定本地 UDP 接收口；组播地址指定目的组播组；网络接口选择本机网卡。</p>
-                {unavailable && <p className="vtm-error">此网卡不可用，请更换网卡或选择自动选择。</p>}
-                <p>通道状态：{running ? '运行中' : row.enabled === false ? '已禁用' : '已停止'}。</p>
-                <details><summary>运行诊断</summary>
-                  <ChannelStatus status={{ ...state.status, receivers: statusReceivers.filter((receiver: Definition) => receiver.configurationId === id) }}/>
-                </details>
-              </td></tr>}
             </React.Fragment>;
           })}</tbody>
         </table></div>
@@ -361,7 +336,97 @@ function ReceiveConfigurationDialog({ controller, state, items, sets, interfaces
         </div>
       </div>
     </section>
+    {rows.find(row => String(row.id) === networkEditing) && (() => {
+      const row = rows.find(item => String(item.id) === networkEditing)!;
+      const id = String(row.id), adapter = interfaces.find(iface => iface.interfaceName === row.interfaceName
+        || (iface.addresses ?? []).some((address: Definition) => address.address === row.interfaceName));
+      const unavailable = !!row.interfaceName && (!adapter || adapter.available === false);
+      const running = statusReceivers.some((receiver: Definition) => receiver.configurationId === id && receiver.running);
+      return <div className="vtm-modal-backdrop vtm-network-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setNetworkEditing(''); }}>
+        <section className="vtm-modal vtm-channel-network-dialog" role="dialog" aria-modal="true" aria-label={`${row.name} 网络设置`}
+          onMouseDown={event => event.stopPropagation()}
+          onKeyDown={event => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopPropagation();
+            setNetworkEditing('');
+          }}>
+          <header><strong>{row.name} · 网络设置</strong><button aria-label="关闭网络设置" onClick={() => setNetworkEditing('')}>×</button></header>
+          <div className="vtm-modal-body">
+            <label>监听地址<input aria-label={`${row.name} 监听地址`} value={row.listenAddress ?? '0.0.0.0'} onChange={event => update(id, { listenAddress: event.target.value })}/></label>
+            <label>组播地址<input aria-label={`${row.name} 组播地址`} placeholder="留空表示单播" value={row.multicastGroup ?? ''} onChange={event => update(id, { multicastGroup: event.target.value })}/></label>
+            <label>网络接口<select aria-label={`${row.name} 网络接口`} value={adapter?.interfaceName ?? row.interfaceName ?? ''} onChange={event => update(id, { interfaceName: event.target.value })}>
+              <option value="">自动选择</option>{unavailable && <option value={row.interfaceName} disabled>不可用：{row.interfaceName}</option>}
+              {interfaces.map(iface => <option key={iface.interfaceName} value={iface.interfaceName} disabled={!iface.available}>
+                {iface.name} · {(iface.addresses ?? []).map((address: Definition) => address.address).join(', ')}{iface.available ? '' : '（未连接）'}
+              </option>)}
+            </select></label>
+            <label className="vtm-inline-check"><input type="checkbox" checked={!!row.shareAddress} onChange={event => update(id, { shareAddress: event.target.checked })}/>允许复用地址</label>
+            {unavailable && <p role="alert" className="vtm-error">当前网卡不可用，请选择其他网卡或使用自动选择。</p>}
+            <p className="vtm-muted">通道状态：{running ? '运行中' : row.enabled === false ? '已禁用' : '已停止'}</p>
+            <details><summary>运行诊断</summary><ChannelStatus status={{ ...state.status, receivers: statusReceivers.filter((receiver: Definition) => receiver.configurationId === id) }}/></details>
+          </div>
+          <footer><button onClick={() => setNetworkEditing('')}>完成</button></footer>
+        </section>
+      </div>;
+    })()}
   </div>;
+}
+
+function ProtocolSourcePicker({ channelName, sources, selectedIds, open, onOpenChange, onChange }: {
+  channelName: string; sources: Definition[]; selectedIds: string[]; open: boolean;
+  onOpenChange(open: boolean): void; onChange(ids: string[]): void;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const popup = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState({ left: 8, top: 8, width: 250, maxHeight: 260 });
+  const selectedNames = sources.filter(source => selectedIds.includes(String(source.sourceId)))
+    .map(source => source.groupName ?? source.sourceId);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const anchor = trigger.current?.getBoundingClientRect();
+      if (!anchor) return;
+      const width = Math.min(300, window.innerWidth - 16);
+      const maxHeight = Math.min(320, window.innerHeight - 24);
+      const height = Math.min(popup.current?.offsetHeight ?? 160, maxHeight);
+      const top = anchor.bottom + height <= window.innerHeight - 8 ? anchor.bottom + 4 : Math.max(8, anchor.top - height - 4);
+      setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)), top, width, maxHeight });
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!trigger.current?.contains(event.target as Node) && !popup.current?.contains(event.target as Node)) onOpenChange(false);
+    };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') onOpenChange(false); };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', escape);
+    return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape); };
+  }, [open, onOpenChange]);
+
+  return <>
+    <button ref={trigger} type="button" className="vtm-channel-source-trigger" aria-label={`${channelName} 协议来源`}
+      aria-expanded={open} disabled={!sources.length} onClick={event => { event.stopPropagation(); onOpenChange(!open); }}
+      onKeyDown={event => { if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); onOpenChange(false); } }}
+      title={selectedNames.join('、')}>{selectedNames.length ? selectedNames.join('、') : sources.length ? '选择来源…' : '无来源'}</button>
+    {open && createPortal(<div ref={popup} className="vtm-channel-source-popup" role="group" aria-label={`${channelName} 协议来源`}
+      style={{ left: position.left, top: position.top, width: position.width, maxHeight: position.maxHeight }}
+      onClick={event => event.stopPropagation()}
+      onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onOpenChange(false); } }}>
+      {sources.map(source => {
+        const sourceId = String(source.sourceId), checked = selectedIds.includes(sourceId);
+        return <label key={sourceId}><input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked
+          ? [...new Set([...selectedIds, sourceId])] : selectedIds.filter(id => id !== sourceId))}/>{source.groupName ?? sourceId}</label>;
+      })}
+    </div>, document.body)}
+  </>;
 }
 
 function ChannelStatus({ status }: { status?: Definition }) {

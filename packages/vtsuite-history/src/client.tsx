@@ -10,7 +10,7 @@ import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { captureHistoryFigures, HistoryFigures } from './history-figures.js';
 import historyPlotStyles from './history-plot.css';
 import styles from './styles.css';
-import { HistoryController, nsToLocalInput, type HistoryState, type HistoryQueryTab, type HistoryRow, type HistorySampling, type HistorySourceType, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
+import { HistoryController, historyVariableKey, MAX_HISTORY_VARIABLES, nsToLocalInput, type HistoryState, type HistoryQueryTab, type HistoryRow, type HistorySampling, type HistorySourceType, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
 import { defaultReportTemplate, reportSectionNames, reportSections, type HistoryReportTemplate } from './report-template.js';
 import type { HistoryCall } from './remote.js';
 import { historyRemote } from './remote.js';
@@ -47,6 +47,15 @@ function mount(root: Context) {
     return (response.value ?? { status: 'ERROR', message: '历史查询没有返回结果。' }) as import('./remote.js').HistoryResult;
   };
   const controller = new HistoryController(call, library.getSnapshot().selectedId);
+  const selectSourceType = async (type: HistorySourceType) => {
+    if (type === 'current') {
+      const history = ctx.vtsuiteWorkbench.telemetrySelection as { historyContext?: HistoryContext } | undefined;
+      if (!history?.historyContext) { controller.patch({ error: '请先启用遥测插件并加载协议。' }); return; }
+      try { controller.setCurrentProtocolContext(await history.historyContext()); }
+      catch (error) { controller.patch({ error: error instanceof Error ? error.message : String(error) }); return; }
+    }
+    await controller.setSourceType(type);
+  };
 
   const refreshCurrentProtocol = async () => {
     const picker = ctx.vtsuiteWorkbench.telemetrySelection as
@@ -61,21 +70,27 @@ function mount(root: Context) {
   const appendLiveSelection = (references: Record<string, any>[]) => {
     controller.appendPending(references.map(reference => {
       const telemetryId = String(reference.telemetryId ?? reference.id ?? '');
+      const referenceSourceId = String(reference.sourceId ?? reference.source_id ?? '');
+      const packetId = String(reference.packetId ?? reference.packet_id ?? '');
       return { id: telemetryId, telemetryId, name: String(reference.name ?? reference.variableName ?? telemetryId),
         unit: reference.unit ? String(reference.unit) : undefined,
-        sourceId: String(reference.sourceId ?? '') + '/' + String(reference.packetId ?? ''), sourceType: 'native' as const };
+        sourceId: '', referenceSourceId, packetId, sourceType: 'native' as const };
     }).filter(variable => variable.id));
   };
   const appendEventSelection = (event: Record<string, unknown>) => {
     const payload = event as Json;
-    const references = new Map<string, { telemetryId: string; name?: string; unit?: string }>();
-    const collect = (value: unknown) => {
-      if (Array.isArray(value)) { value.forEach(collect); return; }
+    const references = new Map<string, { telemetryId: string; name?: string; unit?: string; referenceSourceId: string; packetId: string }>();
+    const collect = (value: unknown, inheritedSourceId = '', inheritedPacketId = '') => {
+      if (Array.isArray(value)) { value.forEach(item => collect(item, inheritedSourceId, inheritedPacketId)); return; }
       if (!value || typeof value !== 'object') return;
       const evidence = value as Json;
+      const referenceSourceId = String(evidence.sourceId ?? evidence.source_id ?? inheritedSourceId);
+      const packetId = String(evidence.packetId ?? evidence.packet_id ?? inheritedPacketId);
       const id = evidence.telemetryId ?? evidence.telemetry_id ?? evidence.variableId;
-      if (typeof id === 'string' && id) references.set(id, { telemetryId: id, name: evidence.name, unit: evidence.unit });
-      Object.values(evidence).forEach(collect);
+      if (typeof id === 'string' && id) references.set(JSON.stringify([referenceSourceId, packetId, id]), {
+        telemetryId: id, name: evidence.name, unit: evidence.unit, referenceSourceId, packetId,
+      });
+      Object.values(evidence).forEach(child => collect(child, referenceSourceId, packetId));
     };
     collect(payload.evidence ?? payload);
     const evidence = payload.evidence ?? {};
@@ -88,7 +103,8 @@ function mount(root: Context) {
     controller.appendPending([...references.values()].map(reference => {
       const telemetryId = String(reference.telemetryId ?? '');
       return { id: telemetryId, telemetryId, name: String(reference.name ?? telemetryId),
-        unit: reference.unit ? String(reference.unit) : undefined, sourceId: '', sourceType: 'native' as const };
+        unit: reference.unit ? String(reference.unit) : undefined, sourceId: '',
+        referenceSourceId: reference.referenceSourceId, packetId: reference.packetId, sourceType: 'native' as const };
     }).filter((variable: HistoryVariable) => variable.id), {
       ...(beforeNs ? { fromNs: String(beforeNs) } : {}), ...(afterNs ? { toNs: String(afterNs) } : {}),
       label: String(payload.rule_name ?? payload.event_class ?? '监视事件'),
@@ -129,48 +145,65 @@ function mount(root: Context) {
   });
 
   function Mark() { return <span className="vh-mark">{icon}</span>; }
-  function Explorer() {
-    const state = useHistory(controller);
-    return <div className="vh-explorer">
-      <div className="vh-explorer-brand"><Mark/><strong>历史查询</strong></div>
-      <div className="vh-explorer-card">
-        <strong>Oracle 数据源</strong>
-        <span>{state.settings.dsn ? state.settings.dsn + ' · ' + (state.settings.user || '未设置账号') : '尚未配置'}</span>
-        <button className="vh-btn small" onClick={() => ctx.layout.selectPanel(PANEL)}>打开历史查询</button>
-      </div>
-      <div className="vh-explorer-section"><span>结果会话</span><b>{state.tabs.length}</b></div>
-      {state.tabs.map(tab => <button key={tab.queryId} className={'vh-explorer-tab' + (state.activeTabId === tab.queryId ? ' active' : '')}
-        onClick={() => { controller.activateTab(tab.queryId); ctx.layout.selectPanel(PANEL); }}>
-        <span>{tab.title}</span><small>{tab.rows.length}{tab.totalRows ? ' / ' + tab.totalRows : ' 项'}</small>
-      </button>)}
-      {!state.tabs.length && <p className="vh-muted">尚无历史查询结果</p>}
-    </div>;
-  }
-
   function PendingSelectionOverlay() {
     const state = useHistory(controller);
-    const [position, setPosition] = useState({ right: 24, bottom: 24 });
-    const drag = useRef<{ x: number; y: number; right: number; bottom: number }>();
+    const [position, setPosition] = useState(() => ({
+      left: Math.max(8, (typeof window === 'undefined' ? 1024 : window.innerWidth) - 444),
+      top: Math.max(8, (typeof window === 'undefined' ? 768 : window.innerHeight) - 280),
+    }));
+    const drag = useRef<{ x: number; y: number; left: number; top: number }>();
+    const panel = useRef<HTMLElement>(null);
+    useEffect(() => {
+      if (!state.pendingVariables.length) return;
+      const clampToViewport = () => {
+        const rect = panel.current?.getBoundingClientRect();
+        if (!rect) return;
+        const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+        const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+        setPosition(current => {
+          const next = { left: Math.max(8, Math.min(maxLeft, current.left)), top: Math.max(8, Math.min(maxTop, current.top)) };
+          return next.left === current.left && next.top === current.top ? current : next;
+        });
+      };
+      clampToViewport();
+      window.addEventListener('resize', clampToViewport);
+      return () => window.removeEventListener('resize', clampToViewport);
+    }, [state.pendingVariables.length]);
     if (!state.pendingVariables.length) return null;
-    return <aside className="vh-pending" style={{ right: position.right, bottom: position.bottom }}
+    const discard = () => controller.patch({ pendingVariables: [], pendingContext: undefined, pendingError: '' });
+    return <aside ref={panel} className="vh-pending" style={{ left: position.left, top: position.top }}
       aria-label="待确认历史查询变量">
       <header onPointerDown={event => {
         if (!(event.target instanceof Element) || event.target.closest('button')) return;
-        drag.current = { x: event.clientX, y: event.clientY, right: position.right, bottom: position.bottom };
+        drag.current = { x: event.clientX, y: event.clientY, left: position.left, top: position.top };
         event.currentTarget.setPointerCapture(event.pointerId);
       }} onPointerMove={event => {
         const origin = drag.current; if (!origin) return;
-        setPosition({ right: Math.max(8, origin.right - (event.clientX - origin.x)), bottom: Math.max(8, origin.bottom - (event.clientY - origin.y)) });
+        const rect = panel.current?.getBoundingClientRect();
+        const width = rect?.width ?? 420;
+        const height = rect?.height ?? 240;
+        const maxLeft = Math.max(8, window.innerWidth - width - 8);
+        const maxTop = Math.max(8, window.innerHeight - height - 8);
+        setPosition({
+          left: Math.max(8, Math.min(maxLeft, origin.left + event.clientX - origin.x)),
+          top: Math.max(8, Math.min(maxTop, origin.top + event.clientY - origin.y)),
+        });
       }} onPointerUp={() => { drag.current = undefined; }}>
-        <strong>待确认历史查询 · {state.pendingVariables.length}</strong>
-        <button className="vh-btn small" aria-label="取消待确认变量" onClick={() => controller.patch({ pendingVariables: [], pendingContext: undefined })}>×</button>
+        <strong>待加入历史查询 · {state.pendingVariables.length} 项</strong>
+        <button className="vh-btn small" aria-label="关闭待加入历史查询" onClick={discard}>×</button>
       </header>
-      <div className="vh-pending-list">{state.pendingVariables.map((variable, index) => <div className="vh-selected-row" key={variable.id + index}>
-        <span>{index + 1}</span><strong title={variable.id}>{variable.name}</strong><small>{variable.id}</small>
-        <button className="vh-btn small" aria-label={'移除 ' + variable.id} onClick={() => controller.removePending(variable)}>移除</button>
+      <div className="vh-pending-list">{state.pendingVariables.map((variable, index) => <div className="vh-pending-row" key={historyVariableKey(variable)}>
+        <strong title={variable.name}>{variable.name || '未命名遥测'}</strong><small title={variable.id}>
+          {[variable.telemetryId ?? variable.id, [variable.referenceSourceId, variable.packetId].filter(Boolean).join(' / ')].filter(Boolean).join(' · ')}
+        </small>
+        <button className="vh-btn small" aria-label={'移除 ' + variable.id} onClick={() => controller.removePending(variable)}>×</button>
       </div>)}</div>
-      <footer><button className="vh-btn" onClick={() => controller.patch({ pendingVariables: [], pendingContext: undefined })}>放弃</button>
-        <button className="vh-btn primary" onClick={() => { controller.confirmPending(); ctx.layout.selectPanel(PANEL); }}>确认并进入查询</button></footer>
+      {state.pendingError && <p role="alert" className="vh-error vh-pending-error">{state.pendingError}</p>}
+      <footer><button className="vh-btn" onClick={discard}>关闭</button>
+        <button className="vh-btn primary" disabled={state.pendingVariables.length === 0} onClick={() => {
+          const result = controller.confirmPending();
+          if (result.remaining === 0) ctx.layout.selectPanel(PANEL);
+        }}>确认</button></footer>
     </aside>;
   }
 
@@ -207,7 +240,7 @@ function mount(root: Context) {
           <div className="vh-source-switch" role="tablist" aria-label="历史数据来源类型">
             {(['native', 'tdm', ...(state.protocolHash ? ['current'] : [])] as HistorySourceType[]).map(type => <button key={type}
               role="tab" aria-selected={state.sourceType === type} aria-pressed={state.sourceType === type}
-              onClick={() => void controller.setSourceType(type)}>{type === 'native' ? 'VTM 共享录制' : type === 'tdm' ? 'TDM 试验' : '当前协议'}</button>)}
+              onClick={() => void selectSourceType(type)}>{type === 'native' ? 'VTM 共享录制' : type === 'tdm' ? 'TDM 试验' : '当前协议'}</button>)}
           </div>
           <div className="vh-input-row vh-space"><input aria-label="筛选来源" value={query} onChange={event => setQuery(event.target.value)} placeholder="按名称、标识或时间搜索"/>
             <button className="vh-btn" disabled={!!state.loading} onClick={() => void controller.loadSources()}>刷新</button></div>
@@ -238,7 +271,7 @@ function mount(root: Context) {
   }
 
   function VariableSelection({ state }: { state: HistoryState }) {
-    const terms = state.variableQuery.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    const terms = state.variableQuery.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
     const filtered = state.variables.filter(variable => {
       const text = [variable.id, variable.name, variable.unit, variable.group, variable.sourceId].join(' ').toLocaleLowerCase();
       return terms.every(term => text.includes(term));
@@ -250,22 +283,16 @@ function mount(root: Context) {
         <span className="vh-muted">{filtered.length}</span></div>
       <div className="vh-variables" role="listbox" aria-label="历史参数目录" aria-multiselectable="true">
         {filtered.map(variable => {
-          const checked = state.selectedVariables.some(item => item.id === variable.id);
+          const checked = state.selectedVariables.some(item => historyVariableKey(item) === historyVariableKey(variable));
           return <label className="vh-variable-row" key={variable.sourceId + ':' + variable.id} title={variable.id}>
             <input type="checkbox" checked={checked} onChange={() => controller.toggleVariable(variable)}/>
             <span className="vh-variable-main"><strong>{variable.name || variable.id}{variable.unit ? ' (' + variable.unit + ')' : ''}</strong>
-              <small>{variable.id}{state.selectedSourceIds.length > 1 ? ' · ' + sourceLabel(variable.sourceId) : ''}</small></span>
+            <small>{variable.telemetryId ?? variable.id}{state.selectedSourceIds.length > 1 ? ' · ' + sourceLabel(variable.sourceId) : ''}</small></span>
           </label>;
         })}
         {!state.variables.length && <div className="vh-empty"><strong>选择录制或试验后读取参数目录</strong></div>}
         {state.variables.length > 0 && !filtered.length && <div className="vh-empty"><strong>没有匹配参数</strong></div>}
       </div>
-      <div className="vh-section-title"><span>查询变量</span><small>{state.selectedVariables.length} / 100</small>
-        <button className="vh-btn small" disabled={!state.selectedVariables.length} onClick={() => controller.clearVariables()}>清空</button></div>
-      <div className="vh-selected-list">{state.selectedVariables.map((variable, index) => <div className="vh-selected-row" key={variable.id + index}>
-        <span>{index + 1}</span><strong title={variable.id}>{variable.name}</strong><small>{variable.id}</small>
-        <button className="vh-btn small" aria-label={'移除 ' + variable.id} onClick={() => controller.removeVariable(variable)}>×</button>
-      </div>)}</div>
     </>;
   }
 
@@ -402,12 +429,20 @@ function mount(root: Context) {
     const modelLibrary = useSyncExternalStore(library.subscribe, library.getSnapshot);
     const model = modelLibrary.models.find(item => item.id === state.modelId);
     const activeTab = state.tabs.find(tab => tab.queryId === state.activeTabId);
-    const [conditionsCollapsed, setConditionsCollapsed] = useState(false);
+    const [conditionsCollapsed, setConditionsCollapsed] = useState(() => {
+      try { return localStorage.getItem('vtsuite.history.conditionsCollapsed') === 'true'; } catch { return false; }
+    });
+    const [conditionsWidth, setConditionsWidth] = useState(() => {
+      try { return Math.max(252, Math.min(520, Number(localStorage.getItem('vtsuite.history.conditionsWidth')) || 320)); } catch { return 320; }
+    });
+    const layoutRef = useRef<HTMLDivElement>(null);
+    const [variableBrowserOpen, setVariableBrowserOpen] = useState(false);
     const [connectionOpen, setConnectionOpen] = useState(false);
     const [sourceOpen, setSourceOpen] = useState(false);
     const [templateOpen, setTemplateOpen] = useState(false);
     const [templateName, setTemplateName] = useState('');
     const [templatesOpen, setTemplatesOpen] = useState(false);
+    const [selectedDraftKeys, setSelectedDraftKeys] = useState<string[]>([]);
     const [outputModal, setOutputModal] = useState<'export' | 'report'>();
     const [sampleModal, setSampleModal] = useState<Json>(), [agentOpen, setAgentOpen] = useState(false);
     const [queryStartLoading, setQueryStartLoading] = useState(false);
@@ -417,18 +452,25 @@ function mount(root: Context) {
         if (controller.getSnapshot().settings.dsn) void controller.loadSources();
       });
     }, [controller, state.modelId]);
-    useEffect(() => { setConnectionOpen(!state.settingsLoaded); }, [state.settingsLoaded]);
+    useEffect(() => {
+      try { localStorage.setItem('vtsuite.history.conditionsCollapsed', String(conditionsCollapsed)); } catch { /* layout preference is optional */ }
+    }, [conditionsCollapsed]);
+    useEffect(() => {
+      try { localStorage.setItem('vtsuite.history.conditionsWidth', String(conditionsWidth)); } catch { /* layout preference is optional */ }
+    }, [conditionsWidth]);
+    useEffect(() => {
+      const availableKeys = new Set(state.selectedVariables.map(historyVariableKey));
+      setSelectedDraftKeys(current => {
+        const next = current.filter(key => availableKeys.has(key));
+        return next.length === current.length ? current : next;
+      });
+    }, [state.selectedVariables]);
     const sourceName = (id: string) => String(state.sources.find(item => String(item.id) === id)?.name ?? id);
+    const sourceTypeName = state.sourceType === 'native' ? 'VTM 共享录制' : state.sourceType === 'tdm' ? 'TDM 试验' : '当前协议归档';
+    const sourceSummary = !state.settings.dsn ? 'Oracle 未配置' : state.selectedSourceIds.length
+      ? `${sourceTypeName} · ${sourceName(state.selectedSourceIds[0]!)}${state.selectedSourceIds.length > 1 ? ` 等 ${state.selectedSourceIds.length} 个来源` : ''}`
+      : `${sourceTypeName} · 尚未选择来源`;
     const chosenRows = useMemo(() => new Set(activeTab?.selectedCells.map(cell => cell.row) ?? []), [activeTab?.selectedCells]);
-    const selectSourceType = async (type: HistorySourceType) => {
-      if (type === 'current') {
-        const history = ctx.vtsuiteWorkbench.telemetrySelection as { historyContext?: HistoryContext } | undefined;
-        if (!history?.historyContext) { controller.patch({ error: '请先启用遥测插件并加载协议。' }); return; }
-        try { controller.setCurrentProtocolContext(await history.historyContext()); }
-        catch (error) { controller.patch({ error: error instanceof Error ? error.message : String(error) }); return; }
-      }
-      await controller.setSourceType(type);
-    };
     const openSourceChooser = () => {
       if (state.loading) return;
       if (!state.settings.dsn) { setConnectionOpen(true); return; }
@@ -437,26 +479,29 @@ function mount(root: Context) {
     };
     const executeQuery = async (view: 'table' | 'plot') => {
       setQueryStartLoading(true);
-      const before = new Set(state.tabs.map(tab => tab.queryId));
-      await controller.openQuery();
-      const created = controller.getSnapshot().tabs.find(tab => !before.has(tab.queryId));
-      if (created && view === 'plot') controller.setTabView(created.queryId, 'plot');
-      setQueryStartLoading(false);
+      try {
+        const before = new Set(state.tabs.map(tab => tab.queryId));
+        await controller.openQuery();
+        const created = controller.getSnapshot().tabs.find(tab => !before.has(tab.queryId));
+        if (created && view === 'plot') controller.setTabView(created.queryId, 'plot');
+      } finally { setQueryStartLoading(false); }
     };
     const variableRows = state.selectedVariables;
+    const selectedDraftKeySet = new Set(selectedDraftKeys);
+    const removeSelectedDraftVariables = () => {
+      const selected = state.selectedVariables.filter(variable => selectedDraftKeySet.has(historyVariableKey(variable)));
+      selected.forEach(variable => controller.removeVariable(variable));
+      setSelectedDraftKeys([]);
+    };
     const allFiltered = state.variableQuery ? state.variables.filter(variable => {
       const words = state.variableQuery.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
       const search = [variable.telemetryId ?? variable.id, variable.name, variable.variableName, variable.unit, variable.group].join(' ').toLocaleLowerCase();
       return words.every(word => search.includes(word));
     }) : state.variables;
-    const toggleAllVisible = () => {
-      const set = new Set(state.selectedVariables.map(variable => variable.id));
-      if (allFiltered.every(variable => set.has(variable.id))) {
-        controller.patch({ selectedVariables: state.selectedVariables.filter(variable => !allFiltered.some(item => item.id === variable.id)) });
-      } else {
-        const additions = allFiltered.filter(variable => !set.has(variable.id)).slice(0, 100 - state.selectedVariables.length);
-        controller.patch({ selectedVariables: [...state.selectedVariables, ...additions] });
-      }
+    const resizeConditions = (event: React.PointerEvent<HTMLDivElement>) => {
+      if (conditionsCollapsed || !layoutRef.current) return;
+      const rect = layoutRef.current.getBoundingClientRect();
+      setConditionsWidth(Math.max(252, Math.min(520, event.clientX - rect.left)));
     };
     const formatCell = (row: HistoryRow, columnId: string) => {
       const cell = row.values[columnId];
@@ -480,21 +525,10 @@ function mount(root: Context) {
       catch { controller.patch({ error: '系统剪贴板不可用。' }); }
     };
     return <div className={'vh-shell' + (conditionsCollapsed ? ' conditions-collapsed' : '')}>
-      <div className="vh-layout">
-        <aside className="vh-conditions">
+      <div className="vh-layout" ref={layoutRef}>
+        <aside className="vh-conditions" style={{ flexBasis: conditionsCollapsed ? 38 : conditionsWidth }}>
           <div className="vh-conditions-head"><Mark/><h2>查询条件</h2><button className="vh-btn small" aria-label={conditionsCollapsed ? '展开查询条件' : '折叠查询条件'} onClick={() => setConditionsCollapsed(value => !value)}>{conditionsCollapsed ? '›' : '‹'}</button></div>
           <div className="vh-conditions-body">
-            <section className="vh-section">
-              <div className="vh-section-title">Oracle 数据源 <button className="vh-btn small" onClick={() => setConnectionOpen(true)}>连接设置…</button></div>
-              <button className="vh-btn vh-space" style={{ width: '100%' }} disabled={!state.settings.dsn} onClick={openSourceChooser}>
-                {state.selectedSourceIds.length ? `${state.selectedSourceIds.length} 个来源已选 · ${sourceName(state.selectedSourceIds[0]!)}` : '选择共享录制或 TDM 试验…'}
-              </button>
-              <div className="vh-source-switch" aria-label="查询来源类型">
-                {(['native','tdm',...(state.protocolHash ? ['current'] : [])] as HistorySourceType[]).map(type => <button key={type}
-                  aria-pressed={state.sourceType === type} onClick={() => void selectSourceType(type)}>{type === 'native' ? 'VTM 共享' : type === 'tdm' ? 'TDM 试验' : '当前协议'}</button>)}
-              </div>
-              {!!state.selectedSourceIds.length && <div className="vh-selected-sources">{state.selectedSourceIds.map(id => <span key={id} className="vh-chip"><span>{sourceName(id)}</span><button aria-label={'取消选择 ' + id} onClick={() => controller.setSelectedSources(state.selectedSourceIds.filter(item => item !== id))}>×</button></span>)}</div>}
-            </section>
             <section className="vh-section">
               <div className="vh-section-title">时间范围</div>
               <div className="vh-form-grid">
@@ -503,51 +537,85 @@ function mount(root: Context) {
               </div>
             </section>
             <section className="vh-section">
-              <div className="vh-section-title">查询变量 <span className="vh-flex"/><small>{state.selectedVariables.length} / 100</small></div>
-              <div className="vh-input-row vh-variable-search"><input aria-label="搜索历史参数" value={state.variableQuery}
-                onChange={event => controller.patch({ variableQuery: event.target.value })} placeholder="遥测 ID / 名称 / 变量名"/>
-                <button className="vh-btn small" aria-label="选择或清空筛选结果" onClick={toggleAllVisible} disabled={!allFiltered.length}>{allFiltered.every(variable => state.selectedVariables.some(item => item.id === variable.id)) ? '移除' : '全选'}</button>
+              <div className="vh-section-title"><span>查询变量 · {state.selectedVariables.length} / {MAX_HISTORY_VARIABLES}</span><span className="vh-flex"/>
+                <button className="vh-btn small" onClick={() => setVariableBrowserOpen(true)}>浏览选取…</button>
               </div>
-              <div className="vh-variables" role="listbox" aria-label="历史参数目录" aria-multiselectable="true">
-                {allFiltered.map(variable => {
-                  const selected = state.selectedVariables.some(item => item.id === variable.id);
-                  return <label className="vh-variable-row" key={variable.sourceId + ':' + variable.id}>
+              <div className="vh-input-row vh-variable-search">
+                <input aria-label="搜索遥测变量" value={state.variableQuery}
+                  onChange={event => controller.patch({ variableQuery: event.target.value })}
+                  placeholder="搜索 ID、名称或变量名" disabled={!state.variables.length}/>
+                {state.variableQuery && <button className="vh-btn small" aria-label="清除搜索" onClick={() => controller.patch({ variableQuery: '' })}>×</button>}
+              </div>
+              {state.variableQuery.trim() && <div className="vh-variable-matches" role="listbox" aria-label="匹配的遥测变量">
+                {allFiltered.slice(0, 100).map(variable => {
+                  const selected = state.selectedVariables.some(item => historyVariableKey(item) === historyVariableKey(variable));
+                  return <label className="vh-variable-row" key={historyVariableKey(variable)}>
                     <input type="checkbox" checked={selected} onChange={() => controller.toggleVariable(variable)}/>
-                    <span className="vh-variable-main"><strong>{variable.name || variable.id}{variable.unit ? ' (' + variable.unit + ')' : ''}</strong>
-                      <small>{variable.telemetryId ?? variable.id}{variable.group ? ' · ' + variable.group : ''}</small></span>
+                    <span className="vh-variable-main"><strong>{variable.name || variable.id}{variable.unit ? ` (${variable.unit})` : ''}</strong>
+                      <small>{variable.telemetryId ?? variable.id}{state.selectedSourceIds.length > 1 ? ` · ${sourceName(variable.sourceId)}` : ''}</small></span>
                   </label>;
                 })}
-                {!state.variables.length && <div className="vh-empty"><strong>{state.settings.dsn ? '选择来源后读取参数目录' : '先设置 Oracle 连接'}</strong></div>}
-                {state.variables.length > 0 && !allFiltered.length && <div className="vh-empty"><strong>没有匹配参数</strong></div>}
-              </div>
-              <div className="vh-selected-list">{variableRows.map((variable, index) => <div className="vh-selected-row" key={variable.sourceId + variable.id}>
-                <span>{index + 1}</span><strong title={variable.telemetryId ?? variable.id}>{variable.name}</strong><small>{variable.telemetryId ?? variable.id}</small>
-                <button className="vh-btn small" aria-label={'移除 ' + variable.id} onClick={() => controller.removeVariable(variable)}>×</button>
-              </div>)}</div>
+                {!allFiltered.length && <div className="vh-empty"><strong>没有匹配参数</strong></div>}
+                {allFiltered.length > 100 && <div className="vh-info vh-results-limit">显示前 100 项，请缩小搜索范围。</div>}
+              </div>}
+              {state.loading === '参数目录' && <p className="vh-info" role="status">正在读取参数目录…</p>}
+              {state.variableResolutionIssues.length > 0 && <div className="vh-resolution-issues" role="alert">
+                {state.variableResolutionIssues.map((issue, index) => <p key={index}>{issue}</p>)}
+              </div>}
             </section>
             <section className="vh-section">
-              <div className="vh-section-title">查询模板 <button className="vh-btn small" onClick={() => setTemplatesOpen(value => !value)}>{templatesOpen ? '收起' : '管理'}</button></div>
-              <div className="vh-input-row"><select aria-label="查询模板" value="" onChange={event => { if (event.target.value) controller.loadTemplate(Number(event.target.value)); }}>
-                <option value="">选择本机查询模板…</option>{state.templates.map((template,index)=><option key={index} value={index}>{template.name}</option>)}</select></div>
+              <div className="vh-section-title">查询模板 <span className="vh-flex"/><button className="vh-btn small" onClick={() => setTemplatesOpen(value => !value)}>{templatesOpen ? '收起管理' : '管理'}</button></div>
+              <div className="vh-input-row"><select aria-label="从模板添加查询变量" value="" onChange={event => { if (event.target.value) controller.loadTemplate(Number(event.target.value)); }}>
+                <option value="">从模板添加…</option>{state.templates.map((template,index)=><option key={index} value={index}>{template.name}</option>)}</select>
+                <button className="vh-btn small" onClick={() => setTemplateOpen(true)} disabled={!state.selectedVariables.length}>保存模板…</button></div>
               {templatesOpen && <div className="vh-selected-list">{state.templates.map((template,index)=><div className="vh-selected-row" key={index}>
                 <strong>{template.name}</strong><small>{template.variables.length} 项</small>
                 <button className="vh-btn small" aria-label={'删除模板 ' + template.name} onClick={() => controller.removeTemplate(index)}>×</button>
               </div>)}</div>}
-              <button className="vh-btn small" style={{ marginTop: 5 }} disabled={!state.selectedVariables.length} onClick={() => setTemplateOpen(true)}>保存当前变量为模板…</button>
+            </section>
+            <section className="vh-section vh-draft-variables">
+              <div className="vh-section-title">已选变量 <span className="vh-flex"/><small>{variableRows.length}</small></div>
+              <div className="vh-selected-list" aria-label="已选查询变量">{variableRows.map((variable, index) => {
+                const key = historyVariableKey(variable);
+                return <label className="vh-selected-row" key={key}>
+                  <input type="checkbox" checked={selectedDraftKeySet.has(key)} aria-label={'选择 ' + (variable.name || variable.id)}
+                    onChange={() => setSelectedDraftKeys(current => current.includes(key) ? current.filter(item => item !== key) : [...current, key])}/>
+                  <span>{index + 1}</span><strong title={variable.name}>{variable.name || '未命名遥测'}</strong>
+                  <small title={variable.telemetryId ?? variable.id}>{variable.telemetryId ?? variable.id}</small>
+                  <button className="vh-btn small" aria-label={'移除 ' + variable.id} onClick={event => { event.preventDefault(); event.stopPropagation(); controller.removeVariable(variable); }}>×</button>
+                </label>;
+              })}</div>
             </section>
             {state.error && <p role="alert" className="vh-error">{state.error}</p>}
             {state.diagnostics && <p className="vh-info">连接诊断：{state.diagnostics.connected ? '已连接' : '请检查设置'}</p>}
             <div className="vh-query-actions">
-              <button className="vh-btn" onClick={() => void executeQuery('plot')} disabled={queryStartLoading || !!state.loading || !state.selectedSourceIds.length || !state.selectedVariables.length}>图像查询</button>
-              <button className="vh-btn primary" onClick={() => void executeQuery('table')} disabled={queryStartLoading || !!state.loading || !state.selectedSourceIds.length || !state.selectedVariables.length}>{queryStartLoading ? '正在查询…' : '数据查询'}</button>
+              <button className="vh-btn small" disabled={!selectedDraftKeys.length} onClick={removeSelectedDraftVariables}>移除选中</button>
+              <button className="vh-btn small" disabled={!state.selectedVariables.length} onClick={() => { controller.clearVariables(); setSelectedDraftKeys([]); }}>清空</button>
+              <span className="vh-flex"/>
+              <button className="vh-btn" onClick={() => void executeQuery('plot')} disabled={queryStartLoading || !!state.loading || !!state.variableResolutionIssues.length || !state.selectedSourceIds.length || !state.selectedVariables.length}>图像查询</button>
+              <button className="vh-btn primary" onClick={() => void executeQuery('table')} disabled={queryStartLoading || !!state.loading || !!state.variableResolutionIssues.length || !state.selectedSourceIds.length || !state.selectedVariables.length}>{queryStartLoading ? '正在查询…' : '数据查询'}</button>
               {queryStartLoading && <button className="vh-btn" onClick={() => controller.cancelAll()}>取消查询</button>}
             </div>
           </div>
         </aside>
+        <div className="vh-splitter" role="separator" aria-orientation="vertical" aria-label="调整查询条件宽度"
+          aria-valuemin={252} aria-valuemax={520} aria-valuenow={conditionsWidth} tabIndex={0}
+          onPointerDown={event => { if (conditionsCollapsed) return; event.currentTarget.setPointerCapture(event.pointerId); resizeConditions(event); }}
+          onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resizeConditions(event); }}
+          onPointerUp={event => {
+            if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+            try { localStorage.setItem('vtsuite.history.conditionsWidth', String(conditionsWidth)); } catch { /* layout preference is optional */ }
+          }}
+          onKeyDown={event => {
+            if (event.key === 'ArrowLeft') setConditionsWidth(width => Math.max(252, width - 16));
+            if (event.key === 'ArrowRight') setConditionsWidth(width => Math.min(520, width + 16));
+          }}/>
         <main className="vh-results">
           <header className="vh-toolbar"><h1>历史查询</h1><span className="vh-muted">{model?.name ?? '独立工作区'}</span>
             <span className="vh-flex"/>
-            <button className="vh-btn" onClick={openSourceChooser}>选择来源…</button>
+            <button className="vh-btn vh-source-summary" onClick={openSourceChooser} title={sourceSummary} disabled={!state.settings.dsn}>
+              {state.selectedSourceIds.length ? sourceSummary : '选择来源…'}
+            </button>
             <button className="vh-btn" onClick={() => setConnectionOpen(true)}>数据源设置…</button>
             <button className="vh-btn" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
           </header>
@@ -576,8 +644,8 @@ function mount(root: Context) {
             <ResultBody tab={activeTab}/>
             {(activeTab.error || state.error) && <p role="alert" className="vh-error">{activeTab.error || state.error}</p>}
             {state.notice && <div className="vh-info">{state.notice}</div>}
-          </React.Fragment> : <div className="vh-empty"><strong>历史查询</strong><span>选择 Oracle 录制或 TDM 试验，设置时间范围并选择参数。</span><button className="vh-btn" onClick={() => setConnectionOpen(true)}>设置 Oracle 数据源</button></div>}
-          <footer className="vh-status"><span>{state.settings.dsn ? `ODBC · ${state.settings.dsn}` : 'Oracle 未配置'}</span><span>时区 · {state.settings.timeZone}</span><span className="vh-flex"/><span>共 {state.tabs.length} 个结果页</span></footer>
+          </React.Fragment> : <div className="vh-empty"><strong>暂无查询结果</strong><span>设置时间范围和查询变量后执行查询。</span></div>}
+          <footer className="vh-status"><span title={sourceSummary}>{sourceSummary}</span><span>时区 · {state.settings.timeZone}</span><span className="vh-flex"/><span>共 {state.tabs.length} 个结果页</span></footer>
         </main>
       </div>
       {agentOpen && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions as unknown as ISessions}
@@ -586,6 +654,16 @@ function mount(root: Context) {
         onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}
       {connectionOpen && <ConnectionDialog state={state} close={() => setConnectionOpen(false)}/>}
       {sourceOpen && <SourceDialog onClose={() => setSourceOpen(false)}/>}
+      {variableBrowserOpen && <Modal title={`浏览选取 · ${state.selectedVariables.length} / ${MAX_HISTORY_VARIABLES}`} wide
+        onClose={() => setVariableBrowserOpen(false)} footer={<>
+          <button className="vh-btn" disabled={!state.selectedVariables.length} onClick={() => controller.clearVariables()}>清空已选</button>
+          <span className="vh-flex"/><button className="vh-btn primary" onClick={() => setVariableBrowserOpen(false)}>完成</button>
+        </>}>
+        {!state.settings.dsn ? <div className="vh-empty"><strong>先配置 Oracle 数据源</strong><button className="vh-btn" onClick={() => { setVariableBrowserOpen(false); setConnectionOpen(true); }}>数据源设置…</button></div>
+          : !state.selectedSourceIds.length ? <div className="vh-empty"><strong>先选择历史来源</strong><button className="vh-btn" onClick={() => { setVariableBrowserOpen(false); openSourceChooser(); }}>选择来源…</button></div>
+            : <VariableSelection state={state}/>}
+        {state.error && <p role="alert" className="vh-error">{state.error}</p>}
+      </Modal>}
       {activeTab && outputModal && <ExportDialog tab={activeTab} kind={outputModal} close={() => setOutputModal(undefined)}/>}
       {templateOpen && <Modal title="保存查询模板" onClose={() => setTemplateOpen(false)} footer={<><button className="vh-btn" onClick={() => setTemplateOpen(false)}>取消</button>
         <button className="vh-btn primary" disabled={!templateName.trim()} onClick={() => { controller.saveTemplate(templateName.trim()); setTemplateName(''); setTemplateOpen(false); }}>保存</button></>}>
@@ -668,7 +746,6 @@ function mount(root: Context) {
   }
     function register() {
     ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:PANEL,order:-87,label:'历史查询'},Mark));
-    ctx.slots.inject('vtsuite.explorer',()=>ctx.slots.register({name:'vtsuite.explorer',id:PANEL},Explorer));
     ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:PANEL,
       children:{'vtsuite.history-agent':{kind:'single',scope:'session'}}},Workspace));
     ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'vtsuite-history-pending'},PendingSelectionOverlay));

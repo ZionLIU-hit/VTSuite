@@ -5,6 +5,7 @@ export type Json = Record<string, any>;
 export type HistorySourceType = 'native' | 'tdm' | 'current';
 export type HistoryValueMode = 'raw' | 'engineering' | 'both';
 export type HistorySampling = 'raw' | 'second';
+export const MAX_HISTORY_VARIABLES = 100;
 
 export interface HistoryVariable {
   id: string;
@@ -14,6 +15,8 @@ export interface HistoryVariable {
   group?: string;
   sourceId: string;
   sourceType: HistorySourceType;
+  referenceSourceId?: string;
+  packetId?: string;
   [key: string]: any;
 }
 
@@ -77,6 +80,7 @@ export interface HistoryState {
   currentVariables: HistoryVariable[];
   selectedSourceIds: string[];
   variables: HistoryVariable[];
+  variableResolutionIssues: string[];
   variableQuery: string;
   selectedVariables: HistoryVariable[];
   queryFrom: string;
@@ -90,6 +94,7 @@ export interface HistoryState {
   tabs: HistoryQueryTab[];
   activeTabId: string;
   pendingVariables: HistoryVariable[];
+  pendingError: string;
   pendingContext?: { fromNs?: string; toNs?: string; label?: string };
   templates: { name: string; sourceType: HistorySourceType; variables: HistoryVariable[]; sampling: HistorySampling }[];
 }
@@ -115,10 +120,10 @@ function defaultState(modelId = ''): HistoryState {
     modelId,
     settings: { dsn: '', user: '', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, hasPassword: false },
     settingsLoaded: false, sources: [], sourceType: 'native', protocolHash: '', currentVariables: [], selectedSourceIds: [], variables: [],
-    variableQuery: '', selectedVariables: [], queryFrom: nsToLocalInput(String(start.getTime() * 1_000_000), start),
+    variableQuery: '', selectedVariables: [], variableResolutionIssues: [], queryFrom: nsToLocalInput(String(start.getTime() * 1_000_000), start),
     queryTo: nsToLocalInput(String(end.getTime() * 1_000_000), end),
     sampling: 'raw', loading: '', error: '', notice: '', tabs: [], activeTabId: '',
-    pendingVariables: [], templates: [],
+    pendingVariables: [], pendingError: '', templates: [],
   };
 }
 
@@ -141,6 +146,53 @@ function queryTab(result: HistoryResult, request: Json): HistoryQueryTab {
 function mergeRows(existing: HistoryRow[], incoming: HistoryRow[]) {
   const keys = new Set(existing.map(row => row.rowId ?? JSON.stringify([row.timeNs, row.session, row.sequence, row.frame, row.source, row.channel])));
   return [...existing, ...incoming.filter(row => !keys.has(row.rowId ?? JSON.stringify([row.timeNs, row.session, row.sequence, row.frame, row.source, row.channel])))];
+}
+
+export function historyVariableKey(variable: HistoryVariable) {
+  return JSON.stringify([variable.sourceType, variable.sourceId, variable.id, variable.referenceSourceId ?? '', variable.packetId ?? '']);
+}
+
+const variableKey = historyVariableKey;
+
+function resolveVariable(variable: HistoryVariable, available: HistoryVariable[]) {
+  const exact = available.filter(candidate => variableKey(candidate) === variableKey(variable));
+  if (exact.length === 1) return { value: exact[0], issue: '' };
+
+  const matches = available.filter(candidate => {
+    const candidateSourceId = candidate.referenceSourceId ?? candidate.protocolSourceId ?? candidate.definitionSourceId;
+    const candidatePacketId = candidate.packetId ?? candidate.packet_id;
+    if (variable.referenceSourceId && candidateSourceId && String(candidateSourceId) !== variable.referenceSourceId) return false;
+    if (variable.packetId && candidatePacketId && String(candidatePacketId) !== variable.packetId) return false;
+    const telemetryId = variable.telemetryId || variable.id;
+    return candidate.telemetryId === telemetryId || candidate.id === variable.id;
+  });
+  if (matches.length === 1) return { value: matches[0], issue: '' };
+  if (matches.length > 1) return { value: undefined, issue: `${variable.name || variable.id} 在当前来源中有多个匹配项，请缩小来源范围后重新选择。` };
+  return { value: undefined, issue: `${variable.name || variable.id} 未在当前来源中找到，请重新选择来源或移除此项。` };
+}
+
+function resolveVariables(variables: HistoryVariable[], available: HistoryVariable[]) {
+  const results = variables.map(variable => ({ variable, ...resolveVariable(variable, available) }));
+  const byArchiveIdentity = new Map<string, typeof results>();
+  for (const result of results) {
+    const identity = result.value && (result.variable.referenceSourceId || result.variable.packetId)
+      ? variableKey(result.value) : '';
+    if (!identity) continue;
+    byArchiveIdentity.set(identity, [...(byArchiveIdentity.get(identity) ?? []), result]);
+  }
+  for (const collisions of byArchiveIdentity.values()) {
+    const references = new Set(collisions.map(({ variable }) => JSON.stringify([
+      variable.referenceSourceId ?? '', variable.packetId ?? '', variable.telemetryId ?? variable.id,
+    ])));
+    if (references.size < 2) continue;
+    const id = collisions[0]?.variable.telemetryId ?? collisions[0]?.variable.id ?? '';
+    const message = `遥测 ${id} 来自多个来源或分包，但 Oracle 目录只提供归档来源和裸遥测 ID，无法安全映射。请移除不需要的待选项后再确认。`;
+    for (const collision of collisions) {
+      collision.value = undefined;
+      collision.issue = message;
+    }
+  }
+  return results;
 }
 
 export class HistoryController {
@@ -217,7 +269,7 @@ export class HistoryController {
     this.active.get('variables')?.abort();
     const controller = new AbortController();
     this.active.set('sources', controller);
-    this.patch({ sourceType, loading: '来源目录', error: '', sources: [], selectedSourceIds: [], variables: [] });
+    this.patch({ sourceType, loading: '来源目录', error: '', sources: [], selectedSourceIds: [], variables: [], variableResolutionIssues: [], pendingError: '' });
     try {
       const first = await this.request('sources.list', { sourceType,
         ...(sourceType === 'current' ? { protocolHash: this.state.protocolHash } : {}), limit: 500 }, controller.signal);
@@ -250,9 +302,18 @@ export class HistoryController {
   }
   setSelectedSources(ids: string[]) {
     const sourceType = this.state.sourceType;
-    const selectedSourceIds = [...new Set(ids)].slice(0, sourceType === 'tdm' ? 1 : 100);
-    this.patch({ selectedSourceIds, variables: [], selectedVariables: [], variableQuery: '', exactFromNs: undefined, exactToNs: undefined });
-    void this.loadVariables(selectedSourceIds, sourceType);
+    const distinctIds = [...new Set(ids)];
+    if (sourceType === 'tdm' && distinctIds.length > 1) {
+      this.patch({ error: '旧 TDM 查询一次只能选择一个试验。' });
+      return;
+    }
+    if (distinctIds.length > MAX_HISTORY_VARIABLES) {
+      this.patch({ error: `一次最多选择 ${MAX_HISTORY_VARIABLES} 个来源。` });
+      return;
+    }
+    const selectedSourceIds = distinctIds;
+    this.patch({ selectedSourceIds, variables: [], variableResolutionIssues: [], variableQuery: '', exactFromNs: undefined, exactToNs: undefined, pendingError: '' });
+    return this.loadVariables(selectedSourceIds, sourceType);
   }
   async loadVariables(sourceIds = this.state.selectedSourceIds, sourceType = this.state.sourceType) {
     const requestId = ++this.requestEpoch;
@@ -278,21 +339,16 @@ export class HistoryController {
       }));
       if (requestId !== this.requestEpoch) return;
       const variables = pages.flat() as HistoryVariable[];
-      const prior = new Set(this.state.selectedVariables.map(variable => variable.id));
-    const selectedVariables = variables.filter(variable => prior.has(variable.id));
-    for (const selected of this.state.selectedVariables) {
-      if (selectedVariables.some(variable => variable.id === selected.id)) continue;
-      const matches = selected.telemetryId ? variables.filter(variable => variable.telemetryId === selected.telemetryId) : [];
-      if (matches.length === 1 && !selectedVariables.some(variable => variable.id === matches[0]!.id))
-        selectedVariables.push(matches[0]!);
-    }
-      for (const pending of this.state.pendingVariables) {
-        const matches = variables.filter(variable => variable.id === pending.id
-          || (!!pending.telemetryId && variable.telemetryId === pending.telemetryId));
-        const match = matches.length === 1 ? matches[0] : undefined;
-        if (match && !selectedVariables.some(variable => variable.id === match.id)) selectedVariables.push(match);
+      const selectedVariables: HistoryVariable[] = [];
+      const resolutions = resolveVariables(this.state.selectedVariables, variables);
+      const issues: string[] = [];
+      for (const result of resolutions) {
+        const { variable: selected } = result;
+        const resolved = result.value ?? selected;
+        if (!selectedVariables.some(item => variableKey(item) === variableKey(resolved))) selectedVariables.push(resolved);
+        if (result.issue) issues.push(result.issue);
       }
-      this.patch({ variables, selectedVariables });
+      this.patch({ variables, selectedVariables, variableResolutionIssues: issues });
     } catch (error) {
       if (!controller.signal.aborted) this.patch({ error: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -301,20 +357,30 @@ export class HistoryController {
     }
   }
   toggleVariable(variable: HistoryVariable) {
-    const key = JSON.stringify([variable.sourceId, variable.id]);
+    const key = variableKey(variable);
     const selected = this.state.selectedVariables;
-    if (selected.some(item => JSON.stringify([item.sourceId, item.id]) === key)) {
-      this.patch({ selectedVariables: selected.filter(item => JSON.stringify([item.sourceId, item.id]) !== key) }); return;
+    if (selected.some(item => variableKey(item) === key)) {
+      const selectedVariables = selected.filter(item => variableKey(item) !== key);
+      const hasLoadedScope = this.state.selectedSourceIds.length > 0 && this.state.loading !== '参数目录';
+      const resolutions = hasLoadedScope ? resolveVariables(selectedVariables, this.state.variables) : [];
+      const issues = resolutions.map(result => result.issue).filter(Boolean);
+      this.patch({ selectedVariables, variableResolutionIssues: hasLoadedScope ? issues : this.state.variableResolutionIssues });
+      return;
     }
-    if (selected.length >= 100) { this.patch({ error: '一次查询最多选择 100 个参数。' }); return; }
-    this.patch({ selectedVariables: [...selected, variable], error: '' });
+    if (selected.length >= MAX_HISTORY_VARIABLES) { this.patch({ error: `一次查询最多选择 ${MAX_HISTORY_VARIABLES} 个参数。` }); return; }
+    this.patch({ selectedVariables: [...selected, variable], variableResolutionIssues: this.state.variableResolutionIssues
+      .filter(issue => issue !== `${variable.name || variable.id} 未在当前来源中找到，请重新选择来源或移除此项。`), error: '' });
   }
   removeVariable(variable: HistoryVariable) { this.toggleVariable(variable); }
-  clearVariables() { this.patch({ selectedVariables: [] }); }
+  clearVariables() { this.patch({ selectedVariables: [], variableResolutionIssues: [] }); }
   async openQuery() {
     const state = this.state;
     if (!state.selectedSourceIds.length) { this.patch({ error: '请选择录制或 TDM 试验。' }); return; }
     if (!state.selectedVariables.length) { this.patch({ error: '请至少选择一个查询参数。' }); return; }
+    if (state.variableResolutionIssues.length) {
+      this.patch({ error: state.variableResolutionIssues[0] });
+      return;
+    }
     const request: Json = {
       sourceType: state.sourceType, sourceIds: state.selectedSourceIds,
       variableIds: [...new Set(state.selectedVariables.map(item => item.id))],
@@ -410,29 +476,71 @@ export class HistoryController {
     this.patch({ tabs, activeTabId: this.state.activeTabId === queryId ? tabs.at(-1)?.queryId ?? '' : this.state.activeTabId });
   }
   appendPending(variables: HistoryVariable[], context?: { fromNs?: string; toNs?: string; label?: string }) {
-    const map = new Map(this.state.pendingVariables.map(item => [JSON.stringify([item.sourceId, item.id]), item]));
-    for (const variable of variables) map.set(JSON.stringify([variable.sourceId, variable.id]), variable);
-    this.patch({ pendingVariables: [...map.values()].slice(0, 100), pendingContext: context });
+    const map = new Map(this.state.pendingVariables.map(item => [variableKey(item), item]));
+    for (const variable of variables) map.set(variableKey(variable), variable);
+    this.patch({ pendingVariables: [...map.values()], pendingContext: context ? { ...this.state.pendingContext, ...context } : this.state.pendingContext,
+      pendingError: map.size > MAX_HISTORY_VARIABLES
+        ? `待加入变量共 ${map.size} 项，查询上限为 ${MAX_HISTORY_VARIABLES} 项。未处理项会保留在待确认列表。` : '' });
   }
   removePending(variable: HistoryVariable) {
-    const key = JSON.stringify([variable.sourceId, variable.id]);
-    this.patch({ pendingVariables: this.state.pendingVariables.filter(item => JSON.stringify([item.sourceId, item.id]) !== key) });
+    const key = variableKey(variable);
+    const pendingVariables = this.state.pendingVariables.filter(item => variableKey(item) !== key);
+    this.patch({ pendingVariables, pendingError: pendingVariables.length > MAX_HISTORY_VARIABLES ? this.state.pendingError : '' });
   }
   confirmPending() {
     const pending = this.state.pendingVariables;
-    if (!pending.length) return;
-    const chosen = new Map(this.state.selectedVariables.map(item => [item.id, item]));
-    for (const item of pending) {
-      const matches = this.state.variables.filter(variable => variable.id === item.id
-        || (!!item.telemetryId && variable.telemetryId === item.telemetryId));
-      if (matches.length === 1) chosen.set(matches[0]!.id, matches[0]!);
-      else if (matches.length === 0) chosen.set(item.id, item);
+    if (!pending.length) return { added: 0, remaining: 0, issues: [] };
+    const available = this.state.variables;
+    const hasLoadedSources = this.state.selectedSourceIds.length > 0 && available.length > 0;
+    const selectedIssues: string[] = [];
+    const remainingKeys = new Set<string>();
+    const allDraftItems = [...this.state.selectedVariables, ...pending];
+    const resolutions = hasLoadedSources ? resolveVariables(allDraftItems, available)
+      : allDraftItems.map(variable => ({ variable, value: variable, issue: '' }));
+    const selectedCount = this.state.selectedVariables.length;
+    const existingKeys = new Set(this.state.selectedVariables.map(variableKey));
+    const chosen = new Map<string, HistoryVariable>();
+    const pendingIssues: string[] = [];
+    let added = 0;
+    for (const result of resolutions.slice(0, selectedCount)) {
+      const { variable: item } = result;
+      const selected = result.value ?? item;
+      chosen.set(variableKey(selected), selected);
+      if (result.issue) {
+        if (!selectedIssues.includes(result.issue)) selectedIssues.push(result.issue);
+      }
     }
-    this.patch({ selectedVariables: [...chosen.values()].slice(0, 100),
+    for (const result of resolutions.slice(selectedCount)) {
+      const { variable: item } = result;
+      const originalKey = variableKey(item);
+      if (result.issue) {
+        remainingKeys.add(originalKey);
+        if (!pendingIssues.includes(result.issue)) pendingIssues.push(result.issue);
+        continue;
+      }
+      const selected = result.value ?? item;
+      const key = variableKey(selected);
+      if (existingKeys.has(originalKey)) continue;
+      const wasAlreadyChosen = chosen.has(key);
+      if (!wasAlreadyChosen) chosen.set(key, selected);
+      if (!wasAlreadyChosen && chosen.size > MAX_HISTORY_VARIABLES) {
+        chosen.delete(key);
+        remainingKeys.add(originalKey);
+        continue;
+      }
+      if (!wasAlreadyChosen) added++;
+    }
+    const remaining = pending.filter(item => remainingKeys.has(variableKey(item)));
+    const allIssues = hasLoadedSources ? selectedIssues : this.state.variableResolutionIssues;
+    const capacityIssue = remaining.length && chosen.size >= MAX_HISTORY_VARIABLES
+      ? `已达到 ${MAX_HISTORY_VARIABLES} 个变量上限，还有 ${remaining.length} 项保留待确认。` : '';
+    this.patch({ selectedVariables: [...chosen.values()], variableResolutionIssues: allIssues,
+      pendingError: pendingIssues[0] ?? capacityIssue,
       variableQuery: '',
       ...(this.state.pendingContext?.fromNs ? { queryFrom: nsToLocalInput(this.state.pendingContext.fromNs), exactFromNs: this.state.pendingContext.fromNs } : {}),
       ...(this.state.pendingContext?.toNs ? { queryTo: nsToLocalInput(this.state.pendingContext.toNs), exactToNs: this.state.pendingContext.toNs } : {}),
-      pendingVariables: [], pendingContext: undefined });
+      pendingVariables: remaining, pendingContext: remaining.length ? this.state.pendingContext : undefined });
+    return { added, remaining: remaining.length, issues: [...new Set([...allIssues, ...pendingIssues])] };
   }
   setCurrentProtocolContext(context?: { protocolHash: string; variables: Json[] }) {
     const currentVariables = (context?.variables ?? []).map(variable => ({
@@ -448,10 +556,23 @@ export class HistoryController {
       variables: this.state.selectedVariables, sampling: this.state.sampling }];
     this.patch({ templates }); this.persistTemplates();
   }
-  loadTemplate(index: number) {
+  async loadTemplate(index: number) {
     const template = this.state.templates[index]; if (!template) return;
+    const sourceIds = [...new Set(template.variables.map(item => item.sourceId).filter(Boolean))];
     this.patch({ sampling: template.sampling, sourceType: template.sourceType,
-      selectedVariables: template.variables, selectedSourceIds: [...new Set(template.variables.map(item => item.sourceId))] });
+      selectedVariables: template.variables, selectedSourceIds: [], variables: [], variableResolutionIssues: [],
+      variableQuery: '', exactFromNs: undefined, exactToNs: undefined });
+    await this.loadSources(template.sourceType);
+    if (sourceIds.length > MAX_HISTORY_VARIABLES) {
+      this.patch({ error: `模板包含 ${sourceIds.length} 个来源，超过一次查询的 ${MAX_HISTORY_VARIABLES} 个来源上限。` });
+      return;
+    }
+    const availableSourceIds = new Set(this.state.sources.map(source => String(source.id ?? '')));
+    const missingSourceIds = sourceIds.filter(sourceId => !availableSourceIds.has(sourceId));
+    const selectedSourceIds = sourceIds.filter(sourceId => availableSourceIds.has(sourceId));
+    if (selectedSourceIds.length) await this.setSelectedSources(selectedSourceIds);
+    if (missingSourceIds.length) this.patch({ error: `模板中 ${missingSourceIds.length} 个来源当前不可用。变量仍保留在草稿中，请选择可用来源后核对。` });
+    else if (!selectedSourceIds.length) this.patch({ notice: '模板变量已载入，请选择来源并核对参数。' });
   }
   removeTemplate(index: number) { const templates = this.state.templates.filter((_, position) => position !== index); this.patch({ templates }); this.persistTemplates(); }
   private persistTemplates() {
