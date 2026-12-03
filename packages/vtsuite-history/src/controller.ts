@@ -1,4 +1,5 @@
 import type { HistoryCall, HistoryResult } from './remote.js';
+import type { HistoryFigure } from './history-figures.js';
 
 export type Json = Record<string, any>;
 export type HistorySourceType = 'native' | 'tdm' | 'current';
@@ -37,6 +38,7 @@ export interface HistoryRow {
 }
 
 export interface HistoryQueryTab {
+  figure?: HistoryFigure;
   queryId: string;
   title: string;
   sourceType: HistorySourceType;

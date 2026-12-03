@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
+import { parseReportTemplate, type HistoryReportTemplate } from './report-template.js';
 import {
   buildHistoryReport, exportHistory, type HistoryExportColumn, type HistoryExportPage,
 } from './history-export.js';
@@ -37,6 +38,7 @@ const nativeOperations = {
   'query.page': 'hist.page',
   'query.plot': 'hist.plot',
   'query.sample': 'hist.sample',
+  'query.change': 'hist.change',
   'query.packet': 'hist.packet',
   'query.close': 'hist.close',
 } as const;
@@ -77,6 +79,46 @@ export class HistoryService {
   }
 
   private get settingsPath() { return path.join(this.runtime.options.stateDirectory, 'history-settings.json'); }
+  private get templatePath() { return path.join(this.runtime.options.stateDirectory, 'history-report-templates.json'); }
+
+  private async readTemplates(): Promise<Record<string, HistoryReportTemplate[]>> {
+    try {
+      const stored = JSON.parse(await readFile(this.templatePath, 'utf8'));
+      if (!stored || typeof stored !== 'object' || Array.isArray(stored)) throw new Error('Invalid report templates');
+      return stored;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+      throw new RuntimeFailure('REPORT_TEMPLATES_READ_FAILED', '无法读取报告模板文件。');
+    }
+  }
+
+  private async reportTemplates(operation: string, args: HistoryRecord, scopeId: string) {
+    if (operation === 'report.templates.list') return { status: 'OK', templates: (await this.readTemplates())[scopeId] ?? [] };
+    const task = this.writeSettings.catch(() => {}).then(async () => {
+      const stored = await this.readTemplates();
+      const templates = [...(stored[scopeId] ?? [])];
+      if (operation === 'report.templates.save') {
+        const template = parseReportTemplate(args.template);
+        const index = templates.findIndex(item => item.id === template.id);
+        if (index >= 0) templates[index] = template;
+        else templates.push({ ...template, id: randomUUID() });
+      } else if (operation === 'report.templates.remove') {
+        const index = templates.findIndex(item => item.id === args.templateId);
+        if (index < 0) throw new RuntimeFailure('REPORT_TEMPLATE_NOT_FOUND', '报告模板已删除。');
+        templates.splice(index, 1);
+      } else throw new RuntimeFailure('METHOD_NOT_FOUND', '未知的报告模板操作。');
+      stored[scopeId] = templates;
+      const temporary = this.templatePath + '.' + randomUUID() + '.tmp';
+      await mkdir(path.dirname(this.templatePath), { recursive: true });
+      try {
+        await writeFile(temporary, JSON.stringify(stored, null, 2), { flag: 'wx' });
+        await rename(temporary, this.templatePath);
+      } finally { await rm(temporary, { force: true }); }
+      return { status: 'OK', templates };
+    });
+    this.writeSettings = task;
+    return task;
+  }
 
   private async readSettings(): Promise<Record<string, Settings>> {
     try {
@@ -199,14 +241,19 @@ export class HistoryService {
     }
     const destination = path.join(directory, filename.toLowerCase().endsWith('.' + format) ? filename : filename + '.' + format);
     const mode = args.valueMode === 'raw' || args.valueMode === 'both' ? args.valueMode : 'engineering';
-    const columns = (query.result.columns ?? []) as HistoryExportColumn[];
+    const queryColumns = (query.result.columns ?? []) as HistoryExportColumn[];
+    const ids = Array.isArray(args.variableIds) ? args.variableIds : undefined;
+    if (ids && (!ids.length || ids.some(id => !queryColumns.some(column => column.id === id))))
+      throw new RuntimeFailure('INVALID_VARIABLES', '导出变量须来自当前结果。');
+    const columns = ids ? queryColumns.filter(column => ids.includes(column.id)) : queryColumns;
     const service = this;
     const window = args.fromNs !== undefined || args.toNs !== undefined ? { fromNs: args.fromNs, toNs: args.toNs } : {};
     async function* pages() {
       let afterCursor: string | undefined;
       for (;;) {
         const raw = await service.readNative('hist.page', {
-          queryId, ...window, ...(afterCursor === undefined ? {} : { afterCursor }), limit: 500, sampling: 'raw',
+          queryId, ...window, ...(ids ? { variableIds: columns.map(column => column.id) } : {}),
+          ...(afterCursor === undefined ? {} : { afterCursor }), limit: 500, sampling: 'raw',
         }, scope.id, connection, signal);
         if (raw.status !== 'OK' || !Array.isArray(raw.rows)) throw new RuntimeFailure('HISTORY_READ_FAILED', '无法读取完整历史查询结果。');
         const page = raw as unknown as HistoryExportPage;
@@ -221,26 +268,31 @@ export class HistoryService {
     if (format !== 'docx') {
       return { status: 'OK', ...await exportHistory({ format, mode, columns, pages: pages(), destination, signal }) };
     }
-    let plotPng: Buffer | undefined;
-    if (typeof args.plotPng === 'string') {
-      const base64 = args.plotPng.replace(/^data:image\/png;base64,/, '');
-      if (base64.length > 8_000_000) throw new RuntimeFailure('PLOT_IMAGE_TOO_LARGE', '报告绘图图片过大。');
-      plotPng = Buffer.from(base64, 'base64');
-      if (plotPng.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
+    const images = Array.isArray(args.plotImages) ? args.plotImages : typeof args.plotPng === 'string' ? [args.plotPng] : [];
+    if (images.length > 6 || images.reduce((size, item) => size + (typeof item === 'string' ? item.length : 0), 0) > 8_000_000)
+      throw new RuntimeFailure('PLOT_IMAGE_TOO_LARGE', '报告绘图图片过大。');
+    const plotImages = images.map(item => {
+      const png = Buffer.from(cleanString(item, '报告图片').replace(/^data:image\/png;base64,/, ''), 'base64');
+      if (png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
         throw new RuntimeFailure('INVALID_PLOT_IMAGE', '报告绘图图片必须为 PNG。');
       }
-    }
+      return png;
+    });
+    const template = args.templateId
+      ? (await this.readTemplates())[scope.id]?.find(item => item.id === args.templateId) : undefined;
+    if (args.templateId && !template) throw new RuntimeFailure('REPORT_TEMPLATE_NOT_FOUND', '报告模板已删除。');
     return { status: 'OK', ...await buildHistoryReport({
       destination, columns, pages: pages(), queryId,
-      title: typeof args.title === 'string' && args.title.trim() ? args.title.trim() : '遥测历史查询报告',
+      title: template?.title ?? (typeof args.title === 'string' && args.title.trim() ? args.title.trim() : '遥测历史查询报告'),
       sourceLabel: Array.isArray(query.request.sourceIds) ? query.request.sourceIds.map(String).join('、') : '',
       fromNs: String(args.fromNs ?? query.request.fromNs ?? ''), toNs: String(args.toNs ?? query.request.toNs ?? ''),
-      valueMode: mode, plotPng, signal,
+      valueMode: mode, plotImages, template, signal,
     }) };
   }
 
   private async request(operation: string, args: HistoryRecord, scope: Scope, signal: AbortSignal): Promise<HistoryRecord> {
     signal.throwIfAborted();
+    if (operation.startsWith('report.templates.')) return this.reportTemplates(operation, args, scope.id);
     if (operation === 'settings.save') return this.save(scope.id, args);
     const settings = await this.settings(scope.id);
     if (operation === 'settings.get') return this.publicSettings(scope.id, settings);

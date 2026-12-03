@@ -6,6 +6,8 @@ import { once } from 'node:events';
 import { strToU8, zipSync } from 'fflate';
 import ExcelJS from 'exceljs';
 
+import { defaultReportTemplate, type HistoryReportTemplate, type ReportSection } from './report-template.js';
+
 export type HistoryExportFormat = 'csv' | 'xlsx';
 export type HistoryExportValueMode = 'raw' | 'engineering' | 'both';
 
@@ -71,6 +73,8 @@ export interface HistoryReportOptions {
   pages: AsyncIterable<HistoryExportPage>;
   valueMode: HistoryExportValueMode;
   plotPng?: Uint8Array;
+  plotImages?: Uint8Array[];
+  template?: HistoryReportTemplate;
   signal?: AbortSignal;
   onProgress?(progress: { rows: number }): void;
 }
@@ -217,8 +221,8 @@ function paragraph(value: string, style = '') {
   return `<w:p>${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ''}<w:r><w:t xml:space="preserve">${xml(value)}</w:t></w:r></w:p>`;
 }
 
-function imageDrawing() {
-  return '<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="5791200" cy="3257550"/><wp:docPr id="1" name="历史查询图"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="history.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId2" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5791200" cy="3257550"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+function imageDrawing(index: number) {
+  return '<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="5791200" cy="3257550"/><wp:docPr id="@imageId" name="历史查询图"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="history.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="@relation" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5791200" cy="3257550"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>'.replace('@imageId', String(index + 1)).replace('@relation', 'rId' + (index + 2));
 }
 
 function reportTable(headersRow: string[], rows: string[][]) {
@@ -233,6 +237,10 @@ export async function buildHistoryReport(options: HistoryReportOptions): Promise
   let rowCount = 0;
   const temporary = destination + '.' + randomUUID() + '.tmp';
   const preview: string[][] = [];
+  const template = options.template ?? defaultReportTemplate;
+  const images = options.plotImages?.length ? options.plotImages : options.plotPng?.length ? [options.plotPng] : [];
+  const previewLimit = template.sections.includes('table') ? template.previewRows : 0;
+  const headSize = Math.ceil(previewLimit / 2);
   let firstTime = '', lastTime = '';
   try {
     for await (const page of pages) {
@@ -242,39 +250,37 @@ export async function buildHistoryReport(options: HistoryReportOptions): Promise
         if (!firstTime) firstTime = row.timeNs;
         lastTime = row.timeNs;
         rowCount++;
-        if (preview.length < 30) {
+        if (previewLimit) {
           preview.push([row.timeNs, row.source ?? '', row.channel ?? '', ...columns.slice(0, 6).map(column => {
             const value = row.values[column.id];
             return options.valueMode === 'raw' ? value?.raw ?? '' :
               options.valueMode === 'engineering' ? value?.engineering ?? value?.display ?? '' :
                 [value?.raw ?? '', value?.engineering ?? value?.display ?? ''].join(' / ');
           })]);
-        } else {
-          // Retain a tail preview while continuing to iterate every page for exact totals and bounds.
-          preview.push([row.timeNs, row.source ?? '', row.channel ?? '', ...columns.slice(0, 6).map(column => {
-            const value = row.values[column.id];
-            return options.valueMode === 'raw' ? value?.raw ?? '' :
-              options.valueMode === 'engineering' ? value?.engineering ?? value?.display ?? '' :
-                [value?.raw ?? '', value?.engineering ?? value?.display ?? ''].join(' / ');
-          })]);
-          if (preview.length > 60) preview.splice(30, 1);
+          if (preview.length > previewLimit) preview.splice(headSize === previewLimit ? 0 : headSize, 1);
         }
       }
       options.onProgress?.({ rows: rowCount });
     }
     const sampleColumns = ['接收时间（纳秒）', '来源', '通道', ...columns.slice(0, 6).map(column =>
       [column.name || column.id, options.valueMode === 'both' ? '源码 / 工程值' : options.valueMode === 'raw' ? '源码' : '工程值'].join(' · '))];
+    const blocks: Record<ReportSection, string[]> = {
+      overview: [
+        paragraph('查询概况', 'Heading1'),
+        paragraph(`数据来源：${options.sourceLabel}`),
+        paragraph(`查询标识：${options.queryId}`),
+        paragraph(`接收时间范围：${options.displayFrom ?? options.fromNs} 至 ${options.displayTo ?? options.toNs}`),
+        paragraph(`结果逻辑帧数：${rowCount}`),
+        paragraph(`首个样本：${firstTime || '无数据'} · 末个样本：${lastTime || '无数据'}`),
+        paragraph(`选取变量：${columns.map(column => `${column.name || column.id} [${column.id}]`).join('、') || '无'}`),
+      ],
+      figures: images.length ? [paragraph('绘图', 'Heading1'), ...images.map((_, index) => imageDrawing(index))] : [],
+      table: [paragraph('结果样本预览', 'Heading1'), reportTable(sampleColumns, preview)],
+      notes: template.notes ? [paragraph('说明', 'Heading1'), ...template.notes.split(/\r?\n/).map(line => paragraph(line))] : [],
+    };
     const body = [
-      paragraph(options.title || '历史查询报告', 'Title'),
-      paragraph(`数据来源：${options.sourceLabel}`),
-      paragraph(`查询标识：${options.queryId}`),
-      paragraph(`接收时间范围：${options.displayFrom ?? options.fromNs} 至 ${options.displayTo ?? options.toNs}`),
-      paragraph(`结果逻辑帧数：${rowCount}`),
-      paragraph(`首个样本：${firstTime || '无数据'} · 末个样本：${lastTime || '无数据'}`),
-      paragraph(`选取变量：${columns.map(column => `${column.name || column.id} [${column.id}]`).join('、') || '无'}`),
-      ...(options.plotPng?.length ? [imageDrawing()] : []),
-      paragraph('结果样本预览', 'Heading1'),
-      reportTable(sampleColumns, preview),
+      paragraph(options.title || template.title, 'Title'),
+      ...template.sections.flatMap(section => blocks[section]),
       '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000" w:header="500" w:footer="500" w:gutter="0"/></w:sectPr>',
     ].join('');
     const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`;
@@ -285,9 +291,14 @@ export async function buildHistoryReport(options: HistoryReportOptions): Promise
       'word/styles.xml': strToU8('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:eastAsia="Microsoft YaHei" w:hAnsi="Arial"/><w:sz w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="240"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/><w:spacing w:before="240" w:after="120"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/></w:rPr></w:style></w:styles>'),
       'word/_rels/document.xml.rels': strToU8('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'),
     };
-    if (options.plotPng?.length) {
-      files['word/media/history.png'] = new Uint8Array(options.plotPng);
-      files['word/_rels/document.xml.rels'] = strToU8('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/history.png"/></Relationships>');
+    if (template.sections.includes('figures') && images.length) {
+      const relationships = images.map((image, index) => {
+        const filename = index === 0 ? 'history.png' : `history-${index + 1}.png`;
+        files['word/media/' + filename] = new Uint8Array(image);
+        return `<Relationship Id="rId${index + 2}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${filename}"/>`;
+      }).join('');
+      const relationshipPath = 'word/_rels/document.xml.rels';
+      files[relationshipPath] = strToU8(new TextDecoder().decode(files[relationshipPath]).replace('</Relationships>', relationships + '</Relationships>'));
     }
     await mkdir(path.dirname(destination), { recursive: true });
     checkSignal(signal);

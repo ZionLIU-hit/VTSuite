@@ -69,6 +69,11 @@
 .vtc-explorer .vtc-category{display:grid;grid-template-columns:12px minmax(0,1fr);gap:4px;padding:4px 7px;padding-inline-start:calc(7px + var(--tc-category-depth)*var(--tc-tree-indent));color:var(--tc-text);background:color-mix(in srgb,var(--tc-accent) 7%,var(--dsw-specific-sidebar-fill));font-weight:600}
 .vtc-explorer .vtc-command-row{display:grid;grid-template-columns:minmax(0,1fr) var(--tc-command-id-width);gap:8px;padding:4px 7px;background:transparent}
 .vtc-category-name,.vtc-command-name,.vtc-command-id{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.vtc-explorer .vtc-category{font-size:15px;font-weight:650}
+.vtc-explorer .vtc-command-row,.vtc-explorer .vtc-bin-row strong{font-size:14px;font-weight:550}
+.vtc-explorer .vtc-command-id,.vtc-explorer .vtc-bin-row small{font-size:12px;color:var(--tc-muted);font-weight:400}
+.vtc-explorer .vtc-command-row:nth-child(even of .vtc-command-row),
+.vtc-explorer .vtc-bin-row:nth-child(even of .vtc-bin-row){background:color-mix(in srgb,var(--tc-text) 5%,var(--dsw-specific-sidebar-fill))}
 .vtc-command-name{padding-inline-start:calc(16px + (var(--tc-category-depth) + 1)*var(--tc-tree-indent));line-height:19px}
 .vtc-command-id{color:var(--tc-muted);font:var(--vtsuite-font-detail,13px) Consolas,'Cascadia Mono',monospace}
 .vtc-command-row.is-selected,.vtc-bin-row.is-selected{background:color-mix(in srgb,var(--tc-accent) 11%,var(--tc-layer))!important;box-shadow:inset 2px 0 var(--tc-accent)}

@@ -4,8 +4,9 @@ import { z } from 'zod';
 const operation = z.enum([
   'settings.get', 'settings.save', 'settings.diagnose',
   'sources.list', 'variables.list',
-  'query.open', 'query.page', 'query.plot', 'query.sample', 'query.packet', 'query.close',
+  'query.open', 'query.page', 'query.plot', 'query.sample', 'query.change', 'query.packet', 'query.close',
   'query.export', 'query.report',
+  'report.templates.list', 'report.templates.save', 'report.templates.remove',
 ]);
 const args = z.record(z.string(), z.json());
 const result = z.object({ status: z.string() }).catchall(z.json());

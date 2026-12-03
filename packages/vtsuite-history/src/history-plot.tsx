@@ -459,7 +459,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
 }
 
 /** Rasterize the current chart for an offline DOCX report. */
-export async function captureHistoryPlotPng(svg: SVGSVGElement, pixelRatio = 2): Promise<Uint8Array> {
+export async function captureHistoryPlotPng(svg: SVGSVGElement, pixelRatio = 2, format: 'image/png' | 'image/jpeg' = 'image/png'): Promise<Uint8Array> {
   const width = Math.ceil(svg.clientWidth * Math.max(1, Math.min(pixelRatio, 3)));
   const height = Math.ceil(svg.clientHeight * Math.max(1, Math.min(pixelRatio, 3)));
   if (!width || !height) throw new Error('历史图尚未完成布局，无法添加到报告。');
@@ -467,6 +467,21 @@ export async function captureHistoryPlotPng(svg: SVGSVGElement, pixelRatio = 2):
   clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
   clone.setAttribute('width', String(width));
   clone.setAttribute('height', String(height));
+  const figure = svg.closest('.vh-plot');
+  const legend = Array.from(figure?.querySelectorAll<HTMLButtonElement>('.vh-plot-legend button') ?? []);
+  const textScale = Math.max(1, Math.min(pixelRatio, 3));
+  const lineHeight = Math.round(24 * textScale);
+  const colors = figure ? getComputedStyle(figure) : undefined;
+  const foreground = colors?.color ?? '#202735';
+  const surface = colors?.getPropertyValue('--vh-plot-bg').trim() || '#ffffff';
+  for (const rect of clone.querySelectorAll('[fill^="var("]')) {
+    rect.setAttribute('fill', surface);
+  }
+  for (const text of clone.querySelectorAll('text')) {
+    text.setAttribute('fill', foreground);
+    text.setAttribute('font-size', '11');
+    text.setAttribute('font-family', 'Segoe UI, Microsoft YaHei, sans-serif');
+  }
   const source = new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml;charset=utf-8' });
   const objectUrl = URL.createObjectURL(source);
   try {
@@ -475,14 +490,23 @@ export async function captureHistoryPlotPng(svg: SVGSVGElement, pixelRatio = 2):
     await image.decode();
     const canvas = document.createElement('canvas');
     canvas.width = width;
-    canvas.height = height;
+    canvas.height = height + legend.length * lineHeight;
     const context = canvas.getContext('2d');
     if (!context) throw new Error('当前浏览器无法生成历史图报告图片。');
-    context.fillStyle = getComputedStyle(svg.closest('.vh-plot') ?? svg).backgroundColor || '#ffffff';
-    context.fillRect(0, 0, width, height);
+    context.fillStyle = surface;
+    context.fillRect(0, 0, width, canvas.height);
     context.drawImage(image, 0, 0, width, height);
+    context.font = `${12 * textScale}px "Microsoft YaHei", sans-serif`;
+    legend.forEach((entry, index) => {
+      const y = height + index * lineHeight;
+      const mark = entry.querySelector('i');
+      context.fillStyle = mark ? getComputedStyle(mark).backgroundColor : foreground;
+      context.fillRect(12 * textScale, y + 8 * textScale, 14 * textScale, 3 * textScale);
+      context.fillStyle = foreground;
+      context.fillText(entry.textContent?.trim() ?? '', 34 * textScale, y + 14 * textScale, width - 44 * textScale);
+    });
     const png = await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob =>
-      blob ? resolve(blob) : reject(new Error('历史图报告图片生成失败。')), 'image/png'));
+      blob ? resolve(blob) : reject(new Error('历史图图片生成失败。')), format));
     return new Uint8Array(await png.arrayBuffer());
   } finally {
     URL.revokeObjectURL(objectUrl);

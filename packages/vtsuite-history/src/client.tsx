@@ -7,10 +7,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
-import { HistoryPlot, captureHistoryPlotPng, type HistoryPlotType } from './history-plot.js';
+import { captureHistoryFigures, HistoryFigures } from './history-figures.js';
 import historyPlotStyles from './history-plot.css';
 import styles from './styles.css';
-import { HistoryController, nsToLocalInput, localInputToNs, type HistoryState, type HistoryQueryTab, type HistoryRow, type HistorySampling, type HistorySourceType, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
+import { HistoryController, nsToLocalInput, type HistoryState, type HistoryQueryTab, type HistoryRow, type HistorySampling, type HistorySourceType, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
+import { defaultReportTemplate, reportSectionNames, reportSections, type HistoryReportTemplate } from './report-template.js';
 import type { HistoryCall } from './remote.js';
 import { historyRemote } from './remote.js';
 
@@ -314,26 +315,71 @@ function mount(root: Context) {
     const [format, setFormat] = useState<'csv' | 'xlsx'>('csv');
     const [mode, setMode] = useState<HistoryValueMode>(tab.valueMode);
     const [viewport, setViewport] = useState(false);
+    const [templates, setTemplates] = useState<HistoryReportTemplate[]>([]);
+    const [templateId, setTemplateId] = useState('');
+    const [draft, setDraft] = useState<HistoryReportTemplate>();
+    const [removing, setRemoving] = useState(false);
+    const [templateError, setTemplateError] = useState('');
+    const chosen = templates.find(template => template.id === templateId);
+    useEffect(() => {
+      if (kind !== 'report') return;
+      const request = new AbortController();
+      void controller.request('report.templates.list', {}, request.signal)
+        .then(result => {if (!request.signal.aborted) setTemplates(result.templates);})
+        .catch(error => {if (!request.signal.aborted) setTemplateError(error.message);});
+      return () => request.abort();
+    }, [kind, state.modelId]);
+    const saveTemplate = async () => {
+      if (!draft) return;
+      try {
+        const result = await controller.request('report.templates.save', { template: draft });
+        setTemplates(result.templates);
+        setTemplateId(draft.id || result.templates.at(-1)?.id || '');
+        setDraft(undefined); setTemplateError('');
+      } catch (error) { setTemplateError(error instanceof Error ? error.message : String(error)); }
+    };
+    const removeTemplate = async () => {
+      try {
+        const result = await controller.request('report.templates.remove', { templateId });
+        setTemplates(result.templates); setTemplateId(''); setRemoving(false); setTemplateError('');
+      } catch (error) { setTemplateError(error instanceof Error ? error.message : String(error)); }
+    };
     const doExport = async () => {
-      let plotPng: string | undefined;
-      const chart = kind === 'report' ? document.querySelector<SVGSVGElement>('.vh-results .vh-plot-svg') : null;
-      if (chart) {
-        const bytes = await captureHistoryPlotPng(chart);
-        let data = '';
-        for (let start = 0; start < bytes.length; start += 8192) data += String.fromCharCode(...bytes.subarray(start, start + 8192));
-        plotPng = btoa(data);
-      }
+      const plotImages = kind === 'report' && (chosen ?? defaultReportTemplate).sections.includes('figures') ? await captureHistoryFigures() : [];
       const result = await controller.request(kind === 'report' ? 'query.report' : 'query.export', {
         queryId: tab.queryId, filename, format, valueMode: mode,
         ...(viewport ? { fromNs: tab.plotFromNs ?? tab.fromNs, toNs: tab.plotToNs ?? tab.toNs } : {}),
-        ...(plotPng ? { plotPng } : {}),
+        ...(plotImages.length ? { plotImages } : {}),
+        ...(templateId ? { templateId } : {}),
       });
       controller.patch({ notice: `已保存 ${result.rows ?? 0} 行：${result.path}` });
       close();
     };
     return <Modal title={kind === 'report' ? '生成查询报告' : '导出历史数据'} onClose={close}
       footer={<><button className="vh-btn" onClick={close}>取消</button>
-        <button className="vh-btn primary" disabled={!filename.trim() || !!state.loading} onClick={() => void controller['run'](kind === 'report' ? '生成历史报告' : '导出历史数据', doExport)}>确定</button></>}>
+        <button className="vh-btn primary" disabled={!filename.trim() || !!state.loading || !!draft || removing} onClick={() => void controller.run(kind === 'report' ? '生成历史报告' : '导出历史数据', doExport)}>{kind === 'report' ? '生成报告' : '导出'}</button></>}>
+      {kind === 'report' && <>
+        <div className="vh-result-toolbar"><label>报告模板<select aria-label="报告模板" value={templateId} onChange={event => {setTemplateId(event.target.value);setRemoving(false);setDraft(undefined);}}>
+          <option value="">默认模板</option>{templates.map(template => <option key={template.id} value={template.id}>{template.name}</option>)}</select></label>
+          <button className="vh-btn" onClick={() => {setRemoving(false);setDraft({...defaultReportTemplate,name:''});}}>新建…</button>
+          <button className="vh-btn" disabled={!chosen} onClick={() => {setRemoving(false);setDraft(chosen);}}>编辑…</button>
+          <button className="vh-btn" disabled={!chosen} onClick={() => setRemoving(true)}>删除…</button>
+        </div>
+        {removing && <p>删除模板「{chosen?.name}」？ <button className="vh-btn" onClick={() => void removeTemplate()}>确认删除</button> <button className="vh-btn" onClick={() => setRemoving(false)}>保留</button></p>}
+        {draft && <fieldset className="vh-form-grid"><legend>报告模板</legend>
+          <label>模板名称<input value={draft.name} onChange={event => setDraft({...draft,name:event.target.value})}/></label>
+          <label>报告标题<input value={draft.title} onChange={event => setDraft({...draft,title:event.target.value})}/></label>
+          <label>预览行数<input type="number" min="1" max="100" value={draft.previewRows} onChange={event => setDraft({...draft,previewRows:Number(event.target.value)})}/></label>
+          <label className="vh-wide">说明<textarea value={draft.notes} onChange={event => setDraft({...draft,notes:event.target.value})}/></label>
+          <div className="vh-wide">{[...draft.sections,...reportSections.filter(section=>!draft.sections.includes(section))].map(section => {
+            const index = draft.sections.indexOf(section);
+            return <div className="vh-result-toolbar" key={section}><label><input type="checkbox" checked={index>=0} onChange={event => setDraft({...draft,sections:event.target.checked?[...draft.sections,section]:draft.sections.filter(item=>item!==section)})}/>{reportSectionNames[section]}</label>
+              <button className="vh-btn" disabled={index<=0} onClick={() => {const sections=[...draft.sections];[sections[index-1],sections[index]]=[sections[index]!,sections[index-1]!];setDraft({...draft,sections});}}>上移</button></div>;
+          })}</div>
+          <button className="vh-btn" onClick={() => void saveTemplate()}>保存模板</button><button className="vh-btn" onClick={() => setDraft(undefined)}>取消编辑</button>
+        </fieldset>}
+        {templateError && <p className="vh-error" role="alert">{templateError}</p>}
+      </>}
       {kind === 'export' && <label className="vh-field">格式<select value={format} onChange={event => {const next=event.target.value as 'csv'|'xlsx';setFormat(next);setFilename(value=>value.replace(/\.[^.]*$/,'')+'.'+next);}}><option value="csv">CSV</option><option value="xlsx">XLSX</option></select></label>}
       <label className="vh-field">文件名<input value={filename} onChange={event => setFilename(event.target.value)}/></label>
       <label className="vh-field">导出内容<select value={mode} onChange={event => setMode(event.target.value as HistoryValueMode)}><option value="engineering">工程值</option><option value="raw">源码</option><option value="both">源码与工程值</option></select></label>
@@ -394,10 +440,7 @@ function mount(root: Context) {
       const before = new Set(state.tabs.map(tab => tab.queryId));
       await controller.openQuery();
       const created = controller.getSnapshot().tabs.find(tab => !before.has(tab.queryId));
-      if (created && view === 'plot') {
-        await controller.loadPlot(created.queryId);
-        controller.setTabView(created.queryId, 'plot');
-      }
+      if (created && view === 'plot') controller.setTabView(created.queryId, 'plot');
       setQueryStartLoading(false);
     };
     const variableRows = state.selectedVariables;
@@ -525,7 +568,7 @@ function mount(root: Context) {
                 <option value="raw">原始采样</option><option value="second">每秒末次</option>
               </select></label>
               <button className="vh-btn" onClick={() => controller.setTabView(activeTab.queryId, 'table')}>数据表</button>
-              <button className="vh-btn" onClick={() => { controller.setTabView(activeTab.queryId, 'plot'); void controller.loadPlot(activeTab.queryId); }}>图像查询</button>
+              <button className="vh-btn" onClick={() => { controller.setTabView(activeTab.queryId, 'plot');  }}>图像查询</button>
               <button className="vh-btn" onClick={() => controller.setTabView(activeTab.queryId, 'diagnostics')}>查询诊断</button>
               <button className="vh-btn" onClick={() => setOutputModal('export')}>导出…</button>
               <button className="vh-btn" onClick={() => setOutputModal('report')}>报告…</button>
@@ -559,7 +602,7 @@ function mount(root: Context) {
     </div>;
 
     function ResultBody({ tab }: { tab: HistoryQueryTab }) {
-      if (tab.view === 'plot') return <HistoryPlotPanel tab={tab}/>;
+      if (tab.view === 'plot') return <HistoryFigures tab={tab} controller={controller} onSample={setSampleModal}/>;
       if (tab.view === 'diagnostics') return <div className="vh-diagnostics">
         {[['查询 ID',tab.queryId],['数据来源',tab.sourceIds.map(sourceName).join('、')],['接收时间下界（含）',tab.fromNs],
           ['接收时间上界（不含）',tab.toNs],['参数数量',tab.columns.length],['读取模式',tab.sampling === 'raw' ? '原始采样' : '每秒末次'],
@@ -572,53 +615,10 @@ function mount(root: Context) {
       return <div className="vh-result-body">
         <div className="vh-subtabs" role="tablist" aria-label="历史结果内容">
           <button aria-pressed={true}>数据表</button>
-          <button aria-pressed={false} onClick={() => { controller.setTabView(tab.queryId,'plot');void controller.loadPlot(tab.queryId); }}>绘图</button>
+          <button aria-pressed={false} onClick={() => { controller.setTabView(tab.queryId,'plot'); }}>绘图</button>
           <button aria-pressed={false} onClick={() => controller.setTabView(tab.queryId,'diagnostics')}>查询诊断</button>
         </div>
         <ResultTable tab={tab} onCopy={copy}/>
-      </div>;
-    }
-    function HistoryPlotPanel({ tab }: { tab: HistoryQueryTab }) {
-      const container = useRef<HTMLDivElement>(null), [rangeOpen,setRangeOpen]=useState(false), [from,setFrom]=useState(nsToLocalInput(tab.fromNs)), [to,setTo]=useState(nsToLocalInput(tab.toNs));
-      const refreshTimer = useRef<ReturnType<typeof setTimeout>>();
-      const [plotWidth,setPlotWidth]=useState(760);
-      useEffect(() => () => clearTimeout(refreshTimer.current), [tab.queryId]);
-      const changeWindow = (fromNs: string, toNs: string) => {
-        controller.updateTab(tab.queryId, { plotFromNs: fromNs, plotToNs: toNs });
-        clearTimeout(refreshTimer.current);
-        refreshTimer.current = setTimeout(() => void controller.loadPlot(tab.queryId, undefined, plotWidth), 120);
-      };
-      useEffect(()=>{const target=container.current;if(!target)return;const update=()=>setPlotWidth(Math.max(400,Math.min(2000,target.clientWidth-20)));update();const observer=new ResizeObserver(update);observer.observe(target);return()=>observer.disconnect();},[tab.queryId]);
-      const series = tab.plotSeries;
-      return <div className="vh-result-body" ref={container}>
-        <div className="vh-result-toolbar">
-          <strong className="vh-result-title">{series ? `${series.length} 条曲线 · ${series.reduce((sum: number,item: Json)=>sum+(item.points?.length??0),0)} 显示点` : '当前查询图像'}</strong>
-          <label>图形<select aria-label="历史图形类型" value={tab.plotType} onChange={event => {controller.setPlotType(tab.queryId,event.target.value as HistoryPlotType);void controller.loadPlot(tab.queryId,event.target.value as HistoryPlotType);}}>
-            <option value="time">时间曲线</option><option value="step">状态阶梯图</option><option value="xy" disabled={tab.columns.length<2}>XY</option><option value="xyz" disabled={tab.columns.length<3}>XYZ</option>
-          </select></label>
-          <label>值<select aria-label="历史图源码工程值" value={tab.valueMode==='raw'?'raw':'decoded'} onChange={event=>void controller.setValueMode(tab.queryId,event.target.value==='raw'?'raw':'engineering')}>
-            <option value="decoded">解码值</option><option value="raw">源码</option></select></label>
-          <button className="vh-btn" onClick={()=>setRangeOpen(value=>!value)}>数据范围…</button>
-          <button className="vh-btn" onClick={() => changeWindow(tab.fromNs, tab.toNs)}>适应全图</button>
-          <button className="vh-btn" onClick={()=>{controller.setTabView(tab.queryId,'table');}}>返回数据表</button>
-        </div>
-        {rangeOpen && <div className="vh-result-toolbar">
-          <label>开始<input type="datetime-local" step="1" value={from} onChange={event=>setFrom(event.target.value)}/></label>
-          <label>结束<input type="datetime-local" step="1" value={to} onChange={event=>setTo(event.target.value)}/></label>
-          <button className="vh-btn" onClick={() => {
-            try { changeWindow(localInputToNs(from), localInputToNs(to,true)); }
-            catch (error) { controller.updateTab(tab.queryId,{error:error instanceof Error ? error.message : String(error)}); }
-          }}>更新为当前视窗</button>
-        </div>}
-        {tab.loadingPlot && <p className="vh-info">读取所选来源的当前绘图范围…</p>}
-        {series && <HistoryPlot data={{series:series as any,fromNs:tab.plotFromNs??tab.fromNs,toNs:tab.plotToNs??tab.toNs}}
-          mode={tab.plotType as HistoryPlotType} valueMode={tab.valueMode==='raw'?'raw':'engineering'} showControls={false} width={plotWidth}
-          fullFromNs={tab.fromNs} fullToNs={tab.toNs}
-          onWindowChange={changeWindow}
-          onModeChange={mode=>controller.setPlotType(tab.queryId,mode)}
-          onInspect={(point,variableId)=>void controller.inspectSample(tab.queryId,variableId,point.receiveNs)
-            .then(result=>setSampleModal(result)).catch(error=>controller.updateTab(tab.queryId,{error:error.message}))}/>}
-        {!series&&!tab.loadingPlot && <div className="vh-empty"><strong>点击刷新图获取本结果范围的抽样绘图数据</strong><button className="vh-btn primary" onClick={()=>void controller.loadPlot(tab.queryId)}>绘图</button></div>}
       </div>;
     }
   }

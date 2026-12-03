@@ -1,6 +1,6 @@
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { selectionBasket } from '../../vtsuite-monitoring/src/model.js';
-import React, { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
 import type { PropsRuntime, PropsRenderSlots, PropsRenderFactories } from '@deepseek-ai/dsh-client-ui-slots';
@@ -20,7 +20,7 @@ import { nextTelemetryId, renumberTelemetryIds, telemetryInsertionStart, telemet
 import { initialSaveLocation, saveLocationGroup } from './save-locations.js';
 import { TelemetryDock } from './workspace-tabs.js';
 import { newTelemetryPageActions, telemetryPageActions } from './page-actions.js';
-import { createSearchMatcher, telemetrySearch } from './telemetry-search.js';
+import { telemetrySearch } from './telemetry-search.js';
 import { LivePlot } from './plot.js';
 import { SourcesWorkspace } from './sources-workspace.js';
 import { ProtocolSettings, FieldSettings } from './protocol-settings.js';
@@ -36,19 +36,54 @@ interface TelemetryContextAction {
   dividerBefore?: boolean;
 }
 
-function TelemetryContextActions({ actions, onChoose, submenuSide = 'right' }: {
+function ContextSubmenu({ label, children }: { label: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const options = useRef<HTMLDivElement>(null);
+  const closing = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(closing.current), []);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const position = () => {
+      if (!trigger.current || !options.current) return;
+      const box = trigger.current.getBoundingClientRect();
+      const menu = trigger.current.closest('.vtm-context')?.getBoundingClientRect() ?? box;
+      const width = options.current.offsetWidth, height = options.current.offsetHeight;
+      const left = menu.right + width + 4 <= window.innerWidth ? menu.right - 1 : menu.left - width + 1;
+      options.current.style.left = Math.max(4, Math.min(left, window.innerWidth - width - 4)) + 'px';
+      options.current.style.top = Math.max(4, Math.min(box.top, window.innerHeight - height - 4)) + 'px';
+    };
+    position();
+    window.addEventListener('resize', position);
+    window.addEventListener('scroll', position, true);
+    return () => {window.removeEventListener('resize', position);window.removeEventListener('scroll', position, true);};
+  }, [open]);
+  return <div className="vtm-submenu-root" onPointerEnter={() => clearTimeout(closing.current)}
+    onPointerLeave={() => {closing.current = setTimeout(() => setOpen(false), 160);}} onBlur={event => {
+    if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) setOpen(false);
+  }}>
+    <button type="button" ref={trigger} className="vtm-submenu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded={open}
+      onPointerEnter={() => setOpen(true)} onClick={() => setOpen(true)}
+      onKeyDown={event => {
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();setOpen(true);
+          requestAnimationFrame(() => options.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus());
+        } else if (event.key === 'ArrowLeft') setOpen(false);
+      }}>{label}<span aria-hidden="true">▸</span></button>
+    {open && <div ref={options} className="vtm-dropdown vtm-flyout" role="menu" aria-label={label}
+      onKeyDown={event => {if (event.key === 'ArrowLeft') {event.preventDefault();trigger.current?.focus();setOpen(false);}}}>{children}</div>}
+  </div>;
+}
+
+function TelemetryContextActions({ actions, onChoose }: {
   actions: TelemetryContextAction[];
   onChoose(action: TelemetryContextAction): void;
-  submenuSide?: 'left' | 'right';
 }) {
   return <>{actions.map((action, index) => <React.Fragment key={action.label + index}>
     {action.dividerBefore && <hr/>}
-    {action.children?.length ? <details className={'vtm-context-submenu vtm-submenu-' + submenuSide}>
-      <summary role="menuitem" aria-haspopup="menu">{action.label}<span aria-hidden="true">▸</span></summary>
-      <div className="vtm-dropdown" role="menu" aria-label={action.label} onPointerDown={event => event.stopPropagation()}>
-        <TelemetryContextActions actions={action.children} onChoose={onChoose} submenuSide={submenuSide}/>
-      </div>
-    </details> : <button type="button" role="menuitem" disabled={action.disabled} onClick={() => onChoose(action)}>{action.label}</button>}
+    {action.children?.length ? <ContextSubmenu label={action.label}>
+      <TelemetryContextActions actions={action.children} onChoose={onChoose}/>
+    </ContextSubmenu> : <button type="button" role="menuitem" disabled={action.disabled} onClick={() => onChoose(action)}>{action.label}</button>}
   </React.Fragment>)}</>;
 }
 const PANEL = 'vtsuite-telemetry' as MainPanelId;
@@ -259,7 +294,6 @@ function useDismissContext(dismiss: (value: undefined) => void) {
 }
 function Explorer({ controller }: { controller: TelemetryController }) {
   const [context, setContext] = useState<{ x: number; y: number; actions: TelemetryContextAction[] }>();
-  const [treeQuery, setTreeQuery] = useState('');
   const [collapsedSources, setCollapsedSources] = useState<Set<string>>(() => new Set());
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
   useDismissContext(setContext);
@@ -275,14 +309,15 @@ function Explorer({ controller }: { controller: TelemetryController }) {
   const state = useTm(controller);
   const active = state.protocol?.setMetadata ?? state.protocol?.protocol;
   const packetsBySource = usePacketGroups(state);
-  const terms = treeQuery.toLocaleLowerCase().trim().split(/\s+/u).filter(Boolean);
-  const matchesValues = useMemo(() => createSearchMatcher(treeQuery), [treeQuery]);
-  const matches = (...values: unknown[]) => matchesValues(values);
-  const pageMatches = (page: Page) => matches(page.name, page.layout?.category, page.id, page.layout?.kind === 'plot' ? '绘图' : '表页');
-  const groupedPages=(saved:boolean)=>{const groups=new Map<string,Page[]>();for(const page of state.pages.filter(item=>item.saved===saved)){const category=String(page.layout?.category??'').trim()||(saved?'未分类':'临时页面');if(!groups.has(category))groups.set(category,[]);groups.get(category)!.push(page);}return [...groups].map(([category,pages])=>[category,terms.length&&matches(category)?pages:pages.filter(page=>pageMatches(page))] as const).filter(([,pages])=>pages.length>0).sort(([a],[b])=>a.localeCompare(b,'zh-CN'));};
+  const groupedPages = (saved: boolean) => {
+    const groups = new Map<string, Page[]>();
+    for (const page of state.pages.filter(item => item.saved === saved)) {
+      const category = String(page.layout?.category ?? '').trim() || (saved ? '未分类' : '临时页面');
+      groups.set(category, [...(groups.get(category) ?? []), page]);
+    }
+    return [...groups].sort(([a],[b]) => a.localeCompare(b, 'zh-CN'));
+  };
   return <div className="vtm-explorer">
-    <label className="vtm-explorer-search-wrap"><span>搜索分包或页面</span><input aria-label="搜索分包或页面" placeholder="名称或 ID" value={treeQuery} onChange={event => setTreeQuery(event.target.value)}/></label>
-    {terms.length > 0 && <p className="vtm-search-scope">显示匹配节点及其上级目录</p>}
     <div className="vtm-explorer-title">
       <strong>{active?.documentType === 'vtm.protocol-set' || !state.protocol ? '已加载协议集' : '已加载协议'}</strong>
     </div>
@@ -294,18 +329,9 @@ function Explorer({ controller }: { controller: TelemetryController }) {
       {label:'折叠全部',run:()=>tree.current?.querySelectorAll('details').forEach(node=>node.open=false)},
       {label:'取消加载',run:()=>void controller.unloadProtocol()},
     ])}><span className="vtm-loaded-tree-label" title={active?.protocolSetName ?? active?.protocolName ?? state.protocol.file?.name}>{active?.protocolSetName ?? active?.protocolName ?? state.protocol.file?.name ?? '遥测协议'}</span></summary>
-      {[...packetsBySource].filter(([sourceId,packets])=>{
-        if(!terms.length)return true;
-        const source=active?.sources?.find((entry:Definition)=>entry.sourceId===sourceId);
-        const organization=state.packetOrganizations?.[JSON.stringify([state.protocol?.resourceId,sourceId])]??{folders:[]};
-        return matches(source?.groupName,source?.protocol?.protocolName,source?.originalFilename,sourceId)
-          ||[...packets].some(([key,packet])=>matches(packet.name,String(JSON.parse(key)[1]??'')))
-          ||organization.folders.some((folder:Definition)=>matches(folder.name,folder.id));
-      }).map(([sourceId, packets]) => {
+      {[...packetsBySource].map(([sourceId, packets]) => {
         const source = active?.sources?.find((entry: Definition) => entry.sourceId === sourceId);
-        const sourceMatches = terms.length === 0 || matches(source?.groupName, source?.protocol?.protocolName, source?.originalFilename, sourceId);
         const packetId = (key: string) => String(JSON.parse(key)[1] ?? '');
-        const packetMatches = (key: string, packet: Definition) => matches(packet.name, packetId(key), source?.groupName, source?.originalFilename);
         const buttons = new Map([...packets].map(([key, packet]) => [key, <button key={key}
           className={'vtm-packet-node' + (state.packet === key ? ' active' : '')}
           onClick={() => controller.showPacket(key)} onContextMenu={event=>openContext(event,[
@@ -319,30 +345,13 @@ function Explorer({ controller }: { controller: TelemetryController }) {
         const folderDialog=(action:string,folder?:Definition)=>controller.patch({modal:{kind:'packet-organize',action,protocolSourceId:sourceId,folderId:folder?.id,parentId:action==='create'?folder?.id:folder?.parentId,name:action==='rename'?folder?.name:''}});
         const folders=org.folders as Definition[];
         const folderKey=(id:string)=>JSON.stringify([state.protocol?.resourceId,sourceId,id]);
-        const folderSearchMemo=new Map<string,boolean>();
-        const folderMatches=(id:string):boolean=>{
-          if(folderSearchMemo.has(id))return folderSearchMemo.get(id)!;
-          const folder=folders.find((item:Definition)=>item.id===id);
-          if(!folder)return false;
-          const found=matches(folder.name,id,source?.groupName)
-            ||[...packets].some(([key,packet])=>(org.assignments[packetId(key)]??'')===id&&packetMatches(key,packet))
-            ||folders.filter((child:Definition)=>child.parentId===id).some((child:Definition)=>folderMatches(child.id));
-          folderSearchMemo.set(id,found);
-          return found;
-        };
-        const packetInMatchedFolder=(key:string)=>{
-          let parent=String(org.assignments[packetId(key)]??'');
-          while(parent){if(matches(folders.find((folder:Definition)=>folder.id===parent)?.name,parent))return true;parent=String(folders.find((folder:Definition)=>folder.id===parent)?.parentId??'');}
-          return false;
-        };
-        const showPacket=(key:string,packet:Definition)=>!terms.length||sourceMatches||packetMatches(key,packet)||packetInMatchedFolder(key);
-        const nodes=(parentId:string):React.ReactNode=><>{folders.filter((f:Definition)=>f.parentId===parentId&&(!terms.length||sourceMatches||folderMatches(f.id))).map((folder:Definition)=>{
-          const key=folderKey(folder.id),open=terms.length?folderMatches(folder.id):!collapsedFolders.has(key);
-          return <details key={key} open={open} onToggle={event=>{if(!terms.length){const expanded=event.currentTarget.open;setCollapsedFolders(previous=>{const next=new Set(previous);expanded?next.delete(key):next.add(key);return next;});}}}><summary onContextMenu={event=>openContext(event,[{label:'新建子文件夹…',run:()=>folderDialog('create',folder)},{label:'重命名文件夹…',run:()=>folderDialog('rename',folder)},{label:'删除文件夹…',run:()=>folderDialog('remove',folder)}])}>▸ {folder.name}</summary>{nodes(folder.id)}</details>;
-        })}{[...packets.keys()].filter(key=>(org.assignments[packetId(key)]??'')===parentId&&showPacket(key,packets.get(key)!)).map(key=>buttons.get(key))}</>;
+        const nodes=(parentId:string):React.ReactNode=><>{folders.filter((f:Definition)=>f.parentId===parentId).map((folder:Definition)=>{
+          const key=folderKey(folder.id),open=!collapsedFolders.has(key);
+          return <details key={key} open={open} onToggle={event=>{const expanded=event.currentTarget.open;setCollapsedFolders(previous=>{const next=new Set(previous);expanded?next.delete(key):next.add(key);return next;});}}><summary onContextMenu={event=>openContext(event,[{label:'新建子文件夹…',run:()=>folderDialog('create',folder)},{label:'重命名文件夹…',run:()=>folderDialog('rename',folder)},{label:'删除文件夹…',run:()=>folderDialog('remove',folder)}])}>▸ {folder.name}</summary>{nodes(folder.id)}</details>;
+        })}{[...packets.keys()].filter(key=>(org.assignments[packetId(key)]??'')===parentId).map(key=>buttons.get(key))}</>;
         const organized=<>{nodes('')}</>;
-        const sourceOpen=terms.length>0&&sourceMatches||!collapsedSources.has(String(sourceId));
-        return source ? <details className="vtm-source-node" key={sourceId} open={sourceOpen} onToggle={event=>{if(!terms.length){const expanded=event.currentTarget.open;setCollapsedSources(previous=>{const next=new Set(previous);expanded?next.delete(sourceId):next.add(sourceId);return next;});}}}><summary onContextMenu={event=>openContext(event,[
+        const sourceOpen=!collapsedSources.has(String(sourceId));
+        return source ? <details className="vtm-source-node" key={sourceId} open={sourceOpen} onToggle={event=>{const expanded=event.currentTarget.open;setCollapsedSources(previous=>{const next=new Set(previous);expanded?next.delete(sourceId):next.add(sourceId);return next;});}}><summary onContextMenu={event=>openContext(event,[
           {label:'编辑来源…',run:()=>void controller.editSource(sourceId)},
           {label:'来源操作…',run:()=>controller.patch({modal:{kind:'set-source',resourceId:state.protocol?.resourceId,version:state.protocol?.version,protocol:active,name:active?.protocolSetName}})},
           {label:'新建分包文件夹…',run:()=>folderDialog('create')},
@@ -371,8 +380,7 @@ function Explorer({ controller }: { controller: TelemetryController }) {
       </React.Fragment>)}
     </React.Fragment>)}
     {context && <div className="vtm-context" role="menu" style={{left:context.x,top:context.y}}>
-      <TelemetryContextActions actions={context.actions} onChoose={action=>{setContext(undefined);action.run?.();}}
-        submenuSide={context.x>window.innerWidth-430?'left':'right'}/>
+      <TelemetryContextActions actions={context.actions} onChoose={action=>{setContext(undefined);action.run?.();}}/>
     </div>}
   </div>;
 }
@@ -415,8 +423,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   const [sort, setSort] = useState<{ key: string; descending: boolean }>();
   const [hidden, setHidden] = useState<string[]>(defaultHiddenColumns), [widths, setWidths] = useState<Record<string, number>>({});
   const [dragWidths, setDragWidths] = useState<Record<string, number>>();
-  const [menu, setMenu] = useState<{ x: number; y: number; row: boolean; copyOpen: boolean; submenuSide: 'left' | 'right' }>();
-  const copyMenuId = useId();
+  const [menu, setMenu] = useState<{ x: number; y: number; row: boolean }>();
   const root = useRef<HTMLDivElement>(null), toolbarRoot = useRef<HTMLDivElement>(null), currentPage = state.pages.find(p => p.id === state.page);
   const definitionIndex = useMemo(() => indexDefinitions(state.definitions), [state.definitions]);
   const crossPacketSearch = state.query.trim().length > 0;
@@ -557,8 +564,6 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     x: Math.max(4, Math.min(x, window.innerWidth - 255)),
     y: Math.max(4, Math.min(y, window.innerHeight - 355)),
     row,
-    copyOpen: false,
-    submenuSide: x > window.innerWidth - 430 ? 'left' : 'right',
   });
   const renderRow = (definition: Definition | undefined, logicalIndex: number) => {
     if (!definition) return columns.map(column => <td className={liveRowStripe(paired ? logicalIndex % logicalCount : logicalIndex)} key={"empty-" + column.key}/>);
@@ -626,7 +631,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
         </svg>
       </button>
       <details><summary>显示设置</summary><div className="vtm-dropdown">
-        <label>字体<input type="number" min={10} max={24} value={state.tableDisplay.fontSize ?? 12} onChange={e => controller.display({ fontSize: Number(e.target.value) })}/></label>
+        <label>字体<input type="number" min={10} max={24} value={state.tableDisplay.fontSize ?? 14} onChange={e => controller.display({ fontSize: Number(e.target.value) })}/></label>
         <label>行高<input type="number" min={22} max={48} value={rowHeight} onChange={e => controller.display({ rowHeight: Number(e.target.value) })}/></label>
         {displayColumns.map(column => <label key={column.key}><input type="checkbox" checked={!hidden.includes(column.key)} onChange={event => {
           const next = event.target.checked ? hidden.filter(key => key !== column.key) : [...hidden, column.key];
@@ -637,7 +642,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
       <span className="vtm-flex"/><span>{rows.length} 项</span>
     </div>
     {missing.length > 0 && <div className="vtm-error">页面有 {missing.length} 项失效引用：{missing.map(r => r.telemetryId).join('、')}</div>}
-    <div className="vtm-table-scroll" style={{ fontSize: Number(state.tableDisplay.fontSize ?? 12), ['--vtm-row-height' as any]: rowHeight + 'px' }} ref={root} tabIndex={0}
+    <div className="vtm-table-scroll" style={{ fontSize: Number(state.tableDisplay.fontSize ?? 14), ['--vtm-row-height' as any]: rowHeight + 'px' }} ref={root} tabIndex={0}
       onContextMenu={event => { event.preventDefault(); openTableMenu(event.clientX, event.clientY, false); }}
       onScroll={e => {
         const nextScroll = e.currentTarget.scrollTop;
@@ -687,12 +692,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
       style={{ left: menu.x, top: menu.y, maxHeight: `calc(100vh - ${menu.y + 4}px)` }}
       onPointerDown={event => event.stopPropagation()}>
       {menu.row && <>
-        <button type="button" role="menuitem" className="vtm-copy-menu-trigger" aria-haspopup="menu"
-          aria-expanded={menu.copyOpen} aria-controls={menu.copyOpen ? copyMenuId : undefined}
-          onClick={() => setMenu({ ...menu, copyOpen: !menu.copyOpen })}>
-          复制<span aria-hidden="true">{menu.copyOpen ? '▾' : '▸'}</span>
-        </button>
-        {menu.copyOpen && <div id={copyMenuId} className="vtm-copy-menu-options" role="menu" aria-label="复制">
+        <ContextSubmenu label="复制">
           <button role="menuitem" onClick={() => { clipboard(false, true); setMenu(undefined); }}>单元格 <kbd>Ctrl+C</kbd></button>
           <button role="menuitem" onClick={() => { clipboard(false); setMenu(undefined); }}>选中行</button>
           <button role="menuitem" onClick={() => { clipboard(true, true); setMenu(undefined); }}>含表头</button>
@@ -702,7 +702,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
             void copy(controller, definitionClipboard(rows.filter(row => selectedKeys.has(refKey(identity(row)))), kind));
             setMenu(undefined);
           }}>{['遥测 ID', '变量名', '公式', 'ID 与名称', '完整信息'][index]}</button>)}
-        </div>}
+        </ContextSubmenu>
         {state.selected.length === 1 && selectedRow && Object.keys(selectedRow.enumMapping ?? {}).length > 0
           && <button role="menuitem" onClick={() => { controller.patch({ modal: { kind: 'view-enum', definition: selectedRow } }); setMenu(undefined); }}>查看对查值…</button>}
         {state.selected.length === 1 && selectedRow && <button role="menuitem" onClick={() => {
@@ -710,7 +710,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
           setMenu(undefined);
         }}>跳转所属分包</button>}
         <hr/>
-        <details className={'vtm-context-submenu vtm-submenu-' + menu.submenuSide}><summary>临时及常用页面 ▸</summary><div className="vtm-dropdown" role="menu" aria-label="临时及常用页面">
+        <ContextSubmenu label="临时及常用页面">
           <button role="menuitem" onClick={() => { void controller.addPage(true); setMenu(undefined); }}>新建临时表页并加入</button>
           <button role="menuitem" disabled={!state.selected.length} onClick={() => chooseTargetPage('table')}>加入目标表页…</button>
           <button role="menuitem" disabled={!state.selected.length} onClick={() => chooseTargetPage('plot')}>加入目标绘图页面…</button>
@@ -720,7 +720,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
             void controller.updatePage(currentPage, { references: currentPage.references.filter(ref => !selectedKeys.has(refKey(ref))) });
             setMenu(undefined);
           }}>从当前页面移除</button>}
-        </div></details>
+        </ContextSubmenu>
         {controller.addToMonitoring && <>
           <hr/>
           <button role="menuitem" disabled={!state.selected.length} onClick={() => {
@@ -741,7 +741,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
           }}>加入历史查询…</button>
         </>}
         <hr/>
-        <details className={'vtm-context-submenu vtm-submenu-' + menu.submenuSide}><summary>临时绘图 ▸</summary><div className="vtm-dropdown" role="menu" aria-label="新建临时绘图">
+        <ContextSubmenu label="临时绘图">
           {(['time', 'step', 'xy', 'xyz'] as const).map((kind, index) => {
             const count=state.selected.length;
             const disabled=count===0||(kind==='xy'&&count!==2)||(kind==='xyz'&&count!==3);
@@ -751,7 +751,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
             }}>{['时间曲线', '状态阶梯图', 'XY', 'XYZ'][index]}</button>;
           })}
           <button role="menuitem" onClick={() => { controller.patch({ modal: { kind: 'plot-templates' } }); setMenu(undefined); }}>加载绘图模板…</button>
-        </div></details>
+        </ContextSubmenu>
       </>}
       {!menu.row && newTelemetryPageActions(controller).map(action => <button role="menuitem" key={action.label} onClick={() => {
         setMenu(undefined);

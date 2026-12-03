@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
 import { RuntimeFailure, type RuntimeManager } from '../packages/vtsuite-runtime-host/src/manager.js';
 import { HistoryService, type HistoryRecord } from '../packages/vtsuite-history/src/service.js';
+import { unzipSync } from 'fflate';
 
 async function setup() {
   const root = path.resolve('.local/tests/history-host');
@@ -115,5 +116,37 @@ test('exports the immutable raw query across pages and reads a 50 KiB packet by 
     const pages = inputs.filter(input => input.method === 'tm.history.page');
     assert.deepEqual(pages.map(input => [input.args.afterCursor, input.args.sampling]), [[undefined, 'raw'], ['1', 'raw']]);
     await assert.rejects(service.forUi('query.export', { queryId, filename: '../越界', format: 'csv' }, signal), { code: 'INVALID_FILENAME' });
+  } finally { await service.dispose(); }
+});
+
+test('viewport export and change search keep the frozen query, and scoped report templates render ordered sections and all figures', async () => {
+  const { service, model, inputs, signal } = await setup();
+  const fromNs = '1760000000000000000', toNs = '1760000001000000000';
+  try {
+    const template = {
+      id: '', name: '双图模板', title: '归档报告', notes: '阶段说明', sections: ['notes','figures','overview'], previewRows: 8,
+    };
+    const result = await service.forUi('report.templates.save', {template}, signal);
+    const { id } = (result.templates as { id: string }[])[0]!;
+    assert.deepEqual((await service.forUi('report.templates.list', {modelId:model.id}, signal)).templates, []);
+    await service.forUi('settings.save', {dsn:'FixtureODBC',user:'read',timeZone:'UTC'}, signal);
+    const { queryId } = await service.forUi('query.open', {sourceType:'native',sourceIds:['S1','S2'],variableIds:['V1','V2'],fromNs,toNs}, signal);
+    const anchorSample = {session:'S1',sequence:'9007199254740993',logical_frame:1,ordinal:2};
+    await service.forUi('query.change', {queryId,variableId:'V2',anchorNs:fromNs,anchorSample,direction:'next',threshold:'0.25'}, signal);
+    assert.equal(inputs.at(-1)?.method, 'tm.history.change');
+    assert.deepEqual(inputs.at(-1)?.args.anchorSample, anchorSample);
+    assert.equal(inputs.at(-1)?.args.queryId, queryId);
+    await service.forUi('query.export', {queryId,format:'csv',filename:'视窗',fromNs,toNs,variableIds:['V2']}, signal);
+    assert.deepEqual(inputs.filter(item => item.method === 'tm.history.page').map(item => [item.args.fromNs,item.args.toNs,item.args.variableIds]),
+      [[fromNs,toNs,['V2']],[fromNs,toNs,['V2']]]);
+    const image = Buffer.from('89504e470d0a1a0a0001','hex').toString('base64');
+    const report = await service.forUi('query.report', {queryId,templateId:id,filename:'报告',plotImages:[image,image]}, signal);
+    const files = unzipSync(await readFile(String(report.path)));
+    const body = new TextDecoder().decode(files['word/document.xml']);
+    assert.match(body,/归档报告/);
+    assert.ok(body.indexOf('阶段说明') < body.indexOf('查询概况'));
+    assert.doesNotMatch(body,/结果样本预览/);
+    assert.ok(files['word/media/history.png'] && files['word/media/history-2.png']);
+    assert.match(body,/r:embed="rId3"/);
   } finally { await service.dispose(); }
 });

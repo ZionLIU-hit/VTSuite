@@ -175,6 +175,10 @@
 .vtm-plot-settings{width:min(760px,calc(100% - 28px));margin:auto;padding:0}
 .vtm-plot-settings::backdrop{background:#0006}
 .vtm-plot-settings .vtm-plot-controls-grid{max-height:64vh;overflow:auto;padding:10px}
+.vtm-plot-settings .vtm-plot-controls-grid{display:block}
+.vtm-plot-settings-tabs{display:flex;gap:5px;padding:7px 10px;border-bottom:1px solid var(--tm-border)}
+.vtm-plot-settings-tabs button[aria-pressed=true]{background:color-mix(in srgb,var(--tm-accent) 12%,var(--tm-bg));color:var(--tm-accent)}
+.vtm-plot .vtm-legend{cursor:move;touch-action:none}
 .vtm-plot-template-actions,.vtm-curve-settings-row{display:flex;align-items:center;gap:6px;margin-block:4px}
 .vtm-curve-settings-row>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vtm-pending-badge{color:var(--tm-accent);white-space:nowrap}
@@ -235,7 +239,19 @@
 
 /* Keep virtualized rows striped by logical data index, independent of spacer rows. */
 .vtm-table-scroll tr td.vtm-row-even{background:var(--tm-bg)}
-.vtm-table-scroll tr td.vtm-row-alt{background:var(--tm-layer)}
+.vtm-table-scroll tr td.vtm-row-alt{background:color-mix(in srgb,var(--tm-text) 5%,var(--tm-bg))}
+.vtm-table-view .vtm-table-scroll table{font-size:inherit}
+.vtm-workspace,.vtm-modal{font-size:14px}
+.vtm-explorer-title strong{font-size:15px;font-weight:650}
+.vtm-explorer .vtm-loaded-tree-label{font-size:14px;font-weight:650}
+.vtm-explorer :is(.vtm-source-node>summary,.vtm-page-category){font-size:13px;font-weight:600}
+.vtm-explorer :is(.vtm-tree-label,.vtm-packet-node){font-size:13px}
+.vtm-explorer :is(small,.vtm-muted){font-size:12px}
+.vtm-explorer :nth-child(even of button:not(.active),button.active):not(.active),
+.vtm-explorer details:nth-child(even of details)>summary{background:color-mix(in srgb,var(--tm-text) 5%,var(--tm-bg))}
+.vtm-context .vtm-submenu-trigger{display:flex;justify-content:space-between;width:100%;gap:12px}
+.vtm-context .vtm-flyout{position:fixed;inset:auto;z-index:201;width:max-content;min-width:min(215px,calc(100vw - 8px));max-width:calc(100vw - 8px);max-height:calc(100vh - 8px);overflow:auto;background:color-mix(in srgb,var(--tm-text) 2%,var(--tm-layer))}
+.vtm-context button:hover{background:color-mix(in srgb,var(--tm-text) 8%,var(--tm-layer))}
 .vtm-table-scroll tr td.vtm-row-even:hover,.vtm-table-scroll tr td.vtm-row-alt:hover{background:color-mix(in srgb,var(--tm-accent) 8%,var(--tm-bg))}
 .vtm-explorer-search-wrap{position:sticky;top:0;z-index:5;flex-direction:column;align-items:stretch!important;gap:4px!important;padding:2px 0 5px;background:var(--tm-bg)}
 .vtm-explorer-search-wrap>span{color:var(--tm-muted);font-size:11px}

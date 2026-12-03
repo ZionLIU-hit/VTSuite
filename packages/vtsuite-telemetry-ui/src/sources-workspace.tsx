@@ -8,6 +8,7 @@ export function SourcesWorkspace({ controller, state, recordingLabel }: {
   const [sets, setSets] = useState<Definition[]>([]);
   const [interfaces, setInterfaces] = useState<Definition[]>();
   const [revision, setRevision] = useState('');
+  const [pendingRemoval, setPendingRemoval] = useState<Definition>();
   const [recording, setRecording] = useState<Definition>();
   const [capture, setCapture] = useState<Definition>(state.status?.capture);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -171,6 +172,8 @@ export function SourcesWorkspace({ controller, state, recordingLabel }: {
           {unavailable && <p className="vtm-error">保存的网络接口目前不可用，请在数据源设置中选择其他网卡或自动选择。</p>}
           {diagnostic ? <dl>{[['接收', diagnostic.receivedDatagrams], ['解码', diagnostic.decodedFrames], ['拒绝', diagnostic.rejectedFrames]].map(([label, value]) =>
             <div key={String(label)}><dt>{String(label)}</dt><dd>{String(value ?? 0)}</dd></div>)}</dl> : <p className="vtm-muted">暂无运行数据。</p>}
+          <button disabled={!!busy || !!state.busy || diagnostic?.running} title={diagnostic?.running ? '断开通道后可删除' : undefined}
+            onClick={() => {controller.patch({ error: '' }, state.modelId);setPendingRemoval(item);}}>删除通道…</button>
           {activeResourceId && !activeIsSet && !item.protocolResourceId && <button
             disabled={!!busy || !!state.busy || (item.enabled === false && !diagnostic?.running)}
             onClick={() => void controller.run(diagnostic?.running ? '断开旧版通道' : '连接旧版通道', async () => {
@@ -182,6 +185,18 @@ export function SourcesWorkspace({ controller, state, recordingLabel }: {
       })}
       {!items.length && <p className="vtm-muted">当前型号尚未配置接收通道。</p>}
     </div>
+    {pendingRemoval && <div className="vtm-modal-backdrop"><section className="vtm-modal" role="dialog" aria-modal="true" aria-label="删除接收通道">
+      <header><strong>删除接收通道</strong></header>
+      <div className="vtm-modal-body">删除「{pendingRemoval.name}」的接收配置？已保存的录制文件会保留。</div>
+      {state.error && <p className="vtm-error" role="alert">{state.error}</p>}
+      <footer><button onClick={() => setPendingRemoval(undefined)}>取消</button>
+        <button disabled={!!state.busy} onClick={() => void controller.run('删除接收通道', async () => {
+          const current = await controller.request('tm.source.list', {}, state.modelId);
+          await controller.request('tm.source.remove', { configurationId: pendingRemoval.id, expectedRevision: current.revision }, state.modelId);
+          setPendingRemoval(undefined);
+          await load();
+        })}>删除</button></footer>
+    </section></div>}
     <div className="vtm-channel-actions"><details><summary>通道诊断</summary><ChannelStatus status={status}/></details>
       <div><strong>数据记录</strong>
         <button onClick={() => controller.patch({ modal: { kind: 'record-location' } })}>自动记录目录…</button>

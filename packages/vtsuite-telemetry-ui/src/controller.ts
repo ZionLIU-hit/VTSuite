@@ -130,12 +130,13 @@ export class TelemetryController {
     const modelId = this.selectedId;
     if (!modelId) return;
     try {
-      const [resources, pages, preferences, categories] = await Promise.all([this.request('tm.protocol.list', {}, modelId), this.request('tm.page.list', {}, modelId), this.request('tm.preferences.get', {}, modelId), this.request('tm.library.category.list', {}, modelId)]);
+      const preferencesTask = this.request('tm.preferences.get', {}, modelId);
+      const restore = preferencesTask.then(result => this.restoreWorkspaceView(modelId, result.preferences?.workspaceView));
+      const [resources, pages, preferences, categories] = await Promise.all([this.request('tm.protocol.list', {}, modelId), this.request('tm.page.list', {}, modelId), preferencesTask, this.request('tm.library.category.list', {}, modelId), restore]);
       const resourceItems = [...(resources.items ?? resources.protocols ?? [])];
       let nextOffset = resources.nextOffset;
       while (nextOffset != null) { const page = await this.request('tm.protocol.list', { offset: nextOffset, limit: 200 }, modelId); resourceItems.push(...(page.items ?? [])); if (page.nextOffset === nextOffset) throw new Error('协议资源分页没有前进。'); nextOffset = page.nextOffset; }
       this.patch({ packetOrganizations: preferences.preferences?.packetOrganizations ?? {}, saveLocations: preferences.preferences?.saveLocations ?? {}, resources: resourceItems, libraryCategories: categories.categories ?? [], pages: pages.pages ?? pages.items ?? [], workspaceDock: preferences.preferences?.workspaceDock, workspaceDockLoaded: true, autoUpdateFollowing: !!preferences.preferences?.autoUpdateFollowing, plotTemplates: preferences.preferences?.plotTemplates ?? [], tableDisplay: preferences.preferences?.tableDisplay ?? {}, twoColumns: preferences.preferences?.tableDisplay?.twoColumns ?? this.states.get(modelId)?.twoColumns ?? true }, modelId);
-      await this.restoreWorkspaceView(modelId, preferences.preferences?.workspaceView);
     } catch (error) {
       this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId);
     }

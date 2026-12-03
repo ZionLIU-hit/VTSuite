@@ -51,18 +51,8 @@ export function LivePlot(props:LivePlotProps) {
   const [selectedPanelId,setSelectedPanelId]=useState(()=>savedPanels?.[0]?.id??'panel-1');
   const [settingsRequest,setSettingsRequest]=useState(0);
   const [fileError,setFileError]=useState('');
-  const [compactToolbar, setCompactToolbar] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const workspace = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    const element = workspace.current;
-    if (!element) return;
-    const measure = () => setCompactToolbar(element.clientWidth < 650);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [page?.id]);
   useEffect(() => {
     const closeMenus = (event: PointerEvent | KeyboardEvent) => {
       if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
@@ -238,33 +228,18 @@ export function LivePlot(props:LivePlotProps) {
       </button>
       <button onClick={() => controller.clearPlotPage(page.id)}>清空</button>
       <button onClick={fitAll}>适应全图</button>
-      {!compactToolbar && <><span className="vtm-plot-toolbar-divider" aria-hidden="true"/>{plotSelectors}</>}
       <button disabled={!activePanel} onClick={() => setSettingsRequest(value => value + 1)}>曲线设置</button>
-      {!compactToolbar && <>
-        <details className="vtm-plot-menu" onToggle={positionToolbarMenu}>
-          <summary>布局</summary>
-          <div className="vtm-dropdown" aria-label="子图布局">{layoutOptions}</div>
-        </details>
-        <details className="vtm-plot-menu" onToggle={positionToolbarMenu}>
-          <summary>模板</summary>
-          <div className="vtm-dropdown" aria-label="当前型号绘图模板" onClick={event => {
-            if ((event.target as Element).closest('button')) event.currentTarget.closest('details')?.removeAttribute('open');
-          }}>{templateOptions}</div>
-        </details>
-      </>}
       <details className="vtm-plot-menu" onToggle={positionToolbarMenu}>
         <summary>更多</summary>
         <div className="vtm-dropdown" aria-label="绘图页面操作" onClick={event => {
           if ((event.target as Element).closest('button')) event.currentTarget.closest('details')?.removeAttribute('open');
         }}>
-          {compactToolbar && <>
             {plotSelectors}
             <span className="vtm-plot-menu-empty">布局</span>
             {layoutOptions}
             <span className="vtm-plot-menu-empty">模板</span>
             {templateOptions}
             <hr/>
-          </>}
           <button onClick={() => fileInput.current?.click()}>导入绘图模板…</button>
           <button onClick={exportWorkspace}>导出绘图模板…</button>
         </div>
@@ -344,10 +319,12 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
     heightPlot: Math.max(1, canvas.height - 54),
   };
   const settingsDialog = useRef<HTMLDialogElement>(null);
+  const [settingsTab, setSettingsTab] = useState<'curves' | 'variables' | 'advanced'>('curves');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const lastSettingsRequest = useRef(settingsRequest);
   const drag = useRef<DragState>();
-  const legendDrag=useRef<{x:number;y:number;layout:PlotSettings['legend']}>(undefined);
+  const legendDrag = useRef<{ x: number; y: number; layout: PlotSettings['legend']; moved: boolean }>();
+  const preventLegendClick = useRef(false);
 
   useEffect(()=>{
     if(lastSettingsRequest.current===settingsRequest)return;
@@ -457,8 +434,36 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
     current.axes[axis] = { ...current.axes[axis], ...patch };
     return current;
   });
-  const beginLegendDrag=(event:React.PointerEvent<HTMLElement>)=>{legendDrag.current={x:event.clientX,y:event.clientY,layout:{...settings.legend}};event.currentTarget.setPointerCapture(event.pointerId);};
-  const moveLegendDrag=(event:React.PointerEvent<HTMLElement>)=>{const start=legendDrag.current,rect=event.currentTarget.parentElement?.getBoundingClientRect();if(!start||!rect||!rect.width||!rect.height)return;updateSettings(current=>{current.legend={...start.layout,x:Math.max(0,Math.min(100-start.layout.width,start.layout.x+(event.clientX-start.x)/rect.width*100)),y:Math.max(0,Math.min(100-start.layout.height,start.layout.y+(event.clientY-start.y)/rect.height*100))};return current;});};
+  const beginLegendDrag = (event: React.PointerEvent<HTMLElement>) => {
+    if (event.button !== 0) return;
+    preventLegendClick.current = false;
+    legendDrag.current = { x: event.clientX, y: event.clientY, layout: { ...settings.legend }, moved: false };
+  };
+  const moveLegendDrag = (event: React.PointerEvent<HTMLElement>) => {
+    const start = legendDrag.current;
+    const rect = event.currentTarget.parentElement?.getBoundingClientRect();
+    if (!start || !rect?.width || !rect.height || !event.buttons) return;
+    const x = event.clientX - start.x, y = event.clientY - start.y;
+    if (!start.moved) {
+      if (Math.hypot(x, y) < 4) return;
+      start.moved = true;
+      event.currentTarget.setPointerCapture(event.pointerId);
+    }
+    updateSettings(current => {
+      current.legend = { ...start.layout, x: Math.max(0, Math.min(100 - start.layout.width, start.layout.x + x / rect.width * 100)),
+        y: Math.max(0, Math.min(100 - start.layout.height, start.layout.y + y / rect.height * 100)) };
+      return current;
+    });
+  };
+  const legendGestures = {
+    onPointerDown: beginLegendDrag,
+    onPointerMove: moveLegendDrag,
+    onPointerUp: () => { preventLegendClick.current = legendDrag.current?.moved ?? false; legendDrag.current = undefined; },
+    onPointerCancel: () => { legendDrag.current = undefined; },
+    onClickCapture: (event: React.MouseEvent) => {
+      if (preventLegendClick.current) {event.preventDefault();event.stopPropagation();preventLegendClick.current = false;}
+    },
+  };
   const applyReferences = (nextReferences: Reference[], nextType = type) => {
     if (nextType === 'xy' && nextReferences.length < 2) { setError('XY 图需要一个 X 变量和至少一个 Y 变量。'); return; }
     if (nextType === 'xyz' && nextReferences.length !== 3) { setError('XYZ 图需要恰好三个变量，依次作为 X、Y、Z。'); return; }
@@ -670,8 +675,12 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
 
     <dialog ref={settingsDialog} className="vtm-modal vtm-plot-settings" aria-label="曲线设置" onClose={() => setSettingsOpen(false)}>
       <header><strong>曲线设置</strong><button aria-label="关闭曲线设置" onClick={() => settingsDialog.current?.close()}>×</button></header>
+      <div className="vtm-plot-settings-tabs" role="group" aria-label="曲线设置栏目">
+        {(['curves','variables','advanced'] as const).map((tab,index)=><button key={tab} aria-pressed={tab===settingsTab}
+          onClick={()=>setSettingsTab(tab)}>{['曲线','变量组合','坐标、辅助线与模板'][index]}</button>)}
+      </div>
       <div className="vtm-plot-controls-grid">
-        <section aria-label="手动变量组合">
+        {settingsTab === 'variables' && <section aria-label="手动变量组合">
           <h3>变量组合</h3>
           <label>搜索遥测<input aria-label="搜索绘图遥测" value={manualQuery} onChange={event => setManualQuery(event.target.value)} placeholder="ID、名称、变量名、分包"/></label>
           <select aria-label="绘图遥测列表" multiple size={7} value={manualSelection} onChange={event => {const selected=Array.from(event.target.selectedOptions,option=>option.value),visible=Array.from(event.target.options,option=>option.value);setManualSelection(previous=>retainPlotSelectionOrder(previous,selected,visible));}}>
@@ -680,8 +689,12 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
           <button onClick={addManualSelection}>应用选择的 {manualSelection.length} 项</button>
           {!!selectedDefinitions.length&&<small>当前顺序：{selectedDefinitions.map(item=>item.reference.telemetryId).join(' → ')}</small>}
           <small>XY 按选择顺序使用第 1 项作为 X，后续项作为 Y；XYZ 依次使用 X、Y、Z。时间图可选择多条曲线。</small>
-        </section>
-        <section aria-label="模板管理">
+        </section>}
+        {settingsTab === 'curves' && <section aria-label="曲线和图例">
+          {curveControls.length ? curveControls : <p className="vtm-muted">尚未添加绘图变量。</p>}
+          <label><input type="checkbox" aria-label="显示图例" checked={settings.showLegend} onChange={event => updateSettings(current => { current.showLegend = event.target.checked; return current; })}/>显示图例</label>
+        </section>}
+        {settingsTab === 'advanced' && <section aria-label="坐标、辅助线与模板">
           <h3>当前型号模板</h3>
           <label>模板名称<input aria-label="图表模板名称" value={templateName} onChange={event => setTemplateName(event.target.value)} placeholder="如：温度与压力"/></label>
           <button disabled={!templateName.trim() || !onSaveTemplates || !references.length} onClick={() => void saveTemplate()}>{templates.some(item => item.name.toLocaleLowerCase() === templateName.trim().toLocaleLowerCase()) ? '更新同名模板' : '保存模板'}</button>
@@ -694,14 +707,12 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
             </select>
             <button disabled={!selectedTemplate || !onSaveTemplates} onClick={() => void removeTemplate()}>删除模板</button>
           </div>
-          {!!curveControls.length && <><h3>曲线</h3>{curveControls}</>}
           <h3>坐标范围</h3>
           <button onClick={resetView}>恢复自动范围</button>
           {type !== 'xyz' && axisControl('x', type === 'time' || type === 'step' ? '时间轴' : 'X 轴')}
           {type === 'xyz' ? <>{axisControl('x', 'X 轴')}{axisControl('y', 'Y 轴')}{axisControl('z', 'Z 轴')}</> : type === 'xy' ? <>{axisControl('y', 'Y 轴')}{settings.series.some(series => series.axis === 'right') && axisControl('right', 'Y 右轴')}</> : <>{axisControl('left', yAxisLabel('left'))}{settings.series.some(series => series.axis === 'right') && axisControl('right', yAxisLabel('right'))}</>}
-          <label><input type="checkbox" aria-label="显示图例" checked={settings.showLegend} onChange={event => updateSettings(current => { current.showLegend = event.target.checked; return current; })}/>显示图例</label>
           {type !== 'xyz' && <div className="vtm-plot-guide-controls"><strong>辅助线</strong><button disabled={!hover} onClick={() => addGuide('x')}>在指针位置添加竖线</button><button disabled={!hover} onClick={() => addGuide(type === 'xy' ? 'y' : 'left')}>在指针位置添加横线</button><button disabled={!settings.referenceLines.length} onClick={() => updateSettings(current => { current.referenceLines = []; return current; })}>清除全部</button>{settings.referenceLines.map(line => <button key={line.id} onClick={() => removeGuide(line.id)} title="删除辅助线">{line.label} ×</button>)}</div>}
-        </section>
+        </section>}
       </div>
       {settingsOpen && error && <div role="alert" className="vtm-error">{error}</div>}
       {settingsOpen && notice && <div role="status" className="vtm-notice">{notice}</div>}
@@ -744,8 +755,7 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
       </>}
     </svg>
 
-    {settings.showLegend && visibleLegendSeries.length > 0 && type !== 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle}>
-      <button className="vtm-legend-grip" aria-label="移动图例" onPointerDown={beginLegendDrag} onPointerMove={moveLegendDrag} onPointerUp={()=>{legendDrag.current=undefined;}}>⠿</button>
+    {settings.showLegend && visibleLegendSeries.length > 0 && type !== 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle} {...legendGestures}>
       {visibleLegendSeries.map(series => {
         const latest = [...samples].reverse().find(sample => Number.isFinite(valueAt(sample, series.reference)));
         const definition = definitionByKey.get(refKey(series.reference));
@@ -760,7 +770,7 @@ function LivePlotPanel({ state, controller, page, panelId, selectedPanel, settin
         </button>;
       })}
     </div>}
-    {settings.showLegend && type === 'xyz' && <div className="vtm-legend" style={legendStyle}><button className="vtm-legend-grip" aria-label="移动图例" onPointerDown={beginLegendDrag} onPointerMove={moveLegendDrag} onPointerUp={()=>{legendDrag.current=undefined;}}>⠿</button><button aria-pressed={settings.series[0]?.visible ?? true} onClick={() => { const first = settings.series[0]; if (first) toggleSeries(plotReferenceKey(first.reference)); }}><i style={{ background: settings.series[0]?.color, width: 16, height: 3, display: 'inline-block' }}/>三维轨迹 {settings.view3d.azimuth.toFixed(0)}° / {settings.view3d.elevation.toFixed(0)}° · 缩放 {settings.view3d.zoom.toFixed(2)}x</button></div>}
+    {settings.showLegend && type === 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle} {...legendGestures}><button aria-pressed={settings.series[0]?.visible ?? true} onClick={() => { const first = settings.series[0]; if (first) toggleSeries(plotReferenceKey(first.reference)); }}><i style={{ background: settings.series[0]?.color, width: 16, height: 3, display: 'inline-block' }}/>三维轨迹 {settings.view3d.azimuth.toFixed(0)}° / {settings.view3d.elevation.toFixed(0)}° · 缩放 {settings.view3d.zoom.toFixed(2)}x</button></div>}
     {!samples.length && <span className="vtm-plot-empty">等待实时样本</span>}
   </section>;
 }

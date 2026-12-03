@@ -294,7 +294,7 @@ export class TelemetryService {
     if (failures.length) throw new RuntimeFailure('SOURCE_DISCONNECT_FAILED', `已断开 ${stopped.length} 条通道，以下通道断开失败：${failures.join('；')}`);
     return { status: 'OK', stopped };
   }
-  private async local(method: string, args: Json, scope: NativeModelScope): Promise<Json> {
+  private async local(method: string, args: Json, scope: NativeModelScope, signal = new AbortController().signal): Promise<Json> {
     return this.serial(scope.modelId, async () => {
       const previous = await this.modelState(scope), next = clone(previous);
       if (method === 'tm.source.list') return { status: 'OK', configurations: Object.values(next.receivers), revision: next.revision };
@@ -318,7 +318,14 @@ export class TelemetryService {
         result.configuration = next.receivers[id];
       } else if (method === 'tm.source.remove') {
         requireValue(args.expectedRevision === next.revision, 'VERSION_CONFLICT', '接收配置已变化。');
-        requireValue(next.receivers[args.configurationId], 'CONFIGURATION_NOT_FOUND', '接收配置不存在。'); delete next.receivers[args.configurationId];
+        requireValue(next.receivers[args.configurationId], 'CONFIGURATION_NOT_FOUND', '接收配置不存在。');
+        if (this.runtime.status().state === 'READY') {
+          const status = await this.request('tm.source.status', {}, scope, signal);
+          requireValue(!(status.receivers ?? []).some((receiver: Json) =>
+            (receiver.configurationId ?? receiver.channelId ?? receiver.id) === args.configurationId && receiver.running),
+          'RECEIVER_RUNNING', '请先断开正在运行的通道，再删除该通道。');
+        }
+        delete next.receivers[args.configurationId];
       } else if (method === 'tm.preferences.update') {
         const preferences = args.preferences;
         requireValue(preferences && typeof preferences === 'object' && !Array.isArray(preferences), 'INVALID_ARGUMENT', 'preferences 必须为对象。');
@@ -568,7 +575,7 @@ export class TelemetryService {
         '目标文件已登记为其他用途，请选择其他文件名。');
       }
     }
-    if (!nativeMethods.includes(method)) return this.local(method, args, scope);
+    if (!nativeMethods.includes(method)) return this.local(method, args, scope, signal);
     await this.initialize(); requireValue(this.runtime.status().state === 'READY', 'RUNTIME_UNAVAILABLE', this.startupError?.message ?? '遥测 Runtime 不可用。');
     let operation: Json | undefined;
     if (method === 'tm.runtime.status') {

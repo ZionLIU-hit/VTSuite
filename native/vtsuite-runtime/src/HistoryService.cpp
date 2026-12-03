@@ -13,6 +13,7 @@
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -624,7 +625,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
     }
 
     if (method == "tm.history.page" || method == "tm.history.plot"
-        || method == "tm.history.sample" || method == "tm.history.packet"
+        || method == "tm.history.sample" || method == "tm.history.packet" || method == "tm.history.change"
         || method == "tm.history.close") {
       const auto queryId = stringField(parameters, "queryId");
       QueryHandle handle;
@@ -648,12 +649,19 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       if (method == "tm.history.page") {
         const qint64 offset = parameters.contains("afterCursor")
           ? integerField(parameters, "afterCursor") : 0;
-        const int limit = qBound(1, parameters.value("limit").toInt(100), 500);
+        const int limit = qBound(1, parameters.value("limit").toInt(100), 1000);
         const QString sampling = parameters.value("sampling").toString(QStringLiteral("raw"));
         if (sampling != "raw" && sampling != "second")
           fail(QStringLiteral("历史采样模式只支持原始采样或每秒末次。"));
         auto manifest = handle.manifest;
         manifest["sampling"] = sampling;
+        if (parameters.contains("variableIds")) {
+          const auto ids = stringArray(parameters.value("variableIds"), QStringLiteral("视窗变量"), 100);
+          for (const auto& id : ids)
+            if (!handle.variableIds.contains(id)) fail(QStringLiteral("视窗变量不属于当前历史查询。"));
+          manifest["ids"] = QJsonArray::fromStringList(ids);
+          manifest["view_limited"] = true;
+        }
         if (parameters.contains("fromNs") || parameters.contains("toNs")) {
           const auto from = integerField(parameters, "fromNs");
           const auto end = integerField(parameters, "toNs");
@@ -666,6 +674,59 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
         auto result = rowPage(manifest, offset, limit, token);
         result["queryId"] = queryId;
         return result;
+      }
+      if (method == "tm.history.change") {
+        const auto variableId = stringField(parameters, "variableId");
+        if (!handle.variableIds.contains(variableId)) fail(QStringLiteral("参数不属于当前历史查询。"));
+        const auto direction = stringField(parameters, "direction");
+        if (direction != "next" && direction != "previous") fail(QStringLiteral("变化搜索方向无效。"));
+        const auto anchor = integerField(parameters, "anchorNs");
+        const auto cursor = parameters.value("anchorSample").toObject();
+        const auto sampleIdentity = [](const Sample& point) {
+          return std::make_tuple(point.timeNs, point.session, point.sequence, point.logicalFrame, point.observationOrdinal);
+        };
+        const auto anchorIdentity = std::make_tuple(anchor, cursor.value("session").toString(),
+          cursor.value("sequence").toString().toLongLong(), cursor.value("logical_frame").toInt(), cursor.value("ordinal").toInt());
+        const bool raw = parameters.value("valueMode") == "raw";
+        bool validThreshold = true;
+        const auto threshold = parameters.contains("threshold")
+          ? parameters.value("threshold").toString().toDouble(&validThreshold) : 0.0;
+        if (!validThreshold || !std::isfinite(threshold) || threshold < 0)
+          fail(QStringLiteral("最小变化幅度须为非负数。"));
+        std::map<std::tuple<QString, QString, QString, QString, quint64>, Sample> previous;
+        QJsonObject found;
+        VtmOracle::History::visit(handle.manifest, {variableId}, *token, [&](const Sample& sample) {
+          checkpoint(token);
+          const bool before = cursor.isEmpty() ? sample.timeNs < anchor : sampleIdentity(sample) < anchorIdentity;
+          const bool after = cursor.isEmpty() ? sample.timeNs > anchor : sampleIdentity(sample) > anchorIdentity;
+          if (direction == "previous" && !before) return false;
+          const auto stream = std::make_tuple(sample.session, sample.source, sample.channel, sample.clockDomain, sample.segment);
+          const auto value = raw ? sample.rawValue : sample.engineeringText;
+          if (sample.quality != DataQuality::Valid || value.isEmpty()) {
+            previous.erase(stream);
+            return true;
+          }
+          const auto prior = previous.find(stream);
+          if (prior != previous.end()) {
+            const auto before = raw ? prior->second.rawValue : prior->second.engineeringText;
+            bool changed = value != before;
+            if (changed && threshold > 0) {
+              const auto a = before.toStdString(), b = value.toStdString();
+              char *endA = nullptr, *endB = nullptr;
+              const long double left = std::strtold(a.c_str(), &endA), right = std::strtold(b.c_str(), &endB);
+              changed = endA != a.c_str() && *endA == 0 && endB != b.c_str() && *endB == 0
+                && std::isfinite(left) && std::isfinite(right) && std::abs(right - left) >= threshold;
+            }
+            if (changed && (direction == "previous" || after)) {
+              found = {{"before", HistoryIndexedResult::resultSample(prior->second, handle.manifest)},
+                {"after", HistoryIndexedResult::resultSample(sample, handle.manifest)}};
+              if (direction == "next") return false;
+            }
+          }
+          previous.insert_or_assign(stream, sample);
+          return true;
+        });
+        return {{"status", "OK"}, {"queryId", queryId}, {"change", found.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(found)}};
       }
       if (method == "tm.history.packet") {
         const auto session = stringField(parameters, "sessionId");
