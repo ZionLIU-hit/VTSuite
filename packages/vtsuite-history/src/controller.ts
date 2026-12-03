@@ -6,6 +6,40 @@ export type HistorySourceType = 'native' | 'tdm' | 'current';
 export type HistoryValueMode = 'raw' | 'engineering' | 'both';
 export type HistorySampling = 'raw' | 'second';
 export const MAX_HISTORY_VARIABLES = 100;
+export interface HistoryTemplateReference { id: string; name?: string; unit?: string }
+export function queryTemplateDocument(variables: HistoryVariable[], valueMode: HistoryValueMode, sampling: HistorySampling): Json {
+  return {
+    type: 'history_query',
+    telemetry_ids: [...new Set(variables.map(variable => variable.telemetryId ?? variable.id))],
+    value_mode: valueMode === 'engineering' ? 'decoded' : valueMode,
+    time_basis: 'receive',
+    sampling,
+    // VTM ignores this optional extension. It preserves VTSuite's full
+    // identities when equal telemetry IDs come from different sources.
+    vtsuite_variables: variables.map(({ id, telemetryId, name, unit, group, sourceId, sourceType, referenceSourceId, packetId }) =>
+      ({ id, telemetryId, name, unit, group, sourceId, sourceType, referenceSourceId, packetId })),
+  };
+}
+export function monitoringTemplateReferences(template: Json): HistoryTemplateReference[] {
+  const references = new Map<string, HistoryTemplateReference>();
+  const addCriterion = (criterion: Json) => {
+    const ids: string[] = criterion.calculation?.telemetry_ids
+      ?? (criterion.telemetry_id ? [String(criterion.telemetry_id)] : []);
+    for (const id of ids) {
+      if (!id || references.has(id)) continue;
+      references.set(id, { id,
+        name: ids.length === 1 ? String(criterion.telemetry_name ?? '') : '',
+        unit: ids.length === 1 && criterion.telemetry_unit ? String(criterion.telemetry_unit) : undefined });
+    }
+  };
+  for (const group of template.profile?.groups ?? []) for (const rule of group.rules ?? []) {
+    const interval = rule.judgement_interval ?? {};
+    for (const criterion of [
+      ...(interval.start?.criteria ?? []), ...(interval.end?.criteria ?? []), ...(rule.assertion?.criteria ?? []),
+    ]) addCriterion(criterion);
+  }
+  return [...references.values()];
+}
 
 export interface HistoryVariable {
   id: string;
@@ -87,6 +121,7 @@ export interface HistoryState {
   queryTo: string;
   exactFromNs?: string;
   exactToNs?: string;
+  draftValueMode: HistoryValueMode;
   sampling: HistorySampling;
   loading: string;
   error: string;
@@ -96,7 +131,7 @@ export interface HistoryState {
   pendingVariables: HistoryVariable[];
   pendingError: string;
   pendingContext?: { fromNs?: string; toNs?: string; label?: string };
-  templates: { name: string; sourceType: HistorySourceType; variables: HistoryVariable[]; sampling: HistorySampling }[];
+  templates: { name: string; sourceType: HistorySourceType; variables: HistoryVariable[]; sampling: HistorySampling; valueMode?: HistoryValueMode }[];
 }
 
 const now = () => new Date();
@@ -121,7 +156,7 @@ function defaultState(modelId = ''): HistoryState {
     settings: { dsn: '', user: '', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, hasPassword: false },
     settingsLoaded: false, sources: [], sourceType: 'native', protocolHash: '', currentVariables: [], selectedSourceIds: [], variables: [],
     variableQuery: '', selectedVariables: [], variableResolutionIssues: [], queryFrom: nsToLocalInput(String(start.getTime() * 1_000_000), start),
-    queryTo: nsToLocalInput(String(end.getTime() * 1_000_000), end),
+    queryTo: nsToLocalInput(String(end.getTime() * 1_000_000), end), draftValueMode: 'engineering',
     sampling: 'raw', loading: '', error: '', notice: '', tabs: [], activeTabId: '',
     pendingVariables: [], pendingError: '', templates: [],
   };
@@ -137,7 +172,7 @@ function queryTab(result: HistoryResult, request: Json): HistoryQueryTab {
     sourceType: request.sourceType, sourceIds, fromNs, toNs, columns, rows: result.rows ?? [],
     nextCursor: result.nextCursor == null ? undefined : String(result.nextCursor),
     hasMore: result.hasMore === true, totalRows: result.totalRows == null ? undefined : String(result.totalRows),
-    warnings: result.warnings ?? [], diagnostics: result.diagnostics ?? [], valueMode: 'engineering',
+    warnings: result.warnings ?? [], diagnostics: result.diagnostics ?? [], valueMode: request.valueMode ?? 'engineering',
     sampling: request.sampling ?? 'raw', plotType: 'time', loading: false, loadingPlot: false, error: '',
     selectedCells: [], view: 'table',
   };
@@ -386,7 +421,7 @@ export class HistoryController {
       variableIds: [...new Set(state.selectedVariables.map(item => item.id))],
       fromNs: state.exactFromNs ?? localInputToNs(state.queryFrom),
       toNs: state.exactToNs ?? localInputToNs(state.queryTo, true),
-      sampling: state.sampling, firstPageSize: 100,
+      valueMode: state.draftValueMode, sampling: state.sampling, firstPageSize: 100,
       ...(state.sourceType === 'current' ? { protocolHash: state.protocolHash } : {}),
       columns: state.selectedVariables.map(item => ({ id: item.id, telemetryId: item.telemetryId, name: item.name, unit: item.unit })),
     };
@@ -551,15 +586,20 @@ export class HistoryController {
     const protocolHash = context?.protocolHash ?? '';
     this.patch({ currentVariables, protocolHash });
   }
+  private draftVariableCandidates() {
+    return this.state.variables.length ? this.state.variables : this.state.currentVariables.map(variable => ({
+      ...variable, sourceId: '', sourceType: this.state.sourceType,
+    }));
+  }
   saveTemplate(name: string) {
     const templates = [...this.state.templates, { name, sourceType: this.state.sourceType,
-      variables: this.state.selectedVariables, sampling: this.state.sampling }];
+      variables: this.state.selectedVariables, sampling: this.state.sampling, valueMode: this.state.draftValueMode }];
     this.patch({ templates }); this.persistTemplates();
   }
   async loadTemplate(index: number) {
     const template = this.state.templates[index]; if (!template) return;
     const sourceIds = [...new Set(template.variables.map(item => item.sourceId).filter(Boolean))];
-    this.patch({ sampling: template.sampling, sourceType: template.sourceType,
+    this.patch({ sampling: template.sampling, draftValueMode: template.valueMode ?? 'engineering', sourceType: template.sourceType,
       selectedVariables: template.variables, selectedSourceIds: [], variables: [], variableResolutionIssues: [],
       variableQuery: '', exactFromNs: undefined, exactToNs: undefined });
     await this.loadSources(template.sourceType);
@@ -573,6 +613,65 @@ export class HistoryController {
     if (selectedSourceIds.length) await this.setSelectedSources(selectedSourceIds);
     if (missingSourceIds.length) this.patch({ error: `模板中 ${missingSourceIds.length} 个来源当前不可用。变量仍保留在草稿中，请选择可用来源后核对。` });
     else if (!selectedSourceIds.length) this.patch({ notice: '模板变量已载入，请选择来源并核对参数。' });
+  }
+  appendTemplateVariables(references: HistoryTemplateReference[]) {
+    const originalCount = this.state.selectedVariables.length;
+    const candidates = this.draftVariableCandidates();
+    const ids = [...new Map(references.map(reference => {
+      const id = reference.id.trim();
+      const existing = this.state.selectedVariables.find(variable => variable.telemetryId === id || variable.id === id);
+      const found = candidates.filter(variable => variable.telemetryId === id || variable.id === id);
+      const match = found.length === 1 ? found[0] : undefined;
+      const placeholder: HistoryVariable = { id, telemetryId: id,
+        name: reference.name?.trim() || match?.name || id, unit: reference.unit ?? match?.unit,
+        sourceId: '', sourceType: this.state.sourceType };
+      return [id, match ?? (found.length > 1 ? undefined : existing) ?? placeholder] as const;
+    })).values()].filter(variable => variable.id);
+    const already = new Set(this.state.selectedVariables.map(variableKey));
+    const additions = resolveVariables(ids, candidates).filter(result => !already.has(variableKey(result.value ?? result.variable)));
+    const selected = [...this.state.selectedVariables];
+    const issues = [...this.state.variableResolutionIssues];
+    let skipped = 0;
+    for (const result of additions) {
+      if (selected.length >= MAX_HISTORY_VARIABLES) { skipped++; continue; }
+      const variable = result.value ?? result.variable;
+      selected.push(variable);
+      if (result.issue && !issues.includes(result.issue)) issues.push(result.issue);
+    }
+    const added = selected.length - originalCount;
+    const summary = `从监视模板导入：新增 ${added} 项，跳过重复 ${ids.length - additions.length} 项${skipped ? `，超过 ${MAX_HISTORY_VARIABLES} 项上限，另有 ${skipped} 项未加入` : ''}${issues.length ? '。部分变量需在当前来源中重新匹配。' : '。'}`;
+    this.patch({ selectedVariables: selected, variableResolutionIssues: issues,
+      error: issues[0] ?? (skipped ? `监视模板还有 ${skipped} 项变量受查询上限限制，未加入。` : ''),
+      notice: summary });
+    return { added, skipped, issues };
+  }
+  applyQueryTemplate(document: Json) {
+    if (!document || document.type !== 'history_query' || !Array.isArray(document.telemetry_ids))
+      throw new Error('所选文件不是 VTM 历史查询模板。');
+    const ids = [...new Set(document.telemetry_ids.map((value: unknown) => String(value ?? '').trim()).filter(Boolean))];
+    if (ids.length > MAX_HISTORY_VARIABLES) throw new Error(`查询模板超过 ${MAX_HISTORY_VARIABLES} 个变量。`);
+    const candidates = this.draftVariableCandidates();
+    const extensions = Array.isArray(document.vtsuite_variables) ? document.vtsuite_variables.filter((value: unknown) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+      && typeof (value as Json).id === 'string' && typeof (value as Json).sourceId === 'string'
+      && ['native', 'tdm', 'current'].includes(String((value as Json).sourceType))
+      && ids.includes(String((value as Json).telemetryId ?? (value as Json).id))) as HistoryVariable[] : [];
+    const requested = extensions.length ? extensions : ids.map(id => {
+      const matches = candidates.filter(item => item.id === id || item.telemetryId === id);
+      const match = matches.length === 1 ? matches[0] : undefined;
+      return { id, telemetryId: id, name: String(match?.name ?? id), unit: match?.unit,
+        sourceId: '', sourceType: this.state.sourceType };
+    });
+    const resolutions = resolveVariables(requested, candidates);
+    const variables = resolutions.map(result => result.value ?? result.variable);
+    const issues = resolutions.map(result => result.issue).filter(Boolean);
+    const sampling = document.sampling === 'second' ? 'second' : 'raw';
+    const valueMode = document.value_mode === 'raw' ? 'raw'
+      : document.value_mode === 'both' ? 'both' : 'engineering';
+    this.patch({ selectedVariables: variables, variableResolutionIssues: issues,
+      variableQuery: '', sampling, draftValueMode: valueMode, error: issues[0] ?? '',
+      notice: `查询模板已载入 ${variables.length} 项变量。` });
+    return { imported: variables.length, issues };
   }
   removeTemplate(index: number) { const templates = this.state.templates.filter((_, position) => position !== index); this.patch({ templates }); this.persistTemplates(); }
   private persistTemplates() {

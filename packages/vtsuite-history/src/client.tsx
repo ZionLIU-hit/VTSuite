@@ -10,7 +10,8 @@ import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { captureHistoryFigures, HistoryFigures } from './history-figures.js';
 import historyPlotStyles from './history-plot.css';
 import styles from './styles.css';
-import { HistoryController, historyVariableKey, MAX_HISTORY_VARIABLES, nsToLocalInput, type HistoryState, type HistoryQueryTab, type HistoryRow, type HistorySampling, type HistorySourceType, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
+import { TelemetryChipList } from './telemetry-chip-list.js';
+import { HistoryController, historyVariableKey, MAX_HISTORY_VARIABLES, monitoringTemplateReferences, queryTemplateDocument, nsToLocalInput, type HistoryState, type HistoryQueryTab, type HistoryRow, type HistorySampling, type HistorySourceType, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
 import { defaultReportTemplate, reportSectionNames, reportSections, type HistoryReportTemplate } from './report-template.js';
 import type { HistoryCall } from './remote.js';
 import { historyRemote } from './remote.js';
@@ -37,7 +38,10 @@ export async function apply(root: Context) {
 function mount(root: Context) {
   const ctx = root as Context & {
     vtsuiteWorkbench: VTSuiteWorkbench;
-    remote: Context['remote'] & { vtsuiteHistory: { request(operation: string, args: Json, signal?: AbortSignal): Promise<{ ok: boolean; value?: Json; error?: { message?: string } }> } };
+    remote: Context['remote'] & {
+      vtsuiteHistory: { request(operation: string, args: Json, signal?: AbortSignal): Promise<{ ok: boolean; value?: Json; error?: { message?: string } }> };
+      vtsuiteMonitoring?: { request(operation: string, args: Json, signal?: AbortSignal): Promise<{ ok: boolean; value?: Json; error?: { message?: string } }> };
+    };
     layout: Context['layout'] & { selectPanel(id: MainPanelId | null): void };
   };
   const library: ModelLibrary = ctx.vtsuiteWorkbench.library;
@@ -148,8 +152,8 @@ function mount(root: Context) {
   function PendingSelectionOverlay() {
     const state = useHistory(controller);
     const [position, setPosition] = useState(() => ({
-      left: Math.max(8, (typeof window === 'undefined' ? 1024 : window.innerWidth) - 444),
-      top: Math.max(8, (typeof window === 'undefined' ? 768 : window.innerHeight) - 280),
+      left: Math.max(8, (typeof window === 'undefined' ? 1024 : window.innerWidth) - 428),
+      top: 48,
     }));
     const drag = useRef<{ x: number; y: number; left: number; top: number }>();
     const panel = useRef<HTMLElement>(null);
@@ -192,12 +196,17 @@ function mount(root: Context) {
         <strong>待加入历史查询 · {state.pendingVariables.length} 项</strong>
         <button className="vh-btn small" aria-label="关闭待加入历史查询" onClick={discard}>×</button>
       </header>
-      <div className="vh-pending-list">{state.pendingVariables.map((variable, index) => <div className="vh-pending-row" key={historyVariableKey(variable)}>
-        <strong title={variable.name}>{variable.name || '未命名遥测'}</strong><small title={variable.id}>
-          {[variable.telemetryId ?? variable.id, [variable.referenceSourceId, variable.packetId].filter(Boolean).join(' / ')].filter(Boolean).join(' · ')}
-        </small>
-        <button className="vh-btn small" aria-label={'移除 ' + variable.id} onClick={() => controller.removePending(variable)}>×</button>
-      </div>)}</div>
+      <TelemetryChipList
+        ariaLabel="待加入历史查询遥测"
+        items={state.pendingVariables.map(variable => ({
+          key: historyVariableKey(variable),
+          name: variable.name || '未命名遥测',
+          telemetryId: variable.telemetryId,
+        }))}
+        onRemove={key => {
+          const variable = state.pendingVariables.find(item => historyVariableKey(item) === key);
+          if (variable) controller.removePending(variable);
+        }}/>
       {state.pendingError && <p role="alert" className="vh-error vh-pending-error">{state.pendingError}</p>}
       <footer><button className="vh-btn" onClick={discard}>关闭</button>
         <button className="vh-btn primary" disabled={state.pendingVariables.length === 0} onClick={() => {
@@ -441,7 +450,12 @@ function mount(root: Context) {
     const [sourceOpen, setSourceOpen] = useState(false);
     const [templateOpen, setTemplateOpen] = useState(false);
     const [templateName, setTemplateName] = useState('');
-    const [templatesOpen, setTemplatesOpen] = useState(false);
+    const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+    const [templateManagerOpen, setTemplateManagerOpen] = useState(false);
+    const [templateFileError, setTemplateFileError] = useState('');
+    const [monitorPicker, setMonitorPicker] = useState<{ templates: Json[]; selectedId: string; query: string; loading: boolean; error: string }>();
+    const templateMenuRef = useRef<HTMLDivElement>(null);
+    const templateFileRef = useRef<HTMLInputElement>(null);
     const [selectedDraftKeys, setSelectedDraftKeys] = useState<string[]>([]);
     const [outputModal, setOutputModal] = useState<'export' | 'report'>();
     const [sampleModal, setSampleModal] = useState<Json>(), [agentOpen, setAgentOpen] = useState(false);
@@ -458,6 +472,16 @@ function mount(root: Context) {
     useEffect(() => {
       try { localStorage.setItem('vtsuite.history.conditionsWidth', String(conditionsWidth)); } catch { /* layout preference is optional */ }
     }, [conditionsWidth]);
+    useEffect(() => {
+      if (!templateMenuOpen) return;
+      const dismiss = (event: PointerEvent) => {
+        if (!templateMenuRef.current?.contains(event.target as Node)) setTemplateMenuOpen(false);
+      };
+      const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setTemplateMenuOpen(false); };
+      document.addEventListener('pointerdown', dismiss);
+      document.addEventListener('keydown', escape);
+      return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape); };
+    }, [templateMenuOpen]);
     useEffect(() => {
       const availableKeys = new Set(state.selectedVariables.map(historyVariableKey));
       setSelectedDraftKeys(current => {
@@ -486,6 +510,64 @@ function mount(root: Context) {
         if (created && view === 'plot') controller.setTabView(created.queryId, 'plot');
       } finally { setQueryStartLoading(false); }
     };
+    const saveQueryTemplateFile = () => {
+      const document = queryTemplateDocument(state.selectedVariables, state.draftValueMode, state.sampling);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(document, null, 2)], { type: 'application/json' }));
+      const anchor = window.document.createElement('a');
+      anchor.href = url;
+      anchor.download = '历史查询模板.json';
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      controller.patch({ notice: '查询模板已保存。' });
+      setTemplateMenuOpen(false);
+    };
+    const loadQueryTemplateFile = async (file?: File) => {
+      if (!file) return;
+      setTemplateFileError('');
+      try {
+        const document = JSON.parse(await file.text()) as Json;
+        controller.applyQueryTemplate(document);
+        setTemplateFileError('');
+      } catch (error) {
+        setTemplateFileError(error instanceof Error ? error.message : String(error));
+      } finally {
+        if (templateFileRef.current) templateFileRef.current.value = '';
+        setTemplateMenuOpen(false);
+      }
+    };
+    const openMonitoringTemplates = async () => {
+      setTemplateMenuOpen(false);
+      setMonitorPicker({ templates: [], selectedId: '', query: '', loading: true, error: '' });
+      if (!state.modelId) {
+        setMonitorPicker({ templates: [], selectedId: '', query: '', loading: false, error: '请先选择型号。' });
+        return;
+      }
+      const remote = ctx.remote.vtsuiteMonitoring;
+      if (!remote) {
+        setMonitorPicker({ templates: [], selectedId: '', query: '', loading: false, error: '请先启用状态监视插件。' });
+        return;
+      }
+      try {
+        const response = await remote.request('templates', { modelId: state.modelId });
+        if (!response.ok) throw new Error(response.error?.message ?? '读取监视模板失败。');
+        const templates = (response.value?.templates ?? []) as Json[];
+        setMonitorPicker({ templates, selectedId: String(templates[0]?.templateId ?? ''), query: '', loading: false,
+          error: templates.length ? '' : '当前型号没有监视模板。' });
+      } catch (error) {
+        setMonitorPicker({ templates: [], selectedId: '', query: '', loading: false,
+          error: error instanceof Error ? error.message : String(error) });
+      }
+    };
+    const addMonitoringTemplate = () => {
+      const template = monitorPicker?.templates.find(item => String(item.templateId) === monitorPicker.selectedId);
+      if (!template) return;
+      controller.appendTemplateVariables(monitoringTemplateReferences(template));
+      setMonitorPicker(undefined);
+    };
+    const monitorTemplates = (monitorPicker?.templates ?? []).filter(template =>
+      `${template.name ?? ''} ${template.folder ?? ''}`.toLocaleLowerCase().includes((monitorPicker?.query ?? '').trim().toLocaleLowerCase()));
+    const selectedMonitorTemplate = monitorPicker?.templates.find(template => String(template.templateId) === monitorPicker.selectedId);
+    const selectedMonitorReferences = selectedMonitorTemplate ? monitoringTemplateReferences(selectedMonitorTemplate) : [];
     const variableRows = state.selectedVariables;
     const selectedDraftKeySet = new Set(selectedDraftKeys);
     const removeSelectedDraftVariables = () => {
@@ -564,14 +646,21 @@ function mount(root: Context) {
               </div>}
             </section>
             <section className="vh-section">
-              <div className="vh-section-title">查询模板 <span className="vh-flex"/><button className="vh-btn small" onClick={() => setTemplatesOpen(value => !value)}>{templatesOpen ? '收起管理' : '管理'}</button></div>
-              <div className="vh-input-row"><select aria-label="从模板添加查询变量" value="" onChange={event => { if (event.target.value) controller.loadTemplate(Number(event.target.value)); }}>
-                <option value="">从模板添加…</option>{state.templates.map((template,index)=><option key={index} value={index}>{template.name}</option>)}</select>
-                <button className="vh-btn small" onClick={() => setTemplateOpen(true)} disabled={!state.selectedVariables.length}>保存模板…</button></div>
-              {templatesOpen && <div className="vh-selected-list">{state.templates.map((template,index)=><div className="vh-selected-row" key={index}>
-                <strong>{template.name}</strong><small>{template.variables.length} 项</small>
-                <button className="vh-btn small" aria-label={'删除模板 ' + template.name} onClick={() => controller.removeTemplate(index)}>×</button>
-              </div>)}</div>}
+              <div className="vh-template-menu-anchor" ref={templateMenuRef}>
+                <button className="vh-btn small" aria-haspopup="menu" aria-expanded={templateMenuOpen}
+                  onClick={() => setTemplateMenuOpen(open => !open)}>从模板添加…</button>
+                {templateMenuOpen && <div className="vh-template-menu" role="menu" aria-label="查询模板操作">
+                  <button role="menuitem" onClick={saveQueryTemplateFile}>保存当前查询模板…</button>
+                  <button role="menuitem" onClick={() => templateFileRef.current?.click()}>载入查询模板…</button>
+                  <button role="menuitem" disabled={!ctx.remote.vtsuiteMonitoring}
+                    onClick={() => void openMonitoringTemplates()}>从监视模板导入变量…</button>
+                  <hr/>
+                  <button role="menuitem" onClick={() => { setTemplateMenuOpen(false); setTemplateManagerOpen(true); }}>管理本机模板…</button>
+                </div>}
+                <input ref={templateFileRef} hidden type="file" accept=".json,application/json"
+                  aria-label="载入查询模板文件" onChange={event => void loadQueryTemplateFile(event.currentTarget.files?.[0])}/>
+              </div>
+              {templateFileError && <p className="vh-error" role="alert">{templateFileError}</p>}
             </section>
             <section className="vh-section vh-draft-variables">
               <div className="vh-section-title">已选变量 <span className="vh-flex"/><small>{variableRows.length}</small></div>
@@ -665,10 +754,51 @@ function mount(root: Context) {
         {state.error && <p role="alert" className="vh-error">{state.error}</p>}
       </Modal>}
       {activeTab && outputModal && <ExportDialog tab={activeTab} kind={outputModal} close={() => setOutputModal(undefined)}/>}
-      {templateOpen && <Modal title="保存查询模板" onClose={() => setTemplateOpen(false)} footer={<><button className="vh-btn" onClick={() => setTemplateOpen(false)}>取消</button>
+      {templateManagerOpen && <Modal title={`本机查询模板 · ${state.templates.length}`} onClose={() => setTemplateManagerOpen(false)} footer={<>
+        <button className="vh-btn" onClick={() => { setTemplateManagerOpen(false); setTemplateOpen(true); }}>保存当前变量为本机模板…</button>
+        <span className="vh-flex"/><button className="vh-btn" onClick={() => setTemplateManagerOpen(false)}>关闭</button>
+      </>}>
+        {state.templates.length ? <div className="vh-template-manager" aria-label="本机查询模板">
+          {state.templates.map((template, index) => <div className="vh-template-manager-row" key={`${template.name}:${index}`}>
+            <span className="vh-template-manager-summary"><strong title={template.name}>{template.name}</strong><small>{template.variables.length} 项 · {template.sampling === 'second' ? '每秒末次' : '原始采样'}</small></span>
+            <button className="vh-btn small" onClick={() => { void controller.loadTemplate(index); setTemplateManagerOpen(false); }}>载入</button>
+            <button className="vh-btn small" aria-label={`删除模板 ${template.name}`} onClick={() => controller.removeTemplate(index)}>删除</button>
+          </div>)}
+        </div> : <div className="vh-empty"><strong>还没有本机模板</strong></div>}
+      </Modal>}
+      {templateOpen && <Modal title="保存本机查询模板" onClose={() => setTemplateOpen(false)} footer={<><button className="vh-btn" onClick={() => setTemplateOpen(false)}>取消</button>
         <button className="vh-btn primary" disabled={!templateName.trim()} onClick={() => { controller.saveTemplate(templateName.trim()); setTemplateName(''); setTemplateOpen(false); }}>保存</button></>}>
         <label className="vh-field">模板名称<input autoFocus value={templateName} onChange={event => setTemplateName(event.target.value)}/></label>
         <p className="vh-info">本机保存所选变量及采样方式，打开模板后请重新选择来源和时间范围。</p>
+      </Modal>}
+      {monitorPicker && <Modal title="从监视模板导入变量" onClose={() => setMonitorPicker(undefined)} footer={<>
+        <span className="vh-muted">{selectedMonitorReferences.length} 项遥测</span><span className="vh-flex"/>
+        <button className="vh-btn" onClick={() => setMonitorPicker(undefined)}>取消</button>
+        <button className="vh-btn primary" disabled={!selectedMonitorTemplate || monitorPicker.loading}
+          onClick={addMonitoringTemplate}>添加到查询</button>
+      </>}>
+        {monitorPicker.loading && <p className="vh-info" role="status">正在读取监视模板…</p>}
+        {monitorPicker.error && <p className={monitorPicker.loading ? 'vh-info' : 'vh-error'} role={monitorPicker.loading ? 'status' : 'alert'}>{monitorPicker.error}</p>}
+        {!monitorPicker.error && <label className="vh-field">搜索模板<input aria-label="搜索监视模板" value={monitorPicker.query}
+          onChange={event => setMonitorPicker(current => current ? { ...current, query: event.target.value } : current)} placeholder="模板名称或文件夹"/></label>}
+        {!monitorPicker.error && <div className="vh-monitor-template-picker">
+          <div className="vh-monitor-template-list" role="listbox" aria-label="监视模板列表">
+            {monitorTemplates.map(template => {
+              const id = String(template.templateId ?? '');
+              const count = monitoringTemplateReferences(template).length;
+              return <button key={id} role="option" aria-selected={monitorPicker.selectedId === id}
+                className={monitorPicker.selectedId === id ? 'selected' : ''}
+                onClick={() => setMonitorPicker(current => current ? { ...current, selectedId: id } : current)}>
+                <strong>{template.name ?? id}</strong><small>{template.folder ? `${template.folder} · ` : ''}{count} 项</small>
+              </button>;
+            })}
+          </div>
+          <div className="vh-monitor-template-preview" aria-label="监视模板遥测预览">
+            {selectedMonitorReferences.length ? selectedMonitorReferences.map(reference => <div key={reference.id}>
+              <strong title={reference.name}>{reference.name || reference.id}</strong><small>{reference.id}</small>
+            </div>) : <p className="vh-muted">此模板不包含遥测变量。</p>}
+          </div>
+        </div>}
       </Modal>}
       {sampleModal && <Modal title="历史样本详情" onClose={() => setSampleModal(undefined)} footer={<button className="vh-btn" onClick={() => setSampleModal(undefined)}>关闭</button>} wide>
         <pre className="vh-packet">{JSON.stringify(sampleModal, null, 2)}</pre>
