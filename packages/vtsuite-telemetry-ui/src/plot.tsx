@@ -51,7 +51,7 @@ export function LivePlot(props:LivePlotProps) {
   const [panels,setPanels]=useState<PlotPanelState[]>(()=>savedPanels?.length?savedPanels.map(restorePlotPanel):[{id:'panel-1',settings:restorePlotSettings(legacySettings,legacySettings?.references??page?.references??[],legacySettings?.type??'time')}]);
   const [layout,setLayout]=useState<PlotWorkspaceLayout>(()=>page?.layout?.plotLayout??{rows:1,columns:1});
   const [selectedPanelId,setSelectedPanelId]=useState(()=>savedPanels?.[0]?.id??'panel-1');
-  const [settingsRequest,setSettingsRequest]=useState(0);
+  const [settingsRequest, setSettingsRequest] = useState({ panelId: '', sequence: 0 });
   const [fileError,setFileError]=useState('');
   const fileInput = useRef<HTMLInputElement>(null);
   const workspace = useRef<HTMLElement>(null);
@@ -231,7 +231,9 @@ export function LivePlot(props:LivePlotProps) {
       </button>
       <button onClick={() => controller.clearPlotPage(page.id)}>清空</button>
       <button onClick={fitAll}>适应全图</button>
-      <button disabled={!activePanel} onClick={() => setSettingsRequest(value => value + 1)}>曲线设置</button>
+      <button disabled={!activePanel} onClick={() => {
+        if (activePanel) setSettingsRequest(previous => ({ panelId: activePanel.id, sequence: previous.sequence + 1 }));
+      }}>曲线设置</button>
       <details className="vtm-plot-menu" onToggle={positionToolbarMenu}>
         <summary>更多</summary>
         <div className="vtm-dropdown" aria-label="绘图页面操作" onClick={event => {
@@ -260,7 +262,7 @@ export function LivePlot(props:LivePlotProps) {
       <button className="vtm-plot-panel-select" type="button" aria-pressed={panel.id===activePanel?.id} onClick={()=>setSelectedPanelId(panel.id)}>子图 {index+1}</button>
       <LivePlotPanel {...props} panelId={panel.id} panelIndex={index}
         panelOptions={panels.slice(0,layout.rows*layout.columns).map((item,panelIndex)=>({id:item.id,label:`子图 ${panelIndex+1}`,type:item.settings.type,references:item.settings.references}))}
-        selectedPanel={panel.id===activePanel?.id} settingsRequest={panel.id===activePanel?.id?settingsRequest:0}
+        selectedPanel={panel.id===activePanel?.id} settingsRequest={panel.id===settingsRequest.panelId ? settingsRequest.sequence : 0}
         settingsOverride={panel.settings} onSettingsChange={changePanel} onMoveSeries={moveSeries}/>
     </div>)}</div>
   </section>;
@@ -362,6 +364,13 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   },[settingsRequest]);
 
   useEffect(() => {
+    if (panelId && !selectedPanel) settingsDialog.current?.close();
+  }, [panelId, selectedPanel]);
+
+  useEffect(() => {
+    settingsDialog.current?.close();
+    curveSelectionDialog.current?.close();
+    plotExtrasDialog.current?.close();
     const restored = restorePlotSettings(settingsOverride ?? page?.layout?.plotSettings ?? safeGet(state.modelId), settingsOverride?.references ?? page?.layout?.plotSettings?.references ?? state.plotReferences, settingsOverride?.type ?? page?.layout?.plotSettings?.type ?? state.plotType);
     if (!settingsOverride) setLocalSettings(restored);
     setManualSelection(restored.references.map(refKey));
@@ -787,7 +796,11 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
       {!panelId && <button onClick={onClose ?? (() => controller.patch({ page: 'live' }))}>关闭图表</button>}
     </div>}
 
-    <dialog ref={settingsDialog} className={'vtm-modal vtm-plot-settings'+(page?' vtm-plot-settings-left':'')} aria-label="曲线设置" onClose={() => setSettingsOpen(false)}>
+    <dialog ref={settingsDialog} className={'vtm-modal vtm-plot-settings'+(page?' vtm-plot-settings-left':'')} aria-label="曲线设置" onClose={() => {
+      setSettingsOpen(false);
+      curveSelectionDialog.current?.close();
+      plotExtrasDialog.current?.close();
+    }}>
       <style>{`.vtm-plot-settings[open]{position:fixed;inset:72px 14px auto auto;z-index:20;margin:0;width:min(1080px,calc(100vw - 28px));max-height:calc(100vh - 88px);overflow:auto;background:var(--tm-bg);color:var(--tm-text);border:1px solid var(--tm-border);box-shadow:var(--dsw-elevation-prominent,0 8px 30px #0003)}.vtm-plot-series-table{min-width:790px;border:1px solid var(--tm-border);overflow:auto}.vtm-plot-series-header,.vtm-plot-series-row{display:grid;grid-template-columns:36px minmax(150px,1fr) 88px 92px 72px minmax(156px,180px) 58px 76px;align-items:center;gap:6px;padding:5px 7px;min-height:34px}.vtm-plot-series-header{position:sticky;top:0;z-index:2;background:var(--tm-layer);border-bottom:1px solid var(--tm-border);font-size:11px}.vtm-plot-series-row:nth-child(odd){background:color-mix(in srgb,var(--tm-accent) 5%,var(--tm-bg))}.vtm-plot-series-row>span{min-width:0}.vtm-plot-series-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.vtm-plot-series-style{display:flex;gap:4px}.vtm-plot-series-row select,.vtm-plot-series-row input[type=number]{max-width:100%;box-sizing:border-box}.vtm-plot-series-row input[type=number]{width:70px}.vtm-plot-series-row input[type=color]{width:38px;height:26px;padding:1px}.vtm-plot-add-series{margin-top:8px;padding:6px;border:1px solid var(--tm-border)}.vtm-plot-add-series[open]{display:flex;flex-direction:column;gap:7px}.vtm-plot-settings .vtm-plot-controls-grid{max-height:none}.vtm-plot-settings>header{position:sticky;top:0;z-index:3;background:var(--tm-bg)}.vtm-plot .vtm-legend-resizer{position:absolute;right:0;bottom:0;width:14px;height:14px;padding:0;border:0;background:linear-gradient(135deg,transparent 48%,var(--tm-muted) 50%,transparent 58%);cursor:nwse-resize;touch-action:none}`}</style>
       <style>{`.vtm-plot-settings[open]{display:flex;flex-direction:column;height:min(720px,78vh);max-height:calc(100vh - 88px);overflow:hidden}.vtm-plot-settings>header,.vtm-plot-settings-tabs,.vtm-plot-settings-footer{flex:none}.vtm-plot-settings .vtm-plot-controls-grid{flex:1;min-height:0;max-height:none;overflow:auto}.vtm-plot-series-table{max-height:calc(78vh - 210px)}.vtm-plot-settings-footer{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-top:1px solid var(--tm-border);background:var(--tm-bg)}.vtm-plot-tool-dialog[open]{position:fixed;inset:92px auto auto 20px;z-index:22;display:flex;flex-direction:column;margin:0;width:min(520px,calc(100vw - 40px));max-height:calc(100vh - 110px);overflow:hidden;background:var(--tm-bg);color:var(--tm-text);border:1px solid var(--tm-border);box-shadow:var(--dsw-elevation-prominent,0 8px 30px #0003)}.vtm-plot-tool-dialog>header,.vtm-plot-tool-dialog>footer{flex:none;display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--tm-border)}.vtm-plot-tool-dialog>footer{justify-content:flex-end;gap:8px;border-top:1px solid var(--tm-border);border-bottom:0}.vtm-plot-tool-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:12px}.vtm-plot-tool-body>select[multiple]{min-height:220px}.vtm-plot .vtm-legend-resizer{position:absolute;right:0;bottom:0;width:14px;height:14px;padding:0;border:0;background:linear-gradient(135deg,transparent 48%,var(--tm-muted) 50%,transparent 58%);cursor:nwse-resize;touch-action:none}`}</style>
       <style>{`.vtm-plot-settings[open]{width:min(980px,calc(100vw - 390px))}.vtm-plot-tool-dialog[open]{width:min(340px,calc(100vw - 40px))}.vtm-plot-xyz-controls{display:flex;flex-direction:column;align-items:flex-start;gap:8px;max-width:460px}.vtm-plot-xyz-controls>label{display:flex;min-width:260px;justify-content:space-between}.vtm-plot-xyz-controls input[type=number]{width:80px}.vtm-plot-xyz-controls input[type=color]{width:42px;height:26px;padding:1px}`}</style>
