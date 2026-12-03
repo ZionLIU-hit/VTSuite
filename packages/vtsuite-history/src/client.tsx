@@ -26,6 +26,9 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 type ModelLibrary = VTSuiteWorkbench['library'];
   type HistoryContext = NonNullable<VTSuiteWorkbench['telemetrySelection']>['historyContext'];
+type MonitoringTemplateRemote = {
+  request(operation: 'templates', args: { modelId: string }): Promise<{ ok: boolean; value?: Json; error?: { message?: string } }>;
+};
 
 export const inject = ['slots', 'layout', 'remote', 'sessions', 'uiWorkspace', 'vtsuiteWorkbench'];
 type PanelProps = PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.history-agent'>;
@@ -40,11 +43,12 @@ function mount(root: Context) {
     vtsuiteWorkbench: VTSuiteWorkbench;
     remote: Context['remote'] & {
       vtsuiteHistory: { request(operation: string, args: Json, signal?: AbortSignal): Promise<{ ok: boolean; value?: Json; error?: { message?: string } }> };
-      vtsuiteMonitoring?: { request(operation: string, args: Json, signal?: AbortSignal): Promise<{ ok: boolean; value?: Json; error?: { message?: string } }> };
     };
     layout: Context['layout'] & { selectPanel(id: MainPanelId | null): void };
   };
   const library: ModelLibrary = ctx.vtsuiteWorkbench.library;
+  // The history workspace is available even when the monitoring plugin is disabled.
+  const monitoringTemplatesRemote = () => ctx.get('remote.vtsuiteMonitoring') as MonitoringTemplateRemote | undefined;
   const call: HistoryCall = async (operation, args, signal) => {
     const response = await ctx.remote.vtsuiteHistory.request(operation, args, signal);
     if (!response.ok) throw new Error(response.error?.message ?? '历史查询 Host 请求失败。');
@@ -542,7 +546,7 @@ function mount(root: Context) {
         setMonitorPicker({ templates: [], selectedId: '', query: '', loading: false, error: '请先选择型号。' });
         return;
       }
-      const remote = ctx.remote.vtsuiteMonitoring;
+      const remote = monitoringTemplatesRemote();
       if (!remote) {
         setMonitorPicker({ templates: [], selectedId: '', query: '', loading: false, error: '请先启用状态监视插件。' });
         return;
@@ -652,7 +656,7 @@ function mount(root: Context) {
                 {templateMenuOpen && <div className="vh-template-menu" role="menu" aria-label="查询模板操作">
                   <button role="menuitem" onClick={saveQueryTemplateFile}>保存当前查询模板…</button>
                   <button role="menuitem" onClick={() => templateFileRef.current?.click()}>载入查询模板…</button>
-                  <button role="menuitem" disabled={!ctx.remote.vtsuiteMonitoring}
+                  <button role="menuitem" disabled={!monitoringTemplatesRemote()}
                     onClick={() => void openMonitoringTemplates()}>从监视模板导入变量…</button>
                   <hr/>
                   <button role="menuitem" onClick={() => { setTemplateMenuOpen(false); setTemplateManagerOpen(true); }}>管理本机模板…</button>
