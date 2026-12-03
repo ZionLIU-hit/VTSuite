@@ -171,7 +171,7 @@
 .vtm-legend-entry>i{width:12px;height:2px}
 .vtm-legend-entry>small{font-variant-numeric:tabular-nums;color:var(--tm-muted)}
 .vtm-legend-entry[aria-pressed=false]{opacity:.55}
-.vtm-plot-settings:not([open]){display:none}
+dialog.vtm-plot-settings:not([open]),dialog.vtm-plot-tool-dialog:not([open]){display:none}
 .vtm-plot-settings{width:min(760px,calc(100% - 28px));margin:auto;padding:0}
 .vtm-plot-settings::backdrop{background:#0006}
 .vtm-plot-settings .vtm-plot-controls-grid{max-height:64vh;overflow:auto;padding:10px}

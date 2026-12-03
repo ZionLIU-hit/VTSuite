@@ -452,8 +452,22 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   const sources = state.protocol?.setMetadata?.sources ?? state.protocol?.protocol?.sources ?? [];
   const sourceNames = new Map<string, string>(sources.map((source: Definition) =>
     [source.sourceId, source.groupName || source.displayName || source.sourceId]));
-  const seriesLabel = (definition: Definition | undefined, reference: Reference, series?:PlotSettings['series'][number]) =>
-    series?.label?.trim()||[sourceNames.get(reference.sourceId), definitionName(definition, reference)].filter(Boolean).join(' · ');
+  const duplicateNames = useMemo(() => {
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const item of definitions) {
+      const name = definitionName(item.definition, item.reference);
+      if (seen.has(name)) duplicates.add(name);
+      seen.add(name);
+    }
+    return duplicates;
+  }, [definitions]);
+  const seriesLabel = (definition: Definition | undefined, reference: Reference, series?:PlotSettings['series'][number]) => {
+    const name = definitionName(definition, reference);
+    const label = series?.label?.trim() || name;
+    if (!duplicateNames.has(name)) return label;
+    return [sourceNames.get(reference.sourceId) ?? reference.sourceId, definition?.subsystem || reference.packetId, label].filter(Boolean).join(' · ');
+  };
   const manualDefinitionsByKey=useMemo(()=>new Map(definitions.map(item=>[refKey(item.reference),item])),[definitions]);
   const selectedDefinitions = manualSelection.flatMap(key=>{const item=manualDefinitionsByKey.get(key);return item?[item]:[];});
   const containsUnsafeInteger = references.some(reference => unsafeIntegerRaw(state.values[refKey(reference)]));

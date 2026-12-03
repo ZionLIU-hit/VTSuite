@@ -169,6 +169,9 @@ test('VTM .vtplot import/export maps multi-panel spec to stable VTSuite referenc
   assert.equal(imported.panels[1]!.settings.series[1]!.label,'温度曲线');
   assert.equal(imported.panels[1]!.settings.axes.y.label,'decoded rate');
   assert.deepEqual(imported.panels[1]!.settings.legend,panels[1]!.settings.legend);
+  const vtmFile = structuredClone(file);
+  for (const panel of vtmFile.compiledSpec.panels) delete panel.vtsuiteSettings;
+  assert.deepEqual(importVtmPlotTemplate(vtmFile, definitions).panels[1]!.settings.references, refs.slice(1));
   const xyzSettings=defaultPlotSettings('xyz',refs);
   xyzSettings.series[0]!.lineWidth=6.5;xyzSettings.series[0]!.linePattern='dash';
   xyzSettings.series[0]!.valueMode='raw';xyzSettings.series[2]!.valueMode='raw';
@@ -177,6 +180,25 @@ test('VTM .vtplot import/export maps multi-panel spec to stable VTSuite referenc
   assert.equal(xyzImported.series[0]!.lineWidth,6.5);
   assert.equal(xyzImported.series[0]!.linePattern,'dash');
   assert.deepEqual(xyzImported.series.map(series=>series.valueMode),['raw','decoded','raw']);
+});
+
+test('VTSuite .vtplot keeps same-ID curves separate and preserves unnamed series and guides', () => {
+  const second = { ...refs[1]!, telemetryId: refs[0]!.telemetryId, sourceId: 'source-B' };
+  const references = [refs[0]!, second];
+  const definitions = references.map(reference => ({
+    id: reference.telemetryId,
+    sourceId: reference.sourceId,
+    packetBindings: [{ sourceId: reference.sourceId, packetId: reference.packetId }],
+  }));
+  const settings = defaultPlotSettings('time', references);
+  settings.series[1]!.valueMode = 'raw';
+  settings.referenceLines = [{ id: 'threshold', axis: 'left', value: 14, label: '采样基准' }];
+  const file = exportVtmPlotTemplate('同 ID 不同来源', [{ id: 'panel-a', settings }], { rows: 1, columns: 1 });
+  const restored = importVtmPlotTemplate(JSON.parse(JSON.stringify(file)), definitions);
+  assert.deepEqual(restored.panels[0]!.settings, settings);
+  assert.throws(() => importVtmPlotTemplate(file, definitions.slice(0, 1)), /找不到.*遥测引用/);
+  delete file.compiledSpec.panels[0]!.vtsuiteSettings;
+  assert.throws(() => importVtmPlotTemplate(file, definitions), /多个来源/);
 });
 
 test('new plot legends stay right anchored and VTM preset positions restore to the right edge',()=>{
@@ -221,6 +243,7 @@ test('moving a curve between compatible panels preserves settings and XY/XYZ ide
 
 test('VTM .vtplot import rejects ambiguous duplicate source telemetry IDs',()=>{
   const file=exportVtmPlotTemplate('fixed', [{id:'panel-1',settings:defaultPlotSettings('time',[refs[0]!])}], {rows:1,columns:1});
+  delete file.compiledSpec.panels[0]!.vtsuiteSettings;
   const definitions=[
     {id:'x',sourceId:'source-A',packetBindings:[{sourceId:'source-A',packetId:'packet-1'}]},
     {id:'x',sourceId:'source-B',packetBindings:[{sourceId:'source-B',packetId:'packet-2'}]},

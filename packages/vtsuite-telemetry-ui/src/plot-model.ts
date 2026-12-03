@@ -82,6 +82,7 @@ export function importVtmPlotTemplate(document:unknown,definitions:Definition[])
   if(!document||typeof document!=='object')throw new Error('VTM 绘图模板内容无效。');
   const template=document as any,spec=template.compiledSpec;
   if(template.schemaVersion!==1||!spec||typeof spec!=='object'||!Array.isArray(spec.panels))throw new Error('不支持此 .vtplot 模板版本。');
+  const availableKeys = new Set(definitions.flatMap(definitionReferences).map(plotReferenceKey));
   const findReference=(id:string):Reference=>{
     const matches=definitions.flatMap(definition=>definitionReferences(definition).filter(reference=>reference.telemetryId===id||definition.aliases?.includes(id)));
     const unique=[...new Map(matches.map(reference=>[plotReferenceKey(reference),reference])).values()];
@@ -91,6 +92,16 @@ export function importVtmPlotTemplate(document:unknown,definitions:Definition[])
   const panels:PlotPanelState[]=spec.panels.map((panel:any,index:number)=>{
     const type=String(panel.type).toUpperCase()==='STATE'?'step':String(panel.type).toLowerCase() as PlotType;
     if(!['time','step','xy','xyz'].includes(type))throw new Error(`子图 ${index+1} 的类型不受支持。`);
+    const id = String(panel.id ?? `panel-${index+1}`);
+    // VTM's fixed-ID format carries bare IDs. Our own exported files also
+    // retain exact source/packet bindings and settings for reopening in VTSuite.
+    if (panel.vtsuiteSettings) {
+      const saved = panel.vtsuiteSettings as PlotSettings;
+      if (saved.type !== type || !Array.isArray(saved.references)) throw new Error(`子图 ${index+1} 的绘图设置无效。`);
+      const missing = saved.references.find(reference => !reference || !availableKeys.has(plotReferenceKey(reference)));
+      if (missing !== undefined) throw new Error(`当前协议中找不到子图 ${index+1} 的遥测引用：${missing?.telemetryId ?? '无效引用'}。`);
+      return { id, settings: restorePlotSettings(saved, saved.references, type) };
+    }
     const rawRefs=type==='xy'?[panel.xTelemetryId,...(panel.series??[]).map((series:any)=>series.telemetryId)]:type==='xyz'?(panel.trajectories3d?.[0]?[panel.trajectories3d[0].xTelemetryId,panel.trajectories3d[0].yTelemetryId,panel.trajectories3d[0].zTelemetryId]:[]):(panel.series??[]).map((series:any)=>series.telemetryId);
     const references:Reference[]=[...new Map<string,Reference>(rawRefs.filter(Boolean).map((id:string)=>{const reference=findReference(id);return[plotReferenceKey(reference),reference] as [string,Reference]})).values()];
     const settings=defaultPlotSettings(type,references);
@@ -98,6 +109,7 @@ export function importVtmPlotTemplate(document:unknown,definitions:Definition[])
     settings.axes.x=axis('xAxis');settings.axes.left=axis('leftAxis');settings.axes.right=axis('rightAxis');settings.axes.z=axis('zAxis');
     if(type==='xy')settings.axes.y=axis('leftAxis');
     for(const series of panel.series??[]){const reference=findReference(String(series.telemetryId??'')),target=settings.series.find(item=>plotReferenceKey(item.reference)===plotReferenceKey(reference));if(target){if(typeof series.label==='string')target.label=series.label;if(typeof series.color==='string')target.color=series.color;target.visible=series.visible!==false;target.axis=String(series.axis).toUpperCase()==='RIGHT'?'right':'left';target.style=String(series.style).toUpperCase()==='STAIRS'?'step':'line';target.valueMode=series.valueMode==='raw'?'raw':'decoded';target.lineWidth=Number.isFinite(series.lineWidth)?Math.min(30,Math.max(.1,Number(series.lineWidth))):2.5;target.linePattern=normalizeLinePattern(series.linePattern);}}
+    if (type === 'xy' && settings.series[0] && panel.xValueMode === 'raw') settings.series[0].valueMode = 'raw';
     const trajectory=panel.trajectories3d?.[0];
     if(type==='xyz'&&trajectory){
       const first=settings.series[0];if(first){if(typeof trajectory.label==='string')first.label=trajectory.label;if(typeof trajectory.color==='string')first.color=trajectory.color;first.visible=trajectory.visible!==false;first.lineWidth=Number.isFinite(trajectory.lineWidth)?Math.min(30,Math.max(.1,Number(trajectory.lineWidth))):first.lineWidth;}
@@ -106,7 +118,7 @@ export function importVtmPlotTemplate(document:unknown,definitions:Definition[])
     settings.showLegend=panel.legend!==false;
     const rect=panel.legendSpec?.figureRect;if(rect&&[rect.x,rect.y,rect.width,rect.height].every(Number.isFinite))settings.legend=normalizeLegend({x:rect.x*100,y:rect.y*100,width:rect.width*100,height:rect.height*100,sizeMode:panel.legendSpec?.sizeMode==='auto'?'auto':'manual',positionMode:panel.legendSpec?.positionMode==='preset'?'right':'free'});
     if(panel.view3d)settings.view3d={azimuth:Number(panel.view3d.azimuth??45),elevation:Number(panel.view3d.elevation??28),zoom:Number(panel.view3d.zoom??1)};
-    return{id:String(panel.id??`panel-${index+1}`),settings};
+    return { id, settings };
   });
   if(!panels.length)throw new Error('.vtplot 模板未包含子图。');
   return {name:String(template.name??spec.title??'导入绘图'),panels,layout:{rows:Math.max(1,Number(spec.layout?.rows??1)),columns:Math.max(1,Number(spec.layout?.columns??1))}};
@@ -114,11 +126,14 @@ export function importVtmPlotTemplate(document:unknown,definitions:Definition[])
 export function exportVtmPlotTemplate(name:string,panels:PlotPanelState[],layout:{rows:number;columns:number}){
   const compiledSpec={title:name,layout:{rows:layout.rows,columns:layout.columns},windowSeconds:600,panels:panels.map(({id,settings})=>{
     const type=settings.type==='step'?'STATE':settings.type.toUpperCase();
-    const series=settings.series.map(item=>({telemetryId:item.reference.telemetryId,label:item.label||item.reference.telemetryId,color:item.color,style:item.style==='step'?'STAIRS':'LINE',axis:item.axis.toUpperCase(),visible:item.visible,valueMode:item.valueMode,lineWidth:item.lineWidth,linePattern:item.linePattern.toUpperCase().replace('-','_'),id:crypto.randomUUID()}));
+    const plotted = settings.type === 'xy' ? settings.series.slice(1) : settings.series;
+    const series=plotted.map(item=>({telemetryId:item.reference.telemetryId,label:item.label??'',color:item.color,style:item.style==='step'?'STAIRS':'LINE',axis:item.axis.toUpperCase(),visible:item.visible,valueMode:item.valueMode,lineWidth:item.lineWidth,linePattern:item.linePattern.toUpperCase().replace('-','_'),id:crypto.randomUUID()}));
     const legendRect={x:settings.legend.x/100,y:settings.legend.y/100,width:settings.legend.width/100,height:settings.legend.height/100};
     const leftAxis=settings.type==='xy'?settings.axes.y:settings.axes.left;
     const panel:any={id,type,title:'',xTelemetryId:settings.type==='xy'?settings.references[0]?.telemetryId:'',series,xAxis:{...settings.axes.x,min:settings.axes.x.min??0,max:settings.axes.x.max??1,label:settings.axes.x.label??''},leftAxis:{...leftAxis,min:leftAxis.min??0,max:leftAxis.max??1,label:leftAxis.label??''},rightAxis:{...settings.axes.right,min:settings.axes.right.min??0,max:settings.axes.right.max??1,label:settings.axes.right.label??''},zAxis:{...settings.axes.z,min:settings.axes.z.min??0,max:settings.axes.z.max??1,label:settings.axes.z.label??''},grid:true,legend:settings.showLegend,toleranceNs:'0',view3d:{...settings.view3d,projection:'orthographic'}};
     panel.legendSpec={positionMode:settings.legend.positionMode==='right'?'preset':'custom',sizeMode:settings.legend.sizeMode??'auto',preset:'northeast',figureRect:legendRect};
+    panel.vtsuiteSettings = structuredClone(settings);
+    if (settings.type === 'xy') panel.xValueMode = settings.series[0]?.valueMode ?? 'decoded';
     if(settings.type==='xyz'&&settings.references.length===3)panel.trajectories3d=[{xTelemetryId:settings.references[0]!.telemetryId,yTelemetryId:settings.references[1]!.telemetryId,zTelemetryId:settings.references[2]!.telemetryId,label:settings.series[0]?.label??'',color:settings.series[0]?.color??PLOT_COLORS[0],visible:settings.series[0]?.visible??true,xValueMode:settings.series[0]?.valueMode??'decoded',yValueMode:settings.series[1]?.valueMode??'decoded',zValueMode:settings.series[2]?.valueMode??'decoded',lineWidth:settings.series[0]?.lineWidth??2.5,id:crypto.randomUUID()}];
     return panel;
   })};
