@@ -4,7 +4,7 @@ import { decodeHistoryViewport } from './history-viewport.js';
 import { FigureMenu, FigureTool } from './figure-tools.js';
 import { HistoryScriptEditor } from './history-script-editor.js';
 import type { HistoryTrajectory } from './history-trajectory.js';
-import { nsToLocalInput, type HistoryController, type HistoryQueryTab, type HistoryRow, type Json } from './controller.js';
+import { nsToLocalInput, formatReceiveTime, type HistoryController, type HistoryQueryTab, type HistoryRow, type Json } from './controller.js';
 import { selectionToTsv, updateClipboardSelection, type ClipboardCell } from './history-copy.js';
 import {
   defaultPlotSettings, exportVtmPlotTemplate, importVtmPlotTemplate, plotReferenceKey, restorePlotSettings,
@@ -904,7 +904,7 @@ function ViewportTable({ view, range, config, tab, controller, close }: {
       : cell.display ?? cell.engineering ?? cell.display_value ?? cell.engineering_value;
     return value == null ? '' : String(value);
   };
-  const displayRows = rows.map(row => [row.timeNs, ...valueColumns.map(column => valueText(row.values[column.variableId],column.field))]);
+  const displayRows = rows.map(row => [formatReceiveTime(row.timeNs,3), ...valueColumns.map(column => valueText(row.values[column.variableId],column.field))]);
   const copySelection = (includeHeaders = false, entireRows = false) => {
     const text = selectionToTsv({ rows: displayRows, headerRows, selection, includeHeaders, entireRows,
       rowSelection: 'selected', columnSelection: 'selected', fieldFormat: 'quote', lineEnding: '\r\n' });
@@ -995,7 +995,7 @@ function ViewportTable({ view, range, config, tab, controller, close }: {
             onMouseDown={event=>handleCellMouseDown(event,{row:rowIndex,column:0})}
             onMouseEnter={event=>handleCellMouseEnter(event,{row:rowIndex,column:0})}
             onClick={event=>handleCellClick(event,{row:rowIndex,column:0})}
-            onContextMenu={event=>handleCellContextMenu(event,{row:rowIndex,column:0})}>{row.timeNs}</td>
+            onContextMenu={event=>handleCellContextMenu(event,{row:rowIndex,column:0})}>{formatReceiveTime(row.timeNs,3)}</td>
           {valueColumns.map((column,columnIndex)=>{
             const cell=row.values[column.variableId],copyCell={row:rowIndex,column:columnIndex+1};
             const selected=cellSelected(copyCell),quality=String(cell?.quality_text??cell?.quality??'');

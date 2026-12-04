@@ -3,13 +3,23 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { decodeHistoryViewport } from '../packages/vtsuite-history/src/history-viewport.js';
-import { HistoryPlot, type HistoricalPlotPoint } from '../packages/vtsuite-history/src/history-plot.js';
+import { HistoryPlot, initialHistoryPlotCamera, type HistoricalPlotPoint } from '../packages/vtsuite-history/src/history-plot.js';
 import type { HistoryTrajectory } from '../packages/vtsuite-history/src/history-trajectory.js';
+import { defaultPlotSettings } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
 
 const identity = (telemetryId: string, sequence: number, timeNs: string) => ({
   recordingId: 'recording-1', sessionId: 'recording-1', telemetryId,
   source: 'source-1', channel: 'main', sequence: String(sequence), logicalFrame: sequence,
   observationOrdinal: 0, timeNs, segment: '0', clockDomain: 'clock-1',
+});
+
+test('XYZ reset target preserves the template initial camera instead of hard-coded pitch', () => {
+  const settings = defaultPlotSettings('xyz', []);
+  settings.view3d = { azimuth: 37, elevation: 28, zoom: 1.35 };
+  assert.deepEqual(initialHistoryPlotCamera(settings), {
+    yaw: 37 * Math.PI / 180, pitch: 28 * Math.PI / 180, zoom: 1.35,
+  });
+  assert.deepEqual(initialHistoryPlotCamera(), { yaw: Math.PI / 4, pitch: 0.48, zoom: 1 });
 });
 
 function pairedPoint(sequence: number, axes: {

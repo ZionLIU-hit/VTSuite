@@ -52,6 +52,7 @@
 .vh-selected-group-items[hidden]{display:none}
 .vh-selected-group small{color:var(--vh-muted);font-size:10pt;font-weight:400}
 .vh-selected-row{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto;align-items:center;gap:0 5px;min-width:0;padding:3px 4px;border-radius:3px;cursor:pointer}
+.vh-selected-group-items .vh-selected-row{padding-left:30px}
 .vh-selected-row:hover,.vh-selected-row[aria-selected=true]{background:color-mix(in srgb,var(--vh-accent) 7%,var(--vh-bg))}
 .vh-selected-row>strong{grid-column:1;grid-row:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13pt;font-weight:400}
 .vh-selected-row>small{grid-column:1;grid-row:2;color:var(--vh-muted);font-size:10pt}
@@ -94,6 +95,8 @@
 .vh-table td.vh-table-row-number{padding:2px 2px 2px 6px;font-weight:600;text-align:left}
 .vh-table thead th{position:sticky;top:0;z-index:1;background:var(--vh-panel);font-weight:600}
 .vh-table thead tr:nth-child(2) th{top:54px;z-index:2}
+.vh-viewport-dialog .vh-table thead{position:sticky;top:0;z-index:2}
+.vh-viewport-dialog .vh-table thead th{position:static;text-align:center}
 .vh-table-group-header{height:54px}
 .vh-table thead th.vh-table-group-header,.vh-table thead th.vh-table-value-header{text-align:center}
 .vh-table-group-header span,.vh-table-group-header small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

@@ -12,7 +12,7 @@ import historyPlotStyles from './history-plot.css';
 import styles from './styles.css';
 import { TelemetryChipList } from './telemetry-chip-list.js';
 import { HistoryReplayDialog } from './history-replay-dialog.js';
-import { HistoryController, historyVariableKey, MAX_HISTORY_VARIABLES, monitoringTemplateReferences, queryTemplateDocument, nsToLocalInput, type HistoryState, type HistoryQueryTab, type HistorySampling, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
+import { HistoryController, historyVariableKey, MAX_HISTORY_VARIABLES, monitoringTemplateReferences, queryTemplateDocument, nsToLocalInput, formatReceiveTime, type HistoryState, type HistoryQueryTab, type HistorySampling, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
 import { selectionToTsv, updateClipboardSelection, type ClipboardCell, type ClipboardMatrix } from './history-copy.js';
 import { defaultReportTemplate, reportSectionNames, reportSections, type HistoryReportTemplate } from './report-template.js';
 import type { HistoryCall } from './remote.js';
@@ -1012,16 +1012,6 @@ function mount(root: Context) {
       const value = field === 'raw' ? cell.raw ?? cell.rawHex ?? cell.raw_value
         : cell.engineering ?? cell.display ?? cell.engineering_value ?? cell.display_value;
       return value == null ? '' : String(value);
-    };
-    const formatReceiveTime = (timeNs: string) => {
-      if (!/^-?\d+$/.test(timeNs)) return timeNs;
-      const nanoseconds = BigInt(timeNs);
-      let seconds = nanoseconds / 1_000_000_000n;
-      if (nanoseconds < 0n && nanoseconds % 1_000_000_000n !== 0n) seconds -= 1n;
-      const wholeSecondsNs = seconds * 1_000_000_000n;
-      const fraction = (nanoseconds - wholeSecondsNs).toString().padStart(9, '0');
-      const date = nsToLocalInput((seconds * 1_000_000_000n).toString()).replace('T', ' ');
-      return `${date}.${fraction}`;
     };
     const groupHeader = tab.columns.map(column => <th key={column.id} colSpan={tab.valueMode === 'both' ? 2 : 1}
       title={column.telemetryId ?? column.id} className="vh-table-group-header">

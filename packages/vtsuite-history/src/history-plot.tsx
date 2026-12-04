@@ -136,6 +136,21 @@ const INVALID_QUALITY = new Set(['INVALID', 'NO_DATA', 'MISSING', 'GAP', 'ERROR'
 const SVG = { left: 58, top: 18, right: 18, bottom: 28 };
 function readNs(value: string | undefined) { return value && /^-?\d+$/.test(value) ? BigInt(value) : undefined; }
 
+export function initialHistoryPlotCamera(plotSettings?: PlotSettings) {
+  return plotSettings ? {
+    yaw: plotSettings.view3d.azimuth * Math.PI / 180,
+    pitch: plotSettings.view3d.elevation * Math.PI / 180,
+    zoom: plotSettings.view3d.zoom,
+  } : { yaw: Math.PI / 4, pitch: 0.48, zoom: 1 };
+}
+
+function sameCamera(left: { yaw: number; pitch: number; zoom: number },
+                    right: { yaw: number; pitch: number; zoom: number }) {
+  return Math.abs(left.yaw - right.yaw) < 1e-10
+    && Math.abs(left.pitch - right.pitch) < 1e-10
+    && Math.abs(left.zoom - right.zoom) < 1e-10;
+}
+
 function numberValue(value: string | undefined) {
   if (value == null || value.trim() === '') return undefined;
   const number = Number(value);
@@ -390,12 +405,10 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   const [xVariable, setXVariable] = useState(axes?.xId ?? availableAxes[0]?.variableId ?? '');
   const [yVariable, setYVariable] = useState(axes?.yId ?? availableAxes[1]?.variableId ?? availableAxes[0]?.variableId ?? '');
   const [zVariable, setZVariable] = useState(axes?.zId ?? availableAxes[2]?.variableId ?? '');
-  const [camera, setCamera] = useState(() => plotSettings ? {
-    yaw: plotSettings.view3d.azimuth * Math.PI / 180,
-    pitch: plotSettings.view3d.elevation * Math.PI / 180,
-    zoom: plotSettings.view3d.zoom,
-  } : { yaw: Math.PI / 4, pitch: 0.48, zoom: 1 });
+  const [camera, setCamera] = useState(() => initialHistoryPlotCamera(plotSettings));
+  const cameraInitial = useRef(camera);
   const cameraDraft = useRef(camera);
+  const cameraPersistEcho = useRef<{ yaw: number; pitch: number; zoom: number }>();
   const [visible, setVisible] = useState<Record<string, boolean>>({});
   const explicitTrajectory = (id: string) => trajectories?.find(item => item.id === id);
   const isSeriesVisible = (variableId: string) => {
@@ -419,9 +432,12 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   const updateCamera = (next: { yaw: number; pitch: number; zoom: number }, persist = true) => {
     cameraDraft.current = next;
     setCamera(next);
-    if (persist && plotSettings && onPlotSettingsChange) onPlotSettingsChange({ ...plotSettings, view3d: {
-      azimuth: next.yaw * 180 / Math.PI, elevation: next.pitch * 180 / Math.PI, zoom: next.zoom,
-    } });
+    if (persist && plotSettings && onPlotSettingsChange) {
+      cameraPersistEcho.current = next;
+      onPlotSettingsChange({ ...plotSettings, view3d: {
+        azimuth: next.yaw * 180 / Math.PI, elevation: next.pitch * 180 / Math.PI, zoom: next.zoom,
+      } });
+    }
   };
   const [hover, setHover] = useState<{ point: HistoricalPlotPoint; variableId: string; screenX: number; screenY: number; key: string }>();
   const [hoverDetail, setHoverDetail] = useState<{ key: string; value: string }>();
@@ -471,6 +487,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     if (!plotSettings) return;
     const next = { yaw: plotSettings.view3d.azimuth * Math.PI / 180,
       pitch: plotSettings.view3d.elevation * Math.PI / 180, zoom: plotSettings.view3d.zoom };
+    if (!cameraPersistEcho.current || !sameCamera(next, cameraPersistEcho.current))
+      cameraInitial.current = next;
+    cameraPersistEcho.current = undefined;
     cameraDraft.current = next;
     setCamera(next);
   }, [plotSettings?.view3d.azimuth, plotSettings?.view3d.elevation, plotSettings?.view3d.zoom]);
@@ -1233,7 +1252,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       onDoubleClick={() => {
         hoverKey.current = '';
         setHover(undefined);
-        if (mode === 'xyz') { updateCamera({ yaw: Math.PI / 4, pitch: .48, zoom: 1 }); return; }
+        if (mode === 'xyz') { updateCamera(cameraInitial.current); return; }
         const lower = readNs(fullFromNs), upper = readNs(fullToNs);
         if (timeNavigation && lower !== undefined && upper !== undefined) publishWindow(lower, upper);
       }}>
