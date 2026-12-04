@@ -134,8 +134,10 @@ export async function decodeHistoryViewport(result: { series?: ViewportSeries[];
   for (const trajectory of result.pairedSeries ?? result.trajectories ?? []) {
     const points = trajectory.points.map(p => {
       const axis = (key: 'x' | 'y' | 'z') => ({
-        value: String(p[key + 'Value'] ?? ''), raw: String(p[key + 'Raw'] ?? ''),
-        engineering: String(p[key + 'Engineering'] ?? ''), timeNs: String(p[key + 'TimeNs'] ?? ''),
+        value: String(p[key + 'Value'] ?? ''),
+        raw: p[key + 'Raw'] == null || p[key + 'Raw'] === '' ? undefined : String(p[key + 'Raw']),
+        engineering: p[key + 'Engineering'] == null || p[key + 'Engineering'] === '' ? undefined : String(p[key + 'Engineering']),
+        timeNs: String(p[key + 'TimeNs'] ?? ''),
         sampleIdentity: p[key + 'SampleIdentity'] ?? null,
       });
       return {

@@ -1,5 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { HistoryPlot } from '../packages/vtsuite-history/src/history-plot.js';
 import { deflateSync } from 'node:zlib';
 import { decodeHistoryViewport } from '../packages/vtsuite-history/src/history-viewport.js';
 import { nearestIsolatedIndex, type IsolatedHistoryPoints } from '../packages/vtsuite-history/src/history-isolated.js';
@@ -65,4 +68,14 @@ test('disconnected observations retain every plotted coordinate and exact sample
   assert.equal(data.pointAt(501).sampleIdentity?.sequence,'502');
   assert.equal(data.pointAt(999).receiveNs,(start + 9990000000000n).toString());
   assert.ok(series!.points.length < 10); // Axis extents are small while all 1,000 markers remain drawable.
+});
+
+test('XYZ display draws paired axis values when Native supplies only the selected value mode', async () => {
+  const meta = ['X','Y','Z'].map(variableId=>({variableId,name:variableId,points:[]}));
+  const pairs = [1,2,3].map(n=>({timeNs:String(100+n),xValue:String(n),yValue:String(n*2),zValue:String(n*n),
+    xTimeNs:String(100+n),yTimeNs:String(100+n),zTimeNs:String(100+n),sequence:String(n),session:'s'}));
+  const series = await decodeHistoryViewport({series:meta, pairedSeries:[{variableId:'Z',points:pairs}]});
+  const html = renderToStaticMarkup(createElement(HistoryPlot, {data:{series},mode:'xyz',valueMode:'engineering',
+    width:640,height:320,axes:{xId:'X',yId:'Y',zId:'Z'}}));
+  assert.match(html, /<path[^>]* d="M[^"]+L[^"]+"/);
 });
