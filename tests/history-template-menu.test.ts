@@ -3,11 +3,11 @@ import test from 'node:test';
 import { HistoryController, monitoringTemplateReferences, queryTemplateDocument, type HistoryVariable } from '../packages/vtsuite-history/src/controller.js';
 import type { HistoryCall } from '../packages/vtsuite-history/src/remote.js';
 
-const variable = (sourceId: string, id: string, name = id): HistoryVariable => ({
-  id, telemetryId: id, name, sourceId, sourceType: 'native',
+const variable = (recordingId: string, id: string, name = id): HistoryVariable => ({
+  id, telemetryId: id, name, recordingId, sourceId: '',
 });
 
-test('VTM query template files map ids into current archive variables and keep unresolved entries visible', () => {
+test('VTM query template files map IDs into local SQLite recording variables and keep unresolved entries visible', () => {
   const controller = new HistoryController(async () => ({ status: 'OK' }));
   try {
     const first = variable('archive-A', 'TM001', '温度');
@@ -28,19 +28,19 @@ test('VTM query template files map ids into current archive variables and keep u
   } finally { controller.dispose(); }
 });
 
-test('VTM query template mapping never merges duplicate telemetry ids from different archives', () => {
+test('VTM query template mapping never merges duplicate telemetry IDs from different recordings', () => {
   const controller = new HistoryController(async () => ({ status: 'OK' }));
   try {
     controller.patch({ variables: [variable('archive-A', 'TM001'), variable('archive-B', 'TM001')] });
     controller.applyQueryTemplate({ type: 'history_query', telemetry_ids: ['TM001'] });
 
     assert.equal(controller.getSnapshot().selectedVariables.length, 1);
-    assert.equal(controller.getSnapshot().selectedVariables[0]?.sourceId, '');
+    assert.equal(controller.getSnapshot().selectedVariables[0]?.recordingId, '');
     assert.match(controller.getSnapshot().variableResolutionIssues[0] ?? '', /多个匹配项/);
   } finally { controller.dispose(); }
 });
 
-test('VTSuite query template round-trip keeps same-ID references from separate sources', async () => {
+test('VTSuite query template round-trip keeps same-ID references from separate recordings', async () => {
   let queryValueMode: string | undefined;
   const controller = new HistoryController(async (operation, args) => {
     if (operation === 'query.open') {
@@ -108,13 +108,13 @@ test('local history template management keeps twenty existing templates through 
   const oldStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
   const controller = new HistoryController(async (operation, args) => {
-    if (operation === 'sources.list') return { status: 'OK', sources: [{ id: 'archive-A' }] };
-    if (operation === 'variables.list') return { status: 'OK', variables: [variable(String(args.sourceId), 'TM1')] };
+    if (operation === 'sources.list') return { status: 'OK', sources: [{ id: 'recording-A' }] };
+    if (operation === 'variables.list') return { status: 'OK', variables: [variable(String(args.recordingId), 'TM1')] };
     return { status: 'OK' };
   }, 'model-1');
   try {
     controller.patch({ templates: Array.from({ length: 20 }, (_, index) => ({
-      name: `模板 ${index + 1}`, sourceType: 'native', variables: [variable('archive-A', `TM${index + 1}`)],
+      name: `模板 ${index + 1}`, variables: [variable('recording-A', `TM${index + 1}`)],
       sampling: 'raw', valueMode: 'engineering' as const,
     })) });
     controller.saveTemplate('新模板');

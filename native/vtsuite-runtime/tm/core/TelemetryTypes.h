@@ -184,6 +184,15 @@ struct TelemetryObservationContext
     }
 };
 
+struct TelemetryFrameRejection
+{
+    QString channel;
+    int logicalFrame = 0;
+    int offset = 0;
+    int length = 0;
+    QString reason;
+};
+
 // Exact identity of a successfully accepted raw packet. The sequence is
 // allocated by HistoryStore only after the packet enters the raw queue.
 struct TelemetryRecordToken

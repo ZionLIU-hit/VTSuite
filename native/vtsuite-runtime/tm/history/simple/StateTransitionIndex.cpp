@@ -856,8 +856,20 @@ StateIndexWriteStats Writer::rebuild(QSqlDatabase& db,const std::atomic_bool& ca
         clear.finish();
 
         QSqlQuery observations(db);observations.setForwardOnly(true);
-        if(!observations.exec(QStringLiteral("SELECT b.variable_key,b.payload FROM observation_block b "
-            "JOIN variable_dictionary v ON v.variable_key=b.variable_key WHERE v.state=1 ORDER BY b.variable_key,b.block_index")))
+        // Open blocks keep their samples in observation_tail. Rebuild sees the
+        // same logical rows as a reader, so append tails after sealed blocks in
+        // block order instead of decoding an intentionally empty payload.
+        const bool hasTailBlock=tableExists(db,QStringLiteral("observation_tail"));
+        const QString observationsSql = hasTailBlock
+            ? QStringLiteral("SELECT b.variable_key,b.block_index,b.payload,0 AS chunk_order FROM observation_block b "
+                "JOIN variable_dictionary v ON v.variable_key=b.variable_key WHERE v.state=1 "
+                "UNION ALL SELECT t.variable_key,t.block_index,t.payload,t.chunk_index+1 FROM observation_tail t "
+                "JOIN variable_dictionary v ON v.variable_key=t.variable_key WHERE v.state=1 "
+                "ORDER BY 1,2,4")
+            : QStringLiteral("SELECT b.variable_key,b.block_index,b.payload,0 AS chunk_order FROM observation_block b "
+                "JOIN variable_dictionary v ON v.variable_key=b.variable_key WHERE v.state=1 "
+                "ORDER BY b.variable_key,b.block_index");
+        if(!observations.exec(observationsSql))
             fail(observations.lastError().text());
         QSqlQuery insert(db);
         insert.prepare(QStringLiteral("INSERT INTO state_rebuild_observation(variable_key,time_ns,sequence,logical,ordinal,domain_key,quality,applicability,raw_kind,raw_bits,engineering_kind,engineering_bits) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"));
@@ -865,7 +877,8 @@ StateIndexWriteStats Writer::rebuild(QSqlDatabase& db,const std::atomic_bool& ca
             if(cancelled())throw std::runtime_error("CANCELLED");
             const qint64 variable=observations.value(0).toLongLong();
             QVector<Observation> decoded;
-            const QByteArray payload=observations.value(1).toByteArray();
+            const QByteArray payload=observations.value(2).toByteArray();
+            if(payload.isEmpty())continue;
             BlockCodec::decode(payload,decoded);
             for(const auto& row:decoded) {
                 if(cancelled())throw std::runtime_error("CANCELLED");
@@ -1038,7 +1051,7 @@ StateIndexReadResult Reader::read(QSqlDatabase& db,const QString& session,
         QString snapshotError;
         const qint64 snapshotStart=sqlElapsedNs;
         if(!snapshot.release(&snapshotError,&sqlElapsedNs)) {
-            result.events.clear();result.rollups.clear();result.boundaryBuckets.clear();
+            result.events.clear();result.rollups.clear();result.boundaryBuckets.clear();result.gapBoundaries.clear();
             result.availability=StateIndexAvailability::Unavailable;
             if(result.error.isEmpty())result.error=QStringLiteral("无法结束状态索引只读快照：")+snapshotError;
         }
@@ -1046,7 +1059,7 @@ StateIndexReadResult Reader::read(QSqlDatabase& db,const QString& session,
         finish();return result;
     };
     const auto cancelled=[&] {
-        result.events.clear();result.rollups.clear();result.boundaryBuckets.clear();
+        result.events.clear();result.rollups.clear();result.boundaryBuckets.clear();result.gapBoundaries.clear();
         result.availability=StateIndexAvailability::Cancelled;
         return finishResult();
     };
@@ -1486,7 +1499,7 @@ StateIndexReadResult Reader::read(QSqlDatabase& db,const QString& session,
         result.availability=StateIndexAvailability::Complete;
         return finishResult();
     } catch(const std::exception& error) {
-        result.events.clear();result.rollups.clear();result.boundaryBuckets.clear();
+        result.events.clear();result.rollups.clear();result.boundaryBuckets.clear();result.gapBoundaries.clear();
         if(QString::fromUtf8(error.what())==QStringLiteral("CANCELLED"))
             result.availability=StateIndexAvailability::Cancelled;
         else result.error=QString::fromUtf8(error.what());

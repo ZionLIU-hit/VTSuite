@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { HistoryPlot, captureHistoryPlotPng, type HistoricalPlotSeries, type HistoryPlotType } from './history-plot.js';
+import { HistoryPlot, captureHistoryPlotPng, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes } from './history-plot.js';
+import { decodeHistoryViewport } from './history-viewport.js';
+import { FigureMenu, FigureTool } from './figure-tools.js';
 import { nsToLocalInput, type HistoryController, type HistoryQueryTab, type HistoryRow, type Json } from './controller.js';
 import { defaultPlotSettings, exportVtmPlotTemplate, importVtmPlotTemplate } from '../../vtsuite-telemetry-ui/src/plot-model.js';
 
 export const layouts = ['1×1', '2×1', '2×2', '3×2'] as const;
 export interface HistoryFigure {
   layout: typeof layouts[number];
-  panels: { type: HistoryPlotType; ids: string[] }[];
+  panels: ({ type: HistoryPlotType; ids: string[] } & HistoricalPlotAxes)[];
 }
 type Range = { fromNs: string; toNs: string };
 
@@ -39,13 +41,18 @@ function Value({ cell, mode }: { cell?: Json; mode: string }) {
   return mode === 'both' ? [raw, decoded].filter(value => value != null && value !== '').join(' / ') : decoded ?? '';
 }
 
-export function HistoryFigures({ tab, controller, onSample }: {
+export function HistoryFigures({ tab, controller, onSample, onExport, onReport, onReplay }: {
   tab: HistoryQueryTab; controller: HistoryController; onSample(sample: Json): void;
+  onExport?(): void; onReport?(): void; onReplay?(): void;
 }) {
   const ids = tab.columns.map(column => column.id);
   const config = tab.figure ?? { layout: '1×1', panels: [{ type: tab.plotType, ids }] };
   const [active, setActive] = useState(0);
   const [editing, setEditing] = useState(false);
+  const [boxZoom, setBoxZoom] = useState(false);
+  const [referenceLinked, setReferenceLinked] = useState(false);
+  const [locatorOpen, setLocatorOpen] = useState(false);
+  const [referenceTimeNs, setReferenceTimeNs] = useState<string>();
   const [view, setView] = useState<{ index: number; range: Range }>();
   const [variable, setVariable] = useState('');
   const [threshold, setThreshold] = useState('');
@@ -57,13 +64,14 @@ export function HistoryFigures({ tab, controller, onSample }: {
   const templateInput = useRef<HTMLInputElement>(null);
   useEffect(() => () => search.current?.abort(), []);
   const range = { fromNs: tab.plotFromNs ?? tab.fromNs, toNs: tab.plotToNs ?? tab.toNs };
+  useEffect(() => { if (!referenceLinked) setReferenceTimeNs(undefined); }, [referenceLinked]);
   const panel = config.panels[active] ?? config.panels[0]!;
-  const exportImage = async (format: 'png' | 'jpg' | 'copy') => {
+  const exportImage = async (format: 'png' | 'jpg' | 'copy', fullLegend = false) => {
     const svg = grid.current?.querySelectorAll<SVGSVGElement>('.vh-figure-panel')[active]?.querySelector<SVGSVGElement>('svg.vh-plot-svg');
     if (!svg) {setMessage('当前子图没有可导出的图形。');return;}
     try {
       const mime = format === 'jpg' ? 'image/jpeg' : 'image/png';
-      const bytes = await captureHistoryPlotPng(svg, 2, mime);
+      const bytes = await captureHistoryPlotPng(svg, 2, mime, fullLegend);
       const blob = new Blob([new Uint8Array(bytes)], {type:mime});
       if (format === 'copy') {await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);setMessage('已复制当前子图及图例。');}
       else download(blob, `历史绘图-子图${active+1}.${format}`);
@@ -72,29 +80,52 @@ export function HistoryFigures({ tab, controller, onSample }: {
   const importTemplate = async (file?: File) => {
     if (!file) return;
     try {
-      const definitions = tab.columns.map(column => ({id:column.id, aliases:[column.telemetryId ?? column.id]}));
-      const imported = importVtmPlotTemplate(JSON.parse(await file.text()), definitions);
+      const document = JSON.parse(await file.text()) as Json;
+      const definitions = tab.columns.map(column => ({
+        id:String(column.telemetryId??column.id),telemetryId:String(column.telemetryId??column.id),
+        sourceId:String(column.referenceSourceId??''),packetId:String(column.packetId??''),
+        name:column.name,unit:column.unit,aliases:[column.id,String(column.telemetryId??column.id)],
+      }));
+      const imported = importVtmPlotTemplate(document, definitions);
       const layout = `${imported.layout.rows}×${imported.layout.columns}` as HistoryFigure['layout'];
       if (!layouts.includes(layout) || imported.panels.length > imported.layout.rows * imported.layout.columns)
         throw new Error('此模板布局超出历史工作区提供的子图布局。');
-      const figure = resizeFigure({layout,panels:imported.panels.map(item=>({
-        type:item.settings.type, ids:item.settings.references.map(reference=>reference.telemetryId),
-      }))},layout,ids);
+      const templatePanels = (document.compiledSpec?.panels ?? []) as Json[];
+      const figure = resizeFigure({layout,panels:imported.panels.map((item,index)=>{
+        const referenceIds = item.settings.references.map(reference=>{
+          const column=tab.columns.find(value=>(value.telemetryId??value.id)===reference.telemetryId
+            &&String(value.referenceSourceId??'')===reference.sourceId&&String(value.packetId??'')===reference.packetId);
+          return column?.id??reference.telemetryId;
+        });
+        const axisIds = item.settings.type === 'xy' ? { xId: referenceIds[0] }
+          : item.settings.type === 'xyz' ? { xId: referenceIds[0], yId: referenceIds[1], zId: referenceIds[2] } : {};
+        return { type:item.settings.type, ids:referenceIds, ...axisIds,
+          toleranceNs:String(templatePanels[index]?.toleranceNs ?? '0') };
+      })},layout,ids);
       controller.updateTab(tab.queryId, {figure});setActive(0);setLocated(undefined);setMessage('已应用模板中保存的子图类型和变量绑定。');
     } catch (error) {setMessage(error instanceof Error ? error.message : String(error));}
   };
   const exportTemplate = () => {
     const [rows,columns] = config.layout.split('×').map(Number) as [number,number];
-    const panels=config.panels.map((value,index)=>({
-      id:'panel-'+(index+1),
-      settings:defaultPlotSettings(value.type, value.ids.map(id=>({sourceId:'',packetId:'',telemetryId:id}))),
-    }));
+    const panels=config.panels.map((value,index)=>{
+      const primary=value.type==='xy'?[value.xId??value.ids[0],...value.ids.filter(id=>id!==(value.xId??value.ids[0]))]
+        :value.type==='xyz'?[value.xId??value.ids[0],value.yId??value.ids[1],value.zId??value.ids[2]]:value.ids;
+      const references=[...new Set(primary.filter((id):id is string=>!!id))].map(id=>{
+        const column=tab.columns.find(item=>item.id===id);
+        return {sourceId:String(column?.referenceSourceId??''),packetId:String(column?.packetId??''),telemetryId:String(column?.telemetryId??id)};
+      });
+      return {id:'panel-'+(index+1),settings:defaultPlotSettings(value.type,references)};
+    });
     const template=exportVtmPlotTemplate('历史绘图',panels,{rows,columns});
+    template.compiledSpec.panels.forEach((item,index)=>{item.toleranceNs=config.panels[index]?.toleranceNs??'0';});
     download(new Blob([JSON.stringify(template,null,2)],{type:'application/json'}),'历史绘图.vtplot');
   };
   const changeRange = (fromNs: string, toNs: string) => controller.updateTab(tab.queryId, { plotFromNs: fromNs, plotToNs: toNs });
   const changePanel = (update: Partial<HistoryFigure['panels'][number]>) => {
     controller.updateTab(tab.queryId, { figure: { ...config, panels: config.panels.map((value, index) => index === active ? { ...value, ...update } : value) } });
+  };
+  const updatePanel = (index: number, update: Partial<HistoryFigure['panels'][number]>) => {
+    controller.updateTab(tab.queryId, { figure: { ...config, panels: config.panels.map((value, panelIndex) => panelIndex === index ? { ...value, ...update } : value) } });
   };
   const locate = async (direction: 'next' | 'previous') => {
     const variableId = panel.ids.includes(variable) ? variable : panel.ids[0];
@@ -122,37 +153,71 @@ export function HistoryFigures({ tab, controller, onSample }: {
       if (!request.signal.aborted) setMessage(error instanceof Error ? error.message : String(error));
     } finally { if (search.current === request) setLocating(false); }
   };
-  return <section className="vh-result-body vh-figures">
-    <div className="vh-result-toolbar">
-      <label>布局<select aria-label="历史绘图布局" value={config.layout} onChange={event => {
-        setActive(0); setLocated(undefined);
-        controller.updateTab(tab.queryId, { figure: resizeFigure(config, event.target.value as HistoryFigure['layout'], ids) });
-      }}>{layouts.map(layout => <option key={layout}>{layout}</option>)}</select></label>
-      <button className="vh-btn" onClick={() => setEditing(current => !current)} aria-expanded={editing}>曲线设置…</button>
-      <button className="vh-btn" onClick={() => {setLocated(undefined);changeRange(tab.fromNs, tab.toNs);}}>适应全图</button>
-      <button className="vh-btn" disabled={!panel.ids.length || !['time','step'].includes(panel.type)} onClick={() => setView({ index: active, range })}>当前视窗数据…</button>
-      <button className="vh-btn" onClick={() => controller.setTabView(tab.queryId, 'table')}>数据表</button>
-      <details className="vh-figure-more"><summary>更多</summary><div>
-        <button className="vh-btn" onClick={() => templateInput.current?.click()}>打开 VTM 绘图模板…</button>
-        <button className="vh-btn" onClick={exportTemplate}>保存绘图模板…</button>
-        <button className="vh-btn" onClick={() => void exportImage('copy')}>复制子图</button>
-        <button className="vh-btn" onClick={() => void exportImage('png')}>导出 PNG</button>
-        <button className="vh-btn" onClick={() => void exportImage('jpg')}>导出 JPG</button>
-      </div></details>
+  return <section className="vh-result-body vh-figures" data-box-zoom={boxZoom} data-reference-linked={referenceLinked}>
+    <div className="vh-figure-toolbar" role="toolbar" aria-label="历史绘图工具">
+      <details className="vh-figure-menu vh-curve-choices">
+        <summary title="选择当前子图的曲线">曲线 {panel.ids.length}/{ids.length}</summary>
+        <div aria-label="当前子图曲线">{tab.columns.map(column=><label key={column.id}>
+          <input type="checkbox" checked={panel.ids.includes(column.id)} onChange={event=>{
+            const next = event.target.checked ? [...panel.ids,column.id] : panel.ids.filter(id=>id!==column.id);
+            changePanel({ids:next, ...((panel.type==='xy'&&next.length<2)||(panel.type==='xyz'&&next.length<3)?{type:'time'}:{})});
+          }}/>{column.name}
+        </label>)}</div>
+      </details>
+      <FigureTool icon="zoom" label="框选放大" pressed={boxZoom} disabled={!['time','step'].includes(panel.type)} onClick={()=>setBoxZoom(value=>!value)}/>
+      <FigureTool icon="fit" label="适应全图" onClick={()=>{setLocated(undefined);changeRange(tab.fromNs,tab.toNs);}}/>
+      <FigureTool icon="settings" label="曲线设置…" pressed={editing} onClick={()=>setEditing(value=>!value)}/>
+      <FigureMenu icon="template" label="绘图模板">
+        <button role="menuitem" onClick={()=>templateInput.current?.click()}>打开 VTM 绘图模板…</button>
+        <button role="menuitem" onClick={exportTemplate}>保存绘图模板…</button>
+      </FigureMenu>
+      <FigureTool icon="link" label="辅助线联动" pressed={referenceLinked} disabled={!['time','step'].includes(panel.type)} onClick={()=>setReferenceLinked(value=>!value)}/>
+      <FigureTool icon="replay" label="全遥测回放" onClick={()=>onReplay?.()} disabled={!onReplay}/>
+      <FigureTool icon="change" label="变化定位" pressed={locatorOpen} disabled={!panel.ids.length||!['time','step'].includes(panel.type)} onClick={()=>setLocatorOpen(open=>!open)}/>
+      <FigureTool icon="table" label="当前视窗数据…" disabled={!panel.ids.length||!['time','step'].includes(panel.type)} onClick={()=>setView({index:active,range})}/>
+      <span className="vh-flex"/>
+      <FigureMenu icon="export" label="导出">
+        <button role="menuitem" onClick={()=>void exportImage('png')}>导出 PNG…</button>
+        <button role="menuitem" onClick={()=>void exportImage('jpg')}>导出 JPG…</button>
+        <button role="menuitem" onClick={()=>void exportImage('png',true)}>导出完整图例 PNG…</button>
+        {onExport && <button role="menuitem" onClick={onExport}>导出查询数据…</button>}
+        <button role="menuitem" onClick={()=>controller.setTabView(tab.queryId,'table')}>查看数据表</button>
+      </FigureMenu>
+      <FigureTool icon="report" label="加入本次报告" onClick={()=>onReport?.()} disabled={!onReport}/>
+      <FigureTool icon="copy" label="复制图像" onClick={()=>void exportImage('copy')}/>
       <input ref={templateInput} hidden type="file" accept=".vtplot,.json" onChange={event=>{void importTemplate(event.target.files?.[0]);event.target.value='';}}/>
     </div>
     {editing && <div className="vh-figure-options">
+      <label>布局<select aria-label="历史绘图布局" value={config.layout} onChange={event=>{
+        setActive(0);setLocated(undefined);
+        controller.updateTab(tab.queryId,{figure:resizeFigure(config,event.target.value as HistoryFigure['layout'],ids)});
+      }}>{layouts.map(layout=><option key={layout}>{layout}</option>)}</select></label>
       <label>子图 {active + 1}<select aria-label="子图类型" value={panel.type} onChange={event => changePanel({ type: event.target.value as HistoryPlotType })}>
         <option value="time">时间曲线</option><option value="step">状态阶梯图</option>
         <option value="xy" disabled={panel.ids.length < 2}>XY</option><option value="xyz" disabled={panel.ids.length < 3}>XYZ</option>
       </select></label>
+      {panel.type === 'xy' && <>
+        <label>X 轴<select aria-label="XY X 轴变量" value={panel.xId ?? panel.ids[0] ?? ''} onChange={event => changePanel({ xId: event.target.value })}>
+          {tab.columns.map(column => <option key={column.id} value={column.id}>{column.name}</option>)}
+        </select></label>
+        <label>配对容差（ms）<input type="number" min="0" step="any" aria-label="XY 配对容差毫秒" value={Number(panel.toleranceNs ?? '0') / 1_000_000}
+          onChange={event => changePanel({ toleranceNs: String(Math.round(Number(event.target.value || 0) * 1_000_000)) })}/></label>
+      </>}
+      {panel.type === 'xyz' && <>
+        {(['xId','yId','zId'] as const).map((axis, index) => <label key={axis}>{['X','Y','Z'][index]} 轴<select aria-label={`XYZ ${['X','Y','Z'][index]} 轴变量`}
+          value={panel[axis] ?? panel.ids[index] ?? ''} onChange={event => changePanel({ [axis]: event.target.value })}>
+          {tab.columns.map(column => <option key={column.id} value={column.id}>{column.name}</option>)}
+        </select></label>)}
+        <label>配对容差（ms）<input type="number" min="0" step="any" aria-label="XYZ 配对容差毫秒" value={Number(panel.toleranceNs ?? '0') / 1_000_000}
+          onChange={event => changePanel({ toleranceNs: String(Math.round(Number(event.target.value || 0) * 1_000_000)) })}/></label>
+      </>}
       {tab.columns.map(column => <label key={column.id}><input type="checkbox" checked={panel.ids.includes(column.id)}
         onChange={event => {
           const next = event.target.checked ? [...panel.ids, column.id] : panel.ids.filter(id => id !== column.id);
           changePanel({ ids: next, ...((panel.type === 'xy' && next.length < 2) || (panel.type === 'xyz' && next.length < 3) ? { type: 'time' } : {}) });
         }}/>{column.name}</label>)}
     </div>}
-    {['time', 'step'].includes(panel.type) && panel.ids.length > 0 && <div className="vh-result-toolbar">
+    {locatorOpen && ['time', 'step'].includes(panel.type) && panel.ids.length > 0 && <div className="vh-result-toolbar">
       <select aria-label="变化定位曲线" value={panel.ids.includes(variable) ? variable : panel.ids[0]} onChange={event => {setVariable(event.target.value);setLocated(undefined);}}>
         {panel.ids.map(id => <option key={id} value={id}>{tab.columns.find(column => column.id === id)?.name ?? id}</option>)}
       </select>
@@ -165,52 +230,140 @@ export function HistoryFigures({ tab, controller, onSample }: {
       </button>}
     </div>}
     {message && <p className="vh-info" role="status">{message}</p>}
-    <div ref={grid} className="vh-figure-grid" style={{ gridTemplateColumns: `repeat(${config.layout.endsWith('2') ? 2 : 1}, minmax(0, 1fr))` }}>
-      {config.panels.map((value, index) => <div key={index} className={'vh-figure-panel' + (active === index ? ' active' : '')}>
-        <button className="vh-figure-seat vh-btn" aria-pressed={active === index} onClick={() => {setActive(index);setLocated(undefined);}}>子图 {index + 1}</button>
-        <FigurePanel panel={value} range={range} tab={tab} controller={controller} changeRange={changeRange} onSample={onSample}/>
+    <div ref={grid} className="vh-figure-grid" style={{
+      gridTemplateColumns: `repeat(${config.layout.endsWith('2') ? 2 : 1}, minmax(0, 1fr))`,
+      gridTemplateRows: `repeat(${Number(config.layout.split('×')[0])}, minmax(0, 1fr))`,
+    }}>
+    {config.panels.map((value, index) => <div key={index} className={'vh-figure-panel' + (active === index ? ' active' : '')}
+      onPointerDownCapture={() => { if (active !== index) { setActive(index); setLocated(undefined); } }}>
+        {config.panels.length > 1 && <button className="vh-figure-seat vh-btn" aria-pressed={active === index} onClick={() => {setActive(index);setLocated(undefined);}}>子图 {index + 1}</button>}
+        <FigurePanel panel={value} range={range} tab={tab} controller={controller} changeRange={changeRange} onSample={onSample}
+          axisOptions={tab.columns.map(column => ({ variableId: column.id, name: column.name, unit: column.unit,
+            isState: column.isState === true || column.state === true }))}
+          onAxesChange={axes => updatePanel(index, axes)} boxZoom={boxZoom} referenceLinked={referenceLinked}
+          referenceTimeNs={referenceTimeNs} onReferenceTimeChange={setReferenceTimeNs}/>
       </div>)}
     </div>
     {view && <ViewportTable key={view.index} view={view} range={range} config={config} tab={tab} controller={controller} close={() => setView(undefined)}/>}
   </section>;
 }
 
-function FigurePanel({ panel, range, tab, controller, changeRange, onSample }: {
+function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axisOptions, onAxesChange,
+  boxZoom, referenceLinked, referenceTimeNs, onReferenceTimeChange }: {
   panel: HistoryFigure['panels'][number]; range: Range; tab: HistoryQueryTab; controller: HistoryController;
   changeRange(fromNs: string, toNs: string): void; onSample(value: Json): void;
+  axisOptions: Array<{ variableId: string; name: string; unit?: string; isState?: boolean }>;
+  onAxesChange(axes: HistoricalPlotAxes): void;
+  boxZoom: boolean; referenceLinked: boolean; referenceTimeNs?: string; onReferenceTimeChange(timeNs: string): void;
 }) {
   const element = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(700);
+  const requestGeneration = useRef(0);
+  const fullWindowCache = useRef(new Map<string, HistoricalPlotSeries[]>());
+  const recentWindowCache = useRef<{ key: string; series: HistoricalPlotSeries[] }>();
+  const [width, setWidth] = useState(0);
   const [series, setSeries] = useState<HistoricalPlotSeries[]>();
+  const [rendered, setRendered] = useState<{ fromNs: string; toNs: string; seriesCount: number; pointCount: number; isolatedPointCount: number; pixelWidth: number; type: string; axesKey: string }>();
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const idKey = JSON.stringify(panel.ids);
+  const xId = panel.xId ?? panel.ids[0] ?? '';
+  const yId = panel.yId ?? panel.ids.find(id => id !== xId) ?? panel.ids[1] ?? '';
+  const zId = panel.zId ?? panel.ids.find(id => id !== xId && id !== yId) ?? panel.ids[2] ?? '';
+  const toleranceNs = panel.toleranceNs ?? '0';
   const time = panel.type === 'time' || panel.type === 'step';
   const fromNs = time ? range.fromNs : tab.fromNs, toNs = time ? range.toNs : tab.toNs;
+  const plotBaseKey = JSON.stringify([tab.queryId, idKey, panel.type, tab.valueMode, width, xId, yId, zId, toleranceNs]);
+  const axesKey = JSON.stringify([xId,yId,zId,toleranceNs]);
+  const plotWindowKey = JSON.stringify([plotBaseKey, fromNs, toNs]);
+  const fullWindow = fromNs === tab.fromNs && toNs === tab.toNs;
   useEffect(() => {
     if (!element.current) return;
+    if (typeof ResizeObserver === 'undefined') {
+      setWidth(Math.max(240, Math.round(element.current.getBoundingClientRect().width || 760)));
+      return;
+    }
     const observer = new ResizeObserver(entries => setWidth(Math.max(240, Math.round(entries[0]!.contentRect.width))));
     observer.observe(element.current);
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    if (!panel.ids.length) return;
-    const request = new AbortController();
-    const timer = setTimeout(() => {
+    if (!panel.ids.length || width < 240) { setLoading(false); return; }
+    const cached = fullWindow ? fullWindowCache.current.get(plotBaseKey)
+      : recentWindowCache.current?.key === plotWindowKey ? recentWindowCache.current.series : undefined;
+    if (cached) {
+      setSeries(cached);
+      setRendered({ fromNs, toNs, seriesCount: cached.length,
+        pointCount: cached.reduce((count,item)=>count+item.points.length+(item.isolatedSamples?.count??0),0),
+        isolatedPointCount: cached.reduce((count,item)=>count+(item.isolatedSamples?.count??0),0),
+        pixelWidth: width, type: panel.type, axesKey });
       setError('');
+      setLoading(false);
+      return;
+    }
+    const request = new AbortController();
+    const generation = ++requestGeneration.current;
+    setLoading(true);
+    setError('');
+    const frame = requestAnimationFrame(() => {
       void controller.request('query.plot', { queryId: tab.queryId, variableIds: panel.ids, fromNs, toNs,
-        plotType: panel.type, pixelWidth: width, valueMode: tab.valueMode === 'raw' ? 'raw' : 'decoded' }, request.signal)
-        .then(result => { if (!request.signal.aborted) setSeries(result.series ?? []); })
-        .catch(error => { if (!request.signal.aborted) setError(error.message); });
-    }, 120);
-    return () => { clearTimeout(timer); request.abort(); };
-  }, [controller, tab.queryId, idKey, panel.type, fromNs, toNs, width, tab.valueMode]);
-  return <div ref={element}>
+        plotType: panel.type, pixelWidth: width, valueMode: tab.valueMode === 'raw' ? 'raw' : 'decoded',
+        representation: 'viewport',
+        ...(panel.type === 'xy' ? { xTelemetryId: xId, yVariableIds: panel.ids.filter(id => id !== xId), toleranceNs } : {}),
+        ...(panel.type === 'xyz' ? { trajectories: [{ id: 'panel-' + tab.queryId, xTelemetryId: xId,
+          yTelemetryId: yId, zTelemetryId: zId, toleranceNs }], toleranceNs } : {}) }, request.signal)
+        .then(result => {
+          if (request.signal.aborted || generation !== requestGeneration.current) return;
+          return decodeHistoryViewport(result as Parameters<typeof decodeHistoryViewport>[0]).then(nextSeries => {
+            if (request.signal.aborted || generation !== requestGeneration.current) return;
+            setSeries(nextSeries);
+            if (fullWindow) {
+              fullWindowCache.current.delete(plotBaseKey);
+              fullWindowCache.current.set(plotBaseKey, nextSeries);
+              while (fullWindowCache.current.size > 2) fullWindowCache.current.delete(fullWindowCache.current.keys().next().value!);
+            } else recentWindowCache.current = { key: plotWindowKey, series: nextSeries };
+            setRendered({ fromNs, toNs, seriesCount: nextSeries.length,
+              pointCount: nextSeries.reduce((count,item)=>count+item.points.length+(item.isolatedSamples?.count??0),0),
+              isolatedPointCount: nextSeries.reduce((count,item)=>count+(item.isolatedSamples?.count??0),0),
+              pixelWidth: width, type: panel.type, axesKey });
+            setLoading(false);
+          });
+        })
+        .catch(error => {
+          if (!request.signal.aborted && generation === requestGeneration.current) {
+            setError(error.message);
+            setLoading(false);
+          }
+        });
+    });
+    return () => { cancelAnimationFrame(frame); request.abort(); };
+  }, [controller, tab.queryId, idKey, panel.type, fromNs, toNs, width, tab.valueMode, xId, yId, zId, toleranceNs,
+    plotBaseKey, plotWindowKey, fullWindow]);
+  return <div ref={element} className="vh-plot-data" aria-busy={loading}
+    data-history-plot-state="true" data-rendered-from-ns={rendered?.fromNs ?? ''}
+    data-rendered-to-ns={rendered?.toNs ?? ''} data-rendered-series-count={rendered?.seriesCount ?? 0}
+    data-rendered-point-count={rendered?.pointCount ?? 0} data-rendered-isolated-point-count={rendered?.isolatedPointCount ?? 0}
+    data-rendered-pixel-width={rendered?.pixelWidth ?? 0} data-rendered-plot-type={rendered?.type ?? ''}
+    data-rendered-axis-key={rendered?.axesKey ?? ''}>
     {error && <p role="alert" className="vh-error">{error}</p>}
+    {loading && <p className="vh-plot-loading" role="status">正在更新当前时间范围的绘图数据…</p>}
     {!panel.ids.length ? <p className="vh-muted">在曲线设置中选择变量。</p> : series ? <HistoryPlot
       data={{ series, fromNs, toNs }} mode={panel.type} valueMode={tab.valueMode === 'raw' ? 'raw' : 'engineering'}
-      width={width} height={280} showControls={false} fullFromNs={tab.fromNs} fullToNs={tab.toNs}
+      width={width} showControls={false} fullFromNs={tab.fromNs} fullToNs={tab.toNs}
+      axes={{ xId, yId, zId, toleranceNs }} axisOptions={axisOptions} onAxesChange={onAxesChange}
+      boxZoom={boxZoom} referenceLinked={referenceLinked} referenceTimeNs={referenceTimeNs}
+      onReferenceTimeChange={onReferenceTimeChange}
       onWindowChange={time ? changeRange : undefined}
-      onInspect={(point, variableId) => void controller.inspectSample(tab.queryId, variableId, point.receiveNs)
+      onHover={async (point,variableId,signal)=>{
+        const result=await controller.inspectSample(tab.queryId,variableId,point,signal);
+        const sample=(result?.sample??{}) as Json;
+        const raw=sample.raw_value??sample.raw??sample.rawHex??'';
+        const decoded=sample.engineering_value??sample.engineering??sample.display_value??sample.display??sample.enum_text??'';
+        const value=tab.valueMode==='raw'?String(raw):tab.valueMode==='both'?`${String(raw)} / ${String(decoded)}`:String(decoded);
+        const timeNs=String(sample.receive_ns??sample.time_ns??point.receiveNs);
+        const identity=[sample.sequence??point.sequence,sample.source??point.source,sample.channel??point.channel].filter(Boolean).join(' / ');
+        return `${value||'无值'} · ${timeNs} ns${identity?` · ${identity}`:''}`;
+      }}
+      onInspect={(point, variableId) => void controller.inspectSample(tab.queryId, variableId, point)
         .then(value => { if (value) onSample(value); }).catch(error => setError(error.message))}/> : <p className="vh-muted">读取绘图样本…</p>}
   </div>;
 }

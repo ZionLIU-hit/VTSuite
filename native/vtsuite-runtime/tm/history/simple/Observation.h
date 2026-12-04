@@ -1,6 +1,7 @@
 #pragma once
 #include "core/TelemetryTypes.h"
 #include <QByteArray>
+#include <QHash>
 #include <QString>
 #include <QVector>
 #include <QJsonObject>
@@ -10,6 +11,7 @@
 #include <memory>
 #include <span>
 #include <optional>
+#include <utility>
 #include <QStringList>
 
 namespace VtmHistory {
@@ -80,12 +82,31 @@ struct ReplayDecodeState {
     QJsonObject streamBoundaries,lastFrameTimes,diagnostics;
 };
 struct Range {qint64 first=0,last=0;};
+struct ObservationTimeRange {qint64 fromNs=0,toNs=0;};
+struct ObservationRejection {qint64 sequence=0;TelemetryFrameRejection frame;};
+// A stable cursor through row-store observations in raw packet order. The row
+// backend's primary key has the same field order, so an incremental derived
+// index can resume without revisiting earlier packets.
+struct ObservationSequenceCursor {
+    qint64 sequence=0;
+    int logical=0;
+    qint64 variable=0;
+    int ordinal=0;
+    bool valid=false;
+};
+struct ObservationSequenceBatch {
+    QVector<Observation> rows;
+    ObservationSequenceCursor last;
+    bool exhausted=false;
+};
 struct ReadRequest {
     QVector<qint64> variables;
     qint64 fromNs=0,toNs=0,upperSequence=0;
     bool productionTime=false;
     qint64 bucketNs=0; // frameCount only: exact display groups; full reads stay raw.
     QVector<qint64> domains; // Optional exact state domains for latestByDomain.
+    qint64 lowerSequenceExclusive=0; // Optional local tail read for derived LOD fallback.
+    QVector<ObservationTimeRange> timeRanges; // Optional bounded disjoint windows for one indexed visit.
 };
 enum class PageDirection : quint8 { Forward, Reverse };
 enum class PageBoundary : quint8 { Exclusive, IncludeEqualFrame, IncludeEqualTime };
@@ -155,37 +176,91 @@ struct StateIndexReadStats {
     // around SQLite execution/fetch and payload extraction.
     qint64 readerElapsedNs=0;
 };
+struct StateIndexFrontier {
+    StateEventKey key;
+    Value value;
+    bool present=false,valid=false;
+};
 struct StateIndexBucketKey {
     qint64 domainKey=0,widthNs=0,bucketNs=0;
     bool operator==(const StateIndexBucketKey&) const = default;
+};
+struct StateIndexGapBoundary {
+    qint64 fromNs=0,toNs=0,domainKey=0,sequence=0;
+    bool operator==(const StateIndexGapBoundary&) const=default;
 };
 struct StateIndexReadResult {
     StateIndexAvailability availability=StateIndexAvailability::Unavailable;
     QVector<StateTransitionEvent> events;
     QVector<StateActivityRollup> rollups;
+    // Largest sequence fence fully covered by the selected sidecar index.
+    qint64 coveredUpperSequence=0;
+    // Exact typed state immediately before/at that fence for resuming a small
+    // source-row tail without re-reading the indexed history.
+    StateIndexFrontier frontier;
     // PlotLOD buckets containing a Baseline, Break or Recovery. Those buckets
     // stay on exact event data even when neighboring buckets use a rollup.
     QVector<StateIndexBucketKey> boundaryBuckets;
+    // Rejected logical frames mapped only to the matching stream; consumers
+    // use these intervals as continuity breaks without inventing a value.
+    QVector<StateIndexGapBoundary> gapBoundaries;
     StateIndexReadStats stats;
     bool hasMore=false;
     QString error;
 };
-struct ObservationReadStats {qint64 blocksRead=0,payloadBytesRead=0,sqlReadNs=0;};
+struct ObservationReadStats {
+    qint64 blocksRead=0,payloadBytesRead=0,sqlReadNs=0;
+    // Row-store visit diagnostics. Store wall time is exact; the driver/step
+    // residual, typed-row conversion and visitor costs use 1-in-256 samples
+    // rows, so normal reads do not pay for a clock call on every observation.
+    qint64 rowsVisited=0,visitWallNs=0,sqliteDriverResidualNs=0;
+    qint64 typedRowDecodeEstimatedNs=0,visitorEstimatedNs=0,timingSamples=0;
+};
 struct ObservationPageKey {
     qint64 timeNs=0,sequence=0;
     int logical=0;
     std::optional<int> ordinal;
 };
-enum class Backend { SQLite, DuckDB };
-struct WriteStats {qint64 observations=0,batches=0,writeNs=0,bytes=0;};
+struct WriteStats {
+    qint64 observations=0,batches=0,writeNs=0,bytes=0;
+    qint64 writerLockNs=0,maxWriterLockNs=0,busyRetryCount=0;
+    qint64 writerWaitNs=0; // Local priority and SQLite BEGIN IMMEDIATE, including failed attempts.
+    qint64 summaryBuildNs=0,summaryWriteNs=0;
+};
+struct ObservationWalCheckpointStats {
+    qint64 calls=0,busy=0,logFrames=0,checkpointedFrames=0;
+    qint64 walBytes=0,totalNs=0,maxNs=0,noProgress=0;
+    QString error;
+};
 class ObservationCursor {
 public:
     virtual ~ObservationCursor()=default;
     virtual QVector<Observation> next(int limit)=0;
 };
+struct LodReadRequest;
+struct LodBucket;
+struct LodReadResult;
+
+namespace SimplePlot { struct Window; }
+
+struct PlotObservationFallback {
+    qint64 blocks=0, rows=0, invalidRows=0, ranges=0;
+    qint64 fromNs=0, toNs=0, firstSequence=0, lastSequence=0;
+    QVector<ObservationTimeRange> examples;
+};
+
+struct PlotObservationScan {
+    bool collectDetails=false;
+    qint64 observations=0, valid=0, invalid=0, typedRows=0, summaries=0;
+    qint64 blocks=0, summaryRows=0, stateSummaries=0, decodedTypedRows=0;
+    qint64 summaryBytes=0, payloadBytes=0, metadataNs=0, blobReadNs=0, decodeNs=0;
+    QHash<QString,PlotObservationFallback> fallbacks;
+};
+
 class ObservationStore {
 public:
     virtual ~ObservationStore()=default;
+    virtual bool usesCompactBlocks() const { return false; }
     virtual void initialize(const QString& session,const QString& fingerprint,
         const QVector<Variable>& variables,const QVector<Domain>& domains)=0;
     virtual QVector<Variable> variables()=0;
@@ -199,6 +274,18 @@ public:
     // Owns one transaction. Nothing beyond committedRawUpper is accepted.
     // Incomplete batches are durable but never declare scan coverage.
     virtual void append(std::span<const Observation> rows,qint64 committedRawUpper)=0;
+    // Fold every open tail block into one sealed observation_block row. Called
+    // when recording stops so a parked partial block does not keep a
+    // sample_count=-1 envelope forever. Safe to call when no tail exists.
+    virtual void sealOpenBlocks() {}
+    // Live recording appends to observation_tail and defers sealing closed
+    // blocks to the stop pass. Direct store users keep the default eager
+    // sealing so a single append leaves a query-ready block.
+    virtual void setDeferSealing(bool /*enabled*/) {}
+    // Flush the in-memory 5 s/60 s summary accumulator and set the summary
+    // watermark. complete=false keeps bucket_status='partial' so readers fall
+    // back to exact observation rows for the unfinished window.
+    virtual void finalizeSummaries(bool /*complete*/) {}
     virtual void markCoverage(const QVector<qint64>& variables,Range scanned,qint64 committedRawUpper)=0;
     // Backends with a compact global scan watermark override this. The default
     // keeps candidate implementations correct while they add an optimized form.
@@ -210,10 +297,37 @@ public:
         markCoverage(keys,scanned,committedRawUpper);
     }
     virtual QVector<Range> coverage(qint64 variable,qint64 upperSequence)=0;
+    virtual QVector<Range> globalCoverage(qint64 /*upperSequence*/) { return {}; }
+    // A terminal decode failure is separate from successful scan coverage.
+    // Publish it only after successful sibling frames and the raw packet are durable.
+    virtual void markPacketRejected(qint64 sequence,const QVector<TelemetryFrameRejection>& failures,
+                                    qint64 committedRawUpper);
+    // Diagnostic only. Coverage and packet rejections remain authoritative.
+    // A zero range closes the active gap and retains its last description.
+    virtual void setRecoveryGap(qint64 first,qint64 last,const QString& reason);
+    virtual QVector<qint64> rejectedSequences(qint64 /*lower*/,qint64 /*upper*/) { return {}; }
+    virtual QVector<ObservationRejection> rejectionDetails(qint64 /*lower*/,qint64 /*upper*/) { return {}; }
     // Latest true observation per variable/domain in a fully covered prefix.
     // This is a state read only; absence is meaningful only when coverage has
     // independently proved the requested physical range complete.
     virtual QVector<Observation> latestByDomain(const ReadRequest&,bool validOnly=false)=0;
+    // Bounded forward scan used only by derived indexes. It reads persisted
+    // typed rows ordered by (sequence, logical, variable, ordinal); the raw
+    // packet store and live decoder are never involved. `exhausted` is true
+    // only when no more observation rows <= upperSequence remain.
+    virtual bool supportsSequenceRead() const { return false; }
+    virtual ObservationSequenceBatch readSequenceBatch(qint64 /*upperSequence*/,
+        const std::optional<ObservationSequenceCursor>& /*after*/,int /*limit*/,
+        const QVector<qint64>& /*variableFilter*/={},bool /*stateVariablesOnly*/=false) { return {}; }
+    // Returns actual first/last identities for each nonempty inclusive time
+    // range. The two directional batches can overlap for single-row ranges.
+    // A false result asks the caller to use its normal exact read.
+    virtual bool visitStateObservations(qint64,const QVector<StateEventKey>&,qint64,
+        const std::atomic_bool&,const std::function<bool(const Observation&)>&) { return false; }
+    virtual bool visitRangeEndpoints(const ReadRequest&,const QVector<ObservationTimeRange>&,
+        const std::atomic_bool&,const std::function<bool(const Observation&)>&) { return false; }
+    virtual bool visitPlot(const ReadRequest&,const SimplePlot::Window&,const std::atomic_bool&,
+        PlotObservationScan&,const std::function<bool(const Observation&,bool projection)>&) { return false; }
     virtual void visit(const ReadRequest&,const std::atomic_bool& cancel,
         const std::function<bool(const Observation&)>& visitor)=0;
     // Read one variable as a keyset page ordered by time, sequence, frame,
@@ -233,18 +347,39 @@ public:
     // One forward stream for complete export. The store outlives its cursor.
     // Engines can retain a native query rather than re-sort every keyset page.
     virtual std::unique_ptr<ObservationCursor> cursor(const ReadRequest&);
+    // Older row stores use one chronological index. Seek past an entire
+    // displayed frame and stream all selected variables in one pass.
+    virtual std::unique_ptr<ObservationCursor> timeOrderedCursor(
+        const ReadRequest&, const std::optional<Observation>&) { return {}; }
     // Return the exact timestamp group, or the neighboring groups inside the
     // request window. Implementations use the variable/time index, never a full scan.
     virtual QVector<Observation> nearest(const ReadRequest&,qint64 targetNs)=0;
+    // Neighbors for continuity checks. Limit the two index walks so reference
+    // reads remain local even when many independent streams overlap.
+    QVector<Observation> referenceNeighbors(const ReadRequest&,qint64 targetNs);
     virtual qint64 count(const ReadRequest&)=0;
+    virtual qint64 count(const ReadRequest& request,const std::atomic_bool& cancel) {
+        return cancel.load(std::memory_order_relaxed)?0:count(request);
+    }
     // Count distinct physical/logical frames containing at least one selected
     // variable observation in the request range; samples from sibling IDs are
     // one frame, while two logical frames in one raw packet remain distinct.
     virtual qint64 frameCount(const ReadRequest&)=0;
+    virtual qint64 frameCount(const ReadRequest& request,const std::atomic_bool& cancel) {
+        return cancel.load(std::memory_order_relaxed)?0:frameCount(request);
+    }
+    // Exact number of typed observations and distinct display rows in the same window.
+    virtual std::pair<qint64,qint64> sampleAndFrameCounts(
+        const ReadRequest& request,const std::atomic_bool& cancel) {
+        return {count(request,cancel),frameCount(request,cancel)};
+    }
     // Derived transition indexes are optional. Stores without a complete
     // index return Unavailable and callers must use exact typed observations.
     // A successful result covers the whole requested frozen sequence bound.
-    virtual bool enableStateIndexForNewRecording() { return false; }
+    // inlineMaintenance=false leaves the schema provisioned but keeps the
+    // append/commit path free of per-block index rewrites; callers rebuild the
+    // index once recording stops.
+    virtual bool enableStateIndexForNewRecording(bool /*inlineMaintenance*/=true) { return false; }
     virtual StateIndexReadResult readStateIndex(const StateIndexReadRequest&,
         const std::atomic_bool&) {
         return {};
@@ -268,16 +403,31 @@ public:
         double minValue=0,maxValue=0;
         qint64 domainKey=-1;
     };
+    // A typed, fenced request needs the published sequence/time interval and
+    // the exact representative identities. Legacy block stores keep their
+    // existing all-window bucket interface.
+    virtual bool hasBuckets(const LodReadRequest&) const { return false; }
+    virtual LodReadResult visitBuckets(const LodReadRequest&,const std::atomic_bool&,
+        const std::function<bool(const LodBucket&)>&);
     virtual bool hasBuckets() const { return false; }
     virtual bool visitBuckets(const ReadRequest&,qint64 widthNs,const std::atomic_bool& cancel,
         const std::function<bool(const BucketRow&)>& visitor) { return false; }
     virtual void checkpoint()=0;
+    virtual void setWalAutoCheckpointPages(int /*pages*/) {}
+    virtual ObservationWalCheckpointStats walCheckpointStatistics() const { return {}; }
     virtual WriteStats statistics() const=0;
 };
-// DuckDB is an explicit diagnostic candidate; production selects one backend.
 std::unique_ptr<ObservationStore> openSQLite(const QString& path,bool writable=true);
-std::unique_ptr<ObservationStore> openDuckDB(const QString& path,bool writable=true);
-bool duckDBAvailable(QString* reason=nullptr);
+// Row-oriented typed store for recordings where the wide SQL row shape is
+// preferable to block-compressed storage. It shares the ObservationStore API.
+std::unique_ptr<ObservationStore> createCompactObservationStore(const QString& path);
+std::unique_ptr<ObservationStore> openRowSQLite(const QString& path,bool writable=true);
+std::unique_ptr<ObservationStore> openExistingRowSQLite(
+    const QString& path,const QString& session,const QString& fingerprint);
+// A missing schema or different decode fingerprint requires the existing repair path.
+// SQL errors and incompatible schema versions are still reported to the caller.
+std::unique_ptr<ObservationStore> openExistingSQLite(
+    const QString& path,const QString& session,const QString& fingerprint);
 Variable variableFromDefinition(const TelemetryDefinition&,qint64 key);
 Observation observationFromRuntime(const TelemetryDefinition&,const TelemetryRuntimeValue&,
     qint64 key,qint64 sequence,int logical,int ordinal,qint64 receiveNs,qint64 domain);

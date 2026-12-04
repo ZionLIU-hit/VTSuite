@@ -8,21 +8,21 @@ test('an ending second uses an exclusive boundary one second past its start', ()
   assert.equal(BigInt(localInputToNs(value, true)) - BigInt(localInputToNs(value)), 1_000_000_000n);
 });
 
-test('a slow recording directory response cannot overwrite the newly selected TDM source', async () => {
+test('a slow recording directory response cannot overwrite the newly selected SQLite directory', async () => {
   let resolvePrevious: (result: HistoryResult) => void = () => {};
   const call: HistoryCall = async (operation, args) => {
     if (operation !== 'sources.list') return { status: 'OK', variables: [] };
-    if (args.sourceType === 'native') return new Promise(resolve => { resolvePrevious = resolve; });
-    return { status: 'OK', sources: [{ id: 'tdm:new', name: '当前试验' }] };
+    if (args.directory === 'D:/previous') return new Promise(resolve => { resolvePrevious = resolve; });
+    return { status: 'OK', directory: 'D:/current', sources: [{ id: 'recording:new', name: '当前录制' }] };
   };
   const controller = new HistoryController(call);
   try {
-    const previous = controller.loadSources('native');
-    await controller.loadSources('tdm');
-    resolvePrevious({ status: 'OK', sources: [{ id: 'older', name: '旧录制' }] });
+    const previous = controller.loadSources('D:/previous');
+    await controller.loadSources('D:/current');
+    resolvePrevious({ status: 'OK', directory: 'D:/previous', sources: [{ id: 'older', name: '旧录制' }] });
     await previous;
-    assert.equal(controller.getSnapshot().sourceType, 'tdm');
-    assert.deepEqual(controller.getSnapshot().sources.map(item => item.id), ['tdm:new']);
+    assert.equal(controller.getSnapshot().sourceDirectory, 'D:/current');
+    assert.deepEqual(controller.getSnapshot().sources.map(item => item.id), ['recording:new']);
   } finally { controller.dispose(); }
 });
 
@@ -35,10 +35,13 @@ test('two frozen results keep their own identity, input range and continuation c
       status: 'OK', queryId: 'query-' + ++sequence, fromNs: args.fromNs, toNs: args.toNs,
       sourceIds: args.sourceIds, columns: args.columns, rows: [], nextCursor: String(sequence), hasMore: true,
     };
+    if (operation === 'query.page') return {
+      status: 'OK', rows: [], nextCursor: args.queryId === 'query-1' ? '1' : '2', hasMore: true,
+    };
     return { status: 'OK', rows: [], hasMore: false };
   };
-  const first: HistoryVariable = { id: 'record1-A', name: '温度', telemetryId: 'A', sourceId: 'record1', sourceType: 'native' };
-  const second: HistoryVariable = { ...first, id: 'record2-A', sourceId: 'record2' };
+  const first: HistoryVariable = { id: 'A', name: '温度', telemetryId: 'A', recordingId: 'record1', sourceId: 'source-A' };
+  const second: HistoryVariable = { ...first, recordingId: 'record2' };
   const controller = new HistoryController(call, 'unit-model');
   try {
     controller.patch({ selectedSourceIds: ['record1'], selectedVariables: [first],
@@ -48,6 +51,7 @@ test('two frozen results keep their own identity, input range and continuation c
       queryFrom: '2026-12-03T10:09:10', queryTo: '2026-12-03T10:09:11' });
     await controller.openQuery();
     assert.equal(controller.getSnapshot().activeTabId, 'query-2');
+    assert.equal(controller.getSnapshot().tabs[0]?.hasMore, true);
     controller.activateTab('query-1');
     await controller.loadMore('query-1');
     assert.equal(requests.at(-1)?.args.queryId, 'query-1');

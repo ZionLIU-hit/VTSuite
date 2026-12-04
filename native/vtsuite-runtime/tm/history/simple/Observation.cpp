@@ -2,11 +2,53 @@
 
 #include <QtEndian>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <stdexcept>
 
 namespace VtmHistory {
+QVector<Observation> ObservationStore::referenceNeighbors(const ReadRequest& window,qint64 targetNs)
+{
+    constexpr int maxRowsPerSide=128;
+    auto before=window;
+    before.toNs=qMin(window.toNs,targetNs);
+    // The store walks its time index in proximity order for each side.
+    // Preserve all ties at the nearest timestamp of each candidate domain.
+    const auto groups=[&](const ReadRequest& request,PageDirection direction) {
+        const auto rows=readDirectedPage(request,{},maxRowsPerSide,direction);
+        QVector<Observation> nearest;
+        QHash<qint64,qint64> timestamps;
+        for (const auto& row:rows) {
+            const auto time=window.productionTime?row.productionNs.value_or(0):row.timeNs;
+            const auto first=timestamps.constFind(row.domain);
+            if (first==timestamps.cend()) timestamps.insert(row.domain,time);
+            else if (*first!=time) continue;
+            nearest.append(row);
+        }
+        return nearest;
+    };
+    auto result=groups(before,PageDirection::Reverse);
+    std::reverse(result.begin(),result.end());
+    if (targetNs<std::numeric_limits<qint64>::max()) {
+        auto after=window;
+        after.fromNs=qMax(window.fromNs,targetNs+1);
+        result.append(groups(after,PageDirection::Forward));
+    }
+    return result;
+}
+
+void ObservationStore::setRecoveryGap(qint64,qint64,const QString&)
+{
+    throw std::logic_error("This observation store does not support live queue recovery");
+}
+
+void ObservationStore::markPacketRejected(qint64,const QVector<TelemetryFrameRejection>&,qint64)
+{
+    throw std::logic_error("This observation store does not record packet rejections");
+}
+
 namespace {
 constexpr char arrayMagic[4]={'V','T','A','1'};
 constexpr qsizetype arrayHeaderSize=10;

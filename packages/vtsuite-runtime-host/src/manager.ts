@@ -1,12 +1,20 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createConnection, type Socket } from 'node:net';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { inflateSync } from 'node:zlib';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 export class RuntimeFailure extends Error {
   constructor(readonly code: string, message: string, readonly detail?: unknown) { super(message); }
 }
-interface Pending { resolve(value: Record<string, unknown>): void; reject(error: Error): void; dispose(): void }
+interface Pending { resolve(value: Record<string, unknown>): void; reject(error: Error): void; dispose(): void; historyChunks?: Buffer[] }
+interface RuntimeResponse {
+  id: string;
+  result: Record<string, unknown>;
+  error?: { message: string; data?: { code?: string; detail?: unknown } };
+  historyChunk?: string;
+  last?: boolean;
+}
 export interface RuntimeOptions { executable: string; stateDirectory: string; profileId?: string; tcEnabled?: boolean; tmEnabled?: boolean; allowReal?: boolean; timeoutMs?: number }
 export class RuntimeManager {
   private child?: ChildProcessWithoutNullStreams;
@@ -91,16 +99,24 @@ export class RuntimeManager {
         socket.on('close', () => { if (this.state === 'READY') { this.state = 'FAILED'; this.error = 'Runtime IPC 连接已断开。'; } this.failPending(new RuntimeFailure('IPC_DISCONNECTED', 'Runtime IPC 连接已断开。')); });
         socket.on('data', (chunk: Buffer) => {
           buffer = Buffer.concat([buffer, chunk]);
-          if (buffer.length > 1024 * 1024) { socket.destroy(new RuntimeFailure('IPC_FRAME_TOO_LARGE', 'Runtime 响应超出限制。')); return; }
           while (buffer.includes(10)) {
             const index = buffer.indexOf(10); const frame = buffer.subarray(0, index); buffer = buffer.subarray(index + 1);
+            if (frame.length > 1024 * 1024) { socket.destroy(new RuntimeFailure('IPC_FRAME_TOO_LARGE', 'Runtime 响应超出限制。')); return; }
             try {
-              const response = JSON.parse(frame.toString()) as { id: string; result: Record<string, unknown>; error?: { message: string; data?: { code?: string; detail?: unknown } } };
+              let response = JSON.parse(frame.toString()) as RuntimeResponse;
               const p = this.pending.get(response.id); if (!p) continue;
+              if (typeof response.historyChunk === 'string') {
+                (p.historyChunks ??= []).push(Buffer.from(response.historyChunk, 'base64'));
+                if (!response.last) continue;
+                const id = response.id;
+                response = JSON.parse(inflateSync(Buffer.concat(p.historyChunks)).toString()) as RuntimeResponse;
+                if (response.id !== id) throw new Error('History response ID mismatch');
+              }
               this.pending.delete(response.id); p.dispose();
               if (response.error) p.reject(new RuntimeFailure(response.error.data?.code ?? 'IPC_ERROR', response.error.message, response.error.data?.detail)); else p.resolve(response.result);
-            } catch { socket.destroy(new RuntimeFailure('IPC_INVALID_RESPONSE', 'Runtime 返回无效 JSON。')); }
+            } catch { socket.destroy(new RuntimeFailure('IPC_INVALID_RESPONSE', 'Runtime 返回无效 JSON。')); return; }
           }
+          if (buffer.length > 1024 * 1024) socket.destroy(new RuntimeFailure('IPC_FRAME_TOO_LARGE', 'Runtime 响应超出限制。'));
         });
       });
       const hello = await this.call('runtime.hello', { token, profileId: this.profileId }, signal);

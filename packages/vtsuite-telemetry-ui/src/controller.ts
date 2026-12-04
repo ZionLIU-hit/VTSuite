@@ -5,6 +5,7 @@ import { applyEditorOperation, rewriteProtocolReferences, type EditorIssue, type
 import type { IssueSeverity, ProtocolIssue } from './issue-panel.js';
 import { newTelemetryProtocol } from '../../vtsuite-telemetry/src/protocol-defaults.js';
 import { currentValueHint, LiveValueCache, type LiveValue } from './live-value-cache.js';
+import type { HistoryReplayDisplaySession, HistoryReplayPosition } from '../../vtsuite-library-ui/src/workbench.js';
 export type Definition = Record<string, any>;
 export interface Reference { sourceId: string; packetId: string; telemetryId: string }
 export const identity = (d: Definition): Reference => ({ sourceId: String(d.identity?.sourceId ?? d.sourceId ?? d.sourceIds?.[0] ?? ''), packetId: String(d.identity?.packetId ?? d.packetId ?? d.packetBindings?.[0]?.packetId ?? ''), telemetryId: String(d.identity?.telemetryId ?? d.id ?? d.telemetryId ?? '') });
@@ -71,12 +72,12 @@ export function appendSampleBatches(existing: PlotSample[], batches: Definition[
 }
 export interface TmState {
   modelId: string; resources: Definition[]; libraryCategories: string[]; packetOrganizations?: Record<string, any>; saveLocations: SaveLocations; protocol?: TmResult; definitions: Definition[]; originals: Definition[]; metadata?: Definition; originalMetadata?: Definition;
-  editor?: ProtocolDraft; editorFocus?: { rowIndex: number; field?: string; edit?: boolean; packetId?: string }; recentPageId?: string; page: string; packet: string; comparison?: { left: string; right: string }; query: string; selected: string[]; activeCell?: { key: string; column: string }; values: Record<string, Definition>; paused: boolean; twoColumns: boolean; autoUpdateFollowing: boolean;
+  editor?: ProtocolDraft; editorFocus?: { rowIndex: number; field?: string; edit?: boolean; packetId?: string }; recentPageId?: string; page: string; packet: string; comparison?: { left: string; right: string }; query: string; selected: string[]; activeCell?: { key: string; column: string }; values: Record<string, Definition>; historyReplay: boolean; paused: boolean; twoColumns: boolean; autoUpdateFollowing: boolean;
   selectionRequest?: {max:number;ids:string[];protocolVersion?:string;protocolId?:string;completed(definitions:Definition[]):void;cancelled():void};
   dirty: boolean; editorIssues: EditorIssue[]; externalChange: boolean; busy: string; error: string; notice: string; status?: TmResult; pages: Page[]; workspaceDock?: WorkspaceDockPreference; workspaceDockLoaded: boolean; plotStreams: Record<string, { samples: PlotSample[]; originNs?: string; cursor?: string; gap?: boolean; streamEpoch?: string }>; plotReferences: Reference[]; plotSamples: PlotSample[]; plotType: 'time' | 'step' | 'xy' | 'xyz'; plotTemplates: any[]; tableDisplay: Definition; agentExpanded: boolean; modal: { kind: string; [key: string]: any } | null;
 }
 type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'metadata' | 'originalMetadata' | 'dirty' | 'editorIssues'> & { importDraft?: TmResult; sourceName?: string; isNew?: boolean };
-const initial = (modelId: string): TmState => ({ modelId, resources: [], libraryCategories: [], saveLocations: {}, definitions: [], originals: [], page: 'live', packet: '', query: '', selected: [], values: {}, paused: false, twoColumns: true, autoUpdateFollowing: false, dirty: false, editorIssues: [], externalChange: false, busy: '', error: '', notice: '', pages: [], workspaceDockLoaded: false, plotStreams: {}, plotReferences: [], plotSamples: [], plotType: 'time', plotTemplates: [], tableDisplay: {}, agentExpanded: false, modal: null });
+const initial = (modelId: string): TmState => ({ modelId, resources: [], libraryCategories: [], saveLocations: {}, definitions: [], originals: [], page: 'live', packet: '', query: '', selected: [], values: {}, historyReplay: false, paused: false, twoColumns: true, autoUpdateFollowing: false, dirty: false, editorIssues: [], externalChange: false, busy: '', error: '', notice: '', pages: [], workspaceDockLoaded: false, plotStreams: {}, plotReferences: [], plotSamples: [], plotType: 'time', plotTemplates: [], tableDisplay: {}, agentExpanded: false, modal: null });
 export class TelemetryController {
   addToMonitoring?: (definitions: Definition[]) => void;
   historySelection?: () => import('../../vtsuite-library-ui/src/workbench.js').VTSuiteWorkbench['history'];
@@ -107,6 +108,12 @@ export class TelemetryController {
   private valueRequestMetrics = new Map<string, { requests: number; returnedItems: number; responseBytes: number; latencyMs: number[] }>();
   private valueFlights = new Map<string, Promise<void>>();
   private valueAbort = new Map<string, AbortController>();
+  private historyReplaySessions = new Map<string, {
+    token: object;
+    protocolKey: string;
+    previousValues: Record<string, Definition>;
+    previousPage: string;
+  }>();
   private pendingValues = new Set<string>();
   private viewportRevision = new Map<string, number>();
   private laneFlights = new Map<string, Map<string, Promise<void>>>();
@@ -320,6 +327,81 @@ export class TelemetryController {
       responseBytes: requests.responseBytes, requestP95Ms: sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * .95) - 1)] : 0 };
   }
 
+  beginHistoryReplayDisplay(): HistoryReplayDisplaySession {
+    const modelId = this.selectedId;
+    const state = this.states.get(modelId) ?? initial(modelId);
+    if (!state.protocol) throw new Error('请先在遥测工作区加载与历史记录相同的协议。');
+    if (this.historyReplaySessions.has(modelId)) throw new Error('当前型号已有历史回放正在显示。');
+
+    const token = {};
+    const protocolKey = JSON.stringify([state.protocol.resourceId, state.protocol.version]);
+    const previousValues = state.values;
+    const previousPage = state.page;
+    this.valueAbort.get(modelId)?.abort();
+    this.pendingValues.delete(modelId);
+    this.historyReplaySessions.set(modelId, { token, protocolKey, previousValues, previousPage });
+    this.patch({ historyReplay: true, page: 'live', values: {} }, modelId);
+
+    return {
+      apply: (position: HistoryReplayPosition) => {
+        if (this.selectedId !== modelId || this.historyReplaySessions.get(modelId)?.token !== token) return false;
+        const current = this.states.get(modelId) ?? initial(modelId);
+        if (JSON.stringify([current.protocol?.resourceId, current.protocol?.version]) !== protocolKey) return false;
+
+        const values: Record<string, Definition> = {};
+        let matchedValues = 0;
+        const matchedRows = new Set<string>();
+        for (const replayValue of position.values) {
+          const telemetryId = String(replayValue.telemetryId ?? '');
+          if (!telemetryId) continue;
+          const matches = current.definitions.flatMap(definition => definitionReferences(definition)
+            .filter(reference => {
+              const definitionMatches = reference.telemetryId === telemetryId
+                || (definition.aliases ?? []).includes(telemetryId);
+              return definitionMatches
+                && (!replayValue.referenceSourceId || reference.sourceId === replayValue.referenceSourceId)
+                && (!replayValue.packetId || reference.packetId === replayValue.packetId);
+            })
+            .map(reference => ({ definition, reference })));
+          if (matches.length !== 1) continue;
+
+          const { definition, reference } = matches[0]!;
+          const key = refKey(reference);
+          const rowKey = refKey(identity(definition));
+          const quality = replayValue.stale && String(replayValue.quality) === 'VALID'
+            ? 'STALE' : String(replayValue.quality ?? 'NO_DATA');
+          const replayValueState = {
+            hasData: replayValue.hasData ?? quality !== 'NO_DATA',
+            quality,
+            rawValue: replayValue.rawValue,
+            engineeringValue: replayValue.engineeringValue,
+            displayValue: replayValue.displayValue,
+            receiveTimeNs: String(replayValue.timeNs || position.timeNs),
+            timestampNs: String(replayValue.timeNs || position.timeNs),
+            sourceChannel: String(position.provenance?.channel ?? ''),
+            stale: replayValue.stale === true,
+          };
+          values[key] = replayValueState;
+          values[rowKey] = replayValueState;
+          matchedRows.add(rowKey);
+          matchedValues++;
+        }
+        this.patch({ values }, modelId);
+        const expectedRows = new Set(current.definitions.map(definition => refKey(identity(definition))));
+        const everyDisplayRowMatched = [...expectedRows].every(key => matchedRows.has(key));
+        return matchedValues === position.values.length && everyDisplayRowMatched;
+      },
+      restore: () => {
+        if (this.historyReplaySessions.get(modelId)?.token !== token) return;
+        this.historyReplaySessions.delete(modelId);
+        const current = this.states.get(modelId) ?? initial(modelId);
+        const sameProtocol = JSON.stringify([current.protocol?.resourceId, current.protocol?.version]) === protocolKey;
+        this.patch({ historyReplay: false, page: previousPage, values: sameProtocol ? previousValues : {} }, modelId);
+        if (sameProtocol) void this.refreshCurrentValues(modelId);
+      },
+    };
+  }
+
   refreshVisibleValues(modelId = this.selectedId) {
     return this.refreshCurrentValues(modelId);
   }
@@ -363,7 +445,7 @@ export class TelemetryController {
     const existing = this.valueFlights.get(modelId);
     if (existing) return existing;
     let state = this.states.get(modelId) ?? initial(modelId);
-    if (!state.protocol || state.paused) return;
+    if (!state.protocol || state.paused || state.historyReplay) return;
     const targets = this.desiredValues(modelId);
     if (!targets.length) return;
     const protocolKey = JSON.stringify([state.protocol.resourceId, state.protocol.version]);

@@ -17,6 +17,7 @@
 #include "protocol/DatagramRouting.h"
 #include "datasource/UdpTelemetrySource.h"
 #include "history/HistoryStore.h"
+#include "history/HistoryCurrentProtocol.h"
 #include "history/simple/ObservationRecorder.h"
 #include <QDateTime>
 #include <QCryptographicHash>
@@ -165,6 +166,7 @@ struct Model {
   std::shared_ptr<const PreparedImport> preparedImport;
   std::optional<ImportProtocolSet> importProtocolSet;
   std::unique_ptr<HistoryStore> recording;std::unique_ptr<VtmHistory::ObservationRecorder> observations;QString recordingPath;bool automaticRecording=false;quint64 liveSequence=0,generation=1;TelemetryRecordToken rawToken;
+  std::shared_ptr<HistoryCurrentProtocol> historyProtocol;
   QJsonObject receiver;
   std::unique_ptr<MonitoringService> monitoring;
   ~Model(){for(auto& [id,receiver]:receivers)receiver->stop();if(source)source->stop();if(recording)recording->stop();if(observations)observations->stop();}
@@ -621,8 +623,17 @@ public:
   ImportSnapshot importSnapshot(const QJsonObject& p){ResourceScope scope(p);auto& m=model(scope);require(!m.activeImportDraft.isEmpty()&&p.value("draftId").toString()==m.importDraftId,"IMPORT_DRAFT_REPLACED","导入草稿已被新导入替换，请重新读取。");return {m.importDraftId,m.activeImportDraft,m.preparedImport};}
   QJsonObject acceptImportReview(const ImportSnapshot&,std::shared_ptr<const PreparedImport>,const QJsonObject&,bool confirm);
   QString stateDirectory;std::map<QString,std::unique_ptr<Model>> models;
+  HistoryCallContext historyContext(const QString& modelId) const {
+    HistoryCallContext context;context.modelId=modelId;
+    context.cacheDirectory=QDir(stateDirectory).filePath(QStringLiteral("history-cache/")+modelId);
+    const auto found=models.find(modelId);
+    if(found==models.end())return context;
+    context.currentProtocol=found->second->historyProtocol;
+    if(context.currentProtocol)context.protocolGeneration=context.currentProtocol->generation();
+    return context;
+  }
 private:
-  Model& model(const ResourceScope& scope){auto& m=models[scope.modelId];if(!m){m=std::make_unique<Model>();m->id=scope.modelId;m->monitoring=std::make_unique<MonitoringService>(&m->store,QDir(stateDirectory).filePath("monitoring/"+scope.modelId),scope.modelId,eventSink);}return *m;}
+  Model& model(const ResourceScope& scope){auto& m=models[scope.modelId];if(!m){m=std::make_unique<Model>();m->id=scope.modelId;m->historyProtocol=std::make_shared<HistoryCurrentProtocol>();m->monitoring=std::make_unique<MonitoringService>(&m->store,QDir(stateDirectory).filePath("monitoring/"+scope.modelId),scope.modelId,eventSink);}return *m;}
   void reportFault(Model& model, const QString& type, const QString& summary, const QString& error, QJsonObject details = {}) {
     model.lastError = error;
     if (!eventSink) return;
@@ -649,7 +660,7 @@ void TmWorker::activate(Model& m,const Document& d){
   TelemetryStore candidate;QString error;require(candidate.initialize(d.definitions,&error),"PROTOCOL_INVALID",error);FormulaEngine formulas;QStringList errors;require(formulas.configure(d.definitions,&errors),"FORMULA_INVALID",errors.join('\n'));
   UdpTelemetrySource::Config config;config.mainEnabled=true;config.dynamicsEnabled=false;auto source=makeReceiver(m,d,config);
   const auto path=QDir::cleanPath(QFileInfo(d.path).absoluteFilePath());for(auto it=m.documents.begin();it!=m.documents.end();)if(it->first!=d.resourceId&&it->second.version!=d.version&&QDir::cleanPath(QFileInfo(it->second.path).absoluteFilePath()).compare(path,Qt::CaseInsensitive)==0)it=m.documents.erase(it);else ++it;
-  ++m.generation;source->setDecodeGeneration(m.generation);m.receivers.clear();m.store=std::move(candidate);m.formulas=std::move(formulas);m.source=std::move(source);m.active=d.resourceId;m.realtimeSamples.clear();m.realtimeSampleBytes=0;m.sampleSequence=0;m.sampleEpoch=QUuid::createUuid().toString(QUuid::WithoutBraces);m.lastError.clear();
+  m.historyProtocol->setCurrent(d.definitions,d.metadata);m.generation=m.historyProtocol->generation();source->setDecodeGeneration(m.generation);m.receivers.clear();m.store=std::move(candidate);m.formulas=std::move(formulas);m.source=std::move(source);m.active=d.resourceId;m.realtimeSamples.clear();m.realtimeSampleBytes=0;m.sampleSequence=0;m.sampleEpoch=QUuid::createUuid().toString(QUuid::WithoutBraces);m.lastError.clear();
 }
 std::unique_ptr<UdpTelemetrySource> TmWorker::makeReceiver(Model& m,const Document& d,const UdpTelemetrySource::Config& config){
   auto source=std::make_unique<UdpTelemetrySource>();QString error;
@@ -958,7 +969,7 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
       m.store=TelemetryStore{};
       m.formulas=FormulaEngine{};
       m.lastRaw.clear();m.lastChannel.clear();m.lastSender.clear();m.lastReceive=0;
-      m.receiver={};m.rawToken={};m.lastError.clear();++m.generation;
+      m.receiver={};m.rawToken={};m.lastError.clear();m.historyProtocol->setCurrent({},{});m.generation=m.historyProtocol->generation();
     }
     m.documents.erase(id);
     return {{"status","OK"},{"resourceId",id},{"runtimeRetained",false}};
@@ -1497,10 +1508,20 @@ PreparedRecording TmWorker::prepareRecording(Model& m,const ResourceScope& scope
   try {
     const auto target = scope.destination(destination.value("sourceId").toString(), destination.value("relativePath").toString());
     root = QFileInfo(target).absolutePath();
-    require(raw->start(root,&error),"RECORDING_FAILED",error);
+    require(raw->start(root,&error,true),"RECORDING_FAILED",error);
     const auto rawStatus=raw->status();
     session=rawStatus.value("session_id").toString(rawStatus.value("sessionId").toString());
-    require(typed->start(root,session,d.version,d.definitions,generation,&error),"RECORDING_FAILED",error);
+    std::shared_ptr<HistoryCurrentProtocol> recordingProtocol;
+    if(m.historyProtocol&&m.historyProtocol->isLoaded()&&d.resourceId==m.active
+       &&generation==m.generation)recordingProtocol=m.historyProtocol;
+    else {
+      recordingProtocol=std::make_shared<HistoryCurrentProtocol>();
+      recordingProtocol->setCurrent(d.definitions,d.metadata);
+    }
+    require(recordingProtocol&&recordingProtocol->isLoaded(),"PROTOCOL_REQUIRED","请先激活遥测协议，再启动历史记录。");
+    const QString decodeFingerprint=recordingProtocol->decodeFingerprint(recordingProtocol->generation());
+    require(typed->start(root,session,decodeFingerprint,d.definitions,generation,&error,
+        raw->recordingFileGuard(),std::move(recordingProtocol)),"RECORDING_FAILED",error);
     writeJson(QDir(root).filePath(session+".protocol.json"),ProtocolJsonCodec::storageObject(d.protocol),false);
   } catch (const RuntimeError& error) {
     reportFault(m, "tm.recording.failed", "遥测记录启动失败。", error.message);
@@ -1519,8 +1540,12 @@ TmService::TmService(QString state,std::function<void(QJsonObject)> sink):stateD
 TmService::~TmService(){QMetaObject::invokeMethod(worker_,[this]{delete worker_;worker_=nullptr;},Qt::BlockingQueuedConnection);thread_.quit();thread_.wait();}
 QJsonObject TmService::call(const QString& method,const QJsonObject& parameters){
   QJsonObject result;std::exception_ptr error;const auto cancellation=RequestGuard::cancellation();const auto deadline=RequestGuard::deadline();
-  if(method.startsWith("tm.history."))return history_.call(method,parameters,cancellation);
   auto onModel=[&](auto operation){QMetaObject::invokeMethod(worker_,[&]{try{RequestGuard guard(cancellation,deadline);RequestGuard::checkpoint();operation();RequestGuard::checkpoint();}catch(...){error=std::current_exception();}},Qt::BlockingQueuedConnection);if(error)std::rethrow_exception(error);};
+  if(method.startsWith("tm.history.")){
+    RequestGuard guard(cancellation,deadline);ResourceScope scope(parameters);HistoryCallContext context;
+    onModel([&]{context=worker_->historyContext(scope.modelId);});
+    return history_.call(method,parameters,cancellation,context);
+  }
   if(method=="tm.protocol.importValidate"||method=="tm.protocol.importConfirm"){
     RequestGuard guard(cancellation,deadline);RequestGuard::checkpoint();auto p=importArguments(parameters);ImportSnapshot snapshot;onModel([&]{snapshot=worker_->importSnapshot(p);});auto prepared=prepareImportReview(snapshot,p);RequestGuard::checkpoint();onModel([&]{result=worker_->acceptImportReview(snapshot,prepared,p,method=="tm.protocol.importConfirm");});return result;
   }

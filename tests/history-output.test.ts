@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { test } from 'node:test';
 import { buildHistoryReport, exportHistory, type HistoryExportPage } from '../packages/vtsuite-history/src/history-export.js';
 import { HistoryPlot } from '../packages/vtsuite-history/src/history-plot.js';
+import { historyReplaySnapshot, replayDateTimeInput, replayFraction, replayNsFromDateTimeInput, replayTimeAt } from '../packages/vtsuite-history/src/history-replay.js';
 
 const columns = [{ id: 'U64', name: '精确整数', unit: 'count' }, { id: 'A', name: '姿态,轴 A' }];
 const firstPage: HistoryExportPage = {
@@ -39,6 +40,25 @@ async function* twoPages() {
   yield secondPage;
 }
 
+test('history replay slider keeps nanosecond positions exact across a three-day range', () => {
+  const fromNs = '1700000000123456789';
+  const midpoint = (BigInt(fromNs) + 129_600_000_000_000n).toString();
+  const toNs = (BigInt(fromNs) + 259_200_000_000_000n).toString();
+  const snapshot = historyReplaySnapshot({
+    status: 'OK', replayId: 'replay-1', fromNs, toNs, currentNs: midpoint,
+    timelines: [{ id: 'receive', label: '接收时间', fromNs, toNs }],
+    values: [{ variableId: 'TM001', telemetryId: 'TM001', referenceSourceId: 'source-A',
+      packetId: 'packet-1', timeNs: midpoint, engineeringValue: '12.5', quality: 'VALID', stale: false, hasData: true }],
+    gaps: [],
+  });
+
+  assert.equal(replayFraction(snapshot, 'receive'), 0.5);
+  assert.equal(replayTimeAt(snapshot, 0.5, 'receive'), midpoint);
+  assert.equal(snapshot.values[0]?.timeNs, midpoint);
+  assert.equal(snapshot.values[0]?.packetId, 'packet-1');
+  assert.equal(replayNsFromDateTimeInput(replayDateTimeInput(fromNs)), '1700000000123000000');
+});
+
 test('CSV export streams every page and preserves exact telemetry strings and sample identity', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'vtsuite-history-export-'));
   const destination = path.join(root, 'history.csv');
@@ -56,6 +76,39 @@ test('CSV export streams every page and preserves exact telemetry strings and sa
     assert.match(contents, /"归档, A"/);
     assert.match(contents, /精确整数 · U64 · count · 源码/);
     assert.match(contents, /18446744073709551614.0/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('SQLite page value fields keep readable quality text in CSV and DOCX output', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'vtsuite-history-native-values-'));
+  const csvPath = path.join(root, 'native.csv');
+  const docxPath = path.join(root, 'native.docx');
+  const nativePage: HistoryExportPage = {
+    columns: [{ id: 'TM001', name: '温度' }],
+    rows: [{ timeNs: '1700000000123456789', values: {
+      TM001: { raw_value: '10', engineering_value: '20.5', display_value: '20.5', quality: 1, quality_text: 'VALID' },
+    } }],
+  };
+  async function* pages() { yield nativePage; }
+  try {
+    await exportHistory({ format: 'csv', mode: 'both', columns: nativePage.columns, pages: pages(), destination: csvPath });
+    const csv = await readFile(csvPath, 'utf8');
+    assert.match(csv, /10/);
+    assert.match(csv, /20\.5/);
+    assert.match(csv, /VALID/);
+    assert.doesNotMatch(csv, /,1\r\n/);
+
+    await buildHistoryReport({
+      destination: docxPath, title: '本地遥测历史', sourceLabel: 'recording-1', queryId: 'query-1',
+      fromNs: '1700000000000000000', toNs: '1700000001000000000',
+      columns: nativePage.columns, pages: pages(), valueMode: 'both',
+    });
+    const archive = unzipSync(await readFile(docxPath));
+    const document = new TextDecoder().decode(archive['word/document.xml']);
+    assert.match(document, /20\.5/);
+    assert.match(document, /VALID/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

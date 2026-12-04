@@ -2,7 +2,6 @@ import type { HistoryCall, HistoryResult } from './remote.js';
 import type { HistoryFigure } from './history-figures.js';
 
 export type Json = Record<string, any>;
-export type HistorySourceType = 'native' | 'tdm' | 'current';
 export type HistoryValueMode = 'raw' | 'engineering' | 'both';
 export type HistorySampling = 'raw' | 'second';
 export const MAX_HISTORY_VARIABLES = 100;
@@ -16,8 +15,8 @@ export function queryTemplateDocument(variables: HistoryVariable[], valueMode: H
     sampling,
     // VTM ignores this optional extension. It preserves VTSuite's full
     // identities when equal telemetry IDs come from different sources.
-    vtsuite_variables: variables.map(({ id, telemetryId, name, unit, group, sourceId, sourceType, referenceSourceId, packetId }) =>
-      ({ id, telemetryId, name, unit, group, sourceId, sourceType, referenceSourceId, packetId })),
+    vtsuite_variables: variables.map(({ id, telemetryId, recordingId, name, unit, group, sourceId, referenceSourceId, packetId }) =>
+      ({ id, telemetryId, recordingId, name, unit, group, sourceId, referenceSourceId, packetId })),
   };
 }
 export function monitoringTemplateReferences(template: Json): HistoryTemplateReference[] {
@@ -44,11 +43,11 @@ export function monitoringTemplateReferences(template: Json): HistoryTemplateRef
 export interface HistoryVariable {
   id: string;
   telemetryId?: string;
+  recordingId?: string;
   name: string;
   unit?: string;
   group?: string;
   sourceId: string;
-  sourceType: HistorySourceType;
   referenceSourceId?: string;
   packetId?: string;
   [key: string]: any;
@@ -67,6 +66,8 @@ export interface HistoryRow {
   source?: string;
   channel?: string;
   session?: string;
+  recordingId?: string;
+  sessionId?: string;
   sequence?: string;
   frame?: number;
   frameId?: string;
@@ -78,12 +79,14 @@ export interface HistoryQueryTab {
   figure?: HistoryFigure;
   queryId: string;
   title: string;
-  sourceType: HistorySourceType;
   sourceIds: string[];
   fromNs: string;
   toNs: string;
   columns: HistoryColumn[];
   rows: HistoryRow[];
+  pages: HistoryRow[][];
+  pageIndex: number;
+  pageSize: number;
   nextCursor?: string;
   hasMore: boolean;
   totalRows?: string;
@@ -105,13 +108,8 @@ export interface HistoryQueryTab {
 
 export interface HistoryState {
   modelId: string;
-  settings: { dsn: string; user: string; timeZone: string; hasPassword: boolean };
-  settingsLoaded: boolean;
-  diagnostics?: Json;
+  sourceDirectory: string;
   sources: Json[];
-  sourceType: HistorySourceType;
-  protocolHash: string;
-  currentVariables: HistoryVariable[];
   selectedSourceIds: string[];
   variables: HistoryVariable[];
   variableResolutionIssues: string[];
@@ -128,10 +126,12 @@ export interface HistoryState {
   notice: string;
   tabs: HistoryQueryTab[];
   activeTabId: string;
+  replayQueryId?: string;
+  replayTemporary?: boolean;
   pendingVariables: HistoryVariable[];
   pendingError: string;
-  pendingContext?: { fromNs?: string; toNs?: string; label?: string };
-  templates: { name: string; sourceType: HistorySourceType; variables: HistoryVariable[]; sampling: HistorySampling; valueMode?: HistoryValueMode }[];
+  pendingContext?: { fromNs?: string; toNs?: string; label?: string; sourceIds?: string[]; selectedSourceId?: string };
+  templates: { name: string; variables: HistoryVariable[]; sampling: HistorySampling; valueMode?: HistoryValueMode }[];
 }
 
 const now = () => new Date();
@@ -153,8 +153,7 @@ function defaultState(modelId = ''): HistoryState {
   const start = new Date(end.getTime() - 10 * 60_000);
   return {
     modelId,
-    settings: { dsn: '', user: '', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, hasPassword: false },
-    settingsLoaded: false, sources: [], sourceType: 'native', protocolHash: '', currentVariables: [], selectedSourceIds: [], variables: [],
+    sourceDirectory: '', sources: [], selectedSourceIds: [], variables: [],
     variableQuery: '', selectedVariables: [], variableResolutionIssues: [], queryFrom: nsToLocalInput(String(start.getTime() * 1_000_000), start),
     queryTo: nsToLocalInput(String(end.getTime() * 1_000_000), end), draftValueMode: 'engineering',
     sampling: 'raw', loading: '', error: '', notice: '', tabs: [], activeTabId: '',
@@ -162,29 +161,25 @@ function defaultState(modelId = ''): HistoryState {
   };
 }
 
-function queryTab(result: HistoryResult, request: Json): HistoryQueryTab {
+function queryTab(result: HistoryResult, request: Json, view: HistoryQueryTab['view'] = 'table'): HistoryQueryTab {
   const fromNs = String(result.fromNs ?? request.fromNs ?? '');
   const toNs = String(result.toNs ?? request.toNs ?? '');
   const sourceIds = Array.isArray(result.sourceIds) ? result.sourceIds.map(String) : request.sourceIds.map(String);
   const columns: HistoryColumn[] = result.columns ?? request.columns ?? [];
   return {
     queryId: String(result.queryId), title: `${columns.length} 项 · ${sourceIds.length} 个来源 · ${nsToLocalInput(fromNs)}`,
-    sourceType: request.sourceType, sourceIds, fromNs, toNs, columns, rows: result.rows ?? [],
+    sourceIds, fromNs, toNs, columns, rows: result.rows ?? [], pages: result.rows?.length ? [result.rows] : [], pageIndex: 0, pageSize: 100,
     nextCursor: result.nextCursor == null ? undefined : String(result.nextCursor),
-    hasMore: result.hasMore === true, totalRows: result.totalRows == null ? undefined : String(result.totalRows),
+    hasMore: result.hasMore === false ? false : true, totalRows: result.totalRows == null ? undefined : String(result.totalRows),
     warnings: result.warnings ?? [], diagnostics: result.diagnostics ?? [], valueMode: request.valueMode ?? 'engineering',
     sampling: request.sampling ?? 'raw', plotType: 'time', loading: false, loadingPlot: false, error: '',
-    selectedCells: [], view: 'table',
+    selectedCells: [], view,
   };
 }
 
-function mergeRows(existing: HistoryRow[], incoming: HistoryRow[]) {
-  const keys = new Set(existing.map(row => row.rowId ?? JSON.stringify([row.timeNs, row.session, row.sequence, row.frame, row.source, row.channel])));
-  return [...existing, ...incoming.filter(row => !keys.has(row.rowId ?? JSON.stringify([row.timeNs, row.session, row.sequence, row.frame, row.source, row.channel])))];
-}
-
 export function historyVariableKey(variable: HistoryVariable) {
-  return JSON.stringify([variable.sourceType, variable.sourceId, variable.id, variable.referenceSourceId ?? '', variable.packetId ?? '']);
+  return JSON.stringify([variable.recordingId ?? '', variable.sourceId, variable.id,
+    variable.referenceSourceId ?? '', variable.packetId ?? '']);
 }
 
 const variableKey = historyVariableKey;
@@ -194,6 +189,7 @@ function resolveVariable(variable: HistoryVariable, available: HistoryVariable[]
   if (exact.length === 1) return { value: exact[0], issue: '' };
 
   const matches = available.filter(candidate => {
+    if (variable.recordingId && candidate.recordingId && candidate.recordingId !== variable.recordingId) return false;
     const candidateSourceId = candidate.referenceSourceId ?? candidate.protocolSourceId ?? candidate.definitionSourceId;
     const candidatePacketId = candidate.packetId ?? candidate.packet_id;
     if (variable.referenceSourceId && candidateSourceId && String(candidateSourceId) !== variable.referenceSourceId) return false;
@@ -221,7 +217,7 @@ function resolveVariables(variables: HistoryVariable[], available: HistoryVariab
     ])));
     if (references.size < 2) continue;
     const id = collisions[0]?.variable.telemetryId ?? collisions[0]?.variable.id ?? '';
-    const message = `遥测 ${id} 来自多个来源或分包，但 Oracle 目录只提供归档来源和裸遥测 ID，无法安全映射。请移除不需要的待选项后再确认。`;
+    const message = `遥测 ${id} 来自多个记录来源或分包，当前身份无法唯一映射。请缩小记录来源范围后再确认。`;
     for (const collision of collisions) {
       collision.value = undefined;
       collision.issue = message;
@@ -247,6 +243,10 @@ export class HistoryController {
       void this.call('query.close', { ...(previousModelId ? { modelId: previousModelId } : {}), queryId: tab.queryId })
         .catch(() => {});
     }
+    if (this.state.replayTemporary && this.state.replayQueryId) {
+      void this.call('query.close', { ...(previousModelId ? { modelId: previousModelId } : {}), queryId: this.state.replayQueryId })
+        .catch(() => {});
+    }
     this.cancelAll();
     this.state = defaultState(modelId);
     this.emit();
@@ -265,92 +265,45 @@ export class HistoryController {
     catch (error) { if (this.state.modelId === modelId) this.patch({ error: error instanceof Error ? error.message : String(error) }); }
     finally { if (this.state.modelId === modelId && this.state.loading === label) this.patch({ loading: '' }); }
   }
-  async loadSettings() {
-    const modelId = this.state.modelId;
-    return this.run('连接设置', async () => {
-      const result = await this.request('settings.get');
-      if (this.state.modelId !== modelId) return;
-      this.patch({ settings: { dsn: result.dsn ?? '', user: result.user ?? '', timeZone: result.timeZone ?? this.state.settings.timeZone, hasPassword: result.hasPassword === true }, settingsLoaded: true });
-    });
-  }
-  async saveSettings(draft: { dsn: string; user: string; password: string; timeZone: string }) {
-    await this.run('保存 Oracle 设置', async () => {
-      const previous = this.state.settings;
-      const result = await this.request('settings.save', draft);
-      const changedConnection = previous.dsn !== (result.dsn ?? draft.dsn.trim())
-        || previous.user !== (result.user ?? draft.user.trim())
-        || previous.timeZone !== (result.timeZone ?? draft.timeZone.trim());
-      if (changedConnection) {
-        for (const tab of this.state.tabs) {
-          void this.request('query.close', { queryId: tab.queryId }).catch(() => {});
-        }
-      }
-      this.patch({ settings: { dsn: result.dsn ?? draft.dsn.trim(), user: result.user ?? draft.user.trim(),
-        timeZone: result.timeZone ?? draft.timeZone.trim(), hasPassword: result.hasPassword === true },
-        diagnostics: undefined, sources: [], variables: [], selectedSourceIds: [],
-        ...(changedConnection ? { tabs: [], activeTabId: '' } : {}),
-        notice: 'Oracle 连接设置已保存。' });
-    });
-  }
-  async diagnose(draft: { dsn: string; user: string; password: string; timeZone: string }) {
-    await this.run('检查 Oracle 连接', async () => {
-      const result = await this.request('settings.diagnose', draft);
-      this.patch({ diagnostics: result, notice: result.connected || result.ok ? 'Oracle 只读连接正常。' : '' });
-    });
-  }
-  async loadSources(sourceType = this.state.sourceType) {
+  async loadSources(directory?: string) {
     const requestId = ++this.requestEpoch;
     this.active.get('sources')?.abort();
     this.active.get('variables')?.abort();
     const controller = new AbortController();
     this.active.set('sources', controller);
-    this.patch({ sourceType, loading: '来源目录', error: '', sources: [], selectedSourceIds: [], variables: [], variableResolutionIssues: [], pendingError: '' });
+    this.patch({ loading: '本地录制', error: '', sources: [], selectedSourceIds: [], variables: [], variableResolutionIssues: [], pendingError: '' });
     try {
-      const first = await this.request('sources.list', { sourceType,
-        ...(sourceType === 'current' ? { protocolHash: this.state.protocolHash } : {}), limit: 500 }, controller.signal);
+      const requestArgs = { ...(directory?.trim() ? { directory: directory.trim() } : {}), limit: 500 };
+      const first = await this.request('sources.list', requestArgs, controller.signal);
       if (requestId !== this.requestEpoch) return;
       const sources: Json[] = [...(first.sources ?? first.items ?? [])];
       let offset = first.nextOffset;
       while (offset !== undefined && offset !== null) {
-        const page = await this.request('sources.list', { sourceType, offset, limit: 500,
-          ...(sourceType === 'current' ? { protocolHash: this.state.protocolHash } : {}) }, controller.signal);
+        const page = await this.request('sources.list', { ...requestArgs, offset }, controller.signal);
         if (requestId !== this.requestEpoch) return;
         sources.push(...(page.sources ?? page.items ?? []));
         if (page.nextOffset === offset) throw new Error('历史来源目录分页没有前进。');
         offset = page.nextOffset;
       }
-      this.patch({ sources, selectedSourceIds: sourceType === 'tdm' && sources[0] ? [String(sources[0].id)] : [] });
-      if (sourceType === 'tdm' && sources[0]) await this.loadVariables([String(sources[0].id)], sourceType);
+      this.patch({ sources, sourceDirectory: String(first.directory ?? directory ?? this.state.sourceDirectory) });
     } catch (error) {
       if (!controller.signal.aborted) this.patch({ error: error instanceof Error ? error.message : String(error) });
     } finally {
       if (this.active.get('sources') === controller) this.active.delete('sources');
-      if (this.state.loading === '来源目录') this.patch({ loading: '' });
+      if (this.state.loading === '本地录制') this.patch({ loading: '' });
     }
-  }
-  async setSourceType(sourceType: HistorySourceType) {
-    if (sourceType === 'current' && !this.state.protocolHash) {
-      this.patch({ error: '当前遥测协议不可用，请从归档录制中查询。' });
-      return;
-    }
-    await this.loadSources(sourceType);
   }
   setSelectedSources(ids: string[]) {
-    const sourceType = this.state.sourceType;
     const distinctIds = [...new Set(ids)];
-    if (sourceType === 'tdm' && distinctIds.length > 1) {
-      this.patch({ error: '旧 TDM 查询一次只能选择一个试验。' });
-      return;
-    }
     if (distinctIds.length > MAX_HISTORY_VARIABLES) {
-      this.patch({ error: `一次最多选择 ${MAX_HISTORY_VARIABLES} 个来源。` });
+      this.patch({ error: `一次最多选择 ${MAX_HISTORY_VARIABLES} 个录制。` });
       return;
     }
     const selectedSourceIds = distinctIds;
     this.patch({ selectedSourceIds, variables: [], variableResolutionIssues: [], variableQuery: '', exactFromNs: undefined, exactToNs: undefined, pendingError: '' });
-    return this.loadVariables(selectedSourceIds, sourceType);
+    return this.loadVariables(selectedSourceIds);
   }
-  async loadVariables(sourceIds = this.state.selectedSourceIds, sourceType = this.state.sourceType) {
+  async loadVariables(sourceIds = this.state.selectedSourceIds) {
     const requestId = ++this.requestEpoch;
     this.active.get('variables')?.abort();
     if (!sourceIds.length) { this.patch({ variables: [] }); return; }
@@ -362,7 +315,7 @@ export class HistoryController {
         const collected: HistoryVariable[] = [];
         let offset: number | undefined | null = 0;
         while (offset !== null) {
-          const page = await this.request('variables.list', { sourceType, sourceId, offset, limit: 500 }, controller.signal);
+          const page = await this.request('variables.list', { recordingId: sourceId, offset, limit: 500 }, controller.signal);
           collected.push(...(page.variables ?? page.items ?? []));
           const next = page.nextOffset;
           if (next === undefined || next === null) break;
@@ -373,7 +326,10 @@ export class HistoryController {
         return collected;
       }));
       if (requestId !== this.requestEpoch) return;
-      const variables = pages.flat() as HistoryVariable[];
+      const variables = pages.flatMap((page, pageIndex) => {
+        const fallbackRecordingId = sourceIds[pageIndex] ?? '';
+        return page.map(variable => ({ ...variable, recordingId: String(variable.recordingId ?? fallbackRecordingId) }));
+      }) as HistoryVariable[];
       const selectedVariables: HistoryVariable[] = [];
       const resolutions = resolveVariables(this.state.selectedVariables, variables);
       const issues: string[] = [];
@@ -408,50 +364,79 @@ export class HistoryController {
   }
   removeVariable(variable: HistoryVariable) { this.toggleVariable(variable); }
   clearVariables() { this.patch({ selectedVariables: [], variableResolutionIssues: [] }); }
-  async openQuery() {
+  async openQuery(view: 'table' | 'plot' | 'replay' = 'table', pixelWidth = 1200) {
     const state = this.state;
-    if (!state.selectedSourceIds.length) { this.patch({ error: '请选择录制或 TDM 试验。' }); return; }
+    if (!state.selectedSourceIds.length) { this.patch({ error: '请选择本地 SQLite 录制。' }); return; }
     if (!state.selectedVariables.length) { this.patch({ error: '请至少选择一个查询参数。' }); return; }
     if (state.variableResolutionIssues.length) {
       this.patch({ error: state.variableResolutionIssues[0] });
       return;
     }
     const request: Json = {
-      sourceType: state.sourceType, sourceIds: state.selectedSourceIds,
+      sourceIds: state.selectedSourceIds,
       variableIds: [...new Set(state.selectedVariables.map(item => item.id))],
       fromNs: state.exactFromNs ?? localInputToNs(state.queryFrom),
       toNs: state.exactToNs ?? localInputToNs(state.queryTo, true),
-      valueMode: state.draftValueMode, sampling: state.sampling, firstPageSize: 100,
-      ...(state.sourceType === 'current' ? { protocolHash: state.protocolHash } : {}),
+      valueMode: state.draftValueMode, sampling: state.sampling,
+      ...(view === 'plot' ? { pixelWidth: Math.max(240, Math.min(2000, Math.round(pixelWidth))) } : {}),
       columns: state.selectedVariables.map(item => ({ id: item.id, telemetryId: item.telemetryId, name: item.name, unit: item.unit })),
     };
     const controller = new AbortController();
     const id = 'open:' + Math.random().toString(36).slice(2);
     this.active.set(id, controller);
+    let queryId = '';
     await this.run('建立只读查询', async () => {
       const result = await this.request('query.open', request, controller.signal);
-      const tab = queryTab(result, request);
+      const tab = queryTab(result, request, view === 'replay' ? 'table' : view);
+      queryId = tab.queryId;
+      if (view === 'replay') {
+        this.patch({ notice: `已冻结 ${tab.sourceIds.length} 个录制的回放范围。` });
+        return;
+      }
       this.patch({ tabs: [...this.state.tabs, tab], activeTabId: tab.queryId, notice: `已冻结 ${tab.sourceIds.length} 个来源的查询范围。` });
+      if (view === 'table') await this.loadMore(tab.queryId);
     });
     this.active.delete(id);
+    return queryId || undefined;
   }
   async loadMore(queryId = this.state.activeTabId) {
     const tab = this.state.tabs.find(item => item.queryId === queryId);
-    if (!tab || !tab.hasMore || tab.loading) return;
+    if (!tab || tab.loading) return;
+    if (tab.pageIndex + 1 < tab.pages.length) {
+      const pageIndex = tab.pageIndex + 1;
+      this.updateTab(queryId, { pageIndex, rows: tab.pages[pageIndex]!, loading: false, error: '' });
+      return;
+    }
+    if (!tab.hasMore) return;
     this.updateTab(queryId, { loading: true, error: '' });
     const key = queryId + ':page', controller = new AbortController();
     this.active.set(key, controller);
     try {
       const result = await this.request('query.page', { queryId, afterCursor: tab.nextCursor,
-        limit: 250, valueMode: tab.valueMode, sampling: tab.sampling }, controller.signal);
+        limit: tab.pageSize, valueMode: tab.valueMode, sampling: tab.sampling }, controller.signal);
       if (controller.signal.aborted || this.active.get(key) !== controller) return;
-      this.updateTab(queryId, { rows: mergeRows(tab.rows, result.rows ?? []),
+      const rows = result.rows ?? [];
+      const pages = [...tab.pages, rows];
+      this.updateTab(queryId, { rows, pages, pageIndex: pages.length - 1,
         nextCursor: result.nextCursor == null ? undefined : String(result.nextCursor),
         hasMore: result.hasMore === true, totalRows: result.totalRows == null ? tab.totalRows : String(result.totalRows),
         loading: false, warnings: result.warnings ?? tab.warnings });
     } catch (error) {
       if (!controller.signal.aborted) this.updateTab(queryId, { loading: false, error: error instanceof Error ? error.message : String(error) });
     } finally { if (this.active.get(key) === controller) this.active.delete(key); }
+  }
+  loadPrevious(queryId = this.state.activeTabId) {
+    const tab = this.state.tabs.find(item => item.queryId === queryId);
+    if (!tab || tab.loading || tab.pageIndex <= 0) return;
+    const pageIndex = tab.pageIndex - 1;
+    this.updateTab(queryId, { pageIndex, rows: tab.pages[pageIndex]!, error: '' });
+  }
+  async setPageSize(queryId: string, pageSize: number) {
+    if (![100, 250, 500, 1000].includes(pageSize)) return;
+    this.active.get(queryId + ':page')?.abort();
+    this.updateTab(queryId, { pageSize, rows: [], pages: [], pageIndex: 0, nextCursor: undefined,
+      hasMore: true, loading: false, totalRows: undefined, error: '' });
+    await this.loadMore(queryId);
   }
   async loadPlot(queryId = this.state.activeTabId, mode?: HistoryQueryTab['plotType'], pixelWidth?: number) {
     const tab = this.state.tabs.find(item => item.queryId === queryId); if (!tab) return;
@@ -477,14 +462,16 @@ export class HistoryController {
       if (!signal.signal.aborted) this.updateTab(queryId, { loadingPlot: false, error: error instanceof Error ? error.message : String(error) });
     } finally { if (this.active.get(key) === signal) this.active.delete(key); }
   }
-  async inspectSample(queryId: string, variableId: string, targetNs: string) {
+  async inspectSample(queryId: string, variableId: string, point: { receiveNs: string; sampleIdentity?: Record<string, unknown> | null }, signal?: AbortSignal) {
     const tab = this.state.tabs.find(item => item.queryId === queryId); if (!tab) return;
-    return this.request('query.sample', { queryId, variableId, targetNs });
+    return this.request('query.sample', { queryId, variableId,
+      ...(point.sampleIdentity ? { sampleIdentity: point.sampleIdentity } : { targetNs: point.receiveNs }) }, signal);
   }
   async loadPacket(queryId: string, row: HistoryRow) {
-    if (!row.session || !row.sequence) { this.patch({ error: '该样本没有可追溯的物理包身份。' }); return; }
+    const sessionId = row.recordingId ?? row.sessionId ?? row.session;
+    if (!sessionId || !row.sequence) { this.patch({ error: '该样本没有可追溯的物理包身份。' }); return; }
     try {
-      const result = await this.request('query.packet', { queryId, sessionId: row.session, sequence: row.sequence });
+      const result = await this.request('query.packet', { queryId, recordingId: sessionId, sessionId, sequence: row.sequence });
       this.updateTab(queryId, { rawPacket: result });
     } catch (error) { this.updateTab(queryId, { error: error instanceof Error ? error.message : String(error) }); }
   }
@@ -495,25 +482,43 @@ export class HistoryController {
   }
   async setSampling(queryId: string, sampling: HistorySampling) {
     this.active.get(queryId + ':page')?.abort();
-    this.updateTab(queryId, { sampling, rows: [], nextCursor: undefined, hasMore: true, loading: false, totalRows: undefined });
+    this.updateTab(queryId, { sampling, rows: [], pages: [], pageIndex: 0, nextCursor: undefined, hasMore: true, loading: false, totalRows: undefined });
     await this.loadMore(queryId);
   }
   updateTab(queryId: string, update: Partial<HistoryQueryTab>) {
     this.patch({ tabs: this.state.tabs.map(tab => tab.queryId === queryId ? { ...tab, ...update } : tab) });
   }
   activateTab(queryId: string) { this.patch({ activeTabId: queryId }); }
-  setTabView(queryId: string, view: HistoryQueryTab['view']) { this.updateTab(queryId, { view }); }
+  startReplay(queryId: string, temporary = false) {
+    if (!temporary && !this.state.tabs.some(tab => tab.queryId === queryId)) return;
+    this.patch({ replayQueryId: queryId, replayTemporary: temporary });
+  }
+  async closeReplay(queryId = this.state.replayQueryId) {
+    if (this.state.replayQueryId !== queryId) return;
+    const temporary = this.state.replayTemporary;
+    this.patch({ replayQueryId: undefined, replayTemporary: false });
+    if (temporary && queryId) await this.request('query.close', { queryId }).catch(() => {});
+  }
+  setTabView(queryId: string, view: HistoryQueryTab['view']) {
+    const tab = this.state.tabs.find(item => item.queryId === queryId);
+    this.updateTab(queryId, { view });
+    if (view === 'table' && tab && !tab.rows.length && tab.hasMore) void this.loadMore(queryId);
+  }
   setPlotType(queryId: string, plotType: HistoryQueryTab['plotType']) { this.updateTab(queryId, { plotType }); }
   async closeTab(queryId: string) {
     this.active.get(queryId + ':page')?.abort(); this.active.get(queryId + ':plot')?.abort();
     await this.request('query.close', { queryId }).catch(() => {});
     const tabs = this.state.tabs.filter(tab => tab.queryId !== queryId);
-    this.patch({ tabs, activeTabId: this.state.activeTabId === queryId ? tabs.at(-1)?.queryId ?? '' : this.state.activeTabId });
+    this.patch({ tabs, activeTabId: this.state.activeTabId === queryId ? tabs.at(-1)?.queryId ?? '' : this.state.activeTabId,
+      ...(this.state.replayQueryId === queryId ? { replayQueryId: undefined, replayTemporary:false } : {}) });
   }
-  appendPending(variables: HistoryVariable[], context?: { fromNs?: string; toNs?: string; label?: string }) {
+  appendPending(variables: HistoryVariable[], context?: { fromNs?: string; toNs?: string; label?: string; sourceIds?: string[] }) {
     const map = new Map(this.state.pendingVariables.map(item => [variableKey(item), item]));
     for (const variable of variables) map.set(variableKey(variable), variable);
-    this.patch({ pendingVariables: [...map.values()], pendingContext: context ? { ...this.state.pendingContext, ...context } : this.state.pendingContext,
+    const pendingContext = context ? { ...this.state.pendingContext, ...context,
+      sourceIds: [...new Set([...(this.state.pendingContext?.sourceIds ?? []), ...(context.sourceIds ?? [])])],
+    } : this.state.pendingContext;
+    this.patch({ pendingVariables: [...map.values()], pendingContext,
       pendingError: map.size > MAX_HISTORY_VARIABLES
         ? `待加入变量共 ${map.size} 项，查询上限为 ${MAX_HISTORY_VARIABLES} 项。未处理项会保留在待确认列表。` : '' });
   }
@@ -522,9 +527,46 @@ export class HistoryController {
     const pendingVariables = this.state.pendingVariables.filter(item => variableKey(item) !== key);
     this.patch({ pendingVariables, pendingError: pendingVariables.length > MAX_HISTORY_VARIABLES ? this.state.pendingError : '' });
   }
-  confirmPending() {
+  async confirmPending(selectedRecordingId?: string) {
     const pending = this.state.pendingVariables;
     if (!pending.length) return { added: 0, remaining: 0, issues: [] };
+    const contextSourceIds = this.state.pendingContext?.sourceIds ?? [];
+    if (contextSourceIds.length) {
+      if (!this.state.sources.length) await this.loadSources();
+      const matchesSourceContext = (source: Json) => {
+        const identities = [source.id, source.recordingId, source.sessionId, source.databasePath]
+          .filter((value): value is string => typeof value === 'string' && value.length > 0);
+        return contextSourceIds.some(identity => identities.includes(identity));
+      };
+      const matchingSources = this.state.sources.filter(matchesSourceContext);
+      const explicitlySelected = selectedRecordingId || this.state.pendingContext?.selectedSourceId;
+      const selectedSource = explicitlySelected
+        ? this.state.sources.find(source => String(source.id ?? source.recordingId ?? '') === explicitlySelected)
+        : matchingSources.length === 1 ? matchingSources[0] : undefined;
+      if (!selectedSource) {
+        const reason = matchingSources.length > 1
+          ? '事件关联了多个本地录制，请选择要查询的录制后确认。'
+          : matchingSources.length === 0
+            ? '事件中的录制身份未能匹配本地 SQLite 录制。请选择目录或明确选择对应录制后再确认。'
+            : '请先选择事件关联的本地录制。';
+        this.patch({ pendingError: reason, ...(selectedRecordingId ? { pendingContext: { ...this.state.pendingContext, selectedSourceId: selectedRecordingId } } : {}) });
+        return { added: 0, remaining: pending.length, issues: [reason] };
+      }
+      const recordingId = String(selectedSource.id ?? selectedSource.recordingId ?? '');
+      if (!recordingId) {
+        const reason = '所选本地录制没有有效的 recordingId。';
+        this.patch({ pendingError: reason });
+        return { added: 0, remaining: pending.length, issues: [reason] };
+      }
+      if (this.state.selectedSourceIds.length !== 1 || this.state.selectedSourceIds[0] !== recordingId) {
+        await this.setSelectedSources([recordingId]);
+        if (this.state.error || !this.state.variables.length) {
+          const reason = this.state.error || '所选本地录制没有可用遥测参数。';
+          this.patch({ pendingError: reason });
+          return { added: 0, remaining: pending.length, issues: [reason] };
+        }
+      }
+    }
     const available = this.state.variables;
     const hasLoadedSources = this.state.selectedSourceIds.length > 0 && available.length > 0;
     const selectedIssues: string[] = [];
@@ -577,32 +619,21 @@ export class HistoryController {
       pendingVariables: remaining, pendingContext: remaining.length ? this.state.pendingContext : undefined });
     return { added, remaining: remaining.length, issues: [...new Set([...allIssues, ...pendingIssues])] };
   }
-  setCurrentProtocolContext(context?: { protocolHash: string; variables: Json[] }) {
-    const currentVariables = (context?.variables ?? []).map(variable => ({
-      id: String(variable.id ?? variable.telemetryId ?? ''), name: String(variable.name ?? variable.id ?? ''),
-      unit: variable.unit ? String(variable.unit) : undefined,
-      sourceId: '', sourceType: 'current' as const,
-    })).filter(variable => variable.id);
-    const protocolHash = context?.protocolHash ?? '';
-    this.patch({ currentVariables, protocolHash });
-  }
   private draftVariableCandidates() {
-    return this.state.variables.length ? this.state.variables : this.state.currentVariables.map(variable => ({
-      ...variable, sourceId: '', sourceType: this.state.sourceType,
-    }));
+    return this.state.variables;
   }
   saveTemplate(name: string) {
-    const templates = [...this.state.templates, { name, sourceType: this.state.sourceType,
+    const templates = [...this.state.templates, { name,
       variables: this.state.selectedVariables, sampling: this.state.sampling, valueMode: this.state.draftValueMode }];
     this.patch({ templates }); this.persistTemplates();
   }
   async loadTemplate(index: number) {
     const template = this.state.templates[index]; if (!template) return;
-    const sourceIds = [...new Set(template.variables.map(item => item.sourceId).filter(Boolean))];
-    this.patch({ sampling: template.sampling, draftValueMode: template.valueMode ?? 'engineering', sourceType: template.sourceType,
+    const sourceIds = [...new Set(template.variables.map(item => item.recordingId ?? '').filter(Boolean))];
+    this.patch({ sampling: template.sampling, draftValueMode: template.valueMode ?? 'engineering',
       selectedVariables: template.variables, selectedSourceIds: [], variables: [], variableResolutionIssues: [],
       variableQuery: '', exactFromNs: undefined, exactToNs: undefined });
-    await this.loadSources(template.sourceType);
+    await this.loadSources();
     if (sourceIds.length > MAX_HISTORY_VARIABLES) {
       this.patch({ error: `模板包含 ${sourceIds.length} 个来源，超过一次查询的 ${MAX_HISTORY_VARIABLES} 个来源上限。` });
       return;
@@ -622,9 +653,9 @@ export class HistoryController {
       const existing = this.state.selectedVariables.find(variable => variable.telemetryId === id || variable.id === id);
       const found = candidates.filter(variable => variable.telemetryId === id || variable.id === id);
       const match = found.length === 1 ? found[0] : undefined;
-      const placeholder: HistoryVariable = { id, telemetryId: id,
+      const placeholder: HistoryVariable = { id, telemetryId: id, recordingId: '', sourceId: '',
         name: reference.name?.trim() || match?.name || id, unit: reference.unit ?? match?.unit,
-        sourceId: '', sourceType: this.state.sourceType };
+      };
       return [id, match ?? (found.length > 1 ? undefined : existing) ?? placeholder] as const;
     })).values()].filter(variable => variable.id);
     const already = new Set(this.state.selectedVariables.map(variableKey));
@@ -653,14 +684,14 @@ export class HistoryController {
     const candidates = this.draftVariableCandidates();
     const extensions = Array.isArray(document.vtsuite_variables) ? document.vtsuite_variables.filter((value: unknown) =>
       value && typeof value === 'object' && !Array.isArray(value)
-      && typeof (value as Json).id === 'string' && typeof (value as Json).sourceId === 'string'
-      && ['native', 'tdm', 'current'].includes(String((value as Json).sourceType))
+      && typeof (value as Json).id === 'string'
+      && typeof (value as Json).recordingId === 'string'
       && ids.includes(String((value as Json).telemetryId ?? (value as Json).id))) as HistoryVariable[] : [];
     const requested = extensions.length ? extensions : ids.map(id => {
       const matches = candidates.filter(item => item.id === id || item.telemetryId === id);
       const match = matches.length === 1 ? matches[0] : undefined;
       return { id, telemetryId: id, name: String(match?.name ?? id), unit: match?.unit,
-        sourceId: '', sourceType: this.state.sourceType };
+        sourceId: '', recordingId: '' };
     });
     const resolutions = resolveVariables(requested, candidates);
     const variables = resolutions.map(result => result.value ?? result.variable);

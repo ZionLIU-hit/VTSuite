@@ -19,9 +19,14 @@ export interface HistoryExportColumn {
 
 export interface HistoryExportValue {
   raw?: string;
+  raw_value?: string;
   engineering?: string;
+  engineering_value?: string;
   display?: string;
-  quality?: string;
+  display_value?: string;
+  quality?: string | number;
+  qualityText?: string;
+  quality_text?: string;
   rawHex?: string;
 }
 
@@ -85,9 +90,16 @@ function checkSignal(signal?: AbortSignal) {
 
 function cellValue(value: HistoryExportValue | undefined, mode: HistoryExportValueMode) {
   if (!value) return mode === 'both' ? ['', ''] : '';
-  if (mode === 'raw') return value.raw ?? value.rawHex ?? '';
-  if (mode === 'engineering') return value.engineering ?? value.display ?? '';
-  return [value.raw ?? value.rawHex ?? '', value.engineering ?? value.display ?? ''];
+  const raw = value.raw ?? value.raw_value ?? value.rawHex ?? '';
+  const engineering = value.engineering ?? value.engineering_value ?? value.display ?? value.display_value ?? '';
+  if (mode === 'raw') return raw;
+  if (mode === 'engineering') return engineering;
+  return [raw, engineering];
+}
+
+function qualityText(value: HistoryExportValue | undefined): string {
+  const quality = value?.quality_text ?? value?.qualityText ?? value?.quality;
+  return quality === undefined || quality === null ? '' : String(quality);
 }
 
 function headers(columns: HistoryExportColumn[], mode: HistoryExportValueMode) {
@@ -108,7 +120,7 @@ function rowValues(row: HistoryExportRow, columns: HistoryExportColumn[], mode: 
     const value = cellValue(row.values[column.id], mode);
     if (Array.isArray(value)) values.push(...value);
     else values.push(value);
-    values.push(row.values[column.id]?.quality ?? '');
+    values.push(qualityText(row.values[column.id]));
   }
   return values;
 }
@@ -251,19 +263,23 @@ export async function buildHistoryReport(options: HistoryReportOptions): Promise
         lastTime = row.timeNs;
         rowCount++;
         if (previewLimit) {
-          preview.push([row.timeNs, row.source ?? '', row.channel ?? '', ...columns.slice(0, 6).map(column => {
+          preview.push([row.timeNs, row.source ?? '', row.channel ?? '', ...columns.slice(0, 6).flatMap(column => {
             const value = row.values[column.id];
-            return options.valueMode === 'raw' ? value?.raw ?? '' :
-              options.valueMode === 'engineering' ? value?.engineering ?? value?.display ?? '' :
-                [value?.raw ?? '', value?.engineering ?? value?.display ?? ''].join(' / ');
+            const contents = cellValue(value, options.valueMode);
+            return [...(Array.isArray(contents) ? contents : [contents]), qualityText(value)];
           })]);
           if (preview.length > previewLimit) preview.splice(headSize === previewLimit ? 0 : headSize, 1);
         }
       }
       options.onProgress?.({ rows: rowCount });
     }
-    const sampleColumns = ['接收时间（纳秒）', '来源', '通道', ...columns.slice(0, 6).map(column =>
-      [column.name || column.id, options.valueMode === 'both' ? '源码 / 工程值' : options.valueMode === 'raw' ? '源码' : '工程值'].join(' · '))];
+    const sampleColumns = ['接收时间（纳秒）', '来源', '通道', ...columns.slice(0, 6).flatMap(column => {
+      const name = [column.name || column.id, column.id, column.unit].filter(Boolean).join(' · ');
+      return [
+        [name, options.valueMode === 'both' ? '源码 / 工程值' : options.valueMode === 'raw' ? '源码' : '工程值'].join(' · '),
+        `${name} · 质量`,
+      ];
+    })];
     const blocks: Record<ReportSection, string[]> = {
       overview: [
         paragraph('查询概况', 'Heading1'),

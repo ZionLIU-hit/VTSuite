@@ -14,11 +14,15 @@
 
 VTSuite 是安装在 DSH 0.2.1-rc.3 或 0.2.2-rc.5 中的统一工作台。一个 `@vtsuite/all` Bundle 包含综合库、型号工作台、统一运行服务、公共事件、遥控服务与 Agent 工具、可独立关闭的遥控工作台。插件管理页使用中文名称，并展示各组件职责。
 
-本版继承 0.4.2 专业工作流与 25 个遥控 Agent Tools，继续迁移固定 VTC 参考的 tw2/zlq、大端 ELF/SPARC、型号通信配置和自定义外层前缀。通信接口权威文件位于型号主目录 `.vtsuite/communications.json`；本机真实发送权限仍由 Runtime/Profile 控制。编辑器固定两列，成功消息采用悬浮 Toast，协议定义、编辑草稿与最近输入独立保存。导入由型号库管理，事件 JSONL 导出到型号数据来源。所有功能由 VTSuite 自身的 QCoreApplication Runtime 提供，不启动或连接独立 VTC/VTP/VTM，也不加载 QtGui/QtWidgets。UI 与 Agent 使用同一 API 和 CatalogService。
+本版继承 0.4.2 专业工作流与 25 个遥控 Agent Tools，继续迁移固定 VTC 参考的 tw2/zlq、大端 ELF/SPARC、型号通信配置和自定义外层前缀。通信接口权威文件位于型号主目录 `.vtsuite/communications.json`；本机真实发送权限仍由 Runtime/Profile 控制。编辑器固定两列，成功消息采用悬浮 Toast，协议定义、编辑草稿与最近输入独立保存。导入由型号库管理，事件 JSONL 导出到型号数据来源。所有功能由 VTSuite 自身的 QCoreApplication Runtime 提供，不启动或连接独立 VTC/VTP/VTM。UI 与 Agent 使用同一 API 和 CatalogService。
+
+## SQLite 历史查询
+
+工作区使用本地 SQLite 录制及观测侧库，支持数据查询、图像查询、回放与导出。操作见 [遥测录制与历史查询](docs/sqlite-history.md)。
 
 ## Windows 安装
 
-1. 完整解压 `VTSuite-0.6.1-telemetry-1.10-setup.zip`。
+1. 完整解压 `VTSuite-0.6.1-sqlite-history-setup.zip`。
 2. 双击 **`Install-VTSuite.cmd`**。安装器会查找已安装的 DSH，必要时弹出文件选择框。
 3. 安装成功后会打开 VTSuite 专用工作区。以后双击 **`Start-VTSuite.cmd`** 启动。
 

@@ -11,6 +11,25 @@
 #include <atomic>
 namespace vtsuite {
 constexpr qint64 FrameLimit = 1024 * 1024;
+// A full viewport or export page can exceed one IPC frame. Prepare/compress on
+// the history worker so live telemetry and the socket event loop stay responsive.
+static QList<QByteArray> historyReplyFrames(const QJsonObject& response) {
+  const QByteArray json = QJsonDocument(response).toJson(QJsonDocument::Compact);
+  if (json.size() < FrameLimit) return {json + '\n'};
+  // qCompress prefixes the original size; the Host uses the standard zlib stream.
+  const QByteArray compressed = qCompress(json, 1).sliced(4);
+  constexpr qsizetype partBytes = 384 * 1024;
+  QList<QByteArray> frames;
+  for (qsizetype pos = 0; pos < compressed.size(); pos += partBytes) {
+    const auto length = qMin(partBytes, compressed.size() - pos);
+    const auto part = QByteArrayView(compressed).sliced(pos, length);
+    const QJsonObject chunk{{"jsonrpc", "2.0"}, {"id", response.value("id")},
+      {"historyChunk", QString::fromLatin1(part.toByteArray().toBase64())},
+      {"last", pos + length == compressed.size()}};
+    frames.append(QJsonDocument(chunk).toJson(QJsonDocument::Compact) + '\n');
+  }
+  return frames;
+}
 static QJsonObject runtimeInformation(const QJsonObject& bootstrap, const QString& method, const QJsonObject& capabilities, bool busy, bool stopping) {
   if (method == "runtime.hello" || method == "runtime.version") return {{"status", "OK"}, {"version", VTSUITE_RUNTIME_VERSION}, {"protocolVersion", 1}, {"pid", double(QCoreApplication::applicationPid())}, {"profileId", bootstrap.value("profileId")}};
   return {{"status", "OK"}, {"state", stopping ? "STOPPING" : busy ? "BUSY" : "READY"}, {"capabilities", capabilities}, {"pid", double(QCoreApplication::applicationPid())}};
@@ -114,7 +133,7 @@ void RpcServer::listen() {
           const bool lightRead=method=="tm.telemetry.values"||method=="tm.source.status"||method=="tm.runtime.status"||method=="tm.recording.status"||method=="tm.source.raw";
           const bool trackTmOperation=telemetry&&!lightRead&&!history;
           auto* lane=history?historyExecutor_:lightRead?tmReadExecutor_:telemetry?tmExecutor_:executor_;
-          QMetaObject::invokeMethod(lane, [this, state, id, key, method, params, reply, cancelled,telemetry,trackTmOperation] {
+          QMetaObject::invokeMethod(lane, [this, state, id, key, method, params, reply, watched, cancelled,telemetry,history,trackTmOperation] {
             QJsonObject response{{"jsonrpc", "2.0"}, {"id", id}};
             busy_.fetch_add(1);
             if(trackTmOperation){const auto model=params.value("modelId").toString();QMetaObject::invokeMethod(this,[this,model,id,method]{if(!model.isEmpty())tmOperations_[model]=QJsonObject{{"requestId",id},{"method",method},{"state","RUNNING"},{"startedAtUtc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},{"cancellable",true}};},Qt::QueuedConnection);}
@@ -123,6 +142,16 @@ void RpcServer::listen() {
             catch (const RuntimeError& e) { response["error"] = QJsonObject{{"code", -32000}, {"message", e.message}, {"data", QJsonObject{{"code", e.code}, {"detail", e.detail}}}}; }
             catch (const std::exception& e) { response["error"] = QJsonObject{{"code", -32603}, {"message", QString::fromUtf8(e.what())}, {"data", QJsonObject{{"code", "INTERNAL_ERROR"}}}}; }
             busy_.fetch_sub(1);
+            if (history) {
+              auto frames = historyReplyFrames(response);
+              QMetaObject::invokeMethod(this, [this, state, key, watched, cancelled, frames = std::move(frames)] {
+                state->pending.remove(key);
+                activeTokens_.erase(cancelled);
+                if (watched)
+                  for (const auto& frame : frames) watched->write(frame);
+              }, Qt::QueuedConnection);
+              return;
+            }
             QMetaObject::invokeMethod(this, [this, state, key, method, reply, response, cancelled,params,id,trackTmOperation] { state->pending.remove(key); activeTokens_.erase(cancelled);if(trackTmOperation){auto& operation=tmOperations_[params.value("modelId").toString()];if(operation.value("requestId")==id){const auto error=response.value("error").toObject().value("data").toObject().value("code").toString();operation["state"]=error=="REQUEST_CANCELLED"?"CANCELLED":response.contains("error")?"FAILED":"COMPLETED";operation["finishedAtUtc"]=QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);operation["cancellable"]=false;if(!error.isEmpty())operation["errorCode"]=error;}}const auto result = response.value("result").toObject(); if ((method == "runtime.capabilities" || method == "runtime.requireCapabilities") && result.contains("capabilities")) mainCapabilities_ = result.value("capabilities").toObject(); reply(response); }, Qt::QueuedConnection);
           }, Qt::QueuedConnection);
         }

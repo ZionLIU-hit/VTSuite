@@ -61,7 +61,7 @@ pnpm test
 pnpm pack:bundle
 ```
 
-`test` 会先构建，因此测试的是本次生成的 Library 产物。`pack:bundle` 生成 `artifacts/vtsuite-all-0.6.1.tgz` 和 `artifacts/VTSuite-0.6.1-telemetry-1.10-setup.zip`。测试文件在系统临时目录创建并清理，不将真实工程资料加入仓库。打包只包含运行文件、第三方许可和用户文档。
+`test` 会先构建，因此测试的是本次生成的 Library 产物。`pack:bundle` 生成 `artifacts/vtsuite-all-0.6.1.tgz` 和 `artifacts/VTSuite-0.6.1-sqlite-history-setup.zip`。测试文件在系统临时目录创建并清理，不将真实工程资料加入仓库。打包只包含运行文件、第三方许可和用户文档。
 
 更新：停止这个开发 Profile，重新构建/取得新版包，再运行安装脚本。脚本通过官方插件命令先移除旧 `@vtsuite/all` 再添加新 tarball，避免同版本同路径包仍被 pnpm 缓存；catalog 和其他插件不受影响。手动更新也应 remove 后再 add。之后重启 Profile。
 

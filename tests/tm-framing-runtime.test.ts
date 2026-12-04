@@ -13,6 +13,20 @@ import { createTelemetryTools } from '../packages/vtsuite-telemetry/src/tools.js
 
 const execute = promisify(execFile);
 const runtimeFile = path.resolve(process.env.VTSUITE_TEST_RUNTIME ?? 'packages/vtsuite-all/runtime/vtsuite-runtime.exe');
+async function savedRecording(filename: string): Promise<{ packets: string[]; samples: number }> {
+  const python = path.join(path.dirname(runtimeFile), 'python', 'python.exe');
+  const inspect = `import json, sqlite3, sys
+from pathlib import Path
+raw = Path(sys.argv[1])
+observations = raw.parent / ".observations-v2" / raw.name
+with sqlite3.connect(raw.as_uri() + "?mode=ro", uri=True) as packets:
+    payloads = [row[0].hex() for row in packets.execute("SELECT raw FROM packet ORDER BY seq")]
+with sqlite3.connect(observations.as_uri() + "?mode=ro", uri=True) as typed:
+    count, = typed.execute("SELECT COALESCE(sum(samples),0) FROM compact_block").fetchone()
+print(json.dumps({"packets": payloads, "samples": count}))`;
+  const { stdout } = await execute(python, ['-c', inspect, filename], { windowsHide: true });
+  return JSON.parse(stdout);
+}
 async function fixture() {
   const root = path.resolve('.local/tests/tm-framing', randomUUID()); await mkdir(root, { recursive: true });
   const signal = new AbortController().signal, library = createServices({ catalogPath: path.join(root, 'catalog.json') });
@@ -194,9 +208,9 @@ test('two live channels share semantic framing, capture inner frame and record c
     const status = await until(() => f.run('source_status'), result => Number(result.recording.typed.stored_rows) >= 3);
     assert.equal(status.receivedDatagrams, 3); assert.equal(status.decodedPackets, 3);
     await f.call('source.stop');
-    const python = path.join(path.dirname(runtimeFile), 'python', 'python.exe');
-    const { stdout } = await execute(python, ['-c', 'import sqlite3,json,sys;from pathlib import Path;c=sqlite3.connect(Path(sys.argv[1]).as_uri()+"?mode=ro",uri=True);print(json.dumps({"packets":[r[0].hex() for r in c.execute("SELECT raw FROM packet ORDER BY seq")],"samples":c.execute("SELECT sum(sample_count) FROM observation_block").fetchone()[0]}))', recording.recording.path], { windowsHide: true });
-    const stored = JSON.parse(stdout); assert.deepEqual(stored.packets, [brokenMain.toString('hex'), rawMain.toString('hex'), rawDynamic.toString('hex')]); assert.equal(stored.samples, 3);
+    const stored = await savedRecording(recording.recording.path);
+    assert.deepEqual(stored.packets, [brokenMain.toString('hex'), rawMain.toString('hex'), rawDynamic.toString('hex')]);
+    assert.equal(stored.samples, 3);
     await writeFile(path.join(f.root, 'verified-framing.json'), JSON.stringify({ udpBytes: [rawMain.length, rawDynamic.length], capturedBytes: first.length, storedSamples: stored.samples }));
   } finally { try { sender.close(); } catch {} await f.dispose(); }
 });
@@ -221,8 +235,7 @@ test('recording keeps every accepted synthetic datagram during receiver startup 
     assert.equal(stopped.running, false);
     assert.ok(stopped.receivedDatagrams >= received.receivedDatagrams);
     assert.equal(stopped.receivedDatagrams, stopped.decodedPackets);
-    const python = path.join(path.dirname(runtimeFile), 'python', 'python.exe');
-    const { stdout } = await execute(python, ['-c', 'import sqlite3,json,sys;c=sqlite3.connect(sys.argv[1]);print(json.dumps([c.execute("SELECT count(*) FROM packet").fetchone()[0],c.execute("SELECT sum(sample_count) FROM observation_block").fetchone()[0]]))', started.recording.path], { windowsHide: true });
-    assert.deepEqual(JSON.parse(stdout), [stopped.receivedDatagrams, stopped.decodedPackets]);
+    const saved = await savedRecording(started.recording.path);
+    assert.deepEqual([saved.packets.length, saved.samples], [stopped.receivedDatagrams, stopped.decodedPackets]);
   } finally { if (burst) clearInterval(burst); try { sender.close(); } catch {} await f.dispose(); }
 });

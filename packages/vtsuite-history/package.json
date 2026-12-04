@@ -1,7 +1,7 @@
 {
   "name": "@vtsuite/history",
   "version": "0.6.1",
-  "description": "VTSuite Oracle 历史查询工作区",
+  "description": "VTSuite SQLite 遥测历史查询、绘图与回放工作区",
   "type": "module",
   "main": "dist/index.js",
   "exports": {

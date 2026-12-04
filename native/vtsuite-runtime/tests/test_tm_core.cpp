@@ -5,7 +5,7 @@
 #include "protocol/LegacyFrameDecoder.h"
 #include "formula/FormulaEngine.h"
 #include "core/TelemetryStore.h"
-#include "history/simple/Observation.h"
+#include "history/simple/SimpleHistory.h"
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QtTest>
@@ -59,11 +59,71 @@ private slots:
     p["resourceId"]=directoryId;const auto version=created.value("version");p["configurationId"]="rx";p.remove("hex");p.remove("apply");tm.call("tm.source.start",p);auto replacement=protocol({field("A",0)});replacement["protocolName"]="不同磁盘版本";QSaveFile changed(dir.filePath("test.json"));QVERIFY(changed.open(QIODevice::WriteOnly));QVERIFY(changed.write(QJsonDocument(replacement).toJson())>0);QVERIFY(changed.commit());p["resourceId"]=fileId;bool runningGuard=false;try{tm.call("tm.protocol.open",p);}catch(const RuntimeError& error){runningGuard=error.code=="RECEIVER_RUNNING";}QVERIFY(runningGuard);QCOMPARE(tm.call("tm.source.status",p).value("protocolVersion"),version);QCOMPARE(tm.call("tm.telemetry.values",p).value("protocolVersion"),version);QCOMPARE(tm.call("tm.telemetry.values",p).value("items").toArray().first().toObject().value("rawValue").toString(),QString("43"));
     QSaveFile other(dir.filePath("other.json"));QVERIFY(other.open(QIODevice::WriteOnly));QVERIFY(other.write(QJsonDocument(protocol({field("A",0)})).toJson())>0);QVERIFY(other.commit());p["resourceId"]=ResourceScope::id("protocols","other.json");bool differentFileGuard=false;try{tm.call("tm.protocol.open",p);}catch(const RuntimeError& error){differentFileGuard=error.code=="RECEIVER_RUNNING";}QVERIFY(differentFileGuard);bool differentValuesGuard=false;try{tm.call("tm.telemetry.values",p);}catch(const RuntimeError& error){differentValuesGuard=error.code=="PROTOCOL_NOT_ACTIVE";}QVERIFY(differentValuesGuard);tm.call("tm.source.stop",p);p["resourceId"]=fileId;const auto reopened=tm.call("tm.protocol.open",p);QVERIFY(reopened.value("version")!=version);QVERIFY(!tm.call("tm.telemetry.values",p).value("items").toArray().first().toObject().value("hasData").toBool());p["resourceId"]=directoryId;QCOMPARE(tm.call("tm.telemetry.values",p).value("protocolVersion"),reopened.value("version"));QCOMPARE(tm.call("tm.source.status",p).value("activeResourceId").toString(),fileId);
   }
-  void recordsFormalRawAndTypedUInt64InSameSqlite() {
-    QTemporaryDir dir(QDir::currentPath()+"/tm-record-XXXXXX");QVERIFY(dir.isValid());TmService tm(dir.path());auto p=params(dir.path());p["protocol"]=protocol({field("U64",0,"UInt64",8)});p["saveTo"]=QJsonObject{{"sourceId","protocols"},{"relativePath","test.json"}};p["activate"]=true;tm.call("tm.protocol.create",p);p.remove("protocol");p["saveTo"]=QJsonObject{{"sourceId","protocols"},{"relativePath","capture.sqlite"}};
-    auto started=tm.call("tm.recording.start",p);auto record=started.value("recording").toObject();QVERIFY(record.value("active").toBool());auto rawStatus=record.value("raw").toObject();QCOMPARE(rawStatus.value("journal_mode").toString().toLower(),QString("wal"));const auto file=record.value("path").toString();QVERIFY(QFileInfo::exists(file));p["hex"]="FFFFFFFFFFFFFFFF";p["apply"]=true;tm.call("tm.decode",p);tm.call("tm.recording.stop",p);
-    auto store=VtmHistory::openSQLite(file,false);auto vars=store->variables();QCOMPARE(vars.size(),1);VtmHistory::ReadRequest read;read.variables={vars.first().key};read.fromNs=0;read.toNs=std::numeric_limits<qint64>::max();read.upperSequence=1;std::atomic_bool cancel=false;QVector<VtmHistory::Observation> samples;store->visit(read,cancel,[&](const auto& o){samples.append(o);return true;});QCOMPARE(samples.size(),1);QCOMPARE(samples.first().raw.exactText(),QString("18446744073709551615"));QCOMPARE(samples.first().engineering.exactText(),QString("18446744073709551615"));
-    const auto connection=QString("tm-test-raw");{auto db=QSqlDatabase::addDatabase("QSQLITE",connection);db.setDatabaseName(file);QVERIFY(db.open());QSqlQuery query(db);QVERIFY(query.exec("SELECT seq,raw_length,raw FROM packet"));QVERIFY(query.next());QCOMPARE(query.value(0).toLongLong(),qint64(1));QCOMPARE(query.value(1).toInt(),8);QCOMPARE(query.value(2).toByteArray(),QByteArray::fromHex("FFFFFFFFFFFFFFFF"));query.finish();db.close();}QSqlDatabase::removeDatabase(connection);
+  void recordsFormalRawAndTypedUInt64InRecordingFamily() {
+    QTemporaryDir dir(QDir::currentPath() + "/tm-record-XXXXXX");
+    QVERIFY(dir.isValid());
+    TmService tm(dir.path());
+    auto request = params(dir.path());
+    request["protocol"] = protocol({field("U64", 0, "UInt64", 8)});
+    request["saveTo"] = QJsonObject{{"sourceId", "protocols"}, {"relativePath", "test.json"}};
+    request["activate"] = true;
+    tm.call("tm.protocol.create", request);
+    request.remove("protocol");
+    request["saveTo"] = QJsonObject{{"sourceId", "protocols"}, {"relativePath", "capture.sqlite"}};
+    const auto recording = tm.call("tm.recording.start", request).value("recording").toObject();
+    QVERIFY(recording.value("active").toBool());
+    const auto raw = recording.value("raw").toObject();
+    QCOMPARE(raw.value("journal_mode").toString().toLower(), QString("wal"));
+    const QString file = recording.value("path").toString();
+    const QString session = raw.value("session_id").toString();
+    QVERIFY(QFileInfo(file).isFile());
+    request["hex"] = "FFFFFFFFFFFFFFFF";
+    request["apply"] = true;
+    tm.call("tm.decode", request);
+    tm.call("tm.recording.stop", request);
+
+    const auto sidecar = VtmHistory::SimpleHistory::rowObservationFile(dir.path(), session, {});
+    QVERIFY(QFileInfo(sidecar).isFile());
+    QVector<TelemetryDefinition> definitions;
+    QJsonObject metadata;
+    QString error;
+    QVERIFY2(ProtocolJsonCodec::loadFromFile(dir.filePath(session + ".protocol.json"), &definitions, &error, &metadata),
+             qPrintable(error));
+    HistoryCurrentProtocol protocolSnapshot;
+    protocolSnapshot.setCurrent(definitions, metadata);
+    try {
+      auto store = VtmHistory::SimpleHistory::openObservationFile(sidecar, false);
+      store->initialize(session, protocolSnapshot.decodeFingerprint(protocolSnapshot.generation()), {}, {});
+      const auto variables = store->variables();
+      QCOMPARE(variables.size(), 1);
+      VtmHistory::ReadRequest read;
+      read.variables = {variables.first().key};
+      read.fromNs = 0;
+      read.toNs = std::numeric_limits<qint64>::max();
+      read.upperSequence = 1;
+      std::atomic_bool cancel{false};
+      QVector<VtmHistory::Observation> samples;
+      store->visit(read, cancel, [&](const auto& observation) { samples.append(observation); return true; });
+      QCOMPARE(samples.size(), 1);
+      QCOMPARE(samples.first().raw.exactText(), QString("18446744073709551615"));
+      QCOMPARE(samples.first().engineering.exactText(), QString("18446744073709551615"));
+    } catch (const std::exception& failure) {
+      QFAIL(failure.what());
+    }
+
+    const QString connection("tm-test-raw");
+    {
+      auto db = QSqlDatabase::addDatabase("QSQLITE", connection);
+      db.setDatabaseName(file);
+      QVERIFY(db.open());
+      QSqlQuery query(db);
+      QVERIFY(query.exec("SELECT seq,raw_length,raw FROM packet"));
+      QVERIFY(query.next());
+      QCOMPARE(query.value(0).toLongLong(), qint64(1));
+      QCOMPARE(query.value(1).toInt(), 8);
+      QCOMPARE(query.value(2).toByteArray(), QByteArray::fromHex("FFFFFFFFFFFFFFFF"));
+    }
+    QSqlDatabase::removeDatabase(connection);
   }
   void telemetryValuesReturnOnlyChangedValuesWhenSequencesMatch() {
     QTemporaryDir dir(QDir::currentPath()+"/tm-values-delta-XXXXXX");QVERIFY(dir.isValid());

@@ -1,0 +1,40 @@
+#pragma once
+
+#include "Observation.h"
+#include <QSqlDatabase>
+#include <QSet>
+
+namespace VtmHistory {
+
+// Immutable payload tables inside the observation database. The caller owns
+// WAL transactions, raw commit checks, coverage and the shared dictionaries.
+namespace CompactObservationData {
+
+constexpr int schemaVersion = 2;
+
+void create(QSqlDatabase& db);
+
+struct Block {
+    qint64 variable = 0, domain = 0, cell = 0;
+    qint64 firstTime = 0, lastTime = 0, firstSequence = 0, lastSequence = 0;
+    std::optional<qint64> firstProduction, lastProduction;
+    qint64 samples = 0;
+    QByteArray payload, summary;
+};
+
+QVector<Block> pack(std::span<const Observation> rows,const QSet<qint64>& stateVariables);
+void write(QSqlDatabase& db, const QVector<Block>& blocks, qint64& inserted, qint64& bytes);
+QVector<Observation> removeCommittedDuplicates(QSqlDatabase& db,
+    std::span<const Observation> rows, qint64 durableSequence);
+
+std::unique_ptr<ObservationCursor> cursor(QSqlDatabase& db, const ReadRequest& request,
+    PageDirection direction = PageDirection::Forward, std::optional<ObservationPageKey> after = {},
+    PageBoundary boundary = PageBoundary::Exclusive, const std::atomic_bool* cancel = nullptr);
+bool visitPlot(QSqlDatabase& db,const ReadRequest&,const SimplePlot::Window&,
+    const std::atomic_bool&,PlotObservationScan&,const std::function<bool(const Observation&,bool)>&);
+qint64 count(QSqlDatabase& db, const ReadRequest& request, const std::atomic_bool& cancel);
+std::pair<qint64,qint64> sampleAndFrameCounts(QSqlDatabase& db,
+    const ReadRequest& request, const std::atomic_bool& cancel);
+
+} // namespace CompactObservationData
+} // namespace VtmHistory

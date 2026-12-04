@@ -1,54 +1,17 @@
-# VTSuite 0.6.1
+# VTSuite 0.6.1 · SQLite 遥测历史
 
-0.6.1 完善遥测协议集来源操作、导入诊断、多级目录和实时接收。Host 管理 Windows Release Runtime，界面从 DSH 打开。操作说明见 docs/telemetry-protocol-lifecycle.md。
+Windows x64 Release。目标机需安装 DeepSeek Harness 0.2.1-rc.3 或 0.2.2-rc.5。原生 Runtime、SQLite 插件和离线文档运行时随 Bundle 提供。
 
-VTSuite 是安装在 DSH 0.2.1-rc.3 / 0.2.2-rc.5 中的统一工作台。一个 `@vtsuite/all` Bundle 包含综合库、型号工作台、统一运行服务、公共事件、遥控服务与 Agent 工具、可独立关闭的遥控工作台。插件管理页使用中文名称，并展示各组件职责。
+1. 完整解压 ZIP，双击 **Install-VTSuite.cmd**，按提示选择已安装的 DSH。
+2. 以后通过 **Start-VTSuite.cmd** 进入专用工作区。选择型号，登记并加载所需遥测协议。
+3. 在遥测工作区开始、停止录制，在历史查询工作区打开录制目录，选择会话、变量及时间。可以从实时遥测行或监视事件带入查询草稿。
 
-本版继承 0.4.2 专业工作流与 25 个遥控 Agent Tools，继续迁移固定 VTC 参考的 tw2/zlq、大端 ELF/SPARC、型号通信配置和自定义外层前缀。通信接口权威文件位于型号主目录 `.vtsuite/communications.json`；本机真实发送权限仍由 Runtime/Profile 控制。编辑器固定两列，成功消息采用悬浮 Toast，协议定义、编辑草稿与最近输入独立保存。导入由型号库管理，事件 JSONL 导出到型号数据来源。所有功能由 VTSuite 自身的 QCoreApplication Runtime 提供，不启动或连接独立 VTC/VTP/VTM，也不加载 QtGui/QtWidgets。UI 与 Agent 使用同一 API 和 CatalogService。
+安装包包括综合库、型号工作台、运行服务、公共事件、遥控、遥测、监视和历史查询插件。DSH 的 UI 和 Agent 共享本地 Runtime。
 
-安装已构建的本地包（目标机只需已安装的 DSH，不需 Qt SDK、编译器、Python 或旧 VTC 源码）：
-
-```powershell
-$dsh = '<DSH安装目录>\resources\runtime\cli\bin\dsh.cmd'
-.\Install-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-runtime-telecommand-dev
-.\Start-VTSuite.ps1 -DshCommand $dsh -Profile vtsuite-runtime-telecommand-dev
-```
-
-交付文件：`artifacts/vtsuite-all-0.6.1.tgz` 和 `artifacts/VTSuite-0.6.1-telemetry-1.10-setup.zip`。ZIP 中包含 TGZ、安装/启动/卸载脚本及说明；TGZ 内已包含 Runtime EXE、Qt Core/Network/Sql、SQLite 插件、MinGW DLL 和九个编译后的子插件。安装脚本默认隔离 Profile，不更新日常 desktop，保留现有 catalog、会话、配置与其他插件。
-
-在“型号”中创建/选择型号、登记协议/BIN/固件。点击“遥控 ▾”管理整份协议库文件：先新建空 JSON，再在协议树中添加多条指令，统一保存。协议树只管理分类和指令，BIN 树只管理文件与工作集；中央“指令编辑／指令生成／指令解析”独立切换，保留草稿。选择内存修改或下卸类型的指令后，生成页自动进入对应专业工作区；底部公共事件默认展示发令和告警，右侧继续使用当前型号原生 DSH 会话。关闭遥控 UI 后 Host Tools/TC Core 仍可供消费者使用。
-
-开发与测试默认仅允许 loopback 仿真，真实发令关闭。每次发送先生成不可变请求，再通过人工界面审核；Runtime 在唯一物理发送入口重新核验。普通 Agent 的 `approved=true` 无效。`LOCAL_UDP_WRITTEN` 仅说明本机 UDP 写入成功，设备执行结果未知。超时、崩溃、重启都不会自动重发。
-
-构建源码：
-
-```powershell
-pnpm install --frozen-lockfile
-pnpm typecheck
-pnpm test
-# Native Release 构建及完整 Bundle 打包需要 Qt 6.8+（本版验证 6.11.1）与匹配 MinGW。
-$env:VTSUITE_QT_ROOT = '<Qt>\6.11.1\mingw_64'
-$env:VTSUITE_COMPILER_BIN = '<Qt>\Tools\mingw1310_64\bin'
-$env:VTSUITE_NINJA = '<ninja.exe>'
-$env:VTSUITE_DOCUMENT_PYTHON_ROOT = '<Python 3.13，含 python-docx、lxml、xlrd、xlwt 的离线构建输入目录>'
-pnpm pack:bundle
-ctest --test-dir .local/native-release --output-on-failure
-```
-
-首次运行 Native 测试前可单独运行 `scripts/Build-Native.ps1`；`pnpm test` 不以缺少 EXE 为成功，不创建 JS 假服务。`pnpm build` 编译 Host/Client；`pnpm build -- --native` 或 `pnpm pack:bundle` 才执行原生构建。打包在临时 hoisted 目录中仅收集正式文件，不复制开发 node_modules，不依赖 workspace 链接。DSH SDK 由固定版本 DSH 提供，离线包不另外安装一套 SDK。
-
-- [本版安装、卸载和组件启用](docs/runtime-installation.md)
-- [0.5.4 UI、通信与安装验收矩阵](docs/ui-transport-migration.md)
-- [0.4.2 历史控件对应与证据](docs/vtc-exact-interactions.md)
-- [0.4.1 历史工作流报告](docs/vtc-workflow-parity.md)
-- [本版架构、源码依赖、阶段记录和证据边界](docs/runtime-telecommand.md)
-- [遥控 JSON-RPC API 及示例](docs/telecommand-api.md)
-- [本分支 API/Tool 逐项核对](docs/tc-api-tool-audit.md)
-- [本分支定向验证与未发布范围](docs/tc-agent-api-validation.md)
-- [25 个默认遥控 Agent 工具及示例](docs/telecommand-agent-tools.md)
-- [与旧 VTC 的能力对照及验收](docs/runtime-acceptance.md)
-- [原 11 个综合库工具](docs/agent-tools.md)
-- [综合库数据与格式支持](docs/library-mvp.md)
-- [型号主目录与原生工作区/会话](docs/model-workspace.md)
-
-本轮不实现 Test 服务、测试序列、条件判发、遥测判读、自动全文索引、文件监听或 Gitea。XML 适配保留来源行为与警告；某些导入格式保存需明确确认转换。已登记、已打开、已读取/解析及完整性验证分别显示，不能相互替代。最终验收结论及尚未证明的运行环境范围以验收报告为准。
+- [安装、启动、指定 Profile 和型号库](docs/installation.md)
+- [SQLite 录制、查询、备份与 Agent 工具](docs/sqlite-history.md)
+- [型号主目录、资源和会话](docs/model-workspace.md)
+- [综合库与型号工作台](docs/library-ui.md)
+- [资源用途与登记](docs/resource-kinds.md)
+- [综合库 Agent 工具](docs/agent-tools.md)
+- [遥控 JSON-RPC 接口](docs/telecommand-api.md)

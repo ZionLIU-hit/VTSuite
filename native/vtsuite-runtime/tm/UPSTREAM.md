@@ -1,6 +1,6 @@
 # TM Core 来源与产品边界
 
-本目录的遥测规范模型、JSON/Protocol Set codec、XML 导入、条件、取位、帧路由、解码、公式、当前值、UDP 接收与正式 SQLite 记录算法迁移自 `ZionLIU-hit/Vibe-Testing` 固定提交 `3eb8d7281d5fea5df7a33faaf64b8d26c4e56004`，原位置为 `Software/VTMonitor_pure_1.1/src/` 下的同名模块。该提交产品版本为 VTM 1.9.0。
+本目录的大部分遥测规范模型、JSON/Protocol Set codec、XML 导入、条件、取位、帧路由、解码、公式、当前值和 UDP 接收代码最初迁移自 `ZionLIU-hit/Vibe-Testing` 提交 `3eb8d7281d5fea5df7a33faaf64b8d26c4e56004`。原位置为 `Software/VTMonitor_pure_1.1/src/`。历史存储和查询核心已更新为 VTM 1.10.0 固定提交 `2f6c3d552ce5e0bb237405a76a06482964e3dbb3`。
 
 VTSuite 自己编译这些源码，不加载或启动 VTM、VTC、VTP 的程序、服务或配置。协议与资源归属使用 Catalog 的型号 scope，未迁移旧协议库清单、旧全局最近文件或旧 Agent Server。
 
@@ -8,20 +8,21 @@ VTSuite 自己编译这些源码，不加载或启动 VTM、VTC、VTP 的程序�
 
 - `../src/TmService.cpp`：型号 scope、协议文件/协议集与分页 API；独立的接收/解码线程；每个授权接收配置拥有一个原版 `UdpTelemetrySource`，主通道和动力学通道共享唯一当前值 Store。
 - `../src/RpcServer.cpp`：TM 请求执行线程与现有 TC 请求线程独立，统一 Runtime 生命周期与取消令牌。
-- `protocol/HistoryQueryDecoder.cpp`：从原 `history/HistoryQueryDecoder.cpp` 迁入。此文件定义 `LegacyFrameDecoder` 的工作线程条件执行辅助函数，实时 decoder 也依赖它；这里没有注册历史查询功能。
-- `history/HistoryStore.cpp`：仅将记录构建标识改为 VTSuite 版本。其有界队列、原始报文 SQLite schema v3、WAL/FULL、流边界与提交序号行为沿用原实现。
-- `history/simple/ObservationRecorder.cpp`：仅内移原 `SimpleHistory::variables()` 和生产 `observationFile()` 的小函数，固定使用正式 SQLite 后端。没有迁移历史查询 facade 或诊断 DuckDB 后端。
-- `history/simple/SQLiteObservationStore.cpp`、`Observation*`、`State*`：原版 typed 观测、精确整数/数组、数值汇总与状态变化索引持久化；它们是记录后端，不是“状态监视”插件。
-- `history/HistorySql.h`：为始终抛出异常的 `fail()` 补充 `[[noreturn]]`，不改变 SQL 行为。
+- `protocol/HistoryQueryDecoder.cpp`：编译 VTM 1.10.0 的工作线程条件执行辅助函数版本，实时 decoder 和历史 raw packet 解码共享它。
+- `history/HistoryStore.cpp`：编译 VTM 1.10.0 原始报文 writer，保留有界队列、SQLite WAL/FULL、流边界与提交序号，并只把 build 标识改成 VTSuite 版本。原始报文仍在 `<session>.sqlite`。
+- `history/simple/ObservationRecorder.cpp` 与 `CompactObservation*`：编译 VTM 1.10.0 typed observation writer，生产派生库位于 `.observations-v2/<session>.sqlite`。其 compact SQLite blocks、coverage、状态索引和 LOD 作为 raw recording 的派生存储，写入受 raw committed sequence fence 限制。
+- `history/SimpleHistory` facades、`HistoryQuery`、`HistoryCurrentProtocol`、`HistoryRecordReader`、`HistoryCacheCoordinator`、`HistoryReplay` facades、`HistoryPlotDataReader` facade、`PlotDataSet`：在 `vtsuite_tm_core` 中编译 VTM 的本地历史查询、分页、绘图、回放与缓存生命周期实现。`src/HistoryService.cpp` 只负责 VTSuite scope、RPC handle、取消、导出和 Native API 适配。
+- `third_party/qt_sqlite_6_11_1`：使用同一 Qt 6.11.1 private SQL ABI 编译 VTM QSQLite driver，使 Native history 使用其 SQLite WAL 长路径和 statement progress cancellation 实现。许可文件随 source 保留。
+- `history/HistorySql.h`：沿用 VTM 的连接锁、路径、事务、取消和诊断实现。
 - `tools/word_bridge`：保留原协议 DOCX/XLS 导入、DOCX/XLS 导出及所需 reader；入口精简为协议业务。Python 和依赖由 Bundle 一并离线交付，仅从 Runtime 自身目录启动。
 
 协议集文档仍以内嵌 `sources[].protocol` 为运行单位，原文件名只作来源说明。协议集页面使用原 `displayViews` 结构及 `pageId/name/group/order/layout/telemetry` 字段，其中引用保留 `sourceId + packetId + telemetryId`。
 
 当前值 API 的整数 raw 值使用精确十进制字符串；没有工程换算的整数 engineering 值也使用精确字符串。无样本返回 `hasData=false`、`quality=NO_DATA` 和 null 值。纳秒时间、更新序号同样以字符串传输。
 
-正式记录在所选目录下创建 VTM 原有的会话 UUID `.sqlite` 文件，同一数据库包含原始报文与 typed 观测、汇总/状态索引；另存同名 `.protocol.json` 协议快照。停止时先排空原始报文队列，再排空受原始提交上界约束的 typed 队列。
+正式记录在所选目录下创建 VTM 会话 UUID `<session>.sqlite` 原始库、同名 `.protocol.json` 协议快照和 `.observations-v2/<session>.sqlite` typed observation 派生库。停止时先排空原始报文队列，再排空受原始提交上界约束的 typed 队列。历史查询会读取 VTM embedded/row/compact 兼容布局，raw-only 旧库需要时在 `.legacy-observations/<decode fingerprint>/<session>.sqlite` 补建派生观测；原始记录保持只读。
 
-新增的 `test_tm_core` 覆盖精确 UInt64、无数据、协议集来源离线重开、局部修改/版本冲突、主/动力学同时接收及正式 SQLite 读取。`test_tm_rpc_scheduler` 使用实际 JSON-RPC 管道检查 TM 请求占用时生产 TC 查询仍可完成及取消后的提交边界；测试用占用 callback 不进入产品。
+`test_tm_core` 覆盖精确 UInt64、无数据、协议集来源离线重开、局部修改/版本冲突、主/动力学同时接收及正式 SQLite 读取。`test_tm_rpc_scheduler` 使用实际 JSON-RPC 管道检查 TM 请求占用时生产 TC 查询仍可完成及取消后的提交边界。`test_history_sqlite_core` 覆盖旧 embedded SQLite 查询、VTM row sidecar、raw-only 补建、锁争用、取消、停止排空与数据库完整性。
 
 ## 状态监视迁移（2026-11-04）
 
@@ -51,4 +52,4 @@ VTSuite 自己编译这些源码，不加载或启动 VTM、VTC、VTP 的程序�
 - `LegacyXmlProtocolImporter.cpp` 和 `ProtocolImportDraft.cpp` 保留 VTM 的已知换算映射。本轮在 VTSuite 草稿的预检查中把确实无法正式化的换算关联到原定义、源行和函数参数，由用户修正后重新验证。正式化继续检查定义数量完整性。
 - `../src/TmService.cpp` 负责协议集来源校验、选择正确目标文件和保存版本。嵌入来源使用独立且持久的身份，实例接收配置另行绑定来源。保留接收中的运行快照和停止重启后应用新版本的约定。
 - 精确 `positions`、Float32 高位补零及不同字节序采用已移植的现有核心逻辑回归。实时数据显示所用的精确整数通过十进制字符串跨 IPC 传输。
-- 监视、数据库、历史查询、回放和绘图属于各自模块，本轮的 VTM 对照不纳入这些变化。
+- 历史存储、查询、回放和绘图使用 `2f6c3d552ce5e0bb237405a76a06482964e3dbb3` 的 VTM 1.10.0实现，相关移植路径与行为在文档顶部单独说明。监视和数据模型仍由 VTSuite 自己的 scope/Host 管理。

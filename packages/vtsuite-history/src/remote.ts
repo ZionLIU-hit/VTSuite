@@ -2,9 +2,9 @@ import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
 import { z } from 'zod';
 
 const operation = z.enum([
-  'settings.get', 'settings.save', 'settings.diagnose',
   'sources.list', 'variables.list',
   'query.open', 'query.page', 'query.plot', 'query.sample', 'query.change', 'query.packet', 'query.close',
+  'query.replay.open', 'query.replay.seek', 'query.replay.close',
   'query.export', 'query.report',
   'report.templates.list', 'report.templates.save', 'report.templates.remove',
 ]);

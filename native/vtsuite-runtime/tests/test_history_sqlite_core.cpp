@@ -1,0 +1,437 @@
+#include "history/HistoryCurrentProtocol.h"
+#include "history/HistoryQuery.h"
+#include "history/HistoryRecordReader.h"
+#include "history/HistorySql.h"
+#include "history/HistorySqliteCancellation.h"
+#include "history/HistoryStore.h"
+#include "history/simple/Observation.h"
+#include "history/simple/ObservationRecorder.h"
+#include "history/simple/SimpleHistory.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QSqlQuery>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <thread>
+
+using namespace VtmHistory;
+
+namespace {
+
+TelemetryDefinition sampleDefinition()
+{
+    TelemetryDefinition definition;
+    definition.id = QStringLiteral("sample");
+    definition.name = QStringLiteral("Sample");
+    definition.unit = QStringLiteral("count");
+    definition.dataType = TelemetryDataType::Int32;
+    definition.sourceSymbol = definition.id;
+    definition.streamPosition = 0;
+    definition.declaredLength = 4;
+    definition.bitWidth = 32;
+    return definition;
+}
+
+TelemetryDefinition wireDefinition()
+{
+    auto definition = sampleDefinition();
+    definition.dataType = TelemetryDataType::UInt8;
+    definition.streamPosition = 6;
+    definition.declaredLength = 1;
+    definition.elementLength = 1;
+    definition.bitWidth = 8;
+    return definition;
+}
+
+QJsonObject wireMetadata()
+{
+    const QJsonObject identifierField{
+        {QStringLiteral("id"), QStringLiteral("id")},
+        {QStringLiteral("role"), QStringLiteral("packet_identifier")},
+        {QStringLiteral("startBit"), 0}, {QStringLiteral("width"), 16},
+        {QStringLiteral("byteOrder"), QStringLiteral("BigEndian")}};
+    const QJsonObject lengthField{
+        {QStringLiteral("id"), QStringLiteral("length")},
+        {QStringLiteral("role"), QStringLiteral("packet_length")},
+        {QStringLiteral("startBit"), 32}, {QStringLiteral("width"), 16},
+        {QStringLiteral("byteOrder"), QStringLiteral("BigEndian")}};
+    const QJsonObject packetTemplate{
+        {QStringLiteral("id"), QStringLiteral("primary")},
+        {QStringLiteral("fields"), QJsonArray{identifierField, lengthField}},
+        {QStringLiteral("payload"), QJsonObject{{QStringLiteral("offsetBit"), 48}}}};
+    const QJsonObject packetRoute{
+        {QStringLiteral("id"), QStringLiteral("wire")},
+        {QStringLiteral("name"), QStringLiteral("wire")},
+        {QStringLiteral("templateId"), QStringLiteral("primary")},
+        {QStringLiteral("match"), QJsonArray{QJsonObject{
+            {QStringLiteral("fieldId"), QStringLiteral("id")},
+            {QStringLiteral("value"), 1552}}}}};
+    const QJsonObject telemetryModel{
+        {QStringLiteral("schemaVersion"), QStringLiteral("1.0")},
+        {QStringLiteral("offsetBase"), QStringLiteral("packet_start")},
+        {QStringLiteral("templates"), QJsonArray{packetTemplate}},
+        {QStringLiteral("packets"), QJsonArray{packetRoute}}};
+    return {{QStringLiteral("telemetryModel"), telemetryModel}};
+}
+QByteArray wirePacket()
+{
+    return QByteArray::fromHex("0610000000002A");
+}
+
+HistoryQueryRequest queryRequest(const QString& recordingDirectory,
+                                const std::shared_ptr<HistoryCurrentProtocol>& protocol,
+                                quint64 generation, const QString& variableId,
+                                qint64 receiveNs)
+{
+    HistoryQueryRequest request;
+    request.root = recordingDirectory;
+    request.currentProtocol = protocol;
+    request.protocolGeneration = generation;
+    request.ids = {variableId};
+    request.fromNs = receiveNs;
+    request.toNs = receiveNs;
+    request.fixedBounds = SimpleHistory::recordingBounds(request);
+    request.useFixedBounds = true;
+    return request;
+}
+
+bool integrityCheck(const QString& path)
+{
+    HistorySql::Connection database(path, true, QStringLiteral("test-integrity"));
+    auto result = HistorySql::sql(database.db, QStringLiteral("PRAGMA integrity_check"));
+    return result.next() && result.value(0).toString() == QStringLiteral("ok");
+}
+
+}
+
+class HistorySqliteCoreTests final : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void A01_oldEmbeddedObservationsRemainQueryable()
+    {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString recordingDirectory = QDir(temporary.path()).filePath(QStringLiteral("records"));
+        QVERIFY(QDir().mkpath(recordingDirectory));
+
+        HistoryStore raw;
+        QString error;
+        QVERIFY2(raw.start(recordingDirectory, &error, false), qPrintable(error));
+        const qint64 receiveNs = 1700000000000000000LL;
+        const auto token = raw.appendWithToken(QByteArray::fromHex("2A"), QStringLiteral("source"),
+                                               QStringLiteral("main"), receiveNs);
+        QVERIFY(token.isValid());
+        raw.stop();
+        const QString rawFile = QDir(recordingDirectory).filePath(token.sessionId + QStringLiteral(".sqlite"));
+        QVERIFY(QFileInfo::exists(rawFile));
+
+        const auto definition = sampleDefinition();
+        const auto variables = SimpleHistory::variables({definition});
+        QCOMPARE(variables.size(), 1);
+        Domain domain;
+        domain.key = 1;
+        domain.source = QStringLiteral("source");
+        domain.channel = QStringLiteral("main");
+        domain.clock = QStringLiteral("source|main");
+
+        auto embedded = SimpleHistory::openObservationFile(rawFile, true);
+        const auto protocol = std::make_shared<HistoryCurrentProtocol>();
+        protocol->setCurrent({definition}, QJsonObject{{QStringLiteral("name"), QStringLiteral("legacy fixture")} });
+        const auto generation = protocol->generation();
+        const QString fingerprint = protocol->decodeFingerprint(generation);
+        embedded->initialize(token.sessionId, fingerprint, variables, {domain});
+
+        Observation observation;
+        observation.variable = variables.first().key;
+        observation.timeNs = receiveNs;
+        observation.receiveNs = receiveNs;
+        observation.sequence = token.sequence;
+        observation.logical = 1;
+        observation.ordinal = 3;
+        observation.domain = domain.key;
+        observation.raw = Value::signedInteger(42);
+        observation.engineering = observation.raw;
+        observation.quality = DataQuality::Valid;
+        observation.applicability = TelemetryApplicability::Applicable;
+        const std::array<Observation, 1> observations{observation};
+        embedded->append(observations, token.sequence);
+        embedded->markCoverage({variables.first().key}, Range{token.sequence, token.sequence}, token.sequence);
+        embedded.reset();
+
+        // VTSuite 0.6.1 stored the typed block tables inside the recording DB.
+        {
+            HistorySql::Connection legacyDatabase(rawFile, true, QStringLiteral("test-old-suite-layout"));
+            auto oldTable = HistorySql::sql(legacyDatabase.db,
+                QStringLiteral("SELECT 1 FROM sqlite_master WHERE type='table' AND name='observation_block'"));
+            QVERIFY(oldTable.next());
+        }
+
+        QVERIFY(!QFileInfo::exists(SimpleHistory::rowObservationFile(recordingDirectory,
+                                                                      token.sessionId, fingerprint)));
+        const qint64 rawSizeBeforeQuery=QFileInfo(rawFile).size();
+        HistoryQueryRequest request;
+        const QString cacheRoot=QDir(temporary.path()).filePath(QStringLiteral("cache"));
+        request.root = recordingDirectory;
+        request.observationRoot = cacheRoot;
+        request.currentProtocol = protocol;
+        request.protocolGeneration = generation;
+        request.ids = {definition.id};
+        request.fromNs = receiveNs;
+        request.toNs = receiveNs;
+        request.fixedBounds = SimpleHistory::recordingBounds(request);
+        request.useFixedBounds = true;
+        QCOMPARE(request.fixedBounds.size(), 1);
+        request.root=cacheRoot;
+
+        std::atomic_bool cancel{false};
+        const QString resultFile = QDir(request.root).filePath(QStringLiteral("legacy-query.sqlite"));
+        const auto manifest = SimpleHistory::run(request, resultFile, cancel);
+        QCOMPARE(manifest.value(QStringLiteral("state")).toString(), QStringLiteral("COMPLETED"));
+        QCOMPARE(manifest.value(QStringLiteral("samples")).toString(), QStringLiteral("1"));
+        const auto page = SimpleHistory::page(resultFile, 0, 10);
+        QCOMPARE(page.size(), 1);
+        const auto cells = page.first().toObject().value(QStringLiteral("cells")).toObject();
+        const auto sample = cells.value(definition.id).toObject();
+        QCOMPARE(sample.value(QStringLiteral("raw_value")).toString(), QStringLiteral("42"));
+        QCOMPARE(sample.value(QStringLiteral("observation_ordinal")).toInt(), 3);
+
+        const auto plotHandle = HistoryPlotDataReader::open(resultFile);
+        HistoryPlotWindowRequest plotRequest;
+        plotRequest.ids = {definition.id};
+        plotRequest.fromNs = receiveNs;
+        plotRequest.toNs = receiveNs;
+        plotRequest.pixelWidth = 640;
+        const auto plot = SimpleHistory::plot(plotHandle, plotRequest, cancel);
+        QVERIFY(plot->samples.contains(definition.id));
+        QCOMPARE(plot->samples.value(definition.id).size(), 1);
+        QCOMPARE(plot->samples.value(definition.id).first().observationOrdinal, 3);
+        QVERIFY(!plot->samples.value(definition.id).first().bucketProjection);
+
+        const auto packet = HistoryQuery::rawPacket(recordingDirectory, token.sessionId, token.sequence, rawFile);
+        QCOMPARE(QByteArray::fromHex(packet.value(QStringLiteral("datagram_hex")).toString().toLatin1()),
+                 QByteArray::fromHex("2A"));
+        QCOMPARE(QFileInfo(rawFile).size(), rawSizeBeforeQuery);
+        QVERIFY(integrityCheck(rawFile));
+        QVERIFY(integrityCheck(resultFile));
+    }
+
+    void A02_rowSidecarCompatibilityAndRawOnlyRebuild()
+    {
+        const auto definition = wireDefinition();
+        const auto metadata = wireMetadata();
+        const QVector<TelemetryDefinition> definitions{definition};
+        const auto variables = SimpleHistory::variables(definitions);
+        QCOMPARE(variables.size(), 1);
+        const auto protocol = std::make_shared<HistoryCurrentProtocol>();
+        protocol->setCurrent(definitions, metadata);
+        const auto generation = protocol->generation();
+        const auto fingerprint = protocol->decodeFingerprint(generation);
+        const qint64 receiveNs = 1700000000000000000LL;
+
+        QTemporaryDir sidecarRoot;
+        QVERIFY(sidecarRoot.isValid());
+        const QString sidecarDirectory = QDir(sidecarRoot.path()).filePath(QStringLiteral("records"));
+        QVERIFY(QDir().mkpath(sidecarDirectory));
+        HistoryStore sidecarRecording;
+        QString error;
+        QVERIFY2(sidecarRecording.start(sidecarDirectory, &error, true), qPrintable(error));
+        const auto sidecarToken = sidecarRecording.appendWithToken(wirePacket(), QStringLiteral("source"),
+            QStringLiteral("main"), receiveNs);
+        QVERIFY(sidecarToken.isValid());
+        sidecarRecording.stop();
+        const QString sidecarRaw = QDir(sidecarDirectory).filePath(
+            sidecarToken.sessionId + QStringLiteral(".sqlite"));
+        const QString sidecarFile = SimpleHistory::rowObservationFile(
+            sidecarDirectory, sidecarToken.sessionId, fingerprint);
+        Domain domain;
+        domain.key = 1;
+        domain.source = QStringLiteral("source");
+        domain.channel = QStringLiteral("main");
+        domain.clock = QStringLiteral("source|main");
+        auto rowStore = openRowSQLite(sidecarFile, true);
+        rowStore->initialize(sidecarToken.sessionId, fingerprint, variables, {domain});
+        Observation row;
+        row.variable = variables.first().key;
+        row.timeNs = receiveNs;
+        row.receiveNs = receiveNs;
+        row.sequence = sidecarToken.sequence;
+        row.logical = 1;
+        row.ordinal = 2;
+        row.domain = domain.key;
+        row.raw = Value::unsignedInteger(42);
+        row.engineering = row.raw;
+        row.quality = DataQuality::Valid;
+        row.applicability = TelemetryApplicability::Applicable;
+        const std::array<Observation, 1> sidecarRows{row};
+        rowStore->append(sidecarRows, sidecarToken.sequence);
+        rowStore->markCoverage({variables.first().key},
+            Range{sidecarToken.sequence, sidecarToken.sequence}, sidecarToken.sequence);
+        QVERIFY(!rowStore->usesCompactBlocks());
+        rowStore.reset();
+
+        std::atomic_bool cancel{false};
+        auto sidecarRequest = queryRequest(sidecarDirectory, protocol, generation, definition.id, receiveNs);
+        QCOMPARE(sidecarRequest.fixedBounds.size(), 1);
+        sidecarRequest.root=QDir(sidecarRoot.path()).filePath(QStringLiteral("cache"));
+        sidecarRequest.observationRoot=sidecarRequest.root;
+        const QString sidecarResult = QDir(sidecarRequest.root).filePath(QStringLiteral("row-sidecar-query.sqlite"));
+        const auto sidecarManifest = SimpleHistory::run(sidecarRequest, sidecarResult, cancel);
+        QCOMPARE(sidecarManifest.value(QStringLiteral("samples")).toString(), QStringLiteral("1"));
+        const auto sidecarSource = sidecarManifest.value(QStringLiteral("sources")).toArray().first().toObject();
+        QVERIFY(!sidecarSource.value(QStringLiteral("compact_observations")).toBool());
+        const auto sidecarPage = SimpleHistory::page(sidecarResult, 0, 10);
+        QCOMPARE(sidecarPage.size(), 1);
+        QCOMPARE(sidecarPage.first().toObject().value(QStringLiteral("cells")).toObject()
+                     .value(definition.id).toObject().value(QStringLiteral("observation_ordinal")).toInt(), 2);
+
+        QTemporaryDir rawOnlyRoot;
+        QVERIFY(rawOnlyRoot.isValid());
+        const QString rawOnlyDirectory = QDir(rawOnlyRoot.path()).filePath(QStringLiteral("records"));
+        QVERIFY(QDir().mkpath(rawOnlyDirectory));
+        HistoryStore rawOnlyRecording;
+        QVERIFY2(rawOnlyRecording.start(rawOnlyDirectory, &error, true), qPrintable(error));
+        const auto rawOnlyToken = rawOnlyRecording.appendWithToken(wirePacket(), QStringLiteral("source"),
+            QStringLiteral("main"), receiveNs);
+        QVERIFY(rawOnlyToken.isValid());
+        rawOnlyRecording.stop();
+        const QString rawOnlyFile = QDir(rawOnlyDirectory).filePath(
+            rawOnlyToken.sessionId + QStringLiteral(".sqlite"));
+        const auto rawOnlySizeBefore = QFileInfo(rawOnlyFile).size();
+        auto rawOnlyRequest = queryRequest(rawOnlyDirectory, protocol, generation, definition.id, receiveNs);
+        QCOMPARE(rawOnlyRequest.fixedBounds.size(), 1);
+        rawOnlyRequest.root=QDir(rawOnlyRoot.path()).filePath(QStringLiteral("cache"));
+        rawOnlyRequest.observationRoot=rawOnlyRequest.root;
+        const QString rawOnlyResult = QDir(rawOnlyRequest.root).filePath(QStringLiteral("raw-only-query.sqlite"));
+        const auto rawOnlyManifest = SimpleHistory::run(rawOnlyRequest, rawOnlyResult, cancel);
+        QCOMPARE(rawOnlyManifest.value(QStringLiteral("samples")).toString(), QStringLiteral("1"));
+        const auto repairedFile = QDir(rawOnlyRequest.observationRoot).filePath(
+            QStringLiteral(".legacy-observations/") + fingerprint + QLatin1Char('/')
+            + rawOnlyToken.sessionId + QStringLiteral(".sqlite"));
+        QVERIFY(QFileInfo::exists(repairedFile));
+        QVERIFY(QFileInfo::exists(rawOnlyFile));
+        QVERIFY(integrityCheck(rawOnlyFile));
+        QVERIFY(integrityCheck(repairedFile));
+        QCOMPARE(QFileInfo(rawOnlyFile).size(), rawOnlySizeBefore);
+        QVERIFY(!QFileInfo::exists(SimpleHistory::rowObservationFile(rawOnlyDirectory,
+            rawOnlyToken.sessionId, fingerprint)));
+        const auto rawOnlyPage = SimpleHistory::page(rawOnlyResult, 0, 10);
+        QCOMPARE(rawOnlyPage.size(), 1);
+        const auto rawOnlySample = rawOnlyPage.first().toObject().value(QStringLiteral("cells"))
+            .toObject().value(definition.id).toObject();
+        QCOMPARE(rawOnlySample.value(QStringLiteral("raw_value")).toString(), QStringLiteral("42"));
+        QCOMPARE(rawOnlySample.value(QStringLiteral("observation_ordinal")).toInt(), 0);
+        const auto packet = HistoryQuery::rawPacket(rawOnlyDirectory, rawOnlyToken.sessionId,
+            rawOnlyToken.sequence, rawOnlyFile);
+        auto packetHex=packet.value(QStringLiteral("datagram_hex")).toString();
+        packetHex.remove(QLatin1Char(' '));
+        QCOMPARE(QByteArray::fromHex(packetHex.toLatin1()), wirePacket());
+    }
+
+    void A03_writerLockCancellationAndShutdownDrain()
+    {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString recordingDirectory = QDir(temporary.path()).filePath(QStringLiteral("records"));
+        QVERIFY(QDir().mkpath(recordingDirectory));
+
+        HistoryStore raw;
+        QString error;
+        QVERIFY2(raw.start(recordingDirectory, &error, true), qPrintable(error));
+        const auto definition = sampleDefinition();
+        const QVector<TelemetryDefinition> definitions{definition};
+        const auto variables = SimpleHistory::variables(definitions);
+        const auto protocol = std::make_shared<HistoryCurrentProtocol>();
+        protocol->setCurrent(definitions, {});
+        const auto generation = protocol->generation();
+        const QString fingerprint = protocol->decodeFingerprint(generation);
+        ObservationRecorder typed;
+        QObject::connect(&raw, &HistoryStore::rawCommitted, &typed,
+            &ObservationRecorder::rawCommitted, Qt::DirectConnection);
+        const QString session = raw.status().value(QStringLiteral("session_id")).toString();
+        QVERIFY2(typed.start(recordingDirectory, session, fingerprint, definitions, generation, &error,
+            raw.recordingFileGuard(), protocol), qPrintable(error));
+        const QString rawFile = QDir(recordingDirectory).filePath(
+            raw.status().value(QStringLiteral("session_id")).toString() + QStringLiteral(".sqlite"));
+        HistorySql::Connection blocker(rawFile, false, QStringLiteral("test-writer-lock"));
+        QVERIFY(HistorySql::sql(blocker.db, QStringLiteral("BEGIN IMMEDIATE")).isActive());
+
+        const auto token = raw.appendWithToken(QByteArray::fromHex("2A"), QStringLiteral("source"),
+                                               QStringLiteral("main"), 1700000000000000000LL,
+                                               QStringLiteral("epoch-a"));
+        QVERIFY(token.isValid());
+        typed.packetStarted(token, generation, QStringLiteral("source"), QStringLiteral("main"),
+            1700000000000000000LL, QStringLiteral("epoch-a"));
+        Observation observation;
+        observation.variable = variables.first().key;
+        observation.timeNs = 1700000000000000000LL;
+        observation.receiveNs = observation.timeNs;
+        observation.sequence = token.sequence;
+        observation.logical = 1;
+        observation.ordinal = 4;
+        observation.raw = Value::signedInteger(42);
+        observation.engineering = observation.raw;
+        observation.quality = DataQuality::Valid;
+        observation.applicability = TelemetryApplicability::Applicable;
+        typed.recordFrame(token, generation, 1, observation.timeNs, {observation});
+        typed.packetProcessed(token, generation);
+        QTRY_VERIFY_WITH_TIMEOUT(raw.status().value(QStringLiteral("busy_retry_count")).toString().toLongLong() > 0,
+                                 6500);
+        QCOMPARE(typed.status().value(QStringLiteral("coverage_upper")).toString(), QStringLiteral("0"));
+        QVERIFY(HistorySql::sql(blocker.db, QStringLiteral("ROLLBACK")).isActive());
+        QTRY_COMPARE_WITH_TIMEOUT(raw.status().value(QStringLiteral("committed")).toString().toLongLong(), 1,
+                                  5000);
+        raw.stop();
+        typed.stop();
+        const auto rawStatus = raw.status();
+        const auto typedStatus = typed.status();
+        QCOMPARE(rawStatus.value(QStringLiteral("accepted")).toString(), QStringLiteral("1"));
+        QCOMPARE(rawStatus.value(QStringLiteral("committed")).toString(), QStringLiteral("1"));
+        QCOMPARE(typedStatus.value(QStringLiteral("coverage_upper")).toString(), QStringLiteral("1"));
+        QCOMPARE(typedStatus.value(QStringLiteral("stored_rows")).toString(), QStringLiteral("1"));
+        const QString sidecar = SimpleHistory::rowObservationFile(recordingDirectory, session, fingerprint);
+        QVERIFY(integrityCheck(rawFile));
+        QVERIFY(integrityCheck(sidecar));
+
+        const QString databaseFile = QDir(temporary.path()).filePath(QStringLiteral("cancel.sqlite"));
+        HistorySql::Connection database(databaseFile, false, QStringLiteral("test-cancellation"));
+        std::atomic_bool cancel{false};
+        bool interrupted = false;
+        QString nativeError;
+        quint64 progressChecks = 0;
+        {
+            HistorySqliteCancellation cancellation(database.db, cancel);
+            std::thread cancelThread([&cancel] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                cancel.store(true, std::memory_order_relaxed);
+            });
+            QSqlQuery query(database.db);
+            interrupted = !query.exec(QStringLiteral(
+                "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) "
+                "SELECT sum(x) FROM n"));
+            nativeError = query.lastError().nativeErrorCode();
+            progressChecks = cancellation.checks();
+            cancelThread.join();
+        }
+        QVERIFY(interrupted);
+        QCOMPARE(nativeError, QStringLiteral("9"));
+        QVERIFY(progressChecks > 0);
+        QSqlQuery afterCancellation(database.db);
+        QVERIFY2(afterCancellation.exec(QStringLiteral("SELECT 1")),
+                 qPrintable(afterCancellation.lastError().text()));
+        QVERIFY(afterCancellation.next());
+        QCOMPARE(afterCancellation.value(0).toInt(), 1);
+        QVERIFY(integrityCheck(databaseFile));
+    }
+};
+
+QTEST_GUILESS_MAIN(HistorySqliteCoreTests)
+#include "test_history_sqlite_core.moc"

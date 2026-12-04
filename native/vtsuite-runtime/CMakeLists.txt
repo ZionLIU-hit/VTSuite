@@ -3,8 +3,9 @@ project(VTSuiteRuntime VERSION 0.6.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Sql)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Network Sql)
 find_package(Qt6 REQUIRED COMPONENTS ZlibPrivate Test)
+add_subdirectory(third_party/qt_sqlite_6_11_1)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "Static libdwarf" FORCE)
 set(BUILD_DWARFDUMP OFF CACHE BOOL "No dwarf CLI" FORCE)
 set(BUILD_DWARFEXAMPLE OFF CACHE BOOL "No dwarf examples" FORCE)
@@ -44,19 +45,36 @@ add_library(vtsuite_tm_core STATIC
   tm/history/HistoryStore.cpp tm/history/simple/Observation.cpp
   tm/history/simple/ObservationRecorder.cpp tm/history/simple/SQLiteObservationStore.cpp
   tm/history/simple/ObservationBlockCodec.cpp tm/history/simple/StateTransitionIndex.cpp
-  tm/history/simple/StateTransitionCore.cpp tm/history/simple/StateIndexCodec.cpp)
+  tm/history/simple/StateTransitionCore.cpp tm/history/simple/StateIndexCodec.cpp
+  tm/history/HistoryStateChangeSearch.cpp
+  tm/history/simple/SimpleHistory.cpp
+  tm/history/simple/CompactObservationCodec.cpp tm/history/simple/CompactObservationData.cpp
+  tm/history/simple/RowObservationStore.cpp tm/history/simple/ObservationLodStore.cpp
+  tm/history/simple/LodMaintenance.cpp tm/history/simple/ObservationReducer.cpp
+  tm/history/HistoryCacheCoordinator.cpp tm/history/HistoryRecoveryPlan.cpp
+  tm/history/HistoryTargetRecovery.cpp tm/history/PacketRouteIndex.cpp
+  tm/history/HistoryTargetStateCache.cpp tm/history/simple/PlotReaderFacade.cpp
+  tm/history/HistoryDecodePlan.cpp
+  tm/history/simple/IndexedFacade.cpp
+  tm/history/HistoryIndexedResult.cpp tm/history/HistoryIndexPreparation.cpp
+  tm/history/HistoryRecordReader.cpp tm/history/HistoryCurrentProtocol.cpp
+  tm/history/HistoryResult.cpp tm/history/simple/ReplayFacade.cpp
+  tm/history/HistoryDiagnostics.cpp
+  tm/history/simple/QueryFacade.cpp tm/history/HistoryQuery.cpp
+  tm/plot/PlotSpec.cpp tm/plot/PlotDataSet.cpp)
 target_include_directories(vtsuite_tm_core PUBLIC tm tm/core tm/protocol tm/formula)
-target_link_libraries(vtsuite_tm_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
+target_link_libraries(vtsuite_tm_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Sql)
 target_compile_definitions(vtsuite_tm_core PRIVATE VTSUITE_RUNTIME_VERSION="${PROJECT_VERSION}")
 add_library(vtsuite_runtime_core STATIC
   src/MonitoringService.cpp src/HistoryService.cpp src/TmService.cpp src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp
-  history/oracle/OracleConnection.cpp history/oracle/OracleHistory.cpp history/oracle/TdmHistory.cpp
-  history/oracle/OracleValueCodec.cpp history/oracle/HistoryResultSample.cpp)
+  history/HistoryPlotJson.cpp history/HistoryPairedPlotJson.cpp history/HistoryReplayService.cpp
+)
 target_include_directories(vtsuite_runtime_core PUBLIC src . tm tm/core tm/protocol tm/formula)
 target_link_libraries(vtsuite_runtime_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql vtsuite_tc_core vtsuite_tm_core)
 target_compile_definitions(vtsuite_runtime_core PUBLIC VTSUITE_RUNTIME_VERSION="${PROJECT_VERSION}")
 add_executable(vtsuite-runtime src/main.cpp)
 target_link_libraries(vtsuite-runtime PRIVATE vtsuite_runtime_core)
+add_dependencies(vtsuite-runtime vtm_qsqlite)
 if(WIN32)
   target_link_libraries(vtsuite-runtime PRIVATE kernel32)
 endif()
@@ -154,3 +172,20 @@ add_test(NAME tm_float32_padding COMMAND test_tm_float32_padding)
 add_executable(test_history_service tests/test_history_service.cpp)
 target_link_libraries(test_history_service PRIVATE vtsuite_runtime_core Qt6::Test)
 add_test(NAME history_service COMMAND test_history_service)
+
+add_executable(test_history_sqlite_core tests/test_history_sqlite_core.cpp)
+target_link_libraries(test_history_sqlite_core PRIVATE vtsuite_runtime_core Qt6::Test)
+add_dependencies(test_history_sqlite_core vtm_qsqlite)
+add_test(NAME history_sqlite_core COMMAND test_history_sqlite_core)
+
+add_executable(history_recording_fixture EXCLUDE_FROM_ALL tests/history_recording_fixture.cpp)
+target_link_libraries(history_recording_fixture PRIVATE vtsuite_tm_core)
+add_dependencies(history_recording_fixture vtm_qsqlite)
+
+add_executable(history_xyz_fixture EXCLUDE_FROM_ALL tests/history_xyz_fixture.cpp)
+target_link_libraries(history_xyz_fixture PRIVATE vtsuite_tm_core)
+add_dependencies(history_xyz_fixture vtm_qsqlite)
+
+add_executable(history_xyz_acceptance EXCLUDE_FROM_ALL tests/history_xyz_acceptance.cpp)
+target_link_libraries(history_xyz_acceptance PRIVATE vtsuite_runtime_core)
+add_dependencies(history_xyz_acceptance vtm_qsqlite)

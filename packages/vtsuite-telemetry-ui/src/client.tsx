@@ -124,7 +124,7 @@ function mount(root: Context) {
       window.addEventListener('keydown', key);
       return () => window.removeEventListener('keydown', key);
     }, [state.editor, state.modal]);
-    return <div className={'vtm-shell ' + (state.agentExpanded ? 'with-agent' : '')}><main className="vtm-workspace vt-message-anchor"><header className="vtm-heading"><div className="vtm-heading-brand"><TelemetryMark/><strong>遥测</strong><span>{model?.name ?? '未选择型号'}</span><span className={'vtm-live-badge ' + (state.status?.running ? 'active' : '')}>{state.paused ? '显示暂停' : 'LIVE'}</span></div><div className="vtm-menubar"><details><summary>文件</summary><div className="vtm-dropdown" onClick={event => {
+    return <div className={'vtm-shell ' + (state.agentExpanded ? 'with-agent' : '')}><main className="vtm-workspace vt-message-anchor" style={state.historyReplay ? { paddingBottom: 118, boxSizing: 'border-box' } : undefined}><header className="vtm-heading"><div className="vtm-heading-brand"><TelemetryMark/><strong>遥测</strong><span>{model?.name ?? '未选择型号'}</span><span className={'vtm-live-badge ' + (state.historyReplay || state.status?.running ? 'active' : '')}>{state.historyReplay ? '历史回放' : state.paused ? '显示暂停' : 'LIVE'}</span></div><div className="vtm-menubar"><details><summary>文件</summary><div className="vtm-dropdown" onClick={event => {
       if (event.target instanceof Element && event.target.closest('button')) event.currentTarget.closest('details')?.removeAttribute('open');
     }}><button onClick={() => controller.patch({ modal: { kind: 'open' } })}>加载协议集…</button><button disabled={!model} onClick={() => void createModelProtocol('tm_protocol')}>新建遥测协议…</button><button disabled={!model} onClick={() => void createModelProtocol('tm_protocol_set')}>新建遥测协议集…</button><button disabled={!model} onClick={() => void controller.pickImportProtocol()}>导入遥测协议／协议集…</button><hr/><button disabled={!state.protocol} onClick={() => controller.openEditor()}>编辑协议…</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'library-copy' } })}>复制协议文件…</button><button disabled={!state.protocol} onClick={() => void controller.unloadProtocol()}>取消加载协议</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'export' } })}>导出…</button><hr/><button disabled={state.metadata?.documentType !== 'vtm.protocol-set'} onClick={() => state.protocol && openProtocolSetSources(state.protocol.resourceId, state.metadata?.protocolSetName)}>协议集来源管理…</button><button disabled={!state.protocol} onClick={() => void controller.run('打开所在目录', async () => { await call('locate', { modelId: state.modelId, resourceId: state.protocol!.resourceId }); })}>打开所在目录</button></div></details><button onClick={() => controller.patch({ page: 'source' })}>接收与记录</button><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></div></header>
       <FloatingMessages key={state.modelId}>
@@ -177,6 +177,11 @@ function mount(root: Context) {
           throw new Error('当前遥测协议已变化，请重新选择。');
         }
         return { protocolHash: snapshot.historyFingerprint, variables: state.definitions };
+      },
+      beginHistoryReplay: () => {
+        const session = controller.beginHistoryReplayDisplay();
+        ctx.layout.selectPanel(PANEL);
+        return session;
       },
       browse: request => { controller.patch({selectionRequest:{...request,ids:[...request.ids],protocolVersion:controller.getSnapshot().protocol?.version,protocolId:controller.getSnapshot().protocol?.resourceId},selected:[]});ctx.layout.selectPanel(PANEL); }
     };

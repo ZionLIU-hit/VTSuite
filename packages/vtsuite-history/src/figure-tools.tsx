@@ -1,0 +1,32 @@
+import React from 'react';
+
+const shapes = {
+  zoom: <><path d="M3 3h4m3 0h3m0 3v4M3 6v6h5"/><circle cx="13" cy="13" r="3.2"/><path d="m15.4 15.4 3.6 3.6"/></>,
+  fit: <path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/>,
+  settings: <><path d="m8.3 2-.6 2-2 .9-1.9-.6-1.5 2.6 1.4 1.5v2.5l-1.4 1.6 1.5 2.6 2-.5 1.9 1.1.6 1.8h3.1l.6-1.9 2-1.1 1.9.6 1.5-2.6-1.4-1.6V8.4l1.4-1.5-1.5-2.6-2 .6-2-.9-.5-2z"/><circle cx="9.9" cy="9.8" r="2.5"/></>,
+  template: <><path d="M5 2h8l3 3v13H5zM8 7h5M8 10h5M8 13h4"/></>,
+  link: <><path d="m8.5 11.5 3-3M8 14.5l-1 1a3 3 0 0 1-4.2-4.2l4-4a3 3 0 0 1 4.2 0m1-1.8 1-1a3 3 0 0 1 4.2 4.2l-4 4a3 3 0 0 1-4.2 0"/></>,
+  replay: <path d="m5 2 12 8-12 8z" fill="currentColor"/>,
+  change: <><path d="M2 15h5V6h11M7 3v2"/><circle cx="7" cy="6" r="1.2"/></>,
+  table: <><rect x="2.4" y="3" width="15.2" height="14" rx="1"/><path d="M3 8h14M3 12h14M8 4v12"/></>,
+  export: <path d="M10 2v11m-4-7 4-4 4 4M3 12v5h14v-5"/>,
+  report: <><path d="M4 2h8l3 3v6M4 2v16h6M7 7h5M7 10h4"/><circle cx="14.5" cy="14.5" r="3.5"/><path d="M14.5 12.8v3.4m-1.7-1.7h3.4"/></>,
+  copy: <><rect x="2" y="3" width="12" height="10" rx="1"/><rect x="7" y="7" width="11" height="10" rx="1"/><path d="m9 14 2.5-2.5 2.2 2 1.3-1.5"/></>,
+};
+type IconName = keyof typeof shapes;
+function Glyph({name}:{name:IconName}){
+  return <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{shapes[name]}</svg>;
+}
+export function FigureTool({icon,label,onClick,pressed,disabled}:{icon:IconName;label:string;onClick():void;pressed?:boolean;disabled?:boolean}){
+  return <button className="vh-figure-tool" type="button" aria-label={label} title={label} aria-pressed={pressed} disabled={disabled} onClick={onClick}><Glyph name={icon}/></button>;
+}
+export function FigureMenu({icon,label,children}:{icon:IconName;label:string;children:React.ReactNode}){
+  return <details className="vh-figure-menu" onBlur={event=>{
+    if(!event.currentTarget.contains(event.relatedTarget as Node|null))event.currentTarget.open=false;
+  }} onKeyDown={event=>{if(event.key==='Escape'){event.currentTarget.open=false;event.currentTarget.querySelector('summary')?.focus();}}}>
+    <summary className="vh-figure-tool" title={label} aria-label={label}><Glyph name={icon}/></summary>
+    <div role="menu" aria-label={label} onClick={event=>{
+      if((event.target as HTMLElement).closest('button')) (event.currentTarget.parentElement as HTMLDetailsElement).open=false;
+    }}>{children}</div>
+  </details>;
+}
