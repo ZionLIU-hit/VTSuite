@@ -189,3 +189,7 @@ add_dependencies(history_xyz_fixture vtm_qsqlite)
 add_executable(history_xyz_acceptance EXCLUDE_FROM_ALL tests/history_xyz_acceptance.cpp)
 target_link_libraries(history_xyz_acceptance PRIVATE vtsuite_runtime_core)
 add_dependencies(history_xyz_acceptance vtm_qsqlite)
+
+add_executable(history_xy_acceptance EXCLUDE_FROM_ALL tests/history_xy_acceptance.cpp)
+target_link_libraries(history_xy_acceptance PRIVATE vtsuite_runtime_core)
+add_dependencies(history_xy_acceptance vtm_qsqlite)

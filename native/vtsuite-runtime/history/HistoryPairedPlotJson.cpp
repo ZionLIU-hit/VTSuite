@@ -93,6 +93,7 @@ struct XYZRun {
 };
 
 using XYZCoordinate = std::array<double, 3>;
+using XYCoordinate = std::array<double, 2>;
 
 template<typename Point>
 XYZCoordinate coordinates(const Point& point)
@@ -101,7 +102,13 @@ XYZCoordinate coordinates(const Point& point)
 }
 
 template<typename Point>
-QVector<qsizetype> xyzQuotas(const QVector<QVector<Point>>& trajectories, qsizetype budget)
+XYCoordinate xyCoordinates(const Point& point)
+{
+  return {point.x, point.y};
+}
+
+template<typename Point>
+QVector<qsizetype> representativeQuotas(const QVector<QVector<Point>>& trajectories, qsizetype budget)
 {
   constexpr qsizetype outerEndpoints = 4;
   qsizetype total = 0;
@@ -125,6 +132,164 @@ QVector<qsizetype> xyzQuotas(const QVector<QVector<Point>>& trajectories, qsizet
     quotas.append(base + share(remainder) - share(preceding));
   }
   return quotas;
+}
+
+template<typename Point>
+void appendXYRun(QVector<int>& selected, const QVector<Point>& points,
+                 const XYZRun& run, int limit, const std::array<int, 4>& extremes,
+                 const std::atomic_bool& cancel)
+{
+  if (run.size() <= limit) {
+    for (int index = run.first; index <= run.last; ++index) selected.append(index);
+    return;
+  }
+
+  QVector<int> vertices{run.first, run.last};
+  for (const int index : extremes) {
+    if (vertices.size() < limit && index > run.first && index < run.last && !vertices.contains(index))
+      vertices.append(index);
+  }
+
+  const int interior = run.size() - 2;
+  const int extras = limit - int(vertices.size());
+  constexpr int featuresPerBucket = 5; // greatest chord deviation, min/max X and min/max Y
+  const int buckets = (extras + featuresPerBucket - 1) / featuresPerBucket;
+  for (int bucket = 0; bucket < buckets; ++bucket) {
+    const int first = run.first + 1 + int(qint64(interior) * bucket / buckets);
+    const int end = run.first + 1 + int(qint64(interior) * (bucket + 1) / buckets);
+    const int allocation = int(qint64(extras) * (bucket + 1) / buckets
+                               - qint64(extras) * bucket / buckets);
+    std::array<int, featuresPerBucket> features;
+    features.fill(first);
+    const auto left = xyCoordinates(points[first - 1]);
+    const auto right = xyCoordinates(points[end]);
+    std::array<long double, 2> normalization;
+    for (int axis = 0; axis < 2; ++axis)
+      normalization[axis] = 1 / std::max(1e-300L,
+          std::abs(static_cast<long double>(right[axis]) - left[axis]));
+    long double greatestDeviation = -1;
+    for (int index = first; index < end; ++index) {
+      if ((index & 8191) == 0 && cancel.load(std::memory_order_relaxed))
+        invalidPlot(QStringLiteral("绘图已取消。"));
+      const auto value = xyCoordinates(points[index]);
+      const long double fraction = (index - first + 1) / static_cast<long double>(end - first + 1);
+      long double deviation = 0;
+      for (int axis = 0; axis < 2; ++axis) {
+        const int minimumSlot = 1 + axis * 2;
+        const int maximumSlot = minimumSlot + 1;
+        if (value[axis] < xyCoordinates(points[features[minimumSlot]])[axis])
+          features[minimumSlot] = index;
+        if (value[axis] > xyCoordinates(points[features[maximumSlot]])[axis])
+          features[maximumSlot] = index;
+        const auto expected = std::lerp(static_cast<long double>(left[axis]),
+            static_cast<long double>(right[axis]), fraction);
+        deviation += std::abs(value[axis] - expected) * normalization[axis];
+      }
+      if (deviation > greatestDeviation) {
+        greatestDeviation = deviation;
+        features[0] = index;
+      }
+    }
+    int added = 0;
+    for (const int index : features) {
+      bool duplicate = false;
+      for (int prior = 0; prior < added; ++prior) {
+        if (vertices[vertices.size() - 1 - prior] == index) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) continue;
+      vertices.append(index);
+      if (++added == allocation) break;
+    }
+  }
+  std::sort(vertices.begin(), vertices.end());
+  vertices.erase(std::unique(vertices.begin(), vertices.end()), vertices.end());
+  selected.append(vertices);
+}
+
+template<typename Point>
+QVector<int> representativeXY(const QVector<Point>& points, qsizetype budget,
+                              const std::atomic_bool& cancel)
+{
+  QVector<int> selected;
+  if (points.isEmpty()) return selected;
+  QVector<XYZRun> runs;
+  std::array<int, 4> extremes{};
+  int first = 0;
+  qsizetype mandatory = 0;
+  for (int index = 0; index < points.size(); ++index) {
+    if ((index & 8191) == 0 && cancel.load(std::memory_order_relaxed))
+      invalidPlot(QStringLiteral("绘图已取消。"));
+    if (index > 0 && points[index].breakBefore) {
+      runs.append({first, index - 1});
+      mandatory += runs.last().minimum();
+      first = index;
+    }
+    const auto value = xyCoordinates(points[index]);
+    for (int axis = 0; axis < 2; ++axis) {
+      if (value[axis] < xyCoordinates(points[extremes[axis * 2]])[axis])
+        extremes[axis * 2] = index;
+      if (value[axis] > xyCoordinates(points[extremes[axis * 2 + 1]])[axis])
+        extremes[axis * 2 + 1] = index;
+    }
+  }
+  runs.append({first, int(points.size() - 1)});
+  mandatory += runs.last().minimum();
+
+  QVector<int> retained;
+  if (mandatory <= budget) {
+    retained.resize(runs.size());
+    std::iota(retained.begin(), retained.end(), 0);
+  } else {
+    QSet<int> chosen;
+    qsizetype remaining = budget;
+    const auto retain = [&](int index) {
+      if (!chosen.contains(index) && runs[index].minimum() <= remaining) {
+        chosen.insert(index);
+        remaining -= runs[index].minimum();
+      }
+    };
+    retain(0);
+    retain(int(runs.size() - 1));
+    for (const int extreme : extremes) {
+      const auto run = std::lower_bound(runs.cbegin(), runs.cend(), extreme,
+          [](const XYZRun& candidate, int point) { return candidate.last < point; });
+      if (run != runs.cend()) retain(int(run - runs.cbegin()));
+    }
+    const qsizetype maximumRunCost = mandatory == runs.size() ? 1 : 2;
+    for (int phase = 0; phase < 3 && remaining > 0; ++phase) {
+      const qsizetype targetCount = qMin(qsizetype(runs.size()),
+          qMax<qsizetype>(1, remaining / maximumRunCost));
+      for (qsizetype slot = 0; slot < targetCount && remaining > 0; ++slot) {
+        const qsizetype at = (qint64(4 * slot + phase + 1) * runs.size()) / (4 * targetCount);
+        retain(int(at));
+      }
+    }
+    retained = chosen.values();
+    std::sort(retained.begin(), retained.end());
+  }
+
+  qsizetype used = 0;
+  qsizetype eligible = 0;
+  for (const int index : retained) {
+    used += runs[index].minimum();
+    eligible += runs[index].size() - runs[index].minimum();
+  }
+  const qsizetype extra = qMin<qsizetype>(budget - used, eligible);
+  qsizetype remainder = 0;
+  const auto share = [&](qsizetype amount) {
+    return eligible > 0 ? qint64(extra) * amount / eligible : 0;
+  };
+  for (const int index : retained) {
+    const auto& run = runs[index];
+    const qsizetype preceding = remainder;
+    remainder += run.size() - run.minimum();
+    const int limit = run.minimum() + int(share(remainder) - share(preceding));
+    appendXYRun(selected, points, run, limit, extremes, cancel);
+  }
+  return selected;
 }
 
 template<typename Point>
@@ -679,19 +844,34 @@ QJsonObject historyPairedPlotJson(const std::shared_ptr<const HistoryQueryDataHa
     {"pairingToleranceNs",QString::number(request.maximumToleranceNs)}};
 
   if(request.plotType==QStringLiteral("xy")){
+    const qsizetype budget=request.interactive?VtmPlot::xyzInteractiveBudget:VtmPlot::xyzSettledBudget;
+    const auto quotas=representativeQuotas(xyPoints,budget);
     QJsonArray pairedSeries;
+    qint64 inputCount=0,outputCount=0;
     for(qsizetype index=0;index<request.yTelemetryIds.size();++index){
       const auto& id=request.yTelemetryIds.at(index);const auto column=columns.value(id).toObject();
-      QJsonArray points;for(const auto& pair:xyPoints[index])points.append(pairedJson(pair,request.xTelemetryId,id,contexts));
+      const auto& pointsIn=xyPoints[index];inputCount+=pointsIn.size();
+      const auto retained=representativeXY(pointsIn,quotas.value(index),cancel);
+      QJsonArray points;
+      for(const int pointIndex:retained){
+        if(cancel.load(std::memory_order_relaxed))invalidPlot(QStringLiteral("绘图已取消。"));
+        if(pointIndex>=0&&pointIndex<pointsIn.size())
+          points.append(pairedJson(pointsIn[pointIndex],request.xTelemetryId,id,contexts));
+      }
+      outputCount+=points.size();
       pairedSeries.append(QJsonObject{{"variableId",id},{"xVariableId",request.xTelemetryId},
         {"name",column.value("name")},{"unit",column.value("unit")},{"points",points},
-        {"sourcePointCount",xyPoints[index].size()},{"returnedPointCount",points.size()},
+        {"sourcePointCount",pointsIn.size()},{"returnedPointCount",points.size()},
         {"toleranceNs",QString::number(request.toleranceNs)}});
     }
     result["pairedSeries"]=pairedSeries;
+    result["inputPointCount"]=QString::number(inputCount);
+    result["returnedPointCount"]=QString::number(outputCount);
+    result["representativeBudget"]=qint64(budget);
+    result["representation"]=request.interactive?QStringLiteral("xy-interactive"):QStringLiteral("xy-settled");
   }else{
     const qsizetype budget=request.interactive?VtmPlot::xyzInteractiveBudget:VtmPlot::xyzSettledBudget;
-    const auto quotas=xyzQuotas(xyzPoints,budget);QJsonArray trajectories; qint64 inputCount=0,outputCount=0;
+    const auto quotas=representativeQuotas(xyzPoints,budget);QJsonArray trajectories; qint64 inputCount=0,outputCount=0;
     for(qsizetype index=0;index<request.trajectories.size();++index){
       const auto& target=request.trajectories.at(index);const auto& pointsIn=xyzPoints[index];inputCount+=pointsIn.size();
       const auto retained=representativeXYZ(pointsIn,quotas.value(index),cancel);QJsonArray points;
