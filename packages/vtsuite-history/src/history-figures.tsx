@@ -12,7 +12,7 @@ import type { Reference } from '../../vtsuite-telemetry-ui/src/controller.js';
 
 export const layouts = ['1×1', '2×1', '2×2', '3×2'] as const;
 export interface HistoryFigure {
-  layout: typeof layouts[number];
+  layout: `${number}×${number}`;
   scriptSource?: string;
   panels: ({ id?: string; type: HistoryPlotType; ids: string[]; settings?: PlotSettings;
     settingsOrigin?: 'template' | 'edited' | 'workspace'; seriesValueModes?: boolean; toleranceNs?: string } & HistoricalPlotAxes)[];
@@ -75,8 +75,10 @@ export function historyFigureFromVtmTemplate(document: Json, columns: HistoryQue
   }));
   const imported = importVtmPlotTemplate(document, definitions);
   const layout = `${imported.layout.rows}×${imported.layout.columns}` as HistoryFigure['layout'];
-  if (!layouts.includes(layout) || imported.panels.length > imported.layout.rows * imported.layout.columns)
-    throw new Error('此模板布局超出历史工作区提供的子图布局。');
+  const {rows,columns: gridColumns} = imported.layout;
+  if (!Number.isInteger(rows) || !Number.isInteger(gridColumns) || rows < 1 || gridColumns < 1
+      || rows * gridColumns > 36 || imported.panels.length > rows * gridColumns)
+    throw new Error('VTM 绘图模板需要有效的行、列，且最多可容纳 36 个子图。');
   const templatePanels = (document.compiledSpec?.panels ?? []) as Json[];
   const figure: HistoryFigure = { layout, panels: imported.panels.map((item, index) => {
     const referenceIds = item.settings.references.map(reference => {
@@ -287,7 +289,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       <label>布局<select aria-label="历史绘图布局" value={config.layout} onChange={event=>{
         setActive(0);setLocated(undefined);
         controller.updateTab(tab.queryId,{figure:resizeFigure(config,event.target.value as HistoryFigure['layout'],ids)});
-      }}>{layouts.map(layout=><option key={layout}>{layout}</option>)}</select></label>
+      }}>{[...new Set<HistoryFigure['layout']>([...layouts,config.layout])].map(layout=><option key={layout}>{layout}</option>)}</select></label>
       <label>子图 {active + 1}<select aria-label="子图类型" value={panel.type} onChange={event => changePanel({ type: event.target.value as HistoryPlotType })}>
         <option value="time">时间曲线</option><option value="step">状态阶梯图</option>
         <option value="xy" disabled={panel.ids.length < 2}>XY</option><option value="xyz" disabled={panel.ids.length < 3}>XYZ</option>
@@ -329,7 +331,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     </div>}
     {message && <p className="vh-info" role="status">{message}</p>}
     <div ref={grid} className="vh-figure-grid" style={{
-      gridTemplateColumns: `repeat(${config.layout.endsWith('2') ? 2 : 1}, minmax(0, 1fr))`,
+      gridTemplateColumns: `repeat(${Number(config.layout.split('×')[1])}, minmax(0, 1fr))`,
       gridTemplateRows: `repeat(${Number(config.layout.split('×')[0])}, minmax(0, 1fr))`,
     }}>
     {config.panels.map((value, index) => <div key={index} className={'vh-figure-panel' + (active === index ? ' active' : '')}

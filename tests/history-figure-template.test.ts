@@ -109,3 +109,12 @@ test('history renderer applies template axes, per-series mode, line style, visib
     'VTM history axes and x reference lines use elapsed seconds');
   assert.match(timeMarkup, /VTM elapsed seconds/);
 });
+test('script-authored layouts retain column count outside the four toolbar presets', async () => {
+  const template = JSON.parse(await readFile(fixturePath, 'utf8'));
+  template.compiledSpec.layout = { rows: 1, columns: 2 };
+  const figure = historyFigureFromVtmTemplate(template, columns);
+  assert.equal(figure.layout, '1×2');
+  assert.equal(figure.panels.length, 2);
+  const saved = historyFigureVtmTemplate(figure, columns, 'decoded');
+  assert.deepEqual(saved.compiledSpec.layout, { rows: 1, columns: 2 });
+});
