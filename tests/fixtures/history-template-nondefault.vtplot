@@ -1,0 +1,97 @@
+{
+  "schemaVersion": 1,
+  "name": "历史模板非默认设置验收",
+  "authoringMode": "plotspec",
+  "bindingMode": "fixedIds",
+  "compiledSpec": {
+    "title": "历史模板非默认设置验收",
+    "layout": { "rows": 2, "columns": 1 },
+    "windowSeconds": 600,
+    "panels": [
+      {
+        "id": "xy-manual",
+        "type": "XY",
+        "xTelemetryId": "TIME",
+        "toleranceNs": "1250000",
+        "series": [
+          { "telemetryId": "ALT", "label": "Altitude", "color": "#e53935", "style": "LINE", "axis": "LEFT", "visible": true, "valueMode": "decoded", "lineWidth": 3.5, "linePattern": "DASH_DOT" },
+          { "telemetryId": "ERR", "label": "Error", "color": "#00897b", "style": "LINE", "axis": "RIGHT", "visible": false, "valueMode": "raw", "lineWidth": 2.25, "linePattern": "DOT" }
+        ],
+        "xAxis": { "automatic": false, "min": 0, "max": 12, "label": "Elapsed seconds" },
+        "leftAxis": { "automatic": false, "min": -5, "max": 30, "label": "Altitude m" },
+        "rightAxis": { "automatic": false, "min": 0, "max": 100, "label": "Error %" },
+        "legend": true,
+        "legendSpec": { "positionMode": "custom", "sizeMode": "manual", "figureRect": { "x": 0.52, "y": 0.08, "width": 0.39, "height": 0.44 } },
+        "view3d": { "azimuth": 45, "elevation": 28, "zoom": 1, "projection": "orthographic" },
+        "vtsuiteSettings": {
+          "type": "xy",
+          "references": [
+            { "sourceId": "SRC-A", "packetId": "PKT-A", "telemetryId": "TIME" },
+            { "sourceId": "SRC-A", "packetId": "PKT-A", "telemetryId": "ALT" },
+            { "sourceId": "SRC-B", "packetId": "PKT-B", "telemetryId": "ERR" }
+          ],
+          "axes": {
+            "x": { "automatic": false, "min": 0, "max": 12, "label": "Elapsed seconds" },
+            "left": { "automatic": true },
+            "right": { "automatic": false, "min": 0, "max": 100, "label": "Error %" },
+            "y": { "automatic": false, "min": -5, "max": 30, "label": "Altitude m" },
+            "z": { "automatic": true }
+          },
+          "series": [
+            { "reference": { "sourceId": "SRC-A", "packetId": "PKT-A", "telemetryId": "TIME" }, "color": "#0070c0", "visible": true, "axis": "left", "style": "line", "valueMode": "raw", "linePattern": "solid", "lineWidth": 1.8 },
+            { "reference": { "sourceId": "SRC-A", "packetId": "PKT-A", "telemetryId": "ALT" }, "label": "Altitude", "color": "#e53935", "visible": true, "axis": "left", "style": "line", "valueMode": "decoded", "linePattern": "dash-dot", "lineWidth": 3.5 },
+            { "reference": { "sourceId": "SRC-B", "packetId": "PKT-B", "telemetryId": "ERR" }, "label": "Error", "color": "#00897b", "visible": false, "axis": "right", "style": "line", "valueMode": "raw", "linePattern": "dot", "lineWidth": 2.25 }
+          ],
+          "view3d": { "azimuth": 45, "elevation": 28, "zoom": 1 },
+          "referenceLines": [
+            { "id": "xy-x-marker", "axis": "x", "value": 2.5, "label": "time marker" },
+            { "id": "xy-limit", "axis": "right", "value": 80, "label": "limit" }
+          ],
+          "showLegend": true,
+          "legend": { "x": 52, "y": 8, "width": 39, "height": 44, "sizeMode": "manual", "positionMode": "free" }
+        }
+      },
+      {
+        "id": "xyz-camera",
+        "type": "XYZ",
+        "toleranceNs": "2000000",
+        "series": [],
+        "trajectories3d": [
+          { "xTelemetryId": "X", "yTelemetryId": "Y", "zTelemetryId": "Z", "label": "Position", "color": "#5e35b1", "visible": true, "xValueMode": "raw", "yValueMode": "decoded", "zValueMode": "raw", "lineWidth": 4.25, "linePattern": "DASH" }
+        ],
+        "xAxis": { "automatic": false, "min": -10, "max": 10, "label": "East" },
+        "leftAxis": { "automatic": false, "min": -20, "max": 20, "label": "North" },
+        "zAxis": { "automatic": false, "min": 0, "max": 50, "label": "Altitude" },
+        "legend": true,
+        "legendSpec": { "positionMode": "preset", "sizeMode": "manual", "figureRect": { "x": 0.61, "y": 0.06, "width": 0.31, "height": 0.3 } },
+        "view3d": { "azimuth": 132, "elevation": 36, "zoom": 1.65, "projection": "orthographic" },
+        "vtsuiteSettings": {
+          "type": "xyz",
+          "references": [
+            { "sourceId": "SRC-A", "packetId": "PKT-A", "telemetryId": "X" },
+            { "sourceId": "SRC-A", "packetId": "PKT-A", "telemetryId": "Y" },
+            { "sourceId": "SRC-A", "packetId": "PKT-A", "telemetryId": "Z" }
+          ],
+          "axes": {
+            "x": { "automatic": false, "min": -10, "max": 10, "label": "East" },
+            "left": { "automatic": true },
+            "right": { "automatic": true },
+            "y": { "automatic": false, "min": -20, "max": 20, "label": "North" },
+            "z": { "automatic": false, "min": 0, "max": 50, "label": "Altitude" }
+          },
+          "series": [
+            { "reference": { "sourceId": "SRC-A", "packetId": "PKT-A", "telemetryId": "X" }, "label": "Position", "color": "#5e35b1", "visible": true, "axis": "left", "style": "line", "valueMode": "raw", "linePattern": "dash", "lineWidth": 4.25 },
+            { "reference": { "sourceId": "SRC-A", "packetId": "PKT-A", "telemetryId": "Y" }, "color": "#f0ad4e", "visible": true, "axis": "left", "style": "line", "valueMode": "decoded", "linePattern": "solid", "lineWidth": 1.8 },
+            { "reference": { "sourceId": "SRC-A", "packetId": "PKT-A", "telemetryId": "Z" }, "color": "#b986ee", "visible": true, "axis": "left", "style": "line", "valueMode": "raw", "linePattern": "solid", "lineWidth": 1.8 }
+          ],
+          "view3d": { "azimuth": 132, "elevation": 36, "zoom": 1.65 },
+          "referenceLines": [
+            { "id": "xyz-z-plane", "axis": "z", "value": 25, "label": "altitude plane" }
+          ],
+          "showLegend": true,
+          "legend": { "x": 61, "y": 6, "width": 31, "height": 30, "sizeMode": "manual", "positionMode": "right" }
+        }
+      }
+    ]
+  }
+}

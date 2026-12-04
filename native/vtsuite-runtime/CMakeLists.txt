@@ -61,7 +61,7 @@ add_library(vtsuite_tm_core STATIC
   tm/history/HistoryResult.cpp tm/history/simple/ReplayFacade.cpp
   tm/history/HistoryDiagnostics.cpp
   tm/history/simple/QueryFacade.cpp tm/history/HistoryQuery.cpp
-  tm/plot/PlotSpec.cpp tm/plot/PlotDataSet.cpp)
+  tm/plot/PlotSpec.cpp tm/plot/PlotDsl.cpp tm/plot/PlotDataSet.cpp)
 target_include_directories(vtsuite_tm_core PUBLIC tm tm/core tm/protocol tm/formula)
 target_link_libraries(vtsuite_tm_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Sql)
 target_compile_definitions(vtsuite_tm_core PRIVATE VTSUITE_RUNTIME_VERSION="${PROJECT_VERSION}")

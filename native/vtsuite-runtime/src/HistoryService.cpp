@@ -1,4 +1,5 @@
 #include "HistoryService.h"
+#include "plot/PlotDsl.h"
 
 #include "RequestGuard.h"
 #include "history/HistoryPlotDataReader.h"
@@ -587,6 +588,33 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       QMutexLocker lock(&mutex_);
       queries_.remove(queryId);
       return {{"status", "OK"}, {"closed", true}, {"queryId", queryId}};
+    }
+
+    if (method == QStringLiteral("tm.history.plotScript")) {
+      VtmPlot::PlotSpec spec;
+      if (parameters.contains("script")) {
+        VtmPlot::DslEnvironment environment;
+        QHash<QString, int> aliasCounts;
+        for (const QString& id : query.variableIds) {
+          environment.telemetryIds.insert(id);
+          const auto column = query.columns.value(id).toObject();
+          const auto alias = column.value("telemetryId").toString();
+          if (!alias.isEmpty()) ++aliasCounts[alias];
+          const auto group = column.value("group").toString();
+          if (!group.isEmpty()) environment.groups[group].append(id);
+        }
+        for (auto alias = aliasCounts.cbegin(); alias != aliasCounts.cend(); ++alias)
+          if (alias.value() == 1) environment.telemetryIds.insert(alias.key());
+        const auto compiled = VtmPlot::compileDsl(parameters.value("script").toString(), environment);
+        if (compiled.error) return {{"status", "SCRIPT_INVALID"}, {"line", compiled.error->line},
+          {"column", compiled.error->column}, {"message", compiled.error->message()}};
+        if (!compiled.spec) fail(QStringLiteral("绘图脚本未生成图形。"));
+        spec = *compiled.spec;
+      } else {
+        QString error;
+        if (!VtmPlot::fromJson(parameters.value("compiledSpec").toObject(), &spec, &error)) fail(error);
+      }
+      return {{"status","OK"}, {"compiledSpec", VtmPlot::toJson(spec)}, {"script", VtmPlot::equivalentDsl(spec)}};
     }
 
     if (method == QStringLiteral("tm.history.replay.open")) {

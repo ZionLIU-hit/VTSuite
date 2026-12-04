@@ -760,7 +760,18 @@ function mount(root: Context) {
               <button className="vh-btn" onClick={() => setOutputModal('report')}>生成报告…</button>
               <button className="vh-btn" onClick={() => openReplay(activeTab.queryId)}>全遥测回放…</button>
             </div>}
-            <ResultBody tab={activeTab}/>
+            {activeTab.view === 'plot' ? <HistoryFigures tab={activeTab} controller={controller} onSample={setSampleModal}
+              onExport={() => setOutputModal('export')} onReport={() => setOutputModal('report')} onReplay={() => openReplay(activeTab.queryId)}/>
+              : activeTab.view === 'diagnostics' ? <div className="vh-diagnostics">
+                {[['查询 ID',activeTab.queryId],['数据来源',activeTab.sourceIds.map(sourceName).join('、')],['接收时间下界（含）',activeTab.fromNs],
+                  ['接收时间上界（不含）',activeTab.toNs],['参数数量',activeTab.columns.length],['读取模式',activeTab.sampling === 'raw' ? '原始采样' : '每秒末次'],
+                  ['当前已读取行数',activeTab.rows.length],['总行数',activeTab.totalRows ?? '采样视图不提供精确总数'],
+                  ['部分覆盖',activeTab.warnings.length ? '有诊断，请核对下方信息' : 'Native 未报告部分覆盖']].map(([label,value]) =>
+                  <dl className="vh-diagnostic" key={label}><dt>{String(label)}</dt><dd>{String(value)}</dd></dl>)}
+                {activeTab.warnings.map((warning,index)=><p key={index} className="vh-error">{warning}</p>)}
+                {activeTab.diagnostics.map((diagnostic,index)=><pre key={index}>{JSON.stringify(diagnostic,null,2)}</pre>)}
+              </div>
+              : <div className="vh-result-body"><ResultTable tab={activeTab} onCopy={copy}/></div>}
             {(activeTab.error || state.error) && <p role="alert" className="vh-error">{activeTab.error || state.error}</p>}
             {state.notice && <div className="vh-info">{state.notice}</div>}
           </React.Fragment> : <div className="vh-empty"><strong>暂无查询结果</strong></div>}
@@ -837,22 +848,6 @@ function mount(root: Context) {
       </Modal>}
     </div>;
 
-    function ResultBody({ tab }: { tab: HistoryQueryTab }) {
-      if (tab.view === 'plot') return <HistoryFigures tab={tab} controller={controller} onSample={setSampleModal}
-        onExport={() => setOutputModal('export')} onReport={() => setOutputModal('report')} onReplay={() => openReplay(tab.queryId)}/>;
-      if (tab.view === 'diagnostics') return <div className="vh-diagnostics">
-        {[['查询 ID',tab.queryId],['数据来源',tab.sourceIds.map(sourceName).join('、')],['接收时间下界（含）',tab.fromNs],
-          ['接收时间上界（不含）',tab.toNs],['参数数量',tab.columns.length],['读取模式',tab.sampling === 'raw' ? '原始采样' : '每秒末次'],
-          ['当前已读取行数',tab.rows.length],['总行数',tab.totalRows ?? '采样视图不提供精确总数'],
-          ['部分覆盖',tab.warnings.length ? '有诊断，请核对下方信息' : 'Native 未报告部分覆盖']].map(([label,value]) =>
-          <dl className="vh-diagnostic" key={label}><dt>{label}</dt><dd>{String(value)}</dd></dl>)}
-        {tab.warnings.map((warning,index)=><p key={index} className="vh-error">{warning}</p>)}
-        {tab.diagnostics.map((diagnostic,index)=><pre key={index}>{JSON.stringify(diagnostic,null,2)}</pre>)}
-      </div>;
-      return <div className="vh-result-body">
-        <ResultTable tab={tab} onCopy={copy}/>
-      </div>;
-    }
   }
 
   function ResultTable({ tab, onCopy }: { tab: HistoryQueryTab; onCopy(): void }) {

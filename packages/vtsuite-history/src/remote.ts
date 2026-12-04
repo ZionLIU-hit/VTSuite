@@ -5,6 +5,7 @@ const operation = z.enum([
   'sources.list', 'variables.list',
   'query.open', 'query.page', 'query.plot', 'query.sample', 'query.change', 'query.packet', 'query.close',
   'query.replay.open', 'query.replay.seek', 'query.replay.close',
+  'query.plotScript',
   'query.export', 'query.report',
   'report.templates.list', 'report.templates.save', 'report.templates.remove',
 ]);

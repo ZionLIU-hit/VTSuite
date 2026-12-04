@@ -112,7 +112,7 @@ export function importVtmPlotTemplate(document:unknown,definitions:Definition[])
     if (type === 'xy' && settings.series[0] && panel.xValueMode === 'raw') settings.series[0].valueMode = 'raw';
     const trajectory=panel.trajectories3d?.[0];
     if(type==='xyz'&&trajectory){
-      const first=settings.series[0];if(first){if(typeof trajectory.label==='string')first.label=trajectory.label;if(typeof trajectory.color==='string')first.color=trajectory.color;first.visible=trajectory.visible!==false;first.lineWidth=Number.isFinite(trajectory.lineWidth)?Math.min(30,Math.max(.1,Number(trajectory.lineWidth))):first.lineWidth;}
+      const first=settings.series[0];if(first){if(typeof trajectory.label==='string')first.label=trajectory.label;if(typeof trajectory.color==='string')first.color=trajectory.color;first.visible=trajectory.visible!==false;first.lineWidth=Number.isFinite(trajectory.lineWidth)?Math.min(30,Math.max(.1,Number(trajectory.lineWidth))):first.lineWidth;first.linePattern=normalizeLinePattern(trajectory.linePattern);}
       for(const [index,valueMode] of [trajectory.xValueMode,trajectory.yValueMode,trajectory.zValueMode].entries())if(settings.series[index])settings.series[index]!.valueMode=valueMode==='raw'?'raw':'decoded';
     }
     settings.showLegend=panel.legend!==false;
@@ -134,7 +134,7 @@ export function exportVtmPlotTemplate(name:string,panels:PlotPanelState[],layout
     panel.legendSpec={positionMode:settings.legend.positionMode==='right'?'preset':'custom',sizeMode:settings.legend.sizeMode??'auto',preset:'northeast',figureRect:legendRect};
     panel.vtsuiteSettings = structuredClone(settings);
     if (settings.type === 'xy') panel.xValueMode = settings.series[0]?.valueMode ?? 'decoded';
-    if(settings.type==='xyz'&&settings.references.length===3)panel.trajectories3d=[{xTelemetryId:settings.references[0]!.telemetryId,yTelemetryId:settings.references[1]!.telemetryId,zTelemetryId:settings.references[2]!.telemetryId,label:settings.series[0]?.label??'',color:settings.series[0]?.color??PLOT_COLORS[0],visible:settings.series[0]?.visible??true,xValueMode:settings.series[0]?.valueMode??'decoded',yValueMode:settings.series[1]?.valueMode??'decoded',zValueMode:settings.series[2]?.valueMode??'decoded',lineWidth:settings.series[0]?.lineWidth??2.5,id:crypto.randomUUID()}];
+    if(settings.type==='xyz'&&settings.references.length===3)panel.trajectories3d=[{xTelemetryId:settings.references[0]!.telemetryId,yTelemetryId:settings.references[1]!.telemetryId,zTelemetryId:settings.references[2]!.telemetryId,label:settings.series[0]?.label??'',color:settings.series[0]?.color??PLOT_COLORS[0],visible:settings.series[0]?.visible??true,xValueMode:settings.series[0]?.valueMode??'decoded',yValueMode:settings.series[1]?.valueMode??'decoded',zValueMode:settings.series[2]?.valueMode??'decoded',lineWidth:settings.series[0]?.lineWidth??2.5,linePattern:settings.series[0]?.linePattern?.toUpperCase().replaceAll('-','_')??'SOLID',id:crypto.randomUUID()}];
     return panel;
   })};
   return {schemaVersion:1,name,authoringMode:'plotspec',bindingMode:'fixedIds',compiledSpec};

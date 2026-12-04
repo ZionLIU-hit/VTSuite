@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { historyFigureFromVtmTemplate, historyFigureVtmTemplate } from '../packages/vtsuite-history/src/history-figures.js';
+import { HistoryPlot, type HistoricalPlotData } from '../packages/vtsuite-history/src/history-plot.js';
+import { defaultPlotSettings } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
+
+const fixturePath = fileURLToPath(new URL('./fixtures/history-template-nondefault.vtplot', import.meta.url));
+const columns = [
+  { id: 'col-time', telemetryId: 'TIME', name: 'Time', unit: 's', referenceSourceId: 'SRC-A', packetId: 'PKT-A' },
+  { id: 'col-alt', telemetryId: 'ALT', name: 'Altitude', unit: 'm', referenceSourceId: 'SRC-A', packetId: 'PKT-A' },
+  { id: 'col-err', telemetryId: 'ERR', name: 'Error', unit: '%', referenceSourceId: 'SRC-B', packetId: 'PKT-B' },
+  { id: 'col-x', telemetryId: 'X', name: 'East', unit: 'm', referenceSourceId: 'SRC-A', packetId: 'PKT-A' },
+  { id: 'col-y', telemetryId: 'Y', name: 'North', unit: 'm', referenceSourceId: 'SRC-A', packetId: 'PKT-A' },
+  { id: 'col-z', telemetryId: 'Z', name: 'Altitude', unit: 'm', referenceSourceId: 'SRC-A', packetId: 'PKT-A' },
+];
+
+test('history figure keeps nondefault VTM plot settings and exact pairing tolerance through export/import', async () => {
+  const fixture = JSON.parse(await readFile(fixturePath, 'utf8'));
+  const figure = historyFigureFromVtmTemplate(fixture, columns);
+  assert.equal(figure.panels[0]!.toleranceNs, '1250000');
+  assert.equal(figure.panels[1]!.toleranceNs, '2000000');
+  assert.equal(figure.panels[0]!.seriesValueModes, true);
+  assert.equal(figure.panels[0]!.settings!.series[1]!.valueMode, 'decoded');
+  assert.equal(figure.panels[0]!.settings!.series[2]!.valueMode, 'raw');
+  assert.equal(figure.panels[1]!.settings!.view3d.azimuth, 132);
+  assert.deepEqual(figure.panels[0]!.settings!.referenceLines.map(line => line.id), ['xy-x-marker', 'xy-limit']);
+
+  const exported = historyFigureVtmTemplate(figure, columns, 'raw', 'roundtrip');
+  const restored = historyFigureFromVtmTemplate(JSON.parse(JSON.stringify(exported)), columns);
+  assert.equal(exported.compiledSpec.panels[0]!.toleranceNs, '1250000');
+  assert.equal(exported.compiledSpec.panels[1]!.toleranceNs, '2000000');
+  assert.deepEqual(restored.panels.map(panel => panel.settings), figure.panels.map(panel => panel.settings));
+  assert.deepEqual(restored.panels.map(panel => panel.seriesValueModes), [true, true]);
+});
+
+test('history renderer applies template axes, per-series mode, line style, visibility, legend, and guides', async () => {
+  const fixture = JSON.parse(await readFile(fixturePath, 'utf8'));
+  const figure = historyFigureFromVtmTemplate(fixture, columns);
+  const panel = figure.panels[0]!;
+  const data: HistoricalPlotData = { fromNs: '0', toNs: '100', series: [
+    { variableId: 'col-alt', name: 'Altitude', points: [{ receiveNs: '1', axisValues: {
+      x: { value: 4, raw: '2', engineering: '4' }, y: { value: 15, raw: '5', engineering: '15' },
+    } }] },
+    { variableId: 'col-err', name: 'Error', points: [{ receiveNs: '1', axisValues: {
+      x: { value: 4, raw: '2', engineering: '4' }, y: { value: 60, raw: '80', engineering: '60' },
+    } }] },
+  ] };
+  const markup = renderToStaticMarkup(React.createElement(HistoryPlot, {
+    data, mode: 'xy', valueMode: 'engineering', width: 800, height: 400, showControls: false,
+    axes: { xId: 'col-time', yId: 'col-alt' }, axisOptions: columns.map(column => ({ variableId: column.id,
+      name: column.name, unit: column.unit, reference: { sourceId: column.referenceSourceId!,
+        packetId: column.packetId!, telemetryId: column.telemetryId! } })),
+    plotSettings: panel.settings!, useSeriesValueModes: panel.seriesValueModes,
+    useExplicitPlotSettings: true,
+  }));
+
+  assert.match(markup, /data-series-id="col-alt" d="M178\.66666666666666,169\.71428571428572"/,
+    'template raw X and decoded Y modes should map the sample to the configured manual ranges');
+  assert.match(markup, /data-series-id="col-alt"[^>]*stroke="#e53935" stroke-width="3\.5" stroke-dasharray="7 3 1 3"/);
+  assert.match(markup, /data-series-id="col-err" d=""/,
+    'the hidden template series should stay hidden in the rendered plot');
+  assert.match(markup, /data-reference-line-id="xy-x-marker"/);
+  assert.match(markup, /data-reference-line-id="xy-limit"/);
+  assert.match(markup, /style="left:52%;right:auto;top:8%;width:39%;height:44%;max-height:44%"/);
+  assert.match(markup, /Elapsed seconds/);
+  assert.match(markup, /Altitude m/);
+  assert.match(markup, /Error %/);
+
+  const xyzPanel = figure.panels[1]!;
+  const xyzData: HistoricalPlotData = { series: [{ variableId: 'col-z', name: 'Position', points: [{ receiveNs: '1', axisValues: {
+    x: { value: 2, raw: '1', engineering: '2' }, y: { value: 4, raw: '3', engineering: '4' },
+    z: { value: 6, raw: '5', engineering: '6' },
+  } }] }] };
+  const xyzProps = { data: xyzData, mode: 'xyz' as const, width: 800, height: 400, showControls: false,
+    axes: { xId: 'col-x', yId: 'col-y', zId: 'col-z' }, axisOptions: columns.map(column => ({ variableId: column.id,
+      name: column.name, unit: column.unit, reference: { sourceId: column.referenceSourceId!,
+        packetId: column.packetId!, telemetryId: column.telemetryId! } })),
+    plotSettings: xyzPanel.settings!, useSeriesValueModes: xyzPanel.seriesValueModes, useExplicitPlotSettings: true };
+  const xyzMarkup = renderToStaticMarkup(React.createElement(HistoryPlot, xyzProps));
+  const xyzPath = xyzMarkup.match(/data-series-id="col-z" d="([^"]*)"/)?.[1];
+  assert.ok(xyzPath?.startsWith('M'), 'template axis value modes and manual ranges should produce a 3D trajectory');
+  assert.match(xyzMarkup, /data-series-id="col-z"[^>]*stroke="#5e35b1" stroke-width="4\.25" stroke-dasharray="8 4"/);
+  assert.match(xyzMarkup, /data-reference-line-id="xyz-z-plane"/);
+  assert.match(xyzMarkup, /East/);
+  assert.match(xyzMarkup, /North/);
+  assert.match(xyzMarkup, /Altitude/);
+  const rotatedSettings = structuredClone(xyzPanel.settings!);
+  rotatedSettings.view3d.azimuth = 30;
+  const rotatedMarkup = renderToStaticMarkup(React.createElement(HistoryPlot, { ...xyzProps, plotSettings: rotatedSettings }));
+  assert.notEqual(rotatedMarkup.match(/data-series-id="col-z" d="([^"]*)"/)?.[1], xyzPath,
+    'the imported 3D camera should change the initial render without waiting for an effect');
+
+  const timeSettings = defaultPlotSettings('time', [{ sourceId: 'SRC-A', packetId: 'PKT-A', telemetryId: 'TIME' }]);
+  timeSettings.axes.x = { automatic: false, min: 2, max: 10, label: 'VTM elapsed seconds' };
+  timeSettings.referenceLines = [{ id: 'time-marker', axis: 'x', value: 3, label: 'three seconds' }];
+  const timeMarkup = renderToStaticMarkup(React.createElement(HistoryPlot, {
+    data: { fromNs: '0', toNs: '6000000000', series: [{ variableId: 'col-time', name: 'Time', points: [
+      { receiveNs: '3000000000', raw: '3', engineering: '3' },
+    ] }] }, mode: 'time', width: 800, height: 400, showControls: false,
+    axisOptions: columns.map(column => ({ variableId: column.id, name: column.name, unit: column.unit,
+      reference: { sourceId: column.referenceSourceId!, packetId: column.packetId!, telemetryId: column.telemetryId! } })),
+    plotSettings: timeSettings, useExplicitPlotSettings: true,
+  }));
+  assert.match(timeMarkup, /data-reference-line-id="time-marker"><line x1="148\.5" y1="18" x2="148\.5"/,
+    'VTM history axes and x reference lines use elapsed seconds');
+  assert.match(timeMarkup, /VTM elapsed seconds/);
+});

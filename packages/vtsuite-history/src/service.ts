@@ -36,6 +36,7 @@ const nativeOperations = {
   'query.open': 'hist.open',
   'query.page': 'hist.page',
   'query.plot': 'hist.plot',
+  'query.plotScript': 'hist.plotScript',
   'query.sample': 'hist.sample',
   'query.change': 'hist.change',
   'query.packet': 'hist.packet',

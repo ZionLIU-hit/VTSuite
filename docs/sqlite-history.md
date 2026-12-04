@@ -11,6 +11,8 @@
 
 表格支持原始采样及每秒末次，显示源码、工程值或两者。选择原包详情可核对对应会话和物理包序号。缩放到较小范围后可读取具体样本。全量 CSV/XLSX 数据与报告引用同一个查询。
 
+在图工具栏的「曲线设置」中选择子图、坐标轴、系列显示和配对容差。「绘图模板」菜单可保存或打开 VTM 的 .vtplot，也可进入「脚本绘图」。编辑器使用 VTM 自带的绘图脚本语法和当前查询的变量目录。语法错误会显示行号，成功应用后可以保存为带编译图形设置的模板。普通 PNG/JPG 保留当前图例位置；需显示全部条目时选择「导出完整图例 PNG」。
+
 ## 文件与备份
 
 每个会话的原始数据库以 UUID 命名，包含原始字节、物理包序号、接收时间和来源。新录制的观测位于同目录的 `.observations-v2/<会话 UUID>.sqlite`，其中含类型、质量、来源和支持绘图缩放的摘要。本软件录制时同时保存 `<会话 UUID>.protocol.json`。
@@ -20,3 +22,5 @@
 ## Agent 工具
 
 DSH 保留 `vtsuite_history_sources`、`vtsuite_history_variables`、`vtsuite_history_open`、`vtsuite_history_page`、`vtsuite_history_packet`、`vtsuite_history_close`。通过工具返回的来源和变量 ID 创建查询，从结果行取得 sessionId 与物理序号后可读取原包。fromNs 包含起点，toNs 为不含的结束纳秒，两个参数均用十进制字符串。结果读取完毕后关闭 queryId。
+
+Agent 可以直接使用操作员已选的目录，也可以在当前型号会话中向 sources 提供已登记的试验数据目录。成功列出录制后，使用 variables 的 sourceId 即可查询该录制的变量，后续调用延用这次会话选择。工作区自身的目录偏好由操作员成功选取目录时保存。

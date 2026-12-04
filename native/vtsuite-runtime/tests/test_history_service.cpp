@@ -1,4 +1,5 @@
 #include "HistoryService.h"
+#include "plot/PlotDsl.h"
 #include <QTemporaryDir>
 #include <QtTest>
 #include <memory>
@@ -8,6 +9,22 @@ using namespace vtsuite;
 class HistoryServiceTest final : public QObject {
   Q_OBJECT
 private slots:
+  void historyPlotScriptUsesVtmCompilerAndVariableCatalog() {
+    const QStringList ids{QStringLiteral("A"), QStringLiteral("B")};
+    auto initial = VtmPlot::preset(VtmPlot::Type::Time, ids);
+    initial.title = QStringLiteral("历史曲线");
+    const QString script = VtmPlot::equivalentDsl(initial);
+    VtmPlot::DslEnvironment variables;
+    variables.telemetryIds = {ids[0], ids[1]};
+    const auto compiled = VtmPlot::compileDsl(script, variables);
+    QVERIFY2(compiled.spec.has_value(), compiled.error ? qPrintable(compiled.error->message()) : "no compiled spec");
+    QCOMPARE(compiled.spec->title, initial.title);
+    QCOMPARE(compiled.spec->panels.first().series.size(), 2);
+    variables.telemetryIds.remove(ids[1]);
+    const auto invalid = VtmPlot::compileDsl(script, variables);
+    QVERIFY(!invalid.spec);
+    QVERIFY(invalid.error && invalid.error->line > 0);
+  }
   void selectedEmptyDirectoryReturnsNoSources() {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
