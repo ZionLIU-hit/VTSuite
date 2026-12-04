@@ -79,15 +79,17 @@ QJsonArray recordingGaps(const QJsonArray& bounds) {
   });
 
   QJsonArray gaps;
+  if (ordered.isEmpty()) return gaps;
+  qint64 coveredThrough = nsField(ordered.first(), QStringLiteral("max_receive_ns"));
   for (qsizetype index = 1; index < ordered.size(); ++index) {
-    const qint64 priorEnd = nsField(ordered[index - 1], QStringLiteral("max_receive_ns"));
     const qint64 nextStart = nsField(ordered[index], QStringLiteral("min_receive_ns"));
-    if (priorEnd < nextStart) {
-      gaps.append(QJsonObject{{QStringLiteral("from_ns"), QString::number(priorEnd)},
+    if (coveredThrough < nextStart) {
+      gaps.append(QJsonObject{{QStringLiteral("from_ns"), QString::number(coveredThrough)},
         {QStringLiteral("to_ns"), QString::number(nextStart)},
         {QStringLiteral("kind"), QStringLiteral("record_gap")},
         {QStringLiteral("time_basis"), QStringLiteral("receive")}});
     }
+    coveredThrough = qMax(coveredThrough, nsField(ordered[index], QStringLiteral("max_receive_ns")));
   }
   return gaps;
 }

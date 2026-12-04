@@ -227,6 +227,14 @@ struct PhysicalClock {
     bool hasPacket=false;
 };
 
+struct PhysicalFrameCursor {
+    qint64 throughNs=std::numeric_limits<qint64>::min(),lastSequence=0;
+    bool scannedFuture=false;
+    QHash<QString,PhysicalClock> clocks;
+    QHash<QString,PhysicalFrame> latest;
+};
+using PhysicalFrameCursors = QHash<QString,PhysicalFrameCursor>;
+
 bool physicalFrameEarlier(const PhysicalFrame& a,const PhysicalFrame& b)
 {
     if(a.timeNs!=b.timeNs)return a.timeNs<b.timeNs;
@@ -263,7 +271,7 @@ bool rawBoundaryTableExists(QSqlDatabase& db)
 }
 
 QHash<QString,PhysicalFrame> readPhysicalFrames(const QJsonArray& bounds,qint64 throughNs,
-    const std::atomic_bool& cancel,qint64* packetsRead)
+    const std::atomic_bool& cancel,qint64* packetsRead,PhysicalFrameCursors* cursors)
 {
     QHash<QString,PhysicalFrame> latest;
     if(packetsRead)*packetsRead=0;
@@ -279,18 +287,25 @@ QHash<QString,PhysicalFrame> readPhysicalFrames(const QJsonArray& bounds,qint64 
         const auto recording=reader.recordingMetadata();
         if(recording.sessionId!=session||recording.upperSequence<upper)
             fail(QStringLiteral("固定回放记录身份或读取上界已变化，请重新开始回放。"));
+        auto cursor=cursors?cursors->value(record):PhysicalFrameCursor{};
+        // A forward seek only introduces packets in the new time slice. A rollback
+        // can leave later timestamps inside a scanned sequence prefix, so rebuild
+        // that prefix when its future packets become eligible.
+        if(throughNs<cursor.throughNs||cursor.scannedFuture)cursor=PhysicalFrameCursor{};
+        const qint64 start=cursor.lastSequence?cursor.throughNs:recording.minReceiveNs;
+        const auto range=reader.packetRange(start,throughNs,upper);
+        const qint64 last=qMax(cursor.lastSequence,range.lastSequence);
         HistorySql::Connection database(record,true);
         const bool hasEpoch=rawBoundaryTableExists(database.db);
         QSqlQuery query(database.db);
         if(hasEpoch)
             query.prepare(QStringLiteral("SELECT p.seq,p.receive_ns,p.source,p.channel,b.epoch FROM packet p "
-                "LEFT JOIN record_boundary b ON b.seq=p.seq WHERE p.seq<=? ORDER BY p.seq"));
+                "LEFT JOIN record_boundary b ON b.seq=p.seq WHERE p.seq>? AND p.seq<=? ORDER BY p.seq"));
         else
-            query.prepare(QStringLiteral("SELECT seq,receive_ns,source,channel,NULL FROM packet WHERE seq<=? ORDER BY seq"));
-        query.addBindValue(upper);
+            query.prepare(QStringLiteral("SELECT seq,receive_ns,source,channel,NULL FROM packet WHERE seq>? AND seq<=? ORDER BY seq"));
+        query.addBindValue(cursor.lastSequence);
+        query.addBindValue(last);
         if(!query.exec())HistorySql::fail(query.lastError().text());
-
-        QHash<QString,PhysicalClock> clocks;
         while(query.next()) {
             cancelled(cancel);
             const qint64 sequence=query.value(0).toLongLong();
@@ -298,7 +313,7 @@ QHash<QString,PhysicalFrame> readPhysicalFrames(const QJsonArray& bounds,qint64 
             const QString source=query.value(2).toString(),channel=query.value(3).toString();
             const QString clockKey=streamKey(source,channel);
             const QString identity=streamKey(record,session,source,channel);
-            auto& clock=clocks[clockKey];
+            auto& clock=cursor.clocks[clockKey];
             const bool epochEvent=!query.value(4).isNull();
             const QString epoch=epochEvent?query.value(4).toString():clock.epoch;
             bool split=clock.hasPacket&&epochEvent&&clock.epoch!=epoch;
@@ -319,11 +334,14 @@ QHash<QString,PhysicalFrame> readPhysicalFrames(const QJsonArray& bounds,qint64 
             if(epochEvent)clock.epoch=epoch;
             clock.lastTimeNs=receiveNs;clock.hasPacket=true;
             if(packetsRead)++*packetsRead;
-            if(receiveNs>throughNs)continue;
+            if(receiveNs>throughNs){cursor.scannedFuture=true;continue;}
             PhysicalFrame frame{record,session,source,channel,receiveNs,sequence,clock.segment};
-            auto existing=latest.constFind(identity);
-            if(existing==latest.cend()||physicalFrameEarlier(existing.value(),frame))latest.insert(identity,std::move(frame));
+            auto existing=cursor.latest.constFind(identity);
+            if(existing==cursor.latest.cend()||physicalFrameEarlier(existing.value(),frame))cursor.latest.insert(identity,std::move(frame));
         }
+        cursor.throughNs=throughNs;cursor.lastSequence=last;
+        for(auto it=cursor.latest.cbegin();it!=cursor.latest.cend();++it)latest.insert(it.key(),it.value());
+        if(cursors)cursors->insert(record,std::move(cursor));
     }
     return latest;
 }
@@ -342,7 +360,7 @@ qint64 conservativePositionBytes(const HistoryReplayPosition& position)
 
 HistoryReplayPosition readPosition(const QString& replayFile,const QString& timeline,qint64 timeNs,
     const std::atomic_bool& cancel,std::optional<qint64> crossedFrom={},
-    const ReplayDecodeState* replayState=nullptr)
+    const ReplayDecodeState* replayState=nullptr,PhysicalFrameCursors* physicalCursors=nullptr)
 {
     cancelled(cancel);
     const QJsonObject replay=replayManifest(replayFile);
@@ -409,8 +427,17 @@ HistoryReplayPosition readPosition(const QString& replayFile,const QString& time
         };
         mergeState(replayState->latestSamples,false);
         mergeState(replayState->latestValidSamples,true);
-    } else {
-        const auto physical=readPhysicalFrames(bounds,timeNs,cancel,&rawPackets);
+    }
+    // An observation-only window may reuse an older decoder seed. It supplies
+    // previous values, while stream boundaries must describe the requested time.
+    // Only a full state-only restore captured every physical stream. Ordinary
+    // windows can combine a compact sidecar with another recording's raw repair.
+    const bool completePhysicalSeed=useReplayState&&replayState->targetNs==timeNs
+        &&sampleManifest.value(QStringLiteral("state_only")).toBool();
+    if(!completePhysicalSeed) {
+        position.streamBoundaries={};
+        position.lastFrameTimes={};
+        const auto physical=readPhysicalFrames(bounds,timeNs,cancel,&rawPackets,physicalCursors);
         for(auto it=physical.cbegin();it!=physical.cend();++it) {
             const auto& frame=it.value();
             position.streamBoundaries.insert(it.key(),boundaryValue(frame.session,frame.segment));
@@ -911,6 +938,7 @@ struct HistoryReplayCursor::State {
     QString samplesFile,replayFile,timeline;
     HistoryReplayPosition current;
     std::shared_ptr<VtmHistory::ReplayDecodeState> replayState;
+    PhysicalFrameCursors physicalCursors;
     bool positioned=false;
     qint64 currentNs=0,budget=defaultReplayMemoryBytes,moveCount=0,seekCount=0,advanceCount=0;
     qint64 peakBytes=0,rowsRead=0,traversed=0;
@@ -955,7 +983,7 @@ HistoryReplayPosition HistoryReplayCursor::seek(const QString& timeline,qint64 t
     validateRequestProtocol(state.request,&replay);
     const qint64 lower=replay.value(QStringLiteral("state_lower_ns")).toString().toLongLong();
     HistoryReplay::ensureState(state.request,state.samplesFile,state.replayFile,timeNs,cancel,state.stageObserver,state.replayState.get());
-    auto result=HistoryReplay::seek(state.replayFile,timeline,timeNs,cancel,state.replayState.get());
+    auto result=readPosition(state.replayFile,timeline,timeNs,cancel,{},state.replayState.get(),&state.physicalCursors);
     state.request.currentProtocol->ensureCurrent(state.request.protocolGeneration);
     reuseHydratedSourceBytes(state.current.samples,&result.samples);
     hydratePhysicalSourceBytes(result.samples,state.request.currentProtocol,state.request.protocolGeneration,cancel,&state.plotTelemetryIds);
@@ -987,7 +1015,7 @@ HistoryReplayPosition HistoryReplayCursor::move(const QString& timeline,qint64 t
         return seek(timeline,timeNs,cancel);
     HistoryReplay::ensureWindow(state.request,state.samplesFile,state.replayFile,state.currentNs,timeNs,cancel,true,
         state.request.replayPlanCache.get(),{},state.replayState.get());
-    auto result=HistoryReplay::advance(state.replayFile,timeline,state.currentNs,timeNs,cancel,state.replayState.get());
+    auto result=readPosition(state.replayFile,timeline,timeNs,cancel,state.currentNs,state.replayState.get(),&state.physicalCursors);
     state.request.currentProtocol->ensureCurrent(state.request.protocolGeneration);
     reuseHydratedSourceBytes(state.current.samples,&result.samples);
     hydratePhysicalSourceBytes(result.samples,state.request.currentProtocol,state.request.protocolGeneration,cancel,&state.plotTelemetryIds);

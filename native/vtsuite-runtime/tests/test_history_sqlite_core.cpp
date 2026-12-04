@@ -1,4 +1,5 @@
 #include "history/HistoryCurrentProtocol.h"
+#include "history/HistoryReplayService.h"
 #include "history/HistoryQuery.h"
 #include "history/HistoryRecordReader.h"
 #include "history/HistorySql.h"
@@ -334,6 +335,82 @@ private slots:
         auto packetHex=packet.value(QStringLiteral("datagram_hex")).toString();
         packetHex.remove(QLatin1Char(' '));
         QCOMPARE(QByteArray::fromHex(packetHex.toLatin1()), wirePacket());
+    }
+
+    void A07_replayAcrossRecordedTimeSegments()
+    {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QDir root(temporary.path());
+        const QString records = root.filePath(QStringLiteral("records"));
+        QVERIFY(QDir().mkpath(records));
+        const auto definition = wireDefinition();
+        const QVector<TelemetryDefinition> definitions{definition};
+        const auto protocol = std::make_shared<HistoryCurrentProtocol>();
+        protocol->setCurrent(definitions, wireMetadata());
+        const auto generation = protocol->generation();
+        const auto key = SimpleHistory::variables(definitions).first().key;
+        HistoryStore raw;
+        ObservationRecorder typed;
+        QObject::connect(&raw, &HistoryStore::rawCommitted, &typed,
+                         &ObservationRecorder::rawCommitted, Qt::DirectConnection);
+        QString error;
+        QVERIFY2(raw.start(records, &error, true), qPrintable(error));
+        const auto session = raw.status().value("session_id").toString();
+        QVERIFY2(typed.start(records, session, protocol->decodeFingerprint(generation), definitions,
+                             generation, &error, raw.recordingFileGuard(), protocol), qPrintable(error));
+        constexpr qint64 start = 1700000000000000000LL, interval = 10000000000LL;
+        for (int frame = 0; frame < 3; ++frame) {
+            auto packet = wirePacket();
+            packet[6] = char(42 + frame);
+            const auto time = start + frame * interval;
+            const auto token = raw.appendWithToken(packet, "source", "main", time);
+            QVERIFY(token.isValid());
+            typed.packetStarted(token, generation, "source", "main", time, {});
+            Observation sample;
+            sample.variable = key;
+            sample.timeNs = sample.receiveNs = time;
+            sample.sequence = token.sequence;
+            sample.logical = 1;
+            sample.raw = sample.engineering = Value::signedInteger(42 + frame);
+            sample.quality = DataQuality::Valid;
+            sample.applicability = TelemetryApplicability::Applicable;
+            typed.recordFrame(token, generation, 1, time, {sample});
+            typed.packetProcessed(token, generation);
+        }
+        raw.stop();
+        typed.stop();
+        // Two shorter sessions lie entirely inside the first recording.
+        for (const qint64 offset : {2000000000LL, 4000000000LL}) {
+            HistoryStore nested;
+            QVERIFY2(nested.start(records, &error, false), qPrintable(error));
+            QVERIFY(nested.appendWithToken(wirePacket(), "source", "main", start + offset).isValid());
+            QVERIFY(nested.appendWithToken(wirePacket(), "source", "main", start + offset + 100000000LL).isValid());
+            nested.stop();
+        }
+        HistoryQueryRequest request;
+        request.root = records;
+        request.currentProtocol = protocol;
+        request.protocolGeneration = generation;
+        request.fromNs = start;
+        request.toNs = start + 2 * interval;
+        request.ids = {definition.id};
+        request.fixedBounds = SimpleHistory::recordingBounds(request);
+        request.useFixedBounds = true;
+        std::atomic_bool cancel{false};
+        vtsuite::HistoryReplayService replay;
+        const auto opened = replay.open("query", "model", request, {}, {}, root.filePath("cache"), cancel);
+        QVERIFY(opened.value("gaps").toArray().isEmpty());
+        const auto id = opened.value("replayId").toString();
+        const auto valueAt = [&](int frame, const QString& mode) {
+            const auto position = replay.seek(id, "model", "query", start + frame * interval,
+                                              QStringLiteral("接收时间"), mode, cancel);
+            return position.value("values").toArray().first().toObject().value("engineeringValue").toString();
+        };
+        QCOMPARE(valueAt(0, "jump"), QStringLiteral("42"));
+        QCOMPARE(valueAt(2, "forward"), QStringLiteral("44"));
+        QCOMPARE(valueAt(1, "backward"), QStringLiteral("43"));
+        replay.close(id, "model");
     }
 
     void A03_writerLockCancellationAndShutdownDrain()

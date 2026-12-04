@@ -21,7 +21,7 @@
 
 using namespace VtmHistory;
 namespace {
-constexpr qint64 startNs = 1700000000000000000LL;
+constexpr qint64 defaultStartNs = 1700000000000000000LL;
 constexpr quint64 exactBase = 9007199254740993ULL;
 const QString source = QStringLiteral("synthetic-source");
 const QString channel = QStringLiteral("main");
@@ -89,7 +89,7 @@ Observation mixedSample(int n, qint64 key, qint64 seq, qint64 time) {
     return row;
 }
 
-void generate(const QString& dest, bool mixed, int count) {
+void generate(const QString& dest, bool mixed, int count, qint64 startNs) {
     const QDir root(QFileInfo(dest).absoluteFilePath());
     const QString records = root.filePath("history");
     require(!root.exists() && QDir().mkpath(records), QStringLiteral("Use a new fixture directory."));
@@ -180,9 +180,12 @@ int main(int argc, char** argv) {
     if (args.size() < 3 || (args[1] != "mixed" && args[1] != "numeric")) return 2;
     const bool mixed = args[1] == "mixed";
     try {
-        const int count = args.size() == 4 ? args[3].toInt() : mixed ? 518400 : 25921;
+        const int count = args.size() > 3 ? args[3].toInt() : mixed ? 518400 : 25921;
         require(count > 0, "positive sample count required");
-        generate(args[2], mixed, count);
+        bool validStart = true;
+        const qint64 startNs = args.size() > 4 ? args[4].toLongLong(&validStart) : defaultStartNs;
+        require(validStart && args.size() <= 5, "expected [sample count] [start nanoseconds]");
+        generate(args[2], mixed, count, startNs);
         return 0;
     } catch (const std::exception& e) { QTextStream(stderr) << e.what() << Qt::endl; return 1; }
 }
