@@ -691,8 +691,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
 
   const legendStyle = {
     ...(legendPosition ? {
-      left: `${Math.min(Math.max(0, legendPosition.left), Math.max(0, plotWidth - (legendSize?.width ?? 280)))}px`,
-      top: `${Math.min(Math.max(0, legendPosition.top), Math.max(0, plotHeight - 72))}px`, right: 'auto',
+      left: `${Math.min(Math.max(0, legendPosition.left), Math.max(0, plotWidth - (legendSize?.width ?? 360)))}px`,
+      top: `${Math.min(Math.max(0, legendPosition.top), Math.max(0, plotHeight - (legendSize?.height ?? 78)))}px`, right: 'auto',
     } : {}),
     ...(legendSize ? { width: `${legendSize.width}px`, height: `${legendSize.height}px`, maxHeight: `${legendSize.height}px` } : {}),
   };
@@ -712,8 +712,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     if (!start || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
     const dx = event.clientX - start.x, dy = event.clientY - start.y;
     if (start.kind === 'move') setLegendPosition({
-      left: Math.max(0, Math.min(plotWidth - 140, start.left + dx)),
-      top: Math.max(0, Math.min(plotHeight - 48, start.top + dy)),
+      left: Math.max(0, Math.min(plotWidth - (legendSize?.width ?? start.width), start.left + dx)),
+      top: Math.max(0, Math.min(plotHeight - (legendSize?.height ?? start.height), start.top + dy)),
     });
     else setLegendSize({ width: Math.max(170, Math.min(420, start.width + dx)),
       height: Math.max(100, Math.min(plotHeight - 54, start.height + dy)) });
