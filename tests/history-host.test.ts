@@ -121,6 +121,23 @@ test('registered Agent variable tool retains sourceId-only arguments', async () 
   }
 });
 
+test('an Agent can open a recording it listed without changing the operator directory', async () => {
+  const { service, signal, model, library, recordingDirectory, inputs } = await setup();
+  try {
+    await library.catalog.register({ modelId: model.id, path: recordingDirectory, category: '试验数据' }, signal);
+    await library.catalog.bindSession(model.id, 'agent-selects-recording', signal);
+    await service.forAgent('sources.list', { directory: recordingDirectory }, 'agent-selects-recording', signal);
+    await service.forAgent('variables.list', { sourceId: 'S1' }, 'agent-selects-recording', signal);
+    assert.equal(inputs.at(-1)?.args.directory, recordingDirectory);
+    await service.forAgent('query.open', {
+      sourceIds: ['S1'], variableIds: ['V1'], fromNs: '1', toNs: '2',
+    }, 'agent-selects-recording', signal);
+    assert.equal(inputs.at(-1)?.args.directory, recordingDirectory);
+    await assert.rejects(service.forUi('sources.list', { modelId: model.id }, signal),
+      (error: unknown) => (error as { code: string }).code === 'RECORDING_DIRECTORY_REQUIRED');
+  } finally { await service.dispose(); }
+});
+
 test('a selected local recording directory works from the independent workstation scope', async () => {
   const { service, recordingDirectory, stateDirectory, inputs, signal } = await setup();
   try {

@@ -71,6 +71,7 @@ export class HistoryService {
   private readonly access: LibraryScopeResolver;
   private readonly queries = new Map<string, SavedQuery>();
   private readonly replays = new Map<string, SavedReplay>();
+  private readonly agentDirectories = new Map<string, string>();
   private release?: () => Promise<void>;
   private starting?: Promise<void>;
   private writeSettings: Promise<unknown> = Promise.resolve();
@@ -136,6 +137,21 @@ export class HistoryService {
     return (await this.readSourceDirectories())[scopeId] ?? '';
   }
 
+  private agentSession(scope: Scope) {
+    const actor = scope.model?.actor;
+    return actor?.kind === 'agent' && actor.sessionId ? JSON.stringify([scope.id, actor.sessionId]) : undefined;
+  }
+
+  private async selectedDirectory(scope: Scope) {
+    const saved = await this.sourceDirectory(scope.id);
+    const key = this.agentSession(scope);
+    const directory = key && this.agentDirectories.get(key);
+    if (directory && (directory === saved || scope.model?.sources.some(source =>
+      source.type === 'directory' && isWithinDirectory(directory, source.absolutePath)))) return directory;
+    if (key && directory) this.agentDirectories.delete(key);
+    return saved;
+  }
+
   private async saveSourceDirectory(scopeId: string, directory: string) {
     const task = this.writeSettings.catch(() => {}).then(async () => {
       const file = await this.readSourceDirectories();
@@ -174,6 +190,7 @@ export class HistoryService {
       ]);
     }
     this.replays.clear();
+    this.agentDirectories.clear();
     this.queries.clear();
     const release = this.release;
     this.release = undefined;
@@ -284,7 +301,7 @@ export class HistoryService {
     if (operation.startsWith('report.templates.')) return this.reportTemplates(operation, args, scope.id);
     if (operation === 'sources.list') {
       const directory = args.directory === undefined
-        ? await this.sourceDirectory(scope.id) : cleanDirectory(args.directory);
+        ? await this.selectedDirectory(scope) : cleanDirectory(args.directory);
       if (!directory) throw new RuntimeFailure('RECORDING_DIRECTORY_REQUIRED', '请选择本地 SQLite 录制目录。');
       if (args.directory !== undefined && scope.model?.actor.kind === 'agent') {
         const savedDirectory = await this.sourceDirectory(scope.id);
@@ -296,6 +313,8 @@ export class HistoryService {
           throw new RuntimeFailure('MODEL_SCOPE_DENIED', 'Agent 只能读取操作员已选择的目录或当前型号登记目录。');
       }
       const result = await this.readNative('hist.sources', { ...args, directory }, scope, signal);
+      const session = this.agentSession(scope);
+      if (session && args.directory !== undefined) this.agentDirectories.set(session, directory);
       if (args.directory !== undefined && scope.model?.actor.kind !== 'agent' && result.status === 'OK')
         await this.saveSourceDirectory(scope.id, directory);
       return { ...result, directory };
@@ -346,7 +365,7 @@ export class HistoryService {
     let directory: string;
     let modelScope = scope;
     if (operation === 'query.open' || operation === 'variables.list') {
-      directory = await this.sourceDirectory(scope.id);
+      directory = await this.selectedDirectory(scope);
       if (!directory) throw new RuntimeFailure('RECORDING_DIRECTORY_REQUIRED', '请先选择本地 SQLite 录制目录。');
     } else {
       const query = this.readQuery(args.queryId, scope.id);
