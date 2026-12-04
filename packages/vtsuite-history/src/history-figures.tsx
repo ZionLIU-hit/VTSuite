@@ -598,7 +598,7 @@ function HistoryPlotSettingsEditor({ panel, settings, columns, onChange, onPanel
         <label>当前轨迹<select aria-label="当前 XYZ 轨迹" value={selectedTrajectoryId ?? ''}
           onChange={event => onPanelChange({ selectedTrajectoryId: event.target.value })}>
           {trajectories.map((trajectory, index) => <option key={trajectory.id} value={trajectory.id}>
-            {trajectory.label || `轨迹 ${index + 1}`} · {trajectory.id}</option>)}
+            {trajectory.label ? `${index + 1}. ${trajectory.label}` : `轨迹 ${index + 1}`} · {[trajectory.xId, trajectory.yId, trajectory.zId].map(id => columns.find(column => column.id === id)?.name || id).join(' / ')}</option>)}
         </select></label>
         <button className="vh-btn small" type="button" onClick={addTrajectory}>添加轨迹</button>
         <button className="vh-btn small" type="button" disabled={!selectedTrajectory} onClick={deleteTrajectory}>删除当前轨迹</button>
