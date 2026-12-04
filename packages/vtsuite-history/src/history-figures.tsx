@@ -3,7 +3,9 @@ import { HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type Hist
 import { decodeHistoryViewport } from './history-viewport.js';
 import { FigureMenu, FigureTool } from './figure-tools.js';
 import { HistoryScriptEditor } from './history-script-editor.js';
+import type { HistoryTrajectory } from './history-trajectory.js';
 import { nsToLocalInput, type HistoryController, type HistoryQueryTab, type HistoryRow, type Json } from './controller.js';
+import { selectionToTsv, updateClipboardSelection, type ClipboardCell } from './history-copy.js';
 import {
   defaultPlotSettings, exportVtmPlotTemplate, importVtmPlotTemplate, plotReferenceKey, restorePlotSettings,
   type PlotSettings,
@@ -11,11 +13,21 @@ import {
 import type { Reference } from '../../vtsuite-telemetry-ui/src/controller.js';
 
 export const layouts = ['1×1', '2×1', '2×2', '3×2'] as const;
+export interface HistoryFigurePanel {
+  id?: string;
+  type: HistoryPlotType;
+  ids: string[];
+  settings?: PlotSettings;
+  settingsOrigin?: 'template' | 'edited' | 'workspace';
+  seriesValueModes?: boolean;
+  toleranceNs?: string;
+  trajectories?: HistoryTrajectory[];
+  selectedTrajectoryId?: string;
+}
 export interface HistoryFigure {
   layout: `${number}×${number}`;
   scriptSource?: string;
-  panels: ({ id?: string; type: HistoryPlotType; ids: string[]; settings?: PlotSettings;
-    settingsOrigin?: 'template' | 'edited' | 'workspace'; seriesValueModes?: boolean; toleranceNs?: string } & HistoricalPlotAxes)[];
+  panels: (HistoryFigurePanel & HistoricalPlotAxes)[];
 }
 type Range = { fromNs: string; toNs: string };
 
@@ -40,9 +52,93 @@ function panelReferenceIds(panel: HistoryFigure['panels'][number]) {
     return [xId, ...panel.ids.filter(id => id !== xId)];
   }
   if (panel.type === 'xyz') {
+    if (panel.trajectories !== undefined)
+      return [...new Set(panel.trajectories.flatMap(trajectory => [trajectory.xId, trajectory.yId, trajectory.zId]).filter(Boolean))];
     return [panel.xId ?? panel.ids[0] ?? '', panel.yId ?? panel.ids[1] ?? '', panel.zId ?? panel.ids[2] ?? ''].filter(Boolean);
   }
   return panel.ids;
+}
+
+function trajectoryAxisIds(trajectories: HistoryTrajectory[]) {
+  return [...new Set(trajectories.flatMap(trajectory => [trajectory.xId, trajectory.yId, trajectory.zId]).filter(Boolean))];
+}
+
+function normalizeTrajectoryLinePattern(value: unknown): HistoryTrajectory['linePattern'] {
+  const pattern = String(value ?? '').toLocaleLowerCase().replaceAll('_', '-');
+  return pattern === 'dash' || pattern === 'dash-dot' || pattern === 'dot' ? pattern : 'solid';
+}
+
+function resolveTemplateColumn(telemetryId: string, columns: HistoryQueryTab['columns'], reference?: Reference) {
+  const matches = columns.filter(column => {
+    if (reference) return plotReferenceKey(referenceForColumn(column)) === plotReferenceKey(reference);
+    return String(column.telemetryId ?? column.id) === telemetryId || column.id === telemetryId;
+  });
+  const unique = [...new Map(matches.map(column => [column.id, column])).values()];
+  if (unique.length === 1) return unique[0]!;
+  if (!unique.length) throw new Error(`当前历史查询中找不到 XYZ 轨迹遥测 ${telemetryId}。`);
+  throw new Error(`XYZ 轨迹遥测 ${telemetryId} 在当前查询中有多个来源，请在 VTSuite 模板中保存精确来源绑定后再导入。`);
+}
+
+function templateReference(value: unknown): Reference | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const reference = value as Json;
+  if (typeof reference.telemetryId !== 'string') return undefined;
+  return { sourceId: String(reference.sourceId ?? ''), packetId: String(reference.packetId ?? ''), telemetryId: reference.telemetryId };
+}
+
+function templateTrajectories(rawPanel: Json, columns: HistoryQueryTab['columns']): HistoryTrajectory[] | undefined {
+  if (!Array.isArray(rawPanel.trajectories3d)) return undefined;
+  const preserved = Array.isArray(rawPanel.vtsuiteSettings?.trajectories)
+    ? rawPanel.vtsuiteSettings.trajectories as Json[] : [];
+  return rawPanel.trajectories3d.map((raw: Json, index: number) => {
+    const id = String(raw.id ?? (index === 0 && rawPanel.id ? rawPanel.id : `trajectory-${index + 1}`));
+    const saved = preserved.find(item => String(item.id ?? '') === id) ?? preserved[index] ?? {};
+    const resolve = (axis: 'x' | 'y' | 'z') => {
+      const telemetryId = String(raw[`${axis}TelemetryId`] ?? '');
+      const reference = templateReference(saved[`${axis}Reference`]);
+      return resolveTemplateColumn(telemetryId, columns, reference).id;
+    };
+    const mode = (axis: 'x' | 'y' | 'z') => {
+      const value = raw[`${axis}ValueMode`] ?? saved[`${axis}ValueMode`];
+      return value === 'raw' || value === 'decoded' ? value : undefined;
+    };
+    const lineWidth = Number(raw.lineWidth ?? saved.lineWidth);
+    const label = raw.label ?? saved.label;
+    const color = raw.color ?? saved.color;
+    return {
+      id, xId: resolve('x'), yId: resolve('y'), zId: resolve('z'),
+      ...(mode('x') ? { xValueMode: mode('x') } : {}),
+      ...(mode('y') ? { yValueMode: mode('y') } : {}),
+      ...(mode('z') ? { zValueMode: mode('z') } : {}),
+      ...(typeof label === 'string' ? { label } : {}),
+      ...(typeof color === 'string' ? { color } : {}),
+      visible: raw.visible ?? saved.visible ?? true,
+      ...(Number.isFinite(lineWidth) ? { lineWidth: Math.max(.1, Math.min(30, lineWidth)) } : {}),
+      linePattern: normalizeTrajectoryLinePattern(raw.linePattern ?? saved.linePattern),
+    };
+  });
+}
+
+function trajectoriesForPanel(panel: HistoryFigure['panels'][number], settings: PlotSettings,
+  columns: HistoryQueryTab['columns'], defaultValueMode: 'raw' | 'decoded' = 'decoded'): HistoryTrajectory[] {
+  if (panel.trajectories !== undefined) return panel.trajectories;
+  if (panel.type !== 'xyz') return [];
+  const ids = [panel.xId ?? panel.ids[0], panel.yId ?? panel.ids[1], panel.zId ?? panel.ids[2]];
+  if (ids.some(id => !id)) return [];
+  const seriesFor = (id: string) => {
+    const column = columns.find(value => value.id === id);
+    if (!column) return undefined;
+    const reference = referenceForColumn(column);
+    return settings.series.find(item => plotReferenceKey(item.reference) === plotReferenceKey(reference));
+  };
+  const first = seriesFor(ids[0]!);
+  return [{ id: panel.id ?? 'trajectory-1', xId: ids[0]!, yId: ids[1]!, zId: ids[2]!,
+    xValueMode: seriesFor(ids[0]!)?.valueMode ?? defaultValueMode,
+    yValueMode: seriesFor(ids[1]!)?.valueMode ?? defaultValueMode,
+    zValueMode: seriesFor(ids[2]!)?.valueMode ?? defaultValueMode,
+    ...(first?.label ? { label: first.label } : {}), ...(first?.color ? { color: first.color } : {}),
+    visible: first?.visible ?? true, lineWidth: first?.lineWidth ?? 1.8,
+    linePattern: first?.linePattern ?? 'solid' }];
 }
 
 function settingsForPanel(panel: HistoryFigure['panels'][number], columns: HistoryQueryTab['columns']): PlotSettings {
@@ -81,6 +177,7 @@ export function historyFigureFromVtmTemplate(document: Json, columns: HistoryQue
     throw new Error('VTM 绘图模板需要有效的行、列，且最多可容纳 36 个子图。');
   const templatePanels = (document.compiledSpec?.panels ?? []) as Json[];
   const figure: HistoryFigure = { layout, panels: imported.panels.map((item, index) => {
+    const rawPanel = templatePanels[index] ?? {};
     const referenceIds = item.settings.references.map(reference => {
       const column = columns.find(value => String(value.telemetryId ?? value.id) === reference.telemetryId
         && String(value.referenceSourceId ?? '') === reference.sourceId
@@ -88,11 +185,16 @@ export function historyFigureFromVtmTemplate(document: Json, columns: HistoryQue
       if (!column) throw new Error(`当前历史查询中找不到绘图变量 ${reference.telemetryId}。`);
       return column.id;
     });
+    const trajectories = item.settings.type === 'xyz' ? templateTrajectories(rawPanel, columns) : undefined;
+    const ids = trajectories === undefined ? referenceIds : trajectoryAxisIds(trajectories);
+    const firstTrajectory = trajectories?.[0];
     const axisIds = item.settings.type === 'xy' ? { xId: referenceIds[0] }
-      : item.settings.type === 'xyz' ? { xId: referenceIds[0], yId: referenceIds[1], zId: referenceIds[2] } : {};
-    return { id: item.id, type: item.settings.type, ids: referenceIds, settings: item.settings,
+      : item.settings.type === 'xyz' ? { xId: firstTrajectory?.xId ?? referenceIds[0],
+        yId: firstTrajectory?.yId ?? referenceIds[1], zId: firstTrajectory?.zId ?? referenceIds[2] } : {};
+    return { id: item.id, type: item.settings.type, ids, settings: item.settings,
       settingsOrigin: 'template' as const, seriesValueModes: true,
-      ...axisIds, toleranceNs: String(templatePanels[index]?.toleranceNs ?? '0') };
+      ...(trajectories !== undefined ? { trajectories, selectedTrajectoryId: firstTrajectory?.id } : {}),
+      ...axisIds, toleranceNs: String(rawPanel.toleranceNs ?? '0') };
   }) };
   return resizeFigure(figure, layout, columns.map(column => column.id));
 }
@@ -108,7 +210,43 @@ export function historyFigureVtmTemplate(config: HistoryFigure, columns: History
   });
   const template = exportVtmPlotTemplate(name, panels, { rows, columns: columnCount });
   template.compiledSpec.panels.forEach((item, index) => {
-    item.toleranceNs = config.panels[index]?.toleranceNs ?? '0';
+    const panel = config.panels[index];
+    item.toleranceNs = panel?.toleranceNs ?? '0';
+    if (panel?.type !== 'xyz') return;
+    const settings = settingsForPanel(panel, columns);
+    const trajectories = trajectoriesForPanel(panel, settings, columns, workbenchValueMode).map(trajectory => {
+      const axisSeries = (id: string) => {
+        const column = columns.find(value => value.id === id);
+        if (!column) return undefined;
+        const reference = referenceForColumn(column);
+        return settings.series.find(series => plotReferenceKey(series.reference) === plotReferenceKey(reference));
+      };
+      const axisMode = (axis: 'x' | 'y' | 'z', id: string) => trajectory[`${axis}ValueMode`] ?? axisSeries(id)?.valueMode ?? workbenchValueMode;
+      return { ...trajectory, xValueMode: axisMode('x', trajectory.xId),
+        yValueMode: axisMode('y', trajectory.yId), zValueMode: axisMode('z', trajectory.zId) };
+    });
+    const exactTrajectoryBindings = trajectories.map(trajectory => {
+      const reference = (id: string) => {
+        const column = columns.find(value => value.id === id);
+        if (!column) throw new Error(`当前历史查询中找不到 XYZ 轨迹变量 ${id}。`);
+        return referenceForColumn(column);
+      };
+      const xReference = reference(trajectory.xId), yReference = reference(trajectory.yId), zReference = reference(trajectory.zId);
+      const linePattern = trajectory.linePattern ?? 'solid';
+      return { ...trajectory, xReference, yReference, zReference, linePattern };
+    });
+    item.trajectories3d = exactTrajectoryBindings.map(trajectory => ({
+      id: trajectory.id,
+      xTelemetryId: trajectory.xReference.telemetryId,
+      yTelemetryId: trajectory.yReference.telemetryId,
+      zTelemetryId: trajectory.zReference.telemetryId,
+      label: trajectory.label ?? '', color: trajectory.color ?? settings.series[0]?.color,
+      visible: trajectory.visible ?? true,
+      xValueMode: trajectory.xValueMode, yValueMode: trajectory.yValueMode, zValueMode: trajectory.zValueMode,
+      lineWidth: trajectory.lineWidth ?? settings.series[0]?.lineWidth ?? 2.5,
+      linePattern: trajectory.linePattern.toLocaleUpperCase().replaceAll('-', '_'),
+    }));
+    (item.vtsuiteSettings as Json).trajectories = exactTrajectoryBindings;
   });
   return template;
 }
@@ -315,7 +453,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
           changePanel({ ids: next, ...((panel.type === 'xy' && next.length < 2) || (panel.type === 'xyz' && next.length < 3) ? { type: 'time' } : {}) });
         }}/>{column.name}</label>)}
       <HistoryPlotSettingsEditor panel={panel} settings={currentSettings} columns={tab.columns}
-        onChange={saveCurrentSettings}/>
+        onChange={saveCurrentSettings} onPanelChange={update => updatePanel(active, update)}/>
     </div>}
     {locatorOpen && ['time', 'step'].includes(panel.type) && panel.ids.length > 0 && <div className="vh-result-toolbar">
       <select aria-label="变化定位曲线" value={panel.ids.includes(variable) ? variable : panel.ids[0]} onChange={event => {setVariable(event.target.value);setLocated(undefined);}}>
@@ -360,12 +498,55 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   </section>;
 }
 
-function HistoryPlotSettingsEditor({ panel, settings, columns, onChange }: {
+function HistoryPlotSettingsEditor({ panel, settings, columns, onChange, onPanelChange }: {
   panel: HistoryFigure['panels'][number];
   settings: PlotSettings;
   columns: HistoryQueryTab['columns'];
   onChange(settings: PlotSettings): void;
+  onPanelChange(update: Partial<HistoryFigure['panels'][number]>): void;
 }) {
+  const trajectories = panel.type === 'xyz' ? trajectoriesForPanel(panel, settings, columns) : [];
+  const selectedTrajectoryId = panel.selectedTrajectoryId && trajectories.some(item => item.id === panel.selectedTrajectoryId)
+    ? panel.selectedTrajectoryId : trajectories[0]?.id;
+  const selectedTrajectory = trajectories.find(item => item.id === selectedTrajectoryId);
+  const saveTrajectories = (next: HistoryTrajectory[], nextSelectedId = selectedTrajectoryId) => {
+    onPanelChange({ trajectories: next, selectedTrajectoryId: nextSelectedId,
+      ids: trajectoryAxisIds(next), xId: next[0]?.xId, yId: next[0]?.yId, zId: next[0]?.zId });
+  };
+  const updateTrajectory = (patch: Partial<HistoryTrajectory>) => {
+    if (!selectedTrajectory) return;
+    saveTrajectories(trajectories.map(item => item.id === selectedTrajectory.id ? { ...item, ...patch } : item));
+  };
+  const updateTrajectoryAxis = (axis: 'x' | 'y' | 'z', id: string) => {
+    if (axis === 'x') updateTrajectory({ xId: id });
+    else if (axis === 'y') updateTrajectory({ yId: id });
+    else updateTrajectory({ zId: id });
+  };
+  const updateTrajectoryValueMode = (axis: 'x' | 'y' | 'z', valueMode: 'raw' | 'decoded') => {
+    if (axis === 'x') updateTrajectory({ xValueMode: valueMode });
+    else if (axis === 'y') updateTrajectory({ yValueMode: valueMode });
+    else updateTrajectory({ zValueMode: valueMode });
+  };
+  const addTrajectory = () => {
+    const availableIds = columns.map(column => column.id);
+    const seed = selectedTrajectory ?? trajectories[0];
+    const next: HistoryTrajectory = seed ? { ...seed,
+      id: globalThis.crypto?.randomUUID?.() ?? `trajectory-${Date.now()}`,
+      label: `轨迹 ${trajectories.length + 1}`, color: ['#00897b', '#ed7d31', '#70ad47', '#a55eea'][trajectories.length % 4]!,
+      visible: true } : {
+      id: globalThis.crypto?.randomUUID?.() ?? `trajectory-${Date.now()}`,
+      xId: panel.xId ?? availableIds[0] ?? '', yId: panel.yId ?? availableIds[1] ?? '', zId: panel.zId ?? availableIds[2] ?? '',
+      xValueMode: 'decoded', yValueMode: 'decoded', zValueMode: 'decoded',
+      label: `轨迹 ${trajectories.length + 1}`, color: '#00897b', visible: true, lineWidth: 1.8, linePattern: 'solid',
+    };
+    const updated = [...trajectories, next];
+    saveTrajectories(updated, next.id);
+  };
+  const deleteTrajectory = () => {
+    if (!selectedTrajectory) return;
+    const updated = trajectories.filter(item => item.id !== selectedTrajectory.id);
+    saveTrajectories(updated, updated[0]?.id);
+  };
   const axisNames: Array<[keyof PlotSettings['axes'], string]> = panel.type === 'time' || panel.type === 'step'
     ? [['x', '时间轴（s）'], ['left', 'Y 左轴'], ...(settings.series.some(series => series.axis === 'right') ? [['right', 'Y 右轴'] as [keyof PlotSettings['axes'], string]] : [])]
     : panel.type === 'xy'
@@ -411,9 +592,52 @@ function HistoryPlotSettingsEditor({ panel, settings, columns, onChange }: {
         <input type="number" min="0" max="100" value={settings.legend[key]}
           onChange={event => onChange({ ...settings, legend: { ...settings.legend, [key]: Number(event.target.value) } })}/></label>)}
     </div>
+    {panel.type === 'xyz' && <section className="vh-figure-trajectories" aria-label="XYZ 轨迹设置">
+      <strong>XYZ 轨迹</strong>
+      <div className="vh-figure-trajectory-toolbar">
+        <label>当前轨迹<select aria-label="当前 XYZ 轨迹" value={selectedTrajectoryId ?? ''}
+          onChange={event => onPanelChange({ selectedTrajectoryId: event.target.value })}>
+          {trajectories.map((trajectory, index) => <option key={trajectory.id} value={trajectory.id}>
+            {trajectory.label || `轨迹 ${index + 1}`} · {trajectory.id}</option>)}
+        </select></label>
+        <button className="vh-btn small" type="button" onClick={addTrajectory}>添加轨迹</button>
+        <button className="vh-btn small" type="button" disabled={!selectedTrajectory} onClick={deleteTrajectory}>删除当前轨迹</button>
+      </div>
+      {selectedTrajectory && <>
+        <div className="vh-figure-trajectory-axes">
+          {(['x', 'y', 'z'] as const).map(axis => <fieldset className="vh-figure-trajectory-axis" key={axis}>
+            <legend>{axis.toUpperCase()} 轴</legend>
+            <label>变量<select aria-label={`轨迹 ${axis.toUpperCase()} 轴变量`}
+              value={selectedTrajectory[`${axis}Id`]} onChange={event => updateTrajectoryAxis(axis, event.target.value)}>
+              {columns.map(column => <option key={column.id} value={column.id}>{column.name}</option>)}
+            </select></label>
+            <label>值模式<select aria-label={`轨迹 ${axis.toUpperCase()} 值模式`}
+              value={selectedTrajectory[`${axis}ValueMode`] ?? 'decoded'}
+              onChange={event => updateTrajectoryValueMode(axis, event.target.value as 'decoded' | 'raw')}>
+              <option value="decoded">解码值</option><option value="raw">源码</option>
+            </select></label>
+          </fieldset>)}
+        </div>
+        <div className="vh-figure-trajectory-style">
+          <label>显示<input type="checkbox" aria-label="显示当前轨迹" checked={selectedTrajectory.visible !== false}
+            onChange={event => updateTrajectory({ visible: event.target.checked })}/></label>
+          <label>标签<input aria-label="当前轨迹标签" value={selectedTrajectory.label ?? ''}
+            onChange={event => updateTrajectory({ label: event.target.value })}/></label>
+          <label>颜色<input type="color" aria-label="当前轨迹颜色" value={selectedTrajectory.color ?? '#0070c0'}
+            onChange={event => updateTrajectory({ color: event.target.value })}/></label>
+          <label>线型<select aria-label="当前轨迹线型" value={selectedTrajectory.linePattern ?? 'solid'}
+            onChange={event => updateTrajectory({ linePattern: event.target.value as HistoryTrajectory['linePattern'] })}>
+            <option value="solid">实线</option><option value="dash">虚线</option>
+            <option value="dash-dot">点划线</option><option value="dot">点线</option>
+          </select></label>
+          <label>线宽<input type="number" min="0.1" max="30" step="0.1" aria-label="当前轨迹线宽"
+            value={selectedTrajectory.lineWidth ?? 1.8} onChange={event => updateTrajectory({ lineWidth: Math.min(30, Math.max(.1, Number(event.target.value) || .1)) })}/></label>
+        </div>
+      </>}
+    </section>}
     <div className="vh-figure-series-settings" role="table" aria-label="每条曲线的样式">
       <strong>曲线</strong>
-      {settings.series.map((series, index) => {
+      {panel.type !== 'xyz' && settings.series.map((series, index) => {
         const column = columnForReference(series.reference, columns);
         const label = panel.type === 'xyz' && index === 0 ? '三维轨迹' : column?.name ?? series.reference.telemetryId;
         const key = plotReferenceKey(series.reference);
@@ -483,24 +707,36 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   const [rendered, setRendered] = useState<{ fromNs: string; toNs: string; seriesCount: number; pointCount: number; isolatedPointCount: number; pixelWidth: number; type: string; axesKey: string }>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const idKey = JSON.stringify(panel.ids);
-  const xId = panel.xId ?? panel.ids[0] ?? '';
-  const yId = panel.yId ?? panel.ids.find(id => id !== xId) ?? panel.ids[1] ?? '';
-  const zId = panel.zId ?? panel.ids.find(id => id !== xId && id !== yId) ?? panel.ids[2] ?? '';
-  const toleranceNs = panel.toleranceNs ?? '0';
   const useSeriesValueModes = panel.seriesValueModes === true;
   const useExplicitPlotSettings = panel.settingsOrigin === 'template' || panel.settingsOrigin === 'edited';
   const workbenchValueMode = tab.valueMode === 'raw' ? 'raw' : 'decoded';
+  const trajectories = panel.type === 'xyz' ? trajectoriesForPanel(panel, settings, tab.columns, workbenchValueMode) : [];
+  const plotIds = panel.type === 'xyz' ? trajectoryAxisIds(trajectories) : panel.ids;
+  const idKey = JSON.stringify(plotIds);
+  const xId = trajectories[0]?.xId ?? panel.xId ?? panel.ids[0] ?? '';
+  const yId = trajectories[0]?.yId ?? panel.yId ?? panel.ids.find(id => id !== xId) ?? panel.ids[1] ?? '';
+  const zId = trajectories[0]?.zId ?? panel.zId ?? panel.ids.find(id => id !== xId && id !== yId) ?? panel.ids[2] ?? '';
+  const toleranceNs = panel.toleranceNs ?? '0';
   const seriesMode = (id: string) => settings.series.find(item => {
     const column = tab.columns.find(value => value.id === id);
     return column && plotReferenceKey(item.reference) === plotReferenceKey(referenceForColumn(column));
   })?.valueMode ?? workbenchValueMode;
-  const valueModes = Object.fromEntries(panel.ids.map(id => [id, useSeriesValueModes ? seriesMode(id) : workbenchValueMode]));
+  const trajectoryMode = (trajectory: HistoryTrajectory, axis: 'x' | 'y' | 'z') => trajectory[`${axis}ValueMode`]
+    ?? (useSeriesValueModes ? seriesMode(trajectory[`${axis}Id`]) : workbenchValueMode);
+  const valueModes = Object.fromEntries(plotIds.map(id => {
+    const trajectory = trajectories.find(item => item.xId === id || item.yId === id || item.zId === id);
+    if (!trajectory) return [id, useSeriesValueModes ? seriesMode(id) : workbenchValueMode];
+    const axis = trajectory.xId === id ? 'x' : trajectory.yId === id ? 'y' : 'z';
+    return [id, trajectoryMode(trajectory, axis)];
+  }));
   const valueModesKey = JSON.stringify(valueModes);
+  const trajectoriesKey = JSON.stringify(trajectories.map(trajectory => [trajectory.id, trajectory.xId, trajectory.yId,
+    trajectory.zId, trajectoryMode(trajectory, 'x'), trajectoryMode(trajectory, 'y'), trajectoryMode(trajectory, 'z')]));
   const time = panel.type === 'time' || panel.type === 'step';
   const fromNs = time ? range.fromNs : tab.fromNs, toNs = time ? range.toNs : tab.toNs;
-  const plotBaseKey = JSON.stringify([tab.queryId, idKey, panel.type, tab.valueMode, width, xId, yId, zId, toleranceNs, valueModesKey]);
-  const axesKey = JSON.stringify([xId,yId,zId,toleranceNs,settings.axes,settings.view3d]);
+  const plotBaseKey = JSON.stringify([tab.queryId, idKey, panel.type, tab.valueMode, width, xId, yId, zId,
+    toleranceNs, valueModesKey, trajectoriesKey]);
+  const axesKey = JSON.stringify([xId,yId,zId,toleranceNs,trajectoriesKey,settings.axes,settings.view3d]);
   const plotWindowKey = JSON.stringify([plotBaseKey, fromNs, toNs]);
   const fullWindow = fromNs === tab.fromNs && toNs === tab.toNs;
   useEffect(() => {
@@ -514,7 +750,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    if (!panel.ids.length || width < 240) { setLoading(false); return; }
+    if (!plotIds.length || width < 240) { setLoading(false); return; }
     const cached = fullWindow ? fullWindowCache.current.get(plotBaseKey)
       : recentWindowCache.current?.key === plotWindowKey ? recentWindowCache.current.series : undefined;
     if (cached) {
@@ -532,16 +768,15 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     setLoading(true);
     setError('');
     const frame = requestAnimationFrame(() => {
-      void controller.request('query.plot', { queryId: tab.queryId, variableIds: panel.ids, fromNs, toNs,
+      void controller.request('query.plot', { queryId: tab.queryId, variableIds: plotIds, fromNs, toNs,
         plotType: panel.type, pixelWidth: width, valueMode: workbenchValueMode, valueModes,
         representation: 'viewport',
-        ...(panel.type === 'xy' ? { xTelemetryId: xId, yTelemetryIds: panel.ids.filter(id => id !== xId),
+        ...(panel.type === 'xy' ? { xTelemetryId: xId, yTelemetryIds: plotIds.filter(id => id !== xId),
           xValueMode: useSeriesValueModes ? seriesMode(xId) : workbenchValueMode, toleranceNs } : {}),
-        ...(panel.type === 'xyz' ? { trajectories: [{ id: 'panel-' + tab.queryId, xTelemetryId: xId,
-          yTelemetryId: yId, zTelemetryId: zId,
-          xValueMode: useSeriesValueModes ? seriesMode(xId) : workbenchValueMode,
-          yValueMode: useSeriesValueModes ? seriesMode(yId) : workbenchValueMode,
-          zValueMode: useSeriesValueModes ? seriesMode(zId) : workbenchValueMode, toleranceNs }], toleranceNs } : {}) }, request.signal)
+        ...(panel.type === 'xyz' ? { trajectories: trajectories.map(trajectory => ({ id: trajectory.id,
+          xTelemetryId: trajectory.xId, yTelemetryId: trajectory.yId, zTelemetryId: trajectory.zId,
+          xValueMode: trajectoryMode(trajectory, 'x'), yValueMode: trajectoryMode(trajectory, 'y'),
+          zValueMode: trajectoryMode(trajectory, 'z'), toleranceNs })), toleranceNs } : {}) }, request.signal)
         .then(result => {
           if (request.signal.aborted || generation !== requestGeneration.current) return;
           return decodeHistoryViewport(result as Parameters<typeof decodeHistoryViewport>[0]).then(nextSeries => {
@@ -567,7 +802,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
         });
     });
     return () => { cancelAnimationFrame(frame); request.abort(); };
-  }, [controller, tab.queryId, idKey, panel.type, fromNs, toNs, width, tab.valueMode, xId, yId, zId, toleranceNs, valueModesKey,
+  }, [controller, tab.queryId, idKey, panel.type, fromNs, toNs, width, tab.valueMode, xId, yId, zId, toleranceNs, valueModesKey, trajectoriesKey,
     plotBaseKey, plotWindowKey, fullWindow]);
   const readExactHover = useCallback(async (point: HistoricalPlotPoint, variableId: string, signal: AbortSignal) => {
     const result = await controller.inspectSample(tab.queryId, variableId, point, signal);
@@ -589,11 +824,12 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     data-rendered-axis-key={rendered?.axesKey ?? ''}>
     {error && <p role="alert" className="vh-error">{error}</p>}
     {loading && <p className="vh-plot-loading" role="status">正在更新当前时间范围的绘图数据…</p>}
-    {!panel.ids.length ? <p className="vh-muted">在曲线设置中选择变量。</p> : series ? <HistoryPlot
+    {!plotIds.length ? <p className="vh-muted">在曲线设置中选择变量或添加 XYZ 轨迹。</p> : series ? <HistoryPlot
       data={{ series, fromNs, toNs }} mode={panel.type} valueMode={tab.valueMode === 'raw' ? 'raw' : 'engineering'}
       width={width} showControls={false} fullFromNs={tab.fromNs} fullToNs={tab.toNs}
       axes={{ xId, yId, zId, toleranceNs }} axisOptions={axisOptions} onAxesChange={onAxesChange}
       plotSettings={settings} useSeriesValueModes={useSeriesValueModes} useExplicitPlotSettings={useExplicitPlotSettings}
+      trajectories={panel.type === 'xyz' ? trajectories : undefined}
       onPlotSettingsChange={onSettingsChange}
       boxZoom={boxZoom} referenceLinked={referenceLinked} referenceTimeNs={referenceTimeNs}
       onReferenceTimeChange={onReferenceTimeChange}
@@ -617,10 +853,30 @@ function ViewportTable({ view, range, config, tab, controller, close }: {
   const [next, setNext] = useState<string>();
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
+  const [selection, setSelection] = useState<ClipboardCell[]>([]);
+  const [copyMenu, setCopyMenu] = useState<{ left: number; top: number }>();
+  const selectionRef = useRef<ClipboardCell[]>([]);
+  const anchorRef = useRef<ClipboardCell | undefined>(undefined);
+  const draggingRef = useRef(false);
+  const dragMovedRef = useRef(false);
   const panel = config.panels[index]!;
   const columns = tab.columns.filter(column => panel.ids.includes(column.id));
   const params = { queryId: tab.queryId, ...windowRange, variableIds: panel.ids };
-  const resetPage = () => {setPage(0);setCursors(['0']);};
+  const sameCell = (left: ClipboardCell, right: ClipboardCell) => left.row === right.row && left.column === right.column;
+  const commitSelection = (next: ClipboardCell[]) => {selectionRef.current = next;setSelection(next);};
+  const cellSelected = (cell: ClipboardCell) => selection.some(current => sameCell(current, cell));
+  const selectCell = (cell: ClipboardCell, modifiers: { toggle?: boolean; extend?: boolean } = {}) => {
+    const next = updateClipboardSelection(selectionRef.current, anchorRef.current, cell, modifiers);
+    anchorRef.current = next.anchor;commitSelection(next.selection);
+  };
+  const clearSelection = () => {anchorRef.current=undefined;draggingRef.current=false;dragMovedRef.current=false;commitSelection([]);};
+  const resetPage = () => {setPage(0);setCursors(['0']);clearSelection();setCopyMenu(undefined);};
+  useEffect(() => {clearSelection();setCopyMenu(undefined);}, [tab.queryId,index,mode,page,limit,windowRange.fromNs,windowRange.toNs]);
+  useEffect(() => {
+    const stopDragging = () => {draggingRef.current=false;};
+    window.addEventListener('mouseup',stopDragging);
+    return () => window.removeEventListener('mouseup',stopDragging);
+  }, []);
   useEffect(() => {
     const request = new AbortController();
     setBusy(true); setStatus('读取当前视窗的原始观测…'); setRows([]); setNext(undefined);
@@ -631,6 +887,84 @@ function ViewportTable({ view, range, config, tab, controller, close }: {
       } }).catch(error => { if (!request.signal.aborted) {setStatus(error.message);setBusy(false);} });
     return () => request.abort();
   }, [controller, tab.queryId, windowRange.fromNs, windowRange.toNs, index, limit, page]);
+  type ViewportValueColumn = { key: string; variableId: string; field: 'raw' | 'decoded'; group: string; subheader: string };
+  const valueColumns: ViewportValueColumn[] = columns.flatMap(column => {
+    const group = column.name || column.telemetryId || column.id;
+    const fields: ViewportValueColumn['field'][] = mode === 'both' ? ['raw','decoded'] : [mode === 'raw' ? 'raw' : 'decoded'];
+    return fields.map(field => ({ key: `${column.id}:${field}`, variableId: column.id, field, group,
+      subheader: field === 'raw' ? '原码' : '解码' }));
+  });
+  const headerRows = [
+    ['接收时间', ...valueColumns.map(column => column.group)],
+    ['', ...valueColumns.map(column => column.subheader)],
+  ];
+  const valueText = (cell: Json | undefined, field: ViewportValueColumn['field']) => {
+    if (!cell) return '';
+    const value = field === 'raw' ? cell.rawHex ?? cell.raw_hex ?? cell.raw ?? cell.raw_value
+      : cell.display ?? cell.engineering ?? cell.display_value ?? cell.engineering_value;
+    return value == null ? '' : String(value);
+  };
+  const displayRows = rows.map(row => [row.timeNs, ...valueColumns.map(column => valueText(row.values[column.variableId],column.field))]);
+  const copySelection = (includeHeaders = false, entireRows = false) => {
+    const text = selectionToTsv({ rows: displayRows, headerRows, selection, includeHeaders, entireRows,
+      rowSelection: 'selected', columnSelection: 'selected', fieldFormat: 'quote', lineEnding: '\r\n' });
+    if (text === undefined) return;
+    const selectedRows = new Set(selection.map(cell => cell.row)).size;
+    void navigator.clipboard.writeText(text).then(() => setStatus(`已复制选中的 ${selectedRows} 行${includeHeaders ? '（含表头）' : ''}。`))
+      .catch(() => setStatus('系统剪贴板不可用。'));
+    setCopyMenu(undefined);
+  };
+  const showCopyMenu = (cell: ClipboardCell, clientX: number, clientY: number) => {
+    if (!selectionRef.current.some(current => sameCell(current,cell))) {
+      anchorRef.current=cell;commitSelection([cell]);
+    }
+    setCopyMenu({left:Math.max(8,Math.min(clientX,window.innerWidth-205)),top:Math.max(8,Math.min(clientY,window.innerHeight-168))});
+  };
+  const handleCellClick = (event: React.MouseEvent<HTMLElement>, cell: ClipboardCell) => {
+    if (dragMovedRef.current) {dragMovedRef.current=false;draggingRef.current=false;return;}
+    if (draggingRef.current) draggingRef.current=false;
+    selectCell(cell,{toggle:event.ctrlKey||event.metaKey,extend:event.shiftKey});
+  };
+  const handleCellMouseDown = (event: React.MouseEvent<HTMLElement>, cell: ClipboardCell) => {
+    if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey)return;
+    draggingRef.current=true;dragMovedRef.current=false;anchorRef.current=cell;commitSelection([cell]);event.currentTarget.focus();
+  };
+  const handleCellMouseEnter = (event: React.MouseEvent<HTMLElement>, cell: ClipboardCell) => {
+    if(!draggingRef.current||event.buttons===0)return;
+    if(!sameCell(anchorRef.current??cell,cell))dragMovedRef.current=true;
+    selectCell(cell,{extend:true});
+  };
+  const handleCellContextMenu = (event: React.MouseEvent<HTMLElement>, cell: ClipboardCell) => {
+    event.preventDefault();showCopyMenu(cell,event.clientX,event.clientY);
+  };
+  const parseCell = (target: EventTarget | null): ClipboardCell | undefined => {
+    const element=(target as HTMLElement | null)?.closest<HTMLElement>('[data-copy-row][data-copy-column]');
+    if(!element)return undefined;
+    const row=Number(element.dataset.copyRow),column=Number(element.dataset.copyColumn);
+    return Number.isInteger(row)&&Number.isInteger(column)?{row,column}:undefined;
+  };
+  const handleTableKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='c'){event.preventDefault();copySelection();return;}
+    if(event.key==='Escape'&&copyMenu){event.preventDefault();event.stopPropagation();setCopyMenu(undefined);return;}
+    const current=parseCell(event.target);
+    if((event.key==='ContextMenu'||event.shiftKey&&event.key==='F10')&&current){
+      event.preventDefault();
+      const rect=(event.target as HTMLElement).closest<HTMLElement>('[data-copy-row][data-copy-column]')?.getBoundingClientRect();
+      if(rect)showCopyMenu(current,rect.left+Math.min(rect.width/2,80),rect.bottom);
+      return;
+    }
+    if(!current||!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key))return;
+    event.preventDefault();
+    const row=Math.max(0,Math.min(displayRows.length-1,current.row+(event.key==='ArrowUp'?-1:event.key==='ArrowDown'?1:0)));
+    const column=Math.max(0,Math.min(valueColumns.length,current.column+(event.key==='ArrowLeft'?-1:event.key==='ArrowRight'?1:0)));
+    const nextCell={row,column};
+    document.querySelector<HTMLElement>(`.vh-viewport-dialog [data-copy-row="${row}"][data-copy-column="${column}"]`)?.focus();
+    selectCell(nextCell,{extend:event.shiftKey});
+  };
+  const selectCurrentPage = () => {
+    const all = displayRows.flatMap((row,rowIndex) => row.map((_,column) => ({row:rowIndex,column})));
+    anchorRef.current = all[0];commitSelection(all);
+  };
   const exportRows = async (format: 'csv' | 'xlsx') => {
     setStatus('正在导出当前视窗的全部原始观测…');
     try {
@@ -647,21 +981,40 @@ function ViewportTable({ view, range, config, tab, controller, close }: {
         </select></label>
         <label>显示<select value={mode} onChange={event => setMode(event.target.value as typeof mode)}><option value="engineering">解码值</option><option value="raw">源码</option><option value="both">两者</option></select></label>
         <button className="vh-btn" onClick={() => {setWindowRange(range);resetPage();}}>更新为当前视窗</button>
-        <button className="vh-btn" onClick={() => void navigator.clipboard.writeText([
-          ['接收时间（ns）', ...columns.map(c => c.name)].join('\t'),
-          ...rows.map(row => [row.timeNs, ...columns.map(c => {
-            const cell = row.values[c.id];
-            return mode === 'raw' ? cell?.raw ?? '' : mode === 'both' ? [cell?.raw,cell?.engineering].filter(Boolean).join(' / ') : cell?.engineering ?? '';
-          })].join('\t')),
-        ].join('\n')).then(() => setStatus('已复制本页及表头。')).catch(() => setStatus('系统剪贴板不可用。'))}>复制本页</button>
+        <button className="vh-btn" disabled={!selection.length||busy} onClick={() => copySelection()}>复制选中</button>
         <button className="vh-btn" onClick={() => void exportRows('csv')}>导出 CSV</button><button className="vh-btn" onClick={() => void exportRows('xlsx')}>导出 XLSX</button>
       </div>
-      <div className="vh-table-wrap"><table className="vh-table"><thead><tr><th>接收时间</th><th>来源</th>{columns.map(c => <th key={c.id}>{c.name}</th>)}</tr></thead>
-        <tbody>{rows.map((row,i) => <tr key={row.rowId ?? i}><td title={row.timeNs}>{row.timeNs}</td><td>{row.source}</td>
-          {columns.map(c => <td key={c.id} onDoubleClick={() => {
-            const cell = row.values[c.id];
-            if (cell?.session && cell?.sequence) void controller.loadPacket(tab.queryId, { ...row, session: cell.session, sequence: cell.sequence });
-          }}><Value cell={row.values[c.id]} mode={mode}/></td>)}</tr>)}</tbody></table></div>
+      <div className="vh-table-wrap" onKeyDown={handleTableKeyDown} onMouseUp={() => {draggingRef.current=false;}}>
+        <table className="vh-table"><thead>
+          <tr><th rowSpan={2}>接收时间</th>{columns.map(column=><th key={column.id} colSpan={mode==='both'?2:1}>{column.name||column.telemetryId||column.id}</th>)}</tr>
+          <tr>{valueColumns.map(column=><th key={column.key}>{column.subheader}</th>)}</tr>
+        </thead><tbody>{rows.map((row,rowIndex)=><tr key={row.rowId??rowIndex}>
+          <td title={row.timeNs} data-copy-row={rowIndex} data-copy-column={0} tabIndex={0}
+            aria-selected={cellSelected({row:rowIndex,column:0})}
+            className={cellSelected({row:rowIndex,column:0})?'vh-copy-selected':undefined}
+            onMouseDown={event=>handleCellMouseDown(event,{row:rowIndex,column:0})}
+            onMouseEnter={event=>handleCellMouseEnter(event,{row:rowIndex,column:0})}
+            onClick={event=>handleCellClick(event,{row:rowIndex,column:0})}
+            onContextMenu={event=>handleCellContextMenu(event,{row:rowIndex,column:0})}>{row.timeNs}</td>
+          {valueColumns.map((column,columnIndex)=>{
+            const cell=row.values[column.variableId],copyCell={row:rowIndex,column:columnIndex+1};
+            const selected=cellSelected(copyCell),quality=String(cell?.quality_text??cell?.quality??'');
+            return <td key={`${row.rowId??rowIndex}:${column.key}`} data-copy-row={rowIndex} data-copy-column={copyCell.column}
+              tabIndex={0} aria-selected={selected} title={quality} className={selected?'vh-copy-selected':undefined}
+              onMouseDown={event=>handleCellMouseDown(event,copyCell)} onMouseEnter={event=>handleCellMouseEnter(event,copyCell)}
+              onClick={event=>handleCellClick(event,copyCell)} onContextMenu={event=>handleCellContextMenu(event,copyCell)}
+              onDoubleClick={() => {if(cell?.session&&cell?.sequence)void controller.loadPacket(tab.queryId,{...row,session:cell.session,sequence:cell.sequence});}}>
+              {valueText(cell,column.field)}</td>;
+          })}
+        </tr>)}</tbody></table>
+      </div>
+      {copyMenu&&<div className="vh-copy-menu" role="menu" aria-label="当前视窗数据复制菜单"
+        style={{left:copyMenu.left,top:copyMenu.top}} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setCopyMenu(undefined);}}}>
+        <button type="button" role="menuitem" onClick={()=>copySelection(false,false)}>复制选中内容</button>
+        <button type="button" role="menuitem" onClick={()=>copySelection(true,false)}>复制选中内容（含表头）</button>
+        <button type="button" role="menuitem" onClick={()=>copySelection(false,true)}>复制选中行</button>
+        <button type="button" role="menuitem" onClick={selectCurrentPage}>全选当前页</button>
+      </div>}
       <footer><span role="status">{status}</span><span className="vh-flex"/><label>每页<select value={limit} onChange={event => {setLimit(Number(event.target.value));resetPage();}}>{[100,250,500,1000].map(size => <option key={size}>{size}</option>)}</select></label>
         <button className="vh-btn" disabled={!page || busy} onClick={() => setPage(value => value - 1)}>上一页</button><span>第 {page + 1} 页</span>
         <button className="vh-btn" disabled={!next || busy} onClick={() => {if (next) {setCursors([...cursors.slice(0,page+1),next]);setPage(page+1);}}}>下一页</button></footer>

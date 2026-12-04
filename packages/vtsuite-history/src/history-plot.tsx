@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { isolatedHistoryImage, nearestIsolatedIndex, type IsolatedHistoryPoints } from './history-isolated.js';
 import { plotReferenceKey, type PlotSettings } from '../../vtsuite-telemetry-ui/src/plot-model.js';
 import type { Reference } from '../../vtsuite-telemetry-ui/src/controller.js';
+import type { HistoryTrajectory } from './history-trajectory.js';
 
 export type HistoryPlotType = 'time' | 'step' | 'xy' | 'xyz';
 export type HistoryValueMode = 'raw' | 'engineering';
@@ -71,6 +72,7 @@ export interface HistoricalPlotSeries {
   name: string;
   unit?: string;
   isState?: boolean;
+  trajectory?: HistoryTrajectory;
   points: Array<HistoricalPlotPoint | NativeHistoricalPlotPoint>;
   isolatedSamples?: IsolatedHistoryPoints;
   isolatedOnly?: boolean;
@@ -98,6 +100,7 @@ export interface HistoryPlotProps {
   onHover?(point: HistoricalPlotPoint, variableId: string, signal: AbortSignal): Promise<string>;
   onWindowChange?(fromNs: string, toNs: string): void;
   axes?: HistoricalPlotAxes;
+  trajectories?: HistoryTrajectory[];
   axisOptions?: Array<{ variableId: string; name: string; unit?: string; isState?: boolean; reference?: Reference }>;
   onAxesChange?(axes: HistoricalPlotAxes): void;
   plotSettings?: PlotSettings;
@@ -231,9 +234,17 @@ function bounds(values: number[]): [number, number] {
 
 function configuredBounds(axis: PlotSettings['axes'][keyof PlotSettings['axes']] | undefined,
   values: number[], fallback: [number, number]): [number, number] {
-  if (!axis || axis.automatic || !Number.isFinite(axis.min) || !Number.isFinite(axis.max)
-      || axis.min! >= axis.max!) return bounds(values.length ? values : fallback);
-  return [axis.min!, axis.max!];
+  if (axis && !axis.automatic && Number.isFinite(axis.min) && Number.isFinite(axis.max) && axis.min! < axis.max!)
+    return [axis.min!, axis.max!];
+  if (!values.length) return fallback;
+  let minimum = Infinity, maximum = -Infinity;
+  for (const value of values) {
+    if (Number.isFinite(value)) { minimum = Math.min(minimum, value); maximum = Math.max(maximum, value); }
+  }
+  if (!Number.isFinite(minimum)) return fallback;
+  const margin = minimum === maximum ? Math.max(.5, Math.abs(minimum) * Number.EPSILON * 4) : (maximum - minimum) * .05;
+  return [Number.isFinite(minimum - margin) ? minimum - margin : minimum,
+    Number.isFinite(maximum + margin) ? maximum + margin : maximum];
 }
 
 function dashForPattern(pattern: PlotSettings['series'][number]['linePattern'] | undefined) {
@@ -312,20 +323,45 @@ function niceTicks(range: [number, number], target = 5) {
 function timeTickLabel(seconds: number, fromNs?: bigint, toNs?: bigint) {
   if (fromNs === undefined) return `${Number(seconds.toPrecision(4))} s`;
   const ticks = fromNs + BigInt(Math.round(seconds * 1_000_000_000));
-  const date = new Date(Number(ticks / 1_000_000n));
+  const last = toNs === undefined ? ticks : toNs - 1n;
+  const date = new Date(Number((ticks > last ? last : ticks) / 1_000_000n));
   if (!Number.isFinite(date.getTime())) return `${Number(seconds.toPrecision(4))} s`;
   const pad = (value: number) => String(value).padStart(2, '0');
   const time = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-  const span = toNs === undefined ? 0n : toNs - fromNs;
-  return span >= 86_400_000_000_000n
-    ? `${pad(date.getMonth()+1)}/${pad(date.getDate())} ${time}` : time;
+  if (toNs === undefined) return time;
+  const start = new Date(Number(fromNs / 1_000_000n)), end = new Date(Number(last / 1_000_000n));
+  if (start.toDateString() !== end.toDateString()) {
+    const year = start.getFullYear() === end.getFullYear() ? '' : date.getFullYear() + '-';
+    return `${year}${pad(date.getMonth()+1)}-${pad(date.getDate())} ${time}`;
+  }
+  return last - fromNs < 10_000_000_000n ? time + '.' + String(date.getMilliseconds()).padStart(3, '0') : time;
+}
+
+let tickMeasure: CanvasRenderingContext2D | null | undefined;
+function horizontalTicks(range: [number, number], width: number, label: (value: number) => string) {
+  if (tickMeasure === undefined && typeof document !== 'undefined') {
+    tickMeasure = document.createElement('canvas').getContext('2d');
+    if (tickMeasure) tickMeasure.font = '11pt "Microsoft YaHei UI", "Segoe UI", sans-serif';
+  }
+  for (let count = 5; count >= 2; count--) {
+    const ticks = Array.from({ length: count }, (_, i) => {
+      const ratio = i / (count - 1);
+      const value = range[0] * (1 - ratio) + range[1] * ratio;
+      const text = label(value);
+      const labelWidth = tickMeasure?.measureText(text).width ?? text.length * 8;
+      const left = ratio * width - (i === 0 ? 0 : i === count - 1 ? labelWidth : labelWidth / 2);
+      return { value, text, left, right: left + labelWidth };
+    });
+    if (count === 2 || ticks.every((tick, index) => !index || ticks[index - 1]!.right + 6 <= tick.left)) return ticks;
+  }
+  return [];
 }
 
 /** A result-handle-backed history chart. It only renders the returned query window. */
 export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'engineering',
   title = '历史数据图', width, height = 360, showControls = true,
   onModeChange, onValueModeChange, onInspect, onWindowChange, fullFromNs, fullToNs,
-  onHover, axes, axisOptions = [], onAxesChange, boxZoom = false, referenceLinked = false,
+  onHover, axes, trajectories, axisOptions = [], onAxesChange, boxZoom = false, referenceLinked = false,
   referenceTimeNs, onReferenceTimeChange, plotSettings, useSeriesValueModes = false,
   useExplicitPlotSettings = false, onPlotSettingsChange }: HistoryPlotProps) {
   const surface = useRef<HTMLElement>(null);
@@ -361,9 +397,18 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   } : { yaw: Math.PI / 4, pitch: 0.48, zoom: 1 });
   const cameraDraft = useRef(camera);
   const [visible, setVisible] = useState<Record<string, boolean>>({});
-  const isSeriesVisible = (variableId: string) => visualSeriesSettings(variableId)?.visible !== false && visible[variableId] !== false;
+  const explicitTrajectory = (id: string) => trajectories?.find(item => item.id === id);
+  const isSeriesVisible = (variableId: string) => {
+    const trajectory = explicitTrajectory(variableId);
+    const initialVisibility = trajectory ? trajectory.visible !== false : visualSeriesSettings(variableId)?.visible !== false;
+    return visible[variableId] ?? initialVisibility;
+  };
   const toggleSeries = (variableId: string) => {
     const current = isSeriesVisible(variableId);
+    if (explicitTrajectory(variableId)) {
+      setVisible(value => ({ ...value, [variableId]: !current }));
+      return;
+    }
     const setting = visualSeriesSettings(variableId);
     if (plotSettings && onPlotSettingsChange && setting) {
       const key = plotReferenceKey(setting.reference);
@@ -647,6 +692,122 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     }
 
     const pairedTrajectories = series.filter(item => item.points.some(point => point.axisValues?.x && point.axisValues.y && point.axisValues.z));
+    if (trajectories?.length) {
+      const used = new Set<NormalizedHistoricalPlotSeries>();
+      const tracks = trajectories.flatMap(definition => {
+        const item = pairedTrajectories.find(value => !used.has(value) && value.trajectory?.id === definition.id)
+          ?? pairedTrajectories.find(value => !used.has(value) && value.trajectory?.xId === definition.xId
+            && value.trajectory?.yId === definition.yId && value.trajectory?.zId === definition.zId)
+          ?? pairedTrajectories.find(value => !used.has(value));
+        if (!item) return [];
+        used.add(item);
+        const native = item.trajectory;
+        const resolved: HistoryTrajectory = {
+          ...definition,
+          id: native?.id ?? definition.id,
+          xId: native?.xId ?? definition.xId,
+          yId: native?.yId ?? definition.yId,
+          zId: native?.zId ?? definition.zId,
+          xValueMode: definition.xValueMode ?? native?.xValueMode,
+          yValueMode: definition.yValueMode ?? native?.yValueMode,
+          zValueMode: definition.zValueMode ?? native?.zValueMode,
+          label: definition.label ?? native?.label ?? item.name ?? definition.id,
+          color: definition.color ?? native?.color,
+          visible: definition.visible ?? native?.visible,
+          lineWidth: definition.lineWidth ?? native?.lineWidth,
+          linePattern: definition.linePattern ?? native?.linePattern,
+        };
+        return [{ series: item, trajectory: resolved }];
+      });
+      const valueModeForAxis = (configured: HistoryTrajectory['xValueMode'], variableId: string): HistoryValueMode =>
+        configured === 'raw' ? 'raw' : configured === 'decoded' ? 'engineering' : modeForSeries(variableId);
+      const axisValue = (value: HistoricalPlotAxisValue | undefined,
+                         configured: HistoryTrajectory['xValueMode'], variableId: string) => {
+        if (!value) return undefined;
+        const isState = availableAxes.find(axis => axis.variableId === variableId)?.isState === true;
+        return axisNumber(value, valueModeForAxis(configured, variableId), isState);
+      };
+      const samples = tracks.flatMap(track => track.series.points.flatMap(point => {
+        if (!validPoint(point)) return [];
+        const values = point.axisValues;
+        if (!values?.z) return [];
+        const x = axisValue(values.x, track.trajectory.xValueMode, track.trajectory.xId);
+        const y = axisValue(values.y, track.trajectory.yValueMode, track.trajectory.yId);
+        const z = axisValue(values.z, track.trajectory.zValueMode, track.trajectory.zId);
+        return x === undefined || y === undefined || z === undefined ? [] : [{ point, x, y, z }];
+      }));
+      const xr = configuredBounds(plotSettings?.axes.x, samples.map(value => value.x), bounds([0, 1]));
+      const yr = configuredBounds(plotSettings?.axes.y, samples.map(value => value.y), bounds([0, 1]));
+      const zr = configuredBounds(plotSettings?.axes.z, samples.map(value => value.z), bounds([0, 1]));
+      const yawCos = Math.cos(camera.yaw), yawSin = Math.sin(camera.yaw);
+      const pitchCos = Math.cos(camera.pitch), pitchSin = Math.sin(camera.pitch);
+      const projectedSize = Math.min(innerWidth, innerHeight) * 0.85 * camera.zoom;
+      const project = (x: number, y: number, z: number) => {
+        const rotatedX = x * yawCos - y * yawSin, rotatedY = x * yawSin + y * yawCos;
+        const elevatedY = rotatedY * pitchCos - z * pitchSin;
+        return { x: SVG.left + innerWidth / 2 + rotatedX * projectedSize,
+          y: SVG.top + innerHeight / 2 - elevatedY * projectedSize };
+      };
+      const normalize = (value: number, range: [number, number]) => (value - range[0]) / (range[1] - range[0]) - 0.5;
+      const paths = tracks.map((track, index) => {
+        const points: Array<XYPoint | null> = [];
+        for (const point of track.series.points) {
+          const values = point.axisValues;
+          if (!validPoint(point) || !values?.z) { points.push(null); continue; }
+          const x = axisValue(values.x, track.trajectory.xValueMode, track.trajectory.xId);
+          const y = axisValue(values.y, track.trajectory.yValueMode, track.trajectory.yId);
+          const z = axisValue(values.z, track.trajectory.zValueMode, track.trajectory.zId);
+          if (x === undefined || y === undefined || z === undefined) { points.push(null); continue; }
+          if (point.breakBefore) points.push(null);
+          points.push({ ...project(normalize(x, xr), normalize(y, yr), normalize(z, zr)), source: point });
+        }
+        const segments: XYPoint[][] = [];
+        let segment: XYPoint[] = [];
+        for (const point of points) {
+          if (!point) { if (segment.length) segments.push(segment); segment = []; }
+          else segment.push(point);
+        }
+        if (segment.length) segments.push(segment);
+        const isolated = segments.filter(value => value.length === 1).map(value => value[0]!);
+        const plotted = points.filter((point): point is XYPoint => !!point);
+        return { id: track.trajectory.id,
+          name: track.trajectory.label ?? track.series.name ?? track.trajectory.id,
+          unit: track.series.unit ?? '',
+          color: track.trajectory.color ?? COLORS[index % COLORS.length],
+          lineWidth: track.trajectory.lineWidth ?? 1.8,
+          linePattern: track.trajectory.linePattern ?? 'solid',
+          visible: track.trajectory.visible,
+          path: pathFor(points, false), isolatedPath: isolatedMarkerPath(isolated),
+          points: plotted, activityBands: [], isolatedSamples: undefined, isolatedOnly: false,
+          isState: availableAxes.find(axis => axis.variableId === track.trajectory.zId)?.isState === true };
+      });
+      const first = tracks[0]?.trajectory ?? trajectories[0]!;
+      const axisName = (id: string) => availableAxes.find(axis => axis.variableId === id)?.name ?? id;
+      const axisOrigin = project(-0.5, -0.5, -0.5);
+      const axes = [
+        { label: plotSettings?.axes.x.label || axisName(first.xId), end: project(0.5, -0.5, -0.5) },
+        { label: plotSettings?.axes.y.label || axisName(first.yId), end: project(-0.5, 0.5, -0.5) },
+        { label: plotSettings?.axes.z.label || axisName(first.zId), end: project(-0.5, -0.5, 0.5) },
+      ].map(axis => ({ ...axis, start: axisOrigin }));
+      const referencePaths = plotSettings?.referenceLines.flatMap(line => {
+        const axis = line.axis === 'left' ? 'y' : line.axis;
+        const axisRange = axis === 'x' ? xr : axis === 'y' ? yr : axis === 'z' ? zr : undefined;
+        if (!axisRange || line.value < axisRange[0] || line.value > axisRange[1]) return [];
+        const plane = axis === 'x'
+          ? [[line.value, yr[0], zr[0]], [line.value, yr[1], zr[0]], [line.value, yr[1], zr[1]], [line.value, yr[0], zr[1]]]
+          : axis === 'y'
+            ? [[xr[0], line.value, zr[0]], [xr[1], line.value, zr[0]], [xr[1], line.value, zr[1]], [xr[0], line.value, zr[1]]]
+            : [[xr[0], yr[0], line.value], [xr[1], yr[0], line.value], [xr[1], yr[1], line.value], [xr[0], yr[1], line.value]];
+        const projected = plane.map(([x, y, z]) => project(normalize(x!, xr), normalize(y!, yr), normalize(z!, zr)));
+        return [{ id: line.id, label: line.label,
+          path: projected.map((point, index) => (index ? 'L' : 'M') + point.x + ',' + point.y).join('') + 'Z' }];
+      }) ?? [];
+      return { paths, axes, referencePaths, xBounds: [0, 1] as [number, number],
+        yBounds: [0, 1] as [number, number],
+        xLabel: plotSettings?.axes.x.label || axisName(first.xId),
+        yLabel: (plotSettings?.axes.y.label || axisName(first.yId)) + ' · ' + (plotSettings?.axes.z.label || axisName(first.zId)),
+        timeAxis: false };
+    }
     if (pairedTrajectories.length) {
       const xIsState = availableAxes.find(axis => axis.variableId === xVariable)?.isState === true;
       const yIsState = availableAxes.find(axis => axis.variableId === yVariable)?.isState === true;
@@ -771,7 +932,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     return { paths: plotPath, axes, referencePaths: [], xBounds: [0, 1] as [number, number], yBounds: [0, 1] as [number, number],
       xLabel: `X · ${selectedX?.name ?? '—'}`, yLabel: `Y · ${selectedY?.name ?? '—'} · Z · ${selectedZ?.name ?? '—'}`, timeAxis: false };
   }, [series, mode, activeValueMode, xVariable, yVariable, zVariable, innerWidth, innerHeight, selectedX, selectedY, selectedZ, windowStart, windowEnd, camera,
-    plotSettings, useSeriesValueModes, availableAxes, visible]);
+    plotSettings, useSeriesValueModes, availableAxes, visible, trajectories]);
 
   const isolatedImages = useMemo(() => {
     if ((mode !== 'time' && mode !== 'step') || windowStart === undefined || windowEnd === undefined)
@@ -818,7 +979,10 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     setMode(next);
     onModeChange?.(next);
   };
-  const xTicks = niceTicks(built.xBounds,5);
+  const showTimeTicks = built.timeAxis && plotSettings?.axes.x.automatic !== false;
+  const xTicks = useMemo(() => horizontalTicks(built.xBounds, innerWidth,
+    value => showTimeTicks ? timeTickLabel(value, windowStart, windowEnd) : labelTick(value)),
+    [built.xBounds, innerWidth, showTimeTicks, windowStart, windowEnd]);
   const yTicks = niceTicks(built.yBounds,5);
   const rightTicks = niceTicks(built.rightBounds ?? built.yBounds,5);
   const referenceTime = referenceLinked && (mode === 'time' || mode === 'step') ? readNs(referenceTimeNs) : undefined;
@@ -906,7 +1070,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       </select></label>
       {mode === 'xy' && <label>X 轴<select aria-label="XY X 轴变量" value={xVariable} onChange={event => updateAxis('xId',event.target.value)}>
         {availableAxes.map(option => <option key={option.variableId} value={option.variableId}>{option.name}</option>)}</select></label>}
-      {mode === 'xyz' && <div className="vh-plot-xyz">
+      {mode === 'xyz' && !trajectories?.length && <div className="vh-plot-xyz">
         <label>X<select aria-label="XYZ X 轴变量" value={xVariable} onChange={event => updateAxis('xId',event.target.value)}>{availableAxes.map(option => <option key={option.variableId} value={option.variableId}>{option.name}</option>)}</select></label>
         <label>Y<select aria-label="XYZ Y 轴变量" value={yVariable} onChange={event => updateAxis('yId',event.target.value)}>{availableAxes.map(option => <option key={option.variableId} value={option.variableId}>{option.name}</option>)}</select></label>
         <label>Z<select aria-label="XYZ Z 轴变量" value={zVariable} onChange={event => updateAxis('zId',event.target.value)}>{availableAxes.map(option => <option key={option.variableId} value={option.variableId}>{option.name}</option>)}</select></label>
@@ -1075,9 +1239,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       }}>
       <rect x="0" y="0" width={plotWidth} height={plotHeight} fill="var(--vh-plot-bg, #ffffff)"/>
       {mode !== 'xyz' && xTicks.map((tick, index) => {
-        const x = scale(tick, built.xBounds, SVG.left, SVG.left + innerWidth);
+        const x = scale(tick.value, built.xBounds, SVG.left, SVG.left + innerWidth);
         return <g key={index}><line x1={x} y1={SVG.top} x2={x} y2={SVG.top + innerHeight} stroke="var(--vh-plot-grid, #e5e9ef)" strokeDasharray="4 4"/>
-          <text x={x} y={SVG.top + innerHeight + 19} textAnchor="middle">{built.timeAxis ? timeTickLabel(tick,windowStart,windowEnd) : labelTick(tick)}</text></g>;
+          <text x={x} y={SVG.top + innerHeight + 19} textAnchor={index === 0 ? 'start' : index === xTicks.length - 1 ? 'end' : 'middle'}>{tick.text}</text></g>;
       })}
       {mode !== 'xyz' && yTicks.map((tick, index) => {
         const y = scale(tick, built.yBounds, SVG.top, SVG.top + innerHeight, true);
@@ -1154,7 +1318,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       </select></label>
       <span>Y 轴 {series.filter(item => item.variableId !== xVariable).map(item => item.name).join('、') || '—'}</span>
     </div>}
-    {!showControls && mode === 'xyz' && <div className="vh-plot-axes">
+    {!showControls && mode === 'xyz' && !trajectories?.length && <div className="vh-plot-axes">
       <label>X<select aria-label="XYZ X 轴变量" value={xVariable} onChange={event => updateAxis('xId',event.target.value)}>
         {availableAxes.map(option => <option key={option.variableId} value={option.variableId}>{option.name}</option>)}
       </select></label>

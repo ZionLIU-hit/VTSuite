@@ -12,7 +12,8 @@ import historyPlotStyles from './history-plot.css';
 import styles from './styles.css';
 import { TelemetryChipList } from './telemetry-chip-list.js';
 import { HistoryReplayDialog } from './history-replay-dialog.js';
-import { HistoryController, historyVariableKey, MAX_HISTORY_VARIABLES, monitoringTemplateReferences, queryTemplateDocument, nsToLocalInput, type HistoryState, type HistoryQueryTab, type HistoryRow, type HistorySampling, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
+import { HistoryController, historyVariableKey, MAX_HISTORY_VARIABLES, monitoringTemplateReferences, queryTemplateDocument, nsToLocalInput, type HistoryState, type HistoryQueryTab, type HistorySampling, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
+import { selectionToTsv, updateClipboardSelection, type ClipboardCell, type ClipboardMatrix } from './history-copy.js';
 import { defaultReportTemplate, reportSectionNames, reportSections, type HistoryReportTemplate } from './report-template.js';
 import type { HistoryCall } from './remote.js';
 import { historyRemote } from './remote.js';
@@ -474,6 +475,7 @@ function mount(root: Context) {
     const templateMenuRef = useRef<HTMLDivElement>(null);
     const templateFileRef = useRef<HTMLInputElement>(null);
     const [selectedDraftKeys, setSelectedDraftKeys] = useState<string[]>([]);
+    const [collapsedSelectedGroups, setCollapsedSelectedGroups] = useState<Set<string>>(() => new Set());
     const [outputModal, setOutputModal] = useState<'export' | 'report'>();
     const [sampleModal, setSampleModal] = useState<Json>(), [agentOpen, setAgentOpen] = useState(false);
     const [queryStartLoading, setQueryStartLoading] = useState(false);
@@ -591,6 +593,11 @@ function mount(root: Context) {
       groups.set(key, [...(groups.get(key) ?? []), variable]);
       return groups;
     }, new Map<string, HistoryVariable[]>())];
+    const toggleSelectedGroup = (group: string) => setCollapsedSelectedGroups(current => {
+      const next = new Set(current);
+      if (next.has(group)) next.delete(group); else next.add(group);
+      return next;
+    });
     const selectedDraftKeySet = new Set(selectedDraftKeys);
     const removeSelectedDraftVariables = () => {
       const selected = state.selectedVariables.filter(variable => selectedDraftKeySet.has(historyVariableKey(variable)));
@@ -607,25 +614,10 @@ function mount(root: Context) {
       const rect = layoutRef.current.getBoundingClientRect();
       setConditionsWidth(Math.max(280, Math.min(520, event.clientX - rect.left)));
     };
-    const formatCell = (row: HistoryRow, columnId: string) => {
-      const cell = row.values[columnId];
-      if (!cell || !activeTab) return [];
-      const raw = cell.raw ?? cell.rawHex ?? '';
-      const decoded = cell.engineering ?? cell.display ?? '';
-      return activeTab.valueMode === 'raw' ? [String(raw)]
-        : activeTab.valueMode === 'both' ? [String(raw), String(decoded)] : [String(decoded)];
-    };
-    const copy = async () => {
-      if (!activeTab) return;
-      const cells = activeTab.selectedCells;
-      const text = cells.length ? cells.map(cell => {
-        const row = activeTab.rows[cell.row]; if (!row) return '';
-        if (!cell.variableId) return [row.timeNs,
-          ...activeTab.columns.flatMap(column => formatCell(row,column.id))].join('\t');
-        return formatCell(row,cell.variableId).join('\t');
-      }).join('\n') : activeTab.rows.map(row => [row.timeNs,row.source,row.channel,row.session,row.sequence,row.frame,
-        ...activeTab.columns.flatMap(column => formatCell(row,column.id))].join('\t')).join('\n');
-      try { await navigator.clipboard.writeText(text); controller.patch({ notice: '已复制查询结果。' }); }
+    const copy = async (matrix: ClipboardMatrix) => {
+      const text = selectionToTsv(matrix);
+      if (text === undefined) return;
+      try { await navigator.clipboard.writeText(text); controller.patch({ notice: '已复制选中的表格单元格。', error: '' }); }
       catch { controller.patch({ error: '系统剪贴板不可用。' }); }
     };
     return <div className={'vh-shell' + (conditionsCollapsed ? ' conditions-collapsed' : '')}>
@@ -647,7 +639,8 @@ function mount(root: Context) {
                 <input aria-label="搜索遥测变量" value={state.variableQuery}
                   onChange={event => controller.patch({ variableQuery: event.target.value })}
                   placeholder="搜索 ID、名称或变量名" disabled={!state.variables.length}/>
-                {state.variableQuery && <button className="vh-btn small" aria-label="清除搜索" onClick={() => controller.patch({ variableQuery: '' })}>×</button>}
+                <button className="vh-btn small vh-search-clear" aria-label="清空搜索"
+                  onClick={() => controller.patch({ variableQuery: '' })}>清空</button>
               </div>
               {state.variableQuery.trim() && <div className="vh-variable-matches" role="listbox" aria-label="匹配的遥测变量">
                 {allFiltered.slice(0, 100).map(variable => {
@@ -685,20 +678,30 @@ function mount(root: Context) {
             </section>
             <section className="vh-section vh-draft-variables">
               <div className="vh-section-title">已选变量 <span className="vh-flex"/><small>{variableRows.length}</small></div>
-              <div className="vh-selected-list" role="listbox" aria-multiselectable="true" aria-label="已选查询变量">{variableGroups.map(([group, variables]) => <React.Fragment key={group}>
-                <div className="vh-selected-group"><span>{group}</span><small>{variables.length}</small></div>
-                {variables.map(variable => {
-                  const key = historyVariableKey(variable);
-                  const selected = selectedDraftKeySet.has(key);
-                  const toggle = () => setSelectedDraftKeys(current => current.includes(key) ? current.filter(item => item !== key) : [...current, key]);
-                  return <div className="vh-selected-row" role="option" aria-selected={selected} tabIndex={0} key={key}
-                    onClick={toggle} onKeyDown={event => { if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); toggle(); } }}>
-                    <strong title={variable.name}>{variable.name || '未命名遥测'}</strong>
-                    <small title={variable.telemetryId ?? variable.id}>{variable.telemetryId ?? variable.id}</small>
-                    <button className="vh-btn small" aria-label={'移除 ' + variable.id} onClick={event => { event.preventDefault(); event.stopPropagation(); controller.removeVariable(variable); }}>×</button>
-                  </div>;
-                })}
-              </React.Fragment>)}</div>
+              <div className="vh-selected-list" role="listbox" aria-multiselectable="true" aria-label="已选查询变量">{variableGroups.map(([group, variables]) => {
+                const collapsed = collapsedSelectedGroups.has(group);
+                const groupId = `vh-selected-group-${encodeURIComponent(group)}`;
+                return <div role="group" aria-label={group} data-selected-group={group} key={group}>
+                  <button type="button" className="vh-selected-group" aria-expanded={!collapsed} aria-controls={groupId}
+                    aria-label={`${group}，${variables.length} 项`} onClick={() => toggleSelectedGroup(group)}>
+                    <span className="vh-group-chevron" aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
+                    <span className="vh-group-name">{group}</span><small>{variables.length}</small>
+                  </button>
+                  <div id={groupId} className="vh-selected-group-items" hidden={collapsed}>
+                    {variables.map(variable => {
+                      const key = historyVariableKey(variable);
+                      const selected = selectedDraftKeySet.has(key);
+                      const toggle = () => setSelectedDraftKeys(current => current.includes(key) ? current.filter(item => item !== key) : [...current, key]);
+                      return <div className="vh-selected-row" role="option" aria-selected={selected} tabIndex={0} key={key}
+                        onClick={toggle} onKeyDown={event => { if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); toggle(); } }}>
+                        <strong title={variable.name}>{variable.name || '未命名遥测'}</strong>
+                        <small title={variable.telemetryId ?? variable.id}>{variable.telemetryId ?? variable.id}</small>
+                        <button className="vh-btn small" aria-label={'移除 ' + variable.id} onClick={event => { event.preventDefault(); event.stopPropagation(); controller.removeVariable(variable); }}>×</button>
+                      </div>;
+                    })}
+                  </div>
+                </div>;
+              })}</div>
             </section>
             {state.error && <p role="alert" className="vh-error">{state.error}</p>}
             <div className="vh-selection-actions">
@@ -734,9 +737,11 @@ function mount(root: Context) {
             <button className="vh-btn" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
           </header>
           <div className="vh-tabs" role="tablist" aria-label="历史查询结果">
-            {state.tabs.map(tab => <button key={tab.queryId} role="tab" aria-selected={state.activeTabId === tab.queryId}
-              onClick={() => controller.activateTab(tab.queryId)} title={tab.title}><span>{tab.title}</span>
-              <small>{tab.rows.length}{tab.totalRows ? '/' + tab.totalRows : ''}</small>
+            {state.tabs.slice().reverse().map(tab => <button key={tab.queryId} role="tab" aria-selected={state.activeTabId === tab.queryId}
+              onClick={() => controller.activateTab(tab.queryId)} title={`${tab.title}\n${tab.columns.length} 项遥测\n接收时间：${nsToLocalInput(tab.fromNs).replace('T',' ')} ～ ${nsToLocalInput((BigInt(tab.toNs) - 1n).toString()).replace('T',' ')}`}>
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke={tab.view === 'plot' ? '#3479ae' : '#477e50'} strokeWidth="1.4">
+                {tab.view === 'plot' ? <path d="M1.5 2v11.5H15M3 10l3.5-3.5L9 8l5-5"/> : <><rect x="1.5" y="1.5" width="13" height="13" rx="1.2"/><path d="M2 5.5h12M6 2v12M2 10h12"/></>}
+              </svg><span>{tab.title}</span>
               <span role="button" tabIndex={0} aria-label={'关闭结果 ' + tab.queryId} onClick={event => {
                 event.stopPropagation(); void controller.closeTab(tab.queryId);
               }}>×</span>
@@ -750,6 +755,7 @@ function mount(root: Context) {
               <label>采样方式<select aria-label="历史采样" value={activeTab.sampling} onChange={event => void controller.setSampling(activeTab.queryId, event.target.value as HistorySampling)}>
                 <option value="raw">原始采样</option><option value="second">每秒末次</option>
               </select></label>
+              <span className="vh-result-toolbar-spacer" aria-hidden="true"/>
               {activeTab.view === 'table'
                 ? <button className="vh-btn" onClick={() => controller.setTabView(activeTab.queryId, 'plot')}>绘图</button>
                 : <button className="vh-btn" onClick={() => controller.setTabView(activeTab.queryId, 'table')}>数据表</button>}
@@ -850,7 +856,7 @@ function mount(root: Context) {
 
   }
 
-  function ResultTable({ tab, onCopy }: { tab: HistoryQueryTab; onCopy(): void }) {
+  function ResultTable({ tab, onCopy }: { tab: HistoryQueryTab; onCopy(matrix: ClipboardMatrix): void }) {
     const state = useHistory(controller);
     type ValueColumn = { key: string; variableId: string; field: 'raw' | 'decoded'; label: string; title: string };
     const valueColumns: ValueColumn[] = tab.columns.flatMap(column => {
@@ -860,6 +866,105 @@ function mount(root: Context) {
         field: field as ValueColumn['field'], label, title: `${column.name}${column.unit ? ` (${column.unit})` : ''} · ${column.telemetryId ?? column.id} · ${label}` }));
     });
     const tableRef = useRef<HTMLDivElement>(null);
+    const copySelectionRef = useRef<ClipboardCell[]>([]);
+    const selectionAnchorRef = useRef<ClipboardCell | undefined>(undefined);
+    const draggingSelectionRef = useRef(false);
+    const dragMovedRef = useRef(false);
+    const [copySelection, setCopySelection] = useState<ClipboardCell[]>([]);
+    const [copyMenu, setCopyMenu] = useState<{ left: number; top: number }>();
+    const commitCopySelection = (selection: ClipboardCell[]) => {
+      copySelectionRef.current = selection;
+      setCopySelection(selection);
+    };
+    const sameCell = (left: ClipboardCell, right: ClipboardCell) => left.row === right.row && left.column === right.column;
+    const cellSelected = (cell: ClipboardCell) => copySelection.some(selected => sameCell(selected, cell));
+    const selectCopyCell = (cell: ClipboardCell, modifiers: { toggle?: boolean; extend?: boolean } = {}) => {
+      const next = updateClipboardSelection(copySelectionRef.current, selectionAnchorRef.current, cell, modifiers);
+      selectionAnchorRef.current = next.anchor;
+      commitCopySelection(next.selection);
+    };
+    const copyMatrix = (includeHeaders = false): ClipboardMatrix => ({
+      headers: ['时间', ...valueColumns.map(column => column.title)],
+      rows: tab.rows.map(row => [formatReceiveTime(row.timeNs),
+        ...valueColumns.map(column => formatValue(row.values[column.variableId], column.field))]),
+      selection: copySelectionRef.current,
+      includeHeaders,
+      fieldFormat: 'replace',
+      lineEnding: '\n',
+    });
+    const showCopyMenu = (cell: ClipboardCell, clientX: number, clientY: number) => {
+      if (!copySelectionRef.current.some(selected => sameCell(selected, cell))) {
+        selectionAnchorRef.current = cell;
+        commitCopySelection([cell]);
+      }
+      setCopyMenu({ left: Math.max(8, Math.min(clientX, window.innerWidth - 190)),
+        top: Math.max(8, Math.min(clientY, window.innerHeight - 92)) });
+    };
+    const handleCellClick = (event: React.MouseEvent<HTMLElement>, cell: ClipboardCell) => {
+      if (dragMovedRef.current) { dragMovedRef.current = false; draggingSelectionRef.current = false; return; }
+      if (draggingSelectionRef.current) draggingSelectionRef.current = false;
+      selectCopyCell(cell, { toggle: event.ctrlKey || event.metaKey, extend: event.shiftKey });
+    };
+    const handleCellMouseDown = (event: React.MouseEvent<HTMLElement>, cell: ClipboardCell) => {
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      draggingSelectionRef.current = true;
+      dragMovedRef.current = false;
+      selectionAnchorRef.current = cell;
+      commitCopySelection([cell]);
+      event.currentTarget.focus();
+    };
+    const handleCellMouseEnter = (event: React.MouseEvent<HTMLElement>, cell: ClipboardCell) => {
+      if (!draggingSelectionRef.current || event.buttons === 0) return;
+      if (!sameCell(selectionAnchorRef.current ?? cell, cell)) dragMovedRef.current = true;
+      selectCopyCell(cell, { extend: true });
+    };
+    const handleCellContextMenu = (event: React.MouseEvent<HTMLElement>, cell: ClipboardCell) => {
+      event.preventDefault();
+      showCopyMenu(cell, event.clientX, event.clientY);
+    };
+    const parseCopyCell = (target: EventTarget | null): ClipboardCell | undefined => {
+      const element = (target as HTMLElement | null)?.closest<HTMLElement>('[data-copy-row][data-copy-column]');
+      if (!element) return undefined;
+      const row = Number(element.dataset.copyRow), column = Number(element.dataset.copyColumn);
+      return Number.isInteger(row) && Number.isInteger(column) ? { row, column } : undefined;
+    };
+    const handleTableKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
+        event.preventDefault();
+        onCopy(copyMatrix());
+        return;
+      }
+      if (event.key === 'Escape' && copyMenu) { event.preventDefault(); setCopyMenu(undefined); return; }
+      const current = parseCopyCell(event.target);
+      if ((event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') && current) {
+        event.preventDefault();
+        const element = (event.target as HTMLElement).closest<HTMLElement>('[data-copy-row][data-copy-column]');
+        const rect = element?.getBoundingClientRect();
+        if (rect) showCopyMenu(current, rect.left + Math.min(rect.width / 2, 80), rect.bottom);
+        return;
+      }
+      if (!current || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      event.preventDefault();
+      const row = Math.max(0, Math.min(tab.rows.length - 1, current.row + (event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0)));
+      const column = Math.max(0, Math.min(valueColumns.length, current.column + (event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0)));
+      const next = { row, column };
+      const cell = tableRef.current?.querySelector<HTMLElement>(`[data-copy-row="${row}"][data-copy-column="${column}"]`);
+      cell?.focus();
+      selectCopyCell(next, { extend: event.shiftKey });
+    };
+    useEffect(() => {
+      copySelectionRef.current = [];
+      selectionAnchorRef.current = undefined;
+      draggingSelectionRef.current = false;
+      dragMovedRef.current = false;
+      setCopySelection([]);
+      setCopyMenu(undefined);
+    }, [tab.queryId, tab.pageIndex, tab.pageSize, tab.valueMode]);
+    useEffect(() => {
+      const stopDragging = () => { draggingSelectionRef.current = false; };
+      window.addEventListener('mouseup', stopDragging);
+      return () => window.removeEventListener('mouseup', stopDragging);
+    }, []);
     const [viewportWidth, setViewportWidth] = useState(0);
     const [columnWidths, setColumnWidths] = useState<Record<string, number>>(() => {
       try { return JSON.parse(localStorage.getItem(`vtsuite.history.tableWidths.${state.modelId || 'workstation'}`) ?? '{}'); }
@@ -874,7 +979,7 @@ function mount(root: Context) {
       observer.observe(element);
       return () => observer.disconnect();
     }, []);
-    const minimumTimeWidth = 300;
+    const minimumTimeWidth = 280;
     const rowNumberWidth = 42;
     const minimumValueWidth = 110;
     const fittedValueWidth = Math.max(minimumValueWidth,
@@ -925,9 +1030,14 @@ function mount(root: Context) {
     const resizer = (key: string) => <div className="vh-table-resizer" role="separator" aria-orientation="vertical"
       aria-label="调整列宽" onPointerDown={event => beginResize(key, event)} onPointerMove={resizeColumn}
       onPointerUp={finishResize} onPointerCancel={finishResize}/>;
+    const copyFromMenu = (includeHeaders = false) => {
+      onCopy(copyMatrix(includeHeaders));
+      setCopyMenu(undefined);
+    };
     return <>
-      <div ref={tableRef} className="vh-table-wrap" onKeyDown={event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='c'){event.preventDefault();onCopy();}}}>
-        <table className="vh-table">
+      <div ref={tableRef} className="vh-table-wrap" onKeyDown={handleTableKeyDown}
+        onMouseUp={() => {draggingSelectionRef.current = false;}}>
+        <table className="vh-table" data-target-row-height="30">
           <colgroup><col style={{ width: widthOf('index') }}/><col style={{ width: widthOf('time') }}/>{valueColumns.map(column=><col key={column.key} style={{ width: widthOf(column.key) }}/>)}</colgroup>
           <thead><tr><th rowSpan={2} className="vh-table-index-header"></th><th rowSpan={2} className="vh-table-time-header">时间{resizer('time')}</th>{groupHeader}</tr>
             <tr>{valueColumns.map(column=><th key={column.key} className="vh-table-value-header">{column.label}{resizer(column.key)}</th>)}</tr></thead>
@@ -943,12 +1053,41 @@ function mount(root: Context) {
               const target=(event.target as Element).closest('[data-variable-id]'), variableId=target?.getAttribute('data-variable-id');
               controller.updateTab(tab.queryId,{selectedCells:variableId?[...tab.selectedCells,{row:rowIndex,variableId}]:[{row:rowIndex,variableId:''}]});
             }}>
-            <td className="vh-table-row-number">{rowIndex + 1}</td><td title={row.timeNs} data-variable-id="">{formatReceiveTime(row.timeNs)}</td>
-            {valueColumns.map(column=>{const cell=row.values[column.variableId],quality=String(cell?.quality_text??cell?.quality??'');return <td key={column.key} data-variable-id={column.variableId} title={quality} className={quality&&quality.toUpperCase()!=='VALID'?'vh-muted':''}>{formatValue(cell,column.field)}</td>;})}
+            <td className="vh-table-row-number">{rowIndex + 1}</td>
+            <td title={row.timeNs} data-variable-id="" data-copy-row={rowIndex} data-copy-column={0} tabIndex={0}
+              aria-selected={cellSelected({ row: rowIndex, column: 0 })}
+              className={cellSelected({ row: rowIndex, column: 0 }) ? 'vh-copy-selected' : undefined}
+              onMouseDown={event => handleCellMouseDown(event, { row: rowIndex, column: 0})}
+              onMouseEnter={event => handleCellMouseEnter(event, { row: rowIndex, column: 0})}
+              onClick={event => handleCellClick(event, { row: rowIndex, column: 0})}
+              onContextMenu={event => handleCellContextMenu(event, { row: rowIndex, column: 0})}>
+              {formatReceiveTime(row.timeNs)}
+            </td>
+            {valueColumns.map((column,valueIndex)=>{
+              const cell=row.values[column.variableId],quality=String(cell?.quality_text??cell?.quality??'');
+              const value=formatValue(cell,column.field),centered=value.length<=20;
+              const copyCell = { row: rowIndex, column: valueIndex + 1 };
+              const selectedForCopy = cellSelected(copyCell);
+              return <td key={column.key} data-variable-id={column.variableId}
+                data-copy-row={copyCell.row} data-copy-column={copyCell.column} tabIndex={0} aria-selected={selectedForCopy}
+                data-value-alignment={centered?'center':'left'} title={quality}
+                className={[quality&&quality.toUpperCase()!=='VALID'?'vh-muted':'',centered?'vh-table-value-centered':'',selectedForCopy?'vh-copy-selected':''].filter(Boolean).join(' ')}
+                onMouseDown={event => handleCellMouseDown(event, copyCell)}
+                onMouseEnter={event => handleCellMouseEnter(event, copyCell)}
+                onClick={event => handleCellClick(event, copyCell)}
+                onContextMenu={event => handleCellContextMenu(event, copyCell)}>{value}</td>;
+            })}
           </tr>)}</tbody>
         </table>
         {!tab.rows.length&&<div className="vh-empty"><strong>该页没有有效样本</strong></div>}
       </div>
+      {copyMenu && <div className="vh-copy-menu" role="menu" aria-label="结果表复制菜单"
+        style={{ left: copyMenu.left, top: copyMenu.top }} onKeyDown={event => {
+          if (event.key === 'Escape') {event.preventDefault();setCopyMenu(undefined);}
+        }}>
+        <button type="button" role="menuitem" onClick={() => copyFromMenu(false)}>复制</button>
+        <button type="button" role="menuitem" onClick={() => copyFromMenu(true)}>复制含表头</button>
+      </div>}
       <div className="vh-table-footer">
         <span>{tab.totalRows ? `共 ${tab.totalRows} 行` : `已读取 ${tab.pages.reduce((count,page)=>count+page.length,0)} 行`}
           {' · 第 '}{tab.pageIndex+1}{tab.totalRows ? ` / ${Math.max(1,Math.ceil(Number(tab.totalRows)/tab.pageSize))} 页` : ' 页'}</span><span className="vh-flex"/>

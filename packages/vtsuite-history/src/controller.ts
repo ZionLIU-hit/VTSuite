@@ -166,8 +166,13 @@ function queryTab(result: HistoryResult, request: Json, view: HistoryQueryTab['v
   const toNs = String(result.toNs ?? request.toNs ?? '');
   const sourceIds = Array.isArray(result.sourceIds) ? result.sourceIds.map(String) : request.sourceIds.map(String);
   const columns: HistoryColumn[] = result.columns ?? request.columns ?? [];
+  const firstName = columns[0]?.name || columns[0]?.id || '历史查询';
+  const compactDate = (ns: string) => nsToLocalInput(ns).slice(5, 16).replace('T', ' ');
+  const inclusiveEnd = (BigInt(toNs) - 1n).toString();
+  const title = firstName + (columns.length > 1 ? `等${columns.length}项` : '') +
+    ` · ${compactDate(fromNs)}～${compactDate(inclusiveEnd)}`;
   return {
-    queryId: String(result.queryId), title: `${columns.length} 项 · ${sourceIds.length} 个来源 · ${nsToLocalInput(fromNs)}`,
+    queryId: String(result.queryId), title,
     sourceIds, fromNs, toNs, columns, rows: result.rows ?? [], pages: result.rows?.length ? [result.rows] : [], pageIndex: 0, pageSize: 100,
     nextCursor: result.nextCursor == null ? undefined : String(result.nextCursor),
     hasMore: result.hasMore === false ? false : true, totalRows: result.totalRows == null ? undefined : String(result.totalRows),
@@ -230,6 +235,7 @@ export class HistoryController {
   private state: HistoryState;
   private listeners = new Set<() => void>();
   private requestEpoch = 0;
+  private resultSequence = 0;
   private active = new Map<string, AbortController>();
   constructor(private readonly call: HistoryCall, modelId = '') { this.state = defaultState(modelId); }
   getSnapshot = () => this.state;
@@ -249,6 +255,7 @@ export class HistoryController {
     }
     this.cancelAll();
     this.state = defaultState(modelId);
+    this.resultSequence = 0;
     this.emit();
   }
   private scope() { return this.state.modelId ? { modelId: this.state.modelId } : {}; }
@@ -392,6 +399,10 @@ export class HistoryController {
       if (view === 'replay') {
         this.patch({ notice: `已冻结 ${tab.sourceIds.length} 个录制的回放范围。` });
         return;
+      }
+      const sequence = ++this.resultSequence;
+      if (this.state.tabs.some(other => other.title === tab.title || other.title.startsWith(tab.title + ' #'))) {
+        tab.title += ' #' + sequence;
       }
       this.patch({ tabs: [...this.state.tabs, tab], activeTabId: tab.queryId, notice: `已冻结 ${tab.sourceIds.length} 个来源的查询范围。` });
       if (view === 'table') await this.loadMore(tab.queryId);

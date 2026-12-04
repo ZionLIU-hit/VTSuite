@@ -59,6 +59,8 @@ test('two frozen results keep their own identity, input range and continuation c
     const [older, newer] = controller.getSnapshot().tabs;
     assert.deepEqual(older?.sourceIds, ['record1']);
     assert.deepEqual(newer?.sourceIds, ['record2']);
+    assert.equal(older?.title, '温度 · 12-03 10:09～12-03 10:09');
+    assert.equal(newer?.title, '温度 · 12-03 10:09～12-03 10:09 #2');
     assert.notEqual(older?.fromNs, newer?.fromNs);
     const identity = { telemetryId: 'A', sequence: '7', logicalFrame: 1, observationOrdinal: 0 };
     await controller.inspectSample('query-1', 'trajectory-1', { receiveNs: '1700000000000000000', sampleIdentity: identity });

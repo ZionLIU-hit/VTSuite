@@ -108,6 +108,19 @@ test('history renderer applies template axes, per-series mode, line style, visib
   assert.match(timeMarkup, /data-reference-line-id="time-marker"><line x1="148\.5" y1="18" x2="148\.5"/,
     'VTM history axes and x reference lines use elapsed seconds');
   assert.match(timeMarkup, /VTM elapsed seconds/);
+  assert.match(timeMarkup, /text-anchor="start">2<\/text>/);
+  assert.match(timeMarkup, /text-anchor="end">10<\/text>/);
+});
+
+test('history time ticks include both ends of a short window crossing local midnight', () => {
+  const start = BigInt(new Date(2025, 11, 31, 23, 59, 59).getTime()) * 1_000_000n;
+  const markup = renderToStaticMarkup(React.createElement(HistoryPlot, {
+    data: { fromNs: String(start), toNs: String(start + 2_000_000_000n), series: [
+      { variableId: 'a', name: 'A', points: [{ receiveNs: String(start), engineering: '30' }] },
+    ] }, mode: 'time', width: 1200, height: 400, showControls: false,
+  }));
+  assert.match(markup, /text-anchor="start">2025-12-31 23:59:59<\/text>/);
+  assert.match(markup, /text-anchor="end">2026-01-01 00:00:00<\/text>/);
 });
 test('script-authored layouts retain column count outside the four toolbar presets', async () => {
   const template = JSON.parse(await readFile(fixturePath, 'utf8'));

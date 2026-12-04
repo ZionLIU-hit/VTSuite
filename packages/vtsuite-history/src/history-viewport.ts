@@ -1,5 +1,6 @@
 import type { HistoricalPlotPoint, HistoricalPlotSeries } from './history-plot.js';
 import type { IsolatedHistoryPoints } from './history-isolated.js';
+import type { HistoryTrajectory } from './history-trajectory.js';
 
 interface ViewportData {
   recordCount: number;
@@ -13,6 +14,11 @@ type ViewportSeries = HistoricalPlotSeries & { viewport?: ViewportData; isolated
 type PairPoint = Record<string, any>;
 interface PairedSeries {
   id?: string; variableId?: string; yVariableId?: string; zVariableId?: string;
+  xVariableId?: string; xId?: string; yId?: string; zId?: string;
+  xValueMode?: HistoryTrajectory['xValueMode']; yValueMode?: HistoryTrajectory['yValueMode'];
+  zValueMode?: HistoryTrajectory['zValueMode'];
+  label?: string; color?: string; visible?: boolean; lineWidth?: number;
+  linePattern?: HistoryTrajectory['linePattern'];
   name?: string; zName?: string; unit?: string; points: PairPoint[];
 }
 
@@ -135,9 +141,27 @@ async function unpackSeries(series: ViewportSeries): Promise<HistoricalPlotSerie
 export async function decodeHistoryViewport(result: { series?: ViewportSeries[]; pairedSeries?: PairedSeries[]; trajectories?: PairedSeries[] }): Promise<HistoricalPlotSeries[]> {
   const series = await Promise.all((result.series ?? []).map(unpackSeries));
   const assigned = new Set<string>();
-  for (const trajectory of result.pairedSeries ?? result.trajectories ?? []) {
+  for (let index = 0; index < (result.pairedSeries ?? result.trajectories ?? []).length; ++index) {
+    const trajectory = (result.pairedSeries ?? result.trajectories ?? [])[index]!;
     const anchor = trajectory.zVariableId ?? trajectory.yVariableId ?? trajectory.variableId;
     if (!anchor) throw new Error('配对结果缺少锚点遥测 ID。');
+    const first = trajectory.points[0];
+    const xId = trajectory.xVariableId ?? trajectory.xId ?? String(first?.xSampleIdentity?.telemetryId ?? '');
+    const yId = trajectory.yVariableId ?? trajectory.yId ?? String(first?.ySampleIdentity?.telemetryId ?? '');
+    const zId = trajectory.zVariableId ?? trajectory.zId ?? String(first?.zSampleIdentity?.telemetryId ?? '');
+    const trajectorySpec: HistoryTrajectory | undefined = zId && xId && yId ? {
+      id: trajectory.id ?? trajectory.variableId ?? JSON.stringify([xId, yId, zId, index]),
+      xId, yId, zId,
+      ...(trajectory.xValueMode ? { xValueMode: trajectory.xValueMode } : {}),
+      ...(trajectory.yValueMode ? { yValueMode: trajectory.yValueMode } : {}),
+      ...(trajectory.zValueMode ? { zValueMode: trajectory.zValueMode } : {}),
+      ...(trajectory.label ?? trajectory.name ?? trajectory.zName
+        ? { label: trajectory.label ?? trajectory.name ?? trajectory.zName } : {}),
+      ...(trajectory.color ? { color: trajectory.color } : {}),
+      ...(trajectory.visible === undefined ? {} : { visible: trajectory.visible }),
+      ...(trajectory.lineWidth === undefined ? {} : { lineWidth: trajectory.lineWidth }),
+      ...(trajectory.linePattern ? { linePattern: trajectory.linePattern } : {}),
+    } : undefined;
     const points = trajectory.points.map(p => {
       const axis = (key: 'x' | 'y' | 'z') => ({
         value: String(p[key + 'Value'] ?? ''),
@@ -155,9 +179,13 @@ export async function decodeHistoryViewport(result: { series?: ViewportSeries[];
       };
     });
     const item = !assigned.has(anchor) && series.find(s => s.variableId === anchor);
-    if (item) item.points = points;
+    if (item) {
+      item.points = points;
+      if (trajectorySpec) item.trajectory = trajectorySpec;
+    }
     else series.push({ variableId: assigned.has(anchor) ? JSON.stringify([anchor, trajectory.id]) : anchor,
-      name: trajectory.name ?? trajectory.zName ?? trajectory.id ?? anchor, unit: trajectory.unit, points });
+      name: trajectory.label ?? trajectory.name ?? trajectory.zName ?? trajectory.id ?? anchor,
+      unit: trajectory.unit, points, ...(trajectorySpec ? { trajectory: trajectorySpec } : {}) });
     assigned.add(anchor);
   }
   return series;
