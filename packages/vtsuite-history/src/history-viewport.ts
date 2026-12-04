@@ -11,7 +11,10 @@ interface ViewportData {
 }
 type ViewportSeries = HistoricalPlotSeries & { viewport?: ViewportData; isolated?: boolean; state?: boolean };
 type PairPoint = Record<string, any>;
-interface PairedSeries { variableId: string; name?: string; unit?: string; points: PairPoint[] }
+interface PairedSeries {
+  id?: string; variableId?: string; yVariableId?: string; zVariableId?: string;
+  name?: string; zName?: string; unit?: string; points: PairPoint[];
+}
 
 const qualityNames = ['INVALID', 'VALID', 'STALE', 'PARSE_ERROR'];
 const recordSize = 68;
@@ -131,7 +134,10 @@ async function unpackSeries(series: ViewportSeries): Promise<HistoricalPlotSerie
 /** Decode the native viewport once. Full-resolution sample and table RPCs keep their public JSON shape. */
 export async function decodeHistoryViewport(result: { series?: ViewportSeries[]; pairedSeries?: PairedSeries[]; trajectories?: PairedSeries[] }): Promise<HistoricalPlotSeries[]> {
   const series = await Promise.all((result.series ?? []).map(unpackSeries));
+  const assigned = new Set<string>();
   for (const trajectory of result.pairedSeries ?? result.trajectories ?? []) {
+    const anchor = trajectory.zVariableId ?? trajectory.yVariableId ?? trajectory.variableId;
+    if (!anchor) throw new Error('配对结果缺少锚点遥测 ID。');
     const points = trajectory.points.map(p => {
       const axis = (key: 'x' | 'y' | 'z') => ({
         value: String(p[key + 'Value'] ?? ''),
@@ -144,13 +150,15 @@ export async function decodeHistoryViewport(result: { series?: ViewportSeries[];
         receiveNs: String(p.timeNs ?? p.receiveNs ?? p.zTimeNs ?? p.yTimeNs),
         session: p.session, sequence: String(p.sequence), frame: p.logicalFrame, source: p.source,
         channel: p.channel, timeSegment: String(p.segment), breakBefore: !!p.breakBefore,
-        sampleIdentity: p.sampleIdentity, quality: 'VALID',
+        sampleIdentity: p.sampleIdentity, display: String(p.zValue ?? p.yValue ?? ''), quality: 'VALID',
         axisValues: { x: axis('x'), y: axis('y'), ...(p.zValue != null ? { z: axis('z') } : {}) },
       };
     });
-    const item = series.find(s => s.variableId === trajectory.variableId);
+    const item = !assigned.has(anchor) && series.find(s => s.variableId === anchor);
     if (item) item.points = points;
-    else series.push({ variableId: trajectory.variableId, name: trajectory.name ?? trajectory.variableId, unit: trajectory.unit, points });
+    else series.push({ variableId: assigned.has(anchor) ? JSON.stringify([anchor, trajectory.id]) : anchor,
+      name: trajectory.name ?? trajectory.zName ?? trajectory.id ?? anchor, unit: trajectory.unit, points });
+    assigned.add(anchor);
   }
   return series;
 }

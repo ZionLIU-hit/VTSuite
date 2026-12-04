@@ -464,7 +464,11 @@ export class HistoryController {
   }
   async inspectSample(queryId: string, variableId: string, point: { receiveNs: string; sampleIdentity?: Record<string, unknown> | null }, signal?: AbortSignal) {
     const tab = this.state.tabs.find(item => item.queryId === queryId); if (!tab) return;
-    return this.request('query.sample', { queryId, variableId,
+    // A trajectory has a display ID of its own. The sample is anchored to an
+    // actual Y (XY) or Z (XYZ) telemetry variable in the frozen query.
+    const identityId = point.sampleIdentity?.telemetryId;
+    const sampleVariable = typeof identityId === 'string' && identityId ? identityId : variableId;
+    return this.request('query.sample', { queryId, variableId: sampleVariable,
       ...(point.sampleIdentity ? { sampleIdentity: point.sampleIdentity } : { targetNs: point.receiveNs }) }, signal);
   }
   async loadPacket(queryId: string, row: HistoryRow) {

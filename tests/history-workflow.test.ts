@@ -60,5 +60,11 @@ test('two frozen results keep their own identity, input range and continuation c
     assert.deepEqual(older?.sourceIds, ['record1']);
     assert.deepEqual(newer?.sourceIds, ['record2']);
     assert.notEqual(older?.fromNs, newer?.fromNs);
+    const identity = { telemetryId: 'A', sequence: '7', logicalFrame: 1, observationOrdinal: 0 };
+    await controller.inspectSample('query-1', 'trajectory-1', { receiveNs: '1700000000000000000', sampleIdentity: identity });
+    assert.equal(requests.at(-1)?.operation, 'query.sample');
+    assert.equal(requests.at(-1)?.args.queryId, 'query-1');
+    assert.equal(requests.at(-1)?.args.variableId, 'A');
+    assert.deepEqual(requests.at(-1)?.args.sampleIdentity, identity);
   } finally { controller.dispose(); }
 });

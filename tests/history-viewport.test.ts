@@ -74,7 +74,9 @@ test('XYZ display draws paired axis values when Native supplies only the selecte
   const meta = ['X','Y','Z'].map(variableId=>({variableId,name:variableId,points:[]}));
   const pairs = [1,2,3].map(n=>({timeNs:String(100+n),xValue:String(n),yValue:String(n*2),zValue:String(n*n),
     xTimeNs:String(100+n),yTimeNs:String(100+n),zTimeNs:String(100+n),sequence:String(n),session:'s'}));
-  const series = await decodeHistoryViewport({series:meta, pairedSeries:[{variableId:'Z',points:pairs}]});
+  const series = await decodeHistoryViewport({series:meta, trajectories:[{id:'orbit',yVariableId:'Y',zVariableId:'Z',points:pairs}]});
+  assert.equal(series.length,3);
+  assert.equal(series.find(item=>item.variableId==='Z')?.points.length,pairs.length);
   const html = renderToStaticMarkup(createElement(HistoryPlot, {data:{series},mode:'xyz',valueMode:'engineering',
     width:640,height:320,axes:{xId:'X',yId:'Y',zId:'Z'}}));
   assert.match(html, /<path[^>]* d="M[^"]+L[^"]+"/);
