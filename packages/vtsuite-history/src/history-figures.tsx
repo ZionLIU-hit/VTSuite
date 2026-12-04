@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { HistoryPlot, captureHistoryPlotPng, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes } from './history-plot.js';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes } from './history-plot.js';
 import { decodeHistoryViewport } from './history-viewport.js';
 import { FigureMenu, FigureTool } from './figure-tools.js';
 import { nsToLocalInput, type HistoryController, type HistoryQueryTab, type HistoryRow, type Json } from './controller.js';
@@ -338,6 +338,18 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     return () => { cancelAnimationFrame(frame); request.abort(); };
   }, [controller, tab.queryId, idKey, panel.type, fromNs, toNs, width, tab.valueMode, xId, yId, zId, toleranceNs,
     plotBaseKey, plotWindowKey, fullWindow]);
+  const readExactHover = useCallback(async (point: HistoricalPlotPoint, variableId: string, signal: AbortSignal) => {
+    const result = await controller.inspectSample(tab.queryId, variableId, point, signal);
+    const sample = (result?.sample ?? {}) as Json;
+    const raw = sample.raw_value ?? sample.raw ?? sample.rawHex ?? '';
+    const decoded = sample.engineering_value ?? sample.engineering ?? sample.display_value ?? sample.display ?? sample.enum_text ?? '';
+    const value = tab.valueMode === 'raw' ? String(raw)
+      : tab.valueMode === 'both' ? `${String(raw)} / ${String(decoded)}` : String(decoded);
+    const timeNs = String(sample.receive_ns ?? sample.time_ns ?? point.receiveNs);
+    const identity = [sample.sequence ?? point.sequence, sample.source ?? point.source, sample.channel ?? point.channel]
+      .filter(Boolean).join(' / ');
+    return `${value || '无值'} · ${timeNs} ns${identity ? ` · ${identity}` : ''}`;
+  }, [controller, tab.queryId, tab.valueMode]);
   return <div ref={element} className="vh-plot-data" aria-busy={loading}
     data-history-plot-state="true" data-rendered-from-ns={rendered?.fromNs ?? ''}
     data-rendered-to-ns={rendered?.toNs ?? ''} data-rendered-series-count={rendered?.seriesCount ?? 0}
@@ -353,16 +365,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
       boxZoom={boxZoom} referenceLinked={referenceLinked} referenceTimeNs={referenceTimeNs}
       onReferenceTimeChange={onReferenceTimeChange}
       onWindowChange={time ? changeRange : undefined}
-      onHover={async (point,variableId,signal)=>{
-        const result=await controller.inspectSample(tab.queryId,variableId,point,signal);
-        const sample=(result?.sample??{}) as Json;
-        const raw=sample.raw_value??sample.raw??sample.rawHex??'';
-        const decoded=sample.engineering_value??sample.engineering??sample.display_value??sample.display??sample.enum_text??'';
-        const value=tab.valueMode==='raw'?String(raw):tab.valueMode==='both'?`${String(raw)} / ${String(decoded)}`:String(decoded);
-        const timeNs=String(sample.receive_ns??sample.time_ns??point.receiveNs);
-        const identity=[sample.sequence??point.sequence,sample.source??point.source,sample.channel??point.channel].filter(Boolean).join(' / ');
-        return `${value||'无值'} · ${timeNs} ns${identity?` · ${identity}`:''}`;
-      }}
+      onHover={readExactHover}
       onInspect={(point, variableId) => void controller.inspectSample(tab.queryId, variableId, point)
         .then(value => { if (value) onSample(value); }).catch(error => setError(error.message))}/> : <p className="vh-muted">读取绘图样本…</p>}
   </div>;
