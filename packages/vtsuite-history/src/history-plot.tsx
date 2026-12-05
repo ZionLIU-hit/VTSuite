@@ -131,6 +131,8 @@ interface ActivityBand { x: number; width: number; y: number; height: number; co
 interface SeriesPath { id: string; name: string; unit: string; color: string; path: string; isolatedPath: string; points: XYPoint[]; activityBands: ActivityBand[]; isolatedSamples?: IsolatedHistoryPoints; isolatedOnly?: boolean; isState?: boolean; visible?: boolean; lineWidth?: number; linePattern?: PlotSettings['series'][number]['linePattern']; axis?: 'left'|'right'; xyzScreenX?: Float64Array; xyzScreenY?: Float64Array; xyzSourcePoints?: Array<XYZBasePoint | null> }
 interface PlotBuildResult {
   paths: SeriesPath[];
+  xyzGridLines?: Array<{ id: string; start: { x: number; y: number }; end: { x: number; y: number } }>;
+  xyzFrameLines?: Array<{ id: string; start: { x: number; y: number }; end: { x: number; y: number } }>;
   axes: Array<{ label: string; start: { x: number; y: number }; end: { x: number; y: number } }>;
   referencePaths: Array<{ id: string; label: string; path: string }>;
   xBounds: [number, number];
@@ -145,7 +147,87 @@ interface PlotBuildResult {
 
 const COLORS = ['#0070c0', '#ed7d31', '#70ad47', '#a55eea', '#009999', '#c0504d'];
 const INVALID_QUALITY = new Set(['INVALID', 'NO_DATA', 'MISSING', 'GAP', 'ERROR', 'UNKNOWN', 'PARSEERROR', '0', '3']);
-const SVG = { left: 58, top: 18, right: 18, bottom: 28 };
+const BASE_SVG = { left: 58, top: 18, right: 18, bottom: 28 };
+
+export function historyPlotInsets(mode: HistoryPlotType, plotWidth: number) {
+  if (mode !== 'xy') return BASE_SVG;
+  const side = Math.min(96, Math.max(58, (plotWidth - 120) / 2));
+  return { left: side, top: BASE_SVG.top, right: side, bottom: 56 };
+}
+
+export interface HistoryXYZCamera { yaw: number; pitch: number; zoom: number }
+export interface HistoryXYZProjection {
+  project(x: number, y: number, z: number): { x: number; y: number };
+  margin: number;
+  pixels: number;
+  bounds: { left: number; right: number; top: number; bottom: number };
+  rear: [number, number, number];
+  front: [number, number, number];
+}
+
+/** Orthographic VTM projection and cube framing for normalized XYZ coordinates. */
+export function createHistoryXYZProjection(width: number, height: number, camera: HistoryXYZCamera,
+  pan = { x: 0, y: 0 }): HistoryXYZProjection {
+  const plotWidth = Math.max(1, width), plotHeight = Math.max(1, height);
+  const cosAz = Math.cos(camera.yaw), sinAz = Math.sin(camera.yaw);
+  const cosEl = Math.cos(camera.pitch), sinEl = Math.sin(camera.pitch);
+  const unscaled = (x: number, y: number, z: number) => ({
+    x: cosAz * x - sinAz * y,
+    y: sinEl * (sinAz * x + cosAz * y) - cosEl * z,
+  });
+  const coordinates = [-.5, .5] as const;
+  const corners = coordinates.flatMap(x => coordinates.flatMap(y => coordinates.map(z => unscaled(x, y, z))));
+  const left = Math.min(...corners.map(point => point.x)), right = Math.max(...corners.map(point => point.x));
+  const top = Math.min(...corners.map(point => point.y)), bottom = Math.max(...corners.map(point => point.y));
+  const margin = Math.min(44, Math.max(7, Math.min(plotWidth, plotHeight) * .12));
+  const fitWidth = Math.max(1, plotWidth - 2 * margin), fitHeight = Math.max(1, plotHeight - 2 * margin);
+  const pixels = Math.min(fitWidth / Math.max(1e-12, right - left),
+    fitHeight / Math.max(1e-12, bottom - top)) * camera.zoom;
+  const centerX = plotWidth / 2 + pan.x * plotWidth;
+  const centerY = plotHeight / 2 + pan.y * plotHeight;
+  const centerProjectedX = (left + right) / 2, centerProjectedY = (top + bottom) / 2;
+  const depth = [cosEl * sinAz, cosEl * cosAz, sinEl];
+  const rear = depth.map(component => component >= -1e-12 ? -.5 : .5) as [number, number, number];
+  const front = rear.map(value => -value) as [number, number, number];
+  return { margin, pixels, bounds: { left, right, top, bottom }, rear, front,
+    project(x, y, z) {
+      const point = unscaled(x, y, z);
+      return { x: centerX + (point.x - centerProjectedX) * pixels,
+        y: centerY + (point.y - centerProjectedY) * pixels };
+    } };
+}
+
+function historyXYZCubeLines(projection: HistoryXYZProjection,
+  project: (x: number, y: number, z: number) => { x: number; y: number },
+  ranges: [NumericRange, NumericRange, NumericRange]) {
+  const normalize = (value: number, range: NumericRange) => (value - range[0]) / (range[1] - range[0]) - .5;
+  const gridTicks = ranges.map(range => niceTicks(range, 5)
+    .map(value => normalize(value, range)).filter(value => value > -.5 + 1e-9 && value < .5 - 1e-9));
+  const gridLines: NonNullable<PlotBuildResult['xyzGridLines']> = [];
+  const frameLines: NonNullable<PlotBuildResult['xyzFrameLines']> = [];
+  for (let axis = 0; axis < 3; ++axis) for (let position = 0; position < 4; ++position) {
+    const start = [...projection.rear] as [number, number, number];
+    if (position & 1) start[(axis + 1) % 3] = projection.front[(axis + 1) % 3]!;
+    if (position & 2) start[(axis + 2) % 3] = projection.front[(axis + 2) % 3]!;
+    const end = [...start] as [number, number, number];
+    end[axis] = projection.front[axis]!;
+    frameLines.push({ id: `frame-${axis}-${position}`, start: project(...start), end: project(...end) });
+  }
+  for (let plane = 0; plane < 3; ++plane) {
+    const u = (plane + 1) % 3, v = (plane + 2) % 3;
+    for (const axis of [u, v]) {
+      const other = 3 - plane - axis;
+      for (let index = 0; index < gridTicks[axis]!.length; ++index) {
+        const start = [...projection.rear] as [number, number, number];
+        const end = [...projection.rear] as [number, number, number];
+        start[axis] = end[axis] = gridTicks[axis]![index]!;
+        end[other] = projection.front[other]!;
+        gridLines.push({ id: `grid-${plane}-${axis}-${index}`, start: project(...start), end: project(...end) });
+      }
+    }
+  }
+  return { gridLines, frameLines };
+}
 function readNs(value: string | undefined) { return value && /^-?\d+$/.test(value) ? BigInt(value) : undefined; }
 
 export function pairedWheelFactor(event: { deltaY: number; deltaMode: number; wheelDeltaY?: number }) {
@@ -515,7 +597,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   }, []);
   const plotWidth = Math.max(240, surfaceSize.width || width || 760);
   const plotHeight = Math.max(220, surfaceSize.height || height);
-  const innerWidth = Math.max(120, plotWidth - SVG.left - SVG.right);
+  const SVG = historyPlotInsets(mode, plotWidth);
+  const innerWidth = Math.max(mode === 'xy' ? 60 : 120, plotWidth - SVG.left - SVG.right);
   const innerHeight = Math.max(100, plotHeight - SVG.top - SVG.bottom);
   const series = useMemo<NormalizedHistoricalPlotSeries[]>(() =>
     data.series.map(item => ({ ...item, points: item.points.map(normalizePlotPoint) })), [data.series]);
@@ -674,14 +757,10 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
 
   const built = useMemo<PlotBuildResult>(() => {
     if (mode === 'xyz' && xyzProjectionBase) {
-      const projectedSize = Math.min(innerWidth, innerHeight) * .85 * camera.zoom;
-      const yawCos = Math.cos(camera.yaw), yawSin = Math.sin(camera.yaw);
-      const pitchCos = Math.cos(camera.pitch), pitchSin = Math.sin(camera.pitch);
+      const projection = createHistoryXYZProjection(innerWidth, innerHeight, camera, xyzPanOffset);
       const project = (x: number, y: number, z: number) => {
-        const rotatedX = x * yawCos - y * yawSin, rotatedY = x * yawSin + y * yawCos;
-        const elevatedY = rotatedY * pitchCos - z * pitchSin;
-        return { x: SVG.left + innerWidth / 2 + rotatedX * projectedSize + xyzPanOffset.x * innerWidth,
-          y: SVG.top + innerHeight / 2 - elevatedY * projectedSize + xyzPanOffset.y * innerHeight };
+        const point = projection.project(x, y, z);
+        return { x: SVG.left + point.x, y: SVG.top + point.y };
       };
       const paths = xyzProjectionBase.tracks.map((track, index) => {
         const trajectory = trajectories?.find(item => item.id === track.seriesId);
@@ -710,13 +789,15 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       });
       const first = trajectories?.[0];
       const axisName = (id: string) => availableAxes.find(axis => axis.variableId === id)?.name ?? id;
+      const normalize = (value: number, range: NumericRange) => (value - range[0]) / (range[1] - range[0]) - .5;
+      const { gridLines: xyzGridLines, frameLines: xyzFrameLines } = historyXYZCubeLines(projection, project,
+        [xyzProjectionBase.xBounds, xyzProjectionBase.yBounds, xyzProjectionBase.zBounds]);
       const axisOrigin = project(-.5, -.5, -.5);
       const axes = first ? [
         { label: plotSettings?.axes.x.label || axisName(first.xId), end: project(.5, -.5, -.5) },
         { label: plotSettings?.axes.y.label || axisName(first.yId), end: project(-.5, .5, -.5) },
         { label: plotSettings?.axes.z.label || axisName(first.zId), end: project(-.5, -.5, .5) },
       ].map(axis => ({ ...axis, start: axisOrigin })) : [];
-      const normalize = (value: number, range: NumericRange) => (value - range[0]) / (range[1] - range[0]) - .5;
       const referencePaths = plotSettings?.referenceLines.flatMap(line => {
         const axis = line.axis === 'left' ? 'y' : line.axis;
         const axisRange = axis === 'x' ? xyzProjectionBase.xBounds : axis === 'y' ? xyzProjectionBase.yBounds
@@ -741,7 +822,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         return [{ id: line.id, label: line.label,
           path: projected.map((point, index) => (index ? 'L' : 'M') + point.x + ',' + point.y).join('') + 'Z' }];
       }) ?? [];
-      return { paths, axes, referencePaths, xBounds: [0, 1] as NumericRange, yBounds: [0, 1] as NumericRange,
+      return { paths, xyzGridLines, xyzFrameLines, axes, referencePaths,
+        xBounds: [0, 1] as NumericRange, yBounds: [0, 1] as NumericRange,
         zBounds: [0, 1] as NumericRange,
         xLabel: plotSettings?.axes.x.label || axisName(first?.xId ?? ''),
         yLabel: `${plotSettings?.axes.y.label || axisName(first?.yId ?? '—')} · ${plotSettings?.axes.z.label || axisName(first?.zId ?? '—')}`,
@@ -991,15 +1073,12 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       const xr = axisRangeOverride?.x ?? configuredBounds(plotSettings?.axes.x, samples.map(value => value.x), bounds([0, 1]));
       const yr = axisRangeOverride?.y ?? configuredBounds(plotSettings?.axes.y, samples.map(value => value.y), bounds([0, 1]));
       const zr = axisRangeOverride?.z ?? configuredBounds(plotSettings?.axes.z, samples.map(value => value.z), bounds([0, 1]));
-      const yawCos = Math.cos(camera.yaw), yawSin = Math.sin(camera.yaw);
-      const pitchCos = Math.cos(camera.pitch), pitchSin = Math.sin(camera.pitch);
-      const projectedSize = Math.min(innerWidth, innerHeight) * 0.85 * camera.zoom;
+      const projection = createHistoryXYZProjection(innerWidth, innerHeight, camera, xyzPanOffset);
       const project = (x: number, y: number, z: number) => {
-        const rotatedX = x * yawCos - y * yawSin, rotatedY = x * yawSin + y * yawCos;
-        const elevatedY = rotatedY * pitchCos - z * pitchSin;
-        return { x: SVG.left + innerWidth / 2 + rotatedX * projectedSize + xyzPanOffset.x * innerWidth,
-          y: SVG.top + innerHeight / 2 - elevatedY * projectedSize + xyzPanOffset.y * innerHeight };
+        const point = projection.project(x, y, z);
+        return { x: SVG.left + point.x, y: SVG.top + point.y };
       };
+      const { gridLines: xyzGridLines, frameLines: xyzFrameLines } = historyXYZCubeLines(projection, project, [xr, yr, zr]);
       const normalize = (value: number, range: [number, number]) => (value - range[0]) / (range[1] - range[0]) - 0.5;
       const paths = tracks.map((track, index) => {
         const points: Array<XYPoint | null> = [];
@@ -1054,7 +1133,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         return [{ id: line.id, label: line.label,
           path: projected.map((point, index) => (index ? 'L' : 'M') + point.x + ',' + point.y).join('') + 'Z' }];
       }) ?? [];
-      return { paths, axes, referencePaths, xBounds: [0, 1] as [number, number],
+      return { paths, xyzGridLines, xyzFrameLines, axes, referencePaths, xBounds: [0, 1] as [number, number],
         yBounds: [0, 1] as [number, number], zBounds: zr,
         xLabel: plotSettings?.axes.x.label || axisName(first.xId),
         yLabel: (plotSettings?.axes.y.label || axisName(first.yId)) + ' · ' + (plotSettings?.axes.z.label || axisName(first.zId)),
@@ -1076,15 +1155,12 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       const xr = configuredBounds(plotSettings?.axes.x, samples.map(value => value.x), bounds([0,1]));
       const yr = configuredBounds(plotSettings?.axes.y, samples.map(value => value.y), bounds([0,1]));
       const zr = configuredBounds(plotSettings?.axes.z, samples.map(value => value.z), bounds([0,1]));
-      const yawCos = Math.cos(camera.yaw), yawSin = Math.sin(camera.yaw);
-      const pitchCos = Math.cos(camera.pitch), pitchSin = Math.sin(camera.pitch);
-      const projectedSize = Math.min(innerWidth, innerHeight) * 0.85 * camera.zoom;
+      const projection = createHistoryXYZProjection(innerWidth, innerHeight, camera, xyzPanOffset);
       const project = (x: number, y: number, z: number) => {
-        const rotatedX = x * yawCos - y * yawSin, rotatedY = x * yawSin + y * yawCos;
-        const elevatedY = rotatedY * pitchCos - z * pitchSin;
-        return { x: SVG.left + innerWidth / 2 + rotatedX * projectedSize + xyzPanOffset.x,
-          y: SVG.top + innerHeight / 2 - elevatedY * projectedSize + xyzPanOffset.y };
+        const point = projection.project(x, y, z);
+        return { x: SVG.left + point.x, y: SVG.top + point.y };
       };
+      const { gridLines: xyzGridLines, frameLines: xyzFrameLines } = historyXYZCubeLines(projection, project, [xr, yr, zr]);
       const axes = [
         { label: availableAxes.find(axis => axis.variableId === xVariable)?.name ?? xVariable, end: project(.5, -.5, -.5) },
         { label: availableAxes.find(axis => axis.variableId === yVariable)?.name ?? yVariable, end: project(-.5, .5, -.5) },
@@ -1133,7 +1209,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           (y! - yr[0]) / (yr[1] - yr[0]) - .5, (z! - zr[0]) / (zr[1] - zr[0]) - .5));
         return [{ id: line.id, label: line.label, path: projected.map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`).join('') + 'Z' }];
       }) ?? [];
-      return { paths, axes, referencePaths, xBounds: [0, 1] as [number, number], yBounds: [0, 1] as [number, number],
+      return { paths, xyzGridLines, xyzFrameLines, axes, referencePaths,
+        xBounds: [0, 1] as [number, number], yBounds: [0, 1] as [number, number],
         xLabel: plotSettings?.axes.x.label || xVariable,
         yLabel: `${plotSettings?.axes.y.label || yVariable} · ${plotSettings?.axes.z.label || zVariable}`, timeAxis: false };
     }
@@ -1152,16 +1229,12 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       const xr = axisRangeOverride?.x ?? configuredBounds(plotSettings?.axes.x, xyzValues.map(entry => entry.values[0]), bounds([0,1]));
       const yr = axisRangeOverride?.y ?? configuredBounds(plotSettings?.axes.y, xyzValues.map(entry => entry.values[1]), bounds([0,1]));
       const zr = axisRangeOverride?.z ?? configuredBounds(plotSettings?.axes.z, xyzValues.map(entry => entry.values[2]), bounds([0,1]));
-    const yawCos = Math.cos(camera.yaw), yawSin = Math.sin(camera.yaw);
-    const pitchCos = Math.cos(camera.pitch), pitchSin = Math.sin(camera.pitch);
-    const projectedSize = Math.min(innerWidth, innerHeight) * 0.85 * camera.zoom;
+    const projection = createHistoryXYZProjection(innerWidth, innerHeight, camera, xyzPanOffset);
     const project = (x: number, y: number, z: number) => {
-      const rotatedX = x * yawCos - y * yawSin;
-      const rotatedY = x * yawSin + y * yawCos;
-      const elevatedY = rotatedY * pitchCos - z * pitchSin;
-      return { x: SVG.left + innerWidth / 2 + rotatedX * projectedSize + xyzPanOffset.x * innerWidth,
-        y: SVG.top + innerHeight / 2 - elevatedY * projectedSize + xyzPanOffset.y * innerHeight };
+      const point = projection.project(x, y, z);
+      return { x: SVG.left + point.x, y: SVG.top + point.y };
     };
+    const { gridLines: xyzGridLines, frameLines: xyzFrameLines } = historyXYZCubeLines(projection, project, [xr, yr, zr]);
     const xyzPoints = xyzValues.map(entry => {
       const x = (entry.values[0] - xr[0]) / (xr[1] - xr[0]) - 0.5;
       const y = (entry.values[1] - yr[0]) / (yr[1] - yr[0]) - 0.5;
@@ -1181,7 +1254,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       path: xyzPath,
       isolatedPath: xyzPoints.length === 1 ? isolatedMarkerPath(xyzPoints) : '', points: xyzPoints, activityBands: [],
       isolatedSamples: undefined, isolatedOnly: false }] : [];
-    return { paths: plotPath, axes, referencePaths: [], xBounds: [0, 1] as [number, number], yBounds: [0, 1] as [number, number], zBounds: zr,
+    return { paths: plotPath, xyzGridLines, xyzFrameLines, axes, referencePaths: [],
+      xBounds: [0, 1] as [number, number], yBounds: [0, 1] as [number, number], zBounds: zr,
       xLabel: `X · ${selectedX?.name ?? '—'}`, yLabel: `Y · ${selectedY?.name ?? '—'} · Z · ${selectedZ?.name ?? '—'}`, timeAxis: false };
   }, [series, mode, activeValueMode, xVariable, yVariable, zVariable, innerWidth, innerHeight, selectedX, selectedY, selectedZ, windowStart, windowEnd, camera,
     plotSettings, useSeriesValueModes, availableAxes, visible, trajectories, axisRangeOverride, xyzPanOffset]);
@@ -1678,17 +1752,25 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       {mode !== 'xyz' && xTicks.map((tick, index) => {
         const x = scale(tick.value, built.xBounds, SVG.left, SVG.left + innerWidth);
         return <g key={index}><line x1={x} y1={SVG.top} x2={x} y2={SVG.top + innerHeight} stroke="var(--vh-plot-grid, #e5e9ef)" strokeDasharray="4 4"/>
-          <text x={x} y={SVG.top + innerHeight + 19} textAnchor={index === 0 ? 'start' : index === xTicks.length - 1 ? 'end' : 'middle'}>{tick.text}</text></g>;
+          <text className="vh-plot-tick-x" x={x} y={SVG.top + innerHeight + 19}
+            textAnchor={index === 0 ? 'start' : index === xTicks.length - 1 ? 'end' : 'middle'}>{tick.text}</text></g>;
       })}
       {mode !== 'xyz' && yTicks.map((tick, index) => {
         const y = scale(tick, built.yBounds, SVG.top, SVG.top + innerHeight, true);
         return <g key={index}><line x1={SVG.left} y1={y} x2={SVG.left + innerWidth} y2={y} stroke="var(--vh-plot-grid, #e5e9ef)" strokeDasharray="4 4"/>
-          <text x={SVG.left - 7} y={y + 4} textAnchor="end">{labelTick(tick)}</text></g>;
+          <text className="vh-plot-tick-y" x={SVG.left - 7} y={y + 4} textAnchor="end">{labelTick(tick)}</text></g>;
       })}
       {mode !== 'xyz' && built.showRightAxis && rightTicks.map((tick, index) => {
         const y = scale(tick, built.rightBounds ?? built.yBounds, SVG.top, SVG.top + innerHeight, true);
-        return <text key={`right-${index}`} x={SVG.left + innerWidth + 7} y={y + 4} textAnchor="start">{labelTick(tick)}</text>;
+        return <text key={`right-${index}`} className="vh-plot-tick-right" x={SVG.left + innerWidth + 7}
+          y={y + 4} textAnchor="start">{labelTick(tick)}</text>;
       })}
+      {mode === 'xyz' && built.xyzGridLines?.map(line => <line key={line.id} className="vh-xyz-grid-line"
+        x1={line.start.x} y1={line.start.y} x2={line.end.x} y2={line.end.y}
+        stroke="var(--vh-plot-grid, #e5e9ef)" strokeOpacity=".72" strokeWidth="1" pointerEvents="none"/>)}
+      {mode === 'xyz' && built.xyzFrameLines?.map(line => <line key={line.id} className="vh-xyz-frame-line"
+        x1={line.start.x} y1={line.start.y} x2={line.end.x} y2={line.end.y}
+        stroke="var(--vh-plot-axis, #778395)" strokeOpacity=".62" strokeWidth="1" pointerEvents="none"/>)}
       {mode === 'xyz' ? built.axes.map(axis => <g key={axis.label}>
         <line x1={axis.start.x} y1={axis.start.y} x2={axis.end.x} y2={axis.end.y} stroke="var(--vh-plot-axis, #778395)"/>
         <text x={axis.end.x + 5} y={axis.end.y - 5}>{axis.label}</text>
@@ -1725,8 +1807,10 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           y={Math.min(xyBrush.fromY, xyBrush.toY)} width={Math.abs(xyBrush.toX - xyBrush.fromX)}
           height={Math.abs(xyBrush.toY - xyBrush.fromY)} fill="#3977c5" fillOpacity=".14"
           stroke="#3977c5" strokeDasharray="4 3" pointerEvents="none"/>}
-      {mode === 'xy' && <g><text x={SVG.left + innerWidth / 2} y={plotHeight - 4} textAnchor="middle">{built.xLabel}</text>
-        <text x="14" y={SVG.top + innerHeight / 2} textAnchor="middle" transform={`rotate(-90 14 ${SVG.top + innerHeight / 2})`}>{built.yLabel}</text></g>}
+      {mode === 'xy' && <g><text className="vh-plot-axis-title-x" x={SVG.left + innerWidth / 2}
+        y={plotHeight - 4} textAnchor="middle">{built.xLabel}</text>
+        <text className="vh-plot-axis-title-y" x="14" y={SVG.top + innerHeight / 2}
+          textAnchor="middle" transform={`rotate(-90 14 ${SVG.top + innerHeight / 2})`}>{built.yLabel}</text></g>}
       {(mode === 'time' || mode === 'step') && plotSettings?.axes.x.label && <text x={SVG.left + innerWidth / 2}
         y={plotHeight - 4} textAnchor="middle">{plotSettings.axes.x.label}</text>}
       {(mode === 'time' || mode === 'step') && plotSettings?.axes.left.label && <text x="14"

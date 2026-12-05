@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { historyFigureFromVtmTemplate, historyFigureVtmTemplate } from '../packages/vtsuite-history/src/history-figures.js';
-import { HistoryPlot, type HistoricalPlotData } from '../packages/vtsuite-history/src/history-plot.js';
+import { historyPlotInsets, HistoryPlot, type HistoricalPlotData } from '../packages/vtsuite-history/src/history-plot.js';
 import { defaultPlotSettings } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
 
 const fixturePath = fileURLToPath(new URL('./fixtures/history-template-nondefault.vtplot', import.meta.url));
@@ -58,8 +58,12 @@ test('history renderer applies template axes, per-series mode, line style, visib
     useExplicitPlotSettings: true,
   }));
 
-  assert.match(markup, /data-series-id="col-alt" d="M178\.66666666666666,169\.71428571428572"/,
-    'template raw X and decoded Y modes should map the sample to the configured manual ranges');
+  const xyPath = markup.match(/data-series-id="col-alt" d="M([\d.]+),([\d.]+)"/)?.slice(1).map(Number);
+  const xyInsets = historyPlotInsets('xy', 800);
+  const expectedX = xyInsets.left + (2 / 12) * (800 - xyInsets.left - xyInsets.right);
+  const expectedY = xyInsets.top + (1 - (15 + 5) / 35) * (400 - xyInsets.top - xyInsets.bottom);
+  assert.ok(xyPath && Math.abs(xyPath[0]! - expectedX) < 1e-9 && Math.abs(xyPath[1]! - expectedY) < 1e-9,
+    'template raw X and decoded Y modes should map the sample to the configured manual ranges and XY plot area');
   assert.match(markup, /data-series-id="col-alt"[^>]*stroke="#e53935" stroke-width="3\.5" stroke-dasharray="7 3 1 3"/);
   assert.match(markup, /data-series-id="col-err" d=""/,
     'the hidden template series should stay hidden in the rendered plot');

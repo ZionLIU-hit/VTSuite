@@ -3,7 +3,8 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { decodeHistoryViewport } from '../packages/vtsuite-history/src/history-viewport.js';
-import { HistoryPlot, initialHistoryPlotCamera, type HistoricalPlotPoint } from '../packages/vtsuite-history/src/history-plot.js';
+import { createHistoryXYZProjection, historyPlotInsets, HistoryPlot, initialHistoryPlotCamera,
+  type HistoricalPlotPoint } from '../packages/vtsuite-history/src/history-plot.js';
 import type { HistoryTrajectory } from '../packages/vtsuite-history/src/history-trajectory.js';
 import { defaultPlotSettings } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
 
@@ -20,6 +21,53 @@ test('XYZ reset target preserves the template initial camera instead of hard-cod
     yaw: 37 * Math.PI / 180, pitch: 28 * Math.PI / 180, zoom: 1.35,
   });
   assert.deepEqual(initialHistoryPlotCamera(), { yaw: Math.PI / 4, pitch: 0.48, zoom: 1 });
+});
+
+test('XYZ orthographic framing fits all eight corners at default and rotated cameras with Z upward', () => {
+  const width = 740, height = 420;
+  const cameras = [
+    { yaw: Math.PI / 4, pitch: .48, zoom: 1 },
+    { yaw: 2.23, pitch: 1.05, zoom: 1 },
+  ];
+  for (const camera of cameras) {
+    const projection = createHistoryXYZProjection(width, height, camera);
+    const corners = [-.5, .5].flatMap(x => [-.5, .5].flatMap(y => [-.5, .5].map(z => projection.project(x, y, z))));
+    assert.equal(corners.length, 8);
+    const left = Math.min(...corners.map(point => point.x)), right = Math.max(...corners.map(point => point.x));
+    const top = Math.min(...corners.map(point => point.y)), bottom = Math.max(...corners.map(point => point.y));
+    assert.ok(left >= projection.margin - 1e-8 && right <= width - projection.margin + 1e-8);
+    assert.ok(top >= projection.margin - 1e-8 && bottom <= height - projection.margin + 1e-8);
+    assert.ok(Math.abs((left + right) / 2 - width / 2) < 1e-8);
+    assert.ok(Math.abs((top + bottom) / 2 - height / 2) < 1e-8);
+    assert.ok(projection.project(0, 0, .5).y < projection.project(0, 0, -.5).y,
+      'increasing Z must move the projected point upward');
+  }
+});
+
+test('XY axis titles have separate space from tick labels and time chart insets stay unchanged', () => {
+  const width = 991, height = 568;
+  const insets = historyPlotInsets('xy', width);
+  assert.deepEqual(historyPlotInsets('time', width), { left: 58, top: 18, right: 18, bottom: 28 });
+  const html = renderToStaticMarkup(createElement(HistoryPlot, {
+    data: { series: [{ variableId: 'y', name: 'Y', points: [
+      { receiveNs: '1', axisValues: { x: { value: '-1.7153e-8' }, y: { value: '4.00e15' } } },
+      { receiveNs: '2', axisValues: { x: { value: '1.7153e-8' }, y: { value: '4.01e15' } } },
+    ] }] },
+    mode: 'xy', width, height, showControls: false,
+    axisOptions: [{ variableId: 'x', name: 'numeric-f64 (code)' }, { variableId: 'y', name: 'numeric-u64' }],
+  }));
+  const yPosition = (className: string) => Number(html.match(new RegExp(`<text class="${className}"[^>]*\\by="([^"]+)"`))?.[1]);
+  const xTickY = yPosition('vh-plot-tick-x'), xTitleY = yPosition('vh-plot-axis-title-x');
+  assert.ok(Number.isFinite(xTickY) && Number.isFinite(xTitleY));
+  assert.ok(xTitleY - xTickY >= 30, 'X title sits below the tick-label row');
+
+  const yTickX = Number(html.match(/<text class="vh-plot-tick-y"[^>]*\bx="([^"]+)"/)?.[1]);
+  const yTitleX = Number(html.match(/<text class="vh-plot-axis-title-y"[^>]*\bx="([^"]+)"/)?.[1]);
+  const rightTickX = Number(html.match(/<text class="vh-plot-tick-right"[^>]*\bx="([^"]+)"/)?.[1]);
+  assert.ok(Number.isFinite(yTickX) && Number.isFinite(yTitleX));
+  assert.ok(yTickX - 60 > yTitleX + 8, 'left tick labels have a reserved gap from the rotated Y title');
+  if (Number.isFinite(rightTickX)) assert.ok(rightTickX + 60 < width - 20, 'right tick labels have a gap from its rotated title');
+  assert.ok(insets.left >= 96 && insets.right >= 96 && insets.bottom === 56);
 });
 
 function pairedPoint(sequence: number, axes: {
