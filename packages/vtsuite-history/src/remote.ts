@@ -7,8 +7,9 @@ const operation = z.enum([
   'query.figure.pending', 'query.figure.ack', 'query.figure.release',
   'query.sample', 'query.change', 'query.statistics', 'query.intervals', 'query.packet', 'query.close', 'query.export',
   'query.replay.open', 'query.replay.seek', 'query.replay.close',
+  'query.replay.command.pending', 'query.replay.command.ack',
   'query.plotScript',
-  'query.report',
+  'query.report', 'query.report.agent',
   'report.templates.list', 'report.templates.save', 'report.templates.remove',
 ]);
 const args = z.record(z.string(), z.json());

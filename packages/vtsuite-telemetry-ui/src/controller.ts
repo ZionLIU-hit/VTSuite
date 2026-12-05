@@ -5,7 +5,7 @@ import { applyEditorOperation, rewriteProtocolReferences, type EditorIssue, type
 import type { IssueSeverity, ProtocolIssue } from './issue-panel.js';
 import { newTelemetryProtocol } from '../../vtsuite-telemetry/src/protocol-defaults.js';
 import { currentValueHint, LiveValueCache, type LiveValue } from './live-value-cache.js';
-import type { HistoryReplayDisplaySession, HistoryReplayPosition } from '../../vtsuite-library-ui/src/workbench.js';
+import type { HistoryReplayDisplaySession, HistoryReplayPosition, HistoryReplayRestoreResult } from '../../vtsuite-library-ui/src/workbench.js';
 export type Definition = Record<string, any>;
 export interface Reference { sourceId: string; packetId: string; telemetryId: string }
 export const identity = (d: Definition): Reference => ({ sourceId: String(d.identity?.sourceId ?? d.sourceId ?? d.sourceIds?.[0] ?? ''), packetId: String(d.identity?.packetId ?? d.packetId ?? d.packetBindings?.[0]?.packetId ?? ''), telemetryId: String(d.identity?.telemetryId ?? d.id ?? d.telemetryId ?? '') });
@@ -106,7 +106,7 @@ export class TelemetryController {
   private visibleReferences = new Map<string, { modelId: string; visible: Reference[]; prefetch: Reference[]; revision: string }>();
   private valueCaches = new Map<string, LiveValueCache>();
   private valueRequestMetrics = new Map<string, { requests: number; returnedItems: number; responseBytes: number; latencyMs: number[] }>();
-  private valueFlights = new Map<string, Promise<void>>();
+  private valueFlights = new Map<string, Promise<Set<string>>>();
   private valueAbort = new Map<string, AbortController>();
   private historyReplaySessions = new Map<string, {
     token: object;
@@ -342,6 +342,7 @@ export class TelemetryController {
     this.historyReplaySessions.set(modelId, { token, protocolKey, previousValues, previousPage });
     this.patch({ historyReplay: true, page: 'live', values: {} }, modelId);
 
+    let appliedValueCount = 0;
     return {
       apply: (position: HistoryReplayPosition) => {
         if (this.selectedId !== modelId || this.historyReplaySessions.get(modelId)?.token !== token) return false;
@@ -386,18 +387,35 @@ export class TelemetryController {
           matchedRows.add(rowKey);
           matchedValues++;
         }
+        appliedValueCount = matchedValues;
         this.patch({ values }, modelId);
         const expectedRows = new Set(current.definitions.map(definition => refKey(identity(definition))));
         const everyDisplayRowMatched = [...expectedRows].every(key => matchedRows.has(key));
         return matchedValues === position.values.length && everyDisplayRowMatched;
       },
-      restore: () => {
-        if (this.historyReplaySessions.get(modelId)?.token !== token) return;
+      appliedValueCount: () => appliedValueCount,
+      restore: async (): Promise<HistoryReplayRestoreResult> => {
+        if (this.historyReplaySessions.get(modelId)?.token !== token)
+          return { liveRestored: false, refreshedReferences: 0, dataReferences: 0, noDataReferences: 0 };
         this.historyReplaySessions.delete(modelId);
         const current = this.states.get(modelId) ?? initial(modelId);
         const sameProtocol = JSON.stringify([current.protocol?.resourceId, current.protocol?.version]) === protocolKey;
-        this.patch({ historyReplay: false, page: previousPage, values: sameProtocol ? previousValues : {} }, modelId);
-        if (sameProtocol) void this.refreshCurrentValues(modelId);
+        this.patch({ historyReplay: false, page: previousPage, values: {} }, modelId);
+        if (!sameProtocol) return { liveRestored: false, refreshedReferences: 0, dataReferences: 0, noDataReferences: 0 };
+        try {
+          const refreshed = await this.refreshCurrentValues(modelId, { latest: true, includePaused: true, requireAll: true });
+          const targets = this.desiredValues(modelId);
+          const cache = this.valueCache(modelId);
+          const dataReferences = targets.filter(target => cache.peek(target.key)?.hasData === true).length;
+          const noDataReferences = targets.length - dataReferences;
+          return { liveRestored: refreshed.size === targets.length, refreshedReferences: refreshed.size,
+            dataReferences, noDataReferences };
+        } catch (error) {
+          // Keep the last live display available if the fresh read fails, but do not
+          // report a successful restore to an Agent command.
+          this.patch({ values: previousValues }, modelId);
+          throw error;
+        }
       },
     };
   }
@@ -440,14 +458,28 @@ export class TelemetryController {
       .map(([key, value]) => ({ key, ...value }));
   }
 
-  private async refreshCurrentValues(modelId: string): Promise<void> {
-    if (this.disposed || modelId !== this.selectedId) return;
+  private async refreshCurrentValues(modelId: string, options: { latest?: boolean; includePaused?: boolean; requireAll?: boolean } = {}): Promise<Set<string>> {
+    if (this.disposed || modelId !== this.selectedId) {
+      if (options.requireAll) throw new Error('实时遥测工作区已切换，无法确认当前值。');
+      return new Set();
+    }
     const existing = this.valueFlights.get(modelId);
-    if (existing) return existing;
+    if (existing) {
+      if (!options.latest) return existing;
+      await existing.catch(() => {});
+      if (this.disposed || modelId !== this.selectedId) {
+        if (options.requireAll) throw new Error('实时遥测工作区已切换，无法确认当前值。');
+        return new Set();
+      }
+      return this.refreshCurrentValues(modelId, options);
+    }
     let state = this.states.get(modelId) ?? initial(modelId);
-    if (!state.protocol || state.paused || state.historyReplay) return;
+    if (!state.protocol || (!options.includePaused && state.paused) || state.historyReplay) {
+      if (options.requireAll) throw new Error('遥测协议或实时显示状态已变化，无法恢复当前值。');
+      return new Set();
+    }
     const targets = this.desiredValues(modelId);
-    if (!targets.length) return;
+    if (!targets.length) return new Set();
     const protocolKey = JSON.stringify([state.protocol.resourceId, state.protocol.version]);
     const cache = this.valueCache(modelId);
     if (cache.use({ resourceId: state.protocol.resourceId, protocolVersion: state.protocol.version })) {
@@ -457,13 +489,18 @@ export class TelemetryController {
     const controller = new AbortController();
     this.valueAbort.set(modelId, controller);
     const work = async () => {
+      const returned = new Set<string>();
+      const superseded = () => {
+        if (options.requireAll) throw new Error('恢复实时遥测期间显示范围或协议发生变化。');
+        return returned;
+      };
       let offset = 0;
       while (offset < targets.length) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) return superseded();
         state = this.states.get(modelId) ?? initial(modelId);
-        if (this.disposed || this.selectedId !== modelId || state.paused || !state.protocol
+        if (this.disposed || this.selectedId !== modelId || (!options.includePaused && state.paused) || !state.protocol
             || JSON.stringify([state.protocol.resourceId, state.protocol.version]) !== protocolKey
-            || (this.viewportRevision.get(modelId) ?? 0) !== viewRevision) return;
+            || (this.viewportRevision.get(modelId) ?? 0) !== viewRevision) return superseded();
         const priority = targets[offset]!.priority;
         const batch: typeof targets = [];
         while (offset < targets.length && batch.length < 160 && targets[offset]!.priority === priority)
@@ -477,7 +514,8 @@ export class TelemetryController {
         while (responseOffset < references.length) {
           const startedAt = performance.now();
           const response = await this.request('tm.telemetry.values', {
-            resourceId: state.protocol.resourceId, references, knownValues,
+            resourceId: state.protocol.resourceId, references,
+            ...(!options.latest ? { knownValues } : {}),
             offset: responseOffset, limit: references.length,
           }, modelId, controller.signal);
           metrics.requests++;
@@ -486,36 +524,48 @@ export class TelemetryController {
           metrics.latencyMs.push(performance.now() - startedAt);
           if (metrics.latencyMs.length > 256) metrics.latencyMs.shift();
           if (this.disposed || this.selectedId !== modelId || controller.signal.aborted
-              || (this.viewportRevision.get(modelId) ?? 0) !== viewRevision) return;
+              || (this.viewportRevision.get(modelId) ?? 0) !== viewRevision) return superseded();
           const nextOffset = response.nextOffset == null ? references.length : Number(response.nextOffset);
           if (!Number.isSafeInteger(nextOffset) || nextOffset <= responseOffset || nextOffset > references.length)
             throw new Error('遥测当前值分页位置无效，刷新已停止。');
           const stillWanted = new Set(this.desiredValues(modelId).map(item => item.key));
           const current = this.states.get(modelId) ?? initial(modelId);
-          if (JSON.stringify([current.protocol?.resourceId, current.protocol?.version]) !== protocolKey) return;
+          if (JSON.stringify([current.protocol?.resourceId, current.protocol?.version]) !== protocolKey) return superseded();
           for (const item of response.items ?? []) {
             const key = refKey(identity(item));
             if (!stillWanted.has(key) || item.protocolVersion && item.protocolVersion !== current.protocol?.version) continue;
+            returned.add(key);
             cache.set(key, item);
             batchChanged[key] = item;
           }
           responseOffset = nextOffset;
         }
         if (this.disposed || this.selectedId !== modelId || controller.signal.aborted
-            || (this.viewportRevision.get(modelId) ?? 0) !== viewRevision) return;
+            || (this.viewportRevision.get(modelId) ?? 0) !== viewRevision) return superseded();
         const stillWanted = new Set(this.desiredValues(modelId).map(item => item.key));
         const current = this.states.get(modelId) ?? initial(modelId);
-        if (JSON.stringify([current.protocol?.resourceId, current.protocol?.version]) !== protocolKey) return;
+        if (JSON.stringify([current.protocol?.resourceId, current.protocol?.version]) !== protocolKey) return superseded();
         for (const key of Object.keys(batchChanged)) if (!stillWanted.has(key)) delete batchChanged[key];
-        if (Object.keys(batchChanged).length && this.selectedId === modelId && !current.paused
+        if (Object.keys(batchChanged).length && this.selectedId === modelId && (options.includePaused || !current.paused)
             && (this.viewportRevision.get(modelId) ?? 0) === viewRevision) {
           this.patch({ values: cache.snapshot() }, modelId);
         }
       }
+      if (options.requireAll) {
+        const missing = targets.filter(target => !returned.has(target.key));
+        if (missing.length) throw new Error(`实时遥测刷新未返回 ${missing.length} 项当前值或无数据状态。`);
+      }
+      if (options.latest && this.selectedId === modelId && (options.includePaused || !state.paused)
+          && (this.viewportRevision.get(modelId) ?? 0) === viewRevision) {
+        this.patch({ values: cache.snapshot() }, modelId);
+      }
+      return returned;
     };
     const flight = work().catch(error => {
       if (!controller.signal.aborted && !(error instanceof DOMException && error.name === 'AbortError')
           && !this.disposed && this.selectedId === modelId) this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId);
+      if (options.requireAll) throw error;
+      return new Set<string>();
     }).finally(() => {
       if (this.valueFlights.get(modelId) === flight) this.valueFlights.delete(modelId);
       if (this.valueAbort.get(modelId) === controller) this.valueAbort.delete(modelId);

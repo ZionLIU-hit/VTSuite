@@ -438,7 +438,11 @@ private slots:
         QCOMPARE(valueAt(0, "jump"), QStringLiteral("42"));
         QCOMPARE(valueAt(2, "forward"), QStringLiteral("44"));
         QCOMPARE(valueAt(1, "backward"), QStringLiteral("43"));
-        replay.close(id, "model");
+        QVERIFY_EXCEPTION_THROWN(replay.close(id, "model", "another-query"), std::exception);
+        QCOMPARE(valueAt(0, "jump"), QStringLiteral("42"));
+        const auto closed = replay.close(id, "model", "query");
+        QCOMPARE(closed.value("queryId").toString(), QStringLiteral("query"));
+        QVERIFY(closed.value("closed").toBool());
     }
 
     void A03_writerLockCancellationAndShutdownDrain()

@@ -29,7 +29,7 @@ public:
                    const QString& timelineId, const QString& mode,
                    const std::atomic_bool& cancellation);
 
-  QJsonObject close(const QString& replayId, const QString& modelId);
+  QJsonObject close(const QString& replayId, const QString& modelId, const QString& queryId);
   void closeForQuery(const QString& queryId, const QString& modelId);
   void clearScope(const QString& modelId);
 

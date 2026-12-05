@@ -46,7 +46,7 @@ async function setup() {
             } }] };
       }
       if (method === 'tm.history.packet') return { status: 'OK', packet: { datagram_hex: 'AB'.repeat(50 * 1024) } };
-      if (method === 'tm.history.replay.open') return { status: 'OK', replayId: 'fixture-replay-1' };
+      if (method === 'tm.history.replay.open') return { status: 'OK', queryId: args.queryId, replayId: 'fixture-replay-1', timeNs: '1760000000000000000' };
       if (method === 'tm.history.replay.seek') return {
         status: 'OK', timeNs: args.targetNs, timelineId: 'receive',
         values: [{ telemetryId: 'V1', referenceSourceId: 'RTU', packetId: 'P1', hasData: true, quality: 'VALID' }],
@@ -73,8 +73,9 @@ test('stores only the selected SQLite recording directory in the current profile
     assert.equal(request.args.modelId, model.id);
     assert.equal((request.args.scope as HistoryRecord).modelId, model.id);
     assert.deepEqual([...historyAgentOperations].sort(), [
+      'agent.replay.close', 'agent.replay.open', 'agent.replay.seek',
       'query.change', 'query.close', 'query.describe', 'query.export', 'query.intervals',
-      'query.open', 'query.open_plot', 'query.packet', 'query.page', 'query.plot',
+      'query.open', 'query.open_plot', 'query.packet', 'query.page', 'query.plot', 'query.report.agent',
       'query.sample', 'query.statistics', 'sources.list', 'variables.list',
     ]);
     await assert.rejects(service.forAgent('settings.get', {}, undefined, signal), { code: 'METHOD_DENIED' });
@@ -104,9 +105,17 @@ test('registered Agent variable tool retains sourceId-only arguments', async () 
       'vtsuite_history_export', 'vtsuite_history_find_change', 'vtsuite_history_find_intervals',
       'vtsuite_history_open', 'vtsuite_history_open_plot', 'vtsuite_history_packet',
       'vtsuite_history_page', 'vtsuite_history_plot',
+      'vtsuite_history_replay_close', 'vtsuite_history_replay_open', 'vtsuite_history_replay_seek',
+      'vtsuite_history_report',
       'vtsuite_history_sample', 'vtsuite_history_sources',
       'vtsuite_history_statistics', 'vtsuite_history_variables',
     ]);
+    const paramsFor = (suffix: string) => registered.find(tool => tool.name === `vtsuite_history_${suffix}`)!.parameters as HistoryRecord;
+    const replaySeekParams = paramsFor('replay_seek');
+    const replaySeekRequired = replaySeekParams.required as string[];
+    assert.ok(['queryId', 'replayId', 'targetNs'].every(name => replaySeekRequired.includes(name)));
+    assert.equal(((paramsFor('report').properties as HistoryRecord).figureRequestIds as HistoryRecord).type, 'array');
+    assert.equal(((paramsFor('open_plot').properties as HistoryRecord).capturePng as HistoryRecord).type, 'boolean');
     const variablesTool = registered.find(tool => tool.name === 'vtsuite_history_variables')!;
     const required = (variablesTool.parameters as { required?: string[] }).required ?? [];
     assert.equal(required.includes('sourceId'), true);
@@ -273,7 +282,7 @@ test('Agent open_plot waits for the UI to render the same existing query and ack
     }, signal);
     await new Promise(resolve => setTimeout(resolve, 5));
     const opening = service.forAgent('query.open_plot', {
-      queryId, plotType: 'xy', variableIds: ['V1', 'V2'], xTelemetryId: 'V1', yTelemetryIds: ['V2'],
+      queryId, plotType: 'xy', variableIds: ['V1', 'V2'], xTelemetryId: 'V1', yTelemetryIds: ['V2'], capturePng: true,
     }, 'plot-agent-session', signal);
     const delivered = await waitingUi as HistoryRecord;
     const request = delivered.request as HistoryRecord;
@@ -290,17 +299,41 @@ test('Agent open_plot waits for the UI to render the same existing query and ack
     await new Promise(resolve => setTimeout(resolve, 5));
     secondWindow.abort(new Error('second window closed'));
     await assert.rejects(competingUi);
-    const accepted = await service.forUi('query.figure.ack', {
+    const renderedAck = {
       modelId: model.id, requestId: request.requestId, consumerId: request.consumerId, status: 'rendered', queryId,
       plotType: 'xy', fromNs: request.fromNs, toNs: request.toNs,
       variableIds: request.variableIds, axes: { plotType: 'xy', variableIds: ['V1', 'V2'], xId: 'V1', yIds: ['V2'] },
       pointCount: 12,
+    };
+    await assert.rejects(service.forUi('query.figure.ack', { ...renderedAck, queryId: 'different-query' }, signal),
+      { code: 'INVALID_PLOT_ACK' });
+    await assert.rejects(service.forUi('query.figure.ack', renderedAck, signal), { code: 'INVALID_ARGUMENT' });
+    const accepted = await service.forUi('query.figure.ack', {
+      ...renderedAck, pngBase64: Buffer.from('89504e470d0a1a0a0000000d494844520000000800000005', 'hex').toString('base64'),
     }, signal);
     assert.equal(accepted.accepted, true);
     const result = await opening;
     assert.equal(result.opened, true);
     assert.equal(result.queryId, queryId);
     assert.equal(result.pointCount, '12');
+    assert.equal(result.capturedFigure, true);
+    await assert.rejects(service.forAgent('query.report.agent', {
+      queryId, figureRequestIds: ['not-a-captured-figure'],
+    }, 'plot-agent-session', signal), { code: 'REPORT_FIGURE_NOT_FOUND' });
+    await assert.rejects(service.forAgent('query.report.agent', {
+      queryId, figureRequestIds: [request.requestId], fromNs: '1760000000000000001', toNs: '1760000001000000000',
+    }, 'plot-agent-session', signal), { code: 'REPORT_FIGURE_RANGE_MISMATCH' });
+    await assert.rejects(service.forAgent('query.report.agent', {
+      queryId, plotImages: [],
+    }, 'plot-agent-session', signal), { code: 'INVALID_REPORT_IMAGES' });
+    const report = await service.forAgent('query.report.agent', {
+      queryId, figureRequestIds: [request.requestId], filename: 'Agent历史报告',
+    }, 'plot-agent-session', signal);
+    assert.equal(report.status, 'OK');
+    const reportFiles = unzipSync(await readFile(String(report.path)));
+    const reportBody = new TextDecoder().decode(reportFiles['word/document.xml']);
+    assert.match(reportBody, /图 1 · XY 图/);
+    assert.ok(reportFiles['word/media/history.png']);
   } finally { await service.dispose(); }
 });
 
@@ -490,6 +523,127 @@ test('replay uses a frozen query context and closes before its query', async () 
   } finally { await service.dispose(); }
 });
 
+test('Agent replay commands wait for the current model UI to start, seek and close the same replay', async () => {
+  const { service, signal, model, library, recordingDirectory, inputs } = await setup();
+  const agentId = 'replay-agent-session';
+  const consumerId = 'replay-history-window';
+  const nextCommand = () => service.forUi('query.replay.command.pending', { modelId: model.id, consumerId }, signal);
+  const shortWait = () => new Promise(resolve => setTimeout(resolve, 5));
+  try {
+    await library.catalog.register({ modelId: model.id, path: recordingDirectory, category: '试验数据' }, signal);
+    await library.catalog.bindSession(model.id, agentId, signal);
+    await service.forAgent('sources.list', { directory: recordingDirectory }, agentId, signal);
+    const { queryId } = await service.forAgent('query.open', {
+      sourceIds: ['S1'], variableIds: ['V1'],
+      fromNs: '1760000000000000000', toNs: '1760000001000000000',
+    }, agentId, signal) as HistoryRecord;
+
+    const waitingOpen = nextCommand();
+    await shortWait();
+    const opening = service.forAgent('agent.replay.open', { queryId }, agentId, signal);
+    const openDelivery = await waitingOpen as HistoryRecord;
+    const openCommand = openDelivery.command as HistoryRecord;
+    assert.equal(openDelivery.status, 'OK');
+    assert.equal(openCommand.command, 'open');
+    assert.equal(openCommand.queryId, queryId);
+    const openNative = await service.forUi('query.replay.open', {
+      modelId: model.id, queryId, agentRequestId: openCommand.requestId,
+    }, signal);
+    assert.equal(openNative.replayId, 'fixture-replay-1');
+    assert.equal(inputs.at(-1)?.args.queryId, queryId);
+    assert.equal(inputs.at(-1)?.args.agentRequestId, undefined, 'Host strips the bridge token before Native');
+    const openAck = {
+      modelId: model.id, requestId: openCommand.requestId, consumerId, command: 'open', queryId,
+      status: 'completed', result: {
+        queryId, replayId: openNative.replayId, currentNs: '1760000000000000000', uiReady: true, displayLinked: true,
+      },
+    };
+    assert.equal((await service.forUi('query.replay.command.ack', openAck, signal)).accepted, true);
+    assert.equal((await service.forUi('query.replay.command.ack', openAck, signal)).accepted, true,
+      'repeated acknowledgments are safe after a lost response');
+    const openResult = await opening as HistoryRecord;
+    assert.equal(openResult.replayId, 'fixture-replay-1');
+    assert.equal(openResult.currentNs, '1760000000000000000');
+    const otherWindow = new AbortController();
+    const ignored = service.forUi('query.replay.command.pending', { modelId: model.id, consumerId: 'another-window' }, otherWindow.signal);
+    let stolen = false;
+    const otherDone = ignored.then(result => { stolen = Boolean(result.command); }, () => {});
+    await assert.rejects(service.forAgent('agent.replay.open', { queryId }, agentId, signal), { code: 'REPLAY_ALREADY_OPEN' });
+    for (const operation of ['query.replay.seek', 'query.replay.close']) {
+      await assert.rejects(service.forUi(operation, {
+        modelId: model.id, queryId: 'another-frozen-query', replayId: String(openNative.replayId),
+        targetNs: '1760000000000000001',
+      }, signal), { code: 'REPLAY_QUERY_MISMATCH' });
+    }
+    assert.equal(inputs.filter(input => ['tm.history.replay.seek', 'tm.history.replay.close'].includes(input.method)).length, 0,
+      'Host rejects queryId mismatch before invoking Native');
+
+    const waitingSeek = nextCommand();
+    await shortWait();
+    const seeking = service.forAgent('agent.replay.seek', {
+      queryId, replayId: String(openNative.replayId), targetNs: '1760000000000000001', mode: 'jump',
+    }, agentId, signal);
+    const seekDelivery = await waitingSeek as HistoryRecord;
+    otherWindow.abort();
+    await otherDone;
+    assert.equal(stolen, false, 'only the window which started the replay can receive its seek');
+    const seekCommand = seekDelivery.command as HistoryRecord;
+    assert.equal(seekCommand.command, 'seek');
+    assert.equal(seekCommand.queryId, queryId);
+    const seekNative = await service.forUi('query.replay.seek', {
+      modelId: model.id, queryId, replayId: seekCommand.replayId, targetNs: seekCommand.targetNs,
+      mode: seekCommand.mode, agentRequestId: seekCommand.requestId,
+    }, signal);
+    const seekTime = String(seekNative.timeNs ?? seekNative.currentNs);
+    await service.forUi('query.replay.command.ack', {
+      modelId: model.id, requestId: seekCommand.requestId, consumerId, command: 'seek', queryId,
+      status: 'completed', result: {
+        queryId, replayId: openNative.replayId, currentNs: seekTime, uiReady: true, displayLinked: false,
+      },
+    }, signal);
+    const seekResult = await seeking as HistoryRecord;
+    assert.equal(seekResult.currentNs, seekTime);
+    assert.equal(seekResult.displayLinked, false);
+
+    const waitingClose = nextCommand();
+    await shortWait();
+    const closing = service.forAgent('agent.replay.close', { queryId, replayId: String(openNative.replayId) }, agentId, signal);
+    const closeDelivery = await waitingClose as HistoryRecord;
+    const closeCommand = closeDelivery.command as HistoryRecord;
+    const closeNative = await service.forUi('query.replay.close', {
+      modelId: model.id, queryId, replayId: closeCommand.replayId, agentRequestId: closeCommand.requestId,
+    }, signal);
+    assert.equal(closeNative.status, 'OK');
+    await service.forUi('query.replay.command.ack', {
+      modelId: model.id, requestId: closeCommand.requestId, consumerId, command: 'close', queryId,
+      status: 'completed', result: { queryId, replayId: openNative.replayId, displayLinked: true, liveRestored: true },
+    }, signal);
+    const closeResult = await closing as HistoryRecord;
+    assert.equal(closeResult.liveRestored, true);
+    assert.equal(closeResult.queryId, queryId);
+    await assert.rejects(service.forAgent('agent.replay.seek', {
+      queryId, replayId: String(openNative.replayId), targetNs: '1760000000000000001',
+    }, agentId, signal), { code: 'REPLAY_NOT_FOUND' });
+
+    const cancelled = new AbortController();
+    const waitingCancelledOpen = nextCommand();
+    await shortWait();
+    const cancelledOpen = service.forAgent('agent.replay.open', { queryId }, agentId, cancelled.signal);
+    const cancelledDelivery = await waitingCancelledOpen as HistoryRecord;
+    const cancelledCommand = cancelledDelivery.command as HistoryRecord;
+    cancelled.abort(new Error('Agent cancelled replay open'));
+    await assert.rejects(cancelledOpen, /Agent cancelled replay open/);
+    await assert.rejects(service.forUi('query.replay.open', {
+      modelId: model.id, queryId, agentRequestId: cancelledCommand.requestId,
+    }, signal), { code: 'REPLAY_REQUEST_NOT_FOUND' });
+    assert.equal(inputs.filter(input => input.method === 'tm.history.replay.open').length, 1,
+      'a cancelled Host command cannot create a Native replay session');
+    assert.deepEqual(inputs.filter(input => input.method.startsWith('tm.history.replay.')).map(input => input.method), [
+      'tm.history.replay.open', 'tm.history.replay.seek', 'tm.history.replay.close',
+    ]);
+  } finally { await service.dispose(); }
+});
+
 test('change search, full viewport export and scoped report templates keep query identity', async () => {
   const { service, model, otherModel, inputs, signal, recordingDirectory } = await setup();
   const fromNs = '1760000000000000000', toNs = '1760000001000000000';
@@ -510,7 +664,7 @@ test('change search, full viewport export and scoped report templates keep query
     await service.forUi('query.export', { modelId: model.id, queryId, format:'csv',filename:'视窗',fromNs,toNs,variableIds:['V2'] }, signal);
     assert.deepEqual(inputs.filter(item => item.method === 'tm.history.page').map(item => [item.args.fromNs,item.args.toNs,item.args.variableIds]),
       [[fromNs,toNs,['V2']],[fromNs,toNs,['V2']]]);
-    const image = Buffer.from('89504e470d0a1a0a0001','hex').toString('base64');
+    const image = Buffer.from('89504e470d0a1a0a0000000d494844520000000800000005','hex').toString('base64');
     const report = await service.forUi('query.report', { modelId: model.id, queryId, templateId:id,filename:'报告',plotImages:[image,image] }, signal);
     const files = unzipSync(await readFile(String(report.path)));
     const body = new TextDecoder().decode(files['word/document.xml']);

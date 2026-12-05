@@ -79,10 +79,32 @@ export interface HistoryReportOptions {
   valueMode: HistoryExportValueMode;
   plotPng?: Uint8Array;
   plotImages?: Uint8Array[];
+  plotFigures?: HistoryReportFigure[];
   template?: HistoryReportTemplate;
   signal?: AbortSignal;
   onProgress?(progress: { rows: number }): void;
 }
+
+export type HistoryReportPlotType = 'time' | 'step' | 'xy' | 'xyz';
+
+/** A chart image captured from a successfully rendered frozen-query plot window. */
+export interface CapturedHistoryReportFigure {
+  requestId: string;
+  queryId: string;
+  fromNs: string;
+  toNs: string;
+  variableIds: string[];
+  plotType: HistoryReportPlotType;
+  png: Uint8Array;
+}
+
+export interface HistoryReportFigure extends CapturedHistoryReportFigure {}
+
+export type AgentHistoryReportOptions = Omit<HistoryReportOptions, 'plotPng' | 'plotImages' | 'plotFigures'> & {
+  figureRequestIds?: string[];
+  /** Resolved by the Host from successfully captured request IDs; agents never supply PNG data. */
+  capturedFigures?: readonly CapturedHistoryReportFigure[];
+};
 
 function checkSignal(signal?: AbortSignal) {
   if (signal?.aborted) throw signal.reason ?? new DOMException('历史导出已取消。', 'AbortError');
@@ -230,16 +252,61 @@ function xml(value: string) {
 }
 
 function paragraph(value: string, style = '') {
-  return `<w:p>${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ''}<w:r><w:t xml:space="preserve">${xml(value)}</w:t></w:r></w:p>`;
+  const lines = value.split(/\r?\n/);
+  const runs = lines.map((line, index) => `${index ? '<w:r><w:br/></w:r>' : ''}<w:r><w:t xml:space="preserve">${xml(line)}</w:t></w:r>`).join('');
+  return `<w:p>${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ''}${runs}</w:p>`;
 }
 
-function imageDrawing(index: number) {
-  return '<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="5791200" cy="3257550"/><wp:docPr id="@imageId" name="历史查询图"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="history.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="@relation" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5791200" cy="3257550"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>'.replace('@imageId', String(index + 1)).replace('@relation', 'rId' + (index + 2));
+function imageDrawing(index: number, width: number, height: number) {
+  return '<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="@width" cy="@height"/><wp:docPr id="@imageId" name="历史查询图"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="history.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="@relation" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="@width" cy="@height"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>'
+    .replaceAll('@width', String(width)).replaceAll('@height', String(height))
+    .replace('@imageId', String(index + 1)).replace('@relation', 'rId' + (index + 2));
 }
 
 function reportTable(headersRow: string[], rows: string[][]) {
-  const cell = (value: string) => `<w:tc><w:tcPr><w:tcW w:w="2100" w:type="dxa"/></w:tcPr>${paragraph(value)}</w:tc>`;
-  return `<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/></w:tblBorders></w:tblPr><w:tblGrid>${headersRow.map(() => '<w:gridCol w:w="2100"/>').join('')}</w:tblGrid><w:tr>${headersRow.map(cell).join('')}</w:tr>${rows.map(row => `<w:tr>${row.map(cell).join('')}</w:tr>`).join('')}</w:tbl>`;
+  const tableWidth = 9906;
+  const weights = headersRow.length === 4 ? [22, 12, 10, 56] : headersRow.map(() => 1);
+  const weightTotal = weights.reduce((sum, weight) => sum + weight, 0);
+  const widths = weights.map(weight => Math.floor(tableWidth * weight / weightTotal));
+  widths[widths.length - 1] += tableWidth - widths.reduce((sum, width) => sum + width, 0);
+  const row = (values: string[]) => {
+    if (values.length !== headersRow.length) throw new Error('报告预览表的列数与表头不一致。');
+    return `<w:tr>${values.map((value, index) => `<w:tc><w:tcPr><w:tcW w:w="${widths[index]}" w:type="dxa"/></w:tcPr>${paragraph(value)}</w:tc>`).join('')}</w:tr>`;
+  };
+  return `<w:tbl><w:tblPr><w:tblW w:w="${tableWidth}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblBorders><w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/></w:tblBorders></w:tblPr><w:tblGrid>${widths.map(width => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>${row(headersRow)}${rows.map(row).join('')}</w:tbl>`;
+}
+
+function reportVariableValues(row: HistoryExportRow, columns: HistoryExportColumn[], mode: HistoryExportValueMode) {
+  return columns.map(column => {
+    const value = row.values[column.id];
+    const name = [column.name || column.id, column.id, column.unit].filter(Boolean).join(' · ');
+    const raw = value?.raw ?? value?.raw_value ?? value?.rawHex ?? '';
+    const engineering = value?.engineering ?? value?.engineering_value ?? value?.display ?? value?.display_value ?? '';
+    const rendered = mode === 'both' ? `源码：${raw}；工程值：${engineering}`
+      : mode === 'raw' ? `源码：${raw}` : `工程值：${engineering}`;
+    return `${name} · ${rendered} · 质量：${qualityText(value)}`;
+  }).join('\n');
+}
+
+function pngDimensions(png: Uint8Array) {
+  if (png.length < 24) throw new Error('报告绘图图片不是有效 PNG。');
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (!signature.every((byte, index) => png[index] === byte)
+      || png[12] !== 73 || png[13] !== 72 || png[14] !== 68 || png[15] !== 82) {
+    throw new Error('报告绘图图片不是有效 PNG。');
+  }
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  const width = view.getUint32(16), height = view.getUint32(20);
+  if (!width || !height) throw new Error('报告绘图图片尺寸无效。');
+  const maxWidth = 5791200, maxHeight = 8503920;
+  let cx = maxWidth, cy = Math.round(cx * height / width);
+  if (cy > maxHeight) { cy = maxHeight; cx = Math.round(cy * width / height); }
+  return { width: cx, height: cy };
+}
+
+function reportFigureCaption(figure: CapturedHistoryReportFigure, index: number) {
+  const plotName: Record<HistoryReportPlotType, string> = { time: '时序图', step: '阶梯图', xy: 'XY 图', xyz: 'XYZ 图' };
+  return `图 ${index + 1} · ${plotName[figure.plotType]} · 接收时间 ${figure.fromNs} 至 ${figure.toNs} · 变量 ${figure.variableIds.join('、')}`;
 }
 
 /** Build a portable DOCX summary from the same frozen query pages used by the result view. */
@@ -250,7 +317,9 @@ export async function buildHistoryReport(options: HistoryReportOptions): Promise
   const temporary = destination + '.' + randomUUID() + '.tmp';
   const preview: string[][] = [];
   const template = options.template ?? defaultReportTemplate;
-  const images = options.plotImages?.length ? options.plotImages : options.plotPng?.length ? [options.plotPng] : [];
+  const figures = options.plotFigures?.length ? options.plotFigures : undefined;
+  const images = figures?.map(figure => figure.png)
+    ?? (options.plotImages?.length ? options.plotImages : options.plotPng?.length ? [options.plotPng] : []);
   const previewLimit = template.sections.includes('table') ? template.previewRows : 0;
   const headSize = Math.ceil(previewLimit / 2);
   let firstTime = '', lastTime = '';
@@ -263,23 +332,13 @@ export async function buildHistoryReport(options: HistoryReportOptions): Promise
         lastTime = row.timeNs;
         rowCount++;
         if (previewLimit) {
-          preview.push([row.timeNs, row.source ?? '', row.channel ?? '', ...columns.slice(0, 6).flatMap(column => {
-            const value = row.values[column.id];
-            const contents = cellValue(value, options.valueMode);
-            return [...(Array.isArray(contents) ? contents : [contents]), qualityText(value)];
-          })]);
+          preview.push([row.timeNs, row.source ?? '', row.channel ?? '', reportVariableValues(row, columns, options.valueMode)]);
           if (preview.length > previewLimit) preview.splice(headSize === previewLimit ? 0 : headSize, 1);
         }
       }
       options.onProgress?.({ rows: rowCount });
     }
-    const sampleColumns = ['接收时间（纳秒）', '来源', '通道', ...columns.slice(0, 6).flatMap(column => {
-      const name = [column.name || column.id, column.id, column.unit].filter(Boolean).join(' · ');
-      return [
-        [name, options.valueMode === 'both' ? '源码 / 工程值' : options.valueMode === 'raw' ? '源码' : '工程值'].join(' · '),
-        `${name} · 质量`,
-      ];
-    })];
+    const sampleColumns = ['接收时间（纳秒）', '来源', '通道', '选取变量（源码 / 工程值 / 质量）'];
     const blocks: Record<ReportSection, string[]> = {
       overview: [
         paragraph('查询概况', 'Heading1'),
@@ -287,11 +346,17 @@ export async function buildHistoryReport(options: HistoryReportOptions): Promise
         paragraph(`查询标识：${options.queryId}`),
         paragraph(`接收时间范围：${options.displayFrom ?? options.fromNs} 至 ${options.displayTo ?? options.toNs}`),
         paragraph(`结果逻辑帧数：${rowCount}`),
+        paragraph(`报告预览行数：${preview.length}（模板上限 ${previewLimit}）`),
         paragraph(`首个样本：${firstTime || '无数据'} · 末个样本：${lastTime || '无数据'}`),
         paragraph(`选取变量：${columns.map(column => `${column.name || column.id} [${column.id}]`).join('、') || '无'}`),
       ],
-      figures: images.length ? [paragraph('绘图', 'Heading1'), ...images.map((_, index) => imageDrawing(index))] : [],
-      table: [paragraph('结果样本预览', 'Heading1'), reportTable(sampleColumns, preview)],
+      figures: images.length ? [paragraph('绘图', 'Heading1'), ...images.flatMap((image, index) => {
+        const size = pngDimensions(image);
+        const figure = figures?.[index];
+        return [paragraph(figure ? reportFigureCaption(figure, index) : `图 ${index + 1}`),
+          imageDrawing(index, size.width, size.height)];
+      })] : [],
+      table: [paragraph('结果样本预览（所有选取变量）', 'Heading1'), reportTable(sampleColumns, preview)],
       notes: template.notes ? [paragraph('说明', 'Heading1'), ...template.notes.split(/\r?\n/).map(line => paragraph(line))] : [],
     };
     const body = [
@@ -326,6 +391,42 @@ export async function buildHistoryReport(options: HistoryReportOptions): Promise
     await rm(temporary, { force: true }).catch(() => {});
     throw error;
   }
+}
+
+/** Build an agent DOCX from Host-resolved captures; callers cannot supply image bytes directly. */
+export async function buildAgentHistoryReport(options: AgentHistoryReportOptions): Promise<HistoryExportResult> {
+  const requested = options.figureRequestIds ?? [];
+  if (!Array.isArray(requested) || requested.length > 6
+      || requested.some(id => typeof id !== 'string' || !id.trim())
+      || new Set(requested).size !== requested.length) {
+    throw new Error('报告图形引用须为最多 6 个不重复的 requestId。');
+  }
+  if (requested.length && !(options.template ?? defaultReportTemplate).sections.includes('figures'))
+    throw new Error('所选报告模板未包含绘图章节，无法加入指定图形。');
+  const captures = options.capturedFigures ?? [];
+  const byRequestId = new Map<string, CapturedHistoryReportFigure>();
+  for (const figure of captures) {
+    if (!figure || typeof figure.requestId !== 'string' || byRequestId.has(figure.requestId))
+      throw new Error('报告图形捕获记录无效。');
+    byRequestId.set(figure.requestId, figure);
+  }
+  const reportVariableIds = new Set(options.columns.map(column => column.id));
+  const figures = requested.map(requestId => {
+    const figure = byRequestId.get(requestId);
+    if (!figure) throw new Error(`图形引用 ${requestId} 不存在或尚未成功捕获。`);
+    if (figure.queryId !== options.queryId) throw new Error('报告图形必须来自同一冻结查询。');
+    if (figure.fromNs !== options.fromNs || figure.toNs !== options.toNs)
+      throw new Error('报告图形时间范围与 DOCX 数据范围不一致。');
+    if (!['time', 'step', 'xy', 'xyz'].includes(figure.plotType)
+        || !figure.variableIds.length || new Set(figure.variableIds).size !== figure.variableIds.length
+        || figure.variableIds.some(id => !reportVariableIds.has(id))) {
+      throw new Error('报告图形变量必须属于 DOCX 当前结果列。');
+    }
+    pngDimensions(figure.png);
+    return figure;
+  });
+  const { figureRequestIds: _figureRequestIds, capturedFigures: _capturedFigures, ...report } = options;
+  return buildHistoryReport({ ...report, plotFigures: figures });
 }
 
 export function historyReportPreviewRows(page: HistoryExportPage, columns: HistoryExportColumn[], mode: HistoryExportValueMode) {

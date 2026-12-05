@@ -281,21 +281,22 @@ QJsonObject HistoryReplayService::seek(const QString& replayId, const QString& m
   return result;
 }
 
-QJsonObject HistoryReplayService::close(const QString& replayId, const QString& modelId) {
+QJsonObject HistoryReplayService::close(const QString& replayId, const QString& modelId,
+                                       const QString& queryId) {
   std::shared_ptr<ReplayHandle> handle;
   {
     QMutexLocker lock(&mutex_);
     const auto found = handles_.find(replayId);
     if (found == handles_.end()) return {{QStringLiteral("status"), QStringLiteral("OK")},
-      {QStringLiteral("replayId"), replayId}, {QStringLiteral("closed"), false}};
-    if (found.value()->modelId != modelId)
-      fail(QStringLiteral("历史回放不属于当前型号工作区。"));
+      {QStringLiteral("queryId"), queryId}, {QStringLiteral("replayId"), replayId}, {QStringLiteral("closed"), false}};
+    if (found.value()->modelId != modelId || found.value()->queryId != queryId)
+      fail(QStringLiteral("历史回放不属于当前型号或冻结查询。"));
     handle = found.value();
     handles_.erase(found);
   }
   release(handle);
   return {{QStringLiteral("status"), QStringLiteral("OK")},
-    {QStringLiteral("replayId"), replayId}, {QStringLiteral("closed"), true}};
+    {QStringLiteral("queryId"), queryId}, {QStringLiteral("replayId"), replayId}, {QStringLiteral("closed"), true}};
 }
 
 void HistoryReplayService::closeForQuery(const QString& queryId, const QString& modelId) {

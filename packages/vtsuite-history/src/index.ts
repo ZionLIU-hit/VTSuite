@@ -142,6 +142,7 @@ function registerTools(ctx: Context, service: HistoryService) {
   });
   register('open_plot', 'query.open_plot', '请求型号历史工作区用当前冻结查询打开并显示指定图形，等待实际绘制确认。', {
     queryId, ...plotProperties,
+    capturePng: { type: 'boolean' as const, description: '成功绘制后由当前型号 UI 捕获 PNG，供后续历史报告引用。' },
   });
   register('export', 'query.export', '从当前冻结查询导出 CSV/XLSX，可选择列、半开时间子范围和每秒末次采样。文件仅写入当前型号的历史查询目录或当前 Profile 的历史导出目录。', {
     queryId,
@@ -158,6 +159,31 @@ function registerTools(ctx: Context, service: HistoryService) {
     queryId, sessionId: str('行所属会话或归档。', true), sequence: str('物理包序号十进制字符串。', true),
   });
   register('close', 'query.close', '关闭已读取完成的历史查询结果。', { queryId });
+  register('replay_open', 'agent.replay.open', '请求当前型号历史 UI 打开此冻结查询的回放，并等待回放面板实际显示起点。', {
+    queryId,
+  });
+  register('replay_seek', 'agent.replay.seek', '请求当前型号历史 UI 在已打开的独立回放会话中定位，并等待 UI 显示定位结果。', {
+    queryId, replayId: str('由历史回放开始操作返回、且属于此冻结查询的独立回放 ID。', true),
+    targetNs: str('定位目标接收时间，Unix 纳秒十进制字符串。', true),
+    timelineId: str('可选回放时间线 ID。'),
+    mode: { type: 'string' as const, enum: ['jump', 'forward', 'backward'], description: '定位方式，默认 jump。' },
+  });
+  register('replay_close', 'agent.replay.close', '请求当前型号历史 UI 退出回放、恢复实时遥测，再等待 Native 会话关闭确认。', {
+    queryId, replayId: str('由历史回放开始操作返回、且属于此冻结查询的独立回放 ID。', true),
+  });
+  register('report', 'query.report.agent', '从已冻结历史查询生成 DOCX 报告，可引用此前成功显示并捕获的历史图窗。', {
+    queryId,
+    filename: str('可选 DOCX 文件名，不含目录；文件写入当前型号的历史查询目录或当前 Profile 的历史导出目录。'),
+    title: str('可选报告标题；指定模板时使用模板标题。'),
+    templateId: str('可选当前型号已保存报告模板 ID。'),
+    fromNs: str('可选报告数据范围起点，包含。与 toNs 同时指定。'),
+    toNs: str('可选报告数据范围终点，不包含。与 fromNs 同时指定。'),
+    variableIds: optionalList('可选 DOCX 数据列变量；省略时使用全部冻结查询变量。'),
+    sampling: { type: 'string' as const, enum: ['raw', 'second'], description: '原始记录或每 UTC 秒末次观测，默认 raw。' },
+    valueMode: { type: 'string' as const, enum: ['raw', 'engineering', 'both'], description: '报告源码值、工程值或两者，默认 engineering。' },
+    figureRequestIds: optionalList('可选图形 requestId，必须来自此冻结查询中成功显示且 Host 捕获 PNG 的 open_plot。'),
+    replaceExisting: { type: 'boolean' as const, description: '明确确认覆盖同名普通文件。默认 false。' },
+  });
 }
 
 export function apply(ctx: Context) {

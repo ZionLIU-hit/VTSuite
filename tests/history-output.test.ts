@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { deflateSync } from 'node:zlib';
 import { unzipSync } from 'fflate';
 import ExcelJS from 'exceljs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { test } from 'node:test';
-import { buildHistoryReport, exportHistory, type HistoryExportPage } from '../packages/vtsuite-history/src/history-export.js';
+import { buildAgentHistoryReport, buildHistoryReport, exportHistory, type HistoryExportPage } from '../packages/vtsuite-history/src/history-export.js';
 import { HistoryPlot } from '../packages/vtsuite-history/src/history-plot.js';
 import { historyReplaySnapshot, replayDateTimeInput, replayFraction, replayNsFromDateTimeInput, replayTimeAt } from '../packages/vtsuite-history/src/history-replay.js';
 
@@ -35,6 +36,40 @@ const secondPage: HistoryExportPage = {
     values: { U64: { raw: '9', engineering: '9', quality: 'VALID' }, A: { raw: '01', engineering: '1', quality: 'VALID' } },
   }],
 };
+
+function pngCrc32(bytes: Uint8Array) {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Uint8Array) {
+  const chunk = Buffer.alloc(12 + data.length);
+  chunk.writeUInt32BE(data.length, 0);
+  chunk.write(type, 4, 4, 'ascii');
+  Buffer.from(data).copy(chunk, 8);
+  chunk.writeUInt32BE(pngCrc32(chunk.subarray(4, 8 + data.length)), 8 + data.length);
+  return chunk;
+}
+
+function solidTestPng(width: number, height: number) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 6;
+  const rows = Buffer.alloc(height * (width * 4 + 1));
+  for (let y = 0; y < height; y++) {
+    const start = y * (width * 4 + 1);
+    rows[start] = 0;
+    for (let x = 0; x < width; x++) rows.set([58, 80, 115, 255], start + 1 + x * 4);
+  }
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  return Buffer.concat([signature, pngChunk('IHDR', header), pngChunk('IDAT', deflateSync(rows)), pngChunk('IEND', Buffer.alloc(0))]);
+}
 async function* twoPages() {
   yield firstPage;
   yield secondPage;
@@ -135,7 +170,7 @@ test('XLSX export stores timestamps and 64-bit values as text without precision 
 test('DOCX report includes the frozen query summary, sample preview and captured chart image', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'vtsuite-history-report-'));
   const destination = path.join(root, 'report.docx');
-  const chart = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+  const chart = solidTestPng(1280, 821);
   try {
     const result = await buildHistoryReport({
       destination, title: '姿态历史查询', sourceLabel: 'VTM 共享录制 · session-1',
@@ -152,6 +187,79 @@ test('DOCX report includes the frozen query summary, sample preview and captured
     assert.match(document, /1700000000123456789/);
     assert.deepEqual([...archive['word/media/history.png']!], [...chart]);
     assert.match(new TextDecoder().decode(archive['word/_rels/document.xml.rels']), /history\.png/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('agent DOCX report keeps exact both-mode values in a width-bounded table and embeds only a matching captured figure', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'vtsuite-history-agent-report-'));
+  const destination = path.join(root, 'agent-report.docx');
+  const png = solidTestPng(1280, 821);
+  const fromNs = '1700000000000000000', toNs = '1700000003000000000';
+  const figure = { requestId: 'figure-1', queryId: 'query-1', fromNs, toNs,
+    variableIds: ['U64', 'A'], plotType: 'time' as const, png };
+  const thirdPage: HistoryExportPage = { columns, rows: [{
+    timeNs: '1700000002123456789', source: '归档, A', channel: '星上',
+    values: { U64: { raw: '9007199254740993', engineering: '9007199254740993.5', quality: 'VALID' },
+      A: { raw: '04', engineering: '4', quality: 'VALID' } },
+  }] };
+  async function* reportPages() { yield firstPage; yield secondPage; yield thirdPage; }
+  try {
+    const result = await buildAgentHistoryReport({
+      destination, title: 'Agent 历史报告', sourceLabel: 'recording-1', queryId: 'query-1', fromNs, toNs,
+      columns, pages: reportPages(), valueMode: 'both', figureRequestIds: ['figure-1'], capturedFigures: [figure],
+      template: { id: 'template-1', name: '短预览', title: '模板标题', notes: '', sections: ['overview', 'figures', 'table'], previewRows: 2 },
+    });
+    assert.equal(result.rows, 3);
+    const archive = unzipSync(await readFile(destination));
+    const document = new TextDecoder().decode(archive['word/document.xml']);
+    assert.match(document, /Agent 历史报告/);
+    assert.match(document, /结果逻辑帧数：3/);
+    assert.match(document, /报告预览行数：2（模板上限 2）/);
+    assert.match(document, /18446744073709551614/);
+    assert.match(document, /18446744073709551614\.0/);
+    assert.match(document, /源码：0A,FF/);
+    assert.match(document, /工程值：12\.5/);
+    assert.match(document, /质量：STALE/);
+    assert.match(document, /9007199254740993\.5/);
+    assert.match(document, /图 1 · 时序图 · 接收时间 1700000000000000000 至 1700000003000000000 · 变量 U64、A/);
+    const tables = [...document.matchAll(/<w:tbl>([\s\S]*?)<\/w:tbl>/g)];
+    assert.equal(tables.length, 1);
+    const table = tables[0]![1]!;
+    assert.match(table, /<w:tblW w:w="9906" w:type="dxa"\/>/);
+    const rows = [...table.matchAll(/<w:tr>([\s\S]*?)<\/w:tr>/g)];
+    assert.equal(rows.length, 3, 'previewRows limits displayed samples while overview reports the full count');
+    for (const row of rows) assert.equal([...row[1]!.matchAll(/<w:tc>/g)].length, 4,
+      'table headings and data rows retain the same four physical cells');
+    assert.match(table, /选取变量（源码 \/ 工程值 \/ 质量）/);
+    const extent = document.match(/<wp:extent cx="(\d+)" cy="(\d+)"\/>/);
+    assert.ok(extent);
+    const renderedRatio = Number(extent[2]) / Number(extent[1]);
+    const sourceRatio = png.readUInt32BE(20) / png.readUInt32BE(16);
+    assert.ok(Math.abs(renderedRatio - sourceRatio) < 0.001, 'the report preserves the captured PNG aspect ratio');
+    assert.deepEqual([...archive['word/media/history.png']!], [...png]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('agent DOCX report rejects missing captures and captures from another query or window', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'vtsuite-history-agent-report-scope-'));
+  const destination = path.join(root, 'invalid-report.docx');
+  const png = solidTestPng(1280, 821);
+  const fromNs = '1700000000000000000', toNs = '1700000002000000000';
+  const figure = { requestId: 'figure-1', queryId: 'query-1', fromNs, toNs,
+    variableIds: ['U64'], plotType: 'time' as const, png };
+  const options = { destination, title: '报告', sourceLabel: 'recording-1', queryId: 'query-1', fromNs, toNs,
+    columns, pages: twoPages(), valueMode: 'both' as const, figureRequestIds: ['figure-1'] };
+  try {
+    await assert.rejects(buildAgentHistoryReport({ ...options, capturedFigures: [] }), /尚未成功捕获/);
+    await assert.rejects(buildAgentHistoryReport({ ...options,
+      capturedFigures: [{ ...figure, queryId: 'other-query' }] }), /同一冻结查询/);
+    await assert.rejects(buildAgentHistoryReport({ ...options,
+      capturedFigures: [{ ...figure, toNs: '1700000003000000000' }] }), /时间范围/);
+    await assert.rejects(stat(destination), { code: 'ENOENT' });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

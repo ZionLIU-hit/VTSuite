@@ -47,7 +47,15 @@ export interface HistoryReplayPosition {
 
 export interface HistoryReplayDisplaySession {
   apply(position: HistoryReplayPosition): boolean;
-  restore(): void;
+  appliedValueCount?(): number;
+  restore(): Promise<HistoryReplayRestoreResult>;
+}
+
+export interface HistoryReplayRestoreResult {
+  liveRestored: boolean;
+  refreshedReferences: number;
+  dataReferences: number;
+  noDataReferences: number;
 }
 declare module '@deepseek-ai/cordis' { interface Context { vtsuiteWorkbench: VTSuiteWorkbench } }
 declare module '@deepseek-ai/dsh-client-ui-slots' {

@@ -12,7 +12,8 @@ import historyPlotStyles from './history-plot.css';
 import styles from './styles.css';
 import { TelemetryChipList } from './telemetry-chip-list.js';
 import { HistoryReplayDialog } from './history-replay-dialog.js';
-import { borrowedFigureVariableIds, HistoryController, historyTabKey, historyVariableKey, MAX_HISTORY_VARIABLES, monitoringTemplateReferences, queryTemplateDocument, nsToLocalInput, formatReceiveTime, type HistoryState, type HistoryQueryTab, type HistorySampling, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
+import { captureHistoryPlotPng } from './history-plot.js';
+import { borrowedFigureVariableIds, HistoryController, historyTabKey, historyVariableKey, MAX_HISTORY_VARIABLES, monitoringTemplateReferences, queryTemplateDocument, nsToLocalInput, formatReceiveTime, type HistoryState, type HistoryQueryTab, type HistoryReplayAgentCommand, type HistorySampling, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
 import { selectionToTsv, updateClipboardSelection, type ClipboardCell, type ClipboardMatrix } from './history-copy.js';
 import { defaultReportTemplate, reportSectionNames, reportSections, type HistoryReportTemplate } from './report-template.js';
 import type { HistoryCall } from './remote.js';
@@ -22,7 +23,19 @@ const PANEL = 'vtsuite-history' as MainPanelId;
 const useHistory = (controller: HistoryController) => useSyncExternalStore(controller.subscribe, controller.getSnapshot);
 const icon = <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 4h16v16H4zM7 8h10M7 12h10M7 16h6"/></svg>;
 
-type AgentFigureReceipt = { pointCount: number; seriesCount: number; axisKey: string; axes: Json };
+type AgentFigureReceipt = { pointCount: number; seriesCount: number; axisKey: string; axes: Json; pngBase64?: string };
+
+function pngAsBase64(bytes: Uint8Array) {
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (bytes.length < 24 || !signature.every((byte, index) => bytes[index] === byte)
+      || bytes[12] !== 73 || bytes[13] !== 72 || bytes[14] !== 68 || bytes[15] !== 82) {
+    throw new Error('历史绘图窗口未生成有效 PNG。');
+  }
+  let binary = '';
+  for (let start = 0; start < bytes.length; start += 8192)
+    binary += String.fromCharCode(...bytes.subarray(start, start + 8192));
+  return btoa(binary);
+}
 
 function expectedAgentAxes(request: Json) {
   const plotType = String(request.plotType ?? '');
@@ -47,12 +60,14 @@ function waitForAgentFigureRender(request: Json, signal: AbortSignal, timeoutMs 
   const fromNs = String(request.fromNs ?? '');
   const toNs = String(request.toNs ?? '');
   const plotType = String(request.plotType ?? '');
+  const capturePng = request.capturePng === true;
   const expected = expectedAgentAxes(request);
   return new Promise((resolve, reject) => {
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let sawRoot = false;
     let settled = false;
     let frame = 0;
+    let capturing = false;
     const cleanup = () => {
       observer.disconnect();
       cancelAnimationFrame(frame);
@@ -80,7 +95,7 @@ function waitForAgentFigureRender(request: Json, signal: AbortSignal, timeoutMs 
         return;
       }
       sawRoot = true;
-      const plot = [...root.querySelectorAll<HTMLElement>('[data-history-plot-state="true"]')].find(element => {
+      const matchesPlot = (element: HTMLElement) => {
         const trajectories = expected.trajectories.map(item => ({
           id: item.id, xId: item.xId, yId: item.yId, zId: item.zId,
         }));
@@ -93,7 +108,8 @@ function waitForAgentFigureRender(request: Json, signal: AbortSignal, timeoutMs 
             && equalArray(element.dataset.renderedYIds ?? null, expected.yIds)))
           && (plotType !== 'xyz' || (element.dataset.renderedZId === expected.zId
             && equalArray(element.dataset.renderedTrajectories ?? null, trajectories)));
-      });
+      };
+      const plot = [...root.querySelectorAll<HTMLElement>('[data-history-plot-state="true"]')].find(matchesPlot);
       const error = root.querySelector<HTMLElement>('[data-history-plot-state="true"] [role="alert"]');
       if (!plot && error) { finish(new Error(error.textContent?.trim() || '历史绘图请求失败。')); return; }
       if (!plot) return;
@@ -102,17 +118,35 @@ function waitForAgentFigureRender(request: Json, signal: AbortSignal, timeoutMs 
       if (!Number.isSafeInteger(pointCount) || pointCount < 0 || !Number.isSafeInteger(seriesCount) || seriesCount < 0) return;
       const axes = { plotType, variableIds: expected.variableIds, xId: expected.xId, yIds: expected.yIds,
         zId: expected.zId, trajectories: expected.trajectories };
-      const svg = plot.querySelector('svg.vh-plot-svg');
-      if (!svg || svg.getBoundingClientRect().width === 0 || frame) return;
+      const svg = plot.querySelector<SVGSVGElement>('svg.vh-plot-svg');
+      if (!svg || svg.getBoundingClientRect().width === 0 || frame || capturing) return;
       // Wait through a paint of this exact result. A tab switch or cancellation
       // between the data commit and the paint must not acknowledge the old tab.
       frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(async () => {
           frame = 0;
           if (signal.aborted) { onAbort(); return; }
           if (!root.isConnected || !plot.isConnected || !svg.getBoundingClientRect().width
               || plot.getAttribute('aria-busy') === 'true') { check(); return; }
-          finish(undefined, { pointCount, seriesCount, axisKey: plot.dataset.renderedAxisKey ?? '', axes });
+          let pngBase64: string | undefined;
+          if (capturePng) {
+            capturing = true;
+            try {
+              pngBase64 = pngAsBase64(await captureHistoryPlotPng(svg));
+            } catch (error) {
+              capturing = false;
+              finish(error instanceof Error ? error : new Error(String(error)));
+              return;
+            }
+            capturing = false;
+            if (signal.aborted) { onAbort(); return; }
+            if (!root.isConnected || !plot.isConnected || !svg.getBoundingClientRect().width || !matchesPlot(plot)) {
+              finish(new Error('历史图窗在图像捕获期间已变化，请重新打开图形。'));
+              return;
+            }
+          }
+          finish(undefined, { pointCount, seriesCount, axisKey: plot.dataset.renderedAxisKey ?? '', axes,
+            ...(pngBase64 ? { pngBase64 } : {}) });
         });
       });
     }
@@ -357,10 +391,118 @@ function mount(root: Context) {
     const state = useHistory(controller);
     const queryId = state.replayQueryId;
     const temporary = state.replayTemporary === true;
+    const command = state.replayAgentCommand;
+    const consumerId = useRef(`history-replay-ui-${Math.random().toString(36).slice(2)}`);
+    useEffect(() => {
+      if (!state.modelId || command) return;
+      const lifetime = new AbortController();
+      const delayRetry = () => new Promise<void>(resolve => {
+        if (lifetime.signal.aborted) { resolve(); return; }
+        const timeout = setTimeout(done, 1_200);
+        function done() { lifetime.signal.removeEventListener('abort', abort); resolve(); }
+        function abort() { clearTimeout(timeout); done(); }
+        lifetime.signal.addEventListener('abort', abort, { once: true });
+      });
+      const acknowledge = async (agentCommand: HistoryReplayAgentCommand, status: 'completed' | 'failed',
+        result: Record<string, unknown>, message?: string) => {
+        await requestInModel('query.replay.command.ack', {
+          requestId: agentCommand.requestId, consumerId: consumerId.current,
+          status, queryId: agentCommand.queryId, command: agentCommand.command, result,
+          ...(message ? { message } : {}),
+        }, state.modelId);
+      };
+      const poll = async () => {
+        while (!lifetime.signal.aborted) {
+          try {
+            const pending = await requestInModel('query.replay.command.pending', {
+              consumerId: consumerId.current,
+            }, state.modelId, lifetime.signal);
+            if (lifetime.signal.aborted) return;
+            const raw = pending.command;
+            if (!raw || typeof raw !== 'object') continue;
+            const item = raw as Json;
+            const agentCommand = {
+              requestId: String(item.requestId ?? ''), command: String(item.command ?? ''),
+              queryId: String(item.queryId ?? ''), ...(item.replayId ? { replayId: String(item.replayId) } : {}),
+              ...(item.targetNs !== undefined ? { targetNs: String(item.targetNs) } : {}),
+              ...(item.timelineId !== undefined ? { timelineId: String(item.timelineId) } : {}),
+              ...(item.mode === 'forward' || item.mode === 'backward' || item.mode === 'jump' ? { mode: item.mode } : {}),
+              ...(item.consumerId ? { consumerId: String(item.consumerId) } : {}),
+            } as HistoryReplayAgentCommand;
+            if (!agentCommand.requestId || !agentCommand.queryId
+                || !['open', 'seek', 'close'].includes(agentCommand.command)) {
+              continue;
+            }
+            if (agentCommand.consumerId && agentCommand.consumerId !== consumerId.current) {
+              await acknowledge(agentCommand, 'failed', {
+                queryId: agentCommand.queryId, uiReady: false, displayLinked: false, liveRestored: false,
+              }, 'Agent 回放请求已由另一个遥测工作区窗口领取。');
+              continue;
+            }
+            const current = controller.getSnapshot();
+            if (agentCommand.command === 'open') {
+              if (controller.startReplay(agentCommand.queryId, false, true, agentCommand)) return;
+              await acknowledge(agentCommand, 'failed', {
+                queryId: agentCommand.queryId, uiReady: false, displayLinked: false, liveRestored: false,
+              }, current.replayQueryId ? '已有其他查询的回放 dock 正在显示。' : '无法在当前工作区启动历史回放。');
+              continue;
+            }
+            if (current.replayQueryId !== agentCommand.queryId || current.replayAgentCommand) {
+              await acknowledge(agentCommand, 'failed', {
+                queryId: agentCommand.queryId, ...(current.replayQueryId ? { replayId: current.replayQueryId } : {}),
+                uiReady: false, displayLinked: false, liveRestored: false,
+              }, 'Agent 回放命令没有对应的活动 dock。');
+              continue;
+            }
+            controller.setReplayAgentCommand(agentCommand);
+            return;
+          } catch (error) {
+            if (lifetime.signal.aborted) return;
+            await delayRetry();
+          }
+        }
+      };
+      void poll();
+      return () => lifetime.abort();
+    }, [state.modelId, state.replayQueryId, command?.requestId]);
     if (!queryId) return null;
+    const acknowledge = async (agentCommand: HistoryReplayAgentCommand, status: 'completed' | 'failed',
+      result: Record<string, unknown>, message?: string) => {
+      let failure = '';
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          const acknowledgment = await requestInModel('query.replay.command.ack', {
+            requestId: agentCommand.requestId, consumerId: consumerId.current,
+            status, queryId: agentCommand.queryId, command: agentCommand.command, result,
+            ...(message ? { message } : {}),
+          }, state.modelId);
+          if (acknowledgment.accepted === false) {
+            controller.clearReplayAgentCommand(agentCommand.requestId);
+            if (controller.getSnapshot().modelId === state.modelId)
+              controller.patch({ error: 'Host 已关闭或拒绝此历史回放命令确认。' });
+            return;
+          }
+          controller.clearReplayAgentCommand(agentCommand.requestId);
+          return;
+        } catch (error) {
+          failure = error instanceof Error ? error.message : String(error);
+          if (attempt < 4) await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+        }
+      }
+      controller.clearReplayAgentCommand(agentCommand.requestId);
+      if (controller.getSnapshot().modelId === state.modelId)
+        controller.patch({ error: '历史回放命令未能确认 Host：' + failure });
+    };
     return <HistoryReplayDialog queryId={queryId} request={(operation, args, signal) => controller.request(operation, args, signal)}
       beginDisplay={() => ctx.vtsuiteWorkbench.telemetrySelection?.beginHistoryReplay?.()}
-      onClose={() => { void controller.closeReplay(queryId).then(() => { if (!temporary) controller.setTabView(queryId, 'table'); }); }}/>
+      command={command}
+      onAgentCommandFinished={acknowledge}
+      onClose={async outcome => {
+        await controller.closeReplay(queryId);
+        if (!temporary) controller.setTabView(queryId, 'table');
+        if (outcome?.error || outcome?.restore && !outcome.restore.liveRestored)
+          controller.patch({ error: '回放已退出，但最新实时遥测未能确认：' + (outcome.error || '当前协议或数据范围已变化。') });
+      }}/>
   }
 
   function AgentFigureOverlay() {
@@ -411,6 +553,7 @@ function mount(root: Context) {
                   queryId: request.queryId, plotType: request.plotType, fromNs: request.fromNs, toNs: request.toNs,
                   variableIds: request.variableIds, pointCount: receipt.pointCount, seriesCount: receipt.seriesCount,
                   axisKey: receipt.axisKey, axes: receipt.axes, empty: receipt.pointCount === 0,
+                  ...(receipt.pngBase64 ? { pngBase64: receipt.pngBase64 } : {}),
                 }, modelId);
                 if (acknowledgment.accepted !== true) throw new Error('Host 未接受历史图窗的渲染确认。');
               } catch (error) { current.acknowledging = false; throw error; }

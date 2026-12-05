@@ -134,10 +134,22 @@ export interface HistoryState {
   activeTabId: string;
   replayQueryId?: string;
   replayTemporary?: boolean;
+  replayAgentCommand?: HistoryReplayAgentCommand;
   pendingVariables: HistoryVariable[];
   pendingError: string;
   pendingContext?: { fromNs?: string; toNs?: string; label?: string; sourceIds?: string[]; selectedSourceId?: string };
   templates: { name: string; variables: HistoryVariable[]; sampling: HistorySampling; valueMode?: HistoryValueMode }[];
+}
+
+export interface HistoryReplayAgentCommand {
+  requestId: string;
+  command: 'open' | 'seek' | 'close';
+  queryId: string;
+  replayId?: string;
+  targetNs?: string;
+  timelineId?: string;
+  mode?: 'forward' | 'backward' | 'jump';
+  consumerId?: string;
 }
 
 const now = () => new Date();
@@ -635,9 +647,15 @@ export class HistoryController {
     const tab = this.findTab(tabRef);
     if (tab) this.patch({ activeTabId: historyTabKey(tab) });
   }
-  startReplay(queryId: string, temporary = false) {
-    if (!temporary && !this.state.tabs.some(tab => tab.queryId === queryId)) return;
-    this.patch({ replayQueryId: queryId, replayTemporary: temporary });
+  startReplay(queryId: string, temporary = false, allowUnlisted = false, agentCommand?: HistoryReplayAgentCommand) {
+    if (!temporary && !allowUnlisted && !this.state.tabs.some(tab => tab.queryId === queryId)) return false;
+    if (this.state.replayQueryId && this.state.replayQueryId !== queryId) return false;
+    this.patch({ replayQueryId: queryId, replayTemporary: temporary, replayAgentCommand: agentCommand });
+    return true;
+  }
+  setReplayAgentCommand(command?: HistoryReplayAgentCommand) { this.patch({ replayAgentCommand: command }); }
+  clearReplayAgentCommand(requestId: string) {
+    if (this.state.replayAgentCommand?.requestId === requestId) this.patch({ replayAgentCommand: undefined });
   }
   async closeReplay(queryId = this.state.replayQueryId) {
     if (this.state.replayQueryId !== queryId) return;

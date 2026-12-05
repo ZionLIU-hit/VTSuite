@@ -69,4 +69,17 @@ DSH 保留 `vtsuite_history_sources`、`vtsuite_history_variables`、`vtsuite_hi
 
 导出指定 `format="csv"` 或 `"xlsx"`、文件名 `filename`，可选 `variableIds`、`sampling="raw"` 或 `"second"`，以及 `valueMode="raw"/"engineering"/"both"`。每秒末次先限制到所选窗口，再按录制和数据域在每个 UTC 秒内保留每个变量的最后一次实际观测；部分秒只使用窗内数据，时间列显示该组最后一帧的时间。导出表中保留质量列，XLSX 按文本保存精确纳秒和大整数。
 
+## Agent 控制回放和导出 Word 报告
+
+在同一 DSH Profile 中打开对应型号，并在遥测工作区加载与录制匹配的协议。Agent 用 `vtsuite_history_open` 获取冻结的 `queryId`。回放、图窗和报告均可引用这个查询。回放重建协议的完整遥测状态，报告可只选其中几项。
+
+| Agent 工具 | 本地服务操作 | 参数与回执 |
+|---|---|---|
+| `vtsuite_history_replay_open` | `agent.replay.open` | 传 `queryId`。工作区在录制起点显示回放控制和历史值，返回独立的 `replayId`、实际 `currentNs` 和界面联动状态。默认停在起点。 |
+| `vtsuite_history_replay_seek` | `agent.replay.seek` | 传原 `queryId`、`replayId` 和十进制纳秒 `targetNs`。可选 `timelineId`、`mode`（`jump`、`forward` 或 `backward`）。用回执的 `currentNs` 与 `displayLinked` 核对实际显示位置。 |
+| `vtsuite_history_replay_close` | `agent.replay.close` | 传同一对 ID，退出回放并从实时遥测重新读取当前值。`liveRestored` 表示恢复结果，查询仍可继续用于出图或报告。 |
+| `vtsuite_history_report` | `query.report.agent` | 传 `queryId`、文件名；可选标题、变量、采样、值模式、模板和时间子窗。成功后返回 DOCX 路径、冻结查询 ID、范围和实际行数。文件存放在型号的“历史查询”目录，独立工作台使用当前 Profile 的历史导出目录。 |
+
+含图报告使用实际画面的引用。调用 `vtsuite_history_open_plot` 时传 `capturePng:true`，等待回执中的 `capturedFigure:true` 并保存 `requestId`。导出报告时把它放入 `figureRequestIds` 数组。每幅图须来自同一冻结查询、与报告相同的时间范围，图中变量须属于报告列。可在开始回放前备好图，也可在退出回放后备图；最后再关闭查询。报告分别列出完整结果行数和模板实际展示的预览行数，图注列出图种、时间窗及变量。
+
 Agent 可以直接使用操作员已选的目录，也可以在当前型号会话中向 sources 提供已登记的试验数据目录。成功列出录制后，使用 variables 的 sourceId 即可查询该录制的变量，后续调用延用这次会话选择。工作区自身的目录偏好由操作员成功选取目录时保存。
