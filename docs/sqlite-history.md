@@ -52,4 +52,21 @@ DSH 保留 `vtsuite_history_sources`、`vtsuite_history_variables`、`vtsuite_hi
 
 对纯整数输入，统计先精确求和，再按样本数做除法，结果用十进制字符串返回。可在 18 位小数内写尽时 `meanIsExact=true`；其余整数均值向零截到 18 位小数。浮点输入的均值按有限精度计算。`meanIsExact=false` 时，调用方应保留近似值的含义。
 
+## 用同一个查询查区间、出图和导出
+
+先用 `vtsuite_history_open` 选取录制、变量和接收时间窗。保存返回的 `queryId`，供下面四个工具重复使用。绘图和导出的子范围均采用十进制纳秒字符串 `[fromNs, toNs)`，必须落在原查询范围内。省略子范围时使用整个冻结窗口。
+
+| Agent 工具 | 本地 API | 结果 |
+|---|---|---|
+| `vtsuite_history_find_intervals` | `query.intervals` | 按一个变量查找符合条件的连续时间段，返回起止时间、持续时间、首末样本身份和结束原因。 |
+| `vtsuite_history_plot` | `query.plot` | 返回绘图数据摘要，可用来核对变量、配对规模、返回的代表点、轨迹断点和孤点。 |
+| `vtsuite_history_open_plot` | `query.open_plot` | 请求当前型号的已连接工作区打开历史图，等待其绘制确认。返回绘图请求 ID 和原查询 ID。使用这一入口可以让操作员实际看见图形。 |
+| `vtsuite_history_export` | `query.export` | 从同一个查询生成 CSV 或 XLSX，返回文件路径、范围、行数、列和字节数。 |
+
+查询区间时，指定 `variableId`、`valueMode`（`raw` 或 `decoded`）、`condition` 和最短持续时间 `minDurationNs`。例如，电压低于 22 V 且至少持续 2 秒的条件为 `{"kind":"numeric","operator":"lt","value":"22"}`，持续时间传 `"2000000000"`。数值比较支持 `lt/lte/eq/gte/gt`；枚举状态支持 `{"kind":"state","operator":"eq","value":"ON"}`。不同录制、来源、通道或连续时间段分别计算；无效观测和已知缺口会分开区间。边界处请结合 `endReason` 和 `rightCensored` 判断可确认的持续时间。若 `hasMore` 为 true，将返回的 `nextCursor` 原样传入下一次调用的 `afterCursor`。
+
+绘图时，时间曲线使用 `plotType="time"` 及所选 `variableIds`；XY 使用 `plotType="xy"`、`xTelemetryId` 和 `yTelemetryIds`；XYZ 使用 `plotType="xyz"` 和 `trajectories`，每条轨迹指定 `id`、`xTelemetryId`、`yTelemetryId`、`zTelemetryId`，可提供十进制纳秒 `toleranceNs`。摘要与可见图使用同一份冻结数据。需要改变坐标或显示时间范围时，继续使用原 `queryId`。
+
+导出指定 `format="csv"` 或 `"xlsx"`、文件名 `filename`，可选 `variableIds`、`sampling="raw"` 或 `"second"`，以及 `valueMode="raw"/"engineering"/"both"`。每秒末次先限制到所选窗口，再按录制和数据域在每个 UTC 秒内保留每个变量的最后一次实际观测；部分秒只使用窗内数据，时间列显示该组最后一帧的时间。导出表中保留质量列，XLSX 按文本保存精确纳秒和大整数。
+
 Agent 可以直接使用操作员已选的目录，也可以在当前型号会话中向 sources 提供已登记的试验数据目录。成功列出录制后，使用 variables 的 sourceId 即可查询该录制的变量，后续调用延用这次会话选择。工作区自身的目录偏好由操作员成功选取目录时保存。

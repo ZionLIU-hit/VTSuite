@@ -3,10 +3,12 @@ import { z } from 'zod';
 
 const operation = z.enum([
   'sources.list', 'variables.list',
-  'query.open', 'query.describe', 'query.page', 'query.plot', 'query.sample', 'query.change', 'query.statistics', 'query.packet', 'query.close',
+  'query.open', 'query.describe', 'query.page', 'query.plot', 'query.open_plot',
+  'query.figure.pending', 'query.figure.ack', 'query.figure.release',
+  'query.sample', 'query.change', 'query.statistics', 'query.intervals', 'query.packet', 'query.close', 'query.export',
   'query.replay.open', 'query.replay.seek', 'query.replay.close',
   'query.plotScript',
-  'query.export', 'query.report',
+  'query.report',
   'report.templates.list', 'report.templates.save', 'report.templates.remove',
 ]);
 const args = z.record(z.string(), z.json());

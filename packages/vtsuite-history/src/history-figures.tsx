@@ -4,7 +4,7 @@ import { decodeHistoryViewport } from './history-viewport.js';
 import { FigureMenu, FigureTool } from './figure-tools.js';
 import { HistoryScriptEditor } from './history-script-editor.js';
 import type { HistoryTrajectory } from './history-trajectory.js';
-import { nsToLocalInput, formatReceiveTime, type HistoryController, type HistoryQueryTab, type HistoryRow, type Json } from './controller.js';
+import { historyTabKey, nsToLocalInput, formatReceiveTime, type HistoryController, type HistoryQueryTab, type HistoryRow, type Json } from './controller.js';
 import { selectionToTsv, updateClipboardSelection, type ClipboardCell } from './history-copy.js';
 import {
   defaultPlotSettings, exportVtmPlotTemplate, importVtmPlotTemplate, plotReferenceKey, restorePlotSettings,
@@ -22,6 +22,7 @@ export interface HistoryFigurePanel {
   seriesValueModes?: boolean;
   toleranceNs?: string;
   trajectories?: HistoryTrajectory[];
+  valueModes?: Record<string, 'raw' | 'decoded'>;
   selectedTrajectoryId?: string;
   panX?: number;
   panY?: number;
@@ -323,7 +324,12 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   const range = { fromNs: tab.plotFromNs ?? tab.fromNs, toNs: tab.plotToNs ?? tab.toNs };
   useEffect(() => { if (!referenceLinked) setReferenceTimeNs(undefined); }, [referenceLinked]);
   const panel = config.panels[active] ?? config.panels[0]!;
-  const currentSettings = settingsForPanel(panel, tab.columns);
+  const baseSettings = settingsForPanel(panel, tab.columns);
+  const currentSettings = panel.valueModes ? { ...baseSettings, series: baseSettings.series.map(series => {
+    const column = columnForReference(series.reference, tab.columns);
+    const valueMode = column ? panel.valueModes?.[column.id] : undefined;
+    return valueMode ? { ...series, valueMode } : series;
+  }) } : baseSettings;
   const exportImage = async (format: 'png' | 'jpg' | 'copy', fullLegend = false) => {
     const svg = grid.current?.querySelectorAll<SVGSVGElement>('.vh-figure-panel')[active]?.querySelector<SVGSVGElement>('svg.vh-plot-svg');
     if (!svg) {setMessage('当前子图没有可导出的图形。');return;}
@@ -335,10 +341,11 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       else download(blob, `历史绘图-子图${active+1}.${format}`);
     } catch (error) {setMessage(error instanceof Error ? error.message : String(error));}
   };
+  const tabRef = historyTabKey(tab);
   const applyTemplateDocument = (document: Json) => {
     const loaded = historyFigureFromVtmTemplate(document, tab.columns);
     const figure = document.authoringMode === 'dsl' ? { ...loaded, scriptSource: String(document.sourceScript) } : loaded;
-    controller.updateTab(tab.queryId, {figure});
+    controller.updateTab(tabRef, {figure});
     setActive(0); setLocated(undefined);
   };
   const importTemplate = async (file?: File) => {
@@ -363,7 +370,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       download(new Blob([JSON.stringify(template,null,2)],{type:'application/json'}),'历史绘图.vtplot');
     } catch(reason) {setMessage(reason instanceof Error?reason.message:String(reason));}
   };
-  const changeRange = (fromNs: string, toNs: string) => controller.updateTab(tab.queryId, { plotFromNs: fromNs, plotToNs: toNs });
+  const changeRange = (fromNs: string, toNs: string) => controller.updateTab(tabRef, { plotFromNs: fromNs, plotToNs: toNs });
   const fitAll = () => {
     setLocated(undefined);
     if (panel.type === 'xy') {
@@ -383,14 +390,14 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     } else changeRange(tab.fromNs, tab.toNs);
   };
   const changePanel = (update: Partial<HistoryFigure['panels'][number]>) => {
-    controller.updateTab(tab.queryId, { figure: { ...config, panels: config.panels.map((value, index) => {
+    controller.updateTab(tabRef, { figure: { ...config, panels: config.panels.map((value, index) => {
       if (index !== active) return value;
       const next = { ...value, ...update };
       return { ...next, settings: update.settings ?? settingsForPanel(next, tab.columns) };
     }) } });
   };
   const updatePanel = (index: number, update: Partial<HistoryFigure['panels'][number]>) => {
-    controller.updateTab(tab.queryId, { figure: { ...config, panels: config.panels.map((value, panelIndex) => {
+    controller.updateTab(tabRef, { figure: { ...config, panels: config.panels.map((value, panelIndex) => {
       if (panelIndex !== index) return value;
       const next = { ...value, ...update };
       return { ...next, settings: update.settings ?? settingsForPanel(next, tab.columns) };
@@ -429,7 +436,9 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       if (!request.signal.aborted) setMessage(error instanceof Error ? error.message : String(error));
     } finally { if (search.current === request) setLocating(false); }
   };
-  return <section className="vh-result-body vh-figures" data-box-zoom={boxZoom} data-reference-linked={referenceLinked}>
+  return <section className="vh-result-body vh-figures" data-box-zoom={boxZoom} data-reference-linked={referenceLinked}
+    data-history-query-id={tab.queryId} data-history-tab-id={tabRef}
+    data-history-agent-request-id={tab.borrowedFigure?.requestId ?? ''}>
     <div className="vh-figure-toolbar" role="toolbar" aria-label="历史绘图工具">
       <details className="vh-figure-menu vh-curve-choices">
         <summary title="选择当前子图的曲线">曲线 {panel.ids.length}/{ids.length}</summary>
@@ -458,7 +467,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
         <button role="menuitem" onClick={()=>void exportImage('jpg')}>导出 JPG…</button>
         <button role="menuitem" onClick={()=>void exportImage('png',true)}>导出完整图例 PNG…</button>
         {onExport && <button role="menuitem" onClick={onExport}>导出查询数据…</button>}
-        <button role="menuitem" onClick={()=>controller.setTabView(tab.queryId,'table')}>查看数据表</button>
+        <button role="menuitem" onClick={()=>controller.setTabView(tabRef,'table')}>查看数据表</button>
       </FigureMenu>
       <FigureTool icon="report" label="加入本次报告" onClick={()=>onReport?.()} disabled={!onReport}/>
       <FigureTool icon="copy" label="复制图像" onClick={()=>void exportImage('copy')}/>
@@ -467,7 +476,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     {editing && <div className="vh-figure-options">
       <label>布局<select aria-label="历史绘图布局" value={config.layout} onChange={event=>{
         setActive(0);setLocated(undefined);
-        controller.updateTab(tab.queryId,{figure:resizeFigure(config,event.target.value as HistoryFigure['layout'],ids)});
+        controller.updateTab(tabRef,{figure:resizeFigure(config,event.target.value as HistoryFigure['layout'],ids)});
       }}>{[...new Set<HistoryFigure['layout']>([...layouts,config.layout])].map(layout=><option key={layout}>{layout}</option>)}</select></label>
       <label>子图 {active + 1}<select aria-label="子图类型" value={panel.type} onChange={event => changePanel({ type: event.target.value as HistoryPlotType })}>
         <option value="time">时间曲线</option><option value="step">状态阶梯图</option>
@@ -787,7 +796,8 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     return modes;
   }, [valueModesKey, trajectoriesKey]);
   const time = panel.type === 'time' || panel.type === 'step';
-  const fromNs = time ? range.fromNs : tab.fromNs, toNs = time ? range.toNs : tab.toNs;
+  const fromNs = tab.useRequestedPlotWindow || time ? range.fromNs : tab.fromNs;
+  const toNs = tab.useRequestedPlotWindow || time ? range.toNs : tab.toNs;
   const plotBaseKey = JSON.stringify([tab.queryId, idKey, panel.type, tab.valueMode, width, xId, yId, zId,
     toleranceNs, valueModesKey, trajectoriesKey]);
   const axesKey = JSON.stringify([xId,yId,zId,toleranceNs,trajectoriesKey,settings.axes,settings.view3d]);
@@ -873,12 +883,18 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
       .filter(Boolean).join(' / ');
     return `${value || '无值'} · ${timeNs} ns${identity ? ` · ${identity}` : ''}`;
   }, [controller, tab.queryId, tab.valueMode, panel.type, valueModesKey, trajectoriesKey]);
+  const renderedYIds = panel.type === 'xy' ? plotIds.filter(id => id !== xId) : [];
+  const renderedTrajectories = panel.type === 'xyz' ? trajectories.map(trajectory => ({ id: trajectory.id,
+    xId: trajectory.xId, yId: trajectory.yId, zId: trajectory.zId })) : [];
   return <div ref={element} className="vh-plot-data" aria-busy={loading}
     data-history-plot-state="true" data-rendered-from-ns={rendered?.fromNs ?? ''}
     data-rendered-to-ns={rendered?.toNs ?? ''} data-rendered-series-count={rendered?.seriesCount ?? 0}
     data-rendered-point-count={rendered?.pointCount ?? 0} data-rendered-isolated-point-count={rendered?.isolatedPointCount ?? 0}
     data-rendered-pixel-width={rendered?.pixelWidth ?? 0} data-rendered-plot-type={rendered?.type ?? ''}
-    data-rendered-axis-key={rendered?.axesKey ?? ''}>
+    data-rendered-axis-key={rendered?.axesKey ?? ''} data-rendered-query-id={tab.queryId}
+    data-rendered-variable-ids={JSON.stringify(plotIds)} data-rendered-x-id={panel.type === 'xy' ? xId : ''}
+    data-rendered-y-ids={JSON.stringify(renderedYIds)} data-rendered-z-id={panel.type === 'xyz' ? zId : ''}
+    data-rendered-trajectories={JSON.stringify(renderedTrajectories)}>
     {error && <p role="alert" className="vh-error">{error}</p>}
     {loading && <p className="vh-plot-loading" role="status">正在更新当前时间范围的绘图数据…</p>}
     {!plotIds.length ? <p className="vh-muted">在曲线设置中选择变量或添加 XYZ 轨迹。</p> : series ? <HistoryPlot

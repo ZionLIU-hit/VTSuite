@@ -73,7 +73,8 @@ test('stores only the selected SQLite recording directory in the current profile
     assert.equal(request.args.modelId, model.id);
     assert.equal((request.args.scope as HistoryRecord).modelId, model.id);
     assert.deepEqual([...historyAgentOperations].sort(), [
-      'query.change', 'query.close', 'query.describe', 'query.open', 'query.packet', 'query.page',
+      'query.change', 'query.close', 'query.describe', 'query.export', 'query.intervals',
+      'query.open', 'query.open_plot', 'query.packet', 'query.page', 'query.plot',
       'query.sample', 'query.statistics', 'sources.list', 'variables.list',
     ]);
     await assert.rejects(service.forAgent('settings.get', {}, undefined, signal), { code: 'METHOD_DENIED' });
@@ -100,8 +101,10 @@ test('registered Agent variable tool retains sourceId-only arguments', async () 
     applyHistory(context as never);
     assert.deepEqual(registered.map(tool => tool.name).sort(), [
       'vtsuite_history_close', 'vtsuite_history_describe',
-      'vtsuite_history_find_change', 'vtsuite_history_open', 'vtsuite_history_packet',
-      'vtsuite_history_page', 'vtsuite_history_sample', 'vtsuite_history_sources',
+      'vtsuite_history_export', 'vtsuite_history_find_change', 'vtsuite_history_find_intervals',
+      'vtsuite_history_open', 'vtsuite_history_open_plot', 'vtsuite_history_packet',
+      'vtsuite_history_page', 'vtsuite_history_plot',
+      'vtsuite_history_sample', 'vtsuite_history_sources',
       'vtsuite_history_statistics', 'vtsuite_history_variables',
     ]);
     const variablesTool = registered.find(tool => tool.name === 'vtsuite_history_variables')!;
@@ -162,7 +165,7 @@ test('Agent query tools retain the six legacy names and expose frozen sample, ch
     assert.equal(inputs.at(-1)?.args.keyword, 'pressure');
     assert.equal(inputs.at(-1)?.args.recordingId, 'S1');
 
-    await run('open', { sourceIds: ['S1'], variableIds: ['V1'], fromNs: '1760000000000000000', toNs: '1760000001000000000' });
+    await run('open', { sourceIds: ['S1'], variableIds: ['V1', 'V2'], fromNs: '1760000000000000000', toNs: '1760000001000000000' });
     const queryId = String(inputs.at(-1)?.method === 'tm.history.open' ? 'fixture-query-1' : '');
     await run('describe', { queryId });
     assert.equal(inputs.at(-1)?.method, 'tm.history.describe');
@@ -200,10 +203,167 @@ test('Agent query tools retain the six legacy names and expose frozen sample, ch
     assert.equal(inputs.at(-1)?.args.variableIds, undefined);
     await run('statistics', { queryId, variableIds: ['V1', 'V2'], valueMode: 'decoded' });
     assert.deepEqual(inputs.at(-1)?.args.variableIds, ['V1', 'V2']);
+
+    await run('find_intervals', {
+      queryId, variableId: 'V1', valueMode: 'decoded',
+      condition: { kind: 'numeric', operator: 'lt', value: '1.25' }, minDurationNs: '1000', limit: 25,
+    });
+    assert.equal(inputs.at(-1)?.method, 'tm.history.intervals');
+    assert.deepEqual(inputs.at(-1)?.args.condition, { kind: 'numeric', operator: 'lt', value: '1.25' });
+    assert.equal(inputs.at(-1)?.args.minDurationNs, '1000');
+
+    await run('plot', {
+      queryId, plotType: 'xy', variableIds: ['V1', 'V2'], fromNs: '1760000000000000000',
+      toNs: '1760000001000000000', pixelWidth: 760, xTelemetryId: 'V1', yTelemetryIds: ['V2'],
+    });
+    assert.equal(inputs.at(-1)?.method, 'tm.history.plot');
+    assert.equal(inputs.at(-1)?.args.summaryOnly, true);
+    assert.equal(inputs.at(-1)?.args.plotType, 'xy');
+
+    const output = await run('export', {
+      queryId, format: 'csv', filename: 'agent-export', fromNs: '1760000000000000000',
+      toNs: '1760000001000000000', variableIds: ['V1'], sampling: 'second',
+      valueMode: 'both', replaceExisting: false,
+    }) as HistoryRecord;
+    assert.equal(output.status, 'OK');
+    assert.equal(output.queryId, queryId);
+    assert.equal(output.sampling, 'second');
+    assert.equal(output.fromNs, '1760000000000000000');
+    assert.equal(output.toNs, '1760000001000000000');
+    assert.equal(output.variableIds instanceof Array, true);
+    assert.equal(typeof output.path, 'string');
+    const exportPages = inputs.filter(input => input.method === 'tm.history.page');
+    assert.ok(exportPages.length > 0);
+    assert.ok(exportPages.every(input => input.args.queryId === queryId
+      && input.args.sampling === 'second' && input.args.fromNs === '1760000000000000000'
+      && input.args.toNs === '1760000001000000000' && input.args.variableIds instanceof Array));
+    assert.equal(inputs.filter(input => input.method === 'tm.history.open').length, 1,
+      'export pages the existing frozen query instead of opening a replacement query');
+    const defaultWindowExport = await run('export', {
+      queryId, format: 'csv', filename: 'agent-export-column-order', variableIds: ['V2', 'V1'],
+      sampling: 'raw', valueMode: 'raw',
+    }) as HistoryRecord;
+    assert.deepEqual(defaultWindowExport.variableIds, ['V2', 'V1']);
+    const orderedPage = inputs.filter(input => input.method === 'tm.history.page').at(-1)!;
+    assert.equal(orderedPage.args.queryId, queryId);
+    assert.equal(orderedPage.args.fromNs, '1760000000000000000');
+    assert.equal(orderedPage.args.toNs, '1760000001000000000');
+    assert.deepEqual(orderedPage.args.variableIds, ['V2', 'V1']);
+    const orderedCsv = await readFile(String(defaultWindowExport.path), 'utf8');
+    assert.ok(orderedCsv.indexOf('压力 · V2 · Pa · 源码') < orderedCsv.indexOf('压力 · V1 · 源码'),
+      'export keeps the Agent-selected column order');
   } finally {
     await toolService?.dispose();
     await service.dispose();
   }
+});
+
+test('Agent open_plot waits for the UI to render the same existing query and acknowledges its plot contract', async () => {
+  const { service, signal, model, library, recordingDirectory, inputs } = await setup();
+  try {
+    await library.catalog.register({ modelId: model.id, path: recordingDirectory, category: '试验数据' }, signal);
+    await library.catalog.bindSession(model.id, 'plot-agent-session', signal);
+    await service.forAgent('sources.list', { directory: recordingDirectory }, 'plot-agent-session', signal);
+    const { queryId } = await service.forAgent('query.open', {
+      sourceIds: ['S1'], variableIds: ['V1', 'V2'],
+      fromNs: '1760000000000000000', toNs: '1760000001000000000',
+    }, 'plot-agent-session', signal) as HistoryRecord;
+    const waitingUi = service.forUi('query.figure.pending', {
+      modelId: model.id, consumerId: 'fixture-history-window',
+    }, signal);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const opening = service.forAgent('query.open_plot', {
+      queryId, plotType: 'xy', variableIds: ['V1', 'V2'], xTelemetryId: 'V1', yTelemetryIds: ['V2'],
+    }, 'plot-agent-session', signal);
+    const delivered = await waitingUi as HistoryRecord;
+    const request = delivered.request as HistoryRecord;
+    assert.equal(request.queryId, queryId);
+    assert.equal(request.plotType, 'xy');
+    assert.deepEqual(request.variableIds, ['V1', 'V2']);
+    assert.equal(request.fromNs, '1760000000000000000');
+    assert.equal(request.toNs, '1760000001000000000');
+    assert.equal(inputs.filter(input => input.method === 'tm.history.open').length, 1);
+    const secondWindow = new AbortController();
+    const competingUi = service.forUi('query.figure.pending', {
+      modelId: model.id, consumerId: 'another-history-window',
+    }, secondWindow.signal);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    secondWindow.abort(new Error('second window closed'));
+    await assert.rejects(competingUi);
+    const accepted = await service.forUi('query.figure.ack', {
+      modelId: model.id, requestId: request.requestId, consumerId: request.consumerId, status: 'rendered', queryId,
+      plotType: 'xy', fromNs: request.fromNs, toNs: request.toNs,
+      variableIds: request.variableIds, axes: { plotType: 'xy', variableIds: ['V1', 'V2'], xId: 'V1', yIds: ['V2'] },
+      pointCount: 12,
+    }, signal);
+    assert.equal(accepted.accepted, true);
+    const result = await opening;
+    assert.equal(result.opened, true);
+    assert.equal(result.queryId, queryId);
+    assert.equal(result.pointCount, '12');
+  } finally { await service.dispose(); }
+});
+
+test('borrowed figures keep an Agent-owned frozen query alive whichever side releases first', async () => {
+  const { service, signal, model, library, recordingDirectory, inputs } = await setup();
+  const agentId = 'query-owner-session';
+  const consumerId = 'history-window';
+  const requestPlot = async (queryId: string, variableIds: string[]) => {
+    const pending = service.forUi('query.figure.pending', {
+      modelId: model.id, consumerId,
+    }, signal);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const opening = service.forAgent('query.open_plot', {
+      queryId, plotType: 'time', variableIds,
+    }, agentId, signal);
+    const response = await pending as HistoryRecord;
+    const request = response.request as HistoryRecord;
+    await service.forUi('query.figure.ack', {
+      modelId: model.id, consumerId, requestId: request.requestId,
+      status: 'rendered', queryId, plotType: 'time',
+      fromNs: request.fromNs, toNs: request.toNs, variableIds,
+      axes: { plotType: 'time', variableIds }, pointCount: 1,
+    }, signal);
+    return { requestId: request.requestId, opening };
+  };
+  try {
+    await library.catalog.register({ modelId: model.id, path: recordingDirectory, category: '试验数据' }, signal);
+    await library.catalog.bindSession(model.id, agentId, signal);
+    await service.forAgent('sources.list', { directory: recordingDirectory }, agentId, signal);
+
+    const openedByAgent = await service.forAgent('query.open', {
+      sourceIds: ['S1'], variableIds: ['V1'], fromNs: '1760000000000000000', toNs: '1760000001000000000',
+    }, agentId, signal) as HistoryRecord;
+    const firstQuery = String(openedByAgent.queryId);
+    const first = await requestPlot(firstQuery, ['V1']);
+    assert.equal((await first.opening as HistoryRecord).opened, true);
+    const agentClose = await service.forAgent('query.close', { queryId: firstQuery }, agentId, signal) as HistoryRecord;
+    assert.equal(agentClose.retainedByUi, true);
+    assert.equal(inputs.filter(input => input.method === 'tm.history.close' && input.args.queryId === firstQuery).length, 0);
+    await assert.rejects(service.forAgent('query.describe', { queryId: firstQuery }, agentId, signal),
+      { code: 'QUERY_NOT_FOUND' });
+    await service.forUi('query.page', { modelId: model.id, queryId: firstQuery }, signal);
+    await service.forUi('query.figure.release', {
+      modelId: model.id, queryId: firstQuery, requestId: first.requestId, consumerId,
+    }, signal);
+    assert.equal(inputs.filter(input => input.method === 'tm.history.close' && input.args.queryId === firstQuery).length, 1,
+      'last UI release closes the Native query after its Agent owner has released it');
+
+    const openedAgain = await service.forAgent('query.open', {
+      sourceIds: ['S1'], variableIds: ['V1'], fromNs: '1760000000000000000', toNs: '1760000001000000000',
+    }, agentId, signal) as HistoryRecord;
+    const secondQuery = String(openedAgain.queryId);
+    const second = await requestPlot(secondQuery, ['V1']);
+    assert.equal((await second.opening as HistoryRecord).opened, true);
+    await service.forUi('query.figure.release', {
+      modelId: model.id, queryId: secondQuery, requestId: second.requestId, consumerId,
+    }, signal);
+    assert.equal(inputs.filter(input => input.method === 'tm.history.close' && input.args.queryId === secondQuery).length, 0,
+      'closing the borrowed UI tab leaves the Agent-owned query available');
+    await service.forAgent('query.describe', { queryId: secondQuery }, agentId, signal);
+    await service.forAgent('query.close', { queryId: secondQuery }, agentId, signal);
+    assert.equal(inputs.filter(input => input.method === 'tm.history.close' && input.args.queryId === secondQuery).length, 1);
+  } finally { await service.dispose(); }
 });
 
 test('an Agent can open a recording it listed without changing the operator directory', async () => {
@@ -277,7 +437,7 @@ test('query handles pin the selected recording directory and cannot cross a mode
   } finally { await service.dispose(); }
 });
 
-test('exports the immutable raw query across pages and reads a large packet by exact identity', async () => {
+test('exports a frozen query across pages with requested sampling and reads a large packet by exact identity', async () => {
   const { service, inputs, stateDirectory, signal, model, recordingDirectory } = await setup();
   try {
     await service.forUi('sources.list', { modelId: model.id, directory: recordingDirectory }, signal);
@@ -293,12 +453,18 @@ test('exports the immutable raw query across pages and reads a large packet by e
     }, signal);
     assert.equal(result.rows, 2);
     assert.equal(result.path, path.join(stateDirectory, 'history-exports', '同名异源.csv'));
+    assert.equal(result.queryId, queryId);
+    assert.equal(result.sampling, 'second');
+    assert.equal(result.fromNs, '1760000000000000000');
+    assert.equal(result.toNs, '1760000001000000000');
     const csv = await readFile(String(result.path), 'utf8');
     assert.match(csv, /18446744073709551615/);
     assert.match(csv, /1760000000000000001/);
     const pages = inputs.filter(input => input.method === 'tm.history.page');
-    assert.deepEqual(pages.map(input => [input.args.afterCursor, input.args.sampling, input.args.directory]), [
-      [undefined, 'raw', recordingDirectory], ['1', 'raw', recordingDirectory],
+    assert.deepEqual(pages.map(input => [input.args.afterCursor, input.args.sampling, input.args.directory,
+      input.args.queryId, input.args.fromNs, input.args.toNs]), [
+      [undefined, 'second', recordingDirectory, queryId, '1760000000000000000', '1760000001000000000'],
+      ['1', 'second', recordingDirectory, queryId, '1760000000000000000', '1760000001000000000'],
     ]);
     await assert.rejects(service.forUi('query.export', { modelId: model.id, queryId, filename: '../越界', format: 'csv' }, signal), { code: 'INVALID_FILENAME' });
   } finally { await service.dispose(); }

@@ -37,6 +37,11 @@ const modelId = str('省略时使用真实 DSH 会话关联的型号。');
 const paging = { limit: { type: 'integer' as const, description: '每页行数，最多 500。' }, afterCursor: str('上页给出的继续游标。') };
 const offsetPaging = { limit: paging.limit, offset: { type: 'integer' as const, description: '从零开始的目录偏移量。' } };
 const optionalList = (description: string) => ({ type: 'array' as const, description, items: { type: 'string' as const } });
+const optionalInteger = (description: string) => ({ type: 'integer' as const, description });
+const optionalObjectList = (description: string, properties: ParameterSchemaSpec) => ({
+  type: 'array' as const, description,
+  items: { type: 'object' as const, additionalProperties: true as const, properties },
+});
 const identityObject = {
   type: 'object' as const, additionalProperties: true as const,
   description: '分页行或历史曲线返回的完整 sampleIdentity。精确取样应原样传回。',
@@ -99,6 +104,55 @@ function registerTools(ctx: Context, service: HistoryService) {
   });
   register('statistics', 'query.statistics', '统计冻结查询中每个变量的有效样本、质量、数值均值及极值。', {
     queryId, variableIds: optionalList('可选变量 ID；省略时统计该查询全部变量。'), valueMode,
+  });
+  register('find_intervals', 'query.intervals', '查找冻结查询中满足条件且持续时间达标的连续区间，并返回边界样本身份。', {
+    queryId, variableId: str('要检查的变量 ID，必须属于该查询。', true),
+    valueMode,
+    condition: {
+      type: 'object' as const, required: true as const, additionalProperties: false as const,
+      properties: {
+        kind: { type: 'string' as const, enum: ['numeric', 'state'], required: true as const, description: 'numeric 为数值比较，state 为状态精确匹配。' },
+        operator: { type: 'string' as const, enum: ['lt', 'lte', 'eq', 'gte', 'gt'], required: true as const, description: '数值比较运算符；状态条件只支持 eq。' },
+        value: str('十进制阈值或精确状态代码/枚举标签。', true),
+      },
+    },
+    minDurationNs: str('最短持续时间，非负十进制纳秒字符串。', true),
+    limit: optionalInteger('结果页大小，1 至 200，默认 100。'),
+    afterCursor: identityObject,
+  });
+  const plotProperties = {
+    plotType: { type: 'string' as const, enum: ['time', 'step', 'xy', 'xyz'], required: true as const,
+      description: 'time、step、xy 或 xyz。' },
+    variableIds: optionalList('子范围绘图变量，默认当前查询全部变量。'),
+    fromNs: str('可选绘图接收时间起点，包含。'), toNs: str('可选绘图接收时间终点，不包含。'),
+    pixelWidth: optionalInteger('绘图预算宽度，240 至 2000 像素，默认 1200。'),
+    valueMode,
+    xTelemetryId: str('XY 的 X 轴变量，默认变量列表第一项。'),
+    yTelemetryIds: optionalList('XY 的一个或多个 Y 轴变量。'),
+    toleranceNs: str('XY/XYZ 最近配对容差，十进制纳秒字符串，默认 0。'),
+    trajectories: optionalObjectList('XYZ 自定义轨迹。省略时使用变量列表前三项作为一条轨迹。', {
+      id: str('轨迹显示身份。'), xTelemetryId: str('X 轴变量。', true),
+      yTelemetryId: str('Y 轴变量。', true), zTelemetryId: str('Z 轴变量。', true),
+      xValueMode: valueMode, yValueMode: valueMode,
+      zValueMode: valueMode, toleranceNs: str('轨迹配对容差纳秒。'),
+    }),
+  };
+  register('plot', 'query.plot', '在当前冻结查询内计算真实绘图的有界摘要，不返回大批代表点。', {
+    queryId, ...plotProperties,
+  });
+  register('open_plot', 'query.open_plot', '请求型号历史工作区用当前冻结查询打开并显示指定图形，等待实际绘制确认。', {
+    queryId, ...plotProperties,
+  });
+  register('export', 'query.export', '从当前冻结查询导出 CSV/XLSX，可选择列、半开时间子范围和每秒末次采样。文件仅写入当前型号的历史查询目录或当前 Profile 的历史导出目录。', {
+    queryId,
+    format: { type: 'string' as const, enum: ['csv', 'xlsx'], required: true as const, description: '导出文件类型。' },
+    filename: str('可选文件名，不含目录。目标文件已存在时默认拒绝覆盖。'),
+    fromNs: str('可选半开子范围起点。与 toNs 同时指定。'),
+    toNs: str('可选半开子范围终点。与 fromNs 同时指定。'),
+    variableIds: optionalList('可选导出列变量；省略时使用全部冻结查询变量。'),
+    sampling: { type: 'string' as const, enum: ['raw', 'second'], description: '原始记录或每 UTC 秒末次观测，默认 raw。' },
+    valueMode: { type: 'string' as const, enum: ['raw', 'engineering', 'both'], description: '导出源码值、工程值或两者，默认 engineering。' },
+    replaceExisting: { type: 'boolean' as const, description: '明确确认覆盖同名普通文件。默认 false。' },
   });
   register('packet', 'query.packet', '按查询结果行的归档会话与物理序号读取原始报文。', {
     queryId, sessionId: str('行所属会话或归档。', true), sequence: str('物理包序号十进制字符串。', true),

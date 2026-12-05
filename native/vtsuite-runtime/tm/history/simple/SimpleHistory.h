@@ -100,6 +100,9 @@ HistoryIndexedResult::ViewportPage viewportPage(const QJsonObject& manifest,std:
     const QStringList& ids,qint64 fromNs,qint64 toNs,const HistoryIndexedResult::ViewportFrameCursor& after,
     int pageSize,const std::atomic_bool& cancel);
 QJsonArray samplePage(const QString&,qint64 after,int limit);
+struct SecondWindowPage { QJsonArray rows; QString nextCursor; };
+SecondWindowPage secondWindowPage(const QJsonObject& frozenManifest, const QStringList& ids,
+    qint64 fromNs, qint64 toNs, const QString& afterCursor, int limit, const std::atomic_bool& cancel);
 QJsonArray page(const QString&,qint64 after,int limit);
 void forEachRow(const QString&,const std::function<bool(const QJsonObject&)>&,const std::atomic_bool* cancel=nullptr);
 qint64 setSampling(const QString&,const QString&,const std::atomic_bool&);

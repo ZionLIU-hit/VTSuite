@@ -1,10 +1,12 @@
 #include "HistoryPlotJson.h"
+#include "HistoryPlotRuns.h"
 #include "plot/PlotDataSet.h"
 #include "core/TelemetryTypes.h"
 #include "tm/history/simple/SimpleHistory.h"
 #include "tm/history/HistorySql.h"
 #include <QJsonArray>
 #include <QtEndian>
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -151,7 +153,8 @@ QJsonObject historyPlotPoint(const TelemetryPlotSample& sample, const QString& i
 }
 
 std::optional<QJsonObject> tryIsolatedHistoryViewport(const QJsonObject& manifest, const QJsonObject& columns,
-    const QStringList& ids, qint64 fromNs, qint64 toExclusiveNs, int pixelWidth, const std::atomic_bool& cancel) {
+    const QStringList& ids, qint64 fromNs, qint64 toExclusiveNs, int pixelWidth, const std::atomic_bool& cancel,
+    bool summaryOnly) {
   using namespace VtmHistory;
   // At a 10 s cadence the VTM recorder assigns each observation in a series a
   // distinct continuity segment. Each segment has exactly one representative.
@@ -183,6 +186,7 @@ std::optional<QJsonObject> tryIsolatedHistoryViewport(const QJsonObject& manifes
   for (const auto& d : store->domains()) domains.insert(d.key, d);
   QList<ViewportEncoder> encoders(ids.size());
   QVector<QSet<qint64>> seen(ids.size());
+  QVector<qsizetype> validCounts(ids.size());
   bool isolated = true;
   store->visit({keys, fromNs, toExclusiveNs - 1, source.value("upper_sequence").toVariant().toLongLong(), false},
     cancel, [&](const Observation& o) {
@@ -193,6 +197,10 @@ std::optional<QJsonObject> tryIsolatedHistoryViewport(const QJsonObject& manifes
         isolated = false; return false;
       }
       seen[index].insert(o.domain);
+      if (summaryOnly) {
+        if (o.quality == DataQuality::Valid && o.engineering.kind != ValueKind::Null) ++validCounts[index];
+        return true;
+      }
       TelemetryPlotSample s;
       s.receiveTimestampNs = o.timeNs; s.originalReceiveTimestampNs = o.receiveNs;
       s.physicalSequence = o.sequence; s.logicalFrame = o.logical; s.observationOrdinal = o.ordinal;
@@ -210,13 +218,76 @@ std::optional<QJsonObject> tryIsolatedHistoryViewport(const QJsonObject& manifes
     });
   if (!isolated) return {};
   QJsonArray series;
+  qint64 total = 0;
   for (int i = 0; i < ids.size(); ++i) {
     auto column = columns.value(ids[i]).toObject();
+    if (summaryOnly) {
+      const auto n = seen[i].size();
+      series.append(QJsonObject{{"variableId",ids[i]},{"name",column.value("name")},{"unit",column.value("unit")},
+        {"sourcePointCount",QString::number(n)},{"returnedPointCount",n},{"breakCount",qMax<qsizetype>(0,validCounts[i]-1)},
+        {"isolatedCount",validCounts[i]}});
+      total += n;
+      continue;
+    }
     series.append(QJsonObject{{"variableId", ids[i]}, {"name", column.value("name").toString(ids[i])},
       {"unit", column.value("unit").toString()}, {"isolated", true}, {"viewport", encoders[i].finish()}});
   }
+  if (summaryOnly) {
+    auto gaps=manifest.value("plot_gaps").toArray();
+    if (gaps.isEmpty()) gaps=manifest.value("gaps").toArray();
+    qsizetype gapCount=0;
+    for (const auto& entry:gaps) {
+      const auto gap=entry.toObject();
+      if (gap.value("from_ns").toVariant().toLongLong()<toExclusiveNs &&
+          gap.value("to_ns").toVariant().toLongLong()>fromNs) ++gapCount;
+    }
+    return QJsonObject{{"status","OK"},{"plotType","time"},{"representation","summary"},{"fromNs",QString::number(fromNs)},
+      {"toNs",QString::number(toExclusiveNs)},{"pixelWidth",pixelWidth},{"series",series},
+      {"gapCount",gapCount},{"inputPointCount",QString::number(total)},{"returnedPointCount",QString::number(total)}};
+  }
   return QJsonObject{{"status","OK"},{"representation","viewport"},{"fromNs", QString::number(fromNs)},
     {"toNs", QString::number(toExclusiveNs)}, {"pixelWidth", pixelWidth}, {"series", series}};
+}
+
+QJsonObject historyTimePlotSummary(const VtmPlot::PlotDataSet& data,const QJsonObject& columns,
+    const QStringList& ids,qint64 fromNs,qint64 toExclusiveNs,int pixelWidth,const QString& plotType,
+    const QHash<QString,qint64>& sourceCounts) {
+  QJsonArray series;
+  qint64 total=0;
+  for (const auto& id : ids) {
+    const auto samples=data.samples.constFind(id);
+    const auto n=samples==data.samples.cend()?0:samples->size();
+    HistoryPlotRuns runs;
+    if (samples!=data.samples.cend()) {
+      const TelemetryPlotSample* previous=nullptr;
+      for (const auto& s:*samples) {
+        const bool boundary=s.breakBefore || (previous && (previous->recordingSessionId!=s.recordingSessionId
+          || previous->clockDomain!=s.clockDomain || previous->timeSegment!=s.timeSegment
+          || previous->source!=s.source || previous->channel!=s.channel));
+        runs.add(s.valid,boundary);
+        previous=&s;
+      }
+    }
+    const auto column=columns.value(id).toObject();
+    QJsonObject item{{"variableId",id},{"name",column.value("name")},{"unit",column.value("unit")},
+      {"returnedPointCount",n},{"breakCount",runs.breaks()},{"isolatedCount",runs.isolated}};
+    if (sourceCounts.contains(id)) item.insert("sourcePointCount",QString::number(sourceCounts.value(id)));
+    series.append(item);
+    total+=n;
+  }
+  const auto gapCount=std::count_if(data.gaps.cbegin(),data.gaps.cend(),[&](const auto& gap) {
+    return gap.fromNs<toExclusiveNs && gap.toNs>fromNs;
+  });
+  QJsonObject result{{"status","OK"},{"plotType",plotType},{"representation","summary"},{"fromNs",QString::number(fromNs)},
+    {"toNs",QString::number(toExclusiveNs)},{"pixelWidth",pixelWidth},{"series",series},
+    {"returnedPointCount",QString::number(total)},{"gapCount",qint64(gapCount)}};
+  qint64 sourceTotal=0;
+  for (const auto& id:ids) {
+    if (!sourceCounts.contains(id)) return result;
+    sourceTotal+=sourceCounts.value(id);
+  }
+  result.insert("inputPointCount",QString::number(sourceTotal));
+  return result;
 }
 
 QJsonObject historyPlotJson(const VtmPlot::PlotDataSet& data, const QJsonObject& columns,

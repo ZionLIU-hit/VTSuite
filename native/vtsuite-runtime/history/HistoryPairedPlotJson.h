@@ -44,6 +44,7 @@ struct HistoryPairedPlotRequest {
   bool preserveTransitions = false;
   bool interactive = false;
   bool binaryWire = false;
+  bool summaryOnly = false;
 };
 
 HistoryPairedPlotRequest historyPairedPlotRequest(

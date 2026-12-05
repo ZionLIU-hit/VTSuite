@@ -2006,18 +2006,59 @@ void orderedRows(const QJsonObject& m,const std::optional<FrameKey>& after,
     }
 }
 void wideRows(const QJsonObject& m,const std::optional<FrameKey>& after,qint64 row,
-    const std::function<bool(const QJsonObject&,const FrameKey&)>& visitor){
+    const std::function<bool(const QJsonObject&,const FrameKey&)>& visitor,const std::atomic_bool* cancel=nullptr){
     if(m.value("sampling").toString()!="raw"){
         QMap<FrameKey,QJsonObject> buckets;std::optional<qint64> second;bool keep=true;
         const auto flushBuckets=[&](){for(auto i=buckets.cbegin();i!=buckets.cend();++i){if(after&&i.key()<=*after)continue;auto result=i.value();result.insert("row_id",QString::number(++row));if(!visitor(result,i.key())){keep=false;break;}}buckets.clear();return keep;};
         std::optional<FrameKey> rawAfter;if(after)rawAfter=FrameKey{std::get<0>(*after)-1,QString{},std::numeric_limits<qint64>::max(),std::numeric_limits<int>::max()};
-        orderedRows(m,rawAfter,[&](const auto& o,const auto& v,const auto& d,const auto& source){const qint64 q=o.timeNs/1000000000LL,tick=(q-(o.timeNs<0&&o.timeNs%1000000000LL?1:0))*1000000000LL;
+        orderedRows(m,rawAfter,[&](const auto& o,const auto& v,const auto& d,const auto& source){if(cancel)check(*cancel);const qint64 q=o.timeNs/1000000000LL,tick=(q-(o.timeNs<0&&o.timeNs%1000000000LL?1:0))*1000000000LL;
             if(second&&tick!=*second&&!flushBuckets())return false;second=tick;const FrameKey key{tick,source.value("session").toString(),o.domain,0};auto result=buckets.value(key);auto cells=result.value("cells").toObject();const auto sample=sampleJson(o,v,d,source);cells.insert(v.id,sample);result={{"time_ns",QString::number(tick)},{"frame_context",sample},{"clock_domain",d.clock},{"time_segment",QString::number(d.segment)},{"cells",cells}};buckets.insert(key,result);return true;});if(keep)flushBuckets();return;
     }
     QJsonObject cells,context;std::optional<FrameKey> previous;
     const auto flush=[&](){if(cells.isEmpty())return true;auto result=context;result.insert("row_id",QString::number(++row));result.insert("cells",cells);cells={};return visitor(result,*previous);};
     bool keep=true;orderedRows(m,after,[&](const auto& o,const auto& v,const auto& d,const auto& source){const auto key=frameKey(o,source);if(previous&&key!=*previous&&!flush()){keep=false;return false;}previous=key;const auto sample=sampleJson(o,v,d,source);context={{"time_ns",QString::number(o.timeNs)},{"frame_context",sample},{"clock_domain",d.clock},{"time_segment",QString::number(d.segment)}};cells.insert(v.id,sample);return true;});if(keep)flush();
 }
+}
+SecondWindowPage secondWindowPage(const QJsonObject& frozenManifest, const QStringList& ids,
+    qint64 fromNs, qint64 toNs, const QString& afterCursor, int limit, const std::atomic_bool& cancel) {
+    check(cancel);
+    QJsonObject window = frozenManifest;
+    window.insert("ids", QJsonArray::fromStringList(ids));
+    window.insert("from_ns", QString::number(fromNs));
+    window.insert("to_ns", QString::number(toNs));
+    window.insert("sampling", "second");
+    std::optional<FrameKey> after;
+    qint64 rowNumber = 0;
+    if (!afterCursor.isEmpty()) {
+        const auto bytes = QByteArray::fromBase64(afterCursor.mid(2).toLatin1(), QByteArray::Base64UrlEncoding);
+        const auto fields = QJsonDocument::fromJson(bytes).array();
+        bool timeOk=false, domainOk=false, rowOk=false;
+        if (!afterCursor.startsWith("s:") || fields.size()!=4)
+            HistorySql::fail(QStringLiteral("每秒末次的视窗分页游标无效。"));
+        const auto time = fields.at(0).toString().toLongLong(&timeOk);
+        const auto domain = fields.at(2).toString().toLongLong(&domainOk);
+        rowNumber = fields.at(3).toString().toLongLong(&rowOk);
+        if (!timeOk || !domainOk || !rowOk || fields.at(1).toString().isEmpty() || rowNumber<=0)
+            HistorySql::fail(QStringLiteral("每秒末次的视窗分页游标无效。"));
+        after = FrameKey{time,fields.at(1).toString(),domain,0};
+    }
+    SecondWindowPage result;
+    FrameKey last;
+    const auto protocol = protocolFor(window);
+    wideRows(window,after,rowNumber,[&](const QJsonObject& row,const FrameKey& key) {
+        if (result.rows.size() == limit) {
+            const QJsonArray fields{QString::number(std::get<0>(last)),std::get<1>(last),
+                QString::number(std::get<2>(last)),result.rows.last().toObject().value("row_id")};
+            result.nextCursor = "s:" + QString::fromLatin1(QJsonDocument(fields).toJson(QJsonDocument::Compact)
+                .toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+            return false;
+        }
+        result.rows.append(row);
+        last=key;
+        return true;
+    },&cancel);
+    protocol->ensureCurrent(integer(window,"protocol_generation"));
+    return result;
 }
 HistoryIndexedResult::ViewportPage viewportPage(const QJsonObject& definition,std::shared_ptr<void> sourceOwner,
     const QStringList& requested,qint64 fromNs,qint64 toNs,const HistoryIndexedResult::ViewportFrameCursor& after,

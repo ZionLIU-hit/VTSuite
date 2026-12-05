@@ -76,6 +76,10 @@ export interface HistoryRow {
 }
 
 export interface HistoryQueryTab {
+  /** Local UI identity. Several figures may borrow the same frozen native query. */
+  localTabId?: string;
+  borrowedFigure?: { requestId: string; consumerId: string };
+  useRequestedPlotWindow?: boolean;
   figure?: HistoryFigure;
   queryId: string;
   title: string;
@@ -105,6 +109,8 @@ export interface HistoryQueryTab {
   selectedCells: { row: number; variableId: string }[];
   rawPacket?: Json;
 }
+
+export function historyTabKey(tab: HistoryQueryTab) { return tab.localTabId ?? tab.queryId; }
 
 export interface HistoryState {
   modelId: string;
@@ -190,6 +196,57 @@ function queryTab(result: HistoryResult, request: Json, view: HistoryQueryTab['v
   };
 }
 
+function configuredFigure(request: Json, plotType: HistoryQueryTab['plotType'], variableIds: string[]): HistoryFigure {
+  const valueMode = request.valueMode === 'raw' ? 'raw' : 'decoded';
+  if (plotType === 'xy') {
+    const xId = String(request.xTelemetryId ?? variableIds[0] ?? '');
+    const yIds = Array.isArray(request.yTelemetryIds) ? request.yTelemetryIds.map(String) : variableIds.filter(id => id !== xId);
+    const requestedModes = request.valueModes && typeof request.valueModes === 'object' ? request.valueModes : {};
+    const valueModes = Object.fromEntries([
+      [xId, requestedModes[xId] === 'raw' || request.xValueMode === 'raw' ? 'raw'
+        : requestedModes[xId] === 'decoded' || request.xValueMode === 'decoded' ? 'decoded' : valueMode],
+      ...yIds.map(id => [id, requestedModes[id] === 'raw' || request.yValueMode === 'raw' ? 'raw'
+        : requestedModes[id] === 'decoded' || request.yValueMode === 'decoded' ? 'decoded' : valueMode]),
+    ]);
+    return { layout: '1×1', panels: [{ id: 'agent-xy', type: 'xy', ids: [xId, ...yIds], xId,
+      yId: yIds[0] ?? '', toleranceNs: String(request.toleranceNs ?? '0'), seriesValueModes: true, valueModes }] };
+  }
+  if (plotType === 'xyz') {
+    const rawTrajectories = Array.isArray(request.trajectories) ? request.trajectories : [];
+    const trajectories = rawTrajectories.map((item: Json, index: number) => ({
+      id: String(item.id ?? `trajectory-${index + 1}`),
+      xId: String(item.xTelemetryId ?? ''), yId: String(item.yTelemetryId ?? ''), zId: String(item.zTelemetryId ?? ''),
+      xValueMode: item.xValueMode === 'raw' || item.xValueMode === 'decoded' ? item.xValueMode : valueMode,
+      yValueMode: item.yValueMode === 'raw' || item.yValueMode === 'decoded' ? item.yValueMode : valueMode,
+      zValueMode: item.zValueMode === 'raw' || item.zValueMode === 'decoded' ? item.zValueMode : valueMode,
+      toleranceNs: String(item.toleranceNs ?? request.toleranceNs ?? '0'),
+    }));
+    const ids = [...new Set(trajectories.flatMap(item => [item.xId, item.yId, item.zId]).filter(Boolean))];
+    return { layout: '1×1', panels: [{ id: 'agent-xyz', type: 'xyz', ids,
+      xId: trajectories[0]?.xId, yId: trajectories[0]?.yId, zId: trajectories[0]?.zId,
+      toleranceNs: String(request.toleranceNs ?? '0'), trajectories }] };
+  }
+  const requestedModes = request.valueModes && typeof request.valueModes === 'object' ? request.valueModes : {};
+  const valueModes = Object.fromEntries(variableIds.flatMap(id => requestedModes[id] === 'raw' || requestedModes[id] === 'decoded'
+    ? [[id, requestedModes[id]]] : []));
+  return { layout: '1×1', panels: [{ id: 'agent-time', type: plotType, ids: variableIds,
+    ...(Object.keys(valueModes).length ? { valueModes, seriesValueModes: true } : {}) }] };
+}
+
+export function borrowedFigureVariableIds(request: Json) {
+  const type = request.plotType;
+  if (type === 'xy') {
+    const xId = String(request.xTelemetryId ?? '');
+    const yIds = Array.isArray(request.yTelemetryIds) ? request.yTelemetryIds.map(String) : [];
+    return [...new Set([xId, ...yIds].filter(Boolean))];
+  }
+  if (type === 'xyz' && Array.isArray(request.trajectories)) {
+    return [...new Set(request.trajectories.flatMap((item: Json) => [item.xTelemetryId, item.yTelemetryId, item.zTelemetryId]
+      .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)))];
+  }
+  return Array.isArray(request.variableIds) ? [...new Set(request.variableIds.map(String))] : [];
+}
+
 export function historyVariableKey(variable: HistoryVariable) {
   return JSON.stringify([variable.recordingId ?? '', variable.sourceId, variable.id,
     variable.referenceSourceId ?? '', variable.packetId ?? '']);
@@ -250,12 +307,23 @@ export class HistoryController {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
   patch(patch: Partial<HistoryState>) { this.state = { ...this.state, ...patch }; this.emit(); }
   private emit() { for (const listener of this.listeners) listener(); }
+  private findTab(tabRef: string) {
+    return this.state.tabs.find(tab => historyTabKey(tab) === tabRef)
+      ?? this.state.tabs.find(tab => tab.queryId === tabRef);
+  }
+  private borrowedRelease(tab: HistoryQueryTab, modelId = this.state.modelId) {
+    if (!tab.borrowedFigure) return Promise.resolve();
+    return this.call('query.figure.release', { modelId, queryId: tab.queryId,
+      requestId: tab.borrowedFigure.requestId, consumerId: tab.borrowedFigure.consumerId }).catch(() => {});
+  }
   selectModel(modelId: string) {
     if (modelId === this.state.modelId) return;
     const previousModelId = this.state.modelId;
+    const borrowedQueryIds = new Set(this.state.tabs.filter(tab => tab.borrowedFigure).map(tab => tab.queryId));
     for (const tab of this.state.tabs) {
-      void this.call('query.close', { ...(previousModelId ? { modelId: previousModelId } : {}), queryId: tab.queryId })
-        .catch(() => {});
+      if (tab.borrowedFigure) void this.borrowedRelease(tab, previousModelId);
+      else if (!borrowedQueryIds.has(tab.queryId)) void this.call('query.close', {
+        ...(previousModelId ? { modelId: previousModelId } : {}), queryId: tab.queryId }).catch(() => {});
     }
     if (this.state.replayTemporary && this.state.replayQueryId) {
       void this.call('query.close', { ...(previousModelId ? { modelId: previousModelId } : {}), queryId: this.state.replayQueryId })
@@ -420,50 +488,94 @@ export class HistoryController {
     this.active.delete(id);
     return queryId || undefined;
   }
-  async loadMore(queryId = this.state.activeTabId) {
-    const tab = this.state.tabs.find(item => item.queryId === queryId);
+  attachBorrowedFigure(request: Json) {
+    const requestId = String(request.requestId ?? '');
+    const consumerId = String(request.consumerId ?? '');
+    const queryId = String(request.queryId ?? '');
+    const plotType = request.plotType as HistoryQueryTab['plotType'];
+    const fromNs = String(request.fromNs ?? '');
+    const toNs = String(request.toNs ?? '');
+    if (!requestId || !consumerId || !queryId || !['time', 'step', 'xy', 'xyz'].includes(plotType))
+      throw new Error('Agent 图形请求缺少 requestId、consumerId、queryId 或有效图形类型。');
+    if (request.modelId && String(request.modelId) !== this.state.modelId)
+      throw new Error('Agent 图形请求属于另一个型号工作区。');
+    if (!/^\d+$/.test(fromNs) || !/^\d+$/.test(toNs) || BigInt(fromNs) >= BigInt(toNs))
+      throw new Error('Agent 图形请求的半开时间范围无效。');
+    const localTabId = `agent-figure:${requestId}`;
+    const existing = this.findTab(localTabId);
+    if (existing) {
+      this.patch({ activeTabId: localTabId, notice: '已恢复 Agent 请求的历史图窗。' });
+      return localTabId;
+    }
+    const sourceIds = Array.isArray(request.sourceIds) ? request.sourceIds.map(String) : [];
+    const columns: HistoryColumn[] = Array.isArray(request.columns) ? request.columns : [];
+    const variableIds = borrowedFigureVariableIds(request);
+    if (!variableIds.length || variableIds.some(id => !columns.some(column => String(column.id) === id)))
+      throw new Error('Agent 图形轴变量未包含在冻结查询列中。');
+    const rangeRequest = { ...request, sourceIds, variableIds, fromNs, toNs, columns,
+      valueMode: request.valueMode === 'raw' ? 'raw' : request.valueMode === 'both' ? 'both' : 'engineering', sampling: 'raw' };
+    const tab = queryTab({ status: 'OK', queryId, fromNs, toNs, sourceIds, columns }, rangeRequest, 'plot');
+    tab.localTabId = localTabId;
+    tab.borrowedFigure = { requestId, consumerId };
+    tab.useRequestedPlotWindow = true;
+    tab.plotFromNs = fromNs;
+    tab.plotToNs = toNs;
+    tab.plotType = plotType;
+    tab.figure = configuredFigure(request, plotType, variableIds);
+    tab.title = `${tab.title} · Agent ${plotType.toUpperCase()}`;
+    this.patch({ tabs: [...this.state.tabs, tab], activeTabId: localTabId,
+      notice: `已在原冻结查询 ${queryId} 上显示 Agent ${plotType.toUpperCase()} 图窗。`, error: '' });
+    return localTabId;
+  }
+  async loadMore(tabRef = this.state.activeTabId) {
+    const tab = this.findTab(tabRef);
     if (!tab || tab.loading) return;
     if (tab.pageIndex + 1 < tab.pages.length) {
       const pageIndex = tab.pageIndex + 1;
-      this.updateTab(queryId, { pageIndex, rows: tab.pages[pageIndex]!, loading: false, error: '' });
+      this.updateTab(historyTabKey(tab), { pageIndex, rows: tab.pages[pageIndex]!, loading: false, error: '' });
       return;
     }
     if (!tab.hasMore) return;
-    this.updateTab(queryId, { loading: true, error: '' });
-    const key = queryId + ':page', controller = new AbortController();
+    const tabKey = historyTabKey(tab);
+    this.updateTab(tabKey, { loading: true, error: '' });
+    const key = tab.queryId + ':page:' + tabKey, controller = new AbortController();
     this.active.set(key, controller);
     try {
-      const result = await this.request('query.page', { queryId, afterCursor: tab.nextCursor,
+      const result = await this.request('query.page', { queryId: tab.queryId, afterCursor: tab.nextCursor,
         limit: tab.pageSize, valueMode: tab.valueMode, sampling: tab.sampling }, controller.signal);
       if (controller.signal.aborted || this.active.get(key) !== controller) return;
       const rows = result.rows ?? [];
       const pages = [...tab.pages, rows];
-      this.updateTab(queryId, { rows, pages, pageIndex: pages.length - 1,
+      this.updateTab(tabKey, { rows, pages, pageIndex: pages.length - 1,
         nextCursor: result.nextCursor == null ? undefined : String(result.nextCursor),
         hasMore: result.hasMore === true, totalRows: result.totalRows == null ? tab.totalRows : String(result.totalRows),
         loading: false, warnings: result.warnings ?? tab.warnings });
     } catch (error) {
-      if (!controller.signal.aborted) this.updateTab(queryId, { loading: false, error: error instanceof Error ? error.message : String(error) });
+      if (!controller.signal.aborted) this.updateTab(tabKey, { loading: false, error: error instanceof Error ? error.message : String(error) });
     } finally { if (this.active.get(key) === controller) this.active.delete(key); }
   }
-  loadPrevious(queryId = this.state.activeTabId) {
-    const tab = this.state.tabs.find(item => item.queryId === queryId);
+  loadPrevious(tabRef = this.state.activeTabId) {
+    const tab = this.findTab(tabRef);
     if (!tab || tab.loading || tab.pageIndex <= 0) return;
     const pageIndex = tab.pageIndex - 1;
-    this.updateTab(queryId, { pageIndex, rows: tab.pages[pageIndex]!, error: '' });
+    this.updateTab(historyTabKey(tab), { pageIndex, rows: tab.pages[pageIndex]!, error: '' });
   }
   async setPageSize(queryId: string, pageSize: number) {
     if (![100, 250, 500, 1000].includes(pageSize)) return;
-    this.active.get(queryId + ':page')?.abort();
-    this.updateTab(queryId, { pageSize, rows: [], pages: [], pageIndex: 0, nextCursor: undefined,
+    const tab = this.findTab(queryId); if (!tab) return;
+    const tabKey = historyTabKey(tab);
+    this.active.get(tab.queryId + ':page:' + tabKey)?.abort();
+    this.updateTab(tabKey, { pageSize, rows: [], pages: [], pageIndex: 0, nextCursor: undefined,
       hasMore: true, loading: false, totalRows: undefined, error: '' });
-    await this.loadMore(queryId);
+    await this.loadMore(tabKey);
   }
-  async loadPlot(queryId = this.state.activeTabId, mode?: HistoryQueryTab['plotType'], pixelWidth?: number) {
-    const tab = this.state.tabs.find(item => item.queryId === queryId); if (!tab) return;
+  async loadPlot(tabRef = this.state.activeTabId, mode?: HistoryQueryTab['plotType'], pixelWidth?: number) {
+    const tab = this.findTab(tabRef); if (!tab) return;
+    const queryId = tab.queryId;
+    const tabKey = historyTabKey(tab);
     const width = Math.max(240, Math.min(2000, Math.round(pixelWidth ?? (typeof window === 'undefined' ? 1200 : window.innerWidth))));
-    this.updateTab(queryId, { loadingPlot: true, error: '', ...(mode ? { plotType: mode } : {}) });
-    const key = queryId + ':plot';
+    this.updateTab(tabKey, { loadingPlot: true, error: '', ...(mode ? { plotType: mode } : {}) });
+    const key = queryId + ':plot:' + tabKey;
     this.active.get(key)?.abort();
     const signal = new AbortController();
     this.active.set(key, signal);
@@ -478,13 +590,13 @@ export class HistoryController {
         sequence: String(point.sequence ?? ''), frame: point.frame ?? point.logical_frame,
         quality: point.quality_text ?? point.quality,
       })) }));
-      this.updateTab(queryId, { loadingPlot: false, plotSeries: series });
+      this.updateTab(tabKey, { loadingPlot: false, plotSeries: series });
     } catch (error) {
-      if (!signal.signal.aborted) this.updateTab(queryId, { loadingPlot: false, error: error instanceof Error ? error.message : String(error) });
+      if (!signal.signal.aborted) this.updateTab(tabKey, { loadingPlot: false, error: error instanceof Error ? error.message : String(error) });
     } finally { if (this.active.get(key) === signal) this.active.delete(key); }
   }
   async inspectSample(queryId: string, variableId: string, point: { receiveNs: string; sampleIdentity?: Record<string, unknown> | null }, signal?: AbortSignal) {
-    const tab = this.state.tabs.find(item => item.queryId === queryId); if (!tab) return;
+    const tab = this.findTab(queryId); if (!tab) return;
     // A trajectory has a display ID of its own. The sample is anchored to an
     // actual Y (XY) or Z (XYZ) telemetry variable in the frozen query.
     const identityId = point.sampleIdentity?.telemetryId;
@@ -501,19 +613,28 @@ export class HistoryController {
     } catch (error) { this.updateTab(queryId, { error: error instanceof Error ? error.message : String(error) }); }
   }
   async setValueMode(queryId: string, valueMode: HistoryValueMode) {
-    this.updateTab(queryId, { valueMode });
-    const tab = this.state.tabs.find(item => item.queryId === queryId);
-    if (tab?.plotSeries) await this.loadPlot(queryId);
+    const tab = this.findTab(queryId); if (!tab) return;
+    const tabKey = historyTabKey(tab);
+    this.updateTab(tabKey, { valueMode });
+    if (tab.plotSeries) await this.loadPlot(tabKey);
   }
   async setSampling(queryId: string, sampling: HistorySampling) {
-    this.active.get(queryId + ':page')?.abort();
-    this.updateTab(queryId, { sampling, rows: [], pages: [], pageIndex: 0, nextCursor: undefined, hasMore: true, loading: false, totalRows: undefined });
-    await this.loadMore(queryId);
+    const tab = this.findTab(queryId); if (!tab) return;
+    const tabKey = historyTabKey(tab);
+    this.active.get(tab.queryId + ':page:' + tabKey)?.abort();
+    this.updateTab(tabKey, { sampling, rows: [], pages: [], pageIndex: 0, nextCursor: undefined, hasMore: true, loading: false, totalRows: undefined });
+    await this.loadMore(tabKey);
   }
-  updateTab(queryId: string, update: Partial<HistoryQueryTab>) {
-    this.patch({ tabs: this.state.tabs.map(tab => tab.queryId === queryId ? { ...tab, ...update } : tab) });
+  updateTab(tabRef: string, update: Partial<HistoryQueryTab>) {
+    const target = this.findTab(tabRef);
+    if (!target) return;
+    const key = historyTabKey(target);
+    this.patch({ tabs: this.state.tabs.map(tab => historyTabKey(tab) === key ? { ...tab, ...update } : tab) });
   }
-  activateTab(queryId: string) { this.patch({ activeTabId: queryId }); }
+  activateTab(tabRef: string) {
+    const tab = this.findTab(tabRef);
+    if (tab) this.patch({ activeTabId: historyTabKey(tab) });
+  }
   startReplay(queryId: string, temporary = false) {
     if (!temporary && !this.state.tabs.some(tab => tab.queryId === queryId)) return;
     this.patch({ replayQueryId: queryId, replayTemporary: temporary });
@@ -525,17 +646,23 @@ export class HistoryController {
     if (temporary && queryId) await this.request('query.close', { queryId }).catch(() => {});
   }
   setTabView(queryId: string, view: HistoryQueryTab['view']) {
-    const tab = this.state.tabs.find(item => item.queryId === queryId);
-    this.updateTab(queryId, { view });
-    if (view === 'table' && tab && !tab.rows.length && tab.hasMore) void this.loadMore(queryId);
+    const tab = this.findTab(queryId); if (!tab) return;
+    const tabKey = historyTabKey(tab);
+    this.updateTab(tabKey, { view });
+    if (view === 'table' && !tab.rows.length && tab.hasMore) void this.loadMore(tabKey);
   }
   setPlotType(queryId: string, plotType: HistoryQueryTab['plotType']) { this.updateTab(queryId, { plotType }); }
-  async closeTab(queryId: string) {
-    this.active.get(queryId + ':page')?.abort(); this.active.get(queryId + ':plot')?.abort();
-    await this.request('query.close', { queryId }).catch(() => {});
-    const tabs = this.state.tabs.filter(tab => tab.queryId !== queryId);
-    this.patch({ tabs, activeTabId: this.state.activeTabId === queryId ? tabs.at(-1)?.queryId ?? '' : this.state.activeTabId,
-      ...(this.state.replayQueryId === queryId ? { replayQueryId: undefined, replayTemporary:false } : {}) });
+  async closeTab(tabRef: string) {
+    const tab = this.findTab(tabRef); if (!tab) return;
+    const tabKey = historyTabKey(tab);
+    this.active.get(tab.queryId + ':page:' + tabKey)?.abort(); this.active.get(tab.queryId + ':plot:' + tabKey)?.abort();
+    const sharesHandle = this.state.tabs.some(other => historyTabKey(other) !== tabKey && other.queryId === tab.queryId);
+    if (tab.borrowedFigure) await this.borrowedRelease(tab);
+    else if (!sharesHandle) await this.request('query.close', { queryId: tab.queryId }).catch(() => {});
+    const tabs = this.state.tabs.filter(item => historyTabKey(item) !== tabKey);
+    const nextActiveTabId = tabs.at(-1) ? historyTabKey(tabs.at(-1)!) : '';
+    this.patch({ tabs, activeTabId: this.state.activeTabId === tabKey ? nextActiveTabId : this.state.activeTabId,
+      ...(this.state.replayQueryId === tab.queryId ? { replayQueryId: undefined, replayTemporary:false } : {}) });
   }
   appendPending(variables: HistoryVariable[], context?: { fromNs?: string; toNs?: string; label?: string; sourceIds?: string[] }) {
     const map = new Map(this.state.pendingVariables.map(item => [variableKey(item), item]));
@@ -738,5 +865,8 @@ export class HistoryController {
       if (raw) this.patch({ templates: JSON.parse(raw) }); } catch { this.patch({ templates: [] }); }
   }
   cancelAll() { this.requestEpoch++; for (const controller of this.active.values()) controller.abort(); this.active.clear(); }
-  dispose() { this.cancelAll(); this.listeners.clear(); }
+  dispose() {
+    for (const tab of this.state.tabs) if (tab.borrowedFigure) void this.borrowedRelease(tab);
+    this.cancelAll(); this.listeners.clear();
+  }
 }

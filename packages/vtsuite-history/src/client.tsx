@@ -12,7 +12,7 @@ import historyPlotStyles from './history-plot.css';
 import styles from './styles.css';
 import { TelemetryChipList } from './telemetry-chip-list.js';
 import { HistoryReplayDialog } from './history-replay-dialog.js';
-import { HistoryController, historyVariableKey, MAX_HISTORY_VARIABLES, monitoringTemplateReferences, queryTemplateDocument, nsToLocalInput, formatReceiveTime, type HistoryState, type HistoryQueryTab, type HistorySampling, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
+import { borrowedFigureVariableIds, HistoryController, historyTabKey, historyVariableKey, MAX_HISTORY_VARIABLES, monitoringTemplateReferences, queryTemplateDocument, nsToLocalInput, formatReceiveTime, type HistoryState, type HistoryQueryTab, type HistorySampling, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
 import { selectionToTsv, updateClipboardSelection, type ClipboardCell, type ClipboardMatrix } from './history-copy.js';
 import { defaultReportTemplate, reportSectionNames, reportSections, type HistoryReportTemplate } from './report-template.js';
 import type { HistoryCall } from './remote.js';
@@ -21,6 +21,110 @@ import { historyRemote } from './remote.js';
 const PANEL = 'vtsuite-history' as MainPanelId;
 const useHistory = (controller: HistoryController) => useSyncExternalStore(controller.subscribe, controller.getSnapshot);
 const icon = <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 4h16v16H4zM7 8h10M7 12h10M7 16h6"/></svg>;
+
+type AgentFigureReceipt = { pointCount: number; seriesCount: number; axisKey: string; axes: Json };
+
+function expectedAgentAxes(request: Json) {
+  const plotType = String(request.plotType ?? '');
+  if (plotType === 'xy') return {
+    variableIds: borrowedFigureVariableIds(request), xId: String(request.xTelemetryId ?? ''),
+    yIds: Array.isArray(request.yTelemetryIds) ? request.yTelemetryIds.map(String) : [], zId: '', trajectories: [] as Json[],
+  };
+  if (plotType === 'xyz') {
+    const trajectories = Array.isArray(request.trajectories) ? request.trajectories.map((item: Json, index: number) => ({
+      id: String(item.id ?? `trajectory-${index + 1}`), xId: String(item.xTelemetryId ?? ''),
+      yId: String(item.yTelemetryId ?? ''), zId: String(item.zTelemetryId ?? ''),
+    })) : [];
+    return { variableIds: borrowedFigureVariableIds(request), xId: trajectories[0]?.xId ?? '', yIds: [] as string[],
+      zId: trajectories[0]?.zId ?? '', trajectories };
+  }
+  return { variableIds: borrowedFigureVariableIds(request), xId: '', yIds: [] as string[], zId: '', trajectories: [] as Json[] };
+}
+
+function waitForAgentFigureRender(request: Json, signal: AbortSignal, timeoutMs = 41_000): Promise<AgentFigureReceipt> {
+  const requestId = String(request.requestId ?? '');
+  const queryId = String(request.queryId ?? '');
+  const fromNs = String(request.fromNs ?? '');
+  const toNs = String(request.toNs ?? '');
+  const plotType = String(request.plotType ?? '');
+  const expected = expectedAgentAxes(request);
+  return new Promise((resolve, reject) => {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let sawRoot = false;
+    let settled = false;
+    let frame = 0;
+    const cleanup = () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      if (timeout) clearTimeout(timeout);
+      signal.removeEventListener('abort', onAbort);
+    };
+    const finish = (error?: Error, value?: AgentFigureReceipt) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error); else resolve(value!);
+    };
+    const onAbort = () => finish(new Error('等待历史图窗渲染时已取消。'));
+    const equalArray = (value: string | null, expectedValues: unknown[]) => {
+      try { return JSON.stringify(JSON.parse(value ?? '')) === JSON.stringify(expectedValues); } catch { return false; }
+    };
+    const observer = new MutationObserver(check);
+    function check() {
+      if (signal.aborted) { onAbort(); return; }
+      const roots = [...document.querySelectorAll<HTMLElement>('[data-history-agent-request-id]')];
+      const root = roots.find(element => element.dataset.historyAgentRequestId === requestId
+        && element.dataset.historyQueryId === queryId);
+      if (!root) {
+        if (sawRoot) finish(new Error('Agent 历史图窗在绘制确认前已关闭或离开工作区。'));
+        return;
+      }
+      sawRoot = true;
+      const plot = [...root.querySelectorAll<HTMLElement>('[data-history-plot-state="true"]')].find(element => {
+        const trajectories = expected.trajectories.map(item => ({
+          id: item.id, xId: item.xId, yId: item.yId, zId: item.zId,
+        }));
+        return element.dataset.renderedQueryId === queryId
+          && element.dataset.renderedPlotType === plotType
+          && element.dataset.renderedFromNs === fromNs && element.dataset.renderedToNs === toNs
+          && element.getAttribute('aria-busy') === 'false'
+          && equalArray(element.dataset.renderedVariableIds ?? null, expected.variableIds)
+          && (plotType !== 'xy' || (element.dataset.renderedXId === expected.xId
+            && equalArray(element.dataset.renderedYIds ?? null, expected.yIds)))
+          && (plotType !== 'xyz' || (element.dataset.renderedZId === expected.zId
+            && equalArray(element.dataset.renderedTrajectories ?? null, trajectories)));
+      });
+      const error = root.querySelector<HTMLElement>('[data-history-plot-state="true"] [role="alert"]');
+      if (!plot && error) { finish(new Error(error.textContent?.trim() || '历史绘图请求失败。')); return; }
+      if (!plot) return;
+      const pointCount = Number(plot.dataset.renderedPointCount);
+      const seriesCount = Number(plot.dataset.renderedSeriesCount);
+      if (!Number.isSafeInteger(pointCount) || pointCount < 0 || !Number.isSafeInteger(seriesCount) || seriesCount < 0) return;
+      const axes = { plotType, variableIds: expected.variableIds, xId: expected.xId, yIds: expected.yIds,
+        zId: expected.zId, trajectories: expected.trajectories };
+      const svg = plot.querySelector('svg.vh-plot-svg');
+      if (!svg || svg.getBoundingClientRect().width === 0 || frame) return;
+      // Wait through a paint of this exact result. A tab switch or cancellation
+      // between the data commit and the paint must not acknowledge the old tab.
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (signal.aborted) { onAbort(); return; }
+          if (!root.isConnected || !plot.isConnected || !svg.getBoundingClientRect().width
+              || plot.getAttribute('aria-busy') === 'true') { check(); return; }
+          finish(undefined, { pointCount, seriesCount, axisKey: plot.dataset.renderedAxisKey ?? '', axes });
+        });
+      });
+    }
+    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ['aria-busy', 'data-history-agent-request-id', 'data-history-query-id', 'data-rendered-from-ns',
+        'data-rendered-to-ns', 'data-rendered-plot-type', 'data-rendered-point-count', 'data-rendered-series-count',
+        'data-rendered-variable-ids', 'data-rendered-x-id', 'data-rendered-y-ids', 'data-rendered-z-id', 'data-rendered-trajectories'] });
+    timeout = setTimeout(() => finish(new Error('等待历史图窗渲染超时。')), timeoutMs);
+    signal.addEventListener('abort', onAbort, { once: true });
+    check();
+  });
+}
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap { 'vtsuite.history-agent': { kind: 'single'; scope: 'session' } }
@@ -55,6 +159,14 @@ function mount(root: Context) {
     const response = await ctx.remote.vtsuiteHistory.request(operation, args, signal);
     if (!response.ok) throw new Error(response.error?.message ?? '历史查询 Host 请求失败。');
     return (response.value ?? { status: 'ERROR', message: '历史查询没有返回结果。' }) as import('./remote.js').HistoryResult;
+  };
+  const requestInModel = async (operation: string, args: Json, modelId: string, signal?: AbortSignal) => {
+    const response = await ctx.remote.vtsuiteHistory.request(operation, { ...args, modelId }, signal);
+    if (!response.ok) throw new Error(response.error?.message ?? `历史图窗 Host 请求失败：${operation}`);
+    const result = (response.value ?? { status: 'ERROR', message: `历史图窗 Host 请求没有返回结果：${operation}` }) as import('./remote.js').HistoryResult;
+    if (!['OK', 'PARTIAL_RESULT', 'REVIEW_REQUIRED'].includes(result.status))
+      throw new Error(result.message ?? `历史图窗 Host 请求失败：${result.status}`);
+    return result;
   };
   const controller = new HistoryController(call, library.getSnapshot().selectedId);
   const openReplay = (queryId: string, temporary = false) => controller.startReplay(queryId, temporary);
@@ -249,6 +361,78 @@ function mount(root: Context) {
     return <HistoryReplayDialog queryId={queryId} request={(operation, args, signal) => controller.request(operation, args, signal)}
       beginDisplay={() => ctx.vtsuiteWorkbench.telemetrySelection?.beginHistoryReplay?.()}
       onClose={() => { void controller.closeReplay(queryId).then(() => { if (!temporary) controller.setTabView(queryId, 'table'); }); }}/>
+  }
+
+  function AgentFigureOverlay() {
+    const state = useHistory(controller);
+    const consumerId = useRef(`history-ui-${Math.random().toString(36).slice(2)}`);
+    useEffect(() => {
+      const modelId = state.modelId;
+      if (!modelId) return;
+      const lifetime = new AbortController();
+      let current: { request: Json; modelId: string; tabRef?: string; acknowledging?: boolean; finishing?: boolean } | undefined;
+      const acknowledgeFailed = async (item: NonNullable<typeof current>, message: string) => {
+        if (item.finishing || item.acknowledging) return;
+        item.finishing = true;
+        try {
+          await requestInModel('query.figure.ack', { requestId: item.request.requestId, consumerId: consumerId.current,
+            status: 'failed', message }, item.modelId);
+        } catch { /* the Host may already have timed out or released this request */ }
+        if (item.tabRef && controller.getSnapshot().tabs.some(tab => historyTabKey(tab) === item.tabRef))
+          await controller.closeTab(item.tabRef);
+        if (current === item) current = undefined;
+      };
+      const waitBeforeRetry = () => new Promise<void>(resolve => {
+        if (lifetime.signal.aborted) { resolve(); return; }
+        const timeout = setTimeout(done, 1_200);
+        function done() { lifetime.signal.removeEventListener('abort', abort); resolve(); }
+        function abort() { clearTimeout(timeout); done(); }
+        lifetime.signal.addEventListener('abort', abort, { once: true });
+      });
+      const run = async () => {
+        while (!lifetime.signal.aborted) {
+          try {
+            const pendingResult = await requestInModel('query.figure.pending', { consumerId: consumerId.current }, modelId, lifetime.signal);
+            const request = pendingResult.request as Json | null | undefined;
+            if (!request) continue;
+            current = { request, modelId };
+            try {
+              if (request.consumerId && request.consumerId !== consumerId.current)
+                throw new Error('Agent 图形请求由另一个工作区窗口领取。');
+              const tabRef = controller.attachBorrowedFigure({ ...request, modelId: request.modelId ?? modelId });
+              current.tabRef = tabRef;
+              ctx.layout.selectPanel(PANEL);
+              const receipt = await waitForAgentFigureRender(request, lifetime.signal);
+              if (lifetime.signal.aborted) throw new Error('型号工作区已切换。');
+              current.acknowledging = true;
+              try {
+                const acknowledgment = await requestInModel('query.figure.ack', {
+                  requestId: request.requestId, consumerId: consumerId.current, status: 'rendered',
+                  queryId: request.queryId, plotType: request.plotType, fromNs: request.fromNs, toNs: request.toNs,
+                  variableIds: request.variableIds, pointCount: receipt.pointCount, seriesCount: receipt.seriesCount,
+                  axisKey: receipt.axisKey, axes: receipt.axes, empty: receipt.pointCount === 0,
+                }, modelId);
+                if (acknowledgment.accepted !== true) throw new Error('Host 未接受历史图窗的渲染确认。');
+              } catch (error) { current.acknowledging = false; throw error; }
+              current = undefined;
+            } catch (error) {
+              await acknowledgeFailed(current!, error instanceof Error ? error.message : String(error));
+              if (lifetime.signal.aborted) return;
+            }
+          } catch (error) {
+            if (lifetime.signal.aborted) return;
+            await waitBeforeRetry();
+          }
+        }
+      };
+      void run();
+      return () => {
+        lifetime.abort();
+        const item = current;
+        if (item) void acknowledgeFailed(item, '型号工作区已切换或关闭，无法继续显示图形。');
+      };
+    }, [state.modelId]);
+    return null;
   }
 
   function SourceDialog({ onClose }: { onClose(): void }) {
@@ -455,7 +639,7 @@ function mount(root: Context) {
     const state = useHistory(controller);
     const modelLibrary = useSyncExternalStore(library.subscribe, library.getSnapshot);
     const model = modelLibrary.models.find(item => item.id === state.modelId);
-    const activeTab = state.tabs.find(tab => tab.queryId === state.activeTabId);
+    const activeTab = state.tabs.find(tab => historyTabKey(tab) === state.activeTabId);
     const [conditionsCollapsed, setConditionsCollapsed] = useState(() => {
       try { return localStorage.getItem('vtsuite.history.conditionsCollapsed') === 'true'; } catch { return false; }
     });
@@ -754,31 +938,31 @@ function mount(root: Context) {
             <button className="vh-btn" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
           </header>
           <div className="vh-tabs" role="tablist" aria-label="历史查询结果">
-            {state.tabs.slice().reverse().map(tab => <button key={tab.queryId} role="tab" aria-selected={state.activeTabId === tab.queryId}
-              onClick={() => controller.activateTab(tab.queryId)} title={`${tab.title}\n${tab.columns.length} 项遥测\n接收时间：${nsToLocalInput(tab.fromNs).replace('T',' ')} ～ ${nsToLocalInput((BigInt(tab.toNs) - 1n).toString()).replace('T',' ')}`}>
+            {state.tabs.slice().reverse().map(tab => <button key={historyTabKey(tab)} role="tab" data-history-tab-id={historyTabKey(tab)} aria-selected={state.activeTabId === historyTabKey(tab)}
+              onClick={() => controller.activateTab(historyTabKey(tab))} title={`${tab.title}\n${tab.columns.length} 项遥测\n接收时间：${nsToLocalInput(tab.fromNs).replace('T',' ')} ～ ${nsToLocalInput((BigInt(tab.toNs) - 1n).toString()).replace('T',' ')}`}>
               <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke={tab.view === 'plot' ? '#3479ae' : '#477e50'} strokeWidth="1.4">
                 {tab.view === 'plot' ? <path d="M1.5 2v11.5H15M3 10l3.5-3.5L9 8l5-5"/> : <><rect x="1.5" y="1.5" width="13" height="13" rx="1.2"/><path d="M2 5.5h12M6 2v12M2 10h12"/></>}
               </svg><span>{tab.title}</span>
-              <span role="button" tabIndex={0} aria-label={'关闭结果 ' + tab.queryId} onClick={event => {
-                event.stopPropagation(); void controller.closeTab(tab.queryId);
+              <span role="button" tabIndex={0} aria-label={'关闭结果 ' + historyTabKey(tab)} onClick={event => {
+                event.stopPropagation(); void controller.closeTab(historyTabKey(tab));
               }}>×</span>
             </button>)}
           </div>
-          {activeTab ? <React.Fragment key={activeTab.queryId}>
+            {activeTab ? <React.Fragment key={historyTabKey(activeTab)}>
             {activeTab.view !== 'plot' && <div className="vh-result-toolbar">
-              <label>显示<select aria-label="历史值模式" value={activeTab.valueMode} onChange={event => void controller.setValueMode(activeTab.queryId, event.target.value as HistoryValueMode)}>
+              <label>显示<select aria-label="历史值模式" value={activeTab.valueMode} onChange={event => void controller.setValueMode(historyTabKey(activeTab), event.target.value as HistoryValueMode)}>
                 <option value="engineering">解码值</option><option value="raw">源码</option><option value="both">源码 + 解码值</option>
               </select></label>
-              <label>采样方式<select aria-label="历史采样" value={activeTab.sampling} onChange={event => void controller.setSampling(activeTab.queryId, event.target.value as HistorySampling)}>
+              <label>采样方式<select aria-label="历史采样" value={activeTab.sampling} onChange={event => void controller.setSampling(historyTabKey(activeTab), event.target.value as HistorySampling)}>
                 <option value="raw">原始采样</option><option value="second">每秒末次</option>
               </select></label>
               <span className="vh-result-toolbar-spacer" aria-hidden="true"/>
               {activeTab.view === 'table'
-                ? <button className="vh-btn" onClick={() => controller.setTabView(activeTab.queryId, 'plot')}>绘图</button>
-                : <button className="vh-btn" onClick={() => controller.setTabView(activeTab.queryId, 'table')}>数据表</button>}
+                ? <button className="vh-btn" onClick={() => controller.setTabView(historyTabKey(activeTab), 'plot')}>绘图</button>
+                : <button className="vh-btn" onClick={() => controller.setTabView(historyTabKey(activeTab), 'table')}>数据表</button>}
               <button className="vh-btn" onClick={() => setOutputModal('export')}>导出…</button>
               <details className="vh-table-more"><summary>更多</summary><div>
-                <button className="vh-btn" onClick={() => controller.setTabView(activeTab.queryId, 'diagnostics')}>查询诊断</button>
+                <button className="vh-btn" onClick={() => controller.setTabView(historyTabKey(activeTab), 'diagnostics')}>查询诊断</button>
               </div></details>
               <button className="vh-btn" onClick={() => setOutputModal('report')}>生成报告…</button>
               <button className="vh-btn" onClick={() => openReplay(activeTab.queryId)}>全遥测回放…</button>
@@ -865,7 +1049,7 @@ function mount(root: Context) {
       {sampleModal && <Modal title="历史样本详情" onClose={() => setSampleModal(undefined)} footer={<button className="vh-btn" onClick={() => setSampleModal(undefined)}>关闭</button>} wide>
         <pre className="vh-packet">{JSON.stringify(sampleModal, null, 2)}</pre>
       </Modal>}
-      {activeTab?.rawPacket && <Modal title="原始报文" onClose={() => controller.updateTab(activeTab.queryId, { rawPacket: undefined })} footer={<button className="vh-btn" onClick={() => controller.updateTab(activeTab.queryId, { rawPacket: undefined })}>关闭</button>} wide>
+      {activeTab?.rawPacket && <Modal title="原始报文" onClose={() => controller.updateTab(historyTabKey(activeTab), { rawPacket: undefined })} footer={<button className="vh-btn" onClick={() => controller.updateTab(historyTabKey(activeTab), { rawPacket: undefined })}>关闭</button>} wide>
         <p className="vh-info">{activeTab.rawPacket.byteCount ?? ''} bytes · {activeTab.rawPacket.session ?? ''} · {activeTab.rawPacket.sequence ?? ''}</p>
         <pre className="vh-packet">{String(activeTab.rawPacket.packet?.datagram_hex ?? activeTab.rawPacket.packet?.datagramHex ?? JSON.stringify(activeTab.rawPacket.packet, null, 2))}</pre>
       </Modal>}
@@ -1058,7 +1242,7 @@ function mount(root: Context) {
             }}
             onClick={event=>{
               const target=(event.target as Element).closest('[data-variable-id]'), variableId=target?.getAttribute('data-variable-id');
-              controller.updateTab(tab.queryId,{selectedCells:variableId?[...tab.selectedCells,{row:rowIndex,variableId}]:[{row:rowIndex,variableId:''}]});
+              controller.updateTab(historyTabKey(tab),{selectedCells:variableId?[...tab.selectedCells,{row:rowIndex,variableId}]:[{row:rowIndex,variableId:''}]});
             }}>
             <td className="vh-table-row-number">{rowIndex + 1}</td>
             <td title={row.timeNs} data-variable-id="" data-copy-row={rowIndex} data-copy-column={0} tabIndex={0}
@@ -1099,12 +1283,12 @@ function mount(root: Context) {
         <span>{tab.totalRows ? `共 ${tab.totalRows} 行` : `已读取 ${tab.pages.reduce((count,page)=>count+page.length,0)} 行`}
           {' · 第 '}{tab.pageIndex+1}{tab.totalRows ? ` / ${Math.max(1,Math.ceil(Number(tab.totalRows)/tab.pageSize))} 页` : ' 页'}</span><span className="vh-flex"/>
         <label>每页<select aria-label="每页行数" value={tab.pageSize} disabled={tab.loading}
-          onChange={event=>void controller.setPageSize(tab.queryId,Number(event.target.value))}>
+          onChange={event=>void controller.setPageSize(historyTabKey(tab),Number(event.target.value))}>
           {[100,250,500,1000].map(size=><option key={size} value={size}>{size}</option>)}
         </select></label>
-        <button className="vh-btn" disabled={tab.pageIndex===0||tab.loading} onClick={()=>controller.loadPrevious(tab.queryId)}>上一页</button>
+        <button className="vh-btn" disabled={tab.pageIndex===0||tab.loading} onClick={()=>controller.loadPrevious(historyTabKey(tab))}>上一页</button>
         <button className="vh-btn" disabled={(!tab.hasMore&&tab.pageIndex+1>=tab.pages.length)||tab.loading}
-          onClick={()=>void controller.loadMore(tab.queryId)}>{tab.loading?'正在读取…':'下一页'}</button>
+          onClick={()=>void controller.loadMore(historyTabKey(tab))}>{tab.loading?'正在读取…':'下一页'}</button>
       </div>
     </>;
   }
@@ -1118,6 +1302,7 @@ function mount(root: Context) {
       children:{'vtsuite.history-agent':{kind:'single',scope:'session'}}},Workspace));
     ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'vtsuite-history-pending'},PendingSelectionOverlay));
     ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'vtsuite-history-replay'},ReplayOverlay));
+    ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'vtsuite-history-agent-figures'},AgentFigureOverlay));
     ctx.slots.inject('vtsuite.history-agent',()=>ctx.slots.register({name:'vtsuite.history-agent'},Agent));
   }
   register();

@@ -2,6 +2,7 @@
 #include "HistoryAlignedPairs.h"
 #include "HistoryPairedReduction.h"
 #include "HistoryPairedWire.h"
+#include "HistoryPlotRuns.h"
 
 #include "plot/PlotDataSet.h"
 
@@ -221,7 +222,12 @@ QJsonObject serializePairedResult(const ReducedHistoryPairs& data, const QJsonOb
     }
     item.insert("sourcePointCount",curve.sourceCount);
     item.insert("returnedPointCount",curve.points.size());
-    if (request.binaryWire) {
+    if (request.summaryOnly) {
+      HistoryPlotRuns runs;
+      for (const auto& point : curve.points) runs.add(true,point.breakBefore);
+      item.insert("breakCount",runs.breaks());
+      item.insert("isolatedCount",runs.isolated);
+    } else if (request.binaryWire) {
       item.insert("packedPoints",encodeHistoryPairedWire(curve.points,data.contexts,xyz));
     } else {
       QJsonArray points;
@@ -235,6 +241,14 @@ QJsonObject serializePairedResult(const ReducedHistoryPairs& data, const QJsonOb
     curves.append(item);
     inputCount+=curve.sourceCount;
     outputCount+=curve.points.size();
+  }
+  if (request.summaryOnly) {
+    return {{"status","OK"},{"representation","summary"},{"plotType",request.plotType},
+      {"fromNs",QString::number(request.viewFromNs)},{"toNs",QString::number(request.viewToNs+1)},
+      {"pixelWidth",request.pixelWidth},{"gapCount",gaps.size()},
+      {"pairingToleranceNs",QString::number(request.maximumToleranceNs)},
+      {xyz?"trajectories":"pairedSeries",curves},{"inputPointCount",QString::number(inputCount)},
+      {"returnedPointCount",QString::number(outputCount)}};
   }
   return {{"status","OK"},{"plotType",request.plotType},{"fromNs",QString::number(request.viewFromNs)},
     {"toNs",QString::number(request.viewToNs+1)},{"pixelWidth",request.pixelWidth},{"series",series},{"gaps",gaps},

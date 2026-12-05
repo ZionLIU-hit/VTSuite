@@ -21,6 +21,10 @@ interface SavedQuery {
   model: NativeModelScope;
   result: HistoryRecord;
   request: HistoryRecord;
+  ownerKind: 'ui' | 'agent' | 'api';
+  ownerAgentSession?: string;
+  ownerReleased: boolean;
+  figureReferences: Set<string>;
 }
 interface SavedReplay {
   scopeId: string;
@@ -41,6 +45,7 @@ const nativeOperations = {
   'query.sample': 'hist.sample',
   'query.change': 'hist.change',
   'query.statistics': 'hist.statistics',
+  'query.intervals': 'hist.intervals',
   'query.packet': 'hist.packet',
   'query.close': 'hist.close',
   'query.replay.open': 'hist.replay.open',
@@ -51,7 +56,24 @@ type NativeOperation = keyof typeof nativeOperations;
 export const historyAgentOperations = new Set<string>([
   'sources.list', 'variables.list', 'query.open', 'query.page', 'query.packet', 'query.close',
   'query.describe', 'query.sample', 'query.change', 'query.statistics',
+  'query.intervals', 'query.plot', 'query.export', 'query.open_plot',
 ]);
+
+interface PendingFigure {
+  requestId: string;
+  queryId: string;
+  scopeId: string;
+  modelId: string;
+  args: HistoryRecord;
+  columns: unknown[];
+  resolve(value: HistoryRecord): void;
+  reject(reason: unknown): void;
+  timer: ReturnType<typeof setTimeout>;
+  signal: AbortSignal;
+  onAbort(): void;
+  claimedBy?: string;
+  externalRelease?: boolean;
+}
 
 function cleanString(value: unknown, field: string) {
   if (typeof value !== 'string') throw new RuntimeFailure('INVALID_ARGUMENT', field + '必须为文字。');
@@ -76,6 +98,8 @@ export class HistoryService {
   private readonly queries = new Map<string, SavedQuery>();
   private readonly replays = new Map<string, SavedReplay>();
   private readonly agentDirectories = new Map<string, string>();
+  private readonly pendingFigures = new Map<string, PendingFigure>();
+  private readonly pendingFigureWaiters = new Map<string, Set<() => void>>();
   private release?: () => Promise<void>;
   private starting?: Promise<void>;
   private writeSettings: Promise<unknown> = Promise.resolve();
@@ -182,6 +206,12 @@ export class HistoryService {
 
   async dispose() {
     await this.starting?.catch(() => {});
+    for (const pending of this.pendingFigures.values()) {
+      clearTimeout(pending.timer);
+      pending.signal.removeEventListener('abort', pending.onAbort);
+      pending.reject(new RuntimeFailure('HISTORY_SERVICE_CLOSED', '历史查询服务已关闭，未完成的开图请求已取消。'));
+    }
+    this.pendingFigures.clear();
     if (this.release && this.runtime.status().state === 'READY') {
       await Promise.allSettled([
         ...[...this.replays.values()].map(replay => this.runtime.call('tm.history.replay.close', {
@@ -227,19 +257,285 @@ export class HistoryService {
     }, signal, 120_000);
   }
 
-  private readQuery(queryId: unknown, scopeId: string) {
+  private readQuery(queryId: unknown, scope: Scope) {
     const query = typeof queryId === 'string' ? this.queries.get(queryId) : undefined;
-    if (!query || query.scopeId !== scopeId) throw new RuntimeFailure('QUERY_NOT_FOUND', '查询结果已关闭或不属于当前型号。');
+    if (!query || query.scopeId !== scope.id
+        || (query.ownerKind === 'agent' && query.ownerReleased && scope.model?.actor.kind === 'agent')) {
+      throw new RuntimeFailure('QUERY_NOT_FOUND', '查询结果已关闭或不属于当前型号。');
+    }
     return query;
+  }
+
+  private ensureRange(query: SavedQuery, fromNs: unknown, toNs: unknown, label: string) {
+    const from = cleanString(fromNs, label + ' 起点');
+    const to = cleanString(toNs, label + ' 终点');
+    if (!/^\d+$/.test(from) || !/^\d+$/.test(to))
+      throw new RuntimeFailure('INVALID_TIME_RANGE', label + '范围必须是十进制纳秒字符串。');
+    const start = BigInt(from), end = BigInt(to);
+    const frozenStart = BigInt(String(query.result.fromNs ?? query.request.fromNs));
+    const frozenEnd = BigInt(String(query.result.toNs ?? query.request.toNs));
+    if (start >= end || start < frozenStart || end > frozenEnd)
+      throw new RuntimeFailure('INVALID_TIME_RANGE', label + '范围必须位于当前冻结查询的半开时间范围内。');
+    return { fromNs: from, toNs: to };
+  }
+
+  private figureRequest(args: HistoryRecord, query: SavedQuery) {
+    const queryId = cleanString(args.queryId, '查询 ID');
+    const plotType = cleanString(args.plotType, '图形类型');
+    if (!['time', 'step', 'xy', 'xyz'].includes(plotType))
+      throw new RuntimeFailure('INVALID_PLOT_TYPE', '图形类型须为 time、step、xy 或 xyz。');
+    const variableIds = Array.isArray(args.variableIds)
+      ? args.variableIds.map(id => cleanString(id, '绘图变量'))
+      : [...query.request.variableIds as string[]];
+    if (!variableIds.length || variableIds.length > 100 || new Set(variableIds).size !== variableIds.length
+        || variableIds.some(id => !(query.request.variableIds as string[]).includes(id)))
+      throw new RuntimeFailure('INVALID_VARIABLES', '绘图变量必须来自当前冻结查询。');
+    const range = this.ensureRange(query, args.fromNs ?? query.result.fromNs ?? query.request.fromNs,
+      args.toNs ?? query.result.toNs ?? query.request.toNs, '绘图');
+    const pixelWidth = args.pixelWidth === undefined ? 1200 : Number(args.pixelWidth);
+    if (!Number.isInteger(pixelWidth) || pixelWidth < 120 || pixelWidth > 10000)
+      throw new RuntimeFailure('INVALID_PIXEL_WIDTH', '绘图宽度须为 120 至 10000 像素。');
+    const valueMode = args.valueMode === 'raw' ? 'raw' : 'decoded';
+    const tolerance = (raw: unknown, field: string) => {
+      const text = cleanString(raw ?? '0', field);
+      if (!/^\d+$/.test(text) || BigInt(text) > 9_223_372_036_854_775_807n)
+        throw new RuntimeFailure('INVALID_TOLERANCE', '配对容差必须是非负 qint64 纳秒。');
+      return text;
+    };
+    const request: HistoryRecord = { queryId, ...range, variableIds, plotType, pixelWidth, valueMode,
+      representation: 'viewport' };
+    if (args.valueModes && typeof args.valueModes === 'object' && !Array.isArray(args.valueModes)) {
+      const modes: Record<string, string> = {};
+      for (const [id, mode] of Object.entries(args.valueModes as HistoryRecord)) {
+        if (!variableIds.includes(id)) throw new RuntimeFailure('INVALID_VALUE_MODE', '绘图值模式变量必须属于当前查询。');
+        if (mode !== 'raw' && mode !== 'decoded') throw new RuntimeFailure('INVALID_VALUE_MODE', '绘图值模式须为 raw 或 decoded。');
+        modes[id] = mode;
+      }
+      request.valueModes = modes;
+    }
+    if (plotType === 'xy') {
+      const xTelemetryId = typeof args.xTelemetryId === 'string' ? args.xTelemetryId : variableIds[0]!;
+      const yTelemetryIds = Array.isArray(args.yTelemetryIds) ? args.yTelemetryIds.map(id => cleanString(id, 'Y 轴变量'))
+        : variableIds.filter(id => id !== xTelemetryId);
+      if (!variableIds.includes(xTelemetryId) || !yTelemetryIds.length || new Set(yTelemetryIds).size !== yTelemetryIds.length
+          || yTelemetryIds.some(id => !variableIds.includes(id)))
+        throw new RuntimeFailure('INVALID_XY_AXES', 'XY 图须指定查询内的一个 X 轴和至少一个 Y 轴变量。');
+      request.xTelemetryId = xTelemetryId;
+      request.yTelemetryIds = yTelemetryIds;
+      request.xValueMode = args.xValueMode === 'raw' || args.xValueMode === 'decoded' ? args.xValueMode : valueMode;
+      request.yValueMode = args.yValueMode === 'raw' || args.yValueMode === 'decoded' ? args.yValueMode : valueMode;
+      request.valueModes = { ...(request.valueModes as HistoryRecord | undefined),
+        [xTelemetryId]: request.xValueMode, ...Object.fromEntries(yTelemetryIds.map(id => [id, request.yValueMode])) };
+      request.toleranceNs = tolerance(args.toleranceNs, 'XY 容差');
+    }
+    if (plotType === 'xyz') {
+      const trajectories: unknown[] = Array.isArray(args.trajectories) ? args.trajectories : [];
+      if (!trajectories.length) {
+        if (variableIds.length < 3) throw new RuntimeFailure('INVALID_XYZ_AXES', 'XYZ 轨迹至少需要三个查询变量。');
+        trajectories.push({ id: 'trajectory-1', xTelemetryId: variableIds[0], yTelemetryId: variableIds[1], zTelemetryId: variableIds[2] });
+      }
+      if (trajectories.length > 200) throw new RuntimeFailure('INVALID_XYZ_AXES', 'XYZ 轨迹最多为 200 条。');
+      const normalized = trajectories.map((item, index) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item))
+          throw new RuntimeFailure('INVALID_XYZ_AXES', '每条 XYZ 轨迹必须指定 X、Y、Z 轴变量。');
+        const track = item as HistoryRecord;
+        const xTelemetryId = cleanString(track.xTelemetryId, 'XYZ X 轴');
+        const yTelemetryId = cleanString(track.yTelemetryId, 'XYZ Y 轴');
+        const zTelemetryId = cleanString(track.zTelemetryId, 'XYZ Z 轴');
+        if ([xTelemetryId, yTelemetryId, zTelemetryId].some(id => !variableIds.includes(id)))
+          throw new RuntimeFailure('INVALID_XYZ_AXES', 'XYZ 轨迹变量必须来自当前冻结查询。');
+        const axisMode = (key: string) => {
+          const idKey = key === 'xValueMode' ? xTelemetryId : key === 'yValueMode' ? yTelemetryId : zTelemetryId;
+          const override = track[key] ?? (request.valueModes as HistoryRecord | undefined)?.[idKey];
+          return override === 'raw' || override === 'decoded' ? override : valueMode;
+        };
+        return { id: typeof track.id === 'string' && track.id ? track.id : 'trajectory-' + (index + 1),
+          xTelemetryId, yTelemetryId, zTelemetryId, xValueMode: axisMode('xValueMode'),
+          yValueMode: axisMode('yValueMode'), zValueMode: axisMode('zValueMode'),
+          toleranceNs: tolerance(track.toleranceNs ?? args.toleranceNs, 'XYZ 容差') };
+      });
+      request.trajectories = normalized;
+      request.toleranceNs = tolerance(args.toleranceNs, 'XYZ 容差');
+    }
+    const sourceIds = Array.isArray(query.request.sourceIds) ? query.request.sourceIds.map(String) : [];
+    const columns = Array.isArray(query.result.columns) ? query.result.columns : [];
+    return { request, payload: { requestId: randomUUID(), queryId, modelId: query.model.modelId, plotType, ...range, variableIds,
+      pixelWidth, valueMode, sourceIds, columns } };
+  }
+
+  private waitForFigure(args: HistoryRecord, scope: Scope, signal: AbortSignal): Promise<HistoryRecord> {
+    const query = this.readQuery(args.queryId, scope);
+    const { request, payload } = this.figureRequest(args, query);
+    return new Promise((resolve, reject) => {
+      const requestId = String(payload.requestId);
+      query.figureReferences.add(requestId);
+      const finish = (done: (value: HistoryRecord) => void, value: unknown) => {
+        const pending = this.pendingFigures.get(requestId);
+        if (!pending) return;
+        this.pendingFigures.delete(requestId);
+        clearTimeout(pending.timer);
+        pending.signal.removeEventListener('abort', pending.onAbort);
+        if (!pending.externalRelease && !(value && typeof value === 'object' && (value as HistoryRecord).opened === true))
+          void this.releaseFigureReference(pending.queryId, pending.scopeId, requestId, pending.signal);
+        done(value as HistoryRecord);
+      };
+      const onAbort = () => finish(reject, signal.reason ?? new RuntimeFailure('CANCELLED', '等待图形窗口确认时已取消。'));
+      const timer = setTimeout(() => finish(reject,
+        new RuntimeFailure('PLOT_UI_TIMEOUT', '等待历史工作区打开图形超时。请保持该型号的历史页面打开后重试。')), 45_000);
+      this.pendingFigures.set(requestId, {
+        requestId, queryId: String(args.queryId), scopeId: scope.id, modelId: query.model.modelId,
+        args: { ...request, ...payload }, columns: payload.columns as unknown[],
+        resolve: value => finish(resolve, value), reject: error => finish(reject, error),
+        timer, signal, onAbort,
+      });
+      signal.addEventListener('abort', onAbort, { once: true });
+      for (const wake of this.pendingFigureWaiters.get(scope.id) ?? []) wake();
+    });
+  }
+
+  private takePendingFigure(scopeId: string, consumerId: string) {
+    for (const pending of this.pendingFigures.values()) {
+      if (pending.scopeId !== scopeId || (pending.claimedBy && pending.claimedBy !== consumerId)) continue;
+      pending.claimedBy = consumerId;
+      return { ...pending.args, requestId: pending.requestId, consumerId };
+    }
+    return undefined;
+  }
+
+  private async pendingFigureRequest(args: HistoryRecord, scope: Scope, signal: AbortSignal) {
+    if (scope.model?.actor.kind !== 'ui') throw new RuntimeFailure('METHOD_DENIED', '只有历史工作区界面可以领取图形显示请求。');
+    const consumerId = cleanString(args.consumerId, '历史工作区窗口 ID');
+    const available = this.takePendingFigure(scope.id, consumerId);
+    if (available) return { status: 'OK', request: available };
+    signal.throwIfAborted();
+    return new Promise<HistoryRecord>((resolve, reject) => {
+      const deadline = Date.now() + 20_000;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      let finished = false;
+      const waiters = this.pendingFigureWaiters.get(scope.id) ?? new Set<() => void>();
+      this.pendingFigureWaiters.set(scope.id, waiters);
+      const cleanup = () => {
+        if (timeout) clearTimeout(timeout);
+        signal.removeEventListener('abort', abort);
+        waiters.delete(wake);
+        if (!waiters.size) this.pendingFigureWaiters.delete(scope.id);
+      };
+      const finish = (result: HistoryRecord) => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        resolve(result);
+      };
+      const abort = () => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        reject(signal.reason ?? new RuntimeFailure('CANCELLED', '等待历史图形请求时已取消。'));
+      };
+      const poll = () => {
+        const request = this.takePendingFigure(scope.id, consumerId);
+        if (request) { finish({ status: 'OK', request }); return; }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) { finish({ status: 'OK', request: null, timedOut: true }); return; }
+        waiters.add(wake);
+        timeout = setTimeout(wake, remaining);
+      };
+      const wake = () => {
+        if (finished) return;
+        if (timeout) clearTimeout(timeout);
+        waiters.delete(wake);
+        queueMicrotask(poll);
+      };
+      signal.addEventListener('abort', abort, { once: true });
+      poll();
+    });
+  }
+
+  private async acknowledgeFigure(args: HistoryRecord, scope: Scope, signal: AbortSignal) {
+    if (scope.model?.actor.kind !== 'ui') throw new RuntimeFailure('METHOD_DENIED', '只有历史工作区界面可以确认图形显示请求。');
+    const requestId = cleanString(args.requestId, '图形显示请求 ID');
+    const pending = this.pendingFigures.get(requestId);
+    if (!pending || pending.scopeId !== scope.id) throw new RuntimeFailure('PLOT_REQUEST_NOT_FOUND', '图形显示请求已结束或不属于当前型号。');
+    const consumerId = cleanString(args.consumerId, '历史工作区窗口 ID');
+    if (pending.claimedBy !== consumerId) throw new RuntimeFailure('PLOT_REQUEST_NOT_CLAIMED', '此显示请求由另一个历史工作区窗口领取。');
+    const status = args.status === 'rendered' ? 'rendered' : args.status === 'failed' ? 'failed' : '';
+    if (!status) throw new RuntimeFailure('INVALID_PLOT_ACK', '图形显示确认状态无效。');
+    if (status === 'failed') {
+      pending.externalRelease = true;
+      pending.reject(new RuntimeFailure('PLOT_RENDER_FAILED', typeof args.message === 'string' ? args.message : '历史工作区无法显示此图。'));
+      await this.releaseFigureReference(pending.queryId, pending.scopeId, requestId, signal);
+      return { status: 'OK', requestId, accepted: true };
+    }
+    const pendingVariableIds = pending.args.variableIds as string[];
+    const sameIds = Array.isArray(args.variableIds) && args.variableIds.length === pendingVariableIds.length
+      && args.variableIds.every((id, index) => id === pendingVariableIds[index]);
+    const axes = args.axes && typeof args.axes === 'object' && !Array.isArray(args.axes)
+      ? args.axes as HistoryRecord : undefined;
+    const sameArray = (left: unknown, right: unknown) => Array.isArray(left) && Array.isArray(right)
+      && left.length === right.length && left.every((value, index) => value === right[index]);
+    let axesMatch = axes?.plotType === pending.args.plotType && sameArray(axes?.variableIds, pendingVariableIds);
+    if (pending.args.plotType === 'xy') axesMatch = axesMatch
+      && axes?.xId === pending.args.xTelemetryId && sameArray(axes?.yIds, pending.args.yTelemetryIds);
+    if (pending.args.plotType === 'xyz') {
+      const expected = pending.args.trajectories as HistoryRecord[];
+      const actual = axes?.trajectories;
+      axesMatch = axesMatch && Array.isArray(actual) && actual.length === expected.length
+        && actual.every((value, index) => {
+          if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+          const track = value as HistoryRecord, target = expected[index]!;
+          return track.id === target.id && track.xId === target.xTelemetryId
+            && track.yId === target.yTelemetryId && track.zId === target.zTelemetryId;
+        });
+    }
+    if (args.queryId !== pending.queryId || args.plotType !== pending.args.plotType
+        || args.fromNs !== pending.args.fromNs || args.toNs !== pending.args.toNs
+        || !sameIds || !axesMatch || !Number.isSafeInteger(args.pointCount) || Number(args.pointCount) < 0) {
+      throw new RuntimeFailure('INVALID_PLOT_ACK', '显示确认与原冻结查询或图形设置不匹配。');
+    }
+    pending.resolve({ status: 'OK', requestId, queryId: pending.queryId, plotType: pending.args.plotType,
+      fromNs: pending.args.fromNs, toNs: pending.args.toNs, variableIds: pendingVariableIds,
+      axes, ...(typeof args.axisKey === 'string' ? { axisKey: args.axisKey } : {}),
+      pointCount: String(args.pointCount), empty: Number(args.pointCount) === 0, opened: true });
+    return { status: 'OK', requestId, accepted: true };
+  }
+
+  private async releaseFigureReference(queryId: string, scopeId: string, requestId: string, signal: AbortSignal) {
+    const query = this.queries.get(queryId);
+    if (!query || query.scopeId !== scopeId) return { released: false };
+    const released = query.figureReferences.delete(requestId);
+    if (released && query.ownerReleased && query.figureReferences.size === 0) {
+      const related = [...this.replays.values()].filter(replay => replay.queryId === queryId);
+      await Promise.allSettled(related.map(replay => this.readNative('hist.replay.close', {
+        replayId: replay.replayId, queryId, directory: replay.directory,
+      }, { id: scopeId, model: query.model }, signal)));
+      related.forEach(replay => this.replays.delete(replay.replayId));
+      await this.readNative('hist.close', { queryId, directory: query.directory },
+        { id: scopeId, model: query.model }, signal);
+      this.queries.delete(queryId);
+    }
+    return { released, retainedByAgent: !query.ownerReleased, figureReferences: query.figureReferences.size };
+  }
+
+  private async closeNativeQuery(queryId: string, query: SavedQuery, scope: Scope, signal: AbortSignal) {
+    const related = [...this.replays.values()].filter(replay => replay.queryId === queryId);
+    await Promise.allSettled(related.map(replay => this.readNative('hist.replay.close', {
+      replayId: replay.replayId, queryId, directory: replay.directory,
+    }, { id: scope.id, model: query.model }, signal)));
+    related.forEach(replay => this.replays.delete(replay.replayId));
+    const result = await this.readNative('hist.close', { queryId, directory: query.directory },
+      { id: scope.id, model: query.model }, signal);
+    this.queries.delete(queryId);
+    return result;
   }
 
   private async exportResult(operation: 'query.export' | 'query.report', args: HistoryRecord, scope: Scope,
     signal: AbortSignal) {
-    const query = this.readQuery(args.queryId, scope.id);
+    const query = this.readQuery(args.queryId, scope);
     const queryId = String(args.queryId);
-    const format = operation === 'query.report' ? 'docx' : args.format;
-    if (format !== 'csv' && format !== 'xlsx' && format !== 'docx') {
-      throw new RuntimeFailure('INVALID_FORMAT', '请选择 CSV 或 XLSX 导出格式。');
+    const format: 'csv' | 'xlsx' | 'docx' = operation === 'query.report' ? 'docx'
+      : args.format === 'csv' || args.format === 'xlsx' ? args.format : 'docx';
+    if (operation === 'query.export' && format === 'docx') {
+      throw new RuntimeFailure('INVALID_FORMAT', 'Agent 历史导出仅支持 CSV 或 XLSX。');
     }
     const root = scope.model?.rootPath;
     const directory = root ? path.join(root, '历史查询') : path.join(this.runtime.options.stateDirectory, 'history-exports');
@@ -251,19 +547,27 @@ export class HistoryService {
     }
     const destination = path.join(directory, filename.toLowerCase().endsWith('.' + format) ? filename : filename + '.' + format);
     const mode = args.valueMode === 'raw' || args.valueMode === 'both' ? args.valueMode : 'engineering';
+    const sampling = args.sampling === undefined ? 'raw' : args.sampling;
+    if (sampling !== 'raw' && sampling !== 'second')
+      throw new RuntimeFailure('INVALID_SAMPLING', '导出采样方式须为 raw 或 second。');
     const queryColumns = (query.result.columns ?? []) as HistoryExportColumn[];
-    const ids = Array.isArray(args.variableIds) ? args.variableIds : undefined;
-    if (ids && (!ids.length || ids.some(id => !queryColumns.some(column => column.id === id))))
+    const ids = Array.isArray(args.variableIds) ? args.variableIds.map(id => cleanString(id, '导出变量')) : undefined;
+    if (ids && (!ids.length || new Set(ids).size !== ids.length
+        || ids.some(id => !queryColumns.some(column => column.id === id))))
       throw new RuntimeFailure('INVALID_VARIABLES', '导出变量须来自当前结果。');
-    const columns = ids ? queryColumns.filter(column => ids.includes(column.id)) : queryColumns;
+    const columns = ids ? ids.map(id => queryColumns.find(column => column.id === id)!) : queryColumns;
     const service = this;
-    const window = args.fromNs !== undefined || args.toNs !== undefined ? { fromNs: args.fromNs, toNs: args.toNs } : {};
+    if ((args.fromNs === undefined) !== (args.toNs === undefined))
+      throw new RuntimeFailure('INVALID_TIME_RANGE', '指定导出子范围时必须同时提供 fromNs 和 toNs。');
+    const window = args.fromNs !== undefined
+      ? this.ensureRange(query, args.fromNs, args.toNs, '导出')
+      : { fromNs: String(query.result.fromNs ?? query.request.fromNs), toNs: String(query.result.toNs ?? query.request.toNs) };
     async function* pages() {
       let afterCursor: string | undefined;
       for (;;) {
         const raw = await service.readNative('hist.page', {
           queryId, directory: query.directory, ...window, ...(ids ? { variableIds: columns.map(column => column.id) } : {}),
-          ...(afterCursor === undefined ? {} : { afterCursor }), limit: 500, sampling: 'raw',
+          ...(afterCursor === undefined ? {} : { afterCursor }), limit: 500, sampling,
         }, scope, signal);
         if (raw.status !== 'OK' || !Array.isArray(raw.rows)) throw new RuntimeFailure('HISTORY_READ_FAILED', '无法读取完整历史查询结果。');
         const page = raw as unknown as HistoryExportPage;
@@ -276,7 +580,14 @@ export class HistoryService {
       }
     }
     if (format !== 'docx') {
-      return { status: 'OK', ...await exportHistory({ format, mode, columns, pages: pages(), destination, signal }) };
+      const result = await exportHistory({
+        format, mode, columns, pages: pages(), destination, signal, replaceExisting: args.replaceExisting === true,
+      });
+      return { status: 'OK', ...result, queryId, sourceIds: query.request.sourceIds ?? [],
+        fromNs: window.fromNs ?? query.result.fromNs ?? query.request.fromNs,
+        toNs: window.toNs ?? query.result.toNs ?? query.request.toNs,
+        variableIds: columns.map(column => column.id), sampling, valueMode: mode, format,
+        columnCount: 6 + columns.length * (mode === 'both' ? 3 : 2) };
     }
     const images = Array.isArray(args.plotImages) ? args.plotImages : typeof args.plotPng === 'string' ? [args.plotPng] : [];
     if (images.length > 6 || images.reduce((size, item) => size + (typeof item === 'string' ? item.length : 0), 0) > 8_000_000)
@@ -311,6 +622,26 @@ export class HistoryService {
       }
     }
     if (operation.startsWith('report.templates.')) return this.reportTemplates(operation, args, scope.id);
+    if (operation === 'query.open_plot') return this.waitForFigure(args, scope, signal);
+    if (operation === 'query.figure.pending') return this.pendingFigureRequest(args, scope, signal);
+    if (operation === 'query.figure.ack') return this.acknowledgeFigure(args, scope, signal);
+    if (operation === 'query.figure.release') {
+      if (scope.model?.actor.kind !== 'ui') throw new RuntimeFailure('METHOD_DENIED', '只有历史工作区界面可以释放图形引用。');
+      const queryId = cleanString(args.queryId, '查询 ID');
+      const requestId = cleanString(args.requestId, '图形显示请求 ID');
+      const consumerId = cleanString(args.consumerId, '历史工作区窗口 ID');
+      const query = this.readQuery(queryId, scope);
+      if (!query.figureReferences.has(requestId)) return { status: 'OK', queryId, requestId, released: false };
+      const pending = this.pendingFigures.get(requestId);
+      if (pending && pending.claimedBy !== consumerId)
+        throw new RuntimeFailure('PLOT_REQUEST_NOT_CLAIMED', '此显示请求由另一个历史工作区窗口领取。');
+      if (pending) {
+        pending.externalRelease = true;
+        pending.reject(new RuntimeFailure('PLOT_REQUEST_RELEASED', '历史工作区已关闭此图形。'));
+      }
+      return { status: 'OK', queryId, requestId,
+        ...await this.releaseFigureReference(queryId, scope.id, requestId, signal) };
+    }
     if (operation === 'sources.list') {
       const directory = args.directory === undefined
         ? await this.selectedDirectory(scope) : cleanDirectory(args.directory);
@@ -337,20 +668,32 @@ export class HistoryService {
     if (!Object.hasOwn(nativeOperations, operation)) throw new RuntimeFailure('METHOD_NOT_FOUND', '未知的历史查询操作。');
 
     if (operation === 'query.close') {
-      const query = this.readQuery(args.queryId, scope.id);
-      const related = [...this.replays.values()].filter(replay => replay.queryId === args.queryId);
-      await Promise.allSettled(related.map(replay => this.readNative('hist.replay.close', {
-        replayId: replay.replayId, queryId: replay.queryId, directory: replay.directory,
-      }, { id: scope.id, model: query.model }, signal)));
-      related.forEach(replay => this.replays.delete(replay.replayId));
-      const result = await this.readNative('hist.close', { queryId: args.queryId, directory: query.directory },
-        { id: scope.id, model: query.model }, signal);
-      this.queries.delete(String(args.queryId));
-      return result;
+      const query = this.readQuery(args.queryId, scope);
+      if (query.ownerKind === 'agent' && scope.model?.actor.kind === 'ui') {
+        return { status: 'OK', queryId: args.queryId, retainedByAgent: !query.ownerReleased,
+          retainedByUi: query.figureReferences.size > 0 };
+      }
+      for (const pending of [...this.pendingFigures.values()])
+        if (pending.scopeId === scope.id && pending.queryId === String(args.queryId))
+          pending.reject(new RuntimeFailure('QUERY_CLOSED', '等待显示的历史查询已关闭。'));
+      if (query.ownerKind === 'agent' && scope.model?.actor.kind === 'agent') {
+        query.ownerReleased = true;
+        if (query.figureReferences.size > 0) return { status: 'OK', queryId: args.queryId,
+          retainedByUi: true, figureReferences: query.figureReferences.size };
+      }
+      return this.closeNativeQuery(String(args.queryId), query, scope, signal);
+    }
+
+    if (operation === 'query.plot' && scope.model?.actor.kind === 'agent') {
+      const query = this.readQuery(args.queryId, scope);
+      const { request } = this.figureRequest(args, query);
+      return this.readNative(nativeOperations[operation], {
+        ...request, summaryOnly: true, directory: query.directory,
+      }, { id: scope.id, model: query.model }, signal);
     }
 
     if (operation === 'query.replay.open') {
-      const query = this.readQuery(args.queryId, scope.id);
+      const query = this.readQuery(args.queryId, scope);
       const result = await this.readNative(nativeOperations[operation], {
         ...args, directory: query.directory,
       }, { id: scope.id, model: query.model }, signal);
@@ -380,7 +723,7 @@ export class HistoryService {
       directory = await this.selectedDirectory(scope);
       if (!directory) throw new RuntimeFailure('RECORDING_DIRECTORY_REQUIRED', '请先选择本地 SQLite 录制目录。');
     } else {
-      const query = this.readQuery(args.queryId, scope.id);
+      const query = this.readQuery(args.queryId, scope);
       directory = query.directory;
       modelScope = { id: scope.id, model: query.model };
     }
@@ -396,6 +739,9 @@ export class HistoryService {
       if (!scope.model) throw new RuntimeFailure('MODEL_REQUIRED', '请先选择型号工作区或本地录制目录。');
       this.queries.set(result.queryId, {
         scopeId: scope.id, directory, model: scope.model, result, request: { ...args, directory },
+        ownerKind: scope.model.actor.kind,
+        ...(scope.model.actor.kind === 'agent' ? { ownerAgentSession: this.agentSession(scope) } : {}),
+        ownerReleased: false, figureReferences: new Set(),
       });
     }
     return result;

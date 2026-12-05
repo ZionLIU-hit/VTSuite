@@ -259,6 +259,53 @@ private slots:
     QCOMPARE(absent.value("matchKind").toString(), QStringLiteral("none"));
     QVERIFY(absent.value("deltaNs").isNull());
 
+    phase = QStringLiteral("bounded plot summary on the original frozen query");
+    QJsonObject plotArgs{{"modelId",context.modelId},{"directory",records},{"queryId",queryId},
+      {"variableIds",QJsonArray{"voltage"}},{"plotType","time"},{"summaryOnly",true}};
+    auto summary = service.call("tm.history.plot",plotArgs,{},context);
+    QCOMPARE(summary.value("queryId").toString(),queryId);
+    QCOMPARE(summary.value("representation").toString(),QStringLiteral("summary"));
+    auto firstSeries = summary.value("series").toArray().first().toObject();
+    QVERIFY(firstSeries.value("returnedPointCount").toInteger()>0);
+    QVERIFY(!firstSeries.contains("points") && !firstSeries.contains("viewport"));
+    plotArgs["plotType"]="xyz";
+    plotArgs["variableIds"]=QJsonArray{"voltage","u64","u64same"};
+    plotArgs["trajectories"]=QJsonArray{QJsonObject{{"id","test"},{"xTelemetryId","voltage"},
+      {"yTelemetryId","u64"},{"zTelemetryId","u64same"}}};
+    summary=service.call("tm.history.plot",plotArgs,{},context);
+    const auto track=summary.value("trajectories").toArray().first().toObject();
+    QCOMPARE(track.value("zVariableId").toString(),QStringLiteral("u64same"));
+    QVERIFY(track.value("returnedPointCount").toInteger()>0);
+    QVERIFY(track.contains("breakCount") && track.contains("isolatedCount"));
+    QVERIFY(!track.contains("points") && !track.contains("packedPoints"));
+
+    phase = QStringLiteral("per-second export cursor on the original frozen query");
+    QJsonObject windowPage{{"modelId",context.modelId},{"directory",records},{"queryId",queryId},
+      {"variableIds",QJsonArray{"voltage"}},{"fromNs",QString::number(firstTime)},
+      {"toNs",QString::number(secondTime+1)},{"sampling","second"},{"limit",1}};
+    const auto firstSecond = service.call("tm.history.page",windowPage,{},context);
+    QVERIFY(firstSecond.value("hasMore").toBool());
+    const auto row = firstSecond.value("rows").toArray().first().toObject();
+    QCOMPARE(row.value("values").toObject().keys(), QStringList{"voltage"});
+    QCOMPARE(row.value("sequence").toString(),QStringLiteral("2"));
+    windowPage["afterCursor"] = firstSecond.value("nextCursor");
+    const auto secondSecond = service.call("tm.history.page",windowPage,{},context);
+    QVERIFY(!secondSecond.value("hasMore").toBool());
+    const auto stale = secondSecond.value("rows").toArray().first().toObject();
+    QCOMPARE(stale.value("values").toObject().value("voltage").toObject().value("quality").toString(),
+             QStringLiteral("STALE"));
+    windowPage.remove("afterCursor");
+    windowPage["fromNs"] = QString::number(secondTime+1);
+    windowPage["toNs"] = QString::number(secondTime+3);
+    windowPage["variableIds"] = QJsonArray{"u64mean120"};
+    const auto partial = service.call("tm.history.page",windowPage,{},context)
+      .value("rows").toArray().first().toObject();
+    QCOMPARE(partial.value("bucketStartNs").toString(),QString::number(secondTime));
+    QCOMPARE(partial.value("timeNs").toString(),QString::number(secondTime+2));
+    QCOMPARE(partial.value("values").toObject().value("u64mean120").toObject().value("raw").toString(),
+             QString::number(u64Mean120Start+1));
+    QCOMPARE(service.call("tm.history.describe",windowPage,{},context).value("sampling").toString(),QStringLiteral("raw"));
+
     phase = QStringLiteral("close");
     const auto close = service.call(QStringLiteral("tm.history.close"), {
       {QStringLiteral("modelId"), context.modelId}, {QStringLiteral("directory"), records},

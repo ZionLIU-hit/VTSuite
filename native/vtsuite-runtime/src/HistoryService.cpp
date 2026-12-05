@@ -12,6 +12,7 @@
 #include "history/HistoryPlotJson.h"
 #include "history/HistoryPairedPlotJson.h"
 #include "history/HistoryStatistics.h"
+#include "history/HistoryIntervals.h"
 #include "history/HistoryCacheCoordinator.h"
 #include "history/simple/SimpleHistory.h"
 #include "protocol/ProtocolJsonCodec.h"
@@ -432,9 +433,10 @@ QJsonObject HistoryService::plot(const QueryHandle& query, const QJsonObject& pa
   const int pixelWidth = qBound(120, int(integerField(parameters, "pixelWidth", 1200)), 10000);
   const QString plotType = parameters.value("plotType").toString(QStringLiteral("time"));
   if (plotType == QStringLiteral("xy") || plotType == QStringLiteral("xyz")) {
-    const auto pairedRequest = historyPairedPlotRequest(parameters, query.variableIds, requestedIds,
+    auto pairedRequest = historyPairedPlotRequest(parameters, query.variableIds, requestedIds,
       fromNs, toExclusiveNs, query.fromNs, query.toExclusiveNs, pixelWidth,
       query.request.protocolGeneration);
+    pairedRequest.summaryOnly = parameters.value("summaryOnly").toBool();
     const auto handle = HistoryPlotDataReader::open(query.descriptorPath, {},
       query.request.protocolGeneration, false, query.request.root);
     query.request.currentProtocol->ensureCurrent(query.request.protocolGeneration);
@@ -451,9 +453,10 @@ QJsonObject HistoryService::plot(const QueryHandle& query, const QJsonObject& pa
     fail(QStringLiteral("绘图变量不属于当前历史查询。"));
 
   const bool compactViewport = parameters.value("representation").toString() == QStringLiteral("viewport");
-  if (compactViewport && plotType == QStringLiteral("time")) {
+  const bool summaryOnly = parameters.value("summaryOnly").toBool();
+  if ((compactViewport || summaryOnly) && plotType == QStringLiteral("time")) {
     if (auto isolated = tryIsolatedHistoryViewport(query.manifest, query.columns, ids,
-        fromNs, toExclusiveNs, pixelWidth, *token)) {
+        fromNs, toExclusiveNs, pixelWidth, *token, summaryOnly)) {
       isolated->insert("queryId", queryId);
       return *isolated;
     }
@@ -471,9 +474,12 @@ QJsonObject HistoryService::plot(const QueryHandle& query, const QJsonObject& pa
   window.preserveContinuity = parameters.value("preserveContinuity").toBool(true);
   window.preserveTransitions = parameters.value("preserveTransitions").toBool(false);
   if (plotType == QStringLiteral("step")) window.plotType = VtmPlot::Type::State;
-  const auto data = HistoryPlotDataReader::readWindow(handle, window, *token);
+  HistoryPlotReadTimings timings;
+  const auto data = HistoryPlotDataReader::readWindow(handle, window, *token, summaryOnly ? &timings : nullptr);
   checkpoint(token);
-  auto result = historyPlotJson(*data, query.columns, ids, fromNs, toExclusiveNs, pixelWidth, compactViewport);
+  auto result = summaryOnly
+    ? historyTimePlotSummary(*data, query.columns, ids, fromNs, toExclusiveNs, pixelWidth, plotType, timings.sourceInputSamples)
+    : historyPlotJson(*data, query.columns, ids, fromNs, toExclusiveNs, pixelWidth, compactViewport);
   result.insert("queryId", queryId);
   return result;
 }
@@ -1006,6 +1012,28 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
         query.toExclusiveNs, variableIds, valueMode, *token);
     }
 
+    if (method == QStringLiteral("tm.history.intervals")) {
+      const QString variableId = stringField(parameters, "variableId");
+      if (!query.variableIds.contains(variableId))
+        fail(QStringLiteral("区间变量不属于当前冻结历史查询。"));
+      const QString valueMode = parameters.value("valueMode").toString(QStringLiteral("decoded"));
+      const QJsonValue conditionValue = parameters.value("condition");
+      if (!conditionValue.isObject()) fail(QStringLiteral("历史区间条件必须为对象。"));
+      const qint64 minimumDurationNs = integerField(parameters, "minDurationNs", 0);
+      const qint64 requestedLimit = integerField(parameters, "limit", 100);
+      if (requestedLimit < 1 || requestedLimit > 200)
+        fail(QStringLiteral("历史区间 limit 必须在 1 到 200 之间。"));
+      QJsonObject afterCursor;
+      if (parameters.contains("afterCursor")) {
+        if (!parameters.value("afterCursor").isObject())
+          fail(QStringLiteral("历史区间分页游标必须是样本身份对象。"));
+        afterCursor = parameters.value("afterCursor").toObject();
+      }
+      return HistoryIntervals::find(query.manifest, query.columns, queryId, variableId,
+        query.fromNs, query.toExclusiveNs, valueMode, conditionValue.toObject(),
+        minimumDurationNs, int(requestedLimit), afterCursor, *token);
+    }
+
     if (method == QStringLiteral("tm.history.page")) {
       const int limit = qBound(1, int(integerField(parameters, "limit", 100)), 1000);
       const QString sampling = parameters.value("sampling").toString(QStringLiteral("raw"));
@@ -1013,13 +1041,37 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
         fail(QStringLiteral("历史采样模式只支持原始采样或每秒末次。"));
       const QString afterCursor = parameters.value("afterCursor").toString();
       const bool explicitWindow = parameters.contains("fromNs") || parameters.contains("toNs");
-      const bool windowPage = parameters.contains("fromNs") || parameters.contains("toNs")
-        || afterCursor.startsWith(QStringLiteral("v:"));
+      const bool scopedSecond = sampling == QStringLiteral("second") && (explicitWindow
+        || parameters.contains("variableIds") || afterCursor.startsWith(QStringLiteral("s:")));
       QJsonArray rows;
       bool hasMore = false;
       QString nextCursor;
-      if (windowPage && sampling != QStringLiteral("raw"))
-        fail(QStringLiteral("当前视窗数据只支持原始采样。"));
+      if (afterCursor.startsWith(QStringLiteral("v:")) && sampling != QStringLiteral("raw"))
+        fail(QStringLiteral("原始采样游标不能用于每秒末次。"));
+      if (sampling == QStringLiteral("raw") && afterCursor.startsWith(QStringLiteral("s:")))
+        fail(QStringLiteral("每秒末次游标不能用于原始采样。"));
+      if (scopedSecond) {
+        const qint64 from = integerField(parameters, "fromNs", query.fromNs);
+        const qint64 end = integerField(parameters, "toNs", query.toExclusiveNs);
+        if (from >= end || from < query.fromNs || end > query.toExclusiveNs)
+          fail(QStringLiteral("每秒末次分页范围须在已冻结的查询范围内。"));
+        const auto ids = parameters.contains("variableIds")
+          ? stringArray(parameters.value("variableIds"), QStringLiteral("视窗变量"), 100) : query.variableIds;
+        for (const auto& id : ids) if (!query.variableIds.contains(id))
+          fail(QStringLiteral("视窗变量不属于当前历史查询。"));
+        const auto page = VtmHistory::SimpleHistory::secondWindowPage(query.manifest, ids,
+          from, end - 1, afterCursor, limit, *token);
+        for (const auto& value : page.rows) {
+          const auto row = value.toObject();
+          auto result = publicRow(row);
+          result.insert("bucketStartNs", row.value("time_ns"));
+          result.insert("timeNs", row.value("frame_context").toObject().value("time_ns"));
+          rows.append(result);
+        }
+        return {{"status","OK"},{"queryId",queryId},{"rows",rows},{"hasMore",!page.nextCursor.isEmpty()},
+          {"nextCursor",page.nextCursor.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(page.nextCursor)},
+          {"totalRows",QJsonValue::Null},{"columns",publicColumns(ids,query.columns)}};
+      }
       qint64 totalRows = query.totalRows;
       bool totalRowsKnown = query.totalRowsKnown;
       if (!explicitWindow && (!totalRowsKnown || sampling != query.sampling)) {
