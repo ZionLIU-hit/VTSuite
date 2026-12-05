@@ -31,4 +31,23 @@
 
 DSH 保留 `vtsuite_history_sources`、`vtsuite_history_variables`、`vtsuite_history_open`、`vtsuite_history_page`、`vtsuite_history_packet`、`vtsuite_history_close`。通过工具返回的来源和变量 ID 创建查询，从结果行取得 sessionId 与物理序号后可读取原包。fromNs 包含起点，toNs 为不含的结束纳秒，两个参数均用十进制字符串。结果读取完毕后关闭 queryId。
 
+| Agent 工具 | 本地历史服务 API | 使用方法 |
+|---|---|---|
+| `vtsuite_history_sources` | `sources.list` | 可传 `keyword`、`fromNs`、`toNs` 查找与指定时间窗相交的录制，再用 `offset`、`limit` 浏览匹配结果。 |
+| `vtsuite_history_variables` | `variables.list` | 传入录制的 `sourceId`；可用 `keyword` 搜索变量。重名时依据变量 ID、单位、来源与包标识选择。向 open 传目录项的 `id`。 |
+| `vtsuite_history_describe` | `query.describe` | 传 `queryId` 读取变量顺序、来源、接收时间范围、各录制的冻结水位和采样口径。`totalRowsKnown=false` 时 `totalRows` 为 null，不表示零行。 |
+| `vtsuite_history_sample` | `query.sample` | 传 `queryId`、`variableId` 和一种定位方式。按身份时原样传回 `sampleIdentity`；按时间时传 `targetNs`。返回匹配类型、命中样本和有符号的 `deltaNs`（命中时间减请求时间）。 |
+| `vtsuite_history_find_change` | `query.change` | 传 `queryId`、`variableId`、`direction`（`next` 或 `previous`），可指定 `anchorNs`、`valueMode` 和数值变化阈值 `threshold`。继续查找时把上次返回的 `nextAnchor` 原样传回，保留同一纳秒内的帧位置。 |
+| `vtsuite_history_statistics` | `query.statistics` | 在同一个冻结范围内统计原始观测。省略 `variableIds` 时统计全部已选变量；可指定子集及 `valueMode`（`raw` 或默认 `decoded`）。数值变量返回有效有限值的均值和极值，状态变量返回状态分布；各变量均报告样本数、有效数、无效数和各质量计数。 |
+
+**从极值回到原包。** 在历史目录中选定录制和变量，调用 open 保存 `queryId`。调用 statistics，在对应的 `variables[]` 项中取 `minimum` 或 `maximum`。将其中的 `sampleIdentity` 交给 sample，再把该身份的 `sessionId` 和 `sequence` 交给 packet，全程使用同一个 `queryId`。同纳秒多帧时，`sequence` 标识物理包，`logicalFrame` 和 `observationOrdinal` 区分包内观测。纳秒、物理包序号和精确整数值按返回的十进制文本传递。
+
+正在录制时，旧查询保留打开时的物理序号上界，即使追加包与旧包具有相同接收时间。要纳入追加的数据，可用同样的条件重新 open；两个查询用完后分别 close。
+
+带筛选条件的目录项用 `matchFields` 列出命中的字段。按时间筛选的录制还返回 `matchedRange`；筛选结果的 `total` 和 `nextOffset` 用于翻页。变量目录中的 `id` 是查询列 ID；范围描述中的 `frozenBounds[].upperSequence` 是每个录制允许读取的最大物理包序号。
+
+取样结果的 `matchKind` 可为 `exact_identity`（样本身份命中）、`exact_time`（指定时间有采样）、`nearest`（邻近点）或 `none`（没有命中）。`targetNs`、`matchedNs`、`deltaNs` 分别给出请求时间、实际时间和时间差；无匹配时后两者与 `sample` 都为 null。用时间查询只能取回一个样本，需要区分同纳秒的多帧时请传身份。
+
+统计按 `variableIds` 的顺序返回 `variables[]`。`sampleCount` 含全部观测，`validCount` 只计质量 VALID，`invalidCount` 包含其余质量；`qualityCounts` 分列各类数量。均值使用有限精度，对有效、有限的数值观测计算。没有可统计的数值时 `mean`、`minimum`、`maximum` 均为 null；有极值时可从 `minimum.value`、`maximum.value` 取精确值文本。状态分布位于 `stateCounts[]`，每项给出 `value`、`label` 与 `count`。变化查找在 `change.before.value`、`change.after.value` 返回变化前后值；读到边界时以 `change=null` 结束。
+
 Agent 可以直接使用操作员已选的目录，也可以在当前型号会话中向 sources 提供已登记的试验数据目录。成功列出录制后，使用 variables 的 sourceId 即可查询该录制的变量，后续调用延用这次会话选择。工作区自身的目录偏好由操作员成功选取目录时保存。

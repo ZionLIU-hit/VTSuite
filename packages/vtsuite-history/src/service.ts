@@ -33,12 +33,14 @@ interface SavedReplay {
 const nativeOperations = {
   'sources.list': 'hist.sources',
   'variables.list': 'hist.variables',
+  'query.describe': 'hist.describe',
   'query.open': 'hist.open',
   'query.page': 'hist.page',
   'query.plot': 'hist.plot',
   'query.plotScript': 'hist.plotScript',
   'query.sample': 'hist.sample',
   'query.change': 'hist.change',
+  'query.statistics': 'hist.statistics',
   'query.packet': 'hist.packet',
   'query.close': 'hist.close',
   'query.replay.open': 'hist.replay.open',
@@ -48,6 +50,7 @@ const nativeOperations = {
 type NativeOperation = keyof typeof nativeOperations;
 export const historyAgentOperations = new Set<string>([
   'sources.list', 'variables.list', 'query.open', 'query.page', 'query.packet', 'query.close',
+  'query.describe', 'query.sample', 'query.change', 'query.statistics',
 ]);
 
 function cleanString(value: unknown, field: string) {
@@ -299,6 +302,14 @@ export class HistoryService {
 
   private async request(operation: string, args: HistoryRecord, scope: Scope, signal: AbortSignal): Promise<HistoryRecord> {
     signal.throwIfAborted();
+    if (operation === 'query.sample') {
+      const exactIdentity = args.sampleIdentity !== undefined;
+      const targetTime = args.targetNs !== undefined;
+      if (exactIdentity === targetTime || (exactIdentity && (!args.sampleIdentity
+          || typeof args.sampleIdentity !== 'object' || Array.isArray(args.sampleIdentity)))) {
+        throw new RuntimeFailure('INVALID_SAMPLE_SELECTOR', '精确取样需提供 sampleIdentity；邻近取样需提供 targetNs，且两者只能选一个。');
+      }
+    }
     if (operation.startsWith('report.templates.')) return this.reportTemplates(operation, args, scope.id);
     if (operation === 'sources.list') {
       const directory = args.directory === undefined

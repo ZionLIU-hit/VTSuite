@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 const operation = z.enum([
   'sources.list', 'variables.list',
-  'query.open', 'query.page', 'query.plot', 'query.sample', 'query.change', 'query.packet', 'query.close',
+  'query.open', 'query.describe', 'query.page', 'query.plot', 'query.sample', 'query.change', 'query.statistics', 'query.packet', 'query.close',
   'query.replay.open', 'query.replay.seek', 'query.replay.close',
   'query.plotScript',
   'query.export', 'query.report',

@@ -11,6 +11,7 @@
 #include "history/HistoryIndexedResult.h"
 #include "history/HistoryPlotJson.h"
 #include "history/HistoryPairedPlotJson.h"
+#include "history/HistoryStatistics.h"
 #include "history/HistoryCacheCoordinator.h"
 #include "history/simple/SimpleHistory.h"
 #include "protocol/ProtocolJsonCodec.h"
@@ -26,6 +27,7 @@
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -68,6 +70,21 @@ qint64 integerField(const QJsonObject& value, const char* key, qint64 fallback =
     }
   }
   if (!ok) fail(QStringLiteral("历史查询参数 %1 必须是十进制整数。").arg(QLatin1String(key)));
+  return result;
+}
+
+QString signedDeltaText(qint64 value, qint64 anchor) {
+  constexpr quint64 sign = quint64(1) << 63;
+  const quint64 orderedValue = static_cast<quint64>(value) ^ sign;
+  const quint64 orderedAnchor = static_cast<quint64>(anchor) ^ sign;
+  if (value >= anchor) return QString::number(orderedValue - orderedAnchor);
+  return QStringLiteral("-") + QString::number(orderedAnchor - orderedValue);
+}
+
+quint64 segmentNumber(const QJsonValue& value) {
+  bool ok = false;
+  const quint64 result = value.toVariant().toString().toULongLong(&ok);
+  if (!ok) fail(QStringLiteral("样本断段编号必须是无符号十进制整数。"));
   return result;
 }
 
@@ -178,6 +195,41 @@ QJsonObject definitionsFor(const QVector<TelemetryDefinition>& definitions, cons
   QJsonObject columns;
   for (const auto& definition : definitions) columns.insert(definition.id, definitionIdentity(definition, recordingId));
   return columns;
+}
+
+QStringList matchingKeywordFields(const QJsonObject& value, const QString& keyword,
+                                  std::initializer_list<const char*> fields) {
+  QStringList matched;
+  if (keyword.isEmpty()) return matched;
+  for (const auto* field : fields)
+    if (value.value(QLatin1String(field)).toString().contains(keyword, Qt::CaseInsensitive))
+      matched.append(QLatin1String(field));
+  return matched;
+}
+
+QJsonArray publicFrozenBounds(const QJsonArray& bounds) {
+  QJsonArray result;
+  for (const auto& item : bounds) {
+    const auto bound = item.toObject();
+    result.append(QJsonObject{
+      {"recordingId", bound.value("session")},
+      {"upperSequence", bound.value("upper_sequence")},
+      {"fromNs", bound.value("min_receive_ns")},
+      {"lastSampleNs", bound.value("max_receive_ns")}
+    });
+  }
+  return result;
+}
+
+QJsonObject publicSampleIdentity(const HistoryStateChangeSearch::Cursor& cursor,
+                                const QString& variableId) {
+  QJsonObject result{{"recordingId", cursor.session}, {"sessionId", cursor.session},
+    {"telemetryId", variableId}, {"source", cursor.source}, {"channel", cursor.channel},
+    {"clockDomain", cursor.clockDomain}, {"segment", QString::number(cursor.segment)},
+    {"sequence", QString::number(cursor.sequence)}, {"logicalFrame", cursor.logicalFrame},
+    {"timeNs", QString::number(cursor.timeNs)}};
+  if (cursor.observationOrdinal) result.insert("observationOrdinal", *cursor.observationOrdinal);
+  return result;
 }
 
 QJsonArray listRecordings(const QString& directory, const HistoryCallContext& context,
@@ -459,11 +511,50 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       const int offset = qMax(0, int(integerField(parameters, "offset", 0)));
       const int limit = qBound(1, int(integerField(parameters, "limit", 500)), 500);
       const auto all = listRecordings(directory, context, token);
+      const QString keyword = parameters.value("keyword").toString().trimmed();
+      const bool hasFrom = parameters.contains("fromNs");
+      const bool hasTo = parameters.contains("toNs");
+      const qint64 fromNs = hasFrom ? integerField(parameters, "fromNs") : std::numeric_limits<qint64>::min();
+      const qint64 toNs = hasTo ? integerField(parameters, "toNs") : std::numeric_limits<qint64>::max();
+      if (fromNs >= toNs) fail(QStringLiteral("录制筛选时间必须为有效的左闭右开区间。"));
+      QJsonArray filtered;
+      for (const auto& item : all) {
+        checkpoint(token);
+        const auto source = item.toObject();
+        const qint64 sourceFrom = integerField(source, "minReceiveNs");
+        const qint64 sourceLast = integerField(source, "maxReceiveNs");
+        const bool sourceHasSamples = integerField(source, "upperSequence") > 0;
+        // Recording samples include their final timestamp; the requested end is exclusive.
+        if ((hasFrom || hasTo) && !sourceHasSamples) continue;
+        if (hasFrom && sourceLast < fromNs) continue;
+        if (hasTo && sourceFrom >= toNs) continue;
+        const auto matchedFields = matchingKeywordFields(source, keyword,
+          {"id", "recordingId", "sessionId", "displayName", "recordingState", "protocolHash"});
+        if (!keyword.isEmpty() && matchedFields.isEmpty()) continue;
+        QJsonObject result = source;
+        if (!keyword.isEmpty() || hasFrom || hasTo) {
+          QJsonArray matchFields;
+          for (const auto& field : matchedFields) matchFields.append(field);
+          QJsonObject matchedRange;
+          if (hasFrom || hasTo) {
+            matchFields.append(QStringLiteral("timeRange"));
+            const qint64 clippedFrom = qMax(sourceFrom, fromNs);
+            const qint64 sourceTo = sourceLast == std::numeric_limits<qint64>::max()
+              ? sourceLast : sourceLast + 1;
+            const qint64 clippedTo = qMin(sourceTo, toNs);
+            matchedRange = {{"fromNs", QString::number(clippedFrom)},
+              {"toNs", QString::number(clippedTo)}};
+          }
+          result.insert("matchFields", matchFields);
+          if (!matchedRange.isEmpty()) result.insert("matchedRange", matchedRange);
+        }
+        filtered.append(result);
+      }
       QJsonArray items;
-      for (int index = offset; index < all.size() && items.size() < limit; ++index) items.append(all[index]);
-      const bool more = offset + items.size() < all.size();
+      for (int index = offset; index < filtered.size() && items.size() < limit; ++index) items.append(filtered[index]);
+      const bool more = offset + items.size() < filtered.size();
       return {{"status", "OK"}, {"directory", directory}, {"sources", items}, {"items", items},
-        {"offset", offset}, {"limit", limit}, {"total", all.size()},
+        {"offset", offset}, {"limit", limit}, {"total", filtered.size()},
         {"nextOffset", more ? QJsonValue(offset + items.size()) : QJsonValue(QJsonValue::Null)}};
     }
 
@@ -477,9 +568,24 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
         });
       }
       if (definitions.isEmpty()) fail(QStringLiteral("录制没有协议快照，请先选择已加载的遥测协议。"));
-      const auto all = definitionsFor(definitions, recording.id);
+      auto all = definitionsFor(definitions, recording.id);
       QJsonArray variables;
-      const auto ids = all.keys();
+      QStringList ids;
+      for (const auto& id : all.keys()) {
+        const auto variable = all.value(id).toObject();
+        const QString keyword = parameters.value("keyword").toString().trimmed();
+        const auto matchedFields = matchingKeywordFields(variable, keyword,
+          {"id", "telemetryId", "name", "unit", "group", "referenceSourceId", "packetId"});
+        if (!keyword.isEmpty() && matchedFields.isEmpty()) continue;
+        if (!keyword.isEmpty()) {
+          QJsonObject filteredVariable = variable;
+          QJsonArray fields;
+          for (const auto& field : matchedFields) fields.append(field);
+          filteredVariable.insert("matchFields", fields);
+          all.insert(id, filteredVariable);
+        }
+        ids.append(id);
+      }
       const int offset = qMax(0, int(integerField(parameters, "offset", 0)));
       const int limit = qBound(1, int(integerField(parameters, "limit", 500)), 500);
       for (int index = offset; index < ids.size() && variables.size() < limit; ++index) {
@@ -548,6 +654,14 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       handle.sourceIds = QJsonArray::fromStringList(sourceIds);
       handle.frozenBounds = request.fixedBounds;
       handle.columns = definitionsFor(definitions, sourceIds.first());
+      if (sourceIds.size() > 1) {
+        const QJsonArray recordings = QJsonArray::fromStringList(sourceIds);
+        for (const auto& id : ids) {
+          auto column = handle.columns.value(id).toObject();
+          column.insert("recordingIds", recordings);
+          handle.columns.insert(id, column);
+        }
+      }
       handle.manifest = VtmHistory::SimpleHistory::manifest(descriptor);
       handle.request = request;
       const auto cacheLease = std::make_shared<HistoryCacheCoordinator::Lease>(
@@ -584,6 +698,28 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
     if (directory != query.recordingDirectory)
       fail(QStringLiteral("历史查询来源目录已改变，请重新查询。"));
     checkpoint(token);
+
+    if (method == QStringLiteral("tm.history.describe")) {
+      QJsonArray columns;
+      QJsonArray valueModes;
+      for (const auto& id : query.variableIds) {
+        const auto column = query.columns.value(id).toObject();
+        if (column.isEmpty()) fail(QStringLiteral("冻结查询缺少变量元数据 %1。").arg(id));
+        columns.append(column);
+        valueModes.append(QJsonObject{{"variableId", id}, {"default", "engineering"},
+          {"supported", QJsonArray{"raw", "engineering", "both"}}});
+      }
+      return {{"status", "OK"}, {"queryId", query.id}, {"modelId", query.modelId},
+        {"sourceIds", query.sourceIds}, {"variableIds", QJsonArray::fromStringList(query.variableIds)},
+        {"columns", columns}, {"fromNs", QString::number(query.fromNs)},
+        {"toNs", QString::number(query.toExclusiveNs)}, {"toExclusiveNs", QString::number(query.toExclusiveNs)},
+        {"lastIncludedNs", QString::number(query.toNs)}, {"timeBasis", query.request.timeBasis},
+        {"sampling", query.sampling}, {"totalRowsKnown", query.totalRowsKnown},
+        {"totalRows", query.totalRowsKnown ? QJsonValue(QString::number(query.totalRows)) : QJsonValue(QJsonValue::Null)},
+        {"hasSamples", query.hasSamples}, {"frozenBounds", publicFrozenBounds(query.frozenBounds)},
+        {"valueModes", valueModes}, {"state", query.manifest.value("state")},
+        {"warnings", query.manifest.value("warnings")}};
+    }
 
     if (method == QStringLiteral("tm.history.close")) {
       replayService_.closeForQuery(queryId, modelId);
@@ -638,20 +774,36 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       const QString variableId = stringField(parameters, "variableId");
       if (!query.variableIds.contains(variableId)) fail(QStringLiteral("变量不属于当前历史查询。"));
       QJsonObject sample;
-      if (parameters.value("sampleIdentity").isObject()) {
+      const bool exactIdentity = parameters.value("sampleIdentity").isObject();
+      if (exactIdentity == parameters.contains("targetNs"))
+        fail(QStringLiteral("样本定位必须且只能提供 sampleIdentity 或 targetNs 之一。"));
+      const qint64 targetNs = exactIdentity ? integerField(parameters.value("sampleIdentity").toObject(), "timeNs")
+        : integerField(parameters, "targetNs");
+      if (targetNs < query.fromNs || targetNs >= query.toExclusiveNs)
+        fail(QStringLiteral("目标时间超出当前冻结查询范围。"));
+      if (exactIdentity) {
         const auto identity = parameters.value("sampleIdentity").toObject();
+        const QString identityVariable = identity.value("telemetryId").toString(identity.value("variableId").toString());
+        if (!identityVariable.isEmpty() && identityVariable != variableId)
+          fail(QStringLiteral("精确样本身份与请求变量不一致。"));
         const QString session = identity.value("sessionId").toString(identity.value("recordingId").toString());
+        if (session.isEmpty() || !identity.value("source").isString()
+            || !identity.value("channel").isString() || !identity.value("clockDomain").isString()
+            || !identity.contains("timeNs") || !identity.contains("logicalFrame")
+            || !identity.contains("observationOrdinal"))
+          fail(QStringLiteral("精确样本身份缺少录制、纳秒、帧、观测位置或来源字段。"));
         const qint64 timeNs = integerField(identity, "timeNs");
         if (timeNs < query.fromNs || timeNs > query.toNs)
           fail(QStringLiteral("样本不属于当前冻结查询的时间范围。"));
         const qint64 sequence = integerField(identity, "sequence");
         const int logicalFrame = int(integerField(identity, "logicalFrame"));
         const int ordinal = int(integerField(identity, "observationOrdinal"));
+        if (sequence <= 0 || logicalFrame < 0 || ordinal < 0)
+          fail(QStringLiteral("精确样本身份中的帧或物理序号无效。"));
         const QString expectedSource = identity.value("source").toString();
         const QString expectedChannel = identity.value("channel").toString();
         const QString expectedClock = identity.value("clockDomain").toString();
-        const qint64 expectedSegment = integerField(identity, "segment", 0);
-        bool found = false;
+        const quint64 expectedSegment = segmentNumber(identity.value("segment"));
         VtmHistory::SimpleHistory::visit(query.manifest, {variableId}, *token,
           [&](const Observation& observation, const Variable& variable, const Domain& domain, const QJsonObject& source) {
             checkpoint(token);
@@ -659,17 +811,13 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
                 || observation.logical != logicalFrame || observation.ordinal != ordinal
                 || source.value("session").toString() != session
                 || domain.source != expectedSource || domain.channel != expectedChannel
-                || domain.clock != expectedClock || qint64(domain.segment) != expectedSegment) return true;
+                || domain.clock != expectedClock || domain.segment != expectedSegment) return true;
             sample = VtmHistory::SimpleHistory::sampleJson(observation, variable, domain, source);
-            sample.insert("sampleIdentity", identity);
-            found = true;
+            sample.insert("sampleIdentity", HistoryStatistics::makeSampleIdentity(
+              observation, domain, source, variableId));
             return false;
           }, timeNs, timeNs);
-        if (!found) return {{"status", "OK"}, {"queryId", queryId}, {"variableId", variableId}, {"sample", QJsonValue(QJsonValue::Null)}};
       } else {
-        const qint64 targetNs = integerField(parameters, "targetNs");
-        if (targetNs < query.fromNs || targetNs > query.toNs)
-          fail(QStringLiteral("目标时间超出当前冻结查询范围。"));
         const auto handle = HistoryPlotDataReader::open(query.descriptorPath, {},
           query.request.protocolGeneration, false, query.request.root);
         const auto nearby = HistoryPlotDataReader::readNearestWindow(handle, {variableId}, targetNs,
@@ -685,8 +833,20 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
           sample.insert("sampleIdentity", sample.value("sample_identity"));
         }
       }
+      if (sample.isEmpty()) {
+        return {{"status", "OK"}, {"queryId", queryId}, {"variableId", variableId},
+          {"matchKind", "none"}, {"targetNs", QString::number(targetNs)}, {"matchedNs", QJsonValue::Null},
+          {"deltaNs", QJsonValue::Null}, {"sample", QJsonValue(QJsonValue::Null)}};
+      }
+      const qint64 matchedNs = integerField(sample, "time_ns");
+      const QString matchKind = exactIdentity ? QStringLiteral("exact_identity")
+        : matchedNs == targetNs ? QStringLiteral("exact_time") : QStringLiteral("nearest");
+      const auto delta = signedDeltaText(matchedNs, targetNs);
+      sample.insert("matchKind", matchKind);
+      sample.insert("deltaNs", delta);
       return {{"status", "OK"}, {"queryId", queryId}, {"variableId", variableId},
-        {"targetNs", parameters.value("targetNs")}, {"sample", sample}};
+        {"matchKind", matchKind}, {"targetNs", QString::number(targetNs)}, {"matchedNs", QString::number(matchedNs)},
+        {"deltaNs", delta}, {"sample", sample}};
     }
 
     if (method == QStringLiteral("tm.history.change")) {
@@ -711,50 +871,140 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       request.cancel = token.get();
       if (parameters.contains("threshold")) {
         bool ok = false;
-        const double threshold = parameters.value("threshold").toString().toDouble(&ok);
+        const auto thresholdValue = parameters.value("threshold");
+        double threshold = 0;
+        if (thresholdValue.isDouble()) {
+          threshold = thresholdValue.toDouble();
+          ok = true;
+        } else threshold = thresholdValue.toString().toDouble(&ok);
         if (!ok || !std::isfinite(threshold) || threshold < 0) fail(QStringLiteral("变化阈值无效。"));
         request.threshold = threshold;
       }
-      if (parameters.value("anchorSample").isObject()) {
-        const auto anchor = parameters.value("anchorSample").toObject();
-        request.cursor.valid = true;
-        request.cursor.timeNs = integerField(parameters, "anchorNs");
-        request.cursor.sequence = integerField(anchor, "sequence");
-        request.cursor.logicalFrame = int(integerField(anchor, "logical_frame"));
-        if (anchor.contains("observation_ordinal")) request.cursor.observationOrdinal = int(integerField(anchor, "observation_ordinal"));
-        else if (anchor.contains("ordinal")) request.cursor.observationOrdinal = int(integerField(anchor, "ordinal"));
-        request.cursor.session = anchor.value("session").toString();
-        request.cursor.recordFile = anchor.value("record_file").toString();
+      QJsonObject anchor;
+      if (parameters.value("nextAnchor").isObject()) anchor = parameters.value("nextAnchor").toObject();
+      else if (parameters.value("anchorSample").isObject()) anchor = parameters.value("anchorSample").toObject();
+      if (!anchor.isEmpty()) {
+        const QString anchorVariable = anchor.value("telemetryId").toString(anchor.value("variableId").toString());
+        if (!anchorVariable.isEmpty() && anchorVariable != variableId)
+          fail(QStringLiteral("变化锚点与请求变量不一致。"));
+        const QJsonValue anchorTime = anchor.value("timeNs").isUndefined()
+          ? anchor.value("time_ns") : anchor.value("timeNs");
+        if (!parameters.contains("anchorNs") && !anchorTime.isUndefined()) {
+          bool ok = false;
+          const qint64 value = anchorTime.toString().toLongLong(&ok);
+          if (!ok) fail(QStringLiteral("变化锚点时间无效。"));
+          request.cursor.timeNs = value;
+        }
+        request.cursor.timeNs = parameters.contains("anchorNs")
+          ? integerField(parameters, "anchorNs") : request.cursor.timeNs;
+        const auto getAlias = [&anchor](const char* camel, const char* snake) {
+          const auto camelValue = anchor.value(QLatin1String(camel));
+          return camelValue.isUndefined() ? anchor.value(QLatin1String(snake)) : camelValue;
+        };
+        const auto sessionValue = !anchor.value("sessionId").isUndefined() ? anchor.value("sessionId")
+          : !anchor.value("recordingId").isUndefined() ? anchor.value("recordingId") : anchor.value("session");
+        request.cursor.session = sessionValue.toString();
+        if (request.cursor.session.isEmpty()) fail(QStringLiteral("变化锚点缺少录制会话 ID。"));
+        request.cursor.recordFile.clear();
+        for (const auto& frozen : query.frozenBounds) {
+          const auto bound = frozen.toObject();
+          if (bound.value("session").toString() == request.cursor.session) {
+            request.cursor.recordFile = bound.value("record_file").toString();
+            break;
+          }
+        }
+        if (request.cursor.recordFile.isEmpty())
+          fail(QStringLiteral("变化锚点不属于当前冻结查询的录制。"));
+        request.cursor.sequence = integerField(QJsonObject{{"value", getAlias("sequence", "sequence")}}, "value");
+        request.cursor.logicalFrame = int(integerField(QJsonObject{{"value", getAlias("logicalFrame", "logical_frame")}}, "value"));
+        const auto ordinal = getAlias("observationOrdinal", "observation_ordinal");
+        if (!ordinal.isUndefined()) {
+          request.cursor.observationOrdinal = int(integerField(QJsonObject{{"value", ordinal}}, "value"));
+        } else if (anchor.contains("ordinal")) {
+          request.cursor.observationOrdinal = int(integerField(anchor, "ordinal"));
+        }
         request.cursor.source = anchor.value("source").toString();
         request.cursor.channel = anchor.value("channel").toString();
-        request.cursor.clockDomain = anchor.value("clock_domain").toString();
-        request.cursor.timeSegment = anchor.value("time_segment").toString();
-        request.cursor.segment = request.cursor.timeSegment.section(QLatin1Char(':'), -1).toULongLong();
+        const auto clock = getAlias("clockDomain", "clock_domain");
+        request.cursor.clockDomain = clock.toString();
+        const auto timeSegment = getAlias("timeSegment", "time_segment");
+        if (anchor.contains("segment"))
+          request.cursor.segment = segmentNumber(anchor.value("segment"));
+        else if (!timeSegment.toString().isEmpty())
+          request.cursor.segment = segmentNumber(timeSegment.toString().section(QLatin1Char(':'), -1));
+        request.cursor.timeSegment = timeSegment.isUndefined() || timeSegment.toString().isEmpty()
+          ? request.cursor.session + QLatin1Char(':') + QString::number(request.cursor.segment)
+          : timeSegment.toString();
+        if (request.cursor.timeNs < query.fromNs || request.cursor.timeNs >= query.toExclusiveNs)
+          fail(QStringLiteral("变化锚点超出已冻结的历史查询。"));
+        if (request.cursor.sequence <= 0 || request.cursor.source.isEmpty()
+            || request.cursor.channel.isEmpty() || request.cursor.clockDomain.isEmpty())
+          fail(QStringLiteral("变化锚点缺少稳定样本身份字段。"));
+        request.cursor.valid = true;
         request.cursorIsStateChange = true;
       } else {
         request.anchorNs = integerField(parameters, "anchorNs", query.fromNs);
       }
-      if (request.anchorNs && (*request.anchorNs < query.fromNs || *request.anchorNs > query.toExclusiveNs))
+      if (request.anchorNs && (*request.anchorNs < query.fromNs || *request.anchorNs >= query.toExclusiveNs))
         fail(QStringLiteral("变化定位时间超出已冻结的历史查询。"));
-      const auto found = HistoryStateChangeSearch::advance(request);
-      if (found.status != HistoryStateChangeSearch::Status::Found)
-        return {{"status", "OK"}, {"queryId", queryId}, {"variableId", variableId}, {"change", QJsonValue(QJsonValue::Null)}};
+      HistoryStateChangeSearch::Result found;
+      std::shared_ptr<HistoryStateChangeSearch::Continuation> continuation;
+      do {
+        checkpoint(token);
+        found = HistoryStateChangeSearch::advance(request, std::move(continuation));
+        continuation = found.continuation;
+      } while (found.status == HistoryStateChangeSearch::Status::Continue);
+      checkpoint(token);
+      if (found.status == HistoryStateChangeSearch::Status::Error)
+        fail(found.error.isEmpty() ? QStringLiteral("历史变化定位失败。") : found.error);
+      if (found.status != HistoryStateChangeSearch::Status::Found) {
+        const QString status = found.status == HistoryStateChangeSearch::Status::Boundary
+          ? QStringLiteral("boundary") : found.status == HistoryStateChangeSearch::Status::Exhausted
+          ? QStringLiteral("exhausted") : QStringLiteral("not_found");
+        return {{"status", "OK"}, {"queryId", queryId}, {"variableId", variableId},
+          {"direction", direction}, {"searchStatus", status}, {"change", QJsonValue(QJsonValue::Null)},
+          {"nextAnchor", QJsonValue(QJsonValue::Null)}};
+      }
+      const auto afterIdentity = publicSampleIdentity(found.cursor, variableId);
+      const QString valueMode = request.valueMode == HistoryStateChangeSearch::ValueMode::Raw
+        ? QStringLiteral("raw") : QStringLiteral("decoded");
+      QJsonObject before{{"engineering_value", found.oldValueText}, {"value", found.oldValueText},
+        {"valueMode", valueMode}};
       QJsonObject after{{"time_ns", QString::number(found.cursor.timeNs)},
-        {"sequence", QString::number(found.cursor.sequence)},
-        {"logical_frame", found.cursor.logicalFrame},
+        {"sequence", QString::number(found.cursor.sequence)}, {"logical_frame", found.cursor.logicalFrame},
         {"session", found.cursor.session}, {"record_file", found.cursor.recordFile},
         {"source", found.cursor.source}, {"channel", found.cursor.channel},
         {"clock_domain", found.cursor.clockDomain}, {"time_segment", found.cursor.timeSegment},
-        {"old_value", found.oldValueText}, {"new_value", found.newValueText}};
+        {"old_value", found.oldValueText}, {"new_value", found.newValueText},
+        {"value", found.newValueText}, {"valueMode", valueMode},
+        {"sampleIdentity", afterIdentity}};
       if (found.cursor.observationOrdinal) after.insert("observation_ordinal", *found.cursor.observationOrdinal);
-      if (found.plotValue) after.insert("plot_value", preciseText(*found.plotValue));
-      QJsonObject before{{"time_ns", QString::number(integerField(parameters, "anchorNs", query.fromNs))},
-        {"engineering_value", found.oldValueText}};
+      if (found.plotValue) {
+        after.insert("plot_value", preciseText(*found.plotValue));
+        after.insert("plotValue", preciseText(*found.plotValue));
+      }
+      QJsonObject change{{"before", before}, {"after", after}, {"nextAnchor", afterIdentity}};
       return {{"status", "OK"}, {"queryId", queryId}, {"variableId", variableId},
-        {"change", QJsonObject{{"before", before}, {"after", after}}}};
+        {"direction", direction}, {"searchStatus", "found"},
+        {"change", change}, {"nextAnchor", afterIdentity}};
     }
 
     if (method == QStringLiteral("tm.history.plot")) return plot(query, parameters, queryId, token);
+
+    if (method == QStringLiteral("tm.history.statistics")) {
+      QStringList variableIds = query.variableIds;
+      if (parameters.contains("variableIds")) {
+        variableIds = stringArray(parameters.value("variableIds"), QStringLiteral("统计变量"), 100);
+        for (const auto& variableId : variableIds)
+          if (!query.variableIds.contains(variableId))
+            fail(QStringLiteral("统计变量不属于当前冻结历史查询：%1").arg(variableId));
+      }
+      const QString valueMode = parameters.value("valueMode").toString(QStringLiteral("decoded"));
+      if (valueMode != QStringLiteral("raw") && valueMode != QStringLiteral("decoded"))
+        fail(QStringLiteral("历史统计值模式只支持 raw 或 decoded。"));
+      return HistoryStatistics::summarize(query.manifest, query.columns, queryId, query.fromNs,
+        query.toExclusiveNs, variableIds, valueMode, *token);
+    }
 
     if (method == QStringLiteral("tm.history.page")) {
       const int limit = qBound(1, int(integerField(parameters, "limit", 100)), 1000);

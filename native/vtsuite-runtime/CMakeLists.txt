@@ -69,7 +69,7 @@ target_compile_definitions(vtsuite_tm_core PRIVATE VTSUITE_RUNTIME_VERSION="${PR
 add_library(vtsuite_runtime_core STATIC
   src/MonitoringService.cpp src/HistoryService.cpp src/TmService.cpp src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp
   history/HistoryPlotJson.cpp history/HistoryPairedPlotJson.cpp history/HistoryAlignedPairs.cpp
-  history/HistoryPairedWire.cpp history/HistoryReplayService.cpp
+  history/HistoryPairedWire.cpp history/HistoryReplayService.cpp history/HistoryStatistics.cpp
 )
 target_include_directories(vtsuite_runtime_core PUBLIC src . tm tm/core tm/protocol tm/formula)
 target_link_libraries(vtsuite_runtime_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql vtsuite_tc_core vtsuite_tm_core)
@@ -174,6 +174,11 @@ add_test(NAME tm_float32_padding COMMAND test_tm_float32_padding)
 add_executable(test_history_service tests/test_history_service.cpp)
 target_link_libraries(test_history_service PRIVATE vtsuite_runtime_core Qt6::Test)
 add_test(NAME history_service COMMAND test_history_service)
+
+add_executable(test_history_statistics tests/test_history_statistics.cpp)
+target_link_libraries(test_history_statistics PRIVATE vtsuite_runtime_core Qt6::Test)
+add_dependencies(test_history_statistics vtm_qsqlite)
+add_test(NAME history_statistics COMMAND test_history_statistics)
 
 add_executable(test_history_sqlite_core tests/test_history_sqlite_core.cpp)
 target_link_libraries(test_history_sqlite_core PRIVATE vtsuite_runtime_core Qt6::Test)

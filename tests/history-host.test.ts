@@ -73,7 +73,8 @@ test('stores only the selected SQLite recording directory in the current profile
     assert.equal(request.args.modelId, model.id);
     assert.equal((request.args.scope as HistoryRecord).modelId, model.id);
     assert.deepEqual([...historyAgentOperations].sort(), [
-      'query.close', 'query.open', 'query.packet', 'query.page', 'sources.list', 'variables.list',
+      'query.change', 'query.close', 'query.describe', 'query.open', 'query.packet', 'query.page',
+      'query.sample', 'query.statistics', 'sources.list', 'variables.list',
     ]);
     await assert.rejects(service.forAgent('settings.get', {}, undefined, signal), { code: 'METHOD_DENIED' });
     assert.equal(activeLeases(), 1);
@@ -98,8 +99,10 @@ test('registered Agent variable tool retains sourceId-only arguments', async () 
     };
     applyHistory(context as never);
     assert.deepEqual(registered.map(tool => tool.name).sort(), [
-      'vtsuite_history_close', 'vtsuite_history_open', 'vtsuite_history_packet',
-      'vtsuite_history_page', 'vtsuite_history_sources', 'vtsuite_history_variables',
+      'vtsuite_history_close', 'vtsuite_history_describe',
+      'vtsuite_history_find_change', 'vtsuite_history_open', 'vtsuite_history_packet',
+      'vtsuite_history_page', 'vtsuite_history_sample', 'vtsuite_history_sources',
+      'vtsuite_history_statistics', 'vtsuite_history_variables',
     ]);
     const variablesTool = registered.find(tool => tool.name === 'vtsuite_history_variables')!;
     const required = (variablesTool.parameters as { required?: string[] }).required ?? [];
@@ -115,6 +118,88 @@ test('registered Agent variable tool retains sourceId-only arguments', async () 
     assert.equal(native.method, 'tm.history.variables');
     assert.equal(native.args.recordingId, 'S1');
     assert.equal(native.args.sourceId, undefined);
+  } finally {
+    await toolService?.dispose();
+    await service.dispose();
+  }
+});
+
+test('Agent query tools retain the six legacy names and expose frozen sample, change, describe and statistics calls', async () => {
+  const { service, signal, model, library, runtime, recordingDirectory, inputs } = await setup();
+  let toolService: HistoryService | undefined;
+  try {
+    await library.catalog.register({ modelId: model.id, path: recordingDirectory, category: '试验数据' }, signal);
+    await library.catalog.bindSession(model.id, 'history-query-agent', signal);
+    const registered: HistoryRecord[] = [];
+    const context = {
+      tools: { register(tool: HistoryRecord) { registered.push(tool); } },
+      vtsuiteRuntime: runtime,
+      get: () => library,
+      provide: (_name: string, value: HistoryService) => { toolService = value; },
+      effect: (install: () => () => void) => { install(); },
+      plugin: () => undefined,
+    };
+    applyHistory(context as never);
+    const run = async (name: string, args: HistoryRecord) => {
+      const tool = registered.find(item => item.name === 'vtsuite_history_' + name);
+      assert.ok(tool, 'registered Agent tool ' + name);
+      return (tool!.execute as (args: HistoryRecord, execution: HistoryRecord) => Promise<unknown>)(
+        { modelId: model.id, ...args }, { agent: { id: 'history-query-agent' }, signal },
+      );
+    };
+
+    await run('sources', {
+      directory: recordingDirectory, keyword: 'pressure',
+      fromNs: '1760000000000000000', toNs: '1760000001000000000', limit: 10, offset: 0,
+    });
+    assert.deepEqual(Object.fromEntries(Object.entries(inputs.at(-1)!.args).filter(([key]) =>
+      ['keyword', 'fromNs', 'toNs'].includes(key))), {
+      keyword: 'pressure', fromNs: '1760000000000000000', toNs: '1760000001000000000',
+    });
+
+    await run('variables', { sourceId: 'S1', keyword: 'pressure', limit: 10, offset: 0 });
+    assert.equal(inputs.at(-1)?.method, 'tm.history.variables');
+    assert.equal(inputs.at(-1)?.args.keyword, 'pressure');
+    assert.equal(inputs.at(-1)?.args.recordingId, 'S1');
+
+    await run('open', { sourceIds: ['S1'], variableIds: ['V1'], fromNs: '1760000000000000000', toNs: '1760000001000000000' });
+    const queryId = String(inputs.at(-1)?.method === 'tm.history.open' ? 'fixture-query-1' : '');
+    await run('describe', { queryId });
+    assert.equal(inputs.at(-1)?.method, 'tm.history.describe');
+
+    const sampleIdentity = {
+      recordingId: 'S1', telemetryId: 'V1', sequence: '9007199254740993', timeNs: '1760000000000000000',
+      logicalFrame: 1, observationOrdinal: 2, source: 'device', channel: 'main', clockDomain: 'domain-1', segment: '7',
+    };
+    await run('sample', { queryId, variableId: 'V1', sampleIdentity });
+    assert.equal(inputs.at(-1)?.method, 'tm.history.sample');
+    assert.equal((inputs.at(-1)?.args.sampleIdentity as HistoryRecord).sequence, '9007199254740993');
+
+    await run('sample', { queryId, variableId: 'V1', targetNs: '1760000000000000001', valueMode: 'raw' });
+    assert.equal(inputs.at(-1)?.args.targetNs, '1760000000000000001');
+    assert.equal(inputs.at(-1)?.args.valueMode, 'raw');
+    await assert.rejects(service.forAgent('query.sample', {
+      queryId, variableId: 'V1', sampleIdentity, targetNs: '1760000000000000001',
+    }, 'history-query-agent', signal), { code: 'INVALID_SAMPLE_SELECTOR' });
+    await assert.rejects(service.forAgent('query.sample', {
+      queryId, variableId: 'V1',
+    }, 'history-query-agent', signal), { code: 'INVALID_SAMPLE_SELECTOR' });
+
+    const nextAnchor = { ...sampleIdentity, sequence: '9007199254740994', timeNs: '1760000000000000001' };
+    await run('find_change', {
+      queryId, variableId: 'V1', direction: 'next', valueMode: 'decoded', nextAnchor, threshold: 0.25,
+    });
+    assert.equal(inputs.at(-1)?.method, 'tm.history.change');
+    assert.deepEqual(inputs.at(-1)?.args.nextAnchor, nextAnchor);
+    assert.equal(inputs.at(-1)?.args.valueMode, 'decoded');
+    assert.equal(inputs.at(-1)?.args.threshold, 0.25);
+
+    await run('statistics', { queryId, valueMode: 'raw' });
+    assert.equal(inputs.at(-1)?.method, 'tm.history.statistics');
+    assert.equal(inputs.at(-1)?.args.valueMode, 'raw');
+    assert.equal(inputs.at(-1)?.args.variableIds, undefined);
+    await run('statistics', { queryId, variableIds: ['V1', 'V2'], valueMode: 'decoded' });
+    assert.deepEqual(inputs.at(-1)?.args.variableIds, ['V1', 'V2']);
   } finally {
     await toolService?.dispose();
     await service.dispose();

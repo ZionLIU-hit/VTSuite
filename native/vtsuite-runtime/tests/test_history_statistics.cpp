@@ -1,0 +1,237 @@
+#include "HistoryService.h"
+#include "history/HistoryCurrentProtocol.h"
+#include "tm/history/HistoryStore.h"
+#include "tm/history/simple/Observation.h"
+#include "tm/history/simple/ObservationRecorder.h"
+#include "tm/history/simple/SimpleHistory.h"
+
+#include <QDir>
+#include <QTemporaryDir>
+#include <QtTest>
+#include <exception>
+
+using namespace vtsuite;
+using namespace VtmHistory;
+
+namespace {
+
+TelemetryDefinition definition(QString id, TelemetryDataType type, int bits,
+                               QString unit = {})
+{
+  TelemetryDefinition result;
+  result.id = id;
+  result.name = id.toUpper();
+  result.unit = unit;
+  result.dataType = type;
+  result.sourceSymbol = id;
+  result.streamPosition = 0;
+  result.declaredLength = 8;
+  result.bitWidth = bits;
+  if (type == TelemetryDataType::Enum) {
+    result.enumMapping.insert(0, QStringLiteral("OFF"));
+    result.enumMapping.insert(1, QStringLiteral("ON"));
+  }
+  return result;
+}
+
+Observation observation(qint64 key, qint64 sequence, qint64 timeNs, int logical,
+                        Value raw, Value engineering, DataQuality quality)
+{
+  Observation result;
+  result.variable = key;
+  result.timeNs = timeNs;
+  result.receiveNs = timeNs;
+  result.sequence = sequence;
+  result.logical = logical;
+  result.domain = 1;
+  result.raw = std::move(raw);
+  result.engineering = std::move(engineering);
+  result.quality = quality;
+  result.applicability = TelemetryApplicability::Applicable;
+  return result;
+}
+
+}
+
+class HistoryStatisticsTests final : public QObject
+{
+  Q_OBJECT
+
+private slots:
+  void statisticsPreserveFrozenWindowTypedValuesAndExtremeIdentity()
+  {
+    QString phase = QStringLiteral("setup");
+    try {
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const QString records = QDir(temporary.path()).filePath(QStringLiteral("records"));
+    QVERIFY(QDir().mkpath(records));
+
+    const QVector<TelemetryDefinition> definitions{
+      definition(QStringLiteral("u64"), TelemetryDataType::UInt64, 64, QStringLiteral("count")),
+      definition(QStringLiteral("u64same"), TelemetryDataType::UInt64, 64, QStringLiteral("count")),
+      definition(QStringLiteral("voltage"), TelemetryDataType::Float64, 64, QStringLiteral("V")),
+      definition(QStringLiteral("mode"), TelemetryDataType::Enum, 8),
+    };
+    auto protocol = std::make_shared<HistoryCurrentProtocol>();
+    protocol->setCurrent(definitions, {});
+    const quint64 generation = protocol->generation();
+    const auto variables = SimpleHistory::variables(definitions);
+    QHash<QString, qint64> keys;
+    for (const auto& variable : variables) keys.insert(variable.id, variable.key);
+
+    HistoryStore raw;
+    ObservationRecorder typed;
+    QObject::connect(&raw, &HistoryStore::rawCommitted, &typed,
+                     &ObservationRecorder::rawCommitted, Qt::DirectConnection);
+    QString error;
+    QVERIFY2(raw.start(records, &error, true), qPrintable(error));
+    const QString session = raw.status().value(QStringLiteral("session_id")).toString();
+    QVERIFY(!session.isEmpty());
+    QVERIFY2(typed.start(records, session, protocol->decodeFingerprint(generation),
+      definitions, generation, &error, raw.recordingFileGuard(), protocol), qPrintable(error));
+
+    constexpr qint64 firstTime = 1700000000000000000LL;
+    constexpr qint64 secondTime = firstTime + 1000000000LL;
+    const quint64 integerOne = 9007199254740993ULL;
+    const quint64 integerTwo = 9007199254740994ULL;
+    const auto appendFrame = [&](int frame, qint64 timeNs, quint64 integer, double engineering,
+                                 double voltage, int state, DataQuality quality) {
+      const auto token = raw.appendWithToken(QByteArray::fromHex("0102030405060708"),
+        QStringLiteral("source"), QStringLiteral("main"), timeNs);
+      if (!token.isValid()) return false;
+      typed.packetStarted(token, generation, QStringLiteral("source"), QStringLiteral("main"), timeNs, {});
+      QVector<Observation> rows;
+      rows.append(observation(keys.value(QStringLiteral("u64")), token.sequence, timeNs, frame,
+        Value::unsignedInteger(integer), Value::real(engineering), quality));
+      rows.append(observation(keys.value(QStringLiteral("u64same")), token.sequence, timeNs, frame,
+        Value::unsignedInteger(integerOne), Value::unsignedInteger(integerOne), quality));
+      rows.append(observation(keys.value(QStringLiteral("voltage")), token.sequence, timeNs, frame,
+        Value::real(voltage), Value::real(voltage), quality));
+      rows.append(observation(keys.value(QStringLiteral("mode")), token.sequence, timeNs, frame,
+        Value::signedInteger(state), Value::signedInteger(state), DataQuality::Valid));
+      typed.recordFrame(token, generation, frame, timeNs, rows);
+      typed.packetProcessed(token, generation);
+      return true;
+    };
+
+    QVERIFY(appendFrame(1, firstTime, integerOne, 5.0, -1.5, 0, DataQuality::Valid));
+    QVERIFY(appendFrame(2, firstTime, integerTwo, 2.0, 2.5, 1, DataQuality::Valid));
+    // This late sample is inside the pinned window and must affect neither
+    // valid extrema nor state counts for the two earlier logical frames.
+    QVERIFY(appendFrame(3, secondTime, integerTwo + 20, 100.0, 100.0, 1, DataQuality::Stale));
+    raw.stop();
+    typed.stop();
+
+    HistoryCallContext context;
+    context.modelId = QStringLiteral("model-statistics");
+    context.cacheDirectory = QDir(temporary.path()).filePath(QStringLiteral("cache"));
+    context.currentProtocol = protocol;
+    context.protocolGeneration = generation;
+    HistoryService service;
+    phase = QStringLiteral("query open");
+    const auto opened = service.call(QStringLiteral("tm.history.open"), {
+      {QStringLiteral("modelId"), context.modelId},
+      {QStringLiteral("directory"), records},
+      {QStringLiteral("sourceIds"), QJsonArray{session}},
+      {QStringLiteral("variableIds"), QJsonArray{
+        QStringLiteral("u64"), QStringLiteral("u64same"), QStringLiteral("voltage"), QStringLiteral("mode")}},
+      {QStringLiteral("fromNs"), QString::number(firstTime)},
+      {QStringLiteral("toNs"), QString::number(secondTime + 1)},
+    }, {}, context);
+    QCOMPARE(opened.value(QStringLiteral("status")).toString(), QStringLiteral("OK"));
+    const QString queryId = opened.value(QStringLiteral("queryId")).toString();
+    QVERIFY(!queryId.isEmpty());
+
+    phase = QStringLiteral("decoded statistics");
+    const auto decoded = service.call(QStringLiteral("tm.history.statistics"), {
+      {QStringLiteral("modelId"), context.modelId}, {QStringLiteral("directory"), records},
+      {QStringLiteral("queryId"), queryId},
+    }, {}, context);
+    QCOMPARE(decoded.value(QStringLiteral("status")).toString(), QStringLiteral("OK"));
+    QCOMPARE(decoded.value(QStringLiteral("toNs")).toString(), QString::number(secondTime + 1));
+    const auto values = decoded.value(QStringLiteral("variables")).toArray();
+    QCOMPARE(values.size(), 4);
+
+    const auto u64 = values[0].toObject();
+    QCOMPARE(u64.value(QStringLiteral("variableId")).toString(), QStringLiteral("u64"));
+    QCOMPARE(u64.value(QStringLiteral("valueMode")).toString(), QStringLiteral("decoded"));
+    QCOMPARE(u64.value(QStringLiteral("sampleCount")).toString(), QStringLiteral("3"));
+    QCOMPARE(u64.value(QStringLiteral("validCount")).toString(), QStringLiteral("2"));
+    QCOMPARE(u64.value(QStringLiteral("invalidCount")).toString(), QStringLiteral("1"));
+    QCOMPARE(u64.value(QStringLiteral("qualityCounts")).toObject().value(QStringLiteral("STALE")).toString(),
+      QStringLiteral("1"));
+    QCOMPARE(u64.value(QStringLiteral("mean")).toString(), QStringLiteral("3.5"));
+    QCOMPARE(u64.value(QStringLiteral("minimum")).toObject().value(QStringLiteral("value")).toString(), QStringLiteral("2"));
+    QCOMPARE(u64.value(QStringLiteral("maximum")).toObject().value(QStringLiteral("value")).toString(), QStringLiteral("5"));
+    QCOMPARE(u64.value(QStringLiteral("minimum")).toObject().value(QStringLiteral("sampleIdentity")).toObject()
+      .value(QStringLiteral("logicalFrame")).toInt(), 2);
+    QCOMPARE(u64.value(QStringLiteral("maximum")).toObject().value(QStringLiteral("sampleIdentity")).toObject()
+      .value(QStringLiteral("logicalFrame")).toInt(), 1);
+
+    const auto sameInteger = values[1].toObject();
+    QCOMPARE(sameInteger.value(QStringLiteral("mean")).toString(), QStringLiteral("9007199254740993"));
+    QCOMPARE(sameInteger.value(QStringLiteral("minimum")).toObject().value(QStringLiteral("value")).toString(),
+      QStringLiteral("9007199254740993"));
+
+    const auto voltage = values[2].toObject();
+    QCOMPARE(voltage.value(QStringLiteral("sampleCount")).toString(), QStringLiteral("3"));
+    QCOMPARE(voltage.value(QStringLiteral("mean")).toString(), QStringLiteral("0.5"));
+    QCOMPARE(voltage.value(QStringLiteral("minimum")).toObject().value(QStringLiteral("value")).toString(), QStringLiteral("-1.5"));
+    QCOMPARE(voltage.value(QStringLiteral("maximum")).toObject().value(QStringLiteral("value")).toString(), QStringLiteral("2.5"));
+
+    const auto mode = values[3].toObject();
+    QVERIFY(mode.value(QStringLiteral("state")).toBool());
+    QVERIFY(mode.value(QStringLiteral("mean")).isNull());
+    QCOMPARE(mode.value(QStringLiteral("stateCounts")).toArray().size(), 2);
+    QCOMPARE(mode.value(QStringLiteral("stateCounts")).toArray()[0].toObject().value(QStringLiteral("label")).toString(),
+      QStringLiteral("OFF"));
+    QCOMPARE(mode.value(QStringLiteral("stateCounts")).toArray()[1].toObject().value(QStringLiteral("count")).toString(),
+      QStringLiteral("2"));
+
+    phase = QStringLiteral("raw statistics");
+    const auto rawMode = service.call(QStringLiteral("tm.history.statistics"), {
+      {QStringLiteral("modelId"), context.modelId}, {QStringLiteral("directory"), records},
+      {QStringLiteral("queryId"), queryId},
+      {QStringLiteral("variableIds"), QJsonArray{QStringLiteral("u64")}},
+      {QStringLiteral("valueMode"), QStringLiteral("raw")},
+    }, {}, context);
+    const auto rawU64 = rawMode.value(QStringLiteral("variables")).toArray().first().toObject();
+    QCOMPARE(rawU64.value(QStringLiteral("mean")).toString(), QStringLiteral("9007199254740993.5"));
+    QCOMPARE(rawU64.value(QStringLiteral("minimum")).toObject().value(QStringLiteral("value")).toString(),
+      QStringLiteral("9007199254740993"));
+    QCOMPARE(rawU64.value(QStringLiteral("maximum")).toObject().value(QStringLiteral("value")).toString(),
+      QStringLiteral("9007199254740994"));
+    QCOMPARE(rawU64.value(QStringLiteral("minimum")).toObject().value(QStringLiteral("sampleIdentity")).toObject()
+      .value(QStringLiteral("sequence")).toString(), QStringLiteral("1"));
+
+    phase = QStringLiteral("resolve extremum identity");
+    auto identity = rawU64.value("maximum").toObject().value("sampleIdentity").toObject();
+    QJsonObject lookup{{"modelId", context.modelId}, {"directory", records}, {"queryId", queryId},
+                       {"variableId", "u64"}, {"sampleIdentity", identity}};
+    const auto exact = service.call("tm.history.sample", lookup, {}, context);
+    QCOMPARE(exact.value("matchKind").toString(), QStringLiteral("exact_identity"));
+    QCOMPARE(exact.value("sample").toObject().value("sampleIdentity").toObject(), identity);
+    QCOMPARE(exact.value("sample").toObject().value("raw_value").toString(), QStringLiteral("9007199254740994"));
+    // A full-width segment is a valid identity component even if this recording has no such segment.
+    identity["segment"] = QStringLiteral("18446744073709551615");
+    lookup["sampleIdentity"] = identity;
+    const auto absent = service.call("tm.history.sample", lookup, {}, context);
+    QVERIFY(absent.value("sample").isNull());
+    QCOMPARE(absent.value("matchKind").toString(), QStringLiteral("none"));
+    QVERIFY(absent.value("deltaNs").isNull());
+
+    phase = QStringLiteral("close");
+    const auto close = service.call(QStringLiteral("tm.history.close"), {
+      {QStringLiteral("modelId"), context.modelId}, {QStringLiteral("directory"), records},
+      {QStringLiteral("queryId"), queryId},
+    }, {}, context);
+    QCOMPARE(close.value(QStringLiteral("status")).toString(), QStringLiteral("OK"));
+    } catch (const std::exception& error) {
+      QFAIL(qPrintable(phase + QStringLiteral(": ") + QString::fromUtf8(error.what())));
+    }
+  }
+};
+
+QTEST_GUILESS_MAIN(HistoryStatisticsTests)
+#include "test_history_statistics.moc"
