@@ -38,7 +38,9 @@ if ($manifest.dependencies -and $manifest.dependencies.PSObject.Properties.Name 
   & $DshCommand plugin --profile $Profile remove @storeArgs '@vtsuite/all'
   if ($LASTEXITCODE -ne 0) { throw 'Could not remove the previous VTSuite Bundle.' }
 }
-& $DshCommand plugin --profile $Profile add --offline --ignore-scripts @storeArgs ([IO.Path]::GetFullPath($bundle))
+# Keep the Windows runtime private to this profile when another installation
+# is using files from the same pnpm store.
+& $DshCommand plugin --profile $Profile add --offline --ignore-scripts --package-import-method=copy @storeArgs ([IO.Path]::GetFullPath($bundle))
 if ($LASTEXITCODE -ne 0) { throw 'DSH Bundle installation failed.' }
 if ($CatalogPath) {
   $plan = Get-VTSuiteCatalogPatch -Patch (Join-Path $profileDir 'cordis.patch.yml') -CatalogPath $CatalogPath
