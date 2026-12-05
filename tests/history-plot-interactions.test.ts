@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { rangeFromPixelBox } from '../packages/vtsuite-history/src/history-plot.js';
+import { pairedWheelFactor, rangeFromPixelBox } from '../packages/vtsuite-history/src/history-plot.js';
 import { panRange, zoomRange } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
 
 test('XY box selection maps pixel bounds to X and inverted Y data ranges', () => {
@@ -23,4 +23,10 @@ test('XY wheel zoom preserves the pointer data value and shifts axes in drag dir
 
   assert.deepEqual(panRange(xBefore, 20, 200), [-10, 90], 'dragging right pans the X view toward smaller values');
   assert.deepEqual(panRange(yBefore, -20, 200), [-30, 170], 'dragging down pans the Y view toward larger values');
+});
+
+test('paired graph wheel uses VTM steps and inverse zoom for the opposite direction', () => {
+  assert.equal(pairedWheelFactor({ deltaY: -100, deltaMode: 0, wheelDeltaY: 120 }), 1.2);
+  assert.equal(pairedWheelFactor({ deltaY: -80, deltaMode: 0 }), 1.2 ** 2);
+  assert.equal(pairedWheelFactor({ deltaY: 3, deltaMode: 1 }) * 1.2, 1);
 });

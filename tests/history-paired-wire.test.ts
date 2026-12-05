@@ -58,7 +58,7 @@ test('paired wire supports XY payloads whose exact hover anchor is Y', async () 
   const result = await decodeHistoryViewport({ series: [
     { variableId: 'x-wire', name: 'X', points: [] },
     { variableId: 'y-wire', name: 'Y', points: [] },
-  ], pairedSeries: [{ variableId: 'y-wire', xVariableId: 'x-wire', yVariableId: 'y-wire',
+  ], pairedSeries: [{ variableId: 'y-wire', xVariableId: 'x-wire',
     packedPoints: packedPoints(2) }] });
   const series = result.find(item => item.variableId === 'y-wire')!;
   const point = series.points[0]! as HistoricalPlotPoint;

@@ -148,6 +148,14 @@ const INVALID_QUALITY = new Set(['INVALID', 'NO_DATA', 'MISSING', 'GAP', 'ERROR'
 const SVG = { left: 58, top: 18, right: 18, bottom: 28 };
 function readNs(value: string | undefined) { return value && /^-?\d+$/.test(value) ? BigInt(value) : undefined; }
 
+export function pairedWheelFactor(event: { deltaY: number; deltaMode: number; wheelDeltaY?: number }) {
+  // Chromium exposes the Windows wheel angle in units of 120 per notch.
+  // With only pixel deltas, use the VTM canvas's 40-pixel continuous step.
+  const steps = event.wheelDeltaY ? event.wheelDeltaY / 120
+    : -event.deltaY / (event.deltaMode === 0 ? 40 : event.deltaMode === 1 ? 3 : 1);
+  return Math.pow(1.2, steps);
+}
+
 export function initialHistoryPlotCamera(plotSettings?: PlotSettings) {
   return plotSettings ? {
     yaw: plotSettings.view3d.azimuth * Math.PI / 180,
@@ -1264,7 +1272,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   };
   const commitXYWheel = (event: React.WheelEvent<SVGSVGElement>) => {
     if (!plotSettings || !onPlotSettingsChange || !event.deltaY) return false;
-    const factor = event.deltaY < 0 ? 1.25 : .8;
+    const factor = pairedWheelFactor(event.nativeEvent);
     const xFraction = Math.min(1, Math.max(0, (pointX(event) - SVG.left) / innerWidth));
     if (!event.ctrlKey) {
       const x = zoomRange(built.xBounds, factor, xFraction);
@@ -1390,7 +1398,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       onWheel={event => {
         if (mode === 'xyz' && event.deltaY) {
           event.preventDefault();
-          updateCamera({ ...camera, zoom: Math.max(.45, Math.min(3.5, camera.zoom * (event.deltaY < 0 ? 1.08 : .92))) });
+          updateCamera({ ...camera, zoom: Math.max(.1, Math.min(20, camera.zoom * pairedWheelFactor(event.nativeEvent))) });
           return;
         }
         if (mode === 'xy' && event.deltaY) {

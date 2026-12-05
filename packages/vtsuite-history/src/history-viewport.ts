@@ -210,7 +210,7 @@ export async function decodeHistoryViewport(result: { series?: ViewportSeries[];
     if (!anchor) throw new Error('配对结果缺少锚点遥测 ID。');
     const first = trajectory.points?.[0];
     const xId = trajectory.xVariableId ?? trajectory.xId ?? String(first?.xSampleIdentity?.telemetryId ?? '');
-    const yId = trajectory.yVariableId ?? trajectory.yId ?? String(first?.ySampleIdentity?.telemetryId ?? '');
+    const yId = trajectory.yVariableId ?? trajectory.yId ?? String(first?.ySampleIdentity?.telemetryId ?? trajectory.variableId ?? '');
     const zId = trajectory.zVariableId ?? trajectory.zId ?? String(first?.zSampleIdentity?.telemetryId ?? '');
     const trajectorySpec: HistoryTrajectory | undefined = zId && xId && yId ? {
       id: trajectory.id ?? trajectory.variableId ?? JSON.stringify([xId, yId, zId, index]),
