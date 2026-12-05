@@ -30,6 +30,8 @@ test('history VTM template round-trips every XYZ trajectory and exact axis bindi
   const xyz = fixture.compiledSpec.panels[1];
   xyz.view3d.panX = .12;
   xyz.view3d.panY = -.08;
+  xyz.view3d.showStart = false;
+  xyz.view3d.showEnd = true;
   xyz.trajectories3d.push({
     id: 'position-secondary', xTelemetryId: 'X', yTelemetryId: 'ALT', zTelemetryId: 'Z',
     label: 'Secondary position', color: '#00897b', visible: false,
@@ -41,6 +43,8 @@ test('history VTM template round-trips every XYZ trajectory and exact axis bindi
   const panel = imported.panels[1]!;
   assert.equal(panel.panX, .12);
   assert.equal(panel.panY, -.08);
+  assert.equal(panel.showStart, false);
+  assert.equal(panel.showEnd, true);
   assert.deepEqual(panel.trajectories?.map(({ id, xId, yId, zId }) => ({ id, xId, yId, zId })), [
     { id: 'xyz-camera', xId: 'col-x', yId: 'col-y', zId: 'col-z' },
     { id: 'position-secondary', xId: 'col-x', yId: 'col-alt', zId: 'col-z' },
@@ -61,6 +65,8 @@ test('history VTM template round-trips every XYZ trajectory and exact axis bindi
   assert.equal(exportedXyz.trajectories3d[1].linePattern, 'DASH_DOT');
   assert.equal(exportedXyz.view3d.panX, .12);
   assert.equal(exportedXyz.view3d.panY, -.08);
+  assert.equal(exportedXyz.view3d.showStart, false);
+  assert.equal(exportedXyz.view3d.showEnd, true);
   assert.deepEqual(exportedXyz.vtsuiteSettings.trajectories.map((item: any) => [
     item.id, item.xReference.telemetryId, item.yReference.telemetryId, item.zReference.telemetryId,
   ]), [
@@ -73,5 +79,7 @@ test('history VTM template round-trips every XYZ trajectory and exact axis bindi
   assert.deepEqual(restored.panels[1]!.ids, panel.ids);
   assert.equal(restored.panels[1]!.panX, .12);
   assert.equal(restored.panels[1]!.panY, -.08);
+  assert.equal(restored.panels[1]!.showStart, false);
+  assert.equal(restored.panels[1]!.showEnd, true);
   assert.equal(restored.panels[1]!.toleranceNs, '2000000');
 });

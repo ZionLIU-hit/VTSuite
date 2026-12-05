@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { pairedWheelFactor, rangeFromPixelBox, rotateHistoryPlotCamera } from '../packages/vtsuite-history/src/history-plot.js';
+import { pairedWheelFactor, rangeFromPixelBox, rotateHistoryPlotView3D } from '../packages/vtsuite-history/src/history-plot.js';
 import { panRange, zoomRange } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
 
 test('XY box selection maps pixel bounds to X and inverted Y data ranges', () => {
@@ -32,17 +32,9 @@ test('paired graph wheel uses VTM steps and inverse zoom for the opposite direct
 });
 
 test('XYZ drag matches VTM half-degree-per-pixel direction, wrap and elevation bounds', () => {
-  const initial = { yaw: 45 * Math.PI / 180, pitch: 28 * Math.PI / 180, zoom: 1.4 };
-  const moved = rotateHistoryPlotCamera(initial, 20, 20);
-  assert.ok(Math.abs(moved.yaw - 55 * Math.PI / 180) < 1e-12);
-  assert.ok(Math.abs(moved.pitch - 18 * Math.PI / 180) < 1e-12,
-    'dragging down decreases elevation');
-  assert.equal(moved.zoom, 1.4);
-
-  const wrapped = rotateHistoryPlotCamera({ yaw: 179 * Math.PI / 180, pitch: 0, zoom: 1 }, 4, 0);
-  assert.ok(Math.abs(wrapped.yaw + 179 * Math.PI / 180) < 1e-12);
-  const upper = rotateHistoryPlotCamera({ yaw: 0, pitch: 89 * Math.PI / 180, zoom: 1 }, 0, -20);
-  const lower = rotateHistoryPlotCamera({ yaw: 0, pitch: -89 * Math.PI / 180, zoom: 1 }, 0, 20);
-  assert.equal(upper.pitch, Math.PI / 2);
-  assert.equal(lower.pitch, -Math.PI / 2);
+  assert.deepEqual(rotateHistoryPlotView3D(45, 28, 20, 20), { azimuth: 55, elevation: 18 },
+    'dragging right adds and dragging down subtracts 0.5 degrees per logical pixel');
+  assert.deepEqual(rotateHistoryPlotView3D(179, 0, 4, 0), { azimuth: -179, elevation: 0 });
+  assert.deepEqual(rotateHistoryPlotView3D(0, 89, 0, -20), { azimuth: 0, elevation: 90 });
+  assert.deepEqual(rotateHistoryPlotView3D(0, -89, 0, 20), { azimuth: 0, elevation: -90 });
 });

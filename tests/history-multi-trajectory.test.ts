@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { decodeHistoryViewport } from '../packages/vtsuite-history/src/history-viewport.js';
 import { createHistoryXYZProjection, formatHistoryXYZAxisNumbers, historyPlotInsets, HistoryPlot,
-  historyXYZAxisNumberFormat, initialHistoryPlotCamera, layoutHistoryXYZAxes,
+  historyXYZAxisNumberFormat, historyXYZBounds, initialHistoryPlotCamera, layoutHistoryXYZAxes,
   type HistoricalPlotPoint } from '../packages/vtsuite-history/src/history-plot.js';
 import type { HistoryTrajectory } from '../packages/vtsuite-history/src/history-trajectory.js';
 import { defaultPlotSettings } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
@@ -25,7 +25,7 @@ test('XYZ default camera and tick/title font match the VTM plot defaults', async
   assert.deepEqual(initialHistoryPlotCamera(), { yaw: Math.PI / 4, pitch: 28 * Math.PI / 180, zoom: 1 });
   const styles = await readFile(new URL('../packages/vtsuite-history/src/history-plot.css', import.meta.url), 'utf8');
   assert.match(styles, /font:\s*11pt\s+"Microsoft YaHei UI"/);
-  assert.match(styles, /\.vh-xyz-axis-title,\s*\.vh-xyz-axis-tick-label\s*\{\s*font-size:\s*10pt;/);
+  assert.match(styles, /\.vh-xyz-axis-title,\s*\.vh-xyz-axis-tick-label\s*\{\s*font-size:\s*13px;/);
 });
 
 test('XYZ orthographic framing fits all eight corners at default and rotated cameras with Z upward', () => {
@@ -51,13 +51,14 @@ test('XYZ orthographic framing fits all eight corners at default and rotated cam
 
 test('XYZ axis edges follow projected exterior selection and VTM range ticks and units', () => {
   const projection = createHistoryXYZProjection(720, 460,
-    { yaw: 45 * Math.PI / 180, pitch: 28 * Math.PI / 180, zoom: 1 });
+    { yaw: 45 * Math.PI / 180, pitch: 28 * Math.PI / 180, zoom: 1 }, { x: 0, y: 0 },
+    [[0, 10], [-1, 1], [0, 100000]]);
   const project = (x: number, y: number, z: number) => projection.project(x, y, z);
   const ranges: [[number, number], [number, number], [number, number]] = [[0, 10], [-1, 1], [0, 100000]];
   const axes = layoutHistoryXYZAxes(projection, project, ranges,
     ['X · East (m)', 'Y · North (m)', 'Z · Height (m)'], { width: 720, height: 460 },
     { measureText: text => Array.from(text).length * 7.5, lineHeight: 17 });
-  const center = projection.project(0, 0, 0);
+  const center = projection.project(...projection.center);
   for (let axis = 0; axis < 3; ++axis) {
     const makeEdge = (position: number) => {
       const start = [...projection.rear] as [number, number, number];
@@ -84,6 +85,12 @@ test('XYZ axis edges follow projected exterior selection and VTM range ticks and
   assert.deepEqual(historyXYZAxisNumberFormat(0, 100000), { divisor: 1e4, suffix: '万' });
   assert.deepEqual(formatHistoryXYZAxisNumbers([0, 20000, 40000, 60000, 80000, 100000], 0, 100000),
     ['0', '2万', '4万', '6万', '8万', '10万']);
+  const xAutoRange = historyXYZBounds(undefined, [-50, 34]);
+  assert.ok(Math.abs(xAutoRange[0] - -54.2) < 1e-12 && Math.abs(xAutoRange[1] - 38.2) < 1e-12,
+    'automatic nonconstant ranges use VTM five-percent padding');
+  const zAutoRange = historyXYZBounds(undefined, [-23, 47]);
+  assert.ok(zAutoRange[0] < -23 && zAutoRange[1] > 47, 'auto padding must preserve genuine endpoints');
+  assert.deepEqual(historyXYZBounds({ automatic:false, min:-5, max:5 }, [-4, 4]), [-5, 5]);
   assert.equal(new Set(formatHistoryXYZAxisNumbers([1e9, 1e9 + 1], 1e9, 1e9 + 1)).size, 2,
     'adjacent large tick labels keep enough precision to remain distinct');
 
@@ -101,11 +108,12 @@ test('XYZ axis edges follow projected exterior selection and VTM range ticks and
 
 test('XYZ equal-distance axis edges at 135 degrees retain the first strict-greater selection', () => {
   const projection = createHistoryXYZProjection(720, 460,
-    { yaw: 135 * Math.PI / 180, pitch: 28 * Math.PI / 180, zoom: 1 });
+    { yaw: 135 * Math.PI / 180, pitch: 28 * Math.PI / 180, zoom: 1 }, { x: 0, y: 0 },
+    [[0, 10], [-1, 1], [0, 100]]);
   const axes = layoutHistoryXYZAxes(projection, projection.project.bind(projection),
     [[0, 10], [-1, 1], [0, 100]], ['X', 'Y', 'Z'], { width: 720, height: 460 },
     { measureText: text => Array.from(text).length * 8, lineHeight: 17 });
-  const center = projection.project(0, 0, 0);
+  const center = projection.project(...projection.center);
   for (let axis = 0; axis < 3; ++axis) {
     let selected = 0, farthest = -1;
     for (let position = 0; position < 4; ++position) {
@@ -122,10 +130,35 @@ test('XYZ equal-distance axis edges at 135 degrees retain the first strict-great
   }
 });
 
+test('XYZ projection reproduces all six Qt screenshot axis edges with the natural measured plotRect', () => {
+  const plotRect = { left: 23.2371875, top: 23.2371875, width: 944.525625, height: 541.525625 };
+  const ranges: [[number, number], [number, number], [number, number]] = [
+    [-54.19999999999644, 38.19999999999983], [-4.399999999980517, 4.399999999999072], [-26.499, 50.479],
+  ];
+  const captures = [
+    { yaw:45, elevation:28, edges:'111' }, { yaw:135, elevation:30, edges:'121' },
+    { yaw:-45, elevation:-25, edges:'211' }, { yaw:0, elevation:0, edges:'000' },
+    { yaw:90, elevation:80, edges:'120' }, { yaw:-135, elevation:55, edges:'211' },
+  ];
+  for (const capture of captures) {
+    const projection = createHistoryXYZProjection(plotRect.width, plotRect.height,
+      { yaw:capture.yaw * Math.PI / 180, pitch:capture.elevation * Math.PI / 180, zoom:1 },
+      {x:0,y:0}, ranges, {x:plotRect.left,y:plotRect.top});
+    const titles = ['X · xyz-x (m)', 'Y · xyz-y (m)', 'Z · xyz-z (m)'] as [string,string,string];
+    const axes = layoutHistoryXYZAxes(projection, projection.project.bind(projection), ranges, titles,
+      {width:991,height:588}, {measureText:text => Math.round(Array.from(text).length * 7.5),lineHeight:17});
+    assert.equal(axes.map(axis => axis.edgeIndex).join(''), capture.edges, capture.yaw + '/' + capture.elevation);
+  }
+});
+
 test('XY axis titles have separate space from tick labels and time chart insets stay unchanged', () => {
   const width = 991, height = 568;
   const insets = historyPlotInsets('xy', width);
   assert.deepEqual(historyPlotInsets('time', width), { left: 58, top: 18, right: 18, bottom: 28 });
+  const vtmXyzInsets = historyPlotInsets('xyz', 991, 588);
+  assert.deepEqual(vtmXyzInsets, { left: 23.2371875, top: 23.2371875, right: 23.2371875, bottom: 23.2371875 });
+  assert.ok(Math.abs(991 - vtmXyzInsets.left - vtmXyzInsets.right - 944.525625) < 1e-9);
+  assert.ok(Math.abs(588 - vtmXyzInsets.top - vtmXyzInsets.bottom - 541.525625) < 1e-9);
   const html = renderToStaticMarkup(createElement(HistoryPlot, {
     data: { series: [{ variableId: 'y', name: 'Y', points: [
       { receiveNs: '1', axisValues: { x: { value: '-1.7153e-8' }, y: { value: '4.00e15' } } },
@@ -232,9 +265,10 @@ test('XYZ renderer keeps multiple trajectories independently styled and visible 
     {variableId:'x-b',name:'X B'}, {variableId:'y-b',name:'Y B'},
     {variableId:'z-shared',name:'Shared Z'},
   ];
-  const render = (trajectoryDefinitions: HistoryTrajectory[]) => renderToStaticMarkup(createElement(HistoryPlot, {
+  const render = (trajectoryDefinitions: HistoryTrajectory[], endpoints = { showStart: true, showEnd: true }) => renderToStaticMarkup(createElement(HistoryPlot, {
     data:{series}, mode:'xyz', width:800, height:420, showControls:false,
     trajectories:trajectoryDefinitions, axes:ids, axisOptions,
+    showStart:endpoints.showStart, showEnd:endpoints.showEnd,
   }));
   const markup = render([trackA,trackB]);
   assert.match(markup, /data-xyz-plot-clip="true"/);
@@ -244,6 +278,17 @@ test('XYZ renderer keeps multiple trajectories independently styled and visible 
   assert.match(markup, /data-xyz-title="x" data-xyz-title-text="X · X A"/);
   assert.match(markup, /data-xyz-tick-value=/);
   assert.equal((markup.match(/data-xyz-frame-edge=/g) ?? []).length, 12);
+  const endpointMarkers = (html: string) => [...html.matchAll(/<circle class="vh-xyz-endpoint"([^>]*)>/g)].map(match => match[1]!);
+  const defaultMarkers = endpointMarkers(markup);
+  assert.equal(defaultMarkers.length, 2, 'visible multi-point trajectory gets one start and one end marker');
+  assert.ok(defaultMarkers.every(marker => /pointer-events="none"/.test(marker)),
+    'endpoint decoration must not intercept exact sample hover');
+  assert.ok(defaultMarkers.some(marker => /data-xyz-endpoint="start"/.test(marker) && /fill="#25865d"/.test(marker)));
+  assert.ok(defaultMarkers.some(marker => /data-xyz-endpoint="end"/.test(marker) && /fill="#c44737"/.test(marker)));
+  assert.deepEqual(endpointMarkers(render([trackA,trackB], { showStart:false, showEnd:true }))
+    .map(marker => /data-xyz-endpoint="(start|end)"/.exec(marker)?.[1]), ['end']);
+  assert.deepEqual(endpointMarkers(render([trackA,trackB], { showStart:true, showEnd:false }))
+    .map(marker => /data-xyz-endpoint="(start|end)"/.exec(marker)?.[1]), ['start']);
   const pathMarkup = (html: string, id: string) => html.match(new RegExp('<path[^>]*data-series-id="' + id + '"[^>]*>'))?.[0] ?? '';
   const pathA = pathMarkup(markup, 'path-a'), pathB = pathMarkup(markup, 'path-b');
   assert.match(pathA, /d="M[^"]+L/);

@@ -25,6 +25,8 @@ export interface HistoryFigurePanel {
   selectedTrajectoryId?: string;
   panX?: number;
   panY?: number;
+  showStart?: boolean;
+  showEnd?: boolean;
 }
 export interface HistoryFigure {
   layout: `${number}×${number}`;
@@ -207,7 +209,8 @@ export function historyFigureFromVtmTemplate(document: Json, columns: HistoryQue
       settingsOrigin: 'template' as const, seriesValueModes: true,
       ...(trajectories !== undefined ? { trajectories, selectedTrajectoryId: firstTrajectory?.id } : {}),
       ...(item.settings.type === 'xyz' ? { panX: Number.isFinite(Number(rawPanel.view3d?.panX)) ? Number(rawPanel.view3d?.panX) : 0,
-        panY: Number.isFinite(Number(rawPanel.view3d?.panY)) ? Number(rawPanel.view3d?.panY) : 0 } : {}),
+        panY: Number.isFinite(Number(rawPanel.view3d?.panY)) ? Number(rawPanel.view3d?.panY) : 0,
+        showStart: rawPanel.view3d?.showStart !== false, showEnd: rawPanel.view3d?.showEnd !== false } : {}),
       ...axisIds, toleranceNs: String(rawPanel.toleranceNs ?? '0') };
   }) };
   return resizeFigure(figure, layout, columns.map(column => column.id));
@@ -229,6 +232,8 @@ export function historyFigureVtmTemplate(config: HistoryFigure, columns: History
     if (panel?.type === 'xyz') {
       item.view3d.panX = panel.panX ?? 0;
       item.view3d.panY = panel.panY ?? 0;
+      item.view3d.showStart = panel.showStart ?? true;
+      item.view3d.showEnd = panel.showEnd ?? true;
     }
     if (panel?.type !== 'xyz') return;
     const settings = settingsForPanel(panel, columns);
@@ -527,7 +532,8 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
           onAxesChange={axes => updatePanel(index, axes)} boxZoom={boxZoom} referenceLinked={referenceLinked}
           referenceTimeNs={referenceTimeNs} onReferenceTimeChange={setReferenceTimeNs}
           cameraPan={{ x: value.panX ?? 0, y: value.panY ?? 0 }}
-          onCameraPanChange={pan => updatePanel(index, { panX: pan.x, panY: pan.y })}/>
+          onCameraPanChange={pan => updatePanel(index, { panX: pan.x, panY: pan.y })}
+          showStart={value.showStart !== false} showEnd={value.showEnd !== false}/>
       </div>)}
     </div>
     {scriptEditor && <HistoryScriptEditor controller={controller} queryId={tab.queryId} initialSpec={scriptEditor.spec}
@@ -728,7 +734,7 @@ function HistoryPlotSettingsEditor({ panel, settings, columns, onChange, onPanel
 
 function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axisOptions, settings,
   onSettingsChange, onAxesChange, boxZoom, referenceLinked, referenceTimeNs, onReferenceTimeChange,
-  cameraPan, onCameraPanChange }: {
+  cameraPan, onCameraPanChange, showStart, showEnd }: {
   panel: HistoryFigure['panels'][number]; range: Range; tab: HistoryQueryTab; controller: HistoryController;
   changeRange(fromNs: string, toNs: string): void; onSample(value: Json): void;
   axisOptions: Array<{ variableId: string; name: string; unit?: string; isState?: boolean; reference?: Reference }>;
@@ -737,6 +743,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   onAxesChange(axes: HistoricalPlotAxes): void;
   boxZoom: boolean; referenceLinked: boolean; referenceTimeNs?: string; onReferenceTimeChange(timeNs: string): void;
   cameraPan: { x: number; y: number }; onCameraPanChange(pan: { x: number; y: number }): void;
+  showStart: boolean; showEnd: boolean;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const requestGeneration = useRef(0);
@@ -880,6 +887,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
       axes={{ xId, yId, zId, toleranceNs }} axisOptions={axisOptions} onAxesChange={onAxesChange}
       plotSettings={settings} useSeriesValueModes={useSeriesValueModes} useExplicitPlotSettings={useExplicitPlotSettings}
       trajectories={panel.type === 'xyz' ? trajectories : undefined}
+      showStart={showStart} showEnd={showEnd}
       cameraPan={cameraPan} onCameraPanChange={onCameraPanChange}
       onPlotSettingsChange={onSettingsChange}
       boxZoom={boxZoom} referenceLinked={referenceLinked} referenceTimeNs={referenceTimeNs}

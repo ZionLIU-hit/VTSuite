@@ -11,6 +11,7 @@
   --vh-xyz-axis-x: #96352a;
   --vh-xyz-axis-y: #176445;
   --vh-xyz-axis-z: #195c9c;
+  --vh-xyz-frame-color: #000;
 }
 
 .vh-plot-toolbar {
@@ -50,6 +51,7 @@
   color: var(--tm-muted, #667085);
   font: 11pt "Microsoft YaHei UI", var(--dsw-font-sans, "Segoe UI", sans-serif);
   touch-action: pan-y;
+  user-select: none;
 }
 
 .vh-plot-svg text {
@@ -58,7 +60,7 @@
 
 .vh-xyz-axis-title,
 .vh-xyz-axis-tick-label {
-  font-size: 10pt;
+  font-size: 13px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -66,6 +68,7 @@
     --vh-xyz-axis-x: #f6a79a;
     --vh-xyz-axis-y: #8fd4ab;
     --vh-xyz-axis-z: #9dcdf9;
+    --vh-xyz-frame-color: #fff;
   }
 }
 
@@ -165,6 +168,39 @@
 .vh-plot-legend small {
   color: var(--tm-muted, #667085);
   font-size: 8pt;
+}
+
+.vh-trajectory-legend {
+  box-sizing: border-box;
+  padding: 2.3px;
+  border-radius: 2px;
+  box-shadow: none;
+}
+.vh-trajectory-legend .vh-plot-legend-head {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 5px;
+  min-height: 0;
+  padding: 0;
+  z-index: 1;
+}
+.vh-trajectory-legend .vh-plot-legend-head svg { visibility: hidden; }
+.vh-trajectory-legend .vh-plot-legend-items {
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0;
+}
+.vh-trajectory-legend button {
+  width: auto;
+  height: 21px;
+  padding: 0 4px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.vh-trajectory-legend i { width: 17px; flex-shrink: 0; }
+.vh-trajectory-legend small {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .vh-plot-legend-resize {
