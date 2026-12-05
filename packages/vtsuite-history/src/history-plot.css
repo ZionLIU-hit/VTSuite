@@ -8,6 +8,9 @@
   overflow: hidden;
   color: var(--tm-text, #1f2937);
   background: var(--tm-bg, #fff);
+  --vh-xyz-axis-x: #96352a;
+  --vh-xyz-axis-y: #176445;
+  --vh-xyz-axis-z: #195c9c;
 }
 
 .vh-plot-toolbar {
@@ -51,6 +54,19 @@
 
 .vh-plot-svg text {
   fill: currentColor;
+}
+
+.vh-xyz-axis-title,
+.vh-xyz-axis-tick-label {
+  font-size: 10pt;
+}
+
+@media (prefers-color-scheme: dark) {
+  .vh-plot {
+    --vh-xyz-axis-x: #f6a79a;
+    --vh-xyz-axis-y: #8fd4ab;
+    --vh-xyz-axis-z: #9dcdf9;
+  }
 }
 
 .vh-plot-axes {

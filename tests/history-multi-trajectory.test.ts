@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { decodeHistoryViewport } from '../packages/vtsuite-history/src/history-viewport.js';
-import { createHistoryXYZProjection, historyPlotInsets, HistoryPlot, initialHistoryPlotCamera,
+import { createHistoryXYZProjection, formatHistoryXYZAxisNumbers, historyPlotInsets, HistoryPlot,
+  historyXYZAxisNumberFormat, initialHistoryPlotCamera, layoutHistoryXYZAxes,
   type HistoricalPlotPoint } from '../packages/vtsuite-history/src/history-plot.js';
 import type { HistoryTrajectory } from '../packages/vtsuite-history/src/history-trajectory.js';
 import { defaultPlotSettings } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
@@ -14,13 +16,16 @@ const identity = (telemetryId: string, sequence: number, timeNs: string) => ({
   observationOrdinal: 0, timeNs, segment: '0', clockDomain: 'clock-1',
 });
 
-test('XYZ reset target preserves the template initial camera instead of hard-coded pitch', () => {
+test('XYZ default camera and tick/title font match the VTM plot defaults', async () => {
   const settings = defaultPlotSettings('xyz', []);
   settings.view3d = { azimuth: 37, elevation: 28, zoom: 1.35 };
   assert.deepEqual(initialHistoryPlotCamera(settings), {
     yaw: 37 * Math.PI / 180, pitch: 28 * Math.PI / 180, zoom: 1.35,
   });
-  assert.deepEqual(initialHistoryPlotCamera(), { yaw: Math.PI / 4, pitch: 0.48, zoom: 1 });
+  assert.deepEqual(initialHistoryPlotCamera(), { yaw: Math.PI / 4, pitch: 28 * Math.PI / 180, zoom: 1 });
+  const styles = await readFile(new URL('../packages/vtsuite-history/src/history-plot.css', import.meta.url), 'utf8');
+  assert.match(styles, /font:\s*11pt\s+"Microsoft YaHei UI"/);
+  assert.match(styles, /\.vh-xyz-axis-title,\s*\.vh-xyz-axis-tick-label\s*\{\s*font-size:\s*10pt;/);
 });
 
 test('XYZ orthographic framing fits all eight corners at default and rotated cameras with Z upward', () => {
@@ -41,6 +46,79 @@ test('XYZ orthographic framing fits all eight corners at default and rotated cam
     assert.ok(Math.abs((top + bottom) / 2 - height / 2) < 1e-8);
     assert.ok(projection.project(0, 0, .5).y < projection.project(0, 0, -.5).y,
       'increasing Z must move the projected point upward');
+  }
+});
+
+test('XYZ axis edges follow projected exterior selection and VTM range ticks and units', () => {
+  const projection = createHistoryXYZProjection(720, 460,
+    { yaw: 45 * Math.PI / 180, pitch: 28 * Math.PI / 180, zoom: 1 });
+  const project = (x: number, y: number, z: number) => projection.project(x, y, z);
+  const ranges: [[number, number], [number, number], [number, number]] = [[0, 10], [-1, 1], [0, 100000]];
+  const axes = layoutHistoryXYZAxes(projection, project, ranges,
+    ['X · East (m)', 'Y · North (m)', 'Z · Height (m)'], { width: 720, height: 460 },
+    { measureText: text => Array.from(text).length * 7.5, lineHeight: 17 });
+  const center = projection.project(0, 0, 0);
+  for (let axis = 0; axis < 3; ++axis) {
+    const makeEdge = (position: number) => {
+      const start = [...projection.rear] as [number, number, number];
+      if (position & 1) start[(axis + 1) % 3] = projection.front[(axis + 1) % 3]!;
+      if (position & 2) start[(axis + 2) % 3] = projection.front[(axis + 2) % 3]!;
+      const end = [...start] as [number, number, number]; end[axis] = projection.front[axis]!;
+      return { start, end };
+    };
+    let selected = makeEdge(0), greatestDistance = -1;
+    for (let position = 0; position < 4; ++position) {
+      const edge = makeEdge(position), middle = [...edge.start] as [number, number, number];
+      middle[axis] = (edge.start[axis]! + edge.end[axis]!) / 2;
+      const projected = project(...middle), dx = projected.x - center.x, dy = projected.y - center.y;
+      const distance = dx * dx + dy * dy;
+      if (distance > greatestDistance) { greatestDistance = distance; selected = edge; }
+    }
+    assert.deepEqual(axes[axis]!.start, project(...selected.start));
+    assert.deepEqual(axes[axis]!.end, project(...selected.end));
+    assert.ok(axes[axis]!.titleLabel);
+    assert.ok(axes[axis]!.ticks.some(tick => tick.label));
+  }
+  assert.deepEqual(axes[0]!.ticks.map(tick => tick.value), [0, 2, 4, 6, 8, 10]);
+  assert.deepEqual(axes[0]!.ticks.map(tick => tick.text), ['0', '2', '4', '6', '8', '10']);
+  assert.deepEqual(historyXYZAxisNumberFormat(0, 100000), { divisor: 1e4, suffix: '万' });
+  assert.deepEqual(formatHistoryXYZAxisNumbers([0, 20000, 40000, 60000, 80000, 100000], 0, 100000),
+    ['0', '2万', '4万', '6万', '8万', '10万']);
+  assert.equal(new Set(formatHistoryXYZAxisNumbers([1e9, 1e9 + 1], 1e9, 1e9 + 1)).size, 2,
+    'adjacent large tick labels keep enough precision to remain distinct');
+
+  const labelBounds = axes.flatMap(axis => [
+    ...(axis.titleLabel ? [axis.titleLabel.bounds] : []),
+    ...axis.ticks.flatMap(tick => tick.label ? [tick.label.bounds] : []),
+  ]);
+  for (let index = 0; index < labelBounds.length; ++index) for (let other = index + 1; other < labelBounds.length; ++other) {
+    const left = labelBounds[index]!, right = labelBounds[other]!;
+    assert.ok(left.x + left.width <= right.x || right.x + right.width <= left.x
+      || left.y + left.height <= right.y || right.y + right.height <= left.y,
+    'visible XYZ tick/title labels do not overlap');
+  }
+});
+
+test('XYZ equal-distance axis edges at 135 degrees retain the first strict-greater selection', () => {
+  const projection = createHistoryXYZProjection(720, 460,
+    { yaw: 135 * Math.PI / 180, pitch: 28 * Math.PI / 180, zoom: 1 });
+  const axes = layoutHistoryXYZAxes(projection, projection.project.bind(projection),
+    [[0, 10], [-1, 1], [0, 100]], ['X', 'Y', 'Z'], { width: 720, height: 460 },
+    { measureText: text => Array.from(text).length * 8, lineHeight: 17 });
+  const center = projection.project(0, 0, 0);
+  for (let axis = 0; axis < 3; ++axis) {
+    let selected = 0, farthest = -1;
+    for (let position = 0; position < 4; ++position) {
+      const start = [...projection.rear] as [number, number, number];
+      if (position & 1) start[(axis + 1) % 3] = projection.front[(axis + 1) % 3]!;
+      if (position & 2) start[(axis + 2) % 3] = projection.front[(axis + 2) % 3]!;
+      const end = [...start] as [number, number, number]; end[axis] = projection.front[axis]!;
+      const middle = [...start] as [number, number, number]; middle[axis] = (start[axis]! + end[axis]!) / 2;
+      const screen = projection.project(...middle), dx = screen.x - center.x, dy = screen.y - center.y;
+      const distance = dx * dx + dy * dy;
+      if (distance > farthest) { farthest = distance; selected = position; }
+    }
+    assert.equal(axes[axis]!.edgeIndex, selected);
   }
 });
 
@@ -159,6 +237,13 @@ test('XYZ renderer keeps multiple trajectories independently styled and visible 
     trajectories:trajectoryDefinitions, axes:ids, axisOptions,
   }));
   const markup = render([trackA,trackB]);
+  assert.match(markup, /data-xyz-plot-clip="true"/);
+  assert.match(markup, /<g clip-path="url\(#vh-xyz-clip-[^)]+\)">/,
+    'trajectory geometry and hit marker stay inside the VTM plot rectangle');
+  assert.match(markup, /data-xyz-axis-edge="\d"/);
+  assert.match(markup, /data-xyz-title="x" data-xyz-title-text="X · X A"/);
+  assert.match(markup, /data-xyz-tick-value=/);
+  assert.equal((markup.match(/data-xyz-frame-edge=/g) ?? []).length, 12);
   const pathMarkup = (html: string, id: string) => html.match(new RegExp('<path[^>]*data-series-id="' + id + '"[^>]*>'))?.[0] ?? '';
   const pathA = pathMarkup(markup, 'path-a'), pathB = pathMarkup(markup, 'path-b');
   assert.match(pathA, /d="M[^"]+L/);

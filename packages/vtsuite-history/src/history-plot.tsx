@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { isolatedHistoryImage, nearestIsolatedIndex, type IsolatedHistoryPoints } from './history-isolated.js';
 import { panRange, plotReferenceKey, type PlotSettings, zoomRange } from '../../vtsuite-telemetry-ui/src/plot-model.js';
 import type { Reference } from '../../vtsuite-telemetry-ui/src/controller.js';
@@ -129,11 +129,21 @@ interface XYZBaseTrack {
 interface XYZProjectionBase { tracks: XYZBaseTrack[]; xBounds: NumericRange; yBounds: NumericRange; zBounds: NumericRange }
 interface ActivityBand { x: number; width: number; y: number; height: number; count: string; minimum: string; maximum: string; anchor: XYPoint }
 interface SeriesPath { id: string; name: string; unit: string; color: string; path: string; isolatedPath: string; points: XYPoint[]; activityBands: ActivityBand[]; isolatedSamples?: IsolatedHistoryPoints; isolatedOnly?: boolean; isState?: boolean; visible?: boolean; lineWidth?: number; linePattern?: PlotSettings['series'][number]['linePattern']; axis?: 'left'|'right'; xyzScreenX?: Float64Array; xyzScreenY?: Float64Array; xyzSourcePoints?: Array<XYZBasePoint | null> }
+type PlotPoint2D = { x: number; y: number };
+interface HistoryXYZLabelLayout { x: number; y: number; bounds: { x: number; y: number; width: number; height: number } }
+interface HistoryXYZTickLayout {
+  id: string; value: number; text: string; markStart: PlotPoint2D; markEnd: PlotPoint2D; label?: HistoryXYZLabelLayout;
+}
+interface HistoryXYZAxisLayout {
+  id: 'x' | 'y' | 'z'; color: string; start: PlotPoint2D; end: PlotPoint2D;
+  edgeIndex: number; drawAxis: boolean; title: string; titleLabel?: HistoryXYZLabelLayout; ticks: HistoryXYZTickLayout[];
+}
 interface PlotBuildResult {
   paths: SeriesPath[];
-  xyzGridLines?: Array<{ id: string; start: { x: number; y: number }; end: { x: number; y: number } }>;
-  xyzFrameLines?: Array<{ id: string; start: { x: number; y: number }; end: { x: number; y: number } }>;
-  axes: Array<{ label: string; start: { x: number; y: number }; end: { x: number; y: number } }>;
+  xyzGridFaces?: Array<{ id: string; points: PlotPoint2D[]; opacity: number }>;
+  xyzGridLines?: Array<{ id: string; start: PlotPoint2D; end: PlotPoint2D }>;
+  xyzFrameLines?: Array<{ id: string; start: PlotPoint2D; end: PlotPoint2D; rearEdge: boolean }>;
+  axes: HistoryXYZAxisLayout[];
   referencePaths: Array<{ id: string; label: string; path: string }>;
   xBounds: [number, number];
   yBounds: [number, number];
@@ -201,8 +211,9 @@ function historyXYZCubeLines(projection: HistoryXYZProjection,
   project: (x: number, y: number, z: number) => { x: number; y: number },
   ranges: [NumericRange, NumericRange, NumericRange]) {
   const normalize = (value: number, range: NumericRange) => (value - range[0]) / (range[1] - range[0]) - .5;
-  const gridTicks = ranges.map(range => niceTicks(range, 5)
+  const gridTicks = ranges.map(range => historyXYZTickValues(range)
     .map(value => normalize(value, range)).filter(value => value > -.5 + 1e-9 && value < .5 - 1e-9));
+  const gridFaces: NonNullable<PlotBuildResult['xyzGridFaces']> = [];
   const gridLines: NonNullable<PlotBuildResult['xyzGridLines']> = [];
   const frameLines: NonNullable<PlotBuildResult['xyzFrameLines']> = [];
   for (let axis = 0; axis < 3; ++axis) for (let position = 0; position < 4; ++position) {
@@ -211,10 +222,18 @@ function historyXYZCubeLines(projection: HistoryXYZProjection,
     if (position & 2) start[(axis + 2) % 3] = projection.front[(axis + 2) % 3]!;
     const end = [...start] as [number, number, number];
     end[axis] = projection.front[axis]!;
-    frameLines.push({ id: `frame-${axis}-${position}`, start: project(...start), end: project(...end) });
+    frameLines.push({ id: `frame-${axis}-${position}`, start: project(...start), end: project(...end), rearEdge: position === 0 });
   }
   for (let plane = 0; plane < 3; ++plane) {
     const u = (plane + 1) % 3, v = (plane + 2) % 3;
+    const a = [...projection.rear] as [number, number, number];
+    const b = [...projection.rear] as [number, number, number];
+    const c = [...projection.rear] as [number, number, number];
+    a[u] = c[u] = projection.front[u]!;
+    b[v] = c[v] = projection.front[v]!;
+    gridFaces.push({ id: `face-${plane}`, points: [
+      project(...projection.rear), project(...a), project(...c), project(...b),
+    ], opacity: (9 + plane * 3) / 255 });
     for (const axis of [u, v]) {
       const other = 3 - plane - axis;
       for (let index = 0; index < gridTicks[axis]!.length; ++index) {
@@ -226,7 +245,133 @@ function historyXYZCubeLines(projection: HistoryXYZProjection,
       }
     }
   }
-  return { gridLines, frameLines };
+  return { gridFaces, gridLines, frameLines };
+}
+
+let xyzAxisMeasureContext: CanvasRenderingContext2D | null | undefined;
+function historyXYZTextMetrics() {
+  if (xyzAxisMeasureContext === undefined && typeof document !== 'undefined') {
+    xyzAxisMeasureContext = document.createElement('canvas').getContext('2d');
+    if (xyzAxisMeasureContext) xyzAxisMeasureContext.font = '10pt "Microsoft YaHei UI", "Segoe UI", sans-serif';
+  }
+  const context = xyzAxisMeasureContext;
+  const fallback = (text: string) => Array.from(text).length * 8;
+  const font = context?.measureText('Mg');
+  return {
+    measureText: context ? (text: string) => context.measureText(text).width : fallback,
+    lineHeight: Math.max(16, (font?.fontBoundingBoxAscent ?? 12) + (font?.fontBoundingBoxDescent ?? 4) + 2),
+  };
+}
+
+interface HistoryXYZAxisSource { id: string; mode: HistoryValueMode }
+function historyXYZAxisTitles(axes: [HistoryXYZAxisSource[], HistoryXYZAxisSource[], HistoryXYZAxisSource[]],
+  overrides: [string | undefined, string | undefined, string | undefined],
+  availableAxes: Array<{ variableId: string; name: string; unit?: string }>): [string, string, string] {
+  const letters = ['X', 'Y', 'Z'];
+  const metadata = new Map(availableAxes.map(axis => [axis.variableId, axis]));
+  return axes.map((sources, index) => {
+    const names = [...new Set(sources.map(({ id, mode }) => {
+      const option = metadata.get(id), name = option?.name ?? id;
+      return option?.unit && mode !== 'raw' ? `${name} (${option.unit})` : name;
+    }))];
+    const suffix = overrides[index] || names.join(' / ');
+    return `${letters[index]}${suffix ? ` · ${suffix}` : ''}`;
+  }) as [string, string, string];
+}
+
+export function layoutHistoryXYZAxes(projection: HistoryXYZProjection,
+  project: (x: number, y: number, z: number) => PlotPoint2D,
+  ranges: [NumericRange, NumericRange, NumericRange],
+  titles: [string, string, string],
+  cell: { width: number; height: number; left?: number; top?: number },
+  metrics: { measureText(text: string): number; lineHeight: number }): HistoryXYZAxisLayout[] {
+  const axisIds = ['x', 'y', 'z'] as const;
+  const axisColors = ['var(--vh-xyz-axis-x, #96352a)', 'var(--vh-xyz-axis-y, #176445)', 'var(--vh-xyz-axis-z, #195c9c)'];
+  const cellLeft = cell.left ?? 0, cellTop = cell.top ?? 0;
+  const cellRight = cellLeft + cell.width, cellBottom = cellTop + cell.height;
+  const textBounds: Array<{ x: number; y: number; width: number; height: number }> = [];
+  const labelAt = (position: PlotPoint2D, text: string): HistoryXYZLabelLayout | undefined => {
+    const width = Math.min(cell.width, Math.max(1, metrics.measureText(text)));
+    const height = Math.min(cell.height, Math.max(1, metrics.lineHeight));
+    let x = position.x - width / 2, y = position.y - height / 2;
+    if (x < cellLeft) x = cellLeft;
+    if (x + width > cellRight) x = cellRight - width;
+    if (y < cellTop) y = cellTop;
+    if (y + height > cellBottom) y = cellBottom - height;
+    const bounds = { x, y, width, height };
+    const padded = { x: x - 2, y: y - 1, width: width + 4, height: height + 2 };
+    if (textBounds.some(taken => padded.x < taken.x + taken.width && padded.x + padded.width > taken.x
+      && padded.y < taken.y + taken.height && padded.y + padded.height > taken.y)) return undefined;
+    textBounds.push(padded);
+    return { x: x + width / 2, y: y + height / 2, bounds };
+  };
+  const elide = (text: string, maxWidth: number) => {
+    if (metrics.measureText(text) <= maxWidth) return text;
+    const chars = Array.from(text);
+    let low = 0, high = chars.length;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (metrics.measureText(`${chars.slice(0, middle).join('')}…`) <= maxWidth) low = middle;
+      else high = middle - 1;
+    }
+    return low ? `${chars.slice(0, low).join('')}…` : '…';
+  };
+  const edges = (axis: number, position: number) => {
+    const start = [...projection.rear] as [number, number, number];
+    if (position & 1) start[(axis + 1) % 3] = projection.front[(axis + 1) % 3]!;
+    if (position & 2) start[(axis + 2) % 3] = projection.front[(axis + 2) % 3]!;
+    const end = [...start] as [number, number, number];
+    end[axis] = projection.front[axis]!;
+    return { start, end };
+  };
+  const center = project(0, 0, 0);
+  return axisIds.map((axisId, axis) => {
+    let chosen = edges(axis, 0), selectedEdgeIndex = 0, farthest = -1;
+    for (let candidateIndex = 0; candidateIndex < 4; ++candidateIndex) {
+      const candidate = edges(axis, candidateIndex);
+      const middle: [number, number, number] = [...candidate.start];
+      middle[axis] = (candidate.start[axis]! + candidate.end[axis]!) / 2;
+      const screen = project(...middle), dx = screen.x - center.x, dy = screen.y - center.y;
+      const distance = dx * dx + dy * dy;
+      if (distance > farthest) { farthest = distance; selectedEdgeIndex = candidateIndex; chosen = candidate; }
+    }
+    const start = project(...chosen.start), end = project(...chosen.end);
+    const dx = end.x - start.x, dy = end.y - start.y, length = Math.hypot(dx, dy);
+    let outward = length > 0 ? { x: dy / length, y: -dx / length } : { x: 0, y: -1 };
+    const midpoint = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+    if (outward.x * (midpoint.x - center.x) + outward.y * (midpoint.y - center.y) < 0)
+      outward = { x: -outward.x, y: -outward.y };
+
+    const title = elide(titles[axis]!, cell.width * .7);
+    let titleLabel: HistoryXYZLabelLayout | undefined;
+    const ticks: HistoryXYZTickLayout[] = [];
+    if (length < 13) {
+      const titleY = Math.max(cellTop, cellTop + metrics.lineHeight) + axis * metrics.lineHeight;
+      titleLabel = labelAt({ x: cellLeft + metrics.measureText(title) / 2, y: titleY }, title);
+    } else {
+      const titleWidth = metrics.measureText(title);
+      titleLabel = labelAt({ x: midpoint.x + outward.x * (metrics.lineHeight * 1.65
+        + Math.abs(outward.x) * titleWidth * .5),
+      y: midpoint.y + outward.y * (metrics.lineHeight * 1.65 + Math.abs(outward.x) * titleWidth * .5) }, title);
+      const values = historyXYZTickValues(ranges[axis]!);
+      const labels = formatHistoryXYZAxisNumbers(values, ranges[axis]![0], ranges[axis]![1]);
+      for (let index = 0; index < values.length; ++index) {
+        const coordinate = [...chosen.start] as [number, number, number];
+        coordinate[axis] = (values[index]! - ranges[axis]![0])
+          / (ranges[axis]![1] - ranges[axis]![0]) - .5;
+        const position = project(...coordinate), text = labels[index]!;
+        const padding = Math.abs(outward.x) * metrics.measureText(text) * .5;
+        const label = labelAt({ x: position.x + outward.x * (metrics.lineHeight * .72 + padding),
+          y: position.y + outward.y * (metrics.lineHeight * .72 + padding) }, text);
+        ticks.push({ id: `${axisId}-${index}`, value: values[index]!, text,
+          markStart: position,
+          markEnd: { x: position.x + outward.x * 4, y: position.y + outward.y * 4 },
+          ...(label ? { label } : {}) });
+      }
+    }
+    return { id: axisId, color: axisColors[axis]!, start, end, edgeIndex: selectedEdgeIndex, drawAxis: length >= 13,
+      title, ...(titleLabel ? { titleLabel } : {}), ticks };
+  });
 }
 function readNs(value: string | undefined) { return value && /^-?\d+$/.test(value) ? BigInt(value) : undefined; }
 
@@ -243,7 +388,15 @@ export function initialHistoryPlotCamera(plotSettings?: PlotSettings) {
     yaw: plotSettings.view3d.azimuth * Math.PI / 180,
     pitch: plotSettings.view3d.elevation * Math.PI / 180,
     zoom: plotSettings.view3d.zoom,
-  } : { yaw: Math.PI / 4, pitch: 0.48, zoom: 1 };
+  } : { yaw: Math.PI / 4, pitch: 28 * Math.PI / 180, zoom: 1 };
+}
+
+export function rotateHistoryPlotCamera(camera: HistoryXYZCamera, deltaX: number, deltaY: number): HistoryXYZCamera {
+  const radiansPerPixel = .5 * Math.PI / 180;
+  const unwrappedYaw = camera.yaw + deltaX * radiansPerPixel;
+  const yaw = Math.atan2(Math.sin(unwrappedYaw), Math.cos(unwrappedYaw));
+  const pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, camera.pitch - deltaY * radiansPerPixel));
+  return { yaw, pitch, zoom: camera.zoom };
 }
 
 function sameCamera(left: { yaw: number; pitch: number; zoom: number },
@@ -364,6 +517,21 @@ function configuredBounds(axis: PlotSettings['axes'][keyof PlotSettings['axes']]
     Number.isFinite(maximum + margin) ? maximum + margin : maximum];
 }
 
+function historyXYZBounds(axis: PlotSettings['axes'][keyof PlotSettings['axes']] | undefined,
+  values: number[], fallback: NumericRange = [0, 1]): NumericRange {
+  if (axis && !axis.automatic && Number.isFinite(axis.min) && Number.isFinite(axis.max) && axis.min! < axis.max!)
+    return [axis.min!, axis.max!];
+  let minimum = Infinity, maximum = -Infinity;
+  for (const value of values) if (Number.isFinite(value)) {
+    minimum = Math.min(minimum, value); maximum = Math.max(maximum, value);
+  }
+  if (!Number.isFinite(minimum)) return fallback;
+  if (minimum !== maximum) return [minimum, maximum];
+  const margin = Math.max(.5, Math.abs(minimum) * Number.EPSILON * 4);
+  const lower = minimum - margin, upper = maximum + margin;
+  return [Number.isFinite(lower) ? lower : minimum, Number.isFinite(upper) ? upper : maximum];
+}
+
 function dashForPattern(pattern: PlotSettings['series'][number]['linePattern'] | undefined) {
   return pattern === 'dash' ? '8 4' : pattern === 'dash-dot' ? '7 3 1 3' : pattern === 'dot' ? '2 3' : undefined;
 }
@@ -432,6 +600,79 @@ function labelTick(value: number) {
   return Number(value.toPrecision(5)).toString();
 }
 
+export interface HistoryXYZAxisNumberFormat { divisor: number; suffix: string }
+export function historyXYZAxisNumberFormat(minimum: number, maximum: number): HistoryXYZAxisNumberFormat {
+  const magnitude = Math.max(Math.abs(minimum), Math.abs(maximum));
+  if (magnitude >= 1e8) return { divisor: 1e8, suffix: '亿' };
+  if (magnitude >= 1e4) return { divisor: 1e4, suffix: '万' };
+  return { divisor: 1, suffix: '' };
+}
+
+function expandedDecimal(value: number) {
+  const text = value.toString();
+  const exponentIndex = text.search(/[eE]/);
+  if (exponentIndex < 0) return text;
+  const exponent = Number(text.slice(exponentIndex + 1));
+  let mantissa = text.slice(0, exponentIndex);
+  const negative = mantissa.startsWith('-');
+  if (negative || mantissa.startsWith('+')) mantissa = mantissa.slice(1);
+  const pointIndex = mantissa.indexOf('.');
+  const decimalPosition = (pointIndex < 0 ? mantissa.length : pointIndex) + exponent;
+  const digits = mantissa.replace('.', '');
+  let result = decimalPosition <= 0 ? `0.${'0'.repeat(-decimalPosition)}${digits}`
+    : decimalPosition >= digits.length ? `${digits}${'0'.repeat(decimalPosition - digits.length)}`
+      : `${digits.slice(0, decimalPosition)}.${digits.slice(decimalPosition)}`;
+  if (result.includes('.')) result = result.replace(/0+$/, '').replace(/\.$/, '');
+  return negative ? `-${result}` : result;
+}
+
+function conciseXYZNumber(value: number, precision: number) {
+  const text = value.toPrecision(precision);
+  const exponentIndex = text.search(/[eE]/);
+  if (exponentIndex < 0) return Number(text).toString();
+  const mantissa = Number(text.slice(0, exponentIndex)).toString();
+  const exponent = Number(text.slice(exponentIndex + 1));
+  return `${mantissa}e${exponent >= 0 ? '+' : '-'}${String(Math.abs(exponent)).padStart(2, '0')}`;
+}
+
+/** VTM axis-wide 万/亿 scaling and unique six-tick precision selection. */
+export function formatHistoryXYZAxisNumbers(values: number[], minimum: number, maximum: number): string[] {
+  const format = historyXYZAxisNumberFormat(minimum, maximum);
+  for (let precision = 5; precision <= 12; ++precision) {
+    const labels = values.map(value => {
+      if (!Number.isFinite(value)) return '';
+      if (value === 0) return '0';
+      const scaled = value / format.divisor;
+      return scaled === 0 ? expandedDecimal(value) : `${conciseXYZNumber(scaled, precision)}${format.suffix}`;
+    });
+    if (new Set(labels).size === values.length || precision === 12) return labels;
+  }
+  return [];
+}
+
+export function historyXYZTickValues(range: NumericRange, count = 6): number[] {
+  const span = range[1] - range[0];
+  if (!(span > 0) || !Number.isFinite(span)) return [];
+  const desired = span / Math.max(1, count - 1);
+  const power = 10 ** Math.floor(Math.log10(desired));
+  if (!(power > 0) || !Number.isFinite(power)) return [];
+  let step = 10 * power;
+  for (const multiplier of [1, 2, 2.5, 5]) {
+    const candidate = multiplier * power;
+    if (candidate >= desired * (1 - 1e-12)) { step = candidate; break; }
+  }
+  const values: number[] = [];
+  const first = Math.ceil(range[0] / step) * step;
+  for (let index = 0; index < 12; ++index) {
+    let value = first + index * step;
+    if (value > range[1] + step * 1e-12) break;
+    if (value < range[0] - step * 1e-12) continue;
+    if (Math.abs(value) < step * 1e-12) value = 0;
+    values.push(value);
+  }
+  return values.length ? values : [(range[0] + range[1]) / 2];
+}
+
 function niceTicks(range: [number, number], target = 5) {
   const span = range[1] - range[0];
   if (!Number.isFinite(span) || span <= 0) return range;
@@ -492,6 +733,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   referenceTimeNs, onReferenceTimeChange, cameraPan, onCameraPanChange, plotSettings, useSeriesValueModes = false,
   useExplicitPlotSettings = false, onPlotSettingsChange }: HistoryPlotProps) {
   const surface = useRef<HTMLElement>(null);
+  const xyzClipId = `vh-xyz-clip-${useId().replaceAll(':', '')}`;
   const [surfaceSize, setSurfaceSize] = useState({ width: 0, height: 0 });
   const [legendPosition, setLegendPosition] = useState<{ left: number; top: number }>();
   const [legendSize, setLegendSize] = useState<{ width: number; height: number }>();
@@ -743,9 +985,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       rawTracks.push({ series: item, id: trajectory.id, xId: trajectory.xId, yId: trajectory.yId,
         zId: trajectory.zId, isState, points });
     }
-    const xBounds = configuredBounds(plotSettings?.axes.x, axisNumbers[0]!, bounds([0, 1]));
-    const yBounds = configuredBounds(plotSettings?.axes.y, axisNumbers[1]!, bounds([0, 1]));
-    const zBounds = configuredBounds(plotSettings?.axes.z, axisNumbers[2]!, bounds([0, 1]));
+    const xBounds = historyXYZBounds(plotSettings?.axes.x, axisNumbers[0]!);
+    const yBounds = historyXYZBounds(plotSettings?.axes.y, axisNumbers[1]!);
+    const zBounds = historyXYZBounds(plotSettings?.axes.z, axisNumbers[2]!);
     const normalize = (value: number, range: NumericRange) => (value - range[0]) / (range[1] - range[0]) - .5;
     return { xBounds, yBounds, zBounds, tracks: rawTracks.map(track => ({
       seriesId: track.id, series: track.series, isState: track.isState,
@@ -787,17 +1029,20 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           isolatedPath: visible ? isolatedMarkerPath(singletonPoints) : '', points: [], activityBands: [],
           xyzScreenX: screenX, xyzScreenY: screenY, xyzSourcePoints: track.points, isState: track.isState } as SeriesPath;
       });
-      const first = trajectories?.[0];
       const axisName = (id: string) => availableAxes.find(axis => axis.variableId === id)?.name ?? id;
       const normalize = (value: number, range: NumericRange) => (value - range[0]) / (range[1] - range[0]) - .5;
-      const { gridLines: xyzGridLines, frameLines: xyzFrameLines } = historyXYZCubeLines(projection, project,
+      const { gridFaces: xyzGridFaces, gridLines: xyzGridLines, frameLines: xyzFrameLines } = historyXYZCubeLines(projection, project,
         [xyzProjectionBase.xBounds, xyzProjectionBase.yBounds, xyzProjectionBase.zBounds]);
-      const axisOrigin = project(-.5, -.5, -.5);
-      const axes = first ? [
-        { label: plotSettings?.axes.x.label || axisName(first.xId), end: project(.5, -.5, -.5) },
-        { label: plotSettings?.axes.y.label || axisName(first.yId), end: project(-.5, .5, -.5) },
-        { label: plotSettings?.axes.z.label || axisName(first.zId), end: project(-.5, -.5, .5) },
-      ].map(axis => ({ ...axis, start: axisOrigin })) : [];
+      const visibleTrajectories = (trajectories ?? []).filter(trajectory => trajectory.visible !== false);
+      const titles = historyXYZAxisTitles([
+        visibleTrajectories.map(trajectory => ({ id: trajectory.xId, mode: trajectoryAxisMode(trajectory, 'x') })),
+        visibleTrajectories.map(trajectory => ({ id: trajectory.yId, mode: trajectoryAxisMode(trajectory, 'y') })),
+        visibleTrajectories.map(trajectory => ({ id: trajectory.zId, mode: trajectoryAxisMode(trajectory, 'z') })),
+      ], [plotSettings?.axes.x.label, plotSettings?.axes.y.label, plotSettings?.axes.z.label], availableAxes);
+      const axes = layoutHistoryXYZAxes(projection, project,
+        [xyzProjectionBase.xBounds, xyzProjectionBase.yBounds, xyzProjectionBase.zBounds],
+        titles,
+        { left: 3, top: 3, width: plotWidth - 6, height: plotHeight - 6 }, historyXYZTextMetrics());
       const referencePaths = plotSettings?.referenceLines.flatMap(line => {
         const axis = line.axis === 'left' ? 'y' : line.axis;
         const axisRange = axis === 'x' ? xyzProjectionBase.xBounds : axis === 'y' ? xyzProjectionBase.yBounds
@@ -822,11 +1067,11 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         return [{ id: line.id, label: line.label,
           path: projected.map((point, index) => (index ? 'L' : 'M') + point.x + ',' + point.y).join('') + 'Z' }];
       }) ?? [];
-      return { paths, xyzGridLines, xyzFrameLines, axes, referencePaths,
+      return { paths, xyzGridFaces, xyzGridLines, xyzFrameLines, axes, referencePaths,
         xBounds: [0, 1] as NumericRange, yBounds: [0, 1] as NumericRange,
         zBounds: [0, 1] as NumericRange,
-        xLabel: plotSettings?.axes.x.label || axisName(first?.xId ?? ''),
-        yLabel: `${plotSettings?.axes.y.label || axisName(first?.yId ?? '—')} · ${plotSettings?.axes.z.label || axisName(first?.zId ?? '—')}`,
+        xLabel: axes[0]?.title ?? axisName(trajectories?.[0]?.xId ?? ''),
+        yLabel: `${axes[1]?.title ?? 'Y'} · ${axes[2]?.title ?? 'Z'}`,
         timeAxis: false };
     }
     const explicitRange = windowStart !== undefined && windowEnd !== undefined && windowEnd > windowStart;
@@ -1070,15 +1315,16 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         const z = axisValue(values.z, track.trajectory.zValueMode, track.trajectory.zId);
         return x === undefined || y === undefined || z === undefined ? [] : [{ point, x, y, z }];
       }));
-      const xr = axisRangeOverride?.x ?? configuredBounds(plotSettings?.axes.x, samples.map(value => value.x), bounds([0, 1]));
-      const yr = axisRangeOverride?.y ?? configuredBounds(plotSettings?.axes.y, samples.map(value => value.y), bounds([0, 1]));
-      const zr = axisRangeOverride?.z ?? configuredBounds(plotSettings?.axes.z, samples.map(value => value.z), bounds([0, 1]));
+      const xr = axisRangeOverride?.x ?? historyXYZBounds(plotSettings?.axes.x, samples.map(value => value.x));
+      const yr = axisRangeOverride?.y ?? historyXYZBounds(plotSettings?.axes.y, samples.map(value => value.y));
+      const zr = axisRangeOverride?.z ?? historyXYZBounds(plotSettings?.axes.z, samples.map(value => value.z));
       const projection = createHistoryXYZProjection(innerWidth, innerHeight, camera, xyzPanOffset);
       const project = (x: number, y: number, z: number) => {
         const point = projection.project(x, y, z);
         return { x: SVG.left + point.x, y: SVG.top + point.y };
       };
-      const { gridLines: xyzGridLines, frameLines: xyzFrameLines } = historyXYZCubeLines(projection, project, [xr, yr, zr]);
+      const { gridFaces: xyzGridFaces, gridLines: xyzGridLines, frameLines: xyzFrameLines } =
+        historyXYZCubeLines(projection, project, [xr, yr, zr]);
       const normalize = (value: number, range: [number, number]) => (value - range[0]) / (range[1] - range[0]) - 0.5;
       const paths = tracks.map((track, index) => {
         const points: Array<XYPoint | null> = [];
@@ -1112,14 +1358,17 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           points: plotted, activityBands: [], isolatedSamples: undefined, isolatedOnly: false,
           isState: availableAxes.find(axis => axis.variableId === track.trajectory.zId)?.isState === true };
       });
-      const first = tracks[0]?.trajectory ?? trajectories[0]!;
-      const axisName = (id: string) => availableAxes.find(axis => axis.variableId === id)?.name ?? id;
-      const axisOrigin = project(-0.5, -0.5, -0.5);
-      const axes = [
-        { label: plotSettings?.axes.x.label || axisName(first.xId), end: project(0.5, -0.5, -0.5) },
-        { label: plotSettings?.axes.y.label || axisName(first.yId), end: project(-0.5, 0.5, -0.5) },
-        { label: plotSettings?.axes.z.label || axisName(first.zId), end: project(-0.5, -0.5, 0.5) },
-      ].map(axis => ({ ...axis, start: axisOrigin }));
+      const axisTracks = tracks.filter(track => track.trajectory.visible !== false);
+      const titles = historyXYZAxisTitles([
+        axisTracks.map(track => ({ id: track.trajectory.xId,
+          mode: valueModeForAxis(track.trajectory.xValueMode, track.trajectory.xId) })),
+        axisTracks.map(track => ({ id: track.trajectory.yId,
+          mode: valueModeForAxis(track.trajectory.yValueMode, track.trajectory.yId) })),
+        axisTracks.map(track => ({ id: track.trajectory.zId,
+          mode: valueModeForAxis(track.trajectory.zValueMode, track.trajectory.zId) })),
+      ], [plotSettings?.axes.x.label, plotSettings?.axes.y.label, plotSettings?.axes.z.label], availableAxes);
+      const axes = layoutHistoryXYZAxes(projection, project, [xr, yr, zr], titles,
+        { left: 3, top: 3, width: plotWidth - 6, height: plotHeight - 6 }, historyXYZTextMetrics());
       const referencePaths = plotSettings?.referenceLines.flatMap(line => {
         const axis = line.axis === 'left' ? 'y' : line.axis;
         const axisRange = axis === 'x' ? xr : axis === 'y' ? yr : axis === 'z' ? zr : undefined;
@@ -1133,10 +1382,10 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         return [{ id: line.id, label: line.label,
           path: projected.map((point, index) => (index ? 'L' : 'M') + point.x + ',' + point.y).join('') + 'Z' }];
       }) ?? [];
-      return { paths, xyzGridLines, xyzFrameLines, axes, referencePaths, xBounds: [0, 1] as [number, number],
+      return { paths, xyzGridFaces, xyzGridLines, xyzFrameLines, axes, referencePaths, xBounds: [0, 1] as [number, number],
         yBounds: [0, 1] as [number, number], zBounds: zr,
-        xLabel: plotSettings?.axes.x.label || axisName(first.xId),
-        yLabel: (plotSettings?.axes.y.label || axisName(first.yId)) + ' · ' + (plotSettings?.axes.z.label || axisName(first.zId)),
+        xLabel: axes[0]?.title ?? 'X',
+        yLabel: `${axes[1]?.title ?? 'Y'} · ${axes[2]?.title ?? 'Z'}`,
         timeAxis: false };
     }
     if (pairedTrajectories.length) {
@@ -1152,20 +1401,23 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           z = numericAxis(axes.z, zVariable, zIsState);
         return x === undefined || y === undefined || z === undefined ? [] : [{ point, x, y, z }];
       }));
-      const xr = configuredBounds(plotSettings?.axes.x, samples.map(value => value.x), bounds([0,1]));
-      const yr = configuredBounds(plotSettings?.axes.y, samples.map(value => value.y), bounds([0,1]));
-      const zr = configuredBounds(plotSettings?.axes.z, samples.map(value => value.z), bounds([0,1]));
+      const xr = historyXYZBounds(plotSettings?.axes.x, samples.map(value => value.x));
+      const yr = historyXYZBounds(plotSettings?.axes.y, samples.map(value => value.y));
+      const zr = historyXYZBounds(plotSettings?.axes.z, samples.map(value => value.z));
       const projection = createHistoryXYZProjection(innerWidth, innerHeight, camera, xyzPanOffset);
       const project = (x: number, y: number, z: number) => {
         const point = projection.project(x, y, z);
         return { x: SVG.left + point.x, y: SVG.top + point.y };
       };
-      const { gridLines: xyzGridLines, frameLines: xyzFrameLines } = historyXYZCubeLines(projection, project, [xr, yr, zr]);
-      const axes = [
-        { label: availableAxes.find(axis => axis.variableId === xVariable)?.name ?? xVariable, end: project(.5, -.5, -.5) },
-        { label: availableAxes.find(axis => axis.variableId === yVariable)?.name ?? yVariable, end: project(-.5, .5, -.5) },
-        { label: availableAxes.find(axis => axis.variableId === zVariable)?.name ?? zVariable, end: project(-.5, -.5, .5) },
-      ].map(axis => ({ ...axis, start: project(-.5, -.5, -.5) }));
+      const { gridFaces: xyzGridFaces, gridLines: xyzGridLines, frameLines: xyzFrameLines } =
+        historyXYZCubeLines(projection, project, [xr, yr, zr]);
+      const titles = historyXYZAxisTitles([
+        [{ id: xVariable, mode: modeForSeries(xVariable) }],
+        [{ id: yVariable, mode: modeForSeries(yVariable) }],
+        [{ id: zVariable, mode: modeForSeries(zVariable) }],
+      ], [plotSettings?.axes.x.label, plotSettings?.axes.y.label, plotSettings?.axes.z.label], availableAxes);
+      const axes = layoutHistoryXYZAxes(projection, project, [xr, yr, zr], titles,
+        { left: 3, top: 3, width: plotWidth - 6, height: plotHeight - 6 }, historyXYZTextMetrics());
       const paths = pairedTrajectories.map((item, index) => {
         const points: Array<XYPoint | null> = [];
         for (const point of item.points) {
@@ -1209,7 +1461,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           (y! - yr[0]) / (yr[1] - yr[0]) - .5, (z! - zr[0]) / (zr[1] - zr[0]) - .5));
         return [{ id: line.id, label: line.label, path: projected.map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`).join('') + 'Z' }];
       }) ?? [];
-      return { paths, xyzGridLines, xyzFrameLines, axes, referencePaths,
+      return { paths, xyzGridFaces, xyzGridLines, xyzFrameLines, axes, referencePaths,
         xBounds: [0, 1] as [number, number], yBounds: [0, 1] as [number, number],
         xLabel: plotSettings?.axes.x.label || xVariable,
         yLabel: `${plotSettings?.axes.y.label || yVariable} · ${plotSettings?.axes.z.label || zVariable}`, timeAxis: false };
@@ -1226,27 +1478,29 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       joined.set(key, entry);
     }
     const xyzValues = [...joined.values()].filter(entry => entry.values.every(Number.isFinite));
-      const xr = axisRangeOverride?.x ?? configuredBounds(plotSettings?.axes.x, xyzValues.map(entry => entry.values[0]), bounds([0,1]));
-      const yr = axisRangeOverride?.y ?? configuredBounds(plotSettings?.axes.y, xyzValues.map(entry => entry.values[1]), bounds([0,1]));
-      const zr = axisRangeOverride?.z ?? configuredBounds(plotSettings?.axes.z, xyzValues.map(entry => entry.values[2]), bounds([0,1]));
+    const xr = axisRangeOverride?.x ?? historyXYZBounds(plotSettings?.axes.x, xyzValues.map(entry => entry.values[0]));
+    const yr = axisRangeOverride?.y ?? historyXYZBounds(plotSettings?.axes.y, xyzValues.map(entry => entry.values[1]));
+    const zr = axisRangeOverride?.z ?? historyXYZBounds(plotSettings?.axes.z, xyzValues.map(entry => entry.values[2]));
     const projection = createHistoryXYZProjection(innerWidth, innerHeight, camera, xyzPanOffset);
     const project = (x: number, y: number, z: number) => {
       const point = projection.project(x, y, z);
       return { x: SVG.left + point.x, y: SVG.top + point.y };
     };
-    const { gridLines: xyzGridLines, frameLines: xyzFrameLines } = historyXYZCubeLines(projection, project, [xr, yr, zr]);
+    const { gridFaces: xyzGridFaces, gridLines: xyzGridLines, frameLines: xyzFrameLines } =
+      historyXYZCubeLines(projection, project, [xr, yr, zr]);
+    const titles = historyXYZAxisTitles([
+      selectedX ? [{ id: selectedX.variableId, mode: modeForSeries(selectedX.variableId) }] : [],
+      selectedY ? [{ id: selectedY.variableId, mode: modeForSeries(selectedY.variableId) }] : [],
+      selectedZ ? [{ id: selectedZ.variableId, mode: modeForSeries(selectedZ.variableId) }] : [],
+    ], [plotSettings?.axes.x.label, plotSettings?.axes.y.label, plotSettings?.axes.z.label], availableAxes);
+    const axes = layoutHistoryXYZAxes(projection, project, [xr, yr, zr], titles,
+      { left: 3, top: 3, width: plotWidth - 6, height: plotHeight - 6 }, historyXYZTextMetrics());
     const xyzPoints = xyzValues.map(entry => {
       const x = (entry.values[0] - xr[0]) / (xr[1] - xr[0]) - 0.5;
       const y = (entry.values[1] - yr[0]) / (yr[1] - yr[0]) - 0.5;
       const z = (entry.values[2] - zr[0]) / (zr[1] - zr[0]) - 0.5;
       return { source: entry.point, ...project(x, y, z) };
     });
-    const axisOrigin = project(-0.5, -0.5, -0.5);
-    const axes = [
-      { label: plotSettings?.axes.x.label || selectedX?.name || 'X', end: project(0.5, -0.5, -0.5) },
-      { label: plotSettings?.axes.y.label || selectedY?.name || 'Y', end: project(-0.5, 0.5, -0.5) },
-      { label: plotSettings?.axes.z.label || selectedZ?.name || 'Z', end: project(-0.5, -0.5, 0.5) },
-    ].map(axis => ({ ...axis, start: axisOrigin }));
     const xyzPath = pathFor(xyzPoints.map(point => point), false);
     const plotPath: SeriesPath[] = xyzSeries.length === 3 ? [{ id: 'xyz', name: xyzSeries.map(series => series.name).join(' · '),
       unit: '', color: visualSeriesSettings('xyz')?.color ?? COLORS[0]!, lineWidth: visualSeriesSettings('xyz')?.lineWidth ?? 1.8,
@@ -1254,7 +1508,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       path: xyzPath,
       isolatedPath: xyzPoints.length === 1 ? isolatedMarkerPath(xyzPoints) : '', points: xyzPoints, activityBands: [],
       isolatedSamples: undefined, isolatedOnly: false }] : [];
-    return { paths: plotPath, xyzGridLines, xyzFrameLines, axes, referencePaths: [],
+    return { paths: plotPath, xyzGridFaces, xyzGridLines, xyzFrameLines, axes, referencePaths: [],
       xBounds: [0, 1] as [number, number], yBounds: [0, 1] as [number, number], zBounds: zr,
       xLabel: `X · ${selectedX?.name ?? '—'}`, yLabel: `Y · ${selectedY?.name ?? '—'} · Z · ${selectedZ?.name ?? '—'}`, timeAxis: false };
   }, [series, mode, activeValueMode, xVariable, yVariable, zVariable, innerWidth, innerHeight, selectedX, selectedY, selectedZ, windowStart, windowEnd, camera,
@@ -1463,6 +1717,12 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       <span>{data.series.length} 个变量</span>
     </header>}
     <svg className="vh-plot-svg" viewBox={`0 0 ${plotWidth} ${plotHeight}`} role="img" aria-label={title}
+      data-plot-client-width={plotWidth} data-plot-client-height={plotHeight}
+      data-plot-rect-left={SVG.left} data-plot-rect-top={SVG.top}
+      data-plot-rect-width={innerWidth} data-plot-rect-height={innerHeight}
+      data-xyz-camera-yaw={mode === 'xyz' ? camera.yaw : ''}
+      data-xyz-camera-pitch={mode === 'xyz' ? camera.pitch : ''}
+      data-xyz-camera-zoom={mode === 'xyz' ? camera.zoom : ''}
       data-rendered-axis-x-min={String(built.xBounds[0])} data-rendered-axis-x-max={String(built.xBounds[1])}
       data-rendered-axis-y-min={String(built.yBounds[0])} data-rendered-axis-y-max={String(built.yBounds[1])}
       data-rendered-axis-right-min={built.rightBounds ? String(built.rightBounds[0]) : ''}
@@ -1493,9 +1753,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         lastPointer.current = { x: event.clientX, y: event.clientY };
         const orbit = cameraDrag.current;
         if (orbit) {
-          scheduleCameraPreview({ yaw: orbit.yaw + (event.clientX - orbit.x) * .008,
-            pitch: Math.max(-1.35, Math.min(1.35, orbit.pitch + (event.clientY - orbit.y) * .008)),
-            zoom: cameraDraft.current.zoom });
+          scheduleCameraPreview(rotateHistoryPlotCamera({ yaw: orbit.yaw, pitch: orbit.pitch,
+            zoom: cameraDraft.current.zoom }, event.clientX - orbit.x, event.clientY - orbit.y));
           return;
         }
         if (mode === 'xyz' && dragMode.current === 'panXYZ' && dragStart.current !== undefined) {
@@ -1547,6 +1806,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
               const source = series.xyzSourcePoints[index]?.source;
               if (!source) continue;
               const x = series.xyzScreenX[index]!, y = series.xyzScreenY[index]!;
+              if (x < SVG.left || x > SVG.left + innerWidth || y < SVG.top || y > SVG.top + innerHeight) continue;
               const distance = Math.hypot(x - cursorX, y - cursorY);
               if (!nearest || distance < nearest.distance) nearest = { point: { source, x, y }, seriesId: series.id, distance };
             }
@@ -1749,6 +2009,10 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         if (timeNavigation && lower !== undefined && upper !== undefined) publishWindow(lower, upper);
       }}>
       <rect x="0" y="0" width={plotWidth} height={plotHeight} fill="var(--vh-plot-bg, #ffffff)"/>
+      <defs><clipPath id={xyzClipId} clipPathUnits="userSpaceOnUse">
+        <rect className="vh-xyz-plot-clip" data-xyz-plot-clip="true" x={SVG.left} y={SVG.top}
+          width={innerWidth} height={innerHeight}/>
+      </clipPath></defs>
       {mode !== 'xyz' && xTicks.map((tick, index) => {
         const x = scale(tick.value, built.xBounds, SVG.left, SVG.left + innerWidth);
         return <g key={index}><line x1={x} y1={SVG.top} x2={x} y2={SVG.top + innerHeight} stroke="var(--vh-plot-grid, #e5e9ef)" strokeDasharray="4 4"/>
@@ -1765,15 +2029,33 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         return <text key={`right-${index}`} className="vh-plot-tick-right" x={SVG.left + innerWidth + 7}
           y={y + 4} textAnchor="start">{labelTick(tick)}</text>;
       })}
+      {mode === 'xyz' && built.xyzGridFaces?.map(face => <polygon key={face.id} className="vh-xyz-grid-face"
+        data-xyz-grid-face={face.id}
+        points={face.points.map(point => `${point.x},${point.y}`).join(' ')}
+        fill="var(--vh-plot-axis, #778395)" fillOpacity={face.opacity} stroke="none" pointerEvents="none"/>)}
       {mode === 'xyz' && built.xyzGridLines?.map(line => <line key={line.id} className="vh-xyz-grid-line"
+        data-xyz-grid-line={line.id}
         x1={line.start.x} y1={line.start.y} x2={line.end.x} y2={line.end.y}
-        stroke="var(--vh-plot-grid, #e5e9ef)" strokeOpacity=".72" strokeWidth="1" pointerEvents="none"/>)}
+        stroke="var(--vh-plot-axis, #778395)" strokeOpacity=".22" strokeWidth="1" pointerEvents="none"/>)}
       {mode === 'xyz' && built.xyzFrameLines?.map(line => <line key={line.id} className="vh-xyz-frame-line"
+        data-xyz-frame-edge={line.id} data-xyz-frame-rear={line.rearEdge}
         x1={line.start.x} y1={line.start.y} x2={line.end.x} y2={line.end.y}
-        stroke="var(--vh-plot-axis, #778395)" strokeOpacity=".62" strokeWidth="1" pointerEvents="none"/>)}
-      {mode === 'xyz' ? built.axes.map(axis => <g key={axis.label}>
-        <line x1={axis.start.x} y1={axis.start.y} x2={axis.end.x} y2={axis.end.y} stroke="var(--vh-plot-axis, #778395)"/>
-        <text x={axis.end.x + 5} y={axis.end.y - 5}>{axis.label}</text>
+        stroke="var(--vh-plot-axis, #778395)" strokeOpacity={line.rearEdge ? '.22' : '.4'}
+        strokeWidth="1" pointerEvents="none"/>)}
+      {mode === 'xyz' ? built.axes.map(axis => <g key={axis.id} data-xyz-axis={axis.id} data-xyz-axis-edge={axis.edgeIndex}>
+        {axis.drawAxis && <line data-xyz-axis-line={axis.id} x1={axis.start.x} y1={axis.start.y}
+          x2={axis.end.x} y2={axis.end.y} stroke={axis.color} strokeWidth="1.3" pointerEvents="none"/>}
+        {axis.titleLabel && <text className="vh-xyz-axis-title" data-xyz-title={axis.id} data-xyz-title-text={axis.title}
+          data-xyz-title-bounds={`${axis.titleLabel.bounds.x},${axis.titleLabel.bounds.y},${axis.titleLabel.bounds.width},${axis.titleLabel.bounds.height}`}
+          x={axis.titleLabel.x} y={axis.titleLabel.y} textAnchor="middle" dominantBaseline="central"
+          style={{ fill: axis.color }}>{axis.title}</text>}
+        {axis.ticks.map(tick => <g key={tick.id} data-xyz-tick-value={String(tick.value)} data-xyz-tick-text={tick.text}>
+          <line className="vh-xyz-axis-tick" x1={tick.markStart.x} y1={tick.markStart.y}
+            x2={tick.markEnd.x} y2={tick.markEnd.y} stroke={axis.color} strokeWidth="1" pointerEvents="none"/>
+          {tick.label && <text className="vh-xyz-axis-tick-label" data-xyz-tick-label={tick.text}
+            x={tick.label.x} y={tick.label.y} textAnchor="middle" dominantBaseline="central"
+            style={{ fill: axis.color }}>{tick.text}</text>}
+        </g>)}
       </g>) : <g>
         <line x1={SVG.left} y1={SVG.top} x2={SVG.left} y2={SVG.top + innerHeight} stroke="var(--vh-plot-axis, #778395)"/>
         <line x1={SVG.left} y1={SVG.top + innerHeight} x2={SVG.left + innerWidth} y2={SVG.top + innerHeight} stroke="var(--vh-plot-axis, #778395)"/>
@@ -1789,14 +2071,16 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         width={innerWidth} height={innerHeight} preserveAspectRatio="none" pointerEvents="none"/>}
       {isolatedImages.right && <image className="vh-isolated-point-layer" href={isolatedImages.right} x={SVG.left} y={SVG.top}
         width={innerWidth} height={innerHeight} preserveAspectRatio="none" pointerEvents="none"/>}
-      {built.paths.map((series, index) => <path key={series.id} data-series-id={series.id} d={isSeriesVisible(series.id) ? series.path : ''}
-        fill="none" stroke={series.color || COLORS[index % COLORS.length]} strokeWidth={series.lineWidth ?? 1.8}
-        strokeDasharray={dashForPattern(series.linePattern)} vectorEffect="non-scaling-stroke"/>)}
-      {built.paths.map((series, index) => <path key={`${series.id}:isolated`}
-        className="vh-isolated-samples" data-sample-count={series.points.length}
-        d={isSeriesVisible(series.id) ? series.isolatedPath : ''} fill={series.color || COLORS[index % COLORS.length]} stroke="none"/>)}
-      {hover && <g>{mode !== 'xyz' && <line x1={hover.screenX} y1={SVG.top} x2={hover.screenX} y2={SVG.top + innerHeight} stroke="#707a88" strokeDasharray="4 4"/>}
-        <circle cx={hover.screenX} cy={hover.screenY} r="4" fill="#fff" stroke="#2865b0" strokeWidth="2"/></g>}
+      <g clipPath={mode === 'xyz' ? `url(#${xyzClipId})` : undefined}>
+        {built.paths.map((series, index) => <path key={series.id} data-series-id={series.id} d={isSeriesVisible(series.id) ? series.path : ''}
+          fill="none" stroke={series.color || COLORS[index % COLORS.length]} strokeWidth={series.lineWidth ?? 1.8}
+          strokeDasharray={dashForPattern(series.linePattern)} vectorEffect="non-scaling-stroke"/>)}
+        {built.paths.map((series, index) => <path key={`${series.id}:isolated`}
+          className="vh-isolated-samples" data-sample-count={series.points.length}
+          d={isSeriesVisible(series.id) ? series.isolatedPath : ''} fill={series.color || COLORS[index % COLORS.length]} stroke="none"/>)}
+        {hover && <g>{mode !== 'xyz' && <line x1={hover.screenX} y1={SVG.top} x2={hover.screenX} y2={SVG.top + innerHeight} stroke="#707a88" strokeDasharray="4 4"/>}
+          <circle cx={hover.screenX} cy={hover.screenY} r="4" fill="#fff" stroke="#2865b0" strokeWidth="2"/></g>}
+      </g>
       {referenceX !== undefined && <line className="vh-reference-line" x1={referenceX} y1={SVG.top}
         x2={referenceX} y2={SVG.top + innerHeight} stroke="#c35c24" strokeDasharray="3 3" pointerEvents="none"/>}
       {brush && Math.abs(brush.to - brush.from) > 5 && <rect x={Math.min(brush.from, brush.to)} y={SVG.top}
