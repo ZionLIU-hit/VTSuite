@@ -1,4 +1,6 @@
 #include "HistoryService.h"
+#include "history/HistoryPairedReduction.h"
+#include <QScopeGuard>
 #include "plot/PlotDsl.h"
 #include <QTemporaryDir>
 #include <QtTest>
@@ -9,6 +11,25 @@ using namespace vtsuite;
 class HistoryServiceTest final : public QObject {
   Q_OBJECT
 private slots:
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__)) && LDBL_MANT_DIG == 64
+  void pairedU64RepresentativesDoNotDependOnWorkerPrecision() {
+    struct Point { double x,y; bool breakBefore; };
+    QVector<Point> points;
+    for(int i=0;i<12000;++i)
+      points.append({std::sin(i*0.011),double(9007199254740992ULL+2*((i/37)%5)),i==0});
+    const auto readControl=[](){ unsigned short cw; asm volatile("fnstcw %0":"=m"(cw)); return cw; };
+    const auto writeControl=[](unsigned short cw){ asm volatile("fldcw %0"::"m"(cw):"memory"); };
+    const auto original=readControl();
+    const auto restore=qScopeGuard([&]{writeControl(original);});
+    const unsigned short extended=original|0x0300, doublePrecision=(original&~0x0300)|0x0200;
+    std::atomic_bool cancel{false};
+    writeControl(extended);
+    const auto reference=paired_plot::representativeIndices<2>(points,240,cancel);
+    writeControl(doublePrecision);
+    QCOMPARE(paired_plot::representativeIndices<2>(points,240,cancel),reference);
+    QCOMPARE(readControl(),doublePrecision);
+  }
+#endif
   void historyPlotScriptUsesVtmCompilerAndVariableCatalog() {
     const QStringList ids{QStringLiteral("A"), QStringLiteral("B")};
     auto initial = VtmPlot::preset(VtmPlot::Type::Time, ids);

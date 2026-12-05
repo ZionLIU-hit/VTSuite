@@ -6,10 +6,30 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cfloat>
 #include <numeric>
 #include <stdexcept>
 
 namespace vtsuite::paired_plot {
+
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__)) && LDBL_MANT_DIG == 64
+// The Qt request thread and std::async workers may inherit different x87
+// precision controls. Compute chord deviations at the declared long-double
+// precision on both, including for UInt64 channels above 2^53.
+class ScopedExtendedPrecision {
+public:
+  ScopedExtendedPrecision() {
+    asm volatile("fnstcw %0" : "=m"(previous_));
+    const unsigned short extended=previous_|0x0300;
+    asm volatile("fldcw %0" : : "m"(extended) : "memory");
+  }
+  ~ScopedExtendedPrecision() { asm volatile("fldcw %0" : : "m"(previous_) : "memory"); }
+  ScopedExtendedPrecision(const ScopedExtendedPrecision&)=delete;
+  ScopedExtendedPrecision& operator=(const ScopedExtendedPrecision&)=delete;
+private:
+  unsigned short previous_;
+};
+#endif
 
 struct Run {
   int first;
@@ -128,6 +148,9 @@ template<int Dimensions, typename Points>
 QVector<int> representativeIndices(const Points& points,qsizetype budget,
                                const std::atomic_bool& cancel)
 {
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__)) && LDBL_MANT_DIG == 64
+  const ScopedExtendedPrecision precision;
+#endif
   QVector<int> selected;
   if (points.size() <= budget) {
     selected.resize(points.size());
