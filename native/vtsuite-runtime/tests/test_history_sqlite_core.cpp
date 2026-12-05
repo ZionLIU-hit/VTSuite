@@ -6,6 +6,7 @@
 #include "history/HistorySqliteCancellation.h"
 #include "history/HistoryStore.h"
 #include "history/simple/Observation.h"
+#include "history/simple/CompactObservationData.h"
 #include "history/simple/ObservationRecorder.h"
 #include "history/simple/SimpleHistory.h"
 
@@ -117,6 +118,33 @@ class HistorySqliteCoreTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void compactCountHonorsPartialBlocksAndFrozenSequences()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        HistorySql::Connection store(temp.filePath("count.sqlite"),false);
+        CompactObservationData::create(store.db);
+        QVector<Observation> rows;
+        for (qint64 variable : {1,2}) for (int sequence=1; sequence<=1100; ++sequence) {
+            Observation row;
+            row.variable=variable;row.domain=1;row.sequence=sequence;
+            row.timeNs=row.receiveNs=sequence*1000;
+            row.raw=row.engineering=Value::signedInteger(sequence);
+            row.quality=DataQuality::Valid;
+            rows.append(row);
+        }
+        qint64 written=0,bytes=0;
+        CompactObservationData::write(store.db,CompactObservationData::pack(rows,{}),written,bytes);
+        std::atomic_bool cancel{false};
+        ReadRequest request{{1,2,2},0,1100000,1100,false};
+        QCOMPARE(CompactObservationData::count(store.db,request,cancel),2200);
+        request.fromNs=30000;request.toNs=1090000;
+        request.lowerSequenceExclusive=40;request.upperSequence=1070;
+        QCOMPARE(CompactObservationData::count(store.db,request,cancel),2*(1070-40));
+        request.fromNs=1050000;request.toNs=1050999;
+        QCOMPARE(CompactObservationData::count(store.db,request,cancel),2);
+    }
+
     void A01_oldEmbeddedObservationsRemainQueryable()
     {
         QTemporaryDir temporary;

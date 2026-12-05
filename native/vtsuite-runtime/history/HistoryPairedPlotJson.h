@@ -43,6 +43,7 @@ struct HistoryPairedPlotRequest {
   bool preserveContinuity = true;
   bool preserveTransitions = false;
   bool interactive = false;
+  bool binaryWire = false;
 };
 
 HistoryPairedPlotRequest historyPairedPlotRequest(

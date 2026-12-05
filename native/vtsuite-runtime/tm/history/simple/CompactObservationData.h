@@ -3,6 +3,7 @@
 #include "Observation.h"
 #include <QSqlDatabase>
 #include <QSet>
+#include <functional>
 
 namespace VtmHistory {
 
@@ -11,6 +12,8 @@ namespace VtmHistory {
 namespace CompactObservationData {
 
 constexpr int schemaVersion = 2;
+
+using PairedBlockVisitor = std::function<bool(qint64 variableKey,qint64 domainKey,int samples,QByteArray payload)>;
 
 void create(QSqlDatabase& db);
 
@@ -32,6 +35,9 @@ std::unique_ptr<ObservationCursor> cursor(QSqlDatabase& db, const ReadRequest& r
     PageBoundary boundary = PageBoundary::Exclusive, const std::atomic_bool* cancel = nullptr);
 bool visitPlot(QSqlDatabase& db,const ReadRequest&,const SimplePlot::Window&,
     const std::atomic_bool&,PlotObservationScan&,const std::function<bool(const Observation&,bool)>&);
+// One SQLite cursor obtains the compressed blocks for all selected axes.
+bool visitPairedBlocks(QSqlDatabase& db,const ReadRequest& request,bool scanWholeRecording,
+    const std::atomic_bool& cancel,const PairedBlockVisitor& visitor);
 qint64 count(QSqlDatabase& db, const ReadRequest& request, const std::atomic_bool& cancel);
 std::pair<qint64,qint64> sampleAndFrameCounts(QSqlDatabase& db,
     const ReadRequest& request, const std::atomic_bool& cancel);

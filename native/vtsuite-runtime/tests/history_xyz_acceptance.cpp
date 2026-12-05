@@ -50,7 +50,7 @@ QJsonObject scoped(const QString& modelId, const QString& scopeId,
 
 QJsonObject acceptanceEntry(TmService& service, const QJsonObject& base,
                             const QString& recordingId, const QStringList& variableIds,
-                            const QJsonObject& prefix)
+                            const QJsonObject& prefix, const QString& responsePath = {})
 {
   QJsonObject openRequest = base;
   openRequest.insert("sourceIds", QJsonArray{recordingId});
@@ -85,6 +85,7 @@ QJsonObject acceptanceEntry(TmService& service, const QJsonObject& base,
   const qint64 plotMs = plotTimer.elapsed();
   require(plotted.value("status").toString() == QStringLiteral("OK"),
           QStringLiteral("History plot failed: %1").arg(QString::fromUtf8(QJsonDocument(plotted).toJson())));
+  if (!responsePath.isEmpty()) writeJson(responsePath, plotted);
 
   const auto trajectories = plotted.value("trajectories").toArray();
   require(trajectories.size() == 1, QStringLiteral("Expected one XYZ trajectory."));
@@ -180,7 +181,9 @@ QJsonObject run(const QString& manifestPath)
   const auto prefixes = manifest.value("prefixes").toArray();
   for (const auto& value : prefixes) {
     const auto prefix = value.toObject();
-    results.append(acceptanceEntry(service, base, recordingId, variableIds, prefix));
+    const QString responsePath = prefix.value("frames").toInt() == manifest.value("frameCount").toInt()
+      ? QDir(outputRoot).filePath(QStringLiteral("xyz-one-million-native-response.json")) : QString{};
+    results.append(acceptanceEntry(service, base, recordingId, variableIds, prefix, responsePath));
   }
   QJsonObject output{{"status", "PASS"}, {"manifest", manifestPath},
     {"recordingId", recordingId}, {"results", results}};

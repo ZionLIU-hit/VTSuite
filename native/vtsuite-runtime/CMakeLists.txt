@@ -49,6 +49,7 @@ add_library(vtsuite_tm_core STATIC
   tm/history/HistoryStateChangeSearch.cpp
   tm/history/simple/SimpleHistory.cpp
   tm/history/simple/CompactObservationCodec.cpp tm/history/simple/CompactObservationData.cpp
+  tm/history/simple/CompactPairedInput.cpp
   tm/history/simple/RowObservationStore.cpp tm/history/simple/ObservationLodStore.cpp
   tm/history/simple/LodMaintenance.cpp tm/history/simple/ObservationReducer.cpp
   tm/history/HistoryCacheCoordinator.cpp tm/history/HistoryRecoveryPlan.cpp
@@ -67,7 +68,8 @@ target_link_libraries(vtsuite_tm_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6
 target_compile_definitions(vtsuite_tm_core PRIVATE VTSUITE_RUNTIME_VERSION="${PROJECT_VERSION}")
 add_library(vtsuite_runtime_core STATIC
   src/MonitoringService.cpp src/HistoryService.cpp src/TmService.cpp src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp
-  history/HistoryPlotJson.cpp history/HistoryPairedPlotJson.cpp history/HistoryReplayService.cpp
+  history/HistoryPlotJson.cpp history/HistoryPairedPlotJson.cpp history/HistoryAlignedPairs.cpp
+  history/HistoryPairedWire.cpp history/HistoryReplayService.cpp
 )
 target_include_directories(vtsuite_runtime_core PUBLIC src . tm tm/core tm/protocol tm/formula)
 target_link_libraries(vtsuite_runtime_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql vtsuite_tc_core vtsuite_tm_core)
@@ -186,10 +188,9 @@ add_executable(history_xyz_fixture EXCLUDE_FROM_ALL tests/history_xyz_fixture.cp
 target_link_libraries(history_xyz_fixture PRIVATE vtsuite_tm_core)
 add_dependencies(history_xyz_fixture vtm_qsqlite)
 
-add_executable(history_xyz_acceptance EXCLUDE_FROM_ALL tests/history_xyz_acceptance.cpp)
-target_link_libraries(history_xyz_acceptance PRIVATE vtsuite_runtime_core)
-add_dependencies(history_xyz_acceptance vtm_qsqlite)
-
-add_executable(history_xy_acceptance EXCLUDE_FROM_ALL tests/history_xy_acceptance.cpp)
-target_link_libraries(history_xy_acceptance PRIVATE vtsuite_runtime_core)
-add_dependencies(history_xy_acceptance vtm_qsqlite)
+foreach(target IN ITEMS history_xy_acceptance history_xyz_acceptance
+    history_xy_same_ns_acceptance history_xy_async_fallback_acceptance)
+  add_executable(${target} EXCLUDE_FROM_ALL tests/${target}.cpp)
+  target_link_libraries(${target} PRIVATE vtsuite_runtime_core)
+  add_dependencies(${target} vtm_qsqlite)
+endforeach()

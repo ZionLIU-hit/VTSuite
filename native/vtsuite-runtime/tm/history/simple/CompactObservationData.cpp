@@ -79,7 +79,9 @@ void selectBlocks(QSqlQuery& query, const ReadRequest& request, const QString& f
 {
     QString sql = QStringLiteral("SELECT %1 FROM compact_block").arg(fields);
     if (!request.productionTime) sql += QStringLiteral(" INDEXED BY compact_block_time");
-    sql += QStringLiteral(" WHERE variable_key=? AND first_sequence<=? AND last_sequence>? ");
+    sql += QStringLiteral(" WHERE first_sequence<=? AND last_sequence>? ");
+    addPlaceholders(sql, request.variables.size(), QStringLiteral("variable_key"));
+    sql += QLatin1Char(' ');
     const QString first = request.productionTime ? QStringLiteral("first_production") : QStringLiteral("first_time");
     const QString last = request.productionTime ? QStringLiteral("last_production") : QStringLiteral("last_time");
     const auto firstCell=floorDiv(request.fromNs,cellWidth), lastCell=floorDiv(request.toNs,cellWidth);
@@ -103,9 +105,9 @@ void selectBlocks(QSqlQuery& query, const ReadRequest& request, const QString& f
     sql += order;
     query.setForwardOnly(true);
     query.prepare(sql);
-    query.addBindValue(request.variables.front());
     query.addBindValue(request.upperSequence);
     query.addBindValue(request.lowerSequenceExclusive);
+    for (const auto variable : request.variables) query.addBindValue(variable);
     if (!request.productionTime) {
         query.addBindValue(firstCell);
         if (firstCell!=lastCell) {
@@ -725,32 +727,84 @@ bool visitPlot(QSqlDatabase& db,const ReadRequest& request,const SimplePlot::Win
     return true;
 }
 
+bool visitPairedBlocks(QSqlDatabase& db,const ReadRequest& request,bool scanWholeRecording,
+                       const std::atomic_bool& cancel,const PairedBlockVisitor& visitor)
+{
+    QSqlQuery blocks(db);
+    const auto fields=QStringLiteral("variable_key,domain_key,samples,payload");
+    if (scanWholeRecording) {
+        // A broad selection over the whole recording reads adjacent table pages.
+        // The time-cell index is still used for narrower selections below.
+        auto sql=QStringLiteral("SELECT ")+fields+QStringLiteral(" FROM compact_block NOT INDEXED "
+            "WHERE first_sequence<=? AND last_sequence>? AND first_time<=? AND last_time>=?");
+        addPlaceholders(sql,request.variables.size(),QStringLiteral("variable_key"));
+        blocks.setForwardOnly(true);
+        HistorySql::prepare(blocks,sql);
+        blocks.addBindValue(request.upperSequence);
+        blocks.addBindValue(request.lowerSequenceExclusive);
+        blocks.addBindValue(request.toNs);
+        blocks.addBindValue(request.fromNs);
+        for (const auto variable:request.variables) blocks.addBindValue(variable);
+        HistorySql::exec(blocks);
+    } else {
+        selectBlocks(blocks,request,fields);
+    }
+    while (blocks.next()) {
+        if (cancel.load(std::memory_order_relaxed)) HistorySql::fail(QStringLiteral("CANCELLED"));
+        if (!visitor(blocks.value(0).toLongLong(),blocks.value(1).toLongLong(),
+                     blocks.value(2).toInt(),blocks.value(3).toByteArray())) return false;
+    }
+    checkQuery(blocks);
+    return true;
+}
+
 qint64 count(QSqlDatabase& db,const ReadRequest& request,const std::atomic_bool& cancel)
 {
     if (!validRequest(request)) return 0;
-    qint64 total=0;
-    const auto columns=request.productionTime
-        ? QStringLiteral("first_production,last_production,first_sequence,last_sequence,samples,payload")
-        : QStringLiteral("first_time,last_time,first_sequence,last_sequence,samples,payload");
-    QSet<qint64> seen;
-    for (const auto variable:request.variables) {
-        if (seen.contains(variable)) continue;
-        seen.insert(variable);
-        auto scoped=request;
-        scoped.variables={variable};
-        QSqlQuery query(db);
-        selectBlocks(query,scoped,columns);
-        while (query.next()) {
-            if (cancel.load(std::memory_order_relaxed)) return 0;
-            if (!request.productionTime && request.timeRanges.isEmpty() &&
-                query.value(0).toLongLong()>=request.fromNs && query.value(1).toLongLong()<=request.toNs &&
-                query.value(2).toLongLong()>request.lowerSequenceExclusive &&
-                query.value(3).toLongLong()<=request.upperSequence) total+=query.value(4).toLongLong();
-            else for (const auto& row:CompactObservationCodec::decode(query.value(5).toByteArray()))
-                if (included(row,request)) ++total;
+    // Replay can select a whole protocol rather than the query UI's 100
+    // variables. Leave room for the time, domain and sequence parameters.
+    const qsizetype batchSize=qMax<qsizetype>(1,900-request.domains.size());
+    if (request.variables.size()>batchSize) {
+        ReadRequest batch=request;
+        batch.variables.clear();
+        QSet<qint64> seen;
+        qint64 sum=0;
+        for (const auto key : request.variables) {
+            if (seen.contains(key)) continue;
+            seen.insert(key);
+            batch.variables.append(key);
+            if (batch.variables.size()==batchSize) {
+                sum+=count(db,batch,cancel);
+                if (cancel.load(std::memory_order_relaxed)) return 0;
+                batch.variables.clear();
+            }
         }
-        checkQuery(query);
+        return batch.variables.isEmpty()?sum:sum+count(db,batch,cancel);
     }
+    qint64 total=0;
+    QString edgeFilter;
+    QSqlQuery totals(db);
+    if (!request.productionTime && request.timeRanges.isEmpty()) {
+        // A complete block's sample count is exact. Keep payload blobs out of
+        // this aggregation; only clipped time/sequence boundaries need decoding.
+        const auto covered=QStringLiteral("(first_time>=%1 AND last_time<=%2 AND first_sequence>%3 AND last_sequence<=%4)")
+            .arg(request.fromNs).arg(request.toNs).arg(request.lowerSequenceExclusive).arg(request.upperSequence);
+        const auto columns=QStringLiteral("COALESCE(SUM(CASE WHEN %1 THEN samples END),0),"
+                                          "COUNT(CASE WHEN NOT %1 THEN 1 END)").arg(covered);
+        selectBlocks(totals,request,columns);
+        if (!totals.next()) { checkQuery(totals); return 0; }
+        total=totals.value(0).toLongLong();
+        if (!totals.value(1).toLongLong()) return total;
+        edgeFilter=QStringLiteral(" AND NOT ")+covered;
+    }
+    QSqlQuery edges(db);
+    selectBlocks(edges,request,QStringLiteral("payload"),edgeFilter);
+    while (edges.next()) {
+        if (cancel.load(std::memory_order_relaxed)) return 0;
+        for (const auto& row:CompactObservationCodec::decode(edges.value(0).toByteArray()))
+            if (included(row,request)) ++total;
+    }
+    checkQuery(edges);
     return total;
 }
 

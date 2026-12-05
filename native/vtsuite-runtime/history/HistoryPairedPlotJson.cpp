@@ -1,18 +1,18 @@
 #include "HistoryPairedPlotJson.h"
+#include "HistoryAlignedPairs.h"
+#include "HistoryPairedReduction.h"
+#include "HistoryPairedWire.h"
 
-#include "history/HistoryPlotJson.h"
-#include "history/simple/SimpleHistory.h"
 #include "plot/PlotDataSet.h"
 
 #include <QJsonArray>
+#include <QElapsedTimer>
 #include <QSet>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <limits>
 #include <map>
-#include <numeric>
 #include <optional>
 #include <tuple>
 #include <stdexcept>
@@ -85,380 +85,7 @@ QString preciseText(double value)
   return std::isfinite(value) ? QString::number(value, 'g', 17) : QString{};
 }
 
-struct XYZRun {
-  int first = 0;
-  int last = 0;
-  int size() const { return last - first + 1; }
-  int minimum() const { return first == last ? 1 : 2; }
-};
 
-using XYZCoordinate = std::array<double, 3>;
-using XYCoordinate = std::array<double, 2>;
-
-template<typename Point>
-XYZCoordinate coordinates(const Point& point)
-{
-  return {point.x, point.y, point.z};
-}
-
-template<typename Point>
-XYCoordinate xyCoordinates(const Point& point)
-{
-  return {point.x, point.y};
-}
-
-template<typename Point>
-QVector<qsizetype> representativeQuotas(const QVector<QVector<Point>>& trajectories, qsizetype budget)
-{
-  constexpr qsizetype outerEndpoints = 4;
-  qsizetype total = 0;
-  qsizetype minimum = 0;
-  for (const auto& points : trajectories) {
-    total += points.size();
-    minimum += qMin(outerEndpoints, points.size());
-  }
-  const qsizetype extra = qMin(budget, total) - minimum;
-  const qsizetype eligible = total - minimum;
-  QVector<qsizetype> quotas;
-  quotas.reserve(trajectories.size());
-  qsizetype remainder = 0;
-  for (const auto& points : trajectories) {
-    const qsizetype base = qMin(outerEndpoints, points.size());
-    const qsizetype preceding = remainder;
-    remainder += points.size() - base;
-    const auto share = [&](qsizetype amount) {
-      return eligible > 0 && extra > 0 ? qsizetype(qint64(extra) * amount / eligible) : 0;
-    };
-    quotas.append(base + share(remainder) - share(preceding));
-  }
-  return quotas;
-}
-
-template<typename Point>
-void appendXYRun(QVector<int>& selected, const QVector<Point>& points,
-                 const XYZRun& run, int limit, const std::array<int, 4>& extremes,
-                 const std::atomic_bool& cancel)
-{
-  if (run.size() <= limit) {
-    for (int index = run.first; index <= run.last; ++index) selected.append(index);
-    return;
-  }
-
-  QVector<int> vertices{run.first, run.last};
-  for (const int index : extremes) {
-    if (vertices.size() < limit && index > run.first && index < run.last && !vertices.contains(index))
-      vertices.append(index);
-  }
-
-  const int interior = run.size() - 2;
-  const int extras = limit - int(vertices.size());
-  constexpr int featuresPerBucket = 5; // greatest chord deviation, min/max X and min/max Y
-  const int buckets = (extras + featuresPerBucket - 1) / featuresPerBucket;
-  for (int bucket = 0; bucket < buckets; ++bucket) {
-    const int first = run.first + 1 + int(qint64(interior) * bucket / buckets);
-    const int end = run.first + 1 + int(qint64(interior) * (bucket + 1) / buckets);
-    const int allocation = int(qint64(extras) * (bucket + 1) / buckets
-                               - qint64(extras) * bucket / buckets);
-    std::array<int, featuresPerBucket> features;
-    features.fill(first);
-    const auto left = xyCoordinates(points[first - 1]);
-    const auto right = xyCoordinates(points[end]);
-    std::array<long double, 2> normalization;
-    for (int axis = 0; axis < 2; ++axis)
-      normalization[axis] = 1 / std::max(1e-300L,
-          std::abs(static_cast<long double>(right[axis]) - left[axis]));
-    long double greatestDeviation = -1;
-    for (int index = first; index < end; ++index) {
-      if ((index & 8191) == 0 && cancel.load(std::memory_order_relaxed))
-        invalidPlot(QStringLiteral("绘图已取消。"));
-      const auto value = xyCoordinates(points[index]);
-      const long double fraction = (index - first + 1) / static_cast<long double>(end - first + 1);
-      long double deviation = 0;
-      for (int axis = 0; axis < 2; ++axis) {
-        const int minimumSlot = 1 + axis * 2;
-        const int maximumSlot = minimumSlot + 1;
-        if (value[axis] < xyCoordinates(points[features[minimumSlot]])[axis])
-          features[minimumSlot] = index;
-        if (value[axis] > xyCoordinates(points[features[maximumSlot]])[axis])
-          features[maximumSlot] = index;
-        const auto expected = std::lerp(static_cast<long double>(left[axis]),
-            static_cast<long double>(right[axis]), fraction);
-        deviation += std::abs(value[axis] - expected) * normalization[axis];
-      }
-      if (deviation > greatestDeviation) {
-        greatestDeviation = deviation;
-        features[0] = index;
-      }
-    }
-    int added = 0;
-    for (const int index : features) {
-      bool duplicate = false;
-      for (int prior = 0; prior < added; ++prior) {
-        if (vertices[vertices.size() - 1 - prior] == index) {
-          duplicate = true;
-          break;
-        }
-      }
-      if (duplicate) continue;
-      vertices.append(index);
-      if (++added == allocation) break;
-    }
-  }
-  std::sort(vertices.begin(), vertices.end());
-  vertices.erase(std::unique(vertices.begin(), vertices.end()), vertices.end());
-  selected.append(vertices);
-}
-
-template<typename Point>
-QVector<int> representativeXY(const QVector<Point>& points, qsizetype budget,
-                              const std::atomic_bool& cancel)
-{
-  QVector<int> selected;
-  if (points.isEmpty()) return selected;
-  QVector<XYZRun> runs;
-  std::array<int, 4> extremes{};
-  int first = 0;
-  qsizetype mandatory = 0;
-  for (int index = 0; index < points.size(); ++index) {
-    if ((index & 8191) == 0 && cancel.load(std::memory_order_relaxed))
-      invalidPlot(QStringLiteral("绘图已取消。"));
-    if (index > 0 && points[index].breakBefore) {
-      runs.append({first, index - 1});
-      mandatory += runs.last().minimum();
-      first = index;
-    }
-    const auto value = xyCoordinates(points[index]);
-    for (int axis = 0; axis < 2; ++axis) {
-      if (value[axis] < xyCoordinates(points[extremes[axis * 2]])[axis])
-        extremes[axis * 2] = index;
-      if (value[axis] > xyCoordinates(points[extremes[axis * 2 + 1]])[axis])
-        extremes[axis * 2 + 1] = index;
-    }
-  }
-  runs.append({first, int(points.size() - 1)});
-  mandatory += runs.last().minimum();
-
-  QVector<int> retained;
-  if (mandatory <= budget) {
-    retained.resize(runs.size());
-    std::iota(retained.begin(), retained.end(), 0);
-  } else {
-    QSet<int> chosen;
-    qsizetype remaining = budget;
-    const auto retain = [&](int index) {
-      if (!chosen.contains(index) && runs[index].minimum() <= remaining) {
-        chosen.insert(index);
-        remaining -= runs[index].minimum();
-      }
-    };
-    retain(0);
-    retain(int(runs.size() - 1));
-    for (const int extreme : extremes) {
-      const auto run = std::lower_bound(runs.cbegin(), runs.cend(), extreme,
-          [](const XYZRun& candidate, int point) { return candidate.last < point; });
-      if (run != runs.cend()) retain(int(run - runs.cbegin()));
-    }
-    const qsizetype maximumRunCost = mandatory == runs.size() ? 1 : 2;
-    for (int phase = 0; phase < 3 && remaining > 0; ++phase) {
-      const qsizetype targetCount = qMin(qsizetype(runs.size()),
-          qMax<qsizetype>(1, remaining / maximumRunCost));
-      for (qsizetype slot = 0; slot < targetCount && remaining > 0; ++slot) {
-        const qsizetype at = (qint64(4 * slot + phase + 1) * runs.size()) / (4 * targetCount);
-        retain(int(at));
-      }
-    }
-    retained = chosen.values();
-    std::sort(retained.begin(), retained.end());
-  }
-
-  qsizetype used = 0;
-  qsizetype eligible = 0;
-  for (const int index : retained) {
-    used += runs[index].minimum();
-    eligible += runs[index].size() - runs[index].minimum();
-  }
-  const qsizetype extra = qMin<qsizetype>(budget - used, eligible);
-  qsizetype remainder = 0;
-  const auto share = [&](qsizetype amount) {
-    return eligible > 0 ? qint64(extra) * amount / eligible : 0;
-  };
-  for (const int index : retained) {
-    const auto& run = runs[index];
-    const qsizetype preceding = remainder;
-    remainder += run.size() - run.minimum();
-    const int limit = run.minimum() + int(share(remainder) - share(preceding));
-    appendXYRun(selected, points, run, limit, extremes, cancel);
-  }
-  return selected;
-}
-
-template<typename Point>
-void appendXYZRun(QVector<int>& selected,const QVector<Point>& points,
-                  const XYZRun& run,int limit,const std::array<int,6>& extremes,
-                  const std::atomic_bool& cancel)
-{
-  if (run.size() <= limit) {
-    for (int index = run.first; index <= run.last; ++index) selected.append(index);
-    return;
-  }
-
-  QVector<int> vertices{run.first, run.last};
-  for (const int index : extremes) {
-    if (vertices.size() < limit && index > run.first && index < run.last && !vertices.contains(index))
-      vertices.append(index);
-  }
-
-  const int interior = run.size() - 2;
-  const int extras = limit - int(vertices.size());
-  const int buckets = (extras + 6) / 7;
-  for (int bucket = 0; bucket < buckets; ++bucket) {
-    const int first = run.first + 1 + int(qint64(interior) * bucket / buckets);
-    const int end = run.first + 1 + int(qint64(interior) * (bucket + 1) / buckets);
-    const int allocation = int(qint64(extras) * (bucket + 1) / buckets
-                               - qint64(extras) * bucket / buckets);
-    std::array<int, 7> features;
-    features.fill(first);
-    const auto left = coordinates(points[first - 1]);
-    const auto right = coordinates(points[end]);
-    std::array<long double, 3> normalization;
-    for (int axis = 0; axis < 3; ++axis)
-      normalization[axis] = 1 / std::max(1e-300L,
-          std::abs(static_cast<long double>(right[axis]) - left[axis]));
-    long double greatestDeviation = -1;
-    for (int index = first; index < end; ++index) {
-      if ((index & 8191) == 0 && cancel.load(std::memory_order_relaxed))
-        invalidPlot(QStringLiteral("绘图已取消。"));
-      const auto value = coordinates(points[index]);
-      const long double fraction = (index - first + 1) / static_cast<long double>(end - first + 1);
-      long double deviation = 0;
-      for (int axis = 0; axis < 3; ++axis) {
-        if (value[axis] < coordinates(points[features[1 + axis * 2]])[axis]) features[1 + axis * 2] = index;
-        if (value[axis] > coordinates(points[features[2 + axis * 2]])[axis]) features[2 + axis * 2] = index;
-        const auto expected = std::lerp(static_cast<long double>(left[axis]),
-            static_cast<long double>(right[axis]), fraction);
-        deviation += std::abs(value[axis] - expected) * normalization[axis];
-      }
-      if (deviation > greatestDeviation) {
-        greatestDeviation = deviation;
-        features[0] = index;
-      }
-    }
-    int added = 0;
-    for (const int index : features) {
-      bool duplicate = false;
-      for (int prior = 0; prior < added; ++prior) {
-        if (vertices[vertices.size() - 1 - prior] == index) {
-          duplicate = true;
-          break;
-        }
-      }
-      if (duplicate) continue;
-      vertices.append(index);
-      if (++added == allocation) break;
-    }
-  }
-  std::sort(vertices.begin(), vertices.end());
-  vertices.erase(std::unique(vertices.begin(), vertices.end()), vertices.end());
-  selected.append(vertices);
-}
-
-template<typename Point>
-QVector<int> representativeXYZ(const QVector<Point>& points,qsizetype budget,
-                               const std::atomic_bool& cancel)
-{
-  QVector<int> selected;
-  if (points.isEmpty()) return selected;
-  QVector<XYZRun> runs;
-  std::array<int,6> extremes{};
-  int first = 0;
-  qsizetype mandatory = 0;
-  for (int index = 0; index < points.size(); ++index) {
-    if ((index & 8191) == 0 && cancel.load(std::memory_order_relaxed))
-      invalidPlot(QStringLiteral("绘图已取消。"));
-    if (index > 0 && points[index].breakBefore) {
-      runs.append({first, index - 1});
-      mandatory += runs.last().minimum();
-      first = index;
-    }
-    const auto value = coordinates(points[index]);
-    for (int axis = 0; axis < 3; ++axis) {
-      if (value[axis] < coordinates(points[extremes[axis * 2]])[axis]) extremes[axis * 2] = index;
-      if (value[axis] > coordinates(points[extremes[axis * 2 + 1]])[axis]) extremes[axis * 2 + 1] = index;
-    }
-  }
-  runs.append({first, int(points.size() - 1)});
-  mandatory += runs.last().minimum();
-
-  QVector<int> retained;
-  if (mandatory <= budget) {
-    retained.resize(runs.size());
-    std::iota(retained.begin(), retained.end(), 0);
-  } else {
-    QSet<int> chosen;
-    qsizetype remaining = budget;
-    const auto retain = [&](int index) {
-      if (!chosen.contains(index) && runs[index].minimum() <= remaining) {
-        chosen.insert(index);
-        remaining -= runs[index].minimum();
-      }
-    };
-    retain(0);
-    retain(int(runs.size() - 1));
-    for (const int extreme : extremes) {
-      const auto run = std::lower_bound(runs.cbegin(), runs.cend(), extreme,
-          [](const XYZRun& candidate, int point) { return candidate.last < point; });
-      if (run != runs.cend()) retain(int(run - runs.cbegin()));
-    }
-    const qsizetype maximumRunCost = mandatory == runs.size() ? 1 : 2;
-    for (int phase = 0; phase < 3 && remaining > 0; ++phase) {
-      const qsizetype targetCount = qMin(qsizetype(runs.size()),
-          qMax<qsizetype>(1, remaining / maximumRunCost));
-      for (qsizetype slot = 0; slot < targetCount && remaining > 0; ++slot) {
-        const qsizetype at = (qint64(4 * slot + phase + 1) * runs.size()) / (4 * targetCount);
-        retain(int(at));
-      }
-    }
-    retained = chosen.values();
-    std::sort(retained.begin(), retained.end());
-  }
-
-  qsizetype used = 0;
-  qsizetype eligible = 0;
-  for (const int index : retained) {
-    used += runs[index].minimum();
-    eligible += runs[index].size() - runs[index].minimum();
-  }
-  const qsizetype extra = qMin<qsizetype>(budget - used, eligible);
-  qsizetype remainder = 0;
-  const auto share = [&](qsizetype amount) {
-    return eligible > 0 ? qint64(extra) * amount / eligible : 0;
-  };
-  for (const int index : retained) {
-    const auto& run = runs[index];
-    const qsizetype preceding = remainder;
-    remainder += run.size() - run.minimum();
-    const int limit = run.minimum() + int(share(remainder) - share(preceding));
-    appendXYZRun(selected, points, run, limit, extremes, cancel);
-  }
-  return selected;
-}
-
-struct PairContext {
-  QString session,source,channel,clockDomain,segment,timeSegment;
-};
-
-struct PairSampleIdentity {
-  qint64 timeNs=0,sequence=0;
-  int logicalFrame=0,ordinal=0,context=0;
-  bool identifiable=false;
-};
-
-struct CompactPairPoint {
-  qint64 timestampNs=0;
-  double x=0,y=0,z=0;
-  PairSampleIdentity xIdentity,yIdentity,zIdentity;
-  bool breakBefore=false;
-};
 
 struct PairChunkState {
   std::optional<CompactPairPoint> last;
@@ -479,6 +106,7 @@ public:
     return value;
   }
   const PairContext& at(int index) const { return contexts_.at(index); }
+  QVector<PairContext> take() { return std::move(contexts_); }
 private:
   std::map<std::tuple<QString,QString,QString,QString,QString>,int> indexes_;
   QVector<PairContext> contexts_;
@@ -503,7 +131,7 @@ CompactPairPoint compactPair(const VtmPlot::PairedPlotPoint& pair,
 }
 
 QJsonValue identityJson(const PairSampleIdentity& identity,const QString& telemetryId,
-                        const PairContextPool& contexts) {
+                        const QVector<PairContext>& contexts) {
   if(!identity.identifiable||identity.context<0)return QJsonValue(QJsonValue::Null);
   const auto& context=contexts.at(identity.context);
   return QJsonObject{{"recordingId",context.session},{"sessionId",context.session},
@@ -514,7 +142,7 @@ QJsonValue identityJson(const PairSampleIdentity& identity,const QString& teleme
 }
 
 QJsonObject pairedJson(const CompactPairPoint& point,const QString& xId,const QString& yId,
-                       const PairContextPool& contexts) {
+                       const QVector<PairContext>& contexts) {
   const auto identity=identityJson(point.yIdentity,yId,contexts);
   const auto& anchor=contexts.at(point.yIdentity.context);
   return {{"timestampNs",QString::number(point.timestampNs)},
@@ -530,7 +158,7 @@ QJsonObject pairedJson(const CompactPairPoint& point,const QString& xId,const QS
 }
 
 QJsonObject pairedJson(const CompactPairPoint& point,const HistoryPairedTrajectory& trajectory,
-                       const PairContextPool& contexts) {
+                       const QVector<PairContext>& contexts) {
   auto result=pairedJson(point,trajectory.xTelemetryId,trajectory.yTelemetryId,contexts);
   const auto identity=identityJson(point.zIdentity,trajectory.zTelemetryId,contexts);
   const auto& anchor=contexts.at(point.zIdentity.context);
@@ -559,6 +187,65 @@ bool chunkBoundaryBreak(const VtmPlot::PlotDataSet& data,const CompactPairPoint&
   const auto& context=contexts.at(currentAnchor.context);
   return VtmPlot::crossesGap(data,prior.timestampNs,current.timestampNs,context.clockDomain,
       context.timeSegment,context.session,context.source,context.channel);
+}
+
+
+QJsonObject serializePairedResult(const ReducedHistoryPairs& data, const QJsonObject& columns,
+                                 const HistoryPairedPlotRequest& request, const QJsonArray& gaps,
+                                 qint64 chunksRead, bool aligned, const std::atomic_bool& cancel) {
+  QElapsedTimer timer;
+  timer.start();
+  const bool xyz=request.plotType==QStringLiteral("xyz");
+  QJsonArray series, curves;
+  for (const auto& id : request.readIds) {
+    const auto column=columns.value(id).toObject();
+    series.append(QJsonObject{{"variableId",id},{"name",column.value("name")},
+                              {"unit",column.value("unit")},{"points",QJsonArray{}}});
+  }
+  qint64 inputCount=0,outputCount=0;
+  for (qsizetype i=0; i<data.curves.size(); ++i) {
+    if (cancel.load()) invalidPlot(QStringLiteral("绘图已取消。"));
+    const auto& curve=data.curves.at(i);
+    QJsonObject item;
+    if (xyz) {
+      const auto& t=request.trajectories.at(i);
+      item={{"id",t.id},{"xVariableId",t.xTelemetryId},{"yVariableId",t.yTelemetryId},{"zVariableId",t.zTelemetryId},
+        {"xName",columns.value(t.xTelemetryId).toObject().value("name")},
+        {"yName",columns.value(t.yTelemetryId).toObject().value("name")},
+        {"zName",columns.value(t.zTelemetryId).toObject().value("name")},{"toleranceNs",QString::number(t.toleranceNs)}};
+    } else {
+      const auto& y=request.yTelemetryIds.at(i);
+      const auto col=columns.value(y).toObject();
+      item={{"variableId",y},{"xVariableId",request.xTelemetryId},{"name",col.value("name")},
+            {"unit",col.value("unit")},{"toleranceNs",QString::number(request.toleranceNs)}};
+    }
+    item.insert("sourcePointCount",curve.sourceCount);
+    item.insert("returnedPointCount",curve.points.size());
+    if (request.binaryWire) {
+      item.insert("packedPoints",encodeHistoryPairedWire(curve.points,data.contexts,xyz));
+    } else {
+      QJsonArray points;
+      for (const auto& point : curve.points) {
+        if (cancel.load(std::memory_order_relaxed)) invalidPlot(QStringLiteral("绘图已取消。"));
+        points.append(xyz?pairedJson(point,request.trajectories.at(i),data.contexts):
+                      pairedJson(point,request.xTelemetryId,request.yTelemetryIds.at(i),data.contexts));
+      }
+      item.insert("points",points);
+    }
+    curves.append(item);
+    inputCount+=curve.sourceCount;
+    outputCount+=curve.points.size();
+  }
+  return {{"status","OK"},{"plotType",request.plotType},{"fromNs",QString::number(request.viewFromNs)},
+    {"toNs",QString::number(request.viewToNs+1)},{"pixelWidth",request.pixelWidth},{"series",series},{"gaps",gaps},
+    {"chunksRead",chunksRead},{"readFromNs",QString::number(request.readFromNs)},{"readToNs",QString::number(request.readToNs)},
+    {"pairingToleranceNs",QString::number(request.maximumToleranceNs)},{xyz?"trajectories":"pairedSeries",curves},
+    {"inputPointCount",QString::number(inputCount)},{"returnedPointCount",QString::number(outputCount)},
+    {"representativeBudget",request.interactive?VtmPlot::xyzInteractiveBudget:VtmPlot::xyzSettledBudget},
+    {"representation",request.plotType+(request.interactive?QStringLiteral("-interactive"):QStringLiteral("-settled"))},
+    {"pairingPath",aligned?QStringLiteral("aligned-compact"):QStringLiteral("window")},
+    {"readDetails",data.readDetails},
+    {"timingsMs",QJsonObject{{"read",data.readMs},{"match",data.pairMs},{"reduce",data.reduceMs},{"encode",timer.elapsed()}}}};
 }
 
 } // namespace
@@ -592,6 +279,7 @@ HistoryPairedPlotRequest historyPairedPlotRequest(const QJsonObject& parameters,
   request.preserveTransitions = parameters.value(QStringLiteral("preserveTransitions")).toBool(false);
   request.interactive = parameters.value(QStringLiteral("representation")).toString()
       == QStringLiteral("interactive");
+  request.binaryWire = parameters.value(QStringLiteral("pairedEncoding")).toString() == QStringLiteral("binary-v1");
 
   for (const auto& id : selectedVariableIds) {
     requireQueryVariable(queryVariableIds, id);
@@ -712,6 +400,10 @@ QJsonObject historyPairedPlotJson(const std::shared_ptr<const HistoryQueryDataHa
                                   const std::atomic_bool& cancel)
 {
   if(!handle)invalidPlot(QStringLiteral("历史绘图查询句柄不可用。"));
+  QElapsedTimer timer;
+  timer.start();
+  if (auto reduced=readAlignedHistoryPairs(handle->manifest,request,cancel))
+    return serializePairedResult(*reduced,columns,request,{},1,true,cancel);
   constexpr qint64 maximumChunkSamples=100000;
   const qint64 estimatedSamples=handle->manifest.value(QStringLiteral("samples"))
       .toString().toLongLong();
@@ -726,12 +418,7 @@ QJsonObject historyPairedPlotJson(const std::shared_ptr<const HistoryQueryDataHa
     return chunk;
   };
 
-  QJsonArray seriesMetadata,gaps;
-  for(const auto& id:request.readIds){
-    const auto column=columns.value(id).toObject();
-    seriesMetadata.append(QJsonObject{{"variableId",id},{"name",column.value("name")},
-      {"unit",column.value("unit")},{"points",QJsonArray{}}});
-  }
+  QJsonArray gaps;
   QSet<QString> seenGaps;
   PairContextPool contexts;
   QVector<QVector<CompactPairPoint>> xyPoints;
@@ -767,14 +454,12 @@ QJsonObject historyPairedPlotJson(const std::shared_ptr<const HistoryQueryDataHa
           if(pair.xSampleIndex<0||pair.xSampleIndex>=xIt->size()||pair.ySampleIndex<0||pair.ySampleIndex>=yIt->size())continue;
           auto compact=compactPair(pair,xIt.value(),yIt.value(),{},contexts);
           if(pairIndex==0&&state.last){
-            const auto& priorContext=contexts.at(state.last->yIdentity.context);
             const auto& currentContext=contexts.at(compact.yIdentity.context);
             compact.breakBefore|=state.pendingBreak||
               state.last->yIdentity.context!=compact.yIdentity.context||
               VtmPlot::crossesGap(data,state.last->timestampNs,compact.timestampNs,
                 currentContext.clockDomain,currentContext.timeSegment,currentContext.session,
                 currentContext.source,currentContext.channel);
-            Q_UNUSED(priorContext);
           }else if(pairIndex==0&&state.pendingBreak)compact.breakBefore=true;
           output.append(compact);state.last=compact;lastPairAnchor=pair.ySampleIndex;
         }
@@ -829,71 +514,26 @@ QJsonObject historyPairedPlotJson(const std::shared_ptr<const HistoryQueryDataHa
     from=to+1;
   }
 
-  QJsonArray series;
-  for(const auto& id:request.readIds){
-    const auto column=columns.value(id).toObject();
-    series.append(QJsonObject{{"variableId",id},{"name",column.value("name")},
-      {"unit",column.value("unit")},{"points",QJsonArray{}}});
+  const auto& allPoints = xyzPoints.isEmpty() ? xyPoints : xyzPoints;
+  QVector<qsizetype> counts;
+  for (const auto& curve : allPoints) counts.append(curve.size());
+  const auto quotas=paired_plot::curveBudgets(counts,request.interactive?VtmPlot::xyzInteractiveBudget:VtmPlot::xyzSettledBudget);
+  ReducedHistoryPairs reduced;
+  reduced.readMs=timer.restart();
+  for (qsizetype i=0;i<allPoints.size();++i) {
+    const auto& curve=allPoints.at(i);
+    const auto selected=request.plotType==QStringLiteral("xyz")
+      ? paired_plot::representativeIndices<3>(curve,quotas.at(i),cancel)
+      : paired_plot::representativeIndices<2>(curve,quotas.at(i),cancel);
+    ReducedPairedCurve output;
+    output.sourceCount=curve.size();
+    output.points.reserve(selected.size());
+    for (const auto index : selected) output.points.append(curve.at(index));
+    reduced.curves.append(std::move(output));
   }
-  QJsonObject result{{"status","OK"},{"plotType",request.plotType},
-    {"fromNs",QString::number(request.viewFromNs)},
-    {"toNs",QString::number(request.viewToNs+1)},{"pixelWidth",request.pixelWidth},
-    {"series",series},{"gaps",gaps},{"chunksRead",chunksRead},
-    {"readFromNs",QString::number(request.readFromNs)},
-    {"readToNs",QString::number(request.readToNs)},
-    {"pairingToleranceNs",QString::number(request.maximumToleranceNs)}};
-
-  if(request.plotType==QStringLiteral("xy")){
-    const qsizetype budget=request.interactive?VtmPlot::xyzInteractiveBudget:VtmPlot::xyzSettledBudget;
-    const auto quotas=representativeQuotas(xyPoints,budget);
-    QJsonArray pairedSeries;
-    qint64 inputCount=0,outputCount=0;
-    for(qsizetype index=0;index<request.yTelemetryIds.size();++index){
-      const auto& id=request.yTelemetryIds.at(index);const auto column=columns.value(id).toObject();
-      const auto& pointsIn=xyPoints[index];inputCount+=pointsIn.size();
-      const auto retained=representativeXY(pointsIn,quotas.value(index),cancel);
-      QJsonArray points;
-      for(const int pointIndex:retained){
-        if(cancel.load(std::memory_order_relaxed))invalidPlot(QStringLiteral("绘图已取消。"));
-        if(pointIndex>=0&&pointIndex<pointsIn.size())
-          points.append(pairedJson(pointsIn[pointIndex],request.xTelemetryId,id,contexts));
-      }
-      outputCount+=points.size();
-      pairedSeries.append(QJsonObject{{"variableId",id},{"xVariableId",request.xTelemetryId},
-        {"name",column.value("name")},{"unit",column.value("unit")},{"points",points},
-        {"sourcePointCount",pointsIn.size()},{"returnedPointCount",points.size()},
-        {"toleranceNs",QString::number(request.toleranceNs)}});
-    }
-    result["pairedSeries"]=pairedSeries;
-    result["inputPointCount"]=QString::number(inputCount);
-    result["returnedPointCount"]=QString::number(outputCount);
-    result["representativeBudget"]=qint64(budget);
-    result["representation"]=request.interactive?QStringLiteral("xy-interactive"):QStringLiteral("xy-settled");
-  }else{
-    const qsizetype budget=request.interactive?VtmPlot::xyzInteractiveBudget:VtmPlot::xyzSettledBudget;
-    const auto quotas=representativeQuotas(xyzPoints,budget);QJsonArray trajectories; qint64 inputCount=0,outputCount=0;
-    for(qsizetype index=0;index<request.trajectories.size();++index){
-      const auto& target=request.trajectories.at(index);const auto& pointsIn=xyzPoints[index];inputCount+=pointsIn.size();
-      const auto retained=representativeXYZ(pointsIn,quotas.value(index),cancel);QJsonArray points;
-      for(const int pointIndex:retained){
-        if(cancel.load(std::memory_order_relaxed))invalidPlot(QStringLiteral("绘图已取消。"));
-        if(pointIndex>=0&&pointIndex<pointsIn.size())points.append(pairedJson(pointsIn[pointIndex],target,contexts));
-      }
-      outputCount+=points.size();
-      const auto xColumn=columns.value(target.xTelemetryId).toObject();
-      const auto yColumn=columns.value(target.yTelemetryId).toObject();
-      const auto zColumn=columns.value(target.zTelemetryId).toObject();
-      trajectories.append(QJsonObject{{"id",target.id},{"xVariableId",target.xTelemetryId},
-        {"yVariableId",target.yTelemetryId},{"zVariableId",target.zTelemetryId},
-        {"xName",xColumn.value("name")},{"yName",yColumn.value("name")},{"zName",zColumn.value("name")},
-        {"points",points},{"sourcePointCount",pointsIn.size()},{"returnedPointCount",points.size()},
-        {"toleranceNs",QString::number(target.toleranceNs)}});
-    }
-    result["trajectories"]=trajectories;result["inputPointCount"]=QString::number(inputCount);
-    result["returnedPointCount"]=QString::number(outputCount);result["representativeBudget"]=qint64(budget);
-    result["representation"]=request.interactive?QStringLiteral("xyz-interactive"):QStringLiteral("xyz-settled");
-  }
-  return result;
+  reduced.contexts=contexts.take();
+  reduced.reduceMs=timer.elapsed();
+  return serializePairedResult(reduced,columns,request,gaps,chunksRead,false,cancel);
 }
 
 } // namespace vtsuite

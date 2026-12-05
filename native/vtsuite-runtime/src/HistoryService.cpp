@@ -385,7 +385,9 @@ QJsonObject HistoryService::plot(const QueryHandle& query, const QJsonObject& pa
       query.request.protocolGeneration);
     const auto handle = HistoryPlotDataReader::open(query.descriptorPath, {},
       query.request.protocolGeneration, false, query.request.root);
+    query.request.currentProtocol->ensureCurrent(query.request.protocolGeneration);
     auto result = historyPairedPlotJson(handle, query.columns, pairedRequest, *token);
+    query.request.currentProtocol->ensureCurrent(query.request.protocolGeneration);
     result.insert("queryId", queryId);
     return result;
   }

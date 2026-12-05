@@ -1,0 +1,210 @@
+#include "CompactPairedInput.h"
+
+#include "CompactObservationCodec.h"
+#include "CompactObservationData.h"
+#include "SimpleHistory.h"
+#include "history/HistorySql.h"
+#include "history/HistorySqliteCancellation.h"
+
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QThread>
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <future>
+#include <limits>
+#include <tuple>
+#include <vector>
+
+namespace VtmHistory {
+namespace {
+
+struct BlockRef {
+    qsizetype offset;
+    int size;
+    int context;
+    int samples;
+};
+
+struct ColumnBlocks {
+    QVector<BlockRef> blocks;
+    qsizetype rows=0;
+};
+
+// Reserve against the existing process-wide plot limit as the one SQL cursor
+// discovers the actual block sizes. Workers then write to disjoint columns.
+class InputBudget {
+public:
+    bool charge(qint64 bytes) {
+        if (remaining_ < bytes) {
+            QMutexLocker lock(&HistoryPlotMemory::mutex);
+            const qint64 available=HistoryPlotMemory::limitBytes-HistoryPlotMemory::usedBytes;
+            const qint64 needed=bytes-remaining_;
+            if (needed>available) return false;
+            const qint64 allocation=qMin(available,qMax<qint64>(needed,1024*1024));
+            reservation->addLocked(allocation);
+            remaining_+=allocation;
+        }
+        remaining_-=bytes;
+        return true;
+    }
+    std::shared_ptr<HistoryPlotMemory::Reservation> reservation=std::make_shared<HistoryPlotMemory::Reservation>();
+private:
+    qint64 remaining_=0;
+};
+
+bool decodeColumn(CompactPairedColumn& column,const ColumnBlocks& blocks,QByteArrayView arena,
+                  const QVector<CompactPairedContext>& contexts,const ReadRequest& request,
+                  const std::atomic_bool& cancel) {
+    auto& rows=column.observations;
+    rows.reserve(blocks.rows);
+    bool ordered=true;
+    const auto key=[](const CompactPairedObservation& row) {
+        return std::tie(row.timeNs,row.sequence,row.logicalFrame,row.observationOrdinal);
+    };
+    for (const auto& block : blocks.blocks) {
+        if (cancel.load(std::memory_order_relaxed)) HistorySql::fail(QStringLiteral("CANCELLED"));
+        CompactObservationCodec::NumericBlockIdentity identity;
+        const auto accept=CompactObservationCodec::visitNumeric(arena.sliced(block.offset,block.size),cancel,
+            [&](const CompactObservationCodec::NumericObservation& sample) {
+                if (sample.timeNs<request.fromNs || sample.timeNs>request.toNs ||
+                    sample.sequence<=request.lowerSequenceExclusive || sample.sequence>request.upperSequence) return true;
+                CompactPairedObservation row;
+                row.timeNs=sample.timeNs;
+                row.sequence=sample.sequence;
+                row.logicalFrame=sample.logical;
+                row.observationOrdinal=sample.ordinal;
+                row.context=block.context;
+                row.quality=sample.quality;
+                row.raw={sample.rawBits,sample.rawKind};
+                row.engineering={sample.engineeringBits,sample.engineeringKind};
+                if (ordered && !rows.empty() && row.timeNs<=rows.constLast().timeNs && key(row)<key(rows.constLast()))
+                    ordered=false;
+                rows.append(row);
+                return true;
+            },&identity);
+        if (accept!=CompactObservationCodec::NumericVisitResult::Complete) return false;
+        if (identity.variable!=column.variableKey || identity.domain!=contexts.at(block.context).domain.key ||
+            identity.samples!=block.samples)
+            HistorySql::fail(QStringLiteral("紧凑观测块与索引中的变量或时域不匹配。"));
+    }
+    if (!ordered) std::stable_sort(rows.begin(),rows.end(),[&](const auto& a,const auto& b){return key(a)<key(b);});
+    return true;
+}
+
+} // namespace
+
+double CompactPairedNumber::number() const {
+    switch (kind) {
+    case ValueKind::Signed: return double(std::bit_cast<qint64>(bits));
+    case ValueKind::Unsigned: return double(bits);
+    case ValueKind::Real: return std::bit_cast<double>(bits);
+    default: return std::numeric_limits<double>::quiet_NaN();
+    }
+}
+
+std::optional<CompactPairedInput> readCompactPairedInput(const QJsonObject& manifest,
+    const QStringList& ids,qint64 from,qint64 to,const std::atomic_bool& cancel) {
+    if (cancel.load(std::memory_order_relaxed)) HistorySql::fail(QStringLiteral("CANCELLED"));
+    const auto sources=manifest.value("sources").toArray();
+    if (sources.size()!=1 || ids.isEmpty() || from>to || manifest.value("time_basis")!="receive") return {};
+    const auto source=sources.first().toObject();
+    if (!source.value("compact_observations").toBool() || source.value("raw_candidate").toBool()) return {};
+    const auto session=source.value("session").toString(),file=source.value("file").toString();
+    const qint64 upper=source.value("upper_sequence").toVariant().toLongLong();
+    if (file.isEmpty() || session.isEmpty() || upper<=0) return {};
+
+    QElapsedTimer timer;
+    timer.start();
+    auto store=SimpleHistory::openObservationFile(file,false);
+    store->initialize(session,manifest.value("decoder_fingerprint").toString(),{},{});
+    if (!store->usesCompactBlocks()) return {};
+    const auto variables=store->variables();
+    QHash<QString,Variable> byId;
+    for (const auto& v:variables) byId.insert(v.id,v);
+    CompactPairedInput result;
+    InputBudget budget;
+    QHash<qint64,int> variableIndex;
+    ReadRequest request;
+    request.fromNs=from;request.toNs=to;request.upperSequence=upper;
+    const auto definitions=manifest.value("definitions").toObject();
+    for (const auto& id:ids) {
+        const auto it=byId.constFind(id);
+        if (it==byId.cend() || !definitions.contains(id)) return {};
+        variableIndex.insert(it->key,result.columns.size());
+        result.columns.append({id,it->key,it->state,{}});
+        request.variables.append(it->key);
+    }
+    result.metadataNs=timer.nsecsElapsed();
+    timer.restart();
+    QHash<qint64,int> domainIndex;
+    const auto domains=store->domains();  // also decodes the full uint64 segment from its SQLite blob
+    domainIndex.reserve(domains.size());
+    result.contexts.reserve(domains.size());
+    for (const auto& domain:domains) {
+        if (!budget.charge(2*qint64(sizeof(CompactPairedContext))+128+
+                2*(domain.source.size()+domain.channel.size()+domain.clock.size()))) return {};
+        domainIndex.insert(domain.key,result.contexts.size());
+        result.contexts.append({session,domain});
+    }
+    result.contextNs=timer.nsecsElapsed();
+    timer.restart();
+
+    std::vector<ColumnBlocks> plans(result.columns.size());
+    QByteArray arena;
+    InputBudget compressedMemory;
+    // For a broad whole-file query the compressed payload is consumed in
+    // physical order exactly once. Sparse/short requests retain indexed seeks.
+    const bool broad=from<=source.value("min_receive_ns").toVariant().toLongLong() &&
+                     to>=source.value("max_receive_ns").toVariant().toLongLong() && ids.size()*2>=variables.size();
+    {
+        HistorySql::Connection blocks(file,true,QStringLiteral("paired-compact-blocks"));
+        HistorySqliteCancellation cancellation(blocks.db,cancel);
+        const auto collect=[&](qint64 variable,qint64 domain,int samples,QByteArray payload) {
+            const auto i=variableIndex.constFind(variable),context=domainIndex.constFind(domain);
+            if (i==variableIndex.cend() || context==domainIndex.cend() || samples<=0 ||
+                samples>CompactObservationCodec::maxSamples)
+                HistorySql::fail(QStringLiteral("紧凑观测索引缺少有效的变量、时域或采样数。"));
+            // Account for both the scalar sample array and potential capacity
+            // growth of the compressed arena and its block directory.
+            if (!budget.charge(qint64(samples)*sizeof(CompactPairedObservation)) ||
+                !compressedMemory.charge(2*payload.size()+2*sizeof(BlockRef)))
+                return false;
+            auto& plan=plans[size_t(i.value())];
+            plan.blocks.append({arena.size(),int(payload.size()),context.value(),samples});
+            plan.rows+=samples;
+            arena.append(payload);
+            ++result.blocksRead;
+            return true;
+        };
+        if (!CompactObservationData::visitPairedBlocks(blocks.db,request,broad,cancel,collect)) return {};
+    }
+    result.payloadBytesRead=arena.size();
+    result.blockVisitNs=timer.nsecsElapsed();
+    timer.restart();
+
+    std::atomic<int> next{0};
+    std::atomic_bool supported{true};
+    const int count=int(result.columns.size());
+    auto* columns=result.columns.data();
+    const auto decode=[&]{
+        for (int idx=next.fetch_add(1);idx<count && supported.load(std::memory_order_relaxed);idx=next.fetch_add(1)) {
+            if (!decodeColumn(columns[idx],plans[size_t(idx)],arena,result.contexts,request,cancel))
+                supported.store(false,std::memory_order_relaxed);
+        }
+    };
+    const int workers=arena.size()>=1024*1024 ? std::clamp(QThread::idealThreadCount(),1,std::min(8,count)) : 1;
+    std::vector<std::future<void>> jobs;
+    for (int worker=1;worker<workers;++worker) jobs.emplace_back(std::async(std::launch::async,decode));
+    decode();
+    for (auto& job:jobs) job.get();
+    if (cancel.load(std::memory_order_relaxed)) HistorySql::fail(QStringLiteral("CANCELLED"));
+    if (!supported.load(std::memory_order_relaxed)) return {};
+    for (const auto& column:result.columns) result.decodedRows+=column.observations.size();
+    result.decodeAndAppendNs=timer.nsecsElapsed();
+    result.memoryReservation=std::move(budget.reservation);
+    return result;
+}
+
+} // namespace VtmHistory

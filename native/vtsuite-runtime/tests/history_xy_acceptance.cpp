@@ -1,5 +1,7 @@
 #include "ResourceScope.h"
 #include "TmService.h"
+#include "history/HistoryPairedReduction.h"
+#include "tm/history/HistoryPlotDataReader.h"
 #include "plot/PlotDataSet.h"
 
 #include <QCoreApplication>
@@ -14,6 +16,7 @@
 #include <QSaveFile>
 #include <QTextStream>
 
+#include <atomic>
 #include <stdexcept>
 
 namespace {
@@ -40,6 +43,210 @@ void writeJson(const QString& path, const QJsonObject& object)
   require(file.open(QIODevice::WriteOnly), file.errorString());
   const auto bytes = QJsonDocument(object).toJson(QJsonDocument::Indented);
   require(file.write(bytes) == bytes.size() && file.commit(), file.errorString());
+}
+
+QJsonObject sampleIdentity(const TelemetryPlotSample& sample, const QString& id)
+{
+  const QString time = QString::number(sample.receiveTimestampNs);
+  const QString sequence = QString::number(sample.physicalSequence);
+  const QString segment = sample.timeSegment.section(QLatin1Char(':'), -1);
+  return {{"recordingId", sample.recordingSessionId}, {"sessionId", sample.recordingSessionId},
+    {"telemetryId", id}, {"source", sample.source}, {"channel", sample.channel},
+    {"sequence", sequence}, {"logicalFrame", sample.logicalFrame},
+    {"observationOrdinal", sample.observationOrdinal}, {"timeNs", time},
+    {"segment", segment}, {"clockDomain", sample.clockDomain}};
+}
+
+QString precise(double value)
+{
+  return QString::number(value, 'g', 17);
+}
+
+TelemetryPlotSample syntheticSample(const QString& id, qint64 timeNs, double value,
+    qint64 sequence, int logicalFrame, quint64 batchKey, const QString& domain = QStringLiteral("clock:A"),
+    bool valid = true)
+{
+  TelemetryPlotSample sample;
+  sample.telemetryId = id;
+  sample.receiveTimestampNs = timeNs;
+  sample.originalReceiveTimestampNs = timeNs;
+  sample.engineeringValue = value;
+  sample.valid = valid;
+  sample.qualityCode = valid ? 1 : 3;
+  sample.quality = valid ? QStringLiteral("VALID") : QStringLiteral("INVALID");
+  sample.clockDomain = domain;
+  sample.timeSegment = QStringLiteral("segment:0");
+  sample.recordingSessionId = QStringLiteral("synthetic-session");
+  sample.source = QStringLiteral("synthetic-source");
+  sample.channel = QStringLiteral("synthetic-channel");
+  sample.logicalFrame = logicalFrame;
+  sample.observationOrdinal = logicalFrame;
+  sample.physicalSequence = sequence;
+  sample.batchKey = batchKey;
+  return sample;
+}
+
+QJsonObject verifyPairingEdgeCases()
+{
+  VtmPlot::PlotDataSet data;
+  data.samples.insert(QStringLiteral("x"), {
+    syntheticSample("x", 1000, 0, 1, 1, 1, QStringLiteral("clock:A"), false),
+    syntheticSample("x", 1000, 20, 1, 2, 2),
+    syntheticSample("x", 1000, 30, 2, 1, 3),
+    syntheticSample("x", 1995, 5, 3, 1, 0),
+    syntheticSample("x", 2005, 9, 4, 1, 0),
+    syntheticSample("x", 3000, 3, 5, 1, 0, QStringLiteral("clock:A")),
+    syntheticSample("x", 4000, 4, 6, 1, 0),
+    syntheticSample("x", 5000, 5, 7, 1, 0),
+    syntheticSample("x", 6000, 6, 8, 1, 0),
+    syntheticSample("x", 7000, 7, 9, 1, 0),
+    syntheticSample("x", 7998, 8, 10, 1, 0),
+    syntheticSample("x", 9000, 9, 11, 1, 0)});
+  data.samples.insert(QStringLiteral("y"), {
+    syntheticSample("y", 1000, 1, 1, 1, 1),
+    syntheticSample("y", 1000, 2, 1, 2, 2),
+    syntheticSample("y", 1000, 3, 2, 1, 3),
+    syntheticSample("y", 2000, 2, 3, 1, 0),
+    syntheticSample("y", 3000, 3, 4, 1, 0, QStringLiteral("clock:B")),
+    syntheticSample("y", 4000, 0, 5, 1, 0, QStringLiteral("clock:A"), false),
+    syntheticSample("y", 5000, 5, 6, 1, 0),
+    syntheticSample("y", 6000, 6, 7, 1, 0),
+    syntheticSample("y", 7000, 7, 8, 1, 0),
+    syntheticSample("y", 8003, 8, 9, 1, 0),
+    syntheticSample("y", 9000, 9, 10, 1, 0)});
+  data.gaps.append({5999, 6001, QStringLiteral("clock:A"), QStringLiteral("segment:0"),
+    QStringLiteral("synthetic-session"), QStringLiteral("synthetic-source"), QStringLiteral("synthetic-channel")});
+  data.gaps.append({8000, 8001, QStringLiteral("clock:A"), QStringLiteral("segment:0"),
+    QStringLiteral("synthetic-session"), QStringLiteral("synthetic-source"), QStringLiteral("synthetic-channel")});
+
+  const auto pairs = VtmPlot::pairedXY(data, QStringLiteral("x"), QStringLiteral("y"), 5,
+    {}, QStringLiteral("decoded"), QStringLiteral("decoded"));
+  QStringList pairTimes;
+  for (const auto& pair : pairs) pairTimes.append(QString::number(pair.timestampNs));
+  require(pairs.size() == 7, QStringLiteral("Synthetic XY pair count was %1; times were [%2].")
+    .arg(pairs.size()).arg(pairTimes.join(QLatin1Char(','))));
+  const auto x = data.samples.value(QStringLiteral("x"));
+  const auto y = data.samples.value(QStringLiteral("y"));
+  require(x.at(pairs.at(0).xSampleIndex).logicalFrame == 2
+      && x.at(pairs.at(0).xSampleIndex).valid,
+    QStringLiteral("Same-nanosecond invalid X duplicate hid the valid frame."));
+  require(x.at(pairs.at(1).xSampleIndex).logicalFrame == 2
+      && x.at(pairs.at(2).xSampleIndex).physicalSequence == 2,
+    QStringLiteral("Same-nanosecond frame tie did not prefer the matching logical frame."));
+  require(pairs.at(3).timestampNs == 2000
+      && x.at(pairs.at(3).xSampleIndex).receiveTimestampNs == 2005,
+    QStringLiteral("Equal-distance tolerance tie did not select the forward sample."));
+  require(pairs.at(4).timestampNs == 5000 && pairs.at(4).breakBefore,
+    QStringLiteral("Invalid Y observation did not force a break before the next valid pair."));
+  require(pairs.at(5).timestampNs == 7000 && pairs.at(5).breakBefore,
+    QStringLiteral("An in-gap sample did not preserve the following continuity break."));
+  require(pairs.at(6).timestampNs == 9000 && pairs.at(6).breakBefore,
+    QStringLiteral("A missing cross-gap pair did not preserve the following continuity break."));
+  for (const auto& pair : pairs) {
+    const auto& anchor = y.at(pair.ySampleIndex);
+    require(anchor.clockDomain == QStringLiteral("clock:A"),
+      QStringLiteral("A cross-domain sample was paired."));
+    require(pair.timestampNs != 6000 && pair.timestampNs != 8003,
+      QStringLiteral("An in-gap or cross-gap sample was paired."));
+  }
+  const auto tighter = VtmPlot::pairedXY(data, QStringLiteral("x"), QStringLiteral("y"), 4,
+    {}, QStringLiteral("decoded"), QStringLiteral("decoded"));
+  for (const auto& pair : tighter)
+    require(pair.timestampNs != 2000,
+      QStringLiteral("A sample outside the tolerance was paired."));
+
+  QVector<VtmPlot::PairedPlotPoint> extrema(128);
+  for (int index = 0; index < extrema.size(); ++index) {
+    extrema[index].x = index;
+    extrema[index].y = (index == 23) ? 500.0 : (index == 87 ? -500.0 : index % 7);
+  }
+  std::atomic_bool cancel{false};
+  const auto reduced = paired_plot::representativeIndices<2>(extrema, 8, cancel);
+  require(reduced.size() <= 8 && reduced.contains(0) && reduced.contains(127)
+      && reduced.contains(23) && reduced.contains(87),
+    QStringLiteral("XY representative selection lost endpoints or extrema."));
+
+  QVector<VtmPlot::PairedPlotPoint> runs(21);
+  for (int index = 0; index < runs.size(); ++index) runs[index].x = runs[index].y = index;
+  runs[10].breakBefore = true;
+  runs[11].breakBefore = true;
+  const auto runPoints = paired_plot::representativeIndices<2>(runs, 5, cancel);
+  for (const int required : {0, 9, 10, 11, 20})
+    require(runPoints.contains(required),
+      QStringLiteral("Representative selection lost a run endpoint or singleton."));
+  QJsonArray runIndices;
+  for (const int index : runPoints) runIndices.append(index);
+  return {{"sameNanosecondFrames", "PASS"}, {"validDuplicate", "PASS"},
+    {"inclusiveTolerance", "PASS"}, {"outOfToleranceRejected", "PASS"},
+    {"crossDomainRejected", "PASS"}, {"gapAndCrossGapBreaks", "PASS"},
+    {"endpointsAndAxisExtrema", "PASS"}, {"singletonRuns", "PASS"},
+    {"pairCount", pairs.size()}, {"extremaRepresentativeCount", reduced.size()},
+    {"runRepresentativeIndices", runIndices}};
+}
+
+QJsonObject compareSmallWindowToVtmSlowPath(const QString& descriptorPath,
+    const QJsonObject& response, const QStringList& variableIds,
+    const QString& xId, const QStringList& yIds, qint64 fromNs,
+    qint64 toExclusiveNs, const QString& outputPath)
+{
+  std::atomic_bool cancel{false};
+  const auto handle = HistoryPlotDataReader::open(descriptorPath);
+  require(bool(handle), QStringLiteral("VTM slow-path comparison query descriptor is missing."));
+  HistoryPlotWindowRequest window;
+  window.ids = variableIds;
+  window.fromNs = fromNs;
+  window.toNs = toExclusiveNs - 1;
+  window.pixelWidth = 991;
+  window.plotType = VtmPlot::Type::XY;
+  const auto data = HistoryPlotDataReader::readWindow(handle, window, cancel);
+  require(bool(data), QStringLiteral("Could not open Native plot data for the VTM slow-path comparison."));
+  const auto xSamples = data->samples.value(xId);
+
+  const auto actualSeries = response.value("pairedSeries").toArray();
+  QJsonArray referenceSeries;
+  for (qsizetype seriesIndex = 0; seriesIndex < yIds.size(); ++seriesIndex) {
+    const QString yId = yIds.at(seriesIndex);
+    const auto expected = VtmPlot::pairedXY(*data, xId, yId, 0,
+      VtmPlot::View{fromNs, toExclusiveNs - 1}, QStringLiteral("decoded"), QStringLiteral("decoded"));
+    const auto actual = actualSeries.at(seriesIndex).toObject().value("points").toArray();
+    require(actual.size() == expected.size(),
+      QStringLiteral("Native small-window pair count differs from direct VTM slow path for %1.").arg(yId));
+    QJsonArray expectedPoints;
+    for (qsizetype pointIndex = 0; pointIndex < expected.size(); ++pointIndex) {
+      const auto& pair = expected.at(pointIndex);
+      const auto ySamples = data->samples.value(yId);
+      const auto& xSample = xSamples.at(pair.xSampleIndex);
+      const auto& ySample = ySamples.at(pair.ySampleIndex);
+      const auto actualPoint = actual.at(pointIndex).toObject();
+      require(actualPoint.value("xSampleIdentity").toObject() == sampleIdentity(xSample, xId),
+        QStringLiteral("Native X identity differs from direct VTM slow path for %1 at %2.").arg(yId).arg(pointIndex));
+      require(actualPoint.value("ySampleIdentity").toObject() == sampleIdentity(ySample, yId),
+        QStringLiteral("Native Y identity differs from direct VTM slow path for %1 at %2.").arg(yId).arg(pointIndex));
+      require(actualPoint.value("timestampNs").toString() == QString::number(pair.timestampNs)
+          && actualPoint.value("xTimeNs").toString() == QString::number(xSample.receiveTimestampNs)
+          && actualPoint.value("yTimeNs").toString() == QString::number(ySample.receiveTimestampNs),
+        QStringLiteral("Native pair times differ from direct VTM slow path for %1 at %2.").arg(yId).arg(pointIndex));
+      require(actualPoint.value("xValue").toString() == precise(pair.x)
+          && actualPoint.value("yValue").toString() == precise(pair.y)
+          && actualPoint.value("breakBefore").toBool() == pair.breakBefore,
+        QStringLiteral("Native pair values or continuity differ from direct VTM slow path for %1 at %2.").arg(yId).arg(pointIndex));
+      expectedPoints.append(QJsonObject{{"timestampNs", QString::number(pair.timestampNs)},
+        {"xValue", precise(pair.x)}, {"yValue", precise(pair.y)},
+        {"xSampleIdentity", sampleIdentity(xSample, xId)},
+        {"ySampleIdentity", sampleIdentity(ySample, yId)}, {"breakBefore", pair.breakBefore}});
+    }
+    referenceSeries.append(QJsonObject{{"variableId", yId},
+      {"sourcePointCount", QString::number(expected.size())}, {"points", expectedPoints}});
+  }
+  QJsonObject comparison{{"status", "PASS"},
+    {"reference", "direct VtmPlot::pairedXY full-window slow path; no representative selection"},
+    {"toleranceNs", "0"}, {"fromNs", QString::number(fromNs)},
+    {"toExclusiveNs", QString::number(toExclusiveNs)},
+    {"comparedSeriesCount", yIds.size()}, {"comparedPointCount", response.value("inputPointCount")},
+    {"series", referenceSeries}};
+  writeJson(outputPath, comparison);
+  return {{"status", "PASS"}, {"reference", comparison.value("reference")},
+    {"comparedSeriesCount", yIds.size()}, {"comparedPointCount", response.value("inputPointCount")}};
 }
 
 QJsonObject scoped(const QString& modelId, const QString& sourceId,
@@ -134,7 +341,8 @@ QJsonObject plotAndMeasure(TmService& service, const QJsonObject& base,
                            const QString& queryId, const QStringList& variableIds,
                            const QString& fromNs, const QString& toExclusiveNs,
                            const QString& xId, const QStringList& yIds,
-                           bool expectLossless, qint64 budget)
+                           bool expectLossless, qint64 budget,
+                           const QString& responsePath, QJsonObject* responseOut = nullptr)
 {
   const auto request = plotRequest(base, queryId, variableIds, fromNs, toExclusiveNs, xId, yIds);
   QElapsedTimer rpcTimer;
@@ -144,6 +352,8 @@ QJsonObject plotAndMeasure(TmService& service, const QJsonObject& base,
   require(response.value("status").toString() == QStringLiteral("OK"),
           QStringLiteral("Native XY plot failed: %1")
             .arg(QString::fromUtf8(QJsonDocument(response).toJson(QJsonDocument::Compact))));
+  if (responseOut) *responseOut = response;
+  if (!responsePath.isEmpty()) writeJson(responsePath, response);
 
   QElapsedTimer serializationTimer;
   serializationTimer.start();
@@ -169,6 +379,7 @@ QJsonObject plotAndMeasure(TmService& service, const QJsonObject& base,
 
 QJsonObject run(const QString& manifestPath, const QString& outputPath)
 {
+  const auto syntheticPairing = verifyPairingEdgeCases();
   const auto manifest = readJson(manifestPath);
   const QString fixtureRoot = QFileInfo(manifestPath).absolutePath();
   const QString recordingDirectory = QFileInfo(manifest.value("raw_file").toString()).absolutePath();
@@ -226,10 +437,19 @@ QJsonObject run(const QString& manifestPath, const QString& outputPath)
 
   const qint64 settledBudget = VtmPlot::xyzSettledBudget;
   const QString smallToExclusive = QString::number(from + 1000000000LL);
+  QJsonObject smallXYResponse;
   const auto smallXY = plotAndMeasure(service, base, queryId, variableIds,
-    QString::number(from), smallToExclusive, xId, yIds, true, settledBudget);
+    QString::number(from), smallToExclusive, xId, yIds, true, settledBudget,
+    outputPath + QStringLiteral(".small-window-native.json"), &smallXYResponse);
+  const QString descriptorPath = QDir(fixtureRoot).filePath(QStringLiteral(
+    "runtime-state-history-xy/history-cache/history-xy-acceptance/history/.history-index/results/%1.sqlite")
+      .arg(queryId));
+  const auto smallXYReference = compareSmallWindowToVtmSlowPath(descriptorPath,
+    smallXYResponse, variableIds, xId, yIds, from, from + 1000000000LL,
+    outputPath + QStringLiteral(".small-window-vtm-slow-reference.json"));
   const auto fullXY = plotAndMeasure(service, base, queryId, variableIds,
-    QString::number(from), QString::number(toExclusive), xId, yIds, false, settledBudget);
+    QString::number(from), QString::number(toExclusive), xId, yIds, false, settledBudget,
+    outputPath + QStringLiteral(".full-window-native.json"));
   const QJsonObject windowSummary{{"fromNs", QString::number(from)},
     {"toExclusiveNs", QString::number(toExclusive)},
     {"physicalPacketCount", manifest.value("physical_packets")},
@@ -238,7 +458,7 @@ QJsonObject run(const QString& manifestPath, const QString& outputPath)
     {"recordingId", recordingId}, {"variableCount", variableIds.size()},
     {"xTelemetryId", xId}, {"yTelemetryIds", QJsonArray::fromStringList(yIds)},
     {"window", windowSummary}, {"openMs", openMs}, {"smallXY", smallXY},
-    {"fullWindowXY", fullXY}};
+    {"smallXYSlowPathReference", smallXYReference}, {"fullWindowXY", fullXY}};
   writeJson(outputPath + QStringLiteral(".xy-progress.json"), xyProgress);
 
   QJsonObject xyzRequest = base;
@@ -276,6 +496,7 @@ QJsonObject run(const QString& manifestPath, const QString& outputPath)
 
   QJsonObject output{{"status", "PASS"}, {"manifest", manifestPath},
     {"recordingId", recordingId}, {"variableCount", variableIds.size()},
+    {"syntheticPairing", syntheticPairing},
     {"xTelemetryId", xId}, {"yTelemetryIds", QJsonArray::fromStringList(yIds)},
     {"window", QJsonObject{{"fromNs", QString::number(from)},
       {"toExclusiveNs", QString::number(toExclusive)},
@@ -283,6 +504,7 @@ QJsonObject run(const QString& manifestPath, const QString& outputPath)
       {"sampleCountPerVariable", "518400"}}},
     {"openMs", openMs},
     {"smallXY", smallXY},
+    {"smallXYSlowPathReference", smallXYReference},
     {"fullWindowXY", fullXY},
     {"fullWindowXYZ", QJsonObject{
       {"rpcMs", xyzRpcMs},

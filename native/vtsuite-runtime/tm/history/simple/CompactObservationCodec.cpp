@@ -208,4 +208,74 @@ QVector<Observation> decode(const QByteArray& block)
     return rows;
 }
 
+NumericVisitResult visitNumeric(QByteArrayView block,const std::atomic_bool& cancel,
+    const std::function<bool(const NumericObservation&)>& visitor,NumericBlockIdentity* identity)
+{
+    if(block.isEmpty())Reader::fail();
+    QByteArray decoded;
+    QByteArrayView bytes(block);
+    if(block.front()=='Z') {
+        if(block.size()<6||qFromBigEndian<quint32>(block.data()+1)>maxPayloadBytes)
+            Reader::fail();
+        decoded=qUncompress(reinterpret_cast<const uchar*>(block.data()+1),block.size()-1);
+        bytes=decoded;
+    } else if(block.front()=='C') {
+        bytes=bytes.sliced(1);
+    } else Reader::fail();
+
+    Reader in(bytes);
+    const quint64 count=in.number();
+    if(!count||count>maxSamples)Reader::fail();
+    const qint64 variable=in.delta(0),domain=in.delta(0);
+    if(identity)*identity={variable,domain,int(count)};
+    const quint8 defaultTypes=in.byte(),defaultStatus=in.byte();
+    const qint64 logical=in.delta(0),ordinal=in.delta(0);
+    qint64 time=0,sequence=0;
+    quint64 engineeringBits=0,rawBits=0;
+    const auto readBits=[](Reader& reader,ValueKind kind,quint64& previous,quint64& bits) {
+        if(kind==ValueKind::Array)return false;
+        if(kind==ValueKind::Null) { bits=0;return true; }
+        bits=previous^reader.number();
+        previous=bits;
+        return true;
+    };
+
+    for(quint64 index=0;index<count;++index) {
+        if(cancel.load(std::memory_order_relaxed))return NumericVisitResult::Stopped;
+        NumericObservation row;
+        const quint8 flags=in.byte();
+        if(flags&0xc0)Reader::fail();
+        row.timeNs=time=in.delta(time);
+        row.sequence=sequence=in.delta(sequence);
+        if(flags&SeparateReceive)(void)in.delta(time);
+        if(flags&HasProduction)(void)in.delta(time);
+        const quint8 rowTypes=flags&VaryingTypes?in.byte():defaultTypes;
+        const quint8 rowStatus=flags&VaryingStatus?in.byte():defaultStatus;
+        row.rawKind=ValueKind(rowTypes&15);
+        row.engineeringKind=ValueKind(rowTypes>>4);
+        if(row.rawKind>ValueKind::Array||row.engineeringKind>ValueKind::Array
+            ||(rowStatus&15)>quint8(DataQuality::ParseError)
+            ||(rowStatus>>4)>quint8(TelemetryApplicability::NotApplicable))Reader::fail();
+        if(row.rawKind==ValueKind::Array||row.engineeringKind==ValueKind::Array)
+            return NumericVisitResult::Unsupported;
+        row.quality=DataQuality(rowStatus&15);
+        const qint64 rowLogical=flags&VaryingOffset?in.delta(logical):logical;
+        const qint64 rowOrdinal=flags&VaryingOffset?in.delta(ordinal):ordinal;
+        if(rowLogical<0||rowLogical>(std::numeric_limits<int>::max)()
+            ||rowOrdinal<0||rowOrdinal>(std::numeric_limits<int>::max)())Reader::fail();
+        row.logical=int(rowLogical);row.ordinal=int(rowOrdinal);
+        if(!readBits(in,row.engineeringKind,engineeringBits,row.engineeringBits))
+            return NumericVisitResult::Unsupported;
+        if(flags&SeparateRaw) {
+            if(!readBits(in,row.rawKind,rawBits,row.rawBits))return NumericVisitResult::Unsupported;
+        } else {
+            row.rawKind=row.engineeringKind;
+            row.rawBits=row.engineeringBits;
+        }
+        if(!visitor(row))return NumericVisitResult::Stopped;
+    }
+    if(!in.empty())Reader::fail();
+    return NumericVisitResult::Complete;
+}
+
 } // namespace VtmHistory::CompactObservationCodec
