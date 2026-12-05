@@ -226,6 +226,36 @@ private slots:
     QCOMPARE(mode.value(QStringLiteral("stateCounts")).toArray()[1].toObject().value(QStringLiteral("count")).toString(),
       QStringLiteral("2"));
 
+    phase = QStringLiteral("empty-window numeric statistics use null extrema");
+    const auto emptyOpened = service.call(QStringLiteral("tm.history.open"), {
+      {QStringLiteral("modelId"), context.modelId},
+      {QStringLiteral("directory"), records},
+      {QStringLiteral("sourceIds"), QJsonArray{session}},
+      {QStringLiteral("variableIds"), QJsonArray{QStringLiteral("u64")}},
+      {QStringLiteral("fromNs"), QString::number(firstTime + 1)},
+      {QStringLiteral("toNs"), QString::number(secondTime)},
+    }, {}, context);
+    QCOMPARE(emptyOpened.value(QStringLiteral("status")).toString(), QStringLiteral("OK"));
+    QVERIFY(!emptyOpened.value(QStringLiteral("hasSamples")).toBool());
+    const QString emptyQueryId = emptyOpened.value(QStringLiteral("queryId")).toString();
+    QVERIFY(!emptyQueryId.isEmpty());
+    const auto emptyStatistics = service.call(QStringLiteral("tm.history.statistics"), {
+      {QStringLiteral("modelId"), context.modelId}, {QStringLiteral("directory"), records},
+      {QStringLiteral("queryId"), emptyQueryId},
+    }, {}, context);
+    QCOMPARE(emptyStatistics.value(QStringLiteral("status")).toString(), QStringLiteral("OK"));
+    const auto emptyU64 = emptyStatistics.value(QStringLiteral("variables")).toArray().first().toObject();
+    QCOMPARE(emptyU64.value(QStringLiteral("sampleCount")).toString(), QStringLiteral("0"));
+    QCOMPARE(emptyU64.value(QStringLiteral("numericCount")).toString(), QStringLiteral("0"));
+    QVERIFY(emptyU64.value(QStringLiteral("mean")).isNull());
+    QVERIFY(emptyU64.value(QStringLiteral("minimum")).isNull());
+    QVERIFY(emptyU64.value(QStringLiteral("maximum")).isNull());
+    const auto emptyClose = service.call(QStringLiteral("tm.history.close"), {
+      {QStringLiteral("modelId"), context.modelId}, {QStringLiteral("directory"), records},
+      {QStringLiteral("queryId"), emptyQueryId},
+    }, {}, context);
+    QCOMPARE(emptyClose.value(QStringLiteral("status")).toString(), QStringLiteral("OK"));
+
     phase = QStringLiteral("raw statistics");
     const auto rawMode = service.call(QStringLiteral("tm.history.statistics"), {
       {QStringLiteral("modelId"), context.modelId}, {QStringLiteral("directory"), records},

@@ -276,21 +276,30 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
   }, [queryId]);
 
   useEffect(() => {
+    // The replay dock stays mounted when the operator goes back to the model
+    // chat. On that page the telemetry pane no longer supplies layout bounds.
+    let workspace: HTMLElement | null = null;
+    let agent: HTMLElement | null = null;
     const measureWorkspace = () => {
-      const workspace = document.querySelector<HTMLElement>('.vtm-shell');
-      const bounds = workspace?.getBoundingClientRect();
-      if (!bounds || bounds.width < 240) return;
-      setDockBounds(current => current.left === bounds.left && current.width === bounds.width
-        ? current : { left: bounds.left, width: bounds.width });
+      const pane = workspace?.getBoundingClientRect();
+      const chat = agent?.getBoundingClientRect();
+      const left = pane && pane.width >= 240 ? pane.left : window.innerWidth <= 640 ? 0 : 56;
+      let right = pane && pane.width >= 240 ? pane.right : window.innerWidth;
+      if (chat && chat.width > 0 && chat.height > 0 && chat.left > left) right = Math.min(right, chat.left);
+      const width = Math.max(0, right - left);
+      setDockBounds(current => current.left === left && current.width === width ? current : { left, width });
     };
-    let observedWorkspace: HTMLElement | undefined;
     const resizeObserver = new ResizeObserver(measureWorkspace);
     const attachWorkspace = () => {
-      const workspace = document.querySelector<HTMLElement>('.vtm-shell');
-      if (workspace && workspace !== observedWorkspace) {
-        if (observedWorkspace) resizeObserver.unobserve(observedWorkspace);
-        observedWorkspace = workspace;
-        resizeObserver.observe(workspace);
+      const nextWorkspace = document.querySelector<HTMLElement>('.vtm-shell');
+      const nextAgent = Array.from(document.querySelectorAll<HTMLElement>('.vt-agent'))
+        .find(element => element.getBoundingClientRect().width > 0) ?? null;
+      if (nextWorkspace !== workspace || nextAgent !== agent) {
+        resizeObserver.disconnect();
+        workspace = nextWorkspace;
+        agent = nextAgent;
+        if (workspace) resizeObserver.observe(workspace);
+        if (agent) resizeObserver.observe(agent);
       }
       measureWorkspace();
     };
@@ -642,7 +651,7 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
     <style>{`
       .vh-replay-dock{position:fixed;z-index:10000;bottom:24px;box-sizing:border-box;display:grid;gap:4px;padding:7px 10px 6px;border:1px solid var(--vh-border,#d5dce8);border-radius:8px 8px 0 0;background:var(--vh-surface,#fff);box-shadow:0 -5px 22px rgba(11,20,36,.14);color:var(--vh-text,#182230);font-size:12px}
       .vh-replay-toolbar,.vh-replay-slider,.vh-replay-footer{display:flex;align-items:center;gap:6px;min-width:0}
-      .vh-replay-toolbar{flex-wrap:nowrap}.vh-replay-toolbar>strong{margin-right:3px}.vh-replay-toolbar .vh-btn{min-height:29px;padding:3px 8px;white-space:nowrap}
+      .vh-replay-toolbar{flex-wrap:wrap}.vh-replay-toolbar>strong{margin-right:3px}.vh-replay-toolbar .vh-btn{min-height:29px;padding:3px 8px;white-space:nowrap}
       .vh-replay-toolbar label{display:flex;align-items:center;gap:4px;white-space:nowrap;color:var(--vh-muted,#5d6b7e);font-size:11px}
       .vh-replay-toolbar select,.vh-replay-toolbar input{height:29px;min-height:29px;max-width:150px;padding:3px 5px;border:1px solid var(--vh-border,#d5dce8);border-radius:5px;background:var(--vh-surface,#fff);color:var(--vh-text,#182230);font:inherit}
       .vh-replay-toolbar .vh-replay-seek-label input{width:184px}.vh-replay-current{white-space:nowrap;color:var(--vh-muted,#5d6b7e);font-variant-numeric:tabular-nums}.vh-replay-gap{white-space:nowrap;color:var(--vh-warning,#9a6200)}
@@ -650,7 +659,7 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
       .vh-replay-footer{min-height:22px;color:var(--vh-muted,#5d6b7e);font-size:11px}.vh-replay-footer .vh-error{margin:0}.vh-replay-diagnostics{position:relative}.vh-replay-diagnostics>summary{cursor:pointer;white-space:nowrap}.vh-replay-diagnostic-content{position:absolute;right:0;bottom:100%;width:min(540px,calc(100vw - 80px));max-height:340px;overflow:auto;padding:10px;border:1px solid var(--vh-border,#d5dce8);border-radius:7px 7px 0 0;background:var(--vh-surface,#fff);box-shadow:0 -5px 20px rgba(11,20,36,.14)}.vh-replay-diagnostic-content pre{max-height:150px;overflow:auto;white-space:pre-wrap;font:11px/1.4 ui-monospace,Consolas,monospace}
       .vh-replay-snapshot{border-bottom:1px solid var(--vh-border,#d5dce8);padding-bottom:5px}.vh-replay-snapshot>strong{display:block;margin:0 0 4px}.vh-replay-notice{margin:3px 0;color:var(--vh-muted,#5d6b7e)}.vh-replay-snapshot-scroll{max-height:168px;overflow:auto}.vh-replay-snapshot table{width:100%;border-collapse:collapse;font-size:11px;font-variant-numeric:tabular-nums}.vh-replay-snapshot th,.vh-replay-snapshot td{padding:3px 6px;border-bottom:1px solid var(--vh-border,#d5dce8);text-align:left;white-space:nowrap}.vh-replay-snapshot th{position:sticky;top:0;background:var(--vh-surface,#fff)}
       @media(max-width:1050px){.vh-replay-toolbar{flex-wrap:wrap}.vh-replay-current{margin-left:auto}.vh-replay-slider span{min-width:80px;font-size:9px}}
-      @media(max-width:640px){.vh-replay-dock{left:0!important;width:100%!important;bottom:18px}.vh-replay-toolbar{gap:4px}.vh-replay-toolbar .vh-replay-seek-label input{width:140px}.vh-replay-slider span{min-width:0;max-width:30vw;overflow:hidden;text-overflow:ellipsis}}
+      @media(max-width:640px){.vh-replay-dock{bottom:18px}.vh-replay-toolbar{gap:4px}.vh-replay-toolbar .vh-replay-seek-label input{width:140px}.vh-replay-slider span{min-width:0;max-width:30vw;overflow:hidden;text-overflow:ellipsis}}
     `}</style>
   </section>;
 }

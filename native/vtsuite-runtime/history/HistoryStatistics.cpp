@@ -207,10 +207,10 @@ struct VariableSummary {
   }
 };
 
-QJsonObject extremumJson(const Extremum& extremum)
+QJsonValue extremumJson(const Extremum& extremum)
 {
-  if (!extremum.present) return QJsonObject();
-  return {
+  if (!extremum.present) return QJsonValue(QJsonValue::Null);
+  return QJsonObject{
     {QStringLiteral("value"), extremum.value.exactText()},
     {QStringLiteral("sampleIdentity"), extremum.identity},
   };
