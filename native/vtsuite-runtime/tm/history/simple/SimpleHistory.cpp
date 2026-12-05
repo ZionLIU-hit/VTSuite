@@ -1456,6 +1456,8 @@ QJsonObject run(const HistoryQueryRequest& request,const QString& descriptor,con
     int readOnlySources=0;
     bool anyLivePartial=false;qint64 liveCoveredMin=-1;
     const bool countDuringPlot=request.samplesOnly&&bool(imageReady);
+    const bool presenceOnly=request.samplesOnly && !request.requireSampleCount && !imageReady;
+    bool hasSamples=false;
     const bool previewTable=!request.samplesOnly&&bool(firstPageReady);
     QVector<qsizetype> sourcesAwaitingCount;
     qint64 total=0,rawPackets=0;QElapsedTimer preparation;preparation.start();
@@ -1522,6 +1524,8 @@ QJsonObject run(const HistoryQueryRequest& request,const QString& descriptor,con
                 const auto [samples,frames]=store->sampleAndFrameCounts(read,cancel);
                 count=samples;
                 source.insert("frame_count",QString::number(frames));
+            }else if(presenceOnly){
+                hasSamples=hasSamples || store->hasSamples(read,cancel);
             }else if(!countDuringPlot){
                 count=store->count(read,cancel);
             }
@@ -1534,7 +1538,7 @@ QJsonObject run(const HistoryQueryRequest& request,const QString& descriptor,con
             source.insert("backend", QStringLiteral("sqlite"));
             source.insert("sample_store", QStringLiteral("persistent-observations-v1"));
             source.insert("compact_observations", store->usesCompactBlocks());
-            source.insert("samples", countDuringPlot||previewTable ? QJsonValue(QJsonValue::Null) : QJsonValue(QString::number(count)));
+            source.insert("samples", countDuringPlot||previewTable||presenceOnly ? QJsonValue(QJsonValue::Null) : QJsonValue(QString::number(count)));
             sources.append(source);
             continue;
         }
@@ -1713,10 +1717,11 @@ QJsonObject run(const HistoryQueryRequest& request,const QString& descriptor,con
             if(!store)HistorySql::fail(QStringLiteral("补建结束后无法重新打开历史观测库。"));
         }
         phase.restart();
-        ReadRequest query{selectedKeys,request.fromNs,request.toNs,upper,false};const qint64 count=countDuringPlot?0:store->count(query);total+=count;
+        ReadRequest query{selectedKeys,request.fromNs,request.toNs,upper,false};const qint64 count=countDuringPlot||presenceOnly?0:store->count(query);total+=count;
+        if(presenceOnly && !hasSamples)hasSamples=store->hasSamples(query,cancel);
         if(!request.samplesOnly){QElapsedTimer frameTimer;frameTimer.start();const qint64 frames=store->frameCount(query);source.insert("frame_count",QString::number(frames));source.insert("frame_count_ms",QString::number(frameTimer.elapsed()));}
         storedReadNs+=phase.nsecsElapsed();
-        source.insert("file",file);source.insert("backend",QStringLiteral("sqlite"));source.insert("sample_store","persistent-observations-v1");source.insert("samples",countDuringPlot?QJsonValue(QJsonValue::Null):QJsonValue(QString::number(count)));
+        source.insert("file",file);source.insert("backend",QStringLiteral("sqlite"));source.insert("sample_store","persistent-observations-v1");source.insert("samples",countDuringPlot||presenceOnly?QJsonValue(QJsonValue::Null):QJsonValue(QString::number(count)));
         if(livePartial){source.insert("live_partial",true);source.insert("live_covered_through_sequence",QString::number(liveCoveredThrough));anyLivePartial=true;liveCoveredMin=liveCoveredMin<0?liveCoveredThrough:qMin(liveCoveredMin,liveCoveredThrough);}
         sources.append(source);
     }
@@ -1769,9 +1774,14 @@ QJsonObject run(const HistoryQueryRequest& request,const QString& descriptor,con
         result.insert("rows",QString::number(frames));
         result.insert("samples",QString::number(total));
     }
+    if(presenceOnly){
+        result.insert("samples",QJsonValue::Null);
+        result.insert("rows",QJsonValue::Null);
+        result.insert("has_samples",hasSamples);
+    }
     result.insert("result_rows",result.value("rows"));
     if(bounds.isEmpty())result.insert("reason","NO_RECORDS_IN_TIME_RANGE");
-    else if(!countDuringPlot&&selected!=Candidate::Raw&&total==0)result.insert("reason","NO_MATCHING_TELEMETRY");
+    else if(!countDuringPlot&&selected!=Candidate::Raw&&total==0&&!hasSamples)result.insert("reason","NO_MATCHING_TELEMETRY");
     auto initialDescriptor=result;
     if(request.samplesOnly&&imageReady)initialDescriptor.insert("state","RUNNING");
     writeDescriptor(descriptor,initialDescriptor);if(resultReady)resultReady(descriptor);

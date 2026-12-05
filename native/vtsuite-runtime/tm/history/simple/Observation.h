@@ -361,6 +361,9 @@ public:
     virtual qint64 count(const ReadRequest& request,const std::atomic_bool& cancel) {
         return cancel.load(std::memory_order_relaxed)?0:count(request);
     }
+    virtual bool hasSamples(const ReadRequest& request, const std::atomic_bool& cancel) {
+        return count(request,cancel)>0;
+    }
     // Count distinct physical/logical frames containing at least one selected
     // variable observation in the request range; samples from sibling IDs are
     // one frame, while two logical frames in one raw packet remain distinct.

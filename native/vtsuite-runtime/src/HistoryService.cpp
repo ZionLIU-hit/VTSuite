@@ -635,6 +635,8 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       request.toNs = toNs;
       request.timeBasis = QStringLiteral("receive");
       request.samplesOnly = true;
+      // Opening a frozen API query promises presence; exact totals are requested separately.
+      request.requireSampleCount = false;
       request.plotPixelWidth = qBound(120, int(integerField(parameters, "pixelWidth", 1200)), 10000);
       request.useFixedBounds = true;
       request.fixedBounds = frozenBounds(directory, sourceIds, fromNs, toNs, token);
@@ -656,7 +658,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       handle.fromNs = fromNs;
       handle.toNs = toNs;
       handle.toExclusiveNs = toExclusiveNs;
-      handle.hasSamples = metadata.value("samples").toString().toLongLong() > 0;
+      handle.hasSamples = metadata.value("has_samples").toBool();
       handle.sourceIds = QJsonArray::fromStringList(sourceIds);
       handle.frozenBounds = request.fixedBounds;
       handle.columns = definitionsFor(definitions, sourceIds.first());

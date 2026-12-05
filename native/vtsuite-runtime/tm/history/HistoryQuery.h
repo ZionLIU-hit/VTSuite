@@ -41,6 +41,7 @@ struct HistoryQueryRequest {
     bool allTelemetry = false;
     bool prepareOnly = false;
     bool samplesOnly = false;
+    bool requireSampleCount = true;
     bool requireRuntimePayload = false; // Internal replay; ordinary result keys/coverage stay valid.
     HistoryIndexProjection indexProjection = HistoryIndexProjection::RawSamples;
     bool useFixedBounds = false;

@@ -138,11 +138,17 @@ private slots:
         std::atomic_bool cancel{false};
         ReadRequest request{{1,2,2},0,1100000,1100,false};
         QCOMPARE(CompactObservationData::count(store.db,request,cancel),2200);
+        QVERIFY(CompactObservationData::hasSamples(store.db,request,cancel));
         request.fromNs=30000;request.toNs=1090000;
         request.lowerSequenceExclusive=40;request.upperSequence=1070;
         QCOMPARE(CompactObservationData::count(store.db,request,cancel),2*(1070-40));
         request.fromNs=1050000;request.toNs=1050999;
         QCOMPARE(CompactObservationData::count(store.db,request,cancel),2);
+        QVERIFY(CompactObservationData::hasSamples(store.db,request,cancel));
+        request.fromNs=1050001; // The block overlaps this time range but both adjacent samples lie outside it.
+        QVERIFY(!CompactObservationData::hasSamples(store.db,request,cancel));
+        request.fromNs=1050000;request.upperSequence=1049;
+        QVERIFY(!CompactObservationData::hasSamples(store.db,request,cancel));
     }
 
     void A01_oldEmbeddedObservationsRemainQueryable()

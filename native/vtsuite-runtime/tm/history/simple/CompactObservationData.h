@@ -38,6 +38,7 @@ bool visitPlot(QSqlDatabase& db,const ReadRequest&,const SimplePlot::Window&,
 // One SQLite cursor obtains the compressed blocks for all selected axes.
 bool visitPairedBlocks(QSqlDatabase& db,const ReadRequest& request,bool scanWholeRecording,
     const std::atomic_bool& cancel,const PairedBlockVisitor& visitor);
+bool hasSamples(QSqlDatabase& db, const ReadRequest& request, const std::atomic_bool& cancel);
 qint64 count(QSqlDatabase& db, const ReadRequest& request, const std::atomic_bool& cancel);
 std::pair<qint64,qint64> sampleAndFrameCounts(QSqlDatabase& db,
     const ReadRequest& request, const std::atomic_bool& cancel);

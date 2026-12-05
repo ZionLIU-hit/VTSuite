@@ -1535,6 +1535,13 @@ public:
         return result;
     }
 
+    bool hasSamples(const ReadRequest& request,const std::atomic_bool& cancel) override
+    {
+        if (!compact_) return count(request,cancel)>0;
+        HistorySqliteCancellation cancellation(connection_->db,cancel);
+        return CompactObservationData::hasSamples(connection_->db,request,cancel);
+    }
+
     qint64 count(const ReadRequest& request) override
     {
         const std::atomic_bool cancel{false};

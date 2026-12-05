@@ -758,6 +758,37 @@ bool visitPairedBlocks(QSqlDatabase& db,const ReadRequest& request,bool scanWhol
     return true;
 }
 
+bool hasSamples(QSqlDatabase& db,const ReadRequest& request,const std::atomic_bool& cancel)
+{
+    if (!validRequest(request) || cancel.load(std::memory_order_relaxed)) return false;
+    // An entirely contained non-empty block proves presence without decoding.
+    // A clipped block can overlap the window even when none of its samples do.
+    if (!request.productionTime && request.timeRanges.isEmpty()
+        && request.variables.size()+request.domains.size()<=900) {
+        // LIMIT 1 can stop at the first occupied cell. The normal ordered
+        // scan builds a list of *all* occupied cells, which a presence probe need not do.
+        auto sql=QStringLiteral("SELECT 1 FROM compact_block INDEXED BY compact_block_time"
+            " WHERE time_cell BETWEEN ? AND ? AND first_time>=? AND last_time<=?"
+            " AND first_sequence>? AND last_sequence<=? AND samples>0");
+        addPlaceholders(sql,request.variables.size(),QStringLiteral("variable_key"));
+        if (!request.domains.isEmpty()) addPlaceholders(sql,request.domains.size(),QStringLiteral("domain_key"));
+        QSqlQuery query(db);
+        HistorySql::prepare(query,sql+QStringLiteral(" LIMIT 1"));
+        query.addBindValue(floorDiv(request.fromNs,cellWidth));
+        query.addBindValue(floorDiv(request.toNs,cellWidth));
+        query.addBindValue(request.fromNs);
+        query.addBindValue(request.toNs);
+        query.addBindValue(request.lowerSequenceExclusive);
+        query.addBindValue(request.upperSequence);
+        for (const auto key : request.variables) query.addBindValue(key);
+        for (const auto key : request.domains) query.addBindValue(key);
+        HistorySql::exec(query);
+        if (query.next()) return true;
+        checkQuery(query);
+    }
+    return count(db,request,cancel)>0;
+}
+
 qint64 count(QSqlDatabase& db,const ReadRequest& request,const std::atomic_bool& cancel)
 {
     if (!validRequest(request)) return 0;
