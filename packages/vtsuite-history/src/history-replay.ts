@@ -1,4 +1,10 @@
 import type { HistoryReplayPosition } from '../../vtsuite-library-ui/src/workbench.js';
+import type { HistoryReplayAgentCommand } from './controller.js';
+
+export function historyReplayCloseRequest(queryId: string, replayId: string,
+  command?: Pick<HistoryReplayAgentCommand, 'requestId' | 'command'>) {
+  return { queryId, replayId, ...(command?.command === 'close' ? { agentRequestId: command.requestId } : {}) };
+}
 import type { HistoryResult } from './remote.js';
 
 export interface HistoryReplayTimeline {
