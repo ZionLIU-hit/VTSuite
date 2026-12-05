@@ -23,10 +23,13 @@ struct CompactPairedContext {
 };
 
 struct CompactPairedObservation {
-    qint64 timeNs=0,sequence=0;
-    int logicalFrame=0,observationOrdinal=0,context=-1;
-    DataQuality quality=DataQuality::Invalid;
-    CompactPairedNumber raw,engineering;
+    qint64 timeNs,sequence;
+    quint64 rawBits,engineeringBits;
+    int logicalFrame,observationOrdinal,context;
+    DataQuality quality;
+    ValueKind rawKind,engineeringKind;
+    CompactPairedNumber raw() const { return {rawBits,rawKind}; }
+    CompactPairedNumber engineering() const { return {engineeringBits,engineeringKind}; }
 };
 
 struct CompactPairedColumn {

@@ -27,8 +27,8 @@ struct Axis {
   // PlotDataSet::numericValue uses physical state codes, including in decoded
   // mode. Raw scalars remain drawable when engineering quality is invalid.
   double coordinate(const CompactPairedObservation& sample) const {
-    const auto& raw = sample.raw;
-    const auto& engineering = sample.engineering;
+    const auto raw = sample.raw();
+    const auto engineering = sample.engineering();
     if (rawMode) {
       if (raw.kind != ValueKind::Null && raw.kind != ValueKind::Array) return raw.number();
       if (column->state && raw.kind == ValueKind::Null && sample.quality == DataQuality::Valid &&

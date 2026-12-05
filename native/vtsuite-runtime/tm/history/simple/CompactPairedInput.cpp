@@ -13,6 +13,8 @@
 #include <bit>
 #include <cmath>
 #include <future>
+#include <cstring>
+#include <type_traits>
 #include <limits>
 #include <tuple>
 #include <vector>
@@ -54,42 +56,42 @@ private:
     qint64 remaining_=0;
 };
 
-bool decodeColumn(CompactPairedColumn& column,const ColumnBlocks& blocks,QByteArrayView arena,
-                  const QVector<CompactPairedContext>& contexts,const ReadRequest& request,
-                  const std::atomic_bool& cancel) {
-    auto& rows=column.observations;
-    rows.reserve(blocks.rows);
+struct DecodeRange {
+    int column;
+    qsizetype firstBlock,pastBlock,offset,capacity,count=0;
+    CompactPairedObservation* output;
     bool ordered=true;
-    const auto key=[](const CompactPairedObservation& row) {
-        return std::tie(row.timeNs,row.sequence,row.logicalFrame,row.observationOrdinal);
-    };
-    for (const auto& block : blocks.blocks) {
+};
+
+auto sampleOrder(const CompactPairedObservation& row) {
+    return std::tie(row.timeNs,row.sequence,row.logicalFrame,row.observationOrdinal);
+}
+
+bool decodeRange(DecodeRange& range,qint64 variableKey,const ColumnBlocks& blocks,QByteArrayView arena,
+                 const QVector<CompactPairedContext>& contexts,const ReadRequest& request,
+                 const std::atomic_bool& cancel) {
+    for (qsizetype i=range.firstBlock;i<range.pastBlock;++i) {
+        const auto& block=blocks.blocks.at(i);
         if (cancel.load(std::memory_order_relaxed)) HistorySql::fail(QStringLiteral("CANCELLED"));
         CompactObservationCodec::NumericBlockIdentity identity;
         const auto accept=CompactObservationCodec::visitNumeric(arena.sliced(block.offset,block.size),cancel,
             [&](const CompactObservationCodec::NumericObservation& sample) {
                 if (sample.timeNs<request.fromNs || sample.timeNs>request.toNs ||
                     sample.sequence<=request.lowerSequenceExclusive || sample.sequence>request.upperSequence) return true;
-                CompactPairedObservation row;
-                row.timeNs=sample.timeNs;
-                row.sequence=sample.sequence;
-                row.logicalFrame=sample.logical;
-                row.observationOrdinal=sample.ordinal;
-                row.context=block.context;
-                row.quality=sample.quality;
-                row.raw={sample.rawBits,sample.rawKind};
-                row.engineering={sample.engineeringBits,sample.engineeringKind};
-                if (ordered && !rows.empty() && row.timeNs<=rows.constLast().timeNs && key(row)<key(rows.constLast()))
-                    ordered=false;
-                rows.append(row);
+                if(range.count>=range.capacity) HistorySql::fail(QStringLiteral("紧凑观测块超过索引声明的样本数。"));
+                auto& row=range.output[range.count];
+                row={sample.timeNs,sample.sequence,sample.rawBits,sample.engineeringBits,
+                     sample.logical,sample.ordinal,block.context,sample.quality,sample.rawKind,sample.engineeringKind};
+                if(range.ordered && range.count && row.timeNs<=range.output[range.count-1].timeNs
+                    && sampleOrder(row)<sampleOrder(range.output[range.count-1])) range.ordered=false;
+                ++range.count;
                 return true;
             },&identity);
         if (accept!=CompactObservationCodec::NumericVisitResult::Complete) return false;
-        if (identity.variable!=column.variableKey || identity.domain!=contexts.at(block.context).domain.key ||
+        if (identity.variable!=variableKey || identity.domain!=contexts.at(block.context).domain.key ||
             identity.samples!=block.samples)
             HistorySql::fail(QStringLiteral("紧凑观测块与索引中的变量或时域不匹配。"));
     }
-    if (!ordered) std::stable_sort(rows.begin(),rows.end(),[&](const auto& a,const auto& b){return key(a)<key(b);});
     return true;
 }
 
@@ -186,24 +188,59 @@ std::optional<CompactPairedInput> readCompactPairedInput(const QJsonObject& mani
     result.blockVisitNs=timer.nsecsElapsed();
     timer.restart();
 
+    // Divide dense axes by whole encoded blocks. Each worker owns disjoint
+    // output slots. A clipped frozen window is compacted in place afterwards.
+    static_assert(std::is_trivially_copyable_v<CompactPairedObservation> &&
+                  std::is_trivially_default_constructible_v<CompactPairedObservation>);
+    auto* columns=result.columns.data();
+    std::vector<DecodeRange> ranges;
+    for(int column=0;column<result.columns.size();++column) {
+        const auto& plan=plans[size_t(column)];
+        auto& rows=columns[column].observations;
+        rows.resizeForOverwrite(plan.rows);
+        auto* output=rows.data();
+        qsizetype first=0,offset=0,samples=0;
+        for(qsizetype i=0;i<plan.blocks.size();++i) {
+            samples+=plan.blocks.at(i).samples;
+            if(samples<131072 && i+1<plan.blocks.size()) continue;
+            ranges.push_back({column,first,i+1,offset,samples,0,output+offset});
+            offset+=samples;first=i+1;samples=0;
+        }
+    }
     std::atomic<int> next{0};
     std::atomic_bool supported{true};
-    const int count=int(result.columns.size());
-    auto* columns=result.columns.data();
+    const int count=int(ranges.size());
     const auto decode=[&]{
-        for (int idx=next.fetch_add(1);idx<count && supported.load(std::memory_order_relaxed);idx=next.fetch_add(1)) {
-            if (!decodeColumn(columns[idx],plans[size_t(idx)],arena,result.contexts,request,cancel))
-                supported.store(false,std::memory_order_relaxed);
+        for(int idx=next.fetch_add(1);idx<count && supported.load(std::memory_order_relaxed);idx=next.fetch_add(1)) {
+            auto& range=ranges[size_t(idx)];
+            if(!decodeRange(range,columns[range.column].variableKey,plans[size_t(range.column)],
+                            arena,result.contexts,request,cancel)) supported.store(false,std::memory_order_relaxed);
         }
     };
-    const int workers=arena.size()>=1024*1024 ? std::clamp(QThread::idealThreadCount(),1,std::min(8,count)) : 1;
+    const int workers=arena.size()>=1024*1024 && count>1 ? std::clamp(QThread::idealThreadCount(),1,std::min(8,count)) : 1;
     std::vector<std::future<void>> jobs;
     for (int worker=1;worker<workers;++worker) jobs.emplace_back(std::async(std::launch::async,decode));
     decode();
     for (auto& job:jobs) job.get();
     if (cancel.load(std::memory_order_relaxed)) HistorySql::fail(QStringLiteral("CANCELLED"));
     if (!supported.load(std::memory_order_relaxed)) return {};
-    for (const auto& column:result.columns) result.decodedRows+=column.observations.size();
+    size_t nextRange=0;
+    for(int column=0;column<result.columns.size();++column) {
+        auto& rows=columns[column].observations;
+        qsizetype kept=0;
+        bool ordered=true;
+        while(nextRange<ranges.size() && ranges[nextRange].column==column) {
+            const auto& range=ranges[nextRange++];
+            if(!range.count) continue;
+            if(kept && sampleOrder(range.output[0])<sampleOrder(rows.at(kept-1))) ordered=false;
+            ordered=ordered && range.ordered;
+            if(kept!=range.offset) std::memmove(rows.data()+kept,range.output,size_t(range.count)*sizeof(*range.output));
+            kept+=range.count;
+        }
+        rows.resize(kept);
+        if(!ordered) std::stable_sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return sampleOrder(a)<sampleOrder(b);});
+        result.decodedRows+=kept;
+    }
     result.decodeAndAppendNs=timer.nsecsElapsed();
     result.memoryReservation=std::move(budget.reservation);
     return result;
