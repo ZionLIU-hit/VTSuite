@@ -266,7 +266,7 @@ QJsonObject run(const QString& rootPath)
         {"yTimeNs", QString::number(ySample.receiveTimestampNs)},
         {"breakBefore", pair.breakBefore}});
     }
-    if (toleranceNs == 5) {
+    if (xId == QStringLiteral("X") && yId == QStringLiteral("Y") && toleranceNs == 5) {
       require(points.size() == 1 && points.first().toObject().value("xValue").toString() == QStringLiteral("10")
           && points.first().toObject().value("yValue").toString() == QStringLiteral("20"),
         QStringLiteral("Inclusive asynchronous tolerance should pair X@t with Y@(t+5): %1")

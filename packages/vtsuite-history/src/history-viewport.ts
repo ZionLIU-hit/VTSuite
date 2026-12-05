@@ -12,6 +12,14 @@ interface ViewportData {
 }
 type ViewportSeries = HistoricalPlotSeries & { viewport?: ViewportData; isolated?: boolean; state?: boolean };
 type PairPoint = Record<string, any>;
+interface PackedPairPoints {
+  encoding: 'qcompress-paired-wire-v1';
+  pointCount: number;
+  recordSize: number;
+  axisCount: number;
+  streams: Array<[string, string, string, string]>;
+  payload: string;
+}
 interface PairedSeries {
   id?: string; variableId?: string; yVariableId?: string; zVariableId?: string;
   xVariableId?: string; xId?: string; yId?: string; zId?: string;
@@ -19,11 +27,66 @@ interface PairedSeries {
   zValueMode?: HistoryTrajectory['zValueMode'];
   label?: string; color?: string; visible?: boolean; lineWidth?: number;
   linePattern?: HistoryTrajectory['linePattern'];
-  name?: string; zName?: string; unit?: string; points: PairPoint[];
+  name?: string; zName?: string; unit?: string; points?: PairPoint[]; packedPoints?: PackedPairPoints;
 }
 
 const qualityNames = ['INVALID', 'VALID', 'STALE', 'PARSE_ERROR'];
 const recordSize = 68;
+const pairedCommonRecordSize = 36, pairedAxisRecordSize = 40;
+
+async function unpackPairedWire(wire: PackedPairPoints, axisIds: { xId: string; yId: string; zId: string }): Promise<HistoricalPlotPoint[]> {
+  if (wire.encoding !== 'qcompress-paired-wire-v1') throw new Error('不支持此配对绘图紧凑版本。');
+  if (!Number.isInteger(wire.pointCount) || wire.pointCount < 0 || !Array.isArray(wire.streams))
+    throw new Error('配对绘图紧凑元数据无效。');
+  const axisCount = wire.axisCount;
+  if (axisCount !== 2 && axisCount !== 3) throw new Error('配对绘图紧凑轴数无效。');
+  const expectedRecordSize = Math.ceil((pairedCommonRecordSize + pairedAxisRecordSize * axisCount) / 8) * 8;
+  if (wire.recordSize !== expectedRecordSize) throw new Error('配对绘图紧凑记录宽度无效。');
+  if (wire.pointCount === 0) {
+    if (wire.payload !== '') throw new Error('配对绘图空结果包含非空载荷。');
+    return [];
+  }
+  const packed = atob(wire.payload);
+  const compressed = new Uint8Array(packed.length);
+  for (let index = 0; index < packed.length; ++index) compressed[index] = packed.charCodeAt(index);
+  const inflated = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate'));
+  const bytes = new DataView(await new Response(inflated).arrayBuffer());
+  if (bytes.byteLength !== wire.pointCount * wire.recordSize) throw new Error('配对绘图紧凑长度与采样点数不符。');
+
+  const readAxis = (recordOffset: number, axis: 'x' | 'y' | 'z', value: number) => {
+    const offset = recordOffset + pairedCommonRecordSize + (axis === 'x' ? 0 : axis === 'y' ? pairedAxisRecordSize : pairedAxisRecordSize * 2);
+    const timeNs = bytes.getBigInt64(offset, true).toString();
+    const sequence = bytes.getBigInt64(offset + 8, true).toString();
+    const logicalFrame = bytes.getInt32(offset + 16, true);
+    const observationOrdinal = bytes.getInt32(offset + 20, true);
+    const streamIndex = bytes.getUint32(offset + 24, true);
+    const segment = bytes.getBigUint64(offset + 28, true).toString();
+    const identityValid = (bytes.getUint8(offset + 36) & 1) !== 0;
+    if (streamIndex >= wire.streams.length) throw new Error('配对绘图紧凑流索引无效。');
+    const [recordingId, source, channel, clockDomain] = wire.streams[streamIndex]!;
+    const telemetryId = axis === 'x' ? axisIds.xId : axis === 'y' ? axisIds.yId : axisIds.zId;
+    const sampleIdentity = identityValid ? { recordingId, sessionId: recordingId, telemetryId, source, channel,
+      clockDomain, sequence, logicalFrame, observationOrdinal, timeNs, segment } : null;
+    return { value, timeNs, sampleIdentity };
+  };
+
+  const points: HistoricalPlotPoint[] = [];
+  for (let index = 0; index < wire.pointCount; ++index) {
+    const offset = index * wire.recordSize;
+    const receiveNs = bytes.getBigInt64(offset, true).toString();
+    const x = readAxis(offset, 'x', bytes.getFloat64(offset + 8, true));
+    const y = readAxis(offset, 'y', bytes.getFloat64(offset + 16, true));
+    const z = axisCount === 3 ? readAxis(offset, 'z', bytes.getFloat64(offset + 24, true)) : undefined;
+    const anchor = z ?? y;
+    const identity = anchor.sampleIdentity;
+    const breakBefore = (bytes.getUint8(offset + 32) & 1) !== 0;
+    points.push({ receiveNs, session: identity?.sessionId, source: identity?.source, channel: identity?.channel,
+      sequence: identity?.sequence, frame: identity?.logicalFrame, timeSegment: identity?.segment,
+      breakBefore, sampleIdentity: identity, display: String(anchor.value), quality: 'VALID',
+      axisValues: { x, y, ...(z ? { z } : {}) } });
+  }
+  return points;
+}
 
 function isolatedSeries(series: ViewportSeries, data: ViewportData, bytes: DataView): HistoricalPlotSeries {
   const count = data.recordCount;
@@ -145,7 +208,7 @@ export async function decodeHistoryViewport(result: { series?: ViewportSeries[];
     const trajectory = (result.pairedSeries ?? result.trajectories ?? [])[index]!;
     const anchor = trajectory.zVariableId ?? trajectory.yVariableId ?? trajectory.variableId;
     if (!anchor) throw new Error('配对结果缺少锚点遥测 ID。');
-    const first = trajectory.points[0];
+    const first = trajectory.points?.[0];
     const xId = trajectory.xVariableId ?? trajectory.xId ?? String(first?.xSampleIdentity?.telemetryId ?? '');
     const yId = trajectory.yVariableId ?? trajectory.yId ?? String(first?.ySampleIdentity?.telemetryId ?? '');
     const zId = trajectory.zVariableId ?? trajectory.zId ?? String(first?.zSampleIdentity?.telemetryId ?? '');
@@ -162,7 +225,9 @@ export async function decodeHistoryViewport(result: { series?: ViewportSeries[];
       ...(trajectory.lineWidth === undefined ? {} : { lineWidth: trajectory.lineWidth }),
       ...(trajectory.linePattern ? { linePattern: trajectory.linePattern } : {}),
     } : undefined;
-    const points = trajectory.points.map(p => {
+    const points = trajectory.packedPoints
+      ? await unpackPairedWire(trajectory.packedPoints, { xId, yId, zId })
+      : (trajectory.points ?? []).map(p => {
       const axis = (key: 'x' | 'y' | 'z') => ({
         value: String(p[key + 'Value'] ?? ''),
         raw: p[key + 'Raw'] == null || p[key + 'Raw'] === '' ? undefined : String(p[key + 'Raw']),

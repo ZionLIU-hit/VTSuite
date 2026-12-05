@@ -8,6 +8,23 @@ test('an ending second uses an exclusive boundary one second past its start', ()
   assert.equal(BigInt(localInputToNs(value, true)) - BigInt(localInputToNs(value)), 1_000_000_000n);
 });
 
+test('a direct paired query opens a new plot tab with the chosen axes in selection order', async () => {
+  const requests: string[] = [];
+  const controller = new HistoryController(async (operation, args) => {
+    requests.push(operation);
+    return { status: 'OK', queryId: 'paired', columns: args.columns, fromNs: args.fromNs, toNs: args.toNs };
+  });
+  try {
+    const variables = ['Y', 'X', 'Z'].map(id => ({ id, name: id, sourceId: 'wire', recordingId: 'run' }));
+    controller.patch({ selectedVariables: variables, selectedSourceIds: ['run'] });
+    await controller.openQuery('plot', 991, 'xyz');
+    const [tab] = controller.getSnapshot().tabs;
+    assert.equal(tab?.plotType, 'xyz');
+    assert.deepEqual(tab?.columns.map(column => column.id), ['Y', 'X', 'Z']);
+    assert.deepEqual(requests, ['query.open']);
+  } finally { controller.dispose(); }
+});
+
 test('a slow recording directory response cannot overwrite the newly selected SQLite directory', async () => {
   let resolvePrevious: (result: HistoryResult) => void = () => {};
   const call: HistoryCall = async (operation, args) => {

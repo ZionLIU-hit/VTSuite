@@ -379,7 +379,8 @@ export class HistoryController {
   }
   removeVariable(variable: HistoryVariable) { this.toggleVariable(variable); }
   clearVariables() { this.patch({ selectedVariables: [], variableResolutionIssues: [] }); }
-  async openQuery(view: 'table' | 'plot' | 'replay' = 'table', pixelWidth = 1200) {
+  async openQuery(view: 'table' | 'plot' | 'replay' = 'table', pixelWidth = 1200,
+    initialPlotType: HistoryQueryTab['plotType'] = 'time') {
     const state = this.state;
     if (!state.selectedSourceIds.length) { this.patch({ error: '请选择本地 SQLite 录制。' }); return; }
     if (!state.selectedVariables.length) { this.patch({ error: '请至少选择一个查询参数。' }); return; }
@@ -403,6 +404,7 @@ export class HistoryController {
     await this.run('建立只读查询', async () => {
       const result = await this.request('query.open', request, controller.signal);
       const tab = queryTab(result, request, view === 'replay' ? 'table' : view);
+      if (view === 'plot') tab.plotType = initialPlotType;
       queryId = tab.queryId;
       if (view === 'replay') {
         this.patch({ notice: `已冻结 ${tab.sourceIds.length} 个录制的回放范围。` });

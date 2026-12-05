@@ -62,6 +62,12 @@
 .vh-query-actions{position:sticky;bottom:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;padding:5px 0 2px;background:linear-gradient(transparent,var(--vh-panel) 18%)}
 .vh-query-actions>.vh-btn{min-width:0;padding:4px 3px}
 .vh-query-actions>.vh-query-cancel{grid-column:1/-1;justify-self:end;min-width:84px}
+.vh-plot-query-split{display:flex;min-width:0;position:relative}
+.vh-plot-query-split>.vh-btn{min-width:0;flex:1;padding:4px 0;border-top-right-radius:0;border-bottom-right-radius:0}
+.vh-plot-query-split>details{display:flex}
+.vh-plot-query-split summary{display:grid;height:100%;min-width:15px;box-sizing:border-box;place-items:center;list-style:none;cursor:pointer;border:1px solid var(--vh-line);border-left:0;border-radius:0 4px 4px 0;background:var(--vh-bg)}
+.vh-plot-query-split summary::-webkit-details-marker{display:none}
+.vh-plot-query-split .vh-template-menu{top:auto;bottom:calc(100% + 2px);min-width:120px}
 .vh-results{display:flex;flex:1;min-width:0;min-height:0;flex-direction:column;overflow:hidden}
 .vh-toolbar{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:6px;padding:7px 9px;border-bottom:1px solid var(--vh-line)}
 .vh-toolbar h1{margin:0;font-size:16px;font-weight:650}

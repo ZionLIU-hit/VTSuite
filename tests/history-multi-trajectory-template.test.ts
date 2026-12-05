@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { historyFigureFromVtmTemplate, historyFigureVtmTemplate } from '../packages/vtsuite-history/src/history-figures.js';
+import { historyFigureFromVtmTemplate, historyFigureVtmTemplate, historyHoverValueMode } from '../packages/vtsuite-history/src/history-figures.js';
 
 const fixturePath = fileURLToPath(new URL('./fixtures/history-template-nondefault.vtplot', import.meta.url));
 const columns = [
@@ -14,9 +14,22 @@ const columns = [
   { id: 'col-z', telemetryId: 'Z', name: 'Altitude', unit: 'm', referenceSourceId: 'SRC-A', packetId: 'PKT-A' },
 ];
 
+test('history exact hover follows the hit trajectory or telemetry mode and keeps both mode', () => {
+  const modes = new Map<string, 'raw' | 'decoded'>([
+    ['trajectory-raw-z', 'raw'], ['trajectory-decoded-z', 'decoded'], ['Y', 'raw'],
+  ]);
+  assert.equal(historyHoverValueMode('engineering', 'xyz', 'trajectory-raw-z', 'Z', modes), 'raw');
+  assert.equal(historyHoverValueMode('engineering', 'xyz', 'trajectory-decoded-z', 'Z', modes), 'engineering');
+  assert.equal(historyHoverValueMode('engineering', 'xy', 'Y', 'Y', modes), 'raw');
+  assert.equal(historyHoverValueMode('both', 'xyz', 'trajectory-raw-z', 'Z', modes), 'both');
+  assert.equal(historyHoverValueMode('raw', 'time', 'series-id', 'series-id', modes), 'raw');
+});
+
 test('history VTM template round-trips every XYZ trajectory and exact axis binding', async () => {
   const fixture = JSON.parse(await readFile(fixturePath, 'utf8'));
   const xyz = fixture.compiledSpec.panels[1];
+  xyz.view3d.panX = .12;
+  xyz.view3d.panY = -.08;
   xyz.trajectories3d.push({
     id: 'position-secondary', xTelemetryId: 'X', yTelemetryId: 'ALT', zTelemetryId: 'Z',
     label: 'Secondary position', color: '#00897b', visible: false,
@@ -26,6 +39,8 @@ test('history VTM template round-trips every XYZ trajectory and exact axis bindi
 
   const imported = historyFigureFromVtmTemplate(fixture, columns);
   const panel = imported.panels[1]!;
+  assert.equal(panel.panX, .12);
+  assert.equal(panel.panY, -.08);
   assert.deepEqual(panel.trajectories?.map(({ id, xId, yId, zId }) => ({ id, xId, yId, zId })), [
     { id: 'xyz-camera', xId: 'col-x', yId: 'col-y', zId: 'col-z' },
     { id: 'position-secondary', xId: 'col-x', yId: 'col-alt', zId: 'col-z' },
@@ -44,6 +59,8 @@ test('history VTM template round-trips every XYZ trajectory and exact axis bindi
   assert.equal(exportedXyz.trajectories3d[1].visible, false);
   assert.equal(exportedXyz.trajectories3d[1].lineWidth, 2.25);
   assert.equal(exportedXyz.trajectories3d[1].linePattern, 'DASH_DOT');
+  assert.equal(exportedXyz.view3d.panX, .12);
+  assert.equal(exportedXyz.view3d.panY, -.08);
   assert.deepEqual(exportedXyz.vtsuiteSettings.trajectories.map((item: any) => [
     item.id, item.xReference.telemetryId, item.yReference.telemetryId, item.zReference.telemetryId,
   ]), [
@@ -54,5 +71,7 @@ test('history VTM template round-trips every XYZ trajectory and exact axis bindi
   const restored = historyFigureFromVtmTemplate(JSON.parse(JSON.stringify(exported)), columns);
   assert.deepEqual(restored.panels[1]!.trajectories, panel.trajectories);
   assert.deepEqual(restored.panels[1]!.ids, panel.ids);
+  assert.equal(restored.panels[1]!.panX, .12);
+  assert.equal(restored.panels[1]!.panY, -.08);
   assert.equal(restored.panels[1]!.toleranceNs, '2000000');
 });

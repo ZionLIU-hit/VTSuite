@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes } from './history-plot.js';
 import { decodeHistoryViewport } from './history-viewport.js';
 import { FigureMenu, FigureTool } from './figure-tools.js';
@@ -23,6 +23,8 @@ export interface HistoryFigurePanel {
   toleranceNs?: string;
   trajectories?: HistoryTrajectory[];
   selectedTrajectoryId?: string;
+  panX?: number;
+  panY?: number;
 }
 export interface HistoryFigure {
   layout: `${number}×${number}`;
@@ -30,6 +32,16 @@ export interface HistoryFigure {
   panels: (HistoryFigurePanel & HistoricalPlotAxes)[];
 }
 type Range = { fromNs: string; toNs: string };
+
+export function historyHoverValueMode(tabMode: HistoryQueryTab['valueMode'], plotType: HistoryPlotType,
+  seriesId: string, telemetryId: string | undefined,
+  modes: ReadonlyMap<string, 'raw' | 'decoded'>): HistoryQueryTab['valueMode'] {
+  if (tabMode === 'both') return 'both';
+  const modeId = plotType === 'xyz' ? seriesId : plotType === 'xy' ? telemetryId ?? seriesId : '';
+  const mode = modes.get(modeId);
+  return mode === 'raw' ? 'raw' : mode === 'decoded' ? 'engineering'
+    : tabMode === 'raw' ? 'raw' : 'engineering';
+}
 
 export function resizeFigure(config: HistoryFigure, layout: HistoryFigure['layout'], ids: string[]): HistoryFigure {
   const [rows, columns] = layout.split('×').map(Number) as [number, number];
@@ -194,6 +206,8 @@ export function historyFigureFromVtmTemplate(document: Json, columns: HistoryQue
     return { id: item.id, type: item.settings.type, ids, settings: item.settings,
       settingsOrigin: 'template' as const, seriesValueModes: true,
       ...(trajectories !== undefined ? { trajectories, selectedTrajectoryId: firstTrajectory?.id } : {}),
+      ...(item.settings.type === 'xyz' ? { panX: Number.isFinite(Number(rawPanel.view3d?.panX)) ? Number(rawPanel.view3d?.panX) : 0,
+        panY: Number.isFinite(Number(rawPanel.view3d?.panY)) ? Number(rawPanel.view3d?.panY) : 0 } : {}),
       ...axisIds, toleranceNs: String(rawPanel.toleranceNs ?? '0') };
   }) };
   return resizeFigure(figure, layout, columns.map(column => column.id));
@@ -212,6 +226,10 @@ export function historyFigureVtmTemplate(config: HistoryFigure, columns: History
   template.compiledSpec.panels.forEach((item, index) => {
     const panel = config.panels[index];
     item.toleranceNs = panel?.toleranceNs ?? '0';
+    if (panel?.type === 'xyz') {
+      item.view3d.panX = panel.panX ?? 0;
+      item.view3d.panY = panel.panY ?? 0;
+    }
     if (panel?.type !== 'xyz') return;
     const settings = settingsForPanel(panel, columns);
     const trajectories = trajectoriesForPanel(panel, settings, columns, workbenchValueMode).map(trajectory => {
@@ -341,6 +359,24 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     } catch(reason) {setMessage(reason instanceof Error?reason.message:String(reason));}
   };
   const changeRange = (fromNs: string, toNs: string) => controller.updateTab(tab.queryId, { plotFromNs: fromNs, plotToNs: toNs });
+  const fitAll = () => {
+    setLocated(undefined);
+    if (panel.type === 'xy') {
+      const axes = currentSettings.axes;
+      saveCurrentSettings({ ...currentSettings, axes: { ...axes,
+        x: { ...axes.x, automatic: true, min: undefined, max: undefined },
+        y: { ...axes.y, automatic: true, min: undefined, max: undefined },
+        right: { ...axes.right, automatic: true, min: undefined, max: undefined },
+      } });
+    } else if (panel.type === 'xyz') {
+      const axes = currentSettings.axes;
+      saveCurrentSettings({ ...currentSettings, axes: { ...axes,
+        x: { ...axes.x, automatic: true, min: undefined, max: undefined },
+        y: { ...axes.y, automatic: true, min: undefined, max: undefined },
+        z: { ...axes.z, automatic: true, min: undefined, max: undefined },
+      }, view3d: { azimuth: 45, elevation: 28, zoom: 1 } }, { panX: 0, panY: 0 });
+    } else changeRange(tab.fromNs, tab.toNs);
+  };
   const changePanel = (update: Partial<HistoryFigure['panels'][number]>) => {
     controller.updateTab(tab.queryId, { figure: { ...config, panels: config.panels.map((value, index) => {
       if (index !== active) return value;
@@ -355,11 +391,11 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       return { ...next, settings: update.settings ?? settingsForPanel(next, tab.columns) };
     }) } });
   };
-  const saveCurrentSettings = (settings: PlotSettings) => {
+  const saveCurrentSettings = (settings: PlotSettings, panelUpdate: Partial<HistoryFigure['panels'][number]> = {}) => {
     const valueModeChanged = settings.series.some(series => currentSettings.series.find(item =>
       plotReferenceKey(item.reference) === plotReferenceKey(series.reference))?.valueMode !== series.valueMode);
     const settingsOrigin = panel.settingsOrigin === 'template' ? 'template' : 'edited';
-    changePanel({ type: settings.type, settings, settingsOrigin,
+    changePanel({ ...panelUpdate, type: settings.type, settings, settingsOrigin,
       seriesValueModes: panel.seriesValueModes === true || valueModeChanged });
   };
   const locate = async (direction: 'next' | 'previous') => {
@@ -399,8 +435,8 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
           }}/>{column.name}
         </label>)}</div>
       </details>
-      <FigureTool icon="zoom" label="框选放大" pressed={boxZoom} disabled={!['time','step'].includes(panel.type)} onClick={()=>setBoxZoom(value=>!value)}/>
-      <FigureTool icon="fit" label="适应全图" onClick={()=>{setLocated(undefined);changeRange(tab.fromNs,tab.toNs);}}/>
+      <FigureTool icon="zoom" label="框选放大" pressed={boxZoom} disabled={!['time','step','xy'].includes(panel.type)} onClick={()=>setBoxZoom(value=>!value)}/>
+      <FigureTool icon="fit" label="适应全图" onClick={fitAll}/>
       <FigureTool icon="settings" label="曲线设置…" pressed={editing} onClick={()=>setEditing(value=>!value)}/>
       <FigureMenu icon="template" label="绘图模板">
         <button role="menuitem" onClick={()=>templateInput.current?.click()}>打开 VTM 绘图模板…</button>
@@ -489,7 +525,9 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
                seriesValueModes: value.seriesValueModes === true || valueModeChanged });
           }}
           onAxesChange={axes => updatePanel(index, axes)} boxZoom={boxZoom} referenceLinked={referenceLinked}
-          referenceTimeNs={referenceTimeNs} onReferenceTimeChange={setReferenceTimeNs}/>
+          referenceTimeNs={referenceTimeNs} onReferenceTimeChange={setReferenceTimeNs}
+          cameraPan={{ x: value.panX ?? 0, y: value.panY ?? 0 }}
+          onCameraPanChange={pan => updatePanel(index, { panX: pan.x, panY: pan.y })}/>
       </div>)}
     </div>
     {scriptEditor && <HistoryScriptEditor controller={controller} queryId={tab.queryId} initialSpec={scriptEditor.spec}
@@ -689,7 +727,8 @@ function HistoryPlotSettingsEditor({ panel, settings, columns, onChange, onPanel
 }
 
 function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axisOptions, settings,
-  onSettingsChange, onAxesChange, boxZoom, referenceLinked, referenceTimeNs, onReferenceTimeChange }: {
+  onSettingsChange, onAxesChange, boxZoom, referenceLinked, referenceTimeNs, onReferenceTimeChange,
+  cameraPan, onCameraPanChange }: {
   panel: HistoryFigure['panels'][number]; range: Range; tab: HistoryQueryTab; controller: HistoryController;
   changeRange(fromNs: string, toNs: string): void; onSample(value: Json): void;
   axisOptions: Array<{ variableId: string; name: string; unit?: string; isState?: boolean; reference?: Reference }>;
@@ -697,6 +736,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   onSettingsChange(settings: PlotSettings): void;
   onAxesChange(axes: HistoricalPlotAxes): void;
   boxZoom: boolean; referenceLinked: boolean; referenceTimeNs?: string; onReferenceTimeChange(timeNs: string): void;
+  cameraPan: { x: number; y: number }; onCameraPanChange(pan: { x: number; y: number }): void;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const requestGeneration = useRef(0);
@@ -732,6 +772,13 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   const valueModesKey = JSON.stringify(valueModes);
   const trajectoriesKey = JSON.stringify(trajectories.map(trajectory => [trajectory.id, trajectory.xId, trajectory.yId,
     trajectory.zId, trajectoryMode(trajectory, 'x'), trajectoryMode(trajectory, 'y'), trajectoryMode(trajectory, 'z')]));
+  const hoverValueModesBySeriesId = useMemo(() => {
+    const modes = new Map<string, 'raw' | 'decoded'>();
+    for (const [id, mode] of Object.entries(valueModes))
+      if (mode === 'raw' || mode === 'decoded') modes.set(id, mode);
+    for (const trajectory of trajectories) modes.set(trajectory.id, trajectoryMode(trajectory, 'z'));
+    return modes;
+  }, [valueModesKey, trajectoriesKey]);
   const time = panel.type === 'time' || panel.type === 'step';
   const fromNs = time ? range.fromNs : tab.fromNs, toNs = time ? range.toNs : tab.toNs;
   const plotBaseKey = JSON.stringify([tab.queryId, idKey, panel.type, tab.valueMode, width, xId, yId, zId,
@@ -771,9 +818,9 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
       void controller.request('query.plot', { queryId: tab.queryId, variableIds: plotIds, fromNs, toNs,
         plotType: panel.type, pixelWidth: width, valueMode: workbenchValueMode, valueModes,
         representation: 'viewport',
-        ...(panel.type === 'xy' ? { xTelemetryId: xId, yTelemetryIds: plotIds.filter(id => id !== xId),
+        ...(panel.type === 'xy' ? { pairedEncoding: 'binary-v1', xTelemetryId: xId, yTelemetryIds: plotIds.filter(id => id !== xId),
           xValueMode: useSeriesValueModes ? seriesMode(xId) : workbenchValueMode, toleranceNs } : {}),
-        ...(panel.type === 'xyz' ? { trajectories: trajectories.map(trajectory => ({ id: trajectory.id,
+        ...(panel.type === 'xyz' ? { pairedEncoding: 'binary-v1', trajectories: trajectories.map(trajectory => ({ id: trajectory.id,
           xTelemetryId: trajectory.xId, yTelemetryId: trajectory.yId, zTelemetryId: trajectory.zId,
           xValueMode: trajectoryMode(trajectory, 'x'), yValueMode: trajectoryMode(trajectory, 'y'),
           zValueMode: trajectoryMode(trajectory, 'z'), toleranceNs })), toleranceNs } : {}) }, request.signal)
@@ -809,13 +856,16 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     const sample = (result?.sample ?? {}) as Json;
     const raw = sample.raw_value ?? sample.raw ?? sample.rawHex ?? '';
     const decoded = sample.engineering_value ?? sample.engineering ?? sample.display_value ?? sample.display ?? sample.enum_text ?? '';
-    const value = tab.valueMode === 'raw' ? String(raw)
-      : tab.valueMode === 'both' ? `${String(raw)} / ${String(decoded)}` : String(decoded);
+    const telemetryId = typeof point.sampleIdentity?.telemetryId === 'string'
+      ? point.sampleIdentity.telemetryId : undefined;
+    const hoverMode = historyHoverValueMode(tab.valueMode, panel.type, variableId, telemetryId, hoverValueModesBySeriesId);
+    const value = hoverMode === 'raw' ? String(raw)
+      : hoverMode === 'both' ? `${String(raw)} / ${String(decoded)}` : String(decoded);
     const timeNs = String(sample.receive_ns ?? sample.time_ns ?? point.receiveNs);
     const identity = [sample.sequence ?? point.sequence, sample.source ?? point.source, sample.channel ?? point.channel]
       .filter(Boolean).join(' / ');
     return `${value || '无值'} · ${timeNs} ns${identity ? ` · ${identity}` : ''}`;
-  }, [controller, tab.queryId, tab.valueMode]);
+  }, [controller, tab.queryId, tab.valueMode, panel.type, valueModesKey, trajectoriesKey]);
   return <div ref={element} className="vh-plot-data" aria-busy={loading}
     data-history-plot-state="true" data-rendered-from-ns={rendered?.fromNs ?? ''}
     data-rendered-to-ns={rendered?.toNs ?? ''} data-rendered-series-count={rendered?.seriesCount ?? 0}
@@ -830,6 +880,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
       axes={{ xId, yId, zId, toleranceNs }} axisOptions={axisOptions} onAxesChange={onAxesChange}
       plotSettings={settings} useSeriesValueModes={useSeriesValueModes} useExplicitPlotSettings={useExplicitPlotSettings}
       trajectories={panel.type === 'xyz' ? trajectories : undefined}
+      cameraPan={cameraPan} onCameraPanChange={onCameraPanChange}
       onPlotSettingsChange={onSettingsChange}
       boxZoom={boxZoom} referenceLinked={referenceLinked} referenceTimeNs={referenceTimeNs}
       onReferenceTimeChange={onReferenceTimeChange}

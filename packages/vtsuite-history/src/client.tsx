@@ -521,11 +521,13 @@ function mount(root: Context) {
       setSourceOpen(true);
       if (!state.sources.length && state.loading !== '本地录制') void controller.loadSources();
     };
-    const executeQuery = async (view: 'table' | 'plot' | 'replay') => {
+    const queryDisabled = queryStartLoading || !!state.loading || !!state.variableResolutionIssues.length ||
+      !state.selectedSourceIds.length || !state.selectedVariables.length;
+    const executeQuery = async (view: 'table' | 'plot' | 'replay', plotType: HistoryQueryTab['plotType'] = 'time') => {
       setQueryStartLoading(true);
       try {
         const pixelWidth = Math.max(240, Math.round((resultsRef.current?.getBoundingClientRect().width ?? window.innerWidth) - 18));
-        const queryId = await controller.openQuery(view, pixelWidth);
+        const queryId = await controller.openQuery(view, pixelWidth, plotType);
         if (queryId && view === 'replay') openReplay(queryId,true);
       } finally { setQueryStartLoading(false); }
     };
@@ -709,9 +711,24 @@ function mount(root: Context) {
               <button className="vh-btn" disabled={!state.selectedVariables.length} onClick={() => { controller.clearVariables(); setSelectedDraftKeys([]); }}>清空</button>
             </div>
             <div className="vh-query-actions">
-              <button className="vh-btn primary" onClick={() => void executeQuery('table')} disabled={queryStartLoading || !!state.loading || !!state.variableResolutionIssues.length || !state.selectedSourceIds.length || !state.selectedVariables.length}>{queryStartLoading ? '正在查询…' : '数据查询'}</button>
-              <button className="vh-btn" onClick={() => void executeQuery('plot')} disabled={queryStartLoading || !!state.loading || !!state.variableResolutionIssues.length || !state.selectedSourceIds.length || !state.selectedVariables.length}>图像查询</button>
-              <button className="vh-btn" onClick={() => void executeQuery('replay')} disabled={queryStartLoading || !!state.loading || !!state.variableResolutionIssues.length || !state.selectedSourceIds.length || !state.selectedVariables.length}>历史回放</button>
+              <button className="vh-btn primary" onClick={() => void executeQuery('table')} disabled={queryDisabled}>{queryStartLoading ? '正在查询…' : '数据查询'}</button>
+              <div className="vh-plot-query-split">
+                <button className="vh-btn" onClick={() => void executeQuery('plot')} disabled={queryDisabled}>图像查询</button>
+                <details onBlur={event => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open=false;
+                }} onKeyDown={event => {
+                  if (event.key==='Escape') {event.currentTarget.open=false; event.currentTarget.querySelector('summary')?.focus();}
+                }}>
+                  <summary aria-label="选择图像查询类型" title="选择图像查询类型">▾</summary>
+                  <div role="menu" aria-label="图像查询类型" className="vh-template-menu" onClick={event => {
+                    const menu=event.currentTarget.closest('details'); if(menu) menu.open=false;
+                  }}>
+                    <button role="menuitem" disabled={queryDisabled||state.selectedVariables.length<2} onClick={() => void executeQuery('plot','xy')}>XY 曲线</button>
+                    <button role="menuitem" disabled={queryDisabled||state.selectedVariables.length<3} onClick={() => void executeQuery('plot','xyz')}>XYZ 轨迹</button>
+                  </div>
+                </details>
+              </div>
+              <button className="vh-btn" onClick={() => void executeQuery('replay')} disabled={queryDisabled}>历史回放</button>
               {queryStartLoading && <button className="vh-btn vh-query-cancel" onClick={() => controller.cancelAll()}>取消查询</button>}
             </div>
           </div>
