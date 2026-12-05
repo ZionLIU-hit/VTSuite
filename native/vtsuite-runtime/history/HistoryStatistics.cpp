@@ -17,6 +17,10 @@
 namespace vtsuite::HistoryStatistics {
 namespace {
 
+using WideInteger = __int128;
+using WideUnsigned = unsigned __int128;
+constexpr int meanFractionLimit = 18;
+
 using ::DataQuality;
 using VtmHistory::Observation;
 using VtmHistory::Value;
@@ -52,6 +56,56 @@ long double numberValue(const Value& value)
     default:
       return 0;
   }
+}
+
+WideInteger integerValue(const Value& value)
+{
+  if (value.kind == ValueKind::Signed)
+    return static_cast<WideInteger>(std::bit_cast<qint64>(value.bits));
+  return static_cast<WideInteger>(value.bits);
+}
+
+QString wideUnsignedText(WideUnsigned value)
+{
+  if (value == 0) return QStringLiteral("0");
+  QString digits;
+  while (value != 0) {
+    const unsigned digit = static_cast<unsigned>(value % 10);
+    digits.prepend(QChar(ushort('0' + digit)));
+    value /= 10;
+  }
+  return digits;
+}
+
+QString exactIntegerMeanText(WideInteger total, quint64 count, bool* exact)
+{
+  if (!count) {
+    if (exact) *exact = false;
+    return {};
+  }
+  const bool negative = total < 0;
+  const WideUnsigned magnitude = negative
+    ? static_cast<WideUnsigned>(-(total + 1)) + 1
+    : static_cast<WideUnsigned>(total);
+  const WideUnsigned divisor = static_cast<WideUnsigned>(count);
+  const WideUnsigned quotient = magnitude / divisor;
+  WideUnsigned remainder = magnitude % divisor;
+  QString result = negative && magnitude != 0 ? QStringLiteral("-") : QString{};
+  result += wideUnsignedText(quotient);
+
+  QString fraction;
+  int digits = 0;
+  while (remainder != 0 && digits < meanFractionLimit) {
+    remainder *= 10;
+    const unsigned digit = static_cast<unsigned>(remainder / divisor);
+    fraction.append(QChar(ushort('0' + digit)));
+    remainder %= divisor;
+    ++digits;
+  }
+  if (exact) *exact = remainder == 0;
+  while (fraction.endsWith(QLatin1Char('0'))) fraction.chop(1);
+  if (!fraction.isEmpty()) result += QLatin1Char('.') + fraction;
+  return result;
 }
 
 int compareValues(const Value& left, const Value& right)
@@ -107,6 +161,8 @@ struct VariableSummary {
   quint64 qualityParseError = 0;
   quint64 qualityInvalid = 0;
   long double mean = 0;
+  WideInteger integerSum = 0;
+  bool integerOnly = true;
   Extremum minimum;
   Extremum maximum;
   QMap<QString, StateCount> states;
@@ -124,10 +180,22 @@ struct VariableSummary {
   void addNumeric(const Value& value, const Observation& observation, const Domain& domain,
                   const QJsonObject& source, const QString& variableId)
   {
+    const bool isInteger = value.kind == ValueKind::Signed || value.kind == ValueKind::Unsigned;
     const quint64 nextCount = numericCount + 1;
-    const long double number = numberValue(value);
-    mean = mean * (static_cast<long double>(numericCount) / nextCount)
-      + number / static_cast<long double>(nextCount);
+    if (integerOnly && isInteger) {
+      integerSum += integerValue(value);
+    } else {
+      if (integerOnly) {
+        if (numericCount)
+          mean = static_cast<long double>(integerSum) / static_cast<long double>(numericCount);
+        integerOnly = false;
+      }
+      const long double number = numberValue(value);
+      mean = numericCount
+        ? mean * (static_cast<long double>(numericCount) / static_cast<long double>(nextCount))
+            + number / static_cast<long double>(nextCount)
+        : number;
+    }
     numericCount = nextCount;
 
     if (!minimum.present || compareValues(value, minimum.value) < 0) {
@@ -174,9 +242,12 @@ QJsonObject variableJson(const QString& variableId, const VariableSummary& summa
     });
   }
 
-  const QJsonValue mean = !summary.isState && summary.numericCount
-    ? QJsonValue(meanText(summary.mean))
-    : QJsonValue(QJsonValue::Null);
+  QJsonValue mean(QJsonValue::Null);
+  bool meanIsExact = false;
+  if (!summary.isState && summary.numericCount)
+    mean = summary.integerOnly
+      ? QJsonValue(exactIntegerMeanText(summary.integerSum, summary.numericCount, &meanIsExact))
+      : QJsonValue(meanText(summary.mean));
   return {
     {QStringLiteral("variableId"), variableId},
     {QStringLiteral("name"), summary.name},
@@ -189,6 +260,8 @@ QJsonObject variableJson(const QString& variableId, const VariableSummary& summa
     {QStringLiteral("qualityCounts"), qualityCounts},
     {QStringLiteral("numericCount"), QString::number(summary.numericCount)},
     {QStringLiteral("mean"), mean},
+    {QStringLiteral("meanIsExact"), meanIsExact},
+    {QStringLiteral("meanFractionLimit"), meanFractionLimit},
     {QStringLiteral("minimum"), extremumJson(summary.minimum)},
     {QStringLiteral("maximum"), extremumJson(summary.maximum)},
     {QStringLiteral("stateCounts"), stateCounts},

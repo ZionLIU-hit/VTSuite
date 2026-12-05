@@ -50,4 +50,6 @@ DSH 保留 `vtsuite_history_sources`、`vtsuite_history_variables`、`vtsuite_hi
 
 统计按 `variableIds` 的顺序返回 `variables[]`。`sampleCount` 含全部观测，`validCount` 只计质量 VALID，`invalidCount` 包含其余质量；`qualityCounts` 分列各类数量。均值使用有限精度，对有效、有限的数值观测计算。没有可统计的数值时 `mean`、`minimum`、`maximum` 均为 null；有极值时可从 `minimum.value`、`maximum.value` 取精确值文本。状态分布位于 `stateCounts[]`，每项给出 `value`、`label` 与 `count`。变化查找在 `change.before.value`、`change.after.value` 返回变化前后值；读到边界时以 `change=null` 结束。
 
+对纯整数输入，统计先精确求和，再按样本数做除法，结果用十进制字符串返回。可在 18 位小数内写尽时 `meanIsExact=true`；其余整数均值向零截到 18 位小数。浮点输入的均值按有限精度计算。`meanIsExact=false` 时，调用方应保留近似值的含义。
+
 Agent 可以直接使用操作员已选的目录，也可以在当前型号会话中向 sources 提供已登记的试验数据目录。成功列出录制后，使用 variables 的 sourceId 即可查询该录制的变量，后续调用延用这次会话选择。工作区自身的目录偏好由操作员成功选取目录时保存。

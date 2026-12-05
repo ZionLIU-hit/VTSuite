@@ -70,7 +70,9 @@ private slots:
     const QVector<TelemetryDefinition> definitions{
       definition(QStringLiteral("u64"), TelemetryDataType::UInt64, 64, QStringLiteral("count")),
       definition(QStringLiteral("u64same"), TelemetryDataType::UInt64, 64, QStringLiteral("count")),
+      definition(QStringLiteral("u64mean120"), TelemetryDataType::UInt64, 64, QStringLiteral("count")),
       definition(QStringLiteral("voltage"), TelemetryDataType::Float64, 64, QStringLiteral("V")),
+      definition(QStringLiteral("thirds"), TelemetryDataType::UInt8, 8),
       definition(QStringLiteral("mode"), TelemetryDataType::Enum, 8),
     };
     auto protocol = std::make_shared<HistoryCurrentProtocol>();
@@ -108,6 +110,9 @@ private slots:
         Value::unsignedInteger(integerOne), Value::unsignedInteger(integerOne), quality));
       rows.append(observation(keys.value(QStringLiteral("voltage")), token.sequence, timeNs, frame,
         Value::real(voltage), Value::real(voltage), quality));
+      rows.append(observation(keys.value(QStringLiteral("thirds")), token.sequence, timeNs, frame,
+        Value::unsignedInteger(frame == 3 ? 1 : 0), Value::unsignedInteger(frame == 3 ? 1 : 0),
+        DataQuality::Valid));
       rows.append(observation(keys.value(QStringLiteral("mode")), token.sequence, timeNs, frame,
         Value::signedInteger(state), Value::signedInteger(state), DataQuality::Valid));
       typed.recordFrame(token, generation, frame, timeNs, rows);
@@ -120,6 +125,21 @@ private slots:
     // This late sample is inside the pinned window and must affect neither
     // valid extrema nor state counts for the two earlier logical frames.
     QVERIFY(appendFrame(3, secondTime, integerTwo + 20, 100.0, 100.0, 1, DataQuality::Stale));
+    constexpr quint64 u64Mean120Start = 9007199254741962ULL;
+    qint64 lastTime = secondTime;
+    for (int index = 0; index < 120; ++index) {
+      const qint64 timeNs = secondTime + 1 + index;
+      const auto token = raw.appendWithToken(QByteArray::fromHex("0102030405060708"),
+        QStringLiteral("source"), QStringLiteral("main"), timeNs);
+      QVERIFY(token.isValid());
+      typed.packetStarted(token, generation, QStringLiteral("source"), QStringLiteral("main"), timeNs, {});
+      const auto value = Value::unsignedInteger(u64Mean120Start + quint64(index));
+      typed.recordFrame(token, generation, 1, timeNs, {
+        observation(keys.value(QStringLiteral("u64mean120")), token.sequence, timeNs, 1,
+          value, value, DataQuality::Valid)});
+      typed.packetProcessed(token, generation);
+      lastTime = timeNs;
+    }
     raw.stop();
     typed.stop();
 
@@ -135,9 +155,10 @@ private slots:
       {QStringLiteral("directory"), records},
       {QStringLiteral("sourceIds"), QJsonArray{session}},
       {QStringLiteral("variableIds"), QJsonArray{
-        QStringLiteral("u64"), QStringLiteral("u64same"), QStringLiteral("voltage"), QStringLiteral("mode")}},
+        QStringLiteral("u64"), QStringLiteral("u64same"), QStringLiteral("u64mean120"),
+        QStringLiteral("voltage"), QStringLiteral("thirds"), QStringLiteral("mode")}},
       {QStringLiteral("fromNs"), QString::number(firstTime)},
-      {QStringLiteral("toNs"), QString::number(secondTime + 1)},
+      {QStringLiteral("toNs"), QString::number(lastTime + 1)},
     }, {}, context);
     QCOMPARE(opened.value(QStringLiteral("status")).toString(), QStringLiteral("OK"));
     const QString queryId = opened.value(QStringLiteral("queryId")).toString();
@@ -149,9 +170,9 @@ private slots:
       {QStringLiteral("queryId"), queryId},
     }, {}, context);
     QCOMPARE(decoded.value(QStringLiteral("status")).toString(), QStringLiteral("OK"));
-    QCOMPARE(decoded.value(QStringLiteral("toNs")).toString(), QString::number(secondTime + 1));
+    QCOMPARE(decoded.value(QStringLiteral("toNs")).toString(), QString::number(lastTime + 1));
     const auto values = decoded.value(QStringLiteral("variables")).toArray();
-    QCOMPARE(values.size(), 4);
+    QCOMPARE(values.size(), 6);
 
     const auto u64 = values[0].toObject();
     QCOMPARE(u64.value(QStringLiteral("variableId")).toString(), QStringLiteral("u64"));
@@ -171,16 +192,32 @@ private slots:
 
     const auto sameInteger = values[1].toObject();
     QCOMPARE(sameInteger.value(QStringLiteral("mean")).toString(), QStringLiteral("9007199254740993"));
+    QVERIFY(sameInteger.value(QStringLiteral("meanIsExact")).toBool());
     QCOMPARE(sameInteger.value(QStringLiteral("minimum")).toObject().value(QStringLiteral("value")).toString(),
       QStringLiteral("9007199254740993"));
 
-    const auto voltage = values[2].toObject();
+    const auto mean120 = values[2].toObject();
+    QCOMPARE(mean120.value(QStringLiteral("numericCount")).toString(), QStringLiteral("120"));
+    QCOMPARE(mean120.value(QStringLiteral("mean")).toString(), QStringLiteral("9007199254742021.5"));
+    QVERIFY(mean120.value(QStringLiteral("meanIsExact")).toBool());
+    QCOMPARE(mean120.value(QStringLiteral("minimum")).toObject().value(QStringLiteral("value")).toString(),
+      QStringLiteral("9007199254741962"));
+    QCOMPARE(mean120.value(QStringLiteral("maximum")).toObject().value(QStringLiteral("value")).toString(),
+      QStringLiteral("9007199254742081"));
+
+    const auto voltage = values[3].toObject();
     QCOMPARE(voltage.value(QStringLiteral("sampleCount")).toString(), QStringLiteral("3"));
     QCOMPARE(voltage.value(QStringLiteral("mean")).toString(), QStringLiteral("0.5"));
     QCOMPARE(voltage.value(QStringLiteral("minimum")).toObject().value(QStringLiteral("value")).toString(), QStringLiteral("-1.5"));
     QCOMPARE(voltage.value(QStringLiteral("maximum")).toObject().value(QStringLiteral("value")).toString(), QStringLiteral("2.5"));
 
-    const auto mode = values[3].toObject();
+    const auto thirds = values[4].toObject();
+    QCOMPARE(thirds.value(QStringLiteral("numericCount")).toString(), QStringLiteral("3"));
+    QCOMPARE(thirds.value(QStringLiteral("mean")).toString(), QStringLiteral("0.333333333333333333"));
+    QVERIFY(!thirds.value(QStringLiteral("meanIsExact")).toBool());
+    QCOMPARE(thirds.value(QStringLiteral("meanFractionLimit")).toInt(), 18);
+
+    const auto mode = values[5].toObject();
     QVERIFY(mode.value(QStringLiteral("state")).toBool());
     QVERIFY(mode.value(QStringLiteral("mean")).isNull());
     QCOMPARE(mode.value(QStringLiteral("stateCounts")).toArray().size(), 2);
@@ -198,6 +235,7 @@ private slots:
     }, {}, context);
     const auto rawU64 = rawMode.value(QStringLiteral("variables")).toArray().first().toObject();
     QCOMPARE(rawU64.value(QStringLiteral("mean")).toString(), QStringLiteral("9007199254740993.5"));
+    QVERIFY(rawU64.value(QStringLiteral("meanIsExact")).toBool());
     QCOMPARE(rawU64.value(QStringLiteral("minimum")).toObject().value(QStringLiteral("value")).toString(),
       QStringLiteral("9007199254740993"));
     QCOMPARE(rawU64.value(QStringLiteral("maximum")).toObject().value(QStringLiteral("value")).toString(),
