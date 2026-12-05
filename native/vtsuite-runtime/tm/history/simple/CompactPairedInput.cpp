@@ -160,8 +160,10 @@ std::optional<CompactPairedInput> readCompactPairedInput(const QJsonObject& mani
                      to>=source.value("max_receive_ns").toVariant().toLongLong() && ids.size()*2>=variables.size();
     {
         HistorySql::Connection blocks(file,true,QStringLiteral("paired-compact-blocks"));
+        // Use the same read-only mapped window as the compact observation store.
+        HistorySql::sql(blocks.db,QStringLiteral("PRAGMA mmap_size=67108864"));
         HistorySqliteCancellation cancellation(blocks.db,cancel);
-        const auto collect=[&](qint64 variable,qint64 domain,int samples,QByteArray payload) {
+        const auto collect=[&](qint64 variable,qint64 domain,int samples,QByteArrayView payload) {
             const auto i=variableIndex.constFind(variable),context=domainIndex.constFind(domain);
             if (i==variableIndex.cend() || context==domainIndex.cend() || samples<=0 ||
                 samples>CompactObservationCodec::maxSamples)
@@ -174,11 +176,11 @@ std::optional<CompactPairedInput> readCompactPairedInput(const QJsonObject& mani
             auto& plan=plans[size_t(i.value())];
             plan.blocks.append({arena.size(),int(payload.size()),context.value(),samples});
             plan.rows+=samples;
-            arena.append(payload);
+            arena.append(payload.data(),payload.size());
             ++result.blocksRead;
             return true;
         };
-        if (!CompactObservationData::visitPairedBlocks(blocks.db,request,broad,cancel,collect)) return {};
+        if (!CompactObservationData::visitPairedBlocks(blocks.db,cancellation,request,broad,cancel,collect)) return {};
     }
     result.payloadBytesRead=arena.size();
     result.blockVisitNs=timer.nsecsElapsed();

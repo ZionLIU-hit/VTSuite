@@ -144,3 +144,29 @@ extern "C" Q_DECL_EXPORT int vtm_sqlite_visit_bound_rows_v1(
     if(status!=SQLITE_OK&&error)*error=localError?localError:sqlite3_errmsg(db);
     return status;
 }
+
+extern "C" Q_DECL_EXPORT int vtm_sqlite_visit_plot_blocks_v1(
+    void* database,const char* sql,int binding_count,const int64_t* bindings,
+    VtmSqliteVisitBlock visitor,void* context,const char** error)
+{
+    auto* db=static_cast<sqlite3*>(database);
+    sqlite3_stmt* statement=nullptr;
+    int status=sqlite3_prepare_v2(db,sql,-1,&statement,nullptr);
+    if(status==SQLITE_OK && (!statement || sqlite3_column_count(statement)!=4
+            || sqlite3_bind_parameter_count(statement)!=binding_count)) status=SQLITE_MISMATCH;
+    for(int i=0;i<binding_count && status==SQLITE_OK;++i)
+        status=sqlite3_bind_int64(statement,i+1,bindings[i]);
+    while(status==SQLITE_OK){
+        const int step=sqlite3_step(statement);
+        if(step==SQLITE_DONE) break;
+        if(step!=SQLITE_ROW){status=step;break;}
+        const auto* bytes=sqlite3_column_blob(statement,3);
+        const int size=sqlite3_column_bytes(statement,3);
+        if(!visitor(context,sqlite3_column_int64(statement,0),sqlite3_column_int64(statement,1),
+                    sqlite3_column_int(statement,2),bytes,size)) break;
+    }
+    const int finalized=sqlite3_finalize(statement);
+    if(status==SQLITE_OK) status=finalized;
+    if(error) *error=status==SQLITE_OK?nullptr:sqlite3_errmsg(db);
+    return status;
+}

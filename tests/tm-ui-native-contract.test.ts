@@ -138,6 +138,7 @@ test('UI editor drafts remain separate from the live protocol, and saved bytes d
     assert.equal((await library.catalog.load(signal)).sources.length, catalogSourcesBeforePick,
       '从文件选择器授权添加普通协议不得登记其文件或文件夹');
     const sets = await call('tm.protocol.list', { protocolSetsOnly: true });
+    assert.deepEqual(sets, JSON.parse(JSON.stringify(sets)), 'DSH protocol list must contain only JSON values');
     assert.ok(sets.items.some((entry: any) => entry.resourceId === set.resourceId!));
     assert.ok(!sets.items.some((entry: any) => entry.resourceId === created.resourceId));
     await controller.loadProtocolSet(created.resourceId);

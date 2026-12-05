@@ -4,6 +4,10 @@
 #include "ObservationReducer.h"
 #include "StateTransitionCore.h"
 #include "history/HistorySql.h"
+#include "history/HistorySqliteCancellation.h"
+#include "../../../third_party/qt_sqlite_6_11_1/vtm_sqlite_batch.h"
+#include <QLibrary>
+#include <exception>
 
 #include <QElapsedTimer>
 #include <QHash>
@@ -727,7 +731,7 @@ bool visitPlot(QSqlDatabase& db,const ReadRequest& request,const SimplePlot::Win
     return true;
 }
 
-bool visitPairedBlocks(QSqlDatabase& db,const ReadRequest& request,bool scanWholeRecording,
+bool visitPairedBlocks(QSqlDatabase& db,const HistorySqliteCancellation& driver,const ReadRequest& request,bool scanWholeRecording,
                        const std::atomic_bool& cancel,const PairedBlockVisitor& visitor)
 {
     QSqlQuery blocks(db);
@@ -738,14 +742,33 @@ bool visitPairedBlocks(QSqlDatabase& db,const ReadRequest& request,bool scanWhol
         auto sql=QStringLiteral("SELECT ")+fields+QStringLiteral(" FROM compact_block NOT INDEXED "
             "WHERE first_sequence<=? AND last_sequence>? AND first_time<=? AND last_time>=?");
         addPlaceholders(sql,request.variables.size(),QStringLiteral("variable_key"));
-        blocks.setForwardOnly(true);
-        HistorySql::prepare(blocks,sql);
-        blocks.addBindValue(request.upperSequence);
-        blocks.addBindValue(request.lowerSequenceExclusive);
-        blocks.addBindValue(request.toNs);
-        blocks.addBindValue(request.fromNs);
-        for (const auto variable:request.variables) blocks.addBindValue(variable);
-        HistorySql::exec(blocks);
+        const auto visit=reinterpret_cast<decltype(&vtm_sqlite_visit_plot_blocks_v1)>(
+            QLibrary::resolve(driver.driverModuleFile(),"vtm_sqlite_visit_plot_blocks_v1"));
+        if (!visit) HistorySql::fail(QStringLiteral("当前 SQLite 驱动缺少绘图块读取接口，请使用完整安装包。"));
+        QVector<int64_t> bindings{request.upperSequence,request.lowerSequenceExclusive,request.toNs,request.fromNs};
+        for (const auto variable:request.variables) bindings.append(variable);
+        struct Scan {
+            const PairedBlockVisitor& visitor;
+            std::exception_ptr failure;
+            bool complete=true;
+        } scan{visitor,{}};
+        const auto receive=[](void* state,int64_t variable,int64_t domain,int samples,const void* bytes,int size)->int {
+            auto& scan=*static_cast<Scan*>(state);
+            try {
+                scan.complete=scan.visitor(variable,domain,samples,QByteArrayView(static_cast<const char*>(bytes),size));
+            } catch (...) {
+                scan.failure=std::current_exception();
+                scan.complete=false;
+            }
+            return scan.complete?1:0;
+        };
+        const char* error=nullptr;
+        const auto statement=sql.toUtf8();
+        const int result=visit(driver.nativeDatabase(),statement.constData(),int(bindings.size()),bindings.constData(),receive,&scan,&error);
+        if (scan.failure) std::rethrow_exception(scan.failure);
+        if (cancel.load(std::memory_order_relaxed)) HistorySql::fail(QStringLiteral("CANCELLED"));
+        if (result!=0) HistorySql::fail(QString::fromUtf8(error?error:"SQLite plot block read failed"));
+        return scan.complete;
     } else {
         selectBlocks(blocks,request,fields);
     }

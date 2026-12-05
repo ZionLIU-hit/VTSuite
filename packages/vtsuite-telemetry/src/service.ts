@@ -656,8 +656,10 @@ export class TelemetryService {
           if (!classification?.kind) continue;
           if (args.protocolSetsOnly && classification.kind !== 'set') continue;
           if (args.protocolsOnly && classification.kind !== 'protocol') continue;
-          identified.push({ ...item, telemetryKind: classification.kind, documentType: classification.documentType,
-            documentValid: classification.valid, telemetryName: classification.name, documentError: classification.reason });
+          identified.push({ ...item, telemetryKind: classification.kind, documentValid: classification.valid,
+            ...(classification.documentType === undefined ? {} : { documentType: classification.documentType }),
+            ...(classification.name === undefined ? {} : { telemetryName: classification.name }),
+            ...(classification.reason === undefined ? {} : { documentError: classification.reason }) });
         } catch (error) {
           if (signal.aborted) throw error;
         }

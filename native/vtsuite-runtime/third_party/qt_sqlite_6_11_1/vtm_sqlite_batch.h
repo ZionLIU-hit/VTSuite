@@ -29,6 +29,12 @@ int vtm_sqlite_visit_bound_rows_v1(void* database,const char* sql,int binding_co
     const VtmSqliteBatchValue* bindings,VtmSqliteVisitRow visit_row,void* context,
     int* stopped,const char** error);
 
+/* Visits compact plot blocks without allocating a QVariant or copying the blob.
+   The borrowed byte span is valid only for the duration of the visitor. */
+typedef int (*VtmSqliteVisitBlock)(void*,int64_t,int64_t,int,const void*,int);
+int vtm_sqlite_visit_plot_blocks_v1(void* database,const char* sql,int binding_count,
+    const int64_t* bindings,VtmSqliteVisitBlock visitor,void* context,const char** error);
+
 #ifdef __cplusplus
 }
 #endif

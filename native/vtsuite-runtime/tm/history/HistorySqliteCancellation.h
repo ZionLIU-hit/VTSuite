@@ -57,4 +57,5 @@ public:
     HistorySqliteCancellation& operator=(const HistorySqliteCancellation&)=delete;
     quint64 checks()const{return context_.visits;}
     QString driverModuleFile()const{return moduleFile_;}
+    void* nativeDatabase() const {return database_;}
 };
