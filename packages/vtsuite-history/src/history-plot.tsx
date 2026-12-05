@@ -608,7 +608,9 @@ function pathFor(points: Array<XYPoint | null>, stepped = false) {
 }
 
 function isolatedMarkerPath(points: XYPoint[], radius = 2.4) {
-  return points.map(point => `M${point.x - radius},${point.y}a${radius},${radius} 0 1,0 ${radius * 2},0a${radius},${radius} 0 1,0 ${-radius * 2},0`).join('');
+  const diameter = radius * 2;
+  const markerArc = `a${radius},${radius} 0 1,0 ${diameter},0a${radius},${radius} 0 1,0 ${-diameter},0`;
+  return points.map(point => `M${point.x - radius},${point.y}${markerArc}`).join('');
 }
 
 function activityBandPath(bands: ActivityBand[]) {

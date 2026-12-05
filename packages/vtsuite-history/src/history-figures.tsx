@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes } from './history-plot.js';
 import { decodeHistoryViewport } from './history-viewport.js';
 import { FigureMenu, FigureTool } from './figure-tools.js';
@@ -803,13 +803,17 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   const axesKey = JSON.stringify([xId,yId,zId,toleranceNs,trajectoriesKey,settings.axes,settings.view3d]);
   const plotWindowKey = JSON.stringify([plotBaseKey, fromNs, toNs]);
   const fullWindow = fromNs === tab.fromNs && toNs === tab.toNs;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!element.current) return;
-    if (typeof ResizeObserver === 'undefined') {
-      setWidth(Math.max(240, Math.round(element.current.getBoundingClientRect().width || 760)));
-      return;
-    }
-    const observer = new ResizeObserver(entries => setWidth(Math.max(240, Math.round(entries[0]!.contentRect.width))));
+    const updateWidth = (width: number) => {
+      const next = Math.max(240, Math.round(width || 760));
+      setWidth(current => current === next ? current : next);
+    };
+    updateWidth(element.current.getBoundingClientRect().width);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(entries => {
+      updateWidth(entries[0]?.contentRect.width ?? element.current?.getBoundingClientRect().width ?? 760);
+    });
     observer.observe(element.current);
     return () => observer.disconnect();
   }, []);
@@ -831,41 +835,39 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     const generation = ++requestGeneration.current;
     setLoading(true);
     setError('');
-    const frame = requestAnimationFrame(() => {
-      void controller.request('query.plot', { queryId: tab.queryId, variableIds: plotIds, fromNs, toNs,
-        plotType: panel.type, pixelWidth: width, valueMode: workbenchValueMode, valueModes,
-        representation: 'viewport',
-        ...(panel.type === 'xy' ? { pairedEncoding: 'binary-v1', xTelemetryId: xId, yTelemetryIds: plotIds.filter(id => id !== xId),
-          xValueMode: useSeriesValueModes ? seriesMode(xId) : workbenchValueMode, toleranceNs } : {}),
-        ...(panel.type === 'xyz' ? { pairedEncoding: 'binary-v1', trajectories: trajectories.map(trajectory => ({ id: trajectory.id,
-          xTelemetryId: trajectory.xId, yTelemetryId: trajectory.yId, zTelemetryId: trajectory.zId,
-          xValueMode: trajectoryMode(trajectory, 'x'), yValueMode: trajectoryMode(trajectory, 'y'),
-          zValueMode: trajectoryMode(trajectory, 'z'), toleranceNs })), toleranceNs } : {}) }, request.signal)
-        .then(result => {
+    void controller.request('query.plot', { queryId: tab.queryId, variableIds: plotIds, fromNs, toNs,
+      plotType: panel.type, pixelWidth: width, valueMode: workbenchValueMode, valueModes,
+      representation: 'viewport',
+      ...(panel.type === 'xy' ? { pairedEncoding: 'binary-v1', xTelemetryId: xId, yTelemetryIds: plotIds.filter(id => id !== xId),
+        xValueMode: useSeriesValueModes ? seriesMode(xId) : workbenchValueMode, toleranceNs } : {}),
+      ...(panel.type === 'xyz' ? { pairedEncoding: 'binary-v1', trajectories: trajectories.map(trajectory => ({ id: trajectory.id,
+        xTelemetryId: trajectory.xId, yTelemetryId: trajectory.yId, zTelemetryId: trajectory.zId,
+        xValueMode: trajectoryMode(trajectory, 'x'), yValueMode: trajectoryMode(trajectory, 'y'),
+        zValueMode: trajectoryMode(trajectory, 'z'), toleranceNs })), toleranceNs } : {}) }, request.signal)
+      .then(result => {
+        if (request.signal.aborted || generation !== requestGeneration.current) return;
+        return decodeHistoryViewport(result as Parameters<typeof decodeHistoryViewport>[0]).then(nextSeries => {
           if (request.signal.aborted || generation !== requestGeneration.current) return;
-          return decodeHistoryViewport(result as Parameters<typeof decodeHistoryViewport>[0]).then(nextSeries => {
-            if (request.signal.aborted || generation !== requestGeneration.current) return;
-            setSeries(nextSeries);
-            if (fullWindow) {
-              fullWindowCache.current.delete(plotBaseKey);
-              fullWindowCache.current.set(plotBaseKey, nextSeries);
-              while (fullWindowCache.current.size > 2) fullWindowCache.current.delete(fullWindowCache.current.keys().next().value!);
-            } else recentWindowCache.current = { key: plotWindowKey, series: nextSeries };
-            setRendered({ fromNs, toNs, seriesCount: nextSeries.length,
-              pointCount: nextSeries.reduce((count,item)=>count+(item.isolatedSamples?.count??item.points.length),0),
-              isolatedPointCount: nextSeries.reduce((count,item)=>count+(item.isolatedSamples?.count??0),0),
-              pixelWidth: width, type: panel.type, axesKey });
-            setLoading(false);
-          });
-        })
-        .catch(error => {
-          if (!request.signal.aborted && generation === requestGeneration.current) {
-            setError(error.message);
-            setLoading(false);
-          }
+          setSeries(nextSeries);
+          if (fullWindow) {
+            fullWindowCache.current.delete(plotBaseKey);
+            fullWindowCache.current.set(plotBaseKey, nextSeries);
+            while (fullWindowCache.current.size > 2) fullWindowCache.current.delete(fullWindowCache.current.keys().next().value!);
+          } else recentWindowCache.current = { key: plotWindowKey, series: nextSeries };
+          setRendered({ fromNs, toNs, seriesCount: nextSeries.length,
+            pointCount: nextSeries.reduce((count,item)=>count+(item.isolatedSamples?.count??item.points.length),0),
+            isolatedPointCount: nextSeries.reduce((count,item)=>count+(item.isolatedSamples?.count??0),0),
+            pixelWidth: width, type: panel.type, axesKey });
+          setLoading(false);
         });
-    });
-    return () => { cancelAnimationFrame(frame); request.abort(); };
+      })
+      .catch(error => {
+        if (!request.signal.aborted && generation === requestGeneration.current) {
+          setError(error.message);
+          setLoading(false);
+        }
+      });
+    return () => { request.abort(); };
   }, [controller, tab.queryId, idKey, panel.type, fromNs, toNs, width, tab.valueMode, xId, yId, zId, toleranceNs, valueModesKey, trajectoriesKey,
     plotBaseKey, plotWindowKey, fullWindow]);
   const readExactHover = useCallback(async (point: HistoricalPlotPoint, variableId: string, signal: AbortSignal) => {
