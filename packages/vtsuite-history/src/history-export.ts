@@ -265,21 +265,24 @@ function imageDrawing(index: number, width: number, height: number) {
 
 function reportTable(headersRow: string[], rows: string[][]) {
   const tableWidth = 9906;
-  const weights = headersRow.length === 4 ? [22, 12, 10, 56] : headersRow.map(() => 1);
+  const weights = headersRow.length === 4 ? [24, 16, 21, 39] : headersRow.map(() => 1);
   const weightTotal = weights.reduce((sum, weight) => sum + weight, 0);
   const widths = weights.map(weight => Math.floor(tableWidth * weight / weightTotal));
   widths[widths.length - 1] += tableWidth - widths.reduce((sum, width) => sum + width, 0);
-  const row = (values: string[]) => {
+  const row = (values: string[], heading = false) => {
     if (values.length !== headersRow.length) throw new Error('报告预览表的列数与表头不一致。');
-    return `<w:tr>${values.map((value, index) => `<w:tc><w:tcPr><w:tcW w:w="${widths[index]}" w:type="dxa"/></w:tcPr>${paragraph(value)}</w:tc>`).join('')}</w:tr>`;
+    return `<w:tr><w:trPr><w:cantSplit/>${heading ? '<w:tblHeader/>' : ''}</w:trPr>${values.map((value, index) => `<w:tc><w:tcPr><w:tcW w:w="${widths[index]}" w:type="dxa"/></w:tcPr>${paragraph(value)}</w:tc>`).join('')}</w:tr>`;
   };
-  return `<w:tbl><w:tblPr><w:tblW w:w="${tableWidth}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblBorders><w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/></w:tblBorders></w:tblPr><w:tblGrid>${widths.map(width => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>${row(headersRow)}${rows.map(row).join('')}</w:tbl>`;
+  const borders = ['top','left','bottom','right','insideH','insideV']
+    .map(edge => `<w:${edge} w:val="single" w:sz="4"/>`).join('');
+  const margins = ['left','right'].map(edge => `<w:${edge} w:w="45" w:type="dxa"/>`).join('');
+  return `<w:tbl><w:tblPr><w:tblW w:w="${tableWidth}" w:type="dxa"/><w:tblBorders>${borders}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar>${margins}</w:tblCellMar></w:tblPr><w:tblGrid>${widths.map(width => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>${row(headersRow,true)}${rows.map(values => row(values)).join('')}</w:tbl>`;
 }
 
 function reportVariableValues(row: HistoryExportRow, columns: HistoryExportColumn[], mode: HistoryExportValueMode) {
   return columns.map(column => {
     const value = row.values[column.id];
-    const name = [column.name || column.id, column.id, column.unit].filter(Boolean).join(' · ');
+    const name = [column.name !== column.id ? column.name : '', column.id, column.unit].filter(Boolean).join(' · ');
     const raw = value?.raw ?? value?.raw_value ?? value?.rawHex ?? '';
     const engineering = value?.engineering ?? value?.engineering_value ?? value?.display ?? value?.display_value ?? '';
     const rendered = mode === 'both' ? `源码：${raw}；工程值：${engineering}`

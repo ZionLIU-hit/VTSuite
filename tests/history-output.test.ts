@@ -230,6 +230,8 @@ test('agent DOCX report keeps exact both-mode values in a width-bounded table an
     assert.match(table, /<w:tblW w:w="9906" w:type="dxa"\/>/);
     const rows = [...table.matchAll(/<w:tr>([\s\S]*?)<\/w:tr>/g)];
     assert.equal(rows.length, 3, 'previewRows limits displayed samples while overview reports the full count');
+    assert.equal((table.match(/<w:tblHeader\/>/g) ?? []).length, 1, 'repeat only the column headings on subsequent pages');
+    assert.equal((table.match(/<w:cantSplit\/>/g) ?? []).length, rows.length, 'keep each observation with its time and channel');
     for (const row of rows) assert.equal([...row[1]!.matchAll(/<w:tc>/g)].length, 4,
       'table headings and data rows retain the same four physical cells');
     assert.match(table, /选取变量（源码 \/ 工程值 \/ 质量）/);
