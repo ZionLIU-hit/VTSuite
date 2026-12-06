@@ -214,6 +214,7 @@ test('TM tools resolve real Session before business calls and cannot bypass draf
   const f = await fixture(), tools = createTelemetryTools(f.service);
   assert.equal(new Set(tools.map(t => t.name)).size, tools.length);
   assert.equal(tools.find(tool => tool.name === 'vtsuite_tm_live_snapshot')?.isConcurrencySafe?.({}), true);
+  assert.match((tools.find(tool => tool.name === 'vtsuite_tm_current_values')!.parameters as any).properties.protocolResourceId.description, /上下文.*已知时直接使用/);
   assert.notEqual(tools.find(tool => tool.name === 'vtsuite_tm_source_control')?.isConcurrencySafe?.({}), true);
   assert.ok(tools.some(t => t.name === 'vtsuite_tm_source_failed_capture'));
   assert.ok(tools.some(t => t.name === 'vtsuite_tm_source_capture_cancel'));

@@ -83,6 +83,19 @@ test('real Agent identity enforces scope for model/source/resource operations wh
   const other = (await services.catalog.load(signal())).sources.find(s => s.modelId === two.modelId && s.category === '工程资料')!;
   const tools = createTools(services);
   assert.equal(tools.length, 11);
+  const resourceReadTool = tools.find(tool => tool.name === 'vtsuite_resource_read')!;
+  assert.match((resourceReadTool.parameters as any).properties.resourceId.description, /当前型号上下文.*已知时直接使用/);
+  const argsByName: Record<string, object> = {
+    resource_search: { query: '' }, resource_read: { resourceId: 'known-resource' },
+    model_create: { name: 'new model' }, source_register: { modelId: one.modelId, path: 'C:\\known.txt' },
+    source_update: { sourceId: other.id, path: 'C:\\known.txt' }, source_unregister: { sourceId: other.id },
+    resource_open: { resourceId: 'known-resource' }, resource_locate: { resourceId: 'known-resource' },
+  };
+  const concurrency = (name: string, args: object = argsByName[name] ?? {}) => tools.find(tool => tool.name === `vtsuite_${name}`)!.isConcurrencySafe?.(args);
+  for (const name of ['model_list', 'source_list', 'resource_search', 'resource_read']) assert.equal(concurrency(name), true, `${name} is a read-only catalog tool`);
+  for (const name of ['model_create', 'source_register', 'source_update', 'source_unregister', 'resource_open']) assert.notEqual(concurrency(name), true, `${name} must not overlap other work`);
+  assert.equal(concurrency('resource_locate'), true, 'metadata-only locate is read-only');
+  assert.notEqual(concurrency('resource_locate', { ...argsByName.resource_locate, revealInExplorer: true }), true, 'opening Explorer has a UI side effect');
   const run = async (name: string, args: object, agent = true) => tools.find(t => t.name === `vtsuite_${name}`)!.execute(args, { signal: signal(), ...(agent ? { agent: { id: 'native-session' } } : {}) } as never) as Promise<Record<string, any>>;
   const list = await run('source_list', {}); assert.equal(list.sources.length, 4); assert.ok(list.sources.every((s: any) => s.modelId === one.modelId));
   for (const name of ['source_list','resource_search']) assert.equal((await run(name, { query: '', modelId: two.modelId })).status, 'MODEL_SCOPE_DENIED');
@@ -90,6 +103,9 @@ test('real Agent identity enforces scope for model/source/resource operations wh
   assert.equal((await run('resource_search', { query: '', sourceId: other.id })).status, 'MODEL_SCOPE_DENIED');
   assert.equal((await run('source_unregister', { sourceId: other.id })).status, 'MODEL_SCOPE_DENIED');
   const ownDirectory = (await run('source_list', {})).sources.find((s: {type: string}) => s.type === 'directory');
+  await writeFile(path.join(ownDirectory.absolutePath, 'direct-resource.txt'), '直接按已知 resourceId 读取');
+  const directRead = await run('resource_read', { resourceId: resourceId(ownDirectory.id, 'direct-resource.txt') });
+  assert.equal(directRead.text, '直接按已知 resourceId 读取');
   await writeFile(path.join(ownDirectory.absolutePath, 'read-unique-one.txt'), '工程记录');
   const unique = await run('resource_search', { sourceId: ownDirectory.id, query: 'read-unique', readUnique: true });
   assert.equal(unique.preview.text, '工程记录');
@@ -129,15 +145,23 @@ test('a bound Agent receives the current resource identity and the installed sho
   await services.catalog.bindSession(model.id, 'model-agent', signal());
   const ctx = new Context(); t.after(async () => { await ctx.fiber.dispose(); });
   ctx.provide('tools');
-  ctx.set('tools', { register: () => () => {}, get: (name: string) => name === 'vtsuite_tm_live_snapshot' } as never);
+  ctx.set('tools', { register: () => () => {} } as never);
   new SystemPrompt(ctx, {});
+  ctx.systemPrompt.tools(() => ({ schemas: [
+    { name: 'vtsuite_tm_live_snapshot', description: 'live telemetry', parameters: { type: 'object', properties: {} } },
+  ] }));
   const fork = ctx.plugin(libraryPlugin, { catalogPath: services.catalog.filename }); await fork.await();
   const assembly = await ctx.systemPrompt.assemble({ agent: { id: 'model-agent' } } as never);
   const context = JSON.parse(assembly.contexts.find(c => c.name === 'vtsuite:model')!.text);
   assert.equal(context.sources[0].resourceId, resourceId(source.id, ''));
-  const routing = assembly.contexts.find(c => c.name === 'vtsuite:tool-routing')!.text;
+  const routing = assembly.sections.find(c => c.name === 'vtsuite:tool-routing')!.text;
+  assert.ok(!routing.includes(model.id), 'dynamic model and source identities stay in the runtime context');
+  assert.ok(!assembly.contexts.some(c => c.name === 'vtsuite:tool-routing'));
   assert.match(routing, /vtsuite_tm_live_snapshot/);
   assert.doesNotMatch(routing, /vtsuite_history_investigate/);
+  assert.deepEqual(assembly.tools.map(tool => tool.name), ['vtsuite_tm_live_snapshot']);
+  const unbound = await ctx.systemPrompt.assemble({ agent: { id: 'unbound-chat' } } as never);
+  assert.ok(!unbound.sections.some(c => c.name === 'vtsuite:tool-routing'));
 });
 test('an unreadable VTSuite catalog does not break native DSH prompt assembly', async t => {
   const { services } = await setup(t);

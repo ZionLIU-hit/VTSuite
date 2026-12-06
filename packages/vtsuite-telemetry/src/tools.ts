@@ -6,7 +6,7 @@ const string = (description: string, required = false) => ({ type: 'string' as c
 const integer = (description: string) => ({ type: 'integer' as const, description });
 const object = (description: string) => ({ type: 'object' as const, additionalProperties: true, description });
 const modelId = string('由真实 DSH 会话关联确定，可省略；不能指定其他型号。');
-const protocolResourceId = string('当前型号 Catalog 登记的遥测协议资源 ID。', true);
+const protocolResourceId = string('当前型号上下文、用户提供或协议查询结果中的 Catalog 遥测协议资源 ID；已知时直接使用，无需再次列出。', true);
 const paging = { offset: integer('分页偏移，默认 0。'), limit: integer('每页数量，建议 100，不超过 1000。') };
 const references = { type: 'array' as const, items: { type: 'object' as const, additionalProperties: false, properties: { sourceId: string('协议集来源身份。', true), packetId: string('分包身份。', true), telemetryId: string('遥测身份。', true) } }, description: '明确的三元遥测身份数组。' };
 const concurrentReads = new Set(['runtime_status', 'source_status', 'current_values', 'live_snapshot', 'current_samples']);

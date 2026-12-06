@@ -9,9 +9,9 @@ import { errorResult, text, checkSignal, fail } from '../types.js';
 import { RESOURCE_KINDS, sourceResourceKind } from '../resource-kinds.js';
 
 const string = (description: string, required = false) => ({ type: 'string' as const, description, ...(required ? { required: true as const } : {}) });
-const modelId = string('vtsuite_model_list/create 返回的稳定型号 ID。', true);
-const sourceId = string('vtsuite_source_list/register 返回的来源 ID。', true);
-const resourceId = string('搜索工具返回的完整 resourceId。不可用路径替代。', true);
+const modelId = string('当前型号上下文或 vtsuite_model_list/create 返回的稳定型号 ID；上下文已给时直接使用。', true);
+const sourceId = string('当前型号上下文或 vtsuite_source_list/register 返回的来源 ID；上下文已给时直接使用。', true);
+const resourceId = string('当前型号上下文、用户提供或搜索结果中的完整 resourceId；已知时直接使用。不可用路径替代。', true);
 const metadata = {
   displayName: string('可选显示名称；空字符串清除。'),
   category: string('可选资料分类；空字符串清除。'),

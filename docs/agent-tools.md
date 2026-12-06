@@ -6,6 +6,8 @@
 
 需要知道接收状态以及数个已知变量的最新值时，使用 `vtsuite_tm_live_snapshot`，例如 `{"variableIds":["trend_00","trend_10"]}`。Host 从已加载的协议解析身份并读取实时存储。响应包含 `reception`、`protocolResourceId`、`values`；重名或找不到的变量列在 `unresolved`，结果为 `PARTIAL`。单纯查询接收状态可省略变量列表。确认历史回放退出后，可用此操作对照最新实时帧。
 
+为避免不必要的工具步骤：当前型号和来源已在会话上下文中时，直接使用已知 ID；只有需要刷新登记或确认来源可访问状态时才调用列表工具。已知 `resourceId` 时直接读取或打开；按文件名查找时用 `resource_search`，唯一匹配且需要正文时传 `readUnique: true`，无需再单独读取预览。只查最新接收状态和已知变量值时直接调用一次 `vtsuite_tm_live_snapshot`，不要先后查询协议列表、运行状态和当前值。导出工具已返回路径、行数或大小时，直接使用该回执；仅在用户要求额外核验或工具报告错误时再搜索文件或检查路径。
+
 | 工具 | 输入 | 主要返回 |
 | --- | --- | --- |
 | vtsuite_model_create | name 必填；code、description、rootPath、initializeGit | status、modelId、型号字段 |

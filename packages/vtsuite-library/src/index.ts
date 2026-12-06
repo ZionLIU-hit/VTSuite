@@ -59,16 +59,27 @@ export function apply(ctx: Context, config: LibraryOptions = {}) {
         modelId: model.id, name: model.name, rootPath: model.rootPath ?? null, workspaceId: model.workspaceId ?? null,
         sources, scope: '此会话已绑定上述型号。资料权限由 Host 校验；通用 DSH 工具遵循其自身权限。',
       }) });
+      // Keep signed-in model facts (including user-chosen paths and labels) in
+      // runtime context. Only static plugin instructions belong in the system section.
+      const available = (name: string) => result.tools.some(tool => tool.name === name);
       const guidance = [
-        '处理当前型号任务时可直接使用上述标识，缺少或需要刷新信息时再列型号、来源或协议。一次响应可发出多个互不依赖的读取。',
-        '导出成功后，直接按工具回执报告路径、行数与大小。需要在 DSH 展示文件时，把回执路径原样交给 present。用户要求额外核验或工具报错时再定位和读取文件；登记、撤销来源及重新生成报告需要对应的用户请求。',
+        'VTSuite 型号任务选择覆盖请求的最小工具集合。用户给出的准确 ID、名称和当前型号上下文可直接用作输入；找不到、存在歧义、返回部分结果或用户明确要求检查时，再读取相应目录、定义或详细状态。',
       ];
-      if (ctx.tools.get?.('vtsuite_history_investigate')) guidance.push(
-        '用户已给录制和变量时，直接调用 vtsuite_history_investigate；它可自行定位登记目录、取录制时间范围、用区间首样本定位。若同时要求出图和暂停回放，在这一次调用传 openPlot:true、startReplay:true；省略 replayTargetNs 即按首个匹配区间定位。续办沿用 queryId。退出回放、读实时值与导出用 vtsuite_history_finish。');
-      if (ctx.tools.get?.('vtsuite_tm_live_snapshot')) guidance.push(
-        '查当前接收状态和已知遥测 ID 的最新值，直接用 vtsuite_tm_live_snapshot；包含真实值、质量和数据来源。');
-      result.contexts.push({ name: 'vtsuite:tool-routing', text: guidance.join('\n'), interpolate: false });
-
+      if (available('vtsuite_history_investigate')) guidance.push(
+        '历史取证：录制和变量都已给出时，首个业务动作是单独调用 vtsuite_history_investigate。sourceId 接受录制 session ID，variableIds 接受给出的变量；全录制范围由 Host 冻结。sources、variables 用于发现未知目标，不是冻结的前置条件。',
+        '把同一条请求中的原包、条件区间、开图、暂停回放一次交给 investigate：按要求选 packetAt、intervalCondition、openPlot、startReplay。定位首个匹配区间时由工具决定目标纳秒。成功回执已含冻结证据、样本/区间、图和回放标识；直接据此答复并在用户要求的位置暂停。describe 用于既有查询的独立复查，或补充本次回执没有的信息。',
+      );
+      if (available('vtsuite_history_finish')) guidance.push(
+        '用户要求结束回放、核实实时值并交付报告时，用同一 queryId 调用 vtsuite_history_finish；需要的实时 ID 可放在 liveVariableIds。使用成功写入的路径、字节数、行数和图形 ID 回复；需要在 DSH 展示时原样传给 present。',
+      );
+      if (available('vtsuite_tm_live_snapshot')) guidance.push(
+        '已知遥测 ID 的接收状态、最新值和质量用一次 vtsuite_tm_live_snapshot 返回。先按原名传 variableIds；仅当回执给出未解析或重名项，才按候选身份消歧。',
+      );
+      if (available('vtsuite_resource_search')) guidance.push(
+        '按文件名查找并读取登记资料时用 vtsuite_resource_search 的 readUnique；已有 resourceId 时直接读取或定位。独立的只读请求可以在同一模型步骤中提出。',
+      );
+      guidance.push('成功的业务回执是答复依据。额外文件检查、重新生成文件或更改资料登记应对应用户当前的请求。');
+      result.sections.push({ name: 'vtsuite:tool-routing', text: guidance.join('\n'), interpolate: false });
     } catch (error) {
       if (signal.aborted) throw error;
       if ((error as { status?: string })?.status === 'SESSION_MODEL_REBIND_REQUIRED') {

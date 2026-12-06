@@ -10,6 +10,17 @@ import { resourceId } from '../packages/vtsuite-library/src/search/resources.js'
 import { setup } from './telecommand-tools.test.js';
 const code = (expected: string) => (error: any) => error.code === expected;
 
+test('prepare-by-name directly prepares a unique full name without a prior command list', async () => {
+  const f = await setup();
+  try {
+    const prepareTool = f.tools.find(tool => tool.name === 'vtsuite_tc_command_prepare_by_name')!;
+    assert.match(prepareTool.description, /完整指令名称时直接调用/);
+    assert.match((prepareTool.parameters as any).properties.protocolResourceId.description, /当前型号上下文.*已知时直接使用/);
+    const direct = await f.run('command_prepare_by_name', { protocolResourceId: f.protocol, commandName: '测试指令', parameters: { Mode: 1, Value: 7 } });
+    assert.equal(direct.status, 'OK'); assert.equal(direct.commandId, 'TC-DEMO'); assert.equal(direct.sent, false); assert.equal(direct.createsSendRequest, false);
+  } finally { await f.dispose(); }
+});
+
 test('prepare-by-name requires exact names and disambiguates duplicates; Native rejects illegal fields without sending', async () => {
   const f = await setup();
   try {
