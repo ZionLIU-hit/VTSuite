@@ -1036,15 +1036,15 @@ function mount(root: Context) {
                 </div>;
               })}</div>
             </section>
-            {state.error && <p role="alert" className="vh-error">{state.error}</p>}
             <div className="vh-selection-actions">
               <button className="vh-btn" disabled={!selectedDraftKeys.length} onClick={removeSelectedDraftVariables}>移除选中</button>
               <button className="vh-btn" disabled={!state.selectedVariables.length} onClick={() => { controller.clearVariables(); setSelectedDraftKeys([]); }}>清空</button>
             </div>
+            {state.error && <p role="alert" className="vh-error vh-draft-status">{state.error}</p>}
             <div className="vh-query-actions">
-              <button className="vh-btn primary" onClick={() => void executeQuery('table')} disabled={queryDisabled}>{queryStartLoading ? '正在查询…' : '数据查询'}</button>
+              <button className="vh-btn vh-query-emphasis" onClick={() => void executeQuery('table')} disabled={queryDisabled}>{queryStartLoading ? '正在查询…' : '数据查询'}</button>
               <div className="vh-plot-query-split">
-                <button className="vh-btn" onClick={() => void executeQuery('plot')} disabled={queryDisabled}>图像查询</button>
+                <button className="vh-btn vh-query-emphasis" onClick={() => void executeQuery('plot')} disabled={queryDisabled}>图像查询</button>
                 <details onBlur={event => {
                   if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open=false;
                 }} onKeyDown={event => {
