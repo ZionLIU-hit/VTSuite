@@ -790,7 +790,7 @@ export class HistoryService {
       if (typeof identity?.timeNs === 'string') labelTimes.add(identity.timeNs);
     }
     const firstInterval = (state.results.intervals?.intervals as HistoryRecord[] | undefined)?.[0];
-    for (const value of [firstInterval?.startNs, firstInterval?.endNs, state.replayTargetNs])
+    for (const value of [firstInterval?.startNs, firstInterval?.endNs, state.results.replay_seek?.currentNs])
       if (typeof value === 'string') labelTimes.add(value);
     return {
       status: errors.length ? 'PARTIAL' : 'OK', queryId, sourceId, fromNs, toNs, variableIds,
