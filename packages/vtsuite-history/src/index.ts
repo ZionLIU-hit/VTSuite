@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
-import { defineTool, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
+import { defineTool, type ParameterSchemaSpec, type ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
@@ -44,6 +44,105 @@ const optionalObjectList = (description: string, properties: ParameterSchemaSpec
   type: 'array' as const, description,
   items: { type: 'object' as const, additionalProperties: true as const, properties },
 });
+const asRecord = (value: unknown): HistoryRecord | undefined =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as HistoryRecord : undefined;
+
+function selectedFields(value: unknown, keys: readonly string[]) {
+  const record = asRecord(value);
+  if (!record) return value;
+  return Object.fromEntries(keys.filter(key => Object.hasOwn(record, key)).map(key => [key, record[key]]));
+}
+
+function compactSampleIdentity(value: unknown) {
+  const identity = asRecord(value);
+  if (!identity) return value;
+  const result = selectedFields(identity, ['sessionId', 'recordingId', 'telemetryId', 'timeNs', 'sequence',
+    'logicalFrame', 'observationOrdinal', 'source', 'channel', 'clockDomain', 'segment']) as HistoryRecord;
+  if (result.sessionId && result.sessionId === result.recordingId) delete result.recordingId;
+  return result;
+}
+
+function compactInvestigationSample(value: unknown) {
+  const sample = asRecord(value);
+  if (!sample) return value;
+  const repeatedIdentityFields = new Set(['sampleIdentity', 'record_file', 'session', 'source', 'channel',
+    'clock_domain', 'time_segment', 'sequence', 'logical_frame', 'observation_ordinal', 'receive_ns', 'time_ns']);
+  return Object.fromEntries(Object.entries(sample).filter(([key, field]) =>
+    !repeatedIdentityFields.has(key) && (field === null || ['string', 'number', 'boolean'].includes(typeof field))));
+}
+
+function compactInvestigationExtreme(value: unknown) {
+  const extreme = asRecord(value);
+  if (!extreme) return value;
+  const sample = asRecord(extreme.sample);
+  const identity = sample?.sampleIdentity ?? extreme.sampleIdentity;
+  return {
+    kind: extreme.kind, value: extreme.value,
+    sampleIdentity: compactSampleIdentity(identity),
+    ...(sample ? { sample: compactInvestigationSample(sample) } : {}),
+    ...(typeof extreme.packetHex === 'string' ? { packetHex: extreme.packetHex } : {}),
+    ...(extreme.packetByteCount !== undefined ? { packetByteCount: extreme.packetByteCount } : {}),
+    ...(extreme.packetByteLength !== undefined ? { packetByteLength: extreme.packetByteLength } : {}),
+  };
+}
+
+function compactInvestigationInterval(value: unknown) {
+  const interval = asRecord(value);
+  if (!interval) return value;
+  const result: HistoryRecord = {};
+  for (const [key, field] of Object.entries(interval)) {
+    if (key.endsWith('SampleIdentity')) result[key] = compactSampleIdentity(field);
+    else result[key] = field;
+  }
+  return result;
+}
+
+function compactFrozenQuery(value: unknown, fromNs: unknown, sourceId: unknown, variableIds: unknown) {
+  const frozenQuery = asRecord(value);
+  if (!frozenQuery) return value;
+  const result = selectedFields(frozenQuery, ['status', 'state', 'lastIncludedNs', 'totalRows', 'totalRowsKnown',
+    'hasSamples', 'timeBasis', 'sampling', 'frozenBounds', 'columns', 'valueModes']) as HistoryRecord;
+  if (Array.isArray(frozenQuery.frozenBounds)) result.frozenBounds = frozenQuery.frozenBounds.map(value => {
+    const bound = selectedFields(value, ['recordingId', 'fromNs', 'lastSampleNs', 'upperSequence']) as HistoryRecord;
+    if (bound.fromNs === fromNs) delete bound.fromNs;
+    if (Array.isArray(frozenQuery.sourceIds) && frozenQuery.sourceIds.length === 1 && bound.recordingId === sourceId)
+      delete bound.recordingId;
+    return bound;
+  });
+  if (Array.isArray(frozenQuery.columns)) result.columns = frozenQuery.columns.map(value => {
+    const column = selectedFields(value, ['id', 'telemetryId', 'name', 'unit', 'type', 'group', 'packetId']) as HistoryRecord;
+    if (column.id && column.telemetryId === column.id) delete column.telemetryId;
+    return column;
+  });
+  if (Array.isArray(frozenQuery.valueModes)) result.valueModes = frozenQuery.valueModes.map(value => {
+    const mode = selectedFields(value, ['variableId', 'default', 'supported']) as HistoryRecord;
+    if (Array.isArray(variableIds) && variableIds.length === 1 && variableIds[0] === mode.variableId) delete mode.variableId;
+    return mode;
+  });
+  return result;
+}
+
+function compactInvestigationReceipt(value: unknown) {
+  const receipt = asRecord(value);
+  if (!receipt || typeof receipt.queryId !== 'string') return value;
+  const recording = asRecord(receipt.recording);
+  const statistics = asRecord(receipt.statistics);
+  return {
+    status: receipt.status, queryId: receipt.queryId, sourceId: receipt.sourceId,
+    fromNs: receipt.fromNs, toNs: receipt.toNs, variableIds: receipt.variableIds,
+    ...(recording ? { recording: selectedFields(recording, ['displayName', 'minReceiveNs', 'maxReceiveNs']) } : {}),
+    frozenQuery: compactFrozenQuery(receipt.frozenQuery, receipt.fromNs, receipt.sourceId, receipt.variableIds),
+    localTimesByNs: receipt.localTimesByNs, focusVariableId: receipt.focusVariableId,
+    statistics: statistics ? selectedFields(statistics, ['variableId', 'sampleCount', 'validCount', 'invalidCount', 'numericCount', 'mean']) : receipt.statistics,
+    extremes: Array.isArray(receipt.extremes) ? receipt.extremes.map(compactInvestigationExtreme) : receipt.extremes,
+    intervals: Array.isArray(receipt.intervals) ? receipt.intervals.map(compactInvestigationInterval) : receipt.intervals,
+    intervalsHaveMore: receipt.intervalsHaveMore,
+    ...(receipt.intervalsHaveMore === true ? { nextIntervalCursor: receipt.nextIntervalCursor ?? null } : {}),
+    plot: selectedFields(receipt.plot, ['status', 'requestId', 'plotType', 'variableIds', 'code', 'message']),
+    replay: selectedFields(receipt.replay, ['status', 'replayId', 'open', 'positioned', 'currentNs', 'code', 'message']),
+    completedSteps: receipt.completedSteps, errors: receipt.errors,
+  };
+}
 const identityObject = {
   type: 'object' as const, additionalProperties: true as const,
   description: '分页行或历史曲线返回的完整 sampleIdentity。精确取样应原样传回。',
@@ -57,26 +156,42 @@ const identityObject = {
     clockDomain: str('样本所在时钟域。'), segment: str('样本的断段编号。'),
   },
 };
-const valueMode = { type: 'string' as const, enum: ['raw', 'decoded'], description: '源码原始值或协议解码值。' };
+const valueMode = { type: 'string' as const, enum: ['raw', 'decoded'], description: '原始值或协议解码值。' };
 function registerTools(ctx: Context, service: HistoryService) {
   const register = (suffix: string, operation: string, description: string, parameters: ParameterSchemaSpec) => {
-    ctx.tools.register(defineTool({
-      name: 'vtsuite_history_' + suffix, description, parameters: { modelId, ...parameters },
-      output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
-      async execute(args, execution) {
-        try { return JSON.parse(JSON.stringify(await service.forAgent(operation, args, execution.agent?.id, execution.signal))); }
-        catch (error) { return JSON.parse(JSON.stringify(runtimeErrorResult(error, execution.signal))); }
-      },
-    }));
+    const isInvestigation = suffix === 'investigate';
+    const shared = { name: 'vtsuite_history_' + suffix, description, parameters: { modelId, ...parameters } };
+    const execute = async (args: HistoryRecord, execution: ToolRunContext) => {
+      try { return JSON.parse(JSON.stringify(await service.forAgent(operation, args, execution.agent?.id, execution.signal))); }
+      catch (error) { return JSON.parse(JSON.stringify(runtimeErrorResult(error, execution.signal))); }
+    };
+    const definition = isInvestigation
+      ? defineTool({
+        ...shared,
+        output: {
+          schema: { type: 'json' as const },
+          render: (_args, value) => [{ type: 'text' as const, text: JSON.stringify(compactInvestigationReceipt(value)) }],
+          presentationMeta: (_args, value) => value,
+        },
+        presentResult: (_args, result) => result.meta === undefined
+          ? undefined : { card: 'generic' as const, title: '历史取证完整回执', content: [{ type: 'text' as const, text: JSON.stringify(result.meta) }] },
+        execute,
+      })
+      : defineTool({
+        ...shared,
+        output: { schema: { type: 'json' as const }, render: (_args, value) => [{ type: 'text' as const, text: JSON.stringify(value) }] },
+        execute,
+      });
+    ctx.tools.register(definition);
   };
-  register('sources', 'sources.list', '独立浏览或筛选操作员已选择/当前型号登记的 SQLite 录制目录时使用。若用户已给出唯一原录制 session ID，不要先查 sources；直接传给 vtsuite_history_investigate，它会精确校验并返回 recording 与 frozenQuery。', {
+  register('sources', 'sources.list', '独立浏览录制目录时使用；已有唯一 session ID 直接调用 investigate。', {
     directory: str('可选的当前型号登记目录。'),
     keyword: str('可选的录制名称或会话 ID 关键词。'),
     fromNs: str('仅列出与此接收时间下界相交的录制，十进制纳秒字符串。'),
     toNs: str('仅列出与此不含式时间上界相交的录制，十进制纳秒字符串。'),
     ...offsetPaging,
   });
-  register('variables', 'variables.list', '独立浏览、搜索或消歧 SQLite 录制中的变量目录时使用。若用户已给出变量 ID，不要先查 variables；直接传给 vtsuite_history_investigate，它会冻结并返回该查询的 columns。', {
+  register('variables', 'variables.list', '独立搜索或消歧变量 ID 时使用；已有变量 ID 直接调用 investigate。', {
     sourceId: str('本地录制会话 ID。', true), keyword: str('可选的变量 ID、显示名称、单位或来源关键词。'),
     ...offsetPaging,
   });
@@ -88,7 +203,7 @@ function registerTools(ctx: Context, service: HistoryService) {
   register('page', 'query.page', '按冻结结果读取一页历史数据。', {
     queryId, ...paging, sampling: { type: 'string', enum: ['raw', 'second'], description: '原始采样或每秒末次。' },
   });
-  register('describe', 'query.describe', '读取先前独立创建查询的完整冻结元数据。若 queryId 来自 vtsuite_history_investigate，它的 frozenQuery 已包含同一 describe 结果，不要再重复调用；仅在需要对独立创建的 queryId 补查元数据时使用。', { queryId });
+  register('describe', 'query.describe', '读取查询的最新冻结元数据；investigate 已返回同 Q 快照，仅在用户询问最新计数或补查独立查询时调用。', { queryId });
   register('sample', 'query.sample', '按精确样本身份或目标纳秒，在冻结查询内读取真实历史样本。', {
     queryId, variableId: str('变量 ID，必须属于该查询。', true),
     sampleIdentity: identityObject,
@@ -188,7 +303,7 @@ function registerTools(ctx: Context, service: HistoryService) {
   });
   const intervalCondition = {
     type: 'object' as const, additionalProperties: false as const,
-    description: '可选条件区间。kind=numeric 或 state，operator 为 lt/lte/eq/gte/gt，value 为十进制值或状态标签。',
+    description: '条件区间：数值阈值或状态标签。',
     properties: {
       kind: { type: 'string' as const, enum: ['numeric', 'state'] },
       operator: { type: 'string' as const, enum: ['lt', 'lte', 'eq', 'gte', 'gt'] },
@@ -196,36 +311,36 @@ function registerTools(ctx: Context, service: HistoryService) {
     },
   };
   register('investigate', 'query.investigate',
-    '历史取证首选入口。用户给出唯一录制 session ID 和变量 ID 时，直接一次调用本工具；不要先后再调用 sources、variables 或 describe。内部精确解析来源、建立同一只读冻结 query 并取得完整 frozenQuery（含录制边界、columns、行数状态、采样和时基），同时返回统计、极值样本身份、指定原包、连续区间、图与暂停回放位置。默认只查数据；只有 openPlot/startReplay 明确为 true 才操作界面。失败返回同一 queryId 和已完成步骤，可重调继续，不会静默另开查询或启动物理接收。', {
+    '已知录制 session ID 和变量 ID 时直接用此入口，建立或续办同一只读冻结 query 并返回取证结果与 frozenQuery。默认只读；用户明确要求开图或回放时才设 openPlot/startReplay=true。回执含 queryId、统计、样本/原包、全部区间、图与回放定位；错误保留已完成步骤，可用同 Q 续办。', {
       queryId: str('续跑同一冻结查询时传入；新调查时省略。'),
-      sourceId: str('录制 session ID；用户已给出时直接原样传入，无需先调用 sources。新查询必填；只在操作员选择或型号登记的目录内精确解析。'),
-      recordingKeyword: str('当 sourceId 省略时使用的唯一录制关键词。'),
-      directory: str('可选已选择或型号登记的绝对录制目录。'),
-      variableIds: optionalList('新查询冻结的变量 ID。用户已给出变量 ID 时直接原样传入，无需先调用 variables；省略时使用 focusVariableId。'),
-      focusVariableId: str('进行极值、样本、原包和区间核对的变量 ID；可直接用用户给出的变量 ID，默认查询变量第一项。'),
-      fromNs: str('可选冻结查询接收时间起点，包含；省略则使用录制首样本。'),
-      toNs: str('可选冻结查询接收时间终点，不包含；省略则包含录制末样本。'),
-      valueMode,
-      sampleAt: { type: 'string' as const, enum: ['none', 'minimum', 'maximum', 'both'], description: '极值样本精确回查方式，默认 none；原包单独由 packetAt 控制。' },
-      packetAt: { type: 'string' as const, enum: ['none', 'minimum', 'maximum', 'both'], description: '完整原始报文字节的回查方式，默认 none，避免未请求时返回报文。明确要求原包时填 minimum、maximum 或 both。' },
+      sourceId: str('录制 session ID。新查询必填；直接传已知 ID，范围限于所选或型号登记目录。'),
+      recordingKeyword: str('sourceId 省略时的唯一录制关键词。'),
+      directory: str('可选所选或型号登记目录。'),
+      variableIds: optionalList('冻结变量 ID；省略时只查 focusVariableId。'),
+      focusVariableId: str('分析变量 ID；默认查询变量第一项。'),
+      fromNs: str('包含式起点；默认录制首样本。'),
+      toNs: str('排除式终点；默认录制末样本加 1 ns。'),
+      valueMode: { ...valueMode, default: 'raw' },
+      sampleAt: { type: 'string' as const, enum: ['none', 'minimum', 'maximum', 'both'], description: '精查的极值样本；默认 none。', default: 'none' },
+      packetAt: { type: 'string' as const, enum: ['none', 'minimum', 'maximum', 'both'], description: '读取完整原包 HEX；默认 none。', default: 'none' },
       intervalCondition,
-      minDurationNs: str('区间最短持续纳秒数，默认 0。'),
-      intervalLimit: optionalInteger('单次调用最多扫描的区间总数，最多 10000，默认 2000。仍有更多时返回 hasMore 与 cursor，可用同一 queryId 继续。'),
-      openPlot: { type: 'boolean' as const, description: '明确要求界面开图时设为 true，默认 false。' },
-      startReplay: { type: 'boolean' as const, description: '明确要求启动暂停回放并定位时设为 true，默认 false。' },
-      replayTargetNs: str('可选暂停定位时间；省略时定位到首个匹配区间边界或已查到的最小样本。'),
-      plotType: { type: 'string' as const, enum: ['time', 'step', 'xy', 'xyz'], description: 'openPlot=true 时的图形类型，默认 time。' },
-      plotVariableIds: optionalList('openPlot=true 时显示的变量，默认仅焦点变量。'),
-      pixelWidth: optionalInteger('开图绘图像素宽度，默认 1200。'),
-      xTelemetryId: str('XY X 轴变量。'), yTelemetryIds: optionalList('XY Y 轴变量。'),
-      toleranceNs: str('XY/XYZ 时间配对容差，十进制纳秒。'),
-      capturePng: { type: 'boolean' as const, description: 'openPlot=true 时捕获可供 DOCX 引用的 PNG，默认 true。' },
+      minDurationNs: { ...str('区间最短持续纳秒。', false), default: '0' },
+      intervalLimit: { ...optionalInteger('区间上限 1–10000；默认 2000，超限同 Q 续查。'), default: 2000 },
+      openPlot: { type: 'boolean' as const, description: '用户明确要求开图时设 true。', default: false },
+      startReplay: { type: 'boolean' as const, description: '用户明确要求回放时设 true。', default: false },
+      replayTargetNs: str('暂停定位时间；默认首个匹配区间边界或最小样本。'),
+      plotType: { type: 'string' as const, enum: ['time', 'step', 'xy', 'xyz'], description: '图形类型。', default: 'time' },
+      plotVariableIds: optionalList('绘图变量；默认仅焦点变量。'),
+      pixelWidth: { ...optionalInteger('绘图宽度像素。'), default: 1200 },
+      xTelemetryId: str('XY 的 X 轴变量。'), yTelemetryIds: optionalList('XY 的 Y 轴变量。'),
+      toleranceNs: str('XY/XYZ 配对容差纳秒。'),
+      capturePng: { type: 'boolean' as const, description: '捕获 DOCX 图像。', default: true },
       trajectories: optionalObjectList('XYZ 轨迹。', {
         id: str('轨迹 ID。'), xTelemetryId: str('X 轴变量。', true), yTelemetryId: str('Y 轴变量。', true),
-        zTelemetryId: str('Z 轴变量。', true), toleranceNs: str('配对容差。'),
+        zTelemetryId: str('Z 轴变量。', true), toleranceNs: str('配对容差纳秒。'),
         xValueMode: valueMode, yValueMode: valueMode, zValueMode: valueMode,
       }),
-      readOnlyOnly: { type: 'boolean' as const, description: '失败恢复时只续跑读取步骤，强制跳过开图、回放和报告。' },
+      readOnlyOnly: { type: 'boolean' as const, description: '恢复时仅续跑只读步骤。', default: false },
     });
   register('finish', 'query.finish',
     '完成同一冻结查询的回放退出与报告收尾。自动使用该 queryId 专属 replayId 和图形 requestId，退出回放后读取当前实时值，再写 DOCX 并返回最终文件路径/大小/行数；默认保留冻结查询，不需要重复查询或用 shell 查找文件。', {

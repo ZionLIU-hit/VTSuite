@@ -9,7 +9,7 @@ import { HistoryService, historyAgentOperations, type HistoryRecord } from '../p
 import { apply as applyHistory } from '../packages/vtsuite-history/src/index.js';
 import { unzipSync } from 'fflate';
 
-async function setup(options: { statisticsFailureOnce?: boolean; describeFailureOnce?: boolean; matchedRecordingDirectory?: string } = {}) {
+async function setup(options: { statisticsFailureOnce?: boolean; describeFailureOnce?: boolean; matchedRecordingDirectory?: string; packetHex?: string } = {}) {
   const root = path.resolve('.local/tests/history-host');
   await mkdir(root, { recursive: true });
   const stateDirectory = await mkdtemp(path.join(root, 'fixture-'));
@@ -69,7 +69,7 @@ async function setup(options: { statisticsFailureOnce?: boolean; describeFailure
               [last ? 'V2' : 'V1']: { raw: '18446744073709551615', engineering: '1.25' },
             } }] };
       }
-      if (method === 'tm.history.packet') return { status: 'OK', packet: { datagram_hex: 'AB'.repeat(50 * 1024), byteCount: 50 * 1024 } };
+      if (method === 'tm.history.packet') return { status: 'OK', packet: { datagram_hex: options.packetHex ?? 'AB'.repeat(50 * 1024), byteCount: options.packetHex === undefined ? 50 * 1024 : options.packetHex.replace(/\s/g, '').length / 2 } };
       if (method === 'tm.history.statistics') {
         if (statisticsFailures > 0) { statisticsFailures--; return { status: 'ERROR', code: 'FIXTURE_RETRY', message: 'fixture retry' }; }
         const identity = (sequence: string, timeNs: string) => ({
@@ -131,7 +131,8 @@ test('stores only the selected SQLite recording directory in the current profile
 });
 
 test('registered Agent variable tool retains sourceId-only arguments', async () => {
-  const { service, signal, model, library, runtime, recordingDirectory, inputs, telemetry } = await setup();
+  const packetHex = '01 fe 20 ed 3f dc 5e cb';
+  const { service, signal, model, library, runtime, recordingDirectory, inputs, telemetry } = await setup({ packetHex });
   let toolService: HistoryService | undefined;
   try {
     await service.forUi('sources.list', { modelId: model.id, directory: recordingDirectory }, signal);
@@ -159,9 +160,9 @@ test('registered Agent variable tool retains sourceId-only arguments', async () 
     ]);
     const paramsFor = (suffix: string) => registered.find(tool => tool.name === `vtsuite_history_${suffix}`)!.parameters as HistoryRecord;
     const descriptionFor = (suffix: string) => String(registered.find(tool => tool.name === `vtsuite_history_${suffix}`)!.description);
-    assert.match(descriptionFor('investigate'), /不要先后再调用 sources、variables 或 describe/);
-    assert.match(descriptionFor('variables'), /不要先查 variables/);
-    assert.match(descriptionFor('describe'), /不要再重复调用/);
+    assert.match(descriptionFor('investigate'), /已知录制 session ID 和变量 ID/);
+    assert.match(descriptionFor('variables'), /已有变量 ID/);
+    assert.match(descriptionFor('describe'), /最新计数/);
     const replaySeekParams = paramsFor('replay_seek');
     const replaySeekRequired = replaySeekParams.required as string[];
     assert.ok(['queryId', 'replayId', 'targetNs'].every(name => replaySeekRequired.includes(name)));
@@ -170,6 +171,15 @@ test('registered Agent variable tool retains sourceId-only arguments', async () 
     assert.equal(((paramsFor('investigate').properties as HistoryRecord).openPlot as HistoryRecord).type, 'boolean');
     assert.equal(((paramsFor('investigate').properties as HistoryRecord).startReplay as HistoryRecord).type, 'boolean');
     assert.equal(((paramsFor('investigate').properties as HistoryRecord).readOnlyOnly as HistoryRecord).type, 'boolean');
+    const investigateProperties = (paramsFor('investigate').properties as HistoryRecord);
+    assert.equal((investigateProperties.sampleAt as HistoryRecord).default, 'none');
+    assert.equal((investigateProperties.packetAt as HistoryRecord).default, 'none');
+    assert.equal((investigateProperties.minDurationNs as HistoryRecord).default, '0');
+    assert.equal((investigateProperties.intervalLimit as HistoryRecord).default, 2000);
+    assert.equal((investigateProperties.openPlot as HistoryRecord).default, false);
+    assert.equal((investigateProperties.startReplay as HistoryRecord).default, false);
+    assert.equal((((paramsFor('sample').properties as HistoryRecord).valueMode as HistoryRecord).default), undefined,
+      'investigate-only defaults do not change existing sample value modes');
     assert.ok(((paramsFor('finish').required as string[]) ?? []).includes('queryId'));
     const variablesTool = registered.find(tool => tool.name === 'vtsuite_history_variables')!;
     const required = (variablesTool.parameters as { required?: string[] }).required ?? [];
@@ -185,6 +195,38 @@ test('registered Agent variable tool retains sourceId-only arguments', async () 
     assert.equal(native.method, 'tm.history.variables');
     assert.equal(native.args.recordingId, 'S1');
     assert.equal(native.args.sourceId, undefined);
+
+    const investigateTool = registered.find(tool => tool.name === 'vtsuite_history_investigate')!;
+    const investigateArgs = { modelId: model.id, sourceId: 'S1', variableIds: ['V1'], focusVariableId: 'V1',
+      sampleAt: 'maximum', packetAt: 'maximum' };
+    const fullReceipt = await (investigateTool.execute as (args: HistoryRecord, execution: HistoryRecord) => Promise<HistoryRecord>)(
+      investigateArgs, { agent: { id: 'history-agent-session' }, signal },
+    );
+    const output = investigateTool.output as HistoryRecord;
+    const rendered = (output.render as (args: HistoryRecord, value: HistoryRecord) => HistoryRecord[])(investigateArgs, fullReceipt);
+    const modelText = String(rendered[0]?.text);
+    const modelReceipt = JSON.parse(modelText) as HistoryRecord;
+    assert.equal(modelReceipt.queryId, fullReceipt.queryId);
+    assert.equal(modelReceipt.status, 'OK');
+    assert.deepEqual(modelReceipt.completedSteps, fullReceipt.completedSteps,
+      'the compact JSON content retains the exact steps required by malformed recovery');
+    assert.deepEqual(modelReceipt.errors, fullReceipt.errors);
+    assert.deepEqual((modelReceipt.frozenQuery as HistoryRecord).frozenBounds, [{ lastSampleNs: '1760000000000000001', upperSequence: '2' }]);
+    const modelExtreme = (modelReceipt.extremes as HistoryRecord[]).find(extreme => extreme.kind === 'maximum')!;
+    assert.equal((modelExtreme.sampleIdentity as HistoryRecord).sequence, '2');
+    assert.equal(modelExtreme.packetHex, packetHex);
+    assert.equal(modelExtreme.packetByteCount, 8);
+    assert.ok(Buffer.byteLength(modelText) < Buffer.byteLength(JSON.stringify(fullReceipt)) * 0.75,
+      'model-facing JSON removes repeated identity/context while retaining the requested packet');
+
+    const metadata = (output.presentationMeta as (args: HistoryRecord, value: HistoryRecord) => HistoryRecord)(investigateArgs, fullReceipt);
+    assert.deepEqual(metadata, fullReceipt, 'DSH presentation metadata retains the complete canonical audit receipt');
+    const resultView = (investigateTool.presentResult as (args: HistoryRecord, result: HistoryRecord) => HistoryRecord | undefined)(
+      investigateArgs, { content: rendered, isError: false, meta: metadata },
+    );
+    assert.equal(resultView?.card, 'generic');
+    assert.deepEqual(JSON.parse(String((resultView?.content as HistoryRecord[])[0]?.text)), fullReceipt,
+      'the UI result projection still exposes the complete receipt from presentation metadata');
   } finally {
     await toolService?.dispose();
     await service.dispose();

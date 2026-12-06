@@ -23,7 +23,7 @@
 
 ## DSH Agent 一次调用的历史取证
 
-`vtsuite_history_investigate` 是历史取证的首选入口，可在一次 Agent 工具调用内冻结新查询，或继续明确给定的 `queryId`，并串接统计、极值样本回查、原包读取及条件区间分页。若用户已提供唯一 `sourceId`（录制 session ID）和变量 ID，直接传入本工具，不要先后再调用 `sources`、`variables` 或对同一 query 重复调用 `describe`。工具会在操作员选择或当前型号登记的目录中解析来源，冻结变量和时间，并返回 `recording` 摘要及 `frozenQuery` 原始元数据（录制冻结边界、变量列、行数是否已知、时基、采样模式、查询状态）。`frozenQuery` 是本次取证时对同一 Q 读取的元数据快照；分页或行数计算继续进行后，`totalRowsKnown`、`totalRows` 等状态可能更新。用户后续明确询问最新计数状态时，再对同一 `queryId` 调用 `describe`。已知变量 ID 直接传 `focusVariableId` 和可选 `variableIds`；只有变量名需搜索或存在歧义时，才单独调用 `variables`。新查询也可传唯一 `recordingKeyword`，以及可选半开时间范围；存在多个同名候选时再用唯一 session ID 或明确目录消歧。省略时间时使用录制边界。区间条件由 `intervalCondition` 指定。
+`vtsuite_history_investigate` 是历史取证的首选入口，可在一次 Agent 工具调用内冻结新查询，或继续明确给定的 `queryId`，并串接统计、极值样本回查、原包读取及条件区间分页。若用户已提供唯一 `sourceId`（录制 session ID）和变量 ID，直接传入本工具，不要先后再调用 `sources`、`variables` 或对同一 query 重复调用 `describe`。工具会在操作员选择或当前型号登记的目录中解析来源，冻结变量和时间，并生成完整取证回执，包括 `recording` 摘要、全量 `frozenQuery`、样本身份、原包 HEX、全部区间、图/回放状态和续办步骤。为了减少第二阶段模型输入，DSH 展示给模型的 JSON 文本会折叠重复边界与样本身份；完整回执仍保存在工具 presentation metadata，并由结果 UI 展示。`frozenQuery` 是本次取证时对同一 Q 读取的元数据快照；分页或行数计算继续进行后，`totalRowsKnown`、`totalRows` 等状态可能更新。用户后续明确询问最新计数状态时，再对同一 `queryId` 调用 `describe`。已知变量 ID 直接传 `focusVariableId` 和可选 `variableIds`；只有变量名需搜索或存在歧义时，才单独调用 `variables`。新查询也可传唯一 `recordingKeyword`，以及可选半开时间范围；存在多个同名候选时再用唯一 session ID 或明确目录消歧。省略时间时使用录制边界。区间条件由 `intervalCondition` 指定。
 
 请求原包时，极值回执中的 `packetHex` 与 `packetByteCount` 来自同一原始报文；报告包长可直接引用字节数。完整报文只在明确需要时读取：`packetAt` 可设为 `minimum`、`maximum` 或 `both`，默认 `none`。`sampleAt` 控制极值样本精查，也默认为 `none`；统计仍会返回极值、样本数量及精确 `sampleIdentity`。因此平时可以先看到两端极值，确需样本/原包时再选对应极值，不会默认把整包载荷复制两遍给模型。区间默认最多扫描 2000 段；如返回 `intervalsHaveMore=true` 和 `nextIntervalCursor`，用同一 `queryId` 续跑，工具保留已完成页并继续查询剩余区间。
 
