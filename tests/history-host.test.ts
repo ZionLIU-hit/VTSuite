@@ -221,6 +221,9 @@ test('Agent investigation bundles one frozen query and resumes its failed safe s
     }, 'second-agent-on-same-model', signal), { code: 'QUERY_NOT_FOUND' },
     'another DSH agent cannot finish or export the investigation');
 
+    const labels = first.localTimesByNs as Record<string, string>;
+    assert.match(labels[String(first.fromNs)], /\.\d{9}[+-]\d{2}:\d{2}$/);
+    assert.equal(Date.parse(labels[String(first.fromNs)]!), Number(BigInt(String(first.fromNs)) / 1_000_000n));
     const finished = await service.forAgent('query.finish', {
       queryId: first.queryId, filename: 'workflow-report.docx', liveVariableIds: ['V1'],
     }, 'history-query-agent', signal);
@@ -322,6 +325,19 @@ test('opted-in investigation renders a same-Q figure, opens and seeks a paused r
     assert.ok(existsSync(String((finished.report as HistoryRecord).path)));
     assert.equal(inputs.filter(input => input.method === 'tm.history.open').length, 1);
     assert.equal(inputs.some(input => input.method === 'tm.history.close'), false);
+  } finally { await service.dispose(); }
+});
+
+test('an exact recording lookup resolves registered sources before any operator directory selection', async () => {
+  const { service, signal, model, library, recordingDirectory } = await setup();
+  try {
+    await library.catalog.register({ modelId: model.id, path: recordingDirectory, category: '试验数据' }, signal);
+    await library.catalog.bindSession(model.id, 'known-recording-agent', signal);
+    const variables = await service.forAgent('variables.list', { sourceId: 'S1' }, 'known-recording-agent', signal);
+    assert.equal(variables.status, 'OK');
+    const sources = await service.forAgent('sources.list', { keyword: 'S1' }, 'known-recording-agent', signal);
+    assert.equal(sources.status, 'OK');
+    assert.equal(sources.directory, recordingDirectory);
   } finally { await service.dispose(); }
 });
 

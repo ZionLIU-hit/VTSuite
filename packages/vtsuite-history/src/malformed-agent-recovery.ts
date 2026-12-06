@@ -107,6 +107,13 @@ function parseToolReceipt(message: Record<string, unknown>) {
   return undefined;
 }
 
+// The two supported DSH hosts label a human/Host RPC prompt differently.
+function rpcSource(value: unknown) {
+  const source = asRecord(value);
+  return source && (source.kind === 'user-rpc' || source.kind === 'user') && typeof source.rpcId === 'string'
+    ? source : undefined;
+}
+
 function newTurn(turn: number): TurnState {
   return { turn, ownerPrompt: false, automaticPrompt: false, assistantAttempt: false,
     ambiguousOutcome: false, calls: new Map(), queryIds: new Set(), completedSteps: new Set() };
@@ -277,7 +284,7 @@ export class MalformedAgentRecovery {
 
   private hasNewerUserActivity(events: readonly SessionEventValue[], sequence: number) {
     return events.some(event => event.seq > sequence && (event.type === 'turn/start'
-      || event.type === 'user/message' && asRecord(event.data.source)?.kind === 'user-rpc'));
+      || event.type === 'user/message' && rpcSource(event.data.source) !== undefined));
   }
 
   private shouldRecover(watch: SessionRecoveryWatch, active: TurnState) {
@@ -289,7 +296,7 @@ export class MalformedAgentRecovery {
   }
 
   private observe(watch: SessionRecoveryWatch, event: SessionEventValue) {
-    if (event.type === 'user/message' && asRecord(event.data.source)?.kind === 'user-rpc')
+    if (event.type === 'user/message' && rpcSource(event.data.source) !== undefined)
       watch.latestUserOrTurnStartSequence = event.seq;
     if (event.type === 'turn/start') {
       if (typeof event.data.turn !== 'number') return undefined;
@@ -319,8 +326,8 @@ export class MalformedAgentRecovery {
 
   private apply(state: TurnState, watch: SessionRecoveryWatch, event: SessionEventValue) {
     if (event.type === 'user/message') {
-      const source = asRecord(event.data.source);
-      if (source?.kind !== 'user-rpc') return state;
+      const source = rpcSource(event.data.source);
+      if (!source) return state;
       const requestId = source.rpcId;
       if (typeof requestId === 'string' && requestId === watch.recoveryRequestId) {
         state.automaticPrompt = true;

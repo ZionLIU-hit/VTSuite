@@ -64,7 +64,7 @@ export function apply(ctx: Context, config: LibraryOptions = {}) {
         '导出成功后，直接按工具回执报告路径、行数与大小。需要在 DSH 展示文件时，把回执路径原样交给 present。用户要求额外核验或工具报错时再定位和读取文件；登记、撤销来源及重新生成报告需要对应的用户请求。',
       ];
       if (ctx.tools.get?.('vtsuite_history_investigate')) guidance.push(
-        '查极值、取原包、找区间及按要求开图/回放，可用 vtsuite_history_investigate 一次完成。续办使用已经返回的 queryId。退出回放、查实时值和导出报告使用 vtsuite_history_finish。');
+        '用户已给录制和变量时，直接调用 vtsuite_history_investigate；它可自行定位登记目录、取录制时间范围、用区间首样本定位。若同时要求出图和暂停回放，在这一次调用传 openPlot:true、startReplay:true；省略 replayTargetNs 即按首个匹配区间定位。续办沿用 queryId。退出回放、读实时值与导出用 vtsuite_history_finish。');
       if (ctx.tools.get?.('vtsuite_tm_live_snapshot')) guidance.push(
         '查当前接收状态和已知遥测 ID 的最新值，直接用 vtsuite_tm_live_snapshot；包含真实值、质量和数据来源。');
       result.contexts.push({ name: 'vtsuite:tool-routing', text: guidance.join('\n'), interpolate: false });

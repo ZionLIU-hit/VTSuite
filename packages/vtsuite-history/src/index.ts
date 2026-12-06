@@ -196,7 +196,7 @@ function registerTools(ctx: Context, service: HistoryService) {
     },
   };
   register('investigate', 'query.investigate',
-    '把一项历史取证压成一次 Agent 调用：建立或继续同一只读冻结查询，返回极值及样本身份，可按 sampleAt/packetAt 选择精确样本或完整原包，并按给定条件分页查连续区间。默认只查数据；只有 openPlot/startReplay 明确为 true 才操作界面。失败返回同一 queryId 和已完成步骤，可重调继续，不会静默另开查询或启动物理接收。', {
+    '录制 ID 和变量明确时直接使用，无需先列来源/变量或换算时间。可在一次调用中完成取证、出图和按区间定位回放：建立或继续同一只读冻结查询，返回极值及样本身份，可按 sampleAt/packetAt 选择精确样本或完整原包，并按给定条件分页查连续区间。默认只查数据；只有 openPlot/startReplay 明确为 true 才操作界面。失败返回同一 queryId 和已完成步骤，可重调继续，不会静默另开查询或启动物理接收。', {
       queryId: str('续跑同一冻结查询时传入；新调查时省略。'),
       sourceId: str('录制 session ID 或唯一名称关键词。新查询必填；只能在操作员选择或型号登记的目录查找。'),
       recordingKeyword: str('当 sourceId 省略时使用的唯一录制关键词。'),

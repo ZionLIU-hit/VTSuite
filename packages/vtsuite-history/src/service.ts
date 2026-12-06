@@ -12,6 +12,19 @@ import {
 
 export type HistoryRecord = Record<string, unknown>;
 
+function localTimeAtNanosecond(value: string) {
+  const ns = BigInt(value);
+  const fraction = (ns % 1_000_000_000n + 1_000_000_000n) % 1_000_000_000n;
+  const seconds = (ns - fraction) / 1_000_000_000n;
+  const instant = new Date(Number(seconds * 1000n));
+  const offset = -instant.getTimezoneOffset();
+  const clock = new Date(instant.getTime() + offset * 60_000).toISOString().split('.')[0];
+  const minutes = Math.abs(offset);
+  const zone = (offset >= 0 ? '+' : '-') + String(Math.floor(minutes / 60)).padStart(2, '0')
+    + ':' + String(minutes % 60).padStart(2, '0');
+  return clock + '.' + String(fraction).padStart(9, '0') + zone;
+}
+
 interface Scope {
   id: string;
   model?: NativeModelScope;
@@ -771,8 +784,17 @@ export class HistoryService {
       minimum: (statistics.minimum as HistoryRecord | null)?.value ?? null,
       maximum: (statistics.maximum as HistoryRecord | null)?.value ?? null,
     } : null;
+    const labelTimes = new Set([fromNs, toNs]);
+    for (const end of ['minimum', 'maximum']) {
+      const identity = (statistics?.[end] as HistoryRecord | undefined)?.sampleIdentity as HistoryRecord | undefined;
+      if (typeof identity?.timeNs === 'string') labelTimes.add(identity.timeNs);
+    }
+    const firstInterval = (state.results.intervals?.intervals as HistoryRecord[] | undefined)?.[0];
+    for (const value of [firstInterval?.startNs, firstInterval?.endNs, state.replayTargetNs])
+      if (typeof value === 'string') labelTimes.add(value);
     return {
       status: errors.length ? 'PARTIAL' : 'OK', queryId, sourceId, fromNs, toNs, variableIds,
+      localTimesByNs: Object.fromEntries([...labelTimes].map(ns => [ns, localTimeAtNanosecond(ns)])),
       focusVariableId: state.focusVariableId,
       statistics: compactStatistics, extremes,
       intervals: state.results.intervals?.intervals ?? [],
@@ -1559,8 +1581,13 @@ export class HistoryService {
         ...await this.releaseFigureReference(queryId, scope.id, requestId, signal) };
     }
     if (operation === 'sources.list') {
-      const directory = args.directory === undefined
-        ? await this.selectedDirectory(scope) : cleanDirectory(args.directory);
+      let directory = args.directory === undefined ? await this.selectedDirectory(scope) : cleanDirectory(args.directory);
+      if (!directory && scope.model?.actor.kind === 'agent' && typeof args.keyword === 'string' && args.keyword.trim()) {
+        // Each inner lookup has an explicit, model-authorized directory.
+        directory = (await this.investigationSource(args.keyword.trim(), undefined, scope, signal)).directory;
+        const session = this.agentSession(scope);
+        if (session) this.agentDirectories.set(session, directory);
+      }
       if (!directory) throw new RuntimeFailure('RECORDING_DIRECTORY_REQUIRED', '请选择本地 SQLite 录制目录。');
       if (args.directory !== undefined && scope.model?.actor.kind === 'agent') {
         const savedDirectory = await this.sourceDirectory(scope.id);
@@ -1676,6 +1703,10 @@ export class HistoryService {
       }
     } else if (operation === 'query.open' || operation === 'variables.list') {
       directory = await this.selectedDirectory(scope);
+      if (!directory && operation === 'variables.list' && scope.model?.actor.kind === 'agent') {
+        const sourceId = cleanString(args.recordingId ?? args.sourceId, '录制来源 ID');
+        directory = (await this.investigationSource(sourceId, undefined, scope, signal)).directory;
+      }
       if (!directory) throw new RuntimeFailure('RECORDING_DIRECTORY_REQUIRED', '请先选择本地 SQLite 录制目录。');
     } else {
       const query = this.readQuery(args.queryId, scope);

@@ -103,7 +103,7 @@ function textToolResult(seq: number, callId: string, output: Record<string, unkn
 function openedQueryEvents() {
   return [
     event(1, 'turn/start', { turn: 1 }),
-    event(2, 'user/message', { role: 'user', source: { kind: 'user-rpc', rpcId: 'operator-prompt' } }),
+    event(2, 'user/message', { role: 'user', source: { kind: 'user', rpcId: 'operator-prompt' } }),
     event(3, 'tool/call', { turn: 1, step: 1, callId: 'open-call', name: 'vtsuite_history_open', arguments: '{}' }),
     textToolResult(4, 'open-call', { status: 'OK', queryId }),
     event(5, 'tool/call', { turn: 1, step: 2, callId: 'stats-call', name: 'vtsuite_history_statistics', arguments: '{}' }),
