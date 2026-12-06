@@ -61,7 +61,9 @@
 .vh-draft-status{flex:none;margin:6px 0 0;overflow-wrap:anywhere}
 .vh-query-actions{display:grid;flex:none;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:6px 0 0;container-type:inline-size}
 .vh-query-actions>.vh-query-cancel{grid-column:1/-1;justify-self:end}
-.vh-query-actions .vh-query-emphasis{min-height:46px;padding:4px 3px;font-size:clamp(14px,7cqi,18px);font-weight:650;white-space:nowrap;border-color:#a9c8e9;background:#eaf3ff;color:#234566}
+.vh-query-actions>.vh-query-command{min-height:46px;padding:4px 3px;font-size:clamp(14px,7cqi,18px);font-weight:650;white-space:nowrap}
+.vh-selection-actions>.vh-btn:disabled,.vh-query-actions>.vh-query-command:disabled{color:#9ca3af;opacity:1}
+.vh-query-actions .vh-query-emphasis{border-color:#bfd5ee;background:#eaf3ff;color:#234566}
 .vh-query-actions .vh-query-emphasis:hover:not(:disabled){background:#dcecff}
 .vh-query-actions .vh-query-emphasis:active:not(:disabled){background:#cfe3fb}
 .vh-query-actions .vh-query-emphasis:disabled{background:#f1f3f5;color:#89939e;opacity:1}

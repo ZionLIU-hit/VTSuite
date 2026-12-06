@@ -1042,9 +1042,9 @@ function mount(root: Context) {
             </div>
             {state.error && <p role="alert" className="vh-error vh-draft-status">{state.error}</p>}
             <div className="vh-query-actions">
-              <button className="vh-btn vh-query-emphasis" onClick={() => void executeQuery('table')} disabled={queryDisabled}>{queryStartLoading ? '查询中…' : '数据查询'}</button>
-              <button className="vh-btn vh-query-emphasis" onClick={() => void executeQuery('plot')} disabled={queryDisabled}>图像查询</button>
-              <button className="vh-btn vh-query-emphasis" onClick={() => void executeQuery('replay')} disabled={queryDisabled}>历史回放</button>
+              <button className="vh-btn vh-query-command vh-query-emphasis" onClick={() => void executeQuery('table')} disabled={queryDisabled}>{queryStartLoading ? '查询中…' : '数据查询'}</button>
+              <button className="vh-btn vh-query-command vh-query-emphasis" onClick={() => void executeQuery('plot')} disabled={queryDisabled}>图像查询</button>
+              <button className="vh-btn vh-query-command" onClick={() => void executeQuery('replay')} disabled={queryDisabled}>历史回放</button>
               {queryStartLoading && <button className="vh-btn vh-query-cancel" onClick={() => controller.cancelAll()}>取消查询</button>}
             </div>
           </div>
