@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
 import { RuntimeFailure, type RuntimeManager } from '../packages/vtsuite-runtime-host/src/manager.js';
@@ -9,7 +9,7 @@ import { HistoryService, historyAgentOperations, type HistoryRecord } from '../p
 import { apply as applyHistory } from '../packages/vtsuite-history/src/index.js';
 import { unzipSync } from 'fflate';
 
-async function setup(options: { statisticsFailureOnce?: boolean; describeFailureOnce?: boolean; matchedRecordingDirectory?: string; packetHex?: string } = {}) {
+async function setup(options: { statisticsFailureOnce?: boolean; describeFailureOnce?: boolean; matchedRecordingDirectory?: string; packetHex?: string; beforeHistoryPage?: () => Promise<void> } = {}) {
   const root = path.resolve('.local/tests/history-host');
   await mkdir(root, { recursive: true });
   const stateDirectory = await mkdtemp(path.join(root, 'fixture-'));
@@ -62,6 +62,7 @@ async function setup(options: { statisticsFailureOnce?: boolean; describeFailure
         return queryDescriptors.get(String(args.queryId)) ?? { status: 'OK' };
       }
       if (method === 'tm.history.page') {
+        await options.beforeHistoryPage?.();
         const last = args.afterCursor === '1';
         return { status: 'OK', hasMore: !last, nextCursor: last ? null : '1',
           columns: [], rows: [{ timeNs: last ? '1760000000000000001' : '1760000000000000000',
@@ -364,8 +365,8 @@ test('a failed frozen metadata read keeps its queryId and retries describe on th
   } finally { await service.dispose(); }
 });
 
-test('opted-in investigation renders a same-Q figure, opens and seeks a paused replay, then finishes through that replay', async () => {
-  const { service, signal, model, library, runtime, recordingDirectory, inputs } = await setup();
+test('same-Q report FILE_EXISTS preserves the original file and allows a new name after replay restoration', async () => {
+  const { service, signal, model, library, runtime, recordingDirectory, stateDirectory, inputs } = await setup();
   try {
     await library.catalog.register({ modelId: model.id, path: recordingDirectory, category: '试验数据' }, signal);
     await library.catalog.bindSession(model.id, 'workflow-agent', signal);
@@ -420,8 +421,32 @@ test('opted-in investigation renders a same-Q figure, opens and seeks a paused r
     assert.equal((investigation.plot as HistoryRecord).requestId, figure.requestId);
     assert.equal((investigation.replay as HistoryRecord).replayId, replayId);
 
+    const loadedCatalog = await library.catalog.load(signal);
+    const catalogModel = loadedCatalog.models.find(item => item.id === model.id);
+    const reportDirectory = catalogModel?.rootPath
+      ? path.join(catalogModel.rootPath, '历史查询')
+      : path.join(stateDirectory, 'history-exports');
+    await mkdir(reportDirectory, { recursive: true });
+    const blockedFilename = 'existing-report.docx';
+    const blockedPath = path.join(reportDirectory, blockedFilename);
+    const originalBytes = Buffer.from('pre-existing operator report bytes');
+    await writeFile(blockedPath, originalBytes);
+    const uiFilename = 'ui-confirmed-overwrite.docx';
+    const uiPath = path.join(reportDirectory, uiFilename);
+    const uiOriginalBytes = Buffer.from('pre-existing UI report bytes');
+    await writeFile(uiPath, uiOriginalBytes);
+    await assert.rejects(service.forUi('query.report', {
+      modelId: model.id, queryId, filename: uiFilename,
+    }, signal), /目标文件已存在，请确认覆盖后重新导出。/);
+    assert.deepEqual(await readFile(uiPath), uiOriginalBytes, 'UI collision refusal also leaves the old file intact');
+    const uiOverwrite = await service.forUi('query.report', {
+      modelId: model.id, queryId, filename: uiFilename, replaceExisting: true,
+    }, signal);
+    assert.equal(uiOverwrite.status, 'OK', 'the existing explicit UI overwrite confirmation remains available');
+    assert.notDeepEqual(await readFile(uiPath), uiOriginalBytes);
+
     const waitingForClose = service.forUi('query.replay.command.pending', { modelId: model.id, consumerId }, signal);
-    const finishing = service.forAgent('query.finish', { queryId, filename: 'workflow-with-plot.docx' }, 'workflow-agent', signal);
+    const finishing = service.forAgent('query.finish', { queryId, filename: blockedFilename }, 'workflow-agent', signal);
     const closeNotice = await waitingForClose as HistoryRecord;
     const closeCommand = closeNotice.command as HistoryRecord;
     await service.forUi('query.replay.close', {
@@ -431,15 +456,90 @@ test('opted-in investigation renders a same-Q figure, opens and seeks a paused r
       modelId: model.id, requestId: closeCommand.requestId, consumerId, queryId,
       command: 'close', status: 'completed', result: { queryId, replayId, liveRestored: true, displayLinked: true },
     }, signal);
-    const finished = await finishing as HistoryRecord;
+    const conflict = await finishing as HistoryRecord;
+    assert.equal(conflict.status, 'PARTIAL');
+    assert.equal(conflict.queryId, queryId);
+    assert.equal(conflict.liveRestored, true, 'report publication failure does not undo replay exit or live restoration');
+    assert.equal((conflict.replay as HistoryRecord).status, 'OK');
+    const conflictReport = conflict.report as HistoryRecord;
+    assert.equal(conflictReport.status, 'ERROR');
+    assert.equal(conflictReport.code, 'FILE_EXISTS');
+    assert.match(String(conflictReport.message), /选择新文件名/);
+    assert.match(String(conflictReport.message), /不要删除、移动或覆盖/);
+    assert.deepEqual(await readFile(blockedPath), originalBytes, 'an existing report is not modified or removed');
+
+    const recovery = await service.getInvestigationRecoveryContext({
+      agentId: 'workflow-agent', modelId: model.id, sessionId: 'workflow-agent', queryId, completedSteps: [],
+    }, signal);
+    const completed = recovery?.completedSteps as string[];
+    assert.ok(completed.includes('replay_close'));
+    assert.ok(completed.includes('live_snapshot'));
+    assert.equal(completed.includes('report'), false, 'a filename conflict leaves report generation retryable');
+
+    const finished = await service.forAgent('query.finish', {
+      queryId, filename: 'workflow-with-plot-retry.docx',
+    }, 'workflow-agent', signal) as HistoryRecord;
     assert.equal(finished.status, 'OK');
     assert.equal(finished.queryId, queryId);
     assert.equal(finished.liveRestored, true);
     assert.deepEqual((finished.report as HistoryRecord).figureRequestIds, [figure.requestId]);
-    assert.ok(existsSync(String((finished.report as HistoryRecord).path)));
+    const reportPath = String((finished.report as HistoryRecord).path);
+    assert.equal(path.basename(reportPath), 'workflow-with-plot-retry.docx');
+    assert.ok(existsSync(reportPath));
+    assert.deepEqual(await readFile(blockedPath), originalBytes, 'publishing a new report leaves the old file byte-for-byte intact');
     assert.equal(inputs.filter(input => input.method === 'tm.history.open').length, 1);
+    assert.equal(inputs.filter(input => input.method === 'tm.history.replay.open').length, 1);
+    assert.equal(inputs.filter(input => input.method === 'tm.history.replay.seek').length, 1);
+    assert.equal(inputs.filter(input => input.method === 'tm.history.replay.close').length, 1,
+      'retry reuses completed replay restoration instead of reopening or closing the replay again');
     assert.equal(inputs.some(input => input.method === 'tm.history.close'), false);
+    const pageReadsAfterSuccess = inputs.filter(input => input.method === 'tm.history.page').length;
+    const reused = await service.forAgent('query.finish', {
+      queryId, filename: 'workflow-with-plot-retry.docx',
+    }, 'workflow-agent', signal) as HistoryRecord;
+    assert.equal(reused.status, 'OK');
+    assert.equal(reused.reportReused, true);
+    assert.equal(inputs.filter(input => input.method === 'tm.history.page').length, pageReadsAfterSuccess,
+      'retrying the successful signature reuses its DOCX without rereading history');
+    await assert.rejects(service.forAgent('query.finish', {
+      queryId, filename: 'another-after-success.docx',
+    }, 'workflow-agent', signal), { code: 'REPORT_ALREADY_CREATED' },
+    'successful report generation remains idempotent and pins its signature');
+    assert.equal(inputs.filter(input => input.method === 'tm.history.page').length, pageReadsAfterSuccess);
   } finally { await service.dispose(); }
+});
+
+test('concurrent finish calls cannot race different report names on one frozen query', async () => {
+  let startedPage!: () => void;
+  let releasePage!: () => void;
+  const pageStarted = new Promise<void>(resolve => { startedPage = resolve; });
+  const pageGate = new Promise<void>(resolve => { releasePage = resolve; });
+  const { service, signal, model, library, recordingDirectory } = await setup({
+    beforeHistoryPage: async () => { startedPage(); await pageGate; },
+  });
+  try {
+    await library.catalog.register({ modelId: model.id, path: recordingDirectory, category: '试验数据' }, signal);
+    await library.catalog.bindSession(model.id, 'concurrent-report-agent', signal);
+    await service.forUi('sources.list', { modelId: model.id, directory: recordingDirectory }, signal);
+    const investigation = await service.forAgent('query.investigate', {
+      sourceId: 'S1', variableIds: ['V1'], focusVariableId: 'V1',
+    }, 'concurrent-report-agent', signal);
+    const queryId = String(investigation.queryId);
+
+    const first = service.forAgent('query.finish', {
+      queryId, filename: 'first-concurrent-report.docx',
+    }, 'concurrent-report-agent', signal);
+    await pageStarted;
+    await assert.rejects(service.forAgent('query.finish', {
+      queryId, filename: 'second-concurrent-report.docx',
+    }, 'concurrent-report-agent', signal), { code: 'REPORT_IN_PROGRESS' },
+    'a different signature cannot join the in-flight report step');
+    releasePage();
+    const completed = await first;
+    assert.equal(completed.status, 'OK');
+    assert.equal(completed.queryId, queryId);
+    assert.equal(path.basename(String((completed.report as HistoryRecord).path)), 'first-concurrent-report.docx');
+  } finally { releasePage(); await service.dispose(); }
 });
 
 test('an exact recording lookup resolves registered sources before any operator directory selection', async () => {

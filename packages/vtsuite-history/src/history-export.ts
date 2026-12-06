@@ -64,6 +64,17 @@ export interface HistoryExportResult {
   bytes: number;
 }
 
+export class HistoryExportFileExistsError extends Error {
+  readonly code = 'FILE_EXISTS';
+
+  constructor(destination: string, audience: 'ui' | 'agent' = 'ui') {
+    super(audience === 'agent'
+      ? `目标文件已存在：${path.basename(destination)}。请让用户选择新文件名；不要删除、移动或覆盖该文件。`
+      : '目标文件已存在，请确认覆盖后重新导出。');
+    this.name = 'HistoryExportFileExistsError';
+  }
+}
+
 export interface HistoryReportOptions {
   destination: string;
   replaceExisting?: boolean;
@@ -161,7 +172,7 @@ async function publishFile(temporary: string, destination: string, replaceExisti
   try { existing = await stat(destination); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   if (existing && !existing.isFile()) throw new Error('导出目标已存在且不是普通文件。');
-  if (existing && !replaceExisting) throw new Error('目标文件已存在，请确认覆盖后重新导出。');
+  if (existing && !replaceExisting) throw new HistoryExportFileExistsError(destination);
   if (!existing) return rename(temporary, destination);
   const backup = destination + '.' + randomUUID() + '.bak';
   await rename(destination, backup);

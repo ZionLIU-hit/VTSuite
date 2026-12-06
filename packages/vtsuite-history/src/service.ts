@@ -7,7 +7,7 @@ import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/
 import { parseReportTemplate, type HistoryReportTemplate } from './report-template.js';
 import {
   buildAgentHistoryReport, buildHistoryReport, exportHistory, type CapturedHistoryReportFigure,
-  type HistoryExportColumn, type HistoryExportPage,
+  HistoryExportFileExistsError, type HistoryExportColumn, type HistoryExportPage,
 } from './history-export.js';
 
 export type HistoryRecord = Record<string, unknown>;
@@ -95,6 +95,7 @@ interface SavedInvestigation {
   replayId?: string;
   replayTargetNs?: string;
   reportSignature?: string;
+  reportInFlightSignature?: string;
   createdAt: number;
   finished: boolean;
 }
@@ -426,7 +427,7 @@ export class HistoryService {
   }
 
   private stepFailure(error: unknown) {
-    return error instanceof RuntimeFailure
+    return error instanceof RuntimeFailure || error instanceof HistoryExportFileExistsError
       ? { code: error.code, message: error.message }
       : { code: 'STEP_FAILED', message: error instanceof Error ? error.message : String(error) };
   }
@@ -912,16 +913,23 @@ export class HistoryService {
     const reportSignature = JSON.stringify(reportArgs);
     if (state?.reportSignature && state.reportSignature !== reportSignature)
       throw new RuntimeFailure('REPORT_ALREADY_CREATED', '同一冻结查询的报告已按其他设置生成；请继续使用原报告回执或调用报告工具创建不同名称。');
-    if (state && !state.reportSignature) state.reportSignature = reportSignature;
 
     let report: HistoryRecord;
     let reportReused = false;
     if (state?.completed.has('report') && state.results.report) { report = state.results.report; reportReused = true; }
     else {
-      if (state) {
-        await this.runInvestigationStep(state, 'report', () => this.request('query.report.agent', reportArgs, scope, signal));
-        report = state.results.report ?? { status: 'ERROR', ...(state.failures.report ?? {}) };
-      } else report = await this.request('query.report.agent', reportArgs, scope, signal);
+      if (state?.reportInFlightSignature && state.reportInFlightSignature !== reportSignature)
+        throw new RuntimeFailure('REPORT_IN_PROGRESS', '同一冻结查询的另一个报告请求正在处理；请等待其结果后再选择文件名。');
+      if (state) state.reportInFlightSignature = reportSignature;
+      try {
+        if (state) {
+          await this.runInvestigationStep(state, 'report', () => this.request('query.report.agent', reportArgs, scope, signal));
+          report = state.results.report ?? { status: 'ERROR', ...(state.failures.report ?? {}) };
+        } else report = await this.request('query.report.agent', reportArgs, scope, signal);
+      } finally {
+        if (state?.reportInFlightSignature === reportSignature) delete state.reportInFlightSignature;
+      }
+      if (state && report.status === 'OK') state.reportSignature = reportSignature;
     }
     const replayCloseOk = replayClosed.status === 'OK';
     const liveRestored = replayClosed.status === 'OK' && replayClosed.liveRestored === true && live?.status === 'OK';
@@ -1499,9 +1507,16 @@ export class HistoryService {
       }
     }
     if (format !== 'docx') {
-      const result = await exportHistory({
-        format, mode, columns, pages: pages(), destination, signal, replaceExisting: args.replaceExisting === true,
-      });
+      let result: Awaited<ReturnType<typeof exportHistory>>;
+      try {
+        result = await exportHistory({
+          format, mode, columns, pages: pages(), destination, signal, replaceExisting: args.replaceExisting === true,
+        });
+      } catch (error) {
+        if (error instanceof HistoryExportFileExistsError && scope.model?.actor.kind === 'agent')
+          throw new HistoryExportFileExistsError(destination, 'agent');
+        throw error;
+      }
       return { status: 'OK', ...result, queryId, sourceIds: query.request.sourceIds ?? [],
         fromNs: window.fromNs ?? query.result.fromNs ?? query.request.fromNs,
         toNs: window.toNs ?? query.result.toNs ?? query.request.toNs,
@@ -1550,9 +1565,13 @@ export class HistoryService {
       });
       if (capturedFigures.length && template && !template.sections.includes('figures'))
         throw new RuntimeFailure('REPORT_TEMPLATE_EXCLUDES_FIGURES', '所选报告模板未包含绘图章节。');
-      const result = await buildAgentHistoryReport({
-        ...reportArgs, figureRequestIds, capturedFigures,
-      });
+      let result: Awaited<ReturnType<typeof buildAgentHistoryReport>>;
+      try { result = await buildAgentHistoryReport({ ...reportArgs, figureRequestIds, capturedFigures }); }
+      catch (error) {
+        if (error instanceof HistoryExportFileExistsError)
+          throw new HistoryExportFileExistsError(destination, 'agent');
+        throw error;
+      }
       return { status: 'OK', ...result, queryId, fromNs: window.fromNs, toNs: window.toNs,
         variableIds: columns.map(column => column.id), sampling, valueMode: mode, format: 'docx',
         figureRequestIds: figureRequestIds ?? [] };
