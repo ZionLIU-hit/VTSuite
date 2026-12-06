@@ -24,6 +24,8 @@ export interface HistoryMalformedRecovery {
   watch(input: { agentId: string; modelId: string; sessionId: string; queryId: string }): unknown;
   stopQuery(queryId: string): void;
   dispose(): void;
+  isRecoveryLocked(agentId: string | undefined): boolean;
+  toolDenial(agentId: string | undefined, toolName: string, args: unknown): string | undefined;
 }
 interface SavedQuery {
   scopeId: string;
@@ -190,6 +192,12 @@ export class HistoryService {
 
   setTelemetryAgentService(telemetry: TelemetryAgentService | undefined) { this.telemetry = telemetry; }
   setMalformedRecoveryCoordinator(recovery: HistoryMalformedRecovery | undefined) { this.recovery = recovery; }
+  malformedRecoveryToolDenial(agentId: string | undefined, toolName: string, args: unknown) {
+    return this.recovery?.toolDenial(agentId, toolName, args);
+  }
+  isMalformedRecoveryLocked(agentId: string | undefined) {
+    return this.recovery?.isRecoveryLocked(agentId) ?? false;
+  }
 
   private get sourceDirectoriesPath() { return path.join(this.runtime.options.stateDirectory, 'history-source-directories.json'); }
   private get templatePath() { return path.join(this.runtime.options.stateDirectory, 'history-report-templates.json'); }
