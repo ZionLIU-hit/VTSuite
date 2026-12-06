@@ -66,7 +66,7 @@ export function apply(ctx: Context, config: LibraryOptions = {}) {
         'VTSuite 型号任务选择覆盖请求的最小工具集合。用户给出的准确 ID、名称和当前型号上下文可直接用作输入；找不到、存在歧义、返回部分结果或用户明确要求检查时，再读取相应目录、定义或详细状态。',
       ];
       if (available('vtsuite_history_investigate')) guidance.push(
-        '已知录制和变量，直接一次 vtsuite_history_investigate：传 sourceId、variableIds 及本次所需的 packetAt、intervalCondition、openPlot、startReplay。请求全录制、首变量、时序图或首个区间定位时可省略对应的默认参数。要一条极值原包时选一个端点；统计仍含两个极值。',
+        '已知录制和变量，直接一次 vtsuite_history_investigate：传 sourceId、variableIds，按需传 intervalCondition、openPlot、startReplay。请求全录制、首变量、时序图或首段定位可用默认参数。要一条极值样本及其原包时，把 sampleAt 和 packetAt 设为同一端点，统计仍返回两个极值。',
         '用户要摘要时，按成功回执直接写结果：冻结范围与 queryId、极值及所取样本身份和原包、区间首尾、图和回放位置及 replayId。每项只写一次，不复述操作过程。用户要完整 HEX 时逐字给出。若有未完成项或分页，说明范围和续办方式。',
       );
       if (available('vtsuite_history_finish')) guidance.push(
