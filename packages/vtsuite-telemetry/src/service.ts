@@ -849,7 +849,16 @@ export class TelemetryService {
       for (;;) {
         const result = await this.request('tm.telemetry.values', { protocolResourceId, references, offset }, scope, signal);
         if (result.status !== 'OK') return result;
-        for (const item of result.items) values.push({ ...item, ...item.identity });
+        for (const item of result.items) {
+          if (item.quality === 'REFERENCE_INVALID') {
+            unresolved.push({ ...item.identity, reason: 'REFERENCE_INVALID' });
+            continue;
+          }
+          const summary = Object.fromEntries(['rawValue', 'engineeringValue', 'displayValue', 'unit', 'sampleTimeNs',
+            'receiveTimeNs', 'quality', 'hasData', 'updateSequence'].filter(key => item[key] !== undefined)
+            .map(key => [key, item[key]]));
+          values.push({ ...item.identity, ...summary });
+        }
         if (result.nextOffset == null) break;
         requireValue(result.nextOffset > offset, 'INCOMPLETE_VALUES', '当前值分页游标未前进。');
         offset = result.nextOffset;

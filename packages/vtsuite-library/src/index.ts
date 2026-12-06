@@ -61,7 +61,7 @@ export function apply(ctx: Context, config: LibraryOptions = {}) {
       }) });
       const guidance = [
         '处理当前型号任务时可直接使用上述标识，缺少或需要刷新信息时再列型号、来源或协议。一次响应可发出多个互不依赖的读取。',
-        '导出成功后，直接按工具回执报告路径、行数与大小。需要在 DSH 展示文件时，把回执路径原样交给 present。用户要求额外核验或工具报错时再定位和读取文件。',
+        '导出成功后，直接按工具回执报告路径、行数与大小。需要在 DSH 展示文件时，把回执路径原样交给 present。用户要求额外核验或工具报错时再定位和读取文件；登记、撤销来源及重新生成报告需要对应的用户请求。',
       ];
       if (ctx.tools.get?.('vtsuite_history_investigate')) guidance.push(
         '查极值、取原包、找区间及按要求开图/回放，可用 vtsuite_history_investigate 一次完成。续办使用已经返回的 queryId。退出回放、查实时值和导出报告使用 vtsuite_history_finish。');
