@@ -66,8 +66,8 @@ export function apply(ctx: Context, config: LibraryOptions = {}) {
         'VTSuite 型号任务选择覆盖请求的最小工具集合。用户给出的准确 ID、名称和当前型号上下文可直接用作输入；找不到、存在歧义、返回部分结果或用户明确要求检查时，再读取相应目录、定义或详细状态。',
       ];
       if (available('vtsuite_history_investigate')) guidance.push(
-        '历史取证：录制和变量都已给出时，首个业务动作是单独调用 vtsuite_history_investigate。sourceId 接受录制 session ID，variableIds 接受给出的变量；全录制范围由 Host 冻结。sources、variables 用于发现未知目标，不是冻结的前置条件。',
-        '把同一条请求中的原包、条件区间、开图、暂停回放一次交给 investigate：按要求选 packetAt、intervalCondition、openPlot、startReplay。定位首个匹配区间时由工具决定目标纳秒。成功回执已含冻结证据、样本/区间、图和回放标识，原包长度直接取 packetByteCount。按用户要求给出摘要并暂停。describe 用于既有查询的独立复查，或补充本次回执没有的信息。',
+        '已知录制和变量，直接一次 vtsuite_history_investigate：传 sourceId、variableIds 及本次所需的 packetAt、intervalCondition、openPlot、startReplay。请求全录制、首变量、时序图或首个区间定位时可省略对应的默认参数。要一条极值原包时选一个端点；统计仍含两个极值。',
+        '用户要摘要时，按成功回执直接写结果：冻结范围与 queryId、极值及所取样本身份和原包、区间首尾、图和回放位置及 replayId。每项只写一次，不复述操作过程。用户要完整 HEX 时逐字给出。若有未完成项或分页，说明范围和续办方式。',
       );
       if (available('vtsuite_history_finish')) guidance.push(
         '用户要求结束回放、核实实时值并交付报告时，用同一 queryId 调用 vtsuite_history_finish；需要的实时 ID 可放在 liveVariableIds。使用成功写入的路径、字节数、行数和图形 ID 回复；需要在 DSH 展示时原样传给 present。',
@@ -75,9 +75,9 @@ export function apply(ctx: Context, config: LibraryOptions = {}) {
       if (available('vtsuite_tm_live_snapshot')) guidance.push(
         '已知遥测 ID 的接收状态、最新值和质量用一次 vtsuite_tm_live_snapshot 返回。先按原名传 variableIds；仅当回执给出未解析或重名项，才按候选身份消歧。',
       );
-      if (available('vtsuite_resource_search')) guidance.push(
-        '按文件名查找并读取登记资料时用 vtsuite_resource_search 的 readUnique；已有 resourceId 时直接读取或定位。独立的只读请求可以在同一模型步骤中提出。',
-      );
+      if (available('vtsuite_resource_read')) guidance.push('已知 resourceId，读取正文、预览或回答文件名只用 vtsuite_resource_read，其回执含文件名和正文。');
+      if (available('vtsuite_resource_locate')) guidance.push('vtsuite_resource_locate 用于用户要求定位文件、查看磁盘位置或在资源管理器显示时。');
+      if (available('vtsuite_resource_search')) guidance.push('只知道文件名且要读正文，用 vtsuite_resource_search(readUnique=true)。');
       guidance.push('成功的业务回执是答复依据。额外文件检查、重新生成文件或更改资料登记应对应用户当前的请求。');
       result.sections.push({ name: 'vtsuite:tool-routing', text: guidance.join('\n'), interpolate: false });
     } catch (error) {

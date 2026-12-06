@@ -156,7 +156,7 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
   const [displayLinked, setDisplayLinked] = useState(false);
   const [displayValueCount, setDisplayValueCount] = useState(0);
   const [dockBounds, setDockBounds] = useState(() => ({
-    left: 56, width: Math.max(320, (typeof window === 'undefined' ? 1024 : window.innerWidth) - 56),
+    left: 56, width: Math.max(320, (typeof window === 'undefined' ? 1024 : window.innerWidth) - 56), bottom: undefined as number | undefined,
   }));
   const replayIdRef = useRef('');
   const initialOpenCommandRef = useRef(command?.command === 'open' ? command : undefined);
@@ -284,6 +284,7 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
     // chat. On that page the telemetry pane no longer supplies layout bounds.
     let workspace: HTMLElement | null = null;
     let agent: HTMLElement | null = null;
+    let composer: HTMLElement | null = null;
     const measureWorkspace = () => {
       const pane = workspace?.getBoundingClientRect();
       const chat = agent?.getBoundingClientRect();
@@ -291,19 +292,29 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
       let right = pane && pane.width >= 240 ? pane.right : window.innerWidth;
       if (chat && chat.width > 0 && chat.height > 0 && chat.left > left) right = Math.min(right, chat.left);
       const width = Math.max(0, right - left);
-      setDockBounds(current => current.left === left && current.width === width ? current : { left, width });
+      // The standalone DSH conversation has no .vt-agent side pane. Leave its
+      // visible input and send button accessible while the replay stays paused.
+      const seat = composer?.getBoundingClientRect();
+      const bottom = seat && seat.width > 0 && seat.height > 0 && seat.top > 0 && seat.top < window.innerHeight
+        && seat.right > left && seat.left < right ? Math.ceil(window.innerHeight - seat.top) : undefined;
+      setDockBounds(current => current.left === left && current.width === width && current.bottom === bottom
+        ? current : { left, width, bottom });
     };
     const resizeObserver = new ResizeObserver(measureWorkspace);
     const attachWorkspace = () => {
       const nextWorkspace = document.querySelector<HTMLElement>('.vtm-shell');
       const nextAgent = Array.from(document.querySelectorAll<HTMLElement>('.vt-agent'))
         .find(element => element.getBoundingClientRect().width > 0) ?? null;
-      if (nextWorkspace !== workspace || nextAgent !== agent) {
+      const nextComposer = Array.from(document.querySelectorAll<HTMLElement>('[data-composer-seat]'))
+        .find(element => !element.closest('.vt-agent') && visibleElement(element)) ?? null;
+      if (nextWorkspace !== workspace || nextAgent !== agent || nextComposer !== composer) {
         resizeObserver.disconnect();
         workspace = nextWorkspace;
         agent = nextAgent;
+        composer = nextComposer;
         if (workspace) resizeObserver.observe(workspace);
         if (agent) resizeObserver.observe(agent);
+        if (composer) resizeObserver.observe(composer);
       }
       measureWorkspace();
     };
@@ -311,10 +322,12 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
     mutationObserver.observe(document.body, { childList: true, subtree: true });
     attachWorkspace();
     window.addEventListener('resize', measureWorkspace);
+    window.addEventListener('scroll', measureWorkspace, true);
     return () => {
       resizeObserver.disconnect();
       mutationObserver.disconnect();
       window.removeEventListener('resize', measureWorkspace);
+      window.removeEventListener('scroll', measureWorkspace, true);
     };
   }, []);
 
@@ -583,7 +596,7 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
     data-testid="history-replay-dock" data-query-id={queryId} data-replay-id={snapshot?.replayId ?? ''}
     data-time-ns={snapshot?.currentNs ?? ''} data-agent-request-id={command?.requestId ?? ''}
     data-display-value-count={displayValueCount} aria-busy={loading || busy}
-    style={{ left: dockBounds.left, width: dockBounds.width }}>
+    style={{ left: dockBounds.left, width: dockBounds.width, bottom: dockBounds.bottom }}>
     {snapshot && !displayLinked && <section className="vh-replay-snapshot" aria-label="回放遥测快照">
       <strong>完整录制快照 · {snapshot.values.length} 项遥测</strong>
       {notice && <p className="vh-replay-notice" role="status">{notice}</p>}
