@@ -5,7 +5,9 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createServices, createTools, CatalogService, resourceId } from '../packages/vtsuite-library/dist/index.js';
+import { createServices, createTools } from '../packages/vtsuite-library/src/tools/index.js';
+import { CatalogService } from '../packages/vtsuite-library/src/catalog/catalog.js';
+import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
 import * as libraryPlugin from '../packages/vtsuite-library/dist/index.js';
 import { Context } from '@deepseek-ai/cordis';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
@@ -84,7 +86,13 @@ test('real Agent identity enforces scope for model/source/resource operations wh
   const tools = createTools(services);
   assert.equal(tools.length, 11);
   const resourceReadTool = tools.find(tool => tool.name === 'vtsuite_resource_read')!;
+  const resourceSearchTool = tools.find(tool => tool.name === 'vtsuite_resource_search')!;
+  const resourceLocateTool = tools.find(tool => tool.name === 'vtsuite_resource_locate')!;
   assert.match((resourceReadTool.parameters as any).properties.resourceId.description, /当前型号上下文.*已知时直接使用/);
+  assert.match(resourceReadTool.description, /文件名.*正文.*不需先调用 resource_locate/);
+  assert.match(resourceSearchTool.description, /结果已包含文件名、路径和 resourceId.*不必另调 resource_locate/);
+  assert.match(resourceLocateTool.description, /仅在用户需要这些位置元数据时调用/);
+  assert.match((resourceLocateTool.parameters as any).properties.revealInExplorer.description, /默认 false.*不执行界面定位/);
   const argsByName: Record<string, object> = {
     resource_search: { query: '' }, resource_read: { resourceId: 'known-resource' },
     model_create: { name: 'new model' }, source_register: { modelId: one.modelId, path: 'C:\\known.txt' },
@@ -105,10 +113,10 @@ test('real Agent identity enforces scope for model/source/resource operations wh
   const ownDirectory = (await run('source_list', {})).sources.find((s: {type: string}) => s.type === 'directory');
   await writeFile(path.join(ownDirectory.absolutePath, 'direct-resource.txt'), '直接按已知 resourceId 读取');
   const directRead = await run('resource_read', { resourceId: resourceId(ownDirectory.id, 'direct-resource.txt') });
-  assert.equal(directRead.text, '直接按已知 resourceId 读取');
+  assert.equal(directRead.filename, 'direct-resource.txt'); assert.equal(directRead.text, '直接按已知 resourceId 读取');
   await writeFile(path.join(ownDirectory.absolutePath, 'read-unique-one.txt'), '工程记录');
   const unique = await run('resource_search', { sourceId: ownDirectory.id, query: 'read-unique', readUnique: true });
-  assert.equal(unique.preview.text, '工程记录');
+  assert.equal(unique.results[0].filename, 'read-unique-one.txt'); assert.equal(unique.preview.text, '工程记录');
   await writeFile(path.join(ownDirectory.absolutePath, 'read-unique-two.txt'), '另一份记录');
   const multiple = await run('resource_search', { sourceId: ownDirectory.id, query: 'read-unique', readUnique: true });
   assert.equal(multiple.results.length, 2);

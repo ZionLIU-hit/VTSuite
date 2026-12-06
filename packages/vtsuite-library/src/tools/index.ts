@@ -87,7 +87,7 @@ export function createTools(services: ReturnType<typeof createServices>): ToolDe
     tool('source_unregister', '只取消 VTSuite 来源登记，绝不删除磁盘文件。', { sourceId }, async (args, signal) => {
       const s = await catalog.unregister(text(args.sourceId, 'sourceId', true), signal); return { status: 'OK', sourceId: s.id, originalFilesUnchanged: true };
     }),
-    tool('resource_search', '按文件名、相对路径、来源显示名称、分类及标签搜索实际磁盘文件。按需遍历，支持新增、改名；需要读取唯一匹配的文件时设 readUnique:true；搜索词匹配文件登记信息。PARTIAL_RESULT 表示触发限制或存在不可访问条目。', {
+    tool('resource_search', '按文件名、相对路径、来源显示名称、分类及标签搜索实际磁盘文件。结果已包含文件名、路径和 resourceId；只查文件名或路径时直接使用结果，不必另调 resource_locate。按需遍历，支持新增、改名；需要读取唯一匹配的文件时设 readUnique:true；搜索词匹配文件登记信息。PARTIAL_RESULT 表示触发限制或存在不可访问条目。', {
       readUnique: { type: 'boolean', description: '在首轮搜索仅有一个完整匹配时一起读取正文预览。' },
       maxChars: { type: 'integer', description: '正文预览最大字符数，1–32000。' },
       query: string('搜索词（可为空以列出资源）。', true), modelId: string('可选型号 ID。'), sourceId: string('可选来源 ID。'), limit: { type: 'integer', description: '返回数量 1–100，默认 30。' }, offset: { type: 'integer', description: '按需分页偏移，默认 0。目录变化后从 0 重新搜索。' },
@@ -102,12 +102,12 @@ export function createTools(services: ReturnType<typeof createServices>): ToolDe
         return { ...found, previewError: errorResult(error) };
       }
     }),
-    tool('resource_read', '从当前磁盘重新读取登记资料正文，不使用持久正文缓存。支持文本、DOCX、文本 PDF、XLSX。可通过 nextOffset 分段读取。', {
+    tool('resource_read', '使用已知 resourceId 直接从当前磁盘读取登记资料正文；回执同时包含文件名、格式、修改时间和正文，不需先调用 resource_locate。支持文本、DOCX、文本 PDF、XLSX；可通过 nextOffset 分段读取。', {
       resourceId, offset: { type: 'integer', description: '字符偏移，默认 0；文件修改后应从 0 开始。' }, maxChars: { type: 'integer', description: '本次最多返回字符数 1–32000，默认 8000。' },
     }, async (args, signal) => reader.read(text(args.resourceId, 'resourceId', true, 48000), args.offset, args.maxChars, signal)),
-    tool('resource_locate', '返回登记文件真实路径、修改时间和所属型号来源。可请求 Windows 文件资源管理器定位；系统接收请求不等于已目视确认。', {
-      resourceId, revealInExplorer: { type: 'boolean', description: 'true 时在资源管理器选中文件，默认 false。' },
+    tool('resource_locate', '查询登记文件的绝对路径、相对路径、来源和文件状态；仅在用户需要这些位置元数据时调用。若用户明确要求在 Windows 文件资源管理器中选中文件，传 revealInExplorer:true；默认 false 时不会执行界面定位。正文由 resource_read 返回，文件名由 resource_search/resource_read 返回。', {
+      resourceId, revealInExplorer: { type: 'boolean', description: '仅用户要求在资源管理器中选中文件时设 true；默认 false，不执行界面定位。' },
     }, async (args, signal) => native.locate(text(args.resourceId, 'resourceId', true, 48000), args.revealInExplorer === true, signal)),
-    tool('resource_open', '校验登记范围和普通资料格式后，使用 Windows 默认关联程序打开文件。OPEN_REQUEST_ACCEPTED 仅表示系统接收请求。', { resourceId }, async (args, signal) => native.open(text(args.resourceId, 'resourceId', true, 48000), signal)),
+    tool('resource_open', '用户明确要求用 Windows 默认程序打开已知 resourceId 时直接调用；不需要先查询 resource_locate。OPEN_REQUEST_ACCEPTED 仅表示系统接收请求。若用户要求在资源管理器中选中文件，请用 resource_locate 并设置 revealInExplorer:true。', { resourceId }, async (args, signal) => native.open(text(args.resourceId, 'resourceId', true, 48000), signal)),
   ];
 }
