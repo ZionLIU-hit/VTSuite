@@ -9,7 +9,7 @@ import { HistoryService, historyAgentOperations, type HistoryRecord } from '../p
 import { apply as applyHistory } from '../packages/vtsuite-history/src/index.js';
 import { unzipSync } from 'fflate';
 
-async function setup(options: { statisticsFailureOnce?: boolean; matchedRecordingDirectory?: string } = {}) {
+async function setup(options: { statisticsFailureOnce?: boolean; describeFailureOnce?: boolean; matchedRecordingDirectory?: string } = {}) {
   const root = path.resolve('.local/tests/history-host');
   await mkdir(root, { recursive: true });
   const stateDirectory = await mkdtemp(path.join(root, 'fixture-'));
@@ -20,7 +20,9 @@ async function setup(options: { statisticsFailureOnce?: boolean; matchedRecordin
   const otherModel = await library.catalog.create({ name: '其他型号' }, signal);
   const inputs: { method: string; args: HistoryRecord }[] = [];
   let nextQuery = 0;
+  const queryDescriptors = new Map<string, HistoryRecord>();
   let statisticsFailures = options.statisticsFailureOnce ? 1 : 0;
+  let describeFailures = options.describeFailureOnce ? 1 : 0;
   let leases = 0;
   const runtime = {
     options: { stateDirectory },
@@ -37,10 +39,28 @@ async function setup(options: { statisticsFailureOnce?: boolean; matchedRecordin
           sources: hasFixture ? [{ id: 'S1', recordingId: 'S1', sessionId: 'S1', displayName: '测试录制', startedNs: '1760000000000000000',
             minReceiveNs: '1760000000000000000', maxReceiveNs: '1760000000000000001', upperSequence: '2' }] : [] };
       }
-      if (method === 'tm.history.open') return {
-        status: 'OK', queryId: 'fixture-query-' + ++nextQuery,
-        columns: [{ id: 'V1', name: '压力' }, { id: 'V2', name: '压力', unit: 'Pa' }],
-      };
+      if (method === 'tm.history.open') {
+        const queryId = 'fixture-query-' + ++nextQuery;
+        const sourceId = (args.sourceIds as string[] | undefined)?.[0] ?? 'S1';
+        const variableIds = (args.variableIds as string[] | undefined) ?? ['V1'];
+        const allColumns = [{ id: 'V1', name: '压力', unit: '' }, { id: 'V2', name: '压力', unit: 'Pa' }];
+        const columns = allColumns.filter(column => variableIds.includes(column.id));
+        const fromNs = String(args.fromNs ?? '1760000000000000000');
+        const toNs = String(args.toNs ?? '1760000000000000002');
+        queryDescriptors.set(queryId, {
+          status: 'OK', queryId, modelId: args.modelId, sourceIds: [sourceId], variableIds,
+          fromNs, toNs, toExclusiveNs: toNs,
+          frozenBounds: [{ recordingId: sourceId, fromNs: '1760000000000000000', lastSampleNs: '1760000000000000001', upperSequence: '2' }],
+          lastIncludedNs: '1760000000000000001', totalRows: '2', totalRowsKnown: true, hasSamples: true,
+          columns, state: 'COMPLETED', timeBasis: 'receive', sampling: 'raw',
+          valueModes: variableIds.map(variableId => ({ variableId, default: 'engineering', supported: ['raw', 'engineering', 'both'] })),
+        });
+        return { status: 'OK', queryId, columns };
+      }
+      if (method === 'tm.history.describe') {
+        if (describeFailures > 0) { describeFailures--; return { status: 'ERROR', code: 'FIXTURE_DESCRIBE_RETRY', message: 'fixture retry' }; }
+        return queryDescriptors.get(String(args.queryId)) ?? { status: 'OK' };
+      }
       if (method === 'tm.history.page') {
         const last = args.afterCursor === '1';
         return { status: 'OK', hasMore: !last, nextCursor: last ? null : '1',
@@ -138,6 +158,10 @@ test('registered Agent variable tool retains sourceId-only arguments', async () 
       'vtsuite_history_statistics', 'vtsuite_history_variables',
     ]);
     const paramsFor = (suffix: string) => registered.find(tool => tool.name === `vtsuite_history_${suffix}`)!.parameters as HistoryRecord;
+    const descriptionFor = (suffix: string) => String(registered.find(tool => tool.name === `vtsuite_history_${suffix}`)!.description);
+    assert.match(descriptionFor('investigate'), /不要先后再调用 sources、variables 或 describe/);
+    assert.match(descriptionFor('variables'), /不要先查 variables/);
+    assert.match(descriptionFor('describe'), /不要再重复调用/);
     const replaySeekParams = paramsFor('replay_seek');
     const replaySeekRequired = replaySeekParams.required as string[];
     assert.ok(['queryId', 'replayId', 'targetNs'].every(name => replaySeekRequired.includes(name)));
@@ -182,6 +206,23 @@ test('Agent investigation bundles one frozen query and resumes its failed safe s
     assert.ok(typeof first.queryId === 'string');
     assert.ok((first.errors as HistoryRecord[]).some(error => error.step === 'statistics' && error.code === 'FIXTURE_RETRY'));
     assert.equal(inputs.filter(input => input.method === 'tm.history.open').length, 1);
+    assert.equal(inputs.filter(input => input.method === 'tm.history.describe').length, 1,
+      'investigate returns frozen metadata from the same query in its first response');
+    assert.equal(inputs.filter(input => input.method === 'tm.history.variables').length, 0,
+      'explicit variable IDs are validated by freezing the query; a separate variable catalogue call is unnecessary');
+    assert.equal((first.recording as HistoryRecord).displayName, '测试录制');
+    assert.equal((first.recording as HistoryRecord).minReceiveNs, '1760000000000000000');
+    const frozenQuery = first.frozenQuery as HistoryRecord;
+    assert.equal(frozenQuery.status, 'OK');
+    assert.equal(frozenQuery.totalRowsKnown, true);
+    assert.equal(frozenQuery.totalRows, '2');
+    assert.equal(frozenQuery.timeBasis, 'receive');
+    assert.equal(frozenQuery.sampling, 'raw');
+    assert.deepEqual(frozenQuery.variableIds, ['V1', 'V2']);
+    assert.deepEqual((frozenQuery.columns as HistoryRecord[]).map(column => column.id), ['V1', 'V2']);
+    assert.deepEqual((frozenQuery.frozenBounds as HistoryRecord[])[0], {
+      recordingId: 'S1', fromNs: '1760000000000000000', lastSampleNs: '1760000000000000001', upperSequence: '2',
+    });
     assert.equal(inputs.some(input => input.method === 'tm.history.replay.open' || input.method === 'tm.history.open_plot'), false,
       'query-only requests do not change the UI');
 
@@ -193,6 +234,8 @@ test('Agent investigation bundles one frozen query and resumes its failed safe s
     assert.equal(continued.queryId, first.queryId);
     assert.equal(inputs.filter(input => input.method === 'tm.history.open').length, 1,
       'a retry continues the original frozen query');
+    assert.equal(inputs.filter(input => input.method === 'tm.history.describe').length, 1,
+      'continuing a query reuses its frozen metadata instead of describing it again');
     assert.deepEqual((continued.extremes as HistoryRecord[]).map(item => item.value), ['1', '2']);
     assert.ok((continued.extremes as HistoryRecord[]).every(item => typeof item.packetHex === 'string'));
     assert.equal((continued.intervals as HistoryRecord[]).length, 1);
@@ -247,6 +290,34 @@ test('Agent investigation bundles one frozen query and resumes its failed safe s
     }, signal);
     assert.equal(summaryOnly?.summaryOnly, true, 'a completed DOCX is summarized without generating a duplicate');
     assert.equal(summaryOnly?.remainingSafeSteps instanceof Array && summaryOnly.remainingSafeSteps.length, 0);
+  } finally { await service.dispose(); }
+});
+
+test('a failed frozen metadata read keeps its queryId and retries describe on the same query', async () => {
+  const { service, signal, model, library, recordingDirectory, inputs } = await setup({ describeFailureOnce: true });
+  try {
+    await library.catalog.register({ modelId: model.id, path: recordingDirectory, category: '试验数据' }, signal);
+    await library.catalog.bindSession(model.id, 'describe-retry-agent', signal);
+    const first = await service.forAgent('query.investigate', {
+      sourceId: 'S1', variableIds: ['V1'], focusVariableId: 'V1',
+    }, 'describe-retry-agent', signal);
+    assert.equal(first.status, 'PARTIAL');
+    assert.ok(typeof first.queryId === 'string');
+    assert.equal((first.frozenQuery as HistoryRecord | null), null);
+    assert.ok((first.errors as HistoryRecord[]).some(error => error.step === 'query.describe'
+      && error.code === 'FIXTURE_DESCRIBE_RETRY'));
+    assert.equal(inputs.filter(input => input.method === 'tm.history.open').length, 1);
+
+    const continued = await service.forAgent('query.investigate', {
+      queryId: first.queryId, focusVariableId: 'V1',
+    }, 'describe-retry-agent', signal);
+    assert.equal(continued.status, 'OK');
+    assert.equal(continued.queryId, first.queryId);
+    assert.equal((continued.frozenQuery as HistoryRecord).totalRowsKnown, true);
+    assert.equal(inputs.filter(input => input.method === 'tm.history.open').length, 1,
+      'recovering metadata never opens a new frozen query');
+    assert.equal(inputs.filter(input => input.method === 'tm.history.describe').length, 2,
+      'the failed describe is retried exactly once on the original query');
   } finally { await service.dispose(); }
 });
 

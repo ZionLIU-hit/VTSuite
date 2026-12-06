@@ -25,6 +25,16 @@ function localTimeAtNanosecond(value: string) {
   return clock + '.' + String(fraction).padStart(9, '0') + zone;
 }
 
+function compactRecordingMetadata(source: HistoryRecord | undefined, sourceId: string): HistoryRecord {
+  const summary: HistoryRecord = { sourceId };
+  for (const key of ['id', 'recordingId', 'sessionId', 'displayName', 'name', 'minReceiveNs', 'maxReceiveNs',
+    'startedNs', 'endedNs', 'upperSequence']) {
+    const value = source?.[key];
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') summary[key] = value;
+  }
+  return summary;
+}
+
 interface Scope {
   id: string;
   model?: NativeModelScope;
@@ -69,6 +79,7 @@ interface SavedInvestigation {
   agentSession?: string;
   agentId?: string;
   sourceId: string;
+  sourceMetadata?: HistoryRecord;
   focusVariableId: string;
   variableIds: string[];
   condition?: HistoryRecord;
@@ -389,7 +400,7 @@ export class HistoryService {
       || (!needsSample(kind) || state?.completed.has(`sample.${kind}` as InvestigationStep))
       && (!needsPacket(kind) || state?.completed.has(`packet.${kind}` as InvestigationStep)));
     const plannedStepsComplete = Boolean(state
-      && state.completed.has('statistics') && extremeStepsComplete
+      && state.completed.has('query.describe') && state.completed.has('statistics') && extremeStepsComplete
       && (!state.condition || state.completed.has('intervals'))
       && (!state.options.openPlot || state.completed.has('open_plot')
         && (state.options.capturePng === false || Boolean(state.figureRequestId)))
@@ -531,6 +542,7 @@ export class HistoryService {
     let toNs = '';
     let variableIds: string[] = [];
     let focusVariableId = '';
+    let sourceMetadata: HistoryRecord | undefined;
     if (queryId) {
       const query = this.readQuery(queryId, scope);
       if (query.ownerKind !== 'agent' || query.ownerAgentSession !== sessionKey)
@@ -538,6 +550,7 @@ export class HistoryService {
       if (state && (state.scopeId !== scope.id || state.agentSession !== sessionKey || state.agentId !== scope.agentId))
         throw new RuntimeFailure('QUERY_NOT_FOUND', '调查进度不属于当前 DSH Agent 会话。');
       sourceId = String((query.request.sourceIds as string[] | undefined)?.[0] ?? '');
+      sourceMetadata = state?.sourceMetadata ?? compactRecordingMetadata(undefined, sourceId);
       fromNs = String(query.request.fromNs ?? query.result.fromNs ?? '');
       toNs = String(query.request.toNs ?? query.result.toNs ?? '');
       variableIds = Array.isArray(query.request.variableIds) ? (query.request.variableIds as string[]) : [];
@@ -554,12 +567,13 @@ export class HistoryService {
         const condition = this.intervalCondition(args.intervalCondition);
         state = {
           queryId, scopeId: scope.id, modelId: scope.model.modelId, agentSession: sessionKey, agentId: scope.agentId,
-          sourceId, focusVariableId, variableIds, ...(condition ? { condition } : {}),
+          sourceId, sourceMetadata, focusVariableId, variableIds, ...(condition ? { condition } : {}),
           minDurationNs,
           options: {}, completed: new Set(), results: {}, failures: {}, inFlight: new Map(), createdAt: Date.now(), finished: false,
         };
         this.investigations.set(queryId, state);
       }
+      if (!state.sourceMetadata) state.sourceMetadata = sourceMetadata;
       if (typeof args.focusVariableId === 'string' && args.focusVariableId !== state.focusVariableId)
         throw new RuntimeFailure('INVESTIGATION_MISMATCH', '继续调查时不能更换 targetVariableId。');
       const continuedCondition = this.intervalCondition(args.intervalCondition);
@@ -585,6 +599,7 @@ export class HistoryService {
       const selector = cleanString(args.sourceId ?? args.recordingKeyword, '录制 session ID 或唯一关键词');
       const resolved = await this.investigationSource(selector, args.directory, scope, signal);
       sourceId = resolved.sourceId;
+      sourceMetadata = compactRecordingMetadata(resolved.source, sourceId);
       const minimum = String(resolved.source.minReceiveNs ?? resolved.source.startedNs ?? '');
       const maximum = String(resolved.source.maxReceiveNs ?? resolved.source.endedNs ?? '');
       if (!/^\d+$/.test(minimum) || !/^\d+$/.test(maximum))
@@ -603,7 +618,7 @@ export class HistoryService {
       const condition = this.intervalCondition(args.intervalCondition);
       state = {
         queryId, scopeId: scope.id, modelId: scope.model.modelId, agentSession: sessionKey, agentId: scope.agentId,
-        sourceId, focusVariableId, variableIds, ...(condition ? { condition } : {}),
+        sourceId, sourceMetadata, focusVariableId, variableIds, ...(condition ? { condition } : {}),
         minDurationNs,
         options: {}, completed: new Set(), results: {}, failures: {}, inFlight: new Map(), createdAt: Date.now(), finished: false,
       };
@@ -612,6 +627,7 @@ export class HistoryService {
       state.completed.add('query.open');
     }
 
+    await this.runInvestigationStep(state, 'query.describe', () => this.request('query.describe', { queryId }, scope, signal));
     const rawMode = args.valueMode === 'decoded' ? 'decoded' : 'raw';
     await this.runInvestigationStep(state, 'statistics', () => this.request('query.statistics', {
       queryId, variableIds: [state!.focusVariableId], valueMode: rawMode,
@@ -794,6 +810,8 @@ export class HistoryService {
       if (typeof value === 'string') labelTimes.add(value);
     return {
       status: errors.length ? 'PARTIAL' : 'OK', queryId, sourceId, fromNs, toNs, variableIds,
+      recording: state.sourceMetadata ?? compactRecordingMetadata(undefined, sourceId),
+      frozenQuery: state.results['query.describe'] ?? null,
       localTimesByNs: Object.fromEntries([...labelTimes].map(ns => [ns, localTimeAtNanosecond(ns)])),
       focusVariableId: state.focusVariableId,
       statistics: compactStatistics, extremes,

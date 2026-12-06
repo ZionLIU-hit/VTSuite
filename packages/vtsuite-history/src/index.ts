@@ -69,14 +69,14 @@ function registerTools(ctx: Context, service: HistoryService) {
       },
     }));
   };
-  register('sources', 'sources.list', '读取操作员已选择或当前型号登记的本地 SQLite 录制会话。', {
+  register('sources', 'sources.list', '独立浏览或筛选操作员已选择/当前型号登记的 SQLite 录制目录时使用。若用户已给出唯一原录制 session ID，不要先查 sources；直接传给 vtsuite_history_investigate，它会精确校验并返回 recording 与 frozenQuery。', {
     directory: str('可选的当前型号登记目录。'),
     keyword: str('可选的录制名称或会话 ID 关键词。'),
     fromNs: str('仅列出与此接收时间下界相交的录制，十进制纳秒字符串。'),
     toNs: str('仅列出与此不含式时间上界相交的录制，十进制纳秒字符串。'),
     ...offsetPaging,
   });
-  register('variables', 'variables.list', '读取指定 SQLite 录制的遥测参数目录和协议来源身份。', {
+  register('variables', 'variables.list', '独立浏览、搜索或消歧 SQLite 录制中的变量目录时使用。若用户已给出变量 ID，不要先查 variables；直接传给 vtsuite_history_investigate，它会冻结并返回该查询的 columns。', {
     sourceId: str('本地录制会话 ID。', true), keyword: str('可选的变量 ID、显示名称、单位或来源关键词。'),
     ...offsetPaging,
   });
@@ -88,7 +88,7 @@ function registerTools(ctx: Context, service: HistoryService) {
   register('page', 'query.page', '按冻结结果读取一页历史数据。', {
     queryId, ...paging, sampling: { type: 'string', enum: ['raw', 'second'], description: '原始采样或每秒末次。' },
   });
-  register('describe', 'query.describe', '读取已冻结查询的录制边界、变量、时间范围和行数计算状态。', { queryId });
+  register('describe', 'query.describe', '读取先前独立创建查询的完整冻结元数据。若 queryId 来自 vtsuite_history_investigate，它的 frozenQuery 已包含同一 describe 结果，不要再重复调用；仅在需要对独立创建的 queryId 补查元数据时使用。', { queryId });
   register('sample', 'query.sample', '按精确样本身份或目标纳秒，在冻结查询内读取真实历史样本。', {
     queryId, variableId: str('变量 ID，必须属于该查询。', true),
     sampleIdentity: identityObject,
@@ -196,13 +196,13 @@ function registerTools(ctx: Context, service: HistoryService) {
     },
   };
   register('investigate', 'query.investigate',
-    '录制 ID 和变量明确时直接使用，无需先列来源/变量或换算时间。可在一次调用中完成取证、出图和按区间定位回放：建立或继续同一只读冻结查询，返回极值及样本身份，可按 sampleAt/packetAt 选择精确样本或完整原包，并按给定条件分页查连续区间。默认只查数据；只有 openPlot/startReplay 明确为 true 才操作界面。失败返回同一 queryId 和已完成步骤，可重调继续，不会静默另开查询或启动物理接收。', {
+    '历史取证首选入口。用户给出唯一录制 session ID 和变量 ID 时，直接一次调用本工具；不要先后再调用 sources、variables 或 describe。内部精确解析来源、建立同一只读冻结 query 并取得完整 frozenQuery（含录制边界、columns、行数状态、采样和时基），同时返回统计、极值样本身份、指定原包、连续区间、图与暂停回放位置。默认只查数据；只有 openPlot/startReplay 明确为 true 才操作界面。失败返回同一 queryId 和已完成步骤，可重调继续，不会静默另开查询或启动物理接收。', {
       queryId: str('续跑同一冻结查询时传入；新调查时省略。'),
-      sourceId: str('录制 session ID 或唯一名称关键词。新查询必填；只能在操作员选择或型号登记的目录查找。'),
+      sourceId: str('录制 session ID；用户已给出时直接原样传入，无需先调用 sources。新查询必填；只在操作员选择或型号登记的目录内精确解析。'),
       recordingKeyword: str('当 sourceId 省略时使用的唯一录制关键词。'),
       directory: str('可选已选择或型号登记的绝对录制目录。'),
-      variableIds: optionalList('新查询冻结的变量 ID。省略时使用 focusVariableId。'),
-      focusVariableId: str('进行极值、样本、原包和区间核对的变量 ID，默认查询变量第一项。'),
+      variableIds: optionalList('新查询冻结的变量 ID。用户已给出变量 ID 时直接原样传入，无需先调用 variables；省略时使用 focusVariableId。'),
+      focusVariableId: str('进行极值、样本、原包和区间核对的变量 ID；可直接用用户给出的变量 ID，默认查询变量第一项。'),
       fromNs: str('可选冻结查询接收时间起点，包含；省略则使用录制首样本。'),
       toNs: str('可选冻结查询接收时间终点，不包含；省略则包含录制末样本。'),
       valueMode,
