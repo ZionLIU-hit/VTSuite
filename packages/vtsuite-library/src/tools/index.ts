@@ -29,17 +29,19 @@ export function createTools(services: ReturnType<typeof createServices>): ToolDe
   const { catalog, search, reader, native } = services;
   const tool = (name: string, description: string, parameters: ParameterSchemaSpec, run: (args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>) => defineTool({
     name: 'vtsuite_' + name, description, parameters,
+    isConcurrencySafe: args => ['model_list', 'source_list', 'resource_search', 'resource_read'].includes(name)
+      || (name === 'resource_locate' && args.revealInExplorer !== true),
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args, exec) {
       try {
         checkSignal(exec.signal);
         const input = { ...args };
         const sessionId = exec.agent?.id;
-        const model = sessionId ? await services.project.modelForSession(sessionId, exec.signal) : undefined;
-        if (model) {
+        const data = sessionId ? await catalog.load(exec.signal) : undefined;
+        const model = sessionId ? await services.project.modelForSession(sessionId, exec.signal, data) : undefined;
+        if (model && data) {
           if (name === 'model_create') fail('MODEL_SCOPE_DENIED', '型号会话中不能新建其他型号，请从型号工作台创建。');
           if (input.modelId && input.modelId !== model.id) fail('MODEL_SCOPE_DENIED', '此会话只能访问其关联型号的综合库资料。');
-          const data = await catalog.load(exec.signal);
           const sid = input.resourceId ? decodeResourceId(text(input.resourceId, 'resourceId', true, 48000))[0] : input.sourceId;
           if (sid && !data.sources.some(s => s.id === sid && s.modelId === model.id)) fail('MODEL_SCOPE_DENIED', '该来源或文件不属于当前会话关联的型号。');
           if (['source_list', 'source_register', 'resource_search', 'model_update'].includes(name)) input.modelId = model.id;
@@ -84,9 +86,21 @@ export function createTools(services: ReturnType<typeof createServices>): ToolDe
     tool('source_unregister', '只取消 VTSuite 来源登记，绝不删除磁盘文件。', { sourceId }, async (args, signal) => {
       const s = await catalog.unregister(text(args.sourceId, 'sourceId', true), signal); return { status: 'OK', sourceId: s.id, originalFilesUnchanged: true };
     }),
-    tool('resource_search', '按文件名、相对路径、来源显示名称、分类及标签搜索实际磁盘文件。按需遍历，支持新增、改名；不搜索正文。PARTIAL_RESULT 表示触发限制或存在不可访问条目。', {
+    tool('resource_search', '按文件名、相对路径、来源显示名称、分类及标签搜索实际磁盘文件。按需遍历，支持新增、改名；需要读取唯一匹配的文件时设 readUnique:true；搜索词匹配文件登记信息。PARTIAL_RESULT 表示触发限制或存在不可访问条目。', {
+      readUnique: { type: 'boolean', description: '在首轮搜索仅有一个完整匹配时一起读取正文预览。' },
+      maxChars: { type: 'integer', description: '正文预览最大字符数，1–32000。' },
       query: string('搜索词（可为空以列出资源）。', true), modelId: string('可选型号 ID。'), sourceId: string('可选来源 ID。'), limit: { type: 'integer', description: '返回数量 1–100，默认 30。' }, offset: { type: 'integer', description: '按需分页偏移，默认 0。目录变化后从 0 重新搜索。' },
-    }, async (args, signal) => search.search({ query: text(args.query, 'query'), modelId: text(args.modelId, 'modelId') || undefined, sourceId: text(args.sourceId, 'sourceId') || undefined, limit: args.limit as number | undefined, offset: args.offset as number | undefined }, signal)),
+    }, async (args, signal) => {
+      const found = await search.search({ query: text(args.query, 'query'), modelId: text(args.modelId, 'modelId') || undefined, sourceId: text(args.sourceId, 'sourceId') || undefined, limit: args.limit as number | undefined, offset: args.offset as number | undefined }, signal);
+      if (args.readUnique !== true || Number(args.offset ?? 0) !== 0 || found.partial || found.results.length !== 1) return found;
+      try {
+        const preview = await reader.read(found.results[0]!.resourceId, 0, args.maxChars, signal);
+        return { ...found, preview };
+      } catch (error) {
+        checkSignal(signal);
+        return { ...found, previewError: errorResult(error) };
+      }
+    }),
     tool('resource_read', '从当前磁盘重新读取登记资料正文，不使用持久正文缓存。支持文本、DOCX、文本 PDF、XLSX。可通过 nextOffset 分段读取。', {
       resourceId, offset: { type: 'integer', description: '字符偏移，默认 0；文件修改后应从 0 开始。' }, maxChars: { type: 'integer', description: '本次最多返回字符数 1–32000，默认 8000。' },
     }, async (args, signal) => reader.read(text(args.resourceId, 'resourceId', true, 48000), args.offset, args.maxChars, signal)),

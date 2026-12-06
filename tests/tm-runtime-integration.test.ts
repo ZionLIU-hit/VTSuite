@@ -35,6 +35,13 @@ test('TM tools and UI service share Native protocol, values, pages and reviewed 
     assert.equal(created.status, 'OK', JSON.stringify(created)); const rid = created.resourceId;
     const values = await f.run('current_values', { protocolResourceId: rid, references: [{ sourceId: '', packetId: '', telemetryId: 'A' }] });
     assert.equal(values.items[0].hasData, false); assert.equal(values.items[0].rawValue, null);
+    const snapshot = await f.run('live_snapshot', { variableIds: ['A', 'missing'] });
+    assert.equal(snapshot.status, 'PARTIAL', JSON.stringify(snapshot));
+    assert.equal(snapshot.protocolResourceId, rid);
+    assert.equal(snapshot.values[0].telemetryId, 'A');
+    assert.equal(snapshot.values[0].hasData, false);
+    assert.deepEqual(snapshot.unresolved[0], { telemetryId: 'missing', reason: 'NOT_FOUND', candidates: [] });
+    assert.deepEqual(snapshot, JSON.parse(JSON.stringify(snapshot)));
     const decoded = await f.run('decode', { protocolResourceId: rid, hex: '2A07' });
     assert.equal(decoded.status, 'OK', JSON.stringify(decoded)); assert.equal(decoded.items.find((v: any) => v.telemetryId === 'A').rawValue, '42');
     assert.equal((await f.run('current_values', { protocolResourceId: rid })).items[0].hasData, false, 'offline decode must not alter live values');

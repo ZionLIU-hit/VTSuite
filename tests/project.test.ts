@@ -89,6 +89,14 @@ test('real Agent identity enforces scope for model/source/resource operations wh
   for (const name of ['resource_read','resource_open','resource_locate']) assert.equal((await run(name, { resourceId: resourceId(other.id, '秘密.txt'), revealInExplorer: true })).status, 'MODEL_SCOPE_DENIED');
   assert.equal((await run('resource_search', { query: '', sourceId: other.id })).status, 'MODEL_SCOPE_DENIED');
   assert.equal((await run('source_unregister', { sourceId: other.id })).status, 'MODEL_SCOPE_DENIED');
+  const ownDirectory = (await run('source_list', {})).sources.find((s: {type: string}) => s.type === 'directory');
+  await writeFile(path.join(ownDirectory.absolutePath, 'read-unique-one.txt'), '工程记录');
+  const unique = await run('resource_search', { sourceId: ownDirectory.id, query: 'read-unique', readUnique: true });
+  assert.equal(unique.preview.text, '工程记录');
+  await writeFile(path.join(ownDirectory.absolutePath, 'read-unique-two.txt'), '另一份记录');
+  const multiple = await run('resource_search', { sourceId: ownDirectory.id, query: 'read-unique', readUnique: true });
+  assert.equal(multiple.results.length, 2);
+  assert.equal(multiple.preview, undefined);
   assert.equal((await run('source_list', {}, false)).sources.length, 8);
   assert.equal((await run('model_list', {})).models.length, 1);
 });

@@ -822,10 +822,47 @@ export class TelemetryService {
       }catch(error){this.savedPages.set(scope.modelId,savedBefore);await this.persist(scope,previous);throw error;}
     });
   }
+  private async liveSnapshot(args: Json, scope: NativeModelScope, signal: AbortSignal): Promise<Json> {
+    const ids: unknown = args.variableIds ?? [];
+    requireValue(Array.isArray(ids) && ids.length <= 100 && ids.every(id => typeof id === 'string' && id.trim()),
+      'INVALID_ARGUMENT', 'variableIds 必须是至多 100 个非空遥测 ID。');
+    const variableIds = [...new Set((ids as string[]).map(id => id.trim()))];
+    const status = await this.request('tm.runtime.status', {}, scope, signal);
+    if (status.status !== 'OK') return status;
+    const protocolResourceId = status.activeResourceId;
+    const reception = Object.fromEntries(['state', 'running', 'port', 'receivedDatagrams', 'rejectedPackets', 'valueUpdates']
+      .filter(key => status[key] !== undefined).map(key => [key, status[key]]));
+    if (!variableIds.length) return { status: 'OK', protocolResourceId: protocolResourceId ?? null, reception, values: [] };
+    requireValue(typeof protocolResourceId === 'string' && protocolResourceId, 'PROTOCOL_REQUIRED', '请先在遥测界面加载协议。');
+    const references: Json[] = [];
+    const unresolved: Json[] = [];
+    for (const telemetryId of variableIds) {
+      const result = await this.request('tm.telemetry.describe', { protocolResourceId, reference: { telemetryId }, limit: 2 }, scope, signal);
+      if (result.status !== 'OK') return result;
+      if (result.total === 1 && result.items?.[0]?.identity) references.push(result.items[0].identity);
+      else unresolved.push({ telemetryId, reason: result.total ? 'AMBIGUOUS' : 'NOT_FOUND',
+        candidates: (result.items ?? []).map((item: Json) => item.identity) });
+    }
+    const values: Json[] = [];
+    if (references.length) {
+      let offset = 0;
+      for (;;) {
+        const result = await this.request('tm.telemetry.values', { protocolResourceId, references, offset }, scope, signal);
+        if (result.status !== 'OK') return result;
+        for (const item of result.items) values.push({ ...item, ...item.identity });
+        if (result.nextOffset == null) break;
+        requireValue(result.nextOffset > offset, 'INCOMPLETE_VALUES', '当前值分页游标未前进。');
+        offset = result.nextOffset;
+      }
+    }
+    return { status: unresolved.length ? 'PARTIAL' : 'OK', protocolResourceId, reception, values, unresolved };
+  }
+
   async forModel(method: string, args: Json, signal: AbortSignal) { return this.request(method, args, await this.access.forModel(args.modelId, signal), signal); }
   async forAgent(method: string, args: Json, agentId: string | undefined, signal: AbortSignal): Promise<Json> {
     const scope = await this.access.forAgent(agentId, args.modelId, signal); this.checkedArguments(scope, args);
     requireValue(method !== 'tm.packet.organize' || args.action === 'list', 'OPERATOR_REQUIRED', '分包组织修改请在遥测工作台操作。');
+    if (method === 'tm.live.snapshot') return this.liveSnapshot(args, scope, signal);
     if (method === 'agent.protocol.propose') return this.propose(args, scope, signal);
     if (method === 'agent.protocol.review') return this.presentProposal(await this.review(args, scope, signal), args);
     if (method === 'tm.page.saveToProtocolSet') return this.proposeSetOperation('tm.protocolSet.pageSave', { ...args, page: await this.pageForSet(args, scope) }, scope, signal);

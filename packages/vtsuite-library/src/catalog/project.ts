@@ -4,7 +4,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { CatalogService } from './catalog.js';
-import { checkSignal, fail, text, type Model, type Source } from '../types.js';
+import { checkSignal, fail, text, type Catalog, type Model, type Source } from '../types.js';
 import { projectFolders } from '../resource-kinds.js';
 export { projectFolders } from '../resource-kinds.js';
 
@@ -71,8 +71,8 @@ export class ProjectService {
       return { status: 'OK', ...model, rootPath, workspaceId: workspace.workspaceId, modelId: model.id, gitStatus };
     });
   }
-  async modelForSession(sessionId: string, signal: AbortSignal) {
-    const data = await this.catalog.load(signal);
+  async modelForSession(sessionId: string, signal: AbortSignal, snapshot?: Catalog) {
+    const data = snapshot ?? await this.catalog.load(signal);
     if (data.revokedSessionIds?.includes(sessionId)) fail('SESSION_MODEL_REBIND_REQUIRED', '此 DSH 会话曾关联已取消登记的型号。为避免扩大资料访问范围，请在型号工作台将会话重新绑定到明确型号。');
     // A deliberate Session binding also supports retained legacy sessions whose
     // immutable DSH cwd differs from the model's current Workspace.

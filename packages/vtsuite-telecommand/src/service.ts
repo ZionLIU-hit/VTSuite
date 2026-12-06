@@ -44,7 +44,7 @@ export class TelecommandService {
   }
   promptForScope(scope: unknown) {
     const id = (scope as { id?: string; sessionId?: string } | undefined)?.id ?? (scope as { sessionId?: string } | undefined)?.sessionId;
-    return id && this.linkedSessions.has(id) ? `VTSuite 专业任务优先使用已注册的 vtsuite_* 工具，先读取实际型号、协议字段与资源；协议修改走 propose→apply，编码与内存操作走原生 API，不用 shell 另写编码器。${this.policy.guidance()} VT 模式只决定专业任务的缺项处理，不替代 Runtime 发令审核、资源范围或版本检查。` : '';
+    return id && this.linkedSessions.has(id) ? `VTSuite 专业任务优先使用已注册的 vtsuite_* 工具，使用已绑定的型号与来源，缺少协议字段或资源身份时再查；协议修改走 propose→apply，编码与内存操作走原生 API，不用 shell 另写编码器。${this.policy.guidance()} VT 模式只决定专业任务的缺项处理，不替代 Runtime 发令审核、资源范围或版本检查。` : '';
   }
   async policyForUi(args: Record<string, unknown>, signal: AbortSignal) {
     await this.policy.load();

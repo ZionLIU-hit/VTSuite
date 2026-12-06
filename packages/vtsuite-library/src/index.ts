@@ -1,6 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis';
 import path from 'node:path';
 import { createServices, createTools, type LibraryOptions } from './tools/index.js';
+import { resourceId } from './search/resources.js';
+import { sourceResourceKind } from './resource-kinds.js';
 import { integer, fail, errorResult } from './types.js';
 import type {} from '@deepseek-ai/dsh-api-workspace-controller';
 import type {} from '@deepseek-ai/dsh-system-prompt';
@@ -46,10 +48,27 @@ export function apply(ctx: Context, config: LibraryOptions = {}) {
     if (!sessionId) return result;
     const signal = context.signal ?? new AbortController().signal;
     try {
-      const model = await services.project.modelForSession(sessionId, signal);
-      if (!model) return result;
       const data = await services.catalog.load(signal);
-      result.contexts.push({ name: 'vtsuite:model', interpolate: false, text: JSON.stringify({ modelId: model.id, name: model.name, rootPath: model.rootPath ?? null, workspaceId: model.workspaceId ?? null, sources: data.sources.filter(s => s.modelId === model.id).map(s => ({ sourceId: s.id, path: s.absolutePath, category: s.category })), scope: 'VTSuite 资料工具由 Host 校验型号范围；DSH 通用工具遵循其独立权限策略，工作目录不代表严格读取隔离。' }) });
+      const model = await services.project.modelForSession(sessionId, signal, data);
+      if (!model) return result;
+      const sources = data.sources.filter(source => source.modelId === model.id).map(source => ({
+        sourceId: source.id, path: source.absolutePath, category: source.category, kind: sourceResourceKind(source),
+        ...(source.type === 'file' ? { resourceId: resourceId(source.id, '') } : {}),
+      }));
+      result.contexts.push({ name: 'vtsuite:model', interpolate: false, text: JSON.stringify({
+        modelId: model.id, name: model.name, rootPath: model.rootPath ?? null, workspaceId: model.workspaceId ?? null,
+        sources, scope: '此会话已绑定上述型号。资料权限由 Host 校验；通用 DSH 工具遵循其自身权限。',
+      }) });
+      const guidance = [
+        '处理当前型号任务时可直接使用上述标识，缺少或需要刷新信息时再列型号、来源或协议。一次响应可发出多个互不依赖的读取。',
+        '文件导出工具成功返回的路径和写入信息可直接用于交付。用户要求额外的文件操作或工具报错时再定位、读取或核验；保留工具返回的精确时间、数值和质量。',
+      ];
+      if (ctx.tools.get?.('vtsuite_history_investigate')) guidance.push(
+        '查极值、取原包、找区间及按要求开图/回放，可用 vtsuite_history_investigate 一次完成。续办使用已经返回的 queryId。退出回放、查实时值和导出报告使用 vtsuite_history_finish。');
+      if (ctx.tools.get?.('vtsuite_tm_live_snapshot')) guidance.push(
+        '查当前接收状态和已知遥测 ID 的最新值，直接用 vtsuite_tm_live_snapshot；包含真实值、质量和数据来源。');
+      result.contexts.push({ name: 'vtsuite:tool-routing', text: guidance.join('\n'), interpolate: false });
+
     } catch (error) {
       if (signal.aborted) throw error;
       if ((error as { status?: string })?.status === 'SESSION_MODEL_REBIND_REQUIRED') {
