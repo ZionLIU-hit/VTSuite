@@ -71,7 +71,7 @@ export function apply(ctx: Context, config: LibraryOptions = {}) {
         '用户要摘要时，用短句给出冻结范围和 queryId、极值与所查原包、区间首尾、图与暂停位置和 replayId。标识与数值各写一次，时间和包长直接用回执。完整原包可在工具卡展开；要求在答复中列 HEX 时完整给出。若有未完成项或分页，说明范围和续办方式。',
       );
       if (available('vtsuite_history_finish')) guidance.push(
-        '用户要求结束回放、核实实时值并交付报告时，用同一 queryId 调用 vtsuite_history_finish；需要的实时 ID 可放在 liveVariableIds。使用成功写入的路径、字节数、行数和图形 ID 回复；需要在 DSH 展示时原样传给 present。',
+        '退出回放、核实实时值和导出报告用同一 queryId 调用 vtsuite_history_finish；需要的实时 ID 可放在 liveVariableIds。成功时引用回执的路径、行数和图。若目标已存在，报告已完成的回放和实时状态，保留原文件，等待用户选择新文件名后用原 queryId 续办。不要用 shell 或文件工具删除、移动或覆盖旧件。',
       );
       if (available('vtsuite_tm_live_snapshot')) guidance.push(
         '已知遥测 ID 的接收状态、最新值和质量用一次 vtsuite_tm_live_snapshot 返回。先按原名传 variableIds；仅当回执给出未解析或重名项，才按候选身份消歧。',
