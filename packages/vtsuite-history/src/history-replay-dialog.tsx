@@ -306,7 +306,7 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
       const nextAgent = Array.from(document.querySelectorAll<HTMLElement>('.vt-agent'))
         .find(element => element.getBoundingClientRect().width > 0) ?? null;
       const nextComposer = Array.from(document.querySelectorAll<HTMLElement>('[data-composer-seat]'))
-        .find(element => !element.closest('.vt-agent') && visibleElement(element)) ?? null;
+        .find(element => visibleElement(element)) ?? null;
       if (nextWorkspace !== workspace || nextAgent !== agent || nextComposer !== composer) {
         resizeObserver.disconnect();
         workspace = nextWorkspace;
