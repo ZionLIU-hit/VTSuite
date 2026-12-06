@@ -463,7 +463,7 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
     void (async () => {
       const outcome = await exitReplay(agentCommand);
       let message = outcome.error ?? '';
-      if (outcome.restore?.liveRestored !== true) message ||= '退出回放后没有确认实时当前值或无数据状态。';
+      if (outcome.restore?.liveRestored !== true) message ||= outcome.restore?.reason ?? '退出回放后没有确认实时当前值或无数据状态。';
       try { await waitForHistoryReplayClose(queryId, new AbortController().signal); }
       catch (reason) { message ||= reason instanceof Error ? reason.message : String(reason); }
       await finishAgentCommand(agentCommand, message ? 'failed' : 'completed', {

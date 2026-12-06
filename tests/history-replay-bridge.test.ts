@@ -139,3 +139,31 @@ test('replay value identities do not overwrite a telemetry item from another pac
   await replay.restore();
   controller.dispose();
 });
+
+test('replay exit refreshes the replacement viewport when the live page mounts during its first read', async () => {
+  const modelId = 'viewport-return';
+  const [first, second] = [liveDefinition('A', 'source', 'one'), liveDefinition('B', 'source', 'two')];
+  const library = { getSnapshot: () => ({ selectedId: modelId }), subscribe: () => () => {} };
+  let switched = false;
+  const controller: TelemetryController = new TelemetryController(library as never, async (_operation, args) => {
+    if (args.method !== 'tm.telemetry.values') return { status: 'OK' };
+    if (!switched) {
+      switched = true;
+      controller.visible([second!.identity], 'live-page', {}, modelId);
+    }
+    return { status: 'OK', items: (args.references as Definition[]).map(identity => ({
+      identity, rawValue: '51', engineeringValue: '51', quality: 'VALID', hasData: true,
+      updateSequence: '2', protocolVersion: 'v', streamEpoch: 'test',
+    })) };
+  });
+  try {
+    controller.patch({ protocol: { resourceId: 'protocol', version: 'v' } as never, definitions: [first!, second!] });
+    controller.visible([first!.identity], 'live-page', {}, modelId);
+    const replay = controller.beginHistoryReplayDisplay();
+    const result = await replay.restore();
+    assert.ok(switched);
+    assert.equal(result.liveRestored, true);
+    assert.equal(result.refreshedReferences, 1);
+    assert.equal(controller.getSnapshot().values[refKey(second!.identity)]?.rawValue, '51');
+  } finally { controller.dispose(); }
+});

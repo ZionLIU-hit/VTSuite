@@ -53,6 +53,7 @@ export interface HistoryReplayDisplaySession {
 
 export interface HistoryReplayRestoreResult {
   liveRestored: boolean;
+  reason?: string;
   refreshedReferences: number;
   dataReferences: number;
   noDataReferences: number;

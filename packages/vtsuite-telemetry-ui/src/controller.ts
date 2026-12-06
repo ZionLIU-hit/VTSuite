@@ -396,20 +396,36 @@ export class TelemetryController {
       appliedValueCount: () => appliedValueCount,
       restore: async (): Promise<HistoryReplayRestoreResult> => {
         if (this.historyReplaySessions.get(modelId)?.token !== token)
-          return { liveRestored: false, refreshedReferences: 0, dataReferences: 0, noDataReferences: 0 };
+          return { liveRestored: false, reason: '回放显示已不属于此次操作。', refreshedReferences: 0, dataReferences: 0, noDataReferences: 0 };
         this.historyReplaySessions.delete(modelId);
         const current = this.states.get(modelId) ?? initial(modelId);
         const sameProtocol = JSON.stringify([current.protocol?.resourceId, current.protocol?.version]) === protocolKey;
         this.patch({ historyReplay: false, page: previousPage, values: {} }, modelId);
-        if (!sameProtocol) return { liveRestored: false, refreshedReferences: 0, dataReferences: 0, noDataReferences: 0 };
+        if (!sameProtocol) return { liveRestored: false, reason: '回放期间实际生效的协议或版本已改变。', refreshedReferences: 0, dataReferences: 0, noDataReferences: 0 };
         try {
-          const refreshed = await this.refreshCurrentValues(modelId, { latest: true, includePaused: true, requireAll: true });
-          const targets = this.desiredValues(modelId);
+          const revision = this.viewportRevision.get(modelId);
+          const read = () => this.refreshCurrentValues(modelId, { latest: true, includePaused: true, requireAll: true });
+          let refreshed: Set<string> | undefined;
+          try {
+            refreshed = await read();
+          } catch (error) {
+            // Returning to the previous page may replace its viewport during the read.
+            const currentState = this.states.get(modelId);
+            if (revision === this.viewportRevision.get(modelId) || this.selectedId !== modelId || this.disposed ||
+                currentState?.historyReplay || JSON.stringify([currentState?.protocol?.resourceId, currentState?.protocol?.version]) !== protocolKey)
+              throw error;
+          }
+          let targets = this.desiredValues(modelId);
+          if (!refreshed || targets.some(target => !refreshed!.has(target.key))) {
+            refreshed = await read();
+            targets = this.desiredValues(modelId);
+          }
+          const liveRestored = targets.every(target => refreshed.has(target.key));
           const cache = this.valueCache(modelId);
           const dataReferences = targets.filter(target => cache.peek(target.key)?.hasData === true).length;
-          const noDataReferences = targets.length - dataReferences;
-          return { liveRestored: refreshed.size === targets.length, refreshedReferences: refreshed.size,
-            dataReferences, noDataReferences };
+          return { liveRestored, refreshedReferences: refreshed.size, dataReferences,
+            noDataReferences: targets.length - dataReferences,
+            ...(!liveRestored ? { reason: '实时显示范围仍在变化，尚未读到所有当前可见遥测。' } : {}) };
         } catch (error) {
           // Keep the last live display available if the fresh read fails, but do not
           // report a successful restore to an Agent command.

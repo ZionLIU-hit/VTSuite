@@ -226,7 +226,7 @@ test('Agent investigation bundles one frozen query and resumes its failed safe s
     }, 'history-query-agent', signal);
     assert.equal(finished.status, 'OK');
     assert.equal(finished.queryId, first.queryId);
-    assert.equal(finished.liveRestored, true);
+    assert.equal(finished.liveRestored, false, 'reading current values without a replay is not a UI restore acknowledgement');
     assert.equal(path.basename(String((finished.report as HistoryRecord).path)), 'workflow-report.docx');
     assert.ok(existsSync(String((finished.report as HistoryRecord).path)));
     assert.deepEqual(telemetryCalls.at(-1)?.args.variableIds, ['V1']);

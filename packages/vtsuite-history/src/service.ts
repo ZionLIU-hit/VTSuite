@@ -847,7 +847,7 @@ export class HistoryService {
       const failure = { code: 'REPORT_FIGURE_NOT_CAPTURED',
         message: '图窗未返回成功捕获的 PNG，因此未生成用户要求的带图报告。可在同一 queryId 重试图窗后 finish。' };
       state.failures.report = failure;
-      const liveRestored = live?.status === 'OK' && (live.reception as HistoryRecord | undefined)?.running === true;
+      const liveRestored = replayClosed.status === 'OK' && replayClosed.liveRestored === true && live?.status === 'OK';
       return { status: 'PARTIAL', queryId, replay: replayClosed, live: live ?? null, liveRestored,
         ...(liveError ? { liveError } : {}), report: null, errors: [failure] };
     }
@@ -884,8 +884,8 @@ export class HistoryService {
       } else report = await this.request('query.report.agent', reportArgs, scope, signal);
     }
     const replayCloseOk = replayClosed.status === 'OK';
-    const liveRestored = live?.status === 'OK' && (live.reception as HistoryRecord | undefined)?.running === true;
-    const liveRequirementSatisfied = !requiresLiveRestoration || liveRestored;
+    const liveRestored = replayClosed.status === 'OK' && replayClosed.liveRestored === true && live?.status === 'OK';
+    const liveRequirementSatisfied = (!requiresLiveRestoration || liveRestored) && (!args.liveVariableIds || live?.status === 'OK');
     if (state) state.finished = report.status === 'OK' && replayCloseOk && liveRequirementSatisfied;
     return { status: report.status === 'OK' && replayCloseOk && liveRequirementSatisfied ? 'OK' : 'PARTIAL', queryId,
       replay: replayClosed, live: live ?? null, liveRestored, ...(liveError ? { liveError } : {}),
@@ -1301,7 +1301,11 @@ export class HistoryService {
     if (args.queryId !== pending.queryId || args.command !== pending.command)
       throw new RuntimeFailure('INVALID_REPLAY_ACK', '回放确认与原冻结查询或命令不匹配。');
     if (args.status === 'failed') {
-      pending.reject(new RuntimeFailure('REPLAY_UI_FAILED', typeof args.message === 'string' ? args.message : '型号 UI 未完成回放操作。'));
+      const message = typeof args.message === 'string' ? args.message : '型号 UI 未完成回放操作。';
+      const closed = pending.command === 'close' && pending.nativeResult?.status === 'OK';
+      pending.reject(new RuntimeFailure('REPLAY_UI_FAILED',
+        closed ? `${message} 当前回放已关闭，请核对实时表；无需再次关闭回放。` : message,
+        { queryId: pending.queryId, nativeClosed: closed, uiConfirmed: false }));
       const response = { status: 'OK', requestId, accepted: true };
       this.replayCommandAcks.set(JSON.stringify([scope.id, consumerId]), { requestId, response });
       return response;
