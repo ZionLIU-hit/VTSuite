@@ -9,7 +9,7 @@ import { HistoryService, historyAgentOperations, type HistoryRecord } from '../p
 import { apply as applyHistory } from '../packages/vtsuite-history/src/index.js';
 import { unzipSync } from 'fflate';
 
-async function setup() {
+async function setup(options: { statisticsFailureOnce?: boolean; matchedRecordingDirectory?: string } = {}) {
   const root = path.resolve('.local/tests/history-host');
   await mkdir(root, { recursive: true });
   const stateDirectory = await mkdtemp(path.join(root, 'fixture-'));
@@ -20,6 +20,7 @@ async function setup() {
   const otherModel = await library.catalog.create({ name: '其他型号' }, signal);
   const inputs: { method: string; args: HistoryRecord }[] = [];
   let nextQuery = 0;
+  let statisticsFailures = options.statisticsFailureOnce ? 1 : 0;
   let leases = 0;
   const runtime = {
     options: { stateDirectory },
@@ -30,8 +31,11 @@ async function setup() {
       if (method === 'tm.history.sources') {
         if (typeof args.directory !== 'string' || !existsSync(args.directory))
           throw new RuntimeFailure('SOURCE_DIRECTORY_MISSING', '录制目录不可用。');
+        const hasFixture = !options.matchedRecordingDirectory
+          || path.resolve(String(args.directory)).toLocaleLowerCase() === path.resolve(options.matchedRecordingDirectory).toLocaleLowerCase();
         return { status: 'OK', directory: args.directory,
-          sources: [{ id: 'S1', recordingId: 'S1', displayName: '测试录制', startedNs: '1760000000000000000' }] };
+          sources: hasFixture ? [{ id: 'S1', recordingId: 'S1', sessionId: 'S1', displayName: '测试录制', startedNs: '1760000000000000000',
+            minReceiveNs: '1760000000000000000', maxReceiveNs: '1760000000000000001', upperSequence: '2' }] : [] };
       }
       if (method === 'tm.history.open') return {
         status: 'OK', queryId: 'fixture-query-' + ++nextQuery,
@@ -46,6 +50,22 @@ async function setup() {
             } }] };
       }
       if (method === 'tm.history.packet') return { status: 'OK', packet: { datagram_hex: 'AB'.repeat(50 * 1024) } };
+      if (method === 'tm.history.statistics') {
+        if (statisticsFailures > 0) { statisticsFailures--; return { status: 'ERROR', code: 'FIXTURE_RETRY', message: 'fixture retry' }; }
+        const identity = (sequence: string, timeNs: string) => ({
+          recordingId: 'S1', sessionId: 'S1', telemetryId: 'V1', source: 'device', channel: 'main',
+          sequence, logicalFrame: Number(sequence), observationOrdinal: 0, timeNs, segment: '1', clockDomain: 'device',
+        });
+        return { status: 'OK', queryId: args.queryId, variables: [{ variableId: 'V1', sampleCount: '2',
+          minimum: { value: '1', sampleIdentity: identity('1', '1760000000000000000') },
+          maximum: { value: '2', sampleIdentity: identity('2', '1760000000000000001') } }] };
+      }
+      if (method === 'tm.history.sample') return { status: 'OK', queryId: args.queryId,
+        sample: { raw_value: String((args.sampleIdentity as HistoryRecord)?.sequence), sampleIdentity: args.sampleIdentity } };
+      if (method === 'tm.history.intervals') return { status: 'OK', queryId: args.queryId, variableId: args.variableId,
+        intervals: [{ startNs: '1760000000000000001', endNs: '1760000000000000002', startSampleIdentity: {
+          timeNs: '1760000000000000001', sequence: '2', recordingId: 'S1', sessionId: 'S1', telemetryId: 'V1',
+        } }], hasMore: false, nextCursor: null };
       if (method === 'tm.history.replay.open') return { status: 'OK', queryId: args.queryId, replayId: 'fixture-replay-1', timeNs: '1760000000000000000' };
       if (method === 'tm.history.replay.seek') return {
         status: 'OK', timeNs: args.targetNs, timelineId: 'receive',
@@ -55,8 +75,14 @@ async function setup() {
       return { status: 'OK' };
     },
   };
-  const service = new HistoryService(runtime as unknown as RuntimeManager, library);
-  return { service, inputs, signal, model, otherModel, library, runtime, stateDirectory, recordingDirectory, activeLeases: () => leases };
+  const telemetryCalls: { method: string; args: Record<string, unknown>; agentId?: string }[] = [];
+  const telemetry = { async forAgent(method: string, args: Record<string, unknown>, agentId: string | undefined) {
+    telemetryCalls.push({ method, args, agentId });
+    return { status: 'OK', protocolResourceId: 'fixture-protocol', reception: { state: 'RUNNING', running: true },
+      values: [{ telemetryId: 'V1', hasData: true, quality: 'VALID', rawValue: '2', engineeringValue: '2' }] };
+  } };
+  const service = new HistoryService(runtime as unknown as RuntimeManager, library, telemetry);
+  return { service, inputs, telemetry, telemetryCalls, signal, model, otherModel, library, runtime, stateDirectory, recordingDirectory, activeLeases: () => leases };
 }
 
 test('stores only the selected SQLite recording directory in the current profile', async () => {
@@ -74,7 +100,7 @@ test('stores only the selected SQLite recording directory in the current profile
     assert.equal((request.args.scope as HistoryRecord).modelId, model.id);
     assert.deepEqual([...historyAgentOperations].sort(), [
       'agent.replay.close', 'agent.replay.open', 'agent.replay.seek',
-      'query.change', 'query.close', 'query.describe', 'query.export', 'query.intervals',
+      'query.change', 'query.close', 'query.describe', 'query.export', 'query.finish', 'query.intervals', 'query.investigate',
       'query.open', 'query.open_plot', 'query.packet', 'query.page', 'query.plot', 'query.report.agent',
       'query.sample', 'query.statistics', 'sources.list', 'variables.list',
     ]);
@@ -85,7 +111,7 @@ test('stores only the selected SQLite recording directory in the current profile
 });
 
 test('registered Agent variable tool retains sourceId-only arguments', async () => {
-  const { service, signal, model, library, runtime, recordingDirectory, inputs } = await setup();
+  const { service, signal, model, library, runtime, recordingDirectory, inputs, telemetry } = await setup();
   let toolService: HistoryService | undefined;
   try {
     await service.forUi('sources.list', { modelId: model.id, directory: recordingDirectory }, signal);
@@ -94,7 +120,7 @@ test('registered Agent variable tool retains sourceId-only arguments', async () 
     const context = {
       tools: { register(tool: HistoryRecord) { registered.push(tool); } },
       vtsuiteRuntime: runtime,
-      get: () => library,
+      get: (name: string) => name === 'vtsuiteTelemetry' ? telemetry : library,
       provide: (_name: string, value: HistoryService) => { toolService = value; },
       effect: (install: () => () => void) => { install(); },
       plugin: () => undefined,
@@ -103,6 +129,7 @@ test('registered Agent variable tool retains sourceId-only arguments', async () 
     assert.deepEqual(registered.map(tool => tool.name).sort(), [
       'vtsuite_history_close', 'vtsuite_history_describe',
       'vtsuite_history_export', 'vtsuite_history_find_change', 'vtsuite_history_find_intervals',
+      'vtsuite_history_finish', 'vtsuite_history_investigate',
       'vtsuite_history_open', 'vtsuite_history_open_plot', 'vtsuite_history_packet',
       'vtsuite_history_page', 'vtsuite_history_plot',
       'vtsuite_history_replay_close', 'vtsuite_history_replay_open', 'vtsuite_history_replay_seek',
@@ -116,6 +143,10 @@ test('registered Agent variable tool retains sourceId-only arguments', async () 
     assert.ok(['queryId', 'replayId', 'targetNs'].every(name => replaySeekRequired.includes(name)));
     assert.equal(((paramsFor('report').properties as HistoryRecord).figureRequestIds as HistoryRecord).type, 'array');
     assert.equal(((paramsFor('open_plot').properties as HistoryRecord).capturePng as HistoryRecord).type, 'boolean');
+    assert.equal(((paramsFor('investigate').properties as HistoryRecord).openPlot as HistoryRecord).type, 'boolean');
+    assert.equal(((paramsFor('investigate').properties as HistoryRecord).startReplay as HistoryRecord).type, 'boolean');
+    assert.equal(((paramsFor('investigate').properties as HistoryRecord).readOnlyOnly as HistoryRecord).type, 'boolean');
+    assert.ok(((paramsFor('finish').required as string[]) ?? []).includes('queryId'));
     const variablesTool = registered.find(tool => tool.name === 'vtsuite_history_variables')!;
     const required = (variablesTool.parameters as { required?: string[] }).required ?? [];
     assert.equal(required.includes('sourceId'), true);
@@ -134,6 +165,270 @@ test('registered Agent variable tool retains sourceId-only arguments', async () 
     await toolService?.dispose();
     await service.dispose();
   }
+});
+
+test('Agent investigation bundles one frozen query and resumes its failed safe steps without reopening', async () => {
+  const { service, signal, model, library, runtime, recordingDirectory, inputs, telemetryCalls } = await setup({ statisticsFailureOnce: true });
+  try {
+    await library.catalog.register({ modelId: model.id, path: recordingDirectory, category: '试验数据' }, signal);
+    await library.catalog.bindSession(model.id, 'history-query-agent', signal);
+    await service.forUi('sources.list', { modelId: model.id, directory: recordingDirectory }, signal);
+    const first = await service.forAgent('query.investigate', {
+      sourceId: 'S1', variableIds: ['V1', 'V2'], focusVariableId: 'V1',
+      intervalCondition: { kind: 'numeric', operator: 'gt', value: '0' },
+      sampleAt: 'both', packetAt: 'both',
+    }, 'history-query-agent', signal);
+    assert.equal(first.status, 'PARTIAL');
+    assert.ok(typeof first.queryId === 'string');
+    assert.ok((first.errors as HistoryRecord[]).some(error => error.step === 'statistics' && error.code === 'FIXTURE_RETRY'));
+    assert.equal(inputs.filter(input => input.method === 'tm.history.open').length, 1);
+    assert.equal(inputs.some(input => input.method === 'tm.history.replay.open' || input.method === 'tm.history.open_plot'), false,
+      'query-only requests do not change the UI');
+
+    const continued = await service.forAgent('query.investigate', {
+      queryId: first.queryId, focusVariableId: 'V1',
+      intervalCondition: { kind: 'numeric', operator: 'gt', value: '0' },
+    }, 'history-query-agent', signal);
+    assert.equal(continued.status, 'OK');
+    assert.equal(continued.queryId, first.queryId);
+    assert.equal(inputs.filter(input => input.method === 'tm.history.open').length, 1,
+      'a retry continues the original frozen query');
+    assert.deepEqual((continued.extremes as HistoryRecord[]).map(item => item.value), ['1', '2']);
+    assert.ok((continued.extremes as HistoryRecord[]).every(item => typeof item.packetHex === 'string'));
+    assert.equal((continued.intervals as HistoryRecord[]).length, 1);
+
+    const recovery = await service.getInvestigationRecoveryContext({
+      agentId: 'history-query-agent', modelId: model.id, sessionId: 'history-query-agent',
+      queryId: String(first.queryId), completedSteps: ['vtsuite_history_open', 'vtsuite_history_statistics'],
+    }, signal);
+    assert.equal(recovery?.queryId, first.queryId);
+    assert.ok(Array.isArray(recovery?.completedSteps));
+    assert.equal(recovery?.summaryOnly, true, 'a completed investigation is summarized rather than repeated');
+    assert.equal(recovery?.safeToContinue, false, 'completed safe steps are not repeated');
+    assert.deepEqual((recovery?.completedSteps as string[]).filter(step => ['statistics', 'sample.minimum', 'packet.minimum', 'sample.maximum', 'packet.maximum', 'intervals'].includes(step)).sort(),
+      ['intervals', 'packet.maximum', 'packet.minimum', 'sample.maximum', 'sample.minimum', 'statistics']);
+    assert.equal(await service.getInvestigationRecoveryContext({
+      agentId: 'history-query-agent', modelId: model.id, sessionId: 'a-different-session',
+      queryId: String(first.queryId), completedSteps: [],
+    }, signal), undefined, 'a recovery reader cannot find another DSH session query');
+    await library.catalog.bindSession(model.id, 'second-agent-on-same-model', signal);
+    await assert.rejects(service.forAgent('query.investigate', {
+      modelId: model.id, queryId: first.queryId, focusVariableId: 'V1',
+    }, 'second-agent-on-same-model', signal), { code: 'QUERY_NOT_FOUND' },
+    'another DSH agent bound to the same model cannot reuse the investigation state');
+    await assert.rejects(service.forAgent('query.finish', {
+      modelId: model.id, queryId: first.queryId, filename: 'wrong-agent.docx',
+    }, 'second-agent-on-same-model', signal), { code: 'QUERY_NOT_FOUND' },
+    'another DSH agent cannot finish or export the investigation');
+
+    const finished = await service.forAgent('query.finish', {
+      queryId: first.queryId, filename: 'workflow-report.docx', liveVariableIds: ['V1'],
+    }, 'history-query-agent', signal);
+    assert.equal(finished.status, 'OK');
+    assert.equal(finished.queryId, first.queryId);
+    assert.equal(finished.liveRestored, true);
+    assert.equal(path.basename(String((finished.report as HistoryRecord).path)), 'workflow-report.docx');
+    assert.ok(existsSync(String((finished.report as HistoryRecord).path)));
+    assert.deepEqual(telemetryCalls.at(-1)?.args.variableIds, ['V1']);
+    assert.equal(inputs.some(input => input.method === 'tm.history.close'), false,
+      'finish leaves the operator-confirmed frozen query available');
+    const pageReadsAfterReport = inputs.filter(input => input.method === 'tm.history.page').length;
+    await assert.rejects(service.forAgent('query.finish', {
+      queryId: first.queryId, filename: 'different-report.docx', liveVariableIds: ['V1'],
+    }, 'history-query-agent', signal), { code: 'REPORT_ALREADY_CREATED' },
+    'a completed report is never silently reused for different report settings');
+    assert.equal(inputs.filter(input => input.method === 'tm.history.page').length, pageReadsAfterReport);
+    const summaryOnly = await service.getInvestigationRecoveryContext({
+      agentId: 'history-query-agent', modelId: model.id, sessionId: 'history-query-agent',
+      queryId: String(first.queryId), completedSteps: ['vtsuite_history_report'],
+    }, signal);
+    assert.equal(summaryOnly?.summaryOnly, true, 'a completed DOCX is summarized without generating a duplicate');
+    assert.equal(summaryOnly?.remainingSafeSteps instanceof Array && summaryOnly.remainingSafeSteps.length, 0);
+  } finally { await service.dispose(); }
+});
+
+test('opted-in investigation renders a same-Q figure, opens and seeks a paused replay, then finishes through that replay', async () => {
+  const { service, signal, model, library, runtime, recordingDirectory, inputs } = await setup();
+  try {
+    await library.catalog.register({ modelId: model.id, path: recordingDirectory, category: '试验数据' }, signal);
+    await library.catalog.bindSession(model.id, 'workflow-agent', signal);
+    await service.forUi('sources.list', { modelId: model.id, directory: recordingDirectory }, signal);
+    const consumerId = 'workflow-window';
+    const waitingForFigure = service.forUi('query.figure.pending', { modelId: model.id, consumerId }, signal);
+    const waitingForOpen = service.forUi('query.replay.command.pending', { modelId: model.id, consumerId }, signal);
+    const investigating = service.forAgent('query.investigate', {
+      sourceId: 'S1', variableIds: ['V1'], focusVariableId: 'V1',
+      intervalCondition: { kind: 'numeric', operator: 'gt', value: '0' },
+      sampleAt: 'minimum', packetAt: 'minimum', openPlot: true, startReplay: true,
+    }, 'workflow-agent', signal);
+    const figureNotice = await waitingForFigure as HistoryRecord;
+    const figure = figureNotice.request as HistoryRecord;
+    const fromNs = String(figure.fromNs), toNs = String(figure.toNs);
+    const queryId = String(figure.queryId);
+    assert.ok(figure.requestId);
+    const axes = { plotType: 'time', variableIds: ['V1'] };
+    const tinyPng = Buffer.from('89504e470d0a1a0a0000000d494844520000000800000005', 'hex').toString('base64');
+    await service.forUi('query.figure.ack', {
+      modelId: model.id, requestId: figure.requestId, consumerId, status: 'rendered', queryId,
+      plotType: 'time', fromNs, toNs, variableIds: ['V1'], axes, pointCount: 2, pngBase64: tinyPng,
+    }, signal);
+    const openNotice = await waitingForOpen as HistoryRecord;
+    const openCommand = openNotice.command as HistoryRecord;
+    const nativeOpen = await service.forUi('query.replay.open', {
+      ...openCommand, modelId: model.id, agentRequestId: openCommand.requestId,
+    }, signal);
+    const replayId = String(nativeOpen.replayId);
+    await service.forUi('query.replay.command.ack', {
+      modelId: model.id, requestId: openCommand.requestId, consumerId, queryId,
+      command: 'open', status: 'completed',
+      result: { queryId, replayId, currentNs: nativeOpen.timeNs, uiReady: true, displayLinked: true },
+    }, signal);
+
+    const waitingForSeek = service.forUi('query.replay.command.pending', { modelId: model.id, consumerId }, signal);
+    const seekNotice = await waitingForSeek as HistoryRecord;
+    const seekCommand = seekNotice.command as HistoryRecord;
+    assert.equal(seekCommand.queryId, queryId);
+    assert.equal(seekCommand.targetNs, '1760000000000000001');
+    const nativeSeek = await service.forUi('query.replay.seek', {
+      ...seekCommand, modelId: model.id, agentRequestId: seekCommand.requestId,
+    }, signal);
+    await service.forUi('query.replay.command.ack', {
+      modelId: model.id, requestId: seekCommand.requestId, consumerId, queryId,
+      command: 'seek', status: 'completed',
+      result: { queryId, replayId, currentNs: nativeSeek.timeNs, uiReady: true, displayLinked: true },
+    }, signal);
+    const investigation = await investigating as HistoryRecord;
+    assert.equal(investigation.status, 'OK');
+    assert.equal(investigation.queryId, queryId);
+    assert.equal((investigation.plot as HistoryRecord).requestId, figure.requestId);
+    assert.equal((investigation.replay as HistoryRecord).replayId, replayId);
+
+    const waitingForClose = service.forUi('query.replay.command.pending', { modelId: model.id, consumerId }, signal);
+    const finishing = service.forAgent('query.finish', { queryId, filename: 'workflow-with-plot.docx' }, 'workflow-agent', signal);
+    const closeNotice = await waitingForClose as HistoryRecord;
+    const closeCommand = closeNotice.command as HistoryRecord;
+    await service.forUi('query.replay.close', {
+      ...closeCommand, modelId: model.id, agentRequestId: closeCommand.requestId,
+    }, signal);
+    await service.forUi('query.replay.command.ack', {
+      modelId: model.id, requestId: closeCommand.requestId, consumerId, queryId,
+      command: 'close', status: 'completed', result: { queryId, replayId, liveRestored: true, displayLinked: true },
+    }, signal);
+    const finished = await finishing as HistoryRecord;
+    assert.equal(finished.status, 'OK');
+    assert.equal(finished.queryId, queryId);
+    assert.equal(finished.liveRestored, true);
+    assert.deepEqual((finished.report as HistoryRecord).figureRequestIds, [figure.requestId]);
+    assert.ok(existsSync(String((finished.report as HistoryRecord).path)));
+    assert.equal(inputs.filter(input => input.method === 'tm.history.open').length, 1);
+    assert.equal(inputs.some(input => input.method === 'tm.history.close'), false);
+  } finally { await service.dispose(); }
+});
+
+test('Agent investigation pins the matching registered recording directory without changing the session selection', async () => {
+  const registrationRoot = path.resolve('.local/tests/history-host');
+  await mkdir(registrationRoot, { recursive: true });
+  const secondDirectory = await mkdtemp(path.join(registrationRoot, 'registered-second-'));
+  const { service, signal, model, library, stateDirectory, inputs } = await setup({ matchedRecordingDirectory: secondDirectory });
+  const firstDirectory = await mkdtemp(path.join(registrationRoot, 'registered-first-'));
+  try {
+    await library.catalog.register({ modelId: model.id, path: firstDirectory, category: '试验数据' }, signal);
+    await library.catalog.register({ modelId: model.id, path: secondDirectory, category: '试验数据' }, signal);
+    await library.catalog.bindSession(model.id, 'directory-agent', signal);
+    await service.forUi('sources.list', { modelId: model.id, directory: firstDirectory }, signal);
+    const result = await service.forAgent('query.investigate', {
+      sourceId: 'S1', variableIds: ['V1'], focusVariableId: 'V1',
+    }, 'directory-agent', signal);
+    assert.equal(result.status, 'OK');
+    const open = inputs.find(input => input.method === 'tm.history.open')!;
+    assert.equal(open.args.directory, secondDirectory,
+      'query.open uses the registered directory that actually contained the selected recording');
+    const saved = JSON.parse(await readFile(path.join(stateDirectory, 'history-source-directories.json'), 'utf8'));
+    assert.equal(saved['model:' + model.id], firstDirectory, 'a composed lookup never overwrites the operator directory preference');
+  } finally { await service.dispose(); }
+});
+
+test('Agent investigation opt-in plot and replay share one Q, then finish closes replay, snapshots live and writes DOCX', async () => {
+  const { service, signal, model, library, runtime, recordingDirectory, inputs, telemetryCalls } = await setup();
+  try {
+    await library.catalog.register({ modelId: model.id, path: recordingDirectory, category: '试验数据' }, signal);
+    await library.catalog.bindSession(model.id, 'workflow-agent', signal);
+    await service.forUi('sources.list', { modelId: model.id, directory: recordingDirectory }, signal);
+    const consumerId = 'workflow-window';
+    const waitingForFigure = service.forUi('query.figure.pending', { modelId: model.id, consumerId }, signal);
+    const waitingForOpen = service.forUi('query.replay.command.pending', { modelId: model.id, consumerId }, signal);
+    const investigating = service.forAgent('query.investigate', {
+      sourceId: 'S1', variableIds: ['V1'], focusVariableId: 'V1',
+      intervalCondition: { kind: 'numeric', operator: 'gt', value: '0' },
+      sampleAt: 'minimum', packetAt: 'minimum', openPlot: true, startReplay: true,
+    }, 'workflow-agent', signal);
+    const figureNotice = await waitingForFigure as HistoryRecord;
+    const figure = figureNotice.request as HistoryRecord;
+    assert.ok(figure.requestId);
+    const axes = { plotType: 'time', variableIds: ['V1'] };
+    const tinyPng = Buffer.from('89504e470d0a1a0a0000000d494844520000000800000005', 'hex').toString('base64');
+    await service.forUi('query.figure.ack', {
+      modelId: model.id, requestId: figure.requestId, consumerId, status: 'rendered', queryId: figure.queryId,
+      plotType: 'time', fromNs: figure.fromNs, toNs: figure.toNs, variableIds: ['V1'], axes,
+      pointCount: 2, pngBase64: tinyPng,
+    }, signal);
+
+    const openNotice = await waitingForOpen as HistoryRecord;
+    const openCommand = openNotice.command as HistoryRecord;
+    const nativeOpen = await service.forUi('query.replay.open', {
+      ...openCommand, modelId: model.id, agentRequestId: openCommand.requestId,
+    }, signal);
+    const replayId = String(nativeOpen.replayId);
+    await service.forUi('query.replay.command.ack', {
+      modelId: model.id, requestId: openCommand.requestId, consumerId, queryId: figure.queryId,
+      command: 'open', status: 'completed', result: { queryId: figure.queryId, replayId: nativeOpen.replayId,
+        currentNs: nativeOpen.timeNs, uiReady: true, displayLinked: true },
+    }, signal);
+
+    const waitingForSeek = service.forUi('query.replay.command.pending', { modelId: model.id, consumerId }, signal);
+    const seekNotice = await waitingForSeek as HistoryRecord;
+    const seekCommand = seekNotice.command as HistoryRecord;
+    assert.equal(seekCommand.queryId, figure.queryId);
+    assert.equal(seekCommand.targetNs, '1760000000000000001');
+    const nativeSeek = await service.forUi('query.replay.seek', {
+      ...seekCommand, modelId: model.id, agentRequestId: seekCommand.requestId,
+    }, signal);
+    await service.forUi('query.replay.command.ack', {
+      modelId: model.id, requestId: seekCommand.requestId, consumerId, queryId: figure.queryId,
+      command: 'seek', status: 'completed', result: { queryId: figure.queryId, replayId,
+        currentNs: nativeSeek.timeNs, uiReady: true, displayLinked: true },
+    }, signal);
+    const investigation = await investigating as HistoryRecord;
+    assert.equal(investigation.status, 'OK');
+    assert.equal(investigation.queryId, figure.queryId);
+    assert.equal((investigation.plot as HistoryRecord).requestId, figure.requestId);
+    assert.equal(replayId, 'fixture-replay-1');
+
+    const waitingForClose = service.forUi('query.replay.command.pending', { modelId: model.id, consumerId }, signal);
+    const finishing = service.forAgent('query.finish', {
+      queryId: figure.queryId, filename: 'workflow-with-plot.docx',
+    }, 'workflow-agent', signal);
+    const closeNotice = await waitingForClose as HistoryRecord;
+    const closeCommand = closeNotice.command as HistoryRecord;
+    const nativeClose = await service.forUi('query.replay.close', {
+      ...closeCommand, modelId: model.id, agentRequestId: closeCommand.requestId,
+    }, signal);
+    await service.forUi('query.replay.command.ack', {
+      modelId: model.id, requestId: closeCommand.requestId, consumerId, queryId: figure.queryId,
+      command: 'close', status: 'completed', result: { queryId: figure.queryId, replayId,
+        liveRestored: true, displayLinked: true },
+    }, signal);
+    const finished = await finishing as HistoryRecord;
+    assert.equal(finished.status, 'OK');
+    assert.equal(finished.queryId, figure.queryId);
+    assert.equal(finished.liveRestored, true);
+    assert.equal(telemetryCalls.at(-1)?.method, 'tm.live.snapshot');
+    assert.deepEqual((finished.report as HistoryRecord).figureRequestIds, [figure.requestId]);
+    assert.ok(existsSync(String((finished.report as HistoryRecord).path)));
+    assert.equal(inputs.filter(input => input.method === 'tm.history.open').length, 1);
+    assert.equal(inputs.some(input => input.method === 'tm.history.close'), false, 'finish preserves the frozen query');
+    assert.ok(!(nativeClose as HistoryRecord).status || nativeClose.status === 'OK');
+  } finally { await service.dispose(); }
 });
 
 test('Agent query tools retain the six legacy names and expose frozen sample, change, describe and statistics calls', async () => {

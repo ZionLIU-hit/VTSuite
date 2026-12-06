@@ -15,6 +15,15 @@ export type HistoryRecord = Record<string, unknown>;
 interface Scope {
   id: string;
   model?: NativeModelScope;
+  agentId?: string;
+}
+export type TelemetryAgentService = {
+  forAgent(method: string, args: Record<string, unknown>, agentId: string | undefined, signal: AbortSignal): Promise<Record<string, unknown>>;
+};
+export interface HistoryMalformedRecovery {
+  watch(input: { agentId: string; modelId: string; sessionId: string; queryId: string }): unknown;
+  stopQuery(queryId: string): void;
+  dispose(): void;
 }
 interface SavedQuery {
   scopeId: string;
@@ -34,6 +43,36 @@ interface SavedReplay {
   directory: string;
   model: NativeModelScope;
   consumerId?: string;
+}
+type InvestigationStep =
+  | 'query.open' | 'statistics' | 'sample.minimum' | 'packet.minimum' | 'sample.maximum' | 'packet.maximum'
+  | 'query.describe' | 'query.page' | 'query.sample' | 'query.packet' | 'query.change' | 'query.plot'
+  | 'intervals' | 'open_plot' | 'replay_open' | 'replay_seek' | 'replay_close'
+  | 'live_snapshot' | 'report';
+interface SavedInvestigation {
+  queryId: string;
+  scopeId: string;
+  modelId: string;
+  agentSession?: string;
+  agentId?: string;
+  sourceId: string;
+  focusVariableId: string;
+  variableIds: string[];
+  condition?: HistoryRecord;
+  minDurationNs: string;
+  options: HistoryRecord;
+  completed: Set<InvestigationStep>;
+  results: Partial<Record<InvestigationStep, HistoryRecord>>;
+  failures: Partial<Record<InvestigationStep, { code: string; message: string }>>;
+  inFlight: Map<InvestigationStep, Promise<HistoryRecord>>;
+  figureRequestId?: string;
+  figureVariableIds?: string[];
+  figureSignature?: string;
+  replayId?: string;
+  replayTargetNs?: string;
+  reportSignature?: string;
+  createdAt: number;
+  finished: boolean;
 }
 interface PendingReplayCommand {
   requestId: string;
@@ -86,6 +125,7 @@ export const historyAgentOperations = new Set<string>([
   'query.describe', 'query.sample', 'query.change', 'query.statistics',
   'query.intervals', 'query.plot', 'query.export', 'query.open_plot', 'agent.replay.open',
   'agent.replay.seek', 'agent.replay.close', 'query.report.agent',
+  'query.investigate', 'query.finish',
 ]);
 
 interface PendingFigure {
@@ -126,6 +166,7 @@ export class HistoryService {
   private readonly access: LibraryScopeResolver;
   private readonly queries = new Map<string, SavedQuery>();
   private readonly replays = new Map<string, SavedReplay>();
+  private readonly investigations = new Map<string, SavedInvestigation>();
   private readonly pendingReplayCommands = new Map<string, PendingReplayCommand>();
   private readonly pendingReplayCommandWaiters = new Map<string, Set<() => void>>();
   private readonly replayCommandAcks = new Map<string, { requestId: string; response: HistoryRecord }>();
@@ -137,9 +178,18 @@ export class HistoryService {
   private starting?: Promise<void>;
   private writeSettings: Promise<unknown> = Promise.resolve();
 
-  constructor(readonly runtime: RuntimeManager, library: ReturnType<typeof createServices>) {
+  private telemetry?: TelemetryAgentService;
+  private recovery?: HistoryMalformedRecovery;
+
+  constructor(readonly runtime: RuntimeManager, library: ReturnType<typeof createServices>, telemetry?: TelemetryAgentService,
+    recovery?: HistoryMalformedRecovery) {
     this.access = new LibraryScopeResolver(library);
+    this.telemetry = telemetry;
+    this.recovery = recovery;
   }
+
+  setTelemetryAgentService(telemetry: TelemetryAgentService | undefined) { this.telemetry = telemetry; }
+  setMalformedRecoveryCoordinator(recovery: HistoryMalformedRecovery | undefined) { this.recovery = recovery; }
 
   private get sourceDirectoriesPath() { return path.join(this.runtime.options.stateDirectory, 'history-source-directories.json'); }
   private get templatePath() { return path.join(this.runtime.options.stateDirectory, 'history-report-templates.json'); }
@@ -239,6 +289,7 @@ export class HistoryService {
 
   async dispose() {
     await this.starting?.catch(() => {});
+    this.recovery?.dispose();
     for (const pending of this.pendingReplayCommands.values()) {
       clearTimeout(pending.timer);
       pending.signal.removeEventListener('abort', pending.onAbort);
@@ -263,6 +314,7 @@ export class HistoryService {
       ]);
     }
     this.replays.clear();
+    this.investigations.clear();
     this.capturedFigures.clear();
     this.pendingReplayCommandWaiters.clear();
     this.replayCommandAcks.clear();
@@ -286,7 +338,559 @@ export class HistoryService {
   async forAgent(operation: string, args: HistoryRecord, agentId: string | undefined, signal: AbortSignal) {
     if (!historyAgentOperations.has(operation)) throw new RuntimeFailure('METHOD_DENIED', '此操作只能由工作区界面执行。');
     const model = await this.access.forAgent(agentId, args.modelId, signal);
-    return this.request(operation, args, { id: 'model:' + model.modelId, model }, signal);
+    return this.request(operation, args, { id: 'model:' + model.modelId, model, agentId }, signal);
+  }
+
+  async getInvestigationRecoveryContext(args: {
+    agentId: string;
+    modelId: string;
+    sessionId: string;
+    queryId: string;
+    completedSteps: string[];
+  }, signal: AbortSignal): Promise<HistoryRecord | undefined> {
+    const model = await this.access.forAgent(args.agentId, args.modelId, signal);
+    if (model.actor.kind !== 'agent' || model.actor.sessionId !== args.sessionId) return undefined;
+    const scopeId = 'model:' + model.modelId;
+    const query = this.queries.get(args.queryId);
+    if (!query || query.scopeId !== scopeId || query.model.modelId !== model.modelId
+        || query.ownerKind !== 'agent' || query.ownerAgentSession !== JSON.stringify([scopeId, args.sessionId])
+        || query.ownerReleased) return undefined;
+
+    const stepNames = new Set(args.completedSteps);
+    const operationSteps: Record<string, string> = {
+      vtsuite_history_open: 'query.open', vtsuite_history_describe: 'query.describe',
+      vtsuite_history_page: 'query.page', vtsuite_history_statistics: 'query.statistics',
+      vtsuite_history_sample: 'query.sample', vtsuite_history_packet: 'query.packet',
+      vtsuite_history_find_change: 'query.change', vtsuite_history_find_intervals: 'query.intervals',
+      vtsuite_history_plot: 'query.plot', vtsuite_history_report: 'query.report',
+    };
+    for (const [tool, step] of Object.entries(operationSteps)) if (stepNames.has(tool)) stepNames.add(step);
+    const state = this.investigations.get(args.queryId);
+    if (state && state.scopeId !== scopeId) return undefined;
+    if (state) for (const step of state.completed) stepNames.add(step);
+    const stats = state?.results.statistics?.variables as HistoryRecord[] | undefined;
+    const hasExtreme = (kind: 'minimum' | 'maximum') => Boolean(stats?.find(item => item.variableId === state?.focusVariableId)
+      && ((stats.find(item => item.variableId === state?.focusVariableId)![kind] as HistoryRecord | null)?.sampleIdentity));
+    const needsSample = (kind: 'minimum' | 'maximum') => state?.options.sampleAt === 'both' || state?.options.sampleAt === kind;
+    const needsPacket = (kind: 'minimum' | 'maximum') => state?.options.packetAt === 'both' || state?.options.packetAt === kind;
+    const extremeStepsComplete = (['minimum', 'maximum'] as const).every(kind => !hasExtreme(kind)
+      || (!needsSample(kind) || state?.completed.has(`sample.${kind}` as InvestigationStep))
+      && (!needsPacket(kind) || state?.completed.has(`packet.${kind}` as InvestigationStep)));
+    const plannedStepsComplete = Boolean(state
+      && state.completed.has('statistics') && extremeStepsComplete
+      && (!state.condition || state.completed.has('intervals'))
+      && (!state.options.openPlot || state.completed.has('open_plot')
+        && (state.options.capturePng === false || Boolean(state.figureRequestId)))
+      && (!state.options.startReplay || state.completed.has('replay_open')
+        && (!state.replayTargetNs || state.completed.has('replay_seek'))));
+    const reportCompleted = Boolean(state?.finished || state?.completed.has('report') || stepNames.has('query.report'));
+    const summaryOnly = Boolean(reportCompleted || plannedStepsComplete);
+    const readOnly = ['query.describe', 'query.page', 'query.statistics', 'query.sample',
+      'query.packet', 'query.change', 'query.intervals', 'query.plot'];
+    const remainingSafeSteps = summaryOnly ? [] : readOnly.filter(step => !stepNames.has(step));
+    return {
+      queryId: args.queryId,
+      sourceIds: Array.isArray(query.request.sourceIds) ? query.request.sourceIds : [],
+      variableIds: Array.isArray(query.request.variableIds) ? query.request.variableIds : [],
+      fromNs: String(query.result.fromNs ?? query.request.fromNs ?? ''),
+      toNs: String(query.result.toNs ?? query.request.toNs ?? ''),
+      completedSteps: [...stepNames], remainingSafeSteps,
+      intervalConditionRequiredFromOriginalRequest: remainingSafeSteps.includes('query.intervals') && !state?.condition,
+      readOnlyResumeOperation: !summaryOnly && remainingSafeSteps.length ? 'vtsuite_history_investigate' : null,
+      reportCompleted,
+      safeToContinue: !summaryOnly && remainingSafeSteps.length > 0, summaryOnly,
+    };
+  }
+
+  private stepFailure(error: unknown) {
+    return error instanceof RuntimeFailure
+      ? { code: error.code, message: error.message }
+      : { code: 'STEP_FAILED', message: error instanceof Error ? error.message : String(error) };
+  }
+
+  private async investigationSource(selector: string, directory: unknown, scope: Scope, signal: AbortSignal) {
+    const directories: string[] = [];
+    if (directory !== undefined) directories.push(cleanDirectory(directory));
+    else {
+      const selected = await this.selectedDirectory(scope);
+      if (selected) directories.push(selected);
+      for (const source of scope.model?.sources ?? []) {
+        if (source.type === 'directory' && !directories.some(value => value.toLocaleLowerCase() === source.absolutePath.toLocaleLowerCase()))
+          directories.push(source.absolutePath);
+      }
+    }
+    if (!directories.length)
+      throw new RuntimeFailure('RECORDING_DIRECTORY_REQUIRED', '请先在当前型号登记一个本地录制目录，或由操作员选择本地目录。');
+    const candidates: { source: HistoryRecord; directory: string }[] = [];
+    for (const candidateDirectory of directories) {
+      signal.throwIfAborted();
+      try {
+        const result = await this.request('sources.list', {
+          directory: candidateDirectory, keyword: selector, limit: 500, offset: 0, cacheDirectory: false,
+        }, scope, signal);
+        if (result.status !== 'OK')
+          throw new RuntimeFailure(String(result.code ?? 'SOURCE_LOOKUP_FAILED'),
+            String(result.message ?? '无法列出已授权目录中的录制。'));
+        const all = Array.isArray(result.sources) ? result.sources : Array.isArray(result.items) ? result.items : [];
+        const rows = all.filter((value): value is HistoryRecord => !!value && typeof value === 'object' && !Array.isArray(value));
+        const exact = rows.filter(item => [item.id, item.recordingId, item.sessionId].some(value => value === selector));
+        const matched = exact.length ? exact : rows.filter(item =>
+          [item.displayName, item.name].some(value => typeof value === 'string'
+            && value.toLocaleLowerCase().includes(selector.toLocaleLowerCase())));
+        candidates.push(...matched.map(source => ({ source, directory: result.directory as string ?? candidateDirectory })));
+        if (exact.length) break;
+      } catch (error) {
+        if (directory !== undefined || !(error instanceof RuntimeFailure)
+            || error.code !== 'RECORDING_DIRECTORY_REQUIRED') throw error;
+      }
+    }
+    if (candidates.length !== 1) {
+      throw new RuntimeFailure(candidates.length ? 'SOURCE_AMBIGUOUS' : 'SOURCE_NOT_FOUND',
+        candidates.length ? '录制关键词匹配多个已授权目录，请传入唯一 session ID 或明确目录。' : '没有在操作员选择的目录或当前型号登记目录中找到该录制。');
+    }
+    const { source: selected, directory: resolvedDirectory } = candidates[0]!;
+    const sourceId = [selected.recordingId, selected.sessionId, selected.id]
+      .find(value => typeof value === 'string' && value.length) as string | undefined;
+    if (!sourceId) throw new RuntimeFailure('INVALID_SOURCE', '录制来源缺少稳定的 session ID。');
+    return { sourceId, source: selected, directory: resolvedDirectory };
+  }
+
+  private intervalCondition(value: unknown) {
+    if (value === undefined) return undefined;
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      throw new RuntimeFailure('INVALID_CONDITION', 'intervalCondition 必须包含 kind、operator 和 value。');
+    const condition = value as HistoryRecord;
+    if (!['numeric', 'state'].includes(String(condition.kind))
+        || !['lt', 'lte', 'eq', 'gte', 'gt'].includes(String(condition.operator))
+        || typeof condition.value !== 'string' || !condition.value.trim())
+      throw new RuntimeFailure('INVALID_CONDITION', 'intervalCondition 必须包含有效的 kind、operator 和文字 value。');
+    return { kind: condition.kind, operator: condition.operator, value: condition.value.trim() };
+  }
+
+  private async runInvestigationStep(state: SavedInvestigation, step: InvestigationStep,
+    action: () => Promise<HistoryRecord>): Promise<boolean> {
+    if (state.completed.has(step)) return true;
+    const pending = state.inFlight.get(step);
+    if (pending) {
+      try { await pending; } catch { /* The original invocation records its failure below. */ }
+      return state.completed.has(step);
+    }
+    const running = (async () => {
+      try {
+        const result = await action();
+        if (result.status !== undefined && result.status !== 'OK')
+          throw new RuntimeFailure(String(result.code ?? result.status), String(result.message ?? `${step} failed.`));
+        state.results[step] = result;
+        state.completed.add(step);
+        delete state.failures[step];
+        return result;
+      } catch (error) {
+        state.failures[step] = this.stepFailure(error);
+        return { status: 'ERROR' };
+      } finally { state.inFlight.delete(step); }
+    })();
+    state.inFlight.set(step, running);
+    await running;
+    return state.completed.has(step);
+  }
+
+  private async investigate(args: HistoryRecord, scope: Scope, signal: AbortSignal) {
+    if (scope.model?.actor.kind !== 'agent' || !scope.model)
+      throw new RuntimeFailure('METHOD_DENIED', '历史调查必须来自已关联型号的 DSH Agent。');
+    const validExtremeChoice = (value: unknown): value is 'none' | 'minimum' | 'maximum' | 'both' =>
+      value === 'none' || value === 'minimum' || value === 'maximum' || value === 'both';
+    if (args.sampleAt !== undefined && !validExtremeChoice(args.sampleAt))
+      throw new RuntimeFailure('INVALID_SAMPLE_CHOICE', 'sampleAt 必须为 none、minimum、maximum 或 both。');
+    if (args.packetAt !== undefined && !validExtremeChoice(args.packetAt))
+      throw new RuntimeFailure('INVALID_PACKET_CHOICE', 'packetAt 必须为 none、minimum、maximum 或 both。');
+    if ((args.fromNs === undefined) !== (args.toNs === undefined))
+      throw new RuntimeFailure('INVALID_TIME_RANGE', '指定冻结查询子范围时必须同时提供 fromNs 和 toNs。');
+    const minDurationNs = args.minDurationNs === undefined ? '0' : cleanString(args.minDurationNs, '区间最短持续时间');
+    if (!/^\d+$/.test(minDurationNs) || BigInt(minDurationNs) > 9_223_372_036_854_775_807n)
+      throw new RuntimeFailure('INVALID_DURATION', '区间最短持续时间必须为非负 qint64 纳秒。');
+    if (args.intervalLimit !== undefined && (!Number.isInteger(args.intervalLimit)
+        || Number(args.intervalLimit) < 1 || Number(args.intervalLimit) > 10000))
+      throw new RuntimeFailure('INVALID_INTERVAL_LIMIT', 'intervalLimit 必须为 1 到 10000 的整数。');
+    let queryId = typeof args.queryId === 'string' && args.queryId.trim() ? args.queryId.trim() : '';
+    const sessionKey = this.agentSession(scope);
+    let state = queryId ? this.investigations.get(queryId) : undefined;
+    let sourceId = '';
+    let fromNs = '';
+    let toNs = '';
+    let variableIds: string[] = [];
+    let focusVariableId = '';
+    if (queryId) {
+      const query = this.readQuery(queryId, scope);
+      if (query.ownerKind !== 'agent' || query.ownerAgentSession !== sessionKey)
+        throw new RuntimeFailure('QUERY_NOT_FOUND', '此冻结查询不属于当前 DSH Agent 会话。');
+      if (state && (state.scopeId !== scope.id || state.agentSession !== sessionKey || state.agentId !== scope.agentId))
+        throw new RuntimeFailure('QUERY_NOT_FOUND', '调查进度不属于当前 DSH Agent 会话。');
+      sourceId = String((query.request.sourceIds as string[] | undefined)?.[0] ?? '');
+      fromNs = String(query.request.fromNs ?? query.result.fromNs ?? '');
+      toNs = String(query.request.toNs ?? query.result.toNs ?? '');
+      variableIds = Array.isArray(query.request.variableIds) ? (query.request.variableIds as string[]) : [];
+      if (typeof args.sourceId === 'string' && args.sourceId !== sourceId)
+        throw new RuntimeFailure('INVESTIGATION_MISMATCH', '传入的 sourceId 与冻结查询不同。');
+      if (typeof args.fromNs === 'string' && args.fromNs !== fromNs || typeof args.toNs === 'string' && args.toNs !== toNs)
+        throw new RuntimeFailure('INVESTIGATION_MISMATCH', '继续调查不能更改冻结查询时间范围。');
+      if (Array.isArray(args.variableIds) && JSON.stringify(args.variableIds) !== JSON.stringify(variableIds))
+        throw new RuntimeFailure('INVESTIGATION_MISMATCH', '继续调查不能更改冻结查询变量。');
+      focusVariableId = state?.focusVariableId ?? String(args.focusVariableId ?? variableIds[0] ?? '');
+      if (!variableIds.includes(focusVariableId))
+        throw new RuntimeFailure('INVALID_VARIABLES', 'focusVariableId 必须来自此冻结查询。');
+      if (!state) {
+        const condition = this.intervalCondition(args.intervalCondition);
+        state = {
+          queryId, scopeId: scope.id, modelId: scope.model.modelId, agentSession: sessionKey, agentId: scope.agentId,
+          sourceId, focusVariableId, variableIds, ...(condition ? { condition } : {}),
+          minDurationNs,
+          options: {}, completed: new Set(), results: {}, failures: {}, inFlight: new Map(), createdAt: Date.now(), finished: false,
+        };
+        this.investigations.set(queryId, state);
+      }
+      if (typeof args.focusVariableId === 'string' && args.focusVariableId !== state.focusVariableId)
+        throw new RuntimeFailure('INVESTIGATION_MISMATCH', '继续调查时不能更换 targetVariableId。');
+      const continuedCondition = this.intervalCondition(args.intervalCondition);
+      if (continuedCondition && state.condition && JSON.stringify(continuedCondition) !== JSON.stringify(state.condition))
+        throw new RuntimeFailure('INVESTIGATION_MISMATCH', '继续调查时不能更换区间条件。');
+      if (continuedCondition && !state.condition) state.condition = continuedCondition;
+      if (args.minDurationNs !== undefined && state.minDurationNs !== minDurationNs)
+        throw new RuntimeFailure('INVESTIGATION_MISMATCH', '继续调查时不能更换区间最短持续时间。');
+      const requestedPlot = args.openPlot === true;
+      if (requestedPlot && state.figureSignature) {
+        const plotVariables = Array.isArray(args.plotVariableIds) ? args.plotVariableIds : [state.focusVariableId];
+        const capturePng = args.capturePng === undefined ? state.options.capturePng !== false : args.capturePng !== false;
+        const signature = JSON.stringify({ type: args.plotType ?? 'time', variables: plotVariables,
+          x: args.xTelemetryId ?? null, y: args.yTelemetryIds ?? null, trajectories: args.trajectories ?? null,
+          width: args.pixelWidth ?? 1200, capturePng });
+        if (signature !== state.figureSignature)
+          throw new RuntimeFailure('INVESTIGATION_MISMATCH', '同一调查的图形设置已冻结；更改图形请显式新建查询。');
+      }
+      if (args.startReplay === true && state.replayTargetNs && args.replayTargetNs !== undefined
+          && String(args.replayTargetNs) !== state.replayTargetNs)
+        throw new RuntimeFailure('INVESTIGATION_MISMATCH', '同一调查的回放定位点已冻结；请显式新建查询。');
+    } else {
+      const selector = cleanString(args.sourceId ?? args.recordingKeyword, '录制 session ID 或唯一关键词');
+      const resolved = await this.investigationSource(selector, args.directory, scope, signal);
+      sourceId = resolved.sourceId;
+      const minimum = String(resolved.source.minReceiveNs ?? resolved.source.startedNs ?? '');
+      const maximum = String(resolved.source.maxReceiveNs ?? resolved.source.endedNs ?? '');
+      if (!/^\d+$/.test(minimum) || !/^\d+$/.test(maximum))
+        throw new RuntimeFailure('RECORDING_BOUNDS_MISSING', '录制列表缺少可用的纳秒边界。');
+      fromNs = args.fromNs === undefined ? minimum : cleanString(args.fromNs, '查询起点');
+      toNs = args.toNs === undefined ? (BigInt(maximum) + 1n).toString() : cleanString(args.toNs, '查询排除式终点');
+      variableIds = Array.isArray(args.variableIds) ? args.variableIds.map(value => cleanString(value, '查询变量')) : [];
+      focusVariableId = typeof args.focusVariableId === 'string' ? args.focusVariableId.trim() : variableIds[0] ?? '';
+      if (!variableIds.length && focusVariableId) variableIds = [focusVariableId];
+      if (!variableIds.length || !focusVariableId || !variableIds.includes(focusVariableId))
+        throw new RuntimeFailure('INVALID_VARIABLES', '请指定 query variables 和其中一个 focusVariableId。');
+      const opened = await this.request('query.open', { directory: resolved.directory, sourceIds: [sourceId], variableIds, fromNs, toNs }, scope, signal);
+      if (opened.status !== 'OK' || typeof opened.queryId !== 'string')
+        throw new RuntimeFailure(String(opened.code ?? 'QUERY_OPEN_FAILED'), String(opened.message ?? '无法冻结 SQLite 查询。'));
+      queryId = opened.queryId;
+      const condition = this.intervalCondition(args.intervalCondition);
+      state = {
+        queryId, scopeId: scope.id, modelId: scope.model.modelId, agentSession: sessionKey, agentId: scope.agentId,
+        sourceId, focusVariableId, variableIds, ...(condition ? { condition } : {}),
+        minDurationNs,
+        options: {}, completed: new Set(), results: {}, failures: {}, inFlight: new Map(), createdAt: Date.now(), finished: false,
+      };
+      this.investigations.set(queryId, state);
+      state.results['query.open'] = opened;
+      state.completed.add('query.open');
+    }
+
+    const rawMode = args.valueMode === 'decoded' ? 'decoded' : 'raw';
+    await this.runInvestigationStep(state, 'statistics', () => this.request('query.statistics', {
+      queryId, variableIds: [state!.focusVariableId], valueMode: rawMode,
+    }, scope, signal));
+    const statistics = (state!.results.statistics?.variables as HistoryRecord[] | undefined)
+      ?.find(value => value.variableId === state!.focusVariableId);
+    const sampleAt = validExtremeChoice(args.sampleAt) ? args.sampleAt
+      : validExtremeChoice(state.options.sampleAt) ? state.options.sampleAt : 'none';
+    const packetAt = validExtremeChoice(args.packetAt) ? args.packetAt
+      : validExtremeChoice(state.options.packetAt) ? state.options.packetAt : 'none';
+    state.options.sampleAt = sampleAt;
+    state.options.packetAt = packetAt;
+    if (statistics) {
+      const extrema = ['minimum', 'maximum'] as const;
+      for (const kind of extrema) {
+        const value = statistics[kind] as HistoryRecord | null | undefined;
+        if (!value?.sampleIdentity || typeof value.sampleIdentity !== 'object') continue;
+        const identity = value.sampleIdentity as HistoryRecord;
+        const suffix = kind === 'minimum' ? 'minimum' : 'maximum';
+        const sampleStep = `sample.${suffix}` as InvestigationStep;
+        const needsSample = sampleAt === 'both' || sampleAt === kind;
+        const needsPacket = packetAt === 'both' || packetAt === kind;
+        if (needsSample && !state.completed.has(sampleStep)) {
+          const priorKind = kind === 'maximum' ? 'minimum' : 'maximum';
+          const priorIdentity = (statistics[priorKind] as HistoryRecord | null | undefined)?.sampleIdentity;
+          if (priorIdentity && JSON.stringify(priorIdentity) === JSON.stringify(identity)
+              && state.results[`sample.${priorKind}` as InvestigationStep]) {
+            state.results[sampleStep] = state.results[`sample.${priorKind}` as InvestigationStep];
+            state.completed.add(sampleStep);
+          } else {
+            await this.runInvestigationStep(state, sampleStep, () => this.request('query.sample', {
+              queryId, variableId: state!.focusVariableId, sampleIdentity: identity, valueMode: rawMode,
+            }, scope, signal));
+          }
+        }
+        const sampleResult = state.results[sampleStep];
+        const packetStep = `packet.${suffix}` as InvestigationStep;
+        if (needsPacket && !state.completed.has(packetStep)) {
+          const sessionId = String(identity.sessionId ?? identity.recordingId ?? sourceId);
+          const sequence = String(identity.sequence ?? '');
+          const priorKind = kind === 'maximum' ? 'minimum' : 'maximum';
+          const priorIdentity = (statistics[priorKind] as HistoryRecord | null | undefined)?.sampleIdentity;
+          if (priorIdentity && JSON.stringify(priorIdentity) === JSON.stringify(identity)
+              && state.results[`packet.${priorKind}` as InvestigationStep]) {
+            state.results[packetStep] = state.results[`packet.${priorKind}` as InvestigationStep];
+            state.completed.add(packetStep);
+          } else {
+            await this.runInvestigationStep(state, packetStep, () => this.request('query.packet', {
+              queryId, sessionId, sequence,
+            }, scope, signal));
+          }
+        }
+      }
+    }
+    if (state.condition) {
+      const totalLimit = Number.isInteger(args.intervalLimit) ? Math.max(1, Math.min(10000, Number(args.intervalLimit))) : 2000;
+      await this.runInvestigationStep(state, 'intervals', async () => {
+        const previous = state!.results.intervals;
+        const collected = Array.isArray(previous?.intervals) ? [...previous.intervals as unknown[]] : [];
+        let cursor = previous?.hasMore === true ? previous.nextCursor as HistoryRecord | undefined : undefined;
+        let hasMore = previous?.hasMore === true;
+        while (collected.length < totalLimit && (!previous || hasMore || collected.length === 0)) {
+          signal.throwIfAborted();
+          const limit = Math.min(200, totalLimit - collected.length);
+          const page = await this.request('query.intervals', {
+            queryId, variableId: state!.focusVariableId, valueMode: rawMode,
+            condition: state!.condition!, minDurationNs: state!.minDurationNs, limit,
+            ...(cursor ? { afterCursor: cursor } : {}),
+          }, scope, signal);
+          if (page.status !== 'OK') throw new RuntimeFailure(String(page.code ?? page.status), String(page.message ?? '区间查询失败。'));
+          const rows = Array.isArray(page.intervals) ? page.intervals : [];
+          collected.push(...rows);
+          hasMore = page.hasMore === true;
+          const next = page.nextCursor && typeof page.nextCursor === 'object' ? page.nextCursor as HistoryRecord : undefined;
+          if (hasMore && (!next || JSON.stringify(next) === JSON.stringify(cursor)))
+            throw new RuntimeFailure('INTERVAL_CURSOR_STALLED', '连续区间分页游标未前进。');
+          cursor = next;
+          if (!rows.length || !hasMore) break;
+        }
+        return { status: 'OK', queryId, variableId: state!.focusVariableId, condition: state!.condition,
+          intervals: collected, intervalCount: collected.length, hasMore, nextCursor: hasMore ? cursor ?? null : null,
+          complete: !hasMore };
+      });
+      if (state.results.intervals?.hasMore === true) {
+        state.completed.delete('intervals');
+        state.failures.intervals = { code: 'INTERVAL_MORE_AVAILABLE', message: '仍有更多条件区间；以相同 queryId 重调 vtsuite_history_investigate 可继续分页。' };
+      }
+    }
+    const readOnlyOnly = args.readOnlyOnly === true;
+    const openPlot = !readOnlyOnly && (args.openPlot === true || state.options.openPlot === true);
+    const startReplay = !readOnlyOnly && (args.startReplay === true || state.options.startReplay === true);
+    const capturePng = args.capturePng === undefined ? state.options.capturePng !== false : args.capturePng !== false;
+    state.options.openPlot = openPlot;
+    state.options.startReplay = startReplay;
+    state.options.capturePng = capturePng;
+    if (openPlot) {
+      const plotVariableIds = Array.isArray(args.plotVariableIds)
+        ? args.plotVariableIds.map(value => cleanString(value, '绘图变量'))
+        : [state.focusVariableId];
+      const plotType = typeof args.plotType === 'string' ? args.plotType : 'time';
+      const signature = JSON.stringify({ type: plotType, variables: plotVariableIds,
+        x: args.xTelemetryId ?? null, y: args.yTelemetryIds ?? null, trajectories: args.trajectories ?? null,
+        width: args.pixelWidth ?? 1200, capturePng });
+      if (state.figureSignature && state.figureSignature !== signature)
+        throw new RuntimeFailure('INVESTIGATION_MISMATCH', '同一调查图形配置已冻结。请显式新建查询后再更换图形。');
+      state.figureSignature = signature;
+      state.figureVariableIds = plotVariableIds;
+      state.options.plotType = plotType;
+      if (!state.completed.has('open_plot')) {
+        const plotArgs: HistoryRecord = {
+          queryId, plotType, variableIds: plotVariableIds,
+          capturePng, pixelWidth: Number.isInteger(args.pixelWidth) ? args.pixelWidth : 1200,
+          ...(typeof args.xTelemetryId === 'string' ? { xTelemetryId: args.xTelemetryId } : {}),
+          ...(Array.isArray(args.yTelemetryIds) ? { yTelemetryIds: args.yTelemetryIds } : {}),
+          ...(Array.isArray(args.trajectories) ? { trajectories: args.trajectories } : {}),
+          ...(typeof args.toleranceNs === 'string' ? { toleranceNs: args.toleranceNs } : {}),
+        };
+        await this.runInvestigationStep(state, 'open_plot', () => this.request('query.open_plot', plotArgs, scope, signal));
+        if (state.results.open_plot?.capturedFigure === true && typeof state.results.open_plot.requestId === 'string')
+          state.figureRequestId = String(state.results.open_plot.requestId);
+      }
+    }
+    if (startReplay) {
+      const intervals = state.results.intervals?.intervals as HistoryRecord[] | undefined;
+      const minimum = statistics?.minimum as HistoryRecord | undefined;
+      const intervalWasRequested = Boolean(state.condition);
+      const intervalsComplete = state.completed.has('intervals');
+      const inferredTarget = intervalWasRequested
+        ? intervals?.[0]?.startSampleIdentity && (intervals[0]!.startSampleIdentity as HistoryRecord).timeNs
+        : minimum?.sampleIdentity && (minimum.sampleIdentity as HistoryRecord).timeNs;
+      const targetNs = args.replayTargetNs === undefined ? String(inferredTarget ?? '') : cleanString(args.replayTargetNs, '回放定位时间');
+      if (!targetNs && args.replayTargetNs === undefined) {
+        const code = intervalWasRequested && intervalsComplete ? 'NO_MATCHING_INTERVAL' : 'REPLAY_TARGET_UNAVAILABLE';
+        const message = code === 'NO_MATCHING_INTERVAL'
+          ? '没有匹配的条件区间；查询已保留，可传 replayTargetNs 指定其他样本。'
+          : '尚无可定位的区间边界或已查样本；查询已保留，可在同一 queryId 重试。';
+        state.failures.replay_seek = { code, message };
+      } else {
+        if (targetNs) state.replayTargetNs = targetNs;
+        if (!state.completed.has('replay_open')) {
+          await this.runInvestigationStep(state, 'replay_open', () => this.request('agent.replay.open', { queryId }, scope, signal));
+          if (typeof state.results.replay_open?.replayId === 'string')
+            state.replayId = String(state.results.replay_open.replayId);
+        }
+        if (state.replayId && targetNs && !state.completed.has('replay_seek')) {
+          const seekArgs: HistoryRecord = { queryId, replayId: state.replayId, targetNs, mode: 'jump' };
+          await this.runInvestigationStep(state, 'replay_seek', () => this.request('agent.replay.seek', seekArgs, scope, signal));
+        }
+      }
+    }
+
+    const errors = Object.entries(state.failures).map(([step, failure]) => ({ step, ...failure }));
+    const extremes = (['minimum', 'maximum'] as const).map(kind => {
+      const raw = statistics?.[kind] as HistoryRecord | null | undefined;
+      if (!raw || typeof raw !== 'object') return { kind, value: null, sampleIdentity: null,
+        ...(sampleAt === 'both' || sampleAt === kind ? { sample: null } : {}),
+        ...(packetAt === 'both' || packetAt === kind ? { packetHex: null } : {}) };
+      const sampleStep = `sample.${kind}` as InvestigationStep;
+      const packetStep = `packet.${kind}` as InvestigationStep;
+      const sample = state!.results[sampleStep]?.sample as HistoryRecord | undefined;
+      const packet = state!.results[packetStep]?.packet as HistoryRecord | undefined;
+      return { kind, value: raw.value ?? null, sampleIdentity: raw.sampleIdentity ?? null,
+        ...(sampleAt === 'both' || sampleAt === kind ? { sample: sample ?? null } : {}),
+        ...(packetAt === 'both' || packetAt === kind ? { packetHex: packet?.datagram_hex ?? null } : {}) };
+    });
+    const compactStatistics = statistics ? {
+      variableId: state.focusVariableId,
+      sampleCount: statistics.sampleCount, validCount: statistics.validCount, invalidCount: statistics.invalidCount,
+      numericCount: statistics.numericCount, mean: statistics.mean,
+      minimum: (statistics.minimum as HistoryRecord | null)?.value ?? null,
+      maximum: (statistics.maximum as HistoryRecord | null)?.value ?? null,
+    } : null;
+    return {
+      status: errors.length ? 'PARTIAL' : 'OK', queryId, sourceId, fromNs, toNs, variableIds,
+      focusVariableId: state.focusVariableId,
+      statistics: compactStatistics, extremes,
+      intervals: state.results.intervals?.intervals ?? [],
+      intervalCount: Array.isArray(state.results.intervals?.intervals)
+        ? (state.results.intervals!.intervals as unknown[]).length : 0,
+      intervalsHaveMore: state.results.intervals?.hasMore === true,
+      nextIntervalCursor: state.results.intervals?.hasMore === true ? state.results.intervals.nextCursor ?? null : null,
+      plot: state.results.open_plot ? { status: 'OK', requestId: state.figureRequestId,
+        plotType: state.options.plotType, variableIds: state.figureVariableIds } : state.failures.open_plot ? { status: 'ERROR', ...state.failures.open_plot } : null,
+      replay: state.replayId ? { replayId: state.replayId,
+        open: state.completed.has('replay_open'), positioned: state.completed.has('replay_seek'),
+        currentNs: state.results.replay_seek?.currentNs ?? state.results.replay_seek?.timeNs ?? state.results.replay_open?.currentNs ?? state.results.replay_open?.timeNs ?? null } : null,
+      completedSteps: [...state.completed], errors,
+    };
+  }
+
+  private async finishInvestigation(args: HistoryRecord, scope: Scope, signal: AbortSignal) {
+    const queryId = cleanString(args.queryId, '查询 ID');
+    const query = this.readQuery(queryId, scope);
+    const state = this.investigations.get(queryId);
+    const sessionKey = this.agentSession(scope);
+    if (scope.model?.actor.kind !== 'agent' || query.ownerKind !== 'agent' || query.ownerAgentSession !== sessionKey)
+      throw new RuntimeFailure('QUERY_NOT_FOUND', '此冻结查询不属于当前 DSH Agent 会话。');
+    if (state && (state.scopeId !== scope.id || state.agentSession !== sessionKey || state.agentId !== scope.agentId))
+      throw new RuntimeFailure('QUERY_NOT_FOUND', '调查进度不属于当前 DSH Agent 会话。');
+    let replay = state?.replayId ? this.replays.get(state.replayId) : undefined;
+    if (!replay) {
+      const found = [...this.replays.values()].filter(value => value.queryId === queryId && value.scopeId === scope.id);
+      if (found.length === 1) replay = found[0];
+    }
+    const requiresLiveRestoration = Boolean(replay || state?.replayId || state?.completed.has('replay_open'));
+    let replayClosed: HistoryRecord = { status: 'OK', queryId, replayClosed: false };
+    if (replay && !state?.completed.has('replay_close')) {
+      if (state) {
+        await this.runInvestigationStep(state, 'replay_close', () => this.request('agent.replay.close', { queryId, replayId: replay!.replayId }, scope, signal));
+        replayClosed = state.results.replay_close ?? { status: 'ERROR', ...(state.failures.replay_close ?? {}) };
+      } else replayClosed = await this.request('agent.replay.close', { queryId, replayId: replay.replayId }, scope, signal);
+    } else if (state?.results.replay_close) replayClosed = state.results.replay_close;
+    else if (requiresLiveRestoration) replayClosed = { status: 'ERROR', code: 'REPLAY_NOT_FOUND', message: '调查记录的回放未在当前型号中找到，无法确认退出状态。' };
+
+    const columns = Array.isArray(query.result.columns) ? query.result.columns as HistoryRecord[] : [];
+    const variableIds = Array.isArray(args.liveVariableIds)
+      ? args.liveVariableIds.map(value => cleanString(value, '实时验证变量'))
+      : state ? [state.focusVariableId] : Array.isArray(args.variableIds)
+        ? args.variableIds.map(value => cleanString(value, '实时验证变量')) : [];
+    let live: HistoryRecord | null = null;
+    let liveError: { code: string; message: string } | null = null;
+    if (this.telemetry && scope.agentId && state) {
+      try {
+        const snapshot = await this.telemetry.forAgent('tm.live.snapshot', { modelId: query.model.modelId, variableIds }, state.agentId, signal);
+        if (snapshot.status !== 'OK') throw new RuntimeFailure(String(snapshot.code ?? snapshot.status), String(snapshot.message ?? '无法确认退出后的实时值。'));
+        live = snapshot;
+        state.results.live_snapshot = snapshot;
+        state.completed.add('live_snapshot');
+        delete state.failures.live_snapshot;
+      } catch (error) {
+        liveError = this.stepFailure(error);
+        state.failures.live_snapshot = liveError;
+      }
+    } else if (this.telemetry && scope.agentId) {
+      try {
+        const snapshot = await this.telemetry.forAgent('tm.live.snapshot', { modelId: query.model.modelId, variableIds }, scope.agentId, signal);
+        if (snapshot.status === 'OK') live = snapshot;
+        else liveError = this.stepFailure(new RuntimeFailure(String(snapshot.code ?? snapshot.status), String(snapshot.message ?? '无法确认退出后的实时值。')));
+      } catch (error) { liveError = this.stepFailure(error); }
+    } else {
+      liveError = { code: 'TELEMETRY_UNAVAILABLE', message: '实时遥测快照服务当前不可用。' };
+    }
+
+    if (state?.options.openPlot && state.options.capturePng !== false && !state.figureRequestId
+        && !state.completed.has('report')) {
+      const failure = { code: 'REPORT_FIGURE_NOT_CAPTURED',
+        message: '图窗未返回成功捕获的 PNG，因此未生成用户要求的带图报告。可在同一 queryId 重试图窗后 finish。' };
+      state.failures.report = failure;
+      const liveRestored = live?.status === 'OK' && (live.reception as HistoryRecord | undefined)?.running === true;
+      return { status: 'PARTIAL', queryId, replay: replayClosed, live: live ?? null, liveRestored,
+        ...(liveError ? { liveError } : {}), report: null, errors: [failure] };
+    }
+
+    const figureRequestId = typeof args.figureRequestId === 'string' ? cleanString(args.figureRequestId, '图形 requestId')
+      : state?.figureRequestId;
+    if (state?.figureRequestId && figureRequestId && state.figureRequestId !== figureRequestId)
+      throw new RuntimeFailure('INVESTIGATION_MISMATCH', 'DOCX 图形必须引用本次同一 queryId 已成功显示并捕获的图。');
+    const reportVariables = Array.isArray(args.variableIds) ? args.variableIds.map(value => cleanString(value, '报告变量'))
+      : state?.figureVariableIds ?? (state ? [state.focusVariableId] : columns.map(column => String(column.id)));
+    const reportArgs: HistoryRecord = {
+      queryId,
+      filename: typeof args.filename === 'string' ? args.filename : `历史查询-${queryId.slice(0, 8)}.docx`,
+      title: typeof args.title === 'string' ? args.title : '遥测历史查询报告',
+      variableIds: reportVariables,
+      valueMode: args.valueMode === 'raw' || args.valueMode === 'engineering' ? args.valueMode : 'both',
+      ...(figureRequestId ? { figureRequestIds: [figureRequestId] } : {}),
+      ...(typeof args.fromNs === 'string' ? { fromNs: args.fromNs } : {}),
+      ...(typeof args.toNs === 'string' ? { toNs: args.toNs } : {}),
+      ...(typeof args.templateId === 'string' ? { templateId: args.templateId } : {}),
+    };
+    const reportSignature = JSON.stringify(reportArgs);
+    if (state?.reportSignature && state.reportSignature !== reportSignature)
+      throw new RuntimeFailure('REPORT_ALREADY_CREATED', '同一冻结查询的报告已按其他设置生成；请继续使用原报告回执或调用报告工具创建不同名称。');
+    if (state && !state.reportSignature) state.reportSignature = reportSignature;
+
+    let report: HistoryRecord;
+    let reportReused = false;
+    if (state?.completed.has('report') && state.results.report) { report = state.results.report; reportReused = true; }
+    else {
+      if (state) {
+        await this.runInvestigationStep(state, 'report', () => this.request('query.report.agent', reportArgs, scope, signal));
+        report = state.results.report ?? { status: 'ERROR', ...(state.failures.report ?? {}) };
+      } else report = await this.request('query.report.agent', reportArgs, scope, signal);
+    }
+    const replayCloseOk = replayClosed.status === 'OK';
+    const liveRestored = live?.status === 'OK' && (live.reception as HistoryRecord | undefined)?.running === true;
+    const liveRequirementSatisfied = !requiresLiveRestoration || liveRestored;
+    if (state) state.finished = report.status === 'OK' && replayCloseOk && liveRequirementSatisfied;
+    return { status: report.status === 'OK' && replayCloseOk && liveRequirementSatisfied ? 'OK' : 'PARTIAL', queryId,
+      replay: replayClosed, live: live ?? null, liveRestored, ...(liveError ? { liveError } : {}),
+      report, reportReused };
   }
 
   private async readNative(method: string, args: HistoryRecord, scope: Scope, signal: AbortSignal) {
@@ -767,6 +1371,8 @@ export class HistoryService {
         { id: scopeId, model: query.model }, signal);
       this.queries.delete(queryId);
       this.deleteCapturedFigures(queryId, scopeId);
+      this.investigations.delete(queryId);
+      this.recovery?.stopQuery(queryId);
     }
     return { released, retainedByAgent: !query.ownerReleased, figureReferences: query.figureReferences.size };
   }
@@ -783,6 +1389,8 @@ export class HistoryService {
       { id: scope.id, model: query.model }, signal);
     this.queries.delete(queryId);
     this.deleteCapturedFigures(queryId, scope.id);
+    this.investigations.delete(queryId);
+    this.recovery?.stopQuery(queryId);
     return result;
   }
 
@@ -911,6 +1519,8 @@ export class HistoryService {
 
   private async request(operation: string, args: HistoryRecord, scope: Scope, signal: AbortSignal): Promise<HistoryRecord> {
     signal.throwIfAborted();
+    if (operation === 'query.investigate') return this.investigate(args, scope, signal);
+    if (operation === 'query.finish') return this.finishInvestigation(args, scope, signal);
     if (operation === 'agent.replay.open') return this.waitForReplayCommand('open', args, scope, signal);
     if (operation === 'agent.replay.seek') return this.waitForReplayCommand('seek', args, scope, signal);
     if (operation === 'agent.replay.close') return this.waitForReplayCommand('close', args, scope, signal);
@@ -958,9 +1568,11 @@ export class HistoryService {
         if (!sameAsOperatorChoice && !registered)
           throw new RuntimeFailure('MODEL_SCOPE_DENIED', 'Agent 只能读取操作员已选择的目录或当前型号登记目录。');
       }
-      const result = await this.readNative('hist.sources', { ...args, directory }, scope, signal);
+      const nativeArgs: HistoryRecord = { ...args, directory };
+      delete nativeArgs.cacheDirectory;
+      const result = await this.readNative('hist.sources', nativeArgs, scope, signal);
       const session = this.agentSession(scope);
-      if (session && args.directory !== undefined) this.agentDirectories.set(session, directory);
+      if (session && args.directory !== undefined && args.cacheDirectory !== false) this.agentDirectories.set(session, directory);
       if (args.directory !== undefined && scope.model?.actor.kind !== 'agent' && result.status === 'OK')
         await this.saveSourceDirectory(scope.id, directory);
       return { ...result, directory };
@@ -987,6 +1599,7 @@ export class HistoryService {
         this.rejectReplayCommands(String(args.queryId), scope.id,
           new RuntimeFailure('QUERY_CLOSED', 'Agent 已关闭历史查询，未完成的回放请求已取消。'));
         query.ownerReleased = true;
+        this.recovery?.stopQuery(String(args.queryId));
         if (query.figureReferences.size > 0) return { status: 'OK', queryId: args.queryId,
           retainedByUi: true, figureReferences: query.figureReferences.size };
       }
@@ -1047,7 +1660,18 @@ export class HistoryService {
 
     let directory: string;
     let modelScope = scope;
-    if (operation === 'query.open' || operation === 'variables.list') {
+    if (operation === 'query.open' && args.directory !== undefined) {
+      directory = cleanDirectory(args.directory);
+      if (scope.model?.actor.kind === 'agent') {
+        const savedDirectory = await this.sourceDirectory(scope.id);
+        const sameAsOperatorChoice = savedDirectory
+          && path.resolve(savedDirectory).toLowerCase() === path.resolve(directory).toLowerCase();
+        const registered = scope.model.sources.some(source => source.type === 'directory'
+          && isWithinDirectory(directory, source.absolutePath));
+        if (!sameAsOperatorChoice && !registered)
+          throw new RuntimeFailure('MODEL_SCOPE_DENIED', 'Agent 只能读取操作员已选择的目录或当前型号登记目录。');
+      }
+    } else if (operation === 'query.open' || operation === 'variables.list') {
       directory = await this.selectedDirectory(scope);
       if (!directory) throw new RuntimeFailure('RECORDING_DIRECTORY_REQUIRED', '请先选择本地 SQLite 录制目录。');
     } else {
@@ -1071,6 +1695,12 @@ export class HistoryService {
         ...(scope.model.actor.kind === 'agent' ? { ownerAgentSession: this.agentSession(scope) } : {}),
         ownerReleased: false, figureReferences: new Set(),
       });
+      if (scope.model.actor.kind === 'agent' && scope.model.actor.sessionId && scope.agentId && this.recovery) {
+        try {
+          this.recovery.watch({ agentId: scope.agentId, modelId: scope.model.modelId,
+            sessionId: scope.model.actor.sessionId, queryId: result.queryId });
+        } catch { /* Recovery is best-effort; opening the read-only query still succeeds. */ }
+      }
     }
     return result;
   }

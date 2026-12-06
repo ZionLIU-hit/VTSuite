@@ -21,6 +21,16 @@
 
 在 XY 图上，滚轮围绕指针缩放 X 轴，Ctrl 加滚轮缩放 Y 轴。中键拖动平移坐标，长按左键后拖动或使用「框选放大」选择局部范围，双击恢复。XYZ 图的左键拖动旋转，中键或 Shift 加左键拖动平移，滚轮缩放，双击回到初始视角。悬停和点击样本可核对真实的接收时间、物理序号及数值。
 
+## DSH Agent 一次调用的历史取证
+
+`vtsuite_history_investigate` 可在一次 Agent 工具调用内冻结新查询，或继续明确给定的 `queryId`，并串接统计、极值样本回查、原包读取及条件区间分页。新查询传 `sourceId`（录制 session ID；也可传唯一 `recordingKeyword`）、`focusVariableId`，以及可选 `variableIds` 和半开时间范围。若当前会话还没有选目录，工具会在当前型号登记的目录中查找；有多个候选时会要求用唯一 session ID 或明确目录。省略时间时使用录制边界。区间条件由 `intervalCondition` 指定。
+
+完整报文只在明确需要时读取：`packetAt` 可设为 `minimum`、`maximum` 或 `both`，默认 `none`。`sampleAt` 控制极值样本精查，也默认为 `none`；统计仍会返回极值、样本数量及精确 `sampleIdentity`。因此平时可以先看到两端极值，确需样本/原包时再选对应极值，不会默认把整包载荷复制两遍给模型。区间默认最多扫描 2000 段；如返回 `intervalsHaveMore=true` 和 `nextIntervalCursor`，用同一 `queryId` 续跑，工具保留已完成页并继续查询剩余区间。
+
+工具默认只读数据。自然语言明确要求在界面开图时传 `openPlot=true`；开图确认后由 Host 捕获 PNG。明确要求操作历史回放时传 `startReplay=true`；UI 在新的回放会话中打开冻结查询并暂停定位到首个匹配区间边界，或定位到用户传入的 `replayTargetNs`。它不会启动物理接收。任一步骤未成功时会返回同一 `queryId`、已完成步骤及失败步骤；将 queryId 原样传回 `vtsuite_history_investigate` 可续办，重复调用不会重做已确认步骤，也不会悄悄创建另一个冻结查询。`readOnlyOnly=true` 可用于错误恢复，强制跳过开图和回放。
+
+收到操作者确认实时帧已更新后，用 `vtsuite_history_finish` 传回同一 queryId 和报告名。Host 通过同一型号会话保存的回放与图形引用退出该回放、读取最新实时状态，然后写 DOCX 并直接返回权威写入回执，包含路径、字节数、行数、时间窗和图形 ID。实时快照失败会在结果中明确标为未确认，报告仍可成功写入；若报告已成功，重试只复用已有报告，不重复生成。该工具保留冻结查询，保存的同一会话调查进度只能用匹配的 queryId 续办。
+
 ## 文件与备份
 
 每个会话的原始数据库以 UUID 命名，包含原始字节、物理包序号、接收时间和来源。新录制的观测位于同目录的 `.observations-v2/<会话 UUID>.sqlite`，其中含类型、质量、来源和支持绘图缩放的摘要。本软件录制时同时保存 `<会话 UUID>.protocol.json`。

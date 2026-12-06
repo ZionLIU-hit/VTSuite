@@ -5,8 +5,10 @@ import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { runtimeErrorResult } from '../../vtsuite-runtime-host/src/access.js';
 import type {} from '../../vtsuite-runtime-host/src/index.js';
+import type { SessionController } from '@deepseek-ai/dsh-api-session-controller';
 import { historyRemote } from './remote.js';
-import { HistoryService, type HistoryRecord } from './service.js';
+import { MalformedAgentRecovery, type AgentRecoveryContext } from './malformed-agent-recovery.js';
+import { HistoryService, type HistoryRecord, type TelemetryAgentService } from './service.js';
 
 export const name = 'vtsuite-history';
 export const inject = ['pluginPackages', 'typert', 'vtsuiteRuntime', 'vtsuiteLibrary', 'tools'];
@@ -184,10 +186,85 @@ function registerTools(ctx: Context, service: HistoryService) {
     figureRequestIds: optionalList('可选图形 requestId，必须来自此冻结查询中成功显示且 Host 捕获 PNG 的 open_plot。'),
     replaceExisting: { type: 'boolean' as const, description: '明确确认覆盖同名普通文件。默认 false。' },
   });
+  const intervalCondition = {
+    type: 'object' as const, additionalProperties: false as const,
+    description: '可选条件区间。kind=numeric 或 state，operator 为 lt/lte/eq/gte/gt，value 为十进制值或状态标签。',
+    properties: {
+      kind: { type: 'string' as const, enum: ['numeric', 'state'] },
+      operator: { type: 'string' as const, enum: ['lt', 'lte', 'eq', 'gte', 'gt'] },
+      value: str('数值阈值或状态代码/枚举标签。'),
+    },
+  };
+  register('investigate', 'query.investigate',
+    '把一项历史取证压成一次 Agent 调用：建立或继续同一只读冻结查询，返回极值及样本身份，可按 sampleAt/packetAt 选择精确样本或完整原包，并按给定条件分页查连续区间。默认只查数据；只有 openPlot/startReplay 明确为 true 才操作界面。失败返回同一 queryId 和已完成步骤，可重调继续，不会静默另开查询或启动物理接收。', {
+      queryId: str('续跑同一冻结查询时传入；新调查时省略。'),
+      sourceId: str('录制 session ID 或唯一名称关键词。新查询必填；只能在操作员选择或型号登记的目录查找。'),
+      recordingKeyword: str('当 sourceId 省略时使用的唯一录制关键词。'),
+      directory: str('可选已选择或型号登记的绝对录制目录。'),
+      variableIds: optionalList('新查询冻结的变量 ID。省略时使用 focusVariableId。'),
+      focusVariableId: str('进行极值、样本、原包和区间核对的变量 ID，默认查询变量第一项。'),
+      fromNs: str('可选冻结查询接收时间起点，包含；省略则使用录制首样本。'),
+      toNs: str('可选冻结查询接收时间终点，不包含；省略则包含录制末样本。'),
+      valueMode,
+      sampleAt: { type: 'string' as const, enum: ['none', 'minimum', 'maximum', 'both'], description: '极值样本精确回查方式，默认 none；原包单独由 packetAt 控制。' },
+      packetAt: { type: 'string' as const, enum: ['none', 'minimum', 'maximum', 'both'], description: '完整原始报文字节的回查方式，默认 none，避免未请求时返回报文。明确要求原包时填 minimum、maximum 或 both。' },
+      intervalCondition,
+      minDurationNs: str('区间最短持续纳秒数，默认 0。'),
+      intervalLimit: optionalInteger('单次调用最多扫描的区间总数，最多 10000，默认 2000。仍有更多时返回 hasMore 与 cursor，可用同一 queryId 继续。'),
+      openPlot: { type: 'boolean' as const, description: '明确要求界面开图时设为 true，默认 false。' },
+      startReplay: { type: 'boolean' as const, description: '明确要求启动暂停回放并定位时设为 true，默认 false。' },
+      replayTargetNs: str('可选暂停定位时间；省略时定位到首个匹配区间边界或已查到的最小样本。'),
+      plotType: { type: 'string' as const, enum: ['time', 'step', 'xy', 'xyz'], description: 'openPlot=true 时的图形类型，默认 time。' },
+      plotVariableIds: optionalList('openPlot=true 时显示的变量，默认仅焦点变量。'),
+      pixelWidth: optionalInteger('开图绘图像素宽度，默认 1200。'),
+      xTelemetryId: str('XY X 轴变量。'), yTelemetryIds: optionalList('XY Y 轴变量。'),
+      toleranceNs: str('XY/XYZ 时间配对容差，十进制纳秒。'),
+      capturePng: { type: 'boolean' as const, description: 'openPlot=true 时捕获可供 DOCX 引用的 PNG，默认 true。' },
+      trajectories: optionalObjectList('XYZ 轨迹。', {
+        id: str('轨迹 ID。'), xTelemetryId: str('X 轴变量。', true), yTelemetryId: str('Y 轴变量。', true),
+        zTelemetryId: str('Z 轴变量。', true), toleranceNs: str('配对容差。'),
+        xValueMode: valueMode, yValueMode: valueMode, zValueMode: valueMode,
+      }),
+      readOnlyOnly: { type: 'boolean' as const, description: '失败恢复时只续跑读取步骤，强制跳过开图、回放和报告。' },
+    });
+  register('finish', 'query.finish',
+    '完成同一冻结查询的回放退出与报告收尾。自动使用该 queryId 专属 replayId 和图形 requestId，退出回放后读取当前实时值，再写 DOCX 并返回最终文件路径/大小/行数；默认保留冻结查询，不需要重复查询或用 shell 查找文件。', {
+      queryId,
+      filename: str('可选 DOCX 文件名，不含目录；默认按 queryId 生成。'),
+      title: str('可选报告标题。'),
+      variableIds: optionalList('可选报告变量，默认使用已捕获图中的同一变量集。'),
+      liveVariableIds: optionalList('回放退出后要核对最新实时值的变量，默认焦点变量。'),
+      figureRequestId: str('仅当调查不是由 vtsuite_history_investigate 开始时传入；必须是此 queryId 下成功捕获的图。'),
+      valueMode: { type: 'string' as const, enum: ['raw', 'engineering', 'both'] },
+      templateId: str('可选型号已保存报告模板 ID。'),
+    });
 }
 
 export function apply(ctx: Context) {
-  const service = new HistoryService(ctx.vtsuiteRuntime, ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>);
+  let telemetry: TelemetryAgentService | undefined;
+  try {
+    const candidate = ctx.get('vtsuiteTelemetry') as TelemetryAgentService;
+    if (candidate && typeof candidate.forAgent === 'function') telemetry = candidate;
+  } catch { /* Telemetry can be disabled independently. */ }
+  const service = new HistoryService(ctx.vtsuiteRuntime, ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>, telemetry);
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['vtsuiteTelemetry'], injected => {
+      const candidate = (injected as unknown as { vtsuiteTelemetry?: TelemetryAgentService }).vtsuiteTelemetry;
+      service.setTelemetryAgentService(candidate && typeof candidate.forAgent === 'function' ? candidate : undefined);
+      return () => service.setTelemetryAgentService(undefined);
+    });
+    ctx.inject(['sessionController'], injected => {
+      const sessionController = (injected as unknown as { sessionController?: SessionController }).sessionController;
+      if (!sessionController) return () => {};
+      const recovery = new MalformedAgentRecovery(sessionController, async (input, signal) =>
+        await service.getInvestigationRecoveryContext(input, signal) as AgentRecoveryContext | undefined);
+      service.setMalformedRecoveryCoordinator(recovery);
+      return () => {
+        service.setMalformedRecoveryCoordinator(undefined);
+        recovery.dispose();
+      };
+    });
+  }
   ctx.provide('vtsuiteHistoryService', service);
   ctx.effect(() => () => service.dispose());
   ctx.plugin(HistoryGateway);
