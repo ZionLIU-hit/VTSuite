@@ -16,9 +16,11 @@ class EventFeed {
   private readonly queued: Frame[] = [];
   private readonly waiters: ((frame: Frame) => void)[] = [];
   readonly opening: Frame;
+  lastSequence: number;
 
   constructor(records: Event[]) {
     const cursor = records.at(-1)?.seq ?? 0;
+    this.lastSequence = cursor;
     this.opening = {
       type: 'snapshot', header: { version: 1, id: sessionId, createdAt: 1, isSeeded: false },
       cursor, records: records.map(event => ({ type: 'event', event })), hasMore: false,
@@ -27,6 +29,7 @@ class EventFeed {
   }
 
   push(event: Event) {
+    this.lastSequence = Math.max(this.lastSequence, event.seq);
     const frame = { type: 'event', event } as Frame;
     const waiter = this.waiters.shift();
     if (waiter) waiter(frame); else this.queued.push(frame);
@@ -54,6 +57,7 @@ class TestSessionController {
   nextTurnInbox: unknown[] = [];
   nextStepInbox: unknown[] = [];
   idleReads = 0;
+  admitRecoveryPrompt = false;
 
   constructor(readonly feed: EventFeed) {}
 
@@ -72,6 +76,13 @@ class TestSessionController {
 
   async prompt(request: Record<string, unknown>) {
     this.prompts.push(request);
+    if (this.admitRecoveryPrompt) {
+      const turn = this.prompts.length + 1;
+      this.feed.push(event(this.feed.lastSequence + 1, 'turn/start', { turn }));
+      this.feed.push(event(this.feed.lastSequence + 1, 'user/message', {
+        role: 'user', source: { kind: 'user-rpc', rpcId: request.requestId },
+      }));
+    }
     return { accepted: true as const };
   }
 }
@@ -113,6 +124,7 @@ async function allowRecovery(controller: TestSessionController, input = context)
     assert.equal(request.sessionId, sessionId);
     assert.equal(request.modelId, modelId);
     assert.equal(request.queryId, queryId);
+    assert.deepEqual(request.completedSteps, ['vtsuite_history_open', 'vtsuite_history_statistics']);
     return input;
   });
   recovery.watch({ agentId, modelId, sessionId, queryId });
@@ -141,18 +153,21 @@ test('the Host follows the same DSH Session and resumes only remaining read-only
 test('the same malformed failure in the queued recovery turn does not create a retry loop', async () => {
   const feed = new EventFeed(openedQueryEvents());
   const controller = new TestSessionController(feed);
+  controller.admitRecoveryPrompt = true;
   const recovery = new MalformedAgentRecovery(controller as unknown as SessionController, async () => context);
   recovery.watch({ agentId, modelId, sessionId, queryId });
   feed.push(event(8, 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'MALFORMED_RESPONSE' } } }));
   await flush();
   assert.equal(controller.prompts.length, 1);
-  const requestId = controller.prompts[0]!.requestId as string;
-  feed.push(event(9, 'turn/start', { turn: 2 }));
-  feed.push(event(10, 'user/message', { role: 'user', source: { kind: 'user-rpc', rpcId: requestId } }));
-  feed.push(event(11, 'assistant/attempt', { turn: 2, step: 1, stream: [] }));
-  feed.push(event(12, 'turn/end', { turn: 2, reason: { kind: 'error', error: { code: 'MALFORMED_RESPONSE' } } }));
+  assert.equal(recovery.isRecoveryLocked(sessionId), true);
+  assert.equal(recovery.toolDenial(sessionId, 'vtsuite_history_sample', { queryId }), undefined);
+  assert.match(String(recovery.toolDenial(sessionId, 'vtsuite_history_open', { queryId: 'wrong-query' })), /原冻结查询/);
+  assert.match(String(recovery.toolDenial(sessionId, 'pwsh', {})), /仅允许同一冻结查询/);
+  feed.push(event(feed.lastSequence + 1, 'assistant/attempt', { turn: 2, step: 1, stream: [] }));
+  feed.push(event(feed.lastSequence + 1, 'turn/end', { turn: 2, reason: { kind: 'error', error: { code: 'MALFORMED_RESPONSE' } } }));
   await flush();
   assert.equal(controller.prompts.length, 1);
+  assert.equal(recovery.isRecoveryLocked(sessionId), false);
   recovery.dispose();
 });
 
@@ -246,9 +261,10 @@ test('a completed report can continue as a receipt-only summary without repeatin
     event(11, 'assistant/attempt', { turn: 1, step: 4, stream: [] }));
   const feed = new EventFeed(records);
   const controller = new TestSessionController(feed);
+  controller.admitRecoveryPrompt = true;
   const recovery = new MalformedAgentRecovery(controller as unknown as SessionController, async () => ({
     ...context, completedSteps: [...context.completedSteps, 'query.report'], remainingSafeSteps: [],
-    safeToContinue: false, summaryOnly: true,
+    safeToContinue: false, summaryOnly: true, reportCompleted: true,
   }));
   recovery.watch({ agentId, modelId, sessionId, queryId });
   feed.push(event(12, 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'MALFORMED_RESPONSE' } } }));
@@ -256,6 +272,48 @@ test('a completed report can continue as a receipt-only summary without repeatin
   assert.equal(controller.prompts.length, 1);
   const text = (controller.prompts[0]!.content as { text: string }[])[0]!.text;
   assert.match(text, /历史调查和报告已经完成/);
-  assert.match(text, /不调用任何工具/);
+  assert.match(text, /请勿调用工具/);
+  await flush();
+  assert.equal(recovery.isRecoveryLocked(sessionId), true);
+  assert.match(String(recovery.toolDenial(sessionId, 'vtsuite_history_report', { queryId })), /仅允许同一冻结查询/);
+  recovery.dispose();
+});
+
+test('a completed investigation can continue only with a summary while report work remains pending', async () => {
+  const feed = new EventFeed(openedQueryEvents());
+  const controller = new TestSessionController(feed);
+  const recovery = new MalformedAgentRecovery(controller as unknown as SessionController, async () => ({
+    ...context, remainingSafeSteps: [], safeToContinue: false, summaryOnly: true, reportCompleted: false,
+  }));
+  recovery.watch({ agentId, modelId, sessionId, queryId });
+  feed.push(event(10, 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'MALFORMED_RESPONSE' } } }));
+  await flush();
+  assert.equal(controller.prompts.length, 1);
+  const text = (controller.prompts[0]!.content as { text: string }[])[0]!.text;
+  assert.match(text, /只读历史调查步骤已经完成/);
+  assert.match(text, /说明仍待该阶段，不要声称已经完成/);
+  assert.match(text, /请勿调用工具/);
+  recovery.dispose();
+});
+
+test('a composite investigation resumes through its explicit read-only continuation mode', async () => {
+  const records = openedQueryEvents();
+  records.pop();
+  records.push(
+    event(9, 'tool/call', { turn: 1, step: 4, callId: 'investigate-call', name: 'vtsuite_history_investigate', arguments: '{}' }),
+    textToolResult(10, 'investigate-call', { status: 'PARTIAL', queryId }),
+    event(11, 'assistant/attempt', { turn: 1, step: 5, stream: [] }));
+  const feed = new EventFeed(records);
+  const controller = new TestSessionController(feed);
+  const recovery = new MalformedAgentRecovery(controller as unknown as SessionController, async () => ({
+    ...context, completedSteps: [...context.completedSteps, 'query.investigate'],
+    readOnlyResumeOperation: 'vtsuite_history_investigate',
+  }));
+  recovery.watch({ agentId, modelId, sessionId, queryId });
+  feed.push(event(12, 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'MALFORMED_RESPONSE' } } }));
+  await flush();
+  assert.equal(controller.prompts.length, 1);
+  const text = (controller.prompts[0]!.content as { text: string }[])[0]!.text;
+  assert.match(text, new RegExp(`vtsuite_history_investigate.*queryId=${queryId}.*readOnlyOnly=true`));
   recovery.dispose();
 });
