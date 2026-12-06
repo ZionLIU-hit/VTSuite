@@ -391,6 +391,7 @@ export class MalformedAgentRecovery {
   private async recover(watch: SessionRecoveryWatch, failed: TurnState, failureSequence: number) {
     const signal = watch.controller.signal;
     const input = watch.input;
+    let promptAccepted = false;
     try {
       if (!await this.waitForIdle(watch, failureSequence) || signal.aborted) return;
       const request = {
@@ -428,10 +429,11 @@ export class MalformedAgentRecovery {
       const text = recoveryPrompt(input.queryId, context);
       await this.sessions.prompt({ sessionId: input.sessionId as SessionId,
         requestId: requestId as never, mode: 'queue', content: [{ type: 'text', text }] }, signal);
+      promptAccepted = true;
     } catch (error) {
       if (!signal.aborted) this.onError(error, input);
     } finally {
-      if (watch.continuationQueued && !watch.expiry && !watch.recoveryTurnFinished) this.stopQuery(input.queryId);
+      if (watch.continuationQueued && !promptAccepted && !watch.recoveryTurnFinished) this.stopQuery(input.queryId);
     }
   }
 }

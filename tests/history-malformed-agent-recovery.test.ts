@@ -58,6 +58,7 @@ class TestSessionController {
   nextStepInbox: unknown[] = [];
   idleReads = 0;
   admitRecoveryPrompt = false;
+  failPrompt = false;
 
   constructor(readonly feed: EventFeed) {}
 
@@ -75,6 +76,7 @@ class TestSessionController {
   }
 
   async prompt(request: Record<string, unknown>) {
+    if (this.failPrompt) throw new Error('prompt admission failed');
     this.prompts.push(request);
     if (this.admitRecoveryPrompt) {
       const turn = this.prompts.length + 1;
@@ -215,7 +217,7 @@ test('no auto prompt is admitted when a later user message arrives while checkin
 });
 
 test('no auto prompt is admitted for another or ambiguous query, an unknown tool, other failure, running or closed Session', async t => {
-  const scenarios = ['different-query', 'second-query', 'unsafe-tool', 'other-error', 'busy', 'closed'] as const;
+  const scenarios = ['different-query', 'second-query', 'unsafe-tool', 'other-error', 'busy', 'closed', 'scope-changed'] as const;
   for (const scenario of scenarios) await t.test(scenario, async () => {
     const records = openedQueryEvents();
     if (scenario === 'different-query') records[7] = textToolResult(8, 'stats-call', { status: 'OK', queryId: 'other-query', variables: [] });
@@ -244,7 +246,8 @@ test('no auto prompt is admitted for another or ambiguous query, an unknown tool
       kind: 'error', error: { code: scenario === 'other-error' ? 'PROVIDER_UNAVAILABLE' : 'MALFORMED_RESPONSE' },
     } }));
     const recovery = new MalformedAgentRecovery(controller as unknown as SessionController,
-      async request => scenario === 'closed' ? undefined : { ...context, queryId: scenario === 'different-query' ? 'other-query' : request.queryId });
+      async request => scenario === 'closed' || scenario === 'scope-changed'
+        ? undefined : { ...context, queryId: scenario === 'different-query' ? 'other-query' : request.queryId });
     recovery.watch({ agentId, modelId, sessionId, queryId });
     await flush();
     assert.equal(controller.prompts.length, 0);
@@ -276,6 +279,18 @@ test('a completed report can continue as a receipt-only summary without repeatin
   await flush();
   assert.equal(recovery.isRecoveryLocked(sessionId), true);
   assert.match(String(recovery.toolDenial(sessionId, 'vtsuite_history_report', { queryId })), /仅允许同一冻结查询/);
+  recovery.dispose();
+});
+
+test('a rejected Host prompt does not leave an automatic-tool lock behind', async () => {
+  const feed = new EventFeed(openedQueryEvents());
+  const controller = new TestSessionController(feed);
+  controller.failPrompt = true;
+  const recovery = new MalformedAgentRecovery(controller as unknown as SessionController, async () => context);
+  recovery.watch({ agentId, modelId, sessionId, queryId });
+  feed.push(event(8, 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'MALFORMED_RESPONSE' } } }));
+  await flush();
+  assert.equal(recovery.isRecoveryLocked(sessionId), false);
   recovery.dispose();
 });
 
