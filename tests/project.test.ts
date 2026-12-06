@@ -157,6 +157,7 @@ test('a bound Agent receives the current resource identity and the installed sho
   new SystemPrompt(ctx, {});
   ctx.systemPrompt.tools(() => ({ schemas: [
     { name: 'vtsuite_tm_live_snapshot', description: 'live telemetry', parameters: { type: 'object', properties: {} } },
+    { name: 'vtsuite_resource_read', description: 'read resource', parameters: { type: 'object', properties: {} } },
   ] }));
   const fork = ctx.plugin(libraryPlugin, { catalogPath: services.catalog.filename }); await fork.await();
   const assembly = await ctx.systemPrompt.assemble({ agent: { id: 'model-agent' } } as never);
@@ -166,8 +167,10 @@ test('a bound Agent receives the current resource identity and the installed sho
   assert.ok(!routing.includes(model.id), 'dynamic model and source identities stay in the runtime context');
   assert.ok(!assembly.contexts.some(c => c.name === 'vtsuite:tool-routing'));
   assert.match(routing, /vtsuite_tm_live_snapshot/);
+  assert.match(routing, /文件名只用 vtsuite_resource_read/);
+  assert.doesNotMatch(routing, /vtsuite_resource_locate/);
   assert.doesNotMatch(routing, /vtsuite_history_investigate/);
-  assert.deepEqual(assembly.tools.map(tool => tool.name), ['vtsuite_tm_live_snapshot']);
+  assert.deepEqual(assembly.tools.map(tool => tool.name).sort(), ['vtsuite_resource_read', 'vtsuite_tm_live_snapshot']);
   const unbound = await ctx.systemPrompt.assemble({ agent: { id: 'unbound-chat' } } as never);
   assert.ok(!unbound.sections.some(c => c.name === 'vtsuite:tool-routing'));
 });
