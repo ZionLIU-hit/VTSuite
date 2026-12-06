@@ -67,7 +67,8 @@ export function apply(ctx: Context, config: LibraryOptions = {}) {
       ];
       if (available('vtsuite_history_investigate')) guidance.push(
         '已知录制和变量，直接一次 vtsuite_history_investigate：传 sourceId、variableIds，按需传 intervalCondition、openPlot、startReplay。请求全录制、首变量、时序图或首段定位可用默认参数。要一条极值样本及其原包时，把 sampleAt 和 packetAt 设为同一端点，统计仍返回两个极值。',
-        '用户要摘要时，按成功回执直接写结果：冻结范围与 queryId、极值及所取样本身份和原包、区间首尾、图和回放位置及 replayId。每项只写一次，不复述操作过程。用户要完整 HEX 时逐字给出。若有未完成项或分页，说明范围和续办方式。',
+        '统计、回查、区间、开图和回放都是该工具内部步骤；即使用户列了多项，这仍是一次工具操作。单独发起 investigate，不为它建立或更新 todo_write。回执已满足请求时，下一条直接发最终答复。',
+        '用户要摘要时，用短句给出冻结范围和 queryId、极值与所查原包、区间首尾、图与暂停位置和 replayId。标识与数值各写一次，时间和包长直接用回执。完整原包可在工具卡展开；要求在答复中列 HEX 时完整给出。若有未完成项或分页，说明范围和续办方式。',
       );
       if (available('vtsuite_history_finish')) guidance.push(
         '用户要求结束回放、核实实时值并交付报告时，用同一 queryId 调用 vtsuite_history_finish；需要的实时 ID 可放在 liveVariableIds。使用成功写入的路径、字节数、行数和图形 ID 回复；需要在 DSH 展示时原样传给 present。',
