@@ -855,7 +855,7 @@ export class TelemetryService {
             continue;
           }
           const summary = Object.fromEntries(['rawValue', 'engineeringValue', 'displayValue', 'unit', 'sampleTimeNs',
-            'receiveTimeNs', 'quality', 'hasData', 'updateSequence'].filter(key => item[key] !== undefined)
+            'receiveTimeNs', 'source', 'streamEpoch', 'protocolVersion', 'quality', 'hasData', 'updateSequence'].filter(key => item[key] !== undefined)
             .map(key => [key, item[key]]));
           values.push({ ...item.identity, ...summary });
         }
