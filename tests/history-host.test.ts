@@ -69,7 +69,7 @@ async function setup(options: { statisticsFailureOnce?: boolean; describeFailure
               [last ? 'V2' : 'V1']: { raw: '18446744073709551615', engineering: '1.25' },
             } }] };
       }
-      if (method === 'tm.history.packet') return { status: 'OK', packet: { datagram_hex: 'AB'.repeat(50 * 1024) } };
+      if (method === 'tm.history.packet') return { status: 'OK', packet: { datagram_hex: 'AB'.repeat(50 * 1024), byteCount: 50 * 1024 } };
       if (method === 'tm.history.statistics') {
         if (statisticsFailures > 0) { statisticsFailures--; return { status: 'ERROR', code: 'FIXTURE_RETRY', message: 'fixture retry' }; }
         const identity = (sequence: string, timeNs: string) => ({
@@ -238,6 +238,7 @@ test('Agent investigation bundles one frozen query and resumes its failed safe s
       'continuing a query reuses its frozen metadata instead of describing it again');
     assert.deepEqual((continued.extremes as HistoryRecord[]).map(item => item.value), ['1', '2']);
     assert.ok((continued.extremes as HistoryRecord[]).every(item => typeof item.packetHex === 'string'));
+    assert.ok((continued.extremes as HistoryRecord[]).every(item => item.packetByteCount === 50 * 1024));
     assert.equal((continued.intervals as HistoryRecord[]).length, 1);
 
     const recovery = await service.getInvestigationRecoveryContext({

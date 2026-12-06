@@ -784,14 +784,14 @@ export class HistoryService {
       const raw = statistics?.[kind] as HistoryRecord | null | undefined;
       if (!raw || typeof raw !== 'object') return { kind, value: null, sampleIdentity: null,
         ...(sampleAt === 'both' || sampleAt === kind ? { sample: null } : {}),
-        ...(packetAt === 'both' || packetAt === kind ? { packetHex: null } : {}) };
+        ...(packetAt === 'both' || packetAt === kind ? { packetHex: null, packetByteCount: null } : {}) };
       const sampleStep = `sample.${kind}` as InvestigationStep;
       const packetStep = `packet.${kind}` as InvestigationStep;
       const sample = state!.results[sampleStep]?.sample as HistoryRecord | undefined;
       const packet = state!.results[packetStep]?.packet as HistoryRecord | undefined;
       return { kind, value: raw.value ?? null, sampleIdentity: raw.sampleIdentity ?? null,
         ...(sampleAt === 'both' || sampleAt === kind ? { sample: sample ?? null } : {}),
-        ...(packetAt === 'both' || packetAt === kind ? { packetHex: packet?.datagram_hex ?? null } : {}) };
+        ...(packetAt === 'both' || packetAt === kind ? { packetHex: packet?.datagram_hex ?? null, packetByteCount: packet?.byteCount ?? null } : {}) };
     });
     const compactStatistics = statistics ? {
       variableId: state.focusVariableId,

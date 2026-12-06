@@ -1936,7 +1936,7 @@ QJsonObject HistoryQuery::rawPacket(const QString& root,const QString& session,q
         {"receive_ns",QString::number(packet.receiveNs)},
         {"monotonic_ns",QString::number(packet.monotonicNs)},
         {"source",packet.source},{"channel",packet.channel},
-        {"datagram_hex",QString::fromLatin1(packet.raw.toHex(' '))}};
+        {"byteCount",qint64(packet.raw.size())},{"datagram_hex",QString::fromLatin1(packet.raw.toHex(' '))}};
 }
 void HistoryQuery::exportCsv(const QString& resultFile,const QString& directory,
     const QJsonObject& metadata,const std::atomic_bool& cancel) {

@@ -67,7 +67,7 @@ export function apply(ctx: Context, config: LibraryOptions = {}) {
       ];
       if (available('vtsuite_history_investigate')) guidance.push(
         '历史取证：录制和变量都已给出时，首个业务动作是单独调用 vtsuite_history_investigate。sourceId 接受录制 session ID，variableIds 接受给出的变量；全录制范围由 Host 冻结。sources、variables 用于发现未知目标，不是冻结的前置条件。',
-        '把同一条请求中的原包、条件区间、开图、暂停回放一次交给 investigate：按要求选 packetAt、intervalCondition、openPlot、startReplay。定位首个匹配区间时由工具决定目标纳秒。成功回执已含冻结证据、样本/区间、图和回放标识；直接据此答复并在用户要求的位置暂停。describe 用于既有查询的独立复查，或补充本次回执没有的信息。',
+        '把同一条请求中的原包、条件区间、开图、暂停回放一次交给 investigate：按要求选 packetAt、intervalCondition、openPlot、startReplay。定位首个匹配区间时由工具决定目标纳秒。成功回执已含冻结证据、样本/区间、图和回放标识，原包长度直接取 packetByteCount。按用户要求给出摘要并暂停。describe 用于既有查询的独立复查，或补充本次回执没有的信息。',
       );
       if (available('vtsuite_history_finish')) guidance.push(
         '用户要求结束回放、核实实时值并交付报告时，用同一 queryId 调用 vtsuite_history_finish；需要的实时 ID 可放在 liveVariableIds。使用成功写入的路径、字节数、行数和图形 ID 回复；需要在 DSH 展示时原样传给 present。',
