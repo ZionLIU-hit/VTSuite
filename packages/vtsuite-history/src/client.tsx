@@ -1169,8 +1169,18 @@ function mount(root: Context) {
                 ? <button className="vh-btn" onClick={() => controller.setTabView(historyTabKey(activeTab), 'plot')}>绘图</button>
                 : <button className="vh-btn" onClick={() => controller.setTabView(historyTabKey(activeTab), 'table')}>数据表</button>}
               <button className="vh-btn" onClick={() => setOutputModal('export')}>导出…</button>
-              <details className="vh-table-more"><summary>更多</summary><div>
-                <button className="vh-btn" onClick={() => controller.setTabView(historyTabKey(activeTab), 'diagnostics')}>查询诊断</button>
+              <details className="vh-table-more" onBlur={event => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open = false;
+              }} onKeyDown={event => {
+                if (event.key !== 'Escape' || !event.currentTarget.open) return;
+                event.preventDefault();
+                event.currentTarget.open = false;
+                event.currentTarget.querySelector('summary')?.focus();
+              }}><summary>更多</summary><div>
+                <button className="vh-btn" onClick={event => {
+                  event.currentTarget.closest('details')?.removeAttribute('open');
+                  controller.setTabView(historyTabKey(activeTab), 'diagnostics');
+                }}>查询诊断</button>
               </div></details>
               <button className="vh-btn" onClick={() => setOutputModal('report')}>生成报告…</button>
               <button className="vh-btn" onClick={() => openReplay(activeTab.queryId)}>全遥测回放…</button>
