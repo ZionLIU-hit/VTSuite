@@ -1,7 +1,8 @@
 import { watchHistoryPaint } from './history-paint.js';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import type { HistoryReplayDisplaySession, HistoryReplayRestoreResult } from '../../vtsuite-library-ui/src/workbench.js';
 import type { HistoryReplayAgentCommand } from './controller.js';
+import { downloadHistoryDiagnostics, HistoryDialog } from './history-dialog.js';
 import type { HistoryCall, HistoryResult } from './remote.js';
 import {
   historyReplayCloseRequest,
@@ -10,6 +11,7 @@ import {
   replayFraction,
   replayNsFromDateTimeInput,
   replayRange,
+  replayStepNs,
   replayTimeAt,
   replayTimeLabel,
   type HistoryReplaySnapshot,
@@ -17,6 +19,7 @@ import {
 
 export interface HistoryReplayDialogProps {
   queryId: string;
+  initialTargetNs?: string;
   request: HistoryCall;
   beginDisplay?: () => HistoryReplayDisplaySession | undefined;
   command?: HistoryReplayAgentCommand;
@@ -129,7 +132,7 @@ function waitForHistoryReplayClose(queryId: string, signal: AbortSignal) {
   });
 }
 
-export function HistoryReplayDialog({ queryId, request, beginDisplay, command, onAgentCommandFinished, onClose }: HistoryReplayDialogProps) {
+export function HistoryReplayDialog({ queryId, initialTargetNs, request, beginDisplay, command, onAgentCommandFinished, onClose }: HistoryReplayDialogProps) {
   const requestRef = useRef(request);
   const beginDisplayRef = useRef(beginDisplay);
   const onCloseRef = useRef(onClose);
@@ -149,10 +152,15 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
   const speedRef = useRef(speed);
   speedRef.current = speed;
   const [stepSeconds, setStepSeconds] = useState('1');
+  const stepChoicesId = useId();
   const [timeInput, setTimeInput] = useState('');
   const [sliderPreview, setSliderPreview] = useState<number>();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [diagnosticsMessage, setDiagnosticsMessage] = useState('');
+  const [preparingInterval, setPreparingInterval] = useState(false);
+  const [intervalReady, setIntervalReady] = useState(false);
   const [displayLinked, setDisplayLinked] = useState(false);
   const [displayValueCount, setDisplayValueCount] = useState(0);
   const [dockBounds, setDockBounds] = useState(() => ({
@@ -166,6 +174,7 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
   const displaySessionRef = useRef<HistoryReplayDisplaySession>();
   const openAbortRef = useRef<AbortController>();
   const seekAbortRef = useRef<AbortController>();
+  const prepareAbortRef = useRef<AbortController>();
   const playbackTimerRef = useRef<number>();
   const playingRef = useRef(false);
   const releasePromiseRef = useRef<Promise<ReplayCloseResult>>();
@@ -179,6 +188,7 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
       playbackTimerRef.current = undefined;
       seekAbortRef.current?.abort();
       seekAbortRef.current = undefined;
+      prepareAbortRef.current?.abort();
       const session = displaySessionRef.current;
       displaySessionRef.current = undefined;
       const replayId = replayIdRef.current;
@@ -223,13 +233,28 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
           queryId, ...(agentOpen ? { agentRequestId: agentOpen.requestId } : {}),
         }, abort.signal);
         if (result.status !== 'OK') throw new Error(result.message ?? '无法打开历史回放。');
-        const next = historyReplaySnapshot(result);
+        let next = historyReplaySnapshot(result);
         if (!next.replayId) throw new Error('历史回放没有返回会话标识。');
         replayIdRef.current = next.replayId;
         if (disposed) {
           replayIdRef.current = '';
           void requestRef.current('query.replay.close', historyReplayCloseRequest(queryId, next.replayId)).catch(() => {});
           return;
+        }
+        const initialRange = replayRange(next, next.timelineId);
+        if (!agentOpen && initialTargetNs && initialRange) {
+          const requested = BigInt(initialTargetNs);
+          const start = BigInt(initialRange.fromNs), end = BigInt(initialRange.toNs);
+          const targetNs = (requested < start ? start : requested > end ? end : requested).toString();
+          if (targetNs !== next.currentNs) {
+            const atStart = await requestRef.current('query.replay.seek', {
+              queryId, replayId: next.replayId, timelineId: next.timelineId, targetNs, mode: 'jump',
+            }, abort.signal);
+            if (disposed) return;
+            if (atStart.status !== 'OK') throw new Error(atStart.message ?? '无法定位到当前绘图起点。');
+            const located = historyReplaySnapshot(atStart, next.replayId);
+            next = { ...next, ...located, timelines: located.timelines.length ? located.timelines : next.timelines };
+          }
         }
         let session: HistoryReplayDisplaySession | undefined;
         let providerError = '';
@@ -375,6 +400,7 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
     const value = BigInt(targetNs);
     const clamped = (value < lower ? lower : value > upper ? upper : value).toString();
     if (mode === 'jump' || !playingRef.current) pause();
+    prepareAbortRef.current?.abort();
     seekAbortRef.current?.abort();
     const abort = new AbortController();
     seekAbortRef.current = abort;
@@ -491,20 +517,22 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
   }, [command?.requestId, queryId]);
 
   const activeRange = snapshot ? replayRange(snapshot, timelineId) : undefined;
+  const stepDelta = replayStepNs(stepSeconds);
+  const canStep = (direction: -1 | 1, current: HistoryReplaySnapshot | undefined) => {
+    const range = current && replayRange(current, timelineId);
+    if (!current || !range || stepDelta === undefined || loading || busy || preparingInterval) return false;
+    const target = BigInt(current.currentNs) + BigInt(direction) * stepDelta;
+    return target >= BigInt(range.fromNs) && target <= BigInt(range.toNs);
+  };
   const sliderValue = sliderPreview ?? (snapshot ? Math.round(replayFraction(snapshot, timelineId) * 1_000_000) : 0);
   const previewNs = snapshot && sliderPreview !== undefined
     ? replayTimeAt(snapshot, sliderPreview / 1_000_000, timelineId) : undefined;
 
   const step = (direction: -1 | 1) => {
     const current = snapshotRef.current;
-    if (!current) return;
-    const seconds = Number(stepSeconds);
-    if (!Number.isFinite(seconds) || seconds <= 0) {
-      setError('请输入大于零的步长秒数。');
-      return;
-    }
-    const delta = BigInt(Math.round(seconds * 1_000_000_000));
-    const target = BigInt(current.currentNs) + BigInt(direction) * delta;
+    if (!current || stepDelta === undefined || !canStep(direction, current)) return;
+    pause();
+    const target = BigInt(current.currentNs) + BigInt(direction) * stepDelta;
     void seek(target.toString(), direction < 0 ? 'backward' : 'forward');
   };
 
@@ -524,7 +552,7 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [stepSeconds, snapshot, timelineId]);
+  }, [stepSeconds, snapshot, timelineId, loading, busy, preparingInterval]);
 
   const stop = () => {
     pause();
@@ -587,6 +615,25 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
       setError(reason instanceof Error ? reason.message : String(reason));
     }
   };
+  const prepareInterval = async () => {
+    if (prepareAbortRef.current) { prepareAbortRef.current.abort(); return; }
+    if (!replayIdRef.current || busy || loading) return;
+    pause();
+    const request = new AbortController();
+    prepareAbortRef.current = request;
+    setPreparingInterval(true);
+    setError('');
+    try {
+      const result = await requestRef.current('query.replay.prepare', { queryId, replayId: replayIdRef.current }, request.signal);
+      if (!request.signal.aborted && result.status !== 'OK') throw new Error(result.message ?? '准备回放区间失败。');
+      if (!request.signal.aborted) setIntervalReady(result.intervalReady === true);
+    } catch (cause) {
+      if (!request.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      prepareAbortRef.current = undefined;
+      setPreparingInterval(false);
+    }
+  };
 
   const labelNs = previewNs ?? snapshot?.currentNs ?? '';
   const shownGaps = snapshot?.gaps?.length ?? 0;
@@ -619,25 +666,29 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
     </section>}
     <div className="vh-replay-toolbar">
       <strong>回放</strong>
-      <button className="vh-btn primary" disabled={loading || busy || !snapshot} onClick={playing ? pause : play}
-        title="播放 / 暂停">{playing ? 'Ⅱ' : '▶'}</button>
-      <button className="vh-btn" disabled={loading || !activeRange} onClick={stop} title="停止并返回范围起点">■</button>
-      <button className="vh-btn" disabled={loading || busy || !snapshot} onClick={() => step(-1)}>后退</button>
-      <label>步长/s<select value={stepSeconds} onChange={event => setStepSeconds(event.target.value)}>
-        {['0.1', '0.5', '1', '2', '5', '10', '30', '60'].map(value => <option key={value} value={value}>{value}</option>)}
-      </select></label>
-      <button className="vh-btn" disabled={loading || busy || !snapshot} onClick={() => step(1)}>前进</button>
+      <button className="vh-btn" disabled={loading || (busy && !playing) || preparingInterval || !snapshot} onClick={playing ? pause : play}
+        aria-label={playing ? '暂停' : '播放'} title="播放 / 暂停">{playing ? 'Ⅱ' : '▶'}</button>
+      <button className="vh-btn" disabled={loading || preparingInterval || !activeRange} onClick={stop} aria-label="停止" title="停止并返回范围起点">■</button>
+      <button className="vh-btn" disabled={!canStep(-1, snapshot)} onClick={() => step(-1)}>后退</button>
+      <label>步长/s<input className="vh-replay-step" list={stepChoicesId} inputMode="decimal" value={stepSeconds}
+        aria-invalid={stepDelta === undefined} title="步长支持毫秒精度；Alt+← / Alt+→"
+        onChange={event => setStepSeconds(event.target.value)}/></label>
+      <datalist id={stepChoicesId}>{['0.1', '0.5', '1', '2', '5', '10', '30', '60'].map(value => <option key={value} value={value}/>)}</datalist>
+      <button className="vh-btn" disabled={!canStep(1, snapshot)} onClick={() => step(1)}>前进</button>
       <label>速度<select value={speed} onChange={event => setSpeed(Number(event.target.value))}>
         {[0.25, 0.5, 1, 2, 4, 8, 16].map(value => <option key={value} value={value}>{value}×</option>)}
       </select></label>
-      {snapshot?.timelines.length ? <label>时间线<select value={timelineId} onChange={event => chooseTimeline(event.target.value)}>
+      {snapshot?.timelines.length ? <label>时间线<select disabled={preparingInterval} value={timelineId} onChange={event => chooseTimeline(event.target.value)}>
         {snapshot.timelines.map(timeline => <option key={timeline.id} value={timeline.id}>{timeline.label}</option>)}
       </select></label> : null}
       <label className="vh-replay-seek-label">定位<input type="datetime-local" step="0.001" value={timeInput}
-        disabled={loading || !snapshot}
+        disabled={loading || preparingInterval || !snapshot}
         onChange={event => setTimeInput(event.target.value)}
         onKeyDown={event => { if (event.key === 'Enter') seekInput(); }}/></label>
-      <button className="vh-btn" disabled={loading || busy || !snapshot} onClick={seekInput}>定位</button>
+      <button className="vh-btn" disabled={loading || busy || preparingInterval || !snapshot} onClick={seekInput}>定位</button>
+      <button className="vh-btn" disabled={loading || busy || !activeRange || intervalReady} onClick={() => void prepareInterval()}>
+        {preparingInterval ? '取消准备' : intervalReady ? '全区间已准备' : '准备全区间'}
+      </button>
       <span className="vh-replay-current">{snapshot ? replayTimeLabel(labelNs) : '正在准备回放…'}</span>
       <span className="vh-flex"/>
       {shownGaps > 0 && <span className="vh-replay-gap">断档 {shownGaps}</span>}
@@ -645,35 +696,47 @@ export function HistoryReplayDialog({ queryId, request, beginDisplay, command, o
     </div>
     <div className="vh-replay-slider">
       <span>{activeRange ? replayTimeLabel(activeRange.fromNs) : '—'}</span>
-      <input type="range" min={0} max={1_000_000} step={1} value={sliderValue} disabled={loading || !activeRange}
+      <input type="range" min={0} max={1_000_000} step={1} value={sliderValue} disabled={loading || preparingInterval || !activeRange}
         aria-label="回放时间位置"
+        onPointerDown={pause}
         onChange={event => setSliderPreview(Number(event.target.value))}
-        onPointerUp={commitSlider} onKeyUp={commitSlider}/>
+        onPointerUp={commitSlider} onPointerCancel={() => setSliderPreview(undefined)} onKeyUp={commitSlider}/>
       <span>{activeRange ? replayTimeLabel(activeRange.toNs) : '—'}</span>
     </div>
     <div className="vh-replay-footer" aria-live="polite">
       <span>{loading ? '正在恢复回放起点…' : busy ? '正在定位…' : displayLinked ? '遥测显示已同步' : '显示完整录制快照'}</span>
+      {stepDelta === undefined && <span className="vh-error">步长无效</span>}
       {error && <span className="vh-error" role="alert">{error}</span>}
       <span className="vh-flex"/>
-      <details className="vh-replay-diagnostics">
-        <summary>诊断</summary>
-        <div className="vh-replay-diagnostic-content">
-          {notice && <p className="vh-info">{notice}</p>}
-          {shownGaps > 0 && <section><strong>数据间断</strong><pre>{JSON.stringify(snapshot?.gaps, null, 2)}</pre></section>}
-          {Object.keys(provenance).length > 0 && <section><strong>当前样本来源</strong><pre>{JSON.stringify(provenance, null, 2)}</pre></section>}
-          {Object.keys(diagnostics).length > 0 && <section><strong>Native 回放诊断</strong><pre>{JSON.stringify(diagnostics, null, 2)}</pre></section>}
-        </div>
-      </details>
+      <button className="vh-btn" onClick={() => { setDiagnosticsMessage(''); setDiagnosticsOpen(true); }}>诊断…</button>
     </div>
+    {diagnosticsOpen && <HistoryDialog title="回放诊断" onClose={() => setDiagnosticsOpen(false)}>
+      <header><strong>回放诊断</strong></header>
+      <div className="vh-dialog-body">
+        {notice && <p className="vh-info">{notice}</p>}
+        <pre>{JSON.stringify({ queryId, replayId: snapshot?.replayId, gaps: snapshot?.gaps, provenance, diagnostics }, null, 2)}</pre>
+        {diagnosticsMessage && <p role="status">{diagnosticsMessage}</p>}
+      </div>
+      <footer>
+        <button className="vh-btn" onClick={() => void navigator.clipboard.writeText(JSON.stringify({
+          queryId, replayId: snapshot?.replayId, gaps: snapshot?.gaps, provenance, diagnostics,
+        }, null, 2)).then(() => setDiagnosticsMessage('已复制。'), () => setDiagnosticsMessage('无法访问系统剪贴板。'))}>复制全部</button>
+        <button className="vh-btn" onClick={() => downloadHistoryDiagnostics('replay-diagnostics.json', {
+          queryId, replayId: snapshot?.replayId, gaps: snapshot?.gaps, provenance, diagnostics,
+        })}>导出 JSON…</button>
+        <button className="vh-btn" onClick={() => setDiagnosticsOpen(false)}>关闭</button>
+      </footer>
+    </HistoryDialog>}
     <style>{`
-      .vh-replay-dock{position:fixed;z-index:10000;bottom:24px;box-sizing:border-box;display:grid;gap:4px;padding:7px 10px 6px;border:1px solid var(--vh-border,#d5dce8);border-radius:8px 8px 0 0;background:var(--vh-surface,#fff);box-shadow:0 -5px 22px rgba(11,20,36,.14);color:var(--vh-text,#182230);font-size:12px}
+      .vh-replay-dock{--vh-bg:var(--tm-bg,#fff);--vh-text:var(--tm-text,#182230);--vh-line:var(--tm-border,#d5dce8);--vh-muted:var(--tm-muted,#5d6b7e);--vh-accent:var(--tm-accent,#3979d6);position:fixed;z-index:10000;bottom:24px;box-sizing:border-box;display:grid;gap:4px;padding:7px 10px 6px;border:1px solid var(--vh-line);border-radius:8px 8px 0 0;background:var(--vh-bg);box-shadow:0 -5px 22px rgba(11,20,36,.14);color:var(--vh-text);font-size:12px}
       .vh-replay-toolbar,.vh-replay-slider,.vh-replay-footer{display:flex;align-items:center;gap:6px;min-width:0}
       .vh-replay-toolbar{flex-wrap:wrap}.vh-replay-toolbar>strong{margin-right:3px}.vh-replay-toolbar .vh-btn{min-height:29px;padding:3px 8px;white-space:nowrap}
+      .vh-replay-toolbar .vh-replay-step{width:64px}
       .vh-replay-toolbar label{display:flex;align-items:center;gap:4px;white-space:nowrap;color:var(--vh-muted,#5d6b7e);font-size:11px}
       .vh-replay-toolbar select,.vh-replay-toolbar input{height:29px;min-height:29px;max-width:150px;padding:3px 5px;border:1px solid var(--vh-border,#d5dce8);border-radius:5px;background:var(--vh-surface,#fff);color:var(--vh-text,#182230);font:inherit}
       .vh-replay-toolbar .vh-replay-seek-label input{width:184px}.vh-replay-current{white-space:nowrap;color:var(--vh-muted,#5d6b7e);font-variant-numeric:tabular-nums}.vh-replay-gap{white-space:nowrap;color:var(--vh-warning,#9a6200)}
       .vh-replay-slider span{min-width:168px;color:var(--vh-muted,#5d6b7e);font-size:10px;font-variant-numeric:tabular-nums}.vh-replay-slider span:last-child{text-align:right}.vh-replay-slider input{flex:1;min-width:80px;accent-color:var(--vh-accent,#3979d6)}
-      .vh-replay-footer{min-height:22px;color:var(--vh-muted,#5d6b7e);font-size:11px}.vh-replay-footer .vh-error{margin:0}.vh-replay-diagnostics{position:relative}.vh-replay-diagnostics>summary{cursor:pointer;white-space:nowrap}.vh-replay-diagnostic-content{position:absolute;right:0;bottom:100%;width:min(540px,calc(100vw - 80px));max-height:340px;overflow:auto;padding:10px;border:1px solid var(--vh-border,#d5dce8);border-radius:7px 7px 0 0;background:var(--vh-surface,#fff);box-shadow:0 -5px 20px rgba(11,20,36,.14)}.vh-replay-diagnostic-content pre{max-height:150px;overflow:auto;white-space:pre-wrap;font:11px/1.4 ui-monospace,Consolas,monospace}
+      .vh-replay-footer{min-height:22px;color:var(--vh-muted,#5d6b7e);font-size:11px}.vh-replay-footer .vh-error{margin:0}.vh-replay-dock dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.4 ui-monospace,Consolas,monospace}
       .vh-replay-snapshot{border-bottom:1px solid var(--vh-border,#d5dce8);padding-bottom:5px}.vh-replay-snapshot>strong{display:block;margin:0 0 4px}.vh-replay-notice{margin:3px 0;color:var(--vh-muted,#5d6b7e)}.vh-replay-snapshot-scroll{max-height:168px;overflow:auto}.vh-replay-snapshot table{width:100%;border-collapse:collapse;font-size:11px;font-variant-numeric:tabular-nums}.vh-replay-snapshot th,.vh-replay-snapshot td{padding:3px 6px;border-bottom:1px solid var(--vh-border,#d5dce8);text-align:left;white-space:nowrap}.vh-replay-snapshot th{position:sticky;top:0;background:var(--vh-surface,#fff)}
       @media(max-width:1050px){.vh-replay-toolbar{flex-wrap:wrap}.vh-replay-current{margin-left:auto}.vh-replay-slider span{min-width:80px;font-size:9px}}
       @media(max-width:640px){.vh-replay-dock{bottom:18px}.vh-replay-toolbar{gap:4px}.vh-replay-toolbar .vh-replay-seek-label input{width:140px}.vh-replay-slider span{min-width:0;max-width:30vw;overflow:hidden;text-overflow:ellipsis}}

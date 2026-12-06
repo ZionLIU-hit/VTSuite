@@ -444,6 +444,10 @@ private slots:
         QCOMPARE(valueAt(0, "jump"), QStringLiteral("42"));
         QCOMPARE(valueAt(2, "forward"), QStringLiteral("44"));
         QCOMPARE(valueAt(1, "backward"), QStringLiteral("43"));
+        QVERIFY_EXCEPTION_THROWN(replay.prepare(id, "model", "another-query", cancel), std::exception);
+        const auto prepared = replay.prepare(id, "model", "query", cancel);
+        QVERIFY(prepared.value("intervalReady").toBool());
+        QCOMPARE(prepared.value("queryId").toString(), QStringLiteral("query"));
         QVERIFY_EXCEPTION_THROWN(replay.close(id, "model", "another-query"), std::exception);
         QCOMPARE(valueAt(0, "jump"), QStringLiteral("42"));
         const auto closed = replay.close(id, "model", "query");

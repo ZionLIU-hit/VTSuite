@@ -97,3 +97,11 @@ export function replayTimeLabel(ns: string) {
   const nanos = (value % 1_000_000_000n + 1_000_000_000n) % 1_000_000_000n;
   return `${date.toLocaleString('zh-CN', { hour12: false })}.${nanos.toString().padStart(9, '0')}`;
 }
+
+export function replayStepNs(seconds: string): bigint | undefined {
+  const value = seconds.trim();
+  if (!/^(?:\d+(?:\.\d{0,3})?|\.\d{1,3})$/.test(value)) return;
+  const [whole, fraction = ''] = value.split('.');
+  const nanoseconds = BigInt(whole || '0') * 1_000_000_000n + BigInt(fraction.padEnd(3, '0')) * 1_000_000n;
+  if (nanoseconds > 0n && nanoseconds <= 9_223_372_036_854_775_807n) return nanoseconds;
+}

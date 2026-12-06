@@ -11,6 +11,8 @@ import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { captureHistoryFigures, HistoryFigures } from './history-figures.js';
 import historyPlotStyles from './history-plot.css';
 import styles from './styles.css';
+import vtmButtons from '../../vtsuite-library-ui/src/vtm-buttons.css';
+import { downloadHistoryDiagnostics, HistoryDialog } from './history-dialog.js';
 import { TelemetryChipList } from './telemetry-chip-list.js';
 import { HistoryReplayDialog } from './history-replay-dialog.js';
 import { captureHistoryPlotPng } from './history-plot.js';
@@ -263,7 +265,7 @@ function mount(root: Context) {
   ctx.effect(() => {
     const style = document.createElement('style');
     style.dataset.pluginCss = '@vtsuite/history';
-    style.textContent = styles + historyPlotStyles;
+    style.textContent = styles + historyPlotStyles + vtmButtons;
     document.head.append(style);
     const previousHistory = ctx.vtsuiteWorkbench.history;
     const historyCallbacks: NonNullable<VTSuiteWorkbench['history']> = {
@@ -384,7 +386,7 @@ function mount(root: Context) {
       </div>}
       {state.pendingError && <p role="alert" className="vh-error vh-pending-error">{state.pendingError}</p>}
       <footer><button className="vh-btn" onClick={discard}>关闭</button>
-        <button className="vh-btn primary" disabled={state.pendingVariables.length === 0} onClick={async () => {
+        <button className="vh-btn vtm-confirm-action" disabled={state.pendingVariables.length === 0} onClick={async () => {
           const result = await controller.confirmPending(selectedRecordingId || undefined);
           if (result.remaining === 0) ctx.layout.selectPanel(PANEL);
         }}>确认</button></footer>
@@ -394,7 +396,6 @@ function mount(root: Context) {
   function ReplayOverlay() {
     const state = useHistory(controller);
     const queryId = state.replayQueryId;
-    const temporary = state.replayTemporary === true;
     const command = state.replayAgentCommand;
     const consumerId = useRef(`history-replay-ui-${Math.random().toString(36).slice(2)}`);
     useEffect(() => {
@@ -497,13 +498,12 @@ function mount(root: Context) {
       if (controller.getSnapshot().modelId === state.modelId)
         controller.patch({ error: '历史回放命令未能确认 Host：' + failure });
     };
-    return <HistoryReplayDialog queryId={queryId} request={(operation, args, signal) => controller.request(operation, args, signal)}
+    return <HistoryReplayDialog queryId={queryId} initialTargetNs={state.replayStartNs} request={(operation, args, signal) => controller.request(operation, args, signal)}
       beginDisplay={() => ctx.vtsuiteWorkbench.telemetrySelection?.beginHistoryReplay?.()}
       command={command}
       onAgentCommandFinished={acknowledge}
       onClose={async outcome => {
         await controller.closeReplay(queryId);
-        if (!temporary) controller.setTabView(queryId, 'table');
         if (outcome?.error || outcome?.restore && !outcome.restore.liveRestored)
           controller.patch({ error: '回放已退出，但最新实时遥测未能确认：' + (outcome.error || '当前协议或数据范围已变化。') });
       }}/>
@@ -628,11 +628,11 @@ function mount(root: Context) {
       }
       onClose();
     };
-    return <div className="vh-modal-backdrop" onPointerDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className="vh-dialog" role="dialog" aria-modal="true" aria-label="选择本地 SQLite 录制">
+    return <HistoryDialog title="选择本地 SQLite 录制" onClose={onClose}>
         <header><strong>选择本地 SQLite 录制</strong><button className="vh-btn small" aria-label="关闭" onClick={onClose}>×</button></header>
         <div className="vh-dialog-body">
           <div className="vh-input-row vh-space"><input aria-label="本地录制目录" value={directoryInput}
+              onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); if (!state.loading) void scanDirectory(); } }}
               onChange={event => setDirectoryInput(event.target.value)} placeholder="输入或粘贴本地录制目录"/>
             <button className="vh-btn" disabled={!!state.loading} onClick={() => void scanDirectory()}>扫描目录</button>
             <button className="vh-btn" disabled={!!state.loading} onClick={() => void chooseDirectory()}>浏览…</button>
@@ -648,7 +648,10 @@ function mount(root: Context) {
               const name = String(source.displayName ?? source.name ?? shortId);
               return <div className="vh-source-item" role="option" aria-selected={selected} tabIndex={0} key={id}
                 title={id} onClick={() => toggle(id)} onDoubleClick={() => { void confirm([id]); }}
-                onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void confirm([id]); } }}>
+                onKeyDown={event => {
+                  if (event.key === 'Enter') { event.preventDefault(); void confirm([id]); }
+                  else if (event.key === ' ') { event.preventDefault(); toggle(id); }
+                }}>
                 <input type="checkbox" checked={selected} readOnly aria-label={'选择 ' + name}/>
                 <strong>{name}</strong>
                 <small>{[source.recordingState,
@@ -662,10 +665,9 @@ function mount(root: Context) {
         </div>
         <footer><span className="vh-info" style={{ marginRight: 'auto' }}>已选择 {state.selectedSourceIds.length}</span>
         <button className="vh-btn" onClick={onClose}>取消</button>
-        <button className="vh-btn primary" disabled={!state.selectedSourceIds.length} onClick={() => void confirm()}>确定</button>
+        <button className="vh-btn vtm-confirm-action" disabled={!state.selectedSourceIds.length} onClick={() => void confirm()}>确定</button>
         </footer>
-      </section>
-    </div>;
+    </HistoryDialog>;
   }
 
   function VariableSelection({ state }: { state: HistoryState }) {
@@ -696,15 +698,19 @@ function mount(root: Context) {
 
   function ExportDialog({ tab, kind, close }: { tab: HistoryQueryTab; kind: 'export' | 'report'; close(): void }) {
     const state = useHistory(controller);
-    const [filename, setFilename] = useState(kind === 'report' ? '历史查询报告.docx' : '历史查询.csv');
-    const [format, setFormat] = useState<'csv' | 'xlsx'>('csv');
-    const [mode, setMode] = useState<HistoryValueMode>(tab.valueMode);
+    const [filename, setFilename] = useState(kind === 'report' ? '历史查询报告.docx' : '历史查询.xlsx');
+    const [format, setFormat] = useState<'csv' | 'xlsx'>('xlsx');
+    const [mode, setMode] = useState<HistoryValueMode>(kind === 'report' ? tab.valueMode : 'engineering');
     const [viewport, setViewport] = useState(false);
     const [templates, setTemplates] = useState<HistoryReportTemplate[]>([]);
     const [templateId, setTemplateId] = useState('');
     const [draft, setDraft] = useState<HistoryReportTemplate>();
     const [removing, setRemoving] = useState(false);
     const [templateError, setTemplateError] = useState('');
+    const [outputError, setOutputError] = useState('');
+    const [writing, setWriting] = useState(false);
+    const outputRequest = useRef<AbortController>();
+    useEffect(() => () => outputRequest.current?.abort(), []);
     const chosen = templates.find(template => template.id === templateId);
     useEffect(() => {
       if (kind !== 'report') return;
@@ -730,19 +736,38 @@ function mount(root: Context) {
       } catch (error) { setTemplateError(error instanceof Error ? error.message : String(error)); }
     };
     const doExport = async () => {
-      const plotImages = kind === 'report' && (chosen ?? defaultReportTemplate).sections.includes('figures') ? await captureHistoryFigures() : [];
-      const result = await controller.request(kind === 'report' ? 'query.report' : 'query.export', {
-        queryId: tab.queryId, filename, format, valueMode: mode,
-        ...(viewport ? { fromNs: tab.plotFromNs ?? tab.fromNs, toNs: tab.plotToNs ?? tab.toNs } : {}),
-        ...(plotImages.length ? { plotImages } : {}),
-        ...(templateId ? { templateId } : {}),
-      });
-      controller.patch({ notice: `已保存 ${result.rows ?? 0} 行：${result.path}` });
-      close();
+      if (outputRequest.current) return;
+      const request = new AbortController();
+      outputRequest.current = request;
+      setWriting(true);
+      setOutputError('');
+      try {
+        const plotImages = kind === 'report' && (chosen ?? defaultReportTemplate).sections.includes('figures') ? await captureHistoryFigures() : [];
+        request.signal.throwIfAborted();
+        const result = await controller.request(kind === 'report' ? 'query.report' : 'query.export', {
+          queryId: tab.queryId, filename, format, valueMode: mode,
+          ...(viewport ? { fromNs: tab.plotFromNs ?? tab.fromNs, toNs: tab.plotToNs ?? tab.toNs } : {}),
+          ...(plotImages.length ? { plotImages } : {}),
+          ...(templateId ? { templateId } : {}),
+        }, request.signal);
+        if (request.signal.aborted) return;
+        controller.patch({ notice: `已保存 ${result.rows ?? 0} 行：${result.path}` });
+        close();
+      } catch (error) {
+        if (!request.signal.aborted) setOutputError(error instanceof Error ? error.message : String(error));
+      } finally {
+        if (outputRequest.current === request) { outputRequest.current = undefined; setWriting(false); }
+      }
     };
-    return <Modal title={kind === 'report' ? '生成查询报告' : '导出历史数据'} onClose={close}
-      footer={<><button className="vh-btn" onClick={close}>取消</button>
-        <button className="vh-btn primary" disabled={!filename.trim() || !!state.loading || !!draft || removing} onClick={() => void controller.run(kind === 'report' ? '生成历史报告' : '导出历史数据', doExport)}>{kind === 'report' ? '生成报告' : '导出'}</button></>}>
+    const cancelOutput = () => {
+      if (!outputRequest.current) { close(); return; }
+      outputRequest.current.abort();
+      setOutputError('已取消导出。');
+    };
+    return <Modal title={kind === 'report' ? '生成查询报告' : '导出历史数据'} onClose={cancelOutput}
+      footer={<><button className="vh-btn" onClick={cancelOutput}>{writing ? '取消导出' : '取消'}</button>
+        <button className="vh-btn vtm-confirm-action" disabled={!filename.trim() || writing || !!state.loading || !!draft || removing}
+          onClick={() => void doExport()}>{kind === 'report' ? '生成报告' : '导出'}</button></>}>
       {kind === 'report' && <>
         <div className="vh-result-toolbar"><label>报告模板<select aria-label="报告模板" value={templateId} onChange={event => {setTemplateId(event.target.value);setRemoving(false);setDraft(undefined);}}>
           <option value="">默认模板</option>{templates.map(template => <option key={template.id} value={template.id}>{template.name}</option>)}</select></label>
@@ -761,25 +786,24 @@ function mount(root: Context) {
             return <div className="vh-result-toolbar" key={section}><label><input type="checkbox" checked={index>=0} onChange={event => setDraft({...draft,sections:event.target.checked?[...draft.sections,section]:draft.sections.filter(item=>item!==section)})}/>{reportSectionNames[section]}</label>
               <button className="vh-btn" disabled={index<=0} onClick={() => {const sections=[...draft.sections];[sections[index-1],sections[index]]=[sections[index]!,sections[index-1]!];setDraft({...draft,sections});}}>上移</button></div>;
           })}</div>
-          <button className="vh-btn" onClick={() => void saveTemplate()}>保存模板</button><button className="vh-btn" onClick={() => setDraft(undefined)}>取消编辑</button>
+          <button className="vh-btn vtm-confirm-action" onClick={() => void saveTemplate()}>保存模板</button><button className="vh-btn" onClick={() => setDraft(undefined)}>取消编辑</button>
         </fieldset>}
         {templateError && <p className="vh-error" role="alert">{templateError}</p>}
       </>}
-      {kind === 'export' && <label className="vh-field">格式<select value={format} onChange={event => {const next=event.target.value as 'csv'|'xlsx';setFormat(next);setFilename(value=>value.replace(/\.[^.]*$/,'')+'.'+next);}}><option value="csv">CSV</option><option value="xlsx">XLSX</option></select></label>}
-      <label className="vh-field">文件名<input value={filename} onChange={event => setFilename(event.target.value)}/></label>
-      <label className="vh-field">导出内容<select value={mode} onChange={event => setMode(event.target.value as HistoryValueMode)}><option value="engineering">工程值</option><option value="raw">源码</option><option value="both">源码与工程值</option></select></label>
+      {kind === 'export' && <label className="vh-field">格式<select disabled={writing} value={format} onChange={event => {const next=event.target.value as 'csv'|'xlsx';setFormat(next);setFilename(value=>value.trim() ? value.replace(/\.[^.\\/]*$/,'')+'.'+next : '');}}><option value="xlsx">XLSX</option><option value="csv">CSV</option></select></label>}
+      <label className="vh-field">文件名<input disabled={writing} value={filename} onChange={event => setFilename(event.target.value)}/></label>
+      <label className="vh-field">导出内容<select disabled={writing} value={mode} onChange={event => setMode(event.target.value as HistoryValueMode)}><option value="engineering">工程值</option><option value="raw">源码</option><option value="both">源码与工程值</option></select></label>
       {(tab.plotFromNs || tab.plotToNs) && <label><input type="checkbox" checked={viewport} onChange={event => setViewport(event.target.checked)}/>仅使用当前绘图视窗</label>}
       <p className="vh-info">导出整个已冻结查询范围，不受当前表页、采样显示或滚动位置影响。文件写入当前型号「历史查询」目录；无型号时写入当前 DSH Profile 的历史导出目录。</p>
+      {outputError && <p className="vh-error" role="alert">{outputError}</p>}
     </Modal>;
   }
 
   function Modal({ title, onClose, footer, children, wide = false }: { title: string; onClose(): void; footer: React.ReactNode; children: React.ReactNode; wide?: boolean }) {
-    return <div className="vh-modal-backdrop" onPointerDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className={'vh-dialog' + (wide ? ' wide' : '')} role="dialog" aria-modal="true" aria-label={title}>
+    return <HistoryDialog title={title} onClose={onClose} className={wide ? 'wide' : ''}>
         <header><strong>{title}</strong><button className="vh-btn small" aria-label="关闭" onClick={onClose}>×</button></header>
         <div className="vh-dialog-body">{children}</div><footer>{footer}</footer>
-      </section>
-    </div>;
+    </HistoryDialog>;
   }
 
   function Workspace(props: PanelProps) {
@@ -806,6 +830,19 @@ function mount(root: Context) {
     const templateMenuRef = useRef<HTMLDivElement>(null);
     const templateFileRef = useRef<HTMLInputElement>(null);
     const [selectedDraftKeys, setSelectedDraftKeys] = useState<string[]>([]);
+    const draftAnchor = useRef('');
+    const draftList = useRef<HTMLDivElement>(null);
+    const [draftMenu, setDraftMenu] = useState<{ x: number; y: number; keys: string[]; label: string }>();
+    const draftMenuRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+      if (!draftMenu) return;
+      draftMenuRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+      const dismiss = (event: PointerEvent) => {
+        if (!draftMenuRef.current?.contains(event.target as Node)) setDraftMenu(undefined);
+      };
+      window.addEventListener('pointerdown', dismiss);
+      return () => window.removeEventListener('pointerdown', dismiss);
+    }, [draftMenu]);
     const [collapsedSelectedGroups, setCollapsedSelectedGroups] = useState<Set<string>>(() => new Set());
     const [outputModal, setOutputModal] = useState<'export' | 'report'>();
     const [sampleModal, setSampleModal] = useState<Json>(), [agentOpen, setAgentOpen] = useState(false);
@@ -931,11 +968,34 @@ function mount(root: Context) {
       if (next.has(group)) next.delete(group); else next.add(group);
       return next;
     });
-    const selectedDraftKeySet = new Set(selectedDraftKeys);
-    const removeSelectedDraftVariables = () => {
-      const selected = state.selectedVariables.filter(variable => selectedDraftKeySet.has(historyVariableKey(variable)));
-      selected.forEach(variable => controller.removeVariable(variable));
+    const liveDraftKeys = new Set(variableRows.map(historyVariableKey));
+    const selectedDraftKeySet = new Set(selectedDraftKeys.filter(key => liveDraftKeys.has(key)));
+    const visibleDraftKeys = variableGroups.flatMap(([group, variables]) =>
+      collapsedSelectedGroups.has(group) ? [] : variables.map(historyVariableKey));
+    const selectDraft = (key: string, extend: boolean, toggle: boolean) => {
+      const anchor = visibleDraftKeys.indexOf(draftAnchor.current);
+      if (extend && anchor >= 0) {
+        const current = visibleDraftKeys.indexOf(key);
+        const range = visibleDraftKeys.slice(Math.min(anchor, current), Math.max(anchor, current) + 1);
+        setSelectedDraftKeys(toggle ? [...new Set([...selectedDraftKeySet, ...range])] : range);
+      } else {
+        draftAnchor.current = key;
+        setSelectedDraftKeys(toggle
+          ? selectedDraftKeySet.has(key) ? [...selectedDraftKeySet].filter(item => item !== key) : [...selectedDraftKeySet, key]
+          : [key]);
+      }
+    };
+    const removeDraftKeys = (keys: Set<string>) => {
+      controller.removeVariables(variableRows.filter(variable => keys.has(historyVariableKey(variable))));
       setSelectedDraftKeys([]);
+      draftAnchor.current = '';
+    };
+    const openDraftMenu = (event: { clientX: number; clientY: number; preventDefault(): void; stopPropagation(): void },
+      keys: string[], label: string) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!keys.length) return;
+      setDraftMenu({ x: Math.min(event.clientX, window.innerWidth - 188), y: Math.min(event.clientY, window.innerHeight - 48), keys, label });
     };
     const allFiltered = state.variableQuery ? state.variables.filter(variable => {
       const words = state.variableQuery.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
@@ -1011,12 +1071,15 @@ function mount(root: Context) {
             </section>
             <section className="vh-section vh-draft-variables">
               <div className="vh-section-title">已选变量 <span className="vh-flex"/><small>{variableRows.length}</small></div>
-              <div className="vh-selected-list" role="listbox" aria-multiselectable="true" aria-label="已选查询变量">{variableGroups.map(([group, variables]) => {
+              <div className="vh-selected-list" ref={draftList} role="listbox" tabIndex={0} aria-multiselectable="true" aria-label="已选查询变量"
+                onKeyDown={event => { if (event.key === 'Delete' && selectedDraftKeySet.size) { event.preventDefault(); removeDraftKeys(selectedDraftKeySet); } }}
+                onContextMenu={event => openDraftMenu(event, [...liveDraftKeys], '清空已选变量')}>{variableGroups.map(([group, variables]) => {
                 const collapsed = collapsedSelectedGroups.has(group);
                 const groupId = `vh-selected-group-${encodeURIComponent(group)}`;
                 return <div role="group" aria-label={group} data-selected-group={group} key={group}>
                   <button type="button" className="vh-selected-group" aria-expanded={!collapsed} aria-controls={groupId}
-                    aria-label={`${group}，${variables.length} 项`} onClick={() => toggleSelectedGroup(group)}>
+                    aria-label={`${group}，${variables.length} 项`} onClick={() => toggleSelectedGroup(group)}
+                    onContextMenu={event => openDraftMenu(event, variables.map(historyVariableKey), '移除此分组变量')}>
                     <span className="vh-group-chevron" aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
                     <span className="vh-group-name">{group}</span><small>{variables.length}</small>
                   </button>
@@ -1024,9 +1087,17 @@ function mount(root: Context) {
                     {variables.map(variable => {
                       const key = historyVariableKey(variable);
                       const selected = selectedDraftKeySet.has(key);
-                      const toggle = () => setSelectedDraftKeys(current => current.includes(key) ? current.filter(item => item !== key) : [...current, key]);
                       return <div className="vh-selected-row" role="option" aria-selected={selected} tabIndex={0} key={key}
-                        onClick={toggle} onKeyDown={event => { if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); toggle(); } }}>
+                        onClick={event => selectDraft(key, event.shiftKey, event.ctrlKey || event.metaKey)}
+                        onKeyDown={event => {
+                          if (event.target !== event.currentTarget || ![' ', 'Enter'].includes(event.key)) return;
+                          event.preventDefault(); selectDraft(key, event.shiftKey, event.key === ' ' || event.ctrlKey || event.metaKey);
+                        }}
+                        onContextMenu={event => {
+                          const keys = selected ? [...selectedDraftKeySet] : [key];
+                          if (!selected) selectDraft(key, false, false);
+                          openDraftMenu(event, keys, keys.length > 1 ? `移除选中 ${keys.length} 项` : '移除');
+                        }}>
                         <strong title={variable.name}>{variable.name || '未命名遥测'}</strong>
                         <small title={variable.telemetryId ?? variable.id}>{variable.telemetryId ?? variable.id}</small>
                         <button className="vh-btn small" aria-label={'移除 ' + variable.id} onClick={event => { event.preventDefault(); event.stopPropagation(); controller.removeVariable(variable); }}>×</button>
@@ -1035,17 +1106,22 @@ function mount(root: Context) {
                   </div>
                 </div>;
               })}</div>
+              {draftMenu && <div className="vh-copy-menu" role="menu" aria-label="已选变量操作" ref={draftMenuRef}
+                style={{ left: draftMenu.x, top: draftMenu.y }}
+                onKeyDown={event => { if (event.key === 'Escape') { setDraftMenu(undefined); draftList.current?.focus(); } }}>
+                <button role="menuitem" onClick={() => { removeDraftKeys(new Set(draftMenu.keys)); setDraftMenu(undefined); draftList.current?.focus(); }}>{draftMenu.label}</button>
+              </div>}
             </section>
             <div className="vh-selection-actions">
-              <button className="vh-btn" disabled={!selectedDraftKeys.length} onClick={removeSelectedDraftVariables}>移除选中</button>
-              <button className="vh-btn" disabled={!state.selectedVariables.length} onClick={() => { controller.clearVariables(); setSelectedDraftKeys([]); }}>清空</button>
+              <button className="vh-btn" disabled={!selectedDraftKeySet.size} onClick={() => removeDraftKeys(selectedDraftKeySet)}>移除选中</button>
+              <button className="vh-btn" disabled={!state.selectedVariables.length} onClick={() => { controller.clearVariables(); setSelectedDraftKeys([]); draftAnchor.current = ''; }}>清空</button>
             </div>
             {state.error && <p role="alert" className="vh-error vh-draft-status">{state.error}</p>}
             <div className="vh-query-actions">
-              <button className="vh-btn vh-query-command vh-query-emphasis" onClick={() => void executeQuery('table')} disabled={queryDisabled}>{queryStartLoading ? '查询中…' : '数据查询'}</button>
-              <button className="vh-btn vh-query-command vh-query-emphasis" onClick={() => void executeQuery('plot')} disabled={queryDisabled}>图像查询</button>
+              <button className="vh-btn vh-query-command vtm-emphasis-action" onClick={() => void executeQuery('table')} disabled={queryDisabled}>{queryStartLoading ? '查询中…' : '数据查询'}</button>
+              <button className="vh-btn vh-query-command vtm-emphasis-action" onClick={() => void executeQuery('plot')} disabled={queryDisabled}>图像查询</button>
               <button className="vh-btn vh-query-command" onClick={() => void executeQuery('replay')} disabled={queryDisabled}>历史回放</button>
-              {queryStartLoading && <button className="vh-btn vh-query-cancel" onClick={() => controller.cancelAll()}>取消查询</button>}
+              {queryStartLoading && <button className="vh-btn vh-query-cancel" onClick={() => controller.cancelOpeningQuery()}>取消查询</button>}
             </div>
           </div>
         </aside>
@@ -1067,7 +1143,7 @@ function mount(root: Context) {
             <button className="vh-btn vh-source-summary" onClick={openSourceChooser} title={state.sourceDirectory}>
               {state.selectedSourceIds.length ? sourceSummary : '选择录制…'}
             </button>
-            <button className="vh-btn" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
+            <button className="vh-btn vtm-toggle-action" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
           </header>
           <div className="vh-tabs" role="tablist" aria-label="历史查询结果">
             {state.tabs.slice().reverse().map(tab => <button key={historyTabKey(tab)} role="tab" data-history-tab-id={historyTabKey(tab)} aria-selected={state.activeTabId === historyTabKey(tab)}
@@ -1100,8 +1176,13 @@ function mount(root: Context) {
               <button className="vh-btn" onClick={() => openReplay(activeTab.queryId)}>全遥测回放…</button>
             </div>}
             {activeTab.view === 'plot' ? <HistoryFigures tab={activeTab} controller={controller} onSample={setSampleModal}
-              onExport={() => setOutputModal('export')} onReport={() => setOutputModal('report')} onReplay={() => openReplay(activeTab.queryId)}/>
+              onExport={() => setOutputModal('export')} onReport={() => setOutputModal('report')}
+              onReplay={fromNs => controller.startReplay(activeTab.queryId, false, false, undefined, fromNs)}/>
               : activeTab.view === 'diagnostics' ? <div className="vh-diagnostics">
+                <button className="vh-btn" onClick={() => downloadHistoryDiagnostics('history-query-diagnostics.json', {
+                  queryId: activeTab.queryId, sourceIds: activeTab.sourceIds, fromNs: activeTab.fromNs, toNs: activeTab.toNs,
+                  sampling: activeTab.sampling, totalRows: activeTab.totalRows, warnings: activeTab.warnings, diagnostics: activeTab.diagnostics,
+                })}>导出诊断…</button>
                 {[['查询 ID',activeTab.queryId],['数据来源',activeTab.sourceIds.map(sourceName).join('、')],['接收时间下界（含）',activeTab.fromNs],
                   ['接收时间上界（不含）',activeTab.toNs],['参数数量',activeTab.columns.length],['读取模式',activeTab.sampling === 'raw' ? '原始采样' : '每秒末次'],
                   ['当前已读取行数',activeTab.rows.length],['总行数',activeTab.totalRows ?? '采样视图不提供精确总数'],
@@ -1125,7 +1206,7 @@ function mount(root: Context) {
       {variableBrowserOpen && <Modal title={`浏览选取 · ${state.selectedVariables.length} / ${MAX_HISTORY_VARIABLES}`} wide
         onClose={() => setVariableBrowserOpen(false)} footer={<>
           <button className="vh-btn" disabled={!state.selectedVariables.length} onClick={() => controller.clearVariables()}>清空已选</button>
-          <span className="vh-flex"/><button className="vh-btn primary" onClick={() => setVariableBrowserOpen(false)}>完成</button>
+          <span className="vh-flex"/><button className="vh-btn vtm-confirm-action" onClick={() => setVariableBrowserOpen(false)}>完成</button>
         </>}>
         {!state.selectedSourceIds.length ? <div className="vh-empty"><strong>先选择本地录制</strong><button className="vh-btn" onClick={() => { setVariableBrowserOpen(false); openSourceChooser(); }}>选择录制…</button></div>
             : <VariableSelection state={state}/>}
@@ -1145,14 +1226,14 @@ function mount(root: Context) {
         </div> : <div className="vh-empty"><strong>还没有本机模板</strong></div>}
       </Modal>}
       {templateOpen && <Modal title="保存本机查询模板" onClose={() => setTemplateOpen(false)} footer={<><button className="vh-btn" onClick={() => setTemplateOpen(false)}>取消</button>
-        <button className="vh-btn primary" disabled={!templateName.trim()} onClick={() => { controller.saveTemplate(templateName.trim()); setTemplateName(''); setTemplateOpen(false); }}>保存</button></>}>
+        <button className="vh-btn vtm-confirm-action" disabled={!templateName.trim()} onClick={() => { controller.saveTemplate(templateName.trim()); setTemplateName(''); setTemplateOpen(false); }}>保存</button></>}>
         <label className="vh-field">模板名称<input autoFocus value={templateName} onChange={event => setTemplateName(event.target.value)}/></label>
         <p className="vh-info">本机保存所选变量及采样方式，打开模板后请重新选择来源和时间范围。</p>
       </Modal>}
       {monitorPicker && <Modal title="从监视模板导入变量" onClose={() => setMonitorPicker(undefined)} footer={<>
         <span className="vh-muted">{selectedMonitorReferences.length} 项遥测</span><span className="vh-flex"/>
         <button className="vh-btn" onClick={() => setMonitorPicker(undefined)}>取消</button>
-        <button className="vh-btn primary" disabled={!selectedMonitorTemplate || monitorPicker.loading}
+        <button className="vh-btn vtm-confirm-action" disabled={!selectedMonitorTemplate || monitorPicker.loading}
           onClick={addMonitoringTemplate}>添加到查询</button>
       </>}>
         {monitorPicker.loading && <p className="vh-info" role="status">正在读取监视模板…</p>}

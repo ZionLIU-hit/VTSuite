@@ -2,10 +2,41 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { HistoryController, localInputToNs, type HistoryVariable } from '../packages/vtsuite-history/src/controller.js';
 import type { HistoryCall, HistoryResult } from '../packages/vtsuite-history/src/remote.js';
+import { replayStepNs } from '../packages/vtsuite-history/src/history-replay.js';
 
 test('an ending second uses an exclusive boundary one second past its start', () => {
   const value = '2026-12-03T11:22:33';
   assert.equal(BigInt(localInputToNs(value, true)) - BigInt(localInputToNs(value)), 1_000_000_000n);
+});
+
+test('the replay step can be typed with millisecond precision', () => {
+  assert.equal(replayStepNs('0.125'), 125_000_000n);
+  assert.equal(replayStepNs('.001'), 1_000_000n);
+  assert.equal(replayStepNs(' 2 '), 2_000_000_000n);
+  for (const invalid of ['', '0', '-0.1', '0.0001', 'NaN', '9223372036.855']) assert.equal(replayStepNs(invalid), undefined);
+});
+
+test('canceling a new history query releases its handle without touching existing results', async () => {
+  let resolveSecond: ((result: HistoryResult) => void) | undefined;
+  const operations: string[] = [];
+  const controller = new HistoryController(async (operation, args) => {
+    if (operation === 'query.open') {
+      if (operations.length === 0) { operations.push('old'); return { status: 'OK', queryId: 'prior', columns: args.columns }; }
+      return new Promise(resolve => { resolveSecond = resolve; });
+    }
+    if (operation === 'query.close') operations.push(String(args.queryId));
+    return { status: 'OK' };
+  });
+  try {
+    controller.patch({ selectedSourceIds: ['run'], selectedVariables: [{ id: 'V1', name: 'V1', sourceId: 'run' }] });
+    await controller.openQuery('plot');
+    const next = controller.openQuery('plot');
+    controller.cancelOpeningQuery();
+    resolveSecond!({ status: 'OK', queryId: 'cancelled' });
+    assert.equal(await next, undefined);
+    assert.deepEqual(controller.getSnapshot().tabs.map(tab => tab.queryId), ['prior']);
+    assert.deepEqual(operations, ['old', 'cancelled']);
+  } finally { controller.dispose(); }
 });
 
 test('a direct paired query opens a new plot tab with the chosen axes in selection order', async () => {

@@ -3,6 +3,7 @@ import { HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type Hist
 import { decodeHistoryViewport } from './history-viewport.js';
 import { FigureMenu, FigureTool } from './figure-tools.js';
 import { HistoryScriptEditor } from './history-script-editor.js';
+import { HistoryDialog } from './history-dialog.js';
 import type { HistoryTrajectory } from './history-trajectory.js';
 import { historyTabKey, nsToLocalInput, formatReceiveTime, type HistoryController, type HistoryQueryTab, type HistoryRow, type Json } from './controller.js';
 import { selectionToTsv, updateClipboardSelection, type ClipboardCell } from './history-copy.js';
@@ -300,7 +301,7 @@ function Value({ cell, mode }: { cell?: Json; mode: string }) {
 
 export function HistoryFigures({ tab, controller, onSample, onExport, onReport, onReplay }: {
   tab: HistoryQueryTab; controller: HistoryController; onSample(sample: Json): void;
-  onExport?(): void; onReport?(): void; onReplay?(): void;
+  onExport?(): void; onReport?(): void; onReplay?(fromNs: string): void;
 }) {
   const ids = tab.columns.map(column => column.id);
   const config = tab.figure ?? { layout: '1×1', panels: [{ type: tab.plotType, ids }] };
@@ -458,7 +459,9 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
         <button role="menuitem" onClick={()=>setScriptEditor({spec:historyFigureVtmTemplate(config,tab.columns,tab.valueMode==='raw'?'raw':'decoded').compiledSpec})}>脚本绘图…</button>
       </FigureMenu>
       <FigureTool icon="link" label="辅助线联动" pressed={referenceLinked} disabled={!['time','step'].includes(panel.type)} onClick={()=>setReferenceLinked(value=>!value)}/>
-      <FigureTool icon="replay" label="全遥测回放" onClick={()=>onReplay?.()} disabled={!onReplay}/>
+      {onReplay && <FigureMenu icon="replay" label="全遥测回放">
+        <button role="menuitem" onClick={() => onReplay(range.fromNs)}>从当前起点开始全遥测回放</button>
+      </FigureMenu>}
       <FigureTool icon="change" label="变化定位" pressed={locatorOpen} disabled={!panel.ids.length||!['time','step'].includes(panel.type)} onClick={()=>setLocatorOpen(open=>!open)}/>
       <FigureTool icon="table" label="当前视窗数据…" disabled={!panel.ids.length||!['time','step'].includes(panel.type)} onClick={()=>setView({index:active,range})}/>
       <span className="vh-flex"/>
@@ -932,6 +935,9 @@ function ViewportTable({ view, range, config, tab, controller, close }: {
   const [busy, setBusy] = useState(false);
   const [selection, setSelection] = useState<ClipboardCell[]>([]);
   const [copyMenu, setCopyMenu] = useState<{ left: number; top: number }>();
+  const [writing, setWriting] = useState(false);
+  const outputRequest = useRef<AbortController>();
+  useEffect(() => () => outputRequest.current?.abort(), []);
   const selectionRef = useRef<ClipboardCell[]>([]);
   const anchorRef = useRef<ClipboardCell | undefined>(undefined);
   const draggingRef = useRef(false);
@@ -1043,23 +1049,30 @@ function ViewportTable({ view, range, config, tab, controller, close }: {
     anchorRef.current = all[0];commitSelection(all);
   };
   const exportRows = async (format: 'csv' | 'xlsx') => {
+    if (outputRequest.current) return;
+    const request = new AbortController();
+    outputRequest.current = request;
+    setWriting(true);
     setStatus('正在导出当前视窗的全部原始观测…');
     try {
-      const result = await controller.request('query.export', { ...params, format, valueMode: mode });
-      setStatus('已保存至 ' + result.path);
-    } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
+      const result = await controller.request('query.export', { ...params, format, valueMode: mode }, request.signal);
+      if (!request.signal.aborted) setStatus('已保存至 ' + result.path);
+    } catch (error) {
+      if (!request.signal.aborted) setStatus(error instanceof Error ? error.message : String(error));
+    } finally { outputRequest.current = undefined; setWriting(false); }
   };
-  return <div className="vh-modal-backdrop" onKeyDown={event => {if (event.key === 'Escape') close();}}>
-    <section className="vh-dialog wide vh-viewport-dialog" role="dialog" aria-modal="true" aria-label="当前视窗数据">
+  return <HistoryDialog title="当前视窗数据" className="wide vh-viewport-dialog" modal={false} onClose={close}>
       <header><strong>当前视窗数据</strong><button className="vh-btn" aria-label="关闭当前视窗数据" onClick={close}>×</button></header>
       <div className="vh-result-toolbar">
         <label>子图<select value={index} onChange={event => {setIndex(Number(event.target.value));resetPage();}}>
           {config.panels.map((value, i) => <option key={i} value={i} disabled={!value.ids.length || !['time','step'].includes(value.type)}>子图 {i+1}</option>)}
         </select></label>
         <label>显示<select value={mode} onChange={event => setMode(event.target.value as typeof mode)}><option value="engineering">解码值</option><option value="raw">源码</option><option value="both">两者</option></select></label>
-        <button className="vh-btn" onClick={() => {setWindowRange(range);resetPage();}}>更新为当前视窗</button>
+        <button className="vh-btn" disabled={busy || writing} onClick={() => {setWindowRange(range);resetPage();}}>更新为当前视窗</button>
         <button className="vh-btn" disabled={!selection.length||busy} onClick={() => copySelection()}>复制选中</button>
-        <button className="vh-btn" onClick={() => void exportRows('csv')}>导出 CSV</button><button className="vh-btn" onClick={() => void exportRows('xlsx')}>导出 XLSX</button>
+        <button className="vh-btn" disabled={busy || writing} onClick={() => void exportRows('csv')}>导出 CSV</button>
+        <button className="vh-btn" disabled={busy || writing} onClick={() => void exportRows('xlsx')}>导出 XLSX</button>
+        {writing && <button className="vh-btn" onClick={() => { outputRequest.current?.abort(); setStatus('已取消导出。'); }}>取消导出</button>}
       </div>
       <div className="vh-table-wrap" onKeyDown={handleTableKeyDown} onMouseUp={() => {draggingRef.current=false;}}>
         <table className="vh-table"><thead>
@@ -1095,6 +1108,5 @@ function ViewportTable({ view, range, config, tab, controller, close }: {
       <footer><span role="status">{status}</span><span className="vh-flex"/><label>每页<select value={limit} onChange={event => {setLimit(Number(event.target.value));resetPage();}}>{[100,250,500,1000].map(size => <option key={size}>{size}</option>)}</select></label>
         <button className="vh-btn" disabled={!page || busy} onClick={() => setPage(value => value - 1)}>上一页</button><span>第 {page + 1} 页</span>
         <button className="vh-btn" disabled={!next || busy} onClick={() => {if (next) {setCursors([...cursors.slice(0,page+1),next]);setPage(page+1);}}}>下一页</button></footer>
-    </section>
-  </div>;
+  </HistoryDialog>;
 }

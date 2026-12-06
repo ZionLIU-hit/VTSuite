@@ -191,7 +191,7 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
           controller.patch({modal:null});
           modal.onClose();
         })}>放弃并关闭</button>
-        <button disabled={!!state.busy} onClick={()=>void (async()=>{
+        <button className="vtm-confirm-action" disabled={!!state.busy} onClick={()=>void (async()=>{
           const modal=state.modal!;
           await controller.savePage(modal.page);
           if(!controller.getSnapshot().error)modal.onClose();

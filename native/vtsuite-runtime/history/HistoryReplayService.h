@@ -28,6 +28,8 @@ public:
                    const QString& queryId, qint64 targetNs,
                    const QString& timelineId, const QString& mode,
                    const std::atomic_bool& cancellation);
+  QJsonObject prepare(const QString& replayId, const QString& modelId,
+                      const QString& queryId, const std::atomic_bool& cancellation);
 
   QJsonObject close(const QString& replayId, const QString& modelId, const QString& queryId);
   void closeForQuery(const QString& queryId, const QString& modelId);

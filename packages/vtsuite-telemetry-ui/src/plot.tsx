@@ -225,13 +225,13 @@ export function LivePlot(props:LivePlotProps) {
     : <span className="vtm-plot-menu-empty">暂无模板</span>;
   return <section className="vtm-plot-workspace vt-message-anchor" aria-label={page.name} ref={workspace}>
     <div className="vtm-toolbar vtm-plot-layout-toolbar" role="toolbar" aria-label="绘图页面工具">
-      <button aria-pressed={!!page.layout?.paused}
+      <button className="vtm-toggle-action" aria-pressed={!!page.layout?.paused}
         onClick={() => void withSavedSettings(savedPage => controller.setPlotPaused(savedPage, !savedPage.layout?.paused))}>
         {page.layout?.paused ? '恢复本图' : '暂停本图'}
       </button>
       <button onClick={() => controller.clearPlotPage(page.id)}>清空</button>
       <button onClick={fitAll}>适应全图</button>
-      <button disabled={!activePanel} onClick={() => {
+      <button className="vtm-emphasis-action" disabled={!activePanel} onClick={() => {
         if (activePanel) setSettingsRequest(previous => ({ panelId: activePanel.id, sequence: previous.sequence + 1 }));
       }}>曲线设置</button>
       <details className="vtm-plot-menu" onToggle={positionToolbarMenu}>
@@ -791,7 +791,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
         <option value="xyz" disabled={references.length !== 3}>XYZ</option>
       </select>
       <button onClick={resetView}>适应全图</button>
-      <button onClick={() => { setSettingsOpen(true); if(!settingsDialog.current?.open)settingsDialog.current?.show(); }}>曲线设置</button>
+      <button className="vtm-emphasis-action" onClick={() => { setSettingsOpen(true); if(!settingsDialog.current?.open)settingsDialog.current?.show(); }}>曲线设置</button>
       {!page && <button onClick={() => controller.patch({ plotSamples: [] })}>清空</button>}
       {!panelId && <button onClick={onClose ?? (() => controller.patch({ page: 'live' }))}>关闭图表</button>}
     </div>}
@@ -842,7 +842,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
         {!!selectedDefinitions.length&&<small>当前顺序：{selectedDefinitions.map(item=>item.reference.telemetryId).join(' → ')}</small>}
         <small>XY 按选择顺序使用第 1 项作为 X，后续项作为 Y。XYZ 依次使用 X、Y、Z。</small>
       </div>
-      <footer><button onClick={()=>{addManualSelection();curveSelectionDialog.current?.close();}}>应用选择的 {manualSelection.length} 项</button><button onClick={()=>curveSelectionDialog.current?.close()}>关闭</button></footer>
+      <footer><button className="vtm-confirm-action" onClick={()=>{addManualSelection();curveSelectionDialog.current?.close();}}>应用选择的 {manualSelection.length} 项</button><button onClick={()=>curveSelectionDialog.current?.close()}>关闭</button></footer>
     </dialog>
 
     <dialog ref={plotExtrasDialog} className="vtm-modal vtm-plot-tool-dialog" aria-label="绘图辅助与模板">

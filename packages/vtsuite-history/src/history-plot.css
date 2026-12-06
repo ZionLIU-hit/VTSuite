@@ -288,8 +288,8 @@
 .vh-figure-tool:hover, .vh-curve-choices > summary:hover { background: var(--vh-panel); }
 .vh-figure-toolbar > .vh-flex { flex: 1; }
 .vh-figures { container-type: inline-size; }
-.vh-figure-tool:disabled { opacity: .44; cursor: default; }
-.vh-figure-tool[aria-pressed=true], .vh-figure-menu[open] > summary {
+.vh-figure-tool:disabled { color: #9ca3af; cursor: default; }
+.vh-figure-menu[open] > summary {
   color: var(--vh-text); border-color: #94bfea; background: var(--vh-panel);
 }
 .vh-figure-menu { position:relative; flex:none; }

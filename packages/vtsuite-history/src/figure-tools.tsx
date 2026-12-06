@@ -18,7 +18,7 @@ function Glyph({name}:{name:IconName}){
   return <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{shapes[name]}</svg>;
 }
 export function FigureTool({icon,label,onClick,pressed,disabled}:{icon:IconName;label:string;onClick():void;pressed?:boolean;disabled?:boolean}){
-  return <button className="vh-figure-tool" type="button" aria-label={label} title={label} aria-pressed={pressed} disabled={disabled} onClick={onClick}><Glyph name={icon}/></button>;
+  return <button className={`vh-figure-tool ${icon === 'settings' || icon === 'copy' ? 'vtm-emphasis-action' : 'vtm-toggle-action'}`} type="button" aria-label={label} title={label} aria-pressed={pressed} disabled={disabled} onClick={onClick}><Glyph name={icon}/></button>;
 }
 export function FigureMenu({icon,label,children}:{icon:IconName;label:string;children:React.ReactNode}){
   return <details className="vh-figure-menu" onBlur={event=>{

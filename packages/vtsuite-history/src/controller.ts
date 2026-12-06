@@ -134,6 +134,7 @@ export interface HistoryState {
   activeTabId: string;
   replayQueryId?: string;
   replayTemporary?: boolean;
+  replayStartNs?: string;
   replayAgentCommand?: HistoryReplayAgentCommand;
   pendingVariables: HistoryVariable[];
   pendingError: string;
@@ -457,7 +458,15 @@ export class HistoryController {
     this.patch({ selectedVariables: [...selected, variable], variableResolutionIssues: this.state.variableResolutionIssues
       .filter(issue => issue !== `${variable.name || variable.id} 未在当前来源中找到，请重新选择来源或移除此项。`), error: '' });
   }
-  removeVariable(variable: HistoryVariable) { this.toggleVariable(variable); }
+  removeVariable(variable: HistoryVariable) { this.removeVariables([variable]); }
+  removeVariables(variables: HistoryVariable[]) {
+    const keys = new Set(variables.map(variableKey));
+    const selectedVariables = this.state.selectedVariables.filter(variable => !keys.has(variableKey(variable)));
+    const hasLoadedScope = this.state.selectedSourceIds.length > 0 && this.state.loading !== '参数目录';
+    this.patch({ selectedVariables, variableResolutionIssues: hasLoadedScope
+      ? resolveVariables(selectedVariables, this.state.variables).map(result => result.issue).filter(Boolean)
+      : this.state.variableResolutionIssues });
+  }
   clearVariables() { this.patch({ selectedVariables: [], variableResolutionIssues: [] }); }
   async openQuery(view: 'table' | 'plot' | 'replay' = 'table', pixelWidth = 1200,
     initialPlotType: HistoryQueryTab['plotType'] = 'time') {
@@ -482,8 +491,17 @@ export class HistoryController {
     this.active.set(id, controller);
     let queryId = '';
     await this.run('建立只读查询', async () => {
-      const result = await this.request('query.open', request, controller.signal);
+      let result: HistoryResult;
+      try { result = await this.request('query.open', request, controller.signal); }
+      catch (error) {
+        if (!controller.signal.aborted) throw error;
+        return;
+      }
       const tab = queryTab(result, request, view === 'replay' ? 'table' : view);
+      if (controller.signal.aborted) {
+        await this.request('query.close', { queryId: tab.queryId }).catch(() => {});
+        return;
+      }
       if (view === 'plot') tab.plotType = initialPlotType;
       queryId = tab.queryId;
       if (view === 'replay') {
@@ -495,10 +513,13 @@ export class HistoryController {
         tab.title += ' #' + sequence;
       }
       this.patch({ tabs: [...this.state.tabs, tab], activeTabId: tab.queryId, notice: `已冻结 ${tab.sourceIds.length} 个来源的查询范围。` });
-      if (view === 'table') await this.loadMore(tab.queryId);
+      if (view === 'table') await this.loadMore(tab.queryId, controller.signal);
     });
     this.active.delete(id);
     return queryId || undefined;
+  }
+  cancelOpeningQuery() {
+    for (const [key, request] of this.active) if (key.startsWith('open:')) request.abort();
   }
   attachBorrowedFigure(request: Json) {
     const requestId = String(request.requestId ?? '');
@@ -539,7 +560,7 @@ export class HistoryController {
       notice: `已在原冻结查询 ${queryId} 上显示 Agent ${plotType.toUpperCase()} 图窗。`, error: '' });
     return localTabId;
   }
-  async loadMore(tabRef = this.state.activeTabId) {
+  async loadMore(tabRef = this.state.activeTabId, openSignal?: AbortSignal) {
     const tab = this.findTab(tabRef);
     if (!tab || tab.loading) return;
     if (tab.pageIndex + 1 < tab.pages.length) {
@@ -551,11 +572,12 @@ export class HistoryController {
     const tabKey = historyTabKey(tab);
     this.updateTab(tabKey, { loading: true, error: '' });
     const key = tab.queryId + ':page:' + tabKey, controller = new AbortController();
+    const signal = openSignal ? AbortSignal.any([openSignal, controller.signal]) : controller.signal;
     this.active.set(key, controller);
     try {
       const result = await this.request('query.page', { queryId: tab.queryId, afterCursor: tab.nextCursor,
-        limit: tab.pageSize, valueMode: tab.valueMode, sampling: tab.sampling }, controller.signal);
-      if (controller.signal.aborted || this.active.get(key) !== controller) return;
+        limit: tab.pageSize, valueMode: tab.valueMode, sampling: tab.sampling }, signal);
+      if (signal.aborted || this.active.get(key) !== controller) return;
       const rows = result.rows ?? [];
       const pages = [...tab.pages, rows];
       this.updateTab(tabKey, { rows, pages, pageIndex: pages.length - 1,
@@ -563,8 +585,13 @@ export class HistoryController {
         hasMore: result.hasMore === true, totalRows: result.totalRows == null ? tab.totalRows : String(result.totalRows),
         loading: false, warnings: result.warnings ?? tab.warnings });
     } catch (error) {
-      if (!controller.signal.aborted) this.updateTab(tabKey, { loading: false, error: error instanceof Error ? error.message : String(error) });
-    } finally { if (this.active.get(key) === controller) this.active.delete(key); }
+      if (!signal.aborted) this.updateTab(tabKey, { loading: false, error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      if (this.active.get(key) === controller) {
+        this.active.delete(key);
+        if (signal.aborted) this.updateTab(tabKey, { loading: false });
+      }
+    }
   }
   loadPrevious(tabRef = this.state.activeTabId) {
     const tab = this.findTab(tabRef);
@@ -647,10 +674,10 @@ export class HistoryController {
     const tab = this.findTab(tabRef);
     if (tab) this.patch({ activeTabId: historyTabKey(tab) });
   }
-  startReplay(queryId: string, temporary = false, allowUnlisted = false, agentCommand?: HistoryReplayAgentCommand) {
+  startReplay(queryId: string, temporary = false, allowUnlisted = false, agentCommand?: HistoryReplayAgentCommand, startNs?: string) {
     if (!temporary && !allowUnlisted && !this.state.tabs.some(tab => tab.queryId === queryId)) return false;
     if (this.state.replayQueryId && this.state.replayQueryId !== queryId) return false;
-    this.patch({ replayQueryId: queryId, replayTemporary: temporary, replayAgentCommand: agentCommand });
+    this.patch({ replayQueryId: queryId, replayTemporary: temporary, replayAgentCommand: agentCommand, replayStartNs: startNs });
     return true;
   }
   setReplayAgentCommand(command?: HistoryReplayAgentCommand) { this.patch({ replayAgentCommand: command }); }
@@ -660,7 +687,7 @@ export class HistoryController {
   async closeReplay(queryId = this.state.replayQueryId) {
     if (this.state.replayQueryId !== queryId) return;
     const temporary = this.state.replayTemporary;
-    this.patch({ replayQueryId: undefined, replayTemporary: false });
+    this.patch({ replayQueryId: undefined, replayTemporary: false, replayStartNs: undefined });
     if (temporary && queryId) await this.request('query.close', { queryId }).catch(() => {});
   }
   setTabView(queryId: string, view: HistoryQueryTab['view']) {
@@ -680,7 +707,7 @@ export class HistoryController {
     const tabs = this.state.tabs.filter(item => historyTabKey(item) !== tabKey);
     const nextActiveTabId = tabs.at(-1) ? historyTabKey(tabs.at(-1)!) : '';
     this.patch({ tabs, activeTabId: this.state.activeTabId === tabKey ? nextActiveTabId : this.state.activeTabId,
-      ...(this.state.replayQueryId === tab.queryId ? { replayQueryId: undefined, replayTemporary:false } : {}) });
+      ...(this.state.replayQueryId === tab.queryId ? { replayQueryId: undefined, replayTemporary:false, replayStartNs: undefined } : {}) });
   }
   appendPending(variables: HistoryVariable[], context?: { fromNs?: string; toNs?: string; label?: string; sourceIds?: string[] }) {
     const map = new Map(this.state.pendingVariables.map(item => [variableKey(item), item]));

@@ -142,6 +142,7 @@ const nativeOperations = {
   'query.close': 'hist.close',
   'query.replay.open': 'hist.replay.open',
   'query.replay.seek': 'hist.replay.seek',
+  'query.replay.prepare': 'hist.replay.prepare',
   'query.replay.close': 'hist.replay.close',
 } as const;
 type NativeOperation = keyof typeof nativeOperations;
@@ -947,7 +948,7 @@ export class HistoryService {
     if (!model) throw new RuntimeFailure('MODEL_REQUIRED', '请先选择型号工作区。');
     return this.runtime.call('tm.history.' + method.slice('hist.'.length), {
       ...args, modelId: model.modelId, scope: model,
-    }, signal, 120_000);
+    }, signal, method === 'hist.replay.prepare' ? 600_000 : 120_000);
   }
 
   private readQuery(queryId: unknown, scope: Scope) {
@@ -1705,14 +1706,15 @@ export class HistoryService {
       return result;
     }
 
-    if (operation === 'query.replay.seek' || operation === 'query.replay.close') {
+    if (operation === 'query.replay.seek' || operation === 'query.replay.prepare' || operation === 'query.replay.close') {
       if (scope.model?.actor.kind !== 'ui') throw new RuntimeFailure('METHOD_DENIED', 'Agent 回放必须通过型号历史工作区 UI 定位或退出。');
       const replayId = cleanString(args.replayId, '回放 ID');
       const replay = this.replays.get(replayId);
       if (!replay || replay.scopeId !== scope.id) throw new RuntimeFailure('REPLAY_NOT_FOUND', '回放已关闭或不属于当前型号。');
       if (args.queryId !== undefined && cleanString(args.queryId, '查询 ID') !== replay.queryId)
         throw new RuntimeFailure('REPLAY_QUERY_MISMATCH', '调用中的查询 ID 与回放所属冻结查询不一致。');
-      const pending = this.pendingReplayCommandForNative(args, scope, operation === 'query.replay.seek' ? 'seek' : 'close');
+      const pending = operation === 'query.replay.prepare' ? undefined
+        : this.pendingReplayCommandForNative(args, scope, operation === 'query.replay.seek' ? 'seek' : 'close');
       const nativeArgs: HistoryRecord = { ...args, queryId: replay.queryId, replayId, directory: replay.directory };
       delete nativeArgs.agentRequestId;
       const result = await this.readNative(nativeOperations[operation], {

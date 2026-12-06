@@ -281,6 +281,23 @@ QJsonObject HistoryReplayService::seek(const QString& replayId, const QString& m
   return result;
 }
 
+QJsonObject HistoryReplayService::prepare(const QString& replayId, const QString& modelId,
+                                          const QString& queryId, const std::atomic_bool& cancellation) {
+  checkpoint(cancellation);
+  const auto handle = find(replayId);
+  if (!handle) fail(QStringLiteral("回放已关闭或已过期。"));
+  QMutexLocker replayLock(&handle->mutex);
+  checkpoint(cancellation);
+  if (handle->closed) fail(QStringLiteral("回放已关闭或已过期。"));
+  if (handle->modelId != modelId || handle->queryId != queryId)
+    fail(QStringLiteral("历史回放不属于当前型号或冻结查询。"));
+  const auto result = HistoryReplay::prepareInterval(handle->request, handle->samplesFile, handle->replayFile,
+      cancellation, {}, handle->request.replayPlanCache.get());
+  return {{QStringLiteral("status"), QStringLiteral("OK")},
+    {QStringLiteral("queryId"), queryId}, {QStringLiteral("replayId"), replayId},
+    {QStringLiteral("intervalReady"), result.value(QStringLiteral("interval_state_ready"))}};
+}
+
 QJsonObject HistoryReplayService::close(const QString& replayId, const QString& modelId,
                                        const QString& queryId) {
   std::shared_ptr<ReplayHandle> handle;

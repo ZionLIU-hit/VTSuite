@@ -1,0 +1,36 @@
+/* VTMonitor UiTheme.cpp, HistoryWorkspace.cpp and PlotToolbarControls.h. */
+button.vtm-confirm-action {
+  background: #e6f2ff;
+  color: #155fa5;
+  border-color: #94bfea;
+}
+button.vtm-confirm-action:hover:not(:disabled) {
+  background: #d5e9ff;
+  border-color: #6fa7de;
+}
+button.vtm-confirm-action:active:not(:disabled) {
+  background: #c4dfff;
+}
+button.vtm-confirm-action:disabled {
+  background: #eff3f7;
+  color: #97a4b2;
+  border-color: #d3dce5;
+  opacity: 1;
+}
+button.vtm-emphasis-action {
+  background: #eaf3ff;
+  color: #234566;
+  border-color: #bfd5ee;
+}
+button.vtm-emphasis-action:hover:not(:disabled) { background: #dcecff; }
+button.vtm-emphasis-action:active:not(:disabled) { background: #cfe3fb; }
+button.vtm-emphasis-action:disabled {
+  background: #f1f3f5;
+  color: #89939e;
+  opacity: 1;
+}
+button.vtm-toggle-action[aria-pressed="true"]:not(:disabled) {
+  background: #dcecff;
+  color: #234566;
+  border-color: #8fb8e7;
+}

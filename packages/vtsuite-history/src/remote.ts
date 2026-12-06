@@ -6,7 +6,7 @@ const operation = z.enum([
   'query.open', 'query.describe', 'query.page', 'query.plot', 'query.open_plot',
   'query.figure.pending', 'query.figure.ack', 'query.figure.release',
   'query.sample', 'query.change', 'query.statistics', 'query.intervals', 'query.packet', 'query.close', 'query.export',
-  'query.replay.open', 'query.replay.seek', 'query.replay.close',
+  'query.replay.open', 'query.replay.seek', 'query.replay.prepare', 'query.replay.close',
   'query.replay.command.pending', 'query.replay.command.ack',
   'query.plotScript',
   'query.report', 'query.report.agent',

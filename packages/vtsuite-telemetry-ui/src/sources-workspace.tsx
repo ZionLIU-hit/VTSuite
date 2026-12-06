@@ -330,7 +330,7 @@ function ReceiveConfigurationDialog({ controller, state, items, sets, interfaces
         <div className="vtm-channel-dialog-footer"><button disabled={!protocolResourceId && !state.protocol} onClick={addChannel}>添加通道</button>
           <button disabled={!selectedIds.length || busy} onClick={removeSelected}>删除选中</button><span className="vtm-flex"/>
           <button disabled={busy} onClick={onClose}>取消</button>
-          <button disabled={busy || (!rows.length && !originalRows.length) || (!protocolResourceId && !state.protocol)} onClick={() => void saveAll()}>
+          <button className="vtm-confirm-action" disabled={busy || (!rows.length && !originalRows.length) || (!protocolResourceId && !state.protocol)} onClick={() => void saveAll()}>
             {busy ? '正在校验和保存…' : '保存全部'}
           </button>
         </div>

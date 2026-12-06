@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { HistoryController, Json } from './controller.js';
+import { HistoryDialog } from './history-dialog.js';
 
 export function HistoryScriptEditor({controller,queryId,initialSpec,source,apply,close}: {
   controller: HistoryController; queryId: string; initialSpec: Json; source?: string;
@@ -27,7 +28,7 @@ export function HistoryScriptEditor({controller,queryId,initialSpec,source,apply
       setError(reason instanceof Error?reason.message:String(reason));
     } finally {setBusy(false);}
   };
-  return <div className="vh-modal-backdrop"><section className="vh-dialog" role="dialog" aria-modal="true" aria-label="脚本绘图">
+  return <HistoryDialog title="脚本绘图" onClose={close}>
     <header><strong>脚本绘图</strong><button className="vh-btn small" aria-label="关闭脚本编辑器" onClick={close}>×</button></header>
     <div className="vh-dialog-body"><label>绘图脚本<textarea aria-label="绘图脚本" value={text} spellCheck={false}
       style={{display:'block',width:'100%',minHeight:'38vh',fontFamily:'Consolas,monospace'}}
@@ -35,6 +36,6 @@ export function HistoryScriptEditor({controller,queryId,initialSpec,source,apply
       {error && <p role="alert" className="vh-error">{error}</p>}
     </div>
     <footer><button className="vh-btn" onClick={close}>取消</button>
-      <button className="vh-btn primary" disabled={busy||!text.trim()} onClick={()=>void submit()}>应用绘图脚本</button></footer>
-  </section></div>;
+      <button className="vh-btn vtm-confirm-action" disabled={busy||!text.trim()} onClick={()=>void submit()}>应用绘图脚本</button></footer>
+  </HistoryDialog>;
 }

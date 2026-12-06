@@ -777,6 +777,9 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
     if (method == QStringLiteral("tm.history.replay.close")) {
       return replayService_.close(stringField(parameters, "replayId"), modelId, queryId);
     }
+    if (method == QStringLiteral("tm.history.replay.prepare")) {
+      return replayService_.prepare(stringField(parameters, "replayId"), modelId, queryId, *token);
+    }
 
     if (method == QStringLiteral("tm.history.sample")) {
       const QString variableId = stringField(parameters, "variableId");
