@@ -213,6 +213,8 @@ test('discarding a page restores its saved revision or removes an unsaved tempor
 test('TM tools resolve real Session before business calls and cannot bypass draft writes', async () => {
   const f = await fixture(), tools = createTelemetryTools(f.service);
   assert.equal(new Set(tools.map(t => t.name)).size, tools.length);
+  assert.equal(tools.find(tool => tool.name === 'vtsuite_tm_live_snapshot')?.isConcurrencySafe?.({}), true);
+  assert.notEqual(tools.find(tool => tool.name === 'vtsuite_tm_source_control')?.isConcurrencySafe?.({}), true);
   assert.ok(tools.some(t => t.name === 'vtsuite_tm_source_failed_capture'));
   assert.ok(tools.some(t => t.name === 'vtsuite_tm_source_capture_cancel'));
   const run = (name: string, args: Record<string, unknown> = {}, session = 'tm-session') => tools.find(t => t.name === 'vtsuite_tm_' + name)!.execute(args, { signal: f.signal, agent: { id: session } } as never) as Promise<Record<string, any>>;

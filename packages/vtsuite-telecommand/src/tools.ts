@@ -14,11 +14,13 @@ const command = { modelId, protocolResourceId, commandId, parameters };
 const saveTo = { type: 'object' as const, description: '可选命名保存位置，使用当前型号已登记目录；不覆盖同名文件。', additionalProperties: false, properties: { sourceId: { type: 'string' as const }, relativePath: { type: 'string' as const }, protocolVersion: { type: 'string' as const } } };
 const paging = { offset: integer('分页偏移，默认 0。'), limit: integer('每页返回数量，通常 1–100。') };
 export type ProposalApproval = (proposal: ProtocolProposal, execution: ToolRunContext) => Promise<boolean>;
+const concurrentReads = new Set(['runtime_status', 'event_query', 'event_describe', 'send_status']);
 export function createTelecommandTools(service: TelecommandService, approveProposal?: ProposalApproval): ToolDefinition[] {
   const decisions = new Set(['command_preview', 'command_generate', 'memory_preview', 'memory_generate', 'command_prepare_by_name', 'protocol_edit_propose', 'bin_metadata', 'send_prepare']);
   const tool = (name: string, description: string, schema: ParameterSchemaSpec, method: string | ((args: Record<string, unknown>) => string)) => defineTool({
     name: 'vtsuite_tc_' + name, description: description + (decisions.has(name) || name === 'runtime_status' || name === 'protocol_edit_apply' ? ' ' + service.policy.guidance() : ''), parameters: { ...schema, ...(decisions.has(name) ? { inferences: { type: 'array', description: 'VT 推断记录：每项 field、value、basis；询问模式中用户已确认的项标记 confirmed:true。无推断填 []。', items: { type: 'object', additionalProperties: true } } as const } : {}) },
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+    isConcurrencySafe: () => concurrentReads.has(name),
     async execute(args: Record<string, any>, exec: ToolRunContext) {
       try {
         exec.signal.throwIfAborted();

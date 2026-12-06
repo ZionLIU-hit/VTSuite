@@ -9,9 +9,11 @@ const modelId = string('由真实 DSH 会话关联确定，可省略；不能指
 const protocolResourceId = string('当前型号 Catalog 登记的遥测协议资源 ID。', true);
 const paging = { offset: integer('分页偏移，默认 0。'), limit: integer('每页数量，建议 100，不超过 1000。') };
 const references = { type: 'array' as const, items: { type: 'object' as const, additionalProperties: false, properties: { sourceId: string('协议集来源身份。', true), packetId: string('分包身份。', true), telemetryId: string('遥测身份。', true) } }, description: '明确的三元遥测身份数组。' };
+const concurrentReads = new Set(['runtime_status', 'source_status', 'current_values', 'live_snapshot', 'current_samples']);
 export function createTelemetryTools(service: TelemetryService, approve?: (proposal: TelemetryProposal, execution: ToolRunContext) => Promise<boolean>): ToolDefinition[] {
   const tool = (name: string, description: string, parameters: ParameterSchemaSpec, method: string | ((args: Record<string, any>) => string)) => defineTool({
     name: 'vtsuite_tm_' + name, description, parameters, output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+    isConcurrencySafe: () => concurrentReads.has(name),
     async execute(args: Record<string, any>, execution: ToolRunContext) {
       try {
         execution.signal.throwIfAborted();

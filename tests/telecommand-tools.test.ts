@@ -32,6 +32,8 @@ export async function setup() {
 test('25 default tools call real Native TC, register artifacts in the original Catalog and preserve all 11 library tools', async () => {
   const f = await setup();
   try {
+    assert.equal(f.tools.find(tool => tool.name === 'vtsuite_tc_runtime_status')?.isConcurrencySafe?.({}), true);
+    assert.notEqual(f.tools.find(tool => tool.name === 'vtsuite_tc_send_prepare')?.isConcurrencySafe?.({}), true);
     assert.equal(f.tools.length, 25); assert.ok(!f.tools.some(tool => tool.name === 'vtsuite_tc_send_confirm')); const libraryTools = createTools(f.library); assert.equal(libraryTools.length, 11); assert.equal(new Set([...libraryTools, ...f.tools].map(t => t.name)).size, 36);
     const q = { protocolResourceId: f.protocol, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 2 } };
     assert.equal((await f.run('runtime_status')).status, 'OK');

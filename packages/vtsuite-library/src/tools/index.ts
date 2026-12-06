@@ -18,6 +18,7 @@ const metadata = {
   resourceKind: { type: 'string' as const, enum: [...RESOURCE_KINDS], description: '资料用途：tc_protocol遥控协议、tm_protocol遥测协议、command_library指令库BIN、unspecified未分类。旧记录不根据扩展名自动分类。' },
   tags: { type: 'array' as const, items: { type: 'string' as const }, description: '最多 32 个标签；空数组清除。' },
 };
+const concurrentReads = new Set(['model_list', 'source_list', 'resource_search', 'resource_read']);
 export interface LibraryOptions { catalogPath?: string; maxEntries?: number; maxDepth?: number; timeoutMs?: number }
 export function createServices(options: LibraryOptions = {}, native?: NativeAdapter) {
   const catalog = new CatalogService(options.catalogPath);
@@ -29,7 +30,7 @@ export function createTools(services: ReturnType<typeof createServices>): ToolDe
   const { catalog, search, reader, native } = services;
   const tool = (name: string, description: string, parameters: ParameterSchemaSpec, run: (args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>) => defineTool({
     name: 'vtsuite_' + name, description, parameters,
-    isConcurrencySafe: args => ['model_list', 'source_list', 'resource_search', 'resource_read'].includes(name)
+    isConcurrencySafe: args => concurrentReads.has(name)
       || (name === 'resource_locate' && args.revealInExplorer !== true),
     output: { schema: { type: 'json' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args, exec) {
