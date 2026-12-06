@@ -1,3 +1,4 @@
+import { watchHistoryPaint } from './history-paint.js';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
@@ -68,7 +69,9 @@ function waitForAgentFigureRender(request: Json, signal: AbortSignal, timeoutMs 
     let settled = false;
     let frame = 0;
     let capturing = false;
+    let stopPaintProbe: (() => void) | undefined;
     const cleanup = () => {
+      stopPaintProbe?.();
       observer.disconnect();
       cancelAnimationFrame(frame);
       if (timeout) clearTimeout(timeout);
@@ -154,6 +157,7 @@ function waitForAgentFigureRender(request: Json, signal: AbortSignal, timeoutMs 
       attributeFilter: ['aria-busy', 'data-history-agent-request-id', 'data-history-query-id', 'data-rendered-from-ns',
         'data-rendered-to-ns', 'data-rendered-plot-type', 'data-rendered-point-count', 'data-rendered-series-count',
         'data-rendered-variable-ids', 'data-rendered-x-id', 'data-rendered-y-ids', 'data-rendered-z-id', 'data-rendered-trajectories'] });
+    stopPaintProbe = watchHistoryPaint(window, finish);
     timeout = setTimeout(() => finish(new Error('等待历史图窗渲染超时。')), timeoutMs);
     signal.addEventListener('abort', onAbort, { once: true });
     check();

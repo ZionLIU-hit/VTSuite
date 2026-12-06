@@ -1,3 +1,4 @@
+import { watchHistoryPaint } from './history-paint.js';
 import React, { useEffect, useRef, useState } from 'react';
 import type { HistoryReplayDisplaySession, HistoryReplayRestoreResult } from '../../vtsuite-library-ui/src/workbench.js';
 import type { HistoryReplayAgentCommand } from './controller.js';
@@ -42,7 +43,9 @@ function waitForHistoryReplayRender(queryId: string, replayId: string, timeNs: s
     let timer: number | undefined;
     let frame = 0;
     let settled = false;
+    let stopPaintProbe: (() => void) | undefined;
     const cleanup = () => {
+      stopPaintProbe?.();
       observer.disconnect();
       if (timer !== undefined) window.clearTimeout(timer);
       if (frame) cancelAnimationFrame(frame);
@@ -88,6 +91,7 @@ function waitForHistoryReplayRender(queryId: string, replayId: string, timeNs: s
     observer.observe(document.body, { childList: true, subtree: true, attributes: true,
       attributeFilter: ['data-query-id', 'data-replay-id', 'data-time-ns', 'data-history-replay'] });
     signal.addEventListener('abort', onAbort, { once: true });
+    stopPaintProbe = watchHistoryPaint(window, finish);
     timer = window.setTimeout(() => finish(new Error('历史回放 dock 或遥测显示没有完成可见渲染。')), 12_000);
     check();
   });

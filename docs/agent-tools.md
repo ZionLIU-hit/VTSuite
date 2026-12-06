@@ -2,6 +2,10 @@
 
 工具通过 DSH `defineTool`/`ctx.tools.register` 暴露；未标“必填”的参数均可省略。所有业务结果是 JSON，含稳定 `status`。DSH 在业务执行前还会校验声明的参数类型和必填字段。
 
+型号工作台的聊天上下文提供当前型号及登记来源的身份。已登记文件还带可直接传给资料工具的 resourceId。操作员要求按名称读取资料时，`vtsuite_resource_search` 的 `readUnique: true` 可在唯一且完整匹配时一并返回正文预览；多项匹配会返回候选，读取失败会同时返回定位结果与原因。独立的资料读取可在同一个模型步骤中发出。
+
+需要知道接收状态以及数个已知变量的最新值时，使用 `vtsuite_tm_live_snapshot`，例如 `{"variableIds":["trend_00","trend_10"]}`。Host 从已加载的协议解析身份并读取实时存储。响应包含 `reception`、`protocolResourceId`、`values`；重名或找不到的变量列在 `unresolved`，结果为 `PARTIAL`。单纯查询接收状态可省略变量列表。确认历史回放退出后，可用此操作对照最新实时帧。
+
 | 工具 | 输入 | 主要返回 |
 | --- | --- | --- |
 | vtsuite_model_create | name 必填；code、description、rootPath、initializeGit | status、modelId、型号字段 |
@@ -11,7 +15,7 @@
 | vtsuite_source_list | modelId | status、sources（含路径、exists 和各自 status） |
 | vtsuite_source_update | sourceId 必填；path、displayName、category、tags 至少一项 | status、sourceId、修改后字段 |
 | vtsuite_source_unregister | sourceId 必填 | status、sourceId、originalFilesUnchanged |
-| vtsuite_resource_search | query 必填，可为空；modelId、sourceId、limit、offset | status、results、nextOffset、visited、partial、truncated、reasons、warnings |
+| vtsuite_resource_search | query 必填，可为空；modelId、sourceId、limit、offset、readUnique、maxChars | status、results、nextOffset、visited、partial、truncated、reasons、warnings |
 | vtsuite_resource_read | resourceId 必填；offset、maxChars | status、resourceId、filename、format、modifiedAt、text、offset、nextOffset、truncated、extractionTruncated、warning |
 | vtsuite_resource_locate | resourceId 必填；revealInExplorer 默认 false | status、资源元数据、revealRequested、revealResult |
 | vtsuite_resource_open | resourceId 必填 | status、resourceId、absolutePath、message |

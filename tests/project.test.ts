@@ -120,6 +120,25 @@ test('a real Windows directory write denial prevents initialization and catalog 
     assert.equal((await services.catalog.load(signal())).models.length, 0);
   } finally { await exec('icacls.exe', [modelRoot, '/remove:d', user], { windowsHide: true }); }
 });
+test('a bound Agent receives the current resource identity and the installed shortcuts', async t => {
+  const { root, services } = await setup(t);
+  const model = await services.catalog.create({ name: '本机型号' }, signal());
+  const file = path.join(root, 'sample.txt');
+  await writeFile(file, 'known');
+  const source = await services.catalog.register({ modelId: model.id, path: file }, signal());
+  await services.catalog.bindSession(model.id, 'model-agent', signal());
+  const ctx = new Context(); t.after(async () => { await ctx.fiber.dispose(); });
+  ctx.provide('tools');
+  ctx.set('tools', { register: () => () => {}, get: (name: string) => name === 'vtsuite_tm_live_snapshot' } as never);
+  new SystemPrompt(ctx, {});
+  const fork = ctx.plugin(libraryPlugin, { catalogPath: services.catalog.filename }); await fork.await();
+  const assembly = await ctx.systemPrompt.assemble({ agent: { id: 'model-agent' } } as never);
+  const context = JSON.parse(assembly.contexts.find(c => c.name === 'vtsuite:model')!.text);
+  assert.equal(context.sources[0].resourceId, resourceId(source.id, ''));
+  const routing = assembly.contexts.find(c => c.name === 'vtsuite:tool-routing')!.text;
+  assert.match(routing, /vtsuite_tm_live_snapshot/);
+  assert.doesNotMatch(routing, /vtsuite_history_investigate/);
+});
 test('an unreadable VTSuite catalog does not break native DSH prompt assembly', async t => {
   const { services } = await setup(t);
   await writeFile(services.catalog.filename, '{invalid');
