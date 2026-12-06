@@ -258,6 +258,12 @@ export function apply(ctx: Context) {
       if (!sessionController) return () => {};
       const recovery = new MalformedAgentRecovery(sessionController, async (input, signal) =>
         await service.getInvestigationRecoveryContext(input, signal) as AgentRecoveryContext | undefined);
+      // A model-generated continuation may only read its original frozen result.
+      // All ordinary user turns stay in the existing DSH approval chain.
+      injected.on('tools/pre-execute', async (execution, next) => {
+        const reason = recovery.toolDenial(execution.agent?.id, execution.name, execution.arguments);
+        return reason ? { kind: 'deny', reason } : next();
+      });
       service.setMalformedRecoveryCoordinator(recovery);
       return () => {
         service.setMalformedRecoveryCoordinator(undefined);
