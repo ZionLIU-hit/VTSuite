@@ -1742,11 +1742,14 @@ export class HistoryService {
       }
     } else if (operation === 'query.open' || operation === 'variables.list') {
       directory = await this.selectedDirectory(scope);
-      if (!directory && operation === 'variables.list' && scope.model?.actor.kind === 'agent') {
-        const sourceId = cleanString(args.recordingId ?? args.sourceId, '录制来源 ID');
+      const requestedRecordingId = typeof (args.recordingId ?? args.sourceId) === 'string'
+        ? String(args.recordingId ?? args.sourceId).trim() : '';
+      if (!directory && operation === 'variables.list' && requestedRecordingId && scope.model?.actor.kind === 'agent') {
+        const sourceId = cleanString(requestedRecordingId, '录制来源 ID');
         directory = (await this.investigationSource(sourceId, undefined, scope, signal)).directory;
       }
-      if (!directory) throw new RuntimeFailure('RECORDING_DIRECTORY_REQUIRED', '请先选择本地 SQLite 录制目录。');
+      if (!directory && (operation === 'query.open' || requestedRecordingId))
+        throw new RuntimeFailure('RECORDING_DIRECTORY_REQUIRED', '请先选择本地 SQLite 录制目录。');
     } else {
       const query = this.readQuery(args.queryId, scope);
       directory = query.directory;
@@ -1756,7 +1759,7 @@ export class HistoryService {
     const nativeArgs: HistoryRecord = { ...args, directory };
     if (operation === 'variables.list') {
       const recordingId = args.recordingId ?? args.sourceId;
-      nativeArgs.recordingId = cleanString(recordingId, '录制来源 ID');
+      nativeArgs.recordingId = typeof recordingId === 'string' ? recordingId.trim() : '';
       delete nativeArgs.sourceId;
     }
     const result = await this.readNative(nativeOperations[operation as NativeOperation], nativeArgs, modelScope, signal);

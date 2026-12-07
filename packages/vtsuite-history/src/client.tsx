@@ -663,7 +663,8 @@ function mount(root: Context) {
           </div>
           {state.error && <p role="alert" className="vh-error">{state.error}</p>}
         </div>
-        <footer><span className="vh-info" style={{ marginRight: 'auto' }}>已选择 {state.selectedSourceIds.length}</span>
+        <footer><span className="vh-info" style={{ marginRight: 'auto' }}>{state.selectedSourceIds.length ? `已限定 ${state.selectedSourceIds.length} 个录制` : '默认按时间范围自动跨录制查询'}</span>
+        {state.selectedSourceIds.length > 0 && <button className="vh-btn" onClick={() => { void controller.setSelectedSources([]); onClose(); }}>按时间自动匹配</button>}
         <button className="vh-btn" onClick={onClose}>取消</button>
         <button className="vh-btn vtm-confirm-action" disabled={!state.selectedSourceIds.length} onClick={() => void confirm()}>确定</button>
         </footer>
@@ -673,7 +674,8 @@ function mount(root: Context) {
   function VariableSelection({ state }: { state: HistoryState }) {
     const terms = state.variableQuery.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
     const filtered = state.variables.filter(variable => {
-      const text = [variable.id, variable.name, variable.unit, variable.group, variable.sourceId].join(' ').toLocaleLowerCase();
+      const text = [variable.telemetryId ?? variable.id, variable.id, variable.name, variable.variableName,
+        variable.sourceSymbol, variable.unit, variable.group, variable.sourceId].join(' ').toLocaleLowerCase();
       return terms.every(term => text.includes(term));
     });
     const sourceLabel = (sourceId: string) => String(state.sources.find(item => String(item.id) === sourceId)?.name ?? sourceId);
@@ -684,13 +686,13 @@ function mount(root: Context) {
       <div className="vh-variables" role="listbox" aria-label="历史参数目录" aria-multiselectable="true">
         {filtered.map(variable => {
           const checked = state.selectedVariables.some(item => historyVariableKey(item) === historyVariableKey(variable));
-          return <label className="vh-variable-row" key={variable.sourceId + ':' + variable.id} title={variable.id}>
+          return <label className="vh-variable-row" key={historyVariableKey(variable)} title={variable.id}>
             <input type="checkbox" checked={checked} onChange={() => controller.toggleVariable(variable)}/>
             <span className="vh-variable-main"><strong>{variable.name || variable.id}{variable.unit ? ' (' + variable.unit + ')' : ''}</strong>
-            <small>{variable.telemetryId ?? variable.id}{state.selectedSourceIds.length > 1 ? ' · ' + sourceLabel(variable.sourceId) : ''}</small></span>
+            <small>{variable.telemetryId ?? variable.id}{variable.variableName ? ' · ' + variable.variableName : ''}{state.selectedSourceIds.length > 1 && variable.sourceId ? ' · ' + sourceLabel(variable.sourceId) : ''}</small></span>
           </label>;
         })}
-        {!state.variables.length && <div className="vh-empty"><strong>选择录制或试验后读取参数目录</strong></div>}
+        {!state.variables.length && <div className="vh-empty"><strong>请先加载遥测协议或选择录制目录以读取参数目录</strong></div>}
         {state.variables.length > 0 && !filtered.length && <div className="vh-empty"><strong>没有匹配参数</strong></div>}
       </div>
     </>;
@@ -847,10 +849,15 @@ function mount(root: Context) {
     const [outputModal, setOutputModal] = useState<'export' | 'report'>();
     const [sampleModal, setSampleModal] = useState<Json>(), [agentOpen, setAgentOpen] = useState(false);
     const [queryStartLoading, setQueryStartLoading] = useState(false);
+    const defaultRecordingDir = useMemo(() => {
+      const dirs = modelLibrary.sources.filter(source => source.type === 'directory' && source.exists !== false);
+      const preferred = dirs.find(source => source.category === '试验数据' || source.displayName === '数据') ?? dirs[0];
+      return preferred?.absolutePath ?? '';
+    }, [modelLibrary.sources]);
     useEffect(() => {
       controller.restoreTemplates();
-      void controller.loadSources();
-    }, [controller, state.modelId]);
+      void controller.loadSources(undefined, defaultRecordingDir);
+    }, [controller, state.modelId, defaultRecordingDir]);
     useEffect(() => {
       try { localStorage.setItem('vtsuite.history.conditionsCollapsed', String(conditionsCollapsed)); } catch { /* layout preference is optional */ }
     }, [conditionsCollapsed]);
@@ -883,14 +890,14 @@ function mount(root: Context) {
     };
     const sourceSummary = state.selectedSourceIds.length
       ? `${sourceName(state.selectedSourceIds[0]!)}${state.selectedSourceIds.length > 1 ? ` 等 ${state.selectedSourceIds.length} 个录制` : ''}`
-      : '尚未选择录制';
+      : state.sourceDirectory ? '按时间跨录制（自动）' : '尚未选择录制目录';
     const chosenRows = useMemo(() => new Set(activeTab?.selectedCells.map(cell => cell.row) ?? []), [activeTab?.selectedCells]);
     const openSourceChooser = () => {
       setSourceOpen(true);
-      if (!state.sources.length && state.loading !== '本地录制') void controller.loadSources();
+      if (!state.sources.length && state.loading !== '本地录制') void controller.loadSources(undefined, defaultRecordingDir);
     };
     const queryDisabled = queryStartLoading || !!state.loading || !!state.variableResolutionIssues.length ||
-      !state.selectedSourceIds.length || !state.selectedVariables.length;
+      !state.selectedVariables.length;
     const executeQuery = async (view: 'table' | 'plot' | 'replay') => {
       setQueryStartLoading(true);
       try {
@@ -999,7 +1006,7 @@ function mount(root: Context) {
     };
     const allFiltered = state.variableQuery ? state.variables.filter(variable => {
       const words = state.variableQuery.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-      const search = [variable.telemetryId ?? variable.id, variable.name, variable.variableName, variable.unit, variable.group].join(' ').toLocaleLowerCase();
+      const search = [variable.telemetryId ?? variable.id, variable.id, variable.name, variable.variableName, variable.sourceSymbol, variable.unit, variable.group].join(' ').toLocaleLowerCase();
       return words.every(word => search.includes(word));
     }) : state.variables;
     const resizeConditions = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -1026,12 +1033,13 @@ function mount(root: Context) {
             </section>
             <section className="vh-section">
               <div className="vh-section-title"><span>查询变量 · {state.selectedVariables.length} / {MAX_HISTORY_VARIABLES}</span><span className="vh-flex"/>
-                <button className="vh-btn small" onClick={() => setVariableBrowserOpen(true)}>浏览选取…</button>
+                <button className="vh-btn small" onClick={() => { setVariableBrowserOpen(true); if (!state.variables.length && !state.loading) void controller.loadVariables(state.selectedSourceIds, { silent: true }); }}>浏览选取…</button>
               </div>
               <div className="vh-input-row vh-variable-search">
                 <input aria-label="搜索遥测变量" value={state.variableQuery}
+                  onFocus={() => { if (!state.variables.length && !state.loading) void controller.loadVariables(state.selectedSourceIds, { silent: true }); }}
                   onChange={event => controller.patch({ variableQuery: event.target.value })}
-                  placeholder="搜索 ID、名称或变量名" disabled={!state.variables.length}/>
+                  placeholder="搜索 ID、名称或变量名"/>
                 <button className="vh-btn small vh-search-clear" aria-label="清空搜索"
                   onClick={() => controller.patch({ variableQuery: '' })}>清空</button>
               </div>
@@ -1041,10 +1049,11 @@ function mount(root: Context) {
                   return <label className="vh-variable-row" key={historyVariableKey(variable)}>
                     <input type="checkbox" checked={selected} onChange={() => controller.toggleVariable(variable)}/>
                     <span className="vh-variable-main"><strong>{variable.name || variable.id}{variable.unit ? ` (${variable.unit})` : ''}</strong>
-                      <small>{variable.telemetryId ?? variable.id}{state.selectedSourceIds.length > 1 ? ` · ${sourceName(variable.sourceId)}` : ''}</small></span>
+                      <small>{variable.telemetryId ?? variable.id}{variable.variableName ? ` · ${variable.variableName}` : ''}{state.selectedSourceIds.length > 1 && variable.sourceId ? ` · ${sourceName(variable.sourceId)}` : ''}</small></span>
                   </label>;
                 })}
-                {!allFiltered.length && <div className="vh-empty"><strong>没有匹配参数</strong></div>}
+                {!state.variables.length && <div className="vh-empty"><strong>尚未读取参数目录</strong><button className="vh-btn small" onClick={openSourceChooser}>选择录制目录…</button></div>}
+                {state.variables.length > 0 && !allFiltered.length && <div className="vh-empty"><strong>没有匹配参数</strong></div>}
                 {allFiltered.length > 100 && <div className="vh-info vh-results-limit">显示前 100 项，请缩小搜索范围。</div>}
               </div>}
               {state.loading === '参数目录' && <p className="vh-info" role="status">正在读取参数目录…</p>}
@@ -1141,7 +1150,7 @@ function mount(root: Context) {
           <header className="vh-toolbar"><h1>历史查询</h1><span className="vh-muted">{model?.name ?? '独立工作区'}</span>
             <span className="vh-flex"/>
             <button className="vh-btn vh-source-summary" onClick={openSourceChooser} title={state.sourceDirectory}>
-              {state.selectedSourceIds.length ? sourceSummary : '选择录制…'}
+              {state.selectedSourceIds.length ? sourceSummary : state.sourceDirectory ? '按时间跨录制（自动）' : '选择录制目录…'}
             </button>
             <button className="vh-btn vtm-toggle-action" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
           </header>
@@ -1218,7 +1227,7 @@ function mount(root: Context) {
           <button className="vh-btn" disabled={!state.selectedVariables.length} onClick={() => controller.clearVariables()}>清空已选</button>
           <span className="vh-flex"/><button className="vh-btn vtm-confirm-action" onClick={() => setVariableBrowserOpen(false)}>完成</button>
         </>}>
-        {!state.selectedSourceIds.length ? <div className="vh-empty"><strong>先选择本地录制</strong><button className="vh-btn" onClick={() => { setVariableBrowserOpen(false); openSourceChooser(); }}>选择录制…</button></div>
+        {!state.variables.length ? <div className="vh-empty"><strong>尚未读取参数目录，请先加载遥测协议或选择录制目录</strong><button className="vh-btn" onClick={() => { setVariableBrowserOpen(false); openSourceChooser(); }}>选择录制目录…</button></div>
             : <VariableSelection state={state}/>}
         {state.error && <p role="alert" className="vh-error">{state.error}</p>}
       </Modal>}

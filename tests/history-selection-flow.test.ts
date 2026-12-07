@@ -247,3 +247,68 @@ test('the same telemetry ID from two recording IDs has a distinct pending identi
     assert.deepEqual(controller.getSnapshot().selectedVariables.map(item => item.recordingId), ['recording-1', 'recording-2']);
   } finally { controller.dispose(); }
 });
+
+test('history loads active-protocol variables and queries across recordings matching the time range without manual recording selection', async () => {
+  const calls: { operation: string; args: Record<string, any> }[] = [];
+  const call: HistoryCall = async (operation, args) => {
+    calls.push({ operation, args });
+    if (operation === 'sources.list') {
+      if (!args.directory) return { status: 'RECORDING_DIRECTORY_REQUIRED', message: '请选择本地 SQLite 录制目录。' };
+      if (args.fromNs && args.toNs) {
+        return {
+          status: 'OK',
+          directory: args.directory,
+          sources: [
+            { id: 'rec-1300', name: '13:00-13:55' },
+            { id: 'rec-1405', name: '14:05-15:00' },
+          ],
+        };
+      }
+      return {
+        status: 'OK',
+        directory: args.directory,
+        sources: [
+          { id: 'rec-1300', name: '13:00-13:55', maxReceiveNs: '1700003300000000000' },
+          { id: 'rec-1405', name: '14:05-15:00', maxReceiveNs: '1700007200000000000' },
+        ],
+      };
+    }
+    if (operation === 'variables.list' && args.recordingId === '') {
+      return {
+        status: 'OK',
+        variables: [{
+          id: 'TM001', telemetryId: 'TM001', recordingId: '', sourceId: '',
+          name: '母线电压', variableName: 'g_bus_voltage', unit: 'V',
+        }],
+      };
+    }
+    if (operation === 'query.open') {
+      return {
+        status: 'OK',
+        queryId: 'q-cross-1',
+        sourceIds: args.sourceIds,
+        fromNs: args.fromNs,
+        toNs: args.toNs,
+        columns: args.columns,
+        rows: [],
+        hasMore: false,
+      };
+    }
+    if (operation === 'query.page') return { status: 'OK', rows: [], hasMore: false };
+    return { status: 'OK' };
+  };
+  const controller = new HistoryController(call);
+  try {
+    await controller.loadSources(undefined, 'D:/Data/model/试验数据');
+    assert.equal(controller.getSnapshot().sourceDirectory, 'D:/Data/model/试验数据');
+    assert.deepEqual(controller.getSnapshot().selectedSourceIds, []);
+    assert.equal(controller.getSnapshot().variables.length, 1);
+    assert.equal(controller.getSnapshot().variables[0]?.variableName, 'g_bus_voltage');
+
+    controller.toggleVariable(controller.getSnapshot().variables[0]!);
+    const queryId = await controller.openQuery('table');
+    assert.equal(queryId, 'q-cross-1');
+    const openCall = calls.find(entry => entry.operation === 'query.open');
+    assert.deepEqual(openCall?.args.sourceIds, ['rec-1300', 'rec-1405']);
+  } finally { controller.dispose(); }
+});

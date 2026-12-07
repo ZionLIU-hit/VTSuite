@@ -658,11 +658,12 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
         && coordinate.column >= Math.min(cellSelection.anchor.column, cellSelection.focus.column)
         && coordinate.column <= Math.max(cellSelection.anchor.column, cellSelection.focus.column);
       const selected = cellSelection ? inRange : selectedKeys.has(rowKey);
+      const rowSelected = selectedKeys.has(rowKey);
       const qualityClass = column.key !== 'quality' || !value?.quality ? ''
         : ['INVALID', 'PARSE_ERROR'].includes(String(value.quality)) ? 'vtm-cell-quality-invalid'
         : value.quality === 'STALE' ? 'vtm-cell-quality-warning' : '';
       const stripeClass=liveRowStripe(paired ? logicalIndex % logicalCount : logicalIndex);
-      return <td key={rowKey + column.key} className={[stripeClass,selected ? 'selected' : '', qualityClass].filter(Boolean).join(' ')}
+      return <td key={rowKey + column.key} className={[stripeClass, rowSelected ? 'vtm-row-selected' : '', selected ? 'selected' : '', qualityClass].filter(Boolean).join(' ')}
         data-telemetry-id={identity(definition).telemetryId} data-telemetry-column={column.key}
         data-telemetry-value={displayCell(definition, value, column.key, logicalIndex)}
         data-telemetry-quality={String(value?.quality ?? '')}

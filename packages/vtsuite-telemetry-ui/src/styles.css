@@ -237,9 +237,13 @@ dialog.vtm-plot-settings:not([open]),dialog.vtm-plot-tool-dialog:not([open]){dis
 .vtm-replacement-preview{display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--tm-border);border-radius:4px;background:var(--tm-layer)}.vtm-replacement-preview p{margin:2px 0}.vtm-replacement-preview ul{max-height:150px;overflow:auto;margin:2px 0;padding-inline-start:20px}.vtm-replacement-preview li{padding:2px 0}
 .vtm-set-source-list{display:flex;flex-direction:column;gap:5px;margin:0;padding:0;max-height:52vh;overflow:auto;list-style:none}.vtm-set-source-list>li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--tm-border);border-radius:3px}.vtm-set-source-list>li>div:first-child{display:flex;flex-direction:column;min-width:0}.vtm-set-source-list>li>div:first-child strong,.vtm-set-source-list>li>div:first-child small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.vtm-source-actions summary{white-space:nowrap}.vtm-source-actions .vtm-dropdown{left:auto;right:0}
 
-/* VTM uses #e3effb for alternating live rows in the light palette. */
+/* VTM uses #e3effb for alternating live rows and #0b57d0 / #ffffff for selected items. */
 .vtm-table-scroll tr td.vtm-row-even{background:var(--tm-bg)}
 .vtm-table-scroll tr td.vtm-row-alt{background:light-dark(#e3effb,color-mix(in srgb,#8fbcf2 12%,var(--tm-bg)))}
+.vtm-table-scroll tr td.vtm-row-selected{background:light-dark(#cfe2ff,color-mix(in srgb,#0b57d0 38%,var(--tm-bg)))!important;color:var(--tm-text)}
+.vtm-table-scroll tr td.selected,.vtm-table-scroll tr td.selected:hover,.vtm-editor-table tr.selected td{background:#0b57d0!important;color:#ffffff!important}
+.vtm-table-scroll tr td.selected.vtm-cell-quality-invalid{color:#ffd6d6!important}
+.vtm-table-scroll tr td.selected.vtm-cell-quality-warning{color:#ffe8a3!important}
 .vtm-table-view .vtm-table-scroll table{font-size:inherit}
 .vtm-workspace,.vtm-modal{font-size:14px}
 .vtm-explorer-title strong{font-size:15px;font-weight:650}

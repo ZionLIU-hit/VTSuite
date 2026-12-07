@@ -361,32 +361,51 @@ export class HistoryController {
     catch (error) { if (this.state.modelId === modelId) this.patch({ error: error instanceof Error ? error.message : String(error) }); }
     finally { if (this.state.modelId === modelId && this.state.loading === label) this.patch({ loading: '' }); }
   }
-  async loadSources(directory?: string) {
+  async loadSources(directory?: string, fallbackDirectory?: string) {
     const requestId = ++this.requestEpoch;
     this.active.get('sources')?.abort();
     this.active.get('variables')?.abort();
     const controller = new AbortController();
     this.active.set('sources', controller);
     this.patch({ loading: '本地录制', error: '', sources: [], selectedSourceIds: [], variables: [], variableResolutionIssues: [], pendingError: '' });
+    let loadedDirectory = directory?.trim() || '';
     try {
-      const requestArgs = { ...(directory?.trim() ? { directory: directory.trim() } : {}), limit: 500 };
-      const first = await this.request('sources.list', requestArgs, controller.signal);
-      if (requestId !== this.requestEpoch) return;
-      const sources: Json[] = [...(first.sources ?? first.items ?? [])];
-      let offset = first.nextOffset;
-      while (offset !== undefined && offset !== null) {
-        const page = await this.request('sources.list', { ...requestArgs, offset }, controller.signal);
-        if (requestId !== this.requestEpoch) return;
-        sources.push(...(page.sources ?? page.items ?? []));
-        if (page.nextOffset === offset) throw new Error('历史来源目录分页没有前进。');
-        offset = page.nextOffset;
+      const fetchSources = async (targetDirectory?: string) => {
+        const requestArgs = { ...(targetDirectory?.trim() ? { directory: targetDirectory.trim() } : {}), limit: 500 };
+        const first = await this.request('sources.list', requestArgs, controller.signal);
+        if (requestId !== this.requestEpoch) return undefined;
+        const collected: Json[] = [...(first.sources ?? first.items ?? [])];
+        let offset = first.nextOffset;
+        while (offset !== undefined && offset !== null) {
+          const page = await this.request('sources.list', { ...requestArgs, offset }, controller.signal);
+          if (requestId !== this.requestEpoch) return undefined;
+          collected.push(...(page.sources ?? page.items ?? []));
+          if (page.nextOffset === offset) throw new Error('历史来源目录分页没有前进。');
+          offset = page.nextOffset;
+        }
+        return { sources: collected, directory: String(first.directory ?? targetDirectory ?? this.state.sourceDirectory) };
+      };
+      let result: { sources: Json[]; directory: string } | undefined;
+      try {
+        result = await fetchSources(loadedDirectory || undefined);
+      } catch (error) {
+        if (!controller.signal.aborted && !loadedDirectory && fallbackDirectory?.trim()) {
+          loadedDirectory = fallbackDirectory.trim();
+          result = await fetchSources(loadedDirectory);
+        } else {
+          throw error;
+        }
       }
-      this.patch({ sources, sourceDirectory: String(first.directory ?? directory ?? this.state.sourceDirectory) });
+      if (!result || requestId !== this.requestEpoch) return;
+      this.patch({ sources: result.sources, sourceDirectory: result.directory });
     } catch (error) {
       if (!controller.signal.aborted) this.patch({ error: error instanceof Error ? error.message : String(error) });
     } finally {
       if (this.active.get('sources') === controller) this.active.delete('sources');
       if (this.state.loading === '本地录制') this.patch({ loading: '' });
+    }
+    if (requestId === this.requestEpoch && !controller.signal.aborted) {
+      await this.loadVariables([], { silent: true });
     }
   }
   setSelectedSources(ids: string[]) {
@@ -397,35 +416,71 @@ export class HistoryController {
     }
     const selectedSourceIds = distinctIds;
     this.patch({ selectedSourceIds, variables: [], variableResolutionIssues: [], variableQuery: '', exactFromNs: undefined, exactToNs: undefined, pendingError: '' });
-    return this.loadVariables(selectedSourceIds);
+    return this.loadVariables(selectedSourceIds, { silent: selectedSourceIds.length === 0 });
   }
-  async loadVariables(sourceIds = this.state.selectedSourceIds) {
+  private async fetchVariablesPage(recordingId: string, signal: AbortSignal) {
+    const collected: HistoryVariable[] = [];
+    let offset: number | undefined | null = 0;
+    while (offset !== null) {
+      const page = await this.request('variables.list', { recordingId, offset, limit: 500 }, signal);
+      collected.push(...(page.variables ?? page.items ?? []));
+      const next = page.nextOffset;
+      if (next === undefined || next === null) break;
+      if (next === offset) throw new Error('历史参数目录分页没有前进。');
+      offset = Number(next);
+      if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('历史参数目录分页位置无效。');
+    }
+    return collected;
+  }
+  private latestSourceId() {
+    if (!this.state.sources.length) return '';
+    const score = (source: Json) => {
+      const raw = String(source.maxReceiveNs ?? source.endedNs ?? source.toExclusiveNs ?? source.minReceiveNs ?? source.startedNs ?? '0');
+      return /^-?\d+$/.test(raw) ? BigInt(raw) : 0n;
+    };
+    const best = this.state.sources.reduce((current, candidate) => score(candidate) > score(current) ? candidate : current);
+    return String(best.id ?? best.recordingId ?? '');
+  }
+  async loadVariables(sourceIds = this.state.selectedSourceIds, options: { silent?: boolean } = {}) {
     const requestId = ++this.requestEpoch;
     this.active.get('variables')?.abort();
-    if (!sourceIds.length) { this.patch({ variables: [] }); return; }
     const controller = new AbortController();
     this.active.set('variables', controller);
-    this.patch({ loading: '参数目录', error: '' });
+    if (!options.silent) this.patch({ loading: '参数目录', error: '' });
     try {
-      const pages = await Promise.all(sourceIds.map(async sourceId => {
-        const collected: HistoryVariable[] = [];
-        let offset: number | undefined | null = 0;
-        while (offset !== null) {
-          const page = await this.request('variables.list', { recordingId: sourceId, offset, limit: 500 }, controller.signal);
-          collected.push(...(page.variables ?? page.items ?? []));
-          const next = page.nextOffset;
-          if (next === undefined || next === null) break;
-          if (next === offset) throw new Error('历史参数目录分页没有前进。');
-          offset = Number(next);
-          if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('历史参数目录分页位置无效。');
+      let variables: HistoryVariable[] = [];
+      if (sourceIds.length > 0) {
+        const pages = await Promise.all(sourceIds.map(sourceId => this.fetchVariablesPage(sourceId, controller.signal)));
+        if (requestId !== this.requestEpoch) return;
+        variables = pages.flatMap((page, pageIndex) => {
+          const fallbackRecordingId = sourceIds[pageIndex] ?? '';
+          return page.map(variable => ({ ...variable, recordingId: String(variable.recordingId ?? fallbackRecordingId) }));
+        }) as HistoryVariable[];
+      } else {
+        try {
+          const activeProtocolVariables = await this.fetchVariablesPage('', controller.signal);
+          if (requestId !== this.requestEpoch) return;
+          variables = activeProtocolVariables.map(variable => ({
+            ...variable,
+            recordingId: String(variable.recordingId ?? ''),
+            sourceId: String(variable.sourceId ?? ''),
+          })) as HistoryVariable[];
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          const fallbackId = this.latestSourceId();
+          if (fallbackId) {
+            const latestVariables = await this.fetchVariablesPage(fallbackId, controller.signal);
+            if (requestId !== this.requestEpoch) return;
+            variables = latestVariables.map(variable => ({
+              ...variable,
+              recordingId: '',
+              sourceId: '',
+            })) as HistoryVariable[];
+          } else if (!options.silent) {
+            throw error;
+          }
         }
-        return collected;
-      }));
-      if (requestId !== this.requestEpoch) return;
-      const variables = pages.flatMap((page, pageIndex) => {
-        const fallbackRecordingId = sourceIds[pageIndex] ?? '';
-        return page.map(variable => ({ ...variable, recordingId: String(variable.recordingId ?? fallbackRecordingId) }));
-      }) as HistoryVariable[];
+      }
       const selectedVariables: HistoryVariable[] = [];
       const resolutions = resolveVariables(this.state.selectedVariables, variables);
       const issues: string[] = [];
@@ -437,7 +492,7 @@ export class HistoryController {
       }
       this.patch({ variables, selectedVariables, variableResolutionIssues: issues });
     } catch (error) {
-      if (!controller.signal.aborted) this.patch({ error: error instanceof Error ? error.message : String(error) });
+      if (!controller.signal.aborted && !options.silent) this.patch({ error: error instanceof Error ? error.message : String(error) });
     } finally {
       if (this.active.get('variables') === controller) this.active.delete('variables');
       if (this.state.loading === '参数目录') this.patch({ loading: '' });
@@ -471,26 +526,40 @@ export class HistoryController {
   async openQuery(view: 'table' | 'plot' | 'replay' = 'table', pixelWidth = 1200,
     initialPlotType: HistoryQueryTab['plotType'] = 'time') {
     const state = this.state;
-    if (!state.selectedSourceIds.length) { this.patch({ error: '请选择本地 SQLite 录制。' }); return; }
     if (!state.selectedVariables.length) { this.patch({ error: '请至少选择一个查询参数。' }); return; }
     if (state.variableResolutionIssues.length) {
       this.patch({ error: state.variableResolutionIssues[0] });
       return;
     }
-    const request: Json = {
-      sourceIds: state.selectedSourceIds,
-      variableIds: [...new Set(state.selectedVariables.map(item => item.id))],
-      fromNs: state.exactFromNs ?? localInputToNs(state.queryFrom),
-      toNs: state.exactToNs ?? localInputToNs(state.queryTo, true),
-      valueMode: state.draftValueMode, sampling: state.sampling,
-      ...(view === 'plot' ? { pixelWidth: Math.max(240, Math.min(2000, Math.round(pixelWidth))) } : {}),
-      columns: state.selectedVariables.map(item => ({ id: item.id, telemetryId: item.telemetryId, name: item.name, unit: item.unit })),
-    };
+    const fromNs = state.exactFromNs ?? localInputToNs(state.queryFrom);
+    const toNs = state.exactToNs ?? localInputToNs(state.queryTo, true);
     const controller = new AbortController();
     const id = 'open:' + Math.random().toString(36).slice(2);
     this.active.set(id, controller);
     let queryId = '';
     await this.run('建立只读查询', async () => {
+      let sourceIds = state.selectedSourceIds;
+      if (!sourceIds.length) {
+        const matched = await this.request('sources.list', {
+          ...(state.sourceDirectory ? { directory: state.sourceDirectory } : {}),
+          fromNs, toNs, limit: MAX_HISTORY_VARIABLES,
+        }, controller.signal);
+        if (controller.signal.aborted) return;
+        const items: Json[] = matched.sources ?? matched.items ?? [];
+        sourceIds = [...new Set(items.map(item => String(item.id ?? item.recordingId ?? '')).filter(Boolean))];
+        if (!sourceIds.length) {
+          throw new Error('所选时间范围内没有本地 SQLite 录制数据。');
+        }
+      }
+      const request: Json = {
+        sourceIds,
+        variableIds: [...new Set(state.selectedVariables.map(item => item.id))],
+        fromNs,
+        toNs,
+        valueMode: state.draftValueMode, sampling: state.sampling,
+        ...(view === 'plot' ? { pixelWidth: Math.max(240, Math.min(2000, Math.round(pixelWidth))) } : {}),
+        columns: state.selectedVariables.map(item => ({ id: item.id, telemetryId: item.telemetryId, name: item.name, unit: item.unit })),
+      };
       let result: HistoryResult;
       try { result = await this.request('query.open', request, controller.signal); }
       catch (error) {

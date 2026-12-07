@@ -187,8 +187,8 @@ QJsonObject definitionIdentity(const TelemetryDefinition& definition, const QStr
   const QString telemetryId = definition.originalId.isEmpty() ? definition.id : definition.originalId;
   return {{"id", definition.id}, {"telemetryId", telemetryId}, {"recordingId", recordingId},
           {"sourceId", recordingId}, {"referenceSourceId", referenceSourceId},
-          {"packetId", packetId}, {"name", definition.name}, {"unit", definition.unit},
-          {"group", definition.subsystem}, {"type", int(definition.dataType)},
+          {"packetId", packetId}, {"name", definition.name}, {"variableName", definition.sourceSymbol},
+          {"unit", definition.unit}, {"group", definition.subsystem}, {"type", int(definition.dataType)},
           {"bitWidth", definition.bitWidth}, {"isState", definition.semanticType != TelemetrySemanticType::Numeric}};
 }
 
@@ -565,23 +565,32 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
     }
 
     if (method == QStringLiteral("tm.history.variables")) {
-      const QString recordingId = stringField(parameters, "recordingId");
-      const auto recording = readRecording(directory, recordingId, false);
-      QVector<TelemetryDefinition> definitions = recording.definitions;
+      const QString recordingId = parameters.value("recordingId").toString().trimmed();
+      QVector<TelemetryDefinition> definitions;
+      QString resolvedRecordingId = recordingId;
+      if (!recordingId.isEmpty()) {
+        const auto recording = readRecording(directory, recordingId, false);
+        definitions = recording.definitions;
+        resolvedRecordingId = recording.id;
+      }
       if (definitions.isEmpty() && context.currentProtocol && context.currentProtocol->isLoaded()) {
         context.currentProtocol->configure(context.protocolGeneration, [&](const auto& values, const auto&) {
           definitions = values;
         });
       }
-      if (definitions.isEmpty()) fail(QStringLiteral("录制没有协议快照，请先选择已加载的遥测协议。"));
-      auto all = definitionsFor(definitions, recording.id);
+      if (definitions.isEmpty()) {
+        fail(recordingId.isEmpty()
+          ? QStringLiteral("请先加载遥测协议或选择包含协议快照的本地录制。")
+          : QStringLiteral("录制没有协议快照，请先选择已加载的遥测协议。"));
+      }
+      auto all = definitionsFor(definitions, resolvedRecordingId);
       QJsonArray variables;
       QStringList ids;
       for (const auto& id : all.keys()) {
         const auto variable = all.value(id).toObject();
         const QString keyword = parameters.value("keyword").toString().trimmed();
         const auto matchedFields = matchingKeywordFields(variable, keyword,
-          {"id", "telemetryId", "name", "unit", "group", "referenceSourceId", "packetId"});
+          {"id", "telemetryId", "name", "variableName", "unit", "group", "referenceSourceId", "packetId"});
         if (!keyword.isEmpty() && matchedFields.isEmpty()) continue;
         if (!keyword.isEmpty()) {
           QJsonObject filteredVariable = variable;
@@ -599,7 +608,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
         variables.append(all.value(ids[index]));
       }
       const bool more = offset + variables.size() < ids.size();
-      return {{"status", "OK"}, {"recordingId", recording.id}, {"sourceId", recording.id},
+      return {{"status", "OK"}, {"recordingId", resolvedRecordingId}, {"sourceId", resolvedRecordingId},
         {"variables", variables}, {"items", variables}, {"offset", offset}, {"limit", limit},
         {"total", ids.size()}, {"nextOffset", more ? QJsonValue(offset + variables.size()) : QJsonValue(QJsonValue::Null)}};
     }
