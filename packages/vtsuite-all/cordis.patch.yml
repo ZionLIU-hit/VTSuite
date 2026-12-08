@@ -34,3 +34,9 @@
     - id: vtsuite-history
       name: '@vtsuite/history'
       config: {}
+    - id: vtsuite-testing
+      name: '@vtsuite/testing'
+      config: {}
+    - id: vtsuite-testing-ui
+      name: '@vtsuite/testing-ui'
+      config: {}

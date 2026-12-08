@@ -6,6 +6,7 @@
 #include "RuntimeError.h"
 #include "RequestGuard.h"
 #include "core/TelemetryStore.h"
+#include "testverdict/VerdictEngine.h"
 #include "core/TelemetryRawFormatter.h"
 #include "core/TelemetryProtocolAccess.h"
 #include "formula/FormulaEngine.h"
@@ -931,10 +932,73 @@ QJsonObject TmWorker::acceptImportReview(const ImportSnapshot& snapshot,std::sha
 QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
   auto p=importArguments(incoming);ResourceScope scope(p);
   auto& m=model(scope);
-  if(method.startsWith("tm.monitor.")){
+  if(method.startsWith("tm.monitor.") || method.startsWith("tm.testing.monitor.")){
     QJsonObject binding;
     if(!m.active.isEmpty()){const auto& d=m.documents.at(m.active);binding={{"protocol_set_id",d.metadata.value("protocolSetId")},{"protocol_set_name",d.metadata.value("protocolSetName")},{"resource_id",d.resourceId},{"version",d.version}};}
+    if (method.startsWith("tm.testing.monitor.")) return m.monitoring->testingCall(method, p, binding);
     return m.monitoring->call(method,p,scope,binding);
+  }
+  if (method.startsWith("tm.testing.")) {
+    const auto* active = m.active.isEmpty() ? nullptr : &m.documents.at(m.active);
+    const auto version = active ? active->version : QString();
+    const VerdictEngine::TestingPacketId resolvePacket = [active](const QString& source, const QString& packet) {
+      return active ? runtimeProtocolId(active->metadata, source, packet, "packetIds") : packet;
+    };
+    const auto now = QDateTime::currentMSecsSinceEpoch() * 1000000LL;
+    const bool listening = std::any_of(m.receivers.begin(), m.receivers.end(), [](const auto& entry) {
+      return entry.second->isMainRunning() || entry.second->isDynamicsRunning();
+    });
+    QJsonObject checkpoint{{"status", "OK"}, {"modelId", scope.modelId}, {"resourceId", m.active},
+      {"protocolVersion", version}, {"generation", QString::number(m.generation)}, {"listening", listening},
+      {"sequence", QString::number(m.store.totalValueUpdates())}, {"receiveNs", QString::number(m.lastReceive)},
+      {"nowNs", QString::number(now)}};
+    if (method == "tm.testing.checkpoint") return checkpoint;
+    if (method == "tm.testing.validate") {
+      const auto criterion = p.value("criterion").toObject();
+      const auto atoms = criterion.value("atoms").toArray();
+      auto validation = VerdictEngine::validateTestingCriterion(m.store, criterion, resolvePacket);
+      if (!atoms.isEmpty()) {
+        QJsonArray compiled;
+        QJsonArray references;
+        validation = {{"valid", true}};
+        for (const auto& atom : atoms) {
+          const auto result = VerdictEngine::validateTestingCriterion(m.store, atom.toObject(), resolvePacket);
+          if (!result.value("valid").toBool()) { validation = result; break; }
+          for (const auto& reference : result.value("references").toArray()) references.append(reference);
+          compiled.append(result.value("compiled"));
+        }
+        if (validation.value("valid").toBool()) {
+          validation["references"] = references;
+          validation["compiled"] = compiled;
+        }
+      }
+      for (auto it = validation.begin(); it != validation.end(); ++it) checkpoint.insert(it.key(), it.value());
+      return checkpoint;
+    }
+    if (method == "tm.testing.captureBaseline") {
+      const auto beforeReceiveNs = p.value("before_receive_ns").toVariant().toLongLong();
+      require(!p.contains("before_receive_ns") || beforeReceiveNs > 0,
+              "INVALID_ARGUMENT", "发令接收时标必须为正整数纳秒。");
+      const auto captured = VerdictEngine::captureTestingBaseline(
+          m.store, p.value("criteria").toArray(), beforeReceiveNs, resolvePacket);
+      for (auto it = captured.begin(); it != captured.end(); ++it) checkpoint.insert(it.key(), it.value());
+      return checkpoint;
+    }
+    if (method == "tm.testing.evaluate") {
+      auto context = p.value("context").toObject();
+      context["now_ns"] = QString::number(now);
+      if (p.value("criteria").isArray()) {
+        QJsonArray results;
+        for (const auto& criterion : p.value("criteria").toArray())
+          results.append(VerdictEngine::evaluateTestingCriterion(
+              m.store, criterion.toObject(), context, resolvePacket));
+        return {{"status", "OK"}, {"results", results}};
+      }
+      auto evaluated = VerdictEngine::evaluateTestingCriterion(
+          m.store, p.value("criterion").toObject(), context, resolvePacket);
+      evaluated["status"] = "OK";
+      return evaluated;
+    }
   }
   if(method=="tm.runtime.status"||method=="tm.source.status")return status(m);
   if(method=="tm.recording.status")return status(m);

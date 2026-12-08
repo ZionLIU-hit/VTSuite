@@ -1,0 +1,216 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import ExcelJS from 'exceljs';
+import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
+import { tcFixture } from './tc-fixtures.js';
+
+const textStep = (step_id: string) => ({ step_id, step_kind: 'TEXT', step_name: step_id });
+const callStep = (step_id: string, specification_id: string, publication_revision?: number) => ({
+  ...textStep(step_id),
+  step_kind: 'CALL',
+  payload: { specification_id, publication_revision },
+});
+
+async function fixture() {
+  const native = await tcFixture();
+  await native.manager.acquire('testing-specifications', ['test']);
+  const scope = { ...native.scope, actor: { kind: 'ui' } };
+  const call = (method: string, args: Record<string, unknown> = {}) =>
+    native.manager.call(method, { ...args, scope, modelId: scope.modelId });
+  const save = async (id: string, steps: unknown[], expectedRevision?: string) =>
+    (await call('test.spec.saveDraft', {
+      specification: { specification_id: id, name: id, steps }, expectedRevision,
+    })).specification as Record<string, any>;
+  const publish = async (specificationId: string, revision: string) => {
+    const pending = await call('test.spec.submitReview', { specificationId, expectedRevision: revision });
+    const args = { specificationId, expectedRevision: (pending.specification as Record<string, any>).revision };
+    const review = await call('test.publish.review', args);
+    return (await native.manager.confirmOperatorAction('test.publish.approve', {
+      ...args, bindingMessage: review.bindingMessage, scope, modelId: scope.modelId,
+    })).publication as Record<string, any>;
+  };
+  return { ...native, call, save, publish };
+}
+
+test('preflight freezes the declared command source and blocks empty triggers', { timeout: 30_000 }, async () => {
+  const f = await fixture();
+  try {
+    const payload = {
+      command_source: 'protocol_command', protocol_resource_id: f.protocolResourceId,
+      command_id: 'TC-DEMO', parameters: { Mode: 1, Value: 513 },
+      bin_resource_id: 'stale-bin-resource', memory_writes: [{ qualifiedName: 'stale_symbol', value: 1 }],
+    };
+    const command = { ...textStep('command'), step_kind: 'COMMAND', payload };
+    const preflight = async (specificationId: string) =>
+      (await f.call('test.spec.preflight', { specificationId })).preflight as Record<string, any>;
+
+    const saved = await f.save('declared-source', [command, {
+      ...textStep('plain-note'), payload: { dispatch_mode: 'CONDITIONAL_SINGLE', conditional_branches: [{ payload }] },
+    }]);
+    const declared = await preflight('declared-source');
+    assert.deepEqual(declared.errors, []);
+    assert.equal(declared.frozen_steps[0].compiled_commands[0].command_id, 'TC-DEMO');
+    assert.deepEqual(declared.frozen_steps[1].compiled_branches, []);
+
+    await f.save('empty-triggers', [{
+      ...command, dispatch: { mode: 'CONDITION', criteria_group: { logic: 'AND', atoms: [] } },
+    }, {
+      ...textStep('branch'), step_kind: 'CONDITIONAL_SINGLE',
+      payload: { conditional_branches: [{ branch_id: 'only', criteria_group: { atoms: [] }, payload }] },
+    }]);
+    const blocked = await preflight('empty-triggers');
+    assert.deepEqual(blocked.errors.map((issue: Record<string, unknown>) => issue.code),
+      ['TEST_DISPATCH_CRITERION_REQUIRED', 'TEST_BRANCH_CRITERION_REQUIRED']);
+
+    const specificationId = 'declared-source';
+    const pending = await f.call('test.spec.submitReview', { specificationId, expectedRevision: saved.revision });
+    const args = { specificationId, expectedRevision: (pending.specification as Record<string, any>).revision };
+    const review = await f.call('test.publish.review', args);
+    const privateDir = path.join(f.resources, '.vtsuite');
+    await mkdir(privateDir, { recursive: true });
+    const endpoint = { host: '127.0.0.1', port: 23055, mode: 'simulation', enabled: true, wrapStandard: true };
+    await writeFile(path.join(privateDir, 'communications.json'), JSON.stringify({
+      schemaVersion: 1, revision: 'changed-after-review', standard: endpoint,
+      dynamics: { ...endpoint, wrapStandard: false },
+    }));
+    await assert.rejects(f.manager.confirmOperatorAction('test.publish.approve', {
+      ...args, bindingMessage: review.bindingMessage, scope: { ...f.scope, actor: { kind: 'ui' } }, modelId: f.scope.modelId,
+    }), { code: 'TEST_PREFLIGHT_BLOCKED' });
+  } finally { await f.dispose(); }
+});
+
+test('preflight binds duplicate public packet and telemetry IDs by protocol-set source', { timeout: 30_000 }, async () => {
+  const f = await fixture();
+  try {
+    await f.manager.acquire('testing-source-identity', ['tm']);
+    const protocolPath = path.join(f.resources, 'set.protocol-set.json');
+    await writeFile(protocolPath, JSON.stringify({
+      documentType: 'vtm.protocol-set', schemaVersion: '1.0', protocolSetId: 'duplicate-source',
+      protocolSetName: 'Duplicate source identities',
+      sources: ['A', 'B'].map((sourceId, index) => ({
+        sourceId, groupName: sourceId, originalFilename: sourceId + '.json',
+        protocol: {
+          schemaVersion: '2.0', protocolId: sourceId, protocolName: sourceId,
+          telemetryModel: {
+            schemaVersion: '1.0', offsetBase: 'payload_start',
+            templates: [{ id: 'header', payload: { offsetBit: 16 }, fields: [
+              { id: 'apid', role: 'packet_identifier', startBit: 0, width: 16, byteOrder: 'BigEndian' },
+            ] }],
+            packets: [{ id: 'packet', name: 'packet', templateId: 'header',
+              match: [{ fieldId: 'apid', value: '0x0610' }] }],
+          },
+          telemetry: [{ id: 'VALUE', name: 'VALUE', dataType: 'UInt8', streamPosition: index,
+            declaredLength: 1, packetBindings: [{ packetId: 'packet' }] }],
+        },
+      })),
+    }));
+    f.scope.sources.push({ id: 'source-tm', modelId: f.scope.modelId, absolutePath: protocolPath,
+      type: 'file', displayName: 'set', category: 'protocol', resourceKind: 'tm_protocol' });
+    const opened = await f.call('tm.protocol.open', { resourceId: resourceId('source-tm', '') });
+    assert.equal(opened.total, 2);
+
+    const preflight = async (id: string, atoms: unknown[]) => {
+      await f.save(id, [{ ...textStep('verify'), step_kind: 'VERDICT', expectation: { atoms } }]);
+      return (await f.call('test.spec.preflight', { specificationId: id })).preflight as Record<string, any>;
+    };
+    const qualified = await preflight('qualified', [
+      { kind: 'STRUCTURED', telemetry_ref: { sourceId: 'B', packetId: 'packet', telemetryId: 'VALUE' },
+        op: 'equal', value: 2 },
+      { kind: 'FORMULA', expression: '`A/packet/VALUE`.value < `B/packet/VALUE`.value' },
+    ]);
+    assert.deepEqual(qualified.errors, []);
+    const invalid = await preflight('wrong-source', [
+      { kind: 'STRUCTURED', telemetry_ref: 'VALUE', source_id: 'missing', op: 'equal', value: 1 },
+    ]);
+    assert.ok(invalid.errors.some((issue: Record<string, unknown>) => issue.code === 'TEST_CRITERION_INVALID'));
+  } finally { await f.dispose(); }
+});
+
+test('CALL freezes its complete expanded plan and rejects indirect cycles', { timeout: 30_000 }, async () => {
+  const f = await fixture();
+  try {
+    const child = await f.save('child-test', [
+      { ...textStep('child-jump'), step_kind: 'JUMP', target_step_id: 'child-note' },
+      textStep('child-note'),
+    ]);
+    const childPublication = await f.publish('child-test', child.revision);
+    const parent = await f.save('parent-test', [
+      textStep('before'),
+      callStep('invoke-child', 'child-test', childPublication.publication_revision),
+      textStep('after'),
+    ]);
+    const result = await f.publish('parent-test', parent.revision);
+    const expanded = result.specification.steps;
+    assert.deepEqual(expanded.map((step: Record<string, any>) => step.step_kind), ['TEXT', 'TEXT', 'JUMP', 'TEXT', 'TEXT']);
+    assert.equal(expanded[2].target_step_id, expanded[3].step_id);
+    assert.equal(expanded[2].source_step_id, 'child-jump');
+    assert.equal(result.source_specification.steps[1].step_kind, 'CALL');
+    assert.equal(result.dependency_fingerprint.called_specifications[0].sha256, childPublication.snapshot_sha256);
+    assert.deepEqual((await f.call('test.publish.get', {
+      specificationId: 'parent-test', publicationRevision: result.publication_revision,
+    })).publication, result);
+
+    await f.save('cycle-a', [callStep('invoke-b', 'cycle-b')]);
+    await f.save('cycle-b', [callStep('invoke-a', 'cycle-a')]);
+    const cycle = (await f.call('test.spec.preflight', { specificationId: 'cycle-a' })).preflight as Record<string, any>;
+    assert.ok(cycle.errors.some((issue: Record<string, unknown>) => issue.code === 'TEST_CALL_CYCLE'), JSON.stringify(cycle));
+  } finally { await f.dispose(); }
+});
+
+test('DMS 7 and 11 columns and flight imports preserve timing, missing commands, RAW, and Excel formula boundaries', { timeout: 40_000 }, async () => {
+  const f = await fixture();
+  try {
+    await writeFile(path.join(f.resources, 'BC100.bin'), Buffer.from([0x41, 0x42]));
+    const workbook = new ExcelJS.Workbook();
+    const headings = ['关键字', '测试工作程序内容及要求', '指令或参数', '判读要求', '标志', '期望执行时间', '超时时间'];
+    const short = workbook.addWorksheet('Seven');
+    short.addRow(headings);
+    short.addRow(['PLUSE', '等待操作员', 'YKE123', '', 'T0', '', '']);
+    short.addRow(['', '禁止从公式读取指令', { formula: '"TC-DEMO"', result: 'TC-DEMO' }]);
+    short.addRow(['', '说明引用 BC100', 'BC999']);
+    const long = workbook.addWorksheet('Eleven');
+    long.addRow([...headings.slice(0, 4), '备注', ...headings.slice(4), '人员', '日期', '结论']);
+    long.addRow(['TEXT', '等待阶段', '', '', '忽略', '', 'T0:5.25', '', '', '', '']);
+    const flight = workbook.addWorksheet('Flight');
+    flight.addRow(['阶段', '动作', '参数代号', '参考值', '范围值']);
+    flight.addRow(['阶段甲', '速率', 'TME.Speed', 9.8, 0.5]);
+    flight.addRow(['阶段乙', '模式', 'TME.Mode', '0x0020000000000001', '']);
+    flight.addRow(['阶段丙', '阈值', 'TME.Voltage', '> 10', '']);
+    const bytesBase64 = Buffer.from(await workbook.xlsx.writeBuffer()).toString('base64');
+    const preview = async (sheet: string) => (await f.call('test.import.preview', {
+      fileName: 'legacy.xlsx', bytesBase64, sheet,
+    })).preview as Record<string, any>;
+
+    const seven = await preview('Seven');
+    assert.equal(seven.format, 'DMS_7');
+    assert.equal(seven.specification.steps[0].require_manual_confirm, true);
+    assert.equal(seven.specification.steps[0].establishes_anchor, 'T0');
+    assert.equal(seven.specification.steps[0].step_kind, 'TEXT');
+    assert.ok(seven.rows[0].diagnostics.some((issue: Record<string, unknown>) => issue.code === 'TEST_IMPORT_INJECTION_MISSING'));
+    assert.ok(seven.rows[1].diagnostics.some((issue: Record<string, unknown>) => issue.code === 'TEST_IMPORT_EXCEL_FORMULA'));
+    assert.equal(seven.specification.steps[1].step_kind, 'TEXT');
+    assert.equal(seven.specification.steps[2].step_kind, 'TEXT');
+    assert.ok(seven.rows[2].diagnostics.some((issue: Record<string, unknown>) => issue.code === 'TEST_IMPORT_COMMAND_UNMATCHED'));
+    const exported = await f.call('test.import.exportConverted', { previewId: seven.preview_id, expectedRevision: seven.revision,
+      saveTo: { sourceId: 'source-dir', relativePath: 'converted.xlsx' } });
+    assert.equal(exported.status, 'OK');
+    const converted = new ExcelJS.Workbook();
+    await converted.xlsx.readFile(path.join(f.resources, 'converted.xlsx'));
+    assert.equal(converted.worksheets[0].getCell('A2').value, 'PLUSE');
+    assert.deepEqual(converted.worksheets[0].getRow(1).values, [, ...headings]);
+    assert.equal((await f.call('test.import.apply', { previewId: seven.preview_id, expectedRevision: seven.revision })).status, 'OK');
+
+    const eleven = await preview('Eleven');
+    assert.equal(eleven.format, 'DMS_11');
+    assert.deepEqual(eleven.specification.steps[0].dispatch, { mode: 'DELAY', anchor: 'ANCHOR_T0', delay_ms: 5250 });
+
+    const values = (await preview('Flight')).specification.steps.map((step: Record<string, any>) => step.expectation.atoms[0]);
+    assert.equal(values[0].op, 'approximately_equal');
+    assert.equal(values[0].absolute_tolerance, 0.5);
+    assert.equal(values[1].value, '0x0020000000000001');
+    assert.equal(values[1].value_source, 'RAW');
+    assert.equal(values[2].op, 'greater');
+  } finally { await f.dispose(); }
+});

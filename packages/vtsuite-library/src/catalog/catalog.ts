@@ -15,6 +15,9 @@ function validatePurpose(source: Pick<Source, 'type' | 'absolutePath'>, kind: So
   const extension = path.extname(source.absolutePath).toLowerCase();
   if (kind === 'tc_protocol' && !['.json', '.xml'].includes(extension)) fail('INVALID_ARGUMENT', '遥控协议请选择 JSON/XML 文件，或登记专用协议目录。');
   if (kind === 'command_library' && extension !== '.bin') fail('INVALID_ARGUMENT', '指令库请选择 BIN 文件，或登记 BIN 目录。');
+  if (kind === 'test_specification' && !source.absolutePath.toLowerCase().endsWith('.vtspec.json')) {
+    fail('INVALID_ARGUMENT', '测试细则请选择 .vtspec.json 文件，或登记专用目录。');
+  }
 }
 export async function inspectSourcePath(value: unknown, signal: AbortSignal): Promise<{ absolutePath: string; type: Source['type'] }> {
   checkSignal(signal);

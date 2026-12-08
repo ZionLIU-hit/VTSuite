@@ -41,7 +41,19 @@ public:
   using DatagramWriter = std::function<qint64(const QByteArray&, const QString&, quint16, QString*)>;
   TcService(QString stateDirectory, EventStore& events, QString operatorSecret, bool allowReal = false, DatagramWriter writer = {});
   QJsonObject call(const QString& method, const QJsonObject& parameters);
+  // In-process test integration. Frozen dispatch is not registered as an RPC.
+  QJsonObject previewForTesting(const QJsonObject& parameters);
+  void checkFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen, bool checkResources);
+  QJsonObject sendFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen,
+                                   const QString& runId, const QString& stepId);
 private:
+  struct PreparedDatagram {
+    QByteArray payload, bytes;
+    QString target, semantics, sourcePath, sourceVersion, protocolVersion, commandName, commandId;
+    QJsonObject input, parameters, configuration;
+  };
+  PreparedDatagram prepareDatagram(const QJsonObject& parameters, const ResourceScope& scope, TcModel& model);
+  QJsonObject currentTestingInterface(const ResourceScope& scope, const QString& target) const;
   TcModel& model(const ResourceScope& scope);
   ProtocolDocument& document(TcModel& model, const ResourceScope& scope, const QString& resourceId, bool reload = false);
   void activate(TcModel& model, const ProtocolDocument& document);

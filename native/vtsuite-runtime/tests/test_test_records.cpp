@@ -1,0 +1,172 @@
+#include "ResourceScope.h"
+#include "RuntimeError.h"
+#include "testing/TestRecords.h"
+
+#include <QDirIterator>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QTemporaryDir>
+#include <QtTest>
+
+namespace {
+vtsuite::ResourceScope scopeFor(const QTemporaryDir& root, const QString& model = "model-one", const QString& actor = "ui") {
+  return vtsuite::ResourceScope(QJsonObject{{"modelId", model},
+      {"scope", QJsonObject{{"modelId", model}, {"rootPath", root.path()},
+         {"actor", QJsonObject{{"kind", actor}, {"displayName", "Operator One"}}}}}});
+}
+
+QJsonObject examplePublication() {
+  return {{"specification_id", "spec-1"}, {"publication_revision", 2},
+          {"specification", QJsonObject{{"name", "Engineering check"}, {"steps", QJsonArray{
+              QJsonObject{{"step_id", "step-1"}, {"step_name", "=2+2"}},
+              QJsonObject{{"step_id", "step-2"}, {"step_name", "Inspect voltage"}}}}}},
+          {"frozen_steps", QJsonArray{QJsonObject{{"step_id", "step-1"}, {"compiled_commands", QJsonArray{
+              QJsonObject{{"command_id", "CMD-001"}, {"command_payload_hex", "0101"}, {"wire_hex", "AB0101"}}}}}}}};
+}
+
+QJsonObject exampleRun() {
+  return {{"runId", "abc-run-1"}, {"mode", "JUDGE"}, {"status", "FAIL"},
+      {"failureCode", "EXPECTATION_TIMEOUT"}, {"message", "Voltage did not stabilize"},
+      {"startedAtUtc", "2026-12-08T03:04:05.001Z"}, {"finishedAtUtc", "2026-12-08T03:04:05.003Z"},
+      {"steps", QJsonArray{QJsonObject{{"stepId", "step-1"}, {"status", "PASS"}},
+          QJsonObject{{"stepId", "step-2"}, {"status", "FAIL"}, {"diagnostics", QJsonArray{
+              QJsonObject{{"frame", "18446744073709551615"}, {"telemetryId", "BusVoltage"}}}}}}},
+      {"abnormalities", QJsonArray{
+          QJsonObject{{"abnormalId", "a1"}, {"stepId", "step-2"}, {"message", "unavailable"}, {"code", "UNAVAILABLE"}},
+          QJsonObject{{"abnormalId", "a2"}, {"stepId", "step-2"}, {"acknowledgements", QJsonArray{
+              QJsonObject{{"acknowledgementId", "preexisting-ack"}, {"reason", "seen while running"}, {"operator", "Operator Two"}}}}}}},
+      {"monitorEvents", QJsonArray{QJsonObject{{"event_id", "monitor-event-1"}, {"kind", "ALARM_STARTED"},
+        {"rule_name", "Voltage ceiling"}, {"event_class", "ALARM"}, {"occurred_at_utc", "2026-12-08T03:04:05.002Z"}}}}};
+}
+
+QString recordFile(const QTemporaryDir& root) {
+  QDirIterator files(root.filePath(".vtsuite/testing/records"), {"run-abc-run-1.json"}, QDir::Files, QDirIterator::Subdirectories);
+  return files.hasNext() ? files.next() : QString();
+}
+
+template<typename Action>
+QString errorFrom(Action&& action) {
+  try { action(); } catch (const vtsuite::RuntimeError& error) { return error.code; }
+  return {};
+}
+}
+
+class TestRecordsContract final : public QObject {
+  Q_OBJECT
+private slots:
+  void archivesOneImmutableRunAndSeparatesModels() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto scope = scopeFor(root);
+    const vtsuite::TestRecords records;
+    const auto run = exampleRun(), publication = examplePublication();
+    const auto summary = records.archive(scope, run, publication);
+    QCOMPARE(summary.value("runId").toString(), "abc-run-1");
+    QCOMPARE(summary.value("publicationRevision").toInt(), 2);
+    QCOMPARE(summary.value("name").toString(), "Engineering check");
+    QCOMPARE(records.archive(scope, run, publication), summary);
+    const auto path = recordFile(root);
+    QVERIFY(!path.isEmpty());
+    const auto bytes = vtsuite::readBounded(path, 1024 * 1024);
+    auto tampered = run;
+    tampered["status"] = "PASS";
+    QCOMPARE(errorFrom([&] { records.archive(scope, tampered, publication); }), "TEST_RECORD_EXISTS");
+    QCOMPARE(vtsuite::readBounded(path, 1024 * 1024), bytes);
+    const auto listing = records.call("test.record.list", {}, scope);
+    QCOMPARE(listing.value("status").toString(), "OK");
+    QCOMPARE(listing.value("total").toInt(), 1);
+    QCOMPARE(records.call("test.record.list", {}, scopeFor(root, "other-model")).value("total").toInt(), 0);
+    QCOMPARE(errorFrom([&] { records.call("test.record.get", {{"runId", "../abc-run-1"}}, scope); }), "INVALID_ARGUMENT");
+
+    QJsonObject get{{"runId", "abc-run-1"}, {"limit", 1}};
+    const auto first = records.call("test.record.get", get, scope);
+    QCOMPARE(first.value("status").toString(), "OK");
+    QCOMPARE(first.value("steps").toArray().at(0).toObject().value("stepId").toString(), "step-1");
+    QCOMPARE(first.value("nextOffset").toInt(), 1);
+    get["offset"] = first.value("nextOffset");
+    const auto last = records.call("test.record.get", get, scope);
+    QCOMPARE(last.value("steps").toArray().at(0).toObject().value("stepId").toString(), "step-2");
+    QVERIFY(last.value("nextOffset").isNull());
+
+    auto edited = QJsonDocument::fromJson(bytes).object();
+    edited["run"] = tampered;
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    const auto altered = QJsonDocument(edited).toJson();
+    QCOMPARE(file.write(altered), altered.size());
+    file.close();
+    QCOMPARE(errorFrom([&] { records.call("test.record.get", get, scope); }), "TEST_RECORD_CORRUPT");
+  }
+
+  void appendsDispositionWithoutChangingEvidence() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const vtsuite::TestRecords records;
+    const auto scope = scopeFor(root);
+    records.archive(scope, exampleRun(), examplePublication());
+    const auto path = recordFile(root);
+    const auto original = vtsuite::readBounded(path, 1024 * 1024);
+    const QJsonObject input{{"runId", "abc-run-1"}, {"abnormalIds", QJsonArray{"a1"}}, {"reason", " checked after test "}};
+    QCOMPARE(errorFrom([&] { records.acknowledge(scopeFor(root, "model-one", "agent"), input); }), "OPERATOR_REQUIRED");
+    const auto added = records.call("test.record.ackAbnormal", input, scope);
+    QCOMPARE(added.value("status").toString(), "OK");
+    QCOMPARE(added.value("reason").toString(), "checked after test");
+    QCOMPARE(added.value("operator").toObject().value("displayName").toString(), "Operator One");
+    QCOMPARE(errorFrom([&] { records.acknowledge(scope, input); }), "TEST_ABNORMAL_ALREADY_ACKNOWLEDGED");
+    auto old = input;
+    old["abnormalIds"] = QJsonArray{"a2"};
+    QCOMPARE(errorFrom([&] { records.acknowledge(scope, old); }), "TEST_ABNORMAL_ALREADY_ACKNOWLEDGED");
+    QCOMPARE(vtsuite::readBounded(path, 1024 * 1024), original);
+
+    const auto result = records.call("test.record.get", {{"runId", "abc-run-1"}, {"section", "acknowledgements"}}, scope);
+    QCOMPARE(result.value("acknowledgements").toArray().size(), 2);
+    QCOMPARE(result.value("run").toObject().value("status").toString(), "FAIL");
+    const auto abnormal = result.value("abnormalities").toArray().at(0).toObject();
+    QCOMPARE(abnormal.value("message").toString(), "unavailable");
+    const auto visible = abnormal.value("acknowledgements").toArray().at(0).toObject();
+    QCOMPARE(visible.value("actor").toString(), "Operator One");
+    QVERIFY(!visible.value("timestampUtc").toString().isEmpty());
+    const auto existing = result.value("abnormalities").toArray().at(1).toObject().value("acknowledgements").toArray();
+    QCOMPARE(existing.at(0).toObject().value("actor").toString(), "Operator Two");
+  }
+
+  void exportsThreeFormatsFromPrivateRuntime() {
+    const QDir application(QCoreApplication::applicationDirPath());
+    if (!QFileInfo::exists(application.filePath("python/python.exe")) ||
+        !QFileInfo::exists(application.filePath("tools/testing/document_renderer.py")))
+      QSKIP("The offline document runtime is not installed next to this test binary.");
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto scope = scopeFor(root);
+    const vtsuite::TestRecords records;
+    records.archive(scope, exampleRun(), examplePublication());
+    for (const auto& [suffix, magic] : {std::pair{QString("Csv"), QByteArray("\xef\xbb\xbf")},
+                                       std::pair{QString("Xlsx"), QByteArray("PK\003\004")},
+                                       std::pair{QString("Docx"), QByteArray("PK\003\004")}}) {
+      QJsonObject artifact;
+      try { artifact = records.call("test.record.export" + suffix, {{"runId", "abc-run-1"}}, scope); }
+      catch (const vtsuite::RuntimeError& error) { QFAIL(qPrintable(suffix + ": " + error.code + " " + error.message)); }
+      QCOMPARE(artifact.value("status").toString(), "OK");
+      const auto bytes = vtsuite::readBounded(artifact.value("path").toString(), 10 * 1024 * 1024);
+      QVERIFY(bytes.startsWith(magic));
+      QCOMPARE(artifact.value("bytes").toInteger(), bytes.size());
+      QCOMPARE(artifact.value("sha256").toString(), vtsuite::fileVersion(artifact.value("path").toString()));
+      const QJsonObject input{{"downloadId", artifact.value("downloadId")}, {"limit", 8}};
+      const auto chunk = records.call("test.record.exportChunk", input, scope);
+      QCOMPARE(chunk.value("status").toString(), "OK");
+      QCOMPARE(QByteArray::fromBase64(chunk.value("base64").toString().toLatin1()), bytes.left(8));
+      QCOMPARE(chunk.value("nextOffset").toInt(), 8);
+      QCOMPARE(errorFrom([&] { records.call("test.record.exportChunk", input, scopeFor(root, "other-model")); }),
+               "TEST_EXPORT_NOT_FOUND");
+      if (suffix == "Csv") {
+        QVERIFY(bytes.contains("'=2+2"));
+        QVERIFY(bytes.contains("18446744073709551615"));
+        QVERIFY(bytes.contains("monitor-event-1,Voltage ceiling,ALARM_STARTED,ALARM,2026-12-08T03:04:05.002Z"));
+        QVERIFY(bytes.contains("Voltage did not stabilize"));
+      }
+    }
+  }
+};
+
+QTEST_GUILESS_MAIN(TestRecordsContract)
+#include "test_test_records.moc"

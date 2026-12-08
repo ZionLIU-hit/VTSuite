@@ -33,9 +33,12 @@ export class RuntimeManager {
   }
   status() { return { state: this.state, error: this.error, pid: this.child?.pid, consumers: [...this.consumers].map(([id, capabilities]) => ({ id, capabilities: [...capabilities] })) }; }
   async acquire(id: string, capabilities: string[], signal?: AbortSignal) {
-    if (!id || capabilities.some(c => c !== 'tc' && c !== 'tm')) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '请求了当前未实现的能力。');
+    if (!id || capabilities.some(c => c !== 'tc' && c !== 'tm' && c !== 'test')) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '请求了当前未实现的能力。');
     if (capabilities.includes('tc') && this.options.tcEnabled === false) throw new RuntimeFailure('CAPABILITY_DISABLED', 'TC Core 已明确禁用。');
     if (capabilities.includes('tm') && this.options.tmEnabled === false) throw new RuntimeFailure('CAPABILITY_DISABLED', 'TM Core 已明确禁用。');
+    if (capabilities.includes('test') && (this.options.tcEnabled === false || this.options.tmEnabled === false)) {
+      throw new RuntimeFailure('CAPABILITY_DISABLED', '测试细则需要同进程 TC 和 TM 能力。');
+    }
     this.consumers.set(id, new Set(capabilities));
     try {
       await this.start(signal);
@@ -148,7 +151,7 @@ export class RuntimeManager {
   private failPending(error: Error) { for (const p of this.pending.values()) { p.dispose(); p.reject(error); } this.pending.clear(); }
   /** Only the trusted operator Remote calls this after a review dialog action.
    * Agent tools use call() and cannot turn an approved boolean into this proof. */
-  confirmOperatorAction(method: 'tc.send.confirm' | 'tc.interface.update', args: Record<string, unknown>, signal?: AbortSignal) {
+  confirmOperatorAction(method: 'tc.send.confirm' | 'tc.interface.update' | 'test.publish.approve' | 'test.execute.start' | 'test.execute.confirmStep', args: Record<string, unknown>, signal?: AbortSignal) {
     if (typeof args.bindingMessage !== 'string' || !args.bindingMessage) throw new RuntimeFailure('BINDING_REQUIRED', '需要 Runtime 产生的不可变审核绑定。');
     const operatorProof = createHmac('sha256', this.operatorSecret).update(args.bindingMessage).digest('hex');
     return this.call(method, { ...args, operatorProof }, signal);

@@ -2,6 +2,7 @@
 #include "RuntimeError.h"
 #include "TcService.h"
 #include "TmService.h"
+#include "TestService.h"
 #include "RuntimeLog.h"
 #include <QCoreApplication>
 #include <QDir>
@@ -27,13 +28,44 @@ int main(int argc, char** argv) {
     QLockFile lock(QDir(stateDirectory).filePath("runtime.lock")); lock.setStaleLockTime(0);
     vtsuite::require(lock.tryLock(0), "RUNTIME_ALREADY_RUNNING", "同一 Profile 已有 Runtime。");
     vtsuite::RuntimeLog log(stateDirectory);
+    std::weak_ptr<vtsuite::TcService> sharedTc;
+    std::weak_ptr<vtsuite::TmService> sharedTm;
     vtsuite::RpcServer server(b);
-    if (b.value("tcEnabled").toBool()) {
-      vtsuite::require(b.value("operatorSecret").toString().size() >= 48, "BOOTSTRAP_INVALID", "TC 人工授权通道未初始化。");
-      server.registerCapabilityProvider("tc", "1.0", [b, stateDirectory](vtsuite::EventStore& events) -> vtsuite::RpcHandler { auto tc = std::make_shared<vtsuite::TcService>(stateDirectory, events, b.value("operatorSecret").toString(), b.value("allowReal").toBool()); return [tc](const QString& method, const QJsonObject& params) { return tc->call(method, params); }; });
+    const auto operatorSecret = b.value("operatorSecret").toString();
+    const auto getTc = [&](vtsuite::EventStore& events) {
+      auto tc = sharedTc.lock();
+      if (!tc) {
+        tc = std::make_shared<vtsuite::TcService>(stateDirectory, events, operatorSecret, b.value("allowReal").toBool());
+        sharedTc = tc;
+      }
+      return tc;
+    };
+    const auto getTm = [&] {
+      auto tm = sharedTm.lock();
+      if (!tm) {
+        tm = std::make_shared<vtsuite::TmService>(stateDirectory, [&server](QJsonObject event) { server.appendEvent(std::move(event)); });
+        sharedTm = tm;
+      }
+      return tm;
+    };
+    const bool tcEnabled = b.value("tcEnabled").toBool();
+    const bool tmEnabled = b.value("tmEnabled").toBool(true);
+    if (tcEnabled) {
+      vtsuite::require(operatorSecret.size() >= 48, "BOOTSTRAP_INVALID", "TC 人工授权通道未初始化。");
+      server.registerCapabilityProvider("tc", "1.0", [getTc](vtsuite::EventStore& events) -> vtsuite::RpcHandler {
+        return [tc = getTc(events)](const QString& method, const QJsonObject& params) { return tc->call(method, params); };
+      });
     }
-    if (b.value("tmEnabled").toBool(true)) {
-      server.registerCapabilityProvider("tm", "1.0", [stateDirectory, &server](vtsuite::EventStore&) -> vtsuite::RpcHandler { auto tm = std::make_shared<vtsuite::TmService>(stateDirectory,[&server](QJsonObject event){server.appendEvent(std::move(event));}); return [tm](const QString& method, const QJsonObject& params) { return tm->call(method, params); }; });
+    if (tmEnabled) {
+      server.registerCapabilityProvider("tm", "1.0", [getTm](vtsuite::EventStore&) -> vtsuite::RpcHandler {
+        return [tm = getTm()](const QString& method, const QJsonObject& params) { return tm->call(method, params); };
+      });
+    }
+    if (tcEnabled && tmEnabled) {
+      server.registerCapabilityProvider("test", "1.0", [getTc, getTm, operatorSecret](vtsuite::EventStore& events) -> vtsuite::RpcHandler {
+        auto tests = std::make_shared<vtsuite::TestService>(getTc(events), getTm(), events, operatorSecret);
+        return [tests](const QString& method, const QJsonObject& params) { return tests->call(method, params); };
+      });
     }
     server.listen();
 #ifdef Q_OS_WIN

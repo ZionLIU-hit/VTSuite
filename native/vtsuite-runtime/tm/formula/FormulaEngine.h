@@ -12,6 +12,13 @@ class TelemetryStore;
 class FormulaEngine
 {
 public:
+    struct TestingValue {
+        double value = 0.0;
+        std::optional<quint64> exactInteger;
+    };
+    using TestingVariable = std::function<
+        std::optional<TestingValue>(const QString& name, bool enumMembership)>;
+
     FormulaEngine();
     ~FormulaEngine();
     FormulaEngine(FormulaEngine&&) noexcept;
@@ -33,6 +40,12 @@ public:
     static bool registerFunction(const QString& name,
                                  std::function<bool(const QVector<double>&, double*, QString*)> callback,
                                  QString* error = nullptr);
+    static bool inspectTestingFormula(const QString& expression, QStringList* references,
+                                      QStringList* enumReferences, QString* error,
+                                      QJsonObject* compiledAst = nullptr);
+    static bool evaluateTestingFormula(const QString& expression, bool partialLogic,
+                                       const TestingVariable& variable,
+                                       double* result, QString* error);
 
 private:
     class Impl;

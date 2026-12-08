@@ -15,7 +15,7 @@ const resourceId = string('当前型号上下文、用户提供或搜索结果�
 const metadata = {
   displayName: string('可选显示名称；空字符串清除。'),
   category: string('可选资料分类；空字符串清除。'),
-  resourceKind: { type: 'string' as const, enum: [...RESOURCE_KINDS], description: '资料用途：tc_protocol遥控协议、tm_protocol遥测协议、command_library指令库BIN、unspecified未分类。旧记录不根据扩展名自动分类。' },
+  resourceKind: { type: 'string' as const, enum: [...RESOURCE_KINDS], description: '资料用途：tc_protocol遥控协议、tm_protocol遥测协议、command_library指令库BIN、test_specification测试细则、unspecified未分类。旧记录不根据扩展名自动分类。' },
   tags: { type: 'array' as const, items: { type: 'string' as const }, description: '最多 32 个标签；空数组清除。' },
 };
 const concurrentReads = new Set(['model_list', 'source_list', 'resource_search', 'resource_read']);

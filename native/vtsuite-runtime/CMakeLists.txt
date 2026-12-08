@@ -34,7 +34,7 @@ add_library(vtsuite_tm_core STATIC
   tm/monitoring/MonitoringWorkspaceEventFeed.cpp tm/monitoring/MonitoringProfile.cpp tm/monitoring/MonitoringProfileCodec.cpp
   tm/monitoring/MonitoringProfileStore.cpp tm/monitoring/MonitoringRuntime.cpp
   tm/monitoring/MonitoringSessionManager.cpp tm/monitoring/MonitoringTemplateStore.cpp
-  tm/testverdict/VerdictEngine.cpp tm/testverdict/EvidenceStore.cpp
+  tm/testverdict/VerdictEngine.cpp tm/testverdict/TestingCriterion.cpp tm/testverdict/EvidenceStore.cpp
   tm/testverdict/TestAlarmManager.cpp tm/testverdict/TestSpecificationJsonCodec.cpp
   tm/core/TelemetryStore.cpp tm/formula/FormulaEngine.cpp
   tm/protocol/TelemetryProtocolModel.cpp tm/protocol/ProtocolJsonCodec.cpp
@@ -71,6 +71,7 @@ add_library(vtsuite_runtime_core STATIC
   history/HistoryPlotJson.cpp history/HistoryPairedPlotJson.cpp history/HistoryAlignedPairs.cpp
   history/HistoryPairedWire.cpp history/HistoryReplayService.cpp history/HistoryStatistics.cpp
   history/HistoryIntervals.cpp
+  src/TestService.cpp testing/TestSpecifications.cpp testing/TestingRunner.cpp testing/TestRecords.cpp
 )
 target_include_directories(vtsuite_runtime_core PUBLIC src . tm tm/core tm/protocol tm/formula)
 target_link_libraries(vtsuite_runtime_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql vtsuite_tc_core vtsuite_tm_core)
@@ -205,3 +206,11 @@ foreach(target IN ITEMS history_xy_acceptance history_xyz_acceptance
   target_link_libraries(${target} PRIVATE vtsuite_runtime_core)
   add_dependencies(${target} vtm_qsqlite)
 endforeach()
+
+add_executable(test_test_records tests/test_test_records.cpp)
+target_link_libraries(test_test_records PRIVATE vtsuite_runtime_core Qt6::Test)
+add_test(NAME test_records COMMAND test_test_records)
+
+add_executable(test_testing_runner tests/test_testing_runner.cpp)
+target_link_libraries(test_testing_runner PRIVATE vtsuite_runtime_core Qt6::Test)
+add_test(NAME testing_runner COMMAND test_testing_runner)

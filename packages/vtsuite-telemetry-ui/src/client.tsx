@@ -100,6 +100,7 @@ function mount(root: Context) {
   const { library, EventLog } = ctx.vtsuiteWorkbench, controller = new TelemetryController(library, call);
   const monitoring = ctx.vtsuiteWorkbench.monitoring;
   controller.addToMonitoring = monitoring ? definitions => monitoring.add(definitions) : undefined;
+  controller.testingSelection = () => ctx.vtsuiteWorkbench.testing;
   controller.historySelection = () => ctx.vtsuiteWorkbench.history;
   ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telemetry-ui'; style.textContent = styles + vtmButtons; document.head.append(style);
     const timer = setInterval(() => { void controller.poll(false); }, 400); void controller.refresh();
@@ -809,6 +810,13 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
           controller.addToMonitoring?.(controller.selectedDefinitions());
           setMenu(undefined);
           }}>加入监视准则…</button>
+        </>}
+        {controller.testingSelection?.() && <>
+          <hr/>
+          <button role="menuitem" disabled={!state.selected.length} onClick={() => {
+            controller.testingSelection?.()?.addTelemetry(controller.selectedDefinitions());
+            setMenu(undefined);
+          }}>加入测试细则判据…</button>
         </>}
         {controller.historySelection?.() && <>
           <hr/>

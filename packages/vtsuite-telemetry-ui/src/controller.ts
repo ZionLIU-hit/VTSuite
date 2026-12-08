@@ -80,6 +80,7 @@ type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'm
 const initial = (modelId: string): TmState => ({ modelId, resources: [], libraryCategories: [], saveLocations: {}, definitions: [], originals: [], page: 'live', packet: '', query: '', selected: [], values: {}, historyReplay: false, paused: false, twoColumns: true, autoUpdateFollowing: false, dirty: false, editorIssues: [], externalChange: false, busy: '', error: '', notice: '', pages: [], workspaceDockLoaded: false, plotStreams: {}, plotReferences: [], plotSamples: [], plotType: 'time', plotTemplates: [], tableDisplay: {}, agentExpanded: false, modal: null });
 export class TelemetryController {
   addToMonitoring?: (definitions: Definition[]) => void;
+  testingSelection?: () => import('../../vtsuite-library-ui/src/workbench.js').VTSuiteWorkbench['testing'];
   historySelection?: () => import('../../vtsuite-library-ui/src/workbench.js').VTSuiteWorkbench['history'];
   private readonly restoredViews = new Set<string>();
   private readonly plotEdits = new Map<string, () => Promise<void>>();

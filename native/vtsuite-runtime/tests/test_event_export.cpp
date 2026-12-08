@@ -39,13 +39,16 @@ private slots:
     add("runtime.stopped", "error");
     add("tm.recording.failed", "error");
     add("tc.protocol.loaded", "warning");
-    const QStringList business{"tc.send.requested","tc.send.uncertain","tm.verdict.alarm_started","tm.source.interrupted","tm.recording.failed"};
+    add("test.run.started", "info", "EXECUTE");
+    add("test.run.abnormal", "warning", "ALARM");
+    add("test.run.finished", "warning", "FAIL");
+    const QStringList business{"tc.send.requested","tc.send.uncertain","tm.verdict.alarm_started","tm.source.interrupted","tm.recording.failed","test.run.abnormal"};
     const QMap<QString, QStringList> expected = {
       {"all", business}, {"business", business},
       {"send", {"tc.send.requested","tc.send.uncertain"}},
       {"verdict", {"tm.verdict.alarm_started"}},
-      {"alert", {"tc.send.uncertain","tm.verdict.alarm_started","tm.source.interrupted","tm.recording.failed"}},
-      {"diagnostic", {"runtime.recovered","runtime.started","ipc.reconnected","plugin.loaded","runtime.stopped","tc.protocol.loaded"}}
+      {"alert", {"tc.send.uncertain","tm.verdict.alarm_started","tm.source.interrupted","tm.recording.failed","test.run.abnormal"}},
+      {"diagnostic", {"runtime.recovered","runtime.started","ipc.reconnected","plugin.loaded","runtime.stopped","tc.protocol.loaded","test.run.started","test.run.finished"}}
     };
     const auto types = [](const QJsonArray& rows) {
       QStringList result;
