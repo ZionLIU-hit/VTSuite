@@ -6,6 +6,7 @@ import { readFile, writeFile, realpath } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { RuntimeManager } from './manager.js';
 export { RuntimeManager, RuntimeFailure } from './manager.js';
+export { VtPolicy, type VtMode } from './vt-policy.js';
 export const name = 'vtsuite-runtime-host';
 export const inject = ['pluginPackages'];
 export async function apply(ctx: Context, config: { tcEnabled?: boolean; tmEnabled?: boolean; allowReal?: boolean } = {}) {

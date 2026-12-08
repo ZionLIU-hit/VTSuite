@@ -4,9 +4,9 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-export class RuntimeFailure extends Error {
-  constructor(readonly code: string, message: string, readonly detail?: unknown) { super(message); }
-}
+import { RuntimeFailure } from './failure.js';
+import { VtPolicy } from './vt-policy.js';
+export { RuntimeFailure } from './failure.js';
 interface Pending { resolve(value: Record<string, unknown>): void; reject(error: Error): void; dispose(): void; historyChunks?: Buffer[] }
 interface RuntimeResponse {
   id: string;
@@ -27,7 +27,10 @@ export class RuntimeManager {
   private error?: string;
   private profileId = '';
   private operatorSecret = '';
-  constructor(readonly options: RuntimeOptions) {}
+  readonly policy: VtPolicy;
+  constructor(readonly options: RuntimeOptions) {
+    this.policy = new VtPolicy(path.join(options.stateDirectory, 'vt-policy.json'));
+  }
   status() { return { state: this.state, error: this.error, pid: this.child?.pid, consumers: [...this.consumers].map(([id, capabilities]) => ({ id, capabilities: [...capabilities] })) }; }
   async acquire(id: string, capabilities: string[], signal?: AbortSignal) {
     if (!id || capabilities.some(c => c !== 'tc' && c !== 'tm')) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '请求了当前未实现的能力。');

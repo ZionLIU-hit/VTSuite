@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { setup } from './telecommand-tools.test.js';
 import { VtPolicy } from '../packages/vtsuite-telecommand/src/vt-policy.js';
+import { apply as applyTelecommand } from '../packages/vtsuite-telecommand/src/index.js';
 import { createTelecommandTools } from '../packages/vtsuite-telecommand/src/tools.js';
 import { TelecommandController } from '../packages/vtsuite-telecommand-ui/src/controller.js';
+import { TelemetryService } from '../packages/vtsuite-telemetry/src/service.js';
+import { createTelemetryTools } from '../packages/vtsuite-telemetry/src/tools.js';
+import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
 
 test('VT policy persists independently, reports all missing values, labels inference, and cannot authorize physical sending', async () => {
   const f = await setup();
@@ -91,4 +96,131 @@ test('workbench reloads Agent and direct-file updates, preserves selected comman
     await controller.synchronizeResources(); assert.equal(controller.getSnapshot().commandTotal, 3); assert.equal(controller.getSnapshot().commandId, 'TC-DEMO');
     await assert.rejects(f.service.synchronize({ modelId: f.model.id, protocolResourceId: 'vts1.' + Buffer.from(JSON.stringify([f.foreign.id, ''])).toString('base64url') }, f.signal), error => (error as any).code === 'MODEL_SCOPE_DENIED');
   } finally { await controller?.dispose(); await f.dispose(); (globalThis as any).window = previous; }
+});
+
+test('VT policy shares state with TM, injects system-prompt rules for linked & workspace sessions, and controls TM protocol apply', async () => {
+  const f = await setup();
+  const tmService = new TelemetryService(f.manager, f.library);
+  await tmService.initialize();
+  const disposers: Array<() => void> = [];
+  try {
+    assert.equal(f.service.policy, f.manager.policy);
+    assert.equal(tmService.policy, f.manager.policy);
+
+    await f.library.catalog.change(f.signal, data => {
+      data.models.find(row => row.id === f.model.id)!.workspaceId = 'ws-model-a';
+    });
+    f.library.project.runtime = {
+      async createWorkspace(root, title) { return { workspaceId: 'ws-model-a', path: root, title }; },
+      async sessionWorkspace(sessionId) { return sessionId === 'workspace-new-session' ? 'ws-model-a' : undefined; },
+    };
+
+    let assembleHandler: ((assembly: any, context: any, next: () => Promise<any>) => Promise<any>) | undefined;
+    const emitted: string[] = [];
+    const mockCtx: any = {
+      vtsuiteRuntime: f.manager,
+      vtsuiteEvents: f.service.events,
+      get: (name: string) => name === 'vtsuiteLibrary' ? f.library : undefined,
+      provide: () => {},
+      effect: (fn: () => (() => void) | void) => { const d = fn(); if (typeof d === 'function') disposers.push(d); },
+      on: (event: string, fn: any) => { if (event === 'system-prompt/assemble') assembleHandler = fn; return () => {}; },
+      emit: (event: string) => emitted.push(event),
+      tools: { register: () => () => {} },
+    };
+    applyTelecommand(mockCtx);
+    assert.ok(assembleHandler);
+
+    const runAssemble = async (sessionId: string, withQuestionTool = false) => {
+      const base = {
+        sections: [] as Array<{ name: string; text: string; interpolate?: boolean }>,
+        contexts: [] as Array<{ name: string; text: string; interpolate?: boolean }>,
+        tools: withQuestionTool ? [{ name: 'ask_question', description: '', parameters: {} }] : [],
+        variables: {},
+      };
+      return assembleHandler!(base, { agent: { id: sessionId }, signal: f.signal }, async () => base);
+    };
+
+    await f.manager.policy.set('ask');
+    const unrelated = await runAssemble('unrelated-chat', true);
+    assert.equal(unrelated.sections.length, 0);
+    assert.equal(unrelated.contexts.length, 0);
+
+    const askWs = await runAssemble('workspace-new-session', true);
+    const askRule = askWs.sections.find((s: any) => s.name === 'vtsuite:vt-policy-rules')?.text ?? '';
+    const askCtx = askWs.contexts.find((c: any) => c.name === 'vtsuite:vt-policy')?.text ?? '';
+    assert.ok(askRule.includes('VT：询问'));
+    assert.ok(askRule.includes('ask_question'));
+    assert.ok(askCtx.includes('待确认清单'));
+
+    const tmDir = path.join(f.root, 'tm-protocols');
+    await mkdir(tmDir, { recursive: true });
+    const tmSource = await f.library.catalog.register({ modelId: f.model.id, path: tmDir, resourceKind: 'tm_protocol' }, f.signal);
+    const tmProtocol = { schemaVersion: '2.0', protocolId: 'tm-demo', protocolName: '遥测示例', telemetry: [{ id: 'TM1', name: '电压', dataType: 'UInt8', streamPosition: 0, declaredLength: 1 }] };
+    const tmToolsAsk = createTelemetryTools(tmService, async () => false);
+    const createAskTool = tmToolsAsk.find(t => t.name === 'vtsuite_tm_protocol_create')!;
+    const applyAskTool = tmToolsAsk.find(t => t.name === 'vtsuite_tm_protocol_edit_apply')!;
+    assert.ok(createAskTool.description.includes('VT：询问'));
+    assert.ok(!createAskTool.description.includes('缺少类型/字节序/位置等信息时先询问用户'));
+    assert.ok(applyAskTool.description.includes('VT：询问'));
+
+    const created = await createAskTool.execute(
+      { protocol: tmProtocol, saveTo: { sourceId: tmSource.id, relativePath: 'tm-demo.json' } },
+      { signal: f.signal, agent: { id: 'session-tool-a' } } as never,
+    ) as Record<string, any>;
+    assert.equal(created.status, 'OK', JSON.stringify(created));
+    assert.equal(created.vtPolicy.mode, 'ask');
+
+    const unconfirmed = await tmService.forAgent(
+      'tm.page.create',
+      { name: '未确认页面', references: [], layout: {}, inferences: [{ field: 'layout', value: 'grid', basis: '猜测' }] },
+      'session-tool-a',
+      f.signal,
+    ).catch(e => e);
+    assert.equal((unconfirmed as any).code, 'VT_CONFIRMATION_REQUIRED');
+
+    const tmResId = resourceId(created.sourceId, '');
+    const described = await tmService.forAgent('tm.protocol.describe', { protocolResourceId: tmResId }, 'session-tool-a', f.signal);
+    const proposed = await tmService.forAgent('agent.protocol.propose', {
+      protocolResourceId: tmResId,
+      expectedVersion: described.version,
+      changes: [{ index: 0, definition: { ...tmProtocol.telemetry[0], name: '母线电压' } }],
+    }, 'session-tool-a', f.signal);
+    assert.equal(proposed.status, 'PROPOSED');
+
+    const deniedApply = await tmService.applyAgentProposal(
+      { draftId: proposed.draftId, expectedVersion: proposed.expectedVersion },
+      'session-tool-a',
+      f.signal,
+      async () => false,
+    ).catch(e => e);
+    assert.equal((deniedApply as any).code, 'HUMAN_APPROVAL_REQUIRED');
+
+    emitted.length = 0;
+    await f.manager.policy.set('infer');
+    assert.ok(emitted.includes('system-prompt/change'));
+
+    const inferWs = await runAssemble('workspace-new-session', true);
+    const inferRule = inferWs.sections.find((s: any) => s.name === 'vtsuite:vt-policy-rules')?.text ?? '';
+    assert.ok(inferRule.includes('VT：自动推理'));
+    assert.ok(inferRule.includes('《自动补充与推断清单》'));
+
+    const tmToolsInfer = createTelemetryTools(tmService, async () => { throw new Error('must not ask approval in infer mode'); });
+    assert.ok(tmToolsInfer.find(t => t.name === 'vtsuite_tm_protocol_create')!.description.includes('VT：自动推理'));
+
+    const applied = await tmService.applyAgentProposal(
+      { draftId: proposed.draftId, expectedVersion: proposed.expectedVersion },
+      'session-tool-a',
+      f.signal,
+      async () => { throw new Error('must not ask approval in infer mode'); },
+    );
+    assert.equal(applied.status, 'OK');
+    assert.equal(applied.authorization, 'VT_MODE_INFER');
+    assert.equal(applied.approved, false);
+    assert.equal(applied.vtPolicy.mode, 'infer');
+  } finally {
+    for (const d of disposers) d();
+    f.library.project.runtime = undefined;
+    await tmService.dispose();
+    await f.dispose();
+  }
 });

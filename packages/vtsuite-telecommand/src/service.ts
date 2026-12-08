@@ -46,11 +46,20 @@ export class TelecommandService {
     const id = (scope as { id?: string; sessionId?: string } | undefined)?.id ?? (scope as { sessionId?: string } | undefined)?.sessionId;
     return id && this.linkedSessions.has(id) ? `VTSuite 专业任务优先使用已注册的 vtsuite_* 工具，使用已绑定的型号与来源，缺少协议字段或资源身份时再查；协议修改走 propose→apply，编码与内存操作走原生 API，不用 shell 另写编码器。${this.policy.guidance()} VT 模式只决定专业任务的缺项处理，不替代 Runtime 发令审核、资源范围或版本检查。` : '';
   }
+  async resolveModelSession(sessionId: string, signal: AbortSignal): Promise<boolean> {
+    if (!sessionId) return false;
+    if (this.linkedSessions.has(sessionId)) return true;
+    const model = await this.library.project.modelForSession(sessionId, signal).catch(() => undefined);
+    if (model) {
+      this.linkedSessions.add(sessionId);
+      return true;
+    }
+    return false;
+  }
   async policyForUi(args: Record<string, unknown>, signal: AbortSignal) {
     await this.policy.load();
     if (typeof args.sessionId === 'string' && args.sessionId) {
-      const model = await this.library.project.modelForSession(args.sessionId, signal).catch(() => undefined);
-      if (model) this.linkedSessions.add(args.sessionId);
+      await this.resolveModelSession(args.sessionId, signal);
     }
     return { status: 'OK', available: true, ...this.policy.snapshot() };
   }
@@ -63,7 +72,7 @@ export class TelecommandService {
   private disposed = false;
   startupError?: { code: string; message: string };
   constructor(readonly runtime: RuntimeManager, readonly library: ReturnType<typeof createServices>, readonly events: EventsService) {
-    this.policy = new VtPolicy(path.join(runtime.options.stateDirectory, 'vt-policy.json'));
+    this.policy = runtime.policy;
     this.access = new LibraryScopeResolver(library);
     this.communications = new ModelCommunicationSettingsService(library.catalog, modelId => ({
       invoke: (method, args, signal) => this.rawCommunicationCall(modelId, method, args, signal, false),

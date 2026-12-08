@@ -10,6 +10,7 @@ import { TelemetryDocumentKinds } from '../../vtsuite-library/src/telemetry-docu
 import { inspectSourcePath } from '../../vtsuite-library/src/catalog/catalog.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
+import type { VtPolicy } from '../../vtsuite-runtime-host/src/vt-policy.js';
 
 type Json = Record<string, any>;
 export interface TelemetryReference { sourceId: string; packetId: string; telemetryId: string }
@@ -32,6 +33,7 @@ const freshState = (): ModelState => ({ schemaVersion: 1, revision: '', receiver
 /** UI and Agent share this service and the same Native TM capability. */
 export class TelemetryService {
   readonly access: LibraryScopeResolver;
+  readonly policy: VtPolicy;
   private release?: () => Promise<void>;
   private startup?: Promise<void>;
   private disposed = false;
@@ -43,8 +45,12 @@ export class TelemetryService {
   private readonly telemetryDocumentKinds = new TelemetryDocumentKinds();
   private readonly pickedProtocolSources = new Map<string, PickedProtocolSource>();
   private locks = new Map<string, Promise<unknown>>();
-  constructor(readonly runtime: RuntimeManager, readonly library: ReturnType<typeof createServices>) { this.access = new LibraryScopeResolver(library); }
+  constructor(readonly runtime: RuntimeManager, readonly library: ReturnType<typeof createServices>) {
+    this.access = new LibraryScopeResolver(library);
+    this.policy = runtime.policy;
+  }
   initialize() {
+    void this.policy.load().catch(() => {});
     return this.startup ??= this.runtime.acquire('vtsuite-telemetry-host', ['tm']).then(async release => { if (this.disposed) await release(); else this.release = release; }).catch(e => { this.startupError = e; });
   }
   async dispose() { this.disposed = true; this.pickedProtocolSources.clear(); await this.startup; await this.release?.(); }
@@ -870,15 +876,23 @@ export class TelemetryService {
   async forModel(method: string, args: Json, signal: AbortSignal) { return this.request(method, args, await this.access.forModel(args.modelId, signal), signal); }
   async forAgent(method: string, args: Json, agentId: string | undefined, signal: AbortSignal): Promise<Json> {
     const scope = await this.access.forAgent(agentId, args.modelId, signal); this.checkedArguments(scope, args);
+    await this.policy.load();
+    const decision = ['tm.protocol.create', 'agent.protocol.propose', 'tm.protocol.importConfirm',
+      'tm.protocolSet.create', 'tm.protocolSet.add', 'tm.protocolSet.replace',
+      'tm.page.create', 'tm.page.update'].includes(method);
+    if (decision) this.policy.checkInferences(args.inferences, false);
+    const decorate = (result: Json) => (decision || method === 'tm.runtime.status')
+      ? { ...result, vtPolicy: this.policy.snapshot(), ...(decision && args.inferences !== undefined ? { inferences: args.inferences } : {}) }
+      : result;
     requireValue(method !== 'tm.packet.organize' || args.action === 'list', 'OPERATOR_REQUIRED', '分包组织修改请在遥测工作台操作。');
     if (method === 'tm.live.snapshot') return this.liveSnapshot(args, scope, signal);
-    if (method === 'agent.protocol.propose') return this.propose(args, scope, signal);
+    if (method === 'agent.protocol.propose') return decorate(await this.propose(args, scope, signal));
     if (method === 'agent.protocol.review') return this.presentProposal(await this.review(args, scope, signal), args);
     if (method === 'tm.page.saveToProtocolSet') return this.proposeSetOperation('tm.protocolSet.pageSave', { ...args, page: await this.pageForSet(args, scope) }, scope, signal);
-    if (method.startsWith('tm.protocolSet.') && !['tm.protocolSet.create', 'tm.protocolSet.exportSource'].includes(method)) return this.proposeSetOperation(method, args, scope, signal);
+    if (method.startsWith('tm.protocolSet.') && !['tm.protocolSet.create', 'tm.protocolSet.exportSource'].includes(method)) return decorate(await this.proposeSetOperation(method, args, scope, signal));
     requireValue(!['tm.protocol.update', 'tm.protocol.patch'].includes(method), 'DRAFT_REQUIRED', 'Agent 修改协议必须经过草稿、差异、正式校验和应用。');
     if (method === 'tm.protocol.create' || method === 'tm.protocol.importConfirm' || method.startsWith('tm.protocolSet.') || method === 'tm.protocol.export') requireValue(args.overwrite !== true, 'DRAFT_REQUIRED', 'Agent 不能直接覆盖协议；现有协议修改必须经过草稿应用。');
-    return this.request(method, args, scope, signal);
+    return decorate(await this.request(method, args, scope, signal));
   }
   async synchronize(args: Json, signal: AbortSignal) {
     const scope = await this.access.forModel(args.modelId, signal); this.access.checkReferences(scope, args);
@@ -950,11 +964,13 @@ export class TelemetryService {
     requireValue(page, 'PAGE_NOT_FOUND', '页面不存在。');
     requireValue(page!.revision === args.expectedRevision, 'VERSION_CONFLICT', '页面已修改，请重新读取。'); return clone(page!);
   }
-  async applyAgentProposal(args: Json, agentId: string | undefined, signal: AbortSignal, approve: (proposal: TelemetryProposal) => Promise<boolean>) {
+  async applyAgentProposal(args: Json, agentId: string | undefined, signal: AbortSignal, approve: (proposal: TelemetryProposal) => Promise<boolean>): Promise<Json> {
     const scope = await this.access.forAgent(agentId, args.modelId, signal), proposal = await this.review(args, scope, signal);
-    if (proposal.state === 'APPLIED') return { ...proposal.result, alreadyApplied: true, draftId: proposal.draftId };
+    await this.policy.load();
+    const automatic = this.policy.mode === 'infer';
+    if (proposal.state === 'APPLIED') return { ...proposal.result, alreadyApplied: true, draftId: proposal.draftId, vtPolicy: this.policy.snapshot() };
     requireValue(proposal.state === 'PROPOSED', 'DRAFT_INVALID', '无效草稿不能应用。'); requireValue(args.expectedVersion === proposal.expectedVersion, 'VERSION_CONFLICT', '应用版本与草稿不一致。');
-    requireValue(await approve(clone(proposal)), 'HUMAN_APPROVAL_REQUIRED', '未取得本次草稿应用审批；原协议未修改。');
+    requireValue(automatic ? true : await approve(clone(proposal)), 'HUMAN_APPROVAL_REQUIRED', '未取得本次草稿应用审批；原协议未修改。');
     if (proposal.operation === 'tm.protocolSet.pageSave' && proposal.operationArguments?.pageId) await this.pageForSet(proposal.operationArguments, scope);
     const result = proposal.operation
       ? await this.request(proposal.operation, { ...proposal.operationArguments, version: proposal.expectedVersion, dryRun: false }, scope, signal)
@@ -963,6 +979,6 @@ export class TelemetryService {
       if (proposal.operation === 'tm.protocolSet.pageSave' && proposal.operationArguments?.pageId) result.page = (await this.local('tm.page.save', proposal.operationArguments, scope)).page;
       proposal.state = 'APPLIED'; proposal.result = result; await this.saveDraft(scope, proposal);
     }
-    return { ...result, draftId: proposal.draftId };
+    return { ...result, draftId: proposal.draftId, approved: !automatic, authorization: automatic ? 'VT_MODE_INFER' : 'OPERATOR_REVIEW', vtPolicy: this.policy.snapshot() };
   }
 }
