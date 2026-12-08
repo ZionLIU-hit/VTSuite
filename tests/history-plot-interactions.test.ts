@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { pairedWheelFactor, rangeFromPixelBox, rotateHistoryPlotView3D } from '../packages/vtsuite-history/src/history-plot.js';
+import { resizeFigure } from '../packages/vtsuite-history/src/history-figures.js';
+import {
+  formatCompactCalloutText, isWithinHoverRadius, pairedWheelFactor, PLOT_HOVER_MAX_DISTANCE_PX,
+  rangeFromPixelBox, rotateHistoryPlotView3D,
+} from '../packages/vtsuite-history/src/history-plot.js';
 import { panRange, zoomRange } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
 
 test('XY box selection maps pixel bounds to X and inverted Y data ranges', () => {
@@ -37,4 +41,42 @@ test('XYZ drag matches VTM half-degree-per-pixel direction, wrap and elevation b
   assert.deepEqual(rotateHistoryPlotView3D(179, 0, 4, 0), { azimuth: -179, elevation: 0 });
   assert.deepEqual(rotateHistoryPlotView3D(0, 89, 0, -20), { azimuth: 0, elevation: 90 });
   assert.deepEqual(rotateHistoryPlotView3D(0, -89, 0, 20), { azimuth: 0, elevation: -90 });
+});
+
+test('plot point hover radius strictly enforces 16px CSS threshold matching VTM', () => {
+  assert.equal(PLOT_HOVER_MAX_DISTANCE_PX, 16);
+  assert.equal(isWithinHoverRadius(0, 0), true);
+  assert.equal(isWithinHoverRadius(16, 0), true);
+  assert.equal(isWithinHoverRadius(9.6, 12.8), true);
+  assert.equal(isWithinHoverRadius(16.1, 0), false);
+  assert.equal(isWithinHoverRadius(12, 12), false);
+});
+
+test('compact callout text formats VTM 3-line structure cleanly', () => {
+  assert.equal(
+    formatCompactCalloutText('母线电压', 'TM001', '2026-12-08 12:00:00.123', '28.5', 'V'),
+    '母线电压 (TM001)\n2026-12-08 12:00:00.123\n28.5 V',
+  );
+  assert.equal(
+    formatCompactCalloutText('TM002', 'TM002', '2026-12-08 12:00:00.000', '1', 'code'),
+    'TM002\n2026-12-08 12:00:00.000\n1',
+  );
+  assert.equal(
+    formatCompactCalloutText('工作模式', undefined, '2026-12-08 12:00:00.500', '正常'),
+    '工作模式\n2026-12-08 12:00:00.500\n正常',
+  );
+});
+
+test('resizeFigure supports 1x2 horizontal split and custom NxM multi-subplot layouts', () => {
+  const initial = { layout: '1×1' as const, panels: [{ id: 'panel-1', type: 'time' as const, ids: ['v1', 'v2'] }] };
+  const hSplit = resizeFigure(initial, '1×2', ['v1', 'v2', 'v3']);
+  assert.equal(hSplit.layout, '1×2');
+  assert.equal(hSplit.panels.length, 2);
+  assert.deepEqual(hSplit.panels[0]?.ids, ['v1', 'v2']);
+  assert.deepEqual(hSplit.panels[1]?.ids, ['v2']);
+
+  const custom = resizeFigure(hSplit, '2×3', ['v1', 'v2', 'v3']);
+  assert.equal(custom.layout, '2×3');
+  assert.equal(custom.panels.length, 6);
+  assert.deepEqual(custom.panels[5]?.ids, ['v3']);
 });

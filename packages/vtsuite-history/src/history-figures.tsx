@@ -2,10 +2,9 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes } from './history-plot.js';
 import { decodeHistoryViewport } from './history-viewport.js';
 import { FigureMenu, FigureTool } from './figure-tools.js';
-import { HistoryScriptEditor } from './history-script-editor.js';
 import { HistoryDialog } from './history-dialog.js';
 import type { HistoryTrajectory } from './history-trajectory.js';
-import { historyTabKey, nsToLocalInput, formatReceiveTime, type HistoryController, type HistoryQueryTab, type HistoryRow, type Json } from './controller.js';
+import { historyTabKey, formatReceiveTime, type HistoryController, type HistoryQueryTab, type HistoryRow, type Json } from './controller.js';
 import { selectionToTsv, updateClipboardSelection, type ClipboardCell } from './history-copy.js';
 import {
   defaultPlotSettings, exportVtmPlotTemplate, importVtmPlotTemplate, plotReferenceKey, restorePlotSettings,
@@ -13,7 +12,7 @@ import {
 } from '../../vtsuite-telemetry-ui/src/plot-model.js';
 import type { Reference } from '../../vtsuite-telemetry-ui/src/controller.js';
 
-export const layouts = ['1×1', '2×1', '2×2', '3×2'] as const;
+export const layouts = ['1×1', '2×1', '1×2', '2×2', '3×2'] as const;
 export interface HistoryFigurePanel {
   id?: string;
   type: HistoryPlotType;
@@ -307,16 +306,19 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   const config = tab.figure ?? { layout: '1×1', panels: [{ type: tab.plotType, ids }] };
   const [active, setActive] = useState(0);
   const [editing, setEditing] = useState(false);
-  const [scriptEditor, setScriptEditor] = useState<{ spec: Json }>();
+  const [settingsTab, setSettingsTab] = useState<'curves' | 'axes'>('curves');
+  const [customLayoutOpen, setCustomLayoutOpen] = useState(false);
+  const [customRows, setCustomRows] = useState(() => Number(config.layout.split('×')[0]) || 1);
+  const [customCols, setCustomCols] = useState(() => Number(config.layout.split('×')[1]) || 1);
   const [boxZoom, setBoxZoom] = useState(false);
   const [referenceLinked, setReferenceLinked] = useState(false);
   const [locatorOpen, setLocatorOpen] = useState(false);
   const [referenceTimeNs, setReferenceTimeNs] = useState<string>();
   const [view, setView] = useState<{ index: number; range: Range }>();
   const [variable, setVariable] = useState('');
-  const [threshold, setThreshold] = useState('');
+  const [thresholdsByVar, setThresholdsByVar] = useState<Record<string, string>>({});
   const [located, setLocated] = useState<Json>();
-  const [message, setMessage] = useState('');
+  const [locatorInfo, setLocatorInfo] = useState('');
   const [locating, setLocating] = useState(false);
   const search = useRef<AbortController>();
   const grid = useRef<HTMLDivElement>(null);
@@ -331,23 +333,25 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     const valueMode = column ? panel.valueModes?.[column.id] : undefined;
     return valueMode ? { ...series, valueMode } : series;
   }) } : baseSettings;
+  const notifyInfo = useCallback((notice: string) => controller.patch({ notice, error: '' }), [controller]);
+  const notifyError = useCallback((error: string) => controller.patch({ error }), [controller]);
   const exportImage = async (format: 'png' | 'jpg' | 'copy', fullLegend = false) => {
     const svg = grid.current?.querySelectorAll<SVGSVGElement>('.vh-figure-panel')[active]?.querySelector<SVGSVGElement>('svg.vh-plot-svg');
-    if (!svg) {setMessage('当前子图没有可导出的图形。');return;}
+    if (!svg) { notifyError('当前子图没有可导出的图形。'); return; }
     try {
       const mime = format === 'jpg' ? 'image/jpeg' : 'image/png';
       const bytes = await captureHistoryPlotPng(svg, 2, mime, fullLegend);
       const blob = new Blob([new Uint8Array(bytes)], {type:mime});
-      if (format === 'copy') {await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);setMessage('已复制当前子图及图例。');}
+      if (format === 'copy') { await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]); notifyInfo('已复制当前子图及图例。'); }
       else download(blob, `历史绘图-子图${active+1}.${format}`);
-    } catch (error) {setMessage(error instanceof Error ? error.message : String(error));}
+    } catch (error) { notifyError(error instanceof Error ? error.message : String(error)); }
   };
   const tabRef = historyTabKey(tab);
   const applyTemplateDocument = (document: Json) => {
     const loaded = historyFigureFromVtmTemplate(document, tab.columns);
     const figure = document.authoringMode === 'dsl' ? { ...loaded, scriptSource: String(document.sourceScript) } : loaded;
     controller.updateTab(tabRef, {figure});
-    setActive(0); setLocated(undefined);
+    setActive(0); setLocated(undefined); setLocatorInfo('');
   };
   const importTemplate = async (file?: File) => {
     if (!file) return;
@@ -358,8 +362,8 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
         document.compiledSpec = result.compiledSpec;
       }
       applyTemplateDocument(document);
-      setMessage('已应用绘图模板。');
-    } catch (error) {setMessage(error instanceof Error ? error.message : String(error));}
+      notifyInfo('已应用绘图模板。');
+    } catch (error) { notifyError(error instanceof Error ? error.message : String(error)); }
   };
   const exportTemplate = async () => {
     try {
@@ -369,11 +373,13 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
         template.authoringMode='dsl'; template.sourceScript=result.script;
       }
       download(new Blob([JSON.stringify(template,null,2)],{type:'application/json'}),'历史绘图.vtplot');
-    } catch(reason) {setMessage(reason instanceof Error?reason.message:String(reason));}
+      notifyInfo('已保存绘图模板。');
+    } catch(reason) { notifyError(reason instanceof Error?reason.message:String(reason)); }
   };
   const changeRange = (fromNs: string, toNs: string) => controller.updateTab(tabRef, { plotFromNs: fromNs, plotToNs: toNs });
   const fitAll = () => {
     setLocated(undefined);
+    setLocatorInfo('');
     if (panel.type === 'xy') {
       const axes = currentSettings.axes;
       saveCurrentSettings({ ...currentSettings, axes: { ...axes,
@@ -411,22 +417,70 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     changePanel({ ...panelUpdate, type: settings.type, settings, settingsOrigin,
       seriesValueModes: panel.seriesValueModes === true || valueModeChanged });
   };
+  const applyPresetType = (nextType: HistoryPlotType, allCurves = false) => {
+    if (nextType === 'xy' && ids.length < 2) {
+      notifyInfo('当前查询至少需要 2 个遥测变量才能绘制 XY 曲线。');
+      return;
+    }
+    if (nextType === 'xyz' && ids.length < 3) {
+      notifyInfo('当前查询至少需要 3 个遥测变量才能绘制 XYZ 三维曲线。');
+      return;
+    }
+    setLocated(undefined);
+    setLocatorInfo('');
+    if (allCurves) {
+      setActive(0);
+      const nextPanel: HistoryFigure['panels'][number] = { id: 'panel-1', type: nextType, ids };
+      controller.updateTab(tabRef, {
+        figure: { layout: '1×1', panels: [{ ...nextPanel, settings: settingsForPanel(nextPanel, tab.columns) }] },
+      });
+      return;
+    }
+    const targetIds = nextType === 'xy' ? (panel.ids.length >= 2 ? panel.ids : ids)
+      : nextType === 'xyz' ? (panel.ids.length >= 3 ? panel.ids : ids) : panel.ids;
+    changePanel({
+      type: nextType,
+      ids: targetIds,
+      ...(nextType === 'xy' ? { xId: panel.xId && targetIds.includes(panel.xId) ? panel.xId : targetIds[0] } : {}),
+      ...(nextType === 'xyz' ? {
+        xId: panel.xId && targetIds.includes(panel.xId) ? panel.xId : targetIds[0],
+        yId: panel.yId && targetIds.includes(panel.yId) ? panel.yId : targetIds[1],
+        zId: panel.zId && targetIds.includes(panel.zId) ? panel.zId : targetIds[2],
+      } : {}),
+    });
+  };
+  const applyLayout = (layout: HistoryFigure['layout']) => {
+    setActive(0); setLocated(undefined); setLocatorInfo('');
+    controller.updateTab(tabRef, { figure: resizeFigure(config, layout, ids) });
+  };
+  const activeLocatorVarId = panel.ids.includes(variable) ? variable : (panel.ids[0] ?? '');
+  const activeLocatorColumn = tab.columns.find(column => column.id === activeLocatorVarId);
+  const isLocatorVarState = activeLocatorColumn?.isState === true || activeLocatorColumn?.state === true;
+  const activeLocatorThreshold = thresholdsByVar[activeLocatorVarId] ?? '';
   const locate = async (direction: 'next' | 'previous') => {
-    const variableId = panel.ids.includes(variable) ? variable : panel.ids[0];
+    const variableId = activeLocatorVarId;
     if (!variableId) return;
+    const rawThreshold = (thresholdsByVar[variableId] ?? '').trim();
+    if (!isLocatorVarState && rawThreshold) {
+      const parsed = Number(rawThreshold);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        setLocatorInfo('请输入大于 0 的最小变化幅度，或留空以查找任意变化。');
+        return;
+      }
+    }
     search.current?.abort();
     const request = new AbortController();
     search.current = request;
-    setMessage('');
+    setLocatorInfo('');
     setLocating(true);
     try {
       const anchor = located?.id === variableId ? located.after.time_ns : direction === 'next' ? range.fromNs : range.toNs;
       const result = await controller.request('query.change', { queryId: tab.queryId, variableId, direction,
-        anchorNs: String(anchor), ...(threshold.trim() ? { threshold: threshold.trim() } : {}),
+        anchorNs: String(anchor), ...(!isLocatorVarState && rawThreshold ? { threshold: rawThreshold } : {}),
         ...(located?.id === variableId ? { anchorSample: located.after } : {}),
         valueMode: tab.valueMode === 'raw' ? 'raw' : 'decoded' }, request.signal);
       if (request.signal.aborted) return;
-      if (!result.change) { setMessage('该方向没有符合条件的变化。'); return; }
+      if (!result.change) { setLocatorInfo('该方向没有符合条件的变化。'); return; }
       setLocated({ id: variableId, ...result.change });
       const time = BigInt(result.change.after.time_ns), min = BigInt(tab.fromNs), max = BigInt(tab.toNs);
       const width = BigInt(range.toNs) - BigInt(range.fromNs);
@@ -434,8 +488,16 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       const end = start + width > max ? max : start + width;
       changeRange((end - width < min ? min : end - width).toString(), end.toString());
     } catch (error) {
-      if (!request.signal.aborted) setMessage(error instanceof Error ? error.message : String(error));
+      if (!request.signal.aborted) setLocatorInfo(error instanceof Error ? error.message : String(error));
     } finally { if (search.current === request) setLocating(false); }
+  };
+  const changeTransitionText = (cell?: Json) => {
+    if (!cell) return '';
+    const raw = cell.rawHex ?? cell.raw_hex ?? cell.raw;
+    if (tab.valueMode === 'raw') return raw == null ? '' : String(raw);
+    const decoded = cell.display ?? cell.engineering;
+    if (tab.valueMode === 'both') return [raw, decoded].filter(value => value != null && value !== '').join(' / ');
+    return decoded == null ? '' : String(decoded);
   };
   return <section className="vh-result-body vh-figures" data-box-zoom={boxZoom} data-reference-linked={referenceLinked}
     data-history-query-id={tab.queryId} data-history-tab-id={tabRef}
@@ -452,17 +514,32 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       </details>
       <FigureTool icon="zoom" label="框选放大" pressed={boxZoom} disabled={!['time','step','xy'].includes(panel.type)} onClick={()=>setBoxZoom(value=>!value)}/>
       <FigureTool icon="fit" label="适应全图" onClick={fitAll}/>
-      <FigureTool icon="settings" label="曲线设置…" pressed={editing} onClick={()=>setEditing(value=>!value)}/>
-      <FigureMenu icon="template" label="绘图模板">
-        <button role="menuitem" onClick={()=>templateInput.current?.click()}>打开 VTM 绘图模板…</button>
-        <button role="menuitem" onClick={exportTemplate}>保存绘图模板…</button>
-        <button role="menuitem" onClick={()=>setScriptEditor({spec:historyFigureVtmTemplate(config,tab.columns,tab.valueMode==='raw'?'raw':'decoded').compiledSpec})}>脚本绘图…</button>
+      <FigureTool icon="settings" label="曲线设置…" pressed={editing} onClick={()=>{ setSettingsTab('curves'); setEditing(value=>!value); }}/>
+      <FigureMenu icon="template" label="绘图样式">
+        <button role="menuitem" onClick={()=>applyPresetType('time')}>时间曲线</button>
+        <button role="menuitem" onClick={()=>applyPresetType('step')}>状态阶梯图</button>
+        <button role="menuitem" onClick={()=>applyPresetType('time', true)}>多曲线对比</button>
+        <button role="menuitem" disabled={ids.length < 2} onClick={()=>applyPresetType('xy')}>XY 曲线</button>
+        <button role="menuitem" disabled={ids.length < 3} onClick={()=>applyPresetType('xyz')}>XYZ 三维曲线</button>
+        <hr/>
+        <button role="menuitem" onClick={()=>applyLayout('1×1')}>单图 1×1</button>
+        <button role="menuitem" onClick={()=>applyLayout('2×1')}>纵排 2×1</button>
+        <button role="menuitem" onClick={()=>applyLayout('1×2')}>横排 1×2</button>
+        <button role="menuitem" onClick={()=>applyLayout('2×2')}>多子图 2×2</button>
+        <button role="menuitem" onClick={()=>applyLayout('3×2')}>多子图 3×2</button>
+        <button role="menuitem" onClick={()=>{
+          const [r, c] = config.layout.split('×').map(Number);
+          setCustomRows(r || 1); setCustomCols(c || 1); setCustomLayoutOpen(true);
+        }}>自定义子图布局…</button>
+        <hr/>
+        <button role="menuitem" onClick={()=>templateInput.current?.click()}>使用绘图模板…</button>
+        <button role="menuitem" onClick={exportTemplate}>将当前图保存为模板…</button>
       </FigureMenu>
       <FigureTool icon="link" label="辅助线联动" pressed={referenceLinked} disabled={!['time','step'].includes(panel.type)} onClick={()=>setReferenceLinked(value=>!value)}/>
       {onReplay && <FigureMenu icon="replay" label="全遥测回放">
         <button role="menuitem" onClick={() => onReplay(range.fromNs)}>从当前起点开始全遥测回放</button>
       </FigureMenu>}
-      <FigureTool icon="change" label="变化定位" pressed={locatorOpen} disabled={!panel.ids.length||!['time','step'].includes(panel.type)} onClick={()=>setLocatorOpen(open=>!open)}/>
+      <FigureTool icon="change" label="状态变化定位" pressed={locatorOpen} disabled={!panel.ids.length||!['time','step'].includes(panel.type)} onClick={()=>setLocatorOpen(open=>!open)}/>
       <FigureTool icon="table" label="当前视窗数据…" disabled={!panel.ids.length||!['time','step'].includes(panel.type)} onClick={()=>setView({index:active,range})}/>
       <span className="vh-flex"/>
       <FigureMenu icon="export" label="导出">
@@ -476,58 +553,13 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       <FigureTool icon="copy" label="复制图像" onClick={()=>void exportImage('copy')}/>
       <input ref={templateInput} hidden type="file" accept=".vtplot,.json" onChange={event=>{void importTemplate(event.target.files?.[0]);event.target.value='';}}/>
     </div>
-    {editing && <div className="vh-figure-options">
-      <label>布局<select aria-label="历史绘图布局" value={config.layout} onChange={event=>{
-        setActive(0);setLocated(undefined);
-        controller.updateTab(tabRef,{figure:resizeFigure(config,event.target.value as HistoryFigure['layout'],ids)});
-      }}>{[...new Set<HistoryFigure['layout']>([...layouts,config.layout])].map(layout=><option key={layout}>{layout}</option>)}</select></label>
-      <label>子图 {active + 1}<select aria-label="子图类型" value={panel.type} onChange={event => changePanel({ type: event.target.value as HistoryPlotType })}>
-        <option value="time">时间曲线</option><option value="step">状态阶梯图</option>
-        <option value="xy" disabled={panel.ids.length < 2}>XY</option><option value="xyz" disabled={panel.ids.length < 3}>XYZ</option>
-      </select></label>
-      {panel.type === 'xy' && <>
-        <label>X 轴<select aria-label="XY X 轴变量" value={panel.xId ?? panel.ids[0] ?? ''} onChange={event => changePanel({ xId: event.target.value })}>
-          {tab.columns.map(column => <option key={column.id} value={column.id}>{column.name}</option>)}
-        </select></label>
-        <label>配对容差（ms）<input type="number" min="0" step="any" aria-label="XY 配对容差毫秒" value={Number(panel.toleranceNs ?? '0') / 1_000_000}
-          onChange={event => changePanel({ toleranceNs: String(Math.round(Number(event.target.value || 0) * 1_000_000)) })}/></label>
-      </>}
-      {panel.type === 'xyz' && <>
-        {(['xId','yId','zId'] as const).map((axis, index) => <label key={axis}>{['X','Y','Z'][index]} 轴<select aria-label={`XYZ ${['X','Y','Z'][index]} 轴变量`}
-          value={panel[axis] ?? panel.ids[index] ?? ''} onChange={event => changePanel({ [axis]: event.target.value })}>
-          {tab.columns.map(column => <option key={column.id} value={column.id}>{column.name}</option>)}
-        </select></label>)}
-        <label>配对容差（ms）<input type="number" min="0" step="any" aria-label="XYZ 配对容差毫秒" value={Number(panel.toleranceNs ?? '0') / 1_000_000}
-          onChange={event => changePanel({ toleranceNs: String(Math.round(Number(event.target.value || 0) * 1_000_000)) })}/></label>
-      </>}
-      {tab.columns.map(column => <label key={column.id}><input type="checkbox" checked={panel.ids.includes(column.id)}
-        onChange={event => {
-          const next = event.target.checked ? [...panel.ids, column.id] : panel.ids.filter(id => id !== column.id);
-          changePanel({ ids: next, ...((panel.type === 'xy' && next.length < 2) || (panel.type === 'xyz' && next.length < 3) ? { type: 'time' } : {}) });
-        }}/>{column.name}</label>)}
-      <HistoryPlotSettingsEditor panel={panel} settings={currentSettings} columns={tab.columns}
-        onChange={saveCurrentSettings} onPanelChange={update => updatePanel(active, update)}/>
-    </div>}
-    {locatorOpen && ['time', 'step'].includes(panel.type) && panel.ids.length > 0 && <div className="vh-result-toolbar">
-      <select aria-label="变化定位曲线" value={panel.ids.includes(variable) ? variable : panel.ids[0]} onChange={event => {setVariable(event.target.value);setLocated(undefined);}}>
-        {panel.ids.map(id => <option key={id} value={id}>{tab.columns.find(column => column.id === id)?.name ?? id}</option>)}
-      </select>
-      <label>最小变化幅度<input type="number" aria-label="最小变化幅度" min="0" step="any" placeholder="任意变化" value={threshold} onChange={event => {setThreshold(event.target.value);setLocated(undefined);}}/></label>
-      <button className="vh-btn" onClick={() => void locate('previous')}>← 上一处变化</button>
-      <button className="vh-btn" onClick={() => void locate('next')}>下一处变化 →</button>
-      {locating && <button className="vh-btn" onClick={() => {search.current?.abort();setLocating(false);}}>取消查找</button>}
-      {located && <button className="vh-btn" title={located.after.time_ns} onClick={() => onSample(located)}>
-        {nsToLocalInput(located.after.time_ns).replace('T',' ')} · <Value cell={located.before} mode={tab.valueMode}/> → <Value cell={located.after} mode={tab.valueMode}/>
-      </button>}
-    </div>}
-    {message && <p className="vh-info" role="status">{message}</p>}
     <div ref={grid} className="vh-figure-grid" style={{
       gridTemplateColumns: `repeat(${Number(config.layout.split('×')[1])}, minmax(0, 1fr))`,
       gridTemplateRows: `repeat(${Number(config.layout.split('×')[0])}, minmax(0, 1fr))`,
     }}>
     {config.panels.map((value, index) => <div key={index} className={'vh-figure-panel' + (active === index ? ' active' : '')}
-      onPointerDownCapture={() => { if (active !== index) { setActive(index); setLocated(undefined); } }}>
-        {config.panels.length > 1 && <button className="vh-figure-seat vh-btn" aria-pressed={active === index} onClick={() => {setActive(index);setLocated(undefined);}}>子图 {index + 1}</button>}
+      onPointerDownCapture={() => { if (active !== index) { setActive(index); setLocated(undefined); setLocatorInfo(''); } }}>
+        {config.panels.length > 1 && <button className="vh-figure-seat vh-btn" aria-pressed={active === index} onClick={() => {setActive(index);setLocated(undefined);setLocatorInfo('');}}>子图 {index + 1}</button>}
         <FigurePanel panel={value} range={range} tab={tab} controller={controller} changeRange={changeRange} onSample={onSample}
           axisOptions={tab.columns.map(column => ({ variableId: column.id, name: column.name, unit: column.unit,
             isState: column.isState === true || column.state === true,
@@ -545,22 +577,121 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
           referenceTimeNs={referenceTimeNs} onReferenceTimeChange={setReferenceTimeNs}
           cameraPan={{ x: value.panX ?? 0, y: value.panY ?? 0 }}
           onCameraPanChange={pan => updatePanel(index, { panX: pan.x, panY: pan.y })}
-          showStart={value.showStart !== false} showEnd={value.showEnd !== false}/>
+          showStart={value.showStart !== false} showEnd={value.showEnd !== false}
+          changeMarker={located && value.ids.includes(located.id) ? {
+            variableId: located.id, timeNs: String(located.after.time_ns),
+            beforeText: changeTransitionText(located.before), afterText: changeTransitionText(located.after),
+          } : undefined}
+          onClearChangeMarker={() => { setLocated(undefined); setLocatorInfo(''); }}
+          onOpenSettings={targetTab => { setActive(index); setSettingsTab(targetTab ?? 'curves'); setEditing(true); }}
+          onLocateCurve={varId => { setActive(index); setVariable(varId); setLocated(undefined); setLocatorInfo(''); setLocatorOpen(true); }}
+          onFitAll={() => { setActive(index); fitAll(); }}
+          onCopyImage={() => { setActive(index); void exportImage('copy'); }}
+          onNotify={notifyInfo}/>
       </div>)}
     </div>
-    {scriptEditor && <HistoryScriptEditor controller={controller} queryId={tab.queryId} initialSpec={scriptEditor.spec}
-      close={()=>setScriptEditor(undefined)} apply={(source,compiledSpec)=>applyTemplateDocument({schemaVersion:1,name:'历史绘图',authoringMode:'dsl',sourceScript:source,compiledSpec})}/>}
+    {editing && <CurveSettingsDialog
+      config={config} activeIndex={active} setActiveIndex={index => { setActive(index); setLocated(undefined); setLocatorInfo(''); }}
+      panel={panel} settings={currentSettings} columns={tab.columns} initialTab={settingsTab}
+      onChange={saveCurrentSettings} onPanelChange={update => updatePanel(active, update)}
+      onLayoutChange={applyLayout} onClose={() => setEditing(false)}/>}
+    {locatorOpen && ['time', 'step'].includes(panel.type) && panel.ids.length > 0 && <HistoryDialog
+      title="状态变化定位" className="vh-floating-tool vh-change-locator-dialog" modal={false}
+      initialPosition={{ right: 28, top: 96 }} onClose={() => setLocatorOpen(false)}>
+      <header><strong>状态变化定位</strong><button className="vh-btn small" aria-label="关闭状态变化定位" onClick={() => setLocatorOpen(false)}>×</button></header>
+      <div className="vh-dialog-body" onKeyDown={event => {
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('input, select, textarea')) return;
+        if (event.key === 'ArrowLeft' && !locating) { event.preventDefault(); void locate('previous'); }
+        if (event.key === 'ArrowRight' && !locating) { event.preventDefault(); void locate('next'); }
+      }}>
+        <div className="vh-locator-row">
+          <span>曲线</span>
+          <select aria-label="变化定位曲线" value={activeLocatorVarId} onChange={event => { setVariable(event.target.value); setLocated(undefined); setLocatorInfo(''); }}>
+            {panel.ids.map(id => {
+              const col = tab.columns.find(column => column.id === id);
+              const label = col?.name || id;
+              const code = col?.telemetryId ?? id;
+              return <option key={id} value={id}>{label === code ? label : `${label} · ${code}`}</option>;
+            })}
+          </select>
+        </div>
+        <div className="vh-locator-nav">
+          <button className="vh-btn" disabled={locating || !activeLocatorVarId} onClick={() => void locate('previous')}>← 上一处变化</button>
+          <button className="vh-btn" disabled={locating || !activeLocatorVarId} onClick={() => void locate('next')}>下一处变化 →</button>
+        </div>
+        <div className="vh-locator-card">
+          {locating ? <>
+            <span className="vh-muted">正在查找变化…</span>
+            <button className="vh-btn small" onClick={() => { search.current?.abort(); setLocating(false); }}>取消查找</button>
+          </> : locatorInfo ? <span className="vh-muted">{locatorInfo}</span>
+            : located ? <>
+              <button type="button" className="vh-locator-time clickable" title="点击查看此样本详情" onClick={() => onSample(located)}>
+                {formatReceiveTime(String(located.after.time_ns), 3)}
+              </button>
+              <div className="vh-locator-transition">
+                <Value cell={located.before} mode={tab.valueMode}/> <span className="vh-locator-arrow">→ <Value cell={located.after} mode={tab.valueMode}/></span>
+              </div>
+            </> : <>
+              <span className="vh-locator-time">尚未定位变化</span>
+              <span className="vh-muted">点击上方按钮或按 ← / → 查找</span>
+            </>}
+        </div>
+        <div className="vh-locator-threshold">
+          <span>最小变化幅度 |Δ|</span>
+          <input type="number" aria-label="最小变化幅度" min="0" step="any"
+            placeholder={isLocatorVarState ? '状态量自动' : '正数或留空'}
+            disabled={isLocatorVarState}
+            value={activeLocatorThreshold}
+            onChange={event => {
+              const val = event.target.value;
+              setThresholdsByVar(prev => ({ ...prev, [activeLocatorVarId]: val }));
+              setLocated(undefined);
+              setLocatorInfo('');
+            }}/>
+        </div>
+      </div>
+    </HistoryDialog>}
+    {customLayoutOpen && <HistoryDialog title="自定义子图布局" className="vh-custom-layout-dialog" onClose={() => setCustomLayoutOpen(false)}>
+      <header><strong>自定义子图布局</strong><button className="vh-btn small" aria-label="关闭" onClick={() => setCustomLayoutOpen(false)}>×</button></header>
+      <div className="vh-dialog-body">
+        <div className="vh-custom-layout-grid">
+          <label>行数<input aria-label="子图行数" type="number" min={1} max={6} value={customRows}
+            onChange={event => setCustomRows(Math.max(1, Math.min(6, Math.round(Number(event.target.value) || 1))))}/></label>
+          <span>×</span>
+          <label>列数<input aria-label="子图列数" type="number" min={1} max={6} value={customCols}
+            onChange={event => setCustomCols(Math.max(1, Math.min(6, Math.round(Number(event.target.value) || 1))))}/></label>
+        </div>
+      </div>
+      <footer>
+        <button className="vh-btn" onClick={() => setCustomLayoutOpen(false)}>取消</button>
+        <button className="vh-btn vtm-confirm-action" onClick={() => {
+          applyLayout(`${customRows}×${customCols}`);
+          setCustomLayoutOpen(false);
+        }}>应用</button>
+      </footer>
+    </HistoryDialog>}
     {view && <ViewportTable key={view.index} view={view} range={range} config={config} tab={tab} controller={controller} close={() => setView(undefined)}/>}
   </section>;
 }
 
-function HistoryPlotSettingsEditor({ panel, settings, columns, onChange, onPanelChange }: {
+function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, settings, columns, initialTab, onChange, onPanelChange, onLayoutChange, onClose }: {
+  config: HistoryFigure;
+  activeIndex: number;
+  setActiveIndex(index: number): void;
   panel: HistoryFigure['panels'][number];
   settings: PlotSettings;
   columns: HistoryQueryTab['columns'];
+  initialTab: 'curves' | 'axes';
   onChange(settings: PlotSettings): void;
   onPanelChange(update: Partial<HistoryFigure['panels'][number]>): void;
+  onLayoutChange(layout: HistoryFigure['layout']): void;
+  onClose(): void;
 }) {
+  const [activeTab, setActiveTab] = useState<'curves' | 'axes'>(initialTab);
+  const [varPickerOpen, setVarPickerOpen] = useState(false);
+  const [varFilter, setVarFilter] = useState('');
+  useEffect(() => { setActiveTab(initialTab); }, [initialTab]);
   const trajectories = panel.type === 'xyz' ? trajectoriesForPanel(panel, settings, columns) : [];
   const selectedTrajectoryId = panel.selectedTrajectoryId && trajectories.some(item => item.id === panel.selectedTrajectoryId)
     ? panel.selectedTrajectoryId : trajectories[0]?.id;
@@ -604,9 +735,9 @@ function HistoryPlotSettingsEditor({ panel, settings, columns, onChange, onPanel
     saveTrajectories(updated, updated[0]?.id);
   };
   const axisNames: Array<[keyof PlotSettings['axes'], string]> = panel.type === 'time' || panel.type === 'step'
-    ? [['x', '时间轴（s）'], ['left', 'Y 左轴'], ...(settings.series.some(series => series.axis === 'right') ? [['right', 'Y 右轴'] as [keyof PlotSettings['axes'], string]] : [])]
+    ? [['x', '时间轴（s）'], ['left', '左 Y 轴'], ['right', '右 Y 轴']]
     : panel.type === 'xy'
-      ? [['x', 'X 轴'], ['y', 'Y 轴'], ...(settings.series.some(series => series.axis === 'right') ? [['right', 'Y 右轴'] as [keyof PlotSettings['axes'], string]] : [])]
+      ? [['x', 'X 轴'], ['y', 'Y 轴'], ['right', '右 Y 轴']]
       : [['x', 'X 轴'], ['y', 'Y 轴'], ['z', 'Z 轴']];
   const updateAxis = (axis: keyof PlotSettings['axes'], patch: Partial<PlotSettings['axes'][keyof PlotSettings['axes']]>) => {
     onChange({ ...settings, axes: { ...settings.axes, [axis]: { ...settings.axes[axis], ...patch } } });
@@ -620,133 +751,194 @@ function HistoryPlotSettingsEditor({ panel, settings, columns, onChange, onPanel
     id: globalThis.crypto?.randomUUID?.() ?? `reference-${Date.now()}`,
     axis: panel.type === 'xy' ? 'y' : panel.type === 'xyz' ? 'z' : 'left', value: 0, label: '参考线',
   }] });
-  return <section className="vh-figure-template-settings" aria-label="完整绘图设置">
-    <h3>绘图样式与坐标</h3>
-    <div className="vh-figure-axis-settings">
-      {axisNames.map(([axis, title]) => <fieldset key={axis}>
-        <legend>{title}</legend>
-        <label>名称<input aria-label={`${title}名称`} value={settings.axes[axis].label ?? ''}
-          onChange={event => updateAxis(axis, { label: event.target.value })}/></label>
-        <label><input type="checkbox" checked={settings.axes[axis].automatic}
-          onChange={event => updateAxis(axis, { automatic: event.target.checked })}/>自动范围</label>
-        <label>最小值<input type="number" disabled={settings.axes[axis].automatic} value={settings.axes[axis].min ?? ''}
-          onChange={event => updateAxis(axis, { automatic: false, min: event.target.value === '' ? undefined : Number(event.target.value) })}/></label>
-        <label>最大值<input type="number" disabled={settings.axes[axis].automatic} value={settings.axes[axis].max ?? ''}
-          onChange={event => updateAxis(axis, { automatic: false, max: event.target.value === '' ? undefined : Number(event.target.value) })}/></label>
-      </fieldset>)}
-    </div>
-    <label><input type="checkbox" checked={settings.showLegend}
-      onChange={event => onChange({ ...settings, showLegend: event.target.checked })}/>显示图例</label>
-    <div className="vh-figure-legend-settings">
-      <label>位置<select value={settings.legend.positionMode ?? 'right'} onChange={event => onChange({
-        ...settings, legend: { ...settings.legend, positionMode: event.target.value as 'right' | 'free' },
-      })}><option value="right">右侧</option><option value="free">自定义</option></select></label>
-      <label>尺寸<select value={settings.legend.sizeMode ?? 'auto'} onChange={event => onChange({
-        ...settings, legend: { ...settings.legend, sizeMode: event.target.value as 'auto' | 'manual' },
-      })}><option value="auto">自动</option><option value="manual">手动</option></select></label>
-      {(['x', 'y', 'width', 'height'] as const).map(key => <label key={key}>{key === 'x' ? '左侧位置' : key === 'y' ? '顶部位置' : key === 'width' ? '宽度' : '高度'}（%）
-        <input type="number" min="0" max="100" value={settings.legend[key]}
-          onChange={event => onChange({ ...settings, legend: { ...settings.legend, [key]: Number(event.target.value) } })}/></label>)}
-    </div>
-    {panel.type === 'xyz' && <section className="vh-figure-trajectories" aria-label="XYZ 轨迹设置">
-      <strong>XYZ 轨迹</strong>
-      <div className="vh-figure-trajectory-toolbar">
-        <label>当前轨迹<select aria-label="当前 XYZ 轨迹" value={selectedTrajectoryId ?? ''}
-          onChange={event => onPanelChange({ selectedTrajectoryId: event.target.value })}>
-          {trajectories.map((trajectory, index) => <option key={trajectory.id} value={trajectory.id}>
-            {trajectory.label ? `${index + 1}. ${trajectory.label}` : `轨迹 ${index + 1}`} · {[trajectory.xId, trajectory.yId, trajectory.zId].map(id => columns.find(column => column.id === id)?.name || id).join(' / ')}</option>)}
+  const filteredVars = varFilter.trim() ? columns.filter(col =>
+    `${col.name ?? ''} ${col.telemetryId ?? ''} ${col.id}`.toLocaleLowerCase().includes(varFilter.trim().toLocaleLowerCase())) : columns;
+  return <HistoryDialog title="曲线设置" className="vh-floating-tool vh-curve-settings-dialog" modal={false}
+    initialPosition={{ right: 24, top: 88 }} onClose={onClose}>
+    <header><strong>曲线设置</strong><button className="vh-btn small" aria-label="关闭曲线设置" onClick={onClose}>×</button></header>
+    <div className="vh-dialog-body">
+      <div className="vh-curve-settings-top">
+        {config.panels.length > 1 && <label>子图<select aria-label="当前设置子图" value={activeIndex}
+          onChange={event => setActiveIndex(Number(event.target.value))}>
+          {config.panels.map((_, index) => <option key={index} value={index}>子图 {index + 1}</option>)}
+        </select></label>}
+        <label>布局<select aria-label="历史绘图布局" value={config.layout}
+          onChange={event => onLayoutChange(event.target.value as HistoryFigure['layout'])}>
+          {[...new Set<HistoryFigure['layout']>([...layouts, config.layout])].map(layout => <option key={layout}>{layout}</option>)}
         </select></label>
-        <button className="vh-btn small" type="button" onClick={addTrajectory}>添加轨迹</button>
-        <button className="vh-btn small" type="button" disabled={!selectedTrajectory} onClick={deleteTrajectory}>删除当前轨迹</button>
-      </div>
-      {selectedTrajectory && <>
-        <div className="vh-figure-trajectory-axes">
-          {(['x', 'y', 'z'] as const).map(axis => <fieldset className="vh-figure-trajectory-axis" key={axis}>
-            <legend>{axis.toUpperCase()} 轴</legend>
-            <label>变量<select aria-label={`轨迹 ${axis.toUpperCase()} 轴变量`}
-              value={selectedTrajectory[`${axis}Id`]} onChange={event => updateTrajectoryAxis(axis, event.target.value)}>
-              {columns.map(column => <option key={column.id} value={column.id}>{column.name}</option>)}
-            </select></label>
-            <label>值模式<select aria-label={`轨迹 ${axis.toUpperCase()} 值模式`}
-              value={selectedTrajectory[`${axis}ValueMode`] ?? 'decoded'}
-              onChange={event => updateTrajectoryValueMode(axis, event.target.value as 'decoded' | 'raw')}>
-              <option value="decoded">解码值</option><option value="raw">源码</option>
-            </select></label>
-          </fieldset>)}
-        </div>
-        <div className="vh-figure-trajectory-style">
-          <label>显示<input type="checkbox" aria-label="显示当前轨迹" checked={selectedTrajectory.visible !== false}
-            onChange={event => updateTrajectory({ visible: event.target.checked })}/></label>
-          <label>标签<input aria-label="当前轨迹标签" value={selectedTrajectory.label ?? ''}
-            onChange={event => updateTrajectory({ label: event.target.value })}/></label>
-          <label>颜色<input type="color" aria-label="当前轨迹颜色" value={selectedTrajectory.color ?? '#0070c0'}
-            onChange={event => updateTrajectory({ color: event.target.value })}/></label>
-          <label>线型<select aria-label="当前轨迹线型" value={selectedTrajectory.linePattern ?? 'solid'}
-            onChange={event => updateTrajectory({ linePattern: event.target.value as HistoryTrajectory['linePattern'] })}>
-            <option value="solid">实线</option><option value="dash">虚线</option>
-            <option value="dash-dot">点划线</option><option value="dot">点线</option>
+        <label>类型<select aria-label="子图类型" value={panel.type}
+          onChange={event => onPanelChange({ type: event.target.value as HistoryPlotType })}>
+          <option value="time">时间曲线</option><option value="step">状态阶梯图</option>
+          <option value="xy" disabled={panel.ids.length < 2}>XY</option><option value="xyz" disabled={panel.ids.length < 3}>XYZ</option>
+        </select></label>
+        <button type="button" className="vh-btn small" onClick={() => setVarPickerOpen(open => !open)}>当前图曲线…</button>
+        {panel.type === 'xy' && <>
+          <label>X 轴<select aria-label="XY X 轴变量" value={panel.xId ?? panel.ids[0] ?? ''} onChange={event => onPanelChange({ xId: event.target.value })}>
+            {columns.map(column => <option key={column.id} value={column.id}>{column.name}</option>)}
           </select></label>
-          <label>线宽<input type="number" min="0.1" max="30" step="0.1" aria-label="当前轨迹线宽"
-            value={selectedTrajectory.lineWidth ?? 1.8} onChange={event => updateTrajectory({ lineWidth: Math.min(30, Math.max(.1, Number(event.target.value) || .1)) })}/></label>
+          <label>容差 (ms)<input type="number" min="0" step="any" aria-label="XY 配对容差毫秒" value={Number(panel.toleranceNs ?? '0') / 1_000_000}
+            onChange={event => onPanelChange({ toleranceNs: String(Math.round(Number(event.target.value || 0) * 1_000_000)) })}/></label>
+        </>}
+        {panel.type === 'xyz' && <>
+          <label>容差 (ms)<input type="number" min="0" step="any" aria-label="XYZ 配对容差毫秒" value={Number(panel.toleranceNs ?? '0') / 1_000_000}
+            onChange={event => onPanelChange({ toleranceNs: String(Math.round(Number(event.target.value || 0) * 1_000_000)) })}/></label>
+          <label><input type="checkbox" checked={panel.showStart !== false} onChange={event => onPanelChange({ showStart: event.target.checked })}/>显示起点</label>
+          <label><input type="checkbox" checked={panel.showEnd !== false} onChange={event => onPanelChange({ showEnd: event.target.checked })}/>显示终点</label>
+        </>}
+      </div>
+      {varPickerOpen && <div className="vh-curve-var-picker">
+        <div className="vh-curve-var-picker-head">
+          <input aria-label="筛选子图变量" placeholder="搜索变量名或 ID" value={varFilter} onChange={event => setVarFilter(event.target.value)}/>
+          <button type="button" className="vh-btn small" onClick={() => onPanelChange({ ids: columns.map(column => column.id) })}>全选</button>
+          <button type="button" className="vh-btn small" onClick={() => onPanelChange({ ids: [], type: 'time' })}>清空</button>
+        </div>
+        <div className="vh-curve-var-checklist">
+          {filteredVars.map(column => <label key={column.id} title={column.telemetryId ?? column.id}>
+            <input type="checkbox" checked={panel.ids.includes(column.id)} onChange={event => {
+              const next = event.target.checked ? [...panel.ids, column.id] : panel.ids.filter(id => id !== column.id);
+              onPanelChange({ ids: next, ...((panel.type === 'xy' && next.length < 2) || (panel.type === 'xyz' && next.length < 3) ? { type: 'time' } : {}) });
+            }}/><span>{column.name || column.id}</span>
+          </label>)}
+        </div>
+      </div>}
+      <div className="vh-curve-settings-tabs" role="tablist">
+        <button type="button" role="tab" aria-selected={activeTab === 'curves'} onClick={() => setActiveTab('curves')}>
+          {panel.type === 'xyz' ? 'XYZ 轨迹' : '曲线'}
+        </button>
+        <button type="button" role="tab" aria-selected={activeTab === 'axes'} onClick={() => setActiveTab('axes')}>坐标轴与辅助线</button>
+      </div>
+      {activeTab === 'curves' ? (panel.type === 'xyz' ? <div className="vh-figure-trajectories" aria-label="XYZ 轨迹设置">
+        <div className="vh-figure-trajectory-toolbar">
+          <label>当前轨迹<select aria-label="当前 XYZ 轨迹" value={selectedTrajectoryId ?? ''}
+            onChange={event => onPanelChange({ selectedTrajectoryId: event.target.value })}>
+            {trajectories.map((trajectory, index) => <option key={trajectory.id} value={trajectory.id}>
+              {trajectory.label ? `${index + 1}. ${trajectory.label}` : `轨迹 ${index + 1}`} · {[trajectory.xId, trajectory.yId, trajectory.zId].map(id => columns.find(column => column.id === id)?.name || id).join(' / ')}</option>)}
+          </select></label>
+          <button className="vh-btn small" type="button" onClick={addTrajectory}>添加轨迹</button>
+          <button className="vh-btn small" type="button" disabled={!selectedTrajectory} onClick={deleteTrajectory}>删除当前轨迹</button>
+        </div>
+        {selectedTrajectory && <>
+          <div className="vh-figure-trajectory-axes">
+            {(['x', 'y', 'z'] as const).map(axis => <fieldset className="vh-figure-trajectory-axis" key={axis}>
+              <legend>{axis.toUpperCase()} 轴</legend>
+              <label>变量<select aria-label={`轨迹 ${axis.toUpperCase()} 轴变量`}
+                value={selectedTrajectory[`${axis}Id`]} onChange={event => updateTrajectoryAxis(axis, event.target.value)}>
+                {columns.map(column => <option key={column.id} value={column.id}>{column.name}</option>)}
+              </select></label>
+              <label>值模式<select aria-label={`轨迹 ${axis.toUpperCase()} 值模式`}
+                value={selectedTrajectory[`${axis}ValueMode`] ?? 'decoded'}
+                onChange={event => updateTrajectoryValueMode(axis, event.target.value as 'decoded' | 'raw')}>
+                <option value="decoded">解码值</option><option value="raw">源码</option>
+              </select></label>
+            </fieldset>)}
+          </div>
+          <div className="vh-figure-trajectory-style">
+            <label>显示<input type="checkbox" aria-label="显示当前轨迹" checked={selectedTrajectory.visible !== false}
+              onChange={event => updateTrajectory({ visible: event.target.checked })}/></label>
+            <label>标签<input aria-label="当前轨迹标签" value={selectedTrajectory.label ?? ''}
+              onChange={event => updateTrajectory({ label: event.target.value })}/></label>
+            <label>颜色<input type="color" aria-label="当前轨迹颜色" value={selectedTrajectory.color ?? '#0070c0'}
+              onChange={event => updateTrajectory({ color: event.target.value })}/></label>
+            <label>线型<select aria-label="当前轨迹线型" value={selectedTrajectory.linePattern ?? 'solid'}
+              onChange={event => updateTrajectory({ linePattern: event.target.value as HistoryTrajectory['linePattern'] })}>
+              <option value="solid">实线</option><option value="dash">虚线</option>
+              <option value="dash-dot">点划线</option><option value="dot">点线</option>
+            </select></label>
+            <label>线宽<input type="number" min="0.1" max="30" step="0.1" aria-label="当前轨迹线宽"
+              value={selectedTrajectory.lineWidth ?? 1.8} onChange={event => updateTrajectory({ lineWidth: Math.min(30, Math.max(.1, Number(event.target.value) || .1)) })}/></label>
+          </div>
+        </>}
+        <div className="vh-figure-camera-settings" aria-label="三维视角">
+          <strong>三维视角</strong>
+          {(['azimuth', 'elevation', 'zoom'] as const).map(key => <label key={key}>{key === 'azimuth' ? '方位角' : key === 'elevation' ? '仰角' : '缩放'}
+            <input type="number" value={settings.view3d[key]} onChange={event => onChange({ ...settings,
+              view3d: { ...settings.view3d, [key]: Number(event.target.value) } })}/></label>)}
+          <button type="button" className="vh-btn small" onClick={() => onChange({ ...settings, view3d: { azimuth: 45, elevation: 28, zoom: 1 } })}>重置视角</button>
+        </div>
+      </div> : <div className="vh-series-table-wrap">
+        <table className="vh-series-table" aria-label="每条曲线的样式">
+          <thead><tr><th>显示</th><th>遥测</th><th>标签</th><th>颜色</th><th>值模式</th><th>Y 轴</th><th>线型</th><th>连接</th><th>线宽</th></tr></thead>
+          <tbody>{settings.series.map((series, index) => {
+            const column = columnForReference(series.reference, columns);
+            const label = column?.name ?? series.reference.telemetryId;
+            const key = plotReferenceKey(series.reference);
+            const xAxis = panel.type === 'xy' && index === 0;
+            return <tr key={key}>
+              <td>{!xAxis && <input type="checkbox" aria-label={`显示 ${label}`} checked={series.visible} onChange={event => updateSeries(key, { visible: event.target.checked })}/>}</td>
+              <td className="vh-series-name-cell" title={`${label} · ${series.reference.telemetryId}`}><strong>{label}</strong><small>{series.reference.telemetryId}</small></td>
+              <td>{!xAxis && <input aria-label={`${label} 标签`} value={series.label ?? ''} onChange={event => updateSeries(key, { label: event.target.value })}/>}</td>
+              <td>{!xAxis && <input type="color" aria-label={`${label} 颜色`} value={series.color} onChange={event => updateSeries(key, { color: event.target.value })}/>}</td>
+              <td><select aria-label={`${label} 值模式`} value={series.valueMode} onChange={event => updateSeries(key, { valueMode: event.target.value as 'decoded' | 'raw' })}>
+                <option value="decoded">解码值</option><option value="raw">源码</option>
+              </select></td>
+              <td>{!xAxis && <select aria-label={`${label} Y 轴`} value={series.axis} onChange={event => updateSeries(key, { axis: event.target.value as 'left' | 'right' })}>
+                <option value="left">左轴</option><option value="right">右轴</option>
+              </select>}</td>
+              <td>{!xAxis && <select aria-label={`${label} 线型`} value={series.linePattern} onChange={event => updateSeries(key, { linePattern: event.target.value as PlotSettings['series'][number]['linePattern'] })}>
+                <option value="solid">实线</option><option value="dash">虚线</option><option value="dash-dot">点划线</option><option value="dot">点线</option>
+              </select>}</td>
+              <td>{!xAxis && <select aria-label={`${label} 连接`} value={series.style} onChange={event => updateSeries(key, { style: event.target.value as 'line' | 'step' })}>
+                <option value="line">折线</option><option value="step">阶梯</option>
+              </select>}</td>
+              <td>{!xAxis && <input type="number" min="0.1" max="30" step="0.1" aria-label={`${label} 线宽`} value={series.lineWidth}
+                onChange={event => updateSeries(key, { lineWidth: Math.min(30, Math.max(.1, Number(event.target.value) || .1)) })}/>}</td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div>) : <>
+        <div className="vh-axes-grid">
+          {axisNames.map(([axis, title]) => <div className="vh-axis-row" key={axis}>
+            <strong>{title}</strong>
+            <input aria-label={`${title}名称`} placeholder="坐标轴名称" value={settings.axes[axis].label ?? ''}
+              onChange={event => updateAxis(axis, { label: event.target.value })}/>
+            <select aria-label={`${title}范围模式`} value={settings.axes[axis].automatic ? 'auto' : 'manual'}
+              onChange={event => updateAxis(axis, { automatic: event.target.value === 'auto' })}>
+              <option value="auto">自动</option><option value="manual">手动</option>
+            </select>
+            <input type="number" aria-label={`${title}最小值`} placeholder="最小值" disabled={settings.axes[axis].automatic}
+              value={settings.axes[axis].min ?? ''}
+              onChange={event => updateAxis(axis, { automatic: false, min: event.target.value === '' ? undefined : Number(event.target.value) })}/>
+            <input type="number" aria-label={`${title}最大值`} placeholder="最大值" disabled={settings.axes[axis].automatic}
+              value={settings.axes[axis].max ?? ''}
+              onChange={event => updateAxis(axis, { automatic: false, max: event.target.value === '' ? undefined : Number(event.target.value) })}/>
+          </div>)}
+        </div>
+        <div className="vh-legend-row-settings">
+          <label><input type="checkbox" checked={settings.showLegend}
+            onChange={event => onChange({ ...settings, showLegend: event.target.checked })}/>显示图例</label>
+          <button type="button" className="vh-btn small" onClick={() => onChange({
+            ...settings, legend: { ...settings.legend, positionMode: 'right', sizeMode: 'auto', x: 76, y: 4 },
+          })}>恢复默认图例位置和大小</button>
+        </div>
+        <div className="vh-figure-reference-lines" aria-label="绘图辅助线">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+            <strong>辅助线</strong>
+            <button type="button" className="vh-btn small" onClick={addReferenceLine}>添加辅助线</button>
+            {settings.referenceLines.length > 0 && <button type="button" className="vh-btn small"
+              onClick={() => onChange({ ...settings, referenceLines: [] })}>清除全部</button>}
+          </div>
+          {settings.referenceLines.map(line => <div key={line.id} className="vh-figure-reference-row">
+            <select aria-label="辅助线坐标轴" value={line.axis} onChange={event => onChange({ ...settings, referenceLines: settings.referenceLines.map(item =>
+              item.id === line.id ? { ...item, axis: event.target.value as PlotSettings['referenceLines'][number]['axis'] } : item) })}>
+              {axisOptions.map(axis => <option key={axis} value={axis}>{axis}</option>)}
+            </select>
+            <input aria-label="辅助线数值" type="number" value={line.value} onChange={event => onChange({ ...settings,
+              referenceLines: settings.referenceLines.map(item => item.id === line.id ? { ...item, value: Number(event.target.value) } : item) })}/>
+            <input aria-label="辅助线标签" value={line.label} onChange={event => onChange({ ...settings,
+              referenceLines: settings.referenceLines.map(item => item.id === line.id ? { ...item, label: event.target.value } : item) })}/>
+            <button type="button" className="vh-btn small" aria-label="删除辅助线" onClick={() => onChange({ ...settings, referenceLines: settings.referenceLines.filter(item => item.id !== line.id) })}>删除</button>
+          </div>)}
         </div>
       </>}
-    </section>}
-    <div className="vh-figure-series-settings" role="table" aria-label="每条曲线的样式">
-      <strong>曲线</strong>
-      {panel.type !== 'xyz' && settings.series.map((series, index) => {
-        const column = columnForReference(series.reference, columns);
-        const label = panel.type === 'xyz' && index === 0 ? '三维轨迹' : column?.name ?? series.reference.telemetryId;
-        const key = plotReferenceKey(series.reference);
-        const xAxis = panel.type === 'xy' && index === 0;
-        return <fieldset key={key} className="vh-figure-series-row">
-          <legend>{label}</legend>
-          {!xAxis && (panel.type !== 'xyz' || index === 0) && <>
-            <label><input type="checkbox" checked={series.visible}
-              onChange={event => updateSeries(key, { visible: event.target.checked })}/>显示</label>
-            <label>标签<input value={series.label ?? ''} onChange={event => updateSeries(key, { label: event.target.value })}/></label>
-            <label>颜色<input type="color" value={series.color} onChange={event => updateSeries(key, { color: event.target.value })}/></label>
-          </>}
-          <label>值<select value={series.valueMode} onChange={event => updateSeries(key, { valueMode: event.target.value as 'decoded' | 'raw' })}>
-            <option value="decoded">解码值</option><option value="raw">源码</option></select></label>
-          {!xAxis && panel.type !== 'xyz' && <label>Y 轴<select value={series.axis} onChange={event => updateSeries(key, { axis: event.target.value as 'left' | 'right' })}>
-            <option value="left">左轴</option><option value="right">右轴</option></select></label>}
-          {!xAxis && (panel.type !== 'xyz' || index === 0) && <>
-            <label>线型<select value={series.linePattern} onChange={event => updateSeries(key, { linePattern: event.target.value as PlotSettings['series'][number]['linePattern'] })}>
-              <option value="solid">实线</option><option value="dash">虚线</option><option value="dash-dot">点划线</option><option value="dot">点线</option></select></label>
-            <label>连接<select value={series.style} onChange={event => updateSeries(key, { style: event.target.value as 'line' | 'step' })}>
-              <option value="line">折线</option><option value="step">阶梯</option></select></label>
-            <label>线宽<input type="number" min="0.1" max="30" step="0.1" value={series.lineWidth}
-              onChange={event => updateSeries(key, { lineWidth: Math.min(30, Math.max(.1, Number(event.target.value) || .1)) })}/></label>
-          </>}
-        </fieldset>;
-      })}
     </div>
-    <div className="vh-figure-reference-lines" aria-label="绘图辅助线">
-      <strong>辅助线</strong><button className="vh-btn small" onClick={addReferenceLine}>添加辅助线</button>
-      {settings.referenceLines.map(line => <div key={line.id} className="vh-figure-reference-row">
-        <select aria-label="辅助线坐标轴" value={line.axis} onChange={event => onChange({ ...settings, referenceLines: settings.referenceLines.map(item =>
-          item.id === line.id ? { ...item, axis: event.target.value as PlotSettings['referenceLines'][number]['axis'] } : item) })}>
-          {axisOptions.map(axis => <option key={axis} value={axis}>{axis}</option>)}
-        </select>
-        <input aria-label="辅助线数值" type="number" value={line.value} onChange={event => onChange({ ...settings,
-          referenceLines: settings.referenceLines.map(item => item.id === line.id ? { ...item, value: Number(event.target.value) } : item) })}/>
-        <input aria-label="辅助线标签" value={line.label} onChange={event => onChange({ ...settings,
-          referenceLines: settings.referenceLines.map(item => item.id === line.id ? { ...item, label: event.target.value } : item) })}/>
-        <button className="vh-btn small" aria-label="删除辅助线" onClick={() => onChange({ ...settings, referenceLines: settings.referenceLines.filter(item => item.id !== line.id) })}>删除</button>
-      </div>)}
-    </div>
-    {panel.type === 'xyz' && <div className="vh-figure-camera-settings" aria-label="三维视角">
-      <strong>三维视角</strong>
-      {(['azimuth', 'elevation', 'zoom'] as const).map(key => <label key={key}>{key === 'azimuth' ? '方位角' : key === 'elevation' ? '仰角' : '缩放'}
-        <input type="number" value={settings.view3d[key]} onChange={event => onChange({ ...settings,
-          view3d: { ...settings.view3d, [key]: Number(event.target.value) } })}/></label>)}
-    </div>}
-  </section>;
+    <footer><button type="button" className="vh-btn vtm-confirm-action" onClick={onClose}>完成</button></footer>
+  </HistoryDialog>;
 }
 
 function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axisOptions, settings,
   onSettingsChange, onAxesChange, boxZoom, referenceLinked, referenceTimeNs, onReferenceTimeChange,
-  cameraPan, onCameraPanChange, showStart, showEnd }: {
+  cameraPan, onCameraPanChange, showStart, showEnd,
+  changeMarker, onClearChangeMarker, onOpenSettings, onLocateCurve, onFitAll, onCopyImage, onNotify }: {
   panel: HistoryFigure['panels'][number]; range: Range; tab: HistoryQueryTab; controller: HistoryController;
   changeRange(fromNs: string, toNs: string): void; onSample(value: Json): void;
   axisOptions: Array<{ variableId: string; name: string; unit?: string; isState?: boolean; reference?: Reference }>;
@@ -756,6 +948,13 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   boxZoom: boolean; referenceLinked: boolean; referenceTimeNs?: string; onReferenceTimeChange(timeNs: string): void;
   cameraPan: { x: number; y: number }; onCameraPanChange(pan: { x: number; y: number }): void;
   showStart: boolean; showEnd: boolean;
+  changeMarker?: { variableId: string; timeNs: string; beforeText: string; afterText: string };
+  onClearChangeMarker?(): void;
+  onOpenSettings?(tab?: 'curves' | 'axes'): void;
+  onLocateCurve?(variableId: string): void;
+  onFitAll?(): void;
+  onCopyImage?(): void;
+  onNotify?(message: string): void;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const requestGeneration = useRef(0);
@@ -884,9 +1083,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     const value = hoverMode === 'raw' ? String(raw)
       : hoverMode === 'both' ? `${String(raw)} / ${String(decoded)}` : String(decoded);
     const timeNs = String(sample.receive_ns ?? sample.time_ns ?? point.receiveNs);
-    const identity = [sample.sequence ?? point.sequence, sample.source ?? point.source, sample.channel ?? point.channel]
-      .filter(Boolean).join(' / ');
-    return `${value || '无值'} · ${timeNs} ns${identity ? ` · ${identity}` : ''}`;
+    return `${value || '无值'}\n${formatReceiveTime(timeNs, 3)}`;
   }, [controller, tab.queryId, tab.valueMode, panel.type, valueModesKey, trajectoriesKey]);
   const renderedYIds = panel.type === 'xy' ? plotIds.filter(id => id !== xId) : [];
   const renderedTrajectories = panel.type === 'xyz' ? trajectories.map(trajectory => ({ id: trajectory.id,
@@ -915,6 +1112,13 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
       onReferenceTimeChange={onReferenceTimeChange}
       onWindowChange={time ? changeRange : undefined}
       onHover={readExactHover}
+      changeMarker={changeMarker}
+      onClearChangeMarker={onClearChangeMarker}
+      onOpenSettings={onOpenSettings}
+      onLocateCurve={onLocateCurve}
+      onFitAll={onFitAll}
+      onCopyImage={onCopyImage}
+      onNotify={onNotify}
       onInspect={(point, variableId) => void controller.inspectSample(tab.queryId, variableId, point)
         .then(value => { if (value) onSample(value); }).catch(error => setError(error.message))}/> : <p className="vh-muted">读取绘图样本…</p>}
   </div>;

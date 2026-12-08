@@ -8,6 +8,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
+import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { captureHistoryFigures, HistoryFigures } from './history-figures.js';
 import historyPlotStyles from './history-plot.css';
 import styles from './styles.css';
@@ -849,6 +850,15 @@ function mount(root: Context) {
     const [outputModal, setOutputModal] = useState<'export' | 'report'>();
     const [sampleModal, setSampleModal] = useState<Json>(), [agentOpen, setAgentOpen] = useState(false);
     const [queryStartLoading, setQueryStartLoading] = useState(false);
+    const [queryStartKind, setQueryStartKind] = useState<'table' | 'plot' | 'replay'>('table');
+    const [queryElapsedMs, setQueryElapsedMs] = useState(0);
+    useEffect(() => {
+      if (!queryStartLoading) { setQueryElapsedMs(0); return; }
+      const started = Date.now();
+      setQueryElapsedMs(0);
+      const timer = window.setInterval(() => setQueryElapsedMs(Date.now() - started), 100);
+      return () => window.clearInterval(timer);
+    }, [queryStartLoading]);
     const defaultRecordingDir = useMemo(() => {
       const dirs = modelLibrary.sources.filter(source => source.type === 'directory' && source.exists !== false);
       const preferred = dirs.find(source => source.category === '试验数据' || source.displayName === '数据') ?? dirs[0];
@@ -899,6 +909,7 @@ function mount(root: Context) {
     const queryDisabled = queryStartLoading || !!state.loading || !!state.variableResolutionIssues.length ||
       !state.selectedVariables.length;
     const executeQuery = async (view: 'table' | 'plot' | 'replay') => {
+      setQueryStartKind(view);
       setQueryStartLoading(true);
       try {
         const pixelWidth = Math.max(240, Math.round((resultsRef.current?.getBoundingClientRect().width ?? window.innerWidth) - 18));
@@ -1125,12 +1136,10 @@ function mount(root: Context) {
               <button className="vh-btn" disabled={!selectedDraftKeySet.size} onClick={() => removeDraftKeys(selectedDraftKeySet)}>移除选中</button>
               <button className="vh-btn" disabled={!state.selectedVariables.length} onClick={() => { controller.clearVariables(); setSelectedDraftKeys([]); draftAnchor.current = ''; }}>清空</button>
             </div>
-            {state.error && <p role="alert" className="vh-error vh-draft-status">{state.error}</p>}
             <div className="vh-query-actions">
-              <button className="vh-btn vh-query-command vtm-emphasis-action" onClick={() => void executeQuery('table')} disabled={queryDisabled}>{queryStartLoading ? '查询中…' : '数据查询'}</button>
+              <button className="vh-btn vh-query-command vtm-emphasis-action" onClick={() => void executeQuery('table')} disabled={queryDisabled}>数据查询</button>
               <button className="vh-btn vh-query-command vtm-emphasis-action" onClick={() => void executeQuery('plot')} disabled={queryDisabled}>图像查询</button>
               <button className="vh-btn vh-query-command" onClick={() => void executeQuery('replay')} disabled={queryDisabled}>历史回放</button>
-              {queryStartLoading && <button className="vh-btn vh-query-cancel" onClick={() => controller.cancelOpeningQuery()}>取消查询</button>}
             </div>
           </div>
         </aside>
@@ -1211,8 +1220,6 @@ function mount(root: Context) {
                 {activeTab.diagnostics.map((diagnostic,index)=><pre key={index}>{JSON.stringify(diagnostic,null,2)}</pre>)}
               </div>
               : <div className="vh-result-body"><ResultTable tab={activeTab} onCopy={copy}/></div>}
-            {(activeTab.error || state.error) && <p role="alert" className="vh-error">{activeTab.error || state.error}</p>}
-            {state.notice && <div className="vh-info">{state.notice}</div>}
           </React.Fragment> : <div className="vh-empty"><strong>暂无查询结果</strong></div>}
           <footer className="vh-status"><span title={state.sourceDirectory}>{state.sourceDirectory || sourceSummary}</span><span>{sourceSummary}</span><span className="vh-flex"/><span>共 {state.tabs.length} 个结果页</span></footer>
         </main>
@@ -1285,6 +1292,32 @@ function mount(root: Context) {
         <p className="vh-info">{activeTab.rawPacket.byteCount ?? ''} bytes · {activeTab.rawPacket.session ?? ''} · {activeTab.rawPacket.sequence ?? ''}</p>
         <pre className="vh-packet">{String(activeTab.rawPacket.packet?.datagram_hex ?? activeTab.rawPacket.packet?.datagramHex ?? JSON.stringify(activeTab.rawPacket.packet, null, 2))}</pre>
       </Modal>}
+      {queryStartLoading && <HistoryDialog title="正在执行历史查询" className="vh-query-progress-dialog" onClose={() => controller.cancelOpeningQuery()}>
+        <header><strong>正在执行历史查询</strong></header>
+        <div className="vh-dialog-body">
+          <div className="vh-progress-header-row">
+            <span role="status">正在读取并准备{queryStartKind === 'plot' ? '图像查询' : queryStartKind === 'replay' ? '历史回放' : '数据查询'}（{state.selectedVariables.length} 项遥测）…</span>
+            <small className="vh-muted">已用时 {(queryElapsedMs / 1000).toFixed(1)} s</small>
+          </div>
+          <div className="vh-progress-track" role="progressbar" aria-label="历史查询进度">
+            <div className="vh-progress-bar-indeterminate"/>
+          </div>
+        </div>
+        <footer>
+          <button className="vh-btn" onClick={() => controller.cancelOpeningQuery()}>取消查询</button>
+        </footer>
+      </HistoryDialog>}
+      <FloatingMessages>
+        <FloatingMessage text={state.notice} tone="info" timeout={3200} dismiss={() => controller.patch({ notice: '' })}/>
+        <FloatingMessage
+          text={!sourceOpen && !variableBrowserOpen && !outputModal && !templateOpen && !monitorPicker && !templateManagerOpen
+            ? (activeTab?.error || state.error) : ''}
+          tone="error"
+          dismiss={() => {
+            controller.patch({ error: '' });
+            if (activeTab?.error) controller.updateTab(historyTabKey(activeTab), { error: '' });
+          }}/>
+      </FloatingMessages>
     </div>;
 
   }
@@ -1303,8 +1336,19 @@ function mount(root: Context) {
     const selectionAnchorRef = useRef<ClipboardCell | undefined>(undefined);
     const draggingSelectionRef = useRef(false);
     const dragMovedRef = useRef(false);
+    const copyMenuRef = useRef<HTMLDivElement>(null);
     const [copySelection, setCopySelection] = useState<ClipboardCell[]>([]);
-    const [copyMenu, setCopyMenu] = useState<{ left: number; top: number }>();
+    const [copyMenu, setCopyMenu] = useState<{ left: number; top: number; rowIndex: number }>();
+    useEffect(() => {
+      if (!copyMenu) return;
+      const dismiss = (event: PointerEvent) => {
+        if (!copyMenuRef.current?.contains(event.target as Node)) setCopyMenu(undefined);
+      };
+      const onBlur = () => setCopyMenu(undefined);
+      window.addEventListener('pointerdown', dismiss);
+      window.addEventListener('blur', onBlur);
+      return () => { window.removeEventListener('pointerdown', dismiss); window.removeEventListener('blur', onBlur); };
+    }, [copyMenu]);
     const commitCopySelection = (selection: ClipboardCell[]) => {
       copySelectionRef.current = selection;
       setCopySelection(selection);
@@ -1330,8 +1374,8 @@ function mount(root: Context) {
         selectionAnchorRef.current = cell;
         commitCopySelection([cell]);
       }
-      setCopyMenu({ left: Math.max(8, Math.min(clientX, window.innerWidth - 190)),
-        top: Math.max(8, Math.min(clientY, window.innerHeight - 92)) });
+      setCopyMenu({ left: Math.max(8, Math.min(clientX, window.innerWidth - 220)),
+        top: Math.max(8, Math.min(clientY, window.innerHeight - 280)), rowIndex: cell.row });
     };
     const handleCellClick = (event: React.MouseEvent<HTMLElement>, cell: ClipboardCell) => {
       if (dragMovedRef.current) { dragMovedRef.current = false; draggingSelectionRef.current = false; return; }
@@ -1457,6 +1501,34 @@ function mount(root: Context) {
       onCopy(copyMatrix(includeHeaders));
       setCopyMenu(undefined);
     };
+    const selectCurrentPage = () => {
+      const all = tab.rows.flatMap((_, rowIndex) =>
+        Array.from({ length: valueColumns.length + 1 }, (__, column) => ({ row: rowIndex, column })));
+      selectionAnchorRef.current = all[0];
+      commitCopySelection(all);
+      setCopyMenu(undefined);
+    };
+    const openPlotPreset = (plotType: 'time' | 'step' | 'xy' | 'xyz') => {
+      const ids = tab.columns.map(column => column.id);
+      const tabKey = historyTabKey(tab);
+      controller.updateTab(tabKey, {
+        plotType,
+        figure: {
+          layout: '1×1',
+          panels: [{
+            id: 'panel-1',
+            type: plotType,
+            ids,
+            ...(plotType === 'xy' ? { xId: ids[0] } : {}),
+            ...(plotType === 'xyz' ? { xId: ids[0], yId: ids[1], zId: ids[2] } : {}),
+          }],
+        },
+        view: 'plot',
+      });
+      setCopyMenu(undefined);
+    };
+    const menuRow = copyMenu ? tab.rows[copyMenu.rowIndex] : undefined;
+    const canInspectMenuRow = !!(menuRow && (menuRow.recordingId ?? menuRow.sessionId ?? menuRow.session) && menuRow.sequence);
     return <>
       <div ref={tableRef} className="vh-table-wrap" onKeyDown={handleTableKeyDown}
         onMouseUp={() => {draggingSelectionRef.current = false;}}>
@@ -1504,12 +1576,23 @@ function mount(root: Context) {
         </table>
         {!tab.rows.length&&<div className="vh-empty"><strong>该页没有有效样本</strong></div>}
       </div>
-      {copyMenu && <div className="vh-copy-menu" role="menu" aria-label="结果表复制菜单"
+      {copyMenu && <div ref={copyMenuRef} className="vh-copy-menu" role="menu" aria-label="结果表操作菜单"
         style={{ left: copyMenu.left, top: copyMenu.top }} onKeyDown={event => {
           if (event.key === 'Escape') {event.preventDefault();setCopyMenu(undefined);}
         }}>
-        <button type="button" role="menuitem" onClick={() => copyFromMenu(false)}>复制</button>
-        <button type="button" role="menuitem" onClick={() => copyFromMenu(true)}>复制含表头</button>
+        <button type="button" role="menuitem" onClick={() => copyFromMenu(false)}>复制选中内容</button>
+        <button type="button" role="menuitem" onClick={() => copyFromMenu(true)}>复制选中内容（含表头）</button>
+        <button type="button" role="menuitem" disabled={!tab.rows.length} onClick={selectCurrentPage}>全选当前页</button>
+        <hr/>
+        <button type="button" role="menuitem" disabled={!tab.columns.length} onClick={() => openPlotPreset('time')}>绘制时间曲线</button>
+        <button type="button" role="menuitem" disabled={!tab.columns.length} onClick={() => openPlotPreset('step')}>绘制状态阶梯图</button>
+        <button type="button" role="menuitem" disabled={tab.columns.length < 2} onClick={() => openPlotPreset('xy')}>绘制 XY 曲线</button>
+        <button type="button" role="menuitem" disabled={tab.columns.length < 3} onClick={() => openPlotPreset('xyz')}>绘制 XYZ 三维曲线</button>
+        <hr/>
+        <button type="button" role="menuitem" disabled={!canInspectMenuRow} onClick={() => {
+          if (menuRow) void controller.loadPacket(tab.queryId, menuRow);
+          setCopyMenu(undefined);
+        }}>查看原始报文…</button>
       </div>}
       <div className="vh-table-footer">
         <span>{tab.totalRows ? `共 ${tab.totalRows} 行` : `已读取 ${tab.pages.reduce((count,page)=>count+page.length,0)} 行`}

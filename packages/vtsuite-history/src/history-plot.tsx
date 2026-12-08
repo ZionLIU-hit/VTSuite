@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { isolatedHistoryImage, nearestIsolatedIndex, type IsolatedHistoryPoints } from './history-isolated.js';
+import { formatReceiveTime } from './controller.js';
 import { panRange, plotReferenceKey, type PlotSettings, zoomRange } from '../../vtsuite-telemetry-ui/src/plot-model.js';
 import type { Reference } from '../../vtsuite-telemetry-ui/src/controller.js';
 import type { HistoryTrajectory } from './history-trajectory.js';
@@ -117,6 +118,13 @@ export interface HistoryPlotProps {
   showEnd?: boolean;
   fullFromNs?: string;
   fullToNs?: string;
+  changeMarker?: { variableId: string; timeNs: string; beforeText: string; afterText: string };
+  onClearChangeMarker?(): void;
+  onOpenSettings?(tab?: 'curves' | 'axes'): void;
+  onLocateCurve?(variableId: string): void;
+  onFitAll?(): void;
+  onCopyImage?(): void;
+  onNotify?(message: string): void;
 }
 
 interface XYPoint { x: number; y: number; source: HistoricalPlotPoint }
@@ -584,6 +592,20 @@ export function rangeFromPixelBox(range: NumericRange, from: number, to: number,
   return [range[0] + minimum * span, range[0] + maximum * span];
 }
 
+export const PLOT_HOVER_MAX_DISTANCE_PX = 16;
+
+export function isWithinHoverRadius(dxCss: number, dyCss: number, maxDistancePx = PLOT_HOVER_MAX_DISTANCE_PX): boolean {
+  return Math.hypot(dxCss, dyCss) <= maxDistancePx;
+}
+
+export function formatCompactCalloutText(name: string, telemetryId: string | undefined, timeText: string, valueText: string, unit?: string): string {
+  const cleanId = telemetryId && telemetryId !== name ? telemetryId : '';
+  const head = cleanId ? `${name} (${cleanId})` : name;
+  const cleanUnit = unit && unit.toLocaleLowerCase() !== 'code' ? unit : '';
+  const valueLine = cleanUnit ? `${valueText} ${cleanUnit}` : valueText;
+  return `${head}\n${timeText}\n${valueLine}`;
+}
+
 function sampleKey(point: HistoricalPlotPoint) {
   const identity = point.sampleIdentity;
   return JSON.stringify([identity?.recordingId ?? point.session ?? '', identity?.source ?? point.source ?? '',
@@ -760,13 +782,16 @@ function horizontalTicks(range: [number, number], width: number, label: (value: 
   return [];
 }
 
+type PlotPointHit = { point: HistoricalPlotPoint; variableId: string; screenX: number; screenY: number; key: string };
+
 /** A result-handle-backed history chart. It only renders the returned query window. */
 export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'engineering',
   title = '历史数据图', width, height = 360, showControls = true,
   onModeChange, onValueModeChange, onInspect, onWindowChange, fullFromNs, fullToNs,
   onHover, axes, trajectories, axisOptions = [], onAxesChange, boxZoom = false, referenceLinked = false,
   referenceTimeNs, onReferenceTimeChange, cameraPan, onCameraPanChange, plotSettings, useSeriesValueModes = false,
-  showStart = true, showEnd = true, useExplicitPlotSettings = false, onPlotSettingsChange }: HistoryPlotProps) {
+  showStart = true, showEnd = true, useExplicitPlotSettings = false, onPlotSettingsChange,
+  changeMarker, onClearChangeMarker, onOpenSettings, onLocateCurve, onFitAll, onCopyImage, onNotify }: HistoryPlotProps) {
   const surface = useRef<HTMLElement>(null);
   const xyzClipId = `vh-xyz-clip-${useId().replaceAll(':', '')}`;
   const [surfaceSize, setSurfaceSize] = useState({ width: 0, height: 0 });
@@ -840,9 +865,19 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       setCamera(cameraDraft.current);
     });
   };
-  const [hover, setHover] = useState<{ point: HistoricalPlotPoint; variableId: string; screenX: number; screenY: number; key: string }>();
+  const [hover, setHover] = useState<PlotPointHit>();
+  const [selectedPoint, setSelectedPoint] = useState<PlotPointHit>();
+  const [pinnedLabels, setPinnedLabels] = useState<Array<{ id: string; hit: PlotPointHit; offsetX: number; offsetY: number }>>([]);
+  const [contextMenu, setContextMenu] = useState<{
+    left: number; top: number; kind: 'canvas' | 'legend' | 'axis' | 'pinned';
+    seriesId?: string; axis?: 'x' | 'left' | 'right' | 'y' | 'z'; pinnedId?: string;
+    hit?: PlotPointHit; svgX: number; svgY: number;
+  }>();
   const [hoverDetail, setHoverDetail] = useState<{ key: string; value: string }>();
   const [hoverDetailBusy, setHoverDetailBusy] = useState(false);
+  const pointerDownScreen = useRef<{ x: number; y: number }>();
+  const pointerDownHit = useRef<PlotPointHit>();
+  const pinnedDrag = useRef<{ id: string; startX: number; startY: number; origX: number; origY: number }>();
   const clearHover = () => { lastPointer.current = undefined; hoverKey.current = ''; setHover(undefined); };
   const [brush, setBrush] = useState<{ from: number; to: number }>();
   const [xyBrush, setXyBrush] = useState<{ fromX: number; toX: number; fromY: number; toY: number }>();
@@ -913,7 +948,31 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       ? { from: windowStart, to: windowEnd } : undefined;
     hoverKey.current = '';
     setHover(undefined);
+    setSelectedPoint(undefined);
   }, [windowStart, windowEnd, mode]);
+  useEffect(() => {
+    setPinnedLabels([]);
+    setContextMenu(undefined);
+  }, [mode]);
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest('.vh-copy-menu')) return;
+      setContextMenu(undefined);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setContextMenu(undefined);
+    };
+    const onBlur = () => setContextMenu(undefined);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [contextMenu]);
   useEffect(() => setMode(initialMode), [initialMode]);
   useEffect(() => setActiveValueMode(valueMode), [valueMode]);
   useEffect(() => {
@@ -960,18 +1019,19 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   useEffect(() => {
     if (referenceLinked && hover && (mode === 'time' || mode === 'step')) onReferenceTimeChange?.(hover.point.receiveNs);
   }, [referenceLinked, hover?.key, mode, onReferenceTimeChange]);
+  const detailTarget = hover ?? selectedPoint;
   useEffect(() => {
-    if (!hover || !onHover) { setHoverDetail(undefined); setHoverDetailBusy(false); return; }
+    if (!detailTarget || !onHover) { setHoverDetail(undefined); setHoverDetailBusy(false); return; }
+    if (hoverDetail?.key === detailTarget.key) { setHoverDetailBusy(false); return; }
     const request = new AbortController();
-    setHoverDetail(undefined);
     setHoverDetailBusy(true);
     const timer = window.setTimeout(() => {
-      void onHover(hover.point, hover.variableId, request.signal).then(value => {
-        if (!request.signal.aborted) setHoverDetail({ key: hover.key, value });
+      void onHover(detailTarget.point, detailTarget.variableId, request.signal).then(value => {
+        if (!request.signal.aborted) setHoverDetail({ key: detailTarget.key, value });
       }).catch(() => {}).finally(() => { if (!request.signal.aborted) setHoverDetailBusy(false); });
     }, 75);
     return () => { window.clearTimeout(timer); request.abort(); };
-  }, [hover?.key, onHover]);
+  }, [detailTarget?.key, onHover]);
   useEffect(() => {
     if (axes?.xId && axes.xId !== xVariable) setXVariable(axes.xId);
     else if (!availableAxisIds.has(xVariable)) setXVariable(availableAxes[0]?.variableId ?? '');
@@ -1673,10 +1733,19 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   const referenceX = referenceOffset === undefined ? undefined
     : scale(referenceOffset, built.xBounds, SVG.left, SVG.left + innerWidth);
 
+  const changeMarkerTime = (mode === 'time' || mode === 'step') && changeMarker ? readNs(changeMarker.timeNs) : undefined;
+  const changeMarkerOffset = changeMarkerTime !== undefined && windowStart !== undefined
+    && windowEnd !== undefined && changeMarkerTime >= windowStart && changeMarkerTime <= windowEnd
+    ? relativeTime(changeMarkerTime.toString(), windowStart) : undefined;
+  const changeMarkerX = changeMarkerOffset === undefined ? undefined
+    : scale(changeMarkerOffset, built.xBounds, SVG.left, SVG.left + innerWidth);
+
   const savedLegend = plotSettings?.legend;
   const trajectoryLegend = mode === 'xyz' && Boolean(trajectories?.length);
   const automaticXYZLegend = trajectoryLegend && !legendPosition && !legendSize && (!useExplicitPlotSettings
     || !savedLegend || (savedLegend.positionMode === 'right' && savedLegend.sizeMode !== 'manual' && savedLegend.y === 4));
+  const manualLegendSize = savedLegend?.sizeMode === 'manual' || Boolean(legendSize);
+  const legendColumnsMode: '1' | '2' | 'manual' = manualLegendSize ? 'manual' : built.paths.length <= 4 ? '1' : '2';
   const legendStyle: React.CSSProperties = {
     ...(useExplicitPlotSettings && savedLegend ? {
       left: savedLegend.positionMode === 'right' ? 'auto' : `${savedLegend.x}%`,
@@ -1684,14 +1753,14 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       top: `${savedLegend.y}%`,
       ...(savedLegend.sizeMode === 'manual' ? {
         width: `${savedLegend.width}%`, height: `${savedLegend.height}%`, maxHeight: `${savedLegend.height}%`,
-      } : { maxWidth: `${savedLegend.width}%`, maxHeight: `${savedLegend.height}%` }),
-    } : {}),
+      } : { width: 'max-content', height: 'auto', maxWidth: `${savedLegend.width}%`, maxHeight: `${savedLegend.height}%` }),
+    } : { width: 'max-content', height: 'auto' }),
     ...(automaticXYZLegend ? {
       left: 'auto', right: SVG.right + 3.3, top: SVG.top + 3.3, width: 'max-content',
       maxWidth: innerWidth, height: 'auto',
     } : {}),
     ...(legendPosition ? {
-      left: `${Math.min(Math.max(0, legendPosition.left), Math.max(0, plotWidth - (legendSize?.width ?? 360)))}px`,
+      left: `${Math.min(Math.max(0, legendPosition.left), Math.max(0, plotWidth - (legendSize?.width ?? 260)))}px`,
       top: `${Math.min(Math.max(0, legendPosition.top), Math.max(0, plotHeight - (legendSize?.height ?? 78)))}px`, right: 'auto',
     } : {}),
     ...(legendSize ? { width: `${legendSize.width}px`, height: `${legendSize.height}px`, maxHeight: `${legendSize.height}px` } : {}),
@@ -1743,7 +1812,147 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     legendPointer.current = undefined;
   };
 
-  return <section ref={surface} className="vh-plot" aria-label={title}>
+  const resetLegendLayout = () => {
+    setLegendPosition(undefined);
+    setLegendSize(undefined);
+    if (plotSettings && onPlotSettingsChange) {
+      onPlotSettingsChange({ ...plotSettings, showLegend: true, legend: { ...plotSettings.legend, positionMode: 'right', sizeMode: 'auto', x: 76, y: 4 } });
+    }
+  };
+  const setAllSeriesVisibility = (nextVisible: boolean) => {
+    if (trajectories?.length) {
+      const nextMap: Record<string, boolean> = {};
+      for (const pathItem of built.paths) nextMap[pathItem.id] = nextVisible;
+      setVisible(prev => ({ ...prev, ...nextMap }));
+      return;
+    }
+    if (plotSettings && onPlotSettingsChange) {
+      onPlotSettingsChange({ ...plotSettings, series: plotSettings.series.map(item => ({ ...item, visible: nextVisible })) });
+    } else {
+      const nextMap: Record<string, boolean> = {};
+      for (const pathItem of built.paths) nextMap[pathItem.id] = nextVisible;
+      setVisible(prev => ({ ...prev, ...nextMap }));
+    }
+  };
+  const calloutParts = (hit: PlotPointHit) => {
+    const seriesMeta = built.paths.find(item => item.id === hit.variableId);
+    const axisMeta = availableAxes.find(item => item.variableId === hit.variableId);
+    const name = seriesMeta?.name ?? hit.variableId;
+    const telemetryId = axisMeta?.reference?.telemetryId;
+    const unit = seriesMeta?.unit && seriesMeta.unit.toLocaleLowerCase() !== 'code' ? seriesMeta.unit : '';
+    const color = seriesMeta?.color ?? '#0b57d0';
+    let exactValue = '';
+    let exactTime = '';
+    if (hoverDetail?.key === hit.key) {
+      const lines = hoverDetail.value.split('\n');
+      exactValue = lines[0] ?? '';
+      exactTime = lines.slice(1).join(' ').trim();
+    }
+    const timeText = exactTime || formatReceiveTime(hit.point.receiveNs, 3);
+    const fallbackValue = hit.point.denseStateActivity
+      ? denseStateActivityText(hit.point)
+      : `${hit.point.bucketProjection ? '≈ ' : ''}${activeValueMode === 'raw' ? (hit.point.raw ?? hit.point.display ?? hit.point.engineering ?? '无值') : (hit.point.engineering ?? hit.point.display ?? hit.point.raw ?? '无值')}`;
+    const valueText = exactValue || fallbackValue;
+    return { name, telemetryId, unit, color, timeText, valueText };
+  };
+  const copyHitTimeAndValue = async (hit: PlotPointHit) => {
+    const info = calloutParts(hit);
+    let text = formatCompactCalloutText(info.name, info.telemetryId, info.timeText, info.valueText, info.unit);
+    if (hit.point.axisValues) {
+      const av = hit.point.axisValues;
+      const rows = [
+        `X: ${av.x.engineering ?? av.x.raw ?? av.x.value}`,
+        `Y: ${av.y.engineering ?? av.y.raw ?? av.y.value}`,
+        ...(av.z ? [`Z: ${av.z.engineering ?? av.z.raw ?? av.z.value}`] : []),
+      ];
+      text = `${info.name}\n${info.timeText}\n${rows.join('\n')}`;
+    }
+    try {
+      await navigator.clipboard?.writeText(text);
+      onNotify?.('已复制数据点时间和值。');
+    } catch {
+      onNotify?.('无法访问剪贴板。');
+    }
+  };
+  const addReferenceAtSvgY = (svgY: number) => {
+    if (!plotSettings || !onPlotSettingsChange || mode === 'xyz') return;
+    const ratio = Math.min(1, Math.max(0, (svgY - SVG.top) / Math.max(1, innerHeight)));
+    const [yMin, yMax] = built.yBounds;
+    const value = Number((yMax - ratio * (yMax - yMin)).toPrecision(6));
+    const axis: 'left' | 'y' = mode === 'xy' ? 'y' : 'left';
+    onPlotSettingsChange({
+      ...plotSettings,
+      referenceLines: [...plotSettings.referenceLines, {
+        id: globalThis.crypto?.randomUUID?.() ?? `ref-${Date.now()}`,
+        axis, value, label: `参考线 ${value}`,
+      }],
+    });
+    onNotify?.(`已添加参考线（${value}）。`);
+  };
+  const fitPlotLocally = () => {
+    if (onFitAll) { onFitAll(); return; }
+    if (mode === 'xyz') {
+      xyzPanDraft.current = { x: 0, y: 0 }; setXyzPanOffset(xyzPanDraft.current); onCameraPanChange?.(xyzPanDraft.current);
+      cameraDegreesDraft.current = cameraInitialDegrees.current;
+      updateCamera(cameraInitial.current, true, cameraInitialDegrees.current); return;
+    }
+    if (mode === 'xy') {
+      if (plotSettings && onPlotSettingsChange) onPlotSettingsChange({ ...plotSettings, axes: {
+        ...plotSettings.axes,
+        x: { ...plotSettings.axes.x, automatic: true, min: undefined, max: undefined },
+        y: { ...plotSettings.axes.y, automatic: true, min: undefined, max: undefined },
+        right: { ...plotSettings.axes.right, automatic: true, min: undefined, max: undefined },
+      } });
+      return;
+    }
+    const lower = readNs(fullFromNs), upper = readNs(fullToNs);
+    if (timeNavigation && lower !== undefined && upper !== undefined) publishWindow(lower, upper);
+  };
+  const handleContextMenu = (event: React.MouseEvent<HTMLElement>) => {
+    event.preventDefault();
+    const surfaceBounds = surface.current?.getBoundingClientRect();
+    const svgEl = surface.current?.querySelector<SVGSVGElement>('.vh-plot-svg');
+    const svgBounds = svgEl?.getBoundingClientRect();
+    if (!surfaceBounds || !svgBounds) return;
+    const target = event.target as Element | null;
+    const menuWidth = 200;
+    const menuHeight = 290;
+    const left = Math.max(4, Math.min(event.clientX - surfaceBounds.left, Math.max(4, surfaceBounds.width - menuWidth)));
+    const top = Math.max(4, Math.min(event.clientY - surfaceBounds.top, Math.max(4, surfaceBounds.height - menuHeight)));
+    const svgX = (event.clientX - svgBounds.left) / Math.max(svgBounds.width, 1) * plotWidth;
+    const svgY = (event.clientY - svgBounds.top) / Math.max(svgBounds.height, 1) * plotHeight;
+    const pinnedEl = target?.closest('[data-pinned-id]');
+    if (pinnedEl) {
+      const pinnedId = pinnedEl.getAttribute('data-pinned-id') ?? undefined;
+      const item = pinnedLabels.find(label => label.id === pinnedId);
+      setContextMenu({ left, top, kind: 'pinned', pinnedId, hit: item?.hit, svgX, svgY });
+      return;
+    }
+    const legendEl = target?.closest('.vh-plot-legend');
+    if (legendEl) {
+      const seriesEl = target?.closest('[data-legend-series-id]');
+      const seriesId = seriesEl?.getAttribute('data-legend-series-id') ?? undefined;
+      setContextMenu({ left, top, kind: 'legend', seriesId, svgX, svgY });
+      return;
+    }
+    if (mode !== 'xyz' && target?.closest('.vh-plot-svg')) {
+      if (svgY > SVG.top + innerHeight && svgX >= SVG.left - 12 && svgX <= SVG.left + innerWidth + 12) {
+        setContextMenu({ left, top, kind: 'axis', axis: 'x', svgX, svgY });
+        return;
+      }
+      if (svgX < SVG.left && svgY >= SVG.top - 10 && svgY <= SVG.top + innerHeight + 10) {
+        setContextMenu({ left, top, kind: 'axis', axis: mode === 'xy' ? 'y' : 'left', svgX, svgY });
+        return;
+      }
+      if (built.showRightAxis && svgX > SVG.left + innerWidth && svgY >= SVG.top - 10 && svgY <= SVG.top + innerHeight + 10) {
+        setContextMenu({ left, top, kind: 'axis', axis: 'right', svgX, svgY });
+        return;
+      }
+    }
+    setContextMenu({ left, top, kind: 'canvas', hit: hover ?? selectedPoint, svgX, svgY });
+  };
+
+  return <section ref={surface} className="vh-plot" aria-label={title} onContextMenu={handleContextMenu}>
     {showControls && <header className="vh-plot-toolbar">
       <label>图形<select aria-label="历史图形类型" value={mode} onChange={event => chooseMode(event.target.value as HistoryPlotType)}>
         <option value="time">时间曲线</option><option value="step">状态阶梯图</option>
@@ -1802,7 +2011,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         if (event.currentTarget.hasPointerCapture(event.pointerId)
             || dragStart.current !== undefined || dragMode.current || cameraDrag.current) return;
         const related = event.relatedTarget;
-        if (related instanceof Element && related.closest('.vh-plot-point')) return;
+        if (related instanceof Element && related.closest('.vh-plot-callout')) return;
         clearHover();
       }}
       onPointerMove={event => {
@@ -1853,6 +2062,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           return;
         }
         const rect = event.currentTarget.getBoundingClientRect();
+        const scaleX = rect.width / Math.max(plotWidth, 1);
+        const scaleY = rect.height / Math.max(plotHeight, 1);
         const cursorX = (event.clientX - rect.left) / Math.max(rect.width, 1) * plotWidth;
         const cursorY = (event.clientY - rect.top) / Math.max(rect.height, 1) * plotHeight;
         if (cursorX < SVG.left || cursorX > SVG.left + innerWidth
@@ -1871,7 +2082,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
               if (!source) continue;
               const x = series.xyzScreenX[index]!, y = series.xyzScreenY[index]!;
               if (x < SVG.left || x > SVG.left + innerWidth || y < SVG.top || y > SVG.top + innerHeight) continue;
-              const distance = Math.hypot(x - cursorX, y - cursorY);
+              const dxCss = (x - cursorX) * scaleX, dyCss = (y - cursorY) * scaleY;
+              if (!isWithinHoverRadius(dxCss, dyCss)) continue;
+              const distance = Math.hypot(dxCss, dyCss);
               if (!nearest || distance < nearest.distance) nearest = { point: { source, x, y }, seriesId: series.id, distance };
             }
             continue;
@@ -1888,8 +2101,11 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
                 const yRange = series.axis === 'right' ? built.rightBounds ?? built.yBounds : built.yBounds;
                 const point = { source, x: scale(xValue, built.xBounds, SVG.left, SVG.left + innerWidth),
                   y: scale(yValue, yRange, SVG.top, SVG.top + innerHeight, true) };
-                const distance = Math.hypot(point.x - cursorX, point.y - cursorY);
-                if (!nearest || distance < nearest.distance) nearest = { point, seriesId: series.id, distance };
+                const dxCss = (point.x - cursorX) * scaleX, dyCss = (point.y - cursorY) * scaleY;
+                if (isWithinHoverRadius(dxCss, dyCss)) {
+                  const distance = Math.hypot(dxCss, dyCss);
+                  if (!nearest || distance < nearest.distance) nearest = { point, seriesId: series.id, distance };
+                }
               }
             }
             if (series.isolatedOnly) continue;
@@ -1909,7 +2125,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           }
           for (const index of indexes) {
             const point = series.points[index]!;
-            const distance = Math.hypot(point.x - cursorX, point.y - cursorY);
+            const dxCss = (point.x - cursorX) * scaleX, dyCss = (point.y - cursorY) * scaleY;
+            if (!isWithinHoverRadius(dxCss, dyCss)) continue;
+            const distance = Math.hypot(dxCss, dyCss);
             if (!nearest || distance < nearest.distance) nearest = { point, seriesId: series.id, distance };
           }
           let bandLow = 0, bandHigh = series.activityBands.length;
@@ -1922,9 +2140,11 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           for (let bandIndex = bandLow; bandIndex < series.activityBands.length; bandIndex++) {
             const band = series.activityBands[bandIndex]!;
             if (band.x > cursorX) break;
-            if (cursorX < band.x || cursorX > band.x + band.width
-                || cursorY < band.y || cursorY > band.y + band.height) continue;
-            nearest = { point: band.anchor, seriesId: series.id, distance: 0 };
+            if (cursorX < band.x || cursorX > band.x + band.width) continue;
+            const dyBand = cursorY < band.y ? band.y - cursorY : cursorY > band.y + band.height ? cursorY - (band.y + band.height) : 0;
+            const dyCss = dyBand * scaleY;
+            if (dyCss > PLOT_HOVER_MAX_DISTANCE_PX) continue;
+            if (!nearest || dyCss <= nearest.distance) nearest = { point: band.anchor, seriesId: series.id, distance: dyCss };
           }
         }
         if (nearest) {
@@ -1935,9 +2155,16 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
               screenX: nearest.point.x, screenY: nearest.point.y, key });
             if (referenceLinked && (mode === 'time' || mode === 'step')) onReferenceTimeChange?.(nearest.point.source.receiveNs);
           }
+        } else if (hoverKey.current) {
+          hoverKey.current = '';
+          setHover(undefined);
         }
       }}
       onPointerDown={event => {
+        if (event.button === 0) {
+          pointerDownScreen.current = { x: event.clientX, y: event.clientY };
+          pointerDownHit.current = hover;
+        }
         if (mode === 'xyz') {
           if (event.button === 1 || (event.button === 0 && event.shiftKey)) {
             dragStart.current = pointX(event);
@@ -1958,8 +2185,6 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           cameraDegreesDraft.current = angles;
           cameraDrag.current = { x: event.clientX, y: event.clientY, ...angles };
           event.currentTarget.setPointerCapture(event.pointerId);
-          hoverKey.current = '';
-          setHover(undefined);
           return;
         }
         if (mode === 'xy') {
@@ -1988,7 +2213,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
             }
           }, 350);
           event.currentTarget.setPointerCapture(event.pointerId);
-          hoverKey.current = ''; setHover(undefined); event.preventDefault();
+          if (boxZoom) { hoverKey.current = ''; setHover(undefined); }
+          event.preventDefault();
           return;
         }
         if (event.button !== 0) return;
@@ -2005,11 +2231,20 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       }}
       onPointerUp={event => {
         lastPointer.current = { x: event.clientX, y: event.clientY };
+        const downScreen = pointerDownScreen.current;
+        const downHit = pointerDownHit.current;
+        if (event.button === 0) {
+          pointerDownScreen.current = undefined;
+          pointerDownHit.current = undefined;
+        }
+        const clickedCleanly = event.button === 0 && downScreen !== undefined
+          && Math.hypot(event.clientX - downScreen.x, event.clientY - downScreen.y) < 5;
         if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
         if (cameraDrag.current) {
           const angles = cameraDegreesDraft.current;
           cameraDrag.current = undefined;
-          updateCamera(cameraDraft.current, true, angles);
+          updateCamera(cameraDraft.current, !clickedCleanly, angles);
+          if (clickedCleanly) setSelectedPoint(downHit ?? hover);
           return;
         }
         if (mode === 'xy' && dragStart.current !== undefined) {
@@ -2021,6 +2256,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           dragAxisOrigin.current = undefined; axisRangeDraft.current = undefined; setAxisRangeOverride(undefined); setXyBrush(undefined);
           if (dragHoldTimer.current !== undefined) window.clearTimeout(dragHoldTimer.current);
           dragHoldTimer.current = undefined;
+          if (clickedCleanly) setSelectedPoint(downHit ?? hover);
           return;
         }
         if (mode === 'xyz' && dragMode.current === 'panXYZ' && dragStart.current !== undefined) {
@@ -2028,6 +2264,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           onCameraPanChange?.(xyzPanDraft.current);
           dragStart.current = undefined; dragStartY.current = undefined; dragMode.current = undefined;
           dragAxisOrigin.current = undefined; axisRangeDraft.current = undefined; setAxisRangeOverride(undefined);
+          if (clickedCleanly) setSelectedPoint(downHit ?? hover);
           return;
         }
         const start = dragStart.current, end = pointX(event), range = dragRange.current, gesture = dragMode.current;
@@ -2045,9 +2282,13 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         } else if (range && start !== undefined && gesture === 'pan' && Math.abs(end - start) > 5) {
           const delta = (range.to - range.from) * BigInt(Math.round((start - end) / innerWidth * 1_000_000)) / 1_000_000n;
           publishWindow(range.from + delta, range.to + delta, true);
+        } else if (clickedCleanly) {
+          setSelectedPoint(downHit ?? hover);
         }
       }}
       onPointerCancel={() => {
+        pointerDownScreen.current = undefined;
+        pointerDownHit.current = undefined;
         dragStart.current = undefined; dragStartY.current = undefined; dragMode.current = undefined; dragRange.current = undefined;
         dragAxisOrigin.current = undefined; axisRangeDraft.current = undefined;
         const cancelledCamera = cameraDrag.current
@@ -2065,9 +2306,21 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         if (dragHoldTimer.current !== undefined) window.clearTimeout(dragHoldTimer.current);
         dragHoldTimer.current = undefined; setBrush(undefined); setXyBrush(undefined); setAxisRangeOverride(undefined);
       }}
-      onDoubleClick={() => {
+      onDoubleClick={event => {
+        const clickTarget = hover ?? selectedPoint;
+        if (clickTarget) {
+          const rect = event.currentTarget.getBoundingClientRect();
+          const scaleX = rect.width / Math.max(plotWidth, 1);
+          const scaleY = rect.height / Math.max(plotHeight, 1);
+          const cx = pointX(event), cy = pointY(event);
+          if (isWithinHoverRadius((clickTarget.screenX - cx) * scaleX, (clickTarget.screenY - cy) * scaleY)) {
+            onInspect?.(clickTarget.point, clickTarget.variableId);
+            return;
+          }
+        }
         hoverKey.current = '';
         setHover(undefined);
+        setSelectedPoint(undefined);
         if (mode === 'xyz') {
           xyzPanDraft.current = { x: 0, y: 0 }; setXyzPanOffset(xyzPanDraft.current); onCameraPanChange?.(xyzPanDraft.current);
           cameraDegreesDraft.current = cameraInitialDegrees.current;
@@ -2161,9 +2414,12 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
             cx={marker.x} cy={marker.y} r="3.5" fill={marker.color} stroke="none" pointerEvents="none"/>)
           : [])}
         {hover && <g className="vh-plot-hover" data-xyz-hover-point={mode === 'xyz' ? 'true' : 'false'}>
-          {mode !== 'xyz' && <line x1={hover.screenX} y1={SVG.top} x2={hover.screenX} y2={SVG.top + innerHeight} stroke="#707a88" strokeDasharray="4 4"/>}
-          <circle cx={hover.screenX} cy={hover.screenY} r="4" fill="#fff" stroke="#2865b0" strokeWidth="2"/></g>}
+          <circle cx={hover.screenX} cy={hover.screenY} r="4.5" fill="var(--vh-plot-bg, #ffffff)" stroke="#0b57d0" strokeWidth="2" pointerEvents="none"/></g>}
+        {selectedPoint && <circle className="vh-plot-selected" cx={selectedPoint.screenX} cy={selectedPoint.screenY}
+          r="4.5" fill="#0b57d0" stroke="#ffffff" strokeWidth="1.5" pointerEvents="none"/>}
       </g>
+      {changeMarkerX !== undefined && <line className="vh-change-marker-line" x1={changeMarkerX} y1={SVG.top}
+        x2={changeMarkerX} y2={SVG.top + innerHeight} stroke="#d97706" strokeWidth="1.5" strokeDasharray="5 3" pointerEvents="none"/>}
       {referenceX !== undefined && <line className="vh-reference-line" x1={referenceX} y1={SVG.top}
         x2={referenceX} y2={SVG.top + innerHeight} stroke="#c35c24" strokeDasharray="3 3" pointerEvents="none"/>}
       {brush && Math.abs(brush.to - brush.from) > 5 && <rect x={Math.min(brush.from, brush.to)} y={SVG.top}
@@ -2223,15 +2479,19 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       </select></label>
     </div>}
     {plotSettings?.showLegend !== false && <div className={trajectoryLegend ? 'vh-plot-legend vh-trajectory-legend' : 'vh-plot-legend'}
-      style={legendStyle} aria-label="历史图例">
+      style={legendStyle} aria-label="历史图例"
+      onPointerDown={event => { if (event.altKey && event.button === 0) startLegendPointer('move', event); }}
+      onPointerMove={event => { if (legendPointer.current) moveLegendPointer(event); }}
+      onPointerUp={event => { if (legendPointer.current) endLegendPointer(event); }}
+      onPointerCancel={event => { if (legendPointer.current) endLegendPointer(event); }}>
       <div className="vh-plot-legend-head" onPointerDown={event => startLegendPointer('move', event)}
         onPointerMove={moveLegendPointer} onPointerUp={endLegendPointer} onPointerCancel={endLegendPointer}
-        aria-label="移动图例" title="拖动图例">
+        aria-label="移动图例" title="拖动图例（或按住 Alt 拖动）">
         <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><circle cx="3" cy="3" r="1"/><circle cx="9" cy="3" r="1"/><circle cx="3" cy="9" r="1"/><circle cx="9" cy="9" r="1"/></svg>
       </div>
-      <div className="vh-plot-legend-items">{built.paths.map((series, index) => {
+      <div className="vh-plot-legend-items" data-columns={legendColumnsMode}>{built.paths.map((series, index) => {
         const trajectory = trajectoryLegend ? trajectories?.find(track => track.id === series.id) : undefined;
-        return <button key={series.id}
+        return <button key={series.id} data-legend-series-id={series.id}
       aria-pressed={isSeriesVisible(series.id)} onClick={() => toggleSeries(series.id)}>
       <i style={{ background: series.color || COLORS[index % COLORS.length], height: Math.max(1, series.lineWidth ?? 1.8),
         borderTop: series.linePattern === 'solid' ? undefined : `${Math.max(1, series.lineWidth ?? 1.8)}px dashed ${series.color || COLORS[index % COLORS.length]}` }}/><span>{trajectory ? trajectory.label || '三维轨迹' : series.name}</span>
@@ -2243,15 +2503,151 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         onPointerDown={event => startLegendPointer('resize', event)} onPointerMove={moveLegendPointer}
         onPointerUp={endLegendPointer} onPointerCancel={endLegendPointer}/>
     </div>}
-    {hover && <button className="vh-plot-point" onClick={() => onInspect?.(hover.point, hover.variableId)}
-      title={hover.point.denseStateActivity ? '密集状态活动摘要，悬停读取真实观测，点击查看完整记录' : '悬停值来自真实历史观测，点击查看完整记录'}>
-      {built.paths.find(series => series.id === hover.variableId)?.name ?? hover.variableId} · {
-        hoverDetail?.key === hover.key ? hoverDetail.value
-          : hoverDetailBusy ? '正在读取精确历史样本…'
-            : hover.point.denseStateActivity ? denseStateActivityText(hover.point)
-              : `${hover.point.bucketProjection ? '≈ ' : ''}${hover.point.engineering ?? hover.point.raw ?? hover.point.display ?? '无值'} · ${hover.point.receiveNs} ns · ${hover.point.source ?? ''} / ${hover.point.channel ?? ''}`}
-      {hover.point.referenceValue ? ` · 参考值 ${hover.point.referenceValue}` : ''}
-    </button>}
+    {changeMarkerX !== undefined && changeMarker && <div className="vh-change-badge"
+      style={{
+        left: Math.min(Math.max(SVG.left + 4, changeMarkerX * ((surfaceSize.width || plotWidth) / Math.max(plotWidth, 1)) + 6), Math.max(SVG.left + 4, (surfaceSize.width || plotWidth) - 180)),
+        top: (SVG.top + 6) * ((surfaceSize.height || plotHeight) / Math.max(plotHeight, 1)),
+      }}>
+      <span>{changeMarker.beforeText || '—'} → {changeMarker.afterText || '—'}</span>
+      {onClearChangeMarker && <button type="button" aria-label="清除变化定位标记" onClick={onClearChangeMarker}>×</button>}
+    </div>}
+    {(() => {
+      const scaleSurfaceX = (surfaceSize.width || plotWidth) / Math.max(plotWidth, 1);
+      const scaleSurfaceY = (surfaceSize.height || plotHeight) / Math.max(plotHeight, 1);
+      const containerW = surfaceSize.width || plotWidth;
+      const containerH = surfaceSize.height || plotHeight;
+      const renderCallout = (hit: PlotPointHit, variant: 'hover' | 'selected' | 'pinned', opts?: { id?: string; offsetX?: number; offsetY?: number }) => {
+        const info = calloutParts(hit);
+        const px = hit.screenX * scaleSurfaceX + (opts?.offsetX ?? 0);
+        const py = hit.screenY * scaleSurfaceY + (opts?.offsetY ?? 0);
+        const cardW = 224;
+        const cardH = hit.point.axisValues ? 96 : 74;
+        const left = px + 14 + cardW > containerW - 8 ? Math.max(8, px - cardW - 14) : Math.max(8, px + 14);
+        const top = Math.max(8, Math.min(py - 18, Math.max(8, containerH - cardH)));
+        const av = hit.point.axisValues;
+        return <div key={opts?.id ?? `callout-${variant}`}
+          className={`vh-plot-callout is-${variant}`}
+          data-pinned-id={opts?.id}
+          style={{ left, top }}
+          title={variant === 'hover' ? undefined : '双击查看完整样本，右键打开操作菜单'}
+          onPointerDown={variant === 'pinned' && opts?.id ? event => {
+            if (event.button !== 0) return;
+            event.stopPropagation();
+            pinnedDrag.current = { id: opts.id!, startX: event.clientX, startY: event.clientY, origX: opts.offsetX ?? 0, origY: opts.offsetY ?? 0 };
+            event.currentTarget.setPointerCapture(event.pointerId);
+          } : undefined}
+          onPointerMove={variant === 'pinned' ? event => {
+            const drag = pinnedDrag.current;
+            if (!drag || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+            const dx = event.clientX - drag.startX, dy = event.clientY - drag.startY;
+            setPinnedLabels(prev => prev.map(item => item.id === drag.id ? { ...item, offsetX: drag.origX + dx, offsetY: drag.origY + dy } : item));
+          } : undefined}
+          onPointerUp={variant === 'pinned' ? event => {
+            if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+            pinnedDrag.current = undefined;
+          } : undefined}
+          onPointerCancel={variant === 'pinned' ? () => { pinnedDrag.current = undefined; } : undefined}
+          onDoubleClick={variant !== 'hover' ? event => { event.stopPropagation(); onInspect?.(hit.point, hit.variableId); } : undefined}>
+          <div className="vh-callout-head">
+            <span className="vh-callout-swatch" style={{ background: info.color }}/>
+            <span className="vh-callout-name">{info.name}</span>
+            {info.telemetryId && info.telemetryId !== info.name && <span className="vh-callout-id">{info.telemetryId}</span>}
+          </div>
+          <div className="vh-callout-time">{info.timeText}</div>
+          {av ? <div className="vh-callout-paired">
+            <div className="vh-callout-paired-row"><span>X</span><strong>{av.x.engineering ?? av.x.raw ?? av.x.value}</strong></div>
+            <div className="vh-callout-paired-row"><span>Y</span><strong>{av.y.engineering ?? av.y.raw ?? av.y.value}</strong></div>
+            {av.z && <div className="vh-callout-paired-row"><span>Z</span><strong>{av.z.engineering ?? av.z.raw ?? av.z.value}</strong></div>}
+          </div> : <div className="vh-callout-value">
+            <span>{hoverDetailBusy && detailTarget?.key === hit.key && hoverDetail?.key !== hit.key ? '正在读取精确历史样本…' : info.valueText}</span>
+            {info.unit && <small>{info.unit}</small>}
+            {hit.point.referenceValue && <small>参考 {hit.point.referenceValue}</small>}
+          </div>}
+        </div>;
+      };
+      const pinnedKeys = new Set(pinnedLabels.map(item => item.hit.key));
+      const activeHit = hover ?? selectedPoint;
+      const activeVariant = hover ? 'hover' : 'selected';
+      return <>
+        {pinnedLabels.map(item => renderCallout(item.hit, 'pinned', { id: item.id, offsetX: item.offsetX, offsetY: item.offsetY }))}
+        {activeHit && !pinnedKeys.has(activeHit.key) && renderCallout(activeHit, activeVariant)}
+      </>;
+    })()}
+    {contextMenu && <div className="vh-copy-menu" role="menu" style={{ left: contextMenu.left, top: contextMenu.top }}>
+      {contextMenu.kind === 'legend' && <>
+        {contextMenu.seriesId && (mode === 'time' || mode === 'step') && onLocateCurve && <button role="menuitem" onClick={() => {
+          onLocateCurve(contextMenu.seriesId!); setContextMenu(undefined);
+        }}>定位此曲线变化…</button>}
+        {contextMenu.seriesId && <button role="menuitem" onClick={() => {
+          toggleSeries(contextMenu.seriesId!); setContextMenu(undefined);
+        }}>{isSeriesVisible(contextMenu.seriesId) ? '隐藏此曲线' : '显示此曲线'}</button>}
+        <button role="menuitem" onClick={() => { setAllSeriesVisibility(true); setContextMenu(undefined); }}>显示该子图全部曲线</button>
+        <button role="menuitem" onClick={() => { setAllSeriesVisibility(false); setContextMenu(undefined); }}>隐藏该子图全部曲线</button>
+        <hr/>
+        <button role="menuitem" disabled={!plotSettings || !onPlotSettingsChange} onClick={() => {
+          if (plotSettings && onPlotSettingsChange) onPlotSettingsChange({ ...plotSettings, showLegend: false });
+          setContextMenu(undefined);
+        }}>隐藏图例</button>
+        <button role="menuitem" onClick={() => { resetLegendLayout(); setContextMenu(undefined); }}>恢复默认图例位置和大小</button>
+      </>}
+      {contextMenu.kind === 'axis' && <>
+        <button role="menuitem" onClick={() => {
+          if (contextMenu.axis === 'x' && (mode === 'time' || mode === 'step')) fitPlotLocally();
+          else if (contextMenu.axis && plotSettings && onPlotSettingsChange) {
+            onPlotSettingsChange({ ...plotSettings, axes: { ...plotSettings.axes,
+              [contextMenu.axis]: { ...plotSettings.axes[contextMenu.axis], automatic: true, min: undefined, max: undefined },
+            } });
+          }
+          setContextMenu(undefined);
+        }}>自动范围</button>
+        {onOpenSettings && <button role="menuitem" onClick={() => { onOpenSettings('axes'); setContextMenu(undefined); }}>设置坐标轴范围…</button>}
+      </>}
+      {contextMenu.kind === 'pinned' && contextMenu.hit && <>
+        <button role="menuitem" onClick={() => { void copyHitTimeAndValue(contextMenu.hit!); setContextMenu(undefined); }}>复制时间和值</button>
+        <button role="menuitem" onClick={() => { onInspect?.(contextMenu.hit!.point, contextMenu.hit!.variableId); setContextMenu(undefined); }}>查看样本详情…</button>
+        <hr/>
+        <button role="menuitem" onClick={() => {
+          setPinnedLabels(prev => prev.filter(item => item.id !== contextMenu.pinnedId));
+          setContextMenu(undefined);
+        }}>删除此标签</button>
+        <button role="menuitem" onClick={() => { setPinnedLabels([]); setContextMenu(undefined); }}>清空数据标签</button>
+      </>}
+      {contextMenu.kind === 'canvas' && <>
+        {changeMarker && onClearChangeMarker && <>
+          <button role="menuitem" onClick={() => { onClearChangeMarker(); setContextMenu(undefined); }}>删除状态变化标签</button>
+          <hr/>
+        </>}
+        {contextMenu.hit && <>
+          <button role="menuitem" onClick={() => {
+            const hit = contextMenu.hit!;
+            setPinnedLabels(prev => prev.some(item => item.hit.key === hit.key)
+              ? prev : [...prev, { id: `pin-${Date.now()}-${prev.length}`, hit, offsetX: 0, offsetY: 0 }]);
+            setContextMenu(undefined);
+          }}>固定数据标签</button>
+          <button role="menuitem" onClick={() => { void copyHitTimeAndValue(contextMenu.hit!); setContextMenu(undefined); }}>复制时间和值</button>
+          <button role="menuitem" onClick={() => { onInspect?.(contextMenu.hit!.point, contextMenu.hit!.variableId); setContextMenu(undefined); }}>查看样本详情…</button>
+          {selectedPoint && <button role="menuitem" onClick={() => { setSelectedPoint(undefined); setContextMenu(undefined); }}>清除选中</button>}
+          <hr/>
+        </>}
+        {pinnedLabels.length > 0 && <button role="menuitem" onClick={() => { setPinnedLabels([]); setContextMenu(undefined); }}>清空数据标签</button>}
+        <button role="menuitem" disabled={mode === 'xyz' || !plotSettings || !onPlotSettingsChange} onClick={() => {
+          addReferenceAtSvgY(contextMenu.svgY); setContextMenu(undefined);
+        }}>添加辅助线</button>
+        {(plotSettings?.referenceLines.length ?? 0) > 0 && <button role="menuitem" onClick={() => {
+          if (plotSettings && onPlotSettingsChange) onPlotSettingsChange({ ...plotSettings, referenceLines: [] });
+          setContextMenu(undefined);
+        }}>清除全部辅助线</button>}
+        <hr/>
+        <button role="menuitem" disabled={!plotSettings || !onPlotSettingsChange} onClick={() => {
+          if (plotSettings && onPlotSettingsChange) onPlotSettingsChange({ ...plotSettings, showLegend: !(plotSettings.showLegend !== false) });
+          setContextMenu(undefined);
+        }}>{plotSettings?.showLegend !== false ? '隐藏图例' : '显示图例'}</button>
+        <button role="menuitem" onClick={() => { resetLegendLayout(); setContextMenu(undefined); }}>恢复默认图例位置和大小</button>
+        <button role="menuitem" onClick={() => { fitPlotLocally(); setContextMenu(undefined); }}>适应全图</button>
+        {onOpenSettings && <button role="menuitem" onClick={() => { onOpenSettings('curves'); setContextMenu(undefined); }}>曲线设置…</button>}
+        {onCopyImage && <button role="menuitem" onClick={() => { onCopyImage(); setContextMenu(undefined); }}>复制图像</button>}
+      </>}
+    </div>}
     {!built.paths.length && <p className="vh-plot-empty">当前范围没有可绘制的有效样本。</p>}
   </section>;
 }
