@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resizeFigure } from '../packages/vtsuite-history/src/history-figures.js';
+import { formatChangeCellValue, resizeFigure } from '../packages/vtsuite-history/src/history-figures.js';
 import {
-  findNearestTimeSeriesPoint, formatCompactCalloutText, isWithinHoverRadius, pairedWheelFactor, PLOT_HOVER_MAX_DISTANCE_PX,
+  findNearestTimeSeriesPoint, formatCalloutValue, formatCompactCalloutText, isWithinHoverRadius, pairedWheelFactor, PLOT_HOVER_MAX_DISTANCE_PX,
   rangeFromPixelBox, rotateHistoryPlotView3D,
 } from '../packages/vtsuite-history/src/history-plot.js';
 import { panRange, zoomRange } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
@@ -67,18 +67,46 @@ test('compact callout text formats VTM 3-line structure cleanly', () => {
   );
 });
 
-test('resizeFigure supports 1x2 horizontal split and custom NxM multi-subplot layouts', () => {
+test('resizeFigure supports 1x2 horizontal split and custom NxM multi-subplot layouts without duplicating curves', () => {
+  const initialSingle = { layout: '1×1' as const, panels: [{ id: 'panel-1', type: 'time' as const, ids: ['v1'] }] };
+  const singleSplit = resizeFigure(initialSingle, '2×1', ['v1']);
+  assert.equal(singleSplit.layout, '2×1');
+  assert.deepEqual(singleSplit.panels.map(panel => panel.ids), [['v1'], []]);
+
   const initial = { layout: '1×1' as const, panels: [{ id: 'panel-1', type: 'time' as const, ids: ['v1', 'v2'] }] };
   const hSplit = resizeFigure(initial, '1×2', ['v1', 'v2', 'v3']);
   assert.equal(hSplit.layout, '1×2');
   assert.equal(hSplit.panels.length, 2);
   assert.deepEqual(hSplit.panels[0]?.ids, ['v1', 'v2']);
-  assert.deepEqual(hSplit.panels[1]?.ids, ['v2']);
+  assert.deepEqual(hSplit.panels[1]?.ids, ['v3']);
 
   const custom = resizeFigure(hSplit, '2×3', ['v1', 'v2', 'v3']);
   assert.equal(custom.layout, '2×3');
   assert.equal(custom.panels.length, 6);
-  assert.deepEqual(custom.panels[5]?.ids, ['v3']);
+  assert.deepEqual(custom.panels.map(panel => panel.ids), [['v1', 'v2'], ['v3'], [], [], [], []]);
+});
+
+test('formatCalloutValue balances length and precision while keeping exact value available', () => {
+  const longFloat = formatCalloutValue('-5.2536730766296387');
+  assert.equal(longFloat.display, '-5.253673');
+  assert.equal(longFloat.full, '-5.2536730766296387');
+  assert.equal(longFloat.truncated, true);
+
+  assert.equal(formatCalloutValue('≈ 28.500000').display, '≈ 28.5');
+  assert.equal(formatCalloutValue('123456789012').display, '123456789012');
+  assert.equal(formatCalloutValue('0.00001234567').display, '1.23457e-5');
+  const longLabel = formatCalloutValue('ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+  assert.equal(longLabel.display, 'ABCDEFGHIJKLMNOPQRS…');
+  assert.equal(longLabel.full, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+  assert.equal(longLabel.truncated, true);
+});
+
+test('formatChangeCellValue handles both UI fields and native findChange payload fields', () => {
+  assert.equal(formatChangeCellValue({ engineering_value: '-5.25', value: '-5.25' }, 'engineering'), '-5.25');
+  assert.equal(formatChangeCellValue({ old_value: '-5.25', new_value: '3.75', value: '3.75' }, 'engineering'), '3.75');
+  assert.equal(formatChangeCellValue({ raw_hex: '0x1A', engineering_value: '26' }, 'both'), '0x1A / 26');
+  assert.equal(formatChangeCellValue({ rawHex: '0x1A', display: '正常' }, 'raw'), '0x1A');
+  assert.equal(formatChangeCellValue({ display: '正常' }, 'engineering'), '正常');
 });
 
 test('history time-series hit testing selects a single narrow spike, bucket peak, and isolated point', () => {

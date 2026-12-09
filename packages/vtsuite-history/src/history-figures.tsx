@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes } from './history-plot.js';
+import { formatCalloutValue, HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes } from './history-plot.js';
 import { decodeHistoryViewport } from './history-viewport.js';
-import { FigureMenu, FigureTool } from './figure-tools.js';
+import { FigureMenu, FigureTool, useDismissibleDetails } from './figure-tools.js';
 import { HistoryDialog } from './history-dialog.js';
 import type { HistoryTrajectory } from './history-trajectory.js';
 import { historyTabKey, formatReceiveTime, type HistoryController, type HistoryQueryTab, type HistoryRow, type Json } from './controller.js';
@@ -48,8 +48,19 @@ export function historyHoverValueMode(tabMode: HistoryQueryTab['valueMode'], plo
 
 export function resizeFigure(config: HistoryFigure, layout: HistoryFigure['layout'], ids: string[]): HistoryFigure {
   const [rows, columns] = layout.split('×').map(Number) as [number, number];
-  return { layout, panels: Array.from({ length: rows * columns }, (_, index) =>
-    config.panels[index] ?? { id: `panel-${index + 1}`, type: 'time', ids: ids.length ? [ids[index % ids.length]!] : [] }) };
+  const count = Math.max(1, rows * columns);
+  const existing = config.panels.slice(0, count);
+  const used = new Set(existing.flatMap(panel => panel.ids));
+  const unassigned = ids.filter(id => !used.has(id));
+  let cursor = 0;
+  return {
+    layout,
+    panels: Array.from({ length: count }, (_, index) => {
+      if (existing[index]) return existing[index]!;
+      const nextId = unassigned[cursor++];
+      return { id: `panel-${index + 1}`, type: 'time', ids: nextId ? [nextId] : [] };
+    }),
+  };
 }
 
 function referenceForColumn(column: HistoryQueryTab['columns'][number]): Reference {
@@ -291,11 +302,23 @@ export async function captureHistoryFigures() {
   }));
 }
 
+export function formatChangeCellValue(cell?: Json, mode: string = 'engineering'): string {
+  if (!cell) return '';
+  const raw = cell.rawHex ?? cell.raw_hex ?? cell.raw ?? cell.raw_value;
+  const decoded = cell.display ?? cell.display_value ?? cell.engineering ?? cell.engineering_value
+    ?? cell.new_value ?? cell.old_value ?? cell.value;
+  if (mode === 'raw') {
+    const picked = raw ?? cell.value;
+    return picked == null ? '' : String(picked);
+  }
+  if (mode === 'both') {
+    return [raw, decoded].filter(value => value != null && value !== '').map(String).join(' / ');
+  }
+  return decoded == null ? '' : String(decoded);
+}
+
 function Value({ cell, mode }: { cell?: Json; mode: string }) {
-  const raw = cell?.rawHex || cell?.raw_hex || cell?.raw;
-  if (mode === 'raw') return raw ?? '';
-  const decoded = cell?.display ?? cell?.engineering;
-  return mode === 'both' ? [raw, decoded].filter(value => value != null && value !== '').join(' / ') : decoded ?? '';
+  return formatChangeCellValue(cell, mode);
 }
 
 export function HistoryFigures({ tab, controller, onSample, onExport, onReport, onReplay }: {
@@ -323,6 +346,8 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   const search = useRef<AbortController>();
   const grid = useRef<HTMLDivElement>(null);
   const templateInput = useRef<HTMLInputElement>(null);
+  const curveMenuRef = useRef<HTMLDetailsElement>(null);
+  const curveMenuDismissProps = useDismissibleDetails(curveMenuRef);
   useEffect(() => () => search.current?.abort(), []);
   const range = { fromNs: tab.plotFromNs ?? tab.fromNs, toNs: tab.plotToNs ?? tab.toNs };
   useEffect(() => { if (!referenceLinked) setReferenceTimeNs(undefined); }, [referenceLinked]);
@@ -492,18 +517,14 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     } finally { if (search.current === request) setLocating(false); }
   };
   const changeTransitionText = (cell?: Json) => {
-    if (!cell) return '';
-    const raw = cell.rawHex ?? cell.raw_hex ?? cell.raw;
-    if (tab.valueMode === 'raw') return raw == null ? '' : String(raw);
-    const decoded = cell.display ?? cell.engineering;
-    if (tab.valueMode === 'both') return [raw, decoded].filter(value => value != null && value !== '').join(' / ');
-    return decoded == null ? '' : String(decoded);
+    const text = formatChangeCellValue(cell, tab.valueMode);
+    return text ? formatCalloutValue(text, 16).display : '';
   };
   return <section className="vh-result-body vh-figures" data-box-zoom={boxZoom} data-reference-linked={referenceLinked}
     data-history-query-id={tab.queryId} data-history-tab-id={tabRef}
     data-history-agent-request-id={tab.borrowedFigure?.requestId ?? ''}>
     <div className="vh-figure-toolbar" role="toolbar" aria-label="历史绘图工具">
-      <details className="vh-figure-menu vh-curve-choices">
+      <details ref={curveMenuRef} className="vh-figure-menu vh-curve-choices" {...curveMenuDismissProps}>
         <summary title="选择当前子图的曲线">曲线 {panel.ids.length}/{ids.length}</summary>
         <div aria-label="当前子图曲线">{tab.columns.map(column=><label key={column.id}>
           <input type="checkbox" checked={panel.ids.includes(column.id)} onChange={event=>{

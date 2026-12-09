@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 const shapes = {
   zoom: <><path d="M3 3h4m3 0h3m0 3v4M3 6v6h5"/><circle cx="13" cy="13" r="3.2"/><path d="m15.4 15.4 3.6 3.6"/></>,
@@ -17,16 +17,62 @@ type IconName = keyof typeof shapes;
 function Glyph({name}:{name:IconName}){
   return <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{shapes[name]}</svg>;
 }
+
+/** Close a `<details>` dropdown reliably on outside pointerdown, Escape, or window blur. */
+export function useDismissibleDetails(ref: React.RefObject<HTMLDetailsElement | null>) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const el = ref.current;
+      if (el && !(event.target instanceof Node && el.contains(event.target))) el.open = false;
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      const el = ref.current;
+      if (event.key === 'Escape' && el?.open) {
+        event.preventDefault();
+        el.open = false;
+        el.querySelector('summary')?.focus();
+      }
+    };
+    const onBlur = () => {
+      if (ref.current) ref.current.open = false;
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [open, ref]);
+  return {
+    onToggle: (event: React.SyntheticEvent<HTMLDetailsElement>) => setOpen(event.currentTarget.open),
+    onBlur: (event: React.FocusEvent<HTMLDetailsElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open = false;
+    },
+    onKeyDown: (event: React.KeyboardEvent<HTMLDetailsElement>) => {
+      if (event.key === 'Escape' && event.currentTarget.open) {
+        event.preventDefault();
+        event.currentTarget.open = false;
+        event.currentTarget.querySelector('summary')?.focus();
+      }
+    },
+  };
+}
+
 export function FigureTool({icon,label,onClick,pressed,disabled}:{icon:IconName;label:string;onClick():void;pressed?:boolean;disabled?:boolean}){
   return <button className={`vh-figure-tool ${icon === 'settings' || icon === 'copy' ? 'vtm-emphasis-action' : 'vtm-toggle-action'}`} type="button" aria-label={label} title={label} aria-pressed={pressed} disabled={disabled} onClick={onClick}><Glyph name={icon}/></button>;
 }
 export function FigureMenu({icon,label,children}:{icon:IconName;label:string;children:React.ReactNode}){
-  return <details className="vh-figure-menu" onBlur={event=>{
-    if(!event.currentTarget.contains(event.relatedTarget as Node|null))event.currentTarget.open=false;
-  }} onKeyDown={event=>{if(event.key==='Escape'){event.currentTarget.open=false;event.currentTarget.querySelector('summary')?.focus();}}}>
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const dismissProps = useDismissibleDetails(detailsRef);
+  return <details ref={detailsRef} className="vh-figure-menu" {...dismissProps}>
     <summary className="vh-figure-tool" title={label} aria-label={label}><Glyph name={icon}/></summary>
     <div role="menu" aria-label={label} onClick={event=>{
-      if((event.target as HTMLElement).closest('button')) (event.currentTarget.parentElement as HTMLDetailsElement).open=false;
+      const target = (event.target as HTMLElement).closest('button');
+      if (target && !(target as HTMLButtonElement).disabled && detailsRef.current) detailsRef.current.open = false;
     }}>{children}</div>
   </details>;
 }

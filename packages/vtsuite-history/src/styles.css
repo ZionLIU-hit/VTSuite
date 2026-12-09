@@ -196,9 +196,20 @@ dialog.vh-floating-tool{position:fixed;inset:auto;z-index:1850;margin:0}
 .vh-layout{position:relative}
 .vh-splitter{position:relative;z-index:2;width:5px;min-width:5px;margin:0 -2px;touch-action:none}
 .vh-splitter:focus-visible{outline:2px solid var(--vh-accent);outline-offset:-2px}
-.vh-variable-matches{max-height:30vh;overflow:auto;border:1px solid var(--vh-line);border-radius:4px;background:var(--vh-bg)}
-.vh-variable-matches .vh-variable-row{padding:5px 7px}
-.vh-variable-matches .vh-results-limit{padding:6px 8px}
+.vh-variable-picker{position:relative}
+.vh-variable-matches{position:fixed;z-index:45;display:flex;flex-direction:column;max-height:min(340px,46vh);overflow:hidden;border:1px solid var(--vh-line);border-radius:6px;background:var(--vh-bg);box-shadow:var(--dsw-elevation-prominent,0 8px 24px #00000028)}
+.vh-variable-matches-list{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden}
+.vh-variable-matches .vh-variable-row{grid-template-columns:15px minmax(0,1fr);align-items:center;gap:7px;min-height:32px;padding:4px 8px}
+.vh-variable-matches .vh-variable-row input{margin:0;width:14px;height:14px}
+.vh-variable-matches .vh-variable-row:hover,.vh-variable-matches .vh-variable-row.is-active{background:color-mix(in srgb,var(--vh-accent) 10%,var(--vh-bg))}
+.vh-variable-matches .vh-variable-row.is-selected{background:color-mix(in srgb,var(--vh-accent) 6%,var(--vh-bg))}
+.vh-variable-matches .vh-variable-main{gap:1px;line-height:1.25}
+.vh-variable-matches .vh-variable-main strong{font-size:12.5px;line-height:1.3;font-weight:500}
+.vh-variable-matches .vh-variable-main small{font-size:11px;line-height:1.25}
+.vh-variable-matches .vh-empty{padding:14px 10px;text-align:center;font-size:12px}
+.vh-variable-matches .vh-empty strong{display:block;margin-bottom:6px;font-weight:500}
+.vh-variable-matches-footer{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border-top:1px solid var(--vh-line);background:var(--vh-panel);font-size:11px;color:var(--vh-muted)}
+.vh-variable-matches-footer .vh-btn.small{min-height:22px;padding:1px 7px;font-size:11px}
 .vh-resolution-issues{max-height:96px;overflow:auto;padding:5px 8px;border:1px solid #e7b8b4;border-radius:4px;background:color-mix(in srgb,#b42318 5%,var(--vh-bg));color:#b42318;font-size:11px}
 .vh-resolution-issues p{margin:2px 0}
 .vh-template-menu-anchor{position:relative;width:100%}

@@ -1,5 +1,5 @@
 import { watchHistoryPaint } from './history-paint.js';
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client';
@@ -832,6 +832,14 @@ function mount(root: Context) {
     const [monitorPicker, setMonitorPicker] = useState<{ templates: Json[]; selectedId: string; query: string; loading: boolean; error: string }>();
     const templateMenuRef = useRef<HTMLDivElement>(null);
     const templateFileRef = useRef<HTMLInputElement>(null);
+    const [variablePickerOpen, setVariablePickerOpen] = useState(false);
+    const [variablePickerLimit, setVariablePickerLimit] = useState(60);
+    const [variablePickerActiveIndex, setVariablePickerActiveIndex] = useState(-1);
+    const [variablePickerStyle, setVariablePickerStyle] = useState<React.CSSProperties>();
+    const variablePickerRef = useRef<HTMLDivElement>(null);
+    const variableSearchInputRef = useRef<HTMLInputElement>(null);
+    const tableMoreRef = useRef<HTMLDetailsElement>(null);
+    const [tableMoreOpen, setTableMoreOpen] = useState(false);
     const [selectedDraftKeys, setSelectedDraftKeys] = useState<string[]>([]);
     const draftAnchor = useRef('');
     const draftList = useRef<HTMLDivElement>(null);
@@ -880,10 +888,56 @@ function mount(root: Context) {
         if (!templateMenuRef.current?.contains(event.target as Node)) setTemplateMenuOpen(false);
       };
       const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setTemplateMenuOpen(false); };
-      document.addEventListener('pointerdown', dismiss);
+      const onBlur = () => setTemplateMenuOpen(false);
+      document.addEventListener('pointerdown', dismiss, true);
       document.addEventListener('keydown', escape);
-      return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape); };
+      window.addEventListener('blur', onBlur);
+      return () => {
+        document.removeEventListener('pointerdown', dismiss, true);
+        document.removeEventListener('keydown', escape);
+        window.removeEventListener('blur', onBlur);
+      };
     }, [templateMenuOpen]);
+    useEffect(() => {
+      if (!variablePickerOpen) return;
+      const dismiss = (event: PointerEvent) => {
+        if (!variablePickerRef.current?.contains(event.target as Node)) setVariablePickerOpen(false);
+      };
+      const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setVariablePickerOpen(false); };
+      const onBlur = () => setVariablePickerOpen(false);
+      document.addEventListener('pointerdown', dismiss, true);
+      document.addEventListener('keydown', escape);
+      window.addEventListener('blur', onBlur);
+      return () => {
+        document.removeEventListener('pointerdown', dismiss, true);
+        document.removeEventListener('keydown', escape);
+        window.removeEventListener('blur', onBlur);
+      };
+    }, [variablePickerOpen]);
+    useEffect(() => {
+      if (!tableMoreOpen) return;
+      const dismiss = (event: PointerEvent) => {
+        const el = tableMoreRef.current;
+        if (el && !(event.target instanceof Node && el.contains(event.target))) el.open = false;
+      };
+      const escape = (event: KeyboardEvent) => {
+        const el = tableMoreRef.current;
+        if (event.key === 'Escape' && el?.open) {
+          event.preventDefault();
+          el.open = false;
+          el.querySelector('summary')?.focus();
+        }
+      };
+      const onBlur = () => { if (tableMoreRef.current) tableMoreRef.current.open = false; };
+      document.addEventListener('pointerdown', dismiss, true);
+      document.addEventListener('keydown', escape);
+      window.addEventListener('blur', onBlur);
+      return () => {
+        document.removeEventListener('pointerdown', dismiss, true);
+        document.removeEventListener('keydown', escape);
+        window.removeEventListener('blur', onBlur);
+      };
+    }, [tableMoreOpen]);
     useEffect(() => {
       const availableKeys = new Set(state.selectedVariables.map(historyVariableKey));
       setSelectedDraftKeys(current => {
@@ -1020,6 +1074,31 @@ function mount(root: Context) {
       const search = [variable.telemetryId ?? variable.id, variable.id, variable.name, variable.variableName, variable.sourceSymbol, variable.unit, variable.group].join(' ').toLocaleLowerCase();
       return words.every(word => search.includes(word));
     }) : state.variables;
+    const visibleVariableMatches = allFiltered.slice(0, variablePickerLimit);
+    useLayoutEffect(() => {
+      if (!variablePickerOpen) { setVariablePickerStyle(undefined); return; }
+      const updatePosition = () => {
+        const anchor = variablePickerRef.current?.querySelector<HTMLElement>('.vh-variable-search') ?? variablePickerRef.current;
+        if (!anchor) return;
+        const rect = anchor.getBoundingClientRect();
+        const width = Math.min(Math.max(rect.width, 300), Math.max(220, window.innerWidth - 16));
+        const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+        const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - 12);
+        const spaceAbove = Math.max(0, rect.top - 48);
+        const openAbove = spaceBelow < 180 && spaceAbove > spaceBelow;
+        const maxHeight = Math.max(140, Math.min(340, openAbove ? spaceAbove : spaceBelow));
+        setVariablePickerStyle(openAbove
+          ? { position: 'fixed', left, bottom: Math.max(8, window.innerHeight - rect.top + 4), width, maxHeight }
+          : { position: 'fixed', left, top: Math.min(window.innerHeight - 140, rect.bottom + 4), width, maxHeight });
+      };
+      updatePosition();
+      window.addEventListener('resize', updatePosition);
+      window.addEventListener('scroll', updatePosition, true);
+      return () => {
+        window.removeEventListener('resize', updatePosition);
+        window.removeEventListener('scroll', updatePosition, true);
+      };
+    }, [variablePickerOpen, conditionsWidth, conditionsCollapsed]);
     const resizeConditions = (event: React.PointerEvent<HTMLDivElement>) => {
       if (conditionsCollapsed || !layoutRef.current) return;
       const rect = layoutRef.current.getBoundingClientRect();
@@ -1046,27 +1125,86 @@ function mount(root: Context) {
               <div className="vh-section-title"><span>查询变量 · {state.selectedVariables.length} / {MAX_HISTORY_VARIABLES}</span><span className="vh-flex"/>
                 <button className="vh-btn small" onClick={() => { setVariableBrowserOpen(true); if (!state.variables.length && !state.loading) void controller.loadVariables(state.selectedSourceIds, { silent: true }); }}>浏览选取…</button>
               </div>
-              <div className="vh-input-row vh-variable-search">
-                <input aria-label="搜索遥测变量" value={state.variableQuery}
-                  onFocus={() => { if (!state.variables.length && !state.loading) void controller.loadVariables(state.selectedSourceIds, { silent: true }); }}
-                  onChange={event => controller.patch({ variableQuery: event.target.value })}
-                  placeholder="搜索 ID、名称或变量名"/>
-                <button className="vh-btn small vh-search-clear" aria-label="清空搜索"
-                  onClick={() => controller.patch({ variableQuery: '' })}>清空</button>
+              <div className="vh-variable-picker" ref={variablePickerRef}
+                onBlur={event => {
+                  const related = event.relatedTarget as Node | null;
+                  if (related && !event.currentTarget.contains(related)) setVariablePickerOpen(false);
+                }}>
+                <div className="vh-input-row vh-variable-search">
+                  <input ref={variableSearchInputRef} aria-label="搜索遥测变量" value={state.variableQuery}
+                    aria-expanded={variablePickerOpen} aria-haspopup="listbox"
+                    onFocus={() => {
+                      setVariablePickerOpen(true);
+                      if (!state.variables.length && !state.loading) void controller.loadVariables(state.selectedSourceIds, { silent: true });
+                    }}
+                    onClick={() => setVariablePickerOpen(true)}
+                    onChange={event => {
+                      controller.patch({ variableQuery: event.target.value });
+                      setVariablePickerOpen(true);
+                      setVariablePickerLimit(60);
+                      setVariablePickerActiveIndex(-1);
+                    }}
+                    onKeyDown={event => {
+                      if (event.key === 'ArrowDown') {
+                        event.preventDefault();
+                        setVariablePickerOpen(true);
+                        setVariablePickerActiveIndex(index => visibleVariableMatches.length ? Math.min(visibleVariableMatches.length - 1, index + 1) : -1);
+                      } else if (event.key === 'ArrowUp') {
+                        event.preventDefault();
+                        setVariablePickerActiveIndex(index => Math.max(0, index - 1));
+                      } else if (event.key === 'Enter' && variablePickerOpen && variablePickerActiveIndex >= 0) {
+                        const target = visibleVariableMatches[variablePickerActiveIndex];
+                        if (target) {
+                          event.preventDefault();
+                          controller.toggleVariable(target);
+                        }
+                      } else if (event.key === 'Escape' && variablePickerOpen) {
+                        event.preventDefault();
+                        setVariablePickerOpen(false);
+                      }
+                    }}
+                    placeholder="搜索 ID、名称或变量名"/>
+                  <button type="button" className="vh-btn small vh-search-clear" aria-label="清空搜索"
+                    onMouseDown={event => event.preventDefault()}
+                    onClick={() => {
+                      controller.patch({ variableQuery: '' });
+                      setVariablePickerLimit(60);
+                      setVariablePickerActiveIndex(-1);
+                      variableSearchInputRef.current?.focus();
+                    }}>清空</button>
+                </div>
+                {variablePickerOpen && <div className="vh-variable-matches" style={variablePickerStyle}
+                  role="listbox" aria-label="匹配的遥测变量">
+                  <div className="vh-variable-matches-list">
+                    {visibleVariableMatches.map((variable, index) => {
+                      const key = historyVariableKey(variable);
+                      const selected = state.selectedVariables.some(item => historyVariableKey(item) === key);
+                      const active = index === variablePickerActiveIndex;
+                      const subParts = [variable.telemetryId ?? variable.id, variable.variableName, state.selectedSourceIds.length > 1 ? sourceName(variable.sourceId ?? '') : ''].filter(Boolean);
+                      return <label className={'vh-variable-row' + (active ? ' is-active' : '') + (selected ? ' is-selected' : '')} key={key}
+                        onMouseEnter={() => setVariablePickerActiveIndex(index)}>
+                        <input type="checkbox" checked={selected} onChange={() => controller.toggleVariable(variable)}/>
+                        <span className="vh-variable-main">
+                          <strong>{variable.name || variable.id}{variable.unit ? ` (${variable.unit})` : ''}</strong>
+                          <small>{subParts.join(' · ')}</small>
+                        </span>
+                      </label>;
+                    })}
+                    {!state.variables.length && <div className="vh-empty">
+                      <strong>{state.loading === '参数目录' ? '正在读取参数目录…' : '尚未读取参数目录'}</strong>
+                      {state.loading !== '参数目录' && <button type="button" className="vh-btn small" onClick={() => { setVariablePickerOpen(false); openSourceChooser(); }}>选择录制目录…</button>}
+                    </div>}
+                    {state.variables.length > 0 && !allFiltered.length && <div className="vh-empty"><strong>没有匹配参数</strong></div>}
+                  </div>
+                  {state.variables.length > 0 && <div className="vh-variable-matches-footer">
+                    <span>{allFiltered.length > visibleVariableMatches.length
+                      ? `显示 ${visibleVariableMatches.length} / ${allFiltered.length} 项`
+                      : `共 ${allFiltered.length} 项（已选 ${state.selectedVariables.length}）`}</span>
+                    {allFiltered.length > visibleVariableMatches.length && <button type="button" className="vh-btn small"
+                      onClick={() => setVariablePickerLimit(limit => limit + 60)}>显示更多</button>}
+                  </div>}
+                </div>}
               </div>
-              {state.variableQuery.trim() && <div className="vh-variable-matches" role="listbox" aria-label="匹配的遥测变量">
-                {allFiltered.slice(0, 100).map(variable => {
-                  const selected = state.selectedVariables.some(item => historyVariableKey(item) === historyVariableKey(variable));
-                  return <label className="vh-variable-row" key={historyVariableKey(variable)}>
-                    <input type="checkbox" checked={selected} onChange={() => controller.toggleVariable(variable)}/>
-                    <span className="vh-variable-main"><strong>{variable.name || variable.id}{variable.unit ? ` (${variable.unit})` : ''}</strong>
-                      <small>{variable.telemetryId ?? variable.id}{variable.variableName ? ` · ${variable.variableName}` : ''}{state.selectedSourceIds.length > 1 && variable.sourceId ? ` · ${sourceName(variable.sourceId)}` : ''}</small></span>
-                  </label>;
-                })}
-                {!state.variables.length && <div className="vh-empty"><strong>尚未读取参数目录</strong><button className="vh-btn small" onClick={openSourceChooser}>选择录制目录…</button></div>}
-                {state.variables.length > 0 && !allFiltered.length && <div className="vh-empty"><strong>没有匹配参数</strong></div>}
-                {allFiltered.length > 100 && <div className="vh-info vh-results-limit">显示前 100 项，请缩小搜索范围。</div>}
-              </div>}
               {state.loading === '参数目录' && <p className="vh-info" role="status">正在读取参数目录…</p>}
               {state.variableResolutionIssues.length > 0 && <div className="vh-resolution-issues" role="alert">
                 {state.variableResolutionIssues.map((issue, index) => <p key={index}>{issue}</p>)}
@@ -1187,14 +1325,16 @@ function mount(root: Context) {
                 ? <button className="vh-btn" onClick={() => controller.setTabView(historyTabKey(activeTab), 'plot')}>绘图</button>
                 : <button className="vh-btn" onClick={() => controller.setTabView(historyTabKey(activeTab), 'table')}>数据表</button>}
               <button className="vh-btn" onClick={() => setOutputModal('export')}>导出…</button>
-              <details className="vh-table-more" onBlur={event => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open = false;
-              }} onKeyDown={event => {
-                if (event.key !== 'Escape' || !event.currentTarget.open) return;
-                event.preventDefault();
-                event.currentTarget.open = false;
-                event.currentTarget.querySelector('summary')?.focus();
-              }}><summary>更多</summary><div>
+              <details ref={tableMoreRef} className="vh-table-more"
+                onToggle={event => setTableMoreOpen(event.currentTarget.open)}
+                onBlur={event => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open = false;
+                }} onKeyDown={event => {
+                  if (event.key !== 'Escape' || !event.currentTarget.open) return;
+                  event.preventDefault();
+                  event.currentTarget.open = false;
+                  event.currentTarget.querySelector('summary')?.focus();
+                }}><summary>更多</summary><div>
                 <button className="vh-btn" onClick={event => {
                   event.currentTarget.closest('details')?.removeAttribute('open');
                   controller.setTabView(historyTabKey(activeTab), 'diagnostics');
