@@ -166,13 +166,15 @@ private:
     }
     std::shared_ptr<Node> parseOr(QString* error) {
         auto left = parseAnd(error);
-        while (left && (accept(QStringLiteral("OR")) || accept(QStringLiteral("||"))))
+        while (left && (accept(QStringLiteral("OR")) || accept(QStringLiteral("||"))
+                        || (testing_ && accept(QStringLiteral("或")))))
             left = binary(left, QStringLiteral("OR"), parseAnd(error));
         return left;
     }
     std::shared_ptr<Node> parseAnd(QString* error) {
         auto left = parseEquality(error);
-        while (left && (accept(QStringLiteral("AND")) || accept(QStringLiteral("&&"))))
+        while (left && (accept(QStringLiteral("AND")) || accept(QStringLiteral("&&"))
+                        || (testing_ && accept(QStringLiteral("与")))))
             left = binary(left, QStringLiteral("AND"), parseEquality(error));
         return left;
     }
@@ -200,9 +202,10 @@ private:
     }
     std::shared_ptr<Node> parseUnary(QString* error) {
         if (token_.text == QStringLiteral("-")
-            || (testing_ && token_.text == QStringLiteral("!"))
+            || (testing_ && (token_.text == QStringLiteral("!") || token_.text == QStringLiteral("非")))
             || token_.text.compare(QStringLiteral("NOT"), Qt::CaseInsensitive) == 0) {
-            const QString op = token_.text.toUpper(); next(); auto node = std::make_shared<Node>(); node->kind = Node::Kind::Unary; node->text = op; node->children = {parseUnary(error)}; return node;
+            const QString op = token_.text == QStringLiteral("非") ? QStringLiteral("NOT") : token_.text.toUpper();
+            next(); auto node = std::make_shared<Node>(); node->kind = Node::Kind::Unary; node->text = op; node->children = {parseUnary(error)}; return node;
         }
         return parsePrimary(error);
     }
@@ -218,7 +221,16 @@ private:
         }
         if (token_.kind == Token::Identifier) {
             const QString name = token_.text; next();
-            if (token_.kind != Token::LeftParen) { auto node = std::make_shared<Node>(); node->kind = Node::Kind::Variable; node->text = name; return node; }
+            if (token_.kind != Token::LeftParen) {
+                if (testing_ && (name.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0
+                                 || name.compare(QStringLiteral("false"), Qt::CaseInsensitive) == 0)) {
+                    auto node = std::make_shared<Node>();
+                    node->kind = Node::Kind::Number;
+                    node->number = name.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0 ? 1.0 : 0.0;
+                    return node;
+                }
+                auto node = std::make_shared<Node>(); node->kind = Node::Kind::Variable; node->text = name; return node;
+            }
             next(); auto node = std::make_shared<Node>(); node->kind = Node::Kind::Function; node->text = name.toLower();
             if (token_.kind != Token::RightParen) {
                 do { node->children.append(parseOr(error)); } while (accept(QStringLiteral(",")));

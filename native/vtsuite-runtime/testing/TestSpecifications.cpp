@@ -1170,9 +1170,11 @@ QJsonObject TestSpecifications::import(const QString& method, const QJsonObject&
       for (const auto& column : original.value("invalid_columns").toArray()) invalid.insert(column.toInt(-1));
       bool blockedCells = false;
       bool populated = false;
-      for (const auto index : selected.columns)
-        if (invalid.contains(index)) blockedCells = true;
-        else if (!cell(values, index).isEmpty()) populated = true;
+      for (auto it = selected.columns.cbegin(); it != selected.columns.cend(); ++it) {
+        if (it.key() == "sequence") continue;
+        if (invalid.contains(it.value())) blockedCells = true;
+        else if (!cell(values, it.value()).isEmpty()) populated = true;
+      }
       if (!blockedCells && !populated) continue;
       const auto read = [&](const QString& name) { return cell(values, selected.columns.value(name, -1)); };
       const auto num = original.value("number").toInt();

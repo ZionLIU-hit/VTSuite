@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { NumberField, SelectField, TextField } from './components.js';
 import { CommandFields, type TcRead } from './command-fields.js';
-import { asJson, bindTelemetry, changeStepKind, newId, stepKinds, telemetryAtom, telemetryIdentity, type Atom, type Branch, type Dispatch, type Expectation, type Json, type Payload, type Step, type StepKind } from './model.js';
+import { asJson, bindTelemetry, changeStepKind, newId, stepKinds, switchValueSource, telemetryAtom, telemetryIdentity, type Atom, type Branch, type Dispatch, type Expectation, type Json, type Payload, type Step, type StepKind } from './model.js';
 
 export type CriterionValidator = (criterion: Atom) => Promise<{ valid: boolean; error?: string; references?: string[] }>;
 export type TelemetryPicker = (complete: (definitions: Json[]) => void) => void;
@@ -188,7 +188,7 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate 
         <TextField label="来源标识" value={telemetryIdentity(atom).sourceId} onChange={sourceId => patch(index, bindTelemetry({ ...telemetryIdentity(atom), sourceId }))}/>
         <TextField label="报文标识" value={telemetryIdentity(atom).packetId} onChange={packetId => patch(index, bindTelemetry({ ...telemetryIdentity(atom), packetId }))}/>
         <SelectField label="值类型" value={atom.value_source ?? 'ENGINEERING'} options={ [['ENGINEERING', '工程值'], ['RAW', '原码']] }
-          onChange={value_source => patch(index, { value_source: value_source as Atom['value_source'], value: '' })}/>
+          onChange={value_source => patch(index, switchValueSource(atom, value_source as 'ENGINEERING' | 'RAW'))}/>
         <SelectField label="运算符" value={atom.op ?? 'equal'} options={ops} onChange={op => patch(index, { op })}/>
         {atom.op === 'between' || atom.op === 'outside' ? <>
           <TextField label="下限" value={String(atom.lower ?? '')} onChange={lower => patch(index, { lower })} onBlur={value => patch(index, { lower: atom.value_source === 'RAW' ? value : target(value) })}/>

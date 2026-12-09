@@ -194,7 +194,10 @@ export function Running({ call, initialRun, onLaunch, onQueueStart, onQueueEdit,
       {displayed ? <>
         <div className="vt-test-toolbar vt-test-live-toolbar">
           <strong>{runName(displayed)}</strong><Status value={displayed.status}/><span>{modeName(displayed.mode)}</span>
-          {displayed.publicationRevision != null && <span>Rev #{displayed.publicationRevision}</span>}<span className="vt-test-spacer"/>
+          {displayed.publicationRevision != null && <span>Rev #{displayed.publicationRevision}</span>}
+          {typeof displayed.elapsedMs === 'number' && <span>已运行 {(displayed.elapsedMs / 1000).toFixed(1)} s</span>}
+          {typeof displayed.t0ElapsedMs === 'number' && <span>T0 +{((Math.max(0, (displayed.elapsedMs ?? displayed.t0ElapsedMs) - displayed.t0ElapsedMs)) / 1000).toFixed(1)} s</span>}
+          <span className="vt-test-spacer"/>
           {section === 'live' && displayed.mode === 'EXECUTE' && isLive(displayed.status) && <>
             <button disabled={busy || displayed.status === 'WAITING_CONFIRMATION'} onClick={() => operation(displayed.status === 'PAUSED' ? 'resume' : 'pause')}>
               {displayed.status === 'PAUSED' ? '继续' : '暂停'}</button>
@@ -273,13 +276,16 @@ function StepConfirmation({ run, busy, error, close, allow }: { run: Run; busy: 
     <label className="vt-test-check vt-test-confirm"><input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)}/>我已核对本步骤的指令和发送目标</label>
   </Dialog>;
 }
-function ProcessEvents({ events }: { events: Json[] }) {
+export function ProcessEvents({ events }: { events: Json[] }) {
   if (!events.length) return null;
   return <section className="vt-test-run-section"><h3>过程监视事件</h3>
     <div className="vt-test-table-scroll"><table className="vt-test-table"><thead><tr><th>时间</th><th>规则</th><th>事件</th></tr></thead>
-      <tbody>{events.map((event, index) => <tr key={index}><td>{localTime(typeof event.timestampUtc === 'string' ? event.timestampUtc : undefined)}</td>
-        <td>{textOf(event.ruleName ?? event.rule_name ?? event.ruleId ?? event.rule_id) || '—'}</td>
-        <td>{textOf(event.message ?? event.reason ?? event.status ?? event.kind) || '—'}</td></tr>)}</tbody>
+      <tbody>{events.map((event, index) => {
+        const ts = event.occurred_at_utc ?? event.recorded_at_utc ?? event.timestampUtc;
+        return <tr key={index}><td>{localTime(typeof ts === 'string' ? ts : undefined)}</td>
+          <td>{textOf(event.ruleName ?? event.rule_name ?? event.ruleId ?? event.rule_id) || '—'}</td>
+          <td>{textOf(event.message ?? event.reason ?? event.status ?? event.kind) || '—'}</td></tr>;
+      })}</tbody>
     </table></div>
   </section>;
 }

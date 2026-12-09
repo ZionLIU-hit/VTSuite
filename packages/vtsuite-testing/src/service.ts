@@ -64,7 +64,25 @@ export class TestingService {
     await this.ready();
     const timeout = method.startsWith('test.record.export') ? 130_000 : method.startsWith('test.import.') ? 60_000 : undefined;
     const nativeArgs = method.startsWith('test.record.') ? this.access.nativeArguments(scope, args) : await this.nativeArgs(scope, args, signal);
-    const result = await this.runtime.call(method, nativeArgs, signal, timeout);
+    let callArgs = nativeArgs;
+    let transferFile: string | undefined;
+    if ((method === 'test.spec.saveDraft' || method === 'test.import.recheck') && scope.rootPath && args.specification !== undefined) {
+      if (Buffer.byteLength(JSON.stringify(nativeArgs), 'utf8') > 700_000) {
+        const transferId = randomUUID();
+        const transferDir = path.join(scope.rootPath, '.vtsuite', 'testing', 'transfers');
+        await mkdir(transferDir, { recursive: true });
+        transferFile = path.join(transferDir, transferId + '.json');
+        await writeFile(transferFile, JSON.stringify({ modelId: scope.modelId, method, payload: { specification: args.specification } }), { flag: 'wx', signal });
+        const { specification: _omitted, ...rest } = nativeArgs;
+        callArgs = { ...rest, testPayloadId: transferId };
+      }
+    }
+    let result: Record<string, unknown>;
+    try {
+      result = await this.runtime.call(method, callArgs, signal, timeout);
+    } finally {
+      if (transferFile) await rm(transferFile, { force: true }).catch(() => {});
+    }
     if (result.status !== 'OK' || !scope.rootPath ||
         (method !== 'test.spec.saveDraft' && method !== 'test.import.apply')) return result;
     try {

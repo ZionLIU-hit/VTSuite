@@ -139,7 +139,7 @@ interface XYZBaseTrack {
 interface XYZProjectionBase { tracks: XYZBaseTrack[]; xBounds: NumericRange; yBounds: NumericRange; zBounds: NumericRange }
 interface ActivityBand { x: number; width: number; y: number; height: number; count: string; minimum: string; maximum: string; anchor: XYPoint }
 interface XYZEndpointMarker { id: string; trajectoryId: string; kind: 'start' | 'end'; x: number; y: number; color: string }
-interface SeriesPath { id: string; name: string; unit: string; color: string; path: string; isolatedPath: string; points: XYPoint[]; activityBands: ActivityBand[]; isolatedSamples?: IsolatedHistoryPoints; isolatedOnly?: boolean; isState?: boolean; visible?: boolean; lineWidth?: number; linePattern?: PlotSettings['series'][number]['linePattern']; axis?: 'left'|'right'; xyzScreenX?: Float64Array; xyzScreenY?: Float64Array; xyzSourcePoints?: Array<XYZBasePoint | null>; xyzEndpointMarkers?: XYZEndpointMarker[] }
+interface SeriesPath { id: string; name: string; unit: string; color: string; path: string; isolatedPath: string; points: XYPoint[]; monotonicX?: boolean; activityBands: ActivityBand[]; isolatedSamples?: IsolatedHistoryPoints; isolatedOnly?: boolean; isState?: boolean; visible?: boolean; lineWidth?: number; linePattern?: PlotSettings['series'][number]['linePattern']; axis?: 'left'|'right'; xyzScreenX?: Float64Array; xyzScreenY?: Float64Array; xyzSourcePoints?: Array<XYZBasePoint | null>; xyzEndpointMarkers?: XYZEndpointMarker[] }
 type PlotPoint2D = { x: number; y: number };
 interface HistoryXYZLabelLayout { x: number; y: number; bounds: { x: number; y: number; width: number; height: number } }
 interface HistoryXYZTickLayout {
@@ -596,6 +596,50 @@ export const PLOT_HOVER_MAX_DISTANCE_PX = 16;
 
 export function isWithinHoverRadius(dxCss: number, dyCss: number, maxDistancePx = PLOT_HOVER_MAX_DISTANCE_PX): boolean {
   return Math.hypot(dxCss, dyCss) <= maxDistancePx;
+}
+
+export interface TimeSeriesScreenPoint<T = HistoricalPlotPoint> { x: number; y: number; source: T }
+
+export function findNearestTimeSeriesPoint<T>(
+  points: ReadonlyArray<TimeSeriesScreenPoint<T>>,
+  cursorX: number,
+  cursorY: number,
+  scaleX: number,
+  scaleY: number,
+  options: { monotonicX?: boolean; maxDistancePx?: number } = {},
+): { point: TimeSeriesScreenPoint<T>; distance: number } | undefined {
+  if (!points.length) return undefined;
+  const maxDistancePx = options.maxDistancePx ?? PLOT_HOVER_MAX_DISTANCE_PX;
+  let best: { point: TimeSeriesScreenPoint<T>; distance: number } | undefined;
+  const evaluate = (point: TimeSeriesScreenPoint<T>) => {
+    const dxCss = (point.x - cursorX) * scaleX;
+    const dyCss = (point.y - cursorY) * scaleY;
+    if (!isWithinHoverRadius(dxCss, dyCss, maxDistancePx)) return;
+    const distance = Math.hypot(dxCss, dyCss);
+    if (!best || distance < best.distance) best = { point, distance };
+  };
+  if (options.monotonicX !== false) {
+    const maxDxSvg = maxDistancePx / Math.max(scaleX, 1e-6);
+    let low = 0, high = points.length;
+    while (low < high) {
+      const middle = low + ((high - low) >> 1);
+      if (points[middle]!.x < cursorX) low = middle + 1;
+      else high = middle;
+    }
+    for (let index = low - 1; index >= 0; --index) {
+      const point = points[index]!;
+      if (cursorX - point.x > maxDxSvg) break;
+      evaluate(point);
+    }
+    for (let index = low; index < points.length; ++index) {
+      const point = points[index]!;
+      if (point.x - cursorX > maxDxSvg) break;
+      evaluate(point);
+    }
+    return best;
+  }
+  for (let index = 0; index < points.length; ++index) evaluate(points[index]!);
+  return best;
 }
 
 export function formatCompactCalloutText(name: string, telemetryId: string | undefined, timeText: string, valueText: string, unit?: string): string {
@@ -1257,12 +1301,13 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       }
       finishSegment();
       const plotted = points.filter((point): point is XYPoint => !!point);
+      const monotonicX = plotted.every((point, pointIndex) => pointIndex === 0 || point.x >= plotted[pointIndex - 1]!.x);
       const style = seriesSettings(series.variableId);
       return { id: series.variableId, name: style?.label || series.name, unit: series.unit ?? '',
         color: style?.color ?? COLORS[index % COLORS.length], lineWidth: style?.lineWidth ?? 1.8,
         linePattern: style?.linePattern ?? 'solid', axis: style?.axis ?? 'left', visible: style?.visible !== false,
         path: series.isolatedOnly ? '' : pathFor(points, mode === 'step' || style?.style === 'step' || series.isState),
-        isolatedPath: series.isolatedSamples ? '' : isolatedMarkerPath(isolatedPoints), points: plotted, activityBands: [],
+        isolatedPath: series.isolatedSamples ? '' : isolatedMarkerPath(isolatedPoints), points: plotted, monotonicX, activityBands: [],
         isState: series.isState, isolatedOnly: series.isolatedOnly,
         ...(series.isolatedSamples ? { isolatedSamples: series.isolatedSamples } : {}) };
     };
@@ -1908,6 +1953,99 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     const lower = readNs(fullFromNs), upper = readNs(fullToNs);
     if (timeNavigation && lower !== undefined && upper !== undefined) publishWindow(lower, upper);
   };
+  const hitTestAtClient = (svgEl: SVGSVGElement, clientX: number, clientY: number): PlotPointHit | undefined => {
+    const rect = svgEl.getBoundingClientRect();
+    const scaleX = rect.width / Math.max(plotWidth, 1);
+    const scaleY = rect.height / Math.max(plotHeight, 1);
+    const cursorX = (clientX - rect.left) / Math.max(rect.width, 1) * plotWidth;
+    const cursorY = (clientY - rect.top) / Math.max(rect.height, 1) * plotHeight;
+    if (cursorX < SVG.left || cursorX > SVG.left + innerWidth
+        || cursorY < SVG.top || cursorY > SVG.top + innerHeight || !built.paths.length) {
+      return undefined;
+    }
+    let nearest: { point: XYPoint; seriesId: string; distance: number } | undefined;
+    for (const series of built.paths) {
+      const isolated = series.isolatedSamples;
+      if (!isSeriesVisible(series.id) || (!series.points.length && !isolated?.count && !series.xyzSourcePoints?.length)) continue;
+      if (mode === 'xyz' && series.xyzScreenX && series.xyzScreenY && series.xyzSourcePoints) {
+        for (let index = 0; index < series.xyzSourcePoints.length; ++index) {
+          const source = series.xyzSourcePoints[index]?.source;
+          if (!source) continue;
+          const x = series.xyzScreenX[index]!, y = series.xyzScreenY[index]!;
+          if (x < SVG.left || x > SVG.left + innerWidth || y < SVG.top || y > SVG.top + innerHeight) continue;
+          const dxCss = (x - cursorX) * scaleX, dyCss = (y - cursorY) * scaleY;
+          if (!isWithinHoverRadius(dxCss, dyCss)) continue;
+          const distance = Math.hypot(dxCss, dyCss);
+          if (!nearest || distance < nearest.distance) nearest = { point: { source, x, y }, seriesId: series.id, distance };
+        }
+        continue;
+      }
+      const range = windowDraft.current;
+      if (isolated && (mode === 'time' || mode === 'step') && range && isolated.count > 0) {
+        const originNs = windowStart ?? range.from;
+        const originOffsetNs = Number(isolated.originNs - originNs);
+        const yRange = series.axis === 'right' ? built.rightBounds ?? built.yBounds : built.yBounds;
+        const useRaw = modeForSeries(series.id) === 'raw';
+        const isolatedY = useRaw ? isolated.raw : isolated.engineering;
+        const targetNs = range.from + (range.to - range.from) * timeFactor(cursorX) / 1_000_000n;
+        const center = nearestIsolatedIndex(isolated, targetNs);
+        const testIsolated = (sampleIndex: number): boolean => {
+          const xValue = (originOffsetNs + isolated.timeOffsetsNs[sampleIndex]!) / 1_000_000_000;
+          const screenX = scale(xValue, built.xBounds, SVG.left, SVG.left + innerWidth);
+          const dxCss = (screenX - cursorX) * scaleX;
+          if (Math.abs(dxCss) > PLOT_HOVER_MAX_DISTANCE_PX) return false;
+          const yValue = isolatedY[sampleIndex]!;
+          if (!Number.isFinite(yValue)) return true;
+          const screenY = scale(yValue, yRange, SVG.top, SVG.top + innerHeight, true);
+          const dyCss = (screenY - cursorY) * scaleY;
+          if (!isWithinHoverRadius(dxCss, dyCss)) return true;
+          const distance = Math.hypot(dxCss, dyCss);
+          if (!nearest || distance < nearest.distance) {
+            nearest = { point: { source: isolated.pointAt(sampleIndex), x: screenX, y: screenY }, seriesId: series.id, distance };
+          }
+          return true;
+        };
+        for (let sampleIndex = center; sampleIndex >= 0; --sampleIndex) {
+          if (!testIsolated(sampleIndex)) break;
+        }
+        for (let sampleIndex = center + 1; sampleIndex < isolated.count; ++sampleIndex) {
+          if (!testIsolated(sampleIndex)) break;
+        }
+        if (series.isolatedOnly) continue;
+      }
+      const candidate = findNearestTimeSeriesPoint(
+        series.points, cursorX, cursorY, scaleX, scaleY,
+        { monotonicX: (mode === 'time' || mode === 'step') && series.monotonicX !== false },
+      );
+      if (candidate && (!nearest || candidate.distance < nearest.distance)) {
+        nearest = { point: candidate.point, seriesId: series.id, distance: candidate.distance };
+      }
+      let bandLow = 0, bandHigh = series.activityBands.length;
+      while (bandLow < bandHigh) {
+        const middle = bandLow + Math.floor((bandHigh - bandLow) / 2);
+        const band = series.activityBands[middle]!;
+        if (band.x + band.width < cursorX) bandLow = middle + 1;
+        else bandHigh = middle;
+      }
+      for (let bandIndex = bandLow; bandIndex < series.activityBands.length; bandIndex++) {
+        const band = series.activityBands[bandIndex]!;
+        if (band.x > cursorX) break;
+        if (cursorX < band.x || cursorX > band.x + band.width) continue;
+        const dyBand = cursorY < band.y ? band.y - cursorY : cursorY > band.y + band.height ? cursorY - (band.y + band.height) : 0;
+        const dyCss = dyBand * scaleY;
+        if (dyCss > PLOT_HOVER_MAX_DISTANCE_PX) continue;
+        if (!nearest || dyCss <= nearest.distance) nearest = { point: band.anchor, seriesId: series.id, distance: dyCss };
+      }
+    }
+    if (!nearest) return undefined;
+    return {
+      point: nearest.point.source,
+      variableId: nearest.seriesId,
+      screenX: nearest.point.x,
+      screenY: nearest.point.y,
+      key: JSON.stringify([nearest.seriesId, sampleKey(nearest.point.source)]),
+    };
+  };
   const handleContextMenu = (event: React.MouseEvent<HTMLElement>) => {
     event.preventDefault();
     const surfaceBounds = surface.current?.getBoundingClientRect();
@@ -2062,8 +2200,6 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           return;
         }
         const rect = event.currentTarget.getBoundingClientRect();
-        const scaleX = rect.width / Math.max(plotWidth, 1);
-        const scaleY = rect.height / Math.max(plotHeight, 1);
         const cursorX = (event.clientX - rect.left) / Math.max(rect.width, 1) * plotWidth;
         const cursorY = (event.clientY - rect.top) / Math.max(rect.height, 1) * plotHeight;
         if (cursorX < SVG.left || cursorX > SVG.left + innerWidth
@@ -2072,88 +2208,12 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           return;
         }
         if (!built.paths.length) return;
-        let nearest: { point: XYPoint; seriesId: string; distance: number } | undefined;
-        for (const series of built.paths) {
-          const isolated = series.isolatedSamples;
-          if (!isSeriesVisible(series.id) || (!series.points.length && !isolated?.count && !series.xyzSourcePoints?.length)) continue;
-          if (mode === 'xyz' && series.xyzScreenX && series.xyzScreenY && series.xyzSourcePoints) {
-            for (let index = 0; index < series.xyzSourcePoints.length; ++index) {
-              const source = series.xyzSourcePoints[index]?.source;
-              if (!source) continue;
-              const x = series.xyzScreenX[index]!, y = series.xyzScreenY[index]!;
-              if (x < SVG.left || x > SVG.left + innerWidth || y < SVG.top || y > SVG.top + innerHeight) continue;
-              const dxCss = (x - cursorX) * scaleX, dyCss = (y - cursorY) * scaleY;
-              if (!isWithinHoverRadius(dxCss, dyCss)) continue;
-              const distance = Math.hypot(dxCss, dyCss);
-              if (!nearest || distance < nearest.distance) nearest = { point: { source, x, y }, seriesId: series.id, distance };
-            }
-            continue;
-          }
-          const range = windowDraft.current;
-          if (isolated && (mode === 'time' || mode === 'step') && range) {
-            const targetNs = range.from + (range.to - range.from) * timeFactor(cursorX) / 1_000_000n;
-            const sampleIndex = nearestIsolatedIndex(isolated, targetNs);
-            if (sampleIndex >= 0 && sampleIndex < isolated.count) {
-              const source = isolated.pointAt(sampleIndex);
-              const xValue = relativeTime(source.receiveNs, windowStart ?? range.from);
-              const yValue = plotPointNumber(source, modeForSeries(series.id), series.isState);
-              if (xValue !== undefined && yValue !== undefined) {
-                const yRange = series.axis === 'right' ? built.rightBounds ?? built.yBounds : built.yBounds;
-                const point = { source, x: scale(xValue, built.xBounds, SVG.left, SVG.left + innerWidth),
-                  y: scale(yValue, yRange, SVG.top, SVG.top + innerHeight, true) };
-                const dxCss = (point.x - cursorX) * scaleX, dyCss = (point.y - cursorY) * scaleY;
-                if (isWithinHoverRadius(dxCss, dyCss)) {
-                  const distance = Math.hypot(dxCss, dyCss);
-                  if (!nearest || distance < nearest.distance) nearest = { point, seriesId: series.id, distance };
-                }
-              }
-            }
-            if (series.isolatedOnly) continue;
-          }
-          const indexes: number[] = [];
-          if (mode === 'time' || mode === 'step') {
-            let low = 0, high = series.points.length;
-            while (low < high) {
-              const middle = low + Math.floor((high - low) / 2);
-              if (series.points[middle]!.x < cursorX) low = middle + 1;
-              else high = middle;
-            }
-            if (low > 0) indexes.push(low - 1);
-            if (low < series.points.length) indexes.push(low);
-          } else {
-            for (let index = 0; index < series.points.length; index++) indexes.push(index);
-          }
-          for (const index of indexes) {
-            const point = series.points[index]!;
-            const dxCss = (point.x - cursorX) * scaleX, dyCss = (point.y - cursorY) * scaleY;
-            if (!isWithinHoverRadius(dxCss, dyCss)) continue;
-            const distance = Math.hypot(dxCss, dyCss);
-            if (!nearest || distance < nearest.distance) nearest = { point, seriesId: series.id, distance };
-          }
-          let bandLow = 0, bandHigh = series.activityBands.length;
-          while (bandLow < bandHigh) {
-            const middle = bandLow + Math.floor((bandHigh - bandLow) / 2);
-            const band = series.activityBands[middle]!;
-            if (band.x + band.width < cursorX) bandLow = middle + 1;
-            else bandHigh = middle;
-          }
-          for (let bandIndex = bandLow; bandIndex < series.activityBands.length; bandIndex++) {
-            const band = series.activityBands[bandIndex]!;
-            if (band.x > cursorX) break;
-            if (cursorX < band.x || cursorX > band.x + band.width) continue;
-            const dyBand = cursorY < band.y ? band.y - cursorY : cursorY > band.y + band.height ? cursorY - (band.y + band.height) : 0;
-            const dyCss = dyBand * scaleY;
-            if (dyCss > PLOT_HOVER_MAX_DISTANCE_PX) continue;
-            if (!nearest || dyCss <= nearest.distance) nearest = { point: band.anchor, seriesId: series.id, distance: dyCss };
-          }
-        }
-        if (nearest) {
-          const key = JSON.stringify([nearest.seriesId, sampleKey(nearest.point.source)]);
-          if (key !== hoverKey.current) {
-            hoverKey.current = key;
-            setHover({ point: nearest.point.source, variableId: nearest.seriesId,
-              screenX: nearest.point.x, screenY: nearest.point.y, key });
-            if (referenceLinked && (mode === 'time' || mode === 'step')) onReferenceTimeChange?.(nearest.point.source.receiveNs);
+        const nearestHit = hitTestAtClient(event.currentTarget, event.clientX, event.clientY);
+        if (nearestHit) {
+          if (nearestHit.key !== hoverKey.current) {
+            hoverKey.current = nearestHit.key;
+            setHover(nearestHit);
+            if (referenceLinked && (mode === 'time' || mode === 'step')) onReferenceTimeChange?.(nearestHit.point.receiveNs);
           }
         } else if (hoverKey.current) {
           hoverKey.current = '';
@@ -2163,7 +2223,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       onPointerDown={event => {
         if (event.button === 0) {
           pointerDownScreen.current = { x: event.clientX, y: event.clientY };
-          pointerDownHit.current = hover;
+          pointerDownHit.current = hitTestAtClient(event.currentTarget, event.clientX, event.clientY) ?? hover;
         }
         if (mode === 'xyz') {
           if (event.button === 1 || (event.button === 0 && event.shiftKey)) {
@@ -2307,7 +2367,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         dragHoldTimer.current = undefined; setBrush(undefined); setXyBrush(undefined); setAxisRangeOverride(undefined);
       }}
       onDoubleClick={event => {
-        const clickTarget = hover ?? selectedPoint;
+        const clickTarget = hitTestAtClient(event.currentTarget, event.clientX, event.clientY) ?? hover ?? selectedPoint;
         if (clickTarget) {
           const rect = event.currentTarget.getBoundingClientRect();
           const scaleX = rect.width / Math.max(plotWidth, 1);

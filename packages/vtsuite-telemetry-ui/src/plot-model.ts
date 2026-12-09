@@ -381,6 +381,69 @@ export function scalePoint(value: number, range: [number, number], extent: [numb
   return invert ? extent[1] - bounded * (extent[1] - extent[0]) : extent[0] + bounded * (extent[1] - extent[0]);
 }
 
+export const LIVE_PLOT_HOVER_MAX_DISTANCE_PX = 16;
+
+export function isolatedPlotPoints<T extends PlotPoint>(points: ReadonlyArray<T | null>): T[] {
+  const isolated: T[] = [];
+  let segment: T[] = [];
+  const finish = () => {
+    if (segment.length === 1) isolated.push(segment[0]!);
+    segment = [];
+  };
+  for (const point of points) {
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+      finish();
+      continue;
+    }
+    segment.push(point);
+  }
+  finish();
+  return isolated;
+}
+
+export function findNearestPlotPoint<T extends PlotPoint>(
+  points: ReadonlyArray<T>,
+  cursorX: number,
+  cursorY: number,
+  scaleX: number,
+  scaleY: number,
+  options: { monotonicX?: boolean; maxDistancePx?: number } = {},
+): { point: T; distance: number } | undefined {
+  if (!points.length) return undefined;
+  const maxDistancePx = options.maxDistancePx ?? LIVE_PLOT_HOVER_MAX_DISTANCE_PX;
+  let best: { point: T; distance: number } | undefined;
+  const evaluate = (point: T) => {
+    const dxCss = (point.x - cursorX) * scaleX;
+    const dyCss = (point.y - cursorY) * scaleY;
+    const distance = Math.hypot(dxCss, dyCss);
+    if (distance <= maxDistancePx && (!best || distance < best.distance)) {
+      best = { point, distance };
+    }
+  };
+  if (options.monotonicX !== false) {
+    const maxDxSvg = maxDistancePx / Math.max(scaleX, 1e-6);
+    let low = 0, high = points.length;
+    while (low < high) {
+      const middle = low + ((high - low) >> 1);
+      if (points[middle]!.x < cursorX) low = middle + 1;
+      else high = middle;
+    }
+    for (let index = low - 1; index >= 0; --index) {
+      const point = points[index]!;
+      if (cursorX - point.x > maxDxSvg) break;
+      evaluate(point);
+    }
+    for (let index = low; index < points.length; ++index) {
+      const point = points[index]!;
+      if (point.x - cursorX > maxDxSvg) break;
+      evaluate(point);
+    }
+    return best;
+  }
+  for (let index = 0; index < points.length; ++index) evaluate(points[index]!);
+  return best;
+}
+
 export function linePath(points: (PlotPoint | null)[], style: SeriesStyle = 'line'): string {
   let result = '', previous: PlotPoint | null = null;
   for (const point of points) {

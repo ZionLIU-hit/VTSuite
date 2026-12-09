@@ -495,6 +495,60 @@ private slots:
                           << "candidateEvaluations=" << engine.evaluationCount()
                           << "candidateElapsedMs=" << candidateMs;
     }
+
+    void testingFormulaSupportsChineseOperatorsBooleansAndSameMsSequenceWaterline()
+    {
+        TelemetryDefinition a, b;
+        a.id = QStringLiteral("TME.A");
+        b.id = QStringLiteral("TMB.B");
+        TelemetryStore store;
+        QString error;
+        QVERIFY2(store.initialize({a, b}, &error), qPrintable(error));
+
+        TelemetryBatch batch;
+        batch.batchSequence = 10;
+        batch.timestampNs = 2000000000;
+        TelemetryUpdate u1, u2;
+        u1.telemetryIndex = 0; u1.rawValue = 5; u1.quality = DataQuality::Valid;
+        u2.telemetryIndex = 1; u2.rawValue = 12; u2.quality = DataQuality::Valid;
+        batch.updates = {u1, u2};
+        store.applyBatch(batch);
+
+        const auto eval = [&](const QString& expr, const QJsonObject& ctx = {}) {
+            return VerdictEngine::evaluateTestingCriterion(store,
+                QJsonObject{{"kind", "FORMULA"}, {"expression", expr}, {"partial_logic", true}}, ctx);
+        };
+        QCOMPARE(eval(QStringLiteral("TME.A.value == 5 与 TMB.B.value > 10")).value("state").toString(),
+                 QStringLiteral("TRUE"));
+        QCOMPARE(eval(QStringLiteral("TME.A.value == 99 或 TMB.B.value == 12")).value("state").toString(),
+                 QStringLiteral("TRUE"));
+        QCOMPARE(eval(QStringLiteral("非(TME.A.value == 99) 与 true")).value("state").toString(),
+                 QStringLiteral("TRUE"));
+        QCOMPARE(eval(QStringLiteral("TME.A.value == 5 与 false")).value("state").toString(),
+                 QStringLiteral("FALSE"));
+
+        // High-speed loopback: sequence strictly increased, receive timestamp in same ms.
+        const quint64 beforeWaterline = store.totalValueUpdates();
+        TelemetryBatch nextBatch;
+        nextBatch.batchSequence = 11;
+        nextBatch.timestampNs = batch.timestampNs;
+        nextBatch.updates = {u1};
+        store.applyBatch(nextBatch);
+
+        const auto accepted = eval(QStringLiteral("TME.A.value == 5"), QJsonObject{
+            {"waterline_sequence", QString::number(beforeWaterline)},
+            {"waterline_receive_ns", QString::number(batch.timestampNs)},
+            {"now_ns", QString::number(batch.timestampNs)}
+        });
+        QCOMPARE(accepted.value("state").toString(), QStringLiteral("TRUE"));
+
+        // Judge-mode timestamp waterline allows same-ns samples (< rather than <=).
+        const auto judgeAccepted = eval(QStringLiteral("TME.A.value == 5"), QJsonObject{
+            {"waterline_receive_ns", QString::number(batch.timestampNs)},
+            {"now_ns", QString::number(batch.timestampNs)}
+        });
+        QCOMPARE(judgeAccepted.value("state").toString(), QStringLiteral("TRUE"));
+    }
 };
 
 QTEST_GUILESS_MAIN(TelemetryIdentityFormulaTest)

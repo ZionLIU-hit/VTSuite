@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
+import { randomUUID } from 'node:crypto';
 import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
 import { tcFixture } from './tc-fixtures.js';
 
@@ -171,8 +172,9 @@ test('DMS 7 and 11 columns and flight imports preserve timing, missing commands,
     short.addRow(['', '禁止从公式读取指令', { formula: '"TC-DEMO"', result: 'TC-DEMO' }]);
     short.addRow(['', '说明引用 BC100', 'BC999']);
     const long = workbook.addWorksheet('Eleven');
-    long.addRow([...headings.slice(0, 4), '备注', ...headings.slice(4), '人员', '日期', '结论']);
-    long.addRow(['TEXT', '等待阶段', '', '', '忽略', '', 'T0:5.25', '', '', '', '']);
+    long.addRow(['序号', ...headings.slice(0, 4), '备注', ...headings.slice(4), '人员', '日期', '结论']);
+    long.addRow([{ formula: 'A1', result: 1 }, 'TEXT', '等待阶段', '', '', '忽略', '', 'T0:5.25', '', '', '', '']);
+    long.addRow([{ formula: 'A2+1', result: 2 }, '', '仅序号列为公式的判读行', 'TME.Speed', '> 1.5', '', '', '', '', '', '', '']);
     const flight = workbook.addWorksheet('Flight');
     flight.addRow(['阶段', '动作', '参数代号', '参考值', '范围值']);
     flight.addRow(['阶段甲', '速率', 'TME.Speed', 9.8, 0.5]);
@@ -205,6 +207,8 @@ test('DMS 7 and 11 columns and flight imports preserve timing, missing commands,
     const eleven = await preview('Eleven');
     assert.equal(eleven.format, 'DMS_11');
     assert.deepEqual(eleven.specification.steps[0].dispatch, { mode: 'DELAY', anchor: 'ANCHOR_T0', delay_ms: 5250 });
+    assert.equal(eleven.specification.steps[1].step_kind, 'VERDICT');
+    assert.equal(eleven.rows[1].diagnostics.length, 0);
 
     const values = (await preview('Flight')).specification.steps.map((step: Record<string, any>) => step.expectation.atoms[0]);
     assert.equal(values[0].op, 'approximately_equal');
@@ -212,5 +216,18 @@ test('DMS 7 and 11 columns and flight imports preserve timing, missing commands,
     assert.equal(values[1].value, '0x0020000000000001');
     assert.equal(values[1].value_source, 'RAW');
     assert.equal(values[2].op, 'greater');
+
+    // Large draft saved via testPayloadId transfer file.
+    const transferId = randomUUID();
+    const transferDir = path.join(f.resources, '.vtsuite', 'testing', 'transfers');
+    await mkdir(transferDir, { recursive: true });
+    const bigSteps = Array.from({ length: 120 }, (_, i) => ({ ...textStep(`big-${i}`), description: 'x'.repeat(2000) }));
+    await writeFile(path.join(transferDir, transferId + '.json'), JSON.stringify({
+      modelId: f.scope.modelId, method: 'test.spec.saveDraft',
+      payload: { specification: { specification_id: 'large-spec', name: '大细则载荷', steps: bigSteps } },
+    }));
+    const savedLarge = await f.call('test.spec.saveDraft', { testPayloadId: transferId });
+    assert.equal(savedLarge.status, 'OK');
+    assert.equal((savedLarge.specification as Record<string, any>).steps.length, 120);
   } finally { await f.dispose(); }
 });

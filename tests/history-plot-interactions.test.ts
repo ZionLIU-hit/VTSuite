@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resizeFigure } from '../packages/vtsuite-history/src/history-figures.js';
 import {
-  formatCompactCalloutText, isWithinHoverRadius, pairedWheelFactor, PLOT_HOVER_MAX_DISTANCE_PX,
+  findNearestTimeSeriesPoint, formatCompactCalloutText, isWithinHoverRadius, pairedWheelFactor, PLOT_HOVER_MAX_DISTANCE_PX,
   rangeFromPixelBox, rotateHistoryPlotView3D,
 } from '../packages/vtsuite-history/src/history-plot.js';
 import { panRange, zoomRange } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
@@ -79,4 +79,33 @@ test('resizeFigure supports 1x2 horizontal split and custom NxM multi-subplot la
   assert.equal(custom.layout, '2×3');
   assert.equal(custom.panels.length, 6);
   assert.deepEqual(custom.panels[5]?.ids, ['v3']);
+});
+
+test('history time-series hit testing selects a single narrow spike, bucket peak, and isolated point', () => {
+  const pt = (x: number, y: number, id: string) => ({ x, y, source: { receiveNs: id } });
+  const denseWithSpike = [
+    pt(99.6, 200, 'b1'),
+    pt(99.8, 200, 'b2'),
+    pt(100.0, 40, 'spike'),
+    pt(100.2, 200, 'b3'),
+    pt(100.4, 200, 'b4'),
+  ];
+  const hitSpike = findNearestTimeSeriesPoint(denseWithSpike, 102, 42, 1, 1);
+  assert.equal(hitSpike?.point.source.receiveNs, 'spike');
+
+  const bucketedPeak = [
+    pt(150, 200, 'first'),
+    pt(150, 200, 'min'),
+    pt(150, 30, 'max-spike'),
+    pt(150, 200, 'last'),
+  ];
+  const hitBucket = findNearestTimeSeriesPoint(bucketedPeak, 151, 32, 1, 1);
+  assert.equal(hitBucket?.point.source.receiveNs, 'max-spike');
+
+  const singleIsolated = [pt(240, 120, 'iso')];
+  assert.equal(findNearestTimeSeriesPoint(singleIsolated, 250, 126, 1, 1)?.point.source.receiveNs, 'iso');
+  assert.equal(findNearestTimeSeriesPoint(singleIsolated, 260, 120, 1, 1), undefined);
+
+  const nonMonotonic = [pt(200, 100, 'n1'), pt(80, 50, 'n2')];
+  assert.equal(findNearestTimeSeriesPoint(nonMonotonic, 82, 52, 1, 1, { monotonicX: false })?.point.source.receiveNs, 'n2');
 });

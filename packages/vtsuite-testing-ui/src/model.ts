@@ -91,7 +91,8 @@ export type RunStep = Json & { stepId: string; name?: string; status: string; ph
 export type Abnormal = Json & { abnormalId: string; stepId?: string; code?: string; message?: string; timestampUtc?: string; acknowledgements?: Json[] };
 export type Run = Json & {
   runId: string; mode: 'EXECUTE' | 'JUDGE'; status: string; name?: string; specificationId?: string; publicationRevision?: number;
-  stepId?: string; currentStepIndex?: number; steps: RunStep[]; abnormals: Abnormal[];
+  stepId?: string; currentStepIndex?: number; elapsedMs?: number; t0ElapsedMs?: number; f0ElapsedMs?: number;
+  steps: RunStep[]; abnormals: Abnormal[];
   confirmation?: { stepId: string; bindingMessage: string; commands: FrozenCommand[]; expiresUtcMs?: number };
 };
 export type Call = <T extends object = Json>(method: string, args?: Json) => Promise<T>;
@@ -208,6 +209,15 @@ export function publicationCommands(frozenSteps: Json[]): FrozenCommand[] {
     const branches = (entry.compiled_branches ?? []) as Json[];
     return [...commands, ...branches.flatMap(branch => (branch.compiled_commands ?? []) as FrozenCommand[])];
   });
+}
+export function switchValueSource(atom: Atom, valueSource: 'ENGINEERING' | 'RAW'): Atom {
+  const updated: Atom = { ...atom, value_source: valueSource, value: '' };
+  delete updated.lower;
+  delete updated.upper;
+  delete updated.raw_target;
+  delete updated.raw_lower;
+  delete updated.raw_upper;
+  return updated;
 }
 export function move<T>(items: T[], from: number, to: number) {
   if (from < 0 || to < 0 || from >= items.length || to >= items.length || from === to) return items;

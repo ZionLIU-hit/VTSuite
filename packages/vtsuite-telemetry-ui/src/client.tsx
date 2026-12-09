@@ -14,7 +14,7 @@ import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { TelemetryMark } from '../../vtsuite-library-ui/src/icons.js';
 import { telemetryRemote, type TmCall } from './remote.js';
-import { TelemetryController, identity, definitionReferences, indexDefinitions, refKey, type TmState, type Definition, type Page } from './controller.js';
+import { TelemetryController, collectPacketGroups, identity, definitionReferences, indexDefinitions, packetKey, packetKeyFromPageId, refKey, type TmState, type Definition, type Page } from './controller.js';
 import { definitionClipboard, displayCell, displayColumns, defaultHiddenColumns, fitColumnWidths, liveRowStripe, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
 import { nextTelemetryId, renumberTelemetryIds, telemetryInsertionStart, telemetryOccupiedBits } from '../../vtsuite-telemetry/src/editor-operations.js';
 import { initialSaveLocation, saveLocationGroup } from './save-locations.js';
@@ -150,7 +150,7 @@ function mount(root: Context) {
         const selected=ids.map(id=>state.definitions.find(d=>d.id===id)).filter(Boolean) as Definition[];
         controller.patch({selectionRequest:undefined});request.completed(selected);
       }}>确认选取并返回</button><button onClick={()=>{const request=state.selectionRequest!;controller.patch({selectionRequest:undefined});request.cancelled();}}>取消选取</button></div>}
-      <TelemetryDock controller={controller} state={state} renderPage={pageState => { const plotPage=pageState.pages.find(page=>page.id===pageState.page&&page.layout?.kind==='plot'); return !model ? <div className="vtm-empty"><TelemetryMark size={48}/><h2>选择型号开始遥测工作</h2><p>协议、页面和接收设置由当前型号统一管理。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button></div> : pageState.page === 'source' ? <Sources controller={controller} state={pageState}/> : pageState.page === 'plot' || plotPage ? <LivePlot controller={controller} state={pageState} page={plotPage} templates={pageState.plotTemplates} onSaveTemplates={async templates => { await controller.request('tm.preferences.update', { preferences: { plotTemplates: templates } }); controller.patch({ plotTemplates: templates }); }} onClose={() => controller.patch({ page: 'live' })}/> : pageState.page === 'live' ? <LiveTelemetry controller={controller} state={pageState}/> : <TelemetryTable controller={controller} state={pageState}/>}}/>
+      <TelemetryDock controller={controller} state={state} renderPage={pageState => { const plotPage=pageState.pages.find(page=>page.id===pageState.page&&page.layout?.kind==='plot'); const packetForPage=packetKeyFromPageId(pageState.page); return !model ? <div className="vtm-empty"><TelemetryMark size={48}/><h2>选择型号开始遥测工作</h2><p>协议、页面和接收设置由当前型号统一管理。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button></div> : pageState.page === 'source' ? <Sources controller={controller} state={pageState}/> : pageState.page === 'plot' || plotPage ? <LivePlot controller={controller} state={pageState} page={plotPage} templates={pageState.plotTemplates} onSaveTemplates={async templates => { await controller.request('tm.preferences.update', { preferences: { plotTemplates: templates } }); controller.patch({ plotTemplates: templates }); }} onClose={() => controller.patch({ page: 'live' })}/> : pageState.page === 'live' ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: '' }}/> : packetForPage !== undefined ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: packetForPage }}/> : <TelemetryTable controller={controller} state={pageState}/>}}/>
       <EventLog modelId={state.modelId} modelCode={model?.code}/>
       <footer className="vtm-status"><span>{state.definitions.length} 项遥测</span><span>{state.selected.length} 项已选</span>{state.status?.pendingApply && <span className="vtm-pending-badge" title="下次启动接收时生效">协议待应用</span>}<span>{state.status ? `接收 ${state.status.receivedDatagrams ?? 0} · 解码 ${state.status.decodedPackets ?? 0} · 拒绝 ${state.status.rejectedPackets ?? 0} · ${state.status.state ?? 'READY'}` : '连接 TM Core…'}</span></footer>
     </main>{state.agentExpanded && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tm-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}{state.editor && <div className="vtm-modal-backdrop vtm-editor-backdrop"><section className="vtm-modal vtm-editor-dialog" role="dialog" aria-modal="true" aria-label="遥测协议编辑器"><header><strong>{state.editor.importDraft ? '导入并确认遥测协议' : '编辑遥测协议'}</strong><button aria-label="关闭协议编辑器" onClick={() => controller.closeEditor()}>×</button></header>{state.error && <div role="alert" className="vtm-error">{state.error}</div>}<Editor controller={controller} state={{ ...state, ...state.editor }}/><footer>{state.editor.importDraft ? <>
@@ -245,35 +245,8 @@ function mount(root: Context) {
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tm-agent': { kind: 'single', scope: 'session' } } }, Workspace));
   ctx.slots.inject('vtsuite.tm-agent', () => ctx.slots.register({ name: 'vtsuite.tm-agent' }, Agent));
 }
-function packetKey(ref: { sourceId: string; packetId: string }, definition: Definition) {
-  return JSON.stringify([ref.sourceId, ref.packetId, ref.packetId ? '' : definition.subsystem ?? '']);
-}
 function usePacketGroups(state: TmState) {
-  const active = state.protocol?.setMetadata ?? state.protocol?.protocol;
-  return useMemo(() => {
-    const groups = new Map<string, Map<string, { name: string; count: number }>>();
-    for(const source of active?.sources??[])groups.set(source.sourceId,new Map());
-    const packetNames = (protocol?: Definition) => new Map<string, string>(
-      (protocol?.telemetryModel?.packets ?? []).map((packet: Definition) => [packet.id, packet.name]));
-    const names = new Map<string, Map<string, string>>([['', packetNames(active)]]);
-    for (const source of active?.sources ?? []) names.set(source.sourceId, packetNames(source.protocol));
-    for (const definition of state.definitions) {
-      for (const ref of definitionReferences(definition)) {
-        const key = packetKey(ref, definition), group = groups.get(ref.sourceId) ?? new Map();
-        const existing = group.get(key);
-        if (existing) existing.count++;
-        else group.set(key, { name: names.get(ref.sourceId)?.get(ref.packetId) || definition.subsystem || '未命名分包', count: 1 });
-        groups.set(ref.sourceId, group);
-      }
-    }
-    for (const [sourceId, group] of groups) {
-      const ordered = [...(names.get(sourceId)?.keys() ?? [])];
-      const rank = new Map(ordered.map((id,index)=>[id,index]));
-      const orderOf = (key:string) => {const [,packetId]=JSON.parse(key);return rank.get(packetId)??ordered.length;};
-      groups.set(sourceId,new Map([...group].sort(([left],[right])=>orderOf(left)-orderOf(right))));
-    }
-    return groups;
-  }, [active, state.definitions]);
+  return useMemo(() => collectPacketGroups(state), [state.protocol, state.definitions]);
 }
 function useDismissContext(dismiss: (value: undefined) => void) {
   useEffect(() => {
@@ -388,8 +361,9 @@ function Explorer({ controller }: { controller: TelemetryController }) {
         const rootMatches = searching && matches([state.protocol?.file?.name, active?.protocolSetName, active?.protocolName, active?.protocolId]);
         const sourceMatches = rootMatches || (searching && matches([sourceId, source?.groupName, source?.protocol?.protocolName, source?.originalFilename]));
         const packetId = (key: string) => String(JSON.parse(key)[1] ?? '');
+        const activePacket = packetKeyFromPageId(state.page) ?? (state.page === 'live' ? state.packet : '');
         const buttons = new Map([...packets].map(([key, packet]) => [key, <button key={key}
-          className={'vtm-packet-node' + (state.packet === key ? ' active' : '')}
+          className={'vtm-packet-node' + (activePacket === key ? ' active' : '')}
           onClick={() => controller.showPacket(key)} onContextMenu={event=>openContext(event,[
             {label:'打开分包',run:()=>controller.showPacket(key)},
             {label:'导出分包…',disabled:!packetId(key),run:()=>controller.patch({modal:{kind:'export',protocolSourceId:sourceId,packetId:packetId(key)}})},

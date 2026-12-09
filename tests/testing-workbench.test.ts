@@ -4,7 +4,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { EvidenceTable } from '../packages/vtsuite-testing-ui/src/components.js';
 import { TestingController, type Approval } from '../packages/vtsuite-testing-ui/src/controller.js';
-import { changeStepKind, makeSpecification, makeStep, normalizeHistoryEvidence, telemetryAtom } from '../packages/vtsuite-testing-ui/src/model.js';
+import { changeStepKind, makeSpecification, makeStep, normalizeHistoryEvidence, switchValueSource, telemetryAtom } from '../packages/vtsuite-testing-ui/src/model.js';
+import { ProcessEvents } from '../packages/vtsuite-testing-ui/src/running.js';
 
 test('preparing approval stays read-only and an asynchronous review cannot cross models', async () => {
   const calls: string[] = [];
@@ -70,4 +71,25 @@ test('changing a branch to a command clears the old branch execution mode', () =
   assert.equal(changed.payload?.dispatch_mode, 'FIXED');
   assert.equal(changed.payload?.conditional_branches, undefined);
   assert.equal(changed.step_id, step.step_id);
+});
+
+test('switching value source clears stale raw fields and ProcessEvents renders occurred_at_utc', () => {
+  const switched = switchValueSource({
+    kind: 'STRUCTURED', telemetry_ref: 'Yaw', value_source: 'RAW', op: 'between',
+    raw_target: '0x01', raw_lower: '0x01', raw_upper: '0x02', lower: 1, upper: 2, value: '0x01',
+  }, 'ENGINEERING');
+  assert.equal(switched.value_source, 'ENGINEERING');
+  assert.equal(switched.value, '');
+  assert.equal(switched.raw_target, undefined);
+  assert.equal(switched.raw_lower, undefined);
+  assert.equal(switched.raw_upper, undefined);
+  assert.equal(switched.lower, undefined);
+  assert.equal(switched.upper, undefined);
+
+  const html = renderToStaticMarkup(React.createElement(ProcessEvents, {
+    events: [{ occurred_at_utc: '2026-12-09T01:02:03.456Z', rule_name: '过压急停', message: '触发告警' }],
+  }));
+  assert.match(html, /过压急停/);
+  assert.match(html, /触发告警/);
+  assert.doesNotMatch(html, /<td>—<\/td>/);
 });

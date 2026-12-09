@@ -46,10 +46,21 @@ struct Fixture {
     QFile binary(path);
     if (!binary.open(QIODevice::WriteOnly) || binary.write(QByteArray::fromHex("010203")) != 3) return false;
     binary.close();
+    QFile tmFile(directory.filePath("tm.json"));
+    if (!tmFile.open(QIODevice::WriteOnly)) return false;
+    const QJsonObject tmProtocol{
+      {"schemaVersion", "2.0"}, {"protocolId", "test-tm"}, {"protocolName", "Test TM"},
+      {"telemetry", QJsonArray{QJsonObject{{"id", "A"}, {"name", "A"}, {"dataType", "UInt8"}, {"streamPosition", 0}, {"declaredLength", 1}}}}
+    };
+    const auto tmBytes = QJsonDocument(tmProtocol).toJson();
+    if (tmFile.write(tmBytes) != tmBytes.size()) return false;
+    tmFile.close();
     const QJsonObject source{{"id", "bin"}, {"modelId", "test-model"}, {"resourceKind", "command_library"},
       {"type", "file"}, {"absolutePath", path}};
+    const QJsonObject tmSource{{"id", "tm-src"}, {"modelId", "test-model"}, {"resourceKind", "tm_protocol"},
+      {"type", "file"}, {"absolutePath", directory.filePath("tm.json")}};
     scope = {{"modelId", "test-model"}, {"rootPath", directory.path()}, {"actor", QJsonObject{{"kind", "ui"}}},
-      {"sources", QJsonArray{source}}};
+      {"sources", QJsonArray{source, tmSource}}};
     const auto resourceId = ResourceScope::id("bin", "");
     auto params = arguments({{"resourceId", resourceId}, {"metadata", QJsonObject{{"targetType", "standard"}, {"payloadSemantics", "command_payload"}}}});
     tc.call("tc.bin.metadata.update", params);
@@ -253,6 +264,99 @@ private slots:
     QCOMPARE(writer.writeDatagram(QByteArray::fromHex("010203"), QHostAddress::LocalHost, port), 3);
     for (const auto& id : ids) QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("PASS"), 3000);
     QCOMPARE(fixture.sentCount, 0);
+  }
+  void f0AnchorDefaultsToZeroWithoutPreset() {
+    Fixture fixture;
+    QVERIFY(fixture.setup(false));
+    auto specification = fixture.publication.value("specification").toObject();
+    auto steps = specification.value("steps").toArray();
+    steps.replace(1, QJsonObject{{"step_id", "tail"}, {"step_kind", "TEXT"}, {"step_name", "After F0"},
+      {"dispatch", QJsonObject{{"mode", "DELAY"}, {"anchor", "ANCHOR_F0"}, {"delay_ms", 1}}}});
+    specification["steps"] = steps;
+    fixture.publication["specification"] = specification;
+    const auto review = fixture.call("test.execute.reviewGrant", fixture.pubArgs());
+    const auto start = fixture.signedArgs({{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}});
+    const auto runId = fixture.call("test.execute.start", start).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("PASS"), 3000);
+    QCOMPARE(fixture.sentCount, 1);
+  }
+  void missingBaselineBlocksCommandDispatch() {
+    Fixture fixture;
+    QVERIFY(fixture.setup(false));
+    QUdpSocket reserve;
+    QVERIFY(reserve.bind(QHostAddress::LocalHost, 0));
+    const quint16 tmPort = reserve.localPort();
+    reserve.close();
+    const auto tmResourceId = ResourceScope::id("tm-src", "");
+    QJsonObject tmScope = fixture.scope;
+    tmScope["receiverConfigurations"] = QJsonObject{{"rx1", QJsonObject{
+      {"id", "rx1"}, {"name", "rx1"}, {"listenAddress", "127.0.0.1"}, {"port", int(tmPort)}, {"enabled", true}
+    }}};
+    auto tmOpen = QJsonObject{{"modelId", "test-model"}, {"scope", tmScope}, {"resourceId", tmResourceId}};
+    fixture.tm.call("tm.protocol.open", tmOpen);
+    fixture.tm.call("tm.source.start", QJsonObject{{"modelId", "test-model"}, {"scope", tmScope},
+      {"resourceId", tmResourceId}, {"configurationId", "rx1"}});
+
+    auto specification = fixture.publication.value("specification").toObject();
+    auto steps = specification.value("steps").toArray();
+    auto send = steps.first().toObject();
+    send["expectation"] = QJsonObject{{"atoms", QJsonArray{QJsonObject{
+      {"kind", "STRUCTURED"}, {"telemetry_ref", "A"}, {"op", "counter_increment"}, {"increment", 1}
+    }}}};
+    steps.replace(0, send);
+    specification["steps"] = steps;
+    fixture.publication["specification"] = specification;
+
+    const auto review = fixture.call("test.execute.reviewGrant", fixture.pubArgs());
+    const auto start = fixture.signedArgs({{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}});
+    const auto runId = fixture.call("test.execute.start", start).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("FAIL"), 3000);
+    QCOMPARE(fixture.state(runId).value("failureCode").toString(), QStringLiteral("BASELINE_MISSING"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void wholeProfileAbortRuleAbortsExecution() {
+    try {
+      Fixture fixture;
+      QVERIFY(fixture.setup(true));
+      QUdpSocket reserve;
+      QVERIFY(reserve.bind(QHostAddress::LocalHost, 0));
+      const quint16 tmPort = reserve.localPort();
+      reserve.close();
+      const auto tmResourceId = ResourceScope::id("tm-src", "");
+      QJsonObject tmScope = fixture.scope;
+      tmScope["receiverConfigurations"] = QJsonObject{{"rx1", QJsonObject{
+        {"id", "rx1"}, {"name", "rx1"}, {"listenAddress", "127.0.0.1"}, {"port", int(tmPort)}, {"enabled", true}
+      }}};
+      fixture.tm.call("tm.protocol.open", QJsonObject{{"modelId", "test-model"}, {"scope", tmScope}, {"resourceId", tmResourceId}});
+      fixture.tm.call("tm.source.start", QJsonObject{{"modelId", "test-model"}, {"scope", tmScope},
+        {"resourceId", tmResourceId}, {"configurationId", "rx1"}});
+
+      fixture.publication["monitoring_snapshot"] = QJsonObject{
+        {"profile", QJsonObject{
+          {"document_type", "vtm.monitoring-profile"}, {"schema_version", "1.0"},
+          {"profile_id", "whole-abort"}, {"name", "全程急停"}, {"version", "1.0"},
+          {"groups", QJsonArray{QJsonObject{{"group_id", "g1"}, {"name", "常规"}, {"rules", QJsonArray{QJsonObject{
+            {"rule_id", "r-abort"}, {"name", "过压急停"}, {"enabled", true}, {"severity", "CRITICAL"},
+            {"alarm_action", "ABORT_TEST"}, {"alarm_direction", "WHEN_FALSE"},
+            {"judgement_interval", QJsonObject{{"requirement", "HOLD"}, {"start", QJsonObject{{"type", "IMMEDIATE"}, {"logic", "AND"}, {"criteria", QJsonArray{}}}}, {"end", QJsonObject{{"type", "SESSION_END"}, {"logic", "AND"}, {"criteria", QJsonArray{}}}}}},
+            {"assertion", QJsonObject{{"logic", "AND"}, {"criteria", QJsonArray{QJsonObject{
+              {"criterion_id", "c1"}, {"telemetry_id", "A"}, {"op", "less_equal"}, {"value", 10}, {"value_source", "ENGINEERING"}
+            }}}}}
+          }}}}}}
+        }}
+      };
+      const auto review = fixture.call("test.execute.reviewGrant", fixture.pubArgs());
+      const auto start = fixture.signedArgs({{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}});
+      const auto runId = fixture.call("test.execute.start", start).value("run").toObject().value("runId").toString();
+      QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("WAITING_CONFIRMATION"), 3000);
+      QUdpSocket writer;
+      QCOMPARE(writer.writeDatagram(QByteArray::fromHex("64"), QHostAddress::LocalHost, tmPort), 1);
+      QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("FAIL"), 3000);
+      QCOMPARE(fixture.state(runId).value("failureCode").toString(), QStringLiteral("PROCESS_MONITOR_ABORT"));
+      QCOMPARE(fixture.sentCount, 0);
+    } catch (const RuntimeError& e) {
+      QFAIL(qPrintable(e.code + ": " + e.message));
+    }
   }
 };
 QTEST_GUILESS_MAIN(TestingRunnerTest)

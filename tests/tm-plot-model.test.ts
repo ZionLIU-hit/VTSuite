@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Reference } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 import {
-  appendPlotPageReferences, createPlotTemplate, defaultPlotSettings, exportVtmPlotTemplate, finiteExtent, importVtmPlotTemplate, linePath, movePlotSeries, panRange, plotReferenceKey, plotSampleValue,
+  appendPlotPageReferences, createPlotTemplate, defaultPlotSettings, exportVtmPlotTemplate, findNearestPlotPoint, finiteExtent, importVtmPlotTemplate, isolatedPlotPoints, linePath, movePlotSeries, panRange, plotReferenceKey, plotSampleValue,
   plotWorkspaceReferences, project3D, resizePlotPanels, resolveRange, restorePlotSettings,
   settingsFromTemplate, updatePlotPanelSettings, zoomRange, retainPlotSelectionOrder,
   type PlotPanelState, type PlotReferenceLine,
@@ -249,4 +249,26 @@ test('VTM .vtplot import rejects ambiguous duplicate source telemetry IDs',()=>{
     {id:'x',sourceId:'source-B',packetBindings:[{sourceId:'source-B',packetId:'packet-2'}]},
   ];
   assert.throws(()=>importVtmPlotTemplate(file,definitions),/多个来源/);
+});
+
+test('realtime plot identifies isolated points and selects single narrow spikes within 16px', () => {
+  const isolated = isolatedPlotPoints([
+    { x: 10, y: 100 },
+    null,
+    { x: 20, y: 50 },
+    { x: 30, y: 50 },
+    null,
+    { x: 40, y: 20 },
+  ]);
+  assert.deepEqual(isolated, [{ x: 10, y: 100 }, { x: 40, y: 20 }]);
+
+  const denseSpike = [
+    { x: 99.6, y: 200, id: 'b1' },
+    { x: 99.8, y: 200, id: 'b2' },
+    { x: 100.0, y: 35, id: 'spike' },
+    { x: 100.2, y: 200, id: 'b3' },
+  ];
+  assert.equal(findNearestPlotPoint(denseSpike, 102, 37, 1, 1)?.point.id, 'spike');
+  assert.equal(findNearestPlotPoint([{ x: 40, y: 20, id: 'solo' }], 50, 25, 1, 1)?.point.id, 'solo');
+  assert.equal(findNearestPlotPoint([{ x: 40, y: 20, id: 'solo' }], 57, 20, 1, 1), undefined);
 });
