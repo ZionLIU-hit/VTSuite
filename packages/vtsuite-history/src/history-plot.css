@@ -62,6 +62,10 @@
   cursor: grabbing;
 }
 
+.vh-plot-svg[data-drag-visual='ref-x'] {
+  cursor: ew-resize;
+}
+
 .vh-plot-svg text {
   fill: currentColor;
 }

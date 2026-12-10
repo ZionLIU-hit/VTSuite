@@ -361,13 +361,20 @@ export class HistoryController {
     catch (error) { if (this.state.modelId === modelId) this.patch({ error: error instanceof Error ? error.message : String(error) }); }
     finally { if (this.state.modelId === modelId && this.state.loading === label) this.patch({ loading: '' }); }
   }
-  async loadSources(directory?: string, fallbackDirectory?: string) {
+  async loadSources(directory?: string, fallbackDirectory?: string, options: { preserve?: boolean } = {}) {
     const requestId = ++this.requestEpoch;
     this.active.get('sources')?.abort();
-    this.active.get('variables')?.abort();
+    if (!options.preserve) this.active.get('variables')?.abort();
     const controller = new AbortController();
     this.active.set('sources', controller);
-    this.patch({ loading: '本地录制', error: '', sources: [], selectedSourceIds: [], variables: [], variableResolutionIssues: [], pendingError: '' });
+    if (!options.preserve) {
+      this.patch({
+        loading: '本地录制',
+        error: '',
+        ...(directory?.trim() ? { sources: [], selectedSourceIds: [], variables: [], variableResolutionIssues: [] } : {}),
+        pendingError: '',
+      });
+    }
     let loadedDirectory = directory?.trim() || '';
     try {
       const fetchSources = async (targetDirectory?: string) => {
@@ -399,13 +406,15 @@ export class HistoryController {
       if (!result || requestId !== this.requestEpoch) return;
       this.patch({ sources: result.sources, sourceDirectory: result.directory });
     } catch (error) {
-      if (!controller.signal.aborted) this.patch({ error: error instanceof Error ? error.message : String(error) });
+      if (!controller.signal.aborted && !options.preserve) this.patch({ error: error instanceof Error ? error.message : String(error) });
     } finally {
       if (this.active.get('sources') === controller) this.active.delete('sources');
       if (this.state.loading === '本地录制') this.patch({ loading: '' });
     }
     if (requestId === this.requestEpoch && !controller.signal.aborted) {
-      await this.loadVariables([], { silent: true });
+      if (!options.preserve || !this.state.variables.length) {
+        await this.loadVariables(this.state.selectedSourceIds, { silent: true });
+      }
     }
   }
   setSelectedSources(ids: string[]) {

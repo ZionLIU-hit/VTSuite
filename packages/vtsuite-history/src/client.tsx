@@ -874,7 +874,9 @@ function mount(root: Context) {
     }, [modelLibrary.sources]);
     useEffect(() => {
       controller.restoreTemplates();
-      void controller.loadSources(undefined, defaultRecordingDir);
+      const snapshot = controller.getSnapshot();
+      const hasCached = snapshot.variables.length > 0 || snapshot.sources.length > 0;
+      void controller.loadSources(undefined, defaultRecordingDir, { preserve: hasCached });
     }, [controller, state.modelId, defaultRecordingDir]);
     useEffect(() => {
       try { localStorage.setItem('vtsuite.history.conditionsCollapsed', String(conditionsCollapsed)); } catch { /* layout preference is optional */ }
@@ -1191,8 +1193,8 @@ function mount(root: Context) {
                       </label>;
                     })}
                     {!state.variables.length && <div className="vh-empty">
-                      <strong>{state.loading === '参数目录' ? '正在读取参数目录…' : '尚未读取参数目录'}</strong>
-                      {state.loading !== '参数目录' && <button type="button" className="vh-btn small" onClick={() => { setVariablePickerOpen(false); openSourceChooser(); }}>选择录制目录…</button>}
+                      <strong>{state.loading === '参数目录' || state.loading === '本地录制' ? '正在读取参数目录…' : '尚未读取参数目录'}</strong>
+                      {state.loading !== '参数目录' && state.loading !== '本地录制' && <button type="button" className="vh-btn small" onClick={() => { void controller.loadVariables([], { silent: false }); }}>刷新参数目录</button>}
                     </div>}
                     {state.variables.length > 0 && !allFiltered.length && <div className="vh-empty"><strong>没有匹配参数</strong></div>}
                   </div>
@@ -1296,9 +1298,6 @@ function mount(root: Context) {
         <main className="vh-results" ref={resultsRef}>
           <header className="vh-toolbar"><h1>历史查询</h1><span className="vh-muted">{model?.name ?? '独立工作区'}</span>
             <span className="vh-flex"/>
-            <button className="vh-btn vh-source-summary" onClick={openSourceChooser} title={state.sourceDirectory}>
-              {state.selectedSourceIds.length ? sourceSummary : state.sourceDirectory ? '按时间跨录制（自动）' : '选择录制目录…'}
-            </button>
             <button className="vh-btn vtm-toggle-action" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
           </header>
           <div className="vh-tabs" role="tablist" aria-label="历史查询结果">
@@ -1361,7 +1360,7 @@ function mount(root: Context) {
               </div>
               : <div className="vh-result-body"><ResultTable tab={activeTab} onCopy={copy}/></div>}
           </React.Fragment> : <div className="vh-empty"><strong>暂无查询结果</strong></div>}
-          <footer className="vh-status"><span title={state.sourceDirectory}>{state.sourceDirectory || sourceSummary}</span><span>{sourceSummary}</span><span className="vh-flex"/><span>共 {state.tabs.length} 个结果页</span></footer>
+          <footer className="vh-status"><span title={state.sourceDirectory} onClick={openSourceChooser} style={{ cursor: 'pointer' }}>{state.sourceDirectory || '按时间自动匹配录制'}</span><span className="vh-flex"/><span>共 {state.tabs.length} 个结果页</span></footer>
         </main>
       </div>
       {agentOpen && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions as unknown as ISessions}
@@ -1374,7 +1373,7 @@ function mount(root: Context) {
           <button className="vh-btn" disabled={!state.selectedVariables.length} onClick={() => controller.clearVariables()}>清空已选</button>
           <span className="vh-flex"/><button className="vh-btn vtm-confirm-action" onClick={() => setVariableBrowserOpen(false)}>完成</button>
         </>}>
-        {!state.variables.length ? <div className="vh-empty"><strong>尚未读取参数目录，请先加载遥测协议或选择录制目录</strong><button className="vh-btn" onClick={() => { setVariableBrowserOpen(false); openSourceChooser(); }}>选择录制目录…</button></div>
+        {!state.variables.length ? <div className="vh-empty"><strong>{state.loading === '参数目录' || state.loading === '本地录制' ? '正在读取参数目录…' : '尚未读取参数目录，请先加载遥测协议'}</strong><button className="vh-btn" onClick={() => { void controller.loadVariables([], { silent: false }); }}>刷新参数目录</button></div>
             : <VariableSelection state={state}/>}
         {state.error && <p role="alert" className="vh-error">{state.error}</p>}
       </Modal>}

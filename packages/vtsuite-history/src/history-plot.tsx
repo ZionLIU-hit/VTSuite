@@ -873,8 +873,10 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     kind: 'move' | 'resize';
     startClientX: number;
     startClientY: number;
-    x: number;
-    y: number;
+    startLeft: number;
+    startTop: number;
+    startWidth: number;
+    startHeight: number;
     left: number;
     top: number;
     width: number;
@@ -969,7 +971,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   const clearHover = () => { lastPointer.current = undefined; hoverKey.current = ''; setHover(undefined); };
   const [brush, setBrush] = useState<{ from: number; to: number }>();
   const [xyBrush, setXyBrush] = useState<{ fromX: number; toX: number; fromY: number; toY: number }>();
-  const [dragVisual, setDragVisual] = useState<'idle' | 'box' | 'pan'>('idle');
+  const [dragVisual, setDragVisual] = useState<'idle' | 'box' | 'pan' | 'ref-x'>('idle');
+  const draggingRefLineId = useRef<string>();
+  const [hoverRefLine, setHoverRefLine] = useState(false);
   const [axisRangeOverride, setAxisRangeOverride] = useState<AxisRangeOverride>();
   const [xyzPanOffset, setXyzPanOffset] = useState(() => ({ x: cameraPan?.x ?? 0, y: cameraPan?.y ?? 0 }));
   const xyzPanDraft = useRef({ x: cameraPan?.x ?? 0, y: cameraPan?.y ?? 0 });
@@ -1877,14 +1881,18 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     const bounds = legendEl?.getBoundingClientRect();
     const surfaceBounds = surface.current?.getBoundingClientRect();
     if (!bounds || !surfaceBounds) return;
+    const startLeft = Math.max(0, bounds.left - surfaceBounds.left);
+    const startTop = Math.max(0, bounds.top - surfaceBounds.top);
     legendPointer.current = {
       kind,
       startClientX: event.clientX,
       startClientY: event.clientY,
-      x: event.clientX,
-      y: event.clientY,
-      left: bounds.left - surfaceBounds.left,
-      top: bounds.top - surfaceBounds.top,
+      startLeft,
+      startTop,
+      startWidth: bounds.width,
+      startHeight: bounds.height,
+      left: startLeft,
+      top: startTop,
       width: bounds.width,
       height: bounds.height,
       surfaceWidth: surfaceBounds.width,
@@ -1892,6 +1900,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       changed: false,
     };
     if (kind === 'resize') {
+      // Pin left/top immediately so dragging bottom-right always grows right/down even when previously right-anchored.
+      setLegendPosition({ left: startLeft, top: startTop });
+      setLegendSize({ width: bounds.width, height: bounds.height });
       setLegendDragging(true);
       event.currentTarget.setPointerCapture(event.pointerId);
       event.preventDefault();
@@ -1901,9 +1912,11 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   const moveLegendPointer = (event: React.PointerEvent<HTMLDivElement>) => {
     const start = legendPointer.current;
     if (!start) return;
-    const totalMove = Math.hypot(event.clientX - start.startClientX, event.clientY - start.startClientY);
+    event.stopPropagation();
+    const dx = event.clientX - start.startClientX;
+    const dy = event.clientY - start.startClientY;
     if (!start.changed) {
-      if (totalMove < 4) return;
+      if (Math.hypot(dx, dy) < 4) return;
       start.changed = true;
       suppressLegendClick.current = true;
       setLegendDragging(true);
@@ -1912,27 +1925,28 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       }
     }
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-    const dx = event.clientX - start.x, dy = event.clientY - start.y;
-    if (dx === 0 && dy === 0) return;
     if (start.kind === 'move') {
-      const currentW = legendSize?.width ?? start.width;
-      const currentH = legendSize?.height ?? start.height;
       const next = {
-        left: Math.max(0, Math.min(Math.max(0, start.surfaceWidth - currentW), start.left + dx)),
-        top: Math.max(0, Math.min(Math.max(0, start.surfaceHeight - currentH), start.top + dy)),
+        left: Math.max(0, Math.min(Math.max(0, start.surfaceWidth - start.startWidth), start.startLeft + dx)),
+        top: Math.max(0, Math.min(Math.max(0, start.surfaceHeight - start.startHeight), start.startTop + dy)),
       };
-      start.left = next.left; start.top = next.top; start.x = event.clientX; start.y = event.clientY;
+      start.left = next.left;
+      start.top = next.top;
       setLegendPosition(next);
     } else {
+      const maxWidth = Math.max(110, start.surfaceWidth - start.startLeft);
+      const maxHeight = Math.max(32, start.surfaceHeight - start.startTop);
       const next = {
-        width: Math.max(120, Math.min(Math.max(180, start.surfaceWidth - start.left), start.width + dx)),
-        height: Math.max(36, Math.min(Math.max(80, start.surfaceHeight - start.top), start.height + dy)),
+        width: Math.max(110, Math.min(maxWidth, start.startWidth + dx)),
+        height: Math.max(32, Math.min(maxHeight, start.startHeight + dy)),
       };
-      start.width = next.width; start.height = next.height; start.x = event.clientX; start.y = event.clientY;
+      start.width = next.width;
+      start.height = next.height;
       setLegendSize(next);
     }
   };
   const endLegendPointer = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.stopPropagation();
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     const draft = legendPointer.current;
     legendPointer.current = undefined;
@@ -1974,6 +1988,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           setLegendSize(undefined);
         }
       }
+    } else if (draft?.kind === 'resize') {
+      setLegendPosition(undefined);
+      setLegendSize(undefined);
     }
   };
 
@@ -2049,21 +2066,41 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       onNotify?.('无法访问剪贴板。');
     }
   };
-  const addReferenceAtSvgY = (svgY: number) => {
+  const referenceXValueAndLabel = (svgX: number) => {
+    const clampedSvgX = Math.max(SVG.left, Math.min(SVG.left + innerWidth, svgX));
+    const ratio = (clampedSvgX - SVG.left) / Math.max(1, innerWidth);
+    const [xMin, xMax] = built.xBounds;
+    const rawValue = xMin + ratio * (xMax - xMin);
+    if (mode === 'time' || mode === 'step') {
+      const value = Number(rawValue.toPrecision(9));
+      const label = windowStart !== undefined
+        ? formatReceiveTime((windowStart + BigInt(Math.round(rawValue * 1_000_000_000))).toString(), 3).slice(11)
+        : labelTick(rawValue);
+      return { value, label };
+    }
+    const value = Number(rawValue.toPrecision(6));
+    return { value, label: `X = ${value}` };
+  };
+  const addReferenceAtSvgX = (svgX: number) => {
     if (!plotSettings || !onPlotSettingsChange || mode === 'xyz') return;
-    const clampedSvgY = Math.max(SVG.top, Math.min(SVG.top + innerHeight, svgY));
-    const ratio = (clampedSvgY - SVG.top) / Math.max(1, innerHeight);
-    const [yMin, yMax] = built.yBounds;
-    const value = Number((yMax - ratio * (yMax - yMin)).toPrecision(6));
-    const axis: 'left' | 'y' = mode === 'xy' ? 'y' : 'left';
+    const { value, label } = referenceXValueAndLabel(svgX);
     onPlotSettingsChange({
       ...plotSettings,
       referenceLines: [...plotSettings.referenceLines, {
         id: globalThis.crypto?.randomUUID?.() ?? `ref-${Date.now()}`,
-        axis, value, label: `参考线 ${value}`,
+        axis: 'x', value, label,
       }],
     });
-    onNotify?.(`已添加参考线（${value}）。`);
+    onNotify?.(`已添加辅助线（${label}）。`);
+  };
+  const moveReferenceLineToSvgX = (refLineId: string, svgX: number) => {
+    if (!plotSettings || !onPlotSettingsChange || mode === 'xyz') return;
+    const { value, label } = referenceXValueAndLabel(svgX);
+    onPlotSettingsChange({
+      ...plotSettings,
+      referenceLines: plotSettings.referenceLines.map(line =>
+        line.id === refLineId && line.axis === 'x' ? { ...line, value, label } : line),
+    });
   };
   const hitReferenceLineAtSvg = (svgX: number, svgY: number): string | undefined => {
     if (!plotSettings?.referenceLines.length || mode === 'xyz') return undefined;
@@ -2259,7 +2296,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       <span>{data.series.length} 个变量</span>
     </header>}
     <svg className="vh-plot-svg" viewBox={`0 0 ${plotWidth} ${plotHeight}`} role="img" aria-label={title}
-      data-drag-visual={boxZoom || dragVisual === 'box' ? 'box' : dragVisual === 'pan' ? 'pan' : ''}
+      data-drag-visual={dragVisual === 'ref-x' || hoverRefLine ? 'ref-x' : boxZoom || dragVisual === 'box' ? 'box' : dragVisual === 'pan' ? 'pan' : ''}
       data-plot-client-width={plotWidth} data-plot-client-height={plotHeight}
       data-plot-rect-left={SVG.left} data-plot-rect-top={SVG.top}
       data-plot-rect-width={innerWidth} data-plot-rect-height={innerHeight}
@@ -2308,6 +2345,10 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           cameraDegreesDraft.current = angles;
           scheduleCameraPreview({ yaw: angles.azimuth * Math.PI / 180,
             pitch: angles.elevation * Math.PI / 180, zoom: cameraDraft.current.zoom });
+          return;
+        }
+        if (draggingRefLineId.current) {
+          moveReferenceLineToSvgX(draggingRefLineId.current, pointX(event));
           return;
         }
         if (mode === 'xyz' && dragMode.current === 'panXYZ' && dragStart.current !== undefined) {
@@ -2360,6 +2401,11 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         const rect = event.currentTarget.getBoundingClientRect();
         const cursorX = (event.clientX - rect.left) / Math.max(rect.width, 1) * plotWidth;
         const cursorY = (event.clientY - rect.top) / Math.max(rect.height, 1) * plotHeight;
+        if (mode !== 'xyz') {
+          const hitRefId = hitReferenceLineAtSvg(cursorX, cursorY);
+          const isVerticalRef = Boolean(hitRefId && plotSettings?.referenceLines.some(line => line.id === hitRefId && line.axis === 'x'));
+          if (isVerticalRef !== hoverRefLine) setHoverRefLine(isVerticalRef);
+        }
         if (cursorX < SVG.left || cursorX > SVG.left + innerWidth
             || cursorY < SVG.top || cursorY > SVG.top + innerHeight) {
           clearHover();
@@ -2382,6 +2428,19 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         if (event.button === 0) {
           pointerDownScreen.current = { x: event.clientX, y: event.clientY };
           pointerDownHit.current = hitTestAtClient(event.currentTarget, event.clientX, event.clientY) ?? hover;
+          if (mode !== 'xyz' && plotSettings && onPlotSettingsChange) {
+            const px = pointX(event), py = pointY(event);
+            const hitRefId = hitReferenceLineAtSvg(px, py);
+            if (hitRefId && plotSettings.referenceLines.some(line => line.id === hitRefId && line.axis === 'x')) {
+              draggingRefLineId.current = hitRefId;
+              setDragVisual('ref-x');
+              hoverKey.current = '';
+              setHover(undefined);
+              event.currentTarget.setPointerCapture(event.pointerId);
+              event.preventDefault();
+              return;
+            }
+          }
         }
         if (mode === 'xyz') {
           if (event.button === 1 || (event.button === 0 && event.shiftKey)) {
@@ -2478,6 +2537,12 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         const clickedCleanly = event.button === 0 && downScreen !== undefined
           && Math.hypot(event.clientX - downScreen.x, event.clientY - downScreen.y) < 5;
         if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+        if (draggingRefLineId.current) {
+          moveReferenceLineToSvgX(draggingRefLineId.current, pointX(event));
+          draggingRefLineId.current = undefined;
+          setDragVisual('idle');
+          return;
+        }
         if (cameraDrag.current) {
           const angles = cameraDegreesDraft.current;
           cameraDrag.current = undefined;
@@ -2495,6 +2560,10 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           if (dragHoldTimer.current !== undefined) window.clearTimeout(dragHoldTimer.current);
           dragHoldTimer.current = undefined;
           if (clickedCleanly) setSelectedPoint(downHit ?? hover);
+          return;
+        }
+        if (draggingRefLineId.current) {
+          moveReferenceLineToSvgX(draggingRefLineId.current, pointX(event));
           return;
         }
         if (mode === 'xyz' && dragMode.current === 'panXYZ' && dragStart.current !== undefined) {
@@ -2542,6 +2611,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         if (cancelledCamera) { cameraDraft.current = cancelledCamera; setCamera(cancelledCamera); }
         xyzPanDraft.current = { x: cameraPan?.x ?? 0, y: cameraPan?.y ?? 0 };
         setXyzPanOffset(xyzPanDraft.current);
+        draggingRefLineId.current = undefined;
         if (dragHoldTimer.current !== undefined) window.clearTimeout(dragHoldTimer.current);
         dragHoldTimer.current = undefined; setBrush(undefined); setXyBrush(undefined); setAxisRangeOverride(undefined); setDragVisual('idle');
       }}
@@ -2882,7 +2952,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         </>}
         {pinnedLabels.length > 0 && <button role="menuitem" onClick={() => { setPinnedLabels([]); setContextMenu(undefined); }}>清空数据标签</button>}
         <button role="menuitem" disabled={mode === 'xyz' || !plotSettings || !onPlotSettingsChange} onClick={() => {
-          addReferenceAtSvgY(contextMenu.svgY); setContextMenu(undefined);
+          addReferenceAtSvgX(contextMenu.svgX); setContextMenu(undefined);
         }}>添加辅助线</button>
         {contextMenu.refLineId && plotSettings && onPlotSettingsChange && <button role="menuitem" onClick={() => {
           onPlotSettingsChange({
