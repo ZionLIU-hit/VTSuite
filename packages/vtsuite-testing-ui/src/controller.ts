@@ -1,14 +1,17 @@
-import { makeSpecification, makeStep, publicRef, telemetryAtom, withSteps, type Call, type Json, type Phase, type Preflight, type Publication, type Run, type Specification } from './model.js';
+import { makeSpecification, makeStep, publicRef, telemetryAtom, withSteps, type Call, type Json, type Phase, type Preflight, type Publication, type QueueItem, type Run, type Specification } from './model.js';
 import type { Diff } from './review.js';
 
+export type MonitorTarget = { kind: 'live'; runId: string } | { kind: 'record'; runId: string };
 type Specialized = (modelId: string, method: 'approvePublication' | 'startExecution' | 'confirmStep', args: Json) => Promise<object>;
 export type TestingState = {
   modelId: string; phase: Phase; draft?: Specification; dirty: boolean; busy: boolean; listed: Specification[]; authorStepId: string;
   preflight?: Preflight; diff?: Diff; publications: Publication[]; publication?: Publication; catalogPublications: Publication[]; initialRun?: Run;
+  queue: QueueItem[]; liveRuns: Run[]; monitorTarget?: MonitorTarget; monitorRefreshTick: number;
   notice: string; error: string; pendingNavigation?: () => void;
 };
 const initial = (modelId: string): TestingState => ({
-  modelId, phase: 'author', authorStepId: '', dirty: false, busy: false, listed: [], publications: [], catalogPublications: [], notice: '', error: '',
+  modelId, phase: 'author', authorStepId: '', dirty: false, busy: false, listed: [], publications: [], catalogPublications: [],
+  queue: [], liveRuns: [], monitorRefreshTick: 0, notice: '', error: '',
 });
 export type Approval = { bindingMessage: string; preflight: Preflight };
 export class TestingController {
@@ -214,5 +217,38 @@ export class TestingController {
       preflight: undefined, diff: undefined, notice: '已将指令加入细则草稿。' });
     return true;
   }
-  started(run: Run) { this.patch({ initialRun: run, phase: 'run' }); }
+  restoreFromPublication(publication: Publication, onReady?: () => void) {
+    if (!publication.specification) return;
+    this.guarded(() => {
+      const cloned = JSON.parse(JSON.stringify(publication.specification)) as Specification;
+      const existingRevision = this.snapshot.draft?.specification_id === cloned.specification_id
+        ? this.snapshot.draft.revision
+        : this.snapshot.listed.find(item => item.specification_id === cloned.specification_id)?.revision;
+      this.patch({
+        draft: {
+          ...cloned,
+          model_id: this.snapshot.modelId || cloned.model_id,
+          review_status: 'DRAFT',
+          ...(existingRevision ? { revision: existingRevision } : { revision: undefined }),
+        },
+        authorStepId: '',
+        dirty: true,
+        phase: 'author',
+        preflight: undefined,
+        diff: undefined,
+        notice: `已将 Rev #${publication.publication_revision} 恢复为可编辑草稿，修改后请保存并重新审核固化。`,
+      });
+      onReady?.();
+    });
+  }
+  started(run: Run) {
+    this.patch({
+      initialRun: run,
+      monitorTarget: { kind: 'live', runId: run.runId },
+      monitorRefreshTick: this.snapshot.monitorRefreshTick + 1,
+    });
+  }
+  bumpMonitor() {
+    this.patch({ monitorRefreshTick: this.snapshot.monitorRefreshTick + 1 });
+  }
 }

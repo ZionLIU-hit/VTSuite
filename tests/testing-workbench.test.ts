@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { EvidenceTable } from '../packages/vtsuite-testing-ui/src/components.js';
 import { TestingController, type Approval } from '../packages/vtsuite-testing-ui/src/controller.js';
 import { changeStepKind, makeSpecification, makeStep, normalizeHistoryEvidence, switchValueSource, telemetryAtom } from '../packages/vtsuite-testing-ui/src/model.js';
+import { compareRuns, failedStepIdsOf } from '../packages/vtsuite-testing-ui/src/run-meta.js';
 import { ProcessEvents } from '../packages/vtsuite-testing-ui/src/running.js';
 
 test('preparing approval stays read-only and an asynchronous review cannot cross models', async () => {
@@ -92,4 +93,29 @@ test('switching value source clears stale raw fields and ProcessEvents renders o
   assert.match(html, /过压急停/);
   assert.match(html, /触发告警/);
   assert.doesNotMatch(html, /<td>—<\/td>/);
+});
+
+test('run comparison and failed step selection support software regression workflows', () => {
+  const baseline = {
+    steps: [
+      { stepId: 's1', name: '开机', status: 'PASS' },
+      { stepId: 's2', name: '切模式', status: 'FAIL' },
+      { stepId: 's3', name: '稳态判读', status: 'TIMEOUT' },
+    ],
+  };
+  const regression = {
+    steps: [
+      { stepId: 's1', name: '开机', status: 'PASS' },
+      { stepId: 's2', name: '切模式', status: 'PASS' },
+      { stepId: 's3', name: '稳态判读', status: 'FAIL' },
+    ],
+  };
+  assert.deepEqual(failedStepIdsOf(baseline.steps), ['s2', 's3']);
+  const diff = compareRuns(baseline, regression);
+  assert.equal(diff.fixedCount, 1);
+  assert.equal(diff.regressedCount, 0);
+  assert.equal(diff.stillFailedCount, 1);
+  assert.equal(diff.passedCount, 1);
+  assert.equal(diff.rows.find(row => row.stepId === 's2')?.change, 'fixed');
+  assert.equal(diff.rows.find(row => row.stepId === 's3')?.change, 'still_failed');
 });

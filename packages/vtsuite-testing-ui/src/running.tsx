@@ -3,10 +3,15 @@ import {
   CommandBytes, Dialog, downloadRecord, Empty, evidenceRows, EvidenceTable, reasonText, Status, TextField, timestampFromNs,
 } from './components.js';
 import {
-  asJson, evidenceIdentity, isLive, localTime, move, normalizeHistoryEvidence, statusLabels, statusTone, textOf,
+  asJson, evidenceIdentity, isLive, localTime, normalizeHistoryEvidence, statusLabels, statusTone, textOf,
   type Abnormal, type Call, type Json, type Publication, type QueueItem, type Run, type RunStep,
 } from './model.js';
 import type { LaunchMode } from './review.js';
+import {
+  clearRunAttribution, compareRuns, failedStepIdsOf, readRunMetaStore, saveRunMeta,
+  type FailureAttributionKind, type ModelRunMetaStore, type RunComparison, type RunPurpose,
+} from './run-meta.js';
+import type { MonitorTarget } from './controller.js';
 
 type RecordSummary = {
   runId: string; name: string; mode: string; status: string; publicationRevision?: number; startedAtUtc?: string;
@@ -33,15 +38,19 @@ function formatElapsed(ms?: number): string {
 }
 
 export function Running({
-  call, initialRun, catalogPublications = [], onLaunch, onLaunchPublication, onQueueStart, onQueueEdit, onHistory, confirmStep,
+  modelId, call, initialRun, catalogPublications = [], monitorTarget, refreshTick = 0,
+  onSyncRuntime, onLaunch, onLaunchPublication, onReviseSpec, onHistory, confirmStep,
 }: {
+  modelId: string;
   call: Call;
   initialRun?: Run;
   catalogPublications?: Publication[];
+  monitorTarget?: MonitorTarget;
+  refreshTick?: number;
+  onSyncRuntime?(runs: Run[], queue: QueueItem[]): void;
   onLaunch(): void;
-  onLaunchPublication?(mode: LaunchMode, publication: Publication): void;
-  onQueueStart(item: QueueItem): void;
-  onQueueEdit(item: QueueItem): void;
+  onLaunchPublication?(mode: LaunchMode, publication: Publication, opts?: { selectedSteps?: string[]; parentRunId?: string; runPurpose?: RunPurpose }): void;
+  onReviseSpec?(specificationId: string, publicationRevision: number): void;
   onHistory?(entry: Json): void;
   confirmStep(args: Json): Promise<{ run: Run }>;
 }) {
@@ -50,7 +59,6 @@ export function Running({
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const [details, setDetails] = useState(initialRun);
-  const [queue, setQueue] = useState<QueueItem[]>([]);
   const [records, setRecords] = useState<RecordSummary[]>([]);
   const [recordOffset, setRecordOffset] = useState<number | null>(null);
   const [abnormalPage, setAbnormalPage] = useState<{ runId: string; items: Abnormal[]; nextOffset?: number | null }>();
@@ -67,8 +75,26 @@ export function Running({
   const [pinnedStep, pinStep] = useState('');
   const [viewMode, setViewMode] = useState<'layered' | 'track'>('layered');
   const [collapsedSteps, setCollapsedSteps] = useState<Record<string, boolean>>({});
-  const [drawerTab, setDrawerTab] = useState<'queue' | 'abnormal' | null>(null);
+  const [abnormalOpen, setAbnormalOpen] = useState(false);
+  const [metaStore, setMetaStore] = useState<ModelRunMetaStore>(() => readRunMetaStore(modelId));
+  const [attributionModal, setAttributionModal] = useState<{ runId: string; kind: FailureAttributionKind }>();
+  const [attributionReason, setAttributionReason] = useState('');
+  const [comparison, setComparison] = useState<{ baselineLabel: string; currentLabel: string; result: RunComparison }>();
   const errorSource = useRef('');
+
+  useEffect(() => { setMetaStore(readRunMetaStore(modelId)); }, [modelId, refreshTick]);
+  useEffect(() => {
+    if (!monitorTarget) return;
+    if (monitorTarget.kind === 'live') {
+      selectedRef.current = monitorTarget.runId;
+      setSelected(monitorTarget.runId);
+      setSection('live');
+      setRecord(undefined);
+    } else {
+      setSection('record');
+      void openRecord(monitorTarget.runId);
+    }
+  }, [monitorTarget?.kind, monitorTarget?.runId]);
 
   // Quick publication selector right in the Run Monitor toolbar
   const groupedPublications = useMemo(() => {
@@ -94,10 +120,11 @@ export function Running({
   const displayed = section === 'live' ? (active && active.runId === details?.runId
     ? { ...details, status: active.status, confirmation: active.confirmation } : active) : archived;
   const focused = displayed?.steps?.find(step => step.stepId === (pinnedStep || displayed.stepId)) ?? displayed?.steps?.[displayed?.currentStepIndex ?? 0] ?? displayed?.steps?.[0];
-  const currentlySending = runs.some(run => run.mode === 'EXECUTE' && isLive(run.status));
   const confirmationKey = section === 'live' && active?.status === 'WAITING_CONFIRMATION' ? active.confirmation?.bindingMessage : undefined;
   const openAbnormalCount = (displayed?.abnormals ?? []).filter(item => !item.acknowledgements?.length).length;
   const monitorEvents = (section === 'record' ? record?.monitorEvents : displayed?.monitorEvents) as Json[] | undefined;
+  const displayedMeta = displayed ? metaStore.runs[displayed.runId] : undefined;
+  const displayedFailedSteps = useMemo(() => failedStepIdsOf(displayed?.steps), [displayed?.steps]);
 
   useEffect(() => { setConfirm(!!confirmationKey); }, [confirmationKey]);
   const selectRun = (id: string) => { selectedRef.current = id; setSelected(id); pinStep(''); setSection('live'); setRecord(undefined); };
@@ -122,8 +149,12 @@ export function Running({
         ]);
         if (disposed) return;
         const fetched = snapshot.runs ?? (snapshot.run ? [snapshot.run] : []);
-        setRuns(items => [...fetched, ...items.filter(item => !fetched.some(current => current.runId === item.runId) && terminalResponses.has(item.status))]);
-        setQueue(queued.queue ?? []);
+        const nextQueue = queued.queue ?? [];
+        setRuns(items => {
+          const merged = [...fetched, ...items.filter(item => !fetched.some(current => current.runId === item.runId) && terminalResponses.has(item.status))];
+          onSyncRuntime?.(merged, nextQueue);
+          return merged;
+        });
         const selectedRun = fetched.find(run => run.runId === selectedRef.current) ?? fetched[0];
         if (selectedRun && !fetched.some(run => run.runId === selectedRef.current)) {
           selectedRef.current = selectedRun.runId; setSelected(selectedRun.runId);
@@ -140,7 +171,7 @@ export function Running({
     void poll();
     const timer = setInterval(() => { if (!document.hidden) void poll(); }, 750);
     return () => { disposed = true; clearInterval(timer); };
-  }, [call, revision]);
+  }, [call, revision, refreshTick]);
   useEffect(() => {
     if (section !== 'record') return;
     let disposed = false;
@@ -163,10 +194,6 @@ export function Running({
     const { run } = await call<{ run: Run }>('test.' + (target.mode === 'JUDGE' ? 'judge' : 'execute') + '.' + name, { runId: target.runId });
     if (run) retainRun(run);
     setStopRun(undefined);
-  });
-  const switchQueue = (index: number, to: number) => void act(async () => {
-    const ordered = move(queue, index, to);
-    if (ordered !== queue) await call('test.queue.reorder', { queueItemIds: ordered.map(item => item.queueItemId) });
   });
   const getRecord = (runId: string, offset?: number) => call<RecordPage>('test.record.get', { runId, ...(offset != null ? { offset } : {}) });
   const openRecord = (runId: string) => void act(async () => { setRecord(await getRecord(runId)); setAbnormalPage(undefined); pinStep(''); });
@@ -214,6 +241,43 @@ export function Running({
     if (onLaunchPublication) { onLaunchPublication(mode, activePublication); return; }
     onLaunch();
   };
+  const launchRegression = (onlyFailed: boolean) => {
+    if (!displayed?.specificationId || displayed.publicationRevision == null || !onLaunchPublication) return;
+    void act(async () => {
+      const { publication } = await call<{ publication: Publication }>('test.publish.get', {
+        specificationId: displayed.specificationId!,
+        publicationRevision: displayed.publicationRevision!,
+      });
+      onLaunchPublication(displayed.mode === 'JUDGE' ? 'judge' : 'direct', publication, {
+        ...(onlyFailed && displayedFailedSteps.length ? { selectedSteps: displayedFailedSteps } : {}),
+        parentRunId: displayed.runId,
+        runPurpose: 'SW_REGRESSION',
+      });
+    });
+  };
+  const openRunCompare = () => {
+    if (!displayed) return;
+    const baselineId = displayedMeta?.parentRunId
+      ?? records.find(item => item.runId !== displayed.runId && item.name === runName(displayed))?.runId;
+    if (!baselineId) { setError('未找到可对比的前次运行记录。'); return; }
+    void act(async () => {
+      const base = await getRecord(baselineId);
+      const baseMeta = metaStore.runs[baselineId];
+      const baseLabel = `${base.summary.name || baselineId}${baseMeta?.dutVersion ? ` (${baseMeta.dutVersion})` : ''} · ${localTime(base.summary.finishedAtUtc ?? base.summary.startedAtUtc)}`;
+      const currLabel = `${runName(displayed)}${displayedMeta?.dutVersion ? ` (${displayedMeta.dutVersion})` : ''} · 本次`;
+      setComparison({ baselineLabel: baseLabel, currentLabel: currLabel, result: compareRuns({ steps: base.steps }, displayed) });
+    });
+  };
+  const saveAttribution = () => {
+    if (!attributionModal || !attributionReason.trim()) return;
+    const next = saveRunMeta(modelId, attributionModal.runId, {
+      attribution: { kind: attributionModal.kind, reason: attributionReason.trim(), updatedAtUtc: new Date().toISOString() },
+    });
+    setMetaStore(next);
+    setAttributionModal(undefined);
+    setAttributionReason('');
+    setNotice(attributionModal.kind === 'SPEC_DEFECT' ? '已标记为“细则误设（作废）”，可点击“修订此细则”修改并升版。' : '已标记为“软件缺陷（待回归）”，软件修复后可锁定同版本一键回归。');
+  };
 
   return <section className="vt-test-stage vt-test-runtime" aria-label="运行监视" aria-busy={busy}>
     <div className="vt-test-toolbar vt-monitor-topbar">
@@ -243,10 +307,7 @@ export function Running({
         <button aria-pressed={viewMode === 'track'} onClick={() => setViewMode('track')}>流程图</button>
       </div>}
       <div className="vt-monitor-drawer-toggles">
-        <button aria-pressed={drawerTab === 'queue'} onClick={() => setDrawerTab(tab => tab === 'queue' ? null : 'queue')}>
-          执行队列{queue.length > 0 && <span className="vt-monitor-count">{queue.length}</span>}
-        </button>
-        <button aria-pressed={drawerTab === 'abnormal'} onClick={() => setDrawerTab(tab => tab === 'abnormal' ? null : 'abnormal')}>
+        <button aria-pressed={abnormalOpen} onClick={() => setAbnormalOpen(open => !open)}>
           异常与事件{openAbnormalCount > 0 && <span className="vt-monitor-count is-bad">{openAbnormalCount}</span>}
         </button>
       </div>
@@ -255,7 +316,7 @@ export function Running({
     {error && <div role="alert" className="vt-test-inline-alert">{error}<button className="vt-test-icon" aria-label="关闭错误" onClick={() => { setError(''); errorSource.current = ''; }}>×</button></div>}
     {notice && <p role="status" className="vt-test-positive-note">{notice}</p>}
 
-    <div className={'vt-monitor-workspace' + (drawerTab ? ' has-drawer' : '')}>
+    <div className={'vt-monitor-workspace' + (abnormalOpen ? ' has-drawer' : '')}>
       <div className="vt-monitor-main">
         {section === 'live' && runs.length > 1 && <div className="vt-test-run-tabs" aria-label="运行会话">
           {runs.map(run => <button key={run.runId} aria-pressed={active?.runId === run.runId} onClick={() => selectRun(run.runId)}>
@@ -270,14 +331,23 @@ export function Running({
           </div>
           {!records.length ? <p className="vt-test-muted">没有已归档的运行记录。</p> :
             <div className="vt-test-table-scroll vt-monitor-archive-list"><table className="vt-test-table">
-              <thead><tr><th>细则</th><th>模式</th><th>结果</th><th>结束时间</th><th>异常</th></tr></thead>
-              <tbody>{records.map(item => <tr key={item.runId} data-selected={record?.summary.runId === item.runId}>
-                <td><button className="vt-test-cell-action" onClick={() => openRecord(item.runId)}>{item.name || item.runId}</button></td>
-                <td>{modeName(item.mode)}</td>
-                <td><Status value={item.status}/></td>
-                <td>{localTime(item.finishedAtUtc ?? item.archivedAtUtc)}</td>
-                <td className="vt-test-number">{item.abnormalCount ?? 0}</td>
-              </tr>)}</tbody>
+              <thead><tr><th>细则</th><th>软件版本</th><th>模式</th><th>结果 / 归因</th><th>结束时间</th><th>异常</th></tr></thead>
+              <tbody>{records.map(item => {
+                const itemMeta = metaStore.runs[item.runId];
+                const isInvalidated = itemMeta?.attribution?.kind === 'SPEC_DEFECT';
+                return <tr key={item.runId} className={isInvalidated ? 'is-invalidated' : undefined} data-selected={record?.summary.runId === item.runId}>
+                  <td><button className="vt-test-cell-action" onClick={() => openRecord(item.runId)}>{item.name || item.runId}</button></td>
+                  <td><span className="vt-monitor-meta">{itemMeta?.dutVersion || '—'}</span></td>
+                  <td>{modeName(item.mode)}</td>
+                  <td>
+                    <Status value={item.status}/>
+                    {itemMeta?.attribution?.kind === 'SPEC_DEFECT' && <span className="vt-attr-badge is-spec" title={itemMeta.attribution.reason}>细则误设·作废</span>}
+                    {itemMeta?.attribution?.kind === 'SW_DEFECT' && <span className="vt-attr-badge is-sw" title={itemMeta.attribution.reason}>软件缺陷·待回归</span>}
+                  </td>
+                  <td>{localTime(item.finishedAtUtc ?? item.archivedAtUtc)}</td>
+                  <td className="vt-test-number">{item.abnormalCount ?? 0}</td>
+                </tr>;
+              })}</tbody>
             </table></div>}
         </section>}
 
@@ -288,6 +358,10 @@ export function Running({
               <Status value={displayed.status}/>
               <span className="vt-monitor-mode-pill">{modeName(displayed.mode)}</span>
               {displayed.publicationRevision != null && <span className="vt-monitor-meta">Rev #{displayed.publicationRevision}</span>}
+              {displayedMeta?.dutVersion && <span className="vt-dut-pill">SW: {displayedMeta.dutVersion}</span>}
+              {displayedMeta?.runPurpose === 'SW_REGRESSION' && <span className="vt-attr-badge is-regression">软件回归</span>}
+              {displayedMeta?.attribution?.kind === 'SPEC_DEFECT' && <span className="vt-attr-badge is-spec" title={displayedMeta.attribution.reason}>细则误设·已作废</span>}
+              {displayedMeta?.attribution?.kind === 'SW_DEFECT' && <span className="vt-attr-badge is-sw" title={displayedMeta.attribution.reason}>软件缺陷·待回归</span>}
               {typeof displayed.elapsedMs === 'number' && <span className="vt-monitor-meta">运行 {formatElapsed(displayed.elapsedMs)}</span>}
               {typeof displayed.t0ElapsedMs === 'number' && <span className="vt-monitor-meta">T0 +{formatElapsed(Math.max(0, (displayed.elapsedMs ?? displayed.t0ElapsedMs) - displayed.t0ElapsedMs))}</span>}
             </div>
@@ -307,6 +381,30 @@ export function Running({
                 })}>{format === 'Docx' ? '导出 Word' : '导出 ' + format.toUpperCase()}</button>)}
             </div>
           </div>
+
+          {!isLive(displayed.status) && <div className="vt-monitor-triage-bar">
+            {displayedMeta?.attribution ? <span className="vt-triage-note">
+              归因说明：{displayedMeta.attribution.reason}
+              <button type="button" className="vt-triage-link" onClick={() => setMetaStore(clearRunAttribution(modelId, displayed.runId))}>撤销标记</button>
+            </span> : <span className="vt-triage-note">失败 / 结束处置：</span>}
+            <span className="vt-test-spacer"/>
+            <div className="vt-test-actions">
+              <button disabled={busy} onClick={() => { setAttributionReason(displayedMeta?.attribution?.reason ?? ''); setAttributionModal({ runId: displayed.runId, kind: 'SPEC_DEFECT' }); }}>
+                标为细则误设（作废）
+              </button>
+              {displayed.specificationId && displayed.publicationRevision != null && onReviseSpec && <button disabled={busy}
+                onClick={() => onReviseSpec(displayed.specificationId!, displayed.publicationRevision!)}>修订此细则</button>}
+              <button disabled={busy} onClick={() => { setAttributionReason(displayedMeta?.attribution?.reason ?? ''); setAttributionModal({ runId: displayed.runId, kind: 'SW_DEFECT' }); }}>
+                标为软件缺陷
+              </button>
+              {displayed.specificationId && displayed.publicationRevision != null && onLaunchPublication && <>
+                <button className="vt-test-primary" disabled={busy} onClick={() => launchRegression(false)}>同版本全量回归…</button>
+                {displayedFailedSteps.length > 0 && <button disabled={busy} onClick={() => launchRegression(true)}>仅复测失败步骤 ({displayedFailedSteps.length})…</button>}
+              </>}
+              {(displayedMeta?.parentRunId || records.some(item => item.runId !== displayed.runId && item.name === runName(displayed))) &&
+                <button disabled={busy} onClick={openRunCompare}>对比前次运行</button>}
+            </div>
+          </div>}
 
           {viewMode === 'layered' ? <div className="vt-monitor-layered">
             {(displayed.steps ?? []).map((step, index) => {
@@ -393,42 +491,59 @@ export function Running({
         </Empty>}
       </div>
 
-      {drawerTab && <aside className="vt-monitor-drawer" aria-label={drawerTab === 'queue' ? '主动执行队列' : '异常与事件'}>
+      {abnormalOpen && <aside className="vt-monitor-drawer" aria-label="异常与事件">
         <header className="vt-monitor-drawer-head">
-          <div className="vt-test-segment">
-            <button aria-pressed={drawerTab === 'queue'} onClick={() => setDrawerTab('queue')}>队列 ({queue.length})</button>
-            <button aria-pressed={drawerTab === 'abnormal'} onClick={() => setDrawerTab('abnormal')}>异常 ({openAbnormalCount})</button>
-          </div>
-          <button className="vt-test-icon" aria-label="收起侧栏" onClick={() => setDrawerTab(null)}>×</button>
+          <strong>异常与过程事件</strong>
+          <button className="vt-test-icon" aria-label="收起侧栏" onClick={() => setAbnormalOpen(false)}>×</button>
         </header>
         <div className="vt-monitor-drawer-body">
-          {drawerTab === 'queue' ? <div className="vt-queue-panel">
-            {!queue.length ? <p className="vt-test-muted">暂无排队任务。可在上方选择已固化细则点击“入队…”。</p>
-              : queue.map((item, index) => <div className="vt-queue-card" key={item.queueItemId}>
-                <div className="vt-queue-card-head">
-                  <span className="vt-queue-order">#{index + 1}</span>
-                  <strong>{item.name || item.specificationId}</strong>
-                  <small>Rev #{item.publicationRevision} · {item.selectedSteps.length} 步</small>
-                </div>
-                <div className="vt-test-actions">
-                  <button className="vt-test-primary" disabled={busy || currentlySending} onClick={() => onQueueStart(item)}>启动…</button>
-                  <button disabled={busy} onClick={() => onQueueEdit(item)}>设置</button>
-                  <button disabled={busy || index === 0} title="上移" aria-label="上移队列项" onClick={() => switchQueue(index, index - 1)}>↑</button>
-                  <button disabled={busy || index === queue.length - 1} title="下移" aria-label="下移队列项" onClick={() => switchQueue(index, index + 1)}>↓</button>
-                  <button disabled={busy} onClick={() => void act(async () => { await call('test.queue.remove', { queueItemId: item.queueItemId }); })}>移出</button>
-                </div>
-              </div>)}
-          </div> : <div className="vt-abnormal-panel">
+          <div className="vt-abnormal-panel">
             {displayed ? <>
               <AbnormalList key={displayed.runId} items={displayed.abnormals ?? []} openHistory={onHistory ? history : undefined}
                 acknowledge={ids => { setAckTarget({ runId: displayed.runId, section, ids }); setAckReason(''); }}
                 more={section === 'record' && (record?.abnormalTotal ?? 0) > (displayed.abnormals?.length ?? 0) ? readMoreAbnormals : undefined}/>
               {Array.isArray(monitorEvents) && monitorEvents.length > 0 && <ProcessEvents events={monitorEvents}/>}
             </> : <p className="vt-test-muted">当前无运行会话。</p>}
-          </div>}
+          </div>
         </div>
       </aside>}
     </div>
+
+    {attributionModal && <Dialog title={attributionModal.kind === 'SPEC_DEFECT' ? '标记为“细则误设（作废）”' : '标记为“软件缺陷（待回归）”'}
+      close={() => setAttributionModal(undefined)} actions={<>
+        <button onClick={() => setAttributionModal(undefined)}>取消</button>
+        <button className="vt-test-primary" disabled={!attributionReason.trim()} onClick={saveAttribution}>确认保存</button>
+      </>}>
+      <p className="vt-test-muted" style={{ marginBottom: 8 }}>
+        {attributionModal.kind === 'SPEC_DEFECT'
+          ? '作废标记会保留原始档案用于追溯，同时明确区分这是细则配置问题而非被测软件故障。'
+          : '标记为软件缺陷后，可在被测软件修复后锁定同一固化版本发起回归测试并对比结果。'}
+      </p>
+      <TextField label="原因 / 备注" multiline value={attributionReason} onChange={setAttributionReason}
+        placeholder={attributionModal.kind === 'SPEC_DEFECT' ? '例如：第 4 步延时设置过短，需修改后升版重跑' : '例如：星上模式切换未在 500ms 内响应，待软件修复后回归'}/>
+    </Dialog>}
+
+    {comparison && <Dialog wide title="同细则运行结果对比（回归验证）" close={() => setComparison(undefined)}
+      actions={<button className="vt-test-primary" onClick={() => setComparison(undefined)}>关闭</button>}>
+      <div className="vt-test-check-pills" style={{ marginBottom: 10 }}>
+        <span data-tone="good"><b>{comparison.result.fixedCount}</b> 步修复通过</span>
+        <span data-tone={comparison.result.regressedCount ? 'bad' : 'neutral'}><b>{comparison.result.regressedCount}</b> 步新增失败</span>
+        <span data-tone={comparison.result.stillFailedCount ? 'warn' : 'neutral'}><b>{comparison.result.stillFailedCount}</b> 步仍失败</span>
+        <span><b>{comparison.result.passedCount}</b> 步持续通过</span>
+      </div>
+      <div className="vt-test-table-scroll"><table className="vt-test-table">
+        <thead><tr><th>步骤</th><th>前次：{comparison.baselineLabel}</th><th>本次：{comparison.currentLabel}</th><th>变化</th></tr></thead>
+        <tbody>{comparison.result.rows.map((row, idx) => <tr key={row.stepId}>
+          <td><strong>STEP {idx + 1} · {row.name}</strong></td>
+          <td><Status value={row.baselineStatus === '—' ? undefined : row.baselineStatus}/></td>
+          <td><Status value={row.currentStatus === '—' ? undefined : row.currentStatus}/></td>
+          <td>{row.change === 'fixed' ? <span className="vt-attr-badge is-fixed">已修复</span>
+            : row.change === 'regressed' ? <span className="vt-attr-badge is-sw">回归退化</span>
+            : row.change === 'still_failed' ? <span className="vt-attr-badge is-spec">仍失败</span>
+            : <span className="vt-test-muted">无变化</span>}</td>
+        </tr>)}</tbody>
+      </table></div>
+    </Dialog>}
 
     {confirm && active?.status === 'WAITING_CONFIRMATION' && active.confirmation?.stepId && <StepConfirmation key={active.confirmation.bindingMessage} run={active} busy={busy} close={() => setConfirm(false)} allow={() => void act(async () => {
       const gate = active.confirmation!;

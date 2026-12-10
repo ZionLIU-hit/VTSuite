@@ -1,39 +1,12 @@
 import React from 'react';
 import { CommandBytes, Empty, FeedbackList, Status } from './components.js';
 import {
-  localTime, publicationCommands, stepKinds, summarizeExpectation, textOf,
+  localTime, publicationCommands, stepKinds, summarizeExpectation,
   type Json, type Preflight, type Publication, type Specification, type Step,
 } from './model.js';
 
 export type Diff = { changes: Json[]; previousRevision?: number };
 export type LaunchMode = 'queue' | 'direct' | 'judge';
-
-function formatDiffPath(raw: string): string {
-  if (!raw) return '—';
-  const normalized = raw.replace(/^\/+/, '').replace(/^specification\//, '');
-  const labels: Record<string, string> = {
-    name: '细则名称',
-    description: '细则说明',
-    version: '草稿版本号',
-    steps: '步骤清单',
-    monitoring_snapshot: '过程监视规则',
-    telemetry_interruption_warning: '遥测中断告警',
-  };
-  if (labels[normalized]) return labels[normalized]!;
-  const stepMatch = normalized.match(/^steps\/(\d+)(?:\/(.+))?$/);
-  if (stepMatch) {
-    const idx = Number(stepMatch[1]) + 1;
-    const tail = stepMatch[2] ?? '';
-    const fieldMap: Record<string, string> = {
-      step_name: '名称', step_kind: '类型', description: '说明',
-      dispatch: '触发条件', payload: '指令配置', expectation: '预期判据',
-      require_manual_confirm: '人工确认',
-    };
-    const sub = tail ? (fieldMap[tail.split('/')[0] ?? ''] ?? tail) : '整步';
-    return `步骤 ${idx} · ${sub}`;
-  }
-  return normalized;
-}
 
 function summarizeTrigger(step: Step): string {
   const dispatch = step.dispatch;
@@ -59,13 +32,13 @@ function summarizeAction(step: Step): string {
 }
 
 export function Review({
-  specification, dirty, preflight, diff, publications, publication, busy,
-  onAuthor, onCheck, onApprove, onSelectPublication, onLaunch, onAgent, onOpenMonitor,
+  specification, dirty, preflight, publications, publication, busy,
+  onAuthor, onCheck, onApprove, onSelectPublication, onLaunch, onAgent, onOpenMonitor, onRestorePublication,
 }: {
   specification?: Specification; dirty: boolean; preflight?: Preflight; diff?: Diff; publications: Publication[];
   publication?: Publication; busy: boolean; onAuthor(): void; onCheck(): void; onApprove(): void;
   onSelectPublication(revision: number): void; onLaunch(mode: LaunchMode): void; onAgent(): void;
-  onOpenMonitor?(): void;
+  onOpenMonitor?(): void; onRestorePublication?(publication: Publication): void;
 }) {
   const document = specification ?? publication?.specification;
   if (!document) {
@@ -77,7 +50,6 @@ export function Review({
   const warnings = preflight?.warnings ?? [];
   const commands = publicationCommands(preflight?.frozen_steps ?? []);
   const steps = document.steps ?? [];
-  const hasRealDiff = Boolean(diff?.previousRevision && diff.changes.length > 0);
 
   return <section className="vt-test-stage vt-test-review" aria-label="审核固化" aria-busy={busy}>
     <div className="vt-test-document-bar">
@@ -112,8 +84,10 @@ export function Review({
             {publication?.published_at_utc && <small>固化于 {localTime(publication.published_at_utc)}</small>}
           </div>
           <div className="vt-test-actions">
+            {publication && onRestorePublication && <button disabled={busy} title="将此已固化版本拉回编制草稿（防误改回退或修订）"
+              onClick={() => onRestorePublication(publication)}>恢复为草稿</button>}
             {onOpenMonitor && <button onClick={onOpenMonitor}>打开运行监视</button>}
-            <button disabled={!publication || busy} onClick={() => onLaunch('queue')}>加入队列…</button>
+            <button disabled={!publication || busy} onClick={() => onLaunch('queue')}>加入测试序列…</button>
             <button disabled={!publication || busy} onClick={() => onLaunch('judge')}>伴随判读…</button>
             <button className="vt-test-primary" disabled={!publication || busy} onClick={() => onLaunch('direct')}>直接执行…</button>
           </div>
@@ -161,20 +135,6 @@ export function Review({
             </tr>)}</tbody>
           </table></div>}
       </section>
-
-      {hasRealDiff && <section className="vt-test-review-section">
-        <details className="vt-test-diff-fold">
-          <summary>与上一已发布版本 Rev #{diff!.previousRevision} 的变更对比（{diff!.changes.length} 处）</summary>
-          <div className="vt-test-table-scroll"><table className="vt-test-table vt-test-diff-table">
-            <thead><tr><th style={{ width: 200 }}>变更项</th><th>Rev #{diff!.previousRevision}</th><th>待发布</th></tr></thead>
-            <tbody>{diff!.changes.map((change, index) => <tr key={index}>
-              <td className="vt-test-diff-field" title={textOf(change.path)}>{formatDiffPath(textOf(change.path))}</td>
-              <td><code className="vt-test-before">{textOf(change.before) || '—'}</code></td>
-              <td><code className="vt-test-after">{textOf(change.after) || '—'}</code></td>
-            </tr>)}</tbody>
-          </table></div>
-        </details>
-      </section>}
     </div>
   </section>;
 }
