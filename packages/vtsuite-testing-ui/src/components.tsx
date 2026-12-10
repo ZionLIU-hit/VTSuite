@@ -6,6 +6,12 @@ export function Mark() {
     <path d="M7 3.5h8l4 4v13H5v-17h2Zm7 0v5h5M8 12h2m2 0h4m-8 4h2m2 0h4"/>
   </svg>;
 }
+export function MonitorMark() {
+  return <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+    <rect x="3" y="4" width="18" height="13" rx="2"/>
+    <path d="M7 11.5h2.5l1.6-3.2 2.2 5.2 1.5-2H17M8 20h8M12 17v3"/>
+  </svg>;
+}
 export function Status({ value }: { value?: string }) {
   if (!value) return <span className="vt-test-dash">—</span>;
   return <span className="vt-test-status" data-tone={statusTone(value)}><i/>{statusLabels[value] ?? value}</span>;
@@ -57,12 +63,18 @@ export function NumberField({ label, value, minimum, onChange, optional, step = 
 export function CommandBytes({ commands }: { commands: FrozenCommand[] }) {
   if (!commands.length) return <p className="vt-test-muted">此操作没有待发送的指令。</p>;
   return <div className="vt-test-table-scroll"><table className="vt-test-table vt-test-bytes">
-    <thead><tr><th>指令 / 目标</th><th>指令内容</th><th>发送字节</th></tr></thead>
+    <thead><tr><th style={{ width: 44 }}>#</th><th>指令 / 发送目标</th><th>固化字节（HEX）</th></tr></thead>
     <tbody>{commands.map((command, index) => {
       const endpoint = command.interface_snapshot;
-      return <tr key={command.physical_step_id ?? index}><td><strong>{command.command_id ?? command.physical_step_id ?? '指令'}</strong>
-        <small>{[command.target_type, endpoint?.host && endpoint?.port ? String(endpoint.host) + ':' + String(endpoint.port) : '', endpoint?.mode].filter(Boolean).join(' / ')}</small></td>
-        <td><code>{command.command_payload_hex || '—'}</code></td><td><code>{command.wire_hex || '—'}</code></td></tr>;
+      const wire = command.wire_hex || '';
+      const payload = command.command_payload_hex || '';
+      const primaryHex = wire || payload || '—';
+      const showDistinctPayload = Boolean(wire && payload && wire.toUpperCase() !== payload.toUpperCase());
+      return <tr key={command.physical_step_id ?? index}>
+        <td className="vt-test-number">{index + 1}</td>
+        <td><strong>{command.command_id ?? command.physical_step_id ?? '指令'}</strong>
+          <small>{[command.target_type, endpoint?.host && endpoint?.port ? String(endpoint.host) + ':' + String(endpoint.port) : '', endpoint?.mode].filter(Boolean).join(' · ')}</small></td>
+        <td><code>{primaryHex}</code>{showDistinctPayload && <small>指令载荷：<code>{payload}</code></small>}</td></tr>;
     })}</tbody>
   </table></div>;
 }
@@ -96,13 +108,13 @@ export function EvidenceTable({ value }: { value: unknown }) {
     })}</tbody>
   </table></div>;
 }
-function timestampFromNs(value: unknown) {
+export function timestampFromNs(value: unknown) {
   if (typeof value !== 'string' || !/^\d+$/.test(value) || value === '0') return undefined;
   const milliseconds = Number(BigInt(value) / 1_000_000n);
   const date = new Date(milliseconds);
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
-function reasonText(row: Json) {
+export function reasonText(row: Json) {
   const name = textOf(row.reason ?? row.code ?? row.status);
   if (name === 'STALE') return '数据过期' + (row.max_age_ms != null ? '（上限 ' + textOf(row.max_age_ms) + ' ms）' : '');
   if (name === 'HISTORY_MISSING') return '缺少历史样本（当前 ' + textOf(row.available_samples) + ' / ' + textOf(row.required_samples) + ' 条）';
@@ -116,7 +128,7 @@ function reasonText(row: Json) {
     READY: '样本可用', CONDITION_UNMET: '条件未满足', UNBOUND: '遥测未绑定', COUNTER_INPUT_INVALID: '计数器输入无效',
   } as Record<string, string>)[name] || name || '—';
 }
-function evidenceRows(value: unknown): Json[] {
+export function evidenceRows(value: unknown): Json[] {
   if (typeof value === 'string' && value) return [{ message: value }];
   if (Array.isArray(value)) return value.flatMap(evidenceRows);
   const entry = asJson(value);

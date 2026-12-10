@@ -11,7 +11,7 @@ import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 import { testingRemote } from '../../vtsuite-testing/src/remote.js';
 import { Authoring } from './authoring.js';
-import { CommandBytes, Dialog, Empty, FeedbackList, Mark, Status } from './components.js';
+import { CommandBytes, Dialog, Empty, FeedbackList, Mark, MonitorMark, Status } from './components.js';
 import type { TcRead } from './command-fields.js';
 import type { CriterionValidator } from './step-editor.js';
 import { TestingController, type Approval } from './controller.js';
@@ -23,7 +23,10 @@ import { Running } from './running.js';
 import styles from './styles.css';
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
-  interface SlotMap { 'vtsuite.testing-agent': { kind: 'single'; scope: 'session' } }
+  interface SlotMap {
+    'vtsuite.testing-agent': { kind: 'single'; scope: 'session' };
+    'vtsuite.testing-run-agent': { kind: 'single'; scope: 'session' };
+  }
 }
 declare module '../../vtsuite-library-ui/src/workbench.js' {
   interface VTSuiteWorkbench {
@@ -32,9 +35,11 @@ declare module '../../vtsuite-library-ui/src/workbench.js' {
 }
 
 const PANEL = 'vtsuite-testing' as MainPanelId;
-const phases: [Phase, string][] = [['author', '编制'], ['review', '审核固化'], ['run', '运行监视']];
+const MONITOR_PANEL = 'vtsuite-testing-run' as MainPanelId;
+const phases: [Phase, string][] = [['author', '编制'], ['review', '审核固化']];
 export const inject = ['slots', 'layout', 'remote', 'sessions', 'uiWorkspace', 'vtsuiteWorkbench'];
 type PanelProps = PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.testing-agent'>;
+type MonitorPanelProps = PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.testing-run-agent'>;
 type Remote = {
   request(modelId: string, method: string, args: Json): Promise<unknown>;
   approvePublication(modelId: string, args: Json): Promise<unknown>;
@@ -70,6 +75,7 @@ function mount(ctx: Context) {
   const c = new TestingController(async (id, method, args) => getResult(await remote.request(id, method, rpcArgs(args))),
     async (id, method, args) => getResult(await remote[method](id, rpcArgs(args))));
   const select = () => ctx.layout.selectPanel(PANEL);
+  const selectMonitor = () => ctx.layout.selectPanel(MONITOR_PANEL);
   ctx.effect(() => {
     const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = styles;
     document.head.append(style);
@@ -165,7 +171,7 @@ function mount(ctx: Context) {
       const { publication } = await request<{ publication: Publication }>('test.publish.get', { specificationId: item.specificationId, publicationRevision: item.publicationRevision });
       if (c.getSnapshot().modelId === modelId) setModal({ kind: 'launch', publication, mode: 'queue', item });
     });
-    const runStarted = (run: Run) => { if (c.getSnapshot().modelId === modelId) { close(); c.started(run); } };
+    const runStarted = (run: Run) => { if (c.getSnapshot().modelId === modelId) { close(); c.started(run); selectMonitor(); } };
     const startExecution = async (args: Json) => c.ui(modelId, 'startExecution', args) as Promise<{ run: Run }>;
     const openAgentReview = () => {
       const draft = state.draft;
@@ -197,14 +203,12 @@ function mount(ctx: Context) {
             publications={state.publications} publication={state.publication} busy={state.busy}
             onAuthor={() => setPhase('author')} onCheck={() => void c.check()}
             onApprove={() => void c.prepareApproval(approval => setModal({ kind: 'approve', approval }))}
-            onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch} onAgent={openAgentReview}/>
-          : <Running key={modelId} call={call} initialRun={state.initialRun} onLaunch={() => setPhase('review')}
-            onQueueStart={item => setModal({ kind: 'queue-start', item })} onQueueEdit={queueEdit}
-            confirmStep={async args => c.ui(modelId, 'confirmStep', args) as Promise<{ run: Run }>}
-            onHistory={workbench.history ? event => {
-              workbench.history?.fromEvent({ ...event, modelId });
-              ctx.layout.selectPanel('vtsuite-history' as MainPanelId);
-            } : undefined}/>}
+            onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch} onAgent={openAgentReview}
+            onOpenMonitor={selectMonitor}/>
+          : <Authoring key={modelId} specification={state.draft} dirty={state.dirty} busy={state.busy}
+            onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
+            definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles}
+            selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}/>}
         {modelId && <EventLog modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
       </main>
       {agentOpen && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions as unknown as ISessions}
@@ -249,7 +253,7 @@ function mount(ctx: Context) {
       </Dialog>}
       {modal?.kind === 'launch' && <LaunchDialog mode={modal.mode} publication={modal.publication} item={modal.item} call={call}
         startExecution={startExecution} close={close} started={runStarted} queued={() => {
-          if (c.getSnapshot().modelId === modelId) { close(); c.patch({ phase: 'run', notice: modal.item ? '已保存队列项设置。' : '已加入测试队列。' }); }
+          if (c.getSnapshot().modelId === modelId) { close(); c.patch({ notice: modal.item ? '已保存队列项设置。' : '已加入测试队列。' }); selectMonitor(); }
         }}/>}
       {modal?.kind === 'queue-start' && <QueueStartDialog item={modal.item} call={call} startExecution={startExecution} close={close} started={runStarted}/>}
       {modal?.kind === 'agent' && <Dialog wide title="准备审核上下文" close={close} actions={<>
@@ -263,11 +267,72 @@ function mount(ctx: Context) {
       </Dialog>}
     </div>;
   }
+  function MonitorWorkspace(props: MonitorPanelProps) {
+    const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
+    const shared = useSyncExternalStore(library.subscribe, library.getSnapshot);
+    const [agentOpen, setAgentOpen] = useState(false);
+    const [eventsCollapsed, setEventsCollapsed] = useState(true);
+    const [modal, setModal] = useState<Extract<ModalState, { kind: 'launch' | 'queue-start' }>>();
+    const modelId = state.modelId;
+    const model = shared.models.find(item => item.id === modelId);
+    const call = useMemo(() => c.call(modelId), [modelId]);
+    useEffect(() => { setModal(undefined); }, [modelId]);
+    const close = () => setModal(undefined);
+    const startExecution = async (args: Json) => c.ui(modelId, 'startExecution', args) as Promise<{ run: Run }>;
+    const runStarted = (run: Run) => { if (c.getSnapshot().modelId === modelId) { close(); c.started(run); } };
+    const queueEdit = (item: QueueItem) => void c.act(async (_, request) => {
+      const { publication } = await request<{ publication: Publication }>('test.publish.get', { specificationId: item.specificationId, publicationRevision: item.publicationRevision });
+      if (c.getSnapshot().modelId === modelId) setModal({ kind: 'launch', publication, mode: 'queue', item });
+    });
+    return <div className="vt-test-shell" data-testid="testing-monitor-workbench">
+      <main className="vt-test-main vt-message-anchor">
+        <header className="vt-test-heading">
+          <div><MonitorMark/><h1>运行监视</h1><span>{model?.name || '未选择型号'}</span></div>
+          <div className="vt-test-actions">
+            <button disabled={!modelId} onClick={() => { c.patch({ phase: 'review' }); select(); }}>测试细则</button>
+            <button disabled={!modelId || state.busy} onClick={() => void c.act(async id => c.list(id))}>刷新版本</button>
+            <button disabled={!modelId} aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
+          </div>
+        </header>
+        <FloatingMessages>
+          {!modal && <FloatingMessage text={state.error} tone="error" dismiss={() => c.patch({ error: '' })}/>}
+          <FloatingMessage text={state.notice} timeout={3500} dismiss={() => c.patch({ notice: '' })}/>
+        </FloatingMessages>
+        {!modelId ? <Empty title="请先选择测试型号" actions={<button className="vt-test-primary" onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button>}>运行监视、执行队列与试验档案按型号管理。</Empty>
+          : <Running key={modelId} call={call} initialRun={state.initialRun} catalogPublications={state.catalogPublications}
+            onLaunch={() => { c.patch({ phase: 'review' }); select(); }}
+            onLaunchPublication={(mode, publication) => setModal({ kind: 'launch', mode, publication })}
+            onQueueStart={item => setModal({ kind: 'queue-start', item })}
+            onQueueEdit={queueEdit}
+            confirmStep={async args => c.ui(modelId, 'confirmStep', args) as Promise<{ run: Run }>}
+            onHistory={workbench.history ? event => {
+              workbench.history?.fromEvent({ ...event, modelId });
+              ctx.layout.selectPanel('vtsuite-history' as MainPanelId);
+            } : undefined}/>}
+        {modelId && <EventLog modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
+      </main>
+      {agentOpen && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions as unknown as ISessions}
+        Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.testing-run-agent', {})}
+        openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => setAgentOpen(false)}
+        onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}
+      {modal?.kind === 'launch' && <LaunchDialog mode={modal.mode} publication={modal.publication} item={modal.item} call={call}
+        startExecution={startExecution} close={close} started={runStarted} queued={() => {
+          if (c.getSnapshot().modelId === modelId) { close(); c.patch({ notice: modal.item ? '已保存队列项设置。' : '已加入测试队列。' }); }
+        }}/>}
+      {modal?.kind === 'queue-start' && <QueueStartDialog item={modal.item} call={call} startExecution={startExecution} close={close} started={runStarted}/>}
+    </div>;
+  }
   function Agent(props: PropsRuntime<'vtsuite.testing-agent'> & PropsRenderFactories) {
     return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>;
   }
+  function RunAgent(props: PropsRuntime<'vtsuite.testing-run-agent'> & PropsRenderFactories) {
+    return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>;
+  }
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -86, label: '测试细则' }, Mark));
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: MONITOR_PANEL, order: -85, label: '运行监视' }, MonitorMark));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, Explorer));
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.testing-agent': { kind: 'single', scope: 'session' } } }, Workspace));
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: MONITOR_PANEL, children: { 'vtsuite.testing-run-agent': { kind: 'single', scope: 'session' } } }, MonitorWorkspace));
   ctx.slots.inject('vtsuite.testing-agent', () => ctx.slots.register({ name: 'vtsuite.testing-agent' }, Agent));
+  ctx.slots.inject('vtsuite.testing-run-agent', () => ctx.slots.register({ name: 'vtsuite.testing-run-agent' }, RunAgent));
 }
