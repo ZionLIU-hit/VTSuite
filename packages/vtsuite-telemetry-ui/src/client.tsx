@@ -12,7 +12,7 @@ import type {} from '../../vtsuite-library-ui/src/workbench.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
-import { TelemetryMark } from '../../vtsuite-library-ui/src/icons.js';
+import { FeatureMark, TelemetryMark } from '../../vtsuite-library-ui/src/icons.js';
 import { telemetryRemote, type TmCall } from './remote.js';
 import { TelemetryController, collectPacketGroups, identity, definitionReferences, indexDefinitions, packetKey, packetKeyFromPageId, refKey, type TmState, type Definition, type Page } from './controller.js';
 import { definitionClipboard, displayCell, displayColumns, defaultHiddenColumns, fitColumnWidths, liveRowStripe, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
@@ -240,7 +240,7 @@ function mount(root: Context) {
   </>));
   ctx.slots.inject('vtsuite.model-file-import', () => ctx.slots.register({ name: 'vtsuite.model-file-import', id: PANEL, order: 20 }, () =>
     <button role="menuitem" onClick={() => { controller.patch({ modal: { kind: 'open', importResource: true } }); ctx.layout.selectPanel(PANEL); }}>导入遥测协议／协议集…</button>));
-  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -89, label: '遥测' }, () => <TelemetryMark/>));
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -89, label: '遥测' }, ({ size }) => <FeatureMark kind="telemetry" size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, () => <Explorer controller={controller}/>));
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tm-agent': { kind: 'single', scope: 'session' } } }, Workspace));
   ctx.slots.inject('vtsuite.tm-agent', () => ctx.slots.register({ name: 'vtsuite.tm-agent' }, Agent));

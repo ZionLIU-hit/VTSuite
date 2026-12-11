@@ -81,11 +81,12 @@ function SharedSidebar(props: SidebarProps) {
   return <aside className="vt-sidebar" data-testid="shared-sidebar" data-mode={isModel ? 'model' : railOnly ? 'history' : featurePanel ?? 'dsh'} data-collapsed={collapsed} data-rail-only={railOnly || undefined}>
     <nav className="vt-rail" aria-label="VTSuite 导航">
       <span className="vt-monogram" title="VTSuite">VT</span>
-      <button className={'vt-rail-link ' + (isModel ? 'is-active' : '')} aria-label="型号" aria-current={isModel ? 'page' : undefined} title="型号" onClick={() => props.selectPanel(props.modelPanel)}><SatelliteMark/><span>型号</span></button>
+      <button className={'vt-rail-link ' + (isModel ? 'is-active' : '')} aria-label="型号" aria-current={isModel ? 'page' : undefined} title="型号" onClick={() => props.selectPanel(props.modelPanel)}><SatelliteMark size={24}/><span>型号</span></button>
       <button className={'vt-rail-link ' + (isDsh ? 'is-active' : '')} aria-label="DSH" aria-current={isDsh ? 'page' : undefined} title="DSH 原生对话" onClick={() => props.selectPanel(null)}>{props.renderSlot('sidebar.brand.mark', { size: 24 }, { fallback: <FishLogo size={24}/> })}<span>DSH</span></button>
       <div className="vt-system-navigation" aria-label="系统功能">
-        {pluginPanels.map(panel => <button key={panel.id} className={'vt-rail-link ' + (selectedPanel === panel.id ? 'is-active' : '')} aria-label={panel.label} title={panel.label} onClick={() => props.selectPanel(panel.id as MainPanelId)}>
-          {props.renderSlot('sidebar.panellist', { size: 20, active: selectedPanel === panel.id }, { only: panel.id })}<span>{panel.label}</span>
+        {pluginPanels.map(panel => <button key={panel.id} className={'vt-rail-link ' + (selectedPanel === panel.id ? 'is-active' : '')} aria-label={panel.label}
+          aria-current={selectedPanel === panel.id ? 'page' : undefined} title={panel.label} onClick={() => props.selectPanel(panel.id as MainPanelId)}>
+          {props.renderSlot('sidebar.panellist', { size: panel.id.startsWith('vtsuite-') ? 24 : 20, active: selectedPanel === panel.id }, { only: panel.id })}<span>{panel.label}</span>
         </button>)}
       </div>
 

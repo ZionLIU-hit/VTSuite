@@ -6,7 +6,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { historyFigureFromVtmTemplate, historyFigureVtmTemplate } from '../packages/vtsuite-history/src/history-figures.js';
 import { historyPlotInsets, HistoryPlot, type HistoricalPlotData } from '../packages/vtsuite-history/src/history-plot.js';
-import { defaultPlotSettings } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
+import { defaultPlotSettings, restorePlotSettings } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
 
 const fixturePath = fileURLToPath(new URL('./fixtures/history-template-nondefault.vtplot', import.meta.url));
 const columns = [
@@ -131,6 +131,22 @@ test('interactive time guides stay attached to the recorded instant after pannin
   const pannedX = Number(panned.match(/data-reference-line-id="anchor"[^>]*><line x1="([^"]+)"/)?.[1]);
   assert.ok(Math.abs(pannedX - (inset.left + (800 - inset.left - inset.right) / 3)) < 1e-6);
   assert.doesNotMatch(render('4000000000', '10000000000'), /data-reference-line-id="anchor"/);
+});
+
+test('moving a short automatic legend to the lower right survives plot settings restoration', () => {
+  const references = [{ sourceId: 'SRC-A', packetId: 'PKT-A', telemetryId: 'ALT' }];
+  const settings = defaultPlotSettings('time', references);
+  settings.legend = { ...settings.legend, positionMode: 'free', x: 87, y: 91 };
+  const restored = restorePlotSettings(settings, references, 'time');
+  assert.deepEqual(restored.legend, settings.legend);
+  const markup = renderToStaticMarkup(React.createElement(HistoryPlot, {
+    data: { series: [] }, mode: 'time', plotSettings: restored,
+  }));
+  assert.match(markup, /style="left:87%;right:auto;top:91%;width:max-content/);
+
+  const manual = restorePlotSettings({ ...settings, legend: { ...settings.legend, sizeMode: 'manual' } }, references, 'time');
+  assert.equal(manual.legend.x, 66);
+  assert.equal(manual.legend.y, 58);
 });
 
 test('history time ticks include both ends of a short window crossing local midnight', () => {

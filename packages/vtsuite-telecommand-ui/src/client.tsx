@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type {} from '../../vtsuite-library-ui/src/workbench.js';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
+import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
 import { CommunicationSettingsDialog } from '../../vtsuite-library-ui/src/communication-settings.js';
 import { BinImportDialog, BinImportSourceDialog } from '../../vtsuite-library-ui/src/resource-import-dialogs.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
@@ -119,7 +120,7 @@ function mount(root: Context) {
         }}/>}
     </div>;
   }
-  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -90, label: '遥控' }, () => <TcMark/>));
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -90, label: '遥控' }, ({ size }) => <FeatureMark kind="telecommand" size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, (props: PropsRuntime<'vtsuite.explorer'> & { active: boolean }) => <Explorer controller={controller} library={library} active={props.active}/>));
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tc-agent': { kind: 'single', scope: 'session' } } }, Workspace));
   ctx.slots.inject('vtsuite.tc-agent', () => ctx.slots.register({ name: 'vtsuite.tc-agent' }, Agent));

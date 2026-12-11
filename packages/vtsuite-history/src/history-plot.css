@@ -130,6 +130,7 @@
 
 .vh-plot-legend {
   position: absolute;
+  box-sizing: border-box;
   z-index: 4;
   top: 8px;
   right: 10px;
@@ -152,6 +153,10 @@
 
 .vh-plot-legend.is-dragging {
   cursor: grabbing;
+}
+
+.vh-plot-legend[data-legend-size='manual'] {
+  max-width: 100%;
 }
 
 .vh-plot-legend-items {

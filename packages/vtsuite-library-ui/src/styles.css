@@ -916,6 +916,9 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-shell-overlay
 .vt-rail-link.is-active{
   color:var(--vt-accent);
   background:var(--vt-accent-bg)}
+.vt-rail .vt-rail-link:focus-visible{
+  outline:2px solid var(--vt-accent);
+  outline-offset:-2px}
 .vt-system-navigation{
   flex:1;
   min-height:0;

@@ -6,6 +6,7 @@ import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client';
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
 import type { PropsRenderFactories, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
+import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
@@ -386,8 +387,8 @@ function mount(ctx: Context) {
   function RunAgent(props: PropsRuntime<'vtsuite.testing-run-agent'> & PropsRenderFactories) {
     return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>;
   }
-  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -86, label: '测试细则' }, Mark));
-  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: MONITOR_PANEL, order: -85, label: '运行监视' }, MonitorMark));
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -86, label: '测试细则' }, ({ size }) => <FeatureMark kind="testing" size={size}/>));
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: MONITOR_PANEL, order: -85, label: '运行监视' }, ({ size }) => <FeatureMark kind="running" size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, Explorer));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: MONITOR_PANEL }, RunExplorerPane));
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.testing-agent': { kind: 'single', scope: 'session' } } }, Workspace));

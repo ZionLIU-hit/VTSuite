@@ -8,6 +8,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
+import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { captureHistoryFigures, HistoryFigures } from './history-figures.js';
 import historyPlotStyles from './history-plot.css';
@@ -1751,7 +1752,7 @@ function mount(root: Context) {
     return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>;
   }
     function register() {
-    ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:PANEL,order:-87,label:'历史查询'},Mark));
+    ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:PANEL,order:-87,label:'历史查询'},({ size }) => <FeatureMark kind="history" size={size}/>));
     ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:PANEL,
       children:{'vtsuite.history-agent':{kind:'single',scope:'session'}}},Workspace));
     ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'vtsuite-history-pending'},PendingSelectionOverlay));

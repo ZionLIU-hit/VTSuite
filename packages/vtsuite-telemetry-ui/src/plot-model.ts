@@ -64,7 +64,13 @@ export function plotSampleValue(sample:PlotSample,reference:Reference,valueMode:
 }
 function normalizeLegend(value:LegendLayout):LegendLayout {
   const width=Math.max(8,Math.min(100,Number(value.width)||34)),height=Math.max(8,Math.min(100,Number(value.height)||42));
-  return {...value,width,height,x:Math.max(0,Math.min(100-width,Number(value.x)||0)),y:Math.max(0,Math.min(100-height,Number(value.y)||0)),sizeMode:value.sizeMode==='manual'?'manual':'auto',positionMode:value.positionMode==='right'?'right':'free'};
+  const sizeMode = value.sizeMode === 'manual' ? 'manual' : 'auto';
+  const positionMode = value.positionMode === 'right' ? 'right' : 'free';
+  // Automatic width and height are limits. The renderer fits the actual box.
+  const measuredAtRender = sizeMode === 'auto' && positionMode === 'free';
+  return { ...value, width, height, sizeMode, positionMode,
+    x: Math.max(0, Math.min(measuredAtRender ? 100 : 100 - width, Number(value.x) || 0)),
+    y: Math.max(0, Math.min(measuredAtRender ? 100 : 100 - height, Number(value.y) || 0)) };
 }
 export const emptyAxis = (): AxisRange => ({ automatic: true });
 export function updatePlotPanelSettings(panels:PlotPanelState[],id:string,settings:PlotSettings):PlotPanelState[]{return panels.map(panel=>panel.id===id?{...panel,settings:structuredClone(settings)}:panel);}

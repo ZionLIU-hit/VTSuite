@@ -886,6 +886,15 @@ function horizontalTicks(range: [number, number], width: number, label: (value: 
 }
 
 type PlotPointHit = { point: HistoricalPlotPoint; variableId: string; screenX: number; screenY: number; key: string };
+type LegendPosition = { left: number; top: number };
+type LegendSize = { width: number; height: number };
+
+function fitLegendPosition(position: LegendPosition, box: LegendSize, surface: LegendSize): LegendPosition {
+  return {
+    left: Math.max(0, Math.min(position.left, surface.width - box.width)),
+    top: Math.max(0, Math.min(position.top, surface.height - box.height)),
+  };
+}
 
 /** A result-handle-backed history chart. It only renders the returned query window. */
 export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'engineering',
@@ -896,25 +905,27 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   showStart = true, showEnd = true, useExplicitPlotSettings = false, onPlotSettingsChange,
   changeMarker, onClearChangeMarker, onOpenSettings, onLocateCurve, onFitAll, onCopyImage, onNotify, onLegendCurveDrag }: HistoryPlotProps) {
   const surface = useRef<HTMLElement>(null);
+  const legendElement = useRef<HTMLDivElement>(null);
   const xyzClipId = `vh-xyz-clip-${useId().replaceAll(':', '')}`;
   const [surfaceSize, setSurfaceSize] = useState({ width: 0, height: 0 });
-  const [legendPosition, setLegendPosition] = useState<{ left: number; top: number }>();
-  const [legendSize, setLegendSize] = useState<{ width: number; height: number }>();
+  const [legendPosition, setLegendPosition] = useState<LegendPosition>();
+  const [legendSize, setLegendSize] = useState<LegendSize>();
+  const [legendMeasuredSize, setLegendMeasuredSize] = useState<LegendSize>();
   const [legendDragging, setLegendDragging] = useState(false);
   const legendPointer = useRef<{
     kind: 'move' | 'resize';
+    pointerId: number;
+    captureTarget: Element;
     startClientX: number;
     startClientY: number;
-    startLeft: number;
-    startTop: number;
-    startWidth: number;
-    startHeight: number;
-    left: number;
-    top: number;
-    width: number;
-    height: number;
-    surfaceWidth: number;
-    surfaceHeight: number;
+    startPointer: LegendPosition;
+    startPosition: LegendPosition;
+    startSize: LegendSize;
+    previousPosition?: LegendPosition;
+    previousSize?: LegendSize;
+    position: LegendPosition;
+    size: LegendSize;
+    surface: LegendSize;
     changed: boolean;
   }>();
   const suppressLegendClick = useRef(false);
@@ -1041,6 +1052,19 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+  useIsomorphicLayoutEffect(() => {
+    const element = legendElement.current;
+    if (!element) return;
+    const measure = () => {
+      const width = element.offsetWidth, height = element.offsetHeight;
+      setLegendMeasuredSize(current => current?.width === width && current.height === height ? current : { width, height });
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [plotSettings?.showLegend]);
   const plotWidth = Math.max(240, surfaceSize.width || width || 760);
   const plotHeight = Math.max(220, surfaceSize.height || height);
   const SVG = historyPlotInsets(mode, plotWidth, plotHeight);
@@ -1885,17 +1909,22 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
 
   const savedLegend = plotSettings?.legend;
   const trajectoryLegend = mode === 'xyz' && Boolean(trajectories?.length);
-  const automaticXYZLegend = trajectoryLegend && !legendPosition && !legendSize && (!useExplicitPlotSettings
-    || !savedLegend || (savedLegend.positionMode === 'right' && savedLegend.sizeMode !== 'manual' && savedLegend.y === 4));
+  const useSavedLegend = savedLegend && (useExplicitPlotSettings || savedLegend.positionMode === 'free'
+    || savedLegend.sizeMode === 'manual');
+  const automaticXYZLegend = trajectoryLegend && !legendSize && (!useSavedLegend
+    || (savedLegend.positionMode === 'right' && savedLegend.sizeMode !== 'manual' && savedLegend.y === 4));
   const manualLegendSize = savedLegend?.sizeMode === 'manual' || Boolean(legendSize);
   const legendColumnsMode: '1' | '2' | 'manual' = manualLegendSize ? 'manual' : built.paths.length <= 4 ? '1' : '2';
-  const legendSurfaceW = surface.current?.clientWidth || surfaceSize.width || plotWidth;
-  const legendSurfaceH = surface.current?.clientHeight || surfaceSize.height || plotHeight;
+  const previewPosition = legendPosition ? fitLegendPosition(legendPosition,
+    legendSize ?? legendMeasuredSize ?? { width: 0, height: 0 },
+    { width: surfaceSize.width || plotWidth, height: surfaceSize.height || plotHeight }) : undefined;
+  const legendInset = (percentage: number, pixels: number | undefined) => pixels === undefined
+    ? `${percentage}%` : `clamp(0px, ${percentage}%, calc(100% - ${pixels}px))`;
   const legendStyle: React.CSSProperties = {
-    ...(useExplicitPlotSettings && savedLegend ? {
-      left: savedLegend.positionMode === 'right' ? 'auto' : `${savedLegend.x}%`,
+    ...(useSavedLegend ? {
+      left: savedLegend.positionMode === 'right' ? 'auto' : legendInset(savedLegend.x, legendMeasuredSize?.width),
       right: savedLegend.positionMode === 'right' ? '4%' : 'auto',
-      top: `${savedLegend.y}%`,
+      top: legendInset(savedLegend.y, legendMeasuredSize?.height),
       ...(savedLegend.sizeMode === 'manual' ? {
         width: `${savedLegend.width}%`, height: `${savedLegend.height}%`, maxHeight: `${savedLegend.height}%`,
       } : { width: 'max-content', height: 'auto', maxWidth: `${savedLegend.width}%`, maxHeight: `${savedLegend.height}%` }),
@@ -1904,46 +1933,46 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       left: 'auto', right: SVG.right + 3.3, top: SVG.top + 3.3, width: 'max-content',
       maxWidth: innerWidth, height: 'auto',
     } : {}),
-    ...(legendPosition ? {
-      left: `${Math.max(0, Math.min(legendPosition.left, Math.max(0, legendSurfaceW - (legendSize?.width ?? legendPointer.current?.width ?? 120))))}px`,
-      top: `${Math.max(0, Math.min(legendPosition.top, Math.max(0, legendSurfaceH - (legendSize?.height ?? legendPointer.current?.height ?? 32))))}px`,
+    ...(previewPosition ? {
+      left: `${previewPosition.left}px`, top: `${previewPosition.top}px`,
       right: 'auto',
     } : {}),
     ...(legendSize ? { width: `${legendSize.width}px`, height: `${legendSize.height}px`, maxHeight: `${legendSize.height}px` } : {}),
   };
+  const legendPointerAt = (clientX: number, clientY: number) => {
+    const element = surface.current;
+    const bounds = element?.getBoundingClientRect();
+    if (!element || !bounds || bounds.width <= 0 || bounds.height <= 0) return undefined;
+    const size = { width: element.clientWidth || bounds.width, height: element.clientHeight || bounds.height };
+    const scaleX = size.width / bounds.width, scaleY = size.height / bounds.height;
+    return { position: { left: (clientX - bounds.left) * scaleX, top: (clientY - bounds.top) * scaleY }, size };
+  };
   const startLegendPointer = (kind: 'move' | 'resize', event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || legendPointer.current) return;
     if (kind === 'move' && (event.target as Element | null)?.closest('.vh-plot-legend-resize')) return;
-    const legendEl = event.currentTarget.closest('.vh-plot-legend');
-    const bounds = legendEl?.getBoundingClientRect();
-    const surfaceBounds = surface.current?.getBoundingClientRect();
-    if (!bounds || !surfaceBounds) return;
-    const startLeft = Math.max(0, bounds.left - surfaceBounds.left);
-    const startTop = Math.max(0, bounds.top - surfaceBounds.top);
+    const box = legendElement.current;
+    const pointer = legendPointerAt(event.clientX, event.clientY);
+    if (!box || !pointer) return;
+    const position = { left: box.offsetLeft, top: box.offsetTop };
+    const size = { width: box.offsetWidth, height: box.offsetHeight };
+    // Keep the click on its button when an Alt press (or a regular
+    // press in a standalone plot) does not become a drag.
+    const captureTarget = (event.target as Element | null)?.closest('button') ?? event.currentTarget;
+    suppressLegendClick.current = false;
     legendPointer.current = {
-      kind,
+      kind, pointerId: event.pointerId, captureTarget,
       startClientX: event.clientX,
       startClientY: event.clientY,
-      startLeft,
-      startTop,
-      startWidth: bounds.width,
-      startHeight: bounds.height,
-      left: startLeft,
-      top: startTop,
-      width: bounds.width,
-      height: bounds.height,
-      surfaceWidth: surfaceBounds.width,
-      surfaceHeight: surfaceBounds.height,
+      startPointer: pointer.position,
+      startPosition: position,
+      startSize: size,
+      previousPosition: legendPosition,
+      previousSize: legendSize,
+      position, size, surface: pointer.size,
       changed: false,
     };
-    if (kind === 'resize') {
-      // Pin left/top immediately so dragging bottom-right always grows right/down even when previously right-anchored.
-      setLegendPosition({ left: startLeft, top: startTop });
-      setLegendSize({ width: bounds.width, height: bounds.height });
-      setLegendDragging(true);
-      event.currentTarget.setPointerCapture(event.pointerId);
-      event.preventDefault();
-    }
+    captureTarget.setPointerCapture(event.pointerId);
+    if (kind === 'resize') event.preventDefault();
     event.stopPropagation();
   };
   const startLegendCurve = (event: React.PointerEvent<HTMLButtonElement>, series: SeriesPath) => {
@@ -1977,84 +2006,61 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   };
   const moveLegendPointer = (event: React.PointerEvent<HTMLDivElement>) => {
     const start = legendPointer.current;
-    if (!start) return;
+    if (!start || start.pointerId !== event.pointerId) return;
     event.stopPropagation();
-    const dx = event.clientX - start.startClientX;
-    const dy = event.clientY - start.startClientY;
+    const pointer = legendPointerAt(event.clientX, event.clientY);
+    if (!pointer) return;
+    const dx = pointer.position.left - start.startPointer.left;
+    const dy = pointer.position.top - start.startPointer.top;
     if (!start.changed) {
-      if (Math.hypot(dx, dy) < 4) return;
+      if (Math.hypot(event.clientX - start.startClientX, event.clientY - start.startClientY) < 4) return;
       start.changed = true;
       suppressLegendClick.current = true;
       setLegendDragging(true);
-      if (!event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.setPointerCapture(event.pointerId);
-      }
     }
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    start.surface = pointer.size;
     if (start.kind === 'move') {
-      const next = {
-        left: Math.max(0, Math.min(Math.max(0, start.surfaceWidth - start.startWidth), start.startLeft + dx)),
-        top: Math.max(0, Math.min(Math.max(0, start.surfaceHeight - start.startHeight), start.startTop + dy)),
-      };
-      start.left = next.left;
-      start.top = next.top;
-      setLegendPosition(next);
+      const box = legendElement.current;
+      const size = box ? { width: box.offsetWidth, height: box.offsetHeight } : start.startSize;
+      start.position = fitLegendPosition({
+        left: start.startPosition.left + dx, top: start.startPosition.top + dy,
+      }, size, start.surface);
     } else {
-      const maxWidth = Math.max(110, start.surfaceWidth - start.startLeft);
-      const maxHeight = Math.max(32, start.surfaceHeight - start.startTop);
-      const next = {
-        width: Math.max(110, Math.min(maxWidth, start.startWidth + dx)),
-        height: Math.max(32, Math.min(maxHeight, start.startHeight + dy)),
+      start.position = fitLegendPosition(start.startPosition, { width: 110, height: 32 }, start.surface);
+      start.size = {
+        width: Math.min(start.surface.width - start.position.left, Math.max(110, start.startSize.width + dx)),
+        height: Math.min(start.surface.height - start.position.top, Math.max(32, start.startSize.height + dy)),
       };
-      start.width = next.width;
-      start.height = next.height;
-      setLegendSize(next);
+      setLegendSize(start.size);
     }
+    setLegendPosition(start.position);
   };
-  const endLegendPointer = (event: React.PointerEvent<HTMLDivElement>) => {
-    event.stopPropagation();
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  const endLegendPointer = (event: React.PointerEvent<HTMLDivElement>, cancelled = false) => {
     const draft = legendPointer.current;
+    if (!draft || draft.pointerId !== event.pointerId) return;
+    event.stopPropagation();
+    if (!cancelled) moveLegendPointer(event);
     legendPointer.current = undefined;
+    if (draft.captureTarget.hasPointerCapture(event.pointerId)) draft.captureTarget.releasePointerCapture(event.pointerId);
     setLegendDragging(false);
-    if (draft?.changed) {
-      window.setTimeout(() => { suppressLegendClick.current = false; }, 0);
-      if (plotSettings && onPlotSettingsChange) {
-        const surfW = Math.max(draft.surfaceWidth, 1);
-        const surfH = Math.max(draft.surfaceHeight, 1);
-        if (draft.kind === 'move') {
-          const widthPercent = Math.max(8, Math.min(100, draft.width / surfW * 100));
-          const heightPercent = Math.max(5, Math.min(100, draft.height / surfH * 100));
-          onPlotSettingsChange({
-            ...plotSettings,
-            legend: {
-              ...plotSettings.legend,
-              x: Math.max(0, Math.min(100 - widthPercent, draft.left / surfW * 100)),
-              y: Math.max(0, Math.min(100 - heightPercent, draft.top / surfH * 100)),
-              positionMode: 'free',
-            },
-          });
-          setLegendPosition(undefined);
-        } else {
-          const widthPercent = Math.max(8, Math.min(100, draft.width / surfW * 100));
-          const heightPercent = Math.max(5, Math.min(100, draft.height / surfH * 100));
-          onPlotSettingsChange({
-            ...plotSettings,
-            legend: {
-              ...plotSettings.legend,
-              x: Math.max(0, Math.min(100 - widthPercent, draft.left / surfW * 100)),
-              y: Math.max(0, Math.min(100 - heightPercent, draft.top / surfH * 100)),
-              width: widthPercent,
-              height: heightPercent,
-              sizeMode: 'manual',
-              positionMode: 'free',
-            },
-          });
-          setLegendPosition(undefined);
-          setLegendSize(undefined);
-        }
-      }
-    } else if (draft?.kind === 'resize') {
+    if (!draft.changed) return;
+    window.setTimeout(() => { suppressLegendClick.current = false; }, 0);
+    if (cancelled) {
+      setLegendPosition(draft.previousPosition);
+      setLegendSize(draft.previousSize);
+      return;
+    }
+    if (plotSettings && onPlotSettingsChange) {
+      onPlotSettingsChange({ ...plotSettings, legend: { ...plotSettings.legend,
+        x: draft.position.left / draft.surface.width * 100,
+        y: draft.position.top / draft.surface.height * 100,
+        positionMode: 'free',
+        ...(draft.kind === 'resize' ? {
+          width: draft.size.width / draft.surface.width * 100,
+          height: draft.size.height / draft.surface.height * 100,
+          sizeMode: 'manual',
+        } : {}),
+      } });
       setLegendPosition(undefined);
       setLegendSize(undefined);
     }
@@ -2942,14 +2948,15 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         {availableAxes.map(option => <option key={option.variableId} value={option.variableId}>{option.name}</option>)}
       </select></label>
     </div>}
-    {plotSettings?.showLegend !== false && <div
+    {plotSettings?.showLegend !== false && <div ref={legendElement}
       className={(trajectoryLegend ? 'vh-plot-legend vh-trajectory-legend' : 'vh-plot-legend') + (legendDragging ? ' is-dragging' : '')}
-      style={legendStyle} aria-label="历史图例" title={onLegendCurveDrag
+      style={legendStyle} data-legend-size={manualLegendSize ? 'manual' : 'auto'} aria-label="历史图例" title={onLegendCurveDrag
         ? '拖动条目可移动曲线，按 Alt 拖动可移动图例，点击条目可显隐曲线' : '拖动可自由移动图例，点击条目可显隐曲线'}
       onPointerDown={event => startLegendPointer('move', event)}
       onPointerMove={event => { if (legendPointer.current) moveLegendPointer(event); }}
       onPointerUp={event => { if (legendPointer.current) endLegendPointer(event); }}
-      onPointerCancel={event => { if (legendPointer.current) endLegendPointer(event); }}>
+      onPointerCancel={event => endLegendPointer(event, true)}
+      onLostPointerCapture={event => endLegendPointer(event, true)}>
       <div className="vh-plot-legend-items" data-columns={legendColumnsMode}>{built.paths.map((series, index) => {
         const trajectory = trajectoryLegend ? trajectories?.find(track => track.id === series.id) : undefined;
         return <button key={series.id} data-legend-series-id={series.id} data-curve-transfer={!!onLegendCurveDrag}
@@ -2965,7 +2972,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       })}</div>
       <div className="vh-plot-legend-resize" role="separator" aria-label="调整图例大小"
         onPointerDown={event => startLegendPointer('resize', event)} onPointerMove={moveLegendPointer}
-        onPointerUp={endLegendPointer} onPointerCancel={endLegendPointer}/>
+        onPointerUp={endLegendPointer} onPointerCancel={event => endLegendPointer(event, true)}/>
     </div>}
     {changeMarkerX !== undefined && changeMarker && <div className="vh-change-badge"
       title={`状态变化定位：${changeMarker.beforeText || '—'} → ${changeMarker.afterText || '—'}`}

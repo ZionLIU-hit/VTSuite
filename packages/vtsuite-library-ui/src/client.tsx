@@ -154,9 +154,7 @@ export class LibraryController {
 }
 function message(error: unknown) { return error instanceof Error ? error.message : String(error); }
 function useLibrary(controller: LibraryController) { return useSyncExternalStore(controller.subscribe, controller.getSnapshot); }
-function Glyph({ kind }: { kind: 'model' | 'chat' | 'file' | 'directory' }) {
-  if (kind === 'model') return <SatelliteMark/>;
-  if (kind === 'chat') return <FishLogo size={22}/>;
+function Glyph({ kind }: { kind: 'file' | 'directory' }) {
   return <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">{kind === 'directory' ? <path d="M3 6h7l2 3h9v11H3V6z"/> : <path d="M6 3h8l4 4v14H6V3zM14 3v5h4M9 12h6M9 16h6"/>}</svg>;
 }
 
@@ -605,8 +603,8 @@ function mountUi(root: Context) {
   ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({ name: 'conversation.session.header.utilities', id: 'vtsuite-session-model-context', order: -100 }, DshSessionContext));
   ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({ name: 'conversation.hero.options', id: 'vtsuite-hero-session-model-context', order: -100 }, DshSessionContext));
   ctx.slots.inject('sidebar.panellist', function* () {
-    yield ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -100, label: '型号' }, () => <Glyph kind="model"/>);
-    yield ctx.slots.register({ name: 'sidebar.panellist', id: 'vtsuite-dsh', order: -99, label: 'DSH' }, () => <Glyph kind="chat"/>);
+    yield ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -100, label: '型号' }, ({ size }) => <SatelliteMark size={size}/>);
+    yield ctx.slots.register({ name: 'sidebar.panellist', id: 'vtsuite-dsh', order: -99, label: 'DSH' }, () => <FishLogo size={22}/>);
   });
   registerSharedSidebar(ctx, controller, PANEL);
   const sync = () => {
