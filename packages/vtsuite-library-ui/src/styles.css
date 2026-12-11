@@ -639,13 +639,19 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-shell-overlay
   margin-bottom:24px}
 
 .vt-agent{
+  flex:0 0 auto;
   min-width:0;
+  max-width:100%;
   min-height:0;
+  overflow:hidden;
   border-left:1px solid var(--vt-border);
   display:flex;
   flex-direction:column;
   background:var(--dsw-alias-bg-base,var(--vt-layer));
   color:var(--dsw-alias-label-primary,var(--vt-text))}
+/* Keep the embedded composer's intrinsic size from feeding back into the side pane. */
+:is(.vh-shell,.vt-test-shell)>.vt-agent{
+  flex-basis:min(420px,48%)}
 .vt-agent>header{
   display:flex;
   align-items:center;
@@ -677,15 +683,21 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-shell-overlay
   background:var(--dsw-specific-sidebar-fill,var(--vt-layer));
   color:var(--dsw-alias-label-secondary,var(--vt-muted))}
 .vt-native-agent{
-  flex:1;
+  flex:1 1 0;
   min-height:0;
   min-width:0;
   overflow:hidden;
   display:flex;
   flex-direction:column}
 .vt-native-agent>*{
+  min-width:0;
+  max-width:100%;
   min-height:0;
   flex:1}
+.vt-native-agent [data-composer-seat],.vt-native-agent [data-composer-input]{
+  min-width:0;
+  max-width:100%}
+.vt-native-agent [data-composer-input]{overflow-wrap:anywhere}
 .vt-agent-empty{
   padding:40px 22px;
   font-size:var(--vtsuite-font-detail,13px);

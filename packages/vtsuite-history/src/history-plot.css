@@ -81,6 +81,12 @@
 
 .vh-reference-readout {
   color: var(--tm-text, #1f2937);
+  cursor: grab;
+  touch-action: none;
+}
+
+.vh-reference-readout[data-readout-dragging] {
+  cursor: grabbing;
 }
 
 .vh-reference-readout-bg {
@@ -88,8 +94,14 @@
   stroke: var(--tm-border, #d9dee7);
 }
 
-.vh-reference-series-name {
+.vh-reference-value {
+  font-size: 14px;
   font-weight: 600;
+}
+
+.vh-reference-series-name,
+.vh-reference-time {
+  color: var(--tm-muted, #556173);
 }
 
 .vh-xyz-axis-title,
@@ -155,6 +167,25 @@
   cursor: grabbing;
 }
 
+.vh-plot-legend-head {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  height: 5px;
+}
+
+.vh-plot-legend-head::after {
+  position: absolute;
+  left: calc(50% - 10px);
+  top: 1px;
+  width: 20px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--tm-muted, #667085);
+  opacity: .5;
+  content: '';
+}
+
 .vh-plot-legend[data-legend-size='manual'] {
   max-width: 100%;
 }
@@ -203,6 +234,19 @@
   background: color-mix(in srgb, var(--tm-border, #d0d7e2) 28%, transparent);
 }
 
+.vh-plot-legend button[data-legend-series-id][data-curve-transfer] {
+  cursor: pointer;
+}
+
+.vh-plot-legend.is-dragging button[data-legend-series-id],
+.vh-plot-legend button[data-legend-series-id][data-curve-dragging] {
+  cursor: grabbing;
+}
+
+.vh-plot-legend button[data-curve-transfer='false'][data-curve-dragging] {
+  cursor: not-allowed;
+}
+
 .vh-plot-legend button[aria-pressed='false'] {
   opacity: .45;
 }
@@ -227,15 +271,6 @@
   border-radius: 2px;
   box-shadow: none;
 }
-.vh-trajectory-legend .vh-plot-legend-head {
-  position: absolute;
-  inset: 0 0 auto;
-  height: 5px;
-  min-height: 0;
-  padding: 0;
-  z-index: 1;
-}
-.vh-trajectory-legend .vh-plot-legend-head svg { visibility: hidden; }
 .vh-trajectory-legend .vh-plot-legend-items {
   grid-template-columns: minmax(0, 1fr);
   padding: 2px;

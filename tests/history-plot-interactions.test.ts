@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatChangeCellValue, historyFigureFromVtmTemplate, historyFigureVtmTemplate, moveHistoryFigureCurve, resizeFigure, type HistoryFigure } from '../packages/vtsuite-history/src/history-figures.js';
+import { formatChangeCellValue, historyFigureFromVtmTemplate, historyFigureVtmTemplate, moveHistoryFigureCurve, referenceHistoryFigureCurve, resizeFigure, type HistoryFigure } from '../packages/vtsuite-history/src/history-figures.js';
 import {
+  historyBoxGesture, isHistoryBoxLargeEnough,
   findNearestTimeSeriesPoint, formatCalloutValue, formatCompactCalloutText, isWithinHoverRadius, pairedWheelFactor, PLOT_HOVER_MAX_DISTANCE_PX,
   historyReferenceSample, rangeFromPixelBox, rotateHistoryPlotView3D,
 } from '../packages/vtsuite-history/src/history-plot.js';
@@ -12,6 +13,17 @@ test('XY box selection maps pixel bounds to X and inverted Y data ranges', () =>
   const invertedY = rangeFromPixelBox([0, 200], 20, 80, 0, 100, true);
   assert.ok(Math.abs(invertedY[0] - 40) < 1e-9 && Math.abs(invertedY[1] - 160) < 1e-9);
   assert.deepEqual(rangeFromPixelBox([-5, 5], -20, 120, 0, 100), [-5, 5]);
+});
+
+test('history box zoom requires a stationary hold or the armed toolbar', () => {
+  assert.equal(historyBoxGesture(6, 319), 'pending');
+  assert.equal(historyBoxGesture(6.1, 319), 'ordinary');
+  assert.equal(historyBoxGesture(6, 320), 'box');
+  assert.equal(historyBoxGesture(80, 500), 'box', 'the first drag may be made after the hold');
+  assert.equal(historyBoxGesture(80, 0, true), 'box');
+  assert.equal(isHistoryBoxLargeEnough({ fromX: 25, toX: 15, fromY: 25, toY: 15 }, .5, .5), true);
+  assert.equal(isHistoryBoxLargeEnough({ fromX: 25, toX: 15, fromY: 25, toY: 16 }, .5, .5), false);
+  assert.equal(isHistoryBoxLargeEnough({ fromX: 25, toX: 50, fromY: 25, toY: 25 }), false);
 });
 
 test('XY wheel zoom preserves the pointer data value and shifts axes in drag direction', () => {
@@ -130,6 +142,56 @@ test('curve transfer accepts empty same-type panels and ignores incompatible, du
   assert.equal(moveHistoryFigureCurve(config, columns, 'missing', 0, 1, 'decoded'), config);
 });
 
+test('referencing a history curve preserves source and independent target settings through template round trips', () => {
+  const reference = { sourceId: 'source-a', packetId: 'packet-a', telemetryId: 'shared' };
+  const columns = [
+    { id: 'ref-a', name: 'First source', telemetryId: 'shared', referenceSourceId: 'source-a', packetId: 'packet-a' },
+    { id: 'ref-b', name: 'Second source', telemetryId: 'shared', referenceSourceId: 'source-b', packetId: 'packet-a' },
+  ];
+  const settings = defaultPlotSettings('time', [reference]);
+  const original = { ...settings.series[0]!, label: 'Keep label', color: '#13579b', axis: 'right' as const,
+    style: 'step' as const, linePattern: 'dash' as const, lineWidth: 3.25 };
+  settings.series = [original];
+  const config: HistoryFigure = { layout: '1×2', panels: [
+    { id: 'source', type: 'time', ids: ['ref-a'], settings, seriesValueModes: true, valueModes: { 'ref-a': 'raw' } },
+    { id: 'target', type: 'step', ids: ['ref-b'], title: '状态对比' },
+  ] };
+  const assigned = referenceHistoryFigureCurve(config, columns, 'ref-a', 0, 1, 'decoded');
+  assert.equal(assigned.panels[0], config.panels[0]);
+  assert.deepEqual(assigned.panels.map(panel => panel.ids), [['ref-a'], ['ref-b', 'ref-a']]);
+  assert.deepEqual(config.panels[1]!.ids, ['ref-b']);
+  const targetSeries = assigned.panels[1]!.settings!.series[1]!;
+  assert.deepEqual(targetSeries, { ...original, valueMode: 'raw' });
+  assert.notEqual(targetSeries, original);
+  assert.notEqual(targetSeries.reference, original.reference);
+  assert.equal(referenceHistoryFigureCurve(assigned, columns, 'ref-a', 0, 1, 'decoded'), assigned);
+
+  const template = historyFigureVtmTemplate(assigned, columns, 'decoded');
+  const [sourcePanel, targetPanel] = template.compiledSpec.panels;
+  assert.equal(sourcePanel!.title, '');
+  assert.equal(targetPanel!.title, '状态对比');
+  assert.equal(sourcePanel!.series[0]!.valueMode, 'raw');
+  assert.notEqual(sourcePanel!.series[0]!.id, targetPanel!.series[1]!.id);
+  const reopened = historyFigureFromVtmTemplate(template, columns);
+  assert.deepEqual(reopened.panels.map(panel => panel.ids), [['ref-a'], ['ref-b', 'ref-a']]);
+  assert.equal(reopened.panels[1]!.title, '状态对比');
+  assert.deepEqual(reopened.panels[1]!.settings!.series[1], targetSeries);
+});
+
+test('curve reference appends an XY Y series and leaves axis sources, invalid and XYZ destinations untouched', () => {
+  const columns = ['x', 'y', 'curve'].map(id => ({ id, name: id }));
+  const config: HistoryFigure = { layout: '2×2', panels: [
+    { type: 'time', ids: ['curve'] }, { type: 'xy', ids: ['x', 'y'], xId: 'x' },
+    { type: 'xyz', ids: ['curve', 'x', 'y'] }, { type: 'xy', ids: [] },
+  ] };
+  const referenced = referenceHistoryFigureCurve(config, columns, 'curve', 0, 1, 'decoded');
+  assert.deepEqual(referenced.panels[1]!.ids, ['x', 'y', 'curve']);
+  assert.equal(referenced.panels[1]!.xId, 'x');
+  assert.equal(referenceHistoryFigureCurve(config, columns, 'x', 1, 0, 'decoded'), config);
+  for (const to of [0, 2, 3, 4])
+    assert.equal(referenceHistoryFigureCurve(config, columns, 'curve', 0, to, 'decoded'), config);
+});
+
 test('formatCalloutValue balances length and precision while keeping exact value available', () => {
   const longFloat = formatCalloutValue('-5.2536730766296387');
   assert.equal(longFloat.display, '-5.253673');
@@ -138,7 +200,14 @@ test('formatCalloutValue balances length and precision while keeping exact value
 
   assert.equal(formatCalloutValue('≈ 28.500000').display, '≈ 28.5');
   assert.equal(formatCalloutValue('123456789012').display, '123456789012');
-  assert.equal(formatCalloutValue('0.00001234567').display, '1.23457e-5');
+  assert.equal(formatCalloutValue('0.00001234567').display, '0.000012');
+  assert.equal(formatCalloutValue('1234556789').display, '1234556789');
+  assert.equal(formatCalloutValue('1.234556789e9').display, '1234556789');
+  assert.equal(formatCalloutValue('5.68789898090').display, '5.687899');
+  assert.equal(formatCalloutValue('9007199254740993.023456789').display, '9007199254740993.023457');
+  assert.equal(formatCalloutValue('1.23456789e-11').display, '0.0000000000123457');
+  assert.equal(formatCalloutValue('≈ 18446744073709551615', 20, true).display, '≈ 18446744073709551615');
+  assert.equal(formatCalloutValue('0.00001234567', 20, true).display, '0.00001234567');
   const longLabel = formatCalloutValue('ABCDEFGHIJKLMNOPQRSTUVWXYZ');
   assert.equal(longLabel.display, 'ABCDEFGHIJKLMNOPQRS…');
   assert.equal(longLabel.full, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');

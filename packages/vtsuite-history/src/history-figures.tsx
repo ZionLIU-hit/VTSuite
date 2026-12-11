@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { formatCalloutValue, HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes, type HistoryPlotProps } from './history-plot.js';
+import { formatCalloutValue, historyReferenceApplies, HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes, type HistoryPlotProps } from './history-plot.js';
 import { decodeHistoryViewport } from './history-viewport.js';
 import { FigureMenu, FigureTool, useDismissibleDetails } from './figure-tools.js';
 import { HistoryDialog } from './history-dialog.js';
@@ -15,6 +15,7 @@ import type { Reference } from '../../vtsuite-telemetry-ui/src/controller.js';
 export const layouts = ['1×1', '2×1', '1×2', '2×2', '3×2'] as const;
 export interface HistoryFigurePanel {
   id?: string;
+  title?: string;
   type: HistoryPlotType;
   ids: string[];
   settings?: PlotSettings;
@@ -168,24 +169,28 @@ function trajectoriesForPanel(panel: HistoryFigure['panels'][number], settings: 
 }
 
 function settingsForPanel(panel: HistoryFigure['panels'][number], columns: HistoryQueryTab['columns']): PlotSettings {
-  const references = [...new Map(panelReferenceIds(panel).flatMap(id => {
+  const bindings = new Map(panelReferenceIds(panel).flatMap(id => {
     const column = columns.find(item => item.id === id);
     if (!column) return [];
     const reference = referenceForColumn(column);
-    return [[plotReferenceKey(reference), reference] as const];
-  })).values()];
+    return [[plotReferenceKey(reference), { reference, id }] as const];
+  }));
+  const references = [...bindings.values()].map(value => value.reference);
   const defaults = defaultPlotSettings(panel.type, references);
   const legacyColors = ['#0070c0', '#ed7d31', '#70ad47', '#a55eea', '#009999', '#c0504d'];
-  defaults.series = defaults.series.map((series, index) => ({ ...series,
-    color: legacyColors[index % legacyColors.length], lineWidth: 1.8,
-  }));
-  if (!panel.settings) return defaults;
-  const saved = restorePlotSettings(panel.settings, panel.settings.references ?? references, panel.settings.type ?? panel.type);
-  const byReference = new Map(saved.series.map(series => [plotReferenceKey(series.reference), series]));
-  return { ...saved, type: panel.type, references,
-    series: defaults.series.map(series => {
-      const existing = byReference.get(plotReferenceKey(series.reference));
-      return existing ? { ...existing, reference: { ...series.reference } } : series;
+  const saved = panel.settings && restorePlotSettings(panel.settings, panel.settings.references ?? references, panel.settings.type ?? panel.type);
+  const byReference = new Map(saved?.series.map(series => [plotReferenceKey(series.reference), series]));
+  return { ...defaults, ...saved, type: panel.type, references,
+    ...(saved && saved.type !== panel.type ? {
+      referenceLines: saved.referenceLines.map(line => ({ ...line, plotType: line.plotType ?? saved.type })),
+    } : {}),
+    series: defaults.series.map((series, index) => {
+      const key = plotReferenceKey(series.reference);
+      const existing = byReference.get(key);
+      const binding = bindings.get(key);
+      const style = existing ?? { ...series, color: legacyColors[index % legacyColors.length], lineWidth: 1.8 };
+      return { ...style, reference: series.reference,
+        valueMode: (binding && panel.valueModes?.[binding.id]) ?? style.valueMode };
     }) };
 }
 
@@ -197,9 +202,27 @@ function acceptsCurve(config: HistoryFigure, from: number, to: number, id?: stri
     && (id === undefined || (source.ids.includes(id) && !destination.ids.includes(id)));
 }
 
+function canReferenceCurve(config: HistoryFigure, from: number, to: number, id: string) {
+  const source = config.panels[from];
+  const destination = config.panels[to];
+  if (from === to || !source || !destination || source.type === 'xyz' || destination.type === 'xyz') return false;
+  if (source.type === 'xy' && id === (source.xId ?? source.ids[0])) return false;
+  if (destination.type === 'xy' && !(destination.xId ?? destination.ids[0])) return false;
+  return source.ids.includes(id) && !panelReferenceIds(destination).includes(id);
+}
+
 export function moveHistoryFigureCurve(config: HistoryFigure, columns: HistoryQueryTab['columns'], id: string,
   from: number, to: number, defaultMode: 'raw' | 'decoded'): HistoryFigure {
-  if (!acceptsCurve(config, from, to, id)) return config;
+  return acceptsCurve(config, from, to, id) ? assignHistoryFigureCurve(config, columns, id, from, to, defaultMode, 'move') : config;
+}
+
+export function referenceHistoryFigureCurve(config: HistoryFigure, columns: HistoryQueryTab['columns'], id: string,
+  from: number, to: number, defaultMode: 'raw' | 'decoded'): HistoryFigure {
+  return canReferenceCurve(config, from, to, id) ? assignHistoryFigureCurve(config, columns, id, from, to, defaultMode, 'reference') : config;
+}
+
+function assignHistoryFigureCurve(config: HistoryFigure, columns: HistoryQueryTab['columns'], id: string,
+  from: number, to: number, defaultMode: 'raw' | 'decoded', action: 'move' | 'reference'): HistoryFigure {
   const column = columns.find(item => item.id === id);
   if (!column) return config;
   const source = config.panels[from]!;
@@ -207,24 +230,31 @@ export function moveHistoryFigureCurve(config: HistoryFigure, columns: HistoryQu
   const key = plotReferenceKey(referenceForColumn(column));
   const sourceSettings = settingsForPanel(source, columns);
   const destinationSettings = settingsForPanel(destination, columns);
-  const movedSeries = sourceSettings.series.find(series => plotReferenceKey(series.reference) === key);
-  if (!movedSeries) return config;
-  const movedMode = source.valueModes?.[id] ?? (source.seriesValueModes ? movedSeries.valueMode : defaultMode);
-  const keepSeriesModes = destination.seriesValueModes === true || movedMode !== defaultMode;
-  const previousModes = { ...source.valueModes };
-  delete previousModes[id];
-  const nextSource = { ...source, ids: source.ids.filter(value => value !== id),
-    ...(source.valueModes ? { valueModes: previousModes } : {}) };
-  const nextDestination = { ...destination, ids: [...destination.ids, id], seriesValueModes: keepSeriesModes,
-    ...(source.valueModes?.[id] ? { valueModes: { ...destination.valueModes, [id]: movedMode } } : {}) };
-  nextSource.settings = settingsForPanel({ ...nextSource, settings: sourceSettings }, columns);
+  const sourceSeries = sourceSettings.series.find(series => plotReferenceKey(series.reference) === key);
+  if (!sourceSeries || destinationSettings.references.some(reference => plotReferenceKey(reference) === key)) return config;
+  const valueMode = source.valueModes?.[id] ?? (source.seriesValueModes ? sourceSeries.valueMode : defaultMode);
+  const destinationModes = { ...destination.valueModes };
+  delete destinationModes[id];
+  const nextDestination = { ...destination, ids: [...destination.ids, id],
+    seriesValueModes: destination.seriesValueModes === true || valueMode !== defaultMode,
+    ...(destination.valueModes ? { valueModes: destinationModes } : {}) };
   nextDestination.settings = settingsForPanel({ ...nextDestination, settings: {
     ...destinationSettings,
-    references: [...destinationSettings.references, movedSeries.reference],
+    references: [...destinationSettings.references, sourceSeries.reference],
     series: [...destinationSettings.series.map(series => destination.seriesValueModes ? series : { ...series, valueMode: defaultMode }),
-      { ...movedSeries, valueMode: movedMode }],
+      { ...sourceSeries, valueMode }],
   } }, columns);
-  return { ...config, panels: config.panels.map((panel, index) => index === from ? nextSource : index === to ? nextDestination : panel) };
+  const panels = config.panels.slice();
+  panels[to] = nextDestination;
+  if (action === 'move') {
+    const previousModes = { ...source.valueModes };
+    delete previousModes[id];
+    const nextSource = { ...source, ids: source.ids.filter(value => value !== id),
+      ...(source.valueModes ? { valueModes: previousModes } : {}) };
+    nextSource.settings = settingsForPanel({ ...nextSource, settings: sourceSettings }, columns);
+    panels[from] = nextSource;
+  }
+  return { ...config, panels };
 }
 
 export function historyFigureFromVtmTemplate(document: Json, columns: HistoryQueryTab['columns']): HistoryFigure {
@@ -255,7 +285,8 @@ export function historyFigureFromVtmTemplate(document: Json, columns: HistoryQue
     const axisIds = item.settings.type === 'xy' ? { xId: referenceIds[0] }
       : item.settings.type === 'xyz' ? { xId: firstTrajectory?.xId ?? referenceIds[0],
         yId: firstTrajectory?.yId ?? referenceIds[1], zId: firstTrajectory?.zId ?? referenceIds[2] } : {};
-    return { id: item.id, type: item.settings.type, ids, settings: item.settings,
+    const title = typeof rawPanel.title === 'string' ? rawPanel.title.trim() : '';
+    return { id: item.id, type: item.settings.type, ids, settings: item.settings, ...(title ? { title } : {}),
       settingsOrigin: 'template' as const, seriesValueModes: true,
       ...(trajectories !== undefined ? { trajectories, selectedTrajectoryId: firstTrajectory?.id } : {}),
       ...(item.settings.type === 'xyz' ? { panX: Number.isFinite(Number(rawPanel.view3d?.panX)) ? Number(rawPanel.view3d?.panX) : 0,
@@ -278,6 +309,7 @@ export function historyFigureVtmTemplate(config: HistoryFigure, columns: History
   const template = exportVtmPlotTemplate(name, panels, { rows, columns: columnCount });
   template.compiledSpec.panels.forEach((item, index) => {
     const panel = config.panels[index];
+    item.title = panel?.title ?? '';
     item.toleranceNs = panel?.toleranceNs ?? '0';
     if (panel?.type === 'xyz') {
       item.view3d.panX = panel.panX ?? 0;
@@ -392,12 +424,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   const range = { fromNs: tab.plotFromNs ?? tab.fromNs, toNs: tab.plotToNs ?? tab.toNs };
   useEffect(() => { if (!referenceLinked) setReferenceTimeNs(undefined); }, [referenceLinked]);
   const panel = config.panels[active] ?? config.panels[0]!;
-  const baseSettings = settingsForPanel(panel, tab.columns);
-  const currentSettings = panel.valueModes ? { ...baseSettings, series: baseSettings.series.map(series => {
-    const column = columnForReference(series.reference, tab.columns);
-    const valueMode = column ? panel.valueModes?.[column.id] : undefined;
-    return valueMode ? { ...series, valueMode } : series;
-  }) } : baseSettings;
+  const currentSettings = settingsForPanel(panel, tab.columns);
   const notifyInfo = useCallback((notice: string) => controller.patch({ notice, error: '' }), [controller]);
   const notifyError = useCallback((error: string) => controller.patch({ error }), [controller]);
   const exportImage = async (format: 'png' | 'jpg' | 'copy', fullLegend = false) => {
@@ -412,6 +439,12 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     } catch (error) { notifyError(error instanceof Error ? error.message : String(error)); }
   };
   const tabRef = historyTabKey(tab);
+  const activatePanel = (index: number) => {
+    if (active === index) return;
+    setActive(index);
+    setLocated(undefined);
+    setLocatorInfo('');
+  };
   const moveCurve = (from: number, to: number, id: string) => {
     const figure = moveHistoryFigureCurve(config, tab.columns, id, from, to, tab.valueMode === 'raw' ? 'raw' : 'decoded');
     if (figure === config) return;
@@ -419,6 +452,10 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     setActive(to);
     setLocated(undefined);
     setLocatorInfo('');
+  };
+  const referenceCurve = (id: string, to: number) => {
+    const figure = referenceHistoryFigureCurve(config, tab.columns, id, active, to, tab.valueMode === 'raw' ? 'raw' : 'decoded');
+    if (figure !== config) controller.updateTab(tabRef, { figure });
   };
   const dragCurve = (from: number, phase: Parameters<NonNullable<HistoryPlotProps['onLegendCurveDrag']>>[0],
     drag: Parameters<NonNullable<HistoryPlotProps['onLegendCurveDrag']>>[1]) => {
@@ -495,7 +532,15 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
         y: { ...axes.y, automatic: true, min: undefined, max: undefined },
         z: { ...axes.z, automatic: true, min: undefined, max: undefined },
       }, view3d: { azimuth: 45, elevation: 28, zoom: 1 } }, { panX: 0, panY: 0 });
-    } else changeRange(tab.fromNs, tab.toNs);
+    } else {
+      const axes = currentSettings.axes;
+      saveCurrentSettings({ ...currentSettings, axes: { ...axes,
+        x: { ...axes.x, automatic: true, min: undefined, max: undefined },
+        left: { ...axes.left, automatic: true, min: undefined, max: undefined },
+        right: { ...axes.right, automatic: true, min: undefined, max: undefined },
+      } });
+      changeRange(tab.fromNs, tab.toNs);
+    }
   };
   const changePanel = (update: Partial<HistoryFigure['panels'][number]>) => {
     controller.updateTab(tabRef, { figure: { ...config, panels: config.panels.map((value, index) => {
@@ -515,7 +560,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     const valueModeChanged = settings.series.some(series => currentSettings.series.find(item =>
       plotReferenceKey(item.reference) === plotReferenceKey(series.reference))?.valueMode !== series.valueMode);
     const settingsOrigin = panel.settingsOrigin === 'template' ? 'template' : 'edited';
-    changePanel({ ...panelUpdate, type: settings.type, settings, settingsOrigin,
+    changePanel({ ...panelUpdate, type: settings.type, settings, settingsOrigin, valueModes: undefined,
       seriesValueModes: panel.seriesValueModes === true || valueModeChanged });
   };
   const applyPresetType = (nextType: HistoryPlotType, allCurves = false) => {
@@ -655,25 +700,25 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       gridTemplateRows: `repeat(${Number(config.layout.split('×')[0])}, minmax(0, 1fr))`,
     }}>
     {config.panels.map((value, index) => <div key={index} className={'vh-figure-panel' + (active === index ? ' active' : '')}
-      data-history-panel-index={index}
-      onPointerDownCapture={() => { if (active !== index) { setActive(index); setLocated(undefined); setLocatorInfo(''); } }}>
-        {config.panels.length > 1 && <button className="vh-figure-seat vh-btn" aria-pressed={active === index} onClick={() => {setActive(index);setLocated(undefined);setLocatorInfo('');}}>子图 {index + 1}</button>}
+      data-history-panel-index={index} role="region" aria-label={value.title || `子图 ${index + 1}`}
+      aria-current={active === index ? 'true' : undefined} tabIndex={config.panels.length > 1 ? 0 : undefined}
+      onPointerDownCapture={() => activatePanel(index)} onFocusCapture={() => activatePanel(index)}>
+        {value.title && <div className="vh-figure-title">{value.title}</div>}
         <FigurePanel panel={value} range={range} tab={tab} controller={controller} changeRange={changeRange} onSample={onSample}
           axisOptions={tab.columns.map(column => ({ variableId: column.id, name: column.name, unit: column.unit,
             isState: column.isState === true || column.state === true,
             reference: referenceForColumn(column) }))}
           settings={settingsForPanel(value, tab.columns)}
-          onLegendCurveDrag={config.panels.length > 1 && (value.type === 'time' || value.type === 'step')
-            ? (phase, drag) => dragCurve(index, phase, drag) : undefined}
+          onLegendCurveDrag={(phase, drag) => dragCurve(index, phase, drag)}
           onSettingsChange={settings => {
             const previous = settingsForPanel(value, tab.columns);
             const valueModeChanged = settings.series.some(series => previous.series.find(item =>
               plotReferenceKey(item.reference) === plotReferenceKey(series.reference))?.valueMode !== series.valueMode);
              const settingsOrigin = value.settingsOrigin === 'template' ? 'template' : 'edited';
-             updatePanel(index, { settings, type: settings.type, settingsOrigin,
+             updatePanel(index, { settings, type: settings.type, settingsOrigin, valueModes: undefined,
                seriesValueModes: value.seriesValueModes === true || valueModeChanged });
           }}
-          onAxesChange={axes => updatePanel(index, axes)} boxZoom={boxZoom} referenceLinked={referenceLinked}
+          onAxesChange={axes => updatePanel(index, axes)} boxZoom={boxZoom} onBoxZoomEnd={() => setBoxZoom(false)} referenceLinked={referenceLinked}
           referenceTimeNs={referenceTimeNs} onReferenceTimeChange={setReferenceTimeNs}
           cameraPan={{ x: value.panX ?? 0, y: value.panY ?? 0 }}
           onCameraPanChange={pan => updatePanel(index, { panX: pan.x, panY: pan.y })}
@@ -692,10 +737,11 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       <div ref={curveDragPreview} hidden className="vh-curve-drag-preview" aria-hidden="true"/>
     </div>
     {editing && <CurveSettingsDialog
-      config={config} activeIndex={active} setActiveIndex={index => { setActive(index); setLocated(undefined); setLocatorInfo(''); }}
+      config={config} activeIndex={active} setActiveIndex={activatePanel}
       panel={panel} settings={currentSettings} columns={tab.columns} initialTab={settingsTab}
       onChange={saveCurrentSettings} onPanelChange={update => updatePanel(active, update)}
       onMoveCurve={(id, to) => moveCurve(active, to, id)}
+      onReferenceCurve={referenceCurve}
       onLayoutChange={applyLayout} onClose={() => setEditing(false)}/>}
     {locatorOpen && ['time', 'step'].includes(panel.type) && panel.ids.length > 0 && <HistoryDialog
       title="状态变化定位" className="vh-floating-tool vh-change-locator-dialog" modal={false}
@@ -777,7 +823,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   </section>;
 }
 
-function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, settings, columns, initialTab, onChange, onPanelChange, onMoveCurve, onLayoutChange, onClose }: {
+function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, settings, columns, initialTab, onChange, onPanelChange, onMoveCurve, onReferenceCurve, onLayoutChange, onClose }: {
   config: HistoryFigure;
   activeIndex: number;
   setActiveIndex(index: number): void;
@@ -788,6 +834,7 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
   onChange(settings: PlotSettings): void;
   onPanelChange(update: Partial<HistoryFigure['panels'][number]>): void;
   onMoveCurve(id: string, to: number): void;
+  onReferenceCurve(id: string, to: number): void;
   onLayoutChange(layout: HistoryFigure['layout']): void;
   onClose(): void;
 }) {
@@ -795,6 +842,7 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
   const [varPickerOpen, setVarPickerOpen] = useState(false);
   const [varFilter, setVarFilter] = useState('');
   const showCurvePanel = config.panels.some((_, index) => acceptsCurve(config, activeIndex, index));
+  const showReferencePanel = panel.ids.some(id => config.panels.some((_, index) => canReferenceCurve(config, activeIndex, index, id)));
   useEffect(() => { setActiveTab(initialTab); }, [initialTab]);
   const trajectories = panel.type === 'xyz' ? trajectoriesForPanel(panel, settings, columns) : [];
   const selectedTrajectoryId = panel.selectedTrajectoryId && trajectories.some(item => item.id === panel.selectedTrajectoryId)
@@ -850,10 +898,13 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
     onChange({ ...settings, series: settings.series.map(series =>
       plotReferenceKey(series.reference) === key ? { ...series, ...patch } : series) });
   };
-  const axisOptions = ['x', 'left', 'right', 'y', 'z'] as const;
+  const axisOptions: Array<PlotSettings['referenceLines'][number]['axis']> = panel.type === 'xyz' ? ['x', 'y', 'z']
+    : panel.type === 'xy' ? ['x', 'y', 'right', 'left'] : ['x', 'left', 'right', 'y'];
+  const referenceLines = settings.referenceLines.filter(line => historyReferenceApplies(line, panel.type));
+  const referenceName = panel.type === 'xyz' ? '参考平面' : '辅助线';
   const addReferenceLine = () => onChange({ ...settings, referenceLines: [...settings.referenceLines, {
     id: globalThis.crypto?.randomUUID?.() ?? `reference-${Date.now()}`,
-    axis: panel.type === 'xy' ? 'y' : panel.type === 'xyz' ? 'z' : 'left', value: 0, label: '参考线',
+    axis: panel.type === 'xy' ? 'y' : panel.type === 'xyz' ? 'z' : 'left', value: 0, label: referenceName, plotType: panel.type,
   }] });
   const filteredVars = varFilter.trim() ? columns.filter(col =>
     `${col.name ?? ''} ${col.telemetryId ?? ''} ${col.id}`.toLocaleLowerCase().includes(varFilter.trim().toLocaleLowerCase())) : columns;
@@ -883,12 +934,6 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
           <label>容差 (ms)<input type="number" min="0" step="any" aria-label="XY 配对容差毫秒" value={Number(panel.toleranceNs ?? '0') / 1_000_000}
             onChange={event => onPanelChange({ toleranceNs: String(Math.round(Number(event.target.value || 0) * 1_000_000)) })}/></label>
         </>}
-        {panel.type === 'xyz' && <>
-          <label>容差 (ms)<input type="number" min="0" step="any" aria-label="XYZ 配对容差毫秒" value={Number(panel.toleranceNs ?? '0') / 1_000_000}
-            onChange={event => onPanelChange({ toleranceNs: String(Math.round(Number(event.target.value || 0) * 1_000_000)) })}/></label>
-          <label><input type="checkbox" checked={panel.showStart !== false} onChange={event => onPanelChange({ showStart: event.target.checked })}/>显示起点</label>
-          <label><input type="checkbox" checked={panel.showEnd !== false} onChange={event => onPanelChange({ showEnd: event.target.checked })}/>显示终点</label>
-        </>}
       </div>
       {varPickerOpen && <div className="vh-curve-var-picker">
         <div className="vh-curve-var-picker-head">
@@ -909,7 +954,7 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
         <button type="button" role="tab" aria-selected={activeTab === 'curves'} onClick={() => setActiveTab('curves')}>
           {panel.type === 'xyz' ? 'XYZ 轨迹' : '曲线'}
         </button>
-        <button type="button" role="tab" aria-selected={activeTab === 'axes'} onClick={() => setActiveTab('axes')}>坐标轴与辅助线</button>
+        <button type="button" role="tab" aria-selected={activeTab === 'axes'} onClick={() => setActiveTab('axes')}>坐标轴与{referenceName}</button>
       </div>
       {activeTab === 'curves' ? (panel.type === 'xyz' ? <div className="vh-figure-trajectories" aria-label="XYZ 轨迹设置">
         <div className="vh-figure-trajectory-toolbar">
@@ -922,23 +967,24 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
           <button className="vh-btn small" type="button" disabled={!selectedTrajectory} onClick={deleteTrajectory}>删除当前轨迹</button>
         </div>
         {selectedTrajectory && <>
-          <div className="vh-figure-trajectory-axes">
-            {(['x', 'y', 'z'] as const).map(axis => <fieldset className="vh-figure-trajectory-axis" key={axis}>
-              <legend>{axis.toUpperCase()} 轴</legend>
-              <label>变量<select aria-label={`轨迹 ${axis.toUpperCase()} 轴变量`}
+          <div className="vh-figure-trajectory-axes" role="group" aria-label="轨迹轴变量和值模式">
+            <span aria-hidden="true"/><strong aria-hidden="true">变量</strong><strong aria-hidden="true">值模式</strong>
+            {(['x', 'y', 'z'] as const).map(axis => <React.Fragment key={axis}>
+              <strong>{axis.toUpperCase()} 轴</strong>
+              <select aria-label={`轨迹 ${axis.toUpperCase()} 轴变量`}
                 value={selectedTrajectory[`${axis}Id`]} onChange={event => updateTrajectoryAxis(axis, event.target.value)}>
                 {columns.map(column => <option key={column.id} value={column.id}>{column.name}</option>)}
-              </select></label>
-              <label>值模式<select aria-label={`轨迹 ${axis.toUpperCase()} 值模式`}
+              </select>
+              <select aria-label={`轨迹 ${axis.toUpperCase()} 值模式`}
                 value={selectedTrajectory[`${axis}ValueMode`] ?? 'decoded'}
                 onChange={event => updateTrajectoryValueMode(axis, event.target.value as 'decoded' | 'raw')}>
                 <option value="decoded">解码值</option><option value="raw">源码</option>
-              </select></label>
-            </fieldset>)}
+              </select>
+            </React.Fragment>)}
           </div>
           <div className="vh-figure-trajectory-style">
-            <label>显示<input type="checkbox" aria-label="显示当前轨迹" checked={selectedTrajectory.visible !== false}
-              onChange={event => updateTrajectory({ visible: event.target.checked })}/></label>
+            <label><input type="checkbox" aria-label="显示当前轨迹" checked={selectedTrajectory.visible !== false}
+              onChange={event => updateTrajectory({ visible: event.target.checked })}/>显示轨迹</label>
             <label>标签<input aria-label="当前轨迹标签" value={selectedTrajectory.label ?? ''}
               onChange={event => updateTrajectory({ label: event.target.value })}/></label>
             <label>颜色<input type="color" aria-label="当前轨迹颜色" value={selectedTrajectory.color ?? '#0070c0'}
@@ -952,6 +998,12 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
               value={selectedTrajectory.lineWidth ?? 1.8} onChange={event => updateTrajectory({ lineWidth: Math.min(30, Math.max(.1, Number(event.target.value) || .1)) })}/></label>
           </div>
         </>}
+        <div className="vh-figure-trajectory-options">
+          <label>容差 (ms)<input type="number" min="0" step="any" aria-label="XYZ 配对容差毫秒" value={Number(panel.toleranceNs ?? '0') / 1_000_000}
+            onChange={event => onPanelChange({ toleranceNs: String(Math.round(Number(event.target.value || 0) * 1_000_000)) })}/></label>
+          <label><input type="checkbox" checked={panel.showStart !== false} onChange={event => onPanelChange({ showStart: event.target.checked })}/>显示起点</label>
+          <label><input type="checkbox" checked={panel.showEnd !== false} onChange={event => onPanelChange({ showEnd: event.target.checked })}/>显示终点</label>
+        </div>
         <div className="vh-figure-camera-settings" aria-label="三维视角">
           <strong>三维视角</strong>
           {(['azimuth', 'elevation', 'zoom'] as const).map(key => <label key={key}>{key === 'azimuth' ? '方位角' : key === 'elevation' ? '仰角' : '缩放'}
@@ -961,12 +1013,13 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
         </div>
       </div> : <div className="vh-series-table-wrap">
         <table className="vh-series-table" aria-label="每条曲线的样式">
-          <thead><tr><th>显示</th><th>遥测</th>{showCurvePanel && <th>所属子图</th>}<th>标签</th><th>颜色</th><th>值模式</th><th>Y 轴</th><th>线型</th><th>连接</th><th>线宽</th></tr></thead>
+          <thead><tr><th>显示</th><th>遥测</th>{showCurvePanel && <th>所属子图</th>}{showReferencePanel && <th>引用</th>}<th>标签</th><th>颜色</th><th>值模式</th><th>Y 轴</th><th>线型</th><th>连接</th><th>线宽</th></tr></thead>
           <tbody>{settings.series.map((series, index) => {
             const column = columnForReference(series.reference, columns);
             const label = column?.name ?? series.reference.telemetryId;
             const key = plotReferenceKey(series.reference);
             const xAxis = panel.type === 'xy' && index === 0;
+            const referenceTargets = column ? config.panels.flatMap((_, target) => canReferenceCurve(config, activeIndex, target, column.id) ? [target] : []) : [];
             return <tr key={key}>
               <td>{!xAxis && <input type="checkbox" aria-label={`显示 ${label}`} checked={series.visible} onChange={event => updateSeries(key, { visible: event.target.checked })}/>}</td>
               <td className="vh-series-name-cell" title={`${label} · ${series.reference.telemetryId}`}><strong>{label}</strong><small>{series.reference.telemetryId}</small></td>
@@ -975,6 +1028,11 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
                 {config.panels.map((_, target) => (target === activeIndex || (column && acceptsCurve(config, activeIndex, target, column.id)))
                   && <option key={target} value={target}>子图 {target + 1}</option>)}
               </select></td>}
+              {showReferencePanel && <td>{column && referenceTargets.length > 0 && <select aria-label={`${label} 引用到子图`} value=""
+                onChange={event => onReferenceCurve(column.id, Number(event.target.value))}>
+                <option value="" disabled>引用到…</option>
+                {referenceTargets.map(target => <option key={target} value={target}>{config.panels[target]?.title || `子图 ${target + 1}`}</option>)}
+              </select>}</td>}
               <td>{!xAxis && <input aria-label={`${label} 标签`} value={series.label ?? ''} onChange={event => updateSeries(key, { label: event.target.value })}/>}</td>
               <td>{!xAxis && <input type="color" aria-label={`${label} 颜色`} value={series.color} onChange={event => updateSeries(key, { color: event.target.value })}/>}</td>
               <td><select aria-label={`${label} 值模式`} value={series.valueMode} onChange={event => updateSeries(key, { valueMode: event.target.value as 'decoded' | 'raw' })}>
@@ -1019,23 +1077,23 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
             ...settings, legend: { ...settings.legend, positionMode: 'right', sizeMode: 'auto', x: 76, y: 4 },
           })}>恢复默认图例位置和大小</button>
         </div>
-        <div className="vh-figure-reference-lines" aria-label="绘图辅助线">
+        <div className="vh-figure-reference-lines" aria-label={`绘图${referenceName}`}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-            <strong>辅助线</strong>
-            <button type="button" className="vh-btn small" onClick={addReferenceLine}>添加辅助线</button>
-            {settings.referenceLines.length > 0 && <button type="button" className="vh-btn small"
-              onClick={() => onChange({ ...settings, referenceLines: [] })}>清除全部</button>}
+            <strong>{referenceName}</strong>
+            <button type="button" className="vh-btn small" onClick={addReferenceLine}>添加{referenceName}</button>
+            {referenceLines.length > 0 && <button type="button" className="vh-btn small"
+              onClick={() => onChange({ ...settings, referenceLines: settings.referenceLines.filter(line => !historyReferenceApplies(line, panel.type)) })}>清除全部</button>}
           </div>
-          {settings.referenceLines.map(line => <div key={line.id} className="vh-figure-reference-row">
-            <select aria-label="辅助线坐标轴" value={line.axis} onChange={event => onChange({ ...settings, referenceLines: settings.referenceLines.map(item =>
+          {referenceLines.map(line => <div key={line.id} className="vh-figure-reference-row">
+            <select aria-label={`${referenceName}坐标轴`} value={line.axis} onChange={event => onChange({ ...settings, referenceLines: settings.referenceLines.map(item =>
               item.id === line.id ? { ...item, axis: event.target.value as PlotSettings['referenceLines'][number]['axis'], timeNs: undefined } : item) })}>
               {axisOptions.map(axis => <option key={axis} value={axis}>{axis}</option>)}
             </select>
-            <input aria-label="辅助线数值" type="number" value={line.value} onChange={event => onChange({ ...settings,
+            <input aria-label={`${referenceName}数值`} type="number" value={line.value} onChange={event => onChange({ ...settings,
               referenceLines: settings.referenceLines.map(item => item.id === line.id ? { ...item, value: Number(event.target.value), timeNs: undefined } : item) })}/>
-            <input aria-label="辅助线标签" value={line.label} onChange={event => onChange({ ...settings,
+            <input aria-label={`${referenceName}标签`} value={line.label} onChange={event => onChange({ ...settings,
               referenceLines: settings.referenceLines.map(item => item.id === line.id ? { ...item, label: event.target.value } : item) })}/>
-            <button type="button" className="vh-btn small" aria-label="删除辅助线" onClick={() => onChange({ ...settings, referenceLines: settings.referenceLines.filter(item => item.id !== line.id) })}>删除</button>
+            <button type="button" className="vh-btn small" aria-label={`删除${referenceName}`} onClick={() => onChange({ ...settings, referenceLines: settings.referenceLines.filter(item => item.id !== line.id) })}>删除</button>
           </div>)}
         </div>
       </>}
@@ -1045,7 +1103,7 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
 }
 
 function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axisOptions, settings,
-  onSettingsChange, onAxesChange, boxZoom, referenceLinked, referenceTimeNs, onReferenceTimeChange,
+  onSettingsChange, onAxesChange, boxZoom, onBoxZoomEnd, referenceLinked, referenceTimeNs, onReferenceTimeChange,
   cameraPan, onCameraPanChange, showStart, showEnd,
   changeMarker, onClearChangeMarker, onOpenSettings, onLocateCurve, onFitAll, onCopyImage, onNotify, onLegendCurveDrag }: {
   panel: HistoryFigure['panels'][number]; range: Range; tab: HistoryQueryTab; controller: HistoryController;
@@ -1054,7 +1112,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   settings: PlotSettings;
   onSettingsChange(settings: PlotSettings): void;
   onAxesChange(axes: HistoricalPlotAxes): void;
-  boxZoom: boolean; referenceLinked: boolean; referenceTimeNs?: string; onReferenceTimeChange(timeNs: string): void;
+  boxZoom: boolean; onBoxZoomEnd(): void; referenceLinked: boolean; referenceTimeNs?: string; onReferenceTimeChange(timeNs: string): void;
   cameraPan: { x: number; y: number }; onCameraPanChange(pan: { x: number; y: number }): void;
   showStart: boolean; showEnd: boolean;
   changeMarker?: { variableId: string; timeNs: string; beforeText: string; afterText: string };
@@ -1220,7 +1278,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
       showStart={showStart} showEnd={showEnd}
       cameraPan={cameraPan} onCameraPanChange={onCameraPanChange}
       onPlotSettingsChange={onSettingsChange}
-      boxZoom={boxZoom} referenceLinked={referenceLinked} referenceTimeNs={referenceTimeNs}
+      boxZoom={boxZoom} onBoxZoomEnd={onBoxZoomEnd} referenceLinked={referenceLinked} referenceTimeNs={referenceTimeNs}
       onReferenceTimeChange={onReferenceTimeChange}
       onWindowChange={time ? changeRange : undefined}
       onHover={readExactHover}

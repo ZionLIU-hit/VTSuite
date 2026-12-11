@@ -17,7 +17,16 @@ export interface PlotSeries {
   linePattern: SeriesLinePattern;
   lineWidth: number;
 }
-export interface PlotReferenceLine { id: string; axis: PlotAxis; value: number; label: string; timeNs?: string }
+export interface PlotReferenceLabelPosition { x: number; y: number }
+export interface PlotReferenceLine {
+  id: string;
+  axis: PlotAxis;
+  value: number;
+  label: string;
+  timeNs?: string;
+  plotType?: PlotType;
+  labelPositions?: Record<string, PlotReferenceLabelPosition>;
+}
 export interface View3DSpec { azimuth: number; elevation: number; zoom: number }
 export interface LegendLayout { x: number; y: number; width: number; height: number; sizeMode?: 'auto' | 'manual'; positionMode?:'right'|'free' }
 export interface PlotSettings {
@@ -71,6 +80,18 @@ function normalizeLegend(value:LegendLayout):LegendLayout {
   return { ...value, width, height, sizeMode, positionMode,
     x: Math.max(0, Math.min(measuredAtRender ? 100 : 100 - width, Number(value.x) || 0)),
     y: Math.max(0, Math.min(measuredAtRender ? 100 : 100 - height, Number(value.y) || 0)) };
+}
+
+function restoreReferenceLines(lines: PlotReferenceLine[]): PlotReferenceLine[] {
+  return lines.filter(line => line && typeof line.id === 'string' && Number.isFinite(line.value)
+    && ['x', 'left', 'right', 'y', 'z'].includes(line.axis) && typeof line.label === 'string').map(line => {
+    const { labelPositions, ...rest } = line;
+    if (!labelPositions || typeof labelPositions !== 'object' || Array.isArray(labelPositions)) return rest;
+    const normalized = Object.fromEntries(Object.entries(labelPositions).flatMap(([seriesId, position]) =>
+      position && Number.isFinite(position.x) && Number.isFinite(position.y)
+        ? [[seriesId, { x: Math.max(0, Math.min(1, position.x)), y: Math.max(0, Math.min(1, position.y)) }]] : []));
+    return Object.keys(normalized).length ? { ...rest, labelPositions: normalized } : rest;
+  });
 }
 export const emptyAxis = (): AxisRange => ({ automatic: true });
 export function updatePlotPanelSettings(panels:PlotPanelState[],id:string,settings:PlotSettings):PlotPanelState[]{return panels.map(panel=>panel.id===id?{...panel,settings:structuredClone(settings)}:panel);}
@@ -214,7 +235,7 @@ export function createPlotTemplate(name: string, settings: PlotSettings, id = cr
   const options = {
     series: settings.series.map(series => ({ ...normalizePlotSeries(series), reference: { ...series.reference } })),
     view3d: { ...settings.view3d },
-    referenceLines: settings.referenceLines.map(line => ({ ...line })),
+    referenceLines: restoreReferenceLines(settings.referenceLines),
     showLegend: settings.showLegend,
     legend: {...settings.legend, sizeMode:settings.legend.sizeMode??'auto'},
   };
@@ -248,9 +269,7 @@ export function settingsFromTemplate(template: unknown): PlotSettings | undefine
   }
   if (options?.view3d && Number.isFinite(options.view3d.azimuth) && Number.isFinite(options.view3d.elevation)
     && Number.isFinite(options.view3d.zoom) && options.view3d.zoom > 0) base.view3d = { ...options.view3d };
-  if (Array.isArray(options?.referenceLines)) base.referenceLines = options.referenceLines.filter(line => line
-    && typeof line.id === 'string' && Number.isFinite(line.value)
-    && ['x', 'left', 'right', 'y', 'z'].includes(line.axis) && typeof line.label === 'string').map(line => ({ ...line }));
+  if (Array.isArray(options?.referenceLines)) base.referenceLines = restoreReferenceLines(options.referenceLines);
   if (typeof options?.showLegend === 'boolean') base.showLegend = options.showLegend;
   if (options?.legend && [options.legend.x,options.legend.y,options.legend.width,options.legend.height].every(Number.isFinite)) base.legend = normalizeLegend(options.legend);
   return base;
@@ -265,7 +284,7 @@ export function restorePlotSettings(value: unknown, references: Reference[], typ
         restored.axes=Object.fromEntries((['x','left','right','y','z'] as const).map(axis=>[axis,{...session.axes![axis]}])) as Record<PlotAxis,AxisRange>;
       if(session.view3d&&Number.isFinite(session.view3d.azimuth)&&Number.isFinite(session.view3d.elevation)&&Number.isFinite(session.view3d.zoom)&&session.view3d.zoom>0)
         restored.view3d={...session.view3d};
-      if(Array.isArray(session.referenceLines))restored.referenceLines=session.referenceLines.filter(line=>line&&typeof line.id==='string'&&Number.isFinite(line.value)&&['x','left','right','y','z'].includes(line.axis)&&typeof line.label==='string').map(line=>({...line}));
+      if(Array.isArray(session.referenceLines))restored.referenceLines=restoreReferenceLines(session.referenceLines);
       if(typeof session.showLegend==='boolean')restored.showLegend=session.showLegend;
       if(session.legend&&[session.legend.x,session.legend.y,session.legend.width,session.legend.height].every(Number.isFinite))restored.legend=normalizeLegend(session.legend);
       return restored;

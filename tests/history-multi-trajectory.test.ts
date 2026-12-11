@@ -153,7 +153,9 @@ test('XYZ projection reproduces all six Qt screenshot axis edges with the natura
 
 test('XY axis titles have separate space from tick labels and time chart insets stay unchanged', () => {
   const width = 991, height = 568;
-  const insets = historyPlotInsets('xy', width);
+  const insets = historyPlotInsets('xy', width, height, { leftRange: [4e15, 4.01e15] });
+  const dualAxis = historyPlotInsets('xy', width, height,
+    { leftRange: [4e15, 4.01e15], rightRange: [-4.01e15, -4e15], rightTitle: true });
   assert.deepEqual(historyPlotInsets('time', width), { left: 58, top: 18, right: 18, bottom: 28 });
   const vtmXyzInsets = historyPlotInsets('xyz', 991, 588);
   assert.deepEqual(vtmXyzInsets, { left: 23.2371875, top: 23.2371875, right: 23.2371875, bottom: 23.2371875 });
@@ -176,9 +178,11 @@ test('XY axis titles have separate space from tick labels and time chart insets 
   const yTitleX = Number(html.match(/<text class="vh-plot-axis-title-y"[^>]*\bx="([^"]+)"/)?.[1]);
   const rightTickX = Number(html.match(/<text class="vh-plot-tick-right"[^>]*\bx="([^"]+)"/)?.[1]);
   assert.ok(Number.isFinite(yTickX) && Number.isFinite(yTitleX));
-  assert.ok(yTickX - 60 > yTitleX + 8, 'left tick labels have a reserved gap from the rotated Y title');
+  assert.ok(yTickX - 56 > yTitleX + 8, 'left tick labels have a reserved gap from the rotated Y title');
   if (Number.isFinite(rightTickX)) assert.ok(rightTickX + 60 < width - 20, 'right tick labels have a gap from its rotated title');
-  assert.ok(insets.left >= 96 && insets.right >= 96 && insets.bottom === 56);
+  assert.ok(insets.left < 96 && insets.right === 18 && insets.bottom === 56);
+  assert.ok(dualAxis.right >= 90 && dualAxis.right > insets.right,
+    'a right-side title and longer secondary axis labels reserve their measured width');
 });
 
 function pairedPoint(sequence: number, axes: {

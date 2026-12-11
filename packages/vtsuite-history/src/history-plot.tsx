@@ -2,12 +2,20 @@ import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } f
 const useIsomorphicLayoutEffect = typeof document === 'undefined' ? useEffect : useLayoutEffect;
 import { isolatedHistoryImage, nearestIsolatedIndex, type IsolatedHistoryPoints } from './history-isolated.js';
 import { formatReceiveTime } from './controller.js';
-import { panRange, plotReferenceKey, type PlotReferenceLine, type PlotSettings, zoomRange } from '../../vtsuite-telemetry-ui/src/plot-model.js';
+import { panRange, plotReferenceKey, type PlotReferenceLabelPosition, type PlotReferenceLine, type PlotSettings, zoomRange } from '../../vtsuite-telemetry-ui/src/plot-model.js';
 import type { Reference } from '../../vtsuite-telemetry-ui/src/controller.js';
 import type { HistoryTrajectory } from './history-trajectory.js';
 
 export type HistoryPlotType = 'time' | 'step' | 'xy' | 'xyz';
 export type HistoryValueMode = 'raw' | 'engineering';
+
+export function historyReferenceApplies(line: PlotReferenceLine, mode: HistoryPlotType): boolean {
+  const timeMode = mode === 'time' || mode === 'step';
+  if (line.timeNs !== undefined && !timeMode) return false;
+  if (line.plotType && line.plotType !== mode
+      && !(timeMode && (line.plotType === 'time' || line.plotType === 'step'))) return false;
+  return mode === 'xyz' ? line.axis === 'x' || line.axis === 'y' || line.axis === 'z' : line.axis !== 'z';
+}
 
 export interface HistoricalPlotAxisValue {
   value: string | number;
@@ -112,6 +120,7 @@ export interface HistoryPlotProps {
   useExplicitPlotSettings?: boolean;
   onPlotSettingsChange?(settings: PlotSettings): void;
   boxZoom?: boolean;
+  onBoxZoomEnd?(): void;
   referenceLinked?: boolean;
   referenceTimeNs?: string;
   onReferenceTimeChange?(timeNs: string): void;
@@ -134,6 +143,19 @@ export interface HistoryPlotProps {
 interface XYPoint { x: number; y: number; source: HistoricalPlotPoint; breakBefore?: boolean }
 type NumericRange = [number, number];
 interface AxisRangeOverride { x?: NumericRange; left?: NumericRange; right?: NumericRange; y?: NumericRange; z?: NumericRange }
+const HISTORY_BOX_HOLD_MS = 320;
+const HISTORY_DRAG_SLOP_PX = 6;
+type PlotBrush = { fromX: number; toX: number; fromY: number; toY: number };
+type PlotPointer = { id: number; button: 0 | 1; target: SVGSVGElement; x: number; y: number; pressedAt: number; tool: boolean; hit?: PlotPointHit };
+
+export function historyBoxGesture(moved: number, elapsed: number, tool = false) {
+  if (tool || elapsed >= HISTORY_BOX_HOLD_MS) return 'box';
+  return moved > HISTORY_DRAG_SLOP_PX ? 'ordinary' : 'pending';
+}
+
+export function isHistoryBoxLargeEnough(brush: PlotBrush, scaleX = 1, scaleY = 1) {
+  return Math.abs(brush.toX - brush.fromX) * scaleX >= 5 && Math.abs(brush.toY - brush.fromY) * scaleY >= 5;
+}
 interface XYZBasePoint { source: HistoricalPlotPoint; x: number; y: number; z: number }
 interface XYZBaseTrack {
   seriesId: string; series: NormalizedHistoricalPlotSeries; isState: boolean;
@@ -155,6 +177,7 @@ interface HistoryXYZAxisLayout {
 }
 interface PlotBuildResult {
   paths: SeriesPath[];
+  insets?: ReturnType<typeof historyPlotInsets>;
   xyzGridFaces?: Array<{ id: string; points: PlotPoint2D[]; opacity: number }>;
   xyzGridLines?: Array<{ id: string; start: PlotPoint2D; end: PlotPoint2D }>;
   xyzFrameLines?: Array<{ id: string; start: PlotPoint2D; end: PlotPoint2D; rearEdge: boolean }>;
@@ -171,21 +194,44 @@ interface PlotBuildResult {
   timeOrigin?: bigint;
 }
 
+function historyXYZReferencePaths(lines: PlotReferenceLine[] | undefined,
+  ranges: [NumericRange, NumericRange, NumericRange], project: (x: number, y: number, z: number) => PlotPoint2D) {
+  return lines?.flatMap(line => {
+    if (!historyReferenceApplies(line, 'xyz') || !Number.isFinite(line.value)) return [];
+    const coordinate = line.axis === 'x' ? 0 : line.axis === 'y' ? 1 : 2;
+    const [minimum, maximum] = ranges[coordinate]!;
+    if (line.value < minimum || line.value > maximum) return [];
+    const u = (coordinate + 1) % 3, v = (coordinate + 2) % 3;
+    const projected = ([[0, 0], [1, 0], [1, 1], [0, 1]] as const).map(([a, b]) => {
+      const point: [number, number, number] = [line.value, line.value, line.value];
+      point[u] = ranges[u]![a];
+      point[v] = ranges[v]![b];
+      return project(...point);
+    });
+    return [{ id: line.id, label: line.label,
+      path: projected.map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`).join('') + 'Z' }];
+  }) ?? [];
+}
+
 const COLORS = ['#0070c0', '#ed7d31', '#70ad47', '#a55eea', '#009999', '#c0504d'];
 const INVALID_QUALITY = new Set(['INVALID', 'NO_DATA', 'MISSING', 'GAP', 'ERROR', 'UNKNOWN', 'PARSEERROR', '0', '3']);
 const BASE_SVG = { left: 58, top: 18, right: 18, bottom: 28 };
 // QFontMetricsF height on the pinned Windows Qt reference for 11pt Microsoft YaHei UI.
 const VTM_XYZ_LINE_HEIGHT = 19.046875;
 
-export function historyPlotInsets(mode: HistoryPlotType, plotWidth: number, _plotHeight?: number) {
+export function historyPlotInsets(mode: HistoryPlotType, plotWidth: number, _plotHeight?: number,
+  xy?: { leftRange: NumericRange; rightRange?: NumericRange; rightTitle?: boolean }) {
   if (mode === 'xyz') {
     const padding = Math.max(4, VTM_XYZ_LINE_HEIGHT * .22);
     const side = VTM_XYZ_LINE_HEIGHT + padding;
     return { left: side, top: side, right: side, bottom: side };
   }
   if (mode !== 'xy') return BASE_SVG;
-  const side = Math.min(96, Math.max(58, (plotWidth - 120) / 2));
-  return { left: side, top: BASE_SVG.top, right: side, bottom: 56 };
+  const tickWidth = (range: NumericRange) => Math.max(0, ...niceTicks(range, 5).map(value => tickTextWidth(labelTick(value))));
+  const left = Math.max(50, Math.ceil(tickWidth(xy?.leftRange ?? [0, 1]) + 37));
+  const right = xy?.rightRange ? Math.max(30, Math.ceil(tickWidth(xy.rightRange) + (xy.rightTitle ? 34 : 13))) : 18;
+  const fit = Math.min(1, Math.max(0, plotWidth - 60) / (left + right));
+  return { left: left * fit, top: BASE_SVG.top, right: right * fit, bottom: 56 };
 }
 
 export interface HistoryXYZCamera { yaw: number; pitch: number; zoom: number }
@@ -675,26 +721,43 @@ export function findNearestTimeSeriesPoint<T>(
   return best;
 }
 
-export function formatCalloutValue(rawText: string, maxChars = 20): { display: string; full: string; truncated: boolean } {
+function compactEngineeringReading(match: RegExpExecArray): string | undefined {
+  const [, sign = '', integer = '', decimal = '', exponentText = '0'] = match;
+  const exponent = Number(exponentText);
+  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 400) return undefined;
+  const digits = integer + decimal;
+  const point = integer.length + exponent;
+  const whole = (point <= 0 ? '0' : digits.slice(0, point).padEnd(point, '0')).replace(/^0+(?=\d)/, '');
+  const fraction = point < 0 ? '0'.repeat(-point) + digits : digits.slice(point);
+  // Keep six decimal places in ordinary values. For a smaller nonzero
+  // value, retain its first six significant digits rather than showing zero.
+  const firstNonzero = fraction.search(/[1-9]/);
+  const places = whole === '0' && firstNonzero >= 6 ? firstNonzero + 6 : 6;
+  if (fraction.length <= places || Number(fraction[places]) < 5) {
+    const displayFraction = fraction.slice(0, places).replace(/0+$/, '');
+    return sign + whole + (displayFraction ? '.' + displayFraction : '');
+  }
+  const rounded = (BigInt(whole + fraction.slice(0, places)) + 1n).toString().padStart(places + 1, '0');
+  const displayFraction = rounded.slice(-places).replace(/0+$/, '');
+  return sign + rounded.slice(0, -places) + (displayFraction ? '.' + displayFraction : '');
+}
+
+export function formatCalloutValue(rawText: string, maxChars = 20, preserveRaw = false): { display: string; full: string; truncated: boolean } {
   const full = String(rawText ?? '');
   if (!full) return { display: '', full: '', truncated: false };
   const prefix = full.startsWith('≈ ') ? '≈ ' : '';
   const core = prefix ? full.slice(prefix.length) : full;
-  if (/^[+-]?\d+\.\d+(?:[eE][+-]?\d+)?$/.test(core)) {
-    const parsed = Number(core);
-    if (Number.isFinite(parsed)) {
-      let compact: string;
-      if (parsed !== 0 && (Math.abs(parsed) >= 1e7 || Math.abs(parsed) < 1e-4)) {
-        compact = parsed.toExponential(5)
-          .replace(/(\.\d*?[1-9])0+(e)/i, '$1$2')
-          .replace(/\.0+(e)/i, '$1');
-      } else {
-        compact = Number(parsed.toFixed(6)).toString();
-      }
+  const numeric = /^([+-]?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(core);
+  if (numeric) {
+    if (preserveRaw || (numeric[3] === undefined && numeric[4] === undefined))
+      return { display: full, full, truncated: false };
+    const compact = compactEngineeringReading(numeric);
+    if (compact !== undefined) {
       const display = `${prefix}${compact}`;
       return { display, full, truncated: display !== full };
     }
   }
+  if (preserveRaw || /^0x[\da-f]+$/i.test(core)) return { display: full, full, truncated: false };
   if (full.length > maxChars) {
     return { display: `${full.slice(0, Math.max(1, maxChars - 1))}…`, full, truncated: true };
   }
@@ -866,17 +929,21 @@ function timeTickLabel(seconds: number, fromNs?: bigint, toNs?: bigint) {
 }
 
 let tickMeasure: CanvasRenderingContext2D | null | undefined;
-function horizontalTicks(range: [number, number], width: number, label: (value: number) => string) {
+function tickTextWidth(text: string) {
   if (tickMeasure === undefined && typeof document !== 'undefined') {
     tickMeasure = document.createElement('canvas').getContext('2d');
     if (tickMeasure) tickMeasure.font = '11pt "Microsoft YaHei UI", "Segoe UI", sans-serif';
   }
+  return tickMeasure?.measureText(text).width
+    ?? Array.from(text).reduce((width, character) => width + ((character.codePointAt(0) ?? 0) > 255 ? 15 : 8), 0);
+}
+function horizontalTicks(range: [number, number], width: number, label: (value: number) => string) {
   for (let count = 5; count >= 2; count--) {
     const ticks = Array.from({ length: count }, (_, i) => {
       const ratio = i / (count - 1);
       const value = range[0] * (1 - ratio) + range[1] * ratio;
       const text = label(value);
-      const labelWidth = tickMeasure?.measureText(text).width ?? text.length * 8;
+      const labelWidth = tickTextWidth(text);
       const left = ratio * width - (i === 0 ? 0 : i === count - 1 ? labelWidth : labelWidth / 2);
       return { value, text, left, right: left + labelWidth };
     });
@@ -888,6 +955,10 @@ function horizontalTicks(range: [number, number], width: number, label: (value: 
 type PlotPointHit = { point: HistoricalPlotPoint; variableId: string; screenX: number; screenY: number; key: string };
 type LegendPosition = { left: number; top: number };
 type LegendSize = { width: number; height: number };
+type ReferenceLabelDragPosition = { lineId: string; seriesId: string; position: PlotReferenceLabelPosition };
+const PLOT_ITEM_DRAG_THRESHOLD = 4;
+const REFERENCE_LABEL_HEIGHT = 46;
+const REFERENCE_LABEL_STEP = REFERENCE_LABEL_HEIGHT + 3;
 
 function fitLegendPosition(position: LegendPosition, box: LegendSize, surface: LegendSize): LegendPosition {
   return {
@@ -900,7 +971,7 @@ function fitLegendPosition(position: LegendPosition, box: LegendSize, surface: L
 export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'engineering',
   title = '历史数据图', width, height = 360, showControls = true,
   onModeChange, onValueModeChange, onInspect, onWindowChange, fullFromNs, fullToNs,
-  onHover, axes, trajectories, axisOptions, onAxesChange, boxZoom = false, referenceLinked = false,
+  onHover, axes, trajectories, axisOptions, onAxesChange, boxZoom = false, onBoxZoomEnd, referenceLinked = false,
   referenceTimeNs, onReferenceTimeChange, cameraPan, onCameraPanChange, plotSettings, useSeriesValueModes = false,
   showStart = true, showEnd = true, useExplicitPlotSettings = false, onPlotSettingsChange,
   changeMarker, onClearChangeMarker, onOpenSettings, onLocateCurve, onFitAll, onCopyImage, onNotify, onLegendCurveDrag }: HistoryPlotProps) {
@@ -930,6 +1001,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   }>();
   const suppressLegendClick = useRef(false);
   const legendCurvePointer = useRef<{ pointerId: number; startX: number; startY: number; moved: boolean; drag: LegendCurveDrag }>();
+  const [legendCurveDragging, setLegendCurveDragging] = useState<string>();
   const hoverKey = useRef('');
   const lastPointer = useRef<{ x: number; y: number }>();
   const [mode, setMode] = useState<HistoryPlotType>(initialMode);
@@ -1009,15 +1081,18 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const [hoverDetail, setHoverDetail] = useState<{ key: string; value: string }>();
   const [hoverDetailBusy, setHoverDetailBusy] = useState(false);
-  const pointerDownScreen = useRef<{ x: number; y: number }>();
-  const pointerDownHit = useRef<PlotPointHit>();
+  const chartPointer = useRef<PlotPointer>();
   const pinnedDrag = useRef<{ id: string; startX: number; startY: number; origX: number; origY: number }>();
   const clearHover = () => { lastPointer.current = undefined; hoverKey.current = ''; setHover(undefined); };
-  const [brush, setBrush] = useState<{ from: number; to: number }>();
-  const [xyBrush, setXyBrush] = useState<{ fromX: number; toX: number; fromY: number; toY: number }>();
+  const [brush, setBrush] = useState<PlotBrush>();
   const [dragVisual, setDragVisual] = useState<'idle' | 'box' | 'pan' | 'ref-x' | 'ref-y'>('idle');
   const draggingReference = useRef<{ line: PlotReferenceLine; pointerId: number; offset: number; start: number }>();
   const [referencePreview, setReferencePreview] = useState<PlotReferenceLine>();
+  const referenceLabelDrag = useRef<{
+    pointerId: number; lineId: string; seriesId: string;
+    startX: number; startY: number; offsetX: number; offsetY: number;
+  }>();
+  const [referenceLabelPreview, setReferenceLabelPreview] = useState<ReferenceLabelDragPosition>();
   const [hoverRefLine, setHoverRefLine] = useState<'ref-x' | 'ref-y'>();
   const [axisRangeOverride, setAxisRangeOverride] = useState<AxisRangeOverride>();
   const [xyzPanOffset, setXyzPanOffset] = useState(() => ({ x: cameraPan?.x ?? 0, y: cameraPan?.y ?? 0 }));
@@ -1034,12 +1109,11 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   const axisRangeDraft = useRef<AxisRangeOverride>();
   const dragStart = useRef<number>();
   const dragStartY = useRef<number>();
-  const dragMode = useRef<'pending' | 'pan' | 'box' | 'pendingXY' | 'boxXY' | 'panXY' | 'panXYZ'>();
+  const dragMode = useRef<'pending' | 'ordinary' | 'box' | 'pan' | 'panXY' | 'panXYZ'>();
   const dragRange = useRef<{ from: bigint; to: bigint }>();
-  const dragAxisOrigin = useRef<{ x: NumericRange; y: NumericRange; right?: NumericRange; z?: NumericRange;
-    camera?: { yaw: number; pitch: number; zoom: number }; pan?: { x: number; y: number } }>();
+  const dragAxisOrigin = useRef<{ x: NumericRange; y: NumericRange; right?: NumericRange; pan?: { x: number; y: number } }>();
   const dragHoldTimer = useRef<number>();
-  const cameraDrag = useRef<{ x: number; y: number; azimuth: number; elevation: number }>();
+  const cameraDrag = useRef<{ x: number; y: number; azimuth: number; elevation: number; moved?: boolean }>();
   useEffect(() => {
     const element = surface.current;
     if (!element || typeof ResizeObserver === 'undefined') return;
@@ -1067,9 +1141,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   }, [plotSettings?.showLegend]);
   const plotWidth = Math.max(240, surfaceSize.width || width || 760);
   const plotHeight = Math.max(220, surfaceSize.height || height);
-  const SVG = historyPlotInsets(mode, plotWidth, plotHeight);
-  const innerWidth = Math.max(mode === 'xy' ? 60 : 120, plotWidth - SVG.left - SVG.right);
-  const innerHeight = Math.max(100, plotHeight - SVG.top - SVG.bottom);
+  const baseInsets = historyPlotInsets(mode, plotWidth, plotHeight);
+  const baseInnerWidth = Math.max(mode === 'xy' ? 60 : 120, plotWidth - baseInsets.left - baseInsets.right);
+  const innerHeight = Math.max(100, plotHeight - baseInsets.top - baseInsets.bottom);
   const series = useMemo<NormalizedHistoricalPlotSeries[]>(() =>
     data.series.map(item => ({ ...item, points: item.points.map(normalizePlotPoint) })), [data.series]);
   const availableAxesKey = JSON.stringify(availableAxes.map(axis => [axis.variableId, axis.reference?.sourceId ?? '',
@@ -1265,6 +1339,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   }, [mode, series, xyzDataKey, xyzRangeKey, xyzAxisOptionsKey, plotSettings?.series]);
 
   const built = useMemo<PlotBuildResult>(() => {
+    const SVG = baseInsets;
+    const innerWidth = baseInnerWidth;
     if (mode === 'xyz' && xyzProjectionBase) {
       const projection = createHistoryXYZProjection(innerWidth, innerHeight, camera, xyzPanOffset,
         [xyzProjectionBase.xBounds, xyzProjectionBase.yBounds, xyzProjectionBase.zBounds], { x: SVG.left, y: SVG.top });
@@ -1322,29 +1398,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         [xyzProjectionBase.xBounds, xyzProjectionBase.yBounds, xyzProjectionBase.zBounds],
         titles,
         { left: 3, top: 3, width: plotWidth - 6, height: plotHeight - 6 }, historyXYZTextMetrics());
-      const referencePaths = plotSettings?.referenceLines.flatMap(line => {
-        const axis = line.axis === 'left' ? 'y' : line.axis;
-        const axisRange = axis === 'x' ? xyzProjectionBase.xBounds : axis === 'y' ? xyzProjectionBase.yBounds
-          : axis === 'z' ? xyzProjectionBase.zBounds : undefined;
-        if (!axisRange || line.value < axisRange[0] || line.value > axisRange[1]) return [];
-        const plane = axis === 'x'
-          ? [[line.value, xyzProjectionBase.yBounds[0], xyzProjectionBase.zBounds[0]],
-            [line.value, xyzProjectionBase.yBounds[1], xyzProjectionBase.zBounds[0]],
-            [line.value, xyzProjectionBase.yBounds[1], xyzProjectionBase.zBounds[1]],
-            [line.value, xyzProjectionBase.yBounds[0], xyzProjectionBase.zBounds[1]]]
-          : axis === 'y'
-            ? [[xyzProjectionBase.xBounds[0], line.value, xyzProjectionBase.zBounds[0]],
-              [xyzProjectionBase.xBounds[1], line.value, xyzProjectionBase.zBounds[0]],
-              [xyzProjectionBase.xBounds[1], line.value, xyzProjectionBase.zBounds[1]],
-              [xyzProjectionBase.xBounds[0], line.value, xyzProjectionBase.zBounds[1]]]
-            : [[xyzProjectionBase.xBounds[0], xyzProjectionBase.yBounds[0], line.value],
-              [xyzProjectionBase.xBounds[1], xyzProjectionBase.yBounds[0], line.value],
-              [xyzProjectionBase.xBounds[1], xyzProjectionBase.yBounds[1], line.value],
-              [xyzProjectionBase.xBounds[0], xyzProjectionBase.yBounds[1], line.value]];
-        const projected = plane.map(([x, y, z]) => project(x!, y!, z!));
-        return [{ id: line.id, label: line.label,
-          path: projected.map((point, index) => (index ? 'L' : 'M') + point.x + ',' + point.y).join('') + 'Z' }];
-      }) ?? [];
+      const referencePaths = historyXYZReferencePaths(plotSettings?.referenceLines,
+        [xyzProjectionBase.xBounds, xyzProjectionBase.yBounds, xyzProjectionBase.zBounds], project);
       return { paths, xyzGridFaces, xyzGridLines, xyzFrameLines, axes, referencePaths,
         xBounds: [0, 1] as NumericRange, yBounds: [0, 1] as NumericRange,
         zBounds: [0, 1] as NumericRange,
@@ -1399,13 +1454,14 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     const rightBounds = configuredBounds(plotSettings?.axes.right, rightNumeric, yBounds);
 
     const makeSeries = (series: NormalizedHistoricalPlotSeries, values: Array<{ point: HistoricalPlotPoint; x: number; y: number; breakBefore?: boolean } | undefined>,
-      index: number, xRange = timeBounds, yRange = yBounds): SeriesPath => {
+      index: number, xRange = timeBounds, yRange = yBounds, insets = SVG): SeriesPath => {
+      const graphRight = Math.max(insets.left + (mode === 'xy' ? 60 : 120), plotWidth - insets.right);
       const points: Array<XYPoint | null> = [];
       for (const value of values) {
         if (!value) { points.push(null); continue; }
         if (value.breakBefore) points.push(null);
-        points.push({ x: scale(value.x, xRange, SVG.left, SVG.left + innerWidth),
-          y: scale(value.y, yRange, SVG.top, SVG.top + innerHeight, true),
+        points.push({ x: scale(value.x, xRange, insets.left, graphRight),
+          y: scale(value.y, yRange, insets.top, insets.top + innerHeight, true),
           source: value.point, breakBefore: points.at(-1) === null });
       }
       const isolatedPoints: XYPoint[] = [];
@@ -1417,8 +1473,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       for (const value of values) {
         if (!value || value.breakBefore) finishSegment();
         if (value) segment.push({
-          x: scale(value.x, xRange, SVG.left, SVG.left + innerWidth),
-          y: scale(value.y, yRange, SVG.top, SVG.top + innerHeight, true), source: value.point,
+          x: scale(value.x, xRange, insets.left, graphRight),
+          y: scale(value.y, yRange, insets.top, insets.top + innerHeight, true), source: value.point,
         });
       }
       finishSegment();
@@ -1498,15 +1554,18 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         const rightValues = allPairs.filter(value => value.axis === 'right').map(value => value.y);
         const yRange = axisRangeOverride?.y ?? configuredBounds(plotSettings?.axes.y, leftValues, bounds(allPairs.map(value => value.y)));
         const rightRange = axisRangeOverride?.right ?? configuredBounds(plotSettings?.axes.right, rightValues, yRange);
+        const showRightAxis = rightValues.length > 0 || pairedConfig.some(config => config.axis === 'right');
+        const insets = historyPlotInsets('xy', plotWidth, plotHeight, { leftRange: yRange,
+          rightRange: showRightAxis ? rightRange : undefined, rightTitle: Boolean(plotSettings?.axes.right.label) });
         const paths = pairedConfig.map(({item,yMode,yIsState,axis}, index) => makeSeries(item, item.points.map(point => {
           const axisValues = point.axisValues;
           if (!axisValues) return undefined;
           const x = numericAxis(axisValues.x, xMode, xIsState), y = numericAxis(axisValues.y, yMode, yIsState);
           return x === undefined || y === undefined ? undefined : { point, x, y, breakBefore: point.breakBefore };
-        }), index, xRange, axis === 'right' ? rightRange : yRange));
+        }), index, xRange, axis === 'right' ? rightRange : yRange, insets));
         const xName = availableAxes.find(axis => axis.variableId === xVariable);
         return { paths, axes: [], referencePaths: [], xBounds: xRange, yBounds: yRange, rightBounds: rightRange,
-          showRightAxis: rightValues.length > 0 || pairedConfig.some(config => config.axis === 'right'),
+          showRightAxis, insets,
           xLabel: plotSettings?.axes.x.label || `${xName?.name ?? xVariable}${xName?.unit ? ` (${xName.unit})` : ''}`,
           yLabel: plotSettings?.axes.y.label || (activeValueMode === 'raw' ? '源码值' : '工程值'), timeAxis: false };
       }
@@ -1540,14 +1599,16 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         bounds(yValues));
       const xRange = axisRangeOverride?.x ?? configuredBounds(plotSettings?.axes.x, [...xValues.values()].map(value => value.x), bounds([...xValues.values()].map(value => value.x)));
       const rightRange = axisRangeOverride?.right ?? configuredBounds(plotSettings?.axes.right, rightValues, plotYBounds);
+      const insets = historyPlotInsets('xy', plotWidth, plotHeight, { leftRange: plotYBounds,
+        rightRange: rightValues.length ? rightRange : undefined, rightTitle: Boolean(plotSettings?.axes.right.label) });
       const paths = ys.map(({item,mode,axis}, index) => makeSeries(item, item.points.map(point => {
         if (!validPoint(point)) return undefined;
         const x = xValues.get(sampleKey(point))?.x;
         const y = plotPointNumber(point, mode, item.isState);
         return x === undefined || y === undefined ? undefined : { point, x, y };
-      }), index, xRange, axis === 'right' ? rightRange : plotYBounds));
+      }), index, xRange, axis === 'right' ? rightRange : plotYBounds, insets));
       return { paths, axes: [], referencePaths: [], xBounds: xRange, yBounds: plotYBounds, rightBounds: rightRange,
-        showRightAxis: rightValues.length > 0,
+        showRightAxis: rightValues.length > 0, insets,
         xLabel: plotSettings?.axes.x.label || `${selectedX.name}${selectedX.unit ? ` (${selectedX.unit})` : ''}`,
         yLabel: plotSettings?.axes.y.label || (activeValueMode === 'raw' ? '源码值' : '工程值'), timeAxis: false };
     }
@@ -1648,19 +1709,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       ], [plotSettings?.axes.x.label, plotSettings?.axes.y.label, plotSettings?.axes.z.label], availableAxes);
       const axes = layoutHistoryXYZAxes(projection, project, [xr, yr, zr], titles,
         { left: 3, top: 3, width: plotWidth - 6, height: plotHeight - 6 }, historyXYZTextMetrics());
-      const referencePaths = plotSettings?.referenceLines.flatMap(line => {
-        const axis = line.axis === 'left' ? 'y' : line.axis;
-        const axisRange = axis === 'x' ? xr : axis === 'y' ? yr : axis === 'z' ? zr : undefined;
-        if (!axisRange || line.value < axisRange[0] || line.value > axisRange[1]) return [];
-        const plane = axis === 'x'
-          ? [[line.value, yr[0], zr[0]], [line.value, yr[1], zr[0]], [line.value, yr[1], zr[1]], [line.value, yr[0], zr[1]]]
-          : axis === 'y'
-            ? [[xr[0], line.value, zr[0]], [xr[1], line.value, zr[0]], [xr[1], line.value, zr[1]], [xr[0], line.value, zr[1]]]
-            : [[xr[0], yr[0], line.value], [xr[1], yr[0], line.value], [xr[1], yr[1], line.value], [xr[0], yr[1], line.value]];
-        const projected = plane.map(([x, y, z]) => project(x!, y!, z!));
-        return [{ id: line.id, label: line.label,
-          path: projected.map((point, index) => (index ? 'L' : 'M') + point.x + ',' + point.y).join('') + 'Z' }];
-      }) ?? [];
+      const referencePaths = historyXYZReferencePaths(plotSettings?.referenceLines, [xr, yr, zr], project);
       return { paths, xyzGridFaces, xyzGridLines, xyzFrameLines, axes, referencePaths, xBounds: [0, 1] as [number, number],
         yBounds: [0, 1] as [number, number], zBounds: zr,
         xLabel: axes[0]?.title ?? 'X',
@@ -1722,19 +1771,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           path: pathFor(points, style?.style === 'step'), isolatedPath: isolatedMarkerPath(isolated), points: plotted, activityBands: [],
           isolatedSamples: undefined, isolatedOnly: false, isState: item.isState };
       });
-      const referencePaths = plotSettings?.referenceLines.flatMap(line => {
-        const axis = line.axis === 'left' ? 'y' : line.axis;
-        const axisRange = axis === 'x' ? xr : axis === 'y' ? yr : axis === 'z' ? zr : undefined;
-        if (!axisRange || line.value < axisRange[0] || line.value > axisRange[1]) return [];
-        const plane = axis === 'x'
-          ? [[line.value, yr[0], zr[0]], [line.value, yr[1], zr[0]], [line.value, yr[1], zr[1]], [line.value, yr[0], zr[1]]]
-          : axis === 'y'
-            ? [[xr[0], line.value, zr[0]], [xr[1], line.value, zr[0]], [xr[1], line.value, zr[1]], [xr[0], line.value, zr[1]]]
-            : [[xr[0], yr[0], line.value], [xr[1], yr[0], line.value], [xr[1], yr[1], line.value], [xr[0], yr[1], line.value]];
-        const projected = plane.map(([x, y, z]) => project((x! - xr[0]) / (xr[1] - xr[0]) - .5,
-          (y! - yr[0]) / (yr[1] - yr[0]) - .5, (z! - zr[0]) / (zr[1] - zr[0]) - .5));
-        return [{ id: line.id, label: line.label, path: projected.map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`).join('') + 'Z' }];
-      }) ?? [];
+      const referencePaths = historyXYZReferencePaths(plotSettings?.referenceLines, [xr, yr, zr], project);
       return { paths, xyzGridFaces, xyzGridLines, xyzFrameLines, axes, referencePaths,
         xBounds: [0, 1] as [number, number], yBounds: [0, 1] as [number, number],
         xLabel: plotSettings?.axes.x.label || xVariable,
@@ -1777,12 +1814,15 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       path: xyzPath,
       isolatedPath: xyzPoints.length === 1 ? isolatedMarkerPath(xyzPoints) : '', points: xyzPoints, activityBands: [],
       isolatedSamples: undefined, isolatedOnly: false }] : [];
-    return { paths: plotPath, xyzGridFaces, xyzGridLines, xyzFrameLines, axes, referencePaths: [],
+    return { paths: plotPath, xyzGridFaces, xyzGridLines, xyzFrameLines, axes,
+      referencePaths: historyXYZReferencePaths(plotSettings?.referenceLines, [xr, yr, zr], project),
       xBounds: [0, 1] as [number, number], yBounds: [0, 1] as [number, number], zBounds: zr,
       xLabel: `X · ${selectedX?.name ?? '—'}`, yLabel: `Y · ${selectedY?.name ?? '—'} · Z · ${selectedZ?.name ?? '—'}`, timeAxis: false };
-  }, [series, mode, activeValueMode, xVariable, yVariable, zVariable, innerWidth, innerHeight, selectedX, selectedY, selectedZ, windowStart, windowEnd, camera,
+  }, [series, mode, activeValueMode, xVariable, yVariable, zVariable, baseInnerWidth, innerHeight, plotWidth, plotHeight, selectedX, selectedY, selectedZ, windowStart, windowEnd, camera,
     plotSettings, useSeriesValueModes, availableAxes, visible, trajectories, axisRangeOverride, xyzPanOffset]);
 
+  const SVG = built.insets ?? baseInsets;
+  const innerWidth = Math.max(mode === 'xy' ? 60 : 120, plotWidth - SVG.left - SVG.right);
   const isolatedImages = useMemo(() => {
     if ((mode !== 'time' && mode !== 'step') || windowStart === undefined || windowEnd === undefined)
       return { left: '', right: '' };
@@ -1802,7 +1842,10 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   useEffect(() => {
     const pointer = lastPointer.current;
     const svg = surface.current?.querySelector<SVGSVGElement>('.vh-plot-svg');
-    if (!pointer || !svg || dragStart.current !== undefined || cameraDrag.current || draggingReference.current) return;
+    if (!pointer || !svg || chartPointer.current || draggingReference.current || referenceLabelDrag.current) return;
+    const target = document.elementFromPoint(pointer.x, pointer.y);
+    if (!target || target.closest('.vh-plot-svg') !== svg || target.closest('.vh-reference-readout')) return;
+    hoverKey.current = '';
     svg.dispatchEvent(new PointerEvent('pointermove', {
       bubbles: true, clientX: pointer.x, clientY: pointer.y, pointerId: 1, pointerType: 'mouse', isPrimary: true,
     }));
@@ -1831,13 +1874,14 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     axisRangeDraft.current = next;
     setAxisRangeOverride(next);
   };
-  const commitAxisPreview = (next: AxisRangeOverride | undefined) => {
+  const commitAxisPreview = (next: AxisRangeOverride | undefined, resetTimeX = false) => {
     if (next && plotSettings && onPlotSettingsChange) {
       const axisRange = (axis: keyof PlotSettings['axes'], range?: NumericRange) => range
         ? { ...plotSettings.axes[axis], automatic: false, min: range[0], max: range[1] }
         : plotSettings.axes[axis];
       onPlotSettingsChange({ ...plotSettings, axes: { ...plotSettings.axes,
-        x: axisRange('x', next.x), left: axisRange('left', next.left), right: axisRange('right', next.right),
+        x: resetTimeX ? { ...plotSettings.axes.x, automatic: true, min: undefined, max: undefined } : axisRange('x', next.x),
+        left: axisRange('left', next.left), right: axisRange('right', next.right),
         y: axisRange('y', next.y), z: axisRange('z', next.z) } });
     }
     axisRangeDraft.current = undefined;
@@ -1858,14 +1902,92 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     const next = { x: base.x + (endX - startX) / innerWidth, y: base.y + (endY - startY) / innerHeight };
     scheduleXyzPanPreview(next);
   };
-  const commitXYBox = (toX: number, toY: number) => {
-    const fromX = dragStart.current, fromY = dragStartY.current, origin = dragAxisOrigin.current;
-    if (fromX === undefined || fromY === undefined || !origin
-        || Math.abs(toX - fromX) < 5 || Math.abs(toY - fromY) < 5) return;
+  const commitPlotBox = ({ fromX, toX, fromY, toY }: PlotBrush) => {
+    const origin = dragAxisOrigin.current;
+    if (!origin) return;
     const x = rangeFromPixelBox(origin.x, fromX, toX, SVG.left, innerWidth);
     const y = rangeFromPixelBox(origin.y, fromY, toY, SVG.top, innerHeight, true);
     const right = origin.right ? rangeFromPixelBox(origin.right, fromY, toY, SVG.top, innerHeight, true) : undefined;
-    commitAxisPreview({ x, y, ...(right ? { right } : {}) });
+    if (mode === 'xy') {
+      commitAxisPreview({ x, y, right });
+    } else if (dragRange.current) {
+      const range = dragRange.current, span = range.to - range.from;
+      const min = range.from + span * timeFactor(Math.min(fromX, toX)) / 1_000_000n;
+      const max = range.from + span * timeFactor(Math.max(fromX, toX)) / 1_000_000n;
+      if (max > min) {
+        commitAxisPreview({ left: y, right }, true);
+        publishWindow(min, max);
+      }
+    }
+  };
+  const stopHoldTimer = () => {
+    if (dragHoldTimer.current !== undefined) window.clearTimeout(dragHoldTimer.current);
+    dragHoldTimer.current = undefined;
+  };
+  const endChartPointer = (cancelled = false) => {
+    const pointer = chartPointer.current;
+    if (!pointer) return;
+    chartPointer.current = undefined;
+    stopHoldTimer();
+    if (cancelled && cameraDrag.current) {
+      const { azimuth, elevation } = cameraDrag.current;
+      const next = { yaw: azimuth * Math.PI / 180, pitch: elevation * Math.PI / 180, zoom: cameraDraft.current.zoom };
+      if (cameraPreviewFrame.current !== undefined) cancelAnimationFrame(cameraPreviewFrame.current);
+      cameraPreviewFrame.current = undefined;
+      cameraDegreesDraft.current = { azimuth, elevation };
+      cameraDraft.current = next;
+      setCamera(next);
+    }
+    if (cancelled && dragMode.current === 'panXYZ') {
+      if (xyzPanFrame.current !== undefined) cancelAnimationFrame(xyzPanFrame.current);
+      xyzPanFrame.current = undefined;
+      xyzPanDraft.current = dragAxisOrigin.current?.pan ?? { x: 0, y: 0 };
+      setXyzPanOffset(xyzPanDraft.current);
+    }
+    cameraDrag.current = undefined;
+    dragStart.current = undefined;
+    dragStartY.current = undefined;
+    dragMode.current = undefined;
+    dragRange.current = undefined;
+    dragAxisOrigin.current = undefined;
+    axisRangeDraft.current = undefined;
+    setAxisRangeOverride(undefined);
+    setBrush(undefined);
+    setDragVisual('idle');
+    if (pointer.target.hasPointerCapture(pointer.id)) pointer.target.releasePointerCapture(pointer.id);
+    if (pointer.tool) onBoxZoomEnd?.();
+  };
+  const boxTo = (x: number, y: number): PlotBrush => ({
+    fromX: dragStart.current ?? x,
+    fromY: dragStartY.current ?? y,
+    toX: Math.max(SVG.left, Math.min(SVG.left + innerWidth, x)),
+    toY: Math.max(SVG.top, Math.min(SVG.top + innerHeight, y)),
+  });
+  const isInsidePlot = (x: number, y: number) => x >= SVG.left && x <= SVG.left + innerWidth
+    && y >= SVG.top && y <= SVG.top + innerHeight;
+  const armBox = () => {
+    stopHoldTimer();
+    dragMode.current = 'box';
+    setDragVisual('box');
+  };
+  const updateBoxGesture = (event: React.PointerEvent<SVGSVGElement>, pointer: PlotPointer) => {
+    const moved = Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y);
+    const elapsed = event.timeStamp - pointer.pressedAt;
+    // If the timer ran ahead of a queued pointer move, the physical event time still wins.
+    if ((dragMode.current === 'pending' || (dragMode.current === 'box' && !pointer.tool)) && moved > HISTORY_DRAG_SLOP_PX) {
+      if (historyBoxGesture(moved, elapsed, pointer.tool) === 'box') {
+        if (dragMode.current === 'pending') armBox();
+      } else {
+        stopHoldTimer();
+        dragMode.current = 'ordinary';
+        setBrush(undefined);
+        setDragVisual('idle');
+      }
+    }
+    if (dragMode.current !== 'box') return;
+    const next = boxTo(pointX(event), pointY(event));
+    setBrush(next);
+    return next;
   };
   const commitXYWheel = (event: React.WheelEvent<SVGSVGElement>) => {
     if (!plotSettings || !onPlotSettingsChange || !event.deltaY) return false;
@@ -1948,17 +2070,18 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     return { position: { left: (clientX - bounds.left) * scaleX, top: (clientY - bounds.top) * scaleY }, size };
   };
   const startLegendPointer = (kind: 'move' | 'resize', event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || legendPointer.current) return;
+    if (event.button !== 0 || !event.isPrimary || legendPointer.current || legendCurvePointer.current) return;
     if (kind === 'move' && (event.target as Element | null)?.closest('.vh-plot-legend-resize')) return;
     const box = legendElement.current;
     const pointer = legendPointerAt(event.clientX, event.clientY);
     if (!box || !pointer) return;
     const position = { left: box.offsetLeft, top: box.offsetTop };
     const size = { width: box.offsetWidth, height: box.offsetHeight };
-    // Keep the click on its button when an Alt press (or a regular
-    // press in a standalone plot) does not become a drag.
-    const captureTarget = (event.target as Element | null)?.closest('button') ?? event.currentTarget;
-    suppressLegendClick.current = false;
+    const entry = (event.target as Element | null)?.closest('[data-legend-series-id]');
+    // Like VTM, an Alt press on an entry is a whole-legend gesture even
+    // if released without movement. It never toggles the entry.
+    suppressLegendClick.current = Boolean(entry);
+    const captureTarget = event.currentTarget;
     legendPointer.current = {
       kind, pointerId: event.pointerId, captureTarget,
       startClientX: event.clientX,
@@ -1976,8 +2099,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     event.stopPropagation();
   };
   const startLegendCurve = (event: React.PointerEvent<HTMLButtonElement>, series: SeriesPath) => {
-    if (!onLegendCurveDrag || event.button !== 0 || event.altKey || !event.isPrimary) return;
+    if (event.button !== 0 || event.altKey || !event.isPrimary) return;
     event.stopPropagation();
+    if (legendPointer.current || legendCurvePointer.current) return;
     suppressLegendClick.current = false;
     legendCurvePointer.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false,
       drag: { variableId: series.id, name: series.name, color: series.color, x: event.clientX, y: event.clientY } };
@@ -1987,8 +2111,11 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     const press = legendCurvePointer.current;
     if (!press || event.pointerId !== press.pointerId) return;
     event.stopPropagation();
-    if (!press.moved && Math.hypot(event.clientX - press.startX, event.clientY - press.startY) < 4) return;
-    press.moved = true;
+    if (!press.moved) {
+      if (Math.hypot(event.clientX - press.startX, event.clientY - press.startY) < PLOT_ITEM_DRAG_THRESHOLD) return;
+      press.moved = true;
+      setLegendCurveDragging(press.drag.variableId);
+    }
     press.drag = { ...press.drag, x: event.clientX, y: event.clientY };
     suppressLegendClick.current = true;
     onLegendCurveDrag?.('move', press.drag);
@@ -1998,9 +2125,15 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     if (!press || event.pointerId !== press.pointerId) return;
     event.stopPropagation();
     legendCurvePointer.current = undefined;
+    setLegendCurveDragging(undefined);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     if (press.moved) {
       onLegendCurveDrag?.(cancelled ? 'cancel' : 'drop', { ...press.drag, x: event.clientX, y: event.clientY });
+    }
+    const box = event.currentTarget.getBoundingClientRect();
+    if (press.moved || cancelled || event.clientX < box.left || event.clientX > box.right
+        || event.clientY < box.top || event.clientY > box.bottom) {
+      suppressLegendClick.current = true;
       window.setTimeout(() => { suppressLegendClick.current = false; }, 0);
     }
   };
@@ -2013,7 +2146,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     const dx = pointer.position.left - start.startPointer.left;
     const dy = pointer.position.top - start.startPointer.top;
     if (!start.changed) {
-      if (Math.hypot(event.clientX - start.startClientX, event.clientY - start.startClientY) < 4) return;
+      if (Math.hypot(event.clientX - start.startClientX, event.clientY - start.startClientY) < PLOT_ITEM_DRAG_THRESHOLD) return;
       start.changed = true;
       suppressLegendClick.current = true;
       setLegendDragging(true);
@@ -2043,8 +2176,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     legendPointer.current = undefined;
     if (draft.captureTarget.hasPointerCapture(event.pointerId)) draft.captureTarget.releasePointerCapture(event.pointerId);
     setLegendDragging(false);
+    if (suppressLegendClick.current) window.setTimeout(() => { suppressLegendClick.current = false; }, 0);
     if (!draft.changed) return;
-    window.setTimeout(() => { suppressLegendClick.current = false; }, 0);
     if (cancelled) {
       setLegendPosition(draft.previousPosition);
       setLegendSize(draft.previousSize);
@@ -2107,7 +2240,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       ? denseStateActivityText(hit.point)
       : `${hit.point.bucketProjection ? '≈ ' : ''}${activeValueMode === 'raw' ? (hit.point.raw ?? hit.point.display ?? hit.point.engineering ?? '无值') : (hit.point.engineering ?? hit.point.display ?? hit.point.raw ?? '无值')}`;
     const fullValueText = exactValue || fallbackValue;
-    const formatted = formatCalloutValue(fullValueText);
+    const formatted = formatCalloutValue(fullValueText, 20, modeForSeries(hit.variableId) === 'raw');
     return {
       name,
       telemetryId,
@@ -2141,7 +2274,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   const referenceRange = (axis: PlotReferenceLine['axis']) => axis === 'x' ? built.xBounds
     : axis === 'right' ? built.rightBounds ?? built.yBounds : built.yBounds;
   const referenceCoordinate = (line: PlotReferenceLine) => {
-    if (line.axis === 'z') return undefined;
+    if (!historyReferenceApplies(line, mode)) return undefined;
     const vertical = line.axis === 'x';
     const timeNs = vertical && built.timeOrigin !== undefined ? readNs(line.timeNs) : undefined;
     const value = timeNs !== undefined && built.timeOrigin !== undefined
@@ -2169,7 +2302,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     if (!plotSettings || !onPlotSettingsChange || mode === 'xyz') return;
     const line = referenceAtCoordinate({
       id: globalThis.crypto?.randomUUID?.() ?? `ref-${Date.now()}-${plotSettings.referenceLines.length}`,
-      axis: 'x', value: 0, label: '',
+      axis: 'x', value: 0, label: '', plotType: mode,
     }, svgX);
     onPlotSettingsChange({
       ...plotSettings,
@@ -2193,6 +2326,59 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     draggingReference.current = undefined;
     setReferencePreview(undefined);
     setDragVisual('idle');
+  };
+  const referenceLabelWidth = Math.min(212, innerWidth);
+  const referenceLabelSize = { width: referenceLabelWidth, height: REFERENCE_LABEL_HEIGHT };
+  const referencePlotSize = { width: innerWidth, height: innerHeight };
+  const referenceLabelPoint = (event: React.PointerEvent<SVGGElement>) => {
+    const svg = event.currentTarget.ownerSVGElement;
+    return svg ? {
+      x: pointX({ clientX: event.clientX, currentTarget: svg }),
+      y: pointY({ clientY: event.clientY, currentTarget: svg }),
+    } : undefined;
+  };
+  const startReferenceLabel = (event: React.PointerEvent<SVGGElement>, lineId: string, seriesId: string, x: number, y: number) => {
+    if (event.button !== 0 || !onPlotSettingsChange) return;
+    event.stopPropagation();
+    if (referenceLabelDrag.current || draggingReference.current || chartPointer.current) return;
+    const point = referenceLabelPoint(event);
+    if (!point) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    referenceLabelDrag.current = { pointerId: event.pointerId, lineId, seriesId,
+      startX: event.clientX, startY: event.clientY, offsetX: point.x - x, offsetY: point.y - y };
+    clearHover();
+    event.preventDefault();
+  };
+  const nextReferenceLabelPosition = (event: React.PointerEvent<SVGGElement>): ReferenceLabelDragPosition | undefined => {
+    const drag = referenceLabelDrag.current;
+    if (!drag || event.pointerId !== drag.pointerId
+        || Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < PLOT_ITEM_DRAG_THRESHOLD) return;
+    const point = referenceLabelPoint(event);
+    if (!point) return;
+    const fitted = fitLegendPosition({
+      left: point.x - drag.offsetX - SVG.left,
+      top: point.y - drag.offsetY - SVG.top,
+    }, referenceLabelSize, referencePlotSize);
+    return { lineId: drag.lineId, seriesId: drag.seriesId,
+      position: { x: fitted.left / innerWidth, y: fitted.top / innerHeight } };
+  };
+  const moveReferenceLabel = (event: React.PointerEvent<SVGGElement>) => {
+    event.stopPropagation();
+    const next = nextReferenceLabelPosition(event);
+    if (next) setReferenceLabelPreview(next);
+  };
+  const finishReferenceLabel = (event: React.PointerEvent<SVGGElement>, cancelled = false) => {
+    if (referenceLabelDrag.current?.pointerId !== event.pointerId) return;
+    event.stopPropagation();
+    const next = cancelled ? undefined : nextReferenceLabelPosition(event);
+    referenceLabelDrag.current = undefined;
+    setReferenceLabelPreview(undefined);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    if (!next || !plotSettings || !onPlotSettingsChange
+        || !plotSettings.referenceLines.some(line => line.id === next.lineId)) return;
+    onPlotSettingsChange({ ...plotSettings, referenceLines: plotSettings.referenceLines.map(line =>
+      line.id === next.lineId
+        ? { ...line, labelPositions: { ...line.labelPositions, [next.seriesId]: next.position } } : line) });
   };
   const referenceCurveReadouts = (coordinate: number, line: PlotReferenceLine) => {
     const offsetNs = Math.round(line.value * 1e9);
@@ -2219,14 +2405,18 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       const telemetryId = availableAxes.find(axis => axis.variableId === path.id)?.reference?.telemetryId;
       const name = telemetryId && telemetryId !== path.name ? `${path.name} (${telemetryId})` : path.name;
       const axisValue = sample?.axisValues?.y;
-      const numberText = modeForValue === 'raw' ? axisValue?.raw ?? sample?.raw
-        : (path.isState ? sample?.display : undefined) ?? axisValue?.engineering ?? sample?.engineering ?? sample?.display;
-      const unit = modeForValue !== 'raw' && !path.isState && path.unit.toLowerCase() !== 'code' ? path.unit : '';
-      const value = sample?.denseStateActivity ? denseStateActivityText(sample) : sample
-        ? [String(numberText ?? axisValue?.value ?? sample.raw ?? '无值'), unit].filter(Boolean).join(' ')
-        : '缺失或位于数据断点';
+      const raw = axisValue?.raw ?? sample?.raw;
+      const engineering = axisValue?.engineering ?? sample?.engineering ?? sample?.display;
+      const enumeration = path.isState && sample?.display && sample.display !== raw && sample.display !== sample.engineering
+        ? sample.display : undefined;
+      const numberText = modeForValue === 'raw' || path.isState ? raw ?? engineering : engineering;
+      const unit = sample && modeForValue !== 'raw' && !path.isState && path.unit.toLowerCase() !== 'code' ? path.unit : '';
+      const exactValue = sample?.denseStateActivity ? denseStateActivityText(sample) : sample
+        ? String(numberText ?? axisValue?.value ?? '无值') : '缺失或位于数据断点';
+      const reading = formatCalloutValue(sample?.bucketProjection ? `≈ ${exactValue}` : exactValue, 25, modeForValue === 'raw' || path.isState);
+      const decorate = (text: string) => text + (enumeration ? `（${enumeration}）` : '') + (unit ? ` ${unit}` : '');
       const timeText = sample ? formatReceiveTime(axisValue?.timeNs ?? sample.receiveNs, 3) : '—';
-      return { id: path.id, name, color: path.color, timeText, value: sample?.bucketProjection ? `≈ ${value}` : value };
+      return { id: path.id, name, color: path.color, timeText, value: decorate(reading.display), exactValue: decorate(reading.full) };
     });
   };
   const fitPlotLocally = () => {
@@ -2246,7 +2436,15 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       return;
     }
     const lower = readNs(fullFromNs), upper = readNs(fullToNs);
-    if (timeNavigation && lower !== undefined && upper !== undefined) publishWindow(lower, upper);
+    if (timeNavigation && lower !== undefined && upper !== undefined) {
+      if (plotSettings && onPlotSettingsChange) onPlotSettingsChange({ ...plotSettings, axes: {
+        ...plotSettings.axes,
+        x: { ...plotSettings.axes.x, automatic: true, min: undefined, max: undefined },
+        left: { ...plotSettings.axes.left, automatic: true, min: undefined, max: undefined },
+        right: { ...plotSettings.axes.right, automatic: true, min: undefined, max: undefined },
+      } });
+      publishWindow(lower, upper);
+    }
   };
   const hitTestAtClient = (svgEl: SVGSVGElement, clientX: number, clientY: number): PlotPointHit | undefined => {
     const rect = svgEl.getBoundingClientRect();
@@ -2341,6 +2539,59 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       key: JSON.stringify([nearest.seriesId, sampleKey(nearest.point.source)]),
     };
   };
+  const updateHoverAt = (svg: SVGSVGElement, clientX: number, clientY: number) => {
+    lastPointer.current = { x: clientX, y: clientY };
+    const x = pointX({ currentTarget: svg, clientX }), y = pointY({ currentTarget: svg, clientY });
+    const referenceHit = onPlotSettingsChange ? hitReferenceLineAtSvg(x, y) : undefined;
+    setHoverRefLine(referenceHit ? (referenceHit.line.axis === 'x' ? 'ref-x' : 'ref-y') : undefined);
+    if (!isInsidePlot(x, y)) { clearHover(); return; }
+    const hit = hitTestAtClient(svg, clientX, clientY);
+    if ((hit?.key ?? '') === hoverKey.current) return;
+    hoverKey.current = hit?.key ?? '';
+    setHover(hit);
+    if (hit && referenceLinked && (mode === 'time' || mode === 'step')) onReferenceTimeChange?.(hit.point.receiveNs);
+  };
+  const restoreHoverAt = (svg: SVGSVGElement, clientX: number, clientY: number) => {
+    const target = document.elementFromPoint(clientX, clientY);
+    if (target?.closest('.vh-plot-svg') === svg && !target.closest('.vh-reference-readout')) updateHoverAt(svg, clientX, clientY);
+  };
+  const cancelPointer = (id: number) => {
+    if (draggingReference.current?.pointerId === id) {
+      resetReferenceDrag();
+      setHoverRefLine(undefined);
+      const target = surface.current?.querySelector<SVGSVGElement>('.vh-plot-svg');
+      if (target?.hasPointerCapture(id)) target.releasePointerCapture(id);
+    }
+    if (chartPointer.current?.id === id) endChartPointer(true);
+  };
+  const handleGestureInterrupt = useRef<(event: KeyboardEvent | FocusEvent) => void>();
+  handleGestureInterrupt.current = event => {
+    if (event.type === 'keydown' && (event as KeyboardEvent).key !== 'Escape') return;
+    const pointer = chartPointer.current, reference = draggingReference.current;
+    if (pointer) {
+      cancelPointer(pointer.id);
+      const position = lastPointer.current;
+      if (event.type === 'keydown' && position) restoreHoverAt(pointer.target, position.x, position.y);
+    }
+    if (reference) cancelPointer(reference.pointerId);
+    if (boxZoom && !pointer?.tool) onBoxZoomEnd?.();
+  };
+  useEffect(() => {
+    const interrupt = (event: KeyboardEvent | FocusEvent) => handleGestureInterrupt.current?.(event);
+    window.addEventListener('keydown', interrupt);
+    window.addEventListener('blur', interrupt);
+    return () => {
+      window.removeEventListener('keydown', interrupt);
+      window.removeEventListener('blur', interrupt);
+      stopHoldTimer();
+    };
+  }, []);
+  useEffect(() => {
+    if (chartPointer.current) endChartPointer(true);
+  }, [mode, windowStart, windowEnd, plotWidth, plotHeight]);
+  useEffect(() => {
+    if (!boxZoom && chartPointer.current?.tool) endChartPointer(true);
+  }, [boxZoom]);
   const handleContextMenu = (event: React.MouseEvent<HTMLElement>) => {
     event.preventDefault();
     const svgEl = surface.current?.querySelector<SVGSVGElement>('.vh-plot-svg');
@@ -2408,7 +2659,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       <span>{data.series.length} 个变量</span>
     </header>}
     <svg className="vh-plot-svg" viewBox={`0 0 ${plotWidth} ${plotHeight}`} role="img" aria-label={title}
-      data-drag-visual={dragVisual !== 'idle' ? dragVisual : hoverRefLine ?? (boxZoom ? 'box' : '')}
+      data-drag-visual={dragVisual !== 'idle' ? dragVisual : hoverRefLine ?? (boxZoom && mode !== 'xyz' ? 'box' : '')}
       data-plot-client-width={plotWidth} data-plot-client-height={plotHeight}
       data-plot-rect-left={SVG.left} data-plot-rect-top={SVG.top}
       data-plot-rect-width={innerWidth} data-plot-rect-height={innerHeight}
@@ -2422,6 +2673,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       data-rendered-axis-z-min={built.zBounds ? String(built.zBounds[0]) : ''}
       data-rendered-axis-z-max={built.zBounds ? String(built.zBounds[1]) : ''}
       onWheel={event => {
+        if (chartPointer.current || draggingReference.current || referenceLabelDrag.current) { event.preventDefault(); return; }
         if (mode === 'xyz' && event.deltaY) {
           event.preventDefault();
           updateCamera({ ...camera, zoom: Math.max(.1, Math.min(20, camera.zoom * pairedWheelFactor(event.nativeEvent))) });
@@ -2442,106 +2694,59 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         publishWindow(start, start + next);
       }}
       onPointerLeave={event => {
-        if (event.currentTarget.hasPointerCapture(event.pointerId)
-            || dragStart.current !== undefined || dragMode.current || cameraDrag.current) return;
+        if (chartPointer.current?.id === event.pointerId || draggingReference.current?.pointerId === event.pointerId) return;
         setHoverRefLine(undefined);
         const related = event.relatedTarget;
-        if (related instanceof Element && related.closest('.vh-plot-callout')) return;
+        if (related instanceof Element && related.closest('.vh-plot-callout')) {
+          lastPointer.current = undefined;
+          return;
+        }
         clearHover();
       }}
       onPointerMove={event => {
-        lastPointer.current = { x: event.clientX, y: event.clientY };
         const referenceDrag = draggingReference.current;
         if (referenceDrag) {
-          if (event.pointerId !== referenceDrag.pointerId) return;
+          if (event.pointerId !== referenceDrag.pointerId || !(event.buttons & 1)) return;
           const coordinate = referenceDrag.line.axis === 'x' ? pointX(event) : pointY(event);
           setReferencePreview(referenceAtCoordinate(referenceDrag.line, coordinate - referenceDrag.offset));
           return;
         }
+        const pointer = chartPointer.current;
+        if (!pointer) {
+          if (!event.buttons) updateHoverAt(event.currentTarget, event.clientX, event.clientY);
+          return;
+        }
+        if (pointer.id !== event.pointerId) return;
+        if (!(event.buttons & (pointer.button === 0 ? 1 : 4))) {
+          if (event.nativeEvent.isTrusted) cancelPointer(pointer.id);
+          return;
+        }
+        lastPointer.current = { x: event.clientX, y: event.clientY };
         const orbit = cameraDrag.current;
         if (orbit) {
-          const angles = rotateHistoryPlotView3D(orbit.azimuth, orbit.elevation,
-            event.clientX - orbit.x, event.clientY - orbit.y);
+          const dx = event.clientX - orbit.x, dy = event.clientY - orbit.y;
+          if (Math.hypot(dx, dy) < 5 && !orbit.moved) return;
+          orbit.moved = true;
+          const angles = rotateHistoryPlotView3D(orbit.azimuth, orbit.elevation, dx, dy);
           cameraDegreesDraft.current = angles;
           scheduleCameraPreview({ yaw: angles.azimuth * Math.PI / 180,
             pitch: angles.elevation * Math.PI / 180, zoom: cameraDraft.current.zoom });
           return;
         }
-        if (mode === 'xyz' && dragMode.current === 'panXYZ' && dragStart.current !== undefined) {
+        if (dragMode.current === 'panXYZ') {
           panXYZAt(pointX(event), pointY(event));
-          return;
-        }
-        if (mode === 'xy' && dragStart.current !== undefined) {
-          const endX = Math.max(SVG.left, Math.min(SVG.left + innerWidth, pointX(event)));
-          const endY = Math.max(SVG.top, Math.min(SVG.top + innerHeight, pointY(event)));
-          const movedCss = pointerDownScreen.current
-            ? Math.hypot(event.clientX - pointerDownScreen.current.x, event.clientY - pointerDownScreen.current.y)
-            : Math.hypot(endX - dragStart.current, endY - (dragStartY.current ?? endY));
-          if (dragMode.current === 'pendingXY' && movedCss > 6) {
-            if (dragHoldTimer.current !== undefined) window.clearTimeout(dragHoldTimer.current);
-            dragHoldTimer.current = undefined;
-            dragMode.current = 'panXY';
-            setDragVisual('pan');
-            hoverKey.current = '';
-            setHover(undefined);
-          }
-          if (dragMode.current === 'boxXY') {
-            setXyBrush({ fromX: dragStart.current, toX: endX, fromY: dragStartY.current ?? endY, toY: endY });
-            if (movedCss > 5) {
-              hoverKey.current = '';
-              setHover(undefined);
-            }
-          } else if (dragMode.current === 'panXY') panXYAt(endX, endY);
-          return;
-        }
-        const start = dragStart.current;
-        if (start !== undefined) {
-          const end = Math.max(SVG.left, Math.min(SVG.left + innerWidth, pointX(event)));
-          const movedCss = pointerDownScreen.current
-            ? Math.hypot(event.clientX - pointerDownScreen.current.x, event.clientY - pointerDownScreen.current.y)
-            : Math.abs(end - start);
-          if (dragMode.current === 'pending' && movedCss > 6) {
-            if (dragHoldTimer.current !== undefined) window.clearTimeout(dragHoldTimer.current);
-            dragHoldTimer.current = undefined;
-            dragMode.current = 'pan';
-            setDragVisual('pan');
-            hoverKey.current = '';
-            setHover(undefined);
-          }
-          if (dragMode.current === 'box') {
-            setBrush({ from: start, to: end });
-            if (Math.abs(end - start) > 5) { hoverKey.current = ''; setHover(undefined); }
-          }
-          return;
-        }
-        const rect = event.currentTarget.getBoundingClientRect();
-        const cursorX = (event.clientX - rect.left) / Math.max(rect.width, 1) * plotWidth;
-        const cursorY = (event.clientY - rect.top) / Math.max(rect.height, 1) * plotHeight;
-        const referenceHit = onPlotSettingsChange ? hitReferenceLineAtSvg(cursorX, cursorY) : undefined;
-        const referenceCursor = referenceHit ? (referenceHit.line.axis === 'x' ? 'ref-x' : 'ref-y') : undefined;
-        if (referenceCursor !== hoverRefLine) setHoverRefLine(referenceCursor);
-        if (cursorX < SVG.left || cursorX > SVG.left + innerWidth
-            || cursorY < SVG.top || cursorY > SVG.top + innerHeight) {
-          clearHover();
-          return;
-        }
-        if (!built.paths.length) return;
-        const nearestHit = hitTestAtClient(event.currentTarget, event.clientX, event.clientY);
-        if (nearestHit) {
-          if (nearestHit.key !== hoverKey.current) {
-            hoverKey.current = nearestHit.key;
-            setHover(nearestHit);
-            if (referenceLinked && (mode === 'time' || mode === 'step')) onReferenceTimeChange?.(nearestHit.point.receiveNs);
-          }
-        } else if (hoverKey.current) {
-          hoverKey.current = '';
-          setHover(undefined);
+        } else if (dragMode.current === 'panXY') {
+          panXYAt(pointX(event), pointY(event));
+        } else if (dragMode.current === 'pending' || dragMode.current === 'box') {
+          updateBoxGesture(event, pointer);
         }
       }}
       onPointerDown={event => {
-        if (draggingReference.current) return;
+        if (chartPointer.current || draggingReference.current || referenceLabelDrag.current || !event.isPrimary
+            || (event.button !== 0 && event.button !== 1)) return;
+        const x = pointX(event), y = pointY(event);
         if (event.button === 0) {
-          const referenceHit = onPlotSettingsChange ? hitReferenceLineAtSvg(pointX(event), pointY(event)) : undefined;
+          const referenceHit = onPlotSettingsChange ? hitReferenceLineAtSvg(x, y) : undefined;
           if (referenceHit) {
             const { line, coordinate, pointerCoordinate } = referenceHit;
             event.currentTarget.setPointerCapture(event.pointerId);
@@ -2551,98 +2756,51 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
             event.preventDefault();
             return;
           }
-          pointerDownScreen.current = { x: event.clientX, y: event.clientY };
-          pointerDownHit.current = hitTestAtClient(event.currentTarget, event.clientX, event.clientY) ?? hover;
         }
-        if (mode === 'xyz') {
-          if (event.button === 1 || (event.button === 0 && event.shiftKey)) {
-            dragStart.current = pointX(event);
-            dragStartY.current = pointY(event);
-            dragMode.current = 'panXYZ';
-            dragAxisOrigin.current = { x: built.xBounds, y: built.yBounds, z: built.zBounds,
-              camera: cameraDraft.current, pan: xyzPanDraft.current };
-            axisRangeDraft.current = undefined;
-            event.currentTarget.setPointerCapture(event.pointerId);
-            hoverKey.current = '';
-            setHover(undefined);
-            event.preventDefault();
-            return;
-          }
-          if (event.button !== 0) return;
+        if (!isInsidePlot(x, y)) return;
+        const canBox = mode === 'xy' || timeNavigation;
+        if (event.button === 1 && !canBox && mode !== 'xyz') return;
+        const pointer: PlotPointer = {
+          id: event.pointerId, button: event.button, target: event.currentTarget,
+          x: event.clientX, y: event.clientY, pressedAt: event.timeStamp,
+          tool: event.button === 0 && canBox && boxZoom,
+          hit: event.button === 0 ? hitTestAtClient(event.currentTarget, event.clientX, event.clientY) : undefined,
+        };
+        chartPointer.current = pointer;
+        clearHover();
+        lastPointer.current = { x: event.clientX, y: event.clientY };
+        setHoverRefLine(undefined);
+        if (mode === 'xyz' && event.button === 0 && !event.shiftKey) {
           const angles = { azimuth: plotSettings?.view3d.azimuth ?? camera.yaw * 180 / Math.PI,
             elevation: plotSettings?.view3d.elevation ?? camera.pitch * 180 / Math.PI };
           cameraDegreesDraft.current = angles;
           cameraDrag.current = { x: event.clientX, y: event.clientY, ...angles };
-          event.currentTarget.setPointerCapture(event.pointerId);
-          return;
-        }
-        if (mode === 'xy') {
-          const x = pointX(event), y = pointY(event);
-          if (x < SVG.left || x > SVG.left + innerWidth || y < SVG.top || y > SVG.top + innerHeight) return;
-          if (event.button === 1) {
-            dragStart.current = x; dragStartY.current = y; dragMode.current = 'panXY';
-            dragAxisOrigin.current = { x: built.xBounds, y: built.yBounds,
-              ...(built.showRightAxis ? { right: built.rightBounds ?? built.yBounds } : {}) };
-            event.currentTarget.setPointerCapture(event.pointerId);
-            hoverKey.current = ''; setHover(undefined); event.preventDefault();
-            return;
-          }
-          if (event.button !== 0) return;
-          dragStart.current = x; dragStartY.current = y;
-          dragMode.current = boxZoom ? 'boxXY' : 'pendingXY';
+        } else if (canBox || mode === 'xyz') {
+          dragStart.current = x;
+          dragStartY.current = y;
+          dragRange.current = timeNavigation ? windowDraft.current : undefined;
           dragAxisOrigin.current = { x: built.xBounds, y: built.yBounds,
-            ...(built.showRightAxis ? { right: built.rightBounds ?? built.yBounds } : {}) };
-          if (boxZoom) {
-            setDragVisual('box');
-            setXyBrush({ fromX: x, toX: x, fromY: y, toY: y });
+            right: built.showRightAxis ? built.rightBounds ?? built.yBounds : undefined,
+            pan: mode === 'xyz' ? xyzPanDraft.current : undefined };
+          if (mode === 'xyz' || event.button === 1) {
+            dragMode.current = mode === 'xyz' ? 'panXYZ' : mode === 'xy' ? 'panXY' : 'pan';
+            setDragVisual('pan');
+          } else if (pointer.tool) {
+            armBox();
           } else {
+            dragMode.current = 'pending';
             dragHoldTimer.current = window.setTimeout(() => {
-              if (dragMode.current === 'pendingXY' && dragStart.current !== undefined && dragStartY.current !== undefined) {
-                dragMode.current = 'boxXY';
-                setDragVisual('box');
-                hoverKey.current = '';
-                setHover(undefined);
-                setXyBrush({ fromX: dragStart.current, toX: dragStart.current,
-                  fromY: dragStartY.current, toY: dragStartY.current });
-              }
-            }, 320);
+              if (chartPointer.current === pointer && dragMode.current === 'pending') armBox();
+            }, HISTORY_BOX_HOLD_MS);
           }
-          event.currentTarget.setPointerCapture(event.pointerId);
-          if (boxZoom) { hoverKey.current = ''; setHover(undefined); }
-          event.preventDefault();
-          return;
-        }
-        if (event.button !== 0) return;
-        const x = pointX(event);
-        const range = windowDraft.current;
-        if (!timeNavigation || !range || x < SVG.left || x > SVG.left + innerWidth) return;
-        dragStart.current = x;
-        dragRange.current = range;
-        dragMode.current = boxZoom ? 'box' : 'pending';
-        if (boxZoom) {
-          setDragVisual('box');
-          setBrush({ from: x, to: x });
-          hoverKey.current = '';
-          setHover(undefined);
-        } else {
-          dragHoldTimer.current = window.setTimeout(() => {
-            if (dragMode.current === 'pending' && dragStart.current !== undefined) {
-              dragMode.current = 'box';
-              setDragVisual('box');
-              hoverKey.current = '';
-              setHover(undefined);
-              setBrush({ from: dragStart.current, to: dragStart.current });
-            }
-          }, 320);
         }
         event.currentTarget.setPointerCapture(event.pointerId);
         event.preventDefault();
       }}
       onPointerUp={event => {
-        lastPointer.current = { x: event.clientX, y: event.clientY };
         const referenceDrag = draggingReference.current;
         if (referenceDrag) {
-          if (event.pointerId !== referenceDrag.pointerId) return;
+          if (event.pointerId !== referenceDrag.pointerId || (event.buttons & 1)) return;
           const coordinate = referenceDrag.line.axis === 'x' ? pointX(event) : pointY(event);
           resetReferenceDrag();
           if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
@@ -2653,98 +2811,60 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
             onPlotSettingsChange({ ...plotSettings,
               referenceLines: plotSettings.referenceLines.map(line => line === currentLine ? next : line) });
           }
+          restoreHoverAt(event.currentTarget, event.clientX, event.clientY);
           return;
         }
-        const downScreen = pointerDownScreen.current;
-        const downHit = pointerDownHit.current;
-        if (event.button === 0) {
-          pointerDownScreen.current = undefined;
-          pointerDownHit.current = undefined;
+        const pointer = chartPointer.current;
+        if (!pointer || pointer.id !== event.pointerId || (event.buttons & (pointer.button === 0 ? 1 : 4))) return;
+        const dx = event.clientX - pointer.x, dy = event.clientY - pointer.y;
+        const moved = Math.hypot(dx, dy);
+        const clicked = pointer.button === 0 && moved < 5 && !pointer.tool
+          && event.timeStamp - pointer.pressedAt < HISTORY_BOX_HOLD_MS;
+        const selection = updateBoxGesture(event, pointer);
+        const x = pointX(event), y = pointY(event);
+        const orbit = cameraDrag.current;
+        if (orbit) {
+          if (orbit.moved || moved >= 5) {
+            const angles = rotateHistoryPlotView3D(orbit.azimuth, orbit.elevation, dx, dy);
+            updateCamera({ yaw: angles.azimuth * Math.PI / 180, pitch: angles.elevation * Math.PI / 180,
+              zoom: cameraDraft.current.zoom }, true, angles);
+          } else if (clicked) setSelectedPoint(pointer.hit);
+        } else if (selection) {
+          const rect = event.currentTarget.getBoundingClientRect();
+          if (isHistoryBoxLargeEnough(selection, rect.width / plotWidth, rect.height / plotHeight)) commitPlotBox(selection);
+        } else if (dragMode.current === 'panXY') {
+          if (moved >= 5) {
+            panXYAt(x, y);
+            commitAxisPreview(axisRangeDraft.current);
+          }
+        } else if (dragMode.current === 'panXYZ') {
+          if (moved >= 5) {
+            panXYZAt(x, y);
+            onCameraPanChange?.(xyzPanDraft.current);
+          }
+        } else if (dragMode.current === 'pan' && dragRange.current && dragAxisOrigin.current && moved >= 5) {
+          const range = dragRange.current, origin = dragAxisOrigin.current;
+          const delta = (range.to - range.from) * BigInt(Math.round(((dragStart.current ?? x) - x) / innerWidth * 1_000_000)) / 1_000_000n;
+          const dy = y - (dragStartY.current ?? y);
+          if (Math.abs(dy) > .5) {
+            commitAxisPreview({ left: panRange(origin.y, -dy, innerHeight),
+              right: origin.right ? panRange(origin.right, -dy, innerHeight) : undefined }, delta !== 0n);
+          }
+          if (delta !== 0n) publishWindow(range.from + delta, range.to + delta, true);
+        } else if (clicked && dragMode.current !== 'ordinary') {
+          setSelectedPoint(pointer.hit);
         }
-        const clickedCleanly = event.button === 0 && downScreen !== undefined
-          && Math.hypot(event.clientX - downScreen.x, event.clientY - downScreen.y) < 5;
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-        if (cameraDrag.current) {
-          const angles = cameraDegreesDraft.current;
-          cameraDrag.current = undefined;
-          updateCamera(cameraDraft.current, !clickedCleanly, angles);
-          if (clickedCleanly) setSelectedPoint(downHit ?? hover);
-          return;
-        }
-        if (mode === 'xy' && dragStart.current !== undefined) {
-          const endX = Math.max(SVG.left, Math.min(SVG.left + innerWidth, pointX(event)));
-          const endY = Math.max(SVG.top, Math.min(SVG.top + innerHeight, pointY(event)));
-          if (dragMode.current === 'boxXY') commitXYBox(endX, endY);
-          else if (dragMode.current === 'panXY') commitAxisPreview(axisRangeDraft.current);
-          dragStart.current = undefined; dragStartY.current = undefined; dragMode.current = undefined;
-          dragAxisOrigin.current = undefined; axisRangeDraft.current = undefined; setAxisRangeOverride(undefined); setXyBrush(undefined); setDragVisual('idle');
-          if (dragHoldTimer.current !== undefined) window.clearTimeout(dragHoldTimer.current);
-          dragHoldTimer.current = undefined;
-          if (clickedCleanly) setSelectedPoint(downHit ?? hover);
-          return;
-        }
-        if (mode === 'xyz' && dragMode.current === 'panXYZ' && dragStart.current !== undefined) {
-          panXYZAt(pointX(event), pointY(event));
-          onCameraPanChange?.(xyzPanDraft.current);
-          dragStart.current = undefined; dragStartY.current = undefined; dragMode.current = undefined;
-          dragAxisOrigin.current = undefined; axisRangeDraft.current = undefined; setAxisRangeOverride(undefined); setDragVisual('idle');
-          if (clickedCleanly) setSelectedPoint(downHit ?? hover);
-          return;
-        }
-        const start = dragStart.current, end = pointX(event), range = dragRange.current, gesture = dragMode.current;
-        dragStart.current = undefined;
-        dragStartY.current = undefined;
-        dragMode.current = undefined;
-        dragRange.current = undefined;
-        if (dragHoldTimer.current !== undefined) window.clearTimeout(dragHoldTimer.current);
-        dragHoldTimer.current = undefined;
-        setBrush(undefined);
-        setDragVisual('idle');
-        if (range && start !== undefined && gesture === 'box' && Math.abs(end - start) > 5) {
-          const span = range.to - range.from;
-          publishWindow(range.from + span * timeFactor(Math.min(start, end)) / 1_000_000n,
-            range.from + span * timeFactor(Math.max(start, end)) / 1_000_000n);
-        } else if (range && start !== undefined && gesture === 'pan' && Math.abs(end - start) > 5) {
-          const delta = (range.to - range.from) * BigInt(Math.round((start - end) / innerWidth * 1_000_000)) / 1_000_000n;
-          publishWindow(range.from + delta, range.to + delta, true);
-        } else if (clickedCleanly) {
-          setSelectedPoint(downHit ?? hover);
-        }
+        endChartPointer();
+        restoreHoverAt(event.currentTarget, event.clientX, event.clientY);
       }}
       onLostPointerCapture={event => {
-        if (draggingReference.current?.pointerId === event.pointerId) {
-          resetReferenceDrag();
-          setHoverRefLine(undefined);
-        }
+        if (event.target === event.currentTarget) cancelPointer(event.pointerId);
       }}
       onPointerCancel={event => {
-        if (draggingReference.current) {
-          if (draggingReference.current.pointerId === event.pointerId) {
-            resetReferenceDrag();
-            setHoverRefLine(undefined);
-          }
-          return;
-        }
-        pointerDownScreen.current = undefined;
-        pointerDownHit.current = undefined;
-        dragStart.current = undefined; dragStartY.current = undefined; dragMode.current = undefined; dragRange.current = undefined;
-        dragAxisOrigin.current = undefined; axisRangeDraft.current = undefined;
-        const cancelledCamera = cameraDrag.current
-          ? { yaw: cameraDrag.current.azimuth * Math.PI / 180,
-            pitch: cameraDrag.current.elevation * Math.PI / 180, zoom: cameraDraft.current.zoom } : undefined;
-        if (cameraDrag.current) cameraDegreesDraft.current = {
-          azimuth: cameraDrag.current.azimuth, elevation: cameraDrag.current.elevation,
-        };
-        if (cameraPreviewFrame.current !== undefined) cancelAnimationFrame(cameraPreviewFrame.current);
-        cameraPreviewFrame.current = undefined;
-        cameraDrag.current = undefined;
-        if (cancelledCamera) { cameraDraft.current = cancelledCamera; setCamera(cancelledCamera); }
-        xyzPanDraft.current = { x: cameraPan?.x ?? 0, y: cameraPan?.y ?? 0 };
-        setXyzPanOffset(xyzPanDraft.current);
-        if (dragHoldTimer.current !== undefined) window.clearTimeout(dragHoldTimer.current);
-        dragHoldTimer.current = undefined; setBrush(undefined); setXyBrush(undefined); setAxisRangeOverride(undefined); setDragVisual('idle');
+        if (event.target === event.currentTarget) cancelPointer(event.pointerId);
       }}
       onDoubleClick={event => {
+        if (boxZoom) onBoxZoomEnd?.();
         const clickTarget = hitTestAtClient(event.currentTarget, event.clientX, event.clientY) ?? hover ?? selectedPoint;
         if (clickTarget) {
           const rect = event.currentTarget.getBoundingClientRect();
@@ -2759,22 +2879,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         hoverKey.current = '';
         setHover(undefined);
         setSelectedPoint(undefined);
-        if (mode === 'xyz') {
-          xyzPanDraft.current = { x: 0, y: 0 }; setXyzPanOffset(xyzPanDraft.current); onCameraPanChange?.(xyzPanDraft.current);
-          cameraDegreesDraft.current = cameraInitialDegrees.current;
-          updateCamera(cameraInitial.current, true, cameraInitialDegrees.current); return;
-        }
-        if (mode === 'xy') {
-          if (plotSettings && onPlotSettingsChange) onPlotSettingsChange({ ...plotSettings, axes: {
-            ...plotSettings.axes,
-            x: { ...plotSettings.axes.x, automatic: true, min: undefined, max: undefined },
-            y: { ...plotSettings.axes.y, automatic: true, min: undefined, max: undefined },
-            right: { ...plotSettings.axes.right, automatic: true, min: undefined, max: undefined },
-          } });
-          return;
-        }
-        const lower = readNs(fullFromNs), upper = readNs(fullToNs);
-        if (timeNavigation && lower !== undefined && upper !== undefined) publishWindow(lower, upper);
+        fitPlotLocally();
       }}>
       <rect x="0" y="0" width={plotWidth} height={plotHeight} fill="var(--vh-plot-bg, #ffffff)"/>
       <defs><clipPath id={xyzClipId} clipPathUnits="userSpaceOnUse">
@@ -2860,22 +2965,11 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         x2={changeMarkerX} y2={SVG.top + innerHeight} stroke="#d97706" strokeWidth="1.5" strokeDasharray="5 3" pointerEvents="none"/>}
       {referenceX !== undefined && <line className="vh-reference-line" x1={referenceX} y1={SVG.top}
         x2={referenceX} y2={SVG.top + innerHeight} stroke="#c35c24" strokeDasharray="3 3" pointerEvents="none"/>}
-      {brush && <g pointerEvents="none">
-        <line x1={brush.from} y1={SVG.top} x2={brush.from} y2={SVG.top + innerHeight}
-          stroke="#2563eb" strokeWidth="1.5" strokeDasharray="4 3"/>
-        {Math.abs(brush.to - brush.from) > 5 && <rect x={Math.min(brush.from, brush.to)} y={SVG.top}
-          width={Math.abs(brush.to - brush.from)} height={innerHeight} fill="#3977c5" fillOpacity=".14"
-          stroke="#3977c5" strokeDasharray="4 3"/>}
-      </g>}
-      {xyBrush && mode === 'xy' && <g pointerEvents="none">
-        <line x1={xyBrush.fromX - 6} y1={xyBrush.fromY} x2={xyBrush.fromX + 6} y2={xyBrush.fromY} stroke="#2563eb" strokeWidth="1.5"/>
-        <line x1={xyBrush.fromX} y1={xyBrush.fromY - 6} x2={xyBrush.fromX} y2={xyBrush.fromY + 6} stroke="#2563eb" strokeWidth="1.5"/>
-        {Math.abs(xyBrush.toX - xyBrush.fromX) > 5 && Math.abs(xyBrush.toY - xyBrush.fromY) > 5
-          && <rect className="vh-xy-zoom-brush" x={Math.min(xyBrush.fromX, xyBrush.toX)}
-            y={Math.min(xyBrush.fromY, xyBrush.toY)} width={Math.abs(xyBrush.toX - xyBrush.fromX)}
-            height={Math.abs(xyBrush.toY - xyBrush.fromY)} fill="#3977c5" fillOpacity=".14"
-            stroke="#3977c5" strokeDasharray="4 3"/>}
-      </g>}
+      {brush && isHistoryBoxLargeEnough(brush) && <rect data-plot-zoom-brush="true" pointerEvents="none"
+        className={mode === 'xy' ? 'vh-xy-zoom-brush' : undefined}
+        x={Math.min(brush.fromX, brush.toX)} y={Math.min(brush.fromY, brush.toY)}
+        width={Math.abs(brush.toX - brush.fromX)} height={Math.abs(brush.toY - brush.fromY)}
+        fill="#3977c5" fillOpacity=".14" stroke="#2563eb" strokeDasharray="4 3"/>}
       {mode === 'xy' && <g><text className="vh-plot-axis-title-x" x={SVG.left + innerWidth / 2}
         y={plotHeight - 4} textAnchor="middle">{built.xLabel}</text>
         <text className="vh-plot-axis-title-y" x="14" y={SVG.top + innerHeight / 2}
@@ -2899,13 +2993,22 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         const closeToRight = coordinate > right - 100;
         const labelText = line.label || (line.axis === 'right' ? '右轴' : isX ? 'X' : 'Y') + ' = ' + labelTick(line.value);
         const readouts = isX ? referenceCurveReadouts(coordinate, line) : [];
-        const cardWidth = Math.min(212, innerWidth);
+        const cardWidth = referenceLabelWidth;
         const cardLeft = coordinate + cardWidth + 8 <= right ? coordinate + 8
           : Math.max(SVG.left, coordinate - cardWidth - 8);
-        const cardHeight = 43;
-        const maxRows = Math.max(0, Math.floor((innerHeight - 18) / cardHeight));
-        const hidden = Math.max(0, readouts.length - maxRows);
-        const visibleReadouts = readouts.slice(0, maxRows);
+        const maxRows = Math.max(0, Math.floor((innerHeight - 18) / REFERENCE_LABEL_STEP));
+        const positioned = readouts.map((entry, index) => {
+          const preview = referenceLabelPreview?.lineId === line.id && referenceLabelPreview.seriesId === entry.id
+            ? referenceLabelPreview.position : undefined;
+          const positions = line.labelPositions;
+          const savedPosition = positions && Object.hasOwn(positions, entry.id) ? positions[entry.id] : undefined;
+          const manual = preview ?? savedPosition;
+          if (!manual) return { entry, visible: index < maxRows, x: cardLeft, y: SVG.top + 16 + index * REFERENCE_LABEL_STEP };
+          const fitted = fitLegendPosition({ left: manual.x * innerWidth, top: manual.y * innerHeight },
+            referenceLabelSize, referencePlotSize);
+          return { entry, visible: true, x: SVG.left + fitted.left, y: SVG.top + fitted.top };
+        });
+        const hiddenReadouts = positioned.filter(item => !item.visible);
         const volume = Math.max(8, Math.floor((cardWidth - 16) / 7));
         const shorten = (value: string) => value.length > volume ? value.slice(0, volume - 1) + '…' : value;
         return <g key={line.id} data-reference-line-id={line.id} data-reference-axis={line.axis}>
@@ -2915,18 +3018,24 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           <text className="vh-reference-coordinate" x={isX ? coordinate + (closeToRight ? -4 : 4) : SVG.left + 5}
             y={isX ? SVG.top + 12 : Math.max(SVG.top + 12, coordinate - 4)}
             textAnchor={isX && closeToRight ? 'end' : 'start'} pointerEvents="none">{labelText}</text>
-          {visibleReadouts.map((entry, index) => <g className="vh-reference-readout" key={entry.id}
-            data-reference-series-id={entry.id} transform={`translate(${cardLeft} ${SVG.top + 16 + index * cardHeight})`}>
-            <title>{`${entry.name}\n${entry.timeText}\n${entry.value}`}</title>
-            <rect width={cardWidth} height={cardHeight - 3} rx="3" className="vh-reference-readout-bg"/>
-            <path d="M 1 4 V 36" stroke={entry.color} strokeWidth="2"/>
+          {positioned.filter(item => item.visible).map(({ entry, x, y }) => <g className="vh-reference-readout" key={entry.id}
+            data-reference-series-id={entry.id} data-readout-dragging={referenceLabelPreview?.lineId === line.id
+              && referenceLabelPreview.seriesId === entry.id || undefined}
+            transform={`translate(${x} ${y})`}
+            onPointerEnter={clearHover} onPointerDown={event => startReferenceLabel(event, line.id, entry.id, x, y)}
+            onPointerMove={moveReferenceLabel} onPointerUp={event => finishReferenceLabel(event)}
+            onPointerCancel={event => finishReferenceLabel(event, true)}
+            onLostPointerCapture={event => finishReferenceLabel(event, true)}>
+            <title>{`${entry.name}\n${entry.timeText}\n${entry.exactValue}`}</title>
+            <rect width={cardWidth} height={REFERENCE_LABEL_HEIGHT} rx="3" className="vh-reference-readout-bg"/>
+            <path d="M 1 4 V 41" stroke={entry.color} strokeWidth="2"/>
             <text x="7" y="11" className="vh-reference-series-name">{shorten(entry.name)}</text>
-            <text x="7" y="23">{shorten(entry.timeText)}</text>
-            <text x="7" y="35">{shorten(entry.value)}</text>
+            <text x="7" y="23" className="vh-reference-time">{shorten(entry.timeText)}</text>
+            <text x="7" y="39" className="vh-reference-value">{shorten(entry.value)}</text>
           </g>)}
-          {hidden > 0 && <text className="vh-reference-coordinate" x={cardLeft + 4} y={SVG.top + innerHeight - 2}>
-            <title>{readouts.slice(maxRows).map(entry => `${entry.name}  ${entry.timeText}  ${entry.value}`).join('\n')}</title>
-            另有 {hidden} 条曲线
+          {hiddenReadouts.length > 0 && <text className="vh-reference-coordinate" x={cardLeft + 4} y={SVG.top + innerHeight - 2}>
+            <title>{hiddenReadouts.map(({ entry }) => `${entry.name}  ${entry.timeText}  ${entry.exactValue}`).join('\n')}</title>
+            另有 {hiddenReadouts.length} 条曲线
           </text>}
         </g>;
       })}
@@ -2950,16 +3059,19 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     </div>}
     {plotSettings?.showLegend !== false && <div ref={legendElement}
       className={(trajectoryLegend ? 'vh-plot-legend vh-trajectory-legend' : 'vh-plot-legend') + (legendDragging ? ' is-dragging' : '')}
-      style={legendStyle} data-legend-size={manualLegendSize ? 'manual' : 'auto'} aria-label="历史图例" title={onLegendCurveDrag
-        ? '拖动条目可移动曲线，按 Alt 拖动可移动图例，点击条目可显隐曲线' : '拖动可自由移动图例，点击条目可显隐曲线'}
+      style={legendStyle} data-legend-size={manualLegendSize ? 'manual' : 'auto'} aria-label="历史图例"
+      title="拖动上沿或空白处移动图例框。按住 Alt 也可从条目处移动图例框。"
       onPointerDown={event => startLegendPointer('move', event)}
       onPointerMove={event => { if (legendPointer.current) moveLegendPointer(event); }}
       onPointerUp={event => { if (legendPointer.current) endLegendPointer(event); }}
       onPointerCancel={event => endLegendPointer(event, true)}
       onLostPointerCapture={event => endLegendPointer(event, true)}>
+      <div className="vh-plot-legend-head" data-legend-grip="true" aria-hidden="true" title="拖动图例框"/>
       <div className="vh-plot-legend-items" data-columns={legendColumnsMode}>{built.paths.map((series, index) => {
         const trajectory = trajectoryLegend ? trajectories?.find(track => track.id === series.id) : undefined;
         return <button key={series.id} data-legend-series-id={series.id} data-curve-transfer={!!onLegendCurveDrag}
+      data-curve-dragging={legendCurveDragging === series.id || undefined}
+      title={onLegendCurveDrag ? '点击显隐曲线；拖到兼容子图可移动曲线；按 Alt 拖动图例框' : '点击显隐曲线；按 Alt 拖动图例框'}
       aria-pressed={isSeriesVisible(series.id)} onClick={() => { if (!suppressLegendClick.current) toggleSeries(series.id); }}
       onPointerDown={event => startLegendCurve(event, series)} onPointerMove={moveLegendCurve}
       onPointerUp={event => endLegendCurve(event)} onPointerCancel={event => endLegendCurve(event, true)}
@@ -3119,8 +3231,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           });
           setContextMenu(undefined);
         }}>删除此辅助线</button>}
-        {(plotSettings?.referenceLines.length ?? 0) > 0 && <button role="menuitem" onClick={() => {
-          if (plotSettings && onPlotSettingsChange) onPlotSettingsChange({ ...plotSettings, referenceLines: [] });
+        {plotSettings?.referenceLines.some(line => historyReferenceApplies(line, mode)) && <button role="menuitem" onClick={() => {
+          if (plotSettings && onPlotSettingsChange) onPlotSettingsChange({ ...plotSettings,
+            referenceLines: plotSettings.referenceLines.filter(line => !historyReferenceApplies(line, mode)) });
           setContextMenu(undefined);
         }}>清除全部辅助线</button>}
         <hr/>
