@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { formatCalloutValue, HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes } from './history-plot.js';
+import { formatCalloutValue, HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes, type HistoryPlotProps } from './history-plot.js';
 import { decodeHistoryViewport } from './history-viewport.js';
 import { FigureMenu, FigureTool, useDismissibleDetails } from './figure-tools.js';
 import { HistoryDialog } from './history-dialog.js';
@@ -189,6 +189,44 @@ function settingsForPanel(panel: HistoryFigure['panels'][number], columns: Histo
     }) };
 }
 
+function acceptsCurve(config: HistoryFigure, from: number, to: number, id?: string) {
+  const source = config.panels[from];
+  const destination = config.panels[to];
+  return from !== to && source && destination && source.type === destination.type
+    && (source.type === 'time' || source.type === 'step')
+    && (id === undefined || (source.ids.includes(id) && !destination.ids.includes(id)));
+}
+
+export function moveHistoryFigureCurve(config: HistoryFigure, columns: HistoryQueryTab['columns'], id: string,
+  from: number, to: number, defaultMode: 'raw' | 'decoded'): HistoryFigure {
+  if (!acceptsCurve(config, from, to, id)) return config;
+  const column = columns.find(item => item.id === id);
+  if (!column) return config;
+  const source = config.panels[from]!;
+  const destination = config.panels[to]!;
+  const key = plotReferenceKey(referenceForColumn(column));
+  const sourceSettings = settingsForPanel(source, columns);
+  const destinationSettings = settingsForPanel(destination, columns);
+  const movedSeries = sourceSettings.series.find(series => plotReferenceKey(series.reference) === key);
+  if (!movedSeries) return config;
+  const movedMode = source.valueModes?.[id] ?? (source.seriesValueModes ? movedSeries.valueMode : defaultMode);
+  const keepSeriesModes = destination.seriesValueModes === true || movedMode !== defaultMode;
+  const previousModes = { ...source.valueModes };
+  delete previousModes[id];
+  const nextSource = { ...source, ids: source.ids.filter(value => value !== id),
+    ...(source.valueModes ? { valueModes: previousModes } : {}) };
+  const nextDestination = { ...destination, ids: [...destination.ids, id], seriesValueModes: keepSeriesModes,
+    ...(source.valueModes?.[id] ? { valueModes: { ...destination.valueModes, [id]: movedMode } } : {}) };
+  nextSource.settings = settingsForPanel({ ...nextSource, settings: sourceSettings }, columns);
+  nextDestination.settings = settingsForPanel({ ...nextDestination, settings: {
+    ...destinationSettings,
+    references: [...destinationSettings.references, movedSeries.reference],
+    series: [...destinationSettings.series.map(series => destination.seriesValueModes ? series : { ...series, valueMode: defaultMode }),
+      { ...movedSeries, valueMode: movedMode }],
+  } }, columns);
+  return { ...config, panels: config.panels.map((panel, index) => index === from ? nextSource : index === to ? nextDestination : panel) };
+}
+
 export function historyFigureFromVtmTemplate(document: Json, columns: HistoryQueryTab['columns']): HistoryFigure {
   const definitions = columns.map(column => ({
     id: String(column.telemetryId ?? column.id), telemetryId: String(column.telemetryId ?? column.id),
@@ -345,6 +383,8 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   const [locating, setLocating] = useState(false);
   const search = useRef<AbortController>();
   const grid = useRef<HTMLDivElement>(null);
+  const curveDragPreview = useRef<HTMLDivElement>(null);
+  const curveDropTarget = useRef<HTMLElement>();
   const templateInput = useRef<HTMLInputElement>(null);
   const curveMenuRef = useRef<HTMLDetailsElement>(null);
   const curveMenuDismissProps = useDismissibleDetails(curveMenuRef);
@@ -372,6 +412,42 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     } catch (error) { notifyError(error instanceof Error ? error.message : String(error)); }
   };
   const tabRef = historyTabKey(tab);
+  const moveCurve = (from: number, to: number, id: string) => {
+    const figure = moveHistoryFigureCurve(config, tab.columns, id, from, to, tab.valueMode === 'raw' ? 'raw' : 'decoded');
+    if (figure === config) return;
+    controller.updateTab(tabRef, { figure });
+    setActive(to);
+    setLocated(undefined);
+    setLocatorInfo('');
+  };
+  const dragCurve = (from: number, phase: Parameters<NonNullable<HistoryPlotProps['onLegendCurveDrag']>>[0],
+    drag: Parameters<NonNullable<HistoryPlotProps['onLegendCurveDrag']>>[1]) => {
+    const hovered = phase === 'cancel' ? undefined
+      : document.elementFromPoint(drag.x, drag.y)?.closest<HTMLElement>('[data-history-panel-index]');
+    const to = Number(hovered?.dataset.historyPanelIndex);
+    const target = hovered && grid.current?.contains(hovered) && acceptsCurve(config, from, to, drag.variableId)
+      ? hovered : undefined;
+    const nextTarget = phase === 'move' ? target : undefined;
+    if (curveDropTarget.current !== nextTarget) {
+      curveDropTarget.current?.removeAttribute('data-curve-drop-target');
+      nextTarget?.setAttribute('data-curve-drop-target', 'true');
+      curveDropTarget.current = nextTarget;
+    }
+    const preview = curveDragPreview.current;
+    if (preview) {
+      preview.hidden = phase !== 'move';
+      if (phase === 'move') {
+        if (preview.textContent !== drag.name) preview.textContent = drag.name;
+        if (preview.style.getPropertyValue('--vh-drag-curve-color') !== drag.color)
+          preview.style.setProperty('--vh-drag-curve-color', drag.color);
+        const left = Math.max(0, Math.min(drag.x + 12, window.innerWidth - 245));
+        const top = Math.max(0, Math.min(drag.y + 12, window.innerHeight - 35));
+        preview.style.transform = `translate(${left}px, ${top}px)`;
+        preview.dataset.compatible = String(!!target);
+      }
+    }
+    if (phase === 'drop' && target) moveCurve(from, to, drag.variableId);
+  };
   const applyTemplateDocument = (document: Json) => {
     const loaded = historyFigureFromVtmTemplate(document, tab.columns);
     const figure = document.authoringMode === 'dsl' ? { ...loaded, scriptSource: String(document.sourceScript) } : loaded;
@@ -579,6 +655,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       gridTemplateRows: `repeat(${Number(config.layout.split('×')[0])}, minmax(0, 1fr))`,
     }}>
     {config.panels.map((value, index) => <div key={index} className={'vh-figure-panel' + (active === index ? ' active' : '')}
+      data-history-panel-index={index}
       onPointerDownCapture={() => { if (active !== index) { setActive(index); setLocated(undefined); setLocatorInfo(''); } }}>
         {config.panels.length > 1 && <button className="vh-figure-seat vh-btn" aria-pressed={active === index} onClick={() => {setActive(index);setLocated(undefined);setLocatorInfo('');}}>子图 {index + 1}</button>}
         <FigurePanel panel={value} range={range} tab={tab} controller={controller} changeRange={changeRange} onSample={onSample}
@@ -586,6 +663,8 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
             isState: column.isState === true || column.state === true,
             reference: referenceForColumn(column) }))}
           settings={settingsForPanel(value, tab.columns)}
+          onLegendCurveDrag={config.panels.length > 1 && (value.type === 'time' || value.type === 'step')
+            ? (phase, drag) => dragCurve(index, phase, drag) : undefined}
           onSettingsChange={settings => {
             const previous = settingsForPanel(value, tab.columns);
             const valueModeChanged = settings.series.some(series => previous.series.find(item =>
@@ -610,11 +689,13 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
           onCopyImage={() => { setActive(index); void exportImage('copy'); }}
           onNotify={notifyInfo}/>
       </div>)}
+      <div ref={curveDragPreview} hidden className="vh-curve-drag-preview" aria-hidden="true"/>
     </div>
     {editing && <CurveSettingsDialog
       config={config} activeIndex={active} setActiveIndex={index => { setActive(index); setLocated(undefined); setLocatorInfo(''); }}
       panel={panel} settings={currentSettings} columns={tab.columns} initialTab={settingsTab}
       onChange={saveCurrentSettings} onPanelChange={update => updatePanel(active, update)}
+      onMoveCurve={(id, to) => moveCurve(active, to, id)}
       onLayoutChange={applyLayout} onClose={() => setEditing(false)}/>}
     {locatorOpen && ['time', 'step'].includes(panel.type) && panel.ids.length > 0 && <HistoryDialog
       title="状态变化定位" className="vh-floating-tool vh-change-locator-dialog" modal={false}
@@ -696,7 +777,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   </section>;
 }
 
-function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, settings, columns, initialTab, onChange, onPanelChange, onLayoutChange, onClose }: {
+function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, settings, columns, initialTab, onChange, onPanelChange, onMoveCurve, onLayoutChange, onClose }: {
   config: HistoryFigure;
   activeIndex: number;
   setActiveIndex(index: number): void;
@@ -706,12 +787,14 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
   initialTab: 'curves' | 'axes';
   onChange(settings: PlotSettings): void;
   onPanelChange(update: Partial<HistoryFigure['panels'][number]>): void;
+  onMoveCurve(id: string, to: number): void;
   onLayoutChange(layout: HistoryFigure['layout']): void;
   onClose(): void;
 }) {
   const [activeTab, setActiveTab] = useState<'curves' | 'axes'>(initialTab);
   const [varPickerOpen, setVarPickerOpen] = useState(false);
   const [varFilter, setVarFilter] = useState('');
+  const showCurvePanel = config.panels.some((_, index) => acceptsCurve(config, activeIndex, index));
   useEffect(() => { setActiveTab(initialTab); }, [initialTab]);
   const trajectories = panel.type === 'xyz' ? trajectoriesForPanel(panel, settings, columns) : [];
   const selectedTrajectoryId = panel.selectedTrajectoryId && trajectories.some(item => item.id === panel.selectedTrajectoryId)
@@ -878,7 +961,7 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
         </div>
       </div> : <div className="vh-series-table-wrap">
         <table className="vh-series-table" aria-label="每条曲线的样式">
-          <thead><tr><th>显示</th><th>遥测</th><th>标签</th><th>颜色</th><th>值模式</th><th>Y 轴</th><th>线型</th><th>连接</th><th>线宽</th></tr></thead>
+          <thead><tr><th>显示</th><th>遥测</th>{showCurvePanel && <th>所属子图</th>}<th>标签</th><th>颜色</th><th>值模式</th><th>Y 轴</th><th>线型</th><th>连接</th><th>线宽</th></tr></thead>
           <tbody>{settings.series.map((series, index) => {
             const column = columnForReference(series.reference, columns);
             const label = column?.name ?? series.reference.telemetryId;
@@ -887,6 +970,11 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
             return <tr key={key}>
               <td>{!xAxis && <input type="checkbox" aria-label={`显示 ${label}`} checked={series.visible} onChange={event => updateSeries(key, { visible: event.target.checked })}/>}</td>
               <td className="vh-series-name-cell" title={`${label} · ${series.reference.telemetryId}`}><strong>{label}</strong><small>{series.reference.telemetryId}</small></td>
+              {showCurvePanel && <td><select aria-label={`${label} 所属子图`} value={activeIndex} disabled={!column}
+                onChange={event => { if (column) onMoveCurve(column.id, Number(event.target.value)); }}>
+                {config.panels.map((_, target) => (target === activeIndex || (column && acceptsCurve(config, activeIndex, target, column.id)))
+                  && <option key={target} value={target}>子图 {target + 1}</option>)}
+              </select></td>}
               <td>{!xAxis && <input aria-label={`${label} 标签`} value={series.label ?? ''} onChange={event => updateSeries(key, { label: event.target.value })}/>}</td>
               <td>{!xAxis && <input type="color" aria-label={`${label} 颜色`} value={series.color} onChange={event => updateSeries(key, { color: event.target.value })}/>}</td>
               <td><select aria-label={`${label} 值模式`} value={series.valueMode} onChange={event => updateSeries(key, { valueMode: event.target.value as 'decoded' | 'raw' })}>
@@ -940,11 +1028,11 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
           </div>
           {settings.referenceLines.map(line => <div key={line.id} className="vh-figure-reference-row">
             <select aria-label="辅助线坐标轴" value={line.axis} onChange={event => onChange({ ...settings, referenceLines: settings.referenceLines.map(item =>
-              item.id === line.id ? { ...item, axis: event.target.value as PlotSettings['referenceLines'][number]['axis'] } : item) })}>
+              item.id === line.id ? { ...item, axis: event.target.value as PlotSettings['referenceLines'][number]['axis'], timeNs: undefined } : item) })}>
               {axisOptions.map(axis => <option key={axis} value={axis}>{axis}</option>)}
             </select>
             <input aria-label="辅助线数值" type="number" value={line.value} onChange={event => onChange({ ...settings,
-              referenceLines: settings.referenceLines.map(item => item.id === line.id ? { ...item, value: Number(event.target.value) } : item) })}/>
+              referenceLines: settings.referenceLines.map(item => item.id === line.id ? { ...item, value: Number(event.target.value), timeNs: undefined } : item) })}/>
             <input aria-label="辅助线标签" value={line.label} onChange={event => onChange({ ...settings,
               referenceLines: settings.referenceLines.map(item => item.id === line.id ? { ...item, label: event.target.value } : item) })}/>
             <button type="button" className="vh-btn small" aria-label="删除辅助线" onClick={() => onChange({ ...settings, referenceLines: settings.referenceLines.filter(item => item.id !== line.id) })}>删除</button>
@@ -959,7 +1047,7 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
 function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axisOptions, settings,
   onSettingsChange, onAxesChange, boxZoom, referenceLinked, referenceTimeNs, onReferenceTimeChange,
   cameraPan, onCameraPanChange, showStart, showEnd,
-  changeMarker, onClearChangeMarker, onOpenSettings, onLocateCurve, onFitAll, onCopyImage, onNotify }: {
+  changeMarker, onClearChangeMarker, onOpenSettings, onLocateCurve, onFitAll, onCopyImage, onNotify, onLegendCurveDrag }: {
   panel: HistoryFigure['panels'][number]; range: Range; tab: HistoryQueryTab; controller: HistoryController;
   changeRange(fromNs: string, toNs: string): void; onSample(value: Json): void;
   axisOptions: Array<{ variableId: string; name: string; unit?: string; isState?: boolean; reference?: Reference }>;
@@ -976,6 +1064,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   onFitAll?(): void;
   onCopyImage?(): void;
   onNotify?(message: string): void;
+  onLegendCurveDrag?: HistoryPlotProps['onLegendCurveDrag'];
 }) {
   const element = useRef<HTMLDivElement>(null);
   const requestGeneration = useRef(0);
@@ -1019,6 +1108,8 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     return modes;
   }, [valueModesKey, trajectoriesKey]);
   const time = panel.type === 'time' || panel.type === 'step';
+  const assignedSeries = useMemo(() => time ? series?.filter(item => plotIds.includes(item.variableId)) : series,
+    [time, series, idKey]);
   const fromNs = tab.useRequestedPlotWindow || time ? range.fromNs : tab.fromNs;
   const toNs = tab.useRequestedPlotWindow || time ? range.toNs : tab.toNs;
   const plotBaseKey = JSON.stringify([tab.queryId, idKey, panel.type, tab.valueMode, width, xId, yId, zId,
@@ -1120,8 +1211,8 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     data-rendered-trajectories={JSON.stringify(renderedTrajectories)}>
     {error && <p role="alert" className="vh-error">{error}</p>}
     {loading && <p className="vh-plot-loading" role="status">正在更新当前时间范围的绘图数据…</p>}
-    {!plotIds.length ? <p className="vh-muted">在曲线设置中选择变量或添加 XYZ 轨迹。</p> : series ? <HistoryPlot
-      data={{ series, fromNs, toNs }} mode={panel.type} valueMode={tab.valueMode === 'raw' ? 'raw' : 'engineering'}
+    {!plotIds.length ? <p className="vh-muted">在曲线设置中选择变量或添加 XYZ 轨迹。</p> : assignedSeries ? <HistoryPlot
+      data={{ series: assignedSeries, fromNs, toNs }} mode={panel.type} valueMode={tab.valueMode === 'raw' ? 'raw' : 'engineering'}
       width={width} showControls={false} fullFromNs={tab.fromNs} fullToNs={tab.toNs}
       axes={{ xId, yId, zId, toleranceNs }} axisOptions={axisOptions} onAxesChange={onAxesChange}
       plotSettings={settings} useSeriesValueModes={useSeriesValueModes} useExplicitPlotSettings={useExplicitPlotSettings}
@@ -1140,6 +1231,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
       onFitAll={onFitAll}
       onCopyImage={onCopyImage}
       onNotify={onNotify}
+      onLegendCurveDrag={onLegendCurveDrag}
       onInspect={(point, variableId) => void controller.inspectSample(tab.queryId, variableId, point)
         .then(value => { if (value) onSample(value); }).catch(error => setError(error.message))}/> : <p className="vh-muted">读取绘图样本…</p>}
   </div>;

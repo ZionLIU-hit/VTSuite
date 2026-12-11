@@ -25,6 +25,13 @@ const runName = (run: Run) => run.name || run.specificationId || '测试运行';
 export const modeName = (mode?: string) => mode === 'JUDGE' ? '伴随判读' : mode === 'EXECUTE' ? '主动执行' : '—';
 const terminalResponses = new Set(['PASS', 'FAIL', 'STOPPED', 'ABORTED', 'COMPLETED', 'TIMEOUT']);
 
+export function preferredRun(runs: Run[], selectedRunId: string) {
+  return runs.find(run => run.runId === selectedRunId)
+    ?? runs.find(run => run.mode === 'EXECUTE' && isLive(run.status))
+    ?? runs.find(run => isLive(run.status))
+    ?? runs[0];
+}
+
 function formatElapsed(ms?: number): string {
   if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
   const totalSec = Math.max(0, ms / 1000);
@@ -38,17 +45,15 @@ function formatElapsed(ms?: number): string {
 }
 
 export function Running({
-  modelId, call, initialRun, catalogPublications = [], monitorTarget, refreshTick = 0,
-  onSyncRuntime, onLaunch, onLaunchPublication, onReviseSpec, onHistory, confirmStep,
+  modelId, call, initialRun, monitorTarget, refreshTick = 0,
+  onSyncRuntime, onLaunchPublication, onReviseSpec, onHistory, confirmStep,
 }: {
   modelId: string;
   call: Call;
   initialRun?: Run;
-  catalogPublications?: Publication[];
   monitorTarget?: MonitorTarget;
   refreshTick?: number;
   onSyncRuntime?(runs: Run[], queue: QueueItem[]): void;
-  onLaunch(): void;
   onLaunchPublication?(mode: LaunchMode, publication: Publication, opts?: { selectedSteps?: string[]; parentRunId?: string; runPurpose?: RunPurpose }): void;
   onReviseSpec?(specificationId: string, publicationRevision: number): void;
   onHistory?(entry: Json): void;
@@ -96,26 +101,7 @@ export function Running({
     }
   }, [monitorTarget?.kind, monitorTarget?.runId]);
 
-  // Quick publication selector right in the Run Monitor toolbar
-  const groupedPublications = useMemo(() => {
-    const map = new Map<string, { specId: string; name: string; revisions: Publication[] }>();
-    for (const pub of catalogPublications) {
-      const specId = pub.specification_id;
-      const entry = map.get(specId) ?? { specId, name: String(pub.name ?? pub.specification?.name ?? specId), revisions: [] };
-      entry.revisions.push(pub);
-      map.set(specId, entry);
-    }
-    for (const entry of map.values()) {
-      entry.revisions.sort((a, b) => b.publication_revision - a.publication_revision);
-    }
-    return [...map.values()];
-  }, [catalogPublications]);
-  const [pickedSpecId, setPickedSpecId] = useState('');
-  const [pickedRev, setPickedRev] = useState<number | ''>('');
-  const activeSpecGroup = groupedPublications.find(item => item.specId === pickedSpecId) ?? groupedPublications[0];
-  const activePublication = activeSpecGroup?.revisions.find(item => item.publication_revision === pickedRev) ?? activeSpecGroup?.revisions[0];
-
-  const active = runs.find(run => run.runId === selected) ?? runs[0];
+  const active = preferredRun(runs, selected);
   const archived = record ? ({ ...record.run, ...record.summary, steps: record.steps, abnormals: abnormalPage?.runId === record.summary.runId ? abnormalPage.items : (record.abnormalities ?? []) } as Run) : undefined;
   const displayed = section === 'live' ? (active && active.runId === details?.runId
     ? { ...details, status: active.status, confirmation: active.confirmation } : active) : archived;
@@ -134,7 +120,8 @@ export function Running({
   };
   useEffect(() => {
     if (!initialRun) return;
-    retainRun(initialRun); selectRun(initialRun.runId);
+    retainRun(initialRun);
+    if (!monitorTarget) selectRun(initialRun.runId);
   }, [initialRun?.runId]);
   useEffect(() => {
     let disposed = false;
@@ -150,18 +137,13 @@ export function Running({
         if (disposed) return;
         const fetched = snapshot.runs ?? (snapshot.run ? [snapshot.run] : []);
         const nextQueue = queued.queue ?? [];
-        setRuns(items => {
-          const merged = [...fetched, ...items.filter(item => !fetched.some(current => current.runId === item.runId) && terminalResponses.has(item.status))];
-          onSyncRuntime?.(merged, nextQueue);
-          return merged;
-        });
-        const selectedRun = fetched.find(run => run.runId === selectedRef.current) ?? fetched[0];
-        if (selectedRun && !fetched.some(run => run.runId === selectedRef.current)) {
-          selectedRef.current = selectedRun.runId; setSelected(selectedRun.runId);
-        }
+        setRuns(items => [...fetched, ...items.filter(item => !fetched.some(current => current.runId === item.runId) && terminalResponses.has(item.status))]);
+        onSyncRuntime?.(fetched, nextQueue);
+        const requestedRunId = selectedRef.current;
+        const selectedRun = preferredRun(fetched, requestedRunId);
         if (selectedRun) {
           const detail = await call<{ run: Run }>('test.run.snapshot', { runId: selectedRun.runId });
-          if (!disposed && (!selectedRef.current || selectedRef.current === selectedRun.runId)) setDetails(detail.run);
+          if (!disposed && selectedRef.current === requestedRunId) setDetails(detail.run);
         }
         if (errorSource.current === 'poll' && !disposed) { setError(''); errorSource.current = ''; }
       } catch (reason) {
@@ -236,23 +218,16 @@ export function Running({
   const toggleStepCollapsed = (stepId: string) => {
     setCollapsedSteps(prev => ({ ...prev, [stepId]: !prev[stepId] }));
   };
-  const triggerQuickLaunch = (mode: LaunchMode) => {
-    if (!activePublication) { onLaunch(); return; }
-    if (onLaunchPublication) { onLaunchPublication(mode, activePublication); return; }
-    onLaunch();
-  };
   const launchRegression = (onlyFailed: boolean) => {
     if (!displayed?.specificationId || displayed.publicationRevision == null || !onLaunchPublication) return;
-    void act(async () => {
-      const { publication } = await call<{ publication: Publication }>('test.publish.get', {
-        specificationId: displayed.specificationId!,
-        publicationRevision: displayed.publicationRevision!,
-      });
-      onLaunchPublication(displayed.mode === 'JUDGE' ? 'judge' : 'direct', publication, {
-        ...(onlyFailed && displayedFailedSteps.length ? { selectedSteps: displayedFailedSteps } : {}),
-        parentRunId: displayed.runId,
-        runPurpose: 'SW_REGRESSION',
-      });
+    onLaunchPublication(displayed.mode === 'JUDGE' ? 'judge' : 'direct', {
+      specification_id: displayed.specificationId,
+      publication_revision: displayed.publicationRevision,
+      name: runName(displayed),
+    }, {
+      ...(onlyFailed && displayedFailedSteps.length ? { selectedSteps: displayedFailedSteps } : {}),
+      parentRunId: displayed.runId,
+      runPurpose: 'SW_REGRESSION',
     });
   };
   const openRunCompare = () => {
@@ -285,21 +260,6 @@ export function Running({
         <button aria-pressed={section === 'live'} onClick={() => setSection('live')}>运行台</button>
         <button aria-pressed={section === 'record'} onClick={() => setSection('record')}>试验档案</button>
       </div>
-      {section === 'live' && groupedPublications.length > 0 && <div className="vt-monitor-launcher">
-        <select aria-label="选择已固化细则" value={activeSpecGroup?.specId ?? ''} onChange={event => {
-          setPickedSpecId(event.target.value);
-          setPickedRev('');
-        }}>
-          {groupedPublications.map(group => <option key={group.specId} value={group.specId}>{group.name}</option>)}
-        </select>
-        <select aria-label="选择固化版本" value={activePublication?.publication_revision ?? ''} onChange={event => setPickedRev(Number(event.target.value))}>
-          {(activeSpecGroup?.revisions ?? []).map(pub => <option key={pub.publication_revision} value={pub.publication_revision}>Rev #{pub.publication_revision}</option>)}
-        </select>
-        <button className="vt-test-primary" disabled={!activePublication || busy} onClick={() => triggerQuickLaunch('direct')}>执行…</button>
-        <button disabled={!activePublication || busy} onClick={() => triggerQuickLaunch('judge')}>判读…</button>
-        <button disabled={!activePublication || busy} onClick={() => triggerQuickLaunch('queue')}>入队…</button>
-      </div>}
-      {section === 'live' && !groupedPublications.length && <button onClick={onLaunch}>去编制 / 固化细则…</button>}
       {section === 'record' && <button disabled={busy} onClick={() => revise(value => value + 1)}>刷新档案</button>}
       <span className="vt-test-spacer"/>
       {displayed && <div className="vt-test-segment" aria-label="监视视图">
@@ -483,11 +443,8 @@ export function Running({
                 <EvidenceTable value={focused.diagnostics}/></> : <p className="vt-test-muted">选择步骤查看帧级证据。</p>}
             </section>
           </div>}
-        </> : section === 'live' && <Empty title="暂无运行中的测试" actions={activePublication
-          ? <><button className="vt-test-primary" onClick={() => triggerQuickLaunch('direct')}>直接执行 {activeSpecGroup?.name}…</button>
-              <button onClick={() => triggerQuickLaunch('judge')}>启动伴随判读…</button></>
-          : <button className="vt-test-primary" onClick={onLaunch}>前往测试细则固化发布</button>}>
-          在顶部选择已固化细则直接启动执行或伴随判读，也可以在右侧「执行队列」中排队运行。
+        </> : section === 'live' && <Empty title="暂无运行中的测试">
+          可启动左侧测试序列中的任务，或在「审核固化」中选择已发布版本。
         </Empty>}
       </div>
 

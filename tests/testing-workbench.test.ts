@@ -1,12 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
+import { RunExplorer } from '../packages/vtsuite-testing-ui/src/run-explorer.js';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { EvidenceTable } from '../packages/vtsuite-testing-ui/src/components.js';
 import { TestingController, type Approval } from '../packages/vtsuite-testing-ui/src/controller.js';
-import { changeStepKind, makeSpecification, makeStep, normalizeHistoryEvidence, switchValueSource, telemetryAtom } from '../packages/vtsuite-testing-ui/src/model.js';
+import { LaunchDialog, loadLaunchPublication } from '../packages/vtsuite-testing-ui/src/launch.js';
+import { changeStepKind, makeSpecification, makeStep, normalizeHistoryEvidence, switchValueSource, telemetryAtom, type Run } from '../packages/vtsuite-testing-ui/src/model.js';
 import { compareRuns, failedStepIdsOf } from '../packages/vtsuite-testing-ui/src/run-meta.js';
-import { ProcessEvents } from '../packages/vtsuite-testing-ui/src/running.js';
+import { preferredRun, ProcessEvents } from '../packages/vtsuite-testing-ui/src/running.js';
+
+test('launch loads exact immutable steps from a publication summary before presenting a selection', async () => {
+  const reference = { specification_id: 'flight-test', publication_revision: 2, name: '回环测试' };
+  const specification = { ...makeSpecification('fixture', reference.name), specification_id: reference.specification_id };
+  const detail = { ...reference, specification: { ...specification, steps: [makeStep()] } };
+  let nativeResponse: object = { publication: detail };
+  const controller = new TestingController(async (modelId, method, args) => {
+    assert.equal(modelId, 'fixture');
+    assert.equal(method, 'test.publish.get');
+    assert.deepEqual(args, { specificationId: 'flight-test', publicationRevision: 2 });
+    return nativeResponse;
+  }, async () => { throw new Error('Loading a publication cannot authorize execution'); });
+  const call = controller.call('fixture');
+  const markup = renderToStaticMarkup(React.createElement(LaunchDialog, {
+    publication: reference, mode: 'direct', call, close() {}, queued() {}, started() {},
+    async startExecution() { throw new Error('Unexpected start'); },
+  }));
+  assert.match(markup, /正在读取固化版本的步骤/);
+  assert.doesNotMatch(markup, /0 \/ 0|核对发令清单/);
+  assert.equal((await loadLaunchPublication(call, reference)).specification.steps.length, 1);
+
+  nativeResponse = { publication: { ...detail, publication_revision: 3 } };
+  await assert.rejects(loadLaunchPublication(call, reference), /固化版本详情不完整或与所选版本不一致/);
+  nativeResponse = { publication: reference };
+  await assert.rejects(loadLaunchPublication(call, reference), /固化版本详情不完整或与所选版本不一致/);
+  nativeResponse = { publication: { ...detail, specification: { ...specification, steps: [] } } };
+  assert.deepEqual((await loadLaunchPublication(call, reference)).specification.steps, []);
+});
+
+test('the monitor defaults to a live run while honoring an explicit visible selection', () => {
+  const done: Run = { runId: 'done', status: 'PASS', mode: 'JUDGE', steps: [], abnormals: [] };
+  const judge: Run = { ...done, runId: 'judge', status: 'RUNNING' };
+  const live: Run = { runId: 'live', status: 'RUNNING', mode: 'EXECUTE', steps: [], abnormals: [] };
+  assert.equal(preferredRun([done, judge, live], '')?.runId, 'live');
+  assert.equal(preferredRun([done, live], 'done')?.runId, 'done');
+  assert.equal(preferredRun([done], '')?.runId, 'done');
+});
 
 test('preparing approval stays read-only and an asynchronous review cannot cross models', async () => {
   const calls: string[] = [];
@@ -118,4 +157,24 @@ test('run comparison and failed step selection support software regression workf
   assert.equal(diff.passedCount, 1);
   assert.equal(diff.rows.find(row => row.stepId === 's2')?.change, 'fixed');
   assert.equal(diff.rows.find(row => row.stepId === 's3')?.change, 'still_failed');
+});
+
+test('sequence explorer puts live work above the pending queue and leaves publication selection to review', () => {
+  const html = renderToStaticMarkup(React.createElement(RunExplorer, {
+    modelId: 'fixture',
+    liveRuns: [
+      { runId: 'archived', mode: 'EXECUTE', status: 'PASS', name: '结束任务', steps: [], abnormals: [] },
+      { runId: 'judge', mode: 'JUDGE', status: 'RUNNING', name: '伴随任务', steps: [], abnormals: [] },
+      { runId: 'execute', mode: 'EXECUTE', status: 'WAITING_CONFIRMATION', name: '当前任务', steps: [], abnormals: [] },
+    ],
+    queue: [{ queueItemId: 'next', specificationId: 'next', name: '排队任务', publicationRevision: 2, selectedSteps: ['a'] }],
+    call: async () => { throw new Error('Rendering the explorer should not call the runtime'); },
+    onRefresh() {}, onStartQueueItem() {}, onEditQueueItem() {}, onSelectRun() {}, onOpenReview() {}, onQueueChanged() {},
+  }));
+  assert.ok(html.indexOf('data-list="current"') < html.indexOf('data-list="queue"'));
+  assert.ok(html.indexOf('当前任务') < html.indexOf('伴随任务'));
+  assert.match(html, /title="当前任务[^"]*" aria-current="true"/);
+  assert.match(html, /aria-label="启动 排队任务" disabled/);
+  assert.match(html, /打开审核固化/);
+  assert.doesNotMatch(html, /结束任务|已固化细则/);
 });

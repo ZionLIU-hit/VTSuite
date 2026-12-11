@@ -66,8 +66,30 @@
   cursor: ew-resize;
 }
 
+.vh-plot-svg[data-drag-visual='ref-y'] {
+  cursor: ns-resize;
+}
+
 .vh-plot-svg text {
   fill: currentColor;
+}
+
+.vh-reference-coordinate,
+.vh-reference-readout {
+  font-size: 11px;
+}
+
+.vh-reference-readout {
+  color: var(--tm-text, #1f2937);
+}
+
+.vh-reference-readout-bg {
+  fill: var(--tm-bg, #fff);
+  stroke: var(--tm-border, #d9dee7);
+}
+
+.vh-reference-series-name {
+  font-weight: 600;
 }
 
 .vh-xyz-axis-title,

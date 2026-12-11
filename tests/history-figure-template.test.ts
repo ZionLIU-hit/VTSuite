@@ -109,11 +109,28 @@ test('history renderer applies template axes, per-series mode, line style, visib
       reference: { sourceId: column.referenceSourceId!, packetId: column.packetId!, telemetryId: column.telemetryId! } })),
     plotSettings: timeSettings, useExplicitPlotSettings: true,
   }));
-  assert.match(timeMarkup, /data-reference-line-id="time-marker"><line x1="148\.5" y1="18" x2="148\.5"/,
+  assert.match(timeMarkup, /data-reference-line-id="time-marker"[^>]*><line x1="148\.5" y1="18" x2="148\.5"/,
     'VTM history axes and x reference lines use elapsed seconds');
+  assert.match(timeMarkup, /data-reference-series-id="col-time"[^>]*><title>Time \(TIME\)\n[^<]*03\.000\n3<\/title>/);
   assert.match(timeMarkup, /VTM elapsed seconds/);
   assert.match(timeMarkup, /text-anchor="start">2<\/text>/);
   assert.match(timeMarkup, /text-anchor="end">10<\/text>/);
+});
+
+test('interactive time guides stay attached to the recorded instant after panning', () => {
+  const settings = defaultPlotSettings('time', []);
+  settings.referenceLines = [{ id: 'anchor', axis: 'x', value: 3, timeNs: '3000000000', label: '08:00:03.000' }];
+  const render = (fromNs: string, toNs: string) => renderToStaticMarkup(React.createElement(HistoryPlot, {
+    data: { fromNs, toNs, series: [] }, mode: 'time', width: 800, height: 400, showControls: false,
+    plotSettings: settings,
+  }));
+  const original = render('0', '6000000000');
+  const panned = render('1000000000', '7000000000');
+  assert.match(original, /data-reference-line-id="anchor"[^>]*><line x1="420"/);
+  const inset = historyPlotInsets('time', 800);
+  const pannedX = Number(panned.match(/data-reference-line-id="anchor"[^>]*><line x1="([^"]+)"/)?.[1]);
+  assert.ok(Math.abs(pannedX - (inset.left + (800 - inset.left - inset.right) / 3)) < 1e-6);
+  assert.doesNotMatch(render('4000000000', '10000000000'), /data-reference-line-id="anchor"/);
 });
 
 test('history time ticks include both ends of a short window crossing local midnight', () => {

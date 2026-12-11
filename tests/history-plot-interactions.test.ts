@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatChangeCellValue, resizeFigure } from '../packages/vtsuite-history/src/history-figures.js';
+import { formatChangeCellValue, historyFigureFromVtmTemplate, historyFigureVtmTemplate, moveHistoryFigureCurve, resizeFigure, type HistoryFigure } from '../packages/vtsuite-history/src/history-figures.js';
 import {
   findNearestTimeSeriesPoint, formatCalloutValue, formatCompactCalloutText, isWithinHoverRadius, pairedWheelFactor, PLOT_HOVER_MAX_DISTANCE_PX,
-  rangeFromPixelBox, rotateHistoryPlotView3D,
+  historyReferenceSample, rangeFromPixelBox, rotateHistoryPlotView3D,
 } from '../packages/vtsuite-history/src/history-plot.js';
-import { panRange, zoomRange } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
+import { defaultPlotSettings, panRange, zoomRange } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
 
 test('XY box selection maps pixel bounds to X and inverted Y data ranges', () => {
   assert.deepEqual(rangeFromPixelBox([0, 100], 25, 75, 0, 100), [25, 75]);
@@ -86,6 +86,50 @@ test('resizeFigure supports 1x2 horizontal split and custom NxM multi-subplot la
   assert.deepEqual(custom.panels.map(panel => panel.ids), [['v1', 'v2'], ['v3'], [], [], [], []]);
 });
 
+test('moving a history curve preserves its source identity, appearance, mode and both panels', () => {
+  const sourceRef = { sourceId: 'one', packetId: 'p', telemetryId: 'shared' };
+  const destinationRef = { ...sourceRef, sourceId: 'two' };
+  const columns = [
+    { id: 'first', name: 'First', telemetryId: 'shared', referenceSourceId: 'one', packetId: 'p' },
+    { id: 'second', name: 'Second', telemetryId: 'shared', referenceSourceId: 'two', packetId: 'p' },
+  ];
+  const source = defaultPlotSettings('time', [sourceRef]);
+  const destination = defaultPlotSettings('time', [destinationRef]);
+  const moved = { ...source.series[0]!, label: 'Keep label', color: '#13579b', visible: false,
+    valueMode: 'decoded' as const, axis: 'right' as const, style: 'step' as const, lineWidth: 3.2, linePattern: 'dash-dot' as const };
+  source.series = [moved];
+  source.axes.right = { automatic: false, min: -1, max: 6 };
+  destination.axes.left = { automatic: false, min: 4, max: 200 };
+  const config: HistoryFigure = { layout: '1×2', panels: [
+    { id: 's', type: 'time', ids: ['first'], settings: source, seriesValueModes: true },
+    { id: 'd', type: 'time', ids: ['second'], settings: destination },
+  ] };
+  const figure = moveHistoryFigureCurve(config, columns, 'first', 0, 1, 'raw');
+  assert.deepEqual(figure.panels.map(panel => [panel.id, panel.ids]), [['s', []], ['d', ['second', 'first']]]);
+  assert.deepEqual(figure.panels[0]!.settings!.series, []);
+  assert.deepEqual(figure.panels[1]!.settings!.series, [{ ...destination.series[0], valueMode: 'raw' }, moved]);
+  assert.equal(figure.panels[1]!.seriesValueModes, true);
+  assert.deepEqual(figure.panels.map(panel => panel.settings!.axes), [source.axes, destination.axes]);
+  assert.deepEqual(config.panels.map(panel => panel.ids), [['first'], ['second']]);
+
+  const reloaded = historyFigureFromVtmTemplate(historyFigureVtmTemplate(figure, columns, 'raw'), columns);
+  assert.deepEqual(reloaded.panels.map(panel => panel.ids), [[], ['second', 'first']]);
+  assert.deepEqual(reloaded.panels[1]!.settings!.series[1], moved);
+});
+
+test('curve transfer accepts empty same-type panels and ignores incompatible, duplicate and missing targets', () => {
+  const columns = [{ id: 'first', name: 'First', telemetryId: 'state' }];
+  const config: HistoryFigure = { layout: '2×3', panels: [
+    { type: 'step', ids: ['first'] }, { type: 'step', ids: [] }, { type: 'time', ids: [] },
+    { type: 'xy', ids: [] }, { type: 'xyz', ids: [] }, { type: 'step', ids: ['first'] },
+  ] };
+  assert.deepEqual(moveHistoryFigureCurve(config, columns, 'first', 0, 1, 'decoded').panels.map(panel => panel.ids),
+    [[], ['first'], [], [], [], ['first']]);
+  for (const to of [0, 2, 3, 4, 5, 6])
+    assert.equal(moveHistoryFigureCurve(config, columns, 'first', 0, to, 'decoded'), config);
+  assert.equal(moveHistoryFigureCurve(config, columns, 'missing', 0, 1, 'decoded'), config);
+});
+
 test('formatCalloutValue balances length and precision while keeping exact value available', () => {
   const longFloat = formatCalloutValue('-5.2536730766296387');
   assert.equal(longFloat.display, '-5.253673');
@@ -136,4 +180,14 @@ test('history time-series hit testing selects a single narrow spike, bucket peak
 
   const nonMonotonic = [pt(200, 100, 'n1'), pt(80, 50, 'n2')];
   assert.equal(findNearestTimeSeriesPoint(nonMonotonic, 82, 52, 1, 1, { monotonicX: false })?.point.source.receiveNs, 'n2');
+});
+
+test('guide readouts choose rendered samples, retain state holds and respect breaks', () => {
+  const a = { x: 20 }, b = { x: 40 }, c = { x: 110, breakBefore: true };
+  assert.equal(historyReferenceSample([a, b, c], 38, true, false), b);
+  assert.equal(historyReferenceSample([a, b, c], 38, true, true), a);
+  assert.equal(historyReferenceSample([a, b, c], 40, true, true), b);
+  assert.equal(historyReferenceSample([a, b, c], 80, true, false), undefined);
+  assert.equal(historyReferenceSample([a, b, c], 130, true, false), undefined);
+  assert.equal(historyReferenceSample([b, c, a], 24, false, false), a);
 });

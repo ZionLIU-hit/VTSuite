@@ -8,10 +8,7 @@ export type ExecutionGrant = { grantId: string; bindingMessage: string; commands
 export type StartExecution = (args: Json) => Promise<{ run: Run }>;
 export type LaunchMeta = { dutVersion?: string; parentRunId?: string; runPurpose?: RunPurpose };
 
-export function LaunchDialog({
-  publication, mode, item, initialSelectedSteps, defaultDutVersion = '', parentRunId, runPurpose = 'INITIAL',
-  call, startExecution, close, queued, started,
-}: {
+type LaunchDialogProps = {
   publication: Publication;
   mode: LaunchMode;
   item?: QueueItem;
@@ -24,12 +21,61 @@ export function LaunchDialog({
   close(): void;
   queued(): void;
   started(run: Run, meta: LaunchMeta): void;
-}) {
-  const steps = publication.specification?.steps ?? [];
-  const [selected, setSelected] = useState(() => new Set(
-    item?.selectedSteps
-    ?? (initialSelectedSteps?.length ? initialSelectedSteps : steps.map(step => step.step_id)),
-  ));
+};
+
+export async function loadLaunchPublication(call: Call, reference: Publication) {
+  const { specificationId, publicationRevision } = publicRef(reference);
+  const { publication } = await call<{ publication?: Publication }>('test.publish.get', { specificationId, publicationRevision });
+  if (publication?.specification_id !== specificationId || publication?.publication_revision !== publicationRevision
+    || !publication.specification || !Array.isArray(publication.specification.steps)) {
+    throw new Error('固化版本详情不完整或与所选版本不一致。');
+  }
+  return { ...publication, specification: publication.specification };
+}
+
+export function LaunchDialog(props: LaunchDialogProps) {
+  const { publication, mode, item } = props;
+  const key = JSON.stringify([publication.specification_id, publication.publication_revision, mode, item?.queueItemId]);
+  return <LaunchPublication key={key} {...props}/>;
+}
+
+function LaunchPublication(props: LaunchDialogProps) {
+  const { publication: reference, call, close } = props;
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ publication: Awaited<ReturnType<typeof loadLaunchPublication>> } | { error: string }>();
+  useEffect(() => {
+    let disposed = false;
+    void loadLaunchPublication(call, reference)
+      .then(publication => { if (!disposed) setResult({ publication }); })
+      .catch(reason => { if (!disposed) setResult({ error: reason instanceof Error ? reason.message : String(reason) }); });
+    return () => { disposed = true; };
+  }, [call, reference.specification_id, reference.publication_revision, attempt]);
+
+  if (result && 'publication' in result && result.publication.specification.steps.length) {
+    return <LaunchSetup {...props} publication={result.publication}/>;
+  }
+  const error = result && 'error' in result ? result.error : '';
+  return <Dialog wide title="读取固化版本" close={close} actions={<>
+    <button onClick={close}>关闭</button>
+    {error && <button onClick={() => { setResult(undefined); setAttempt(value => value + 1); }}>重试</button>}
+  </>}>
+    <div className="vt-test-summary-line"><strong>{reference.specification?.name || String(reference.name ?? reference.specification_id)}</strong>
+      <span>Rev #{reference.publication_revision}</span></div>
+    {error ? <p className="vt-test-inline-alert" role="alert">{error}</p>
+      : <p role="status">{result ? '此固化版本没有可运行的步骤。' : '正在读取固化版本的步骤…'}</p>}
+  </Dialog>;
+}
+
+function LaunchSetup({
+  publication, mode, item, initialSelectedSteps, defaultDutVersion = '', parentRunId, runPurpose = 'INITIAL',
+  call, startExecution, close, queued, started,
+}: Omit<LaunchDialogProps, 'publication'> & { publication: Awaited<ReturnType<typeof loadLaunchPublication>> }) {
+  const steps = publication.specification.steps;
+  const [selected, setSelected] = useState(() => {
+    const preset = item?.selectedSteps ?? initialSelectedSteps;
+    const requested = preset ? new Set(preset) : undefined;
+    return new Set(steps.map(step => step.step_id).filter(id => !requested || requested.has(id)));
+  });
   const [startStepId, setStartStepId] = useState(steps[0]?.step_id ?? '');
   const [dutVersion, setDutVersion] = useState(defaultDutVersion);
   const [t0PresetSeconds, setT0] = useState<number | undefined>(item?.t0PresetSeconds);
@@ -49,7 +95,7 @@ export function LaunchDialog({
     runPurpose,
   });
   const submit = async () => {
-    if (busy) return;
+    if (busy || !canSubmit) return;
     setError(''); setBusy(true);
     try {
       const presets = { ...(t0PresetSeconds !== undefined ? { t0PresetSeconds } : {}), ...(f0OffsetSeconds !== undefined ? { f0OffsetSeconds } : {}) };

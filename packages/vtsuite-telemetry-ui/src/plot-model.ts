@@ -17,7 +17,7 @@ export interface PlotSeries {
   linePattern: SeriesLinePattern;
   lineWidth: number;
 }
-export interface PlotReferenceLine { id: string; axis: PlotAxis; value: number; label: string }
+export interface PlotReferenceLine { id: string; axis: PlotAxis; value: number; label: string; timeNs?: string }
 export interface View3DSpec { azimuth: number; elevation: number; zoom: number }
 export interface LegendLayout { x: number; y: number; width: number; height: number; sizeMode?: 'auto' | 'manual'; positionMode?:'right'|'free' }
 export interface PlotSettings {

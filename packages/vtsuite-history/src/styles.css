@@ -172,6 +172,12 @@ dialog.vh-floating-tool{position:fixed;inset:auto;z-index:1850;margin:0}
 .vh-plot-data{display:flex;flex:1;min-width:0;min-height:0;flex-direction:column}
 .vh-plot-loading{flex:none;margin:0;padding:4px 8px;color:var(--vh-muted);font-size:10pt}
 .vh-figure-panel.active{border-color:var(--vh-accent)}
+.vh-figure-panel[data-curve-drop-target]{position:relative}
+.vh-figure-panel[data-curve-drop-target]::after{content:'';position:absolute;inset:0;z-index:12;pointer-events:none;box-shadow:inset 0 0 0 2px var(--vh-accent);background:color-mix(in srgb,var(--vh-accent) 10%,transparent)}
+.vh-curve-drag-preview{position:fixed;z-index:13;top:0;left:0;pointer-events:none;max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px 9px;border:1px solid var(--vh-line);border-radius:4px;background:var(--vh-bg);color:var(--vh-text)}
+.vh-curve-drag-preview::before{display:inline-block;vertical-align:middle;content:'';width:14px;height:2px;margin-right:6px;background:var(--vh-drag-curve-color)}
+.vh-curve-drag-preview[data-compatible='true']{border-color:var(--vh-accent)}
+.vh-plot-legend button[data-curve-transfer='true']{cursor:grab;touch-action:none}
 .vh-figure-seat{margin:3px 5px}
 .vh-figure-options{display:flex;gap:6px 12px;flex-wrap:wrap;padding:9px;border-bottom:1px solid var(--vh-line);max-height:160px;overflow:auto}
 .vh-figure-options label{display:flex;gap:4px;align-items:center}
