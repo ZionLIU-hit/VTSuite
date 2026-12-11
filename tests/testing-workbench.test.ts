@@ -174,7 +174,10 @@ test('sequence explorer puts live work above the pending queue and leaves public
   assert.ok(html.indexOf('data-list="current"') < html.indexOf('data-list="queue"'));
   assert.ok(html.indexOf('当前任务') < html.indexOf('伴随任务'));
   assert.match(html, /title="当前任务[^"]*" aria-current="true"/);
+  assert.match(html, /aria-label="刷新测试序列"/);
+  assert.match(html, /title="排队任务 · Rev #2 · 1 步"/);
   assert.match(html, /aria-label="启动 排队任务" disabled/);
+  assert.match(html, /aria-label="更多操作 排队任务" aria-haspopup="menu" aria-expanded="false"/);
   assert.match(html, /打开审核固化/);
   assert.doesNotMatch(html, /结束任务|已固化细则/);
 });

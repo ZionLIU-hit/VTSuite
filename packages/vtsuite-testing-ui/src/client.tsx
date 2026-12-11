@@ -292,7 +292,7 @@ function mount(ctx: Context) {
       </Dialog>}
     </div>;
   }
-  function RunExplorerPane() {
+  function RunExplorerPane({ active }: PropsRuntime<'vtsuite.explorer'>) {
     const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
     const modelId = state.modelId;
     const call = useMemo(() => c.call(modelId), [modelId]);
@@ -301,7 +301,7 @@ function mount(ctx: Context) {
       setMonitorModal({ kind: 'launch', mode: 'queue', item,
         publication: { specification_id: item.specificationId, publication_revision: item.publicationRevision, name: item.name } });
     };
-    return <RunExplorer key={modelId}
+    return <RunExplorer key={modelId} active={active}
       modelId={modelId}
       queue={state.queue}
       liveRuns={state.liveRuns}

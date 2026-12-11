@@ -1,12 +1,14 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { isLive, move, statusLabels, statusTone, type Call, type QueueItem, type Run } from './model.js';
 
 const FolderIcon = <svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M1.75 2.5A1.25 1.25 0 0 0 .5 3.75v8.5c0 .69.56 1.25 1.25 1.25h12.5c.69 0 1.25-.56 1.25-1.25V5.5c0-.69-.56-1.25-1.25-1.25H7.62L6.37 2.86A1.25 1.25 0 0 0 5.45 2.5H1.75Z"/></svg>;
 
-type ContextMenuState = { x: number; y: number; queueItemId: string };
+type ContextMenuState = { x: number; y: number; queueItemId: string; trigger?: HTMLButtonElement };
 
 export function RunExplorer({
   modelId,
+  active = true,
   queue,
   liveRuns,
   activeRunId,
@@ -19,6 +21,7 @@ export function RunExplorer({
   onQueueChanged,
 }: {
   modelId: string;
+  active?: boolean;
   queue: QueueItem[];
   liveRuns: Run[];
   activeRunId?: string;
@@ -36,13 +39,35 @@ export function RunExplorer({
   const [error, setError] = useState('');
   const currentHeading = useId();
   const queueHeading = useId();
+  const menuId = useId();
+  const menuRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => { if (!active) setMenu(undefined); }, [active]);
   useEffect(() => {
     if (!menu) return;
+    const menuElement = menuRef.current;
+    const menuItems = () => [...(menuElement?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
+    menuItems()[0]?.focus({ preventScroll: true });
     const close = (event: PointerEvent) => {
-      if (!(event.target instanceof Element) || !event.target.closest('.vt-run-explorer-menu')) setMenu(undefined);
+      if (event.target instanceof Node && (menuElement?.contains(event.target) || menu.trigger?.contains(event.target))) return;
+      setMenu(undefined);
     };
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenu(undefined); };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setMenu(undefined);
+        menu.trigger?.focus({ preventScroll: true });
+        return;
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !menuElement?.contains(document.activeElement)) return;
+      const items = menuItems();
+      if (!items.length) return;
+      const index = items.findIndex(item => item === document.activeElement);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+        : (index + items.length + (event.key === 'ArrowDown' ? 1 : -1)) % items.length;
+      event.preventDefault();
+      items[next]?.focus({ preventScroll: true });
+    };
     const onBlur = () => setMenu(undefined);
     window.addEventListener('pointerdown', close, true);
     window.addEventListener('keydown', onKey);
@@ -62,7 +87,7 @@ export function RunExplorer({
   const currentlySending = currentRuns.some(run => run.mode === 'EXECUTE');
   const selectedRunId = currentRuns.some(run => run.runId === activeRunId) ? activeRunId : currentRuns[0]?.runId;
   const menuIndex = menu ? queue.findIndex(item => item.queueItemId === menu.queueItemId) : -1;
-  const menuItem = queue[menuIndex];
+  const menuItem = active ? queue[menuIndex] : undefined;
 
   const updateQueue = async (method: string, args: Record<string, unknown>) => {
     if (busy) return;
@@ -83,12 +108,10 @@ export function RunExplorer({
     if (ordered !== queue) void updateQueue('test.queue.reorder', { queueItemIds: ordered.map(item => item.queueItemId) });
   };
 
-  const openMenu = (event: React.MouseEvent, queueItemId: string) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const x = Math.max(8, Math.min(event.clientX, window.innerWidth - 180));
-    const y = Math.max(44, Math.min(event.clientY, window.innerHeight - 200));
-    setMenu({ queueItemId, x, y });
+  const openMenu = (queueItemId: string, clientX: number, clientY: number, trigger?: HTMLButtonElement) => {
+    const x = Math.max(8, Math.min(clientX, window.innerWidth - 180));
+    const y = Math.max(8, Math.min(clientY, window.innerHeight - 200));
+    setMenu({ queueItemId, x, y, trigger });
   };
 
   return <section className="vt-run-explorer" aria-label="测试序列资源管理器">
@@ -115,22 +138,39 @@ export function RunExplorer({
         <h2 className="vt-run-group-heading" id={queueHeading}><span aria-hidden="true" className="vt-run-folder-icon">{FolderIcon}</span>待执行队列 <small className="vt-run-count">{queue.length}</small></h2>
         <div className="vt-run-explorer-search">
           <input aria-label="搜索待执行队列" placeholder="搜索待执行队列" value={query} onChange={event => setQuery(event.target.value)}/>
-          <button type="button" title="刷新测试序列" aria-label="刷新测试序列" onClick={() => { setError(''); onRefresh(); }}>↻</button>
+          <button type="button" title="刷新测试序列" aria-label="刷新测试序列" onClick={() => { setError(''); onRefresh(); }}>
+            <span aria-hidden="true">↻</span><span className="vt-run-refresh-text">刷新</span>
+          </button>
         </div>
         <div className="vt-run-explorer-list" data-list="queue">
           {error && <p className="vt-run-explorer-hint" role="alert">{error}</p>}
           {!filteredQueue.length ? <p className="vt-run-explorer-hint">{queue.length ? '没有匹配的队列项' : '暂无排队项'}</p> :
             filteredQueue.map(({ item, index }) => {
               const name = item.name || item.specificationId;
-              return <div key={item.queueItemId} className="vt-run-tree-row" onContextMenu={event => openMenu(event, item.queueItemId)}>
+              return <div key={item.queueItemId} className="vt-run-tree-row" onContextMenu={event => {
+                event.preventDefault();
+                event.stopPropagation();
+                const trigger = event.currentTarget.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]') ?? undefined;
+                openMenu(item.queueItemId, event.clientX, event.clientY, trigger);
+              }}>
                 <button type="button" className="vt-run-tree-item" title={`${name} · Rev #${item.publicationRevision} · ${item.selectedSteps.length} 步`}
-                  onClick={() => onEditQueueItem(item)}>
+                  disabled={busy} onClick={() => onEditQueueItem(item)}>
                   <span className="vt-run-seq-num">{index + 1}</span>
                   <span className="vt-run-item-name">{name}</span>
                   <small className="vt-run-item-meta">R{item.publicationRevision} · {item.selectedSteps.length} 步</small>
                 </button>
-                <button type="button" className="vt-run-row-action" title={currentlySending ? '已有主动执行运行中' : '核对后启动此队列项'}
-                  aria-label={'启动 ' + name} disabled={busy || currentlySending} onClick={() => onStartQueueItem(item)}>▶</button>
+                <div className="vt-run-row-actions">
+                  <button type="button" className="vt-run-row-action" title={currentlySending ? '已有主动执行运行中' : '核对后启动此队列项'}
+                    aria-label={'启动 ' + name} disabled={busy || currentlySending} onClick={() => onStartQueueItem(item)}>▶</button>
+                  <button type="button" className="vt-run-row-action" title="更多队列操作" aria-label={'更多操作 ' + name} aria-haspopup="menu"
+                    aria-expanded={menu?.queueItemId === item.queueItemId} aria-controls={menu?.queueItemId === item.queueItemId ? menuId : undefined}
+                    onClick={event => {
+                      if (menu?.queueItemId === item.queueItemId) { setMenu(undefined); return; }
+                      const trigger = event.currentTarget;
+                      const bounds = trigger.getBoundingClientRect();
+                      openMenu(item.queueItemId, bounds.left, bounds.bottom + 4, trigger);
+                    }}>⋯</button>
+                </div>
               </div>;
             })}
         </div>
@@ -138,7 +178,8 @@ export function RunExplorer({
       </section>
     </div>}
 
-    {menu && menuItem && <div className="vt-run-explorer-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+    {menu && menuItem && createPortal(<div className="vt-run-explorer-menu" ref={menuRef} id={menuId}
+      role="menu" aria-label={`${menuItem.name || menuItem.specificationId} 队列操作`} style={{ left: menu.x, top: menu.y }}>
         <button role="menuitem" disabled={busy || currentlySending} onClick={() => { setMenu(undefined); onStartQueueItem(menuItem); }}>启动执行…</button>
         <button role="menuitem" disabled={busy} onClick={() => { setMenu(undefined); onEditQueueItem(menuItem); }}>编辑步骤与预置…</button>
         <hr/>
@@ -146,6 +187,6 @@ export function RunExplorer({
         <button role="menuitem" disabled={busy || menuIndex >= queue.length - 1} onClick={() => { setMenu(undefined); reorder(menuIndex, menuIndex + 1); }}>下移</button>
         <hr/>
         <button role="menuitem" disabled={busy} onClick={() => { setMenu(undefined); void updateQueue('test.queue.remove', { queueItemId: menuItem.queueItemId }); }}>移出测试序列</button>
-    </div>}
+    </div>, document.body)}
   </section>;
 }

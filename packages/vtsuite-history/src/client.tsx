@@ -17,6 +17,7 @@ import vtmButtons from '../../vtsuite-library-ui/src/vtm-buttons.css';
 import { downloadHistoryDiagnostics, HistoryDialog } from './history-dialog.js';
 import { TelemetryChipList } from './telemetry-chip-list.js';
 import { HistoryReplayDialog } from './history-replay-dialog.js';
+import { HistoryResultTabs } from './history-result-tabs.js';
 import { captureHistoryPlotPng } from './history-plot.js';
 import { borrowedFigureVariableIds, HistoryController, historyTabKey, historyVariableKey, MAX_HISTORY_VARIABLES, monitoringTemplateReferences, queryTemplateDocument, nsToLocalInput, formatReceiveTime, type HistoryState, type HistoryQueryTab, type HistoryReplayAgentCommand, type HistorySampling, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
 import { selectionToTsv, updateClipboardSelection, type ClipboardCell, type ClipboardMatrix } from './history-copy.js';
@@ -1301,17 +1302,8 @@ function mount(root: Context) {
             <span className="vh-flex"/>
             <button className="vh-btn vtm-toggle-action" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
           </header>
-          <div className="vh-tabs" role="tablist" aria-label="历史查询结果">
-            {state.tabs.slice().reverse().map(tab => <button key={historyTabKey(tab)} role="tab" data-history-tab-id={historyTabKey(tab)} aria-selected={state.activeTabId === historyTabKey(tab)}
-              onClick={() => controller.activateTab(historyTabKey(tab))} title={`${tab.title}\n${tab.columns.length} 项遥测\n接收时间：${nsToLocalInput(tab.fromNs).replace('T',' ')} ～ ${nsToLocalInput((BigInt(tab.toNs) - 1n).toString()).replace('T',' ')}`}>
-              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke={tab.view === 'plot' ? '#3479ae' : '#477e50'} strokeWidth="1.4">
-                {tab.view === 'plot' ? <path d="M1.5 2v11.5H15M3 10l3.5-3.5L9 8l5-5"/> : <><rect x="1.5" y="1.5" width="13" height="13" rx="1.2"/><path d="M2 5.5h12M6 2v12M2 10h12"/></>}
-              </svg><span>{tab.title}</span>
-              <span role="button" tabIndex={0} aria-label={'关闭结果 ' + historyTabKey(tab)} onClick={event => {
-                event.stopPropagation(); void controller.closeTab(historyTabKey(tab));
-              }}>×</span>
-            </button>)}
-          </div>
+          <HistoryResultTabs tabs={state.tabs} activeTabId={state.activeTabId}
+            onActivate={id => controller.activateTab(id)} onClose={id => controller.closeTab(id)}/>
             {activeTab ? <React.Fragment key={historyTabKey(activeTab)}>
             {activeTab.view !== 'plot' && <div className="vh-result-toolbar">
               <label>显示<select aria-label="历史值模式" value={activeTab.valueMode} onChange={event => void controller.setValueMode(historyTabKey(activeTab), event.target.value as HistoryValueMode)}>
