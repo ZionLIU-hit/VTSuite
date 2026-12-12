@@ -2,6 +2,7 @@ import path from 'node:path';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { resourceId } from '../../vtsuite-library/src/search/resources.js';
+import { COMMAND_CATEGORY } from '../../vtsuite-library/src/resource-kinds.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
@@ -136,7 +137,20 @@ export class TestingService {
   async confirm(modelId: string, method: TestingOperatorMethod, args: Args, signal: AbortSignal) {
     await this.ready();
     const scope = await this.access.forModel(modelId, signal);
-    return this.runtime.confirmOperatorAction(method, await this.nativeArgs(scope, args, signal), signal);
+    const result = await this.runtime.confirmOperatorAction(method, await this.nativeArgs(scope, args, signal), signal);
+    const publication = result.publication as Args | undefined;
+    const binDirectory = publication?.bin_directory;
+    if (method !== 'test.publish.approve' || result.status !== 'OK' || !scope.rootPath ||
+        typeof binDirectory !== 'string' || !binDirectory || path.basename(binDirectory) !== binDirectory) return result;
+    try {
+      const source = await this.library.catalog.register({
+        modelId: scope.modelId, path: path.join(scope.rootPath, COMMAND_CATEGORY, binDirectory),
+        displayName: binDirectory, category: COMMAND_CATEGORY, resourceKind: 'command_library',
+      }, signal);
+      return { ...result, binSourceId: source.id };
+    } catch (error) {
+      return { ...result, catalogWarning: (error as Error).message };
+    }
   }
 
   async forAgent(method: string, args: Args, agentId: string | undefined, signal: AbortSignal) {

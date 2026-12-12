@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Empty, NumberField, SelectField, Status } from './components.js';
+import { Empty, Status } from './components.js';
+import { companionMonitoring, GlobalMonitoring, StageMonitoring } from './companion-monitoring.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
-import { asJson, changeStepKind, makeStep, move, newId, stepKinds, summarizeDispatch, summarizeExpectation, withSteps, type Json, type Specification, type Step, type StepKind } from './model.js';
+import { asJson, makeStep, move, newId, stepKinds, withSteps, type Json, type Specification, type Step, type StepKind } from './model.js';
 
 export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles }: {
   specification?: Specification; dirty: boolean; busy: boolean;
@@ -10,33 +11,35 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
   loadMonitoringProfiles(): Promise<Json[]>;
 }) {
   const [fallbackId, setFallbackId] = useState('');
-  const selectedId = selection ?? fallbackId;
   const setSelectedId = select ?? setFallbackId;
-  const [draggedRow, setDraggedRow] = useState('');
-  const [mode, setMode] = useState<'table' | 'detail'>('table');
+  const [draggedStepId, setDraggedStepId] = useState('');
   const [showMonitor, setShowMonitor] = useState(false);
   const [monitorProfiles, setMonitorProfiles] = useState<Json[]>([]);
   const [monitorFeedback, setMonitorFeedback] = useState('');
+  const snapshot = asJson(specification?.monitoring_snapshot);
+  const loadMonitor = showMonitor || !!(snapshot.profile_id ?? snapshot.profileId);
+  useEffect(() => { setMonitorProfiles([]); }, [loadMonitoringProfiles]);
   useEffect(() => { setFallbackId(''); setShowMonitor(false); }, [specification?.specification_id]);
   useEffect(() => {
-    if (!showMonitor) return;
+    if (!loadMonitor) return;
     let active = true;
-    setMonitorFeedback('正在读取状态监视准则…');
+    setMonitorFeedback('正在读取状态监视规则包…');
     loadMonitoringProfiles().then(profiles => {
       if (!active) return;
       setMonitorProfiles(profiles);
-      setMonitorFeedback(profiles.length ? '' : '当前型号还没有保存状态监视准则。');
+      setMonitorFeedback(profiles.length ? '' : '当前型号还没有保存状态监视规则包。');
     }).catch(error => {
       if (active) setMonitorFeedback(error instanceof Error ? error.message : String(error));
     });
     return () => { active = false; };
-  }, [showMonitor, loadMonitoringProfiles]);
+  }, [loadMonitor, showMonitor, loadMonitoringProfiles]);
   if (!specification) return <Empty title="开始编制测试细则" actions={<>
     <button className="vt-test-primary" onClick={onNew}>新建细则</button><button onClick={onImport}>导入 Excel…</button>
   </>}>从资源管理器打开已有细则，或编制一份新细则。</Empty>;
   const spec = specification;
   const steps = spec.steps ?? [];
-  const selectedIndex = steps.findIndex(step => step.step_id === selectedId);
+  const requestedIndex = steps.findIndex(step => step.step_id === (selection ?? fallbackId));
+  const selectedIndex = steps.length ? Math.max(requestedIndex, 0) : -1;
   const selected = steps[selectedIndex];
   const edit = (step: Step) => onUpdate(withSteps(spec, steps.map(item => item.step_id === step.step_id ? step : item)));
   const insert = (kind: StepKind = 'TEXT') => {
@@ -52,7 +55,8 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
     setSelectedId(step.step_id);
   };
   const remove = () => {
-    const updated = steps.filter(step => step.step_id !== selectedId);
+    if (!selected) return;
+    const updated = steps.filter(step => step.step_id !== selected.step_id);
     onUpdate(withSteps(spec, updated));
     setSelectedId(updated[Math.min(selectedIndex, updated.length - 1)]?.step_id ?? '');
   };
@@ -61,15 +65,29 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
     if (reordered !== steps) onUpdate(withSteps(spec, reordered));
   };
   const patch = (change: Partial<Specification>) => onUpdate({ ...spec, ...change });
-  const monitoring = asJson(spec.monitoring_snapshot);
-  const embeddedProfile = asJson(monitoring.profile);
-  const hasEmbeddedProfile = Object.keys(embeddedProfile).length > 0;
-  const profileId = String(monitoring.profile_id ?? monitoring.profileId ?? '');
-  const activeProfile = hasEmbeddedProfile ? embeddedProfile : monitorProfiles.find(profile => profile.profile_id === profileId);
-  const profiles: [string, string][] = monitorProfiles.map(profile => [String(profile.profile_id), String(profile.name || profile.profile_id)]);
-  const availableRules: [string, string][] = (Array.isArray(activeProfile?.groups) ? activeProfile.groups.map(asJson) : []).flatMap(group =>
-    (Array.isArray(group.rules) ? group.rules.map(asJson) : []).map(rule => [String(rule.rule_id), [group.name, rule.name || rule.rule_id].filter(Boolean).join(' / ')] as [string, string]));
-  const guards = Array.isArray(monitoring.step_scoped_guards) ? monitoring.step_scoped_guards as Json[] : [];
+  const monitoring = companionMonitoring(spec, monitorProfiles);
+  const updateGuards = (records: Json[]) => patch({ monitoring_snapshot: { ...snapshot, step_scoped_guards: records } });
+  const stepIndexes = new Map(steps.map((step, index) => [step.step_id, index]));
+  const stagesByStep = new Map<string, typeof monitoring.stages>();
+  const unplacedStages: typeof monitoring.stages = [];
+  const selectedStageRules = new Set<string>();
+  for (const stage of monitoring.stages) {
+    const first = stepIndexes.get(stage.start);
+    const last = stepIndexes.get(stage.end);
+    if (first === undefined || last === undefined || first > last) {
+      unplacedStages.push(stage);
+      continue;
+    }
+    const stages = stagesByStep.get(stage.start) ?? [];
+    stages.push(stage);
+    stagesByStep.set(stage.start, stages);
+    if (first <= selectedIndex && selectedIndex <= last) {
+      stage.guards.forEach(guard => selectedStageRules.add(guard.ruleId));
+    }
+  }
+  const nextStageRule = monitoring.rules.find(rule => rule.enabled && !selectedStageRules.has(rule.id));
+  const stageEditor = (stage: (typeof monitoring.stages)[number]) => <StageMonitoring
+    key={stage.guards[0].index} stage={stage} steps={steps} monitoring={monitoring} onChange={updateGuards}/>;
   return <section className="vt-test-stage" aria-label="细则编制" aria-busy={busy}>
     <div className="vt-test-document-bar">
       <div className="vt-test-document-title">
@@ -83,77 +101,53 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
       </div>
     </div>
     <div className="vt-test-toolbar">
-      <div className="vt-test-segment" aria-label="编制视图">
-        <button aria-pressed={mode === 'table'} onClick={() => setMode('table')}>表格速编</button>
-        <button aria-pressed={mode === 'detail'} onClick={() => { setMode('detail'); if (!selected && steps[0]) setSelectedId(steps[0].step_id); }}>结构化精编</button>
-      </div>
       <div className="vt-test-actions">
         <button disabled={busy} onClick={() => insert()}>插入步骤</button>
         <button disabled={busy || !selected} onClick={duplicate}>复制</button>
         <button disabled={busy || !selected} onClick={remove}>删除</button>
         <button disabled={busy || selectedIndex < 1} aria-label="上移步骤" title="上移步骤" onClick={() => reorder(selectedIndex, selectedIndex - 1)}>↑</button>
         <button disabled={busy || !selected || selectedIndex === steps.length - 1} aria-label="下移步骤" title="下移步骤" onClick={() => reorder(selectedIndex, selectedIndex + 1)}>↓</button>
+        <button disabled={busy || !selected || !nextStageRule || selectedStageRules.has('')}
+          title={monitoring.profileValue ? '以选中步骤为起点' : '请先选择状态监视规则包'}
+          onClick={() => {
+            if (!selected || !nextStageRule) return;
+            updateGuards([...monitoring.guardRecords, { rule_id: '', start_step_id: selected.step_id, end_step_id: selected.step_id, violation_action: 'ALARM' }]);
+          }}>添加阶段监视</button>
       </div>
       <span className="vt-test-spacer"/>
-      <button onClick={() => setShowMonitor(value => !value)} aria-expanded={showMonitor}>过程监视</button>
       <button disabled={busy} onClick={onImport}>导入 Excel…</button>
       <button disabled={busy} onClick={onRemove}>删除草稿…</button>
     </div>
-    {showMonitor && <fieldset className="vt-test-process" disabled={busy}><legend>过程监视</legend>
-      <div className="vt-test-form-grid">
-        <SelectField label="状态监视准则" value={hasEmbeddedProfile ? '__embedded__' : profileId}
-          options={ [['', '不使用'], ...(hasEmbeddedProfile ? [['__embedded__', String(embeddedProfile.name ?? '内嵌准则')] as [string, string]] : []), ...profiles] }
-          onChange={profile_id => patch({ monitoring_snapshot: { ...monitoring, profile: undefined, profileId: undefined, profile_id } })}/>
-        <label className="vt-test-check"><input type="checkbox" checked={!!spec.telemetry_interruption_warning?.enabled}
-          onChange={event => patch({ telemetry_interruption_warning: { enabled: event.target.checked, timeout_ms: spec.telemetry_interruption_warning?.timeout_ms ?? 3000 } })}/>遥测中断提醒</label>
-        {spec.telemetry_interruption_warning?.enabled && <NumberField label="中断时限（ms）" minimum={1} value={spec.telemetry_interruption_warning.timeout_ms}
-          onChange={timeout_ms => patch({ telemetry_interruption_warning: { enabled: true, timeout_ms: timeout_ms ?? 3000 } })}/>}
-      </div>
-      {monitorFeedback && <p className="vt-test-muted" role="status">{monitorFeedback}</p>}
-      {guards.map((guard, index) => {
-        const opts = [['', '请选择'], ...steps.map(step => [step.step_id, step.step_name || '步骤 ' + step.sequence])] as [string, string][];
-        const patchGuard = (change: Json) => patch({ monitoring_snapshot: { ...monitoring, step_scoped_guards: guards.map((item, n) => n === index ? { ...guard, ...change } : item) } });
-        return <div key={index} className="vt-test-guard-row">
-          <SelectField label="规则" value={String(guard.rule_id ?? '')} options={ [['', '请选择'], ...availableRules] }
-            onChange={rule_id => patchGuard({ rule_id })}/>
-          <label className="vt-test-field"><span>开始步骤</span><select value={String(guard.start_step_id ?? '')} onChange={event => patchGuard({ start_step_id: event.target.value })}>{opts.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
-          <label className="vt-test-field"><span>结束步骤</span><select value={String(guard.end_step_id ?? '')} onChange={event => patchGuard({ end_step_id: event.target.value })}>{opts.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
-          <label className="vt-test-field"><span>违例动作</span><select value={String(guard.violation_action ?? 'ALARM')} onChange={event => patchGuard({ violation_action: event.target.value })}>
-            <option value="ALARM">告警</option><option value="ABORT_TEST">主动执行时中止</option>
-          </select></label>
-          <button onClick={() => patch({ monitoring_snapshot: { ...monitoring, step_scoped_guards: guards.filter((_, n) => n !== index) } })}>移除</button>
-        </div>;
-      })}
-      <button disabled={!availableRules.length || !steps.length} onClick={() => patch({ monitoring_snapshot: { ...monitoring, step_scoped_guards: [...guards, { rule_id: '', start_step_id: '', end_step_id: '', violation_action: 'ALARM' }] } })}>添加步骤区间规则</button>
-    </fieldset>}
-    <fieldset className={'vt-test-edit-layout' + (mode === 'detail' ? ' vt-test-detail-layout' : '')} disabled={busy}>
-      {steps.length ? mode === 'table' ? <div className="vt-test-table-scroll vt-test-steps"><table className="vt-test-table">
-        <thead><tr><th>序号</th><th>步型</th><th>步骤 / 说明</th><th>指令摘要</th><th>触发</th><th>预期判据</th><th>超时</th><th>标志</th><th>状态</th></tr></thead>
-        <tbody>{steps.map((step, index) => <tr key={step.step_id} data-selected={selectedId === step.step_id}
-          onDragOver={event => { if (draggedRow) event.preventDefault(); }}
-          onDrop={event => { event.preventDefault(); reorder(steps.findIndex(item => item.step_id === draggedRow), index); setDraggedRow(''); }}>
-          <td><button className="vt-test-row-select" draggable onDragStart={event => {
-            event.dataTransfer.setData('text/plain', step.step_id); event.dataTransfer.effectAllowed = 'move'; setDraggedRow(step.step_id);
-          }} onDragEnd={() => setDraggedRow('')} onClick={() => setSelectedId(step.step_id)} aria-label={'配置步骤 ' + step.sequence}>{step.sequence}</button></td>
-          <td><select aria-label={'步骤 ' + step.sequence + ' 步型'} value={step.step_kind} onChange={event => { setSelectedId(step.step_id); edit(changeStepKind(step, event.target.value as StepKind)); }}>
-            {Object.entries(stepKinds).map(([key, text]) => <option key={key} value={key}>{text}</option>)}</select></td>
-          <td className="vt-test-step-title"><input aria-label={'步骤 ' + step.sequence + ' 名称'} placeholder="输入步骤名称" value={step.step_name}
-            onChange={event => edit({ ...step, step_name: event.target.value })}/>
-            {!!step.description && <small title={step.description}>{step.description}</small>}</td>
-          <td><button className="vt-test-cell-action" type="button" onClick={() => setSelectedId(step.step_id)}>{step.payload?.command_id || (step.step_kind === 'COMMAND' ? '配置指令' : '—')}</button></td>
-          <td className="vt-test-number">{summarizeDispatch(step.dispatch)}</td>
-          <td className="vt-test-criterion-cell" title={summarizeExpectation(step.expectation)}>{summarizeExpectation(step.expectation) || '—'}</td>
-          <td className="vt-test-number">{step.expectation?.timeout_ms ? step.expectation.timeout_ms + ' ms' : '—'}</td>
-          <td><span className="vt-test-flag">{[step.establishes_anchor === 'T0' ? 'T0' : '', step.require_manual_confirm ? '确认' : ''].filter(Boolean).join(' / ') || '—'}</span></td>
-          <td><Status value={step.step_name.trim() ? undefined : 'WARNING'}/></td>
-        </tr>)}</tbody>
-      </table></div> : <ol className="vt-test-step-list" aria-label="步骤列表">{steps.map(step => (
-        <li key={step.step_id}><button data-selected={step.step_id === selectedId} onClick={() => setSelectedId(step.step_id)}>
+    <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} warning={spec.telemetry_interruption_warning}
+      open={showMonitor} setOpen={setShowMonitor} feedback={monitorFeedback}
+      selectProfile={profile_id => {
+        if (profile_id === monitoring.profileValue) return;
+        patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id,
+          step_scoped_guards: profile_id ? monitoring.guardRecords : [] } });
+      }} updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}>
+      {unplacedStages.map(stageEditor)}
+    </GlobalMonitoring>
+    <fieldset className="vt-test-edit-layout" disabled={busy}>
+      {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表">{steps.map((step, index) => (
+        <li key={step.step_id} onDragOver={event => { if (draggedStepId) event.preventDefault(); }}
+          onDrop={event => {
+            if (!draggedStepId) return;
+            event.preventDefault();
+            reorder(steps.findIndex(item => item.step_id === draggedStepId), index);
+            setDraggedStepId('');
+          }}>
+          {stagesByStep.get(step.step_id)?.map(stageEditor)}
+          <button className="vt-test-step-select" data-selected={index === selectedIndex} aria-current={index === selectedIndex ? 'step' : undefined}
+          draggable={!busy} onDragStart={event => {
+            event.dataTransfer.setData('text/plain', step.step_id);
+            event.dataTransfer.effectAllowed = 'move';
+            setDraggedStepId(step.step_id);
+          }} onDragEnd={() => setDraggedStepId('')} onClick={() => setSelectedId(step.step_id)}>
           <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}</small></span>
         </button></li>
       ))}</ol> : <Empty title="细则还没有步骤" actions={<button onClick={() => insert('VERDICT')}>添加判读步骤</button>}>插入说明、指令或判读步骤来编排测试流程。</Empty>}
       {selected && <StepEditor key={selected.step_id} step={selected} update={edit} resources={{ ...resources, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
-        browse={browse} close={mode === 'table' ? () => setSelectedId('') : undefined}/>}
+        browse={browse}/>}
     </fieldset>
     <footer className="vt-test-footer">{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
   </section>;

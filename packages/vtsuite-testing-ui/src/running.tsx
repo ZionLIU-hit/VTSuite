@@ -541,10 +541,14 @@ function StepConfirmation({ run, busy, error, close, allow }: { run: Run; busy: 
 export function ProcessEvents({ events }: { events: Json[] }) {
   if (!events.length) return null;
   return <section className="vt-test-run-section"><h3>过程监视事件</h3>
-    <div className="vt-test-table-scroll"><table className="vt-test-table"><thead><tr><th>时间</th><th>规则</th><th>事件</th></tr></thead>
+    <div className="vt-test-table-scroll"><table className="vt-test-table"><thead><tr><th>时间</th><th>范围</th><th>规则</th><th>事件</th></tr></thead>
       <tbody>{events.map((event, index) => {
         const ts = event.occurred_at_utc ?? event.recorded_at_utc ?? event.timestampUtc;
         return <tr key={index}><td>{localTime(typeof ts === 'string' ? ts : undefined)}</td>
+          <td title={event.test_monitor_scope === 'PHASE'
+            ? [event.phase_start_step_id, event.phase_end_step_id].map(textOf).join(' → ') : undefined}>
+            {event.test_monitor_scope === 'PHASE' ? '阶段' : event.test_monitor_scope === 'GLOBAL' ? '全局' : '未标注'}
+          </td>
           <td>{textOf(event.ruleName ?? event.rule_name ?? event.ruleId ?? event.rule_id) || '—'}</td>
           <td>{textOf(event.message ?? event.reason ?? event.status ?? event.kind) || '—'}</td></tr>;
       })}</tbody>

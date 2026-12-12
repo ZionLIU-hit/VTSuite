@@ -127,8 +127,13 @@ test('switching value source clears stale raw fields and ProcessEvents renders o
   assert.equal(switched.upper, undefined);
 
   const html = renderToStaticMarkup(React.createElement(ProcessEvents, {
-    events: [{ occurred_at_utc: '2026-12-09T01:02:03.456Z', rule_name: '过压急停', message: '触发告警' }],
+    events: [{ occurred_at_utc: '2026-12-09T01:02:03.456Z', rule_name: '过压急停', message: '触发告警', test_monitor_scope: 'GLOBAL' },
+      { occurred_at_utc: '2026-12-09T01:02:04.456Z', rule_name: '压力', message: '告警解除', test_monitor_scope: 'PHASE',
+        phase_start_step_id: 'S1', phase_end_step_id: 'S2' }],
   }));
+  assert.match(html, /全局/);
+  assert.match(html, /阶段/);
+  assert.match(html, /S1 → S2/);
   assert.match(html, /过压急停/);
   assert.match(html, /触发告警/);
   assert.doesNotMatch(html, /<td>—<\/td>/);
@@ -180,4 +185,30 @@ test('sequence explorer puts live work above the pending queue and leaves public
   assert.match(html, /aria-label="更多操作 排队任务" aria-haspopup="menu" aria-expanded="false"/);
   assert.match(html, /打开审核固化/);
   assert.doesNotMatch(html, /结束任务|已固化细则/);
+});
+
+test('structured authoring separates global and phase rules, trigger and verdict timing', async () => {
+  const { Authoring } = await import('../packages/vtsuite-testing-ui/src/authoring.js');
+  const { companionMonitoring } = await import('../packages/vtsuite-testing-ui/src/companion-monitoring.js');
+  const step = { ...makeStep('COMMAND'), sequence: 1, dispatch: { mode: 'CONDITION' } };
+  const profile = { profile_id: 'pack', name: '工况', groups: [{ name: '温度', rules: [
+    { rule_id: 'a', name: '全程' }, { rule_id: 'b', name: '启动' }, { rule_id: 'c', name: '停用', enabled: false },
+  ] }] };
+  const snapshot = { profile_id: 'pack', step_scoped_guards: [
+    { rule_id: 'b', start_step_id: step.step_id, end_step_id: step.step_id, violation_action: 'ALARM' },
+  ] };
+  const spec = { ...makeSpecification('test'), steps: [step], monitoring_snapshot: snapshot };
+  const monitoring = companionMonitoring(spec, [profile]);
+  assert.deepEqual(monitoring.globalRules.map(rule => rule.id), ['a']);
+  assert.deepEqual(monitoring.stages.map(stage => stage.start), [step.step_id]);
+  const html = renderToStaticMarkup(React.createElement(Authoring, {
+    specification: { ...spec, monitoring_snapshot: { ...snapshot, profile } }, dirty: false, busy: false,
+    definitions: [], resources: { protocols: [], bins: [], firmware: [] }, async loadMonitoringProfiles() { return [profile]; },
+    onNew() {}, onSave() {}, onImport() {}, onRemove() {}, onReview() {}, onUpdate() {},
+  }));
+  assert.doesNotMatch(html, /表格速编|结构化精编|BIN 制品|等待触发超时/);
+  for (const label of ['全局监视', '阶段监视', '状态监视规则包', '高级设置', 'BIN 指令文件'])
+    assert.ok(html.includes(label), label);
+  for (const label of ['触发条件等待上限（ms）', '结果判读时限（ms）'])
+    assert.equal(html.split(label).length, 2, label);
 });

@@ -177,6 +177,10 @@ struct TestingRunner::Impl {
     qint64 atNs = 0;
     QString source, target;
   };
+  struct ActiveMonitor {
+    QString action;
+    QJsonObject guard;
+  };
   struct Run {
     QString id, mode, state = "RUNNING", startedAtUtc, finishedAtUtc, failureCode, message;
     ResourceScope scope;
@@ -198,7 +202,8 @@ struct TestingRunner::Impl {
     bool confirmed = false, anyFailed = false, requiresTelemetry = false;
     bool archived = false, telemetryWarningOpen = false, warnOnTelemetryInterruption = false;
     QString activePhase;
-    QHash<QString, QString> activeMonitorActions, wholeRuleActions;
+    QHash<QString, ActiveMonitor> activeMonitors;
+    QHash<QString, QString> wholeRuleActions;
     QQueue<ObservedCommand> observations;
     ObservedCommand lastMatch;
     QString mirrorKey;
@@ -320,26 +325,32 @@ struct TestingRunner::Impl {
     run.confirmation = {};
     closeMirror(run);
     run.executionLock.reset();
+    bool monitorAborted = false;
+    for (const auto& key : run.activeMonitors.keys()) {
+      try { monitorAborted = consumeMonitor(run, key, "finish") || monitorAborted; }
+      catch (const std::exception& e) { qWarning() << "Testing monitor close:" << e.what(); }
+    }
+    run.activeMonitors.clear();
+    if (run.state == "PASS" && monitorAborted) {
+      run.state = "FAIL";
+      run.failureCode = "PROCESS_MONITOR_ABORT";
+      run.message = QStringLiteral("全局监视准则触发急停。");
+    }
     for (int i = 0; i < run.rows.size(); ++i) {
       auto row = run.rows.at(i).toObject();
       if (row.value("status") == "PENDING" || row.value("status") == "WAITING") {
-        row["status"] = i == run.index && state == "FAIL" ? "FAIL" : "NOT_RUN";
+        row["status"] = i == run.index && run.state == "FAIL" ? "FAIL" : "NOT_RUN";
         if (i == run.index) row["finishedAtUtc"] = run.finishedAtUtc;
         run.rows.replace(i, row);
       }
     }
-    for (const auto& key : run.activeMonitorActions.keys()) {
-      try { consumeMonitor(run, key, "finish"); }
-      catch (const std::exception& e) { qWarning() << "Testing monitor close:" << e.what(); }
-    }
-    run.activeMonitorActions.clear();
     if (archive && !run.archived) {
       auto document = json(run, true, true);
       document["abnormalities"] = document.take("abnormals");
       try { archive(run.scope, document, run.publication); run.archived = true; }
       catch (const std::exception& e) { run.message += QStringLiteral(" 归档失败：") + QString::fromUtf8(e.what()); }
     }
-    publishEvent(run, "test.run.finished", state, run.message.isEmpty() ? QStringLiteral("测试运行已结束。") : run.message);
+    publishEvent(run, "test.run.finished", run.state, run.message.isEmpty() ? QStringLiteral("测试运行已结束。") : run.message);
   }
   void failStep(Run& run, const QString& code, const QString& message) {
     auto row = run.currentRow();
@@ -659,7 +670,7 @@ struct TestingRunner::Impl {
       publishEvent(active, "test.run.started", mode, mode == "EXECUTE" ? QStringLiteral("主动执行已由操作员授权。") : QStringLiteral("伴随判读已开始。"));
     } catch (...) {
       closeMirror(active);
-      for (const auto& key : active.activeMonitorActions.keys()) {
+      for (const auto& key : active.activeMonitors.keys()) {
         try { consumeMonitor(active, key, "finish"); } catch (...) {}
       }
       throw;
@@ -786,16 +797,22 @@ struct TestingRunner::Impl {
     run.telemetryWarningOpen = interrupted;
   }
   void startMonitor(Run& run, const QString& key, const QJsonObject& profile, const QJsonArray& ids,
-                    const QJsonArray& excludes, const QString& action) {
+                    const QJsonArray& excludes, const QString& action, const QJsonObject& guard = {}) {
     const auto monitorId = run.id + '/' + key;
     const auto result = tmCall(run, "tm.testing.monitor.start", {{"monitorId", monitorId}, {"profile", profile}, {"ruleIds", ids}, {"excludedRuleIds", excludes}});
-    if (result.value("started").toBool()) run.activeMonitorActions[key] = action;
+    if (result.value("started").toBool()) run.activeMonitors.insert(key, ActiveMonitor{action, guard});
   }
   bool consumeMonitor(Run& run, const QString& key, const QString& operation) {
     const auto reply = tmCall(run, "tm.testing.monitor." + operation, {{"monitorId", run.id + '/' + key}});
+    const auto monitor = run.activeMonitors.value(key);
     bool abort = false;
     for (const auto& value : reply.value("events").toArray()) {
-      const auto event = value.toObject();
+      auto event = value.toObject();
+      event["test_monitor_scope"] = monitor.guard.isEmpty() ? "GLOBAL" : "PHASE";
+      if (!monitor.guard.isEmpty()) {
+        event["phase_start_step_id"] = monitor.guard.value("start_step_id");
+        event["phase_end_step_id"] = monitor.guard.value("end_step_id");
+      }
       run.monitorEvents.append(event);
       const auto kind = event.value("kind").toString();
       const auto related = event.value("related_event_id").toString();
@@ -805,8 +822,8 @@ struct TestingRunner::Impl {
         abnormal(run, "PROCESS_MONITOR_ALARM", QStringLiteral("过程准则告警：%1").arg(event.value("rule_name").toString()), QJsonArray{event});
         const auto eventRuleId = event.value("rule_id").toString(event.value("ruleId").toString());
         const auto action = key == "whole"
-          ? run.wholeRuleActions.value(eventRuleId, run.activeMonitorActions.value(key))
-          : run.activeMonitorActions.value(key);
+          ? run.wholeRuleActions.value(eventRuleId, monitor.action)
+          : monitor.action;
         abort = abort || (run.execute() && action == "ABORT_TEST");
       }
     }
@@ -825,7 +842,7 @@ struct TestingRunner::Impl {
     QJsonArray scoped;
     for (const auto& entry : snap.value("step_scoped_guards").toArray()) {
       const auto ruleId = entry.toObject().value("rule_id").toString();
-      if (!ruleId.isEmpty()) {
+      if (!ruleId.isEmpty() && !scopedIds.contains(ruleId)) {
         scopedIds.insert(ruleId);
         scoped.append(ruleId);
       }
@@ -842,38 +859,48 @@ struct TestingRunner::Impl {
     }
     startMonitor(run, "whole", profile, {}, scoped, "ALARM");
   }
+  static QString phaseMonitorKey(qsizetype index) {
+    return QStringLiteral("phase-%1").arg(index);
+  }
   void monitorAtStepStart(Run& run) {
     const auto snap = monitorSnapshot(run);
     const auto profile = snap.value("profile").toObject();
-    for (const auto& entry : snap.value("step_scoped_guards").toArray()) {
-      const auto guard = entry.toObject();
+    const auto guards = snap.value("step_scoped_guards").toArray();
+    for (qsizetype i = 0; i < guards.size(); ++i) {
+      const auto guard = guards.at(i).toObject();
       const auto id = guard.value("rule_id").toString();
       const auto first = run.stepIndices.value(guard.value("start_step_id").toString(), -1);
       const auto last = run.stepIndices.value(guard.value("end_step_id").toString(), -1);
       require(first >= 0 && last >= first && !id.isEmpty(), "PUBLICATION_INVALID", "过程准则区间绑定无效。");
-      if (first <= run.index && run.index <= last && !run.activeMonitorActions.contains(id))
-        startMonitor(run, id, profile, QJsonArray{id}, {}, guard.value("violation_action").toString("ALARM"));
+      const auto key = phaseMonitorKey(i);
+      if (first <= run.index && run.index <= last && !run.activeMonitors.contains(key))
+        startMonitor(run, key, profile, QJsonArray{id}, {}, guard.value("violation_action").toString("ALARM"), guard);
     }
   }
   bool monitorAtStepEnd(Run& run, int through) {
     bool abort = false;
-    for (const auto& entry : monitorSnapshot(run).value("step_scoped_guards").toArray()) {
-      const auto guard = entry.toObject();
-      const auto id = guard.value("rule_id").toString();
+    const auto guards = monitorSnapshot(run).value("step_scoped_guards").toArray();
+    for (qsizetype i = 0; i < guards.size(); ++i) {
+      const auto guard = guards.at(i).toObject();
+      const auto key = phaseMonitorKey(i);
       const auto last = run.stepIndices.value(guard.value("end_step_id").toString(), -1);
-      if (run.index <= last && last <= through && run.activeMonitorActions.contains(id)) {
-        abort = consumeMonitor(run, id, "finish") || abort;
-        run.activeMonitorActions.remove(id);
+      if (run.index <= last && last <= through && run.activeMonitors.contains(key)) {
+        abort = consumeMonitor(run, key, "finish") || abort;
+        run.activeMonitors.remove(key);
       }
     }
     return abort;
   }
   bool pollMonitors(Run& run) {
-    for (const auto& key : run.activeMonitorActions.keys()) if (consumeMonitor(run, key, "poll")) return true;
+    for (const auto& key : run.activeMonitors.keys()) if (consumeMonitor(run, key, "poll")) return true;
     return false;
   }
+  static int nextSelectedStep(const Run& run, int index) {
+    while (index < run.plan.size() && !run.selected.contains(stepId(run.plan.at(index).toObject()))) ++index;
+    return index;
+  }
   void enterStep(Run& run, qint64 observedCompletionNs = 0) {
-    while (run.index < run.plan.size() && !run.selected.contains(stepId(run.current()))) ++run.index;
+    run.index = nextSelectedStep(run, run.index);
     if (run.index >= run.plan.size()) {
       finish(run, run.anyFailed ? QStringLiteral("FAIL") : QStringLiteral("PASS"));
       return;
@@ -905,12 +932,13 @@ struct TestingRunner::Impl {
     const bool jumps = passed && stepKind(current) == "JUMP";
     const auto target = jumps ? run.stepIndices.value(jumpTarget(current), -1) : run.index + 1;
     require(!jumps || (target > run.index && target < run.plan.size()), "INVALID_JUMP", "已发布跳转的目标无效。");
-    if (monitorAtStepEnd(run, target - 1)) {
+    const auto next = nextSelectedStep(run, target);
+    if (monitorAtStepEnd(run, next - 1)) {
       finish(run, "FAIL", "PROCESS_MONITOR_ABORT", "过程准则触发急停。");
       return;
     }
     if (!passed) {
-      ++run.index;
+      run.index = next;
       enterStep(run);
       return;
     }
@@ -927,8 +955,8 @@ struct TestingRunner::Impl {
           run.rows.replace(i, skipped);
         }
       }
-      run.index = target;
-    } else ++run.index;
+    }
+    run.index = next;
     enterStep(run, observedCompletionNs);
   }
   QJsonObject capture(Run& run, const QJsonArray& criteria, qint64 beforeReceiveNs = 0,

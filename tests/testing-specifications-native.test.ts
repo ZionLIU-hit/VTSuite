@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
 import { randomUUID } from 'node:crypto';
@@ -34,6 +34,56 @@ async function fixture() {
   };
   return { ...native, call, save, publish };
 }
+
+test('draft names follow the VTP format and approved BINs share the draft basename', { timeout: 30_000 }, async () => {
+  const f = await fixture();
+  try {
+    const specificationId = 'spec-legacy-name';
+    const payload = {
+      command_source: 'protocol_command', protocol_resource_id: f.protocolResourceId,
+      command_id: 'TC-DEMO', parameters: { Mode: 1, Value: 513 },
+    };
+    const steps = [{
+      ...textStep('command'), step_kind: 'COMMAND',
+      payload: { physical_commands: [payload, { ...payload, parameters: { Mode: 0, Value: 123 } }] },
+    }];
+    const original = await f.save(specificationId, steps);
+    const draftFolder = path.join(f.resources, '.vtsuite', 'testing', 'drafts');
+    const [originalFile] = await readdir(draftFolder);
+    assert.match(originalFile, /^spec-legacy-name_\d{8}-\d{6}_[A-F0-9]{8}\.vtspec\.json$/);
+    const legacyFile = path.join(draftFolder, specificationId + '.vtspec.json');
+    await rename(path.join(draftFolder, originalFile), legacyFile);
+    assert.deepEqual((await f.call('test.spec.get', { specificationId })).specification, original);
+
+    const specification = { ...original, name: '姿态/速率:复核' };
+    await assert.rejects(f.call('test.spec.saveDraft', { specification, expectedRevision: 'stale' }),
+      { code: 'VERSION_CONFLICT' });
+    const edited = (await f.call('test.spec.saveDraft', {
+      specification, expectedRevision: original.revision,
+    })).specification as Record<string, any>;
+    const namedFiles = await readdir(draftFolder);
+    assert.equal(namedFiles.length, 1);
+    assert.match(namedFiles[0], /^姿态_速率_复核_\d{8}-\d{6}_[A-F0-9]{8}\.vtspec\.json$/);
+    const stem = namedFiles[0].slice(0, -'.vtspec.json'.length);
+    assert.equal(((await f.call('test.spec.list')).specifications as Array<Record<string, unknown>>)[0].specification_id,
+      specificationId);
+
+    const commandFolder = path.join(f.resources, '指令', stem);
+    await f.call('test.spec.preflight', { specificationId });
+    await assert.rejects(readdir(commandFolder), { code: 'ENOENT' });
+    const publication = await f.publish(specificationId, edited.revision);
+    assert.equal(publication.bin_directory, stem);
+    assert.deepEqual(await readdir(draftFolder), namedFiles);
+    const bins = (await readdir(commandFolder)).sort();
+    assert.equal(bins.length, 2);
+    const frozen = publication.frozen_steps[0].compiled_commands;
+    for (const [index, bin] of bins.entries()) {
+      assert.match(bin, /\.bin$/);
+      assert.deepEqual(await readFile(path.join(commandFolder, bin)),
+        Buffer.from(frozen[index].command_payload_hex, 'hex'));
+    }
+  } finally { await f.dispose(); }
+});
 
 test('preflight freezes the declared command source and blocks empty triggers', { timeout: 30_000 }, async () => {
   const f = await fixture();

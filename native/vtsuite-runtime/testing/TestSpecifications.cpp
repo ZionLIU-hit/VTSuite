@@ -12,22 +12,26 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QLockFile>
+#include <QMap>
 #include <QMessageAuthenticationCode>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <iterator>
 
 namespace vtsuite {
 namespace {
 constexpr qint64 kJsonLimit = 32LL * 1024 * 1024;
 constexpr qint64 kWorkbookLimit = 32LL * 1024 * 1024;
 constexpr int kMaxSteps = 10000;
+const QString kDraftExtension = ".vtspec.json";
 
 QString uniqueId() {
   return QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -69,26 +73,25 @@ QString modelRoot(const ResourceScope& scope) {
   return info.canonicalFilePath();
 }
 
-QString directory(const ResourceScope& scope, const QStringList& parts, bool create = false) {
-  auto root = modelRoot(scope);
-  for (const auto& part : QStringList{".vtsuite", "testing"} + parts) {
-    const auto path = QDir(root).filePath(part);
-    QFileInfo info(path);
-    require(!info.isSymLink() && !info.isJunction() && (!info.exists() || info.isDir()),
+QString childDirectory(const QString& root, const QString& part, bool create) {
+  const auto path = QDir(root).filePath(part);
+  QFileInfo info(path);
+  require(!info.isSymLink() && !info.isJunction() && (!info.exists() || info.isDir()),
+    "OUTSIDE_REGISTERED_SCOPE", "测试细则目录不能重定向。");
+  if (!info.exists() && create) {
+    require(QDir(root).mkdir(part) || QFileInfo(path).isDir(), "TEST_STORAGE_FAILED", "无法创建测试细则目录。");
+    info.refresh();
+    require(info.isDir() && !info.isSymLink() && !info.isJunction(),
       "OUTSIDE_REGISTERED_SCOPE", "测试细则目录不能重定向。");
-    if (!info.exists() && create) {
-      require(QDir(root).mkdir(part) || QFileInfo(path).isDir(), "TEST_STORAGE_FAILED", "无法创建测试细则目录。");
-      info.refresh();
-      require(info.isDir() && !info.isSymLink() && !info.isJunction(),
-        "OUTSIDE_REGISTERED_SCOPE", "测试细则目录不能重定向。");
-    }
-    root = path;
   }
-  return root;
+  return path;
 }
 
-QString draftPath(const ResourceScope& scope, const QString& id, bool create = false) {
-  return QDir(directory(scope, {"drafts"}, create)).filePath(checkedId(id) + ".vtspec.json");
+QString directory(const ResourceScope& scope, const QStringList& parts, bool create = false) {
+  auto root = modelRoot(scope);
+  for (const auto& part : QStringList{".vtsuite", "testing"} + parts)
+    root = childDirectory(root, part, create);
+  return root;
 }
 
 QString revisionPath(const ResourceScope& scope, const QString& id, int revision, bool create = false) {
@@ -161,11 +164,56 @@ QJsonObject publicationSummary(const QJsonObject& publication) {
   return result;
 }
 
-QJsonObject validatedDraft(const ResourceScope& scope, const QString& id) {
-  auto draft = readJson(draftPath(scope, id), "TEST_SPEC_NOT_FOUND");
-  require(draft.value("model_id") == scope.modelId && draft.value("specification_id") == id
-    && draft.value("schema_version") == "2.0", "TEST_STORAGE_CORRUPT", "测试细则身份与型号目录不匹配。");
+struct DraftFile {
+  QString path;
+  QJsonObject content;
+};
+
+QList<DraftFile> draftFiles(const ResourceScope& scope, const QString& id = {}) {
+  static const QRegularExpression datedName(R"(_[0-9]{8}-[0-9]{6}_[A-F0-9]{8}$)");
+  const QDir root(directory(scope, {"drafts"}));
+  QList<DraftFile> drafts;
+  QSet<QString> seen;
+  for (const auto& entry : root.entryList({"*" + kDraftExtension}, QDir::Files, QDir::Time)) {
+    RequestGuard::checkpoint();
+    const auto stem = entry.chopped(kDraftExtension.size());
+    const bool hasDatedName = datedName.match(stem).hasMatch();
+    if (!id.isEmpty() && stem != id && !hasDatedName) continue;
+    const auto path = root.filePath(entry);
+    QJsonObject content;
+    try {
+      content = readJson(path, "TEST_SPEC_NOT_FOUND");
+    } catch (const RuntimeError& error) {
+      if (id.isEmpty() || stem == id || interruption(error)) throw;
+      continue;
+    }
+    const auto storedId = content.value("specification_id").toString();
+    if (!id.isEmpty() && stem != id && storedId != id) continue;
+    checkedId(storedId);
+    require((hasDatedName || storedId == stem) && (id.isEmpty() || storedId == id)
+      && content.value("model_id") == scope.modelId && content.value("schema_version") == "2.0",
+      "TEST_STORAGE_CORRUPT", "测试细则身份与型号目录不匹配。");
+    // The newest file wins if the old name survived a process interruption during a rename.
+    if (seen.contains(storedId)) continue;
+    seen.insert(storedId);
+    drafts.append({path, content});
+    if (!id.isEmpty()) break;
+  }
+  return drafts;
+}
+
+DraftFile findDraft(const ResourceScope& scope, const QString& id) {
+  return draftFiles(scope, checkedId(id)).value(0);
+}
+
+DraftFile requireDraft(const ResourceScope& scope, const QString& id) {
+  auto draft = findDraft(scope, id);
+  require(!draft.path.isEmpty(), "TEST_SPEC_NOT_FOUND", "测试细则或发布版本不存在。");
   return draft;
+}
+
+QJsonObject validatedDraft(const ResourceScope& scope, const QString& id) {
+  return requireDraft(scope, id).content;
 }
 
 QJsonObject normalizeDraft(QJsonObject proposed, const ResourceScope& scope) {
@@ -276,6 +324,85 @@ void appendChanges(QJsonArray& changes, const QString& path, const QJsonValue& b
 QJsonObject compareSpec(QJsonObject specification) {
   for (const auto* field : {"updated_at_utc", "review_status", "revision"}) specification.remove(field);
   return specification;
+}
+
+QString safeFilePart(QString value, const QString& fallback, qsizetype maximum) {
+  static const QRegularExpression forbidden(R"([<>:"/\\|?*\x00-\x1F])");
+  static const QRegularExpression deviceName(R"(^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$))",
+    QRegularExpression::CaseInsensitiveOption);
+  value = value.trimmed();
+  value.replace(forbidden, "_");
+  value = value.left(maximum);
+  if (!value.isEmpty() && value.at(value.size() - 1).isHighSurrogate()) value.chop(1);
+  while (value.endsWith('.') || value.endsWith(' ')) value.chop(1);
+  if (value.isEmpty()) return fallback;
+  if (deviceName.match(value).hasMatch()) value.prepend('_');
+  return value;
+}
+
+QString draftChecksum(const QJsonObject& draft) {
+  return digest(compareSpec(draft)).left(8).toUpper();
+}
+
+QString saveDraftFile(const ResourceScope& scope, const QJsonObject& draft, const QString& previousPath) {
+  const auto checksum = draftChecksum(draft);
+  const auto suffix = "_" + checksum + kDraftExtension;
+  if (previousPath.endsWith(suffix)) {
+    writeJson(previousPath, draft);
+    return previousPath;
+  }
+  const auto timestamp = QDateTime::fromString(draft.value("updated_at_utc").toString(), Qt::ISODateWithMs);
+  const auto date = (timestamp.isValid() ? timestamp.toLocalTime() : QDateTime::currentDateTime())
+    .toString("yyyyMMdd-HHmmss");
+  const auto filename = safeFilePart(draft.value("name").toString(), "测试细则", 70) + "_" + date + suffix;
+  const auto path = QDir(directory(scope, {"drafts"}, true)).filePath(filename);
+  require(!QFileInfo::exists(path), "TEST_STORAGE_CONFLICT", "同名测试细则文件已存在。");
+  writeJson(path, draft);
+  if (!previousPath.isEmpty() && !QFile::remove(previousPath)) {
+    QFile::remove(path);
+    throw RuntimeError("TEST_STORAGE_FAILED", "无法替换原测试细则文件。");
+  }
+  return path;
+}
+
+QString savePublishedBins(const ResourceScope& scope, const QString& draftPath, const QJsonArray& frozen,
+                           int revision, QStringList& createdFiles, QString& createdDirectory) {
+  QJsonArray commands;
+  for (const auto& value : frozen) {
+    const auto step = value.toObject();
+    for (const auto& command : step.value("compiled_commands").toArray()) commands.append(command);
+    for (const auto& branch : step.value("compiled_branches").toArray())
+      for (const auto& command : branch.toObject().value("compiled_commands").toArray()) commands.append(command);
+  }
+  if (commands.isEmpty()) return {};
+  const auto stem = QFileInfo(draftPath).fileName().chopped(kDraftExtension.size());
+  const auto commandRoot = childDirectory(modelRoot(scope), "指令", true);
+  const bool folderExists = QFileInfo::exists(QDir(commandRoot).filePath(stem));
+  const auto folder = childDirectory(commandRoot, stem, true);
+  if (!folderExists) createdDirectory = folder;
+
+  for (qsizetype i = 0; i < commands.size(); ++i) {
+    RequestGuard::checkpoint();
+    const auto command = commands.at(i).toObject();
+    const auto hex = command.value("command_payload_hex").toString().toLatin1();
+    const auto bytes = QByteArray::fromHex(hex);
+    const auto hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+    require(!bytes.isEmpty() && bytes.toHex() == hex.toLower() && hash == command.value("payload_sha256").toString().toLatin1(),
+      "PUBLICATION_INTEGRITY_FAILED", "固化指令的 BIN 内容校验失败。");
+    const auto label = safeFilePart(command.value("command_name").toString(), "指令", 48);
+    const auto filename = QString("R%1_%2_%3.bin").arg(revision).arg(i + 1, 3, 10, QLatin1Char('0')).arg(label);
+    const auto path = QDir(folder).filePath(filename);
+    const QFileInfo info(path);
+    require(!info.isSymLink() && !info.isJunction(), "OUTSIDE_REGISTERED_SCOPE", "BIN 文件不能重定向。");
+    if (info.exists()) {
+      require(info.isFile() && info.size() == bytes.size() && readBounded(path, bytes.size()) == bytes,
+        "TEST_STORAGE_CONFLICT", "同名 BIN 文件已存在且内容不同。");
+      continue;
+    }
+    writeFile(path, bytes);
+    createdFiles.append(path);
+  }
+  return stem;
 }
 
 bool hasMonitoring(const QJsonObject& snapshot) {
@@ -459,12 +586,12 @@ TestSpecifications::TestSpecifications(TcService& tc, TmService& tm, QString ope
 
 QJsonObject TestSpecifications::saveDraft(QJsonObject proposed, const QString& expectedRevision, const ResourceScope& scope) {
   auto draft = normalizeDraft(std::move(proposed), scope);
-  const auto path = draftPath(scope, draft.value("specification_id").toString(), true);
   QLockFile lock(QDir(directory(scope, {}, true)).filePath(".specifications.lock"));
   lockModel(lock);
-  if (QFileInfo::exists(path)) versionMatches(validatedDraft(scope, draft.value("specification_id").toString()), expectedRevision);
+  const auto previous = findDraft(scope, draft.value("specification_id").toString());
+  if (!previous.path.isEmpty()) versionMatches(previous.content, expectedRevision);
   else require(expectedRevision.isEmpty(), "VERSION_CONFLICT", "原细则已删除，请另存为新细则。");
-  writeJson(path, draft);
+  saveDraftFile(scope, draft, previous.path);
   return draft;
 }
 
@@ -739,11 +866,11 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
       errors.append(problem(error.code, error.message, id, field));
     }
   };
-  auto checkExpectation = [&](const QJsonObject& expectation, const QString& id, const QString& field) {
+  auto checkExpectation = [&](const QJsonObject& expectation, const QString& id, const QString& field, bool validateTiming = true) {
     if (expectation.isEmpty()) return;
-    const int timeout = expectation.value("timeout_ms").toInt(10000);
+    const int timeout = expectation.value("timeout_ms").toInt(15000);
     const int stable = expectation.value("stable_for_ms").toInt();
-    if (timeout < 0 || stable < 0 || stable > timeout)
+    if (validateTiming && (timeout < 0 || stable < 0 || stable > timeout))
       errors.append(problem("TEST_EXPECTATION_TIME_INVALID", "持续满足时间必须在预期超时范围内。", id, field));
     if ((expectation.contains("atoms") && !expectation.value("atoms").isArray()) ||
         (expectation.contains("criteria") && !expectation.value("criteria").isArray()))
@@ -810,7 +937,7 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
     const auto dispatchCriteria = dispatch.value("criteria_group").toObject();
     if (dispatchMode == "CONDITION" && criteriaAtoms(dispatchCriteria).isEmpty())
       errors.append(problem("TEST_DISPATCH_CRITERION_REQUIRED", "条件触发需要填写判发条件。", id, "dispatch"));
-    checkExpectation(dispatchCriteria, id, "dispatch");
+    checkExpectation(dispatchCriteria, id, "dispatch", false);
 
     QJsonArray compiledCommands, compiledBranches;
     if (kind == "BRANCH" || kind == "CONDITIONAL_SINGLE" ||
@@ -829,7 +956,7 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
         if (criteria.isEmpty()) criteria = branch.value("dispatch").toObject().value("criteria_group").toObject();
         if (criteriaAtoms(criteria).isEmpty())
           errors.append(problem("TEST_BRANCH_CRITERION_REQUIRED", "单选分支至少需要一条触发判据。", id, branchId));
-        checkExpectation(criteria, id, branchId + "/criteria_group");
+        checkExpectation(criteria, id, branchId + "/criteria_group", false);
         const auto branchExpectation = branch.value("expectation").toObject();
         checkExpectation(branchExpectation, id, branchId + "/expectation");
         try {
@@ -893,23 +1020,34 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
     }
   }
   auto guards = monitor.value("step_scoped_guards").toArray();
-  QSet<QString> guardIds, ruleIds;
+  QHash<QString, QMap<int, int>> ruleIntervals;
+  QSet<QString> enabledRuleIds;
   const auto groups = monitoring.value("profile").toObject().value("groups").toArray();
   for (const auto& group : groups)
     for (const auto& rule : group.toObject().value("rules").toArray()) {
       const auto definition = rule.toObject();
-      ruleIds.insert(definition.value("rule_id").toString(definition.value("ruleId").toString()));
+      if (definition.value("enabled").toBool())
+        enabledRuleIds.insert(definition.value("rule_id").toString(definition.value("ruleId").toString()));
     }
   for (qsizetype i = 0; i < guards.size(); ++i) {
     auto guard = guards[i].toObject();
     const auto start = guard.value("start_step_id").toString(), configuredEnd = guard.value("end_step_id").toString();
     const auto end = callEnds.value(configuredEnd, configuredEnd);
+    const auto ruleId = guard.value("rule_id").toString();
     guard["end_step_id"] = end;
     guards[i] = guard;
     if (!order.contains(start) || !order.contains(end) || order.value(start) > order.value(end))
       errors.append(problem("TEST_MONITORING_INTERVAL_INVALID", "过程监视的起止步骤不存在或顺序错误。", start, "monitoring_snapshot"));
     else {
       const auto startIndex = order.value(start), endIndex = order.value(end);
+      auto& intervals = ruleIntervals[ruleId];
+      const auto next = intervals.lowerBound(startIndex);
+      if ((next != intervals.end() && next.key() <= endIndex)
+          || (next != intervals.begin() && std::prev(next).value() >= startIndex)) {
+        errors.append(problem("TEST_MONITORING_INTERVAL_OVERLAP", "同一监视准则的阶段区间不能重叠。", start, "monitoring_snapshot"));
+      } else {
+        intervals.insert(startIndex, endIndex);
+      }
       for (const auto& [from, to] : jumps) {
         const bool skipsStart = from < startIndex && startIndex < to && to <= endIndex;
         const bool skipsEnd = startIndex <= from && from < endIndex && endIndex < to;
@@ -917,10 +1055,8 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
           errors.append(problem("TEST_MONITORING_JUMP_CONFLICT", "跳转会越过过程监视的开始或结束步骤。", start, "monitoring_snapshot"));
       }
     }
-    const auto ruleId = guard.value("rule_id").toString();
-    if (ruleId.isEmpty() || !ruleIds.contains(ruleId) || guardIds.contains(ruleId))
-      errors.append(problem("TEST_MONITORING_RULE_INVALID", "过程监视所选准则不存在，或同一准则配置了多个区间。", start, "monitoring_snapshot"));
-    guardIds.insert(ruleId);
+    if (ruleId.isEmpty() || !enabledRuleIds.contains(ruleId))
+      errors.append(problem("TEST_MONITORING_RULE_INVALID", "阶段监视所选准则不存在或尚未启用。", start, "monitoring_snapshot"));
     const auto action = guard.value("violation_action").toString("ALARM");
     if (action != "ALARM" && action != "ABORT_TEST")
       errors.append(problem("TEST_MONITORING_ACTION_INVALID", "过程监视动作需要选择告警或急停。", start, "monitoring_snapshot"));
@@ -987,12 +1123,8 @@ QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& i
   if (method == "test.spec.saveDraft")
     return {{"status", "OK"}, {"specification", saveDraft(p.value("specification").toObject(), expected, scope)}};
   if (method == "test.spec.list") {
-    const auto root = QDir(directory(scope, {"drafts"}));
     QJsonArray drafts;
-    for (const auto& entry : root.entryList({"*.vtspec.json"}, QDir::Files, QDir::Time)) {
-      RequestGuard::checkpoint();
-      drafts.append(draftSummary(validatedDraft(scope, entry.left(entry.size() - 12))));
-    }
+    for (const auto& entry : draftFiles(scope)) drafts.append(draftSummary(entry.content));
     return {{"status", "OK"}, {"specifications", drafts}};
   }
   if (method == "test.publish.get") return {{"status", "OK"}, {"publication", publication(scope, p)}};
@@ -1001,17 +1133,17 @@ QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& i
   if (method == "test.spec.delete" || method == "test.spec.submitReview") {
     QLockFile lock(QDir(directory(scope, {}, true)).filePath(".specifications.lock"));
     lockModel(lock);
-    auto draft = validatedDraft(scope, id);
+    const auto existing = requireDraft(scope, id);
+    auto draft = existing.content;
     versionMatches(draft, expected);
-    const auto path = draftPath(scope, id);
     if (method == "test.spec.delete") {
-      require(QFile::remove(path), "TEST_STORAGE_FAILED", "无法删除测试细则草稿。");
+      require(QFile::remove(existing.path), "TEST_STORAGE_FAILED", "无法删除测试细则草稿。");
       return {{"status", "OK"}, {"deleted", true}};
     }
     draft["review_status"] = "PENDING_REVIEW";
     draft["revision"] = uniqueId();
     draft["updated_at_utc"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
-    writeJson(path, draft);
+    saveDraftFile(scope, draft, existing.path);
     return {{"status", "OK"}, {"specification", draft}};
   }
   require(method == "test.spec.preflight" || method == "test.spec.diff" || method == "test.publish.review"
@@ -1049,7 +1181,8 @@ QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& i
     "HUMAN_APPROVAL_REQUIRED", "发布需要绑定当前草稿和预检结果的人工授权。");
   QLockFile lock(QDir(directory(scope, {}, true)).filePath(".specifications.lock"));
   lockModel(lock);
-  versionMatches(validatedDraft(scope, id), expected);
+  const auto existing = requireDraft(scope, id);
+  versionMatches(existing.content, expected);
   const auto current = publicationList(scope, id).at(0).toObject();
   if (current.value("source_spec_sha256") == check.value("source_spec_sha256")) {
     const auto committed = publication(scope, {{"specificationId", id},
@@ -1071,10 +1204,24 @@ QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& i
   for (const auto* key : {"source_spec_sha256", "dependency_fingerprint", "frozen_steps",
                           "compiled_formula_asts", "monitoring_snapshot"})
     snapshot[key] = check.value(key);
-  snapshot["snapshot_sha256"] = digest(snapshot);
   const auto file = revisionPath(scope, id, revision, true);
   require(!QFileInfo::exists(file), "VERSION_CONFLICT", "发布版本已存在，请刷新。");
+
+  auto draftPath = existing.path;
+  if (!draftPath.endsWith("_" + draftChecksum(draft) + kDraftExtension))
+    draftPath = saveDraftFile(scope, draft, draftPath);
+  QStringList createdBins;
+  QString createdBinDirectory;
+  auto rollbackBins = qScopeGuard([&] {
+    for (const auto& path : createdBins) QFile::remove(path);
+    if (!createdBinDirectory.isEmpty()) QDir().rmdir(createdBinDirectory);
+  });
+  const auto binDirectory = savePublishedBins(scope, draftPath, check.value("frozen_steps").toArray(),
+    revision, createdBins, createdBinDirectory);
+  if (!binDirectory.isEmpty()) snapshot["bin_directory"] = binDirectory;
+  snapshot["snapshot_sha256"] = digest(snapshot);
   writeJson(file, snapshot);
+  rollbackBins.dismiss();
   return {{"status", "OK"}, {"publication", snapshot}};
 }
 
