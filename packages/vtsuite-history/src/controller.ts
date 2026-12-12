@@ -76,6 +76,7 @@ export interface HistoryRow {
 }
 
 export interface HistoryQueryTab {
+  historyPane?: 'left' | 'right' | 'float-left' | 'float-right';
   /** Local UI identity. Several figures may borrow the same frozen native query. */
   localTabId?: string;
   borrowedFigure?: { requestId: string; consumerId: string };
@@ -721,13 +722,17 @@ export class HistoryController {
     return this.request('query.sample', { queryId, variableId: sampleVariable,
       ...(point.sampleIdentity ? { sampleIdentity: point.sampleIdentity } : { targetNs: point.receiveNs }) }, signal);
   }
-  async loadPacket(queryId: string, row: HistoryRow) {
+  async loadPacket(tabRef: string, row: HistoryRow) {
+    const tab = this.findTab(tabRef);
+    if (!tab) return;
+    const queryId = tab.queryId;
+    const tabKey = historyTabKey(tab);
     const sessionId = row.recordingId ?? row.sessionId ?? row.session;
     if (!sessionId || !row.sequence) { this.patch({ error: '该样本没有可追溯的物理包身份。' }); return; }
     try {
       const result = await this.request('query.packet', { queryId, recordingId: sessionId, sessionId, sequence: row.sequence });
-      this.updateTab(queryId, { rawPacket: result });
-    } catch (error) { this.updateTab(queryId, { error: error instanceof Error ? error.message : String(error) }); }
+      this.updateTab(tabKey, { rawPacket: result });
+    } catch (error) { this.updateTab(tabKey, { error: error instanceof Error ? error.message : String(error) }); }
   }
   async setValueMode(queryId: string, valueMode: HistoryValueMode) {
     const tab = this.findTab(queryId); if (!tab) return;

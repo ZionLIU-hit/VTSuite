@@ -49,9 +49,10 @@ test('tab and overflow close controls have the full accessible description and s
   const original = result('query');
   const borrowed = result('borrowed-plot', 'query');
   const html = renderToStaticMarkup(React.createElement(HistoryResultTabs, {
-    tabs: [original, borrowed], activeTabId: 'query', onActivate() {}, onClose() {},
+    tabs: [original, borrowed], pane: 'left', activeTabId: 'query', onActivate() {}, onClose() {},
+    onMove() {}, onFloat() {}, onRename() {}, onDetails() {},
   }));
-  assert.match(html, /role="tab" data-history-tab-id="query" aria-selected="true" tabindex="0" aria-label="一段很长而且必须完整保留的历史查询结果 query"/);
+  assert.match(html, /role="tab" data-history-tab-id="query" aria-selected="true" aria-haspopup="menu" tabindex="0" aria-label="一段很长而且必须完整保留的历史查询结果 query"/);
   assert.match(html, /<\/button><button type="button" class="vh-result-tab-close" data-history-close-tab-id="query" aria-label="关闭结果：一段很长而且必须完整保留的历史查询结果 query"/);
   assert.match(html, /<summary aria-label="更多历史查询结果（1）"/);
   assert.match(html, /<li data-history-overflow-tab-id="borrowed-plot"/);

@@ -1,3 +1,4 @@
+import { useDismissibleDetails } from './figure-tools.js';
 import { watchHistoryPaint } from './history-paint.js';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
@@ -811,6 +812,60 @@ function mount(root: Context) {
     </HistoryDialog>;
   }
 
+  type OutputTarget = { id: string; kind: 'export' | 'report' };
+  function QueryDetails({ tab, sourceName }: { tab: HistoryQueryTab; sourceName(id: string): string }) {
+    return <div className="vh-diagnostics">
+      <button className="vh-btn" onClick={() => downloadHistoryDiagnostics('history-query-diagnostics.json', {
+        queryId: tab.queryId, sourceIds: tab.sourceIds, fromNs: tab.fromNs, toNs: tab.toNs,
+        sampling: tab.sampling, totalRows: tab.totalRows, warnings: tab.warnings, diagnostics: tab.diagnostics,
+      })}>导出诊断…</button>
+      {[['查询 ID',tab.queryId],['数据来源',tab.sourceIds.map(sourceName).join('、')],['接收时间下界（含）',tab.fromNs],
+        ['接收时间上界（不含）',tab.toNs],['参数数量',tab.columns.length],['读取模式',tab.sampling === 'raw' ? '原始采样' : '每秒末次'],
+        ['当前已读取行数',tab.rows.length],['总行数',tab.totalRows ?? '采样视图不提供精确总数'],
+        ['部分覆盖',tab.warnings.length ? '有诊断，请核对下方信息' : 'Native 未报告部分覆盖']].map(([label,value]) =>
+        <dl className="vh-diagnostic" key={label}><dt>{String(label)}</dt><dd>{String(value)}</dd></dl>)}
+      {tab.warnings.map((warning,index)=><p key={index} className="vh-error">{warning}</p>)}
+      {tab.diagnostics.map((diagnostic,index)=><pre key={index}>{JSON.stringify(diagnostic,null,2)}</pre>)}
+    </div>;
+  }
+
+  function HistoryResultContent({ tab, sourceName, copy, onOutput, onSample }: {
+    tab: HistoryQueryTab; sourceName(id: string): string; copy(matrix: ClipboardMatrix): void;
+    onOutput(target: OutputTarget): void; onSample(sample: Json): void;
+  }) {
+    const tableMoreRef = useRef<HTMLDetailsElement>(null);
+    const dismissMore = useDismissibleDetails(tableMoreRef);
+    return <>
+      {tab.view !== 'plot' && <div className="vh-result-toolbar">
+        <label>显示<select aria-label="历史值模式" value={tab.valueMode} onChange={event => void controller.setValueMode(historyTabKey(tab), event.target.value as HistoryValueMode)}>
+          <option value="engineering">解码值</option><option value="raw">源码</option><option value="both">源码 + 解码值</option>
+        </select></label>
+        <label>采样方式<select aria-label="历史采样" value={tab.sampling} onChange={event => void controller.setSampling(historyTabKey(tab), event.target.value as HistorySampling)}>
+          <option value="raw">原始采样</option><option value="second">每秒末次</option>
+        </select></label>
+        <span className="vh-result-toolbar-spacer" aria-hidden="true"/>
+        {tab.view === 'table'
+          ? <button className="vh-btn" onClick={() => controller.setTabView(historyTabKey(tab), 'plot')}>绘图</button>
+          : <button className="vh-btn" onClick={() => controller.setTabView(historyTabKey(tab), 'table')}>数据表</button>}
+        <button className="vh-btn" onClick={() => onOutput({ id: historyTabKey(tab), kind: 'export' })}>导出…</button>
+        <details ref={tableMoreRef} className="vh-table-more"
+          {...dismissMore}><summary>更多</summary><div>
+          <button className="vh-btn" onClick={event => {
+            event.currentTarget.closest('details')?.removeAttribute('open');
+            controller.setTabView(historyTabKey(tab), 'diagnostics');
+          }}>查询诊断</button>
+        </div></details>
+        <button className="vh-btn" onClick={() => onOutput({ id: historyTabKey(tab), kind: 'report' })}>生成报告…</button>
+        <button className="vh-btn" onClick={() => openReplay(tab.queryId)}>全遥测回放…</button>
+      </div>}
+      {tab.view === 'plot' ? <HistoryFigures tab={tab} controller={controller} onSample={onSample}
+        onExport={() => onOutput({ id: historyTabKey(tab), kind: 'export' })} onReport={() => onOutput({ id: historyTabKey(tab), kind: 'report' })}
+        onReplay={fromNs => controller.startReplay(tab.queryId, false, false, undefined, fromNs)}/>
+        : tab.view === 'diagnostics' ? <QueryDetails tab={tab} sourceName={sourceName}/>
+        : <div className="vh-result-body"><ResultTable tab={tab} onCopy={copy}/></div>}
+    </>;
+  }
+
   function Workspace(props: PanelProps) {
     const state = useHistory(controller);
     const modelLibrary = useSyncExternalStore(library.subscribe, library.getSnapshot);
@@ -840,8 +895,6 @@ function mount(root: Context) {
     const [variablePickerStyle, setVariablePickerStyle] = useState<React.CSSProperties>();
     const variablePickerRef = useRef<HTMLDivElement>(null);
     const variableSearchInputRef = useRef<HTMLInputElement>(null);
-    const tableMoreRef = useRef<HTMLDetailsElement>(null);
-    const [tableMoreOpen, setTableMoreOpen] = useState(false);
     const [selectedDraftKeys, setSelectedDraftKeys] = useState<string[]>([]);
     const draftAnchor = useRef('');
     const draftList = useRef<HTMLDivElement>(null);
@@ -857,7 +910,36 @@ function mount(root: Context) {
       return () => window.removeEventListener('pointerdown', dismiss);
     }, [draftMenu]);
     const [collapsedSelectedGroups, setCollapsedSelectedGroups] = useState<Set<string>>(() => new Set());
-    const [outputModal, setOutputModal] = useState<'export' | 'report'>();
+    const [outputModal, setOutputModal] = useState<OutputTarget>();
+    const outputTab = state.tabs.find(tab => historyTabKey(tab) === outputModal?.id);
+    const [paneSelection, setPaneSelection] = useState<Partial<Record<'left' | 'right', string>>>({});
+    const [splitPercent, setSplitPercent] = useState(50);
+    const [renameTab, setRenameTab] = useState<{ id: string; title: string }>();
+    const [detailsTabId, setDetailsTabId] = useState<string>();
+    const panesRef = useRef<HTMLDivElement>(null);
+    const detailsTab = state.tabs.find(tab => historyTabKey(tab) === detailsTabId);
+    const leftTabs = state.tabs.filter(tab => !tab.historyPane || tab.historyPane === 'left');
+    const rightTabs = state.tabs.filter(tab => tab.historyPane === 'right');
+    const floatingTabs = state.tabs.filter(tab => tab.historyPane === 'float-left' || tab.historyPane === 'float-right');
+    const activePane = activeTab?.historyPane ?? 'left';
+    useEffect(() => {
+      if (!activeTab || (activePane !== 'left' && activePane !== 'right')) return;
+      setPaneSelection(selection => selection[activePane] === state.activeTabId ? selection : { ...selection, [activePane]: state.activeTabId });
+    }, [activePane, state.activeTabId, !!activeTab]);
+    const activateResult = (id: string) => {
+      if (controller.getSnapshot().activeTabId !== id) controller.activateTab(id);
+    };
+    const moveTab = (id: string, pane: HistoryQueryTab['historyPane']) => {
+      controller.updateTab(id, { historyPane: pane });
+      activateResult(id);
+    };
+    const setSplit = (percent: number) => setSplitPercent(Math.min(75, Math.max(25, percent)));
+    const saveTabName = () => {
+      const title = renameTab?.title.trim();
+      if (!title || !renameTab) return;
+      controller.updateTab(renameTab.id, { title });
+      setRenameTab(undefined);
+    };
     const [sampleModal, setSampleModal] = useState<Json>(), [agentOpen, setAgentOpen] = useState(false);
     const [queryStartLoading, setQueryStartLoading] = useState(false);
     const [queryStartKind, setQueryStartKind] = useState<'table' | 'plot' | 'replay'>('table');
@@ -918,30 +1000,6 @@ function mount(root: Context) {
         window.removeEventListener('blur', onBlur);
       };
     }, [variablePickerOpen]);
-    useEffect(() => {
-      if (!tableMoreOpen) return;
-      const dismiss = (event: PointerEvent) => {
-        const el = tableMoreRef.current;
-        if (el && !(event.target instanceof Node && el.contains(event.target))) el.open = false;
-      };
-      const escape = (event: KeyboardEvent) => {
-        const el = tableMoreRef.current;
-        if (event.key === 'Escape' && el?.open) {
-          event.preventDefault();
-          el.open = false;
-          el.querySelector('summary')?.focus();
-        }
-      };
-      const onBlur = () => { if (tableMoreRef.current) tableMoreRef.current.open = false; };
-      document.addEventListener('pointerdown', dismiss, true);
-      document.addEventListener('keydown', escape);
-      window.addEventListener('blur', onBlur);
-      return () => {
-        document.removeEventListener('pointerdown', dismiss, true);
-        document.removeEventListener('keydown', escape);
-        window.removeEventListener('blur', onBlur);
-      };
-    }, [tableMoreOpen]);
     useEffect(() => {
       const availableKeys = new Set(state.selectedVariables.map(historyVariableKey));
       setSelectedDraftKeys(current => {
@@ -1113,6 +1171,20 @@ function mount(root: Context) {
       if (text === undefined) return;
       try { await navigator.clipboard.writeText(text); controller.patch({ notice: '已复制选中的表格单元格。', error: '' }); }
       catch { controller.patch({ error: '系统剪贴板不可用。' }); }
+    };
+    const renderResult = (tab: HistoryQueryTab) => <HistoryResultContent key={historyTabKey(tab)} tab={tab}
+      sourceName={sourceName} copy={copy} onOutput={setOutputModal} onSample={setSampleModal}/>;
+    const renderPane = (pane: 'left' | 'right', tabs: HistoryQueryTab[]) => {
+      const selected = activePane === pane ? state.activeTabId : paneSelection[pane];
+      const tab = tabs.find(item => historyTabKey(item) === selected) ?? tabs.at(-1);
+      return <section className="vh-result-pane" key={pane} aria-label={pane === 'left' ? '左侧查询结果' : '右侧查询结果'}
+        style={pane === 'left' && rightTabs.length ? { flex: '0 0 ' + splitPercent + '%' } : undefined}>
+        <HistoryResultTabs tabs={tabs} pane={pane} activeTabId={tab ? historyTabKey(tab) : ''} onActivate={activateResult}
+          onClose={id => controller.closeTab(id)} onMove={id => moveTab(id, pane === 'left' ? 'right' : 'left')}
+          onFloat={id => moveTab(id, pane === 'left' ? 'float-left' : 'float-right')}
+          onRename={item => setRenameTab({ id: historyTabKey(item), title: item.title })} onDetails={setDetailsTabId}/>
+        {tab ? renderResult(tab) : <div className="vh-empty"><strong>暂无查询结果</strong></div>}
+      </section>;
     };
     return <div className={'vh-shell' + (conditionsCollapsed ? ' conditions-collapsed' : '')}>
       <div className="vh-layout" ref={layoutRef}>
@@ -1302,57 +1374,25 @@ function mount(root: Context) {
             <span className="vh-flex"/>
             <button className="vh-btn vtm-toggle-action" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
           </header>
-          <HistoryResultTabs tabs={state.tabs} activeTabId={state.activeTabId}
-            onActivate={id => controller.activateTab(id)} onClose={id => controller.closeTab(id)}/>
-            {activeTab ? <React.Fragment key={historyTabKey(activeTab)}>
-            {activeTab.view !== 'plot' && <div className="vh-result-toolbar">
-              <label>显示<select aria-label="历史值模式" value={activeTab.valueMode} onChange={event => void controller.setValueMode(historyTabKey(activeTab), event.target.value as HistoryValueMode)}>
-                <option value="engineering">解码值</option><option value="raw">源码</option><option value="both">源码 + 解码值</option>
-              </select></label>
-              <label>采样方式<select aria-label="历史采样" value={activeTab.sampling} onChange={event => void controller.setSampling(historyTabKey(activeTab), event.target.value as HistorySampling)}>
-                <option value="raw">原始采样</option><option value="second">每秒末次</option>
-              </select></label>
-              <span className="vh-result-toolbar-spacer" aria-hidden="true"/>
-              {activeTab.view === 'table'
-                ? <button className="vh-btn" onClick={() => controller.setTabView(historyTabKey(activeTab), 'plot')}>绘图</button>
-                : <button className="vh-btn" onClick={() => controller.setTabView(historyTabKey(activeTab), 'table')}>数据表</button>}
-              <button className="vh-btn" onClick={() => setOutputModal('export')}>导出…</button>
-              <details ref={tableMoreRef} className="vh-table-more"
-                onToggle={event => setTableMoreOpen(event.currentTarget.open)}
-                onBlur={event => {
-                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open = false;
-                }} onKeyDown={event => {
-                  if (event.key !== 'Escape' || !event.currentTarget.open) return;
-                  event.preventDefault();
-                  event.currentTarget.open = false;
-                  event.currentTarget.querySelector('summary')?.focus();
-                }}><summary>更多</summary><div>
-                <button className="vh-btn" onClick={event => {
-                  event.currentTarget.closest('details')?.removeAttribute('open');
-                  controller.setTabView(historyTabKey(activeTab), 'diagnostics');
-                }}>查询诊断</button>
-              </div></details>
-              <button className="vh-btn" onClick={() => setOutputModal('report')}>生成报告…</button>
-              <button className="vh-btn" onClick={() => openReplay(activeTab.queryId)}>全遥测回放…</button>
-            </div>}
-            {activeTab.view === 'plot' ? <HistoryFigures tab={activeTab} controller={controller} onSample={setSampleModal}
-              onExport={() => setOutputModal('export')} onReport={() => setOutputModal('report')}
-              onReplay={fromNs => controller.startReplay(activeTab.queryId, false, false, undefined, fromNs)}/>
-              : activeTab.view === 'diagnostics' ? <div className="vh-diagnostics">
-                <button className="vh-btn" onClick={() => downloadHistoryDiagnostics('history-query-diagnostics.json', {
-                  queryId: activeTab.queryId, sourceIds: activeTab.sourceIds, fromNs: activeTab.fromNs, toNs: activeTab.toNs,
-                  sampling: activeTab.sampling, totalRows: activeTab.totalRows, warnings: activeTab.warnings, diagnostics: activeTab.diagnostics,
-                })}>导出诊断…</button>
-                {[['查询 ID',activeTab.queryId],['数据来源',activeTab.sourceIds.map(sourceName).join('、')],['接收时间下界（含）',activeTab.fromNs],
-                  ['接收时间上界（不含）',activeTab.toNs],['参数数量',activeTab.columns.length],['读取模式',activeTab.sampling === 'raw' ? '原始采样' : '每秒末次'],
-                  ['当前已读取行数',activeTab.rows.length],['总行数',activeTab.totalRows ?? '采样视图不提供精确总数'],
-                  ['部分覆盖',activeTab.warnings.length ? '有诊断，请核对下方信息' : 'Native 未报告部分覆盖']].map(([label,value]) =>
-                  <dl className="vh-diagnostic" key={label}><dt>{String(label)}</dt><dd>{String(value)}</dd></dl>)}
-                {activeTab.warnings.map((warning,index)=><p key={index} className="vh-error">{warning}</p>)}
-                {activeTab.diagnostics.map((diagnostic,index)=><pre key={index}>{JSON.stringify(diagnostic,null,2)}</pre>)}
-              </div>
-              : <div className="vh-result-body"><ResultTable tab={activeTab} onCopy={copy}/></div>}
-          </React.Fragment> : <div className="vh-empty"><strong>暂无查询结果</strong></div>}
+          <div className="vh-result-panes" ref={panesRef}>
+            {(leftTabs.length > 0 || !rightTabs.length) && renderPane('left', leftTabs)}
+            {leftTabs.length > 0 && rightTabs.length > 0 && <div className="vh-result-splitter" role="separator" tabIndex={0}
+              aria-label="调整历史查询左右工作区宽度" aria-orientation="vertical" aria-valuemin={25} aria-valuemax={75}
+              aria-valuenow={Math.round(splitPercent)} onPointerDown={event => {
+                if (event.button !== 0) return;
+                event.currentTarget.setPointerCapture(event.pointerId);
+                event.preventDefault();
+              }} onPointerMove={event => {
+                if (!event.currentTarget.hasPointerCapture(event.pointerId) || !panesRef.current) return;
+                const rect = panesRef.current.getBoundingClientRect();
+                setSplit((event.clientX - rect.left) * 100 / rect.width);
+              }} onKeyDown={event => {
+                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                event.preventDefault();
+                setSplit(splitPercent + (event.key === 'ArrowLeft' ? -3 : 3));
+              }}/>}
+            {rightTabs.length > 0 && renderPane('right', rightTabs)}
+          </div>
           <footer className="vh-status"><span title={state.sourceDirectory} onClick={openSourceChooser} style={{ cursor: 'pointer' }}>{state.sourceDirectory || '按时间自动匹配录制'}</span><span className="vh-flex"/><span>共 {state.tabs.length} 个结果页</span></footer>
         </main>
       </div>
@@ -1370,7 +1410,29 @@ function mount(root: Context) {
             : <VariableSelection state={state}/>}
         {state.error && <p role="alert" className="vh-error">{state.error}</p>}
       </Modal>}
-      {activeTab && outputModal && <ExportDialog tab={activeTab} kind={outputModal} close={() => setOutputModal(undefined)}/>}
+      {floatingTabs.map(tab => {
+        const id = historyTabKey(tab);
+        const returnToPane = () => moveTab(id, tab.historyPane === 'float-left' ? 'left' : 'right');
+        return <HistoryDialog key={id} title={tab.title} modal={false} onClose={returnToPane}
+          className={'vh-floating-result' + (state.activeTabId === id ? ' is-active' : '')} onActivate={() => activateResult(id)}>
+          <header><strong>{tab.title}</strong><button className="vh-btn" onClick={returnToPane}>移回标签</button>
+            <button className="vh-btn" onClick={() => void controller.closeTab(id)}>关闭页面</button></header>
+          {renderResult(tab)}
+        </HistoryDialog>;
+      })}
+      {renameTab && <Modal title="重命名查询标签" onClose={() => setRenameTab(undefined)} footer={<>
+        <button className="vh-btn" onClick={() => setRenameTab(undefined)}>取消</button>
+        <button className="vh-btn vtm-confirm-action" disabled={!renameTab.title.trim()} onClick={saveTabName}>确定</button>
+      </>}>
+        <label className="vh-field">标签名称<input autoFocus value={renameTab.title} maxLength={120}
+          onChange={event => setRenameTab({ ...renameTab, title: event.target.value })}
+          onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) saveTabName(); }}/></label>
+      </Modal>}
+      {detailsTab && <Modal title={'查询详情 · ' + detailsTab.title} onClose={() => setDetailsTabId(undefined)} wide
+        footer={<button className="vh-btn" onClick={() => setDetailsTabId(undefined)}>关闭</button>}>
+        <QueryDetails tab={detailsTab} sourceName={sourceName}/>
+      </Modal>}
+      {outputTab && outputModal && <ExportDialog tab={outputTab} kind={outputModal.kind} close={() => setOutputModal(undefined)}/>}
       {templateManagerOpen && <Modal title={`本机查询模板 · ${state.templates.length}`} onClose={() => setTemplateManagerOpen(false)} footer={<>
         <button className="vh-btn" onClick={() => { setTemplateManagerOpen(false); setTemplateOpen(true); }}>保存当前变量为本机模板…</button>
         <span className="vh-flex"/><button className="vh-btn" onClick={() => setTemplateManagerOpen(false)}>关闭</button>
@@ -1674,7 +1736,8 @@ function mount(root: Context) {
             onDoubleClick={event => {
               const cell = (event.target as Element).closest('[data-variable-id]')?.getAttribute('data-variable-id');
               if (!cell || !(row.recordingId ?? row.sessionId ?? row.session) || !row.sequence) return;
-              void controller.loadPacket(tab.queryId, row);
+              controller.activateTab(historyTabKey(tab));
+              void controller.loadPacket(historyTabKey(tab), row);
             }}
             onClick={event=>{
               const target=(event.target as Element).closest('[data-variable-id]'), variableId=target?.getAttribute('data-variable-id');
@@ -1722,7 +1785,10 @@ function mount(root: Context) {
         <button type="button" role="menuitem" disabled={tab.columns.length < 3} onClick={() => openPlotPreset('xyz')}>绘制 XYZ 三维曲线</button>
         <hr/>
         <button type="button" role="menuitem" disabled={!canInspectMenuRow} onClick={() => {
-          if (menuRow) void controller.loadPacket(tab.queryId, menuRow);
+          if (menuRow) {
+            controller.activateTab(historyTabKey(tab));
+            void controller.loadPacket(historyTabKey(tab), menuRow);
+          }
           setCopyMenu(undefined);
         }}>查看原始报文…</button>
       </div>}

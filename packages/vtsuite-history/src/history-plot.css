@@ -420,6 +420,10 @@
   font-size: 11px;
 }
 
+.vh-callout-value .vh-callout-unit {
+  font-weight: inherit;
+}
+
 .vh-callout-paired {
   display: grid;
   gap: 2px;

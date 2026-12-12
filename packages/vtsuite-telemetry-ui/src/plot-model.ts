@@ -62,7 +62,7 @@ export interface PlotPoint { x: number; y: number }
 export interface PlotPoint3D { x: number; y: number; z: number }
 export interface ScreenPoint { x: number; y: number }
 
-export const PLOT_COLORS = ['#36b7d3', '#f0ad4e', '#b986ee', '#62c58c', '#ed8177', '#8ca7f0', '#d6ca61', '#58c6bd'];
+export const PLOT_COLORS = ['#0070c0', '#ed7d31', '#70ad47', '#a55eea', '#009999', '#c0504d'];
 export const plotReferenceKey = (reference: Reference) => JSON.stringify([reference.sourceId, reference.packetId, reference.telemetryId]);
 export function plotSampleValue(sample:PlotSample,reference:Reference,valueMode:'decoded'|'raw'='decoded'):number|undefined {
   if(valueMode==='decoded')return sample.values[plotReferenceKey(reference)];
@@ -179,7 +179,7 @@ export function defaultPlotSettings(type: PlotType, references: Reference[]): Pl
     axes: { x: emptyAxis(), left: emptyAxis(), right: emptyAxis(), y: emptyAxis(), z: emptyAxis() },
     series: references.map((reference, index) => ({
       reference: { ...reference }, color: PLOT_COLORS[index % PLOT_COLORS.length], visible: true,
-      axis: 'left', style: type === 'step' ? 'step' : 'line', valueMode: 'decoded', linePattern: 'solid', lineWidth: 2.5,
+      axis: 'left', style: type === 'step' ? 'step' : 'line', valueMode: 'decoded', linePattern: 'solid', lineWidth: 1.8,
     })),
     view3d: { azimuth: 45, elevation: 28, zoom: 1 },
     referenceLines: [], showLegend: true, legend: {x:62,y:4,width:34,height:42,sizeMode:'auto',positionMode:'right'},
@@ -316,7 +316,7 @@ function normalizePlotSeries(value: PlotSeries): PlotSeries {
   return {...value,
     valueMode:value.valueMode==='raw'?'raw':'decoded',
     linePattern:normalizeLinePattern(value.linePattern),
-    lineWidth:Number.isFinite(value.lineWidth)?Math.min(30,Math.max(.1,Number(value.lineWidth))):2.5,
+    lineWidth:Number.isFinite(value.lineWidth)?Math.min(30,Math.max(.1,Number(value.lineWidth))):1.8,
   };
 }
 

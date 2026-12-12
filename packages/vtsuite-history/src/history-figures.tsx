@@ -1244,7 +1244,8 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     plotBaseKey, plotWindowKey, fullWindow]);
   const readExactHover = useCallback(async (point: HistoricalPlotPoint, variableId: string, signal: AbortSignal) => {
     const result = await controller.inspectSample(tab.queryId, variableId, point, signal);
-    const sample = (result?.sample ?? {}) as Json;
+    const sample = result?.sample as Json | undefined;
+    if (!sample) return;
     const raw = sample.raw_value ?? sample.raw ?? sample.rawHex ?? '';
     const decoded = sample.engineering_value ?? sample.engineering ?? sample.display_value ?? sample.display ?? sample.enum_text ?? '';
     const telemetryId = typeof point.sampleIdentity?.telemetryId === 'string'

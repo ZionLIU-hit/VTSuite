@@ -109,7 +109,7 @@ export interface HistoryPlotProps {
   onModeChange?(mode: HistoryPlotType): void;
   onValueModeChange?(mode: HistoryValueMode): void;
   onInspect?(point: HistoricalPlotPoint, variableId: string): void;
-  onHover?(point: HistoricalPlotPoint, variableId: string, signal: AbortSignal): Promise<string>;
+  onHover?(point: HistoricalPlotPoint, variableId: string, signal: AbortSignal): Promise<string | undefined>;
   onWindowChange?(fromNs: string, toNs: string): void;
   axes?: HistoricalPlotAxes;
   trajectories?: HistoryTrajectory[];
@@ -145,6 +145,7 @@ type NumericRange = [number, number];
 interface AxisRangeOverride { x?: NumericRange; left?: NumericRange; right?: NumericRange; y?: NumericRange; z?: NumericRange }
 const HISTORY_BOX_HOLD_MS = 320;
 const HISTORY_DRAG_SLOP_PX = 6;
+const HISTORY_CALLOUT_HOVER_MS = 350;
 type PlotBrush = { fromX: number; toX: number; fromY: number; toY: number };
 type PlotPointer = { id: number; button: 0 | 1; target: SVGSVGElement; x: number; y: number; pressedAt: number; tool: boolean; hit?: PlotPointHit };
 
@@ -1070,6 +1071,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     });
   };
   const [hover, setHover] = useState<PlotPointHit>();
+  const [settledHoverKey, setSettledHoverKey] = useState<string>();
   const [selectedPoint, setSelectedPoint] = useState<PlotPointHit>();
   const [pinnedLabels, setPinnedLabels] = useState<Array<{ id: string; hit: PlotPointHit; offsetX: number; offsetY: number }>>([]);
   const [contextMenu, setContextMenu] = useState<{
@@ -1079,8 +1081,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     hit?: PlotPointHit; svgX: number; svgY: number;
   }>();
   const contextMenuRef = useRef<HTMLDivElement>(null);
-  const [hoverDetail, setHoverDetail] = useState<{ key: string; value: string }>();
-  const [hoverDetailBusy, setHoverDetailBusy] = useState(false);
+  const [hoverDetail, setHoverDetail] = useState<{ key: string; value: string; read: typeof onHover }>();
   const chartPointer = useRef<PlotPointer>();
   const pinnedDrag = useRef<{ id: string; startX: number; startY: number; origX: number; origY: number }>();
   const clearHover = () => { lastPointer.current = undefined; hoverKey.current = ''; setHover(undefined); };
@@ -1256,18 +1257,23 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   useEffect(() => {
     if (referenceLinked && hover && (mode === 'time' || mode === 'step')) onReferenceTimeChange?.(hover.point.receiveNs);
   }, [referenceLinked, hover?.key, mode, onReferenceTimeChange]);
-  const detailTarget = hover ?? selectedPoint;
+  const hoveredKey = hover?.key;
+  const selectedKey = selectedPoint?.key;
   useEffect(() => {
-    if (!detailTarget || !onHover) { setHoverDetail(undefined); setHoverDetailBusy(false); return; }
-    if (hoverDetail?.key === detailTarget.key) { setHoverDetailBusy(false); return; }
+    setSettledHoverKey(undefined);
+    if (!hoveredKey || hoveredKey === selectedKey) return;
+    const timer = window.setTimeout(() => setSettledHoverKey(hoveredKey), HISTORY_CALLOUT_HOVER_MS);
+    return () => window.clearTimeout(timer);
+  }, [hoveredKey, selectedKey]);
+  const visibleHover = hover && hoveredKey === settledHoverKey && hoveredKey !== selectedKey ? hover : undefined;
+  const detailTarget = visibleHover ?? selectedPoint;
+  useEffect(() => {
+    if (!detailTarget || !onHover || (hoverDetail?.key === detailTarget.key && hoverDetail.read === onHover)) return;
     const request = new AbortController();
-    setHoverDetailBusy(true);
-    const timer = window.setTimeout(() => {
-      void onHover(detailTarget.point, detailTarget.variableId, request.signal).then(value => {
-        if (!request.signal.aborted) setHoverDetail({ key: detailTarget.key, value });
-      }).catch(() => {}).finally(() => { if (!request.signal.aborted) setHoverDetailBusy(false); });
-    }, 75);
-    return () => { window.clearTimeout(timer); request.abort(); };
+    void onHover(detailTarget.point, detailTarget.variableId, request.signal).then(value => {
+      if (!request.signal.aborted && value !== undefined) setHoverDetail({ key: detailTarget.key, value, read: onHover });
+    }).catch(() => {});
+    return () => request.abort();
   }, [detailTarget?.key, onHover]);
   useEffect(() => {
     if (axes?.xId && axes.xId !== xVariable) setXVariable(axes.xId);
@@ -2230,7 +2236,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     const color = seriesMeta?.color ?? '#0b57d0';
     let exactValue = '';
     let exactTime = '';
-    if (hoverDetail?.key === hit.key) {
+    if (hoverDetail?.key === hit.key && hoverDetail.read === onHover) {
       const lines = hoverDetail.value.split('\n');
       exactValue = lines[0] ?? '';
       exactTime = lines.slice(1).join(' ').trim();
@@ -2696,11 +2702,6 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       onPointerLeave={event => {
         if (chartPointer.current?.id === event.pointerId || draggingReference.current?.pointerId === event.pointerId) return;
         setHoverRefLine(undefined);
-        const related = event.relatedTarget;
-        if (related instanceof Element && related.closest('.vh-plot-callout')) {
-          lastPointer.current = undefined;
-          return;
-        }
         clearHover();
       }}
       onPointerMove={event => {
@@ -3150,18 +3151,17 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
               </>;
             })()}
           </div> : <div className="vh-callout-value" title={info.valueTruncated ? `精确值：${info.fullValueText}` : undefined}>
-            <span>{hoverDetailBusy && detailTarget?.key === hit.key && hoverDetail?.key !== hit.key ? '正在读取精确历史样本…' : info.valueText}</span>
-            {info.unit && <small>{info.unit}</small>}
+            <span>{info.valueText}</span>
+            {info.unit && <small className="vh-callout-unit">{info.unit}</small>}
             {hit.point.referenceValue && <small>参考 {hit.point.referenceValue}</small>}
           </div>}
         </div>;
       };
       const pinnedKeys = new Set(pinnedLabels.map(item => item.hit.key));
-      const activeHit = hover ?? selectedPoint;
-      const activeVariant = hover ? 'hover' : 'selected';
+      const activeVariant = visibleHover ? 'hover' : 'selected';
       return <>
         {pinnedLabels.map(item => renderCallout(item.hit, 'pinned', { id: item.id, offsetX: item.offsetX, offsetY: item.offsetY }))}
-        {activeHit && !pinnedKeys.has(activeHit.key) && renderCallout(activeHit, activeVariant)}
+        {detailTarget && !pinnedKeys.has(detailTarget.key) && renderCallout(detailTarget, activeVariant)}
       </>;
     })()}
     {contextMenu && <div ref={contextMenuRef} className="vh-copy-menu" role="menu" style={{ left: contextMenu.left, top: contextMenu.top }}>

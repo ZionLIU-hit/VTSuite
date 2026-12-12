@@ -217,7 +217,7 @@ test('older plot pages receive series defaults while keeping their manually plac
   const restored=restorePlotSettings(old,[refs[0]!],'time');
   assert.equal(restored.series[0]!.valueMode,'decoded');
   assert.equal(restored.series[0]!.linePattern,'solid');
-  assert.equal(restored.series[0]!.lineWidth,2.5);
+  assert.equal(restored.series[0]!.lineWidth,1.8);
   assert.deepEqual(restored.axes.left,old.axes.left);
   assert.equal(restored.legend.positionMode,'free');
   const blank=restorePlotSettings({type:'xy',references:[],axes:{x:{automatic:false,min:1,max:9,label:'frame'},left:{automatic:true},right:{automatic:true},y:{automatic:true},z:{automatic:true}},series:[],legend:{x:0,y:0,width:30,height:20}},[], 'time');

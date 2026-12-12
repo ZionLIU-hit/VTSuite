@@ -68,6 +68,13 @@
 .vh-toolbar .vh-flex{flex:1}
 .vh-tabs{flex:none;min-width:0;border-bottom:1px solid var(--vh-line);padding:2px 6px 0}
 .vh-tab-strip{position:relative;display:flex;align-items:stretch;gap:4px;min-width:0;min-height:32px}
+.vh-result-panes{display:flex;flex:1;min-width:0;min-height:0}
+.vh-result-pane{display:flex;flex:1 1 0;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.vh-result-splitter{width:6px;flex:none;background:var(--vh-line);cursor:col-resize;touch-action:none}
+.vh-result-splitter:hover,.vh-result-splitter:focus-visible{background:var(--vh-accent)}
+.vh-floating-result.vh-dialog{position:fixed;z-index:500;width:min(900px,92vw);height:min(640px,82vh);min-width:min(340px,92vw);min-height:220px;max-width:96vw;resize:both}
+.vh-floating-result.vh-dialog.is-active{z-index:501}
+.vh-floating-result>header strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vh-tab-list{display:flex;flex:1 1 auto;min-width:0;gap:2px;overflow:hidden}
 .vh-result-tab{display:flex;align-items:center;flex:0 1 192px;min-width:0;border-bottom:2px solid transparent;color:var(--vh-muted)}
 .vh-result-tab[data-active=true]{border-bottom-color:var(--vh-accent);color:var(--vh-text);background:color-mix(in srgb,var(--vh-accent) 8%,var(--vh-bg))}
