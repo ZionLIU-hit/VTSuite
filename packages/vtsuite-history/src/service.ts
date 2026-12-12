@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
+import { sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 import { experimentDataSource, recordingDirectory } from '../../vtsuite-library/src/catalog/recording-directory.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
@@ -303,6 +304,11 @@ export class HistoryService {
     try { return await recordingDirectory(source, signal); }
     catch (error) {
       if ((error as { status?: string }).status !== 'SOURCE_MISSING') throw error;
+      // Before the first recording, resolve the managed root implicitly. Otherwise the
+      // desktop client's fallback request would pin that root as an operator choice.
+      const root = scope.model?.rootPath;
+      if (root && path.relative(path.join(root, '数据'), source.absolutePath) === '')
+        return sourceRoot(source, signal);
       return '';
     }
   }

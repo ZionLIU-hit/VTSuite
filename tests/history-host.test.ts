@@ -1215,3 +1215,18 @@ test('automatic history discovery follows the new database, including cached leg
     assert.equal((await list()).directory, recordingDirectory);
   } finally { await service.dispose(); }
 });
+
+test('opening history before the first recording does not pin the managed data root', async () => {
+  const { service, signal, model, library, recordingDirectory } = await setup();
+  try {
+    const data = path.join(recordingDirectory, '数据');
+    await mkdir(data);
+    await library.catalog.change(signal, catalog => { catalog.models.find(item => item.id === model.id)!.rootPath = recordingDirectory; });
+    await library.catalog.register({ modelId: model.id, path: data, category: '试验数据' }, signal);
+    const list = () => service.forUi('sources.list', { modelId: model.id }, signal);
+    assert.equal((await list()).directory, data);
+    const database = path.join(data, 'database');
+    await mkdir(database);
+    assert.equal((await list()).directory, database);
+  } finally { await service.dispose(); }
+});
