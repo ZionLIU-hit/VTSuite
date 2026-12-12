@@ -5,7 +5,8 @@ import { mkdir, readFile, rename, writeFile, stat, rm, realpath } from 'node:fs/
 import { isIP } from 'node:net';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { ResourceResolver, resourceId } from '../../vtsuite-library/src/search/resources.js';
-import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
+import { isProtocolDirectory, RECORDING_SUBDIRECTORY } from '../../vtsuite-library/src/resource-kinds.js';
+import { experimentDataSource, recordingDirectory } from '../../vtsuite-library/src/catalog/recording-directory.js';
 import { TelemetryDocumentKinds } from '../../vtsuite-library/src/telemetry-document-kind.js';
 import { inspectSourcePath } from '../../vtsuite-library/src/catalog/catalog.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
@@ -614,9 +615,13 @@ export class TelemetryService {
         const remembered = model.preferences.saveLocations?.record;
         const directories = scope.sources.filter(source => source.type === 'directory');
         const configured = directories.find(source => source.id === remembered?.sourceId);
-        const destination = configured ?? directories.find(source => source.category === '试验数据' || source.displayName === '数据') ?? directories[0];
+        const projectData = experimentDataSource(directories, scope.rootPath);
+        const destination = configured ?? projectData ?? directories[0];
         requireValue(destination, 'RECORDING_DIRECTORY_REQUIRED', '请先在当前型号登记记录目录。');
-        const relativeDirectory = configured ? remembered?.relativeDirectory : undefined;
+        const relativeDirectory = (configured && remembered?.relativeDirectory) || (destination === projectData ? RECORDING_SUBDIRECTORY : '');
+        if (destination === projectData && relativeDirectory === RECORDING_SUBDIRECTORY) {
+          await recordingDirectory(destination, signal, true);
+        }
         args = { ...args, automaticRecordingTo: { sourceId: destination.id, relativePath: relativeDirectory ? relativeDirectory + '/recording.sqlite' : 'recording.sqlite' } };
       }
     }

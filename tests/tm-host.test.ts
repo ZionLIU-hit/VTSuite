@@ -238,3 +238,29 @@ test('Telemetry exposes model categories without changing Catalog registration',
   assert.deepEqual(await f.library.catalog.load(f.signal), before);
   assert.equal(await readFile(path.join(directory, 'a.json'), 'utf8'), '{}');
 });
+
+test('UDP automatic recording uses database even when the legacy data root is remembered', async () => {
+  const f = await fixture();
+  const folder = path.join(f.root, '数据');
+  await mkdir(folder);
+  const data = await f.library.catalog.register({ modelId: f.model.id, path: folder, category: '试验数据' }, f.signal);
+  const destinations: unknown[] = [];
+  Object.assign(f.manager, {
+    async acquire() { return async () => {}; },
+    status: () => ({ state: 'READY' }),
+    async call(method: string, input: Record<string, unknown>) {
+      assert.equal(method, 'tm.source.start');
+      destinations.push(input.automaticRecordingTo);
+      return { status: 'OK' };
+    },
+  });
+  try {
+    await f.call('source.start');
+    for (const relativeDirectory of ['', 'custom']) {
+      await f.call('preferences.update', { preferences: { saveLocations: { record: { sourceId: data.id, relativeDirectory } } } });
+      await f.call('source.start');
+    }
+    assert.deepEqual(destinations, ['database', 'database', 'custom'].map(folder =>
+      ({ sourceId: data.id, relativePath: folder + '/recording.sqlite' })));
+  } finally { await f.service.dispose(); }
+});

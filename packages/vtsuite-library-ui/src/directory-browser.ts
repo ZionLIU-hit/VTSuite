@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { lstat, opendir, realpath } from 'node:fs/promises';
 import type { Source } from '../../vtsuite-library/src/types.js';
-import { resourceCategory } from '../../vtsuite-library/src/resource-kinds.js';
+import { isRecordingSidecar, resourceCategory } from '../../vtsuite-library/src/resource-kinds.js';
 import { resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 
 export interface DirectoryBrowseChild {
@@ -16,6 +16,7 @@ export interface DirectoryBrowseChild {
 export interface DirectoryBrowsePage {
   status: 'OK';
   children: DirectoryBrowseChild[];
+  totalChildren: number;
   nextCursor: string | null;
 }
 
@@ -143,14 +144,17 @@ export async function listRegisteredDirectoryChildren(input: {
   let directory;
   try { directory = await opendir(target); }
   catch (error) { throw directoryAccessError(error) ?? error; }
+  const category = resourceCategory(source);
   try {
     for await (const child of directory) {
       signal.throwIfAborted();
       if (child.isSymbolicLink() || (!child.isDirectory() && !child.isFile())) continue;
+      if (isRecordingSidecar(child.name, child.isDirectory())) continue;
       const relativeChildPath = [...parts, child.name].join('/');
       const childPath = path.join(target, child.name);
       const matches = registeredByPath.get(`${source.modelId}\0${normalizedAbsolutePath(childPath)}`);
-      const registered = matches?.find(candidate => resourceCategory(candidate) === resourceCategory(source)) ?? matches?.[0];
+      const registered = matches?.find(candidate => resourceCategory(candidate) === category);
+      if (matches && !registered) continue;
       entries.push({
         browseId: browseIdentity(source.id, relativeChildPath),
         name: child.name,
@@ -171,5 +175,5 @@ export async function listRegisteredDirectoryChildren(input: {
   const children = entries.slice(start, start + limit);
   const last = children.at(-1);
   const nextCursor = last && start + children.length < entries.length ? encodeCursor(last) : null;
-  return { status: 'OK', children, nextCursor };
+  return { status: 'OK', children, totalChildren: entries.length, nextCursor };
 }

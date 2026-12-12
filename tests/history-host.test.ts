@@ -1200,3 +1200,18 @@ test('change search, full viewport export and scoped report templates keep query
     assert.match(body,/r:embed="rId3"/);
   } finally { await service.dispose(); }
 });
+
+test('automatic history discovery follows the new database, including cached legacy roots, without overriding explicit choices', async () => {
+  const { service, signal, model, library, stateDirectory, recordingDirectory } = await setup();
+  try {
+    await library.catalog.register({ modelId: model.id, path: recordingDirectory, category: '试验数据' }, signal);
+    const database = path.join(recordingDirectory, 'database');
+    await mkdir(database);
+    const list = (directory?: string) => service.forUi('sources.list', { modelId: model.id, directory }, signal);
+    assert.equal((await list()).directory, database);
+    await writeFile(path.join(stateDirectory, 'history-source-directories.json'), JSON.stringify({ ['model:' + model.id]: recordingDirectory }));
+    assert.equal((await list()).directory, database);
+    assert.equal((await list(recordingDirectory)).directory, recordingDirectory);
+    assert.equal((await list()).directory, recordingDirectory);
+  } finally { await service.dispose(); }
+});

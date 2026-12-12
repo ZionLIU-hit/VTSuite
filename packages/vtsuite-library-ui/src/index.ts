@@ -1,4 +1,4 @@
-import { categoryPaths, isProtocolDirectory, RESOURCE_CATEGORIES, resourceCategory, sourceResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
+import { categoryPaths, isProtocolDirectory, isRecordingSidecar, RESOURCE_CATEGORIES, resourceCategory, sourceResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import type { Context } from '@deepseek-ai/cordis';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
@@ -163,7 +163,9 @@ export class LibraryUiHost extends TypertRemoteService {
           const result = await search.search({ query: '', modelId: model.id, limit: 1 }, signal);
           return { ...model, hasFiles: result.results.length > 0, contentUnknown: result.reasons.some(reason => reason !== 'MAX_RESULTS') };
         }));
-        const identified = await Promise.all((sources.sources as UiSource[]).map(async source => {
+        const visibleSources = (sources.sources as UiSource[]).filter(source =>
+          !isRecordingSidecar(path.basename(source.absolutePath), source.type === 'directory'));
+        const identified = await Promise.all(visibleSources.map(async source => {
           if (!source.exists || source.type !== 'file' || source.resourceKind !== 'tm_protocol') return source;
           const file = await sourceRoot(source, signal).catch(() => { signal.throwIfAborted(); return undefined; });
           if (!file) return source;

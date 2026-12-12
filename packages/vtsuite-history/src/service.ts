@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
+import { experimentDataSource, recordingDirectory } from '../../vtsuite-library/src/catalog/recording-directory.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 import { parseReportTemplate, type HistoryReportTemplate } from './report-template.js';
@@ -278,20 +279,39 @@ export class HistoryService {
     return actor?.kind === 'agent' && actor.sessionId ? JSON.stringify([scope.id, actor.sessionId]) : undefined;
   }
 
-  private async selectedDirectory(scope: Scope) {
-    const saved = await this.sourceDirectory(scope.id);
+  private async selectedDirectory(scope: Scope, signal: AbortSignal) {
+    const settings = await this.readSourceDirectories();
+    const saved = settings[scope.id] ?? '';
     const key = this.agentSession(scope);
     const directory = key && this.agentDirectories.get(key);
     if (directory && (directory === saved || scope.model?.sources.some(source =>
       source.type === 'directory' && isWithinDirectory(directory, source.absolutePath)))) return directory;
     if (key && directory) this.agentDirectories.delete(key);
+    // Older clients also cached the automatic fallback to the data root.
+    // A new explicit choice of that same root must continue to reach legacy recordings.
+    if (saved && settings['explicit:' + scope.id] !== saved && scope.model) {
+      const data = experimentDataSource(scope.model.sources, scope.model.rootPath);
+      if (data && path.relative(data.absolutePath, saved) === '')
+        return await this.defaultRecordingDirectory(scope, signal) || saved;
+    }
     return saved;
+  }
+
+  private async defaultRecordingDirectory(scope: Scope, signal: AbortSignal) {
+    const source = scope.model && experimentDataSource(scope.model.sources, scope.model.rootPath);
+    if (!source) return '';
+    try { return await recordingDirectory(source, signal); }
+    catch (error) {
+      if ((error as { status?: string }).status !== 'SOURCE_MISSING') throw error;
+      return '';
+    }
   }
 
   private async saveSourceDirectory(scopeId: string, directory: string) {
     const task = this.writeSettings.catch(() => {}).then(async () => {
       const file = await this.readSourceDirectories();
       file[scopeId] = directory;
+      file['explicit:' + scopeId] = directory;
       const destination = this.sourceDirectoriesPath;
       const temporary = destination + '.' + randomUUID() + '.tmp';
       await mkdir(path.dirname(destination), { recursive: true });
@@ -437,8 +457,10 @@ export class HistoryService {
     const directories: string[] = [];
     if (directory !== undefined) directories.push(cleanDirectory(directory));
     else {
-      const selected = await this.selectedDirectory(scope);
+      const selected = await this.selectedDirectory(scope, signal);
       if (selected) directories.push(selected);
+      const database = await this.defaultRecordingDirectory(scope, signal);
+      if (database && !directories.some(value => path.relative(value, database) === '')) directories.push(database);
       for (const source of scope.model?.sources ?? []) {
         if (source.type === 'directory' && !directories.some(value => value.toLocaleLowerCase() === source.absolutePath.toLocaleLowerCase()))
           directories.push(source.absolutePath);
@@ -1619,13 +1641,14 @@ export class HistoryService {
         ...await this.releaseFigureReference(queryId, scope.id, requestId, signal) };
     }
     if (operation === 'sources.list') {
-      let directory = args.directory === undefined ? await this.selectedDirectory(scope) : cleanDirectory(args.directory);
+      let directory = args.directory === undefined ? await this.selectedDirectory(scope, signal) : cleanDirectory(args.directory);
       if (!directory && scope.model?.actor.kind === 'agent' && typeof args.keyword === 'string' && args.keyword.trim()) {
         // Each inner lookup has an explicit, model-authorized directory.
         directory = (await this.investigationSource(args.keyword.trim(), undefined, scope, signal)).directory;
         const session = this.agentSession(scope);
         if (session) this.agentDirectories.set(session, directory);
       }
+      if (!directory && args.directory === undefined) directory = await this.defaultRecordingDirectory(scope, signal);
       if (!directory) throw new RuntimeFailure('RECORDING_DIRECTORY_REQUIRED', '请选择本地 SQLite 录制目录。');
       if (args.directory !== undefined && scope.model?.actor.kind === 'agent') {
         const savedDirectory = await this.sourceDirectory(scope.id);
@@ -1641,7 +1664,7 @@ export class HistoryService {
       const result = await this.readNative('hist.sources', nativeArgs, scope, signal);
       const session = this.agentSession(scope);
       if (session && args.directory !== undefined && args.cacheDirectory !== false) this.agentDirectories.set(session, directory);
-      if (args.directory !== undefined && scope.model?.actor.kind !== 'agent' && result.status === 'OK')
+      if (args.directory !== undefined && args.cacheDirectory !== false && scope.model?.actor.kind !== 'agent' && result.status === 'OK')
         await this.saveSourceDirectory(scope.id, directory);
       return { ...result, directory };
     }
@@ -1741,13 +1764,14 @@ export class HistoryService {
           throw new RuntimeFailure('MODEL_SCOPE_DENIED', 'Agent 只能读取操作员已选择的目录或当前型号登记目录。');
       }
     } else if (operation === 'query.open' || operation === 'variables.list') {
-      directory = await this.selectedDirectory(scope);
+      directory = await this.selectedDirectory(scope, signal);
       const requestedRecordingId = typeof (args.recordingId ?? args.sourceId) === 'string'
         ? String(args.recordingId ?? args.sourceId).trim() : '';
       if (!directory && operation === 'variables.list' && requestedRecordingId && scope.model?.actor.kind === 'agent') {
         const sourceId = cleanString(requestedRecordingId, '录制来源 ID');
         directory = (await this.investigationSource(sourceId, undefined, scope, signal)).directory;
       }
+      if (!directory) directory = await this.defaultRecordingDirectory(scope, signal);
       if (!directory && (operation === 'query.open' || requestedRecordingId))
         throw new RuntimeFailure('RECORDING_DIRECTORY_REQUIRED', '请先选择本地 SQLite 录制目录。');
     } else {
