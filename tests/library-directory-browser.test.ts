@@ -164,3 +164,47 @@ test('recording database hides runtime files before counting and preserves the S
   assert.equal(page.totalChildren, 2);
   assert.deepEqual(page.children.map(child => child.name).sort(), ['demo.sqlite', 'notes.lock']);
 });
+
+test('new and legacy recordings share one paginated database group with real file identities', async t => {
+  const { root, signal, registeredRoot } = await createFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const data = path.join(root, '数据');
+  await mkdir(data);
+  const input = { source: { ...registeredRoot, category: '试验数据', absolutePath: data }, registeredSources: [], modelRoot: root, signal };
+  for (const file of ['session.sqlite', 'session.protocol.json', 'session.sqlite-wal', 'notes.txt'])
+    await writeFile(path.join(data, file), '');
+  const legacy = await listRegisteredDirectoryChildren(input);
+  assert.deepEqual(legacy.children.map(item => item.name), ['数据库', 'notes.txt']);
+  assert.equal(legacy.children[0].recordings, true);
+  assert.equal((await listRegisteredDirectoryChildren({ ...input, recordings: true })).totalChildren, 2);
+  await mkdir(path.join(data, 'database'));
+  for (const file of ['session.sqlite', 'session.protocol.json', 'session.sqlite-shm'])
+    await writeFile(path.join(data, 'database', file), '');
+  const mixed = await listRegisteredDirectoryChildren(input);
+  assert.equal(mixed.totalChildren, 2);
+  const files = [];
+  let cursor: string | null = null;
+  do {
+    const result = await listRegisteredDirectoryChildren({ ...input, recordings: true, cursor, limit: 1 });
+    assert.equal(result.totalChildren, 4);
+    files.push(...result.children);
+    cursor = result.nextCursor;
+  } while (cursor);
+  assert.deepEqual(files.map(file => file.relativePath).sort(),
+    ['database/session.protocol.json', 'database/session.sqlite', 'session.protocol.json', 'session.sqlite']);
+  assert.equal(new Set(files.map(file => file.resourceId)).size, 4);
+});
+
+test('managed command folder avoids duplicating the registered BIN day groups', async t => {
+  const { root, signal, registeredRoot } = await createFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const folder = path.join(root, '指令');
+  await mkdir(folder);
+  await mkdir(path.join(folder, '细则'));
+  await writeFile(path.join(folder, 'registered.bin'), '');
+  await writeFile(path.join(folder, 'external.bin'), '');
+  const managed: Source = { ...registeredRoot, category: '协议与配置', resourceKind: 'command_library', absolutePath: folder };
+  const entry: Source = { ...source('bin', managed.modelId, path.join(folder, 'registered.bin'), 'file'), category: '指令', resourceKind: 'command_library' };
+  const page = await listRegisteredDirectoryChildren({ source: managed, modelRoot: root, registeredSources: [entry], signal });
+  assert.deepEqual(page.children.map(child => child.name), ['细则', 'external.bin']);
+});

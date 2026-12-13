@@ -10,7 +10,7 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type {} from '../../vtsuite-library-ui/src/workbench.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
-import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
+import { experimentDataSource, isProtocolDirectory, RECORDING_SUBDIRECTORY, recordingSubdirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { FeatureMark, TelemetryMark } from '../../vtsuite-library-ui/src/icons.js';
 import { telemetryRemote, type TmCall } from './remote.js';
@@ -1061,14 +1061,16 @@ function Modals({ controller, state }: { controller: TelemetryController; state:
 function ModalForm({ controller, state, modal }: { controller: TelemetryController; state: TmState; modal: NonNullable<TmState['modal']> }) {
   const group = saveLocationGroup(modal.kind);
   const copyFile = modal.kind === 'library-copy';
-  const sources = controller.library.getSnapshot().sources.filter(s =>
+  const library = controller.library.getSnapshot();
+  const projectRoot = library.models.find(model => model.id === state.modelId)?.rootPath;
+  const sources = library.sources.filter(s =>
     s.modelId === state.modelId && s.exists && ((group !== 'saveAs' && !copyFile) || isProtocolDirectory(s, 'tm_protocol')));
   const originalName = String(state.editor?.sourceName ?? state.protocol?.file?.name ?? state.metadata?.protocolName ?? state.metadata?.protocolSetName ?? 'telemetry.json');
   const baseName = originalName.replace(/\.[^.]+$/, '').replace(/[<>:"/\\|?*]/g, '_');
   const extension = originalName.match(/\.[^.]+$/)?.[0] ?? '.json';
   const defaultFilename = modal.kind === 'open' ? 'telemetry.json' : modal.kind === 'raw' ? baseName + '-frame.bin'
     : copyFile ? baseName + '-副本' + extension : baseName + '.json';
-  const location = initialSaveLocation(sources, state.saveLocations, group ?? 'new', defaultFilename);
+  const location = initialSaveLocation(sources, state.saveLocations, group ?? 'new', defaultFilename, projectRoot);
   const [path, setPath] = useState(modal.kind === 'open' ? modal.resource?.path ?? '' : modal.sourceResourceId ?? '');
   const [name, setName] = useState(modal.page?.name ?? modal.resource?.displayName ?? modal.resource?.name ?? modal.category ?? modal.name ?? '');
   const [sourceId, setSourceId] = useState(location.sourceId);
@@ -1134,7 +1136,17 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
     ? currentProtocol?.sources?.find((source:Definition)=>source.sourceId===modal.protocolSourceId)?.protocol
     : currentProtocol)?.telemetryModel?.packets ?? [];
   const title: Record<string, string> = { 'add-set-source': '添加遥测协议', 'packet-organize':({move:'跨来源移动分包',assign:'分包归组',create:'新建分包文件夹',rename:'重命名分包文件夹',remove:'删除分包文件夹'} as Definition)[modal.action], open: modal.importResource ? '导入遥测协议' : '加载遥测协议集', 'import-mapping': '来源与字段映射', 'save-as': state.editor?.isNew ? '保存新遥测协议' : state.editor?.importDraft ? '保存导入协议' : '协议另存为', export: '导出协议', 'library-copy': '复制遥测协议文件', 'add-target-page': openFavorite ? '打开常用绘图' : targetPlot ? '加入目标绘图页面' : '加入目标页面', 'view-enum': ['对查值', modal.definition?.id, modal.definition?.name].filter(Boolean).join(' · '), 'rename-page': '重命名页面', 'page-category':'设置页面分类', 'delete-page': '删除页面？', 'move-packet': '移动分包', 'page-refs': '页面遥测成员与顺序', 'source-export': '单独导出来源协议', 'set-source': '协议集来源', 'rename-set-source': '重命名协议来源', 'replace-set-source': '替换协议来源', field: modal.insert ? '添加遥测' : ['编辑遥测', modal.definition?.id, modal.definition?.name].filter(Boolean).join(' · '), metadata: '协议报文与高级设置', paste: '粘贴遥测定义', issues: '校验结果', 'formula-preview': '公式试算', unsaved: '协议有未保存的修改', 'close-page': '页面有未保存的修改', 'close-editor': '协议有未保存的修改', 'record-location': '自动记录目录', record: '开始记录遥测', raw: modal.captureKind === 'rejected' ? '捕获失败 UDP 数据报' : '原始报文与下一帧导出' };
-  const close = () => controller.patch({ modal: null }), saveTo = { sourceId, relativePath: group === 'record' ? (relativePath.replaceAll('\\','/').replace(/\/$/,'') ? relativePath.replaceAll('\\','/').replace(/\/$/,'')+'/' : '')+'recording.sqlite' : relativePath };
+  const close = () => controller.patch({ modal: null });
+  const dataRoot = group === 'record' ? experimentDataSource(sources, projectRoot)?.id : undefined;
+  const selectDestination = (id: string) => {
+    if (group === 'record') {
+      if (sourceId === dataRoot && relativePath === RECORDING_SUBDIRECTORY) setRelativePath('');
+      if (id === dataRoot && !relativePath) setRelativePath(RECORDING_SUBDIRECTORY);
+    }
+    setSourceId(id);
+  };
+  const recordDir = recordingSubdirectory(relativePath, sourceId === dataRoot);
+  const saveTo = { sourceId, relativePath: group === 'record' ? [recordDir, 'recording.sqlite'].filter(Boolean).join('/') : relativePath };
   const remember = async () => { if(group) await controller.rememberSaveLocation(group,saveTo.sourceId,saveTo.relativePath,state.modelId); };
   const saveProtocol = async () => { await controller.save(saveTo, overwrite); if (!controller.getSnapshot().editor?.dirty && !controller.getSnapshot().error) await remember(); };
   const copyProtocol = () => controller.run('复制遥测协议文件', async () => {
@@ -1221,7 +1233,7 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
       <label>变量 JSON<textarea rows={3} value={variables} onChange={event => setVariables(event.target.value)}/></label>
       {formulaResult && <output aria-live="polite">{formulaResult}</output>}
     </>}
-    {['save-as', 'export', 'record', 'record-location', 'raw', 'source-export', 'library-copy'].includes(modal.kind) && <><Destination sources={sources} sourceId={sourceId} setSourceId={setSourceId} relativePath={relativePath} setRelativePath={setRelativePath} directoryOnly={group === 'record'} compact={modal.kind === 'save-as' || copyFile}/>{modal.kind === 'save-as' && <button className="vtm-pick-save" onClick={()=>void controller.run('选择保存位置',async()=>{
+    {['save-as', 'export', 'record', 'record-location', 'raw', 'source-export', 'library-copy'].includes(modal.kind) && <><Destination sources={sources} sourceId={sourceId} setSourceId={selectDestination} relativePath={relativePath} setRelativePath={setRelativePath} directoryOnly={group === 'record'} compact={modal.kind === 'save-as' || copyFile}/>{modal.kind === 'save-as' && <button className="vtm-pick-save" onClick={()=>void controller.run('选择保存位置',async()=>{
       const result=await controller.call('pick_save_protocol',{modelId:state.modelId,sourceId,filename:relativePath});
       if(result.status!=='OK')throw new Error(result.message??result.status);
       if(result.sourceId&&result.relativePath){setSourceId(result.sourceId);setRelativePath(result.relativePath);setOverwrite(false);}
@@ -1323,12 +1335,12 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
     {modal.kind === 'close-editor' && <><button onClick={() => controller.patch({ editor: undefined, modal: null })}>放弃并关闭</button><button className="vtm-confirm-action" onClick={() => { if (state.editor?.importDraft) { void controller.confirmImport(); return; } void controller.save(); }}>保存并关闭</button></>}
     {modal.kind === 'close-page' && <><button onClick={() => void controller.closePage(modal.page, true)}>放弃并关闭</button><button className="vtm-confirm-action" onClick={() => void controller.savePage(modal.page).then(() => controller.patch({ page: 'live', modal: null }))}>保存并关闭</button></>}
     {modal.kind === 'record-location' && <button disabled={!sourceId} onClick={() => void controller.run('保存自动记录目录', async () => { await remember(); close(); })}>保存目录</button>}
-    {modal.kind === 'record' && <button onClick={() => void controller.run('开始记录', async () => { const started=await controller.request('tm.recording.start', { saveTo }); await remember(); controller.patch({ notice: '数据记录已启动：'+String(started.recording?.path??started.recording?.raw?.path??''), modal: null }); })}>开始记录</button>}
+    {modal.kind === 'record' && <button disabled={!sourceId} onClick={() => void controller.run('开始记录', async () => { const started=await controller.request('tm.recording.start', { saveTo }); await remember(); controller.patch({ notice: '数据记录已启动：'+String(started.recording?.path??started.recording?.raw?.path??''), modal: null }); })}>开始记录</button>}
     {modal.kind === 'raw' && modal.captureKind && <button onClick={() => void controller.run(modal.captureKind === 'rejected' ? '捕获下一条失败数据报' : '捕获下一帧解码报文', async () => { const rejected = modal.captureKind === 'rejected'; const result = await controller.request(rejected ? 'tm.source.captureNextRejected' : 'tm.source.captureNext', { configurationId: modal.configurationId, saveTo, overwrite }); await remember(); controller.patch({ status: { ...(state.status ?? {status:'OK'}), capture: { ...result, captureKind: modal.captureKind, configurationId: modal.configurationId } }, notice: rejected ? '已开始等待指定通道的下一条失败数据报。' : '已开始等待指定通道的下一帧解码报文。', modal: null }); })}>{modal.captureKind === 'rejected' ? '开始失败报文捕获' : '导出下一帧内部报文'}</button>}
     {modal.kind === 'raw' && !modal.captureKind && <button onClick={() => void controller.run('设置下一帧导出', async () => { await controller.request('tm.source.captureNext', { saveTo, overwrite }); await remember(); controller.patch({ notice: '等待下一帧成功解码的内部报文写入指定文件。', modal: null }); })}>导出下一帧内部报文</button>}
   </footer></section></div>;
 }
-function Destination({ sources, sourceId, setSourceId, relativePath, setRelativePath, directoryOnly = false, compact = false }: { sources: any[]; sourceId: string; setSourceId(value: string): void; relativePath: string; setRelativePath(value: string): void; directoryOnly?: boolean; compact?: boolean }) { return <div className="vtm-form-grid"><label>当前型号资料目录<select value={sourceId} onChange={e => setSourceId(e.target.value)}><option value="">{compact && !sources.some(s=>s.type==='directory') ? '请先在型号库登记遥测协议目录' : '请选择已登记目录'}</option>{sources.filter(s => s.type === 'directory').map(s => <option key={s.id} value={s.id}>{s.displayName ?? s.name ?? s.absolutePath ?? s.path}</option>)}</select></label><label>{directoryOnly?'记录子目录（可空）':'文件名 / 相对路径'}<input value={relativePath} onChange={e => setRelativePath(e.target.value)}/></label>{!compact && <p className="vtm-muted">{directoryOnly?'记录写入所选资料目录及子目录，文件名由记录会话自动生成。启动后显示实际路径。':'保存到所选资料目录下。原文件保持原位。'}</p>}</div>; }
+function Destination({ sources, sourceId, setSourceId, relativePath, setRelativePath, directoryOnly = false, compact = false }: { sources: any[]; sourceId: string; setSourceId(value: string): void; relativePath: string; setRelativePath(value: string): void; directoryOnly?: boolean; compact?: boolean }) { return <div className="vtm-form-grid"><label>当前型号资料目录<select value={sourceId} onChange={e => setSourceId(e.target.value)}><option value="">{compact && !sources.some(s=>s.type==='directory') ? '请先在型号库登记遥测协议目录' : '请选择已登记目录'}</option>{sources.filter(s => s.type === 'directory').map(s => <option key={s.id} value={s.id}>{s.displayName ?? s.name ?? s.absolutePath ?? s.path}</option>)}</select></label><label>{directoryOnly?'记录子目录（可空）':'文件名 / 相对路径'}<input value={relativePath} onChange={e => setRelativePath(e.target.value)}/></label>{!compact && <p className="vtm-muted">{directoryOnly?'试验数据的默认录波子目录为 database。文件按记录会话自动命名。':'保存到所选资料目录下。原文件保持原位。'}</p>}</div>; }
 
 
 function recordingLabel(value?:Definition) { const states=[value?.raw?.state,value?.typed?.state].filter(Boolean);if(states.includes('FAULT'))return '记录故障 · 请停止后处理';if(states.includes('DRAINING'))return '正在完成记录写入';return value?.active?'正在记录':'未记录'; }

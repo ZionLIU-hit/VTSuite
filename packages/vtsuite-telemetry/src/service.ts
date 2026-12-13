@@ -5,7 +5,7 @@ import { mkdir, readFile, rename, writeFile, stat, rm, realpath } from 'node:fs/
 import { isIP } from 'node:net';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { ResourceResolver, resourceId } from '../../vtsuite-library/src/search/resources.js';
-import { isProtocolDirectory, RECORDING_SUBDIRECTORY } from '../../vtsuite-library/src/resource-kinds.js';
+import { isProtocolDirectory, RECORDING_SUBDIRECTORY, recordingSubdirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { experimentDataSource, recordingDirectory } from '../../vtsuite-library/src/catalog/recording-directory.js';
 import { TelemetryDocumentKinds } from '../../vtsuite-library/src/telemetry-document-kind.js';
 import { inspectSourcePath } from '../../vtsuite-library/src/catalog/catalog.js';
@@ -615,14 +615,29 @@ export class TelemetryService {
         const remembered = model.preferences.saveLocations?.record;
         const directories = scope.sources.filter(source => source.type === 'directory');
         const configured = directories.find(source => source.id === remembered?.sourceId);
-        const projectData = experimentDataSource(directories, scope.rootPath);
-        const destination = configured ?? projectData ?? directories[0];
+        const data = experimentDataSource(directories, scope.rootPath);
+        const destination = configured ?? data ?? directories[0];
         requireValue(destination, 'RECORDING_DIRECTORY_REQUIRED', '请先在当前型号登记记录目录。');
-        const relativeDirectory = (configured && remembered?.relativeDirectory) || (destination === projectData ? RECORDING_SUBDIRECTORY : '');
-        if (destination === projectData && relativeDirectory === RECORDING_SUBDIRECTORY) {
-          await recordingDirectory(destination, signal, true);
+        const previous = configured ? remembered?.relativeDirectory ?? '' : '';
+        const directory = recordingSubdirectory(previous, destination === data);
+        if (data && destination === data && directory === RECORDING_SUBDIRECTORY) await recordingDirectory(data, signal, true);
+        args = { ...args, automaticRecordingTo: {
+          sourceId: destination.id, relativePath: directory ? directory + '/recording.sqlite' : 'recording.sqlite',
+        } };
+      }
+    }
+    if (method === 'tm.recording.start' && typeof args.saveTo?.relativePath === 'string') {
+      const data = experimentDataSource(scope.sources, scope.rootPath);
+      if (data && args.saveTo.sourceId === data.id) {
+        // Older dialogs submit just the file name. Native creates all session files in its parent.
+        const target = args.saveTo.relativePath.replaceAll('\\', '/');
+        const directory = path.posix.dirname(target);
+        const name = path.posix.basename(target);
+        if (name && name !== '.' && name !== '..' && !target.endsWith('/')
+            && (directory === '.' || directory === RECORDING_SUBDIRECTORY)) {
+          await recordingDirectory(data, signal, true);
+          args = { ...args, saveTo: { ...args.saveTo, relativePath: RECORDING_SUBDIRECTORY + '/' + name } };
         }
-        args = { ...args, automaticRecordingTo: { sourceId: destination.id, relativePath: relativeDirectory ? relativeDirectory + '/recording.sqlite' : 'recording.sqlite' } };
       }
     }
     const normalized = { ...args, ...(args.protocolResourceId && !args.resourceId ? { resourceId: args.protocolResourceId } : {}), ...(args.expectedVersion && !args.version ? { version: args.expectedVersion } : {}), ...(method.startsWith('tm.protocolSet.') && args.sourceId && !args.protocolSourceId ? { protocolSourceId: args.sourceId } : {}) };

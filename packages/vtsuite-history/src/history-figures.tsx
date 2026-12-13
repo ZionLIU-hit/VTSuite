@@ -36,6 +36,53 @@ export interface HistoryFigure {
   panels: (HistoryFigurePanel & HistoricalPlotAxes)[];
 }
 type Range = { fromNs: string; toNs: string };
+type ReferenceLine = PlotSettings['referenceLines'][number];
+const timePanel = (panel: HistoryFigurePanel) => panel.type === 'time' || panel.type === 'step';
+const timeLine = (line: ReferenceLine) => line.axis === 'x' && historyReferenceApplies(line, 'time');
+
+export function historyPanelRange(tab: HistoryQueryTab, index: number): Range {
+  return tab.panelWindows?.[index] ?? { fromNs: tab.plotFromNs ?? tab.fromNs, toNs: tab.plotToNs ?? tab.toNs };
+}
+
+export function historyWindowChange(tab: HistoryQueryTab, index: number, range: Range): Partial<HistoryQueryTab> {
+  return { plotFromNs: range.fromNs, plotToNs: range.toNs, activePlotPanel: index,
+    panelWindows: tab.panelWindows && (tab.figure?.panels ?? [undefined]).map((_, i) =>
+      i === index ? range : historyPanelRange(tab, i)) };
+}
+
+// A vertical guide has one absolute time, even when panels show different windows.
+// Its label layout and all value-axis guides belong to the individual panel.
+export function linkHistoryReferences(figure: HistoryFigure, tab: HistoryQueryTab, source: number,
+  previous: ReferenceLine[] = []): HistoryFigure {
+  if (figure.panels.filter(timePanel).length < 2) return figure;
+  const shared = new Map<string, ReferenceLine>();
+  const removed = new Set(previous.filter(timeLine).map(line => line.id));
+  const collect = (panel: HistoryFigurePanel, index: number) => {
+    if (!timePanel(panel)) return;
+    for (const line of panel.settings?.referenceLines ?? []) {
+      if (!timeLine(line)) continue;
+      const offset = Math.round(line.value * 1e9);
+      const timeNs = line.timeNs ?? (Number.isFinite(offset)
+        ? (BigInt(historyPanelRange(tab, index).fromNs) + BigInt(offset)).toString() : undefined);
+      shared.set(line.id, { ...line, timeNs, plotType: panel.type });
+      if (index === source) removed.delete(line.id);
+    }
+  };
+  figure.panels.forEach((panel, index) => { if (index !== source) collect(panel, index); });
+  if (figure.panels[source]) collect(figure.panels[source]!, source);
+  for (const id of removed) shared.delete(id);
+  if (!shared.size && !removed.size) return figure;
+  return { ...figure, panels: figure.panels.map(panel => {
+    if (!timePanel(panel)) return panel;
+    const settings = panel.settings ?? settingsForPanel(panel, tab.columns);
+    const local = new Map(settings.referenceLines.map(line => [line.id, line]));
+    const referenceLines = settings.referenceLines.filter(line => !timeLine(line));
+    for (const line of shared.values()) {
+      referenceLines.push({ ...line, labelPositions: local.get(line.id)?.labelPositions });
+    }
+    return { ...panel, settings: { ...settings, referenceLines } };
+  }) };
+}
 
 export function historyHoverValueMode(tabMode: HistoryQueryTab['valueMode'], plotType: HistoryPlotType,
   seriesId: string, telemetryId: string | undefined,
@@ -395,16 +442,27 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   tab: HistoryQueryTab; controller: HistoryController; onSample(sample: Json): void;
   onExport?(): void; onReport?(): void; onReplay?(fromNs: string): void;
 }) {
-  const ids = tab.columns.map(column => column.id);
-  const config = tab.figure ?? { layout: '1×1', panels: [{ type: tab.plotType, ids }] };
-  const [active, setActive] = useState(0);
+  const ids = useMemo(() => tab.columns.map(column => column.id), [tab.columns]);
+  const axisOptions = useMemo(() => tab.columns.map(column => ({
+    variableId: column.id, name: column.name, unit: column.unit,
+    isState: column.isState === true || column.state === true, reference: referenceForColumn(column),
+  })), [tab.columns]);
+  const referenceLinked = tab.referenceLinked ?? true;
+  const zoomLinked = !tab.panelWindows;
+  const active = tab.figure?.panels[tab.activePlotPanel ?? 0] ? tab.activePlotPanel ?? 0 : 0;
+  const config = useMemo<HistoryFigure>(() => {
+    const figure = tab.figure ?? { layout: '1×1', panels: [{ type: tab.plotType, ids }] };
+    return referenceLinked ? linkHistoryReferences(figure, tab, active) : figure;
+  }, [tab.figure, tab.plotType, ids, referenceLinked, active, tab.panelWindows, tab.plotFromNs, tab.fromNs]);
+  const canLink = config.panels.filter(timePanel).length > 1;
+  const panelSettings = useMemo(() => config.panels.map(value => settingsForPanel(value, tab.columns)), [config, tab.columns]);
   const [editing, setEditing] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'curves' | 'axes'>('curves');
   const [customLayoutOpen, setCustomLayoutOpen] = useState(false);
   const [customRows, setCustomRows] = useState(() => Number(config.layout.split('×')[0]) || 1);
   const [customCols, setCustomCols] = useState(() => Number(config.layout.split('×')[1]) || 1);
   const [boxZoom, setBoxZoom] = useState(false);
-  const [referenceLinked, setReferenceLinked] = useState(false);
+  const [referencePreview, setReferencePreview] = useState<ReferenceLine>();
   const [locatorOpen, setLocatorOpen] = useState(false);
   const [referenceTimeNs, setReferenceTimeNs] = useState<string>();
   const [view, setView] = useState<{ index: number; range: Range }>();
@@ -421,10 +479,10 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   const curveMenuRef = useRef<HTMLDetailsElement>(null);
   const curveMenuDismissProps = useDismissibleDetails(curveMenuRef);
   useEffect(() => () => search.current?.abort(), []);
-  const range = { fromNs: tab.plotFromNs ?? tab.fromNs, toNs: tab.plotToNs ?? tab.toNs };
-  useEffect(() => { if (!referenceLinked) setReferenceTimeNs(undefined); }, [referenceLinked]);
+  const range = historyPanelRange(tab, active);
+  useEffect(() => { setReferenceTimeNs(undefined); setReferencePreview(undefined); }, [referenceLinked, canLink, tab.queryId]);
   const panel = config.panels[active] ?? config.panels[0]!;
-  const currentSettings = settingsForPanel(panel, tab.columns);
+  const currentSettings = panelSettings[active]!;
   const notifyInfo = useCallback((notice: string) => controller.patch({ notice, error: '' }), [controller]);
   const notifyError = useCallback((error: string) => controller.patch({ error }), [controller]);
   const exportImage = async (format: 'png' | 'jpg' | 'copy', fullLegend = false) => {
@@ -439,6 +497,11 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     } catch (error) { notifyError(error instanceof Error ? error.message : String(error)); }
   };
   const tabRef = historyTabKey(tab);
+  const setActive = (index: number) => {
+    const window = historyPanelRange(tab, index);
+    controller.updateTab(tabRef, { activePlotPanel: index,
+      ...(tab.panelWindows && { plotFromNs: window.fromNs, plotToNs: window.toNs }) });
+  };
   const activatePanel = (index: number) => {
     if (active === index) return;
     setActive(index);
@@ -488,8 +551,8 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   const applyTemplateDocument = (document: Json) => {
     const loaded = historyFigureFromVtmTemplate(document, tab.columns);
     const figure = document.authoringMode === 'dsl' ? { ...loaded, scriptSource: String(document.sourceScript) } : loaded;
-    controller.updateTab(tabRef, {figure});
-    setActive(0); setLocated(undefined); setLocatorInfo('');
+    controller.updateTab(tabRef, {figure, activePlotPanel: 0, panelWindows: zoomLinked ? undefined : figure.panels.map(() => range)});
+    setLocated(undefined); setLocatorInfo('');
   };
   const importTemplate = async (file?: File) => {
     if (!file) return;
@@ -514,48 +577,49 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       notifyInfo('已保存绘图模板。');
     } catch(reason) { notifyError(reason instanceof Error?reason.message:String(reason)); }
   };
-  const changeRange = (fromNs: string, toNs: string) => controller.updateTab(tabRef, { plotFromNs: fromNs, plotToNs: toNs });
-  const fitAll = () => {
+  const changeRange = (fromNs: string, toNs: string, index = active) =>
+    controller.updateTab(tabRef, historyWindowChange(tab, index, { fromNs, toNs }));
+  const fitAll = (index = active) => {
+    const panel = config.panels[index]!;
+    const currentSettings = panelSettings[index]!;
+    const resetSettings = (settings: PlotSettings, extras: Partial<HistoryFigurePanel> = {}) =>
+      updatePanel(index, { ...extras, settings, settingsOrigin: panel.settingsOrigin === 'template' ? 'template' : 'edited' });
     setLocated(undefined);
     setLocatorInfo('');
     if (panel.type === 'xy') {
       const axes = currentSettings.axes;
-      saveCurrentSettings({ ...currentSettings, axes: { ...axes,
+      resetSettings({ ...currentSettings, axes: { ...axes,
         x: { ...axes.x, automatic: true, min: undefined, max: undefined },
         y: { ...axes.y, automatic: true, min: undefined, max: undefined },
         right: { ...axes.right, automatic: true, min: undefined, max: undefined },
       } });
     } else if (panel.type === 'xyz') {
       const axes = currentSettings.axes;
-      saveCurrentSettings({ ...currentSettings, axes: { ...axes,
+      resetSettings({ ...currentSettings, axes: { ...axes,
         x: { ...axes.x, automatic: true, min: undefined, max: undefined },
         y: { ...axes.y, automatic: true, min: undefined, max: undefined },
         z: { ...axes.z, automatic: true, min: undefined, max: undefined },
       }, view3d: { azimuth: 45, elevation: 28, zoom: 1 } }, { panX: 0, panY: 0 });
     } else {
       const axes = currentSettings.axes;
-      saveCurrentSettings({ ...currentSettings, axes: { ...axes,
+      resetSettings({ ...currentSettings, axes: { ...axes,
         x: { ...axes.x, automatic: true, min: undefined, max: undefined },
         left: { ...axes.left, automatic: true, min: undefined, max: undefined },
         right: { ...axes.right, automatic: true, min: undefined, max: undefined },
       } });
-      changeRange(tab.fromNs, tab.toNs);
+      changeRange(tab.fromNs, tab.toNs, index);
     }
   };
-  const changePanel = (update: Partial<HistoryFigure['panels'][number]>) => {
-    controller.updateTab(tabRef, { figure: { ...config, panels: config.panels.map((value, index) => {
-      if (index !== active) return value;
-      const next = { ...value, ...update };
-      return { ...next, settings: update.settings ?? settingsForPanel(next, tab.columns) };
-    }) } });
-  };
   const updatePanel = (index: number, update: Partial<HistoryFigure['panels'][number]>) => {
-    controller.updateTab(tabRef, { figure: { ...config, panels: config.panels.map((value, panelIndex) => {
+    const figure = { ...config, panels: config.panels.map((value, panelIndex) => {
       if (panelIndex !== index) return value;
       const next = { ...value, ...update };
       return { ...next, settings: update.settings ?? settingsForPanel(next, tab.columns) };
-    }) } });
+    }) };
+    controller.updateTab(tabRef, { figure: referenceLinked && timePanel(figure.panels[index]!)
+      ? linkHistoryReferences(figure, tab, index, panelSettings[index]!.referenceLines) : figure });
   };
+  const changePanel = (update: Partial<HistoryFigurePanel & HistoricalPlotAxes>) => updatePanel(active, update);
   const saveCurrentSettings = (settings: PlotSettings, panelUpdate: Partial<HistoryFigure['panels'][number]> = {}) => {
     const valueModeChanged = settings.series.some(series => currentSettings.series.find(item =>
       plotReferenceKey(item.reference) === plotReferenceKey(series.reference))?.valueMode !== series.valueMode);
@@ -575,9 +639,9 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     setLocated(undefined);
     setLocatorInfo('');
     if (allCurves) {
-      setActive(0);
       const nextPanel: HistoryFigure['panels'][number] = { id: 'panel-1', type: nextType, ids };
       controller.updateTab(tabRef, {
+        activePlotPanel: 0, panelWindows: zoomLinked ? undefined : [range],
         figure: { layout: '1×1', panels: [{ ...nextPanel, settings: settingsForPanel(nextPanel, tab.columns) }] },
       });
       return;
@@ -596,8 +660,11 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     });
   };
   const applyLayout = (layout: HistoryFigure['layout']) => {
-    setActive(0); setLocated(undefined); setLocatorInfo('');
-    controller.updateTab(tabRef, { figure: resizeFigure(config, layout, ids) });
+    setLocated(undefined); setLocatorInfo('');
+    const figure = resizeFigure(config, layout, ids);
+    const first = historyPanelRange(tab, 0);
+    controller.updateTab(tabRef, { figure, activePlotPanel: 0, plotFromNs: first.fromNs, plotToNs: first.toNs,
+      panelWindows: zoomLinked ? undefined : figure.panels.map((_, i) => historyPanelRange(tab, i)) });
   };
   const activeLocatorVarId = panel.ids.includes(variable) ? variable : (panel.ids[0] ?? '');
   const activeLocatorColumn = tab.columns.find(column => column.id === activeLocatorVarId);
@@ -641,7 +708,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     const text = formatChangeCellValue(cell, tab.valueMode);
     return text ? formatCalloutValue(text, 16).display : '';
   };
-  return <section className="vh-result-body vh-figures" data-box-zoom={boxZoom} data-reference-linked={referenceLinked}
+  return <section className="vh-result-body vh-figures" data-box-zoom={boxZoom} data-reference-linked={referenceLinked} data-zoom-linked={zoomLinked}
     data-history-query-id={tab.queryId} data-history-tab-id={tabRef}
     data-history-agent-request-id={tab.borrowedFigure?.requestId ?? ''}>
     <div className="vh-figure-toolbar" role="toolbar" aria-label="历史绘图工具">
@@ -655,7 +722,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
         </label>)}</div>
       </details>
       <FigureTool icon="zoom" label="框选放大" pressed={boxZoom} disabled={!['time','step','xy'].includes(panel.type)} onClick={()=>setBoxZoom(value=>!value)}/>
-      <FigureTool icon="fit" label="适应全图" onClick={fitAll}/>
+      <FigureTool icon="fit" label="适应全图" onClick={()=>fitAll()}/>
       <FigureTool icon="settings" label="曲线设置…" pressed={editing} onClick={()=>{ setSettingsTab('curves'); setEditing(value=>!value); }}/>
       <FigureMenu icon="template" label="绘图样式">
         <button role="menuitem" onClick={()=>applyPresetType('time')}>时间曲线</button>
@@ -677,7 +744,12 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
         <button role="menuitem" onClick={()=>templateInput.current?.click()}>使用绘图模板…</button>
         <button role="menuitem" onClick={exportTemplate}>将当前图保存为模板…</button>
       </FigureMenu>
-      <FigureTool icon="link" label="辅助线联动" pressed={referenceLinked} disabled={!['time','step'].includes(panel.type)} onClick={()=>setReferenceLinked(value=>!value)}/>
+      <FigureTool icon="link" label="辅助线联动" pressed={referenceLinked} disabled={!canLink || !timePanel(panel)}
+        onClick={() => controller.updateTab(tabRef, { referenceLinked: !referenceLinked,
+          figure: referenceLinked ? config : linkHistoryReferences(config, tab, active) })}/>
+      <FigureTool icon="linkedZoom" label="缩放联动" pressed={zoomLinked} disabled={!canLink || !timePanel(panel)}
+        onClick={() => controller.updateTab(tabRef, { plotFromNs: range.fromNs, plotToNs: range.toNs,
+          panelWindows: zoomLinked ? config.panels.map(() => range) : undefined })}/>
       {onReplay && <FigureMenu icon="replay" label="全遥测回放">
         <button role="menuitem" onClick={() => onReplay(range.fromNs)}>从当前起点开始全遥测回放</button>
       </FigureMenu>}
@@ -704,11 +776,10 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       aria-current={active === index ? 'true' : undefined} tabIndex={config.panels.length > 1 ? 0 : undefined}
       onPointerDownCapture={() => activatePanel(index)} onFocusCapture={() => activatePanel(index)}>
         {value.title && <div className="vh-figure-title">{value.title}</div>}
-        <FigurePanel panel={value} range={range} tab={tab} controller={controller} changeRange={changeRange} onSample={onSample}
-          axisOptions={tab.columns.map(column => ({ variableId: column.id, name: column.name, unit: column.unit,
-            isState: column.isState === true || column.state === true,
-            reference: referenceForColumn(column) }))}
-          settings={settingsForPanel(value, tab.columns)}
+        <FigurePanel panel={value} range={historyPanelRange(tab, index)} tab={tab} controller={controller}
+          changeRange={(fromNs, toNs) => changeRange(fromNs, toNs, index)} onSample={onSample}
+          axisOptions={axisOptions}
+          settings={panelSettings[index]!}
           onLegendCurveDrag={(phase, drag) => dragCurve(index, phase, drag)}
           onSettingsChange={settings => {
             const previous = settingsForPanel(value, tab.columns);
@@ -718,7 +789,9 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
              updatePanel(index, { settings, type: settings.type, settingsOrigin, valueModes: undefined,
                seriesValueModes: value.seriesValueModes === true || valueModeChanged });
           }}
-          onAxesChange={axes => updatePanel(index, axes)} boxZoom={boxZoom} onBoxZoomEnd={() => setBoxZoom(false)} referenceLinked={referenceLinked}
+          onAxesChange={axes => updatePanel(index, axes)} boxZoom={boxZoom} onBoxZoomEnd={() => setBoxZoom(false)}
+          referenceLinked={canLink && referenceLinked && timePanel(value)}
+          linkedReferencePreview={timePanel(value) ? referencePreview : undefined} onReferencePreview={setReferencePreview}
           referenceTimeNs={referenceTimeNs} onReferenceTimeChange={setReferenceTimeNs}
           cameraPan={{ x: value.panX ?? 0, y: value.panY ?? 0 }}
           onCameraPanChange={pan => updatePanel(index, { panX: pan.x, panY: pan.y })}
@@ -730,7 +803,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
           onClearChangeMarker={() => { setLocated(undefined); setLocatorInfo(''); }}
           onOpenSettings={targetTab => { setActive(index); setSettingsTab(targetTab ?? 'curves'); setEditing(true); }}
           onLocateCurve={varId => { setActive(index); setVariable(varId); setLocated(undefined); setLocatorInfo(''); setLocatorOpen(true); }}
-          onFitAll={() => { setActive(index); fitAll(); }}
+          onFitAll={() => { setActive(index); fitAll(index); }}
           onCopyImage={() => { setActive(index); void exportImage('copy'); }}
           onNotify={notifyInfo}/>
       </div>)}
@@ -1104,7 +1177,7 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
 
 function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axisOptions, settings,
   onSettingsChange, onAxesChange, boxZoom, onBoxZoomEnd, referenceLinked, referenceTimeNs, onReferenceTimeChange,
-  cameraPan, onCameraPanChange, showStart, showEnd,
+  linkedReferencePreview, onReferencePreview, cameraPan, onCameraPanChange, showStart, showEnd,
   changeMarker, onClearChangeMarker, onOpenSettings, onLocateCurve, onFitAll, onCopyImage, onNotify, onLegendCurveDrag }: {
   panel: HistoryFigure['panels'][number]; range: Range; tab: HistoryQueryTab; controller: HistoryController;
   changeRange(fromNs: string, toNs: string): void; onSample(value: Json): void;
@@ -1112,7 +1185,8 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   settings: PlotSettings;
   onSettingsChange(settings: PlotSettings): void;
   onAxesChange(axes: HistoricalPlotAxes): void;
-  boxZoom: boolean; onBoxZoomEnd(): void; referenceLinked: boolean; referenceTimeNs?: string; onReferenceTimeChange(timeNs: string): void;
+  boxZoom: boolean; onBoxZoomEnd(): void; referenceLinked: boolean; referenceTimeNs?: string; onReferenceTimeChange(timeNs?: string): void;
+  linkedReferencePreview?: ReferenceLine; onReferencePreview(line?: ReferenceLine): void;
   cameraPan: { x: number; y: number }; onCameraPanChange(pan: { x: number; y: number }): void;
   showStart: boolean; showEnd: boolean;
   changeMarker?: { variableId: string; timeNs: string; beforeText: string; afterText: string };
@@ -1136,7 +1210,9 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   const useSeriesValueModes = panel.seriesValueModes === true;
   const useExplicitPlotSettings = panel.settingsOrigin === 'template' || panel.settingsOrigin === 'edited';
   const workbenchValueMode = tab.valueMode === 'raw' ? 'raw' : 'decoded';
-  const trajectories = panel.type === 'xyz' ? trajectoriesForPanel(panel, settings, tab.columns, workbenchValueMode) : [];
+  const trajectories = useMemo(() => panel.type === 'xyz'
+    ? trajectoriesForPanel(panel, settings, tab.columns, workbenchValueMode) : [],
+    [panel, settings, tab.columns, workbenchValueMode]);
   const plotIds = panel.type === 'xyz' ? trajectoryAxisIds(trajectories) : panel.ids;
   const idKey = JSON.stringify(plotIds);
   const xId = trajectories[0]?.xId ?? panel.xId ?? panel.ids[0] ?? '';
@@ -1168,8 +1244,9 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   const time = panel.type === 'time' || panel.type === 'step';
   const assignedSeries = useMemo(() => time ? series?.filter(item => plotIds.includes(item.variableId)) : series,
     [time, series, idKey]);
-  const fromNs = tab.useRequestedPlotWindow || time ? range.fromNs : tab.fromNs;
-  const toNs = tab.useRequestedPlotWindow || time ? range.toNs : tab.toNs;
+  // XY and XYZ keep the original query interval, including borrowed figures.
+  const fromNs = time ? range.fromNs : tab.fromNs;
+  const toNs = time ? range.toNs : tab.toNs;
   const plotBaseKey = JSON.stringify([tab.queryId, idKey, panel.type, tab.valueMode, width, xId, yId, zId,
     toleranceNs, valueModesKey, trajectoriesKey]);
   const axesKey = JSON.stringify([xId,yId,zId,toleranceNs,trajectoriesKey,settings.axes,settings.view3d]);
@@ -1280,7 +1357,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
       cameraPan={cameraPan} onCameraPanChange={onCameraPanChange}
       onPlotSettingsChange={onSettingsChange}
       boxZoom={boxZoom} onBoxZoomEnd={onBoxZoomEnd} referenceLinked={referenceLinked} referenceTimeNs={referenceTimeNs}
-      onReferenceTimeChange={onReferenceTimeChange}
+      onReferenceTimeChange={onReferenceTimeChange} linkedReferencePreview={linkedReferencePreview} onReferencePreview={onReferencePreview}
       onWindowChange={time ? changeRange : undefined}
       onHover={readExactHover}
       changeMarker={changeMarker}

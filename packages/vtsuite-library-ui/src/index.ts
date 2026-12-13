@@ -223,6 +223,8 @@ export class LibraryUiHost extends TypertRemoteService {
         try {
           return { ...await listRegisteredDirectoryChildren({
             source,
+            modelRoot: data.models.find(model => model.id === source.modelId)?.rootPath,
+            recordings: args.recordings === true,
             relativePath: args.relativePath,
             cursor: args.cursor,
             limit: args.limit,

@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { lstat, opendir, realpath } from 'node:fs/promises';
 import type { Source } from '../../vtsuite-library/src/types.js';
-import { isRecordingSidecar, resourceCategory } from '../../vtsuite-library/src/resource-kinds.js';
+import { isLooseCommand } from './registered-directory.js';
+import { COMMAND_CATEGORY, RECORDING_SUBDIRECTORY, isRecordingSidecar, resourceCategory } from '../../vtsuite-library/src/resource-kinds.js';
 import { resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 
 export interface DirectoryBrowseChild {
@@ -11,6 +12,7 @@ export interface DirectoryBrowseChild {
   relativePath: string;
   resourceId?: string;
   registeredSourceId?: string;
+  recordings?: boolean;
 }
 
 export interface DirectoryBrowsePage {
@@ -89,6 +91,8 @@ function decodeCursor(value: unknown): { directory: boolean; name: string } | un
 
 export async function listRegisteredDirectoryChildren(input: {
   source: Source;
+  modelRoot?: string;
+  recordings?: boolean;
   relativePath?: unknown;
   cursor?: unknown;
   limit?: unknown;
@@ -107,30 +111,6 @@ export async function listRegisteredDirectoryChildren(input: {
 
   signal.throwIfAborted();
   const root = await sourceRoot(source, signal);
-  let target = root;
-  for (const part of parts) {
-    signal.throwIfAborted();
-    target = path.join(target, part);
-    let info;
-    try { info = await lstat(target); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') {
-        throw new DirectoryBrowseError('NOT_FOUND', '此目录已移动或删除。');
-      }
-      if ((error as NodeJS.ErrnoException).code === 'EACCES' || (error as NodeJS.ErrnoException).code === 'EPERM') {
-        throw new DirectoryBrowseError('PERMISSION_DENIED', 'Host 无权读取此目录。');
-      }
-      throw error;
-    }
-    if (info.isSymbolicLink()) throw new DirectoryBrowseError('OUTSIDE_REGISTERED_SCOPE', '不允许通过符号链接或 Junction 浏览目录。');
-    if (!info.isDirectory()) throw new DirectoryBrowseError('NOT_FOUND', '相对路径中的一项不是文件夹。');
-    let resolved: string;
-    try { resolved = await realpath(target); }
-    catch (error) { throw directoryAccessError(error) ?? error; }
-    if (!inside(root, resolved)) throw new DirectoryBrowseError('OUTSIDE_REGISTERED_SCOPE', '目录真实路径超出已登记范围。');
-    target = resolved;
-  }
-
   const registeredByPath = new Map<string, Source[]>();
   for (const candidate of input.registeredSources) {
     if (candidate.modelId !== source.modelId) continue;
@@ -140,31 +120,88 @@ export async function listRegisteredDirectoryChildren(input: {
     registeredByPath.set(key, matches);
   }
 
-  const entries: DirectoryBrowseChild[] = [];
-  let directory;
-  try { directory = await opendir(target); }
-  catch (error) { throw directoryAccessError(error) ?? error; }
   const category = resourceCategory(source);
-  try {
-    for await (const child of directory) {
+  const managedRoot = (folder: string) => !!input.modelRoot && !parts.length
+    && path.relative(path.join(input.modelRoot, folder), source.absolutePath) === '';
+  const managedCommands = category === COMMAND_CATEGORY && managedRoot(COMMAND_CATEGORY);
+  const managedData = category === '试验数据' && managedRoot('数据');
+
+  async function readDirectory(parts: string[]) {
+    let target = root;
+    for (const part of parts) {
       signal.throwIfAborted();
-      if (child.isSymbolicLink() || (!child.isDirectory() && !child.isFile())) continue;
-      if (isRecordingSidecar(child.name, child.isDirectory())) continue;
-      const relativeChildPath = [...parts, child.name].join('/');
-      const childPath = path.join(target, child.name);
-      const matches = registeredByPath.get(`${source.modelId}\0${normalizedAbsolutePath(childPath)}`);
-      const registered = matches?.find(candidate => resourceCategory(candidate) === category);
-      if (matches && !registered) continue;
+      target = path.join(target, part);
+      let info;
+      try { info = await lstat(target); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') {
+          throw new DirectoryBrowseError('NOT_FOUND', '此目录已移动或删除。');
+        }
+        if ((error as NodeJS.ErrnoException).code === 'EACCES' || (error as NodeJS.ErrnoException).code === 'EPERM') {
+          throw new DirectoryBrowseError('PERMISSION_DENIED', 'Host 无权读取此目录。');
+        }
+        throw error;
+      }
+      if (info.isSymbolicLink()) throw new DirectoryBrowseError('OUTSIDE_REGISTERED_SCOPE', '不允许通过符号链接或 Junction 浏览目录。');
+      if (!info.isDirectory()) throw new DirectoryBrowseError('NOT_FOUND', '相对路径中的一项不是文件夹。');
+      let resolved: string;
+      try { resolved = await realpath(target); }
+      catch (error) { throw directoryAccessError(error) ?? error; }
+      if (!inside(root, resolved)) throw new DirectoryBrowseError('OUTSIDE_REGISTERED_SCOPE', '目录真实路径超出已登记范围。');
+      target = resolved;
+    }
+
+    const entries: DirectoryBrowseChild[] = [];
+    let directory;
+    try { directory = await opendir(target); }
+    catch (error) { throw directoryAccessError(error) ?? error; }
+    try {
+      for await (const child of directory) {
+        signal.throwIfAborted();
+        if (child.isSymbolicLink() || (!child.isDirectory() && !child.isFile())) continue;
+        if (isRecordingSidecar(child.name, child.isDirectory())) continue;
+        const relativeChildPath = [...parts, child.name].join('/');
+        const childPath = path.join(target, child.name);
+        const matches = registeredByPath.get(`${source.modelId}\0${normalizedAbsolutePath(childPath)}`);
+        const registered = matches?.find(candidate => resourceCategory(candidate) === category);
+        if (matches && !registered) continue;
+        if (managedCommands && registered && isLooseCommand(registered)) continue;
+        entries.push({
+          browseId: browseIdentity(source.id, relativeChildPath),
+          name: child.name,
+          directory: child.isDirectory(),
+          relativePath: relativeChildPath,
+          ...(!child.isDirectory() ? { resourceId: resourceId(source.id, relativeChildPath) } : {}),
+          ...(registered ? { registeredSourceId: registered.id } : {}),
+        });
+      }
+    } catch (error) { throw directoryAccessError(error) ?? error; }
+    return entries;
+  }
+
+  let entries = await readDirectory(parts);
+  if (managedData) {
+    const database = entries.find(child => child.directory && child.name.toLowerCase() === RECORDING_SUBDIRECTORY);
+    const sqlite = new Set(entries.filter(child => !child.directory && /\.sqlite$/i.test(child.name))
+      .map(child => child.name.toLowerCase()));
+    const legacy = entries.filter(child => !child.directory
+      && sqlite.has(child.name.toLowerCase().replace(/\.protocol\.json$/, '.sqlite')));
+    if (input.recordings) {
+      entries = database ? await readDirectory([database.name]) : [];
+      const names = new Set(entries.map(child => child.name.toLowerCase()));
+      for (const file of legacy) {
+        if (names.has(file.name.toLowerCase())) file.name += '（旧目录）';
+        entries.push(file);
+      }
+    } else if (database || legacy.length) {
+      const hidden = new Set([...legacy, database]);
+      entries = entries.filter(child => !hidden.has(child));
       entries.push({
-        browseId: browseIdentity(source.id, relativeChildPath),
-        name: child.name,
-        directory: child.isDirectory(),
-        relativePath: relativeChildPath,
-        ...(!child.isDirectory() ? { resourceId: resourceId(source.id, relativeChildPath) } : {}),
-        ...(registered ? { registeredSourceId: registered.id } : {}),
+        browseId: browseIdentity(source.id, '\0recordings'), recordings: true,
+        directory: true, name: '数据库', relativePath: '',
       });
     }
-  } catch (error) { throw directoryAccessError(error) ?? error; }
+  }
   entries.sort(compareChild);
 
   let start = 0;

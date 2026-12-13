@@ -151,6 +151,31 @@ test('XYZ projection reproduces all six Qt screenshot axis edges with the natura
   }
 });
 
+test('XYZ axes and ticks stay on their screen side through orbit, pan, zoom and edge-on jitter', () => {
+  const ranges: [[number, number], [number, number], [number, number]] = [[0, 10], [-1, 1], [0, 100000]];
+  const cell = { width: 720, height: 460 };
+  const metrics = { lineHeight: 17, measureText: (text: string) => text.length * 7 };
+  for (const edgeOn of [false, true]) {
+    let previous: ReturnType<typeof layoutHistoryXYZAxes> | undefined;
+    for (let frame = 0; frame < 180; ++frame) {
+      const degrees = edgeOn ? 90 + .05 * Math.sin(frame) : 20 + frame * .25;
+      const projection = createHistoryXYZProjection(cell.width, cell.height,
+        { yaw: degrees * Math.PI / 180, pitch: 28 * Math.PI / 180, zoom: 1 + frame * .001 },
+        { x: frame * .0003, y: -frame * .0002 }, ranges);
+      const axes = layoutHistoryXYZAxes(projection, projection.project, ranges, ['X', 'Y', 'Z'], cell, metrics, previous);
+      if (previous) for (let i = 0; i < axes.length; ++i) {
+        const before = previous[i]!, after = axes[i]!;
+        const dx = (after.start.x + after.end.x - before.start.x - before.end.x) / 2;
+        const dy = (after.start.y + after.end.y - before.start.y - before.end.y) / 2;
+        assert.ok(Math.hypot(dx, dy) < 3, after.id + ' axis jumped at ' + degrees);
+        const tick = after.ticks[0]!.markStart, priorTick = before.ticks[0]!.markStart;
+        assert.ok(Math.hypot(tick.x - priorTick.x, tick.y - priorTick.y) < 3, after.id + ' ticks jumped at ' + degrees);
+      }
+      previous = axes;
+    }
+  }
+});
+
 test('XY axis titles have separate space from tick labels and time chart insets stay unchanged', () => {
   const width = 991, height = 568;
   const insets = historyPlotInsets('xy', width, height, { leftRange: [4e15, 4.01e15] });

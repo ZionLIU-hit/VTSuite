@@ -6,13 +6,7 @@ import type { Source } from '../types.js';
 
 type RecordingSource = Pick<Source, 'type' | 'category' | 'displayName' | 'absolutePath'>;
 
-export function experimentDataSource<T extends RecordingSource>(sources: readonly T[], projectRoot?: string): T | undefined {
-  const directories = sources.filter(source => source.type === 'directory');
-  const data = directories.filter(source => source.category === '试验数据');
-  const projectData = projectRoot ? path.join(projectRoot, '数据') : undefined;
-  return data.find(source => projectData && path.relative(projectData, source.absolutePath) === '')
-    ?? data[0] ?? directories.find(source => source.displayName === '数据');
-}
+export { experimentDataSource } from '../resource-kinds.js';
 
 export async function recordingDirectory(source: RecordingSource, signal: AbortSignal, create = false) {
   const root = await sourceRoot(source, signal);

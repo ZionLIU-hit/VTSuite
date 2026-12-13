@@ -20,3 +20,22 @@ test('removed or file-only remembered sources fall back normally and do not reta
   assert.equal(destinationDirectory('runs\\one\\frame.bin'),'runs/one');assert.equal(destinationDirectory('protocol.json'),'');
   assert.equal(saveLocationGroup('source-export'),'export');assert.equal(saveLocationGroup('save-as'),'saveAs');
 });
+
+test('manual and automatic recording dialogs share the managed database and retain explicit destinations', () => {
+  const folders = [
+    { id: 'specs', type: 'directory', category: '试验数据', displayName: '测试细则', absolutePath: 'D:/Model/测试细则' },
+    { id: 'data', type: 'directory', category: '试验数据', displayName: '试验资料', absolutePath: 'D:/Model/数据' },
+  ];
+  for (const kind of ['record', 'record-location']) {
+    const group = saveLocationGroup(kind)!;
+    const initial = (sourceId: string, relativeDirectory: string) => initialSaveLocation(folders, {
+      record: { sourceId, relativeDirectory },
+    }, group, 'recording.sqlite', 'd:\\model');
+    assert.equal(initial('missing', 'stale').sourceId, 'data');
+    assert.equal(initial('data', '').relativePath, 'database/recording.sqlite');
+    assert.equal(initial('data', '.').relativePath, 'database/recording.sqlite');
+    assert.equal(initial('data', 'run\\one').relativePath, 'run/one/recording.sqlite');
+    assert.equal(initial('specs', '').relativePath, 'recording.sqlite');
+  }
+  assert.equal(initialSaveLocation(folders, {}, 'raw', 'capture.bin', 'd:\\model').relativePath, 'capture.bin');
+});

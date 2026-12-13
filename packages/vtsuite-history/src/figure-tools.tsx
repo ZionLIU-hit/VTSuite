@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 const shapes = {
   zoom: <><path d="M3 3h4m3 0h3m0 3v4M3 6v6h5"/><circle cx="13" cy="13" r="3.2"/><path d="m15.4 15.4 3.6 3.6"/></>,
   fit: <path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/>,
+  linkedZoom: <><rect x="2" y="2" width="16" height="6" rx="1"/><rect x="2" y="12" width="16" height="6" rx="1"/><path d="M7 5v10m6-10v10"/></>,
   settings: <><path d="m8.3 2-.6 2-2 .9-1.9-.6-1.5 2.6 1.4 1.5v2.5l-1.4 1.6 1.5 2.6 2-.5 1.9 1.1.6 1.8h3.1l.6-1.9 2-1.1 1.9.6 1.5-2.6-1.4-1.6V8.4l1.4-1.5-1.5-2.6-2 .6-2-.9-.5-2z"/><circle cx="9.9" cy="9.8" r="2.5"/></>,
   template: <><path d="M5 2h8l3 3v13H5zM8 7h5M8 10h5M8 13h4"/></>,
   link: <><path d="m8.5 11.5 3-3M8 14.5l-1 1a3 3 0 0 1-4.2-4.2l4-4a3 3 0 0 1 4.2 0m1-1.8 1-1a3 3 0 0 1 4.2 4.2l-4 4a3 3 0 0 1-4.2 0"/></>,

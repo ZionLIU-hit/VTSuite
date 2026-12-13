@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { formatChangeCellValue, historyFigureFromVtmTemplate, historyFigureVtmTemplate, moveHistoryFigureCurve, referenceHistoryFigureCurve, resizeFigure, type HistoryFigure } from '../packages/vtsuite-history/src/history-figures.js';
 import {
-  historyBoxGesture, isHistoryBoxLargeEnough,
+  HistoryPlot, historyBoxGesture, historyZoomBox, isHistoryBoxLargeEnough,
   findNearestTimeSeriesPoint, formatCalloutValue, formatCompactCalloutText, isWithinHoverRadius, pairedWheelFactor, PLOT_HOVER_MAX_DISTANCE_PX,
   historyReferenceSample, rangeFromPixelBox, rotateHistoryPlotView3D,
 } from '../packages/vtsuite-history/src/history-plot.js';
@@ -15,7 +17,7 @@ test('XY box selection maps pixel bounds to X and inverted Y data ranges', () =>
   assert.deepEqual(rangeFromPixelBox([-5, 5], -20, 120, 0, 100), [-5, 5]);
 });
 
-test('history box zoom requires a stationary hold or the armed toolbar', () => {
+test('history box zoom activates after a hold even with initial movement, or immediately with the armed toolbar', () => {
   assert.equal(historyBoxGesture(6, 319), 'pending');
   assert.equal(historyBoxGesture(6.1, 319), 'ordinary');
   assert.equal(historyBoxGesture(6, 320), 'box');
@@ -24,6 +26,41 @@ test('history box zoom requires a stationary hold or the armed toolbar', () => {
   assert.equal(isHistoryBoxLargeEnough({ fromX: 25, toX: 15, fromY: 25, toY: 15 }, .5, .5), true);
   assert.equal(isHistoryBoxLargeEnough({ fromX: 25, toX: 15, fromY: 25, toY: 16 }, .5, .5), false);
   assert.equal(isHistoryBoxLargeEnough({ fromX: 25, toX: 50, fromY: 25, toY: 25 }), false);
+});
+
+test('a nearly horizontal time drag zooms the interval without changing Y, while XY needs a rectangle', () => {
+  const horizontal = { fromX: 75, toX: 15, fromY: 35, toY: 39 };
+  const axis = { top: 10, height: 120 };
+  assert.deepEqual(historyZoomBox(horizontal, 1, 1, axis), { ...horizontal, fromY: 10, toY: 130, timeOnly: true });
+  assert.equal(historyZoomBox(horizontal, 1, 1), undefined);
+  assert.equal(historyZoomBox(horizontal, .05, 1, axis), undefined);
+  assert.deepEqual(historyZoomBox(horizontal, 1, 2, axis), horizontal);
+});
+
+test('a reference card leader follows its sample rather than the guide, and never bridges a gap', () => {
+  const render = (x: number, gap = false) => {
+    const plotSettings = defaultPlotSettings('time', []);
+    plotSettings.referenceLines = [{ id: 'guide', axis: 'x', value: 4, label: 'guide', timeNs: '4000000000',
+      labelPositions: { V: { x, y: 0.1 } } }];
+    const points = [0, 5, 10].map(value => ({ receiveNs: String(value * 1e9), engineering: String(value),
+      breakBefore: gap && value === 5 }));
+    return renderToStaticMarkup(createElement(HistoryPlot, { plotSettings, mode: 'time', showControls: false,
+      width: 900, height: 420, data: { fromNs: '0', toNs: '10000000000', series: [{ variableId: 'V', name: 'Volts', points }] } }));
+  };
+  const markup = render(.7);
+  const readLeader = (html: string) => {
+    const sample = /data-sample-leader="V"[^>]*><line x1="([^"]+)" y1="([^"]+)" x2="([^"]+)"/.exec(html);
+    assert.ok(sample);
+    return sample.slice(1).map(Number);
+  };
+  const dim = (key: string) => Number(new RegExp(`data-plot-rect-${key}="([^"]+)"`).exec(markup)?.[1]);
+  const [x, y, edge] = readLeader(markup);
+  assert.equal(x, dim('left') + dim('width') / 2);
+  assert.equal(y, dim('top') + dim('height') / 2);
+  const moved = readLeader(render(.1));
+  assert.deepEqual(moved.slice(0, 2), [x, y]);
+  assert.notEqual(moved[2], edge);
+  assert.doesNotMatch(render(.1, true), /data-sample-leader/);
 });
 
 test('XY wheel zoom preserves the pointer data value and shifts axes in drag direction', () => {

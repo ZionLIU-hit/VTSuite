@@ -6,6 +6,23 @@ export const COMMAND_CATEGORY = '指令';
 export const RESOURCE_CATEGORIES = ['协议与配置', '工程资料', '代码与脚本', '试验数据', COMMAND_CATEGORY] as const;
 export const RECORDING_SUBDIRECTORY = 'database';
 
+type RecordingSource = { type: string; category?: string; displayName?: string; absolutePath?: string };
+
+export function experimentDataSource<T extends RecordingSource>(sources: readonly T[], projectRoot?: string): T | undefined {
+  const directories = sources.filter(source => source.type === 'directory');
+  const pathKey = (value: string) => value.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+  const managed = projectRoot ? pathKey(projectRoot) + '/数据' : '';
+  return directories.find(source => managed && source.absolutePath && pathKey(source.absolutePath) === managed)
+    ?? directories.find(source => source.category === '试验数据' && source.displayName === '数据')
+    ?? directories.find(source => source.category === '试验数据')
+    ?? directories.find(source => source.displayName === '数据');
+}
+
+export function recordingSubdirectory(value: string, isDataRoot: boolean) {
+  const directory = value.replaceAll('\\', '/').replace(/\/+$/, '');
+  return isDataRoot && (!directory || directory === '.') ? RECORDING_SUBDIRECTORY : directory;
+}
+
 export function isRecordingSidecar(name: string, directory = false) {
   if (directory) return name.toLowerCase() === '.observations-v2';
   return /(?:(?:^|\.)writer\.lock$|\.sqlite(?:-(?:wal|shm|journal)|\.lock-diagnostic\.json)$)/i.test(name);
@@ -36,7 +53,8 @@ export function isGeneratedBin(source: { type?: string; resourceKind?: ResourceK
 }
 
 export function resourceCategory(source: Parameters<typeof isGeneratedBin>[0] & { category: string }) {
-  return source.category === '协议与配置' && isGeneratedBin(source) ? COMMAND_CATEGORY : source.category || '工程资料';
+  return source.category === '协议与配置' && sourceResourceKind(source) === 'command_library'
+    ? COMMAND_CATEGORY : source.category || '工程资料';
 }
 
 export function categoryPaths(categories: readonly string[]) {

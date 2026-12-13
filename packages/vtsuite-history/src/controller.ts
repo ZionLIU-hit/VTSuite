@@ -104,6 +104,10 @@ export interface HistoryQueryTab {
   plotSeries?: Json[];
   plotFromNs?: string;
   plotToNs?: string;
+  activePlotPanel?: number;
+  referenceLinked?: boolean;
+  /** When omitted, all time panels use the tab's plot window. */
+  panelWindows?: Array<{ fromNs: string; toNs: string }>;
   loading: boolean;
   loadingPlot: boolean;
   error: string;
