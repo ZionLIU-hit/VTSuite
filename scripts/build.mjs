@@ -2,6 +2,14 @@ import { build } from 'esbuild';
 import { mkdir, copyFile, readFile, writeFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+
+// ExcelJS uses a PassThrough to make legacy ZIP streams async iterable.
+// A flattened offline install may resolve the older version used by JSZip.
+const requireExcel = createRequire(import.meta.resolve('exceljs'));
+if (typeof requireExcel('readable-stream').PassThrough.prototype[Symbol.asyncIterator] !== 'function') {
+  throw new Error('ExcelJS needs an async iterable readable-stream. Restore the dependencies from pnpm-lock.yaml before building.');
+}
 
 if (process.argv.includes('--native')) {
   if (process.platform !== 'win32') throw new Error('Windows Runtime packaging requires Windows.');

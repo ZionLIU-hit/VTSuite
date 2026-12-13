@@ -1,11 +1,13 @@
 #include "HistoryService.h"
 #include "history/HistoryCurrentProtocol.h"
+#include "tm/history/HistoryCacheCoordinator.h"
 #include "tm/history/HistoryStore.h"
 #include "tm/history/simple/Observation.h"
 #include "tm/history/simple/ObservationRecorder.h"
 #include "tm/history/simple/SimpleHistory.h"
 
 #include <QDir>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <exception>
@@ -64,6 +66,9 @@ private slots:
     try {
     QTemporaryDir temporary;
     QVERIFY(temporary.isValid());
+    // The process-wide ledger is independent of HistoryCallContext::cacheDirectory.
+    HistoryCacheCoordinator::configureForTests(temporary.filePath(QStringLiteral("ledger")));
+    const auto resetLedger = qScopeGuard([] { HistoryCacheCoordinator::configureForTests({}); });
     const QString records = QDir(temporary.path()).filePath(QStringLiteral("records"));
     QVERIFY(QDir().mkpath(records));
 

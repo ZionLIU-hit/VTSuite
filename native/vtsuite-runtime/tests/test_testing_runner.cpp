@@ -441,6 +441,102 @@ private slots:
     QCOMPARE(fixture.state(runId).value("failureCode").toString(), QStringLiteral("BASELINE_MISSING"));
     QCOMPARE(fixture.sentCount, 0);
   }
+  void offlineSamplesFollowPhaseBoundaries() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const auto resource = ResourceScope::id("tm-src", "");
+    fixture.tm.call("tm.protocol.open", fixture.arguments({{"resourceId", resource}}));
+    // Each step waits for a unique telemetry value. No sleep or network delivery
+    // is needed to ensure the sample reaches the intended monitoring interval.
+    const auto step = [](const QString& id, int value) {
+      const QJsonObject atom{{"kind", "STRUCTURED"}, {"telemetry_ref", "A"}, {"value_source", "ENGINEERING"},
+        {"op", "equal"}, {"value", value}};
+      return QJsonObject{{"step_id", id}, {"step_name", id}, {"step_kind", "TEXT"},
+        {"dispatch", QJsonObject{{"mode", "CONDITION"}, {"criteria_group", QJsonObject{{"atoms", QJsonArray{atom}}}}}}};
+    };
+    const auto guard = [](const QString& id) {
+      return QJsonObject{{"start_step_id", id}, {"end_step_id", id}, {"rule_id", "phase"}, {"violation_action", "ABORT_TEST"}};
+    };
+    fixture.publication["specification"] = QJsonObject{{"name", "Phase boundaries"},
+      {"steps", QJsonArray{step("first", 1), step("gap", 2), step("last", 3)}}};
+    fixture.publication["frozen_steps"] = QJsonArray{};
+    fixture.publication["monitoring_snapshot"] = QJsonObject{
+      {"profile", monitoringProfile(QJsonArray{monitoringRule("global"), monitoringRule("phase"), monitoringRule("disabled", false)})},
+      {"step_scoped_guards", QJsonArray{guard("first"), guard("last")}}};
+    const auto runId = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    const auto inject = [&](const QString& hex) {
+      return fixture.tm.call("tm.decode", fixture.arguments({{"resourceId", resource}, {"apply", true}, {"hex", hex}})).value("decoded").toInt();
+    };
+    const auto alarms = [&](const QString& ruleId) {
+      QStringList result;
+      for (const auto& value : fixture.state(runId).value("monitorEvents").toArray()) {
+        const auto event = value.toObject();
+        if (event.value("kind") != "ALARM_STARTED" || event.value("rule_id") != ruleId) continue;
+        result.append(event.value("test_monitor_scope").toString() + "/" + event.value("phase_start_step_id").toString());
+      }
+      return result;
+    };
+    const QStringList ids{"first", "gap", "last"};
+    for (int i = 0; i < ids.size(); ++i) {
+      QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("stepId").toString(), ids.at(i), 3000);
+      QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("currentStep").toObject().value("phase").toString(), QStringLiteral("DISPATCH"), 3000);
+      QCOMPARE(inject("64"), 1);
+      QTRY_COMPARE_WITH_TIMEOUT(alarms("global").size(), i + 1, 3000);
+      QCOMPARE(alarms("phase").size(), i == 2 ? 2 : 1);
+      QCOMPARE(inject(QString("0%1").arg(i + 1)), 1);
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("PASS"), 3000);
+    QCOMPARE(alarms("global"), (QStringList{"GLOBAL/", "GLOBAL/", "GLOBAL/"}));
+    QCOMPARE(alarms("phase"), (QStringList{"PHASE/first", "PHASE/last"}));
+    QVERIFY(alarms("disabled").isEmpty());
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void cachedViolationAbortsExecution_data() {
+    QTest::addColumn<QString>("requirement");
+    QTest::addColumn<bool>("violation");
+    QTest::newRow("HOLD aborts during execution") << QStringLiteral("HOLD") << true;
+    QTest::newRow("HOLD at limit passes") << QStringLiteral("HOLD") << false;
+    QTest::newRow("REACH aborts at session end") << QStringLiteral("REACH") << true;
+    QTest::newRow("REACH at limit passes") << QStringLiteral("REACH") << false;
+  }
+  void cachedViolationAbortsExecution() {
+    QFETCH(QString, requirement);
+    QFETCH(bool, violation);
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const auto resource = ResourceScope::id("tm-src", "");
+    fixture.tm.call("tm.protocol.open", fixture.arguments({{"resourceId", resource}}));
+    const auto sample = fixture.tm.call("tm.decode", fixture.arguments({
+      {"resourceId", resource}, {"apply", true}, {"hex", violation ? "64" : "0a"}}));
+    QCOMPARE(sample.value("decoded").toInt(), 1);
+    // Active runs require a live listener. Seed the current value before binding
+    // that listener, so no datagram ever needs to be sent or delivered.
+    QUdpSocket reserve;
+    QVERIFY(reserve.bind(QHostAddress::LocalHost, 0));
+    const int port = reserve.localPort();
+    reserve.close();
+    auto receiverScope = fixture.scope;
+    receiverScope["receiverConfigurations"] = QJsonObject{{"rx", QJsonObject{
+      {"id", "rx"}, {"name", "rx"}, {"listenAddress", "127.0.0.1"}, {"port", port}, {"enabled", true}}}};
+    fixture.tm.call("tm.source.start", QJsonObject{{"modelId", "test-model"}, {"scope", receiverScope},
+      {"resourceId", resource}, {"configurationId", "rx"}});
+    fixture.publication["monitoring_snapshot"] = QJsonObject{
+      {"profile", monitoringProfile(QJsonArray{monitoringRule("global-abort", true, requirement, "ABORT_TEST")})}};
+    const QJsonObject step{{"step_id", "check"}, {"step_kind", "TEXT"}, {"step_name", "Check"},
+      {"require_manual_confirm", violation && requirement == "HOLD"}};
+    fixture.publication["specification"] = QJsonObject{{"name", "Initial telemetry"}, {"steps", QJsonArray{step}}};
+    fixture.publication["frozen_steps"] = QJsonArray{};
+    const auto review = fixture.call("test.execute.reviewGrant", fixture.pubArgs());
+    const auto start = fixture.signedArgs({{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}});
+    const auto runId = fixture.call("test.execute.start", start).value("run").toObject().value("runId").toString();
+    const auto expected = violation ? QStringLiteral("FAIL") : QStringLiteral("PASS");
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), expected, 3000);
+    const auto state = fixture.state(runId);
+    QCOMPARE(state.value("failureCode").toString(), violation ? QStringLiteral("PROCESS_MONITOR_ABORT") : QString{});
+    if (requirement == "REACH")
+      QCOMPARE(state.value("steps").toArray().first().toObject().value("status").toString(), QStringLiteral("PASS"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
   void wholeProfileAbortRuleAbortsExecution_data() {
     QTest::addColumn<bool>("atSessionEnd");
     QTest::newRow("holds during execution") << false;

@@ -82,7 +82,8 @@ void RpcServer::registerCapabilityProvider(const QString& name, const QString& v
 }
 void RpcServer::listen() {
   server_.setSocketOptions(QLocalServer::UserAccessOption);
-  require(server_.listen(bootstrap_.value("socketName").toString()), "IPC_LISTEN_FAILED", server_.errorString());
+  const bool listening = server_.listen(bootstrap_.value("socketName").toString());
+  require(listening, "IPC_LISTEN_FAILED", server_.errorString());
   connect(&server_, &QLocalServer::newConnection, this, [this] {
     while (auto* socket = server_.nextPendingConnection()) {
       socket->setReadBufferSize(FrameLimit + 1);
