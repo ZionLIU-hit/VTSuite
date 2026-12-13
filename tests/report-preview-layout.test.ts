@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ReportRun } from '../packages/vtsuite-library-ui/src/report-types.js';
-import { ReportPreview } from '../packages/vtsuite-testing-ui/src/report-preview.js';
+import { prepareReport, ReportPreview } from '../packages/vtsuite-testing-ui/src/report-preview.js';
 import { readReportRun, stepReportItem } from '../packages/vtsuite-testing-ui/src/report-run.js';
 import type { Call } from '../packages/vtsuite-testing-ui/src/model.js';
 
@@ -53,4 +53,29 @@ test('pending attribution remains undecided in the archive and the preview', asy
   const record = await readReportRun(call,'m',id);
   assert.deepEqual(record.anomalies,['待查，复核环境']);
   assert.match(preview(record),/等待触发时停止/);
+});
+
+test('report membership and plotting use separate controls, disabled for unavailable recordings', () => {
+  const html = preview(run);
+  assert.match(html, /纳入结果表 test1/);
+  assert.match(html, /aria-pressed="false" aria-label="报告曲线 test1"/);
+  assert.match(html, /计划出图 0 张/);
+  assert.match(preview({...run,items:[{...run.items[0],plot:true}]}), /取消出图/);
+  assert.match(preview({...run,items:[{...run.items[0],plot:true}]}), /正在读取步骤时段的遥测数据/);
+  assert.match(preview({...run,databasePath:undefined}), /disabled="" aria-label="报告曲线 test1"/);
+  assert.match(preview({...run,items:[{...run.items[0],selected:false,plot:true}]}), /请先勾选此项，纳入结果表/);
+});
+
+test('unusable time window or missing data cannot count as an exported plot', async () => {
+  const item = {...run.items[0],plot:true};
+  const plots = await prepareReport({filename:'demo.docx',runs:[{...run,items:[
+    {...item, endNs:'0'}, item,
+  ]}]}, async (_, row) => {
+    assert.equal(row.startNs,item.startNs);
+    return {png:''};
+  });
+  const rows = plots.runs[0].items;
+  assert.match(rows[0].warning!, /时间区间/);
+  assert.match(rows[1].warning!, /没有可用的遥测样本/);
+  assert.ok(rows.every(row => row.selected && !row.plot && row.verdict === 'INCOMPLETE'));
 });

@@ -19,17 +19,17 @@ const release: Publication = { specification_id: draft.specification_id, publica
   specification: { ...draft, name: '已发布示例' }, frozen_steps: [frozen] };
 
 const render = (props: Partial<React.ComponentProps<typeof Review>>) => renderToStaticMarkup(React.createElement(Review, {
-  dirty: false, busy: false, publications: [], onAuthor() {}, onCheck() {}, onApprove() {}, onSelectPublication() {}, onLaunch() {}, onAgent() {},
+  dirty: false, busy: false, publications: [], onAuthor() {}, onCheck() {}, onApprove() {}, onSelectPublication() {}, onLaunch() {},
   ...props,
 }));
 
-test('one collapsible overview uses plain-language checks, one target and no default byte dump', () => {
+test('overview keeps destination details per step and omits duplicate review actions', () => {
   const html = render({ specification: draft, preflight: { ...preflight,
     errors: [{ step_id: verdict.step_id, field: 'expectation/1', message: '操作符 equal 缺少数字 value。' }],
     warnings: [{ message: '监视未启动。' }] } });
   assert.equal(html.match(/<table /g)?.length, 1);
   assert.equal(html.match(/aria-expanded="false"/g)?.length, 2);
-  assert.equal(html.match(/127\.0\.0\.1:50006/g)?.length, 1);
+  assert.doesNotMatch(html, /发送目标|辅助审阅|打开运行监视|127\.0\.0\.1:50006/);
   assert.match(html, /电压检查.*1.25 s.*test1 在 0 至 16 之间.*请填写有效的数字目标值/);
   assert.match(html, /监视未启动/);
   assert.match(html, /disabled="">批准并固化发布/);

@@ -1,4 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { RecordExplorer } from './record-explorer.js';
+import type { MonitorTarget } from './controller.js';
 import { readableRunText } from './run-meta.js';
 import { createPortal } from 'react-dom';
 import { isLive, move, statusLabels, statusTone, type Call, type QueueItem, type Run } from './model.js';
@@ -12,7 +14,7 @@ export function RunExplorer({
   active = true,
   queue,
   liveRuns,
-  activeRunId,
+  activeRunId, monitorTarget, onSelectRecord, onReport, refreshTick,
   call,
   onRefresh,
   onStartQueueItem,
@@ -26,6 +28,10 @@ export function RunExplorer({
   queue: QueueItem[];
   liveRuns: Run[];
   activeRunId?: string;
+  monitorTarget?: MonitorTarget;
+  onSelectRecord?(runId: string, previousRunId?: string): void;
+  onReport?(ids: string[]): Promise<void>;
+  refreshTick?: number;
   call: Call;
   onRefresh(): void;
   onStartQueueItem(item: QueueItem): void;
@@ -34,6 +40,7 @@ export function RunExplorer({
   onOpenReview(): void;
   onQueueChanged(): void;
 }) {
+  const showingRecords = monitorTarget?.kind === 'record';
   const [query, setQuery] = useState('');
   const [menu, setMenu] = useState<ContextMenuState>();
   const [busy, setBusy] = useState(false);
@@ -43,7 +50,7 @@ export function RunExplorer({
   const menuId = useId();
   const menuRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => { if (!active) setMenu(undefined); }, [active]);
+  useEffect(() => { if (!active || showingRecords) setMenu(undefined); }, [active, showingRecords]);
   useEffect(() => {
     if (!menu) return;
     const menuElement = menuRef.current;
@@ -116,7 +123,18 @@ export function RunExplorer({
   };
 
   return <section className="vt-run-explorer" aria-label="测试序列资源管理器">
-    {!modelId ? <p className="vt-run-explorer-empty">请先在型号库选择测试型号。</p> : <div className="vt-run-explorer-sections">
+    {!modelId ? <p className="vt-run-explorer-empty">请先在型号库选择测试型号。</p> : <>
+      <div className="vt-run-nav" role="group" aria-label="运行监视导航">
+        <button type="button" aria-pressed={!showingRecords} onClick={() => {
+          if (showingRecords) onSelectRun(selectedRunId ?? '');
+        }}>运行台{currentRuns.length > 0 && <small>{currentRuns.length}</small>}</button>
+        <button type="button" aria-pressed={showingRecords} onClick={() => {
+          if (!showingRecords) onSelectRecord?.('');
+        }}>历史记录</button>
+      </div>
+      {showingRecords && onSelectRecord ? <RecordExplorer modelId={modelId} call={call}
+        target={monitorTarget} active={active} refreshTick={refreshTick} select={onSelectRecord} onReport={onReport}/> :
+      <div className="vt-run-explorer-sections">
       <section className="vt-run-explorer-group" aria-labelledby={currentHeading}>
         <h2 className="vt-run-group-heading" id={currentHeading}>当前执行 <small className="vt-run-count">{currentRuns.length}</small></h2>
         <div className="vt-run-explorer-list" data-list="current">
@@ -177,7 +195,7 @@ export function RunExplorer({
         </div>
         <button type="button" className="vt-run-open-review" onClick={onOpenReview}>打开审核固化</button>
       </section>
-    </div>}
+    </div>}</>}
 
     {menu && menuItem && createPortal(<div className="vt-run-explorer-menu" ref={menuRef} id={menuId}
       role="menu" aria-label={`${menuItem.name || menuItem.specificationId} 队列操作`} style={{ left: menu.x, top: menu.y }}>

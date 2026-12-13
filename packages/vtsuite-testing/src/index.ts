@@ -1,3 +1,4 @@
+import type {} from '@deepseek-ai/dsh-system-prompt';
 import type { Context } from '@deepseek-ai/cordis';
 import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
@@ -96,6 +97,14 @@ export function apply(ctx: Context) {
   const service = new TestingService(ctx.vtsuiteRuntime, ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>);
   ctx.provide('vtsuiteTesting', service);
   ctx.effect(() => () => service.dispose());
+  ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
+    const result = await next();
+    const sessionId = context.agent?.id;
+    if (!sessionId) return result;
+    const text = await service.agentContext.read(sessionId, context.signal ?? new AbortController().signal);
+    if (text) result.contexts.push({ name: 'vtsuite:testing', text, interpolate: false });
+    return result;
+  });
   ctx.plugin(TestingGateway);
   registerTools(ctx, service);
 }

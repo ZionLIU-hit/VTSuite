@@ -23,7 +23,16 @@ const displayName = (value: string, fallback: string) => value && !uuid.test(val
 const telemetryLabel = (value: string) => value.replace(/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\/[^/]*\//gi, '');
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const isPlotted = (item: ReportItem) => item.selected && item.plot;
-const canPlot = (run: ReportRun, item: ReportItem) => Boolean(run.databasePath && item.startNs && item.endNs);
+function unavailable(run: ReportRun, item: ReportItem) {
+  if (!run.databasePath) return '未关联遥测记录，可导出文字结果。';
+  if (!item.startNs || !item.endNs || !/^\d+$/.test(item.startNs) || !/^\d+$/.test(item.endNs) ||
+      BigInt(item.endNs) < BigInt(item.startNs)) return '没有完整的时间区间，可导出文字结果。';
+  return '';
+}
+function plotAction(run: ReportRun, item: ReportItem) {
+  if (!item.selected) return '请先勾选此项，纳入结果表。';
+  return unavailable(run, item);
+}
 const dateOptions: Intl.DateTimeFormatOptions = {timeZone: 'Asia/Shanghai', hour12: false,
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'};
 const dateTime = new Intl.DateTimeFormat('zh-CN', dateOptions);
@@ -59,14 +68,14 @@ function figuresFor(run: ReportRun): Figure[] {
 }
 
 async function draw(run: ReportRun, item: ReportItem, render: RenderReportPlot): Promise<PlotResult> {
-  if (!run.databasePath) return {png: '', warning: '未关联遥测数据库，仅保留判读结果。'};
+  const reason = unavailable(run, item);
+  if (reason) return {png: '', warning: reason};
   if (!item.variables.length) return {png: '', warning: '此项没有关联遥测。请添加要查看的遥测曲线。'};
-  if (!item.startNs || !item.endNs) return {png: '', warning: '缺少判读时间，无法出图。'};
   try {
     const result = await render(run, item);
-    return result.png || result.warning ? result : {png: '', warning: '没有可用曲线。'};
+    return result.png || result.warning ? result : {png: '', warning: '该时段没有可用的遥测样本。'};
   } catch (error) {
-    return {png: '', warning: message(error)};
+    return {png: '', warning: message(error) || '历史查询失败，请重试。'};
   }
 }
 
@@ -81,7 +90,7 @@ export async function prepareReport(input: ReportExport, renderPlot: RenderRepor
       const conclusion = peers.length
         ? indices.map(i => run.items[i].name + ' ' + verdictLabels[run.items[i].verdict]).join('，')
         : [item.actual, verdictLabels[item.verdict]].filter(Boolean).join(' · ');
-      items[first] = {...item, ...result, caption: result.png ? [result.caption, conclusion].filter(Boolean).join(' · ') : undefined,
+      items[first] = {...item, ...result, plot: !!result.png, caption: result.png ? [result.caption, conclusion].filter(Boolean).join(' · ') : undefined,
         warning: [item.warning, result.warning].filter(Boolean).join(' ') || undefined};
       for (const i of peers) {
         items[i] = {...items[i], plot: false, caption: result.png ? '同图 · ' + (item.options?.title || item.name) : undefined,
@@ -194,7 +203,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
   const [runs, setRuns] = useState(() => initial.map(run => ({...run,
-    items: run.items.map(row => canPlot(run, row) ? row : {...row, plot: false})})));
+    items: run.items.map(row => plotAction(run, row) ? {...row, plot: false} : row)})));
   const [runIndex, setRunIndex] = useState(0);
   const [index, setIndex] = useState(() => Math.max(0, runs[0]?.items.findIndex(isPlotted) ?? 0));
   const [title, setTitle] = useState(runs.length > 1 ? '合并测试报告' : displayName(runs[0]?.name ?? '', '测试报告'));
@@ -211,6 +220,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [receipt, setReceipt] = useState<Awaited<ReturnType<ExportReport>> & {backupPath?: string; xlsxPath?: string; imagesPath?: string}>();
+  const [exportedPlots, setExportedPlots] = useState(0);
   const [loaded, setLoaded] = useState<{key: string; result: PlotResult}>();
   const [reload, setReload] = useState(0);
   const run = runs[runIndex];
@@ -260,6 +270,14 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
     return () => {active = false; window.clearTimeout(timeout);};
   }, [pictureKey, reload, cachedRender]);
 
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => { main.current?.scrollTo({top: 0}); }, [runIndex, index, !!figure]);
+  function refreshPlot() {
+    cache.current.delete(pictureKey);
+    setLoaded(undefined);
+    setReload(v => v + 1);
+  }
+
   function updateItem(r: number, i: number, data: ReportItem) {
     setReceipt(undefined); setError(''); setConfirmAppend(false);
     setRuns(current => current.map((entry, j) => j === r ? {...entry, items: entry.items.map((v, k) => k === i ? data : v)} : entry));
@@ -290,6 +308,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
       setBusy('写入 Word…');
       const exported = await onExport(input);
       const warnings = input.runs.flatMap(r => r.items.filter(v => v.selected && v.warning).map(v => v.name + ' · ' + v.warning));
+      setExportedPlots(input.runs.reduce((n, entry) => n + entry.items.filter(i => i.selected && i.plot && i.png).length, 0));
       setReceipt({...exported, warnings: [...new Set([...exported.warnings ?? [], ...warnings])]});
     } catch (err) {
       setError(message(err));
@@ -303,7 +322,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
       <button className="vtr-close" aria-label="关闭" onClick={onClose} disabled={!!busy}>×</button></header>
     <fieldset disabled={!!busy} className="vtr-main">
       <aside>
-        <div className="vtr-titles"><span>结果</span><strong>{runs.length === 1 ? '判读条目' : runs.length + ' 次运行'}</strong><span>出图</span></div>
+        <div className="vtr-titles"><span title="纳入报告结果表">入表</span><strong>{runs.length === 1 ? '判读条目' : runs.length + ' 次运行'}</strong><span>报告曲线</span></div>
         {runs.map((entry, r) => <section key={entry.runId + r}>
           <button className="vtr-run" aria-pressed={runIndex === r} onClick={() => show(r, 0)}>
             <strong>{displayName(entry.name, '运行 ' + (r+1))}</strong>
@@ -311,18 +330,22 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
             {meta[r].period && <small>北京时间　{meta[r].period}</small>}
           </button>
           {entry.items.map((row, i) => <div className="vtr-row" key={row.id + i} data-active={r === runIndex && i === index}>
-            <input type="checkbox" checked={row.selected} aria-label={'纳入结果 ' + displayName(row.name, String(i+1))}
-              onChange={e => updateItem(r, i, {...row, selected: e.target.checked})}/>
+            <input type="checkbox" checked={row.selected} title="纳入报告结果表" aria-label={'纳入结果表 ' + displayName(row.name, String(i+1))}
+              onChange={e => {show(r, i); updateItem(r, i, {...row, selected: e.target.checked, plot: e.target.checked && row.plot});}}/>
             <button onClick={() => show(r, i)} title={displayName(row.name,'第 ' + (i+1) + ' 项')}>
               <span>{displayName(row.name, '第 ' + (i+1) + ' 项')}</span><small data-verdict={row.verdict}>{verdictLabels[row.verdict]}</small>
             </button>
-            <input type="checkbox" checked={isPlotted(row)} aria-label={'出图 ' + displayName(row.name, String(i+1))}
-              disabled={!canPlot(entry, row)}
-              onChange={e => {show(r, i); updateItem(r, i, {...row, selected: true, plot: e.target.checked});}}/>
+            <button type="button" className="vtr-plot-toggle" aria-pressed={isPlotted(row)}
+              disabled={!!plotAction(entry, row)}
+              aria-label={'报告曲线 ' + displayName(row.name, String(i+1))}
+              title={plotAction(entry, row) || (isPlotted(row) ? '取消曲线，保留文字结果' : '预览曲线并加入报告')}
+              onClick={() => {show(r, i); updateItem(r, i, {...row, plot: !row.plot});}}>
+              {isPlotted(row) ? '取消出图' : unavailable(entry,row) ? '不可用' : '出图'}
+            </button>
           </div>)}
         </section>)}
       </aside>
-      <main>
+      <main ref={main}>
         {run && <>
           {item ? <>
             <h3><span data-verdict={item.verdict}>{verdictLabels[item.verdict]}</span>
@@ -343,13 +366,18 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
                 {([['showThresholds','阈值'], ['showWindow',stepTime ? '步骤区间' : '判读区间'], ['showCommands','发令']] as const).map(([field, label]) =>
                   <label key={field}><input type="checkbox" checked={options[field] !== false}
                     onChange={e => option({[field]: e.target.checked})}/>{label}</label>)}
-                <button onClick={() => {cache.current.delete(pictureKey); setLoaded(undefined); setReload(v => v + 1);}}>刷新曲线</button>
+                {image?.png && <button onClick={refreshPlot}>刷新曲线</button>}
               </div>
-              <figure>
-                {image?.png ? <img alt={displayName(item.name,'') + ' 判读曲线'} src={'data:image/png;base64,' + image.png}/> :
-                  !image && <p role="status">正在读取历史数据…</p>}
-                {image?.warning && <p className="vtr-warning" role="status">{image.warning}</p>}
-                {image?.caption && <figcaption>{image.caption}</figcaption>}
+              <figure aria-busy={!image}>
+                {!image ? <p role="status">正在读取{stepTime ? '步骤' : '判读'}时段的遥测数据…</p> :
+                  image.png ? <>
+                    <img alt={displayName(item.name,'') + (stepTime ? ' 步骤时段曲线' : ' 判读曲线')} src={'data:image/png;base64,' + image.png}/>
+                    {image.warning && <p className="vtr-warning" role="status">{image.warning}</p>}
+                    <figcaption>{image.caption || '曲线将随结果一起导出'}</figcaption>
+                  </> : <div className="vtr-plot-error" role="status">
+                    <strong>未生成曲线</strong><span>{image.warning}</span>
+                    {!!figure.item.variables.length && <button type="button" onClick={refreshPlot}>重新出图</button>}
+                  </div>}
               </figure>
               <ReferencePicker key={runIndex + '-' + index} item={item} choices={choices}
                 update={data => updateItem(runIndex, index, data)}/>
@@ -362,8 +390,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
             </> : <div className="vtr-no-plot">
               {!item.selected ? <><span>未纳入结果表</span>
                 <button onClick={() => updateItem(runIndex,index,{...item, selected:true})}>纳入结果表</button></> :
-                !run.databasePath ? <span>未关联遥测记录，可导出文字结果。</span> :
-                !item.startNs || !item.endNs ? <span>没有完整的时间区间，可导出文字结果。</span> :
+                unavailable(run,item) ? <span>{unavailable(run,item)}</span> :
                 <button onClick={() => updateItem(runIndex,index,{...item, plot:true})}>
                   {stepTime ? '按步骤时段出图' : '预览并加入曲线'}</button>}
             </div>}
@@ -408,7 +435,8 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
         {receipt.warnings.map((warning, i) => <p key={i}>{warning}</p>)}</details>}
     </div>}
     <footer>
-      <span role="status">{busy || ('已选 ' + flat.filter(i => i.selected).length + ' 项 · ' + plotCount + ' 张图')}</span>
+      <span role="status">{busy || ('入表 ' + flat.filter(i => i.selected).length + ' 项 · ' +
+        (receipt ? '已导出 ' + exportedPlots : '计划出图 ' + plotCount) + ' 张')}</span>
       <button disabled={!!busy} aria-expanded={settings} onClick={() => setSettings(!settings)}>导出设置</button>
       <select disabled={!!busy} value={append ? 'append' : 'new'} aria-label="导出方式" onChange={e => {
         setAppend(e.target.value === 'append'); setSettings(true); setReceipt(undefined); setError(''); setConfirmAppend(false);

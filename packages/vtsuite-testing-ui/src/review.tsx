@@ -17,11 +17,12 @@ export type ReviewTarget = {
   criterionIndex?: number;
 };
 type ReviewProps = {
+  onViewingRelease?(value: boolean): void;
   onLocate?(target: ReviewTarget): void;
   specification?: Specification; dirty: boolean; preflight?: Preflight; diff?: Diff; publications: Publication[];
   publication?: Publication; resources?: EditorResources; busy: boolean; onAuthor(): void; onCheck(): void; onApprove(): void;
-  onSelectPublication(revision: number): void; onLaunch(mode: LaunchMode): void; onAgent(): void;
-  onOpenMonitor?(): void; onRestorePublication?(publication: Publication): void;
+  onSelectPublication(revision: number): void; onLaunch(mode: LaunchMode): void;
+  onRestorePublication?(publication: Publication): void;
 };
 type Issue = {
   subject: string; problem: string; tone: 'bad' | 'warn'; target: ReviewTarget; nested: boolean;
@@ -255,7 +256,7 @@ export function Review(props: ReviewProps) {
 
 function VersionReview({
   specification, dirty, preflight, publications, publication, resources, busy,
-  onAuthor, onCheck, onApprove, onLocate, onSelectPublication, onLaunch, onAgent, onOpenMonitor, onRestorePublication,
+  onViewingRelease, onAuthor, onCheck, onApprove, onLocate, onSelectPublication, onLaunch, onRestorePublication,
 }: ReviewProps) {
   // The controller also loads the latest release while reviewing an unpublished draft.
   // Keep the displayed document, validation results, bytes and executable version together.
@@ -267,6 +268,7 @@ function VersionReview({
     publications.some(item => item.source_spec_sha256 === preflight.source_spec_sha256));
   const showRelease = !specification || view === 'release' || (!view && matchesDraft && !preflight?.errors?.length && !preflight?.warnings?.length);
   const release = showRelease ? publication : undefined;
+  useEffect(() => { onViewingRelease?.(!!release); }, [!!release]);
   const document = release?.specification ?? specification!;
   const check = !release && !dirty ? preflight : undefined;
   const errors = check?.errors ?? [], warnings = check?.warnings ?? [];
@@ -275,7 +277,6 @@ function VersionReview({
   const frozen = release?.frozen_steps ?? check?.frozen_steps ?? [];
   const byStep = new Map(frozen.map(entry => [entry.step_id, entry]));
   const commands = publicationCommands(frozen);
-  const targets = [...new Set(commands.map(targetLabel).filter(Boolean))];
   const stepsById = new Map(steps.map(step => [step.step_id, step]));
   const issues = new Map<number, Issue[]>();
   for (const [items, tone] of [[errors, 'bad'], [warnings, 'warn']] as const) {
@@ -313,7 +314,6 @@ function VersionReview({
           <button className="vt-test-primary" disabled={busy} onClick={() => onLaunch('direct')}>直接执行…</button>
           <MoreActions>
             <button disabled={busy} onClick={() => onLaunch('judge')}>伴随判读…</button>
-            {onOpenMonitor && <button onClick={onOpenMonitor}>打开运行监视</button>}
             {onRestorePublication && <button disabled={busy || dirty} title={dirty ? '请先保存当前草稿' : undefined}
               onClick={() => onRestorePublication(release)}>恢复为草稿</button>}
           </MoreActions>
@@ -323,10 +323,6 @@ function VersionReview({
             disabled={busy || dirty || document.review_status !== 'PENDING_REVIEW' || !check || errors.length > 0}>
             批准并固化发布
           </button>}
-          <MoreActions>
-            <button onClick={onAgent} disabled={busy || !check}>辅助审阅</button>
-            {onOpenMonitor && <button onClick={onOpenMonitor}>打开运行监视</button>}
-          </MoreActions>
         </>}
       </div>
     </div>
@@ -344,8 +340,6 @@ function VersionReview({
             {!!commands.length && <span><b>{commands.length}</b> 条指令</span>}
           </div>
         </div>
-        {targets.length === 1 && <p className="vt-review-target">发送目标　{targets[0]}</p>}
-        {targets.length > 1 && <p className="vt-review-target">共 {targets.length} 个发送目标，展开步骤查看。</p>}
         {!release && !check && <p className="vt-test-muted">{dirty ? '草稿有未保存修改，请返回编制页保存后再预检。' : '请重新预检以核对步骤与指令。'}</p>}
         {issues.has(-1) && <IssueList items={issues.get(-1)!} onLocate={onLocate} busy={busy}/>}
         {!steps.length ? <p className="vt-test-muted">当前细则暂无步骤。</p>
@@ -354,7 +348,7 @@ function VersionReview({
             <tbody key={release?.publication_revision ?? 'draft'}>{steps.map((step, index) =>
               <ReviewRow key={step.step_id || index} step={step} index={index} name={action(step, steps, resources)}
                 resources={resources} frozen={byStep.get(step.step_id)} issues={issues.get(index) ?? []}
-                checked={!!check} showTargets={targets.length > 1} onLocate={onLocate} busy={busy}/>
+                checked={!!check} showTargets={true} onLocate={onLocate} busy={busy}/>
             )}</tbody>
           </table></div>}
       </section>

@@ -65,21 +65,21 @@ function MonitorReports({ rules, browse, onReportChange }: ReportProps & { rules
   </ReportSettings>;
 }
 
-export function GlobalMonitoring({ unplaced, monitoring, warning, open, setOpen, busy, feedback, selectProfile, updateWarning, children, browse, onReportChange }: ReportProps & {
-  unplaced: number; monitoring: Monitoring; warning: Specification['telemetry_interruption_warning'];
-  open: boolean; setOpen(value: boolean): void; busy: boolean; feedback: string;
+export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open, busy, feedback, selectProfile, updateWarning, children, browse, onReportChange }: ReportProps & {
+  addStage?: React.ReactNode; unplaced: number; monitoring: Monitoring; warning: Specification['telemetry_interruption_warning'];
+  open: boolean; busy: boolean; feedback: string;
   selectProfile(id: string): void;
   updateWarning(value: NonNullable<Specification['telemetry_interruption_warning']>): void;
   children?: React.ReactNode;
 }) {
   const { profileValue, profileLabel, profileOptions, profileResolved, globalRules } = monitoring;
   const timeout = warning?.timeout_ms ?? 3000;
-  return <details className="vt-test-global-monitoring" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>
+  return <section className="vt-test-global-monitoring" aria-label="全局监视" hidden={!open}>
+    <header>
       <strong>全局监视</strong>
       {unplaced > 0 && <span role="alert">{unplaced} 个阶段需要重新定位</span>}
       <span>{profileLabel || '未选规则包'}{profileResolved && ` · ${globalRules.length} 条全局规则`}</span>
-    </summary>
+    </header>
     <fieldset disabled={busy}>
       <div className="vt-test-form-grid">
         <SelectField label="状态监视规则包" value={profileValue} options={ [['', '不使用'], ...profileOptions] } onChange={selectProfile}/>
@@ -87,6 +87,7 @@ export function GlobalMonitoring({ unplaced, monitoring, warning, open, setOpen,
           onChange={event => updateWarning({ enabled: event.target.checked, timeout_ms: timeout })}/>遥测中断提醒</label>
         {warning?.enabled && <SecondsField label="中断提醒时限" minimumMs={1} value={timeout}
           onChange={timeout_ms => updateWarning({ enabled: true, timeout_ms })}/>}
+        {addStage}
       </div>
       {feedback && <p className="vt-test-muted" role="status">{feedback}</p>}
       {profileValue && !profileResolved && !feedback && <p className="vt-test-muted">当前型号找不到此规则包。</p>}
@@ -96,7 +97,7 @@ export function GlobalMonitoring({ unplaced, monitoring, warning, open, setOpen,
       <MonitorReports rules={globalRules} browse={browse} onReportChange={onReportChange}/>
       {children}
     </fieldset>
-  </details>;
+  </section>;
 }
 
 export function StageMonitoring({ stage, steps, monitoring, onChange, browse, onReportChange }: ReportProps & {

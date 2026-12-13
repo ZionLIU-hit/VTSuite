@@ -155,13 +155,54 @@ std::optional<quint64> counterIncrement(const QJsonObject& criterion)
     return unsignedValue(increment.isUndefined() ? QJsonValue(1) : increment);
 }
 
-quint64 counterModulus(const QJsonObject& criterion, const TelemetryDefinition& definition)
+// Integer types are storage buckets. A two-bit slice may be represented by
+// UInt8 and a three-byte counter by UInt32. Match the logical decoder width.
+int counterWidth(const TelemetryDefinition& field)
+{
+    if (field.bitFieldSigned || (field.isDerived && !field.isDerivedBitField)) return 0;
+    int nativeWidth = 0;
+    switch (field.dataType) {
+    case TelemetryDataType::Boolean: return 1;
+    case TelemetryDataType::BitField:
+    case TelemetryDataType::Enum:
+    case TelemetryDataType::UInt8:
+    case TelemetryDataType::UInt8Array: nativeWidth = 8; break;
+    case TelemetryDataType::UInt16:
+    case TelemetryDataType::UInt16Array: nativeWidth = 16; break;
+    case TelemetryDataType::UInt32:
+    case TelemetryDataType::UInt32Array: nativeWidth = 32; break;
+    case TelemetryDataType::UInt64: nativeWidth = 64; break;
+    default: return 0;
+    }
+    if (field.bitWidth < 0 || field.bitWidth > 64) return 0;
+    if (field.elementCount > 1) {
+        const auto bytes = field.elementLength > 0 ? field.elementLength
+            : field.declaredLength > 0 ? field.declaredLength / field.elementCount : 0;
+        return bytes > 8 ? 0 : bytes > 0 ? int(bytes * 8) : nativeWidth;
+    }
+    // A logical subfield may list positions for its entire parent word.
+    if (field.isDerivedBitField) return field.bitWidth;
+    if (!field.positions.isEmpty()) {
+        int width = 0;
+        for (const auto& position : field.positions) {
+            if (position.bit < -1 || position.bit > 7) return 0;
+            width += position.bit < 0 ? 8 : 1;
+            if (width > 64) return 0;
+        }
+        return width;
+    }
+    if (field.bitWidth > 0) return field.bitWidth;
+    if (field.declaredLength > 8) return 0;
+    return field.declaredLength > 0 ? int(field.declaredLength * 8) : nativeWidth;
+}
+
+// A zero modulus represents exactly 2^64 after successful validation.
+quint64 counterModulus(const QJsonObject& criterion, int width)
 {
     if (const auto explicitModulus = unsignedValue(criterion.value("wrap_modulus")))
         return *explicitModulus;
-    if (criterion.contains("telemetry_width_bits"))
-        return RelativeVerdictEvaluator::modulusForWidth(criterion.value("telemetry_width_bits").toInt());
-    return RelativeVerdictEvaluator::modulusFromDefinition(definition);
+    return RelativeVerdictEvaluator::modulusForWidth(
+        criterion.value("telemetry_width_bits").toInt(width));
 }
 
 QString counterIssue(const QJsonObject& criterion, const TelemetryDefinition& definition)
@@ -169,17 +210,22 @@ QString counterIssue(const QJsonObject& criterion, const TelemetryDefinition& de
     const auto increment = counterIncrement(criterion);
     if (!increment || *increment == 0)
         return QStringLiteral("计数判据的增加次数必须为正整数。");
+    const int width = counterWidth(definition);
+    if (!width)
+        return QStringLiteral("计数增加需要 1 至 64 位的无符号整数、位域或布尔遥测。");
     if (criterion.contains("wrap_modulus")
         && unsignedValue(criterion.value("wrap_modulus")).value_or(0) == 0)
         return QStringLiteral("计数判据的回绕模数必须为正整数。");
     if (criterion.contains("telemetry_width_bits")) {
-        const int width = criterion.value("telemetry_width_bits").toInt();
-        if (width < 1 || width > 64)
-            return QStringLiteral("计数判据的原码位宽必须在 1 至 64 位之间。");
+        const int configured = criterion.value("telemetry_width_bits").toInt();
+        if (configured < 1 || configured > width)
+            return QStringLiteral("计数判据的原码位宽必须在 1 至 %1 位之间。").arg(width);
     }
-    const auto modulus = counterModulus(criterion, definition);
+    const auto modulus = counterModulus(criterion, width);
+    if (width < 64 && modulus > RelativeVerdictEvaluator::modulusForWidth(width))
+        return QStringLiteral("回绕模数超出 %1 位遥测的取值范围。").arg(width);
     if (modulus > 0 && *increment >= modulus)
-        return QStringLiteral("计数判据的增加次数必须小于回绕模数。");
+        return QStringLiteral("计数判据的增加次数必须小于回绕模数 %1。").arg(modulus);
     return {};
 }
 
@@ -557,21 +603,14 @@ QJsonObject VerdictEngine::evaluateTestingCriterion(const TelemetryStore& store,
                 const auto before = unsignedValue(baselines.value(reference.canonical).toObject().value("raw"));
                 const auto increment = counterIncrement(criterion);
                 const auto& definition = store.definition(reference.index);
-                const auto effectiveModulus = counterModulus(criterion, definition);
-                if (before && increment && value->exactInteger) {
+                const auto modulus = counterModulus(criterion, counterWidth(definition));
+                if (before && increment && value->exactInteger &&
+                    (!modulus || (*before < modulus && *value->exactInteger < modulus))) {
                     const quint64 latest = *value->exactInteger;
-                    const bool bounded = effectiveModulus > 0;
-                    const bool wrapsAt64Bits = criterion.value("telemetry_width_bits").toInt() == 64
-                        || definition.dataType == TelemetryDataType::UInt64
-                        || (definition.bitWidth == 64 && !definition.bitFieldSigned);
                     // Unsigned subtraction naturally wraps modulo 2^64.
-                    const bool matched = bounded
-                        ? latest < effectiveModulus && *before < effectiveModulus && *increment < effectiveModulus
-                            && (latest >= *before ? latest - *before
-                                                 : effectiveModulus - (*before - latest)) == *increment
-                        : (wrapsAt64Bits || latest >= *before)
-                            && latest - *before == *increment;
-                    state = matched ? QStringLiteral("TRUE") : QStringLiteral("FALSE");
+                    const quint64 delta = modulus && latest < *before
+                        ? modulus - (*before - latest) : latest - *before;
+                    state = delta == *increment ? QStringLiteral("TRUE") : QStringLiteral("FALSE");
                 } else {
                     auto row = diagnostics.last().toObject();
                     row.insert("reason", before ? QStringLiteral("COUNTER_INPUT_INVALID")

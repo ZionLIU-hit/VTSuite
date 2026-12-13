@@ -66,10 +66,11 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
       {definition.fields.length ? <div className="vt-test-command-value-list">
         {definition.fields.map((field, index) => {
           const key = String(field.name ?? '');
-          return <div key={index}><span>{packetRoleLabel(field)}</span>
-            <ValueEditor field={field} value={values[key]} onChange={value => onChange({ ...parameters, [key]: value })}
+          const automatic = field.input_type === '校验和' ? '校验自动计算' : field.input_type === '自动长度' ? '长度自动计算' : '';
+          return <div key={index}><span title={packetRoleLabel(field)}>{packetRoleLabel(field)}</span>
+            {automatic ? <output>{automatic}</output> : <ValueEditor field={field} value={values[key]} onChange={value => onChange({ ...parameters, [key]: value })}
               onLookupValidity={valid => setInvalid(current => valid ? current.filter(item => item !== key) : Array.from(new Set([...current, key])))}
-              onBits={() => setBits({ field, values: { ...asJson(values[key]) } })}/></div>;
+              onBits={() => setBits({ field, values: { ...asJson(values[key]) } })}/>}</div>;
         })}
       </div> : <p className="vt-test-muted">此指令无参数。</p>}
       {!!unmatched?.length && <div className="vt-test-inline-alert">协议中不存在的已存参数

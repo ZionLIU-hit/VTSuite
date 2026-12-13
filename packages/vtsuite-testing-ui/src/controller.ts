@@ -1,11 +1,11 @@
 import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type Json, type Phase, type Preflight, type Publication, type QueueItem, type Run, type Specification } from './model.js';
 import type { Diff, ReviewTarget } from './review.js';
 
-export type MonitorTarget = { kind: 'live'; runId: string } | { kind: 'record'; runId: string };
+export type MonitorTarget = { kind: 'live'; runId: string } | { kind: 'record'; runId: string; previousRunId?: string };
 type Specialized = (modelId: string, method: 'approvePublication' | 'startExecution' | 'confirmStep', args: Json) => Promise<object>;
 export type TestingState = {
   modelId: string; phase: Phase; draft?: Specification; dirty: boolean; busy: boolean; listed: Specification[]; authorStepId: string;
-  reviewTarget?: ReviewTarget; preflight?: Preflight; diff?: Diff; publications: Publication[]; publication?: Publication; catalogPublications: Publication[]; initialRun?: Run;
+  viewingRelease?: boolean; reviewTarget?: ReviewTarget; preflight?: Preflight; diff?: Diff; publications: Publication[]; publication?: Publication; catalogPublications: Publication[]; initialRun?: Run;
   queue: QueueItem[]; liveRuns: Run[]; monitorTarget?: MonitorTarget; monitorRefreshTick: number;
   notice: string; error: string; pendingNavigation?: () => void;
 };
@@ -20,6 +20,12 @@ export function isPublished(draft: Specification, releases: Publication[]) {
   return !!draft.revision && releases.some(item => item.specification_id === draft.specification_id &&
     (item.source_revision ?? item.specification?.revision) === draft.revision);
 }
+export function explorerVersion(draft: Specification, releases: Publication[], dirty: boolean) {
+  const own = releases.filter(item => item.specification_id === draft.specification_id);
+  const matching = dirty ? [] : own.filter(item => isPublished(draft, [item]));
+  const revision = (matching.length ? matching : own).reduce((last, item) => Math.max(last, item.publication_revision), 0);
+  return { revision: revision || undefined, status: dirty ? 'DRAFT' : matching.length ? 'APPROVED' : draft.review_status };
+}
 export class TestingController {
   private snapshot = initial('');
   private readonly listing = new Map<string, number>();
@@ -31,6 +37,7 @@ export class TestingController {
   private emit() { for (const listener of this.listeners) listener(); }
   patch(change: Partial<TestingState>, modelId = this.snapshot.modelId) {
     const state = { ...(this.models.get(modelId) ?? initial(modelId)), ...change };
+    if (state.phase !== 'review') state.viewingRelease = undefined;
     if (state.phase !== 'author' || change.draft || change.authorStepId !== undefined && !change.reviewTarget)
       state.reviewTarget = undefined;
     this.models.set(modelId, state);

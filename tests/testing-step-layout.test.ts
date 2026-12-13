@@ -16,7 +16,9 @@ test('trigger, command and telemetry editors group related fields with their act
   assert.match(html, /vt-test-step-identity.*步骤名称.*步型/s);
   assert.match(html, /vt-test-timing.*触发方式.*条件满足后延时.*触发条件等待上限/s);
   assert.match(html, /vt-test-criterion-fields.*遥测标识.*值类型.*运算符.*目标值.*移除第 1 条判据.*选择绑定…/s);
-  assert.match(html, /vt-test-payload.*指令来源.*目标通道.*遥控协议.*协议指令/s);
+  assert.match(html, /vt-test-payload.*指令来源.*目标通道.*协议指令/s);
+  assert.doesNotMatch(html, /<span>遥控协议<|请先选择协议/);
+  assert.match(html, /≈.*∈.*∉.*= 枚举.*Δ =/s);
   assert.match(html, /data-criterion-group="trigger".*data-criterion-index="0".*placeholder="遥测标识".*placeholder="目标值"/s);
   assert.match(html, /data-criterion-group="expectation"/);
   assert.doesNotMatch(html, /<strong>单参数判据|查看编码预览/);

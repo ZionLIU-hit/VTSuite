@@ -17,6 +17,13 @@ export interface VTSuiteWorkbench {
   };
   library: LibraryController;
   telemetryResource?: (action: 'load' | 'edit' | 'import' | 'sources' | 'export' | 'add-source', resourceId: string, name?: string) => void;
+  telecommandSelection?: {
+    subscribe(listener: () => void): () => void;
+    getSnapshot(): {
+      modelId: string; protocol?: { resourceId?: string; version?: string; file?: { name?: string } };
+      bins: { resourceId?: string }[]; binTotal: number;
+    };
+  };
   telecommandResource?: (action: 'edit' | 'copy', resourceId: string, name?: string) => void;
   /** Shared model-scoped event view for professional workspaces. */
   EventLog: ComponentType<Omit<EventPanelProps, 'request' | 'onPickDirectory'>>;

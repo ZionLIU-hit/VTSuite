@@ -1,20 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js';
-import { useProtocolCommands } from './command-shelf.js';
+import { commandKey, type CommandCatalog } from './command-shelf.js';
 import { SecondsField } from './seconds-field.js';
 import { Dialog, NumberField, SelectField, TextField } from './components.js';
 import { CommandFields, type TcRead } from './command-fields.js';
-import { asJson, summarizeDispatch, bindPickedTelemetry, bindTelemetry, changeStepKind, newId, stepKinds, switchValueSource, telemetryAtom, telemetryIdentity, type Atom, type Branch, type Dispatch, type Expectation, type Json, type Payload, type Step, type StepKind } from './model.js';
+import { asJson, summarizeDispatch, bindPickedTelemetry, rebindTelemetry, changeStepKind, newId, stepKinds, switchValueSource, telemetryAtom, telemetryIdentity, type Atom, type Branch, type Dispatch, type Expectation, type Json, type Payload, type Step, type StepKind } from './model.js';
 
 export type CriterionValidator = (criterion: Atom) => Promise<{ valid: boolean; error?: string; references?: string[] }>;
 export type TelemetryPicker = (complete: (definitions: Json[]) => void) => void;
 export type ResourceChoice = { id: string; label: string };
-export type EditorResources = { fileRevision?: unknown; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
+export type EditorResources = { loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
 const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
 const ops: [string, string][] = [
   ['equal', '='], ['not_equal', '≠'], ['greater', '>'], ['greater_equal', '≥'], ['less', '<'], ['less_equal', '≤'],
-  ['approximately_equal', '约等于'], ['between', '在区间内'], ['outside', '在区间外'], ['enum_equal', '枚举等于'], ['counter_increment', '计数增加'],
+  ['approximately_equal', '≈'], ['between', '∈'], ['outside', '∉'], ['enum_equal', '= 枚举'], ['counter_increment', 'Δ ='],
 ];
+const opHints: Record<string, string> = {
+  approximately_equal: '约等于', between: '在区间内（含边界）', outside: '在区间外',
+  enum_equal: '枚举等于', counter_increment: '计数增加，按遥测原码位宽回绕',
+};
 const triggerModes: [string, string][] = [['IMMEDIATE', '立即'], ['DELAY', '延时'], ['CONDITION', '遥测条件']];
 function target(value: string) {
   if (value !== '' && !/^0x/i.test(value) && Number.isFinite(Number(value))) return Number(value);
@@ -113,13 +117,16 @@ function DispatchEditor({ dispatch, update, definitions, browse, validate }: {
         <SecondsField label="条件满足后延时" minimumMs={0} value={dispatch.after_condition_delay_ms} onChange={after_condition_delay_ms => patch({ after_condition_delay_ms })}/>
         <SecondsField label="触发条件等待上限" minimumMs={1} value={dispatch.timeout_ms ?? 15000} onChange={timeout_ms => patch({ timeout_ms })}/>
       </>}
+      {dispatch.mode === 'CONDITION' && (dispatch.criteria_group?.atoms?.length ?? 0) > 1 &&
+        <SelectField label="组合方式" value={dispatch.criteria_group?.logic ?? 'AND'} options={ [['AND', '全部满足'], ['OR', '任一满足']] }
+          onChange={logic => patch({ criteria_group: { ...dispatch.criteria_group!, logic: logic as 'AND' | 'OR' } })}/>}
     </div>
     {dispatch.mode === 'CONDITION' && <ExpectationEditor expectation={dispatch.criteria_group ?? blankExpectation()}
-      update={criteria_group => patch({ criteria_group })} definitions={definitions} browse={browse} validate={validate} criteriaOnly/>}
+      update={criteria_group => patch({ criteria_group })} definitions={definitions} browse={browse} validate={validate} criteriaOnly inlineLogic/>}
   </>;
 }
 function ResourceField({ label, value, options, onChange }: { label: string; value: string; options: ResourceChoice[]; onChange(value: string): void }) {
-  if (options.length || ['遥控协议', 'BIN 指令文件'].includes(label)) return <SelectField label={label} value={value}
+  if (options.length || label === 'BIN 指令文件') return <SelectField label={label} value={value}
     options={ [['', options.length ? '请选择' : '暂无可用资源'], ...(value && !options.some(item => item.id === value) ? [[value, '已引用的资源不在列表中'] as [string, string]] : []), ...options.map(item => [item.id, item.label] as [string, string])] } onChange={onChange}/>;
   return <TextField label={label + '标识'} value={value} onChange={onChange}/>;
 }
@@ -127,20 +134,26 @@ function PayloadEditor({ payload, update, resources }: { payload: Payload; updat
   const patch = (change: Partial<Payload>) => update({ ...payload, ...change });
   const source = payload.command_source === 'bin_artifact' ? 'bin' : payload.command_source === 'firmware_memory' ? 'memory_write' : payload.command_source ?? 'protocol_command';
   const memory = source === 'memory_write';
-  const protocol = source === 'protocol_command' ? payload.protocol_resource_id ?? '' : '';
-  const commands = useProtocolCommands(resources.readCommand, protocol, resources.fileRevision);
+  const protocol = payload.protocol_resource_id ?? '';
+  const commands = resources.catalog;
+  const currentKey = payload.command_id ? commandKey(protocol, payload.command_id) : '';
+  const options = (commands?.rows ?? []).map(row => [commandKey(row.protocolResourceId, row.id), row.label] as [string, string]);
+  if (currentKey && !options.some(([key]) => key === currentKey)) {
+    const sourceName = resources.protocols.find(row => row.id === protocol)?.label.replace(/\.json$/i, '');
+    options.unshift([currentKey, [payload.command_id, sourceName, !commands?.loading && '已引用'].filter(Boolean).join(' · ')]);
+  }
   const [next, setNext] = useState<Payload>();
   const replace = (value: Payload) => {
     if (Object.keys(asJson(payload.parameters)).length || Object.keys(asJson(payload.header_parameters)).length
       || payload.memory_writes?.length || payload.physical_commands?.length) setNext(value);
     else update(value);
   };
-  const chooseProtocol = (id: string) => replace({ dispatch_mode: 'FIXED', command_source: 'protocol_command',
-    protocol_resource_id: id, parameters: {} });
-  const chooseCommand = (id: string) => {
-    const target = commands?.rows.find(row => row.id === id)?.targetType;
-    replace({ dispatch_mode: 'FIXED', command_source: 'protocol_command', protocol_resource_id: protocol, command_id: id,
-      parameters: {}, target_type: target || 'standard' });
+  const chooseCommand = (key: string) => {
+    const row = commands?.rows.find(entry => commandKey(entry.protocolResourceId, entry.id) === key);
+    if (!row || key === currentKey) return;
+    const binding = { protocol_resource_id: row.protocolResourceId, command_id: row.id, target_type: row.targetType || 'standard' };
+    replace(memory ? { ...payload, ...binding, header_parameters: {} }
+      : { dispatch_mode: 'FIXED', command_source: 'protocol_command', ...binding, parameters: {} });
   };
   const parameters = asJson(memory ? payload.header_parameters : payload.parameters);
   const assignParameters = (values: Json) => patch(memory ? { header_parameters: values } : { parameters: values });
@@ -174,11 +187,10 @@ function PayloadEditor({ payload, update, resources }: { payload: Payload; updat
     <SelectField label="指令来源" value={source} options={ [['protocol_command', '协议指令'], ['bin', 'BIN 指令文件'], ['memory_write', '固件内存写']] }
       onChange={command_source => replace({ command_source, dispatch_mode: 'FIXED' })}/>
     <SelectField label="目标通道" value={payload.target_type ?? 'standard'} options={ [['standard', '标准通道'], ['dynamics', '动力学通道']] } onChange={target_type => patch({ target_type })}/>
-    {source === 'protocol_command' && <>
-      <ResourceField label="遥控协议" value={protocol} options={resources.protocols} onChange={chooseProtocol}/>
-      <SelectField label="协议指令" value={payload.command_id ?? ''} disabled={!protocol || !commands}
-          options={ [['', !protocol ? '请先选择协议' : !commands ? '正在读取…' : commands.error ? '指令读取失败' : commands.rows.length ? '请选择指令' : '没有可选指令'],
-            ...(commands?.rows ?? []).map(row => [row.id, row.label] as [string, string])] } onChange={chooseCommand}/>
+    {(source === 'protocol_command' || memory) && <>
+      <SelectField label={memory ? '封装指令' : '协议指令'} value={currentKey} disabled={!commands?.rows.length}
+        options={ [['', commands?.loading ? '正在读取…' : commands?.error ? '指令读取失败' : commands?.rows.length ? '选择已加载指令' : '请在遥控中加载协议'], ...options] }
+        onChange={chooseCommand}/>
       {(resources.fileError || commands?.error) && <p className="vt-test-full vt-test-inline-alert">{commands?.error || resources.fileError} {resources.refreshFiles && <button onClick={resources.refreshFiles}>重试</button>}</p>}
     </>}
     {(source === 'protocol_command' || memory) && <div className="vt-test-full">
@@ -189,8 +201,6 @@ function PayloadEditor({ payload, update, resources }: { payload: Payload; updat
     </div>}
     {source === 'bin' && <ResourceField label="BIN 指令文件" value={payload.bin_resource_id ?? ''} options={resources.bins} onChange={bin_resource_id => patch({ bin_resource_id })}/>}
     {['firmware_memory', 'memory_write'].includes(source) && <>
-      <ResourceField label="遥控协议" value={payload.protocol_resource_id ?? ''} options={resources.protocols} onChange={protocol_resource_id => patch({ protocol_resource_id })}/>
-      <TextField label="封装指令代号" value={payload.command_id ?? ''} onChange={command_id => patch({ command_id })}/>
       <ResourceField label="固件" value={payload.firmware_resource_id ?? ''} options={resources.firmware} onChange={firmware_resource_id => patch({ firmware_resource_id })}/>
       <div className="vt-test-full vt-test-nested">
         {(payload.memory_writes ?? []).map((write, index, writes) => <div key={index} className="vt-test-parameter-row">
@@ -206,18 +216,19 @@ function PayloadEditor({ payload, update, resources }: { payload: Payload; updat
 function textOfParameter(value: unknown) {
   return typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value ?? '');
 }
-function ExpectationEditor({ expectation, update, definitions, browse, validate, criteriaOnly = false }: {
-  expectation: Expectation; update(value: Expectation): void; definitions: Json[]; browse?: TelemetryPicker; validate?: CriterionValidator; criteriaOnly?: boolean;
+function ExpectationEditor({ expectation, update, definitions, browse, validate, criteriaOnly = false, inlineLogic = false }: {
+  expectation: Expectation; update(value: Expectation): void; definitions: Json[]; browse?: TelemetryPicker; validate?: CriterionValidator; criteriaOnly?: boolean; inlineLogic?: boolean;
 }) {
   const atoms = expectation.atoms ?? [];
   const change = (newAtoms: Atom[]) => update(withAtoms(expectation, newAtoms));
+  const rebind = (index: number, updated: Atom) => change(atoms.map((atom, n) => n === index ? updated : atom));
   const patch = (index: number, changeAtom: Partial<Atom>) => change(atoms.map((atom, n) => n === index ? { ...atom, ...changeAtom } : atom));
   const references = definitions.map(definition => telemetryIdentity(telemetryAtom(definition)));
   const suggestions = references.map(definition => definition.telemetryId).filter(Boolean);
   const formulaSuggestions = references.map(definition => definition.sourceId && definition.packetId
     ? [definition.sourceId, definition.packetId, definition.telemetryId].join('/') : definition.telemetryId).filter(Boolean);
   return <div className="vt-test-expectation">
-    {(!criteriaOnly || atoms.length > 1) && <div className="vt-test-step-row vt-test-timing">
+    {(!criteriaOnly || (atoms.length > 1 && !inlineLogic)) && <div className="vt-test-step-row vt-test-timing">
       {!criteriaOnly && <>
         <SecondsField label="结果判读时限" minimumMs={0} value={expectation.timeout_ms ?? 15000} onChange={timeout_ms => update({ ...expectation, timeout_ms })}/>
         <SecondsField label="连续满足时长" minimumMs={0} value={expectation.stable_for_ms} onChange={stable_for_ms => update({ ...expectation, stable_for_ms })}/>
@@ -233,13 +244,19 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
       </div> : <div className="vt-test-criterion-fields" data-op={atom.op}>
         <TextField label="遥测标识" placeholder="遥测标识" value={telemetryIdentity(atom).telemetryId} suggestions={suggestions} onChange={telemetryId => {
           const matches = references.filter(reference => reference.telemetryId === telemetryId);
-          patch(index, bindTelemetry(matches.length === 1 ? matches[0] : { telemetryId, sourceId: '', packetId: '' }));
+          rebind(index, rebindTelemetry(atom, matches.length === 1 ? matches[0] : { telemetryId, sourceId: '', packetId: '' }));
         }}/>
         <SelectField label="值类型" value={atom.value_source ?? 'ENGINEERING'} options={ [['ENGINEERING', '工程值'], ['RAW', '原码']] }
           onChange={value_source => patch(index, switchValueSource(atom, value_source as 'ENGINEERING' | 'RAW'))}/>
-        <SelectField label="运算符" value={atom.op ?? 'equal'} options={ops} onChange={op => patch(index, {
-          op, ...(op === 'approximately_equal' && !atom.tolerance_mode ? { tolerance_mode: 'absolute' } : {}),
-        })}/>
+        <label className="vt-test-field"><span>运算符</span><select title={opHints[atom.op ?? ''] || '运算符'}
+          value={atom.op ?? 'equal'} onChange={event => { const op = event.currentTarget.value; patch(index, {
+            op, ...(op === 'approximately_equal' && !atom.tolerance_mode ? { tolerance_mode: 'absolute' } : {}),
+            ...(op === 'counter_increment' && atom.increment == null && atom.counter_increment == null
+              ? { increment: 1, counter_increment: 1 } : {}),
+        }); }}>
+          {atom.op && !ops.some(([id]) => id === atom.op) && <option value={atom.op}>{atom.op}</option>}
+          {ops.map(([id, symbol]) => <option key={id} value={id} title={opHints[id]} aria-label={opHints[id]}>{symbol}</option>)}
+        </select></label>
         {atom.op === 'between' || atom.op === 'outside' ? <div className="vt-test-range">
           <TextField label="下限" placeholder="下限" value={String(atom.lower ?? '')} onChange={lower => patch(index, { lower })} onBlur={value => patch(index, { lower: atom.value_source === 'RAW' ? value : target(value) })}/>
           <span aria-hidden="true">至</span>
@@ -264,7 +281,7 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
         (!telemetryIdentity(atom).sourceId || !telemetryIdentity(atom).packetId) &&
         <div className="vt-test-inline-alert">存在同名遥测，请从列表选择具体参数。
           {browse && <button onClick={() => browse(selection => {
-            if (selection[0]) patch(index, bindTelemetry(telemetryIdentity(telemetryAtom(selection[0]))));
+            if (selection[0]) rebind(index, rebindTelemetry(atom, telemetryIdentity(telemetryAtom(selection[0]))));
           })}>选择绑定…</button>}
         </div>}
     </div>)}

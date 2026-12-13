@@ -40,7 +40,7 @@ test('every error is actionable without expanding the row, and publication remai
       { step_id: stepId, field: 'dispatch/1', message: '请选择遥测参数。' },
       { step_id: stepId, field: 'second/expectation/2', message: '请填写有效的目标值。' },
     ], warnings: [], frozen_steps: [], hash: 'private-checksum' },
-    onAuthor() {}, onCheck() {}, onApprove() {}, onLaunch() {}, onAgent() {}, onSelectPublication() {}, onLocate() {},
+    onAuthor() {}, onCheck() {}, onApprove() {}, onLaunch() {}, onSelectPublication() {}, onLocate() {},
   }));
   assert.match(html, /aria-expanded="false"/);
   assert.equal(html.match(/>定位修改<\/button>/g)?.length, 2);

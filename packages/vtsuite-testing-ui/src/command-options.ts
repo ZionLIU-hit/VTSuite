@@ -1,8 +1,9 @@
+import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 import type { Json } from './model.js';
 
 const lists = {
   'tc.protocol.list': { rows: 'protocols', limit: 500 },
-  'tc.bin.list': { rows: 'items', limit: 500 },
+  'tc.bin.workset.list': { rows: 'items', limit: 500 },
   'tc.command.list': { rows: 'commands', limit: 200 },
 } as const;
 type ListMethod = keyof typeof lists;
@@ -28,7 +29,11 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
     if (!Array.isArray(items)) throw new Error('无法读取遥控资源列表，请刷新后重试。');
     for (const item of items) {
       if (!item || typeof item !== 'object') continue;
-      const row = item as Json;
+      const source = item as Json;
+      if (method === 'tc.bin.workset.list' && source.status && source.status !== 'OK') continue;
+      const row: Json = method === 'tc.bin.workset.list'
+        ? { ...(source.file as Json), ...(source.metadata as Json), resourceId: source.resourceId }
+        : source;
       // The runtime resolves overlapping registrations to the most specific
       // owner. Reconstructing IDs from sourceId would lose directory members.
       const id = commands ? row.command_id : row.resourceId;
@@ -66,7 +71,7 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
 export async function loadCommandFiles(read: CommandRead, signal?: AbortSignal) {
   const [protocols, bins] = await Promise.all([
     readList(read, 'tc.protocol.list', {}, signal),
-    readList(read, 'tc.bin.list', {}, signal),
+    readList(read, 'tc.bin.workset.list', {}, signal),
   ]);
   return { protocols, bins };
 }
@@ -74,4 +79,19 @@ export async function loadCommandFiles(read: CommandRead, signal?: AbortSignal) 
 export async function loadCommands(read: CommandRead, protocolResourceId: string, signal?: AbortSignal) {
   if (!protocolResourceId) return [];
   return readList(read, 'tc.command.list', { protocolResourceId }, signal);
+}
+
+// Use the protocol actually open in this model. Parsed files in the runtime
+// include cached and historical protocols, so PARSED is not a selection.
+export function activeCommandSource(selection: VTSuiteWorkbench['telecommandSelection'], modelId: string) {
+  const state = selection?.getSnapshot();
+  if (!state || state.modelId !== modelId) return '';
+  const protocol = state.protocol;
+  return JSON.stringify([protocol?.resourceId ?? '', protocol?.file?.name ?? '', protocol?.version ?? '',
+    state.binTotal, state.bins.map(item => item.resourceId)]);
+}
+export function currentProtocols(source: string, catalog: CommandOption[] | undefined): CommandOption[] {
+  if (!source) return [];
+  const [id, label] = JSON.parse(source);
+  return id ? [catalog?.find(item => item.id === id) ?? { id, label: label || '当前遥控协议' }] : [];
 }

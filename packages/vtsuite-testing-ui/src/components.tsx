@@ -20,13 +20,13 @@ export function Status({ value }: { value?: string }) {
 export function Empty({ title, children, actions }: { title: string; children?: ReactNode; actions?: ReactNode }) {
   return <div className="vt-test-empty"><Mark/><strong>{title}</strong>{children && <p>{children}</p>}{actions && <div className="vt-test-actions">{actions}</div>}</div>;
 }
-export function Dialog({ title, children, actions, close, wide }: {
-  title: string; children: ReactNode; actions: ReactNode; close(): void; wide?: boolean;
+export function Dialog({ title, children, actions, close, wide, className }: {
+  title: string; children: ReactNode; actions: ReactNode; close(): void; wide?: boolean; className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = React.useId();
   useEffect(() => { const dialog = ref.current; if (!dialog?.open) dialog?.showModal(); return () => { if (dialog?.open) dialog.close(); }; }, []);
-  return <dialog ref={ref} className={'vt-test-dialog' + (wide ? ' vt-test-dialog-wide' : '')} aria-labelledby={titleId}
+  return <dialog ref={ref} className={'vt-test-dialog' + (wide ? ' vt-test-dialog-wide' : '') + (className ? ' ' + className : '')} aria-labelledby={titleId}
     onCancel={event => { event.preventDefault(); close(); }}>
     <header><h2 id={titleId}>{title}</h2><button className="vt-test-icon" aria-label="关闭" onClick={close}>×</button></header>
     <div className="vt-test-dialog-body">{children}</div>
@@ -62,31 +62,31 @@ export function NumberField({ label, value, minimum, onChange, optional, step = 
     }}/></label>;
 }
 export function CommandBytes({ commands }: { commands: FrozenCommand[] }) {
-  if (!commands.length) return <p className="vt-test-muted">此操作没有待发送的指令。</p>;
-  const targets = commands.map(command => {
-    const endpoint = command.interface_snapshot;
-    const type = command.target_type === 'standard' ? '标准通道' : command.target_type === 'dynamics' ? '动力学通道' : command.target_type;
-    const mode = endpoint?.mode === 'simulation' ? '仿真' : endpoint?.mode === 'physical' ? '实物' : endpoint?.mode;
-    const address = endpoint?.host && endpoint.port ? String(endpoint.host) + ':' + String(endpoint.port) : endpoint?.host;
-    return [type, address, mode].filter(Boolean).join(' · ');
-  });
-  const shared = targets[0] && targets.every(target => target === targets[0]);
-  return <div className="vt-test-table-scroll">
-    {shared && <p className="vt-test-hint">发送目标　{targets[0]}</p>}
-    <table className="vt-test-table vt-test-bytes">
-    <thead><tr><th style={{ width: 44 }}>#</th><th>{shared ? '指令' : '指令 / 发送目标'}</th><th>固化字节（HEX）</th></tr></thead>
-    <tbody>{commands.map((command, index) => {
+  if (!commands.length) return <p className="vt-test-muted">所选步骤无需发令。</p>;
+  return <ol className="vt-launch-commands" aria-label="本次指令和各自目标">
+    {commands.map((command, index) => {
+      const endpoint = command.interface_snapshot;
+      const channel = command.target_type === 'standard' ? '标准通道' : command.target_type === 'dynamics' ? '动力学通道' : command.target_type;
+      const mode = endpoint?.mode === 'simulation' ? '仿真' : endpoint?.mode === 'physical' ? '实物' : endpoint?.mode;
+      const address = endpoint?.host && endpoint.port ? String(endpoint.host) + ':' + String(endpoint.port) : endpoint?.host;
       const wire = command.wire_hex || '';
       const payload = command.command_payload_hex || '';
-      const primaryHex = wire || payload || '—';
-      const showDistinctPayload = Boolean(wire && payload && wire.toUpperCase() !== payload.toUpperCase());
-      return <tr key={command.physical_step_id ?? index}>
-        <td className="vt-test-number">{index + 1}</td>
-        <td><strong>{command.command_id ?? command.physical_step_id ?? '指令'}</strong>
-          {!shared && <small>{targets[index]}</small>}</td>
-        <td><code>{primaryHex}</code>{showDistinctPayload && <small>指令载荷：<code>{payload}</code></small>}</td></tr>;
-    })}</tbody>
-  </table></div>;
+      return <li key={index}>
+        <span className="vt-launch-ordinal">{index + 1}</span>
+        <strong>{command.command_id || '指令'}</strong>
+        <span className="vt-launch-endpoint">
+          <span>{channel}</span><span>{String(address || '未指定地址')}</span>
+          {!!mode && <b data-physical={mode === '实物'}>{String(mode)}</b>}
+        </span>
+        {(wire || payload) && <details>
+          <summary aria-label={'查看第 ' + (index + 1) + ' 条指令字节'}>HEX</summary>
+          <code>{wire || payload}</code>
+          {wire && payload && wire.toUpperCase() !== payload.toUpperCase() &&
+            <><small>指令载荷</small><code>{payload}</code></>}
+        </details>}
+      </li>;
+    })}
+  </ol>;
 }
 export function FeedbackList({ items, tone }: { items: unknown[]; tone: 'bad' | 'warn' }) {
   return <ul className="vt-test-feedback-list" data-tone={tone}>{items.map((item, index) => {

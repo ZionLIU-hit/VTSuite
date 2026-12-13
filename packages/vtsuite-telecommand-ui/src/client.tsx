@@ -55,8 +55,19 @@ function mount(root: Context) {
     controller.patch({ error: '', modal: { kind: 'copy-protocol', sourceResourceId: resourceId,
       sourceName: name, filename: baseName + ' 副本.json' } });
   };
+  // Publish the current selection only. Command definitions are resolved from the saved protocol.
+  const selection = {
+    subscribe: controller.subscribe,
+    getSnapshot() {
+      const { modelId, protocol, bins, binTotal } = controller.getSnapshot();
+      return { modelId, binTotal, bins: bins.map(({ resourceId }) => ({ resourceId })),
+        protocol: protocol && { resourceId: protocol.resourceId, version: protocol.version, file: { name: protocol.file?.name } } };
+    },
+  };
+  ctx.vtsuiteWorkbench.telecommandSelection = selection;
   ctx.vtsuiteWorkbench.telecommandResource = telecommandResource;
   ctx.effect(() => () => {
+    if (ctx.vtsuiteWorkbench.telecommandSelection === selection) delete ctx.vtsuiteWorkbench.telecommandSelection;
     if (ctx.vtsuiteWorkbench.telecommandResource === telecommandResource) delete ctx.vtsuiteWorkbench.telecommandResource;
   });
   ctx.slots.inject('vtsuite.model-file-create', () => ctx.slots.register({ name: 'vtsuite.model-file-create', id: PANEL, order: 10 },

@@ -175,13 +175,23 @@ export function telemetryAtom(definition: Json): Atom {
     packetId: String(identity.packetId ?? definition.packetId ?? ''),
   }), value_source: 'ENGINEERING', op: 'equal', value: '' };
 }
+export function rebindTelemetry(atom: Atom, next: TelemetryIdentity): Atom {
+  const previous = telemetryIdentity(atom);
+  const updated: Atom = { ...atom, ...bindTelemetry(next) };
+  if (previous.telemetryId !== next.telemetryId || previous.sourceId !== next.sourceId || previous.packetId !== next.packetId) {
+    delete updated.wrap_modulus;
+    delete updated.telemetry_width_bits;
+  }
+  return updated;
+}
+
 /** Fill unfinished structured criteria first, keeping their targets and operators intact. */
 export function bindPickedTelemetry(atoms: Atom[], definitions: Json[]): Atom[] {
   const picks = definitions.map(telemetryAtom).filter(atom => telemetryIdentity(atom).telemetryId.trim());
   let next = 0;
   const bound = atoms.map(atom => {
     if (next >= picks.length || atom.kind === 'FORMULA' || telemetryIdentity(atom).telemetryId.trim()) return atom;
-    return { ...atom, ...bindTelemetry(telemetryIdentity(picks[next++])) };
+    return rebindTelemetry(atom, telemetryIdentity(picks[next++]));
   });
   return bound.concat(picks.slice(next));
 }

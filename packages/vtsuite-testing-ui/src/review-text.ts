@@ -40,7 +40,7 @@ function condition(atom: Atom) {
   if (typeof id !== 'string' || !id.trim()) return '尚未选择遥测参数';
   const name = telemetryName(id.trim());
   const op = atom.op || '';
-  if (op === 'counter_increment') return name + ' 相比发令前计数增加 ' + valueText(atom.increment ?? 1);
+  if (op === 'counter_increment') return name + ' 相对基准计数增加 ' + valueText(atom.increment ?? 1);
   const raw = atom.value_source === 'RAW' && !op.startsWith('enum_');
   const subject = name + (raw ? ' 的原码' : '');
   if (op === 'between' || op === 'outside') {

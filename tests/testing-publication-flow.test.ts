@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TestingController, isPublished } from '../packages/vtsuite-testing-ui/src/controller.js';
+import { TestingController, isPublished, explorerVersion } from '../packages/vtsuite-testing-ui/src/controller.js';
 import { makeSpecification, makeStep, type Publication } from '../packages/vtsuite-testing-ui/src/model.js';
 
 function fixture(hash = 'reviewed') {
@@ -92,4 +92,18 @@ test('revision from the monitor opens the source draft after fetching, preservin
   assert.equal(controller.getSnapshot().dirty, true);
   assert.equal(controller.getSnapshot().phase, 'author');
   assert.equal(draft.review_status, 'DRAFT');
+});
+
+test('explorer shows the matching published revision and separates new edits from it', () => {
+  const { draft } = fixture();
+  const source = { ...draft, version: '1.0' };
+  const releases = [
+    { specification_id: source.specification_id, publication_revision: 2, source_revision: source.revision },
+    { specification_id: 'other', publication_revision: 3, source_revision: source.revision },
+    { specification_id: source.specification_id, publication_revision: 1, source_revision: 'older' },
+  ];
+  assert.deepEqual(explorerVersion(source, releases, false), { revision: 2, status: 'APPROVED' });
+  assert.deepEqual(explorerVersion(source, releases, true), { revision: 2, status: 'DRAFT' });
+  assert.deepEqual(explorerVersion({ ...source, revision: 'new' }, releases, false), { revision: 2, status: 'PENDING_REVIEW' });
+  assert.equal(explorerVersion(source, [], false).revision, undefined);
 });

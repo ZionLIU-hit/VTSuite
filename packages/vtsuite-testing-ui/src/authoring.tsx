@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import { hasCommandDrag, readCommandDrag, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
 import type { ReviewTarget } from './review.js';
-import { CommandShelf, commandStep } from './command-shelf.js';
+import { CommandShelf, commandStep, useCommandCatalog } from './command-shelf.js';
 import { loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
 import { companionMonitoring, GlobalMonitoring, StageMonitoring } from './companion-monitoring.js';
@@ -46,7 +46,16 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
   const [fallbackId, setFallbackId] = useState('');
   const setSelectedId = select ?? setFallbackId;
   const [draggedStepId, setDraggedStepId] = useState('');
-  const [shelf, showShelf] = useState(false);
+  const [requestedShelf, showShelf] = useState<boolean>();
+  const [room, setRoom] = useState(false);
+  const shelf = requestedShelf ?? room;
+  const catalog = useCommandCatalog(resources, !!specification);
+  useEffect(() => {
+    if (!editor.current || typeof ResizeObserver === 'undefined') return;
+    const size = new ResizeObserver(([entry]) => setRoom(entry.contentRect.width >= 1180));
+    size.observe(editor.current);
+    return () => size.disconnect();
+  }, [!!specification]);
   const [dropAt, setDropAt] = useState<number>();
   const [adding, setAdding] = useState(false);
   const [problem, setProblem] = useState('');
@@ -71,7 +80,7 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
     loadMonitoringProfiles().then(profiles => {
       if (!active) return;
       setMonitorProfiles(profiles);
-      setMonitorFeedback(profiles.length ? '' : '当前型号还没有保存状态监视规则包。');
+      setMonitorFeedback(profiles.length ? '' : '请在“状态监视”中保存规则包，再回到这里选择。');
     }).catch(error => {
       if (active) setMonitorFeedback(error instanceof Error ? error.message : String(error));
     });
@@ -101,10 +110,11 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
     try {
       const read = resources.readCommand;
       if (!read || resources.fileError) throw new Error(resources.fileError || '请先启用遥控插件。');
-      const files = item.kind === 'bin' ? resources.bins : resources.protocols;
+      const protocols = resources.loadedProtocols ?? resources.protocols;
+      const files = item.kind === 'bin' ? resources.bins : protocols;
       if (!files.some(row => row.id === item.resourceId)) throw new Error('请刷新遥控资源后重试。');
       const commands = item.kind === 'command' ? await loadCommands(read, item.resourceId, request.signal) : [];
-      const step = commandStep(item, resources, commands);
+      const step = commandStep(item, { ...resources, protocols }, commands);
       if (item.kind === 'bin') {
         const result = await read('tc.bin.describe', { resourceId: item.resourceId }, request.signal);
         const type = asJson(result.metadata).targetType;
@@ -171,47 +181,55 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
     key={stage.guards[0].index} stage={stage} steps={steps} monitoring={monitoring} onChange={updateGuards}
     browse={browse} onReportChange={updateReport}/>;
   return <section ref={editor} className="vt-test-stage" aria-label="细则编制" aria-busy={busy}>
-    <div className="vt-test-document-bar">
-      <div className="vt-test-document-title">
-        <label><span className="vt-test-sr">细则名称</span><input aria-label="细则名称" placeholder="输入细则名称" value={spec.name} disabled={busy} onChange={event => patch({ name: event.target.value })}/></label>
-        <span><Status value={dirty ? 'DRAFT' : published ? 'APPROVED' : spec.review_status}/>{dirty && <small>有未保存的修改</small>}</span>
+    <div className="vt-test-author-bar" role="group" aria-label="细则工具栏">
+      <div className="vt-test-author-name">
+        <input aria-label="细则名称" placeholder="输入细则名称" value={spec.name} disabled={busy} onChange={event => patch({ name: event.target.value })}/>
+        <span title={dirty ? '有未保存的修改' : undefined}><Status value={dirty ? 'DRAFT' : published ? 'APPROVED' : spec.review_status}/>{dirty && ' *'}</span>
       </div>
-      <label className="vt-test-version">版本 <input aria-label="细则版本" value={spec.version} disabled={busy} onChange={event => patch({ version: event.target.value })}/></label>
-      <div className="vt-test-actions">
-        <button onClick={onSave} disabled={busy || (!dirty && !!spec.revision) || !spec.name.trim()}>保存草稿</button>
-        <button className="vt-test-primary" onClick={onReview} disabled={busy || !spec.name.trim() || !steps.length}>{published && !dirty ? '查看发布版' : '送审'}</button>
-      </div>
-    </div>
-    <div className="vt-test-toolbar">
-      <div className="vt-test-actions">
-        <button aria-expanded={shelf} disabled={busy} onClick={() => showShelf(!shelf)}>遥控资源</button>
+      <div role="group" aria-label="编辑步骤">
         <button disabled={busy} onClick={() => insert()}>插入步骤</button>
         <button disabled={busy || !selected} onClick={duplicate}>复制</button>
         <button disabled={busy || !selected} onClick={remove}>删除</button>
         <button disabled={busy || selectedIndex < 1} aria-label="上移步骤" title="上移步骤" onClick={() => reorder(selectedIndex, selectedIndex - 1)}>↑</button>
         <button disabled={busy || !selected || selectedIndex === steps.length - 1} aria-label="下移步骤" title="下移步骤" onClick={() => reorder(selectedIndex, selectedIndex + 1)}>↓</button>
+      </div>
+      <div role="group" aria-label="配置">
+        <button aria-expanded={shelf} disabled={busy} onClick={() => showShelf(!shelf)}>指令库</button>
+        <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '选择状态监视规则包'}
+          onClick={() => setShowMonitor(!showMonitor)}>监视规则{unplacedStages.length > 0 ? ' !' : monitoring.profileValue ? ' ✓' : ''}</button>
+        <details className="vt-test-file-menu" onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+        }} onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.open = false; }}>
+          <summary>文件</summary>
+          <div>
+            <label>自定义版本<input aria-label="细则版本" value={spec.version} disabled={busy} onChange={event => patch({ version: event.target.value })}/></label>
+            <button disabled={busy} onClick={event => { event.currentTarget.closest('details')!.open = false; onImport(); }}>导入 Excel…</button>
+            <button disabled={busy} onClick={event => { event.currentTarget.closest('details')!.open = false; onRemove(); }}>删除草稿…</button>
+          </div>
+        </details>
+      </div>
+      <div className="vt-test-actions">
+        <button onClick={onSave} disabled={busy || (!dirty && !!spec.revision) || !spec.name.trim()}>保存草稿</button>
+        <button className="vt-test-primary" onClick={onReview} disabled={busy || !spec.name.trim() || !steps.length}>{published && !dirty ? '查看发布版' : '送审'}</button>
+      </div>
+    </div>
+    <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} warning={spec.telemetry_interruption_warning}
+      browse={browse} onReportChange={updateReport} open={showMonitor} feedback={monitorFeedback}
+      selectProfile={profile_id => {
+        if (profile_id === monitoring.profileValue) return;
+        patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id, reportByRule: undefined,
+          step_scoped_guards: profile_id ? monitoring.guardRecords : [] } });
+      }} updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })} addStage={
         <button disabled={busy || !selected || !nextStageRule || selectedStageRules.has('')}
           title={monitoring.profileValue ? '以选中步骤为起点' : '请先选择状态监视规则包'}
           onClick={() => {
             if (!selected || !nextStageRule) return;
             updateGuards([...monitoring.guardRecords, { rule_id: '', start_step_id: selected.step_id, end_step_id: selected.step_id, violation_action: 'ALARM' }]);
-          }}>添加阶段监视</button>
-      </div>
-      <span className="vt-test-spacer"/>
-      <button disabled={busy} onClick={onImport}>导入 Excel…</button>
-      <button disabled={busy} onClick={onRemove}>删除草稿…</button>
-    </div>
-    <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} warning={spec.telemetry_interruption_warning}
-      browse={browse} onReportChange={updateReport} open={showMonitor} setOpen={setShowMonitor} feedback={monitorFeedback}
-      selectProfile={profile_id => {
-        if (profile_id === monitoring.profileValue) return;
-        patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id, reportByRule: undefined,
-          step_scoped_guards: profile_id ? monitoring.guardRecords : [] } });
-      }} updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}>
+          }}>添加阶段监视</button>}>
       {unplacedStages.map(stageEditor)}
     </GlobalMonitoring>
-    {shelf && <CommandShelf modelId={spec.model_id} resources={resources} busy={busy || adding} insert={item => void addResource(item)}/>}
     {problem && <p role="alert" className="vt-test-inline-alert">{problem}</p>}
+    <div className="vt-test-author-workspace">
     <fieldset className="vt-test-edit-layout" disabled={busy || adding}
       data-dropping={dropAt !== undefined} data-append={dropAt === steps.length}
       onDragOver={event => {
@@ -249,9 +267,12 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
           <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}</small></span>
         </button></li>
       ))}</ol> : <Empty title="细则还没有步骤" actions={<><button onClick={() => showShelf(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty>}
-      {selected && <StepEditor key={selected.step_id} step={selected} update={edit} resources={{ ...resources, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
+      {selected && <StepEditor key={selected.step_id} step={selected} update={edit} resources={{ ...resources, catalog, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
         browse={browse}/>}
     </fieldset>
+    {shelf && <CommandShelf modelId={spec.model_id} resources={{ ...resources, catalog }} busy={busy || adding}
+      close={() => showShelf(false)} insert={item => void addResource(item)}/>}
+    </div>
     <footer className="vt-test-footer">{adding && <span role="status">正在读取指令… </span>}{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
   </section>;
 }

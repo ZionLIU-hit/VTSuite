@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
-import { loadCommandFiles, loadCommands, type CommandRead } from '../packages/vtsuite-testing-ui/src/command-options.js';
+import { loadCommandFiles, loadCommands, activeCommandSource, currentProtocols, type CommandRead } from '../packages/vtsuite-testing-ui/src/command-options.js';
 
 test('authoring lists all registered file pages with runtime IDs and no payload reads', async () => {
   const protocol = resourceId('protocols', 'test/TC.json');
@@ -15,10 +15,10 @@ test('authoring lists all registered file pages with runtime IDs and no payload 
       { resourceId: protocol, name: 'TC.json' },
       { resourceId: 'missing', name: 'old.json', exists: false },
     ], nextOffset: null };
-    assert.equal(method, 'tc.bin.list');
-    const first = { resourceId: a, name: 'one.bin', path: 'C:/Test/dated/one.bin' };
+    assert.equal(method, 'tc.bin.workset.list');
+    const first = { resourceId: a, file: { name: 'one.bin', path: 'C:/Test/dated/one.bin' } };
     if (!args.offset) return { items: [first], nextOffset: 1, total: 3 };
-    return { items: [first, { resourceId: b, name: 'one.bin', path: 'C:/Test/export/one.bin', targetType: 'dynamics' }],
+    return { items: [first, { resourceId: b, file: { name: 'one.bin', path: 'C:/Test/export/one.bin' }, metadata: {targetType: 'dynamics'} }, { resourceId: 'stale', status: 'NOT_FOUND' }],
       nextOffset: null, total: 3 };
   };
   const { protocols, bins } = await loadCommandFiles(read);
@@ -26,7 +26,7 @@ test('authoring lists all registered file pages with runtime IDs and no payload 
   assert.deepEqual(bins.map(item => item.id), [a, b]);
   assert.notEqual(bins[0].label, bins[1].label);
   assert.equal(bins[1].targetType, 'dynamics');
-  assert.deepEqual(calls.sort(), ['tc.bin.list/0', 'tc.bin.list/1', 'tc.protocol.list/0']);
+  assert.deepEqual(calls.sort(), ['tc.bin.workset.list/0', 'tc.bin.workset.list/1', 'tc.protocol.list/0']);
 });
 
 test('commands are read only for the chosen protocol and a single version', async () => {
@@ -68,4 +68,18 @@ test('stale selection and invalid offsets cannot lead to partial lists or repeat
   assert.equal(calls, 1);
   await assert.rejects(loadCommands(async () => ({ commands: [{ command_id: 'TC1' }], nextOffset: 0 }), 'tc'), /分页异常/);
   await assert.rejects(loadCommands(async () => ({ status: 'FAIL', message: '协议不可用' }), 'tc'), /协议不可用/);
+});
+
+test('authoring follows only the active model and saved TC protocol, ignoring previously parsed files', () => {
+  const state = { modelId: 'a', protocol: { resourceId: 'b', version: 'v1', file: {name: 'current.json'} }, bins: [], binTotal: 0 };
+  const tc = { subscribe: () => () => {}, getSnapshot: () => state };
+  const files = [{ id: 'a', label: 'previous' }, { id: 'b', label: 'current' }];
+  const key = activeCommandSource(tc, 'a');
+  assert.deepEqual(currentProtocols(key, files), [files[1]]);
+  assert.deepEqual(currentProtocols(activeCommandSource(tc, 'other'), files), []);
+  assert.deepEqual(currentProtocols(activeCommandSource(undefined, 'a'), files), []);
+  state.protocol.version = 'v2';
+  assert.notEqual(activeCommandSource(tc, 'a'), key);
+  state.protocol.resourceId = '';
+  assert.deepEqual(currentProtocols(activeCommandSource(tc, 'a'), files), []);
 });
