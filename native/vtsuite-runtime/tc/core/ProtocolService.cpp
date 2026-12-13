@@ -35,6 +35,13 @@ int fieldWidth(const FieldDefinition &field) {
 }
 
 QString commandLayout(const CommandDefinition &command) {
+    if (command.usesZlqMemoryLayout()) {
+        if (command.fixedLength) return QString::number(command.fixedLengthBytes);
+        if (command.generatorType == "memory_dump") return QStringLiteral("26");
+        return command.metadata.value("pad_payload_to_even").toBool()
+            ? QStringLiteral("16 + 1 + Σ(8 + 数据长度) + 补偶 + 2")
+            : QStringLiteral("16 + 1 + Σ(8 + 数据长度) + 2");
+    }
     int length = 0;
     if (command.generatorType == QStringLiteral("memory_write")) {
         int count = 0;
@@ -546,6 +553,10 @@ QByteArray ProtocolService::canonicalXml(const QList<CommandDefinition> &command
         xml.writeTextElement(QStringLiteral("PacketType"), QString("0x%1").arg(command.packetType, 2, 16, QLatin1Char('0')).toUpper());
         xml.writeTextElement(QStringLiteral("IncludeHeader"), command.includeHeader ? QStringLiteral("true") : QStringLiteral("false"));
         xml.writeTextElement(QStringLiteral("AutoReserve"), command.autoReserve ? QStringLiteral("true") : QStringLiteral("false"));
+        const bool zlq = command.packetFormat == QLatin1String(CcsdsPusPacketFormat);
+        if (zlq) xml.writeTextElement(QStringLiteral("PacketFormat"), command.packetFormat);
+        if (!command.metadata.isEmpty())
+            xml.writeTextElement(QStringLiteral("Metadata"), QString::fromUtf8(QJsonDocument(command.metadata).toJson(QJsonDocument::Compact)));
         xml.writeTextElement(QStringLiteral("LengthMode"), command.generatorType == QStringLiteral("memory_write")
             ? (command.fixedLength ? QStringLiteral("fixed_count") : QStringLiteral("dynamic"))
             : (command.fixedLength ? QStringLiteral("fixed_bytes") : QStringLiteral("dynamic")));
@@ -563,6 +574,18 @@ QByteArray ProtocolService::canonicalXml(const QList<CommandDefinition> &command
             xml.writeAttribute(QStringLiteral("input_mode"), field.inputMode);
             xml.writeAttribute(QStringLiteral("input_type"), resolvedInputDataType(field));
             xml.writeAttribute(QStringLiteral("output_type"), resolvedOutputDataType(field));
+            if (zlq) {
+                xml.writeAttribute(QStringLiteral("required"), field.required ? QStringLiteral("true") : QStringLiteral("false"));
+                if (!field.packetRole.isEmpty()) {
+                    xml.writeAttribute(QStringLiteral("packet_role"), field.packetRole);
+                    xml.writeAttribute(QStringLiteral("packet_bit_offset"), QString::number(field.packetBitOffset));
+                    xml.writeAttribute(QStringLiteral("packet_bit_width"), QString::number(field.packetBitWidth));
+                    xml.writeAttribute(QStringLiteral("packet_field_automatic"), field.packetFieldAutomatic ? QStringLiteral("true") : QStringLiteral("false"));
+                    xml.writeAttribute(QStringLiteral("packet_fixed_value_configured"), field.packetFixedValueConfigured ? QStringLiteral("true") : QStringLiteral("false"));
+                    if (field.packetInitialValueConfigured)
+                        xml.writeAttribute(QStringLiteral("packet_initial_value_configured"), QStringLiteral("true"));
+                }
+            }
             if (!qFuzzyCompare(field.scale, 1.0)) xml.writeAttribute(QStringLiteral("scale"), QString::number(field.scale, 'g', 17));
             if (!qFuzzyIsNull(field.offset)) xml.writeAttribute(QStringLiteral("offset"), QString::number(field.offset, 'g', 17));
             xml.writeTextElement(QStringLiteral("Description"), resolvedRemark(field));
@@ -574,7 +597,8 @@ QByteArray ProtocolService::canonicalXml(const QList<CommandDefinition> &command
                 xml.writeTextElement(QStringLiteral("InputOptions"), QString::fromUtf8(QJsonDocument(inputOptions).toJson(QJsonDocument::Compact)));
             if (!field.bitItems.isEmpty())
                 xml.writeTextElement(QStringLiteral("BitItems"), QString::fromUtf8(QJsonDocument(field.bitItems).toJson(QJsonDocument::Compact)));
-            if (resolvedInputDataType(field) == QStringLiteral("校验和"))
+            if (resolvedInputDataType(field) == QStringLiteral("校验和")
+                || field.packetRole == QLatin1String(CcsdsPusPacketRole::PacketChecksum))
                 xml.writeTextElement(QStringLiteral("Checksum"), QString::fromUtf8(QJsonDocument(QJsonObject{
                     {QStringLiteral("algorithm"), field.checksum.algorithm},
                     {QStringLiteral("start_field"), field.checksum.startField},
@@ -637,6 +661,15 @@ bool ProtocolService::parseCanonicalXml(const QString &path, QList<CommandDefini
             else if (tag == QStringLiteral("PacketType")) command.packetType = quint8(xml.readElementText().trimmed().toUInt(nullptr, 0));
             else if (tag == QStringLiteral("IncludeHeader")) command.includeHeader = xml.readElementText().trimmed().compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0;
             else if (tag == QStringLiteral("AutoReserve")) command.autoReserve = xml.readElementText().trimmed().compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0;
+            else if (tag == QStringLiteral("PacketFormat")) command.packetFormat = xml.readElementText().trimmed().toLower();
+            else if (tag == QStringLiteral("Metadata")) {
+                const auto document = QJsonDocument::fromJson(xml.readElementText().toUtf8());
+                if (!document.isObject()) {
+                    if (error) *error = QStringLiteral("协议 Metadata 必须为 JSON 对象");
+                    return false;
+                }
+                command.metadata = document.object();
+            }
             else if (tag == QStringLiteral("LengthMode")) {
                 const QString mode = xml.readElementText().trimmed().toLower();
                 command.fixedLength = mode == QStringLiteral("fixed_count") || mode == QStringLiteral("fixed") || mode == QStringLiteral("fixed_bytes");
@@ -668,6 +701,16 @@ bool ProtocolService::parseCanonicalXml(const QString &path, QList<CommandDefini
                     if (field.inputMode.isEmpty()) field.inputMode = QStringLiteral("parameter");
                     field.inputType = canonicalInputDataType(attributes.value(QStringLiteral("input_type")).toString());
                     field.outputType = canonicalOutputDataType(attributes.value(QStringLiteral("output_type")).toString());
+                    if (attributes.hasAttribute(QStringLiteral("required")))
+                        field.required = attributes.value(QStringLiteral("required")) == QStringLiteral("true");
+                    if (attributes.hasAttribute(QStringLiteral("packet_role"))) {
+                        field.packetRole = attributes.value(QStringLiteral("packet_role")).toString();
+                        field.packetBitOffset = attributes.value(QStringLiteral("packet_bit_offset")).toInt();
+                        field.packetBitWidth = attributes.value(QStringLiteral("packet_bit_width")).toInt();
+                        field.packetFieldAutomatic = attributes.value(QStringLiteral("packet_field_automatic")) == QStringLiteral("true");
+                        field.packetFixedValueConfigured = attributes.value(QStringLiteral("packet_fixed_value_configured")) == QStringLiteral("true");
+                        field.packetInitialValueConfigured = attributes.value(QStringLiteral("packet_initial_value_configured")) == QStringLiteral("true");
+                    }
                     if (attributes.hasAttribute(QStringLiteral("scale"))) field.scale = attributes.value(QStringLiteral("scale")).toDouble();
                     if (attributes.hasAttribute(QStringLiteral("offset"))) field.offset = attributes.value(QStringLiteral("offset")).toDouble();
                     while (xml.readNextStartElement()) {
@@ -709,6 +752,11 @@ bool ProtocolService::parseCanonicalXml(const QString &path, QList<CommandDefini
                         ? QStringLiteral("原码") : QStringLiteral("值");
                     if (field.outputType.isEmpty()) field.outputType = resolvedOutputDataType(field);
                     field.remark = field.description;
+                    if (!field.packetRole.isEmpty() && !field.packetInitialValueConfigured
+                        && (field.inputMode != QStringLiteral("fixed") || !field.packetFixedValueConfigured)) {
+                        field.inputValue = QJsonValue(QJsonValue::Undefined);
+                        field.outputValue = QJsonValue(QJsonValue::Undefined);
+                    }
                     if (field.inputMode == QStringLiteral("fixed"))
                         field.fixedValue = field.inputValue.isUndefined() ? field.outputValue : field.inputValue;
                     command.fields.append(field);

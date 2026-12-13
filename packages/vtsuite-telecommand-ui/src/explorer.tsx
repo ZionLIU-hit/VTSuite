@@ -166,14 +166,14 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
         onContextMenu={event => openMenu(event, menuIds.length > 1 ? 'bin-files' : 'bin-file', { resourceId, resourceIds: menuIds, name: row.file?.name })}>
         <button data-bin-resource-id={resourceId}
           {...commandDragProps(row.file && !editing ? { kind: 'bin', modelId: state.modelId, resourceId, name: node.name } : undefined)}
-          title={[row.file?.path ?? row.message, row.file && (editing ? '保存设置后可拖入测试细则' : '可拖入测试细则')].filter(Boolean).join('\n')}
+          title={[row.file?.path ?? row.message, row.metadata?.category, row.metadata?.commandCode, row.file && (editing ? '保存设置后可拖入测试细则' : '可拖入测试细则')].filter(Boolean).join('\n')}
           onClick={event => selectBinRows(event, resourceId)}
           onDoubleClick={async () => {
             if (!await selectBinFor(resourceId)) return;
             controller.patch({ page: 'decode', binTab: 'decode' });
             await controller.decodeBin();
           }}>
-          <span>{node.name}</span><small>{row.file ? row.file.size.toLocaleString() + ' 字节' : row.status}</small>
+          <span>{row.metadata?.commandName || node.name}</span><small>{row.metadata?.commandCode || (row.file ? row.file.size.toLocaleString() + ' 字节' : row.status)}</small>
         </button>
       </div>;
     }
@@ -245,7 +245,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       </div>
     </div>
     <div className="vtc-explorer-mode" hidden={state.mode !== 'bin'}><div className="vtc-explorer-actions"><button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-file' } })}>打开文件</button><button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-directory' } })}>打开目录</button><button aria-label="刷新 BIN 工作集" title="刷新" onClick={() => void refreshOpenedBins()}>↻</button></div>
-      <input aria-label="BIN 文件搜索" placeholder="搜索已打开 BIN" value={state.binQuery} onChange={event => controller.patch({ binQuery: event.target.value })}/>
+      <input aria-label="BIN 文件搜索" placeholder="搜索文件、编号、名称或分类" value={state.binQuery} onChange={event => controller.patch({ binQuery: event.target.value })}/>
       <div className="vtc-bin-workset" ref={binList} onContextMenu={event => openMenu(event, 'bin-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:bin', event.currentTarget.scrollTop)}>
         {binTree.map(node => renderBinNode(node))}
         {!state.bins.length && <p className="vtc-empty-note">没有已打开的 BIN 文件。</p>}

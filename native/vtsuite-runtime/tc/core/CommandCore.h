@@ -185,6 +185,12 @@ struct CommandDefinition {
     // record source_command_id without changing protocol semantics.
     QJsonObject metadata;
     QList<FieldDefinition> fields;
+
+    bool usesZlqMemoryLayout() const {
+        return packetFormat == QLatin1String(CcsdsPusPacketFormat)
+            && (generatorType == "memory_write" || generatorType == "memory_dump")
+            && metadata.value("zlq_memory_layout").toBool();
+    }
 };
 
 // Resolve the canonical identity of a physical BIN record. `artifact_id` is

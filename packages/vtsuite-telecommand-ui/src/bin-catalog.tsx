@@ -1,0 +1,183 @@
+import React, { useEffect, useState, useRef } from 'react';
+import type { TcState, TelecommandController } from './controller.js';
+import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
+import { useTc } from './components.js';
+import { Frame } from './modal-frame.js';
+import { suggestBinIdentity } from './bin-identity.js';
+
+type Row = { name: string; path: string; resourceId: string; size: number; sameContentCount: number; metadata: Record<string, string> };
+const semantics: Record<string, string> = { command_payload: '源包', full_datagram: '完整报文', unknown: '未确认' };
+
+export function BinCatalog({ controller, state }: { controller: TelecommandController; state: TcState }) {
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState('*');
+  const [duplicates, setDuplicates] = useState(false);
+  const [reload, setReload] = useState(0);
+  const [pages, setPages] = useState([0]);
+  const offset = pages.at(-1)!;
+  const resetPage = () => setPages([0]);
+  const [page, setPage] = useState<{ rows: Row[]; total: number; next?: number; groups: string[] }>({ rows: [], total: 0, groups: [] });
+  const [pending, setPending] = useState(false);
+  const [issue, setIssue] = useState('');
+  const id = state.modelId;
+  const current = () => controller.getSnapshot().modelId === id;
+  const selectedRow = page.rows.find(row => row.resourceId === state.binId);
+  const revision = JSON.stringify(['catalogHash', 'commandCode', 'commandName', 'category', 'targetType', 'payloadSemantics']
+    .map(field => state.binInfo?.metadata?.[field]));
+  const previous = useRef({ resource: state.binId, revision });
+  useEffect(() => {
+    if (previous.current.resource === state.binId && previous.current.revision !== revision) setReload(n => n + 1);
+    previous.current = { resource: state.binId, revision };
+  }, [state.binId, revision]);
+  useEffect(() => {
+    if (!id) return;
+    let live = true;
+    setPending(true);
+    const timer = setTimeout(() => {
+      void controller.api('tc.bin.list', { query: query.trim(), offset, limit: 100, duplicatesOnly: duplicates,
+        ...(category === '*' ? {} : { category }) }, id).then(result => {
+        if (!live) return;
+        if (offset && offset >= result.total) { resetPage(); return; }
+        setIssue('');
+        setPage({ rows: result.items ?? [], total: result.total, next: result.nextOffset ?? undefined, groups: result.categories ?? [] });
+      }).catch(error => { if (live) setIssue(String(error)); }).finally(() => { if (live) setPending(false); });
+    }, 160);
+    return () => { live = false; clearTimeout(timer); };
+  }, [controller, id, query, offset, category, duplicates, reload]);
+  const blocked = !!state.busy || pending || !!issue;
+  const preview = async (row: Row) => {
+    if (blocked) return;
+    if (state.binId !== row.resourceId) await controller.selectBin(row.resourceId);
+    if (!current() || controller.getSnapshot().binId !== row.resourceId || controller.getSnapshot().binSettingsDirty) return;
+    controller.patch({ binHex: undefined, binVerifiedHash: undefined }, id);
+    await controller.verifyBin();
+    const snapshot = controller.getSnapshot();
+    if (current() && snapshot.binId === row.resourceId && !snapshot.error && snapshot.binVerifiedHash) await controller.readBin();
+  };
+  const scanPage = async () => {
+    await controller.work('核对本页 BIN', async modelId => {
+      let count = 0;
+      for (const row of page.rows) {
+        if (!current()) return;
+        if (row.size > 1024 * 1024) continue;
+        await controller.api('tc.bin.verify', { resourceId: row.resourceId }, modelId);
+        count++;
+      }
+      controller.patch({ notice: '已核对 ' + count + ' 个 BIN，跳过 ' + (page.rows.length - count) + ' 个超过 1 MiB 的文件。' }, modelId);
+    });
+    if (current()) setReload(value => value + 1);
+  };
+  const selected = selectedRow;
+  const hash = state.binVerifiedHash;
+  const changed = !!hash && !!state.binSettings.catalogHash && state.binSettings.catalogHash !== hash;
+  const hex = state.binHex;
+  const verifyAndRead = async () => {
+    if (!selected) return;
+    await preview(selected);
+    if (current()) setReload(value => value + 1);
+  };
+  return <section className="vtc-catalog" aria-label="成品指令库">
+    <header>
+      <input type="search" value={query} placeholder="搜索编号、名称、分类或源指令" aria-label="搜索成品指令" onChange={e => { setQuery(e.target.value); resetPage(); }}/>
+      <select value={category} aria-label="筛选成品分类" onChange={e => { setCategory(e.target.value); resetPage(); }}>
+        <option value="*">全部分类</option>
+        {Array.from(new Set(['YKE', 'YKM', ...page.groups, ...(category !== '*' ? [category] : [])])).map(group =>
+          <option key={group} value={group}>{group || '未分类'}</option>)}
+      </select>
+      <label title="仅比较最近校验过的 BIN 的 SHA-256"><input type="checkbox" checked={duplicates} onChange={e => { setDuplicates(e.target.checked); resetPage(); }}/>仅重复</label>
+      <button disabled={blocked || !page.rows.length} onClick={() => void scanPage()} title="逐一读取本页不超过 1 MiB 的 BIN，按 SHA-256 与库内已校验文件比对">本页查重</button>
+      <button disabled={pending || !!state.busy} onClick={() => setReload(value => value + 1)}>刷新</button>
+    </header>
+    <div className="vtc-catalog-list">
+      <table><thead><tr><th>编号</th><th>指令名称 / 文件</th><th>分类</th><th>内容</th><th>字节</th><th>来源</th></tr></thead>
+        <tbody>{!issue && page.rows.map(row => {
+          const meta = row.metadata;
+          return <tr key={row.resourceId} aria-selected={row.resourceId === state.binId}
+            {...commandDragProps(!blocked && !(state.binSettingsDirty && row.resourceId === state.binId)
+              ? { kind: 'bin', modelId: id, resourceId: row.resourceId, name: meta.commandName || row.name } : undefined)}
+            onClick={() => void preview(row)}>
+            <td>{meta.commandCode || '—'}</td>
+            <td><button className="vtc-bin-link" disabled={blocked} title={row.path}>{meta.commandName || row.name}</button>
+              {row.sameContentCount > 1 && <small title={'最近校验内容相同，共 ' + row.sameContentCount + ' 条'}>同内容 ×{row.sameContentCount}</small>}</td>
+            <td>{meta.category || '未分类'}</td>
+            <td title={meta.payloadSemantics ? undefined : '未设置，默认按接口封装'}>{semantics[meta.payloadSemantics] || '源包（默认）'}</td>
+            <td>{row.size.toLocaleString()}</td>
+            <td title={row.path}>{meta.sourceCommandId || row.name}</td>
+          </tr>;
+        })}</tbody>
+      </table>
+      {issue ? <p role="alert" className="vtc-form-error">{issue}</p> : !page.rows.length &&
+        <p>{pending ? '正在读取…' : !id ? '请先选择型号。' : duplicates ? '没有相同的已校验内容。可先取消筛选，点击“本页查重”。' :
+          query || category !== '*' ? '没有匹配的指令。' : '请在当前型号登记 BIN 文件或指令目录。'}</p>}
+    </div>
+    <footer>
+      <span>{page.total ? (offset + 1) + '–' + (offset + page.rows.length) + ' / ' : ''}{page.total} 条</span>
+      <button disabled={blocked || !offset} onClick={() => setPages(previous => previous.slice(0, -1))}>上一页</button>
+      <button disabled={blocked || page.next == null} onClick={() => setPages(previous => [...previous, page.next!])}>下一页</button>
+      <span className="vtc-catalog-gap"/>
+      <button disabled={blocked || !selected} onClick={() => controller.patch({ modal: { kind: 'bin-settings', categories: page.groups } })}>编辑指令{state.binSettingsDirty ? ' *' : ''}</button>
+      <button disabled={blocked || !selected || state.binSettingsDirty} onClick={() => void verifyAndRead()}>预览</button>
+      <button className="vtc-primary" disabled={blocked || !selected || changed || state.binSettingsDirty || state.binHexStale || !hash || !hex || state.binSettings.payloadSemantics === 'unknown'}
+        onClick={() => void controller.prepareSend('bin')}>申请发送审核</button>
+    </footer>
+    {selected && <div className="vtc-catalog-info">
+      <div title={selected.path}><strong>{selected.name}</strong> · {state.binSettings.targetType === 'dynamics' ? '动力学接口' : '标准接口'} · {selected.path}</div>
+      {changed && <p className="vtc-form-error">文件内容与登记时不一致，请核对后重新编辑保存。</p>}
+      {state.binHexStale ? <span>文件已变化，请重新预览。</span> : hash && hex ? <>
+        <div className="vtc-catalog-bytes"><span title={hash}>SHA-256 {hash.slice(0, 12)}…</span><span>{hex.offset}–{hex.offset + hex.length} / {hex.totalBytes} 字节</span>
+          <button disabled={blocked || !hex.offset} onClick={() => void controller.readBin(Math.max(0, hex.offset - 4096))}>上一段</button>
+          <button disabled={blocked || hex.nextOffset == null} onClick={() => void controller.readBin(hex.nextOffset)}>下一段</button></div>
+        <pre>{hex.hex}</pre>
+      </> : <span>选择“预览”核对 BIN 原始内容。</span>}
+    </div>}
+  </section>;
+}
+
+export function BinSettings({ controller }: { controller: TelecommandController }) {
+  const state = useTc(controller);
+  const original = state.binInfo?.metadata ?? {};
+  const meta = state.binSettings;
+  const [review, setReview] = useState<{ hash: string; hex: string; length: number }>();
+  const [error, setError] = useState('');
+  const suggestion = suggestBinIdentity(state.binInfo?.file?.name ?? '');
+  const [revision, setRevision] = useState(0);
+  const id = state.modelId, resourceId = state.binId;
+  useEffect(() => {
+    let active = true;
+    setReview(undefined); setError('');
+    void (async () => {
+      const verified = await controller.api('tc.bin.verify', { resourceId }, id);
+      const data = await controller.api('tc.bin.read', { resourceId, expectedVersion: verified.payloadHash, length: 128 }, id);
+      if (active) setReview({ hash: verified.payloadHash, hex: data.hex, length: data.totalBytes });
+    })().catch(err => { if (active) setError(String(err)); });
+    return () => { active = false; };
+  }, [controller, resourceId, id, revision]);
+  const close = () => controller.patch({ modal: null, binSettings: original, binSettingsDirty: false, error: '' }, id);
+  const update = (patch: Record<string, string>) => controller.patch({ binSettings: { ...meta, ...patch }, binSettingsDirty: true }, id);
+  const save = () => {
+    if (!review) return;
+    controller.patch({ binSettings: { ...meta, reviewedHash: review.hash }, binVerifiedHash: undefined, binHex: undefined }, id);
+    void controller.saveBinSettings();
+  };
+  const changed = review && original.catalogHash && original.catalogHash !== review.hash;
+  return <Frame title="成品指令设置" controller={controller} onClose={close} className="vtc-catalog-settings" footer={<>
+    <button disabled={!!state.busy} onClick={close}>取消</button>
+    <button className="vtc-primary" disabled={!review || !!state.busy || (!state.binSettingsDirty && !changed)} onClick={save}>保存设置</button>
+  </>}>
+    <div className="vtc-bin-source"><span title={state.binInfo?.file?.path}>{state.binInfo?.file?.name}</span>
+      {suggestion && <button disabled={!!state.busy} onClick={() => update(suggestion)}>按文件名填写</button>}</div>
+    <fieldset disabled={!!state.busy}>
+    <label>指令编号<input value={meta.commandCode ?? ''} maxLength={48} placeholder="可选，型号内唯一" onChange={e => update({ commandCode: e.target.value })}/></label>
+    <label>指令名称<input value={meta.commandName ?? ''} maxLength={160} placeholder={state.binInfo?.file?.name} onChange={e => update({ commandName: e.target.value })}/></label>
+    <label>分类<input value={meta.category ?? ''} maxLength={64} list="vtc-bin-groups" placeholder="YKE、YKM 或自定义" onChange={e => update({ category: e.target.value })}/></label>
+    <datalist id="vtc-bin-groups">{Array.from(new Set<string>(['YKE', 'YKM', ...(state.modal?.categories ?? [])])).filter(Boolean).map(name => <option key={name} value={name}/>)}</datalist>
+    <label>发送目标<select aria-label="BIN 发送目标" value={meta.targetType ?? 'standard'} onChange={e => update({ targetType: e.target.value })}><option value="standard">标准接口</option><option value="dynamics">动力学接口</option></select></label>
+    <label>内容语义<select aria-label="BIN 内容语义" value={meta.payloadSemantics ?? 'unknown'} onChange={e => update({ payloadSemantics: e.target.value })}><option value="command_payload">指令内容（按接口封装）</option><option value="full_datagram">完整通信报文（不再封装）</option><option value="unknown">未确认</option></select></label>
+    </fieldset>
+    {changed && <p className="vtc-form-error">原文件内容已变化，保存后将绑定当前校验结果。</p>}
+    {error && <p role="alert">{error}</p>}
+    <div className="vtc-bin-source"><span title={review?.hash}>{review ? 'SHA-256 ' + review.hash.slice(0, 16) + '… · ' + review.length + ' 字节' : error ? '无法校验' : '正在核对文件…'}</span>
+      <button disabled={!!state.busy} onClick={() => { controller.patch({ error: '' }, id); setRevision(v => v + 1); }}>重新核对</button></div>
+    {review && <pre aria-label="BIN 前 128 字节">{review.hex}{review.length > 128 ? ' …' : ''}</pre>}
+  </Frame>;
+}

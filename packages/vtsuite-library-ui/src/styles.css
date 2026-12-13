@@ -1187,7 +1187,11 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-shell-overlay
 .vt-communication-dialog .vt-communication-body{padding:16px 22px;max-height:min(66vh,680px);overflow:auto}
 .vt-communication-dialog .vt-form-help{margin:0 0 14px;color:var(--vt-muted);font-size:var(--vtsuite-font-detail,13px)}
 .vt-comm-endpoint{min-width:0}
+.vt-comm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:0 14px}
 .vt-comm-grid label{min-width:0}
+.vt-comm-save{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.vt-comm-save label.vt-checkbox{margin:0}
+.vt-comm-review code{white-space:pre-wrap;overflow-wrap:anywhere}
 .vt-communication-dialog .vt-comm-endpoint:disabled{opacity:.62}
 .vt-comm-review{margin:14px 0;padding:14px;border:1px solid var(--vt-warning);border-radius:7px;background:var(--vt-warning-bg)}
 .vt-comm-review h3{margin:0 0 8px;font-size:var(--vtsuite-font-ui,14px)}

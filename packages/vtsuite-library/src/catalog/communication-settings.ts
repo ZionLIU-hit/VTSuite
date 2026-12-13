@@ -13,6 +13,8 @@ export interface CommunicationEndpoint {
   mode: 'simulation' | 'real';
   enabled: boolean;
   wrapStandard: boolean;
+  /** Absence preserves the original EB65/custom-prefix layout. */
+  standardEnvelope?: 'eb65' | 'zlq_eb90' | 'dms_eb90';
   standardPrefixEncoding?: 'hex' | 'ascii';
   standardPrefix?: string;
 }
@@ -32,13 +34,28 @@ const defaultEndpoint = (targetType: CommunicationTarget): CommunicationEndpoint
   mode: 'simulation', enabled: true, wrapStandard: false,
   ...(targetType === 'standard' ? { standardPrefixEncoding: 'hex' as const, standardPrefix: 'EB65EB65' } : {}),
 });
-const endpointKeys = ['targetType', 'host', 'port', 'mode', 'enabled', 'wrapStandard', 'standardPrefixEncoding', 'standardPrefix'] as const;
+const endpointKeys = ['targetType', 'host', 'port', 'mode', 'enabled', 'wrapStandard', 'standardEnvelope', 'standardPrefixEncoding', 'standardPrefix'] as const;
 const fail = (status: string, message: string): never => { throw Object.assign(new Error(message), { status }); };
 const isNotFound = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
+function prefixProblem(config: CommunicationEndpoint): [string, string] | undefined {
+  if (config.standardPrefixEncoding !== 'hex' && config.standardPrefixEncoding !== 'ascii')
+    return ['INVALID_PREFIX_ENCODING', '标准接口前缀编码只支持 Hex 或 ASCII。'];
+  const prefix = config.standardPrefix;
+  if (typeof prefix !== 'string' || !prefix.length || prefix.length > 512)
+    return ['INVALID_PREFIX', '前缀不能为空且最多 512 字符。'];
+  if (config.standardPrefixEncoding === 'hex' && !/^(?:[0-9a-fA-F]{2})+$/.test(prefix.replace(/[\s:_-]/g, '')))
+    return ['INVALID_PREFIX', 'Hex 前缀须由完整字节组成，例如 EB65 EB65。'];
+  if (config.standardPrefixEncoding === 'ascii' && [...prefix].some(character => character.charCodeAt(0) > 127))
+    return ['INVALID_PREFIX', 'ASCII 前缀只能包含 ASCII 字符。'];
+}
 const cleanEndpoint = (value: unknown, targetType: CommunicationTarget): CommunicationEndpoint => {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const defaults = defaultEndpoint(targetType), result: Record<string, unknown> = { ...defaults };
   for (const key of endpointKeys) if (key in source && key !== 'targetType') result[key] = source[key];
+  if ('standardEnvelope' in result && (targetType !== 'standard'
+      || !['eb65', 'zlq_eb90', 'dms_eb90'].some(layout => result.standardEnvelope === layout))) {
+    fail('INVALID_ENVELOPE', '标准接口的外层封装格式无效。');
+  }
   // Retired profile data is deliberately discarded. Unknown keys are not
   // copied into the model-owned, newly written schema.
   delete result.maxDatagramBytes;
@@ -178,17 +195,24 @@ export class ModelCommunicationSettingsService {
   private validateConfiguration(targetType: CommunicationTarget, current: ModelCommunicationSettings, raw: unknown) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('INVALID_ARGUMENT', '需要完整接口配置对象。');
     const config = cleanEndpoint(raw, targetType);
+    // Old callers updating host/port should not silently reset a chosen layout.
+    if (targetType === 'standard' && config.standardEnvelope === undefined && current.standard.standardEnvelope) {
+      config.standardEnvelope = current.standard.standardEnvelope;
+    }
     if (isIP(config.host) === 0) fail('INVALID_TARGET', '目标 IP 格式无效。');
     if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) fail('INVALID_INTERFACE', 'UDP 端口需为 1–65535。');
     if (config.mode !== 'simulation' && config.mode !== 'real') fail('INVALID_INTERFACE_MODE', '接口必须为仿真或真实设备。');
     if (typeof config.enabled !== 'boolean' || typeof config.wrapStandard !== 'boolean') fail('INVALID_INTERFACE', '接口启用与外层封装选项必须是布尔值。');
-    if (targetType === 'dynamics') { delete (config as Partial<CommunicationEndpoint>).standardPrefix; delete (config as Partial<CommunicationEndpoint>).standardPrefixEncoding; }
+    if (targetType === 'dynamics') { delete config.standardPrefix; delete config.standardPrefixEncoding; }
     else {
-      if (config.standardPrefixEncoding !== 'hex' && config.standardPrefixEncoding !== 'ascii') return fail('INVALID_PREFIX_ENCODING', '标准接口前缀编码只支持 Hex 或 ASCII。');
-      const prefix = config.standardPrefix;
-      if (typeof prefix !== 'string' || !prefix.length || prefix.length > 512) return fail('INVALID_PREFIX', '前缀不能为空且最多 512 字符。');
-      if (config.standardPrefixEncoding === 'hex' && (prefix.length % 2 || !/^(?:[0-9a-fA-F]{2}(?:[\s:-]?[0-9a-fA-F]{2})*)$/.test(prefix))) return fail('INVALID_PREFIX', 'Hex 前缀须由完整字节组成，例如 EB65 EB65。');
-      if (config.standardPrefixEncoding === 'ascii' && [...prefix].some(character => character.charCodeAt(0) > 127)) return fail('INVALID_PREFIX', 'ASCII 前缀只能包含 ASCII 字符。');
+      const problem = prefixProblem(config);
+      if (problem) {
+        if (config.wrapStandard && (config.standardEnvelope ?? 'eb65') === 'eb65') return fail(problem[0], problem[1]);
+        // Switching away from EB65 hides its editor. Discard an incomplete
+        // edit in that case, keeping the model's previously saved prefix.
+        config.standardPrefix = current.standard.standardPrefix;
+        config.standardPrefixEncoding = current.standard.standardPrefixEncoding;
+      }
     }
     const simulationLoopback = config.host === '::1' || config.host === '0:0:0:0:0:0:0:1'
       || (isIP(config.host) === 4 && config.host.startsWith('127.'));
@@ -212,7 +236,7 @@ export class ModelCommunicationSettingsService {
     if (!runtime) return { status: 'TC_UNAVAILABLE', message: '申请真实接口审核需要 VTSuite Runtime。' };
     const review = await this.invokeRuntime(runtime, 'tc.interface.review', { modelId, targetType, configuration: candidate[targetType], expectedRevision, externalStorage: true }, signal);
     if (review.status !== 'REVIEW_REQUIRED') return { ...review, status: String(review.status ?? 'CONFIGURATION_REVIEW_FAILED') };
-    return { ...review, status: 'REVIEW_REQUIRED', expectedRevision };
+    return { ...review, status: 'REVIEW_REQUIRED', configuration: candidate[targetType], expectedRevision };
   }
 
   async update(modelId: string, targetType: CommunicationTarget, raw: unknown, expectedRevision: string, bindingMessage: unknown, signal: AbortSignal): Promise<SettingsResult> {

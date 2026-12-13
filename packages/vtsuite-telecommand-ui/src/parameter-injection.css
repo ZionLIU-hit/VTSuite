@@ -1,0 +1,17 @@
+.vtc-pt {min-width:0; padding:8px 12px; font-size:var(--vtsuite-font-detail,13px); color:var(--tc-text)}
+.vtc-pt .vtc-pt-bar {display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0}
+.vtc-pt .vtc-pt-bar > span {color:var(--tc-muted); min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden}
+.vtc-pt .vtc-pt-bar > input {flex:1; min-width:min(220px,100%)}
+.vtc-pt .vtc-pt-bar > span + button {margin-left:auto}
+.vtc-pt .vtc-pt-scroll {max-height:clamp(138px,24vh,275px); overflow:auto; margin:6px 0 12px; border-block:1px solid var(--tc-border)}
+.vtc-modal .vtc-pt-scroll {max-height:42vh}
+.vtc-pt .vtc-pt-scroll table {border-collapse:separate; border-spacing:0; width:100%; font:inherit; text-align:left}
+.vtc-pt .vtc-pt-scroll th {top:0; position:sticky; z-index:1; font-weight:500; background:var(--tc-layer); color:var(--tc-muted); white-space:nowrap}
+.vtc-pt .vtc-pt-scroll th,.vtc-pt .vtc-pt-scroll td {padding:5px 7px; overflow-wrap:anywhere; border-bottom:1px solid var(--tc-border)}
+.vtc-pt .vtc-pt-scroll td:last-child {white-space:nowrap}
+.vtc-pt .vtc-pt-scroll td input,.vtc-pt .vtc-pt-scroll td select {width:clamp(108px,13vw,200px); max-width:none}
+.vtc-pt .vtc-pt-scroll td code {display:inline-block; max-width:200px; white-space:normal; overflow-wrap:anywhere; font:12px/1.4 Consolas,monospace}
+.vtc-pt .vtc-pt-scroll td small {display:block; color:var(--tc-muted); line-height:1.5}
+.vtc-pt .vtc-pt-scroll tr:hover {background:var(--tc-layer)}
+.vtc-pt .vtc-pt-scroll button {min-height:24px; padding:2px 6px; border-color:transparent; background:transparent; color:var(--tc-accent)}
+.vtc-pt .vtc-pt-scroll button:hover:enabled {background:var(--tc-layer2)}

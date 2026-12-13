@@ -11,9 +11,11 @@ import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 import type { TelecommandService } from '../../vtsuite-telecommand/src/service.js';
 import { telecommandRemote } from './remote.js';
 import { prepareBinDirectory } from './bin-directory.js';
+import { ParameterTableStore } from './parameter-table-store.js';
 export const name = 'vtsuite-telecommand-ui';
 export const inject = ['typert', 'vtsuiteLibrary'];
 export class TelecommandGateway extends TypertRemoteService {
+  private readonly parameterTables = new ParameterTableStore();
   static inject = inject;
   constructor(ctx: Context) { super(ctx, 'vtsuiteTelecommandUi', { namespace: 'vtsuiteTc' }); (ctx.typert as TypertRegistry).register({ package: telecommandRemote.package, face: 'host', schemas: [], model: { services: [], events: [], objects: [] }, invocations: telecommandRemote.descriptors }); }
   @Remote
@@ -30,6 +32,15 @@ export class TelecommandGateway extends TypertRemoteService {
       if (operation === 'status') return JSON.parse(JSON.stringify(service ? await service.status() : { status: 'CAPABILITY_UNAVAILABLE', message: '遥控服务未启用或缺少依赖，请检查插件设置。' }));
       if (operation === 'restart') { if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用或缺少依赖。'); return JSON.parse(JSON.stringify(await service.restartForOperator())); }
       const access = new LibraryScopeResolver(library), scope = await access.forModel(args.modelId, signal);
+      if (operation === 'parameter_table') {
+        return await this.parameterTables.request(scope, args, signal, async () => {
+          const picker = this.ctx.get('vtsuiteLibraryUi') as { request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> } | undefined;
+          if (!picker) throw new RuntimeFailure('PICKER_UNAVAILABLE', '原生文件选择器不可用。');
+          const picked = await picker.request('pick_file', {}, signal) as { status: string; path?: string; message?: string };
+          if (picked.status !== 'OK') throw new RuntimeFailure('FILE_PICK_FAILED', picked.message ?? '无法选择参数总表。');
+          return picked.path || null;
+        });
+      }
       if (operation === 'resolve_path') {
         if (args.prepareBinDirectory === true) return await prepareBinDirectory(scope, args.path, signal);
         const selected = await inspectSourcePath(args.path, signal), actual = await realpath(selected.absolutePath);

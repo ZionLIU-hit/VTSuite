@@ -1192,6 +1192,22 @@ bool MemoryProtocolTemplate::normalize(CommandDefinition *command, QString *erro
         payload.packetFormat = QString::fromLatin1(LegacyVtcPacketFormat);
         for (const auto &field : command->fields)
             (field.packetRole.isEmpty() ? payloadFields : packetFields).append(field);
+        if (command->usesZlqMemoryLayout()) {
+            command->autoReserve = false;
+            if (generator == "memory_write") {
+                if (command->fixedCount > 0 || command->fixedLength) {
+                    if (error) *error = QStringLiteral("ZLQ 块式写入采用动态长度，请关闭固定单元数和定长设置");
+                    return false;
+                }
+                // The firmware service supplies ordered byte blocks at runtime.
+                // Retain only header roles, never the legacy word-cell defaults.
+                command->fields = packetFields;
+            } else {
+                command->fields = packetFields;
+                command->fields.append(canonicalFields(generator));
+            }
+            return true;
+        }
         payload.fields = payloadFields;
         if (!normalize(&payload, error)) return false;
         *command = payload;
@@ -1250,6 +1266,11 @@ bool MemoryProtocolTemplate::validate(const CommandDefinition &command, QString 
         payload.fields.clear();
         for (const auto &field : command.fields)
             if (field.packetRole.isEmpty()) payload.fields.append(field);
+        if (command.usesZlqMemoryLayout() && generator == "memory_write") {
+            if (payload.fields.isEmpty() && !command.fixedLength && command.fixedCount == 0) return true;
+            if (error) *error = QStringLiteral("ZLQ 块数据必须由生成器提供，不能混入普通字段或固定单元");
+            return false;
+        }
         return validate(payload, error);
     }
     const auto expected = canonicalFields(generator);
@@ -2900,6 +2921,12 @@ QList<FieldDefinition> defaultCcsdsPusHeaderFields() {
 bool CommandEncoder::validateCcsdsPusLayout(const CommandDefinition &command, QString *error) {
     const auto fail = [error](const QString &message) { if (error) *error = message; return false; };
     if (command.packetFormat != QLatin1String(CcsdsPusPacketFormat)) return fail(QStringLiteral("packet_format 不是 zlq"));
+    if (command.metadata.contains("zlq_memory_layout")
+        && (!command.metadata.value("zlq_memory_layout").isBool()
+            || (command.metadata.value("zlq_memory_layout").toBool() && !command.usesZlqMemoryLayout())))
+        return fail(QStringLiteral("zlq_memory_layout 仅用于 ZLQ 内存修改与下卸协议，须为布尔值"));
+    if (command.metadata.contains("pad_payload_to_even") && !command.metadata.value("pad_payload_to_even").isBool())
+        return fail(QStringLiteral("pad_payload_to_even 必须为布尔值"));
     QHash<QString, int> indexByRole;
     for (int index = 0; index < command.fields.size(); ++index) {
         const auto &field = command.fields.at(index);
@@ -2944,7 +2971,8 @@ bool CommandEncoder::validateCcsdsPusLayout(const CommandDefinition &command, QS
                         || (field.checksum.byteOrder.trimmed().toLower() != QStringLiteral("big")
                             && field.checksum.byteOrder.trimmed().toLower() != QStringLiteral("little")))
                         return fail(QStringLiteral("CCSDS/PUS 校验输出须为 uint16 并设置 big/little 字节序"));
-                    if (algorithm != QStringLiteral("sum")) return fail(QStringLiteral("不支持的 CCSDS/PUS 校验算法：%1").arg(algorithm));
+                    if (algorithm != QStringLiteral("sum") && algorithm != QStringLiteral("ck1_ck2"))
+                        return fail(QStringLiteral("不支持的 CCSDS/PUS 校验算法：%1").arg(algorithm));
                 }
             }
             continue;
@@ -3258,6 +3286,45 @@ bool CommandEncoder::encodeField(const FieldDefinition &field, const QJsonValue 
     return true;
 }
 
+static bool encodeZlqBlocks(const QJsonArray &blocks, QByteArray &body,
+                            QList<PreviewSegment> &segments, QString &error) {
+    if (blocks.isEmpty() || blocks.size() > 255) {
+        error = QStringLiteral("ZLQ 块式写入需要 1–255 个内存块");
+        return false;
+    }
+    body.append(char(blocks.size()));
+    segments.append({"内存块数", "memory_block_count", -1, 0, 1, body});
+    static const QRegularExpression addressPattern("^[0-9A-Fa-f]{1,8}$");
+    static const QRegularExpression bytesPattern("^(?:[0-9A-Fa-f]{2})+$");
+    for (qsizetype index = 0; index < blocks.size(); ++index) {
+        const auto block = blocks.at(index).toObject();
+        auto addressText = block.value("address").toString().trimmed();
+        auto dataText = block.value("data").toString().simplified().remove(' ');
+        if (addressText.startsWith("0x", Qt::CaseInsensitive)) addressText.remove(0, 2);
+        if (dataText.startsWith("0x", Qt::CaseInsensitive)) dataText.remove(0, 2);
+        if (!addressPattern.match(addressText).hasMatch() || dataText.size() > 2 * (65524 - body.size() - 8)
+            || !bytesPattern.match(dataText).hasMatch()) {
+            error = QStringLiteral("第 %1 块地址、HEX 数据或块长无效").arg(index + 1);
+            return false;
+        }
+        const quint64 address = addressText.toULongLong(nullptr, 16);
+        const auto data = QByteArray::fromHex(dataText.toLatin1());
+        if (address + quint64(data.size()) > 0x100000000ULL) {
+            error = QStringLiteral("第 %1 块超出 32 位地址范围").arg(index + 1);
+            return false;
+        }
+        const int offset = body.size();
+        appendUnsigned(&body, address, 4, false);
+        appendUnsigned(&body, data.size(), 4, false);
+        body.append(data);
+        const auto label = QStringLiteral("块 %1").arg(index + 1);
+        segments.append({label + " · 地址", "memory_block_address", -1, offset, 4, body.mid(offset, 4)});
+        segments.append({label + " · 长度", "memory_block_length", -1, offset + 4, 4, body.mid(offset + 4, 4)});
+        segments.append({label + " · 数据", "memory_block_data", -1, offset + 8, int(data.size()), data});
+    }
+    return true;
+}
+
 PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJsonObject &parameters,
                                       const AppConfig &config) const {
     PreviewResult result;
@@ -3292,6 +3359,10 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
         }
     }
 
+    if (command.usesZlqMemoryLayout() && !MemoryProtocolTemplate::validate(command, &result.errorMessage)) {
+        result.errorCode = "MEMORY_TEMPLATE_INVALID";
+        return result;
+    }
     constexpr const char *memoryCellsKey = "__vtc_memory_cells";
     const QJsonArray memoryCells = parameters.value(QString::fromLatin1(memoryCellsKey)).toArray();
     const bool dynamicMemoryWrite = command.generatorType == QStringLiteral("memory_write") && !memoryCells.isEmpty();
@@ -3512,6 +3583,31 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
         bodySegments[segmentByChunk.at(i)].offset = body.size();
         body.append(fieldChunks.at(i));
     }
+    if (command.usesZlqMemoryLayout()) {
+        if (command.generatorType == "memory_write") {
+            if (!encodeZlqBlocks(parameters.value("__vtc_memory_blocks").toArray(), body, bodySegments, result.errorMessage)) {
+                result.errorCode = "MEMORY_PARAMETER_INVALID";
+                return result;
+            }
+        } else {
+            // The canonical dump fields already include the trailing AA byte.
+            if (body.size() != 7 || quint8(body.back()) != 0xAA) {
+                result.errorCode = "MEMORY_TEMPLATE_INVALID";
+                result.errorMessage = QStringLiteral("ZLQ 下卸协议必须包含地址、长度与 AA 尾字节");
+                return result;
+            }
+            const auto address = qFromBigEndian<quint32>(body.constData());
+            const auto length = qFromBigEndian<quint16>(body.constData() + 4);
+            if (!length || length > 32767 || quint64(address) + length > 0x100000000ULL) {
+                result.errorCode = "MEMORY_PARAMETER_INVALID";
+                result.errorMessage = QStringLiteral("ZLQ 下卸长度须为 1–32767 字节，且地址范围不能超出 32 位");
+                return result;
+            }
+            body.prepend(char(0xE1));
+            for (auto &segment : bodySegments) ++segment.offset;
+            bodySegments.prepend({"内存下卸标识", "memory_dump_prefix", -1, 0, 1, body.left(1)});
+        }
+    }
     const bool fixedMemoryWrite = dynamicMemoryWrite && command.generatorType == QStringLiteral("memory_write")
         && command.fixedCount > 0;
     if (fixedMemoryWrite) {
@@ -3563,7 +3659,15 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
         body.append(fill);
         if (!fill.isEmpty()) bodySegments.append({QStringLiteral("填充"), QStringLiteral("fill"), -1, offset, int(fill.size()), fill});
     }
-    if (command.autoReserve && body.size() % 2 == 0) {
+    // ZLQ even padding takes precedence over the legacy odd-length reserve.
+    // A fixed-length ZLQ format already includes any padding in its total.
+    if (ccsdsPus && command.metadata.value("pad_payload_to_even").toBool()) {
+        if (!command.fixedLength && body.size() % 2 != 0) {
+            const int offset = body.size();
+            body.append(char(command.fillByte));
+            bodySegments.append({"填充", "fill", -1, offset, 1, QByteArray(1, char(command.fillByte))});
+        }
+    } else if (command.autoReserve && body.size() % 2 == 0) {
         const int offset = body.size();
         body.append(char(0xAA));
         bodySegments.append({"保留码", "reserve", -1, offset, 1, QByteArray(1, char(0xAA))});
@@ -3658,21 +3762,32 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
         const QString algorithm = checksumField->checksum.algorithm.trimmed().toLower();
         const QString checksumStart = checksumField->checksum.startField.trimmed().isEmpty()
             ? QStringLiteral("packet[0]") : checksumField->checksum.startField.trimmed();
+        const qsizetype firstByte = checksumStart == QStringLiteral("packet[6]") ? 6 : 0;
+        const bool ckPair = algorithm == QStringLiteral("ck1_ck2");
+        const QString byteOrder = ckPair ? QStringLiteral("big") : checksumField->checksum.byteOrder.trimmed().toLower();
+        quint16 checksum = 0;
         if (algorithm == QStringLiteral("unconfigured")) {
             result.checksumKnown = false;
             result.checksumValid = false;
             result.sendabilityKnown = true;
             result.sendable = false;
             result.sendabilityMessage = QStringLiteral("16-bit 校验算法尚未配置；预览不可发送，也不会生成可发送 BIN。");
-        } else if (algorithm == QStringLiteral("sum")) {
-            quint64 sum = 0;
-            const qsizetype firstByte = checksumStart == QStringLiteral("packet[6]") ? 6 : 0;
-            for (qsizetype index = firstByte; index < encoded.size() - 2; ++index)
-                sum += quint8(encoded.at(index));
-            const quint16 checksum = quint16(sum & 0xffffU);
+        } else if (algorithm == QStringLiteral("sum") || ckPair) {
+            if (ckPair) {
+                // The two octets are ordered CK1, CK2. Represent zero residues
+                // as FF exactly as the ZLQ plugin does, including after padding.
+                unsigned c0 = 0, c1 = 0;
+                for (qsizetype index = firstByte; index < encoded.size() - 2; ++index) {
+                    c0 = (c0 + quint8(encoded.at(index))) % 255;
+                    c1 = (c1 + c0) % 255;
+                }
+                checksum = quint16(((255 - ((c0 + c1) % 255)) << 8) | (c1 == 0 ? 255 : c1));
+            } else {
+                for (qsizetype index = firstByte; index < encoded.size() - 2; ++index)
+                    checksum = quint16(checksum + quint8(encoded.at(index)));
+            }
             QByteArray checksumBytes;
-            appendUnsigned(&checksumBytes, checksum, 2,
-                checksumField->checksum.byteOrder.trimmed().compare(QStringLiteral("little"), Qt::CaseInsensitive) == 0);
+            appendUnsigned(&checksumBytes, checksum, 2, byteOrder == QStringLiteral("little"));
             encoded.replace(encoded.size() - 2, 2, checksumBytes);
             result.checksumKnown = true;
             result.checksumValid = true;
@@ -3686,9 +3801,7 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
         result.segments.append({checksumField->description.isEmpty() ? checksumField->name : checksumField->description,
             QStringLiteral("packet_checksum"), checksumFieldIndex, int(encoded.size() - 2), 2, encoded.right(2)});
         result.fieldChecksums.append({checksumFieldIndex, checksumField->name, algorithm, checksumStart,
-            QStringLiteral("payload[last]"), QStringLiteral("uint16"), checksumField->checksum.byteOrder.trimmed(),
-            algorithm == QStringLiteral("sum") ? quint64((quint8(encoded.at(encoded.size() - 2)) << 8)
-                | quint8(encoded.at(encoded.size() - 1))) : 0, encoded.right(2)});
+            QStringLiteral("payload[last]"), QStringLiteral("uint16"), byteOrder, checksum, encoded.right(2)});
         result.encoded = encoded;
         result.ok = true;
         return result;

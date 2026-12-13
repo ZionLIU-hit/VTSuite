@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
+import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
+import { suggestBinIdentity } from '../packages/vtsuite-telecommand-ui/src/bin-identity.js';
+import { tcFixture } from './tc-fixtures.js';
+
+test('filename suggestions distinguish a single YKE/YKM token without assigning payload semantics', () => {
+  assert.deepEqual(suggestBinIdentity('试验_yke0102-负载.bin'), { commandCode: 'YKE0102', category: 'YKE', commandName: '负载' });
+  assert.equal(suggestBinIdentity('YKM1_YKE12.bin'), undefined);
+  assert.equal(suggestBinIdentity('myYKM123.bin'), undefined);
+  assert.equal(suggestBinIdentity('YKE1B.bin'), undefined);
+  assert.equal(suggestBinIdentity('YKM42 测试.bin')?.category, 'YKM');
+});
+
+test('catalog identities survive workset clear and restart, reject code conflicts and stale edits, detect identical BINs without scanning payloads', async t => {
+  const f = await tcFixture(); t.after(() => f.dispose());
+  const first = resourceId('source-dir', 'first.bin'), second = resourceId('source-dir', 'second.bin');
+  for (const file of ['first.bin', 'second.bin']) await writeFile(path.join(f.resources, file), Buffer.from([3, 5, 8]));
+  const verify = (rid: string) => f.call('tc.bin.verify', { resourceId: rid });
+  const hash = (await verify(first)).payloadHash;
+  const update = (rid: string, metadata: Record<string, unknown>) => f.call('tc.bin.metadata.update', { resourceId: rid, metadata });
+  const code = (value: string) => (error: any) => error.code === value;
+  await f.call('tc.bin.workset.openBatch', { rows: [{ resourceId: first, payloadSemantics: 'command_payload', sourceCommandId: 'REF-001' }] });
+  const meta = { commandCode: ' yke1001 ', commandName: '同源指令', category: '自定义', reviewedHash: hash };
+  const saved = await update(first, meta);
+  assert.equal((saved.metadata as any).commandCode, 'YKE1001');
+  assert.equal((saved.metadata as any).catalogHash, hash);
+  assert.equal((saved.metadata as any).sourceCommandId, 'REF-001');
+  assert.equal((await f.call('tc.bin.workset.list', { query: 'Yke1001' })).total, 1);
+  await assert.rejects(update(second, { ...meta, commandCode: 'YKE1001' }), code('BIN_CODE_CONFLICT'));
+  await assert.rejects(update(second, { ...meta, commandCode: 'BC 01' }), code('INVALID_BIN_CATALOG'));
+  await update(second, { ...meta, commandCode: 'YKM1001', category: 'YKM', payloadSemantics: 'full_datagram' });
+  await f.call('tc.bin.workset.clear');
+  await f.manager.restart();
+  const result = await f.call('tc.bin.list', { duplicatesOnly: true, query: '同源', limit: 1 });
+  assert.equal(result.payloadsRead, 0);
+  assert.equal(result.total, 2);
+  assert.equal(result.nextOffset, 1);
+  assert.equal((result.items as any[])[0].sameContentCount, 2);
+  assert.equal((await f.call('tc.bin.list', { category: '自定义', query: 'ref-001' })).total, 1);
+  assert.equal((await f.call('tc.bin.workset.list')).total, 0);
+  assert.deepEqual([...await readFile(path.join(f.resources, 'first.bin'))], [3, 5, 8]);
+  await writeFile(path.join(f.resources, 'first.bin'), Buffer.from([3, 5, 9]));
+  await assert.rejects(update(first, meta), code('RESOURCE_CHANGED'));
+  const newer = (await verify(first)).payloadHash;
+  assert.notEqual(newer, hash);
+  assert.equal((await f.call('tc.bin.list', { duplicatesOnly: true })).total, 0);
+  assert.equal(((await f.call('tc.bin.describe', { resourceId: first })).metadata as any).catalogHash, hash);
+  await update(first, { ...meta, reviewedHash: newer });
+  assert.equal(((await f.call('tc.bin.describe', { resourceId: first })).metadata as any).catalogHash, newer);
+  await update(first, { commandCode: '', category: '', commandName: '' });
+  assert.equal(((await f.call('tc.bin.describe', { resourceId: first })).metadata as any).catalogHash, undefined);
+});
