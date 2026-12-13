@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
+import { prepareBinDirectory } from '../packages/vtsuite-telecommand-ui/src/bin-directory.js';
 import { TelecommandController } from '../packages/vtsuite-telecommand-ui/src/controller.js';
 import { buildBinTree } from '../packages/vtsuite-telecommand-ui/src/resource-tree.js';
 import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
@@ -26,6 +28,70 @@ test('opening and cancelling Save BIN takes a parameter snapshot without generat
     assert.equal(modal.args.parameters.Value, '3');
     controller.patch({ modal: null }); assert.equal(calls, 0);
   } finally { await controller.dispose(); (globalThis as any).window = previous; }
+});
+
+test('Save BIN prefers the model command root and creates only the confirmed dated directory', async t => {
+  const previous = (globalThis as any).window;
+  (globalThis as any).window = { innerWidth: 1280 };
+  t.after(() => { (globalThis as any).window = previous; });
+  const root = await mkdtemp(path.join(os.tmpdir(), 'bin-archive-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const library = createServices({ catalogPath: path.join(root, 'catalog.json') });
+  const model = await library.catalog.create({ name: '试验' }, signal());
+  await library.catalog.change(signal(), data => { data.models[0].rootPath = root; });
+  const commands = path.join(root, '指令');
+  await mkdir(commands);
+  for (const folder of [root, commands]) await library.catalog.register({ modelId: model.id, path: folder, resourceKind: 'command_library' }, signal());
+  const catalog = await library.catalog.load(signal());
+  const snapshot = { ...catalog, selectedId: model.id, sources: catalog.sources.map(item => ({ ...item, exists: true })) };
+  const controller = new TelecommandController({ subscribe: () => () => {}, getSnapshot: () => snapshot } as any, async () => { throw new Error('unexpected request'); });
+  t.after(() => controller.dispose());
+  controller.requestBinSave('tc.command.generate', {});
+  const modal = controller.getSnapshot().modal!;
+  assert.equal(modal.directory, modal.managedDirectory);
+  assert.equal(path.dirname(path.dirname(modal.directory)), commands);
+  assert.match(path.basename(modal.directory), /^\d{4}-\d{2}-\d{2}$/);
+  assert.deepEqual(await readdir(commands), []);
+  const scope = { modelId: model.id, rootPath: root, sources: catalog.sources, actor: { kind: 'ui' as const } };
+  const destination = await prepareBinDirectory(scope, modal.directory, signal());
+  assert.equal(destination.sourceId, catalog.sources[1].id);
+  assert.equal(destination.relativePath, '独立指令/' + path.basename(modal.directory));
+  assert.deepEqual(await readdir(destination.path), []);
+  assert.deepEqual(await prepareBinDirectory(scope, modal.directory, signal()), destination);
+  await assert.rejects(prepareBinDirectory(scope, path.join(root, '其他', '2026-01-01'), signal()), code('OUTSIDE_REGISTERED_SCOPE'));
+  await assert.rejects(prepareBinDirectory(scope, path.join(commands, '独立指令', '2026-02-31'), signal()), code('OUTSIDE_REGISTERED_SCOPE'));
+});
+
+test('old operation receipts follow archived registrations and listing never reopens the workset', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'bin-receipt-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const library = createServices({ catalogPath: path.join(root, 'catalog.json') });
+  const model = await library.catalog.create({ name: '回执' }, signal());
+  const bin = path.join(root, '指令', '独立指令', '2026-12-09', 'old.bin');
+  const old = path.join(root, '指令', 'old.bin');
+  await mkdir(path.dirname(bin), { recursive: true });
+  await writeFile(bin, 'fixture');
+  const registered = await library.catalog.register({ modelId: model.id, path: bin, resourceKind: 'command_library' }, signal());
+  await library.catalog.change(signal(), data => { data.models[0].rootPath = root; data.sources[0].previousBinPath = old; });
+  let calls = 0;
+  const runtime = {
+    status: () => ({ state: 'READY' }),
+    call: async (method: string) => {
+      if (method === 'tc.artifact.list') return { status: 'OK', artifacts: [{ path: old }] };
+      if (method === 'tc.operation.result') return { status: 'OK', operationId: 'old', artifacts: [{ path: old }] };
+      assert.equal(method, 'tc.bin.workset.openBatch');
+      calls++; return { status: 'OK' };
+    },
+  } as any;
+  const service = new TelecommandService(runtime, library, new EventsService(runtime, library));
+  for (const method of ['tc.artifact.list', 'tc.operation.result']) {
+    const result = await service.forModel(method, { modelId: model.id }, signal());
+    const file = (result.artifacts as any[])[0];
+    assert.equal(file.path, bin);
+    assert.equal(file.resourceId, resourceId(registered.id, ''));
+    assert.equal(calls, method === 'tc.artifact.list' ? 0 : 1);
+  }
+  assert.equal((await library.catalog.load(signal())).sources.length, 1);
 });
 
 test('named BIN save writes the real encoded bytes, registers only the final file and supports directory worksets', async () => {

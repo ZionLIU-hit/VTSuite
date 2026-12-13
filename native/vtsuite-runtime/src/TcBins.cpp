@@ -121,7 +121,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   const auto file = scope.resolve(rid); auto meta = getState(m.id, "bin-meta:" + rid);
   QString managedArtifactId;
   for (const auto& artifact : m.catalog.generatedArtifacts()) {
-    QString error; const auto managed = m.catalog.binaryContext().resolveReadPath(artifact.resourcePath, artifact.metadata, &error);
+    QString error; const auto managed = m.catalog.binaryContext().resolveReadPath(artifact.resourcePath, artifact.metadata, &error, artifact.resourceSha256);
     if (!managed.isEmpty() && QFileInfo(managed).canonicalFilePath().compare(file, Qt::CaseInsensitive) == 0) { managedArtifactId = artifact.commandId; if (!meta.contains("targetType")) meta["targetType"] = artifact.targetType; if (!meta.contains("payloadSemantics")) meta["payloadSemantics"] = vtc::effectiveBinaryPayloadSemantics(artifact); break; }
   }
   if (!meta.contains("targetType")) meta["targetType"] = vtc::defaultBinTargetType(QFileInfo(file).fileName());

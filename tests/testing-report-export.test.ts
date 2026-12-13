@@ -1,0 +1,114 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { unzipSync, strFromU8 } from 'fflate';
+import type { ReportExport, ReportRun } from '../packages/vtsuite-library-ui/src/report-types.js';
+import { ReportService } from '../packages/vtsuite-testing/src/report-service.js';
+import { exportReport } from '../packages/vtsuite-testing-ui/src/report-upload.js';
+
+const exe = path.resolve(process.env.VTSUITE_TEST_RUNTIME ?? 'packages/vtsuite-all/runtime/vtsuite-runtime.exe');
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const run: ReportRun = {
+  name: '测试一', kind: 'testing', modelId: 'model', runId: 'run1', status: 'PASS', commands: [], anomalies: [],
+  startedAtUtc: '2026-12-05T08:00:00Z', items: [
+    { id: '1', name: '实测温度', verdict: 'PASS', requirement: '小于 20', actual: '18 °C', plot: true,
+      selected: true, png, variables: [] },
+    { id: '2', name: '未勾选项', verdict: 'FAIL', requirement: '小于 30', actual: '32', plot: false, selected: false, variables: [] },
+  ],
+};
+
+async function fixture(t: TestContext) {
+  const rootPath = await mkdtemp(path.join(tmpdir(), 'report-'));
+  const service = new ReportService(exe, path.join(rootPath, 'cache'));
+  t.after(async () => { await service.dispose(); await rm(rootPath, { recursive: true, force: true }); });
+  const receipts: unknown[] = [];
+  const request = (method: string, args: Record<string, unknown>) => service.request({
+    modelId: 'model', actor: { kind: 'ui' }, rootPath, sources: [],
+  }, method, args, new AbortController().signal, async (operation, data) => {
+    if (operation === 'test.report.receipt') receipts.push(data);
+    else assert.equal(operation, 'test.record.get');
+    return { status: 'OK', evidenceSha256: 'a'.repeat(64) };
+  });
+  return { rootPath, receipts, request, render: (options: Partial<ReportExport>) => exportReport(request,
+    { runs: [run], filename: '报告.docx', ...options }) };
+}
+
+test('report upload rejects traversal, wrong model, corrupt evidence and missing chunks', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.render({ relativePath: '../parent' }), /目录/);
+  await assert.rejects(f.render({ filename: 'bad\\path' }), /目录/);
+  await assert.rejects(f.render({ sourceId: 'unknown' }), /目录/);
+  await assert.rejects(f.render({ runs: [{ ...run, modelId: 'other' }] }), /型号/);
+  await assert.rejects(f.render({ runs: [{ ...run, evidenceSha256: 'changed' }] }), /校验/);
+  const { uploadId } = await f.request('test.report.begin', {});
+  await assert.rejects(f.request('test.report.chunk', { uploadId, sequence: 2, file: 0, data: 'failed' }), /分片/);
+  await f.request('test.report.cancel', { uploadId });
+  assert.deepEqual(await readdir(path.join(f.rootPath, 'cache')), []);
+  assert.equal(f.receipts.length, 0);
+});
+
+test('combined report, sidecars, append, refusal and rollback with private Python', {
+  skip: !existsSync(path.join(path.dirname(exe), 'python/python.exe')),
+}, async t => {
+  const f = await fixture(t);
+  const result = await f.render({ xlsx: true, images: true,
+    runs: [run, { ...run, kind: 'monitoring', runId: 'monitor', name: '监视结果', items: [] }] });
+  const orig = await readFile(result.path);
+  const parts = unzipSync(orig);
+  const body = strFromU8(parts['word/document.xml']);
+  assert.match(body, /实测温度/);
+  assert.match(body, /监视结果/);
+  assert.match(body, /50.00%/);
+  assert.doesNotMatch(body, /未勾选项/);
+  assert.ok(parts['word/media/image1.png']);
+  assert.ok(unzipSync(await readFile(result.xlsxPath!))['xl/worksheets/sheet2.xml']);
+  assert.equal((await readFile(path.join(result.imagesPath!, '图1.png'))).toString('base64'), png);
+  await assert.rejects(f.render({}), /已存在/);
+  assert.deepEqual(orig, await readFile(result.path));
+  const appended = await f.render({ append: true, notes: '补充结果' });
+  assert.deepEqual(orig, await readFile(appended.backupPath!));
+  const changed = unzipSync(await readFile(appended.path));
+  assert.deepEqual(changed['word/header1.xml'], parts['word/header1.xml']);
+  const updated = strFromU8(changed['word/document.xml']);
+  assert.match(updated, /补充结果/);
+  assert.match(updated, /监视结果/);
+  assert.equal(f.receipts.length, 2);
+  await writeFile(result.path, 'invalid');
+  await assert.rejects(f.render({ append: true }), /生成失败/);
+  assert.equal(await readFile(result.path, 'utf8'), 'invalid');
+  assert.equal(f.receipts.length, 2);
+});
+
+test('monitoring report links the published Word and hash to a native event', {
+  skip: !existsSync(exe) || !existsSync(path.join(path.dirname(exe), 'python/python.exe')),
+}, async t => {
+  const { RuntimeManager } = await import('../packages/vtsuite-runtime-host/src/manager.js');
+  const { createServices } = await import('../packages/vtsuite-library/src/tools/index.js');
+  const { TestingService } = await import('../packages/vtsuite-testing/src/service.js');
+  const root = await mkdtemp(path.join(tmpdir(), 'vt-report-native-'));
+  const signal = new AbortController().signal;
+  const runtime = new RuntimeManager({ executable: exe, stateDirectory: path.join(root, 'runtime') });
+  const library = createServices({ catalogPath: path.join(root, 'catalog.json') });
+  const testing = new TestingService(runtime, library);
+  t.after(async () => { await testing.dispose(); await runtime.stop(); await rm(root, { recursive: true, force: true }); });
+  const { id } = await library.catalog.create({ name: '报告测试' }, signal);
+  await library.catalog.change(signal, data => { data.models[0].rootPath = root; });
+  const result = await exportReport((method, args) => testing.forModel(id, method, args, signal), {
+    filename: '监视测试', runs: [{ ...run, kind: 'monitoring', modelId: id }],
+  });
+  if (result.warnings?.some(message => message.includes('IPC_LISTEN_FAILED'))) {
+    assert.ok(unzipSync(await readFile(result.path))['word/document.xml']);
+    t.skip('Native IPC_LISTEN_FAILED, report still saved. Verify the event on an unrestricted host.');
+    return;
+  }
+  assert.deepEqual(result.warnings, []);
+  const events = await runtime.call('event.query', { modelId: id, scope: { modelId: id } }, signal);
+  const stored = (events.events as Array<{ type: string; runId: string; details: { path: string; sha256: string } }>)
+    .find(event => event.type === 'report.exported');
+  assert.equal(stored?.runId, run.runId);
+  assert.equal(stored?.details.path, result.path);
+  assert.equal(stored?.details.sha256, result.sha256);
+});

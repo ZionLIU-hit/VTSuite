@@ -67,7 +67,7 @@ target_include_directories(vtsuite_tm_core PUBLIC tm tm/core tm/protocol tm/form
 target_link_libraries(vtsuite_tm_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Sql)
 target_compile_definitions(vtsuite_tm_core PRIVATE VTSUITE_RUNTIME_VERSION="${PROJECT_VERSION}")
 add_library(vtsuite_runtime_core STATIC
-  src/MonitoringService.cpp src/HistoryService.cpp src/TmService.cpp src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp
+  src/MonitoringService.cpp src/RecordingCleanup.cpp src/HistoryService.cpp src/TmService.cpp src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp
   history/HistoryPlotJson.cpp history/HistoryPairedPlotJson.cpp history/HistoryAlignedPairs.cpp
   history/HistoryPairedWire.cpp history/HistoryReplayService.cpp history/HistoryStatistics.cpp
   history/HistoryIntervals.cpp

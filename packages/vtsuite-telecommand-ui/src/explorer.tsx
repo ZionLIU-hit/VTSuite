@@ -1,3 +1,4 @@
+import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
 import { TelecommandController } from './controller.js';
@@ -100,6 +101,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   };
 
   const menu = state.modal?.kind === 'resource-menu' ? state.modal as MenuState : undefined;
+  const pendingProtocol = state.dirty || state.protocolDraft?.dirty || state.externalChange;
   const categoryPaths = [...new Set(categories.flatMap(category => { const parts = category.split('/').filter(Boolean); return parts.map((_, index) => parts.slice(0, index + 1).join('/')); }))];
   const renderCategory = (category: string): React.ReactNode => {
     const children = categoryPaths.filter(path => path.includes('/') && path.slice(0, path.lastIndexOf('/')) === category);
@@ -121,7 +123,12 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
           const multiSelected = state.selectedCommandIds.includes(command.command_id);
           const selected = command.command_id === state.commandId || multiSelected;
           return <button className={'vtc-command-row' + (selected ? ' is-selected' : '')} data-command-id={command.command_id} aria-selected={selected} key={command.command_id}
-            title={[command.name, command.command_id, command.description].filter(Boolean).join('\n')}
+            {...commandDragProps(!pendingProtocol && state.protocol?.resourceId ? {
+              kind: 'command', modelId: state.modelId, resourceId: state.protocol.resourceId,
+              name: command.name || command.command_id, commandId: command.command_id,
+            } : undefined)}
+            title={[command.name, command.command_id, command.description,
+              pendingProtocol ? '保存或刷新协议后可拖入测试细则' : '可拖入测试细则'].filter(Boolean).join('\n')}
             onClick={event => selectCommandRow(event, command.command_id)}
             onDoubleClick={() => { controller.patch({ selectedCommandIds: [command.command_id] }); void controller.selectCommand(command.command_id, true, 'generate'); }}
             onContextMenu={event => {
@@ -150,7 +157,26 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   };
   const descendants = (node: BinTreeNode): string[] => [...(node.row ? [String(node.row.resourceId)] : []), ...[...node.children.values()].flatMap(descendants)];
   const renderBinNode = (node: BinTreeNode, depth = 0): React.ReactNode => {
-    if (node.row) { const row = node.row, resourceId = String(row.resourceId), selected = selectedBins.includes(resourceId), menuIds = selected && selectedBins.length > 1 ? selectedBins : [resourceId]; return <div className={'vtc-bin-row ' + (selected || state.binId === resourceId ? 'is-selected' : '')} key={node.key} role="treeitem" aria-selected={selected || state.binId === resourceId} onContextMenu={event => openMenu(event, menuIds.length > 1 ? 'bin-files' : 'bin-file', { resourceId, resourceIds: menuIds, name: row.file?.name })}><button data-bin-resource-id={resourceId} title={row.file?.path ?? row.message} onClick={event => selectBinRows(event, resourceId)} onDoubleClick={async () => { if (!await selectBinFor(resourceId)) return; controller.patch({ page: 'decode', binTab: 'decode' }); await controller.decodeBin(); }}><span>{node.name}</span><small>{row.file ? row.file.size.toLocaleString() + ' 字节' : row.status}</small></button></div>; }
+    if (node.row) {
+      const row = node.row, resourceId = String(row.resourceId), selected = selectedBins.includes(resourceId);
+      const menuIds = selected && selectedBins.length > 1 ? selectedBins : [resourceId];
+      const editing = state.binSettingsDirty && state.binId === resourceId;
+      return <div className={'vtc-bin-row ' + (selected || state.binId === resourceId ? 'is-selected' : '')}
+        key={node.key} role="treeitem" aria-selected={selected || state.binId === resourceId}
+        onContextMenu={event => openMenu(event, menuIds.length > 1 ? 'bin-files' : 'bin-file', { resourceId, resourceIds: menuIds, name: row.file?.name })}>
+        <button data-bin-resource-id={resourceId}
+          {...commandDragProps(row.file && !editing ? { kind: 'bin', modelId: state.modelId, resourceId, name: node.name } : undefined)}
+          title={[row.file?.path ?? row.message, row.file && (editing ? '保存设置后可拖入测试细则' : '可拖入测试细则')].filter(Boolean).join('\n')}
+          onClick={event => selectBinRows(event, resourceId)}
+          onDoubleClick={async () => {
+            if (!await selectBinFor(resourceId)) return;
+            controller.patch({ page: 'decode', binTab: 'decode' });
+            await controller.decodeBin();
+          }}>
+          <span>{node.name}</span><small>{row.file ? row.file.size.toLocaleString() + ' 字节' : row.status}</small>
+        </button>
+      </div>;
+    }
     const collapsed = folderCollapsed[node.key] ?? controller.scrollPositions.get(`${state.modelId}:bin-folder:${node.key}`) === 1;
     const toggle = () => { const next = !collapsed; setFolderCollapsed(current => ({ ...current, [node.key]: next })); controller.scrollPositions.set(`${state.modelId}:bin-folder:${node.key}`, next ? 1 : 0); };
     const resourceIds = descendants(node);

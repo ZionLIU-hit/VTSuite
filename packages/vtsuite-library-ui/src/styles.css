@@ -1084,9 +1084,6 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-shell-overlay
   background:transparent;
 }
 .vt-main .vt-directory-toggle:hover { background:var(--vt-layer2); }
-.vt-command-group { padding: 5px 12px; }
-.vt-command-group > .vt-directory-toggle { width: 100%; justify-content: flex-start; }
-.vt-command-group > .vt-directory-toggle small { color: var(--vt-muted); }
 .vt-directory-toggle svg { flex:none; width:18px; height:18px; color:var(--vt-accent); }
 .vt-directory-chevron { flex:none; width:10px; color:var(--vt-muted); }
 .vt-directory-toggle strong { overflow:hidden; text-overflow:ellipsis; }
@@ -1226,3 +1223,5 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-shell-overlay
 .vt-resource-context button{text-align:left}
 .vt-browse-file-context { max-width:min(340px,calc(100vw - 8px)); max-height:calc(100vh - 8px); overflow:auto; }
 .vt-browse-file-context-detail { padding:4px 8px; color:var(--vt-muted); font-size:var(--vtsuite-font-detail,12px); white-space:normal; overflow-wrap:anywhere; }
+
+.vt-source-detail[draggable=true], .vt-browse-file span[draggable=true] { cursor: grab; }

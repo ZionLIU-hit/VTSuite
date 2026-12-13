@@ -3,6 +3,10 @@
 #include "core/CommandDecoder.h"
 #include "presentation/CommandParameterPresentation.h"
 #include <QTest>
+#include <QCryptographicHash>
+#include <QTemporaryDir>
+#include <QFile>
+#include <QDir>
 using namespace vtsuite;
 using namespace vtc;
 
@@ -112,6 +116,34 @@ QByteArray wire(const CommandDefinition& command) {
 class CommandPresentationTest final : public QObject {
   Q_OBJECT
 private slots:
+  void archivedBinRetainsIdentityOnlyForAnExactHashMatch() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QDir commands(root.filePath("指令"));
+    QVERIFY(commands.mkpath("独立指令/2026-12-08"));
+    QVERIFY(commands.mkpath("独立指令/2026-12-09"));
+    BinaryResourceContext context;
+    context.setModelCommands(commands.absolutePath());
+    const QJsonObject meta = BinaryResourceContext::withPathBase({}, BinaryResourceContext::ModelCommandsBase);
+    const auto file = QStringLiteral("测试.bin");
+    auto write = [](QString name, QByteArray data) {
+      QFile target(name);
+      return target.open(QIODevice::WriteOnly | QIODevice::NewOnly) && target.write(data) == data.size();
+    };
+    const auto archived = commands.filePath("独立指令/2026-12-09/" + file);
+    const auto legacy = commands.filePath(file);
+    const auto hash = QString::fromLatin1(QCryptographicHash::hash("fixture", QCryptographicHash::Sha256).toHex());
+    QVERIFY(write(commands.filePath("独立指令/2026-12-08/" + file), "changed"));
+    QCOMPARE(context.resolveReadPath(file, meta, nullptr, hash), legacy);
+    QVERIFY(write(archived, "fixture"));
+    QCOMPARE(context.resolveReadPath(file, meta, nullptr, hash), archived);
+    QCOMPARE(context.resolveReadPath(file, meta), legacy);
+    QCOMPARE(context.resolveReadPath("独立指令/2026-12-09/" + file, meta), archived);
+    QVERIFY(context.resolveReadPath("独立指令/2026-02-31/" + file, meta).isEmpty());
+    QVERIFY(context.resolveReadPath("独立指令/../" + file, meta).isEmpty());
+    QVERIFY(write(legacy, "restored"));
+    QCOMPARE(context.resolveReadPath(file, meta, nullptr, hash), legacy);
+  }
   void usesVtcBusinessRowsAndClipboardWithoutPacketHeaderFields() {
     const auto command = presentationCommand(); const auto bytes = wire(command); QVERIFY(!bytes.isEmpty());
     const auto core = CommandDecoder().decode(bytes, QList<CommandDefinition>{command}).toJson(); QCOMPARE(core.value("status").toString(), QStringLiteral("UNIQUE_MATCH"));

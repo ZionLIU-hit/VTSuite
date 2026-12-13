@@ -47,7 +47,7 @@ test('the monitor defaults to a live run while honoring an explicit visible sele
   assert.equal(preferredRun([done], '')?.runId, 'done');
 });
 
-test('preparing approval stays read-only and an asynchronous review cannot cross models', async () => {
+test('a single-click publication cannot cross models while review is pending', async () => {
   const calls: string[] = [];
   let releaseReview: ((result: Approval) => void) | undefined;
   const controller = new TestingController(async (_modelId, method) => {
@@ -59,12 +59,12 @@ test('preparing approval stays read-only and an asynchronous review cannot cross
   }, async (_modelId, method) => { throw new Error('Unexpected human operation: ' + method); });
   controller.selectModel('one');
   await controller.acceptImport({ ...makeSpecification('one', '流程'), review_status: 'PENDING_REVIEW', revision: 'r1' }, 'one');
-  let presented = false;
-  const pending = controller.prepareApproval(() => { presented = true; });
+  controller.patch({ phase: 'review', preflight: { hash: 'check', errors: [], warnings: [], frozen_steps: [] } });
+  const pending = controller.publish();
   controller.selectModel('two');
   releaseReview?.({ bindingMessage: 'model-one-only', preflight: { errors: [], warnings: [], frozen_steps: [] } });
   await pending;
-  assert.equal(presented, false);
+  assert.equal(controller.getSnapshot().publication, undefined);
   assert.equal(controller.getSnapshot().draft, undefined);
   assert.ok(calls.includes('test.publish.review'));
   assert.ok(!calls.includes('test.publish.approve'));
@@ -78,8 +78,8 @@ test('frame evidence uses native timing, precise raw samples and blockage explan
   ] }));
   assert.match(rendered, /701/);
   assert.match(rendered, /18446744073709551615/);
-  assert.match(rendered, /750 ms/);
-  assert.match(rendered, /数据过期（上限 500 ms）/);
+  assert.match(rendered, /0\.75 s/);
+  assert.match(rendered, /数据过期（上限 0\.5 s）/);
   assert.match(rendered, /缺少历史样本（当前 2 \/ 10 条）/);
   const history = normalizeHistoryEvidence({ telemetry_id: 'YawInternal', reference: 'udp-b/pkt-1/Yaw' });
   assert.deepEqual(history, { telemetry_id: 'YawInternal', reference: 'udp-b/pkt-1/Yaw', telemetryId: 'Yaw', sourceId: 'udp-b', packetId: 'pkt-1' });
@@ -209,6 +209,6 @@ test('structured authoring separates global and phase rules, trigger and verdict
   assert.doesNotMatch(html, /表格速编|结构化精编|BIN 制品|等待触发超时/);
   for (const label of ['全局监视', '阶段监视', '状态监视规则包', '高级设置', 'BIN 指令文件'])
     assert.ok(html.includes(label), label);
-  for (const label of ['触发条件等待上限（ms）', '结果判读时限（ms）'])
+  for (const label of ['触发条件等待上限（s）', '结果判读时限（s）'])
     assert.equal(html.split(label).length, 2, label);
 });

@@ -94,6 +94,12 @@ QString directory(const ResourceScope& scope, const QStringList& parts, bool cre
   return root;
 }
 
+// Editable specifications are project documents. Only private state such as
+// publication snapshots, locks and transfer files belongs under .vtsuite.
+QString draftDirectory(const ResourceScope& scope, bool create = false) {
+  return childDirectory(modelRoot(scope), QStringLiteral("测试细则"), create);
+}
+
 QString revisionPath(const ResourceScope& scope, const QString& id, int revision, bool create = false) {
   require(revision > 0, "PUBLICATION_REVISION_REQUIRED", "请选择已发布版本。");
   return QDir(directory(scope, {"publications", checkedId(id)}, create)).filePath(QString("rev-%1.json").arg(revision));
@@ -161,6 +167,7 @@ QJsonObject publicationSummary(const QJsonObject& publication) {
                          "source_spec_sha256", "snapshot_sha256"})
     result[key] = publication.value(key);
   result["name"] = publication.value("specification").toObject().value("name");
+  result["source_revision"] = publication.value("specification").toObject().value("revision");
   return result;
 }
 
@@ -171,33 +178,44 @@ struct DraftFile {
 
 QList<DraftFile> draftFiles(const ResourceScope& scope, const QString& id = {}) {
   static const QRegularExpression datedName(R"(_[0-9]{8}-[0-9]{6}_[A-F0-9]{8}$)");
-  const QDir root(directory(scope, {"drafts"}));
+  const auto current = draftDirectory(scope);
   QList<DraftFile> drafts;
-  QSet<QString> seen;
-  for (const auto& entry : root.entryList({"*" + kDraftExtension}, QDir::Files, QDir::Time)) {
-    RequestGuard::checkpoint();
-    const auto stem = entry.chopped(kDraftExtension.size());
-    const bool hasDatedName = datedName.match(stem).hasMatch();
-    if (!id.isEmpty() && stem != id && !hasDatedName) continue;
-    const auto path = root.filePath(entry);
-    QJsonObject content;
-    try {
-      content = readJson(path, "TEST_SPEC_NOT_FOUND");
-    } catch (const RuntimeError& error) {
-      if (id.isEmpty() || stem == id || interruption(error)) throw;
-      continue;
+  QSet<QString> seen, primaryIds;
+  // Reading an existing project is side-effect free. New saves use the public
+  // directory, while older files are still addressable by specification ID.
+  for (const auto& folder : {current, directory(scope, {"drafts"})}) {
+    const QDir root(folder);
+    for (const auto& entry : root.entryList({"*" + kDraftExtension}, QDir::Files, QDir::Time)) {
+      RequestGuard::checkpoint();
+      const auto stem = entry.chopped(kDraftExtension.size());
+      const bool hasDatedName = datedName.match(stem).hasMatch();
+      if (!id.isEmpty() && stem != id && !hasDatedName) continue;
+      const auto path = root.filePath(entry);
+      QJsonObject content;
+      try {
+        content = readJson(path, "TEST_SPEC_NOT_FOUND");
+      } catch (const RuntimeError& error) {
+        if (id.isEmpty() || stem == id || interruption(error)) throw;
+        continue;
+      }
+      const auto storedId = content.value("specification_id").toString();
+      if (!id.isEmpty() && stem != id && storedId != id) continue;
+      checkedId(storedId);
+      require((hasDatedName || storedId == stem) && (id.isEmpty() || storedId == id)
+        && content.value("model_id") == scope.modelId && content.value("schema_version") == "2.0",
+        "TEST_STORAGE_CORRUPT", "测试细则身份与型号目录不匹配。");
+      // Never let deleting or updating one version silently expose another
+      // from a different directory. Preserve same-folder rename recovery.
+      if (seen.contains(storedId)) {
+        require(!primaryIds.contains(storedId), "TEST_STORAGE_CONFLICT",
+          "新旧目录存在相同的测试细则标识，请核对后保留一份：" + storedId);
+        continue;
+      }
+      seen.insert(storedId);
+      drafts.append({path, content});
+      if (!id.isEmpty()) break;
     }
-    const auto storedId = content.value("specification_id").toString();
-    if (!id.isEmpty() && stem != id && storedId != id) continue;
-    checkedId(storedId);
-    require((hasDatedName || storedId == stem) && (id.isEmpty() || storedId == id)
-      && content.value("model_id") == scope.modelId && content.value("schema_version") == "2.0",
-      "TEST_STORAGE_CORRUPT", "测试细则身份与型号目录不匹配。");
-    // The newest file wins if the old name survived a process interruption during a rename.
-    if (seen.contains(storedId)) continue;
-    seen.insert(storedId);
-    drafts.append({path, content});
-    if (!id.isEmpty()) break;
+    if (folder == current) primaryIds = seen;
   }
   return drafts;
 }
@@ -347,15 +365,20 @@ QString draftChecksum(const QJsonObject& draft) {
 QString saveDraftFile(const ResourceScope& scope, const QJsonObject& draft, const QString& previousPath) {
   const auto checksum = draftChecksum(draft);
   const auto suffix = "_" + checksum + kDraftExtension;
-  if (previousPath.endsWith(suffix)) {
+  const QDir target(draftDirectory(scope, true));
+  const QFileInfo previous(previousPath);
+  const bool sameContent = previousPath.endsWith(suffix);
+  if (sameContent && previous.absolutePath() == target.absolutePath()) {
     writeJson(previousPath, draft);
     return previousPath;
   }
   const auto timestamp = QDateTime::fromString(draft.value("updated_at_utc").toString(), Qt::ISODateWithMs);
   const auto date = (timestamp.isValid() ? timestamp.toLocalTime() : QDateTime::currentDateTime())
     .toString("yyyyMMdd-HHmmss");
-  const auto filename = safeFilePart(draft.value("name").toString(), "测试细则", 70) + "_" + date + suffix;
-  const auto path = QDir(directory(scope, {"drafts"}, true)).filePath(filename);
+  // Moving a dated legacy draft during review must keep its existing BIN stem.
+  const auto filename = sameContent ? previous.fileName()
+    : safeFilePart(draft.value("name").toString(), "测试细则", 70) + "_" + date + suffix;
+  const auto path = target.filePath(filename);
   require(!QFileInfo::exists(path), "TEST_STORAGE_CONFLICT", "同名测试细则文件已存在。");
   writeJson(path, draft);
   if (!previousPath.isEmpty() && !QFile::remove(previousPath)) {
@@ -1062,6 +1085,9 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
       errors.append(problem("TEST_MONITORING_ACTION_INVALID", "过程监视动作需要选择告警或急停。", start, "monitoring_snapshot"));
   }
   if (!guards.isEmpty()) monitoring["step_scoped_guards"] = guards;
+  // Keep presentation choices alongside the frozen rules, outside the monitoring evaluator.
+  const auto reports = monitor.value("reportByRule").toObject();
+  if (!reports.isEmpty()) monitoring["reportByRule"] = reports;
   for (const auto& fingerprint : pinnedTelemetry)
     if (fingerprint.value("tm_protocol_sha256") != tmProtocolHash || fingerprint.value("tm_protocol_resource_id") != tmProtocolId)
       errors.append(problem("TEST_CALL_TELEMETRY_CHANGED", "当前遥测协议与被调用发布版本的遥测指纹不一致。"));
@@ -1208,7 +1234,8 @@ QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& i
   require(!QFileInfo::exists(file), "VERSION_CONFLICT", "发布版本已存在，请刷新。");
 
   auto draftPath = existing.path;
-  if (!draftPath.endsWith("_" + draftChecksum(draft) + kDraftExtension))
+  if (QFileInfo(draftPath).absolutePath() != draftDirectory(scope)
+      || !draftPath.endsWith("_" + draftChecksum(draft) + kDraftExtension))
     draftPath = saveDraftFile(scope, draft, draftPath);
   QStringList createdBins;
   QString createdBinDirectory;

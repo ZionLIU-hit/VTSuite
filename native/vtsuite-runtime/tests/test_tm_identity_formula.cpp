@@ -5,6 +5,7 @@
 
 #include <QElapsedTimer>
 #include <QtTest>
+#include <limits>
 
 class TelemetryIdentityFormulaTest final : public QObject
 {
@@ -167,6 +168,33 @@ private slots:
         QCOMPARE(store.validSampleCount(0), 0);
     }
 
+    void testingCriterionBindingAndAbsoluteTolerance()
+    {
+        TelemetryDefinition first;
+        first.id = QStringLiteral("test1");
+        first.aliases.append(QStringLiteral("shared"));
+        TelemetryDefinition second;
+        second.id = QStringLiteral("test2");
+        second.aliases.append(QStringLiteral("shared"));
+        TelemetryStore store;
+        QString error;
+        QVERIFY2(store.initialize({first, second}, &error), qPrintable(error));
+        QJsonObject criterion{{"kind", "STRUCTURED"}, {"op", "approximately_equal"},
+                              {"value", 1}, {"absolute_tolerance", 0.001}};
+        const auto issue = [&](const QString& id) {
+            criterion["telemetry_ref"] = id;
+            return VerdictEngine::validateTestingCriterion(store, criterion).value("error").toString();
+        };
+        QVERIFY(issue("test1").contains(QStringLiteral("未知误差方式")));
+        criterion["tolerance_mode"] = "absolute";
+        QVERIFY(issue("test1").isEmpty());
+        QVERIFY(issue("").contains(QStringLiteral("尚未选择遥测")));
+        QVERIFY(issue("shared").contains(QStringLiteral("多个同名")));
+        QVERIFY(issue("absent").contains(QStringLiteral("当前协议未找到")));
+        criterion["source_id"] = "missing";
+        QVERIFY(issue("test1").contains(QStringLiteral("来源或报文")));
+    }
+
     void testingFormulaBindsEnumAndKeepsExactUnsignedValues()
     {
         TelemetryDefinition raw;
@@ -230,6 +258,106 @@ private slots:
         store.applyBatch(batch);
         const auto wrapped = VerdictEngine::evaluateTestingCriterion(store, counterCriterion, baseline);
         QCOMPARE(wrapped.value("state").toString(), QStringLiteral("TRUE"));
+    }
+
+    void testingCounterAutomaticRollover()
+    {
+        const auto check = [](const TelemetryDefinition& field, int width, quint64 maximum,
+                              const QJsonObject& overrides = QJsonObject{}) {
+            TelemetryStore store;
+            QString error;
+            QVERIFY2(store.initialize({field}, &error), qPrintable(error));
+            QJsonObject rule = overrides;
+            rule["op"] = "counter_increment";
+            rule["telemetry_ref"] = field.id;
+            const auto validation = VerdictEngine::validateTestingCriterion(store, rule);
+            QVERIFY2(validation.value("valid").toBool(), qPrintable(validation.value("error").toString()));
+            const auto update = [&](quint64 value) {
+                TelemetryBatch batch;
+                TelemetryUpdate sample;
+                sample.telemetryIndex = 0;
+                sample.rawInteger = QString::number(value);
+                sample.logicalRawBitWidth = width;
+                batch.updates.append(sample);
+                store.applyBatch(batch);
+            };
+            update(maximum);
+            const auto baseline = VerdictEngine::captureTestingBaseline(store, QJsonArray{rule});
+            QVERIFY(baseline.value("valid").toBool());
+            auto evaluate = [&] {
+                return VerdictEngine::evaluateTestingCriterion(store, rule, baseline).value("state").toString();
+            };
+            QCOMPARE(evaluate(), QStringLiteral("INDETERMINATE")); // No fresh sample.
+            update(0);
+            QCOMPARE(evaluate(), QStringLiteral("TRUE"));
+            update(1);
+            QCOMPARE(evaluate(), QStringLiteral("FALSE"));
+            if (maximum > 1) {
+                rule["increment"] = 2;
+                QCOMPARE(evaluate(), QStringLiteral("TRUE"));
+            }
+            if (maximum < 9007199254740991ULL) {
+                rule["increment"] = static_cast<qint64>(maximum + 1);
+                QVERIFY(!VerdictEngine::validateTestingCriterion(store, rule).value("valid").toBool());
+                rule["increment"] = 1;
+                update(maximum + 1);
+                QCOMPARE(evaluate(), QStringLiteral("INDETERMINATE"));
+            }
+        };
+
+        TelemetryDefinition field;
+        field.id = QStringLiteral("Counter");
+        field.dataType = TelemetryDataType::Boolean;
+        check(field, 1, 1);
+        field.dataType = TelemetryDataType::UInt8;
+        field.bitWidth = 1;
+        check(field, 1, 1);
+        field.bitWidth = 2;
+        check(field, 2, 3);
+        field.bitWidth = 0;
+        field.positions = {{0, 5}, {0, 4}};
+        check(field, 2, 3);
+        field.positions.clear();
+        check(field, 8, 255);
+        check(field, 8, 9, {{"wrap_modulus", 10}});
+        check(field, 8, 3, {{"telemetry_width_bits", 2}});
+        field.dataType = TelemetryDataType::UInt32;
+        field.declaredLength = 3;
+        check(field, 24, 16777215);
+        field.dataType = TelemetryDataType::UInt64;
+        field.declaredLength = 8;
+        check(field, 64, std::numeric_limits<quint64>::max());
+    }
+
+    void testingCounterRejectsInvalidDefinitionsAndOverrides()
+    {
+        TelemetryDefinition field;
+        field.id = QStringLiteral("Counter");
+        const auto reject = [&](QJsonObject rule) {
+            TelemetryStore store;
+            QString error;
+            QVERIFY2(store.initialize({field}, &error), qPrintable(error));
+            rule["op"] = "counter_increment";
+            rule["telemetry_ref"] = field.id;
+            QVERIFY(!VerdictEngine::validateTestingCriterion(store, rule).value("valid").toBool());
+            QCOMPARE(VerdictEngine::evaluateTestingCriterion(store, rule).value("state").toString(),
+                     QStringLiteral("INDETERMINATE"));
+        };
+        field.dataType = TelemetryDataType::Float32;
+        reject({});
+        field.dataType = TelemetryDataType::Int16;
+        reject({});
+        field.dataType = TelemetryDataType::UInt8;
+        field.bitWidth = 2;
+        field.bitFieldSigned = true;
+        reject({});
+        field.bitFieldSigned = false;
+        reject({{"increment", 0}});
+        reject({{"increment", 0.5}});
+        reject({{"wrap_modulus", 0}});
+        reject({{"wrap_modulus", 5}});
+        reject({{"telemetry_width_bits", 3}});
+        reject({{"telemetry_width_bits", 0}});
     }
 
     void testingFormulaAndCounterReadOnlyCapturedBaselines()

@@ -19,6 +19,7 @@ public:
 private:
   std::shared_ptr<TcService> tc_;
   std::shared_ptr<TmService> tm_;
+  EventStore& events_;
   TestSpecifications specifications_;
   TestRecords records_;
   TestingRunner runner_;

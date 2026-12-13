@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 
 const shapes = {
+  more: <path d="m5 8 5 5 5-5" strokeWidth="2"/>,
   zoom: <><path d="M3 3h4m3 0h3m0 3v4M3 6v6h5"/><circle cx="13" cy="13" r="3.2"/><path d="m15.4 15.4 3.6 3.6"/></>,
   fit: <path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/>,
   linkedZoom: <><rect x="2" y="2" width="16" height="6" rx="1"/><rect x="2" y="12" width="16" height="6" rx="1"/><path d="M7 5v10m6-10v10"/></>,
@@ -63,17 +64,47 @@ export function useDismissibleDetails(ref: React.RefObject<HTMLDetailsElement | 
   };
 }
 
-export function FigureTool({icon,label,onClick,pressed,disabled}:{icon:IconName;label:string;onClick():void;pressed?:boolean;disabled?:boolean}){
-  return <button className={`vh-figure-tool ${icon === 'settings' || icon === 'copy' ? 'vtm-emphasis-action' : 'vtm-toggle-action'}`} type="button" aria-label={label} title={label} aria-pressed={pressed} disabled={disabled} onClick={onClick}><Glyph name={icon}/></button>;
+type ToolAction = { icon: IconName; label: string; onClick(): void; pressed?: boolean; disabled?: boolean };
+export function FigureTool({icon,label,onClick,pressed,disabled}: ToolAction){
+  return <button className={`vh-figure-tool ${icon === 'settings' || icon === 'copy' ? 'vtm-emphasis-action' : 'vtm-toggle-action'}`} type="button" aria-label={label} title={icon === 'copy' ? '复制整个图窗（Ctrl+C）' : label}
+    aria-keyshortcuts={icon === 'copy' ? 'Control+C Meta+C' : undefined} aria-pressed={pressed} disabled={disabled} onClick={onClick}><Glyph name={icon}/></button>;
+}
+export function FigureSplitTool({ secondary, ...primary }: ToolAction & { secondary: ToolAction }) {
+  const checked = secondary.pressed;
+  const label = primary.label + '选项';
+  return <div className="vh-figure-split" role="group" aria-label={primary.label + '工具'}>
+    <FigureTool {...primary}/>
+    {secondary.disabled ? <FigureTool icon="more" label={label} disabled onClick={secondary.onClick}/> :
+      <FigureMenu icon="more" label={label}>
+        <button type="button" role={checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+          aria-checked={checked} onClick={secondary.onClick}>
+          <Glyph name={secondary.icon}/>{secondary.label}
+          {checked && <span aria-hidden="true">✓</span>}
+        </button>
+      </FigureMenu>}
+  </div>;
 }
 export function FigureMenu({icon,label,children}:{icon:IconName;label:string;children:React.ReactNode}){
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const dismissProps = useDismissibleDetails(detailsRef);
   return <details ref={detailsRef} className="vh-figure-menu" {...dismissProps}>
-    <summary className="vh-figure-tool" title={label} aria-label={label}><Glyph name={icon}/></summary>
+    <summary className="vh-figure-tool" title={label} aria-label={label} aria-haspopup="menu"
+      onKeyDown={event => {
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+        event.preventDefault();
+        const menu = detailsRef.current!;
+        menu.open = true;
+        const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+        items.at(event.key === 'ArrowDown' ? 0 : -1)?.focus();
+      }}><Glyph name={icon}/></summary>
     <div role="menu" aria-label={label} onClick={event=>{
       const target = (event.target as HTMLElement).closest('button');
-      if (target && !(target as HTMLButtonElement).disabled && detailsRef.current) detailsRef.current.open = false;
+      if (target && !target.disabled && detailsRef.current) {
+        const menu = detailsRef.current;
+        const restoreFocus = menu.contains(menu.ownerDocument.activeElement);
+        menu.open = false;
+        if (restoreFocus) menu.querySelector('summary')?.focus();
+      }
     }}>{children}</div>
   </details>;
 }

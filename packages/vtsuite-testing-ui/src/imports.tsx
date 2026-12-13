@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Dialog, FeedbackList, SelectField, Status, TextField, uploadBytes } from './components.js';
 import { StepEditor, type EditorResources, type ResourceChoice } from './step-editor.js';
-import { stepKinds, textOf, withSteps, type Call, type Json, type Preview, type Specification } from './model.js';
+import { preflightText, stepKinds, textOf, withSteps, type Call, type Json, type Preview, type Specification } from './model.js';
 
 export function ImportDialog({ call, close, imported, spreadsheets, directories, resources, definitions }: {
   call: Call; close(): void; imported(specification: Specification): void;
@@ -92,7 +92,7 @@ export function ImportDialog({ call, close, imported, spreadsheets, directories,
               <td>{row.row_number}</td><td>{textOf(row.original) || '—'}</td>
               <td>{step ? <button className="vt-test-cell-action" onClick={() => setSelectedId(step.step_id)}>{stepKinds[step.step_kind]} / {step.step_name || '未命名步骤'}</button> : '—'}</td>
               <td><Status value={row.status?.toUpperCase()}/></td>
-              <td>{row.diagnostics?.length ? <FeedbackList items={row.diagnostics} tone={row.status === 'ERROR' ? 'bad' : 'warn'}/> : '—'}</td>
+              <td>{row.diagnostics?.length ? <FeedbackList items={row.diagnostics.map(item => preflightText(item, preview.specification.steps))} tone={row.status === 'ERROR' ? 'bad' : 'warn'}/> : '—'}</td>
             </tr>;
           })}</tbody></table></div>
         {selected && <StepEditor key={selected.step_id} step={selected} resources={resources} definitions={definitions}

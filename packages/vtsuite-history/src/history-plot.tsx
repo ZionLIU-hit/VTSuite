@@ -145,15 +145,20 @@ export interface HistoryPlotProps {
 interface XYPoint { x: number; y: number; source: HistoricalPlotPoint; breakBefore?: boolean }
 type NumericRange = [number, number];
 interface AxisRangeOverride { x?: NumericRange; left?: NumericRange; right?: NumericRange; y?: NumericRange; z?: NumericRange }
-const HISTORY_BOX_HOLD_MS = 320;
-const HISTORY_DRAG_SLOP_PX = 6;
+const HISTORY_BOX_HOLD_MS = 150;
+const HISTORY_BOX_DRAG_PX = 8;
+const HISTORY_CLICK_MAX_MS = 320;
 const HISTORY_CALLOUT_HOVER_MS = 350;
 type PlotBrush = { fromX: number; toX: number; fromY: number; toY: number };
-type PlotPointer = { id: number; button: 0 | 1; target: SVGSVGElement; x: number; y: number; pressedAt: number; tool: boolean; hit?: PlotPointHit };
+type PlotPointer = { id: number; button: 0 | 1; target: SVGSVGElement; x: number; y: number; pressedAt: number; tool: boolean };
 
 export function historyBoxGesture(moved: number, elapsed: number, tool = false) {
-  if (tool || elapsed >= HISTORY_BOX_HOLD_MS) return 'box';
-  return moved > HISTORY_DRAG_SLOP_PX ? 'ordinary' : 'pending';
+  // A deliberate drag should paint the brush even when released before the hold timer fires.
+  return tool || moved >= HISTORY_BOX_DRAG_PX || elapsed >= HISTORY_BOX_HOLD_MS ? 'box' : 'pending';
+}
+
+export function isHistorySampleClick(moved: number, elapsed: number) {
+  return moved < 5 && elapsed < HISTORY_CLICK_MAX_MS;
 }
 
 export function historyZoomBox(brush: PlotBrush, scaleX: number, scaleY: number, timeAxis?: { top: number; height: number }) {
@@ -841,6 +846,21 @@ export function formatCompactCalloutText(name: string, telemetryId: string | und
   return `${head}\n${timeText}\n${valueLine}`;
 }
 
+// Keep room for the telemetry identifier even when a long CJK name needs eliding.
+function referenceHeading(name: string, id: string | undefined, width: number) {
+  const fit = (text: string, available: number) => {
+    let used = 0, prefix = '';
+    for (const character of text) {
+      used += character.codePointAt(0)! > 255 ? 12 : 7;
+      if (used > available) return prefix + '…';
+      if (used <= available - 12) prefix += character;
+    }
+    return text;
+  };
+  const suffix = id && id !== name ? ' (' + fit(id, width - 56) + ')' : '';
+  return fit(name, width - tickTextWidth(suffix)) + suffix;
+}
+
 function sampleKey(point: HistoricalPlotPoint) {
   const identity = point.sampleIdentity;
   return JSON.stringify([identity?.recordingId ?? point.session ?? '', identity?.source ?? point.source ?? '',
@@ -1185,7 +1205,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   const axisRangeDraft = useRef<AxisRangeOverride>();
   const dragStart = useRef<number>();
   const dragStartY = useRef<number>();
-  const dragMode = useRef<'pending' | 'ordinary' | 'box' | 'pan' | 'panXY' | 'panXYZ'>();
+  const dragMode = useRef<'pending' | 'box' | 'pan' | 'panXY' | 'panXYZ'>();
   const dragRange = useRef<{ from: bigint; to: bigint }>();
   const dragAxisOrigin = useRef<{ x: NumericRange; y: NumericRange; right?: NumericRange; pan?: { x: number; y: number } }>();
   const dragHoldTimer = useRef<number>();
@@ -2073,12 +2093,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   const updateBoxGesture = (event: React.PointerEvent<SVGSVGElement>, pointer: PlotPointer) => {
     const moved = Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y);
     const elapsed = event.timeStamp - pointer.pressedAt;
-    // A little movement before the hold completes must not cancel the timer.
-    if (dragMode.current === 'pending' || dragMode.current === 'ordinary') {
-      const gesture = historyBoxGesture(moved, elapsed, pointer.tool);
-      if (gesture === 'box') armBox();
-      else if (gesture === 'ordinary') dragMode.current = 'ordinary';
-    }
+    if (dragMode.current === 'pending' && historyBoxGesture(moved, elapsed, pointer.tool) === 'box') armBox();
     if (dragMode.current !== 'box') return;
     return previewBox(event.currentTarget, event.clientX, event.clientY);
   };
@@ -2318,7 +2333,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     const seriesMeta = built.paths.find(item => item.id === hit.variableId);
     const axisMeta = availableAxes.find(item => item.variableId === hit.variableId);
     const name = seriesMeta?.name ?? hit.variableId;
-    const telemetryId = axisMeta?.reference?.telemetryId;
+    const telemetryId = axisMeta?.reference?.telemetryId || seriesSettings(hit.variableId)?.reference.telemetryId;
     const unit = seriesMeta?.unit && seriesMeta.unit.toLocaleLowerCase() !== 'code' ? seriesMeta.unit : '';
     const color = seriesMeta?.color ?? '#0b57d0';
     let exactValue = '';
@@ -2501,7 +2516,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         }
       }
       const sample = anchor?.source;
-      const telemetryId = availableAxes.find(axis => axis.variableId === path.id)?.reference?.telemetryId;
+      const telemetryId = availableAxes.find(axis => axis.variableId === path.id)?.reference?.telemetryId
+        || seriesSettings(path.id)?.reference.telemetryId;
       const name = telemetryId && telemetryId !== path.name ? `${path.name} (${telemetryId})` : path.name;
       const axisValue = sample?.axisValues?.y;
       const raw = axisValue?.raw ?? sample?.raw;
@@ -2515,7 +2531,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       const reading = formatCalloutValue(sample?.bucketProjection ? `≈ ${exactValue}` : exactValue, 25, modeForValue === 'raw' || path.isState);
       const decorate = (text: string) => text + (enumeration ? `（${enumeration}）` : '') + (unit ? ` ${unit}` : '');
       const timeText = sample ? formatReceiveTime(axisValue?.timeNs ?? sample.receiveNs, 3) : '—';
-      return { id: path.id, name, color: path.color, anchor, timeText, value: decorate(reading.display), exactValue: decorate(reading.full) };
+      return { id: path.id, name, heading: referenceHeading(path.name, telemetryId, referenceLabelWidth - 16),
+        color: path.color, anchor, timeText, value: decorate(reading.display), exactValue: decorate(reading.full) };
     });
   };
   const fitPlotLocally = () => {
@@ -2863,7 +2880,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           panXYZAt(pointX(event), pointY(event));
         } else if (dragMode.current === 'panXY') {
           panXYAt(pointX(event), pointY(event));
-        } else if (dragMode.current === 'pending' || dragMode.current === 'ordinary' || dragMode.current === 'box') {
+        } else if (dragMode.current === 'pending' || dragMode.current === 'box') {
           updateBoxGesture(event, pointer);
         }
       }}
@@ -2890,7 +2907,6 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           id: event.pointerId, button: event.button, target: event.currentTarget,
           x: event.clientX, y: event.clientY, pressedAt: event.timeStamp,
           tool: event.button === 0 && canBox && boxZoom,
-          hit: event.button === 0 ? hitTestAtClient(event.currentTarget, event.clientX, event.clientY) : undefined,
         };
         chartPointer.current = pointer;
         clearHover();
@@ -2947,8 +2963,10 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         if (!pointer || pointer.id !== event.pointerId || (event.buttons & (pointer.button === 0 ? 1 : 4))) return;
         const dx = event.clientX - pointer.x, dy = event.clientY - pointer.y;
         const moved = Math.hypot(dx, dy);
-        const clicked = pointer.button === 0 && moved < 5 && !pointer.tool
-          && event.timeStamp - pointer.pressedAt < HISTORY_BOX_HOLD_MS;
+        // Only clicks need the nearest sample. Avoid scanning large series before starting a drag.
+        const clicked = pointer.button === 0 && !pointer.tool
+          && isHistorySampleClick(moved, event.timeStamp - pointer.pressedAt);
+        const selectPoint = () => setSelectedPoint(hitTestAtClient(pointer.target, pointer.x, pointer.y));
         const selection = updateBoxGesture(event, pointer);
         const x = pointX(event), y = pointY(event);
         const orbit = cameraDrag.current;
@@ -2957,7 +2975,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
             const angles = rotateHistoryPlotView3D(orbit.azimuth, orbit.elevation, dx, dy);
             updateCamera({ yaw: angles.azimuth * Math.PI / 180, pitch: angles.elevation * Math.PI / 180,
               zoom: cameraDraft.current.zoom }, true, angles);
-          } else if (clicked) setSelectedPoint(pointer.hit);
+          } else if (clicked) selectPoint();
         } else if (selection) {
           commitPlotBox(selection);
         } else if (dragMode.current === 'panXY') {
@@ -2979,8 +2997,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
               right: origin.right ? panRange(origin.right, -dy, innerHeight) : undefined }, delta !== 0n);
           }
           if (delta !== 0n) publishWindow(range.from + delta, range.to + delta, true);
-        } else if (clicked && dragMode.current !== 'ordinary') {
-          setSelectedPoint(pointer.hit);
+        } else if (clicked) {
+          selectPoint();
         }
         endChartPointer();
         restoreHoverAt(event.currentTarget, event.clientX, event.clientY);
@@ -3171,7 +3189,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
             <title>{`${entry.name}\n${entry.timeText}\n${entry.exactValue}`}</title>
             <rect width={cardWidth} height={REFERENCE_LABEL_HEIGHT} rx="3" className="vh-reference-readout-bg"/>
             <path d="M 1 4 V 41" stroke={entry.color} strokeWidth="2"/>
-            <text x="7" y="11" className="vh-reference-series-name">{shorten(entry.name)}</text>
+            <text x="7" y="11" className="vh-reference-series-name">{entry.heading}</text>
             <text x="7" y="23" className="vh-reference-time">{shorten(entry.timeText)}</text>
             <text x="7" y="39" className="vh-reference-value">{shorten(entry.value)}</text>
           </g>)}
@@ -3276,7 +3294,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           <div className="vh-callout-head">
             <span className="vh-callout-swatch" style={{ background: info.color }}/>
             <span className="vh-callout-name" title={info.name}>{info.name}</span>
-            {info.telemetryId && info.telemetryId !== info.name && <span className="vh-callout-id">{info.telemetryId}</span>}
+            {info.telemetryId && info.telemetryId !== info.name && <span className="vh-callout-id" title={info.telemetryId}>{info.telemetryId}</span>}
           </div>
           <div className="vh-callout-time">{info.timeText}</div>
           {av ? <div className="vh-callout-paired">
@@ -3384,7 +3402,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         <button role="menuitem" onClick={() => { resetLegendLayout(); setContextMenu(undefined); }}>恢复默认图例位置和大小</button>
         <button role="menuitem" onClick={() => { fitPlotLocally(); setContextMenu(undefined); }}>适应全图</button>
         {onOpenSettings && <button role="menuitem" onClick={() => { onOpenSettings('curves'); setContextMenu(undefined); }}>曲线设置…</button>}
-        {onCopyImage && <button role="menuitem" onClick={() => { onCopyImage(); setContextMenu(undefined); }}>复制图像</button>}
+        {onCopyImage && <button role="menuitem" onClick={() => { onCopyImage(); setContextMenu(undefined); }}>复制整个图窗（Ctrl+C）</button>}
       </>}
     </div>}
     {!built.paths.length && <p className="vh-plot-empty">{series.length === 0 ? '当前子图尚未选择曲线，可在上方「曲线」菜单中勾选。' : '当前范围没有可绘制的有效样本。'}</p>}
@@ -3394,11 +3412,23 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
 /** Rasterize the current chart for an offline DOCX report. */
 export async function captureHistoryPlotPng(svg: SVGSVGElement, pixelRatio = 2,
   format: 'image/png' | 'image/jpeg' = 'image/png', fullLegend = false): Promise<Uint8Array> {
+  const canvas = await captureHistoryPlotCanvas(svg, pixelRatio, fullLegend);
+  const blob = await historyCanvasBlob(canvas, format);
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+export function historyCanvasBlob(canvas: HTMLCanvasElement, format: 'image/png' | 'image/jpeg' = 'image/png') {
+  return new Promise<Blob>((resolve, reject) => canvas.toBlob(value =>
+    value ? resolve(value) : reject(new Error('历史图图片生成失败。')), format));
+}
+
+/** Share the SVG and legend renderer with figure copy without encoding every panel twice. */
+export async function captureHistoryPlotCanvas(svg: SVGSVGElement, pixelRatio = 2, fullLegend = false) {
   const scale = Math.max(1, Math.min(pixelRatio, 3));
   const rect = svg.getBoundingClientRect();
   if (!rect.width || !rect.height) throw new Error('历史图尚未完成布局，无法导出。');
   const clone = svg.cloneNode(true) as SVGSVGElement;
-  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  // XMLSerializer supplies the SVG namespace; a second xmlns can break image decoding.
   clone.setAttribute('width', String(rect.width)); clone.setAttribute('height', String(rect.height));
   // Resolve the DSH theme and fonts before the SVG leaves its document.
   const originals = svg.querySelectorAll<SVGElement>('*'), children = clone.querySelectorAll<SVGElement>('*');
@@ -3407,7 +3437,8 @@ export async function captureHistoryPlotPng(svg: SVGSVGElement, pixelRatio = 2,
     for (const name of ['stroke','stroke-width','stroke-dasharray','fill','fill-opacity','opacity','font-family','font-size','font-weight','text-anchor'])
       children[i]!.style.setProperty(name, style.getPropertyValue(name));
   });
-  const legend = svg.closest('.vh-plot')?.querySelector<HTMLElement>('.vh-plot-legend');
+  const plot = svg.closest('.vh-plot');
+  const legend = plot?.querySelector<HTMLElement>('.vh-plot-legend');
   const entries = Array.from(legend?.querySelectorAll<HTMLButtonElement>('.vh-plot-legend-items button') ?? []);
   const box = legend?.getBoundingClientRect();
   const background = legend ? getComputedStyle(legend).backgroundColor : '#ffffff';
@@ -3424,8 +3455,9 @@ export async function captureHistoryPlotPng(svg: SVGSVGElement, pixelRatio = 2,
     const image = new Image();
     await new Promise<void>((resolve,reject)=>{image.onload=()=>resolve();image.onerror=()=>reject(new Error('历史绘图图层无法生成图像。'));image.src=url;});
     ctx.scale(scale,scale);
-    const plotBackground = getComputedStyle(svg).getPropertyValue('--vh-bg').trim();
-    ctx.fillStyle = plotBackground.startsWith('#') || plotBackground.startsWith('rgb') ? plotBackground : '#ffffff';
+    const backgroundColor = plot && getComputedStyle(plot).backgroundColor;
+    ctx.fillStyle = backgroundColor && backgroundColor !== 'rgba(0, 0, 0, 0)'
+      ? backgroundColor : getComputedStyle(svg).getPropertyValue('--vh-bg').trim() || '#fff';
     ctx.fillRect(0,0,rect.width,rect.height+extra);
     ctx.drawImage(image,0,0,rect.width,rect.height);
     if (legend && box && entries.length) {
@@ -3454,7 +3486,6 @@ export async function captureHistoryPlotPng(svg: SVGSVGElement, pixelRatio = 2,
       });
       ctx.restore();
     }
-    const blob=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(value=>value?resolve(value):reject(new Error('历史图图片生成失败。')),format));
-    return new Uint8Array(await blob.arrayBuffer());
+    return canvas;
   } finally { URL.revokeObjectURL(url); }
 }

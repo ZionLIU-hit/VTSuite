@@ -141,7 +141,7 @@ QJsonObject MonitoringService::snapshot(const QString& id) const {
   return {{"profileId",id},{"state",r?monitoringSessionStateText(r->sessionState()):"STOPPED"},{"sessionId",r?r->sessionId():QString()},
     {"elapsedMs",r?r->elapsedMs():0},{"rules",rules},{"reminders",reminders},{"archive",r?r->eventArchiveStatus():QJsonObject{}}};
 }
-QJsonObject MonitoringService::call(const QString& method,const QJsonObject& p,const ResourceScope& scope,const QJsonObject& binding) {
+QJsonObject MonitoringService::call(const QString& method,const QJsonObject& p,const ResourceScope& scope,const QJsonObject& binding,const QString& recordingPath) {
   const auto op=method.mid(QString("tm.monitor.").size()),id=p.value("profileId").toString();QString error;
   const auto load=[&]{MonitoringProfile profile;require(profiles_.load(id,&profile,&error),"MONITOR_NOT_FOUND",error);return profile;};
   const auto editable=[&]{require(!sessions_.isActive(id),"MONITOR_RUNNING","请先停止此准则，再修改或删除。");};
@@ -161,6 +161,11 @@ QJsonObject MonitoringService::call(const QString& method,const QJsonObject& p,c
   if(op=="remove"){editable();require(profiles_.remove(id,&error),"MONITOR_REMOVE_FAILED",error);return {{"status","OK"}};}
   if(op=="start"){
     const auto profile=load();const auto check=validation(profile,binding);require(check.value("status")!="ERROR","MONITOR_INVALID",QString::fromUtf8(QJsonDocument(check).toJson(QJsonDocument::Compact)));
+    if(!sessions_.isActive(id)) {
+      sessions_.runtimeFor(id)->setEventContextProvider([recordingPath] {
+        return recordingPath.isEmpty() ? QJsonObject{} : QJsonObject{{"databasePath", recordingPath}};
+      });
+    }
     require(sessions_.start(id,&error),"MONITOR_START_FAILED",error);return {{"status","OK"},{"runtime",snapshot(id)}};
   }
   if(op=="pause"||op=="resume"||op=="stop"||op=="stopAll"){
@@ -169,6 +174,11 @@ QJsonObject MonitoringService::call(const QString& method,const QJsonObject& p,c
   }
   if(op=="status")return {{"status","OK"},{"runtime",snapshot(id)},{"activeCount",sessions_.activeCount()},{"activeAlarmCount",sessions_.activeAlarmCount()},{"historicalPendingAlarmCount",sessions_.historicalPendingAlarmCount()}};
   if(op=="acknowledge"){require(sessions_.acknowledge(id,p.value("eventId").toString(),&error),"MONITOR_ACK_FAILED",error);return {{"status","OK"}};}
+  if(op=="sessions" && !p.value("sessionId").toString().isEmpty()){
+    auto data = profiles_.reportSession(id,p.value("sessionId").toString(),&error);
+    require(error.isEmpty(),"MONITOR_READ_FAILED",error);
+    return {{"status","OK"},{"session",data}};
+  }
   if(op=="sessions"){const auto values=profiles_.sessions(id,&error);require(error.isEmpty(),"MONITOR_READ_FAILED",error);return {{"status","OK"},{"sessions",values}};}
   if(op=="clearEvents"){
     const auto tails=profiles_.eventStreamTails(&error);require(error.isEmpty(),"MONITOR_CLEAR_FAILED",error);
@@ -176,6 +186,14 @@ QJsonObject MonitoringService::call(const QString& method,const QJsonObject& p,c
   }
   if(op=="events"){
     const auto session=p.value("sessionId").toString();
+    if (!session.isEmpty() && p.contains("reportCursor")) {
+      bool ok = false;
+      auto cursor = p.value("reportCursor").toString().toLongLong(&ok);
+      require(ok && cursor >= 0,"INVALID_ARGUMENT","监视事件分页位置无效。");
+      const auto events = profiles_.sessionEvents(id,session,0,200,&error,&cursor);
+      require(error.isEmpty(),"MONITOR_READ_FAILED",error);
+      return {{"status","OK"},{"events",events},{"nextCursor",cursor<0 ? QString{} : QString::number(cursor)}};
+    }
     const auto category=p.value("category").toString();using View=MonitoringWorkspaceEventFeed::View;
     const auto view=category=="alarms"?View::Alarms:category=="important"?View::Important:category=="active"?View::ActiveAlarms:category=="pending"?View::PendingAlarms:category=="run"?View::Run:View::All;
     auto events=session.isEmpty()?feed_.displayed(id,view,{}, {},id):profiles_.sessionEvents(id,session,qMax(0,p.value("offset").toInt()),qBound(1,p.value("limit").toInt(100),200),&error);

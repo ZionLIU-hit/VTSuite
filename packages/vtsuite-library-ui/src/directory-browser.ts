@@ -1,8 +1,7 @@
 import path from 'node:path';
 import { lstat, opendir, realpath } from 'node:fs/promises';
 import type { Source } from '../../vtsuite-library/src/types.js';
-import { isLooseCommand } from './registered-directory.js';
-import { COMMAND_CATEGORY, RECORDING_SUBDIRECTORY, isRecordingSidecar, resourceCategory } from '../../vtsuite-library/src/resource-kinds.js';
+import { isRecordingSidecar, resourceCategory } from '../../vtsuite-library/src/resource-kinds.js';
 import { resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 
 export interface DirectoryBrowseChild {
@@ -12,7 +11,6 @@ export interface DirectoryBrowseChild {
   relativePath: string;
   resourceId?: string;
   registeredSourceId?: string;
-  recordings?: boolean;
 }
 
 export interface DirectoryBrowsePage {
@@ -89,10 +87,20 @@ function decodeCursor(value: unknown): { directory: boolean; name: string } | un
   }
 }
 
+// Legacy sessions may stay in 数据 when migration is blocked by a writer lock.
+// Match the pair before paging without opening the database or changing discovery.
+function withoutLegacyRecordings(entries: DirectoryBrowseChild[]) {
+  const names = new Set(entries.filter(entry => !entry.directory).map(entry => entry.name.toLowerCase()));
+  return entries.filter(entry => {
+    if (entry.directory || entry.registeredSourceId) return true;
+    const match = /^([a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})\.(sqlite|protocol\.json)$/.exec(entry.name.toLowerCase());
+    if (!match) return true;
+    return !names.has(match[1] + (match[2] === 'sqlite' ? '.protocol.json' : '.sqlite'));
+  });
+}
+
 export async function listRegisteredDirectoryChildren(input: {
   source: Source;
-  modelRoot?: string;
-  recordings?: boolean;
   relativePath?: unknown;
   cursor?: unknown;
   limit?: unknown;
@@ -121,11 +129,6 @@ export async function listRegisteredDirectoryChildren(input: {
   }
 
   const category = resourceCategory(source);
-  const managedRoot = (folder: string) => !!input.modelRoot && !parts.length
-    && path.relative(path.join(input.modelRoot, folder), source.absolutePath) === '';
-  const managedCommands = category === COMMAND_CATEGORY && managedRoot(COMMAND_CATEGORY);
-  const managedData = category === '试验数据' && managedRoot('数据');
-
   async function readDirectory(parts: string[]) {
     let target = root;
     for (const part of parts) {
@@ -165,7 +168,6 @@ export async function listRegisteredDirectoryChildren(input: {
         const matches = registeredByPath.get(`${source.modelId}\0${normalizedAbsolutePath(childPath)}`);
         const registered = matches?.find(candidate => resourceCategory(candidate) === category);
         if (matches && !registered) continue;
-        if (managedCommands && registered && isLooseCommand(registered)) continue;
         entries.push({
           browseId: browseIdentity(source.id, relativeChildPath),
           name: child.name,
@@ -179,29 +181,9 @@ export async function listRegisteredDirectoryChildren(input: {
     return entries;
   }
 
-  let entries = await readDirectory(parts);
-  if (managedData) {
-    const database = entries.find(child => child.directory && child.name.toLowerCase() === RECORDING_SUBDIRECTORY);
-    const sqlite = new Set(entries.filter(child => !child.directory && /\.sqlite$/i.test(child.name))
-      .map(child => child.name.toLowerCase()));
-    const legacy = entries.filter(child => !child.directory
-      && sqlite.has(child.name.toLowerCase().replace(/\.protocol\.json$/, '.sqlite')));
-    if (input.recordings) {
-      entries = database ? await readDirectory([database.name]) : [];
-      const names = new Set(entries.map(child => child.name.toLowerCase()));
-      for (const file of legacy) {
-        if (names.has(file.name.toLowerCase())) file.name += '（旧目录）';
-        entries.push(file);
-      }
-    } else if (database || legacy.length) {
-      const hidden = new Set([...legacy, database]);
-      entries = entries.filter(child => !hidden.has(child));
-      entries.push({
-        browseId: browseIdentity(source.id, '\0recordings'), recordings: true,
-        directory: true, name: '数据库', relativePath: '',
-      });
-    }
-  }
+  const childrenInDirectory = await readDirectory(parts);
+  const entries = category === '试验数据' && !parts.length && path.basename(root) === '数据'
+    ? withoutLegacyRecordings(childrenInDirectory) : childrenInDirectory;
   entries.sort(compareChild);
 
   let start = 0;

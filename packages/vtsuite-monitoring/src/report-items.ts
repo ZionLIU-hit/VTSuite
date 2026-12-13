@@ -1,0 +1,209 @@
+import type { ReportItem, ReportRun, ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
+import { criteriaSummary, modes, type Json } from './model.js';
+import type { MonitorController } from './controller.js';
+
+function ns(...times: unknown[]): string | undefined {
+  for (const time of times) {
+    if (typeof time !== 'string' || !time) continue;
+    const ms = Date.parse(time);
+    if (Number.isFinite(ms)) return String(BigInt(ms) * 1_000_000n);
+  }
+}
+
+function variablesFor(criteria: Json[]): ReportVariable[] {
+  const found = new Map<string, ReportVariable>();
+  for (const c of criteria) {
+    const ids = c.calculation?.telemetry_ids ?? (c.telemetry_id ? [c.telemetry_id] : []);
+    for (const telemetryId of ids) {
+      const fields = c.telemetry_definition_snapshot?.dependencies?.find((d: Json) => d.telemetry_id === telemetryId)?.fields;
+      const binding = fields?.packetBindings?.[0];
+      const sourceId = binding?.sourceId || fields?.sourceIds?.[0] || undefined;
+      const packetId = binding?.packetId || undefined;
+      found.set(JSON.stringify([sourceId, packetId, telemetryId]), {telemetryId,
+        name: c.calculation ? telemetryId : c.telemetry_name || telemetryId, sourceId, packetId, unit: fields?.unit});
+    }
+  }
+  return [...found.values()];
+}
+
+function thresholdsFor(criteria: Json[]): number[] {
+  if (criteria.length !== 1) return [];
+  const c = criteria[0];
+  if (c.calculation || c.value_source === 'RAW' || c.content_type === 'CHANGE_EVENT'
+    || c.op === 'counter_delta' || c.target_configured === false) return [];
+  if (c.op === 'between' || c.op === 'outside') return [c.lower, c.upper].filter(Number.isFinite);
+  if (!Number.isFinite(c.value)) return [];
+  const tolerance = Math.max(c.absolute_tolerance ?? 0, Math.abs(c.value) * (c.relative_tolerance ?? 0));
+  return tolerance ? [c.value - tolerance, c.value + tolerance] : [c.value];
+}
+
+type Cycle = {ruleId: string; started?: Json; ended?: Json; violation?: Json; changes: number};
+const reasons: Json = {USER_ABORTED: '人工停止', SESSION_STOPPED: '监视停止', NO_VALID_JUDGEMENT: '无有效样本',
+  SESSION_END_UNSATISFIED: '结束前未达标', DURATION_EXPIRED: '判读时间已到', END_CONDITION_REACHED: '已满足结束条件'};
+
+function cycleItem(id: string, cycle: Cycle, rule: Json, sessionEnd?: string): ReportItem {
+  const {started, ended, violation} = cycle;
+  const event = ended ?? started ?? {};
+  const evidence = event.evidence ?? {};
+  const criteria: Json[] = evidence.criteria?.length ? evidence.criteria : rule.assertion?.criteria ?? started?.evidence?.criteria ?? [];
+  const mode = evidence.requirement || rule.judgement_interval?.requirement;
+  const record = mode === 'RECORD_CHANGES' || evidence.content_type === 'CHANGE_EVENT' || evidence.record_mode === 'RECORD_CHANGES';
+  const result = evidence.result || (record && ended ? 'RECORDED' : '');
+  // Alarms and changes annotate their cycle, and are never additional judgements.
+  const verdict = result === 'PASS' || result === 'FAIL' ? result :
+    ['ENDED','ABNORMAL_ACTIVE','RECORDED'].includes(result) ? 'INFO' : 'INCOMPLETE';
+  const options = rule.report ?? event.report;
+  const selected = options?.include !== false;
+  const startNs = ns(evidence.cycle_entered_at_utc, started?.occurred_at_utc, evidence.cycle_start_observed_at_utc);
+  const endNs = ns(evidence.cycle_ended_at_utc, ended?.occurred_at_utc, sessionEnd);
+  const modeName = modes.find(entry => entry[0] === mode)?.[1] ?? '';
+  const required = evidence.timing?.continuous_required_ms ?? rule.timing?.continuous_satisfaction_ms;
+  const elapsed = evidence.timing?.continuous_elapsed_ms;
+  const requirement = [modeName, criteria.map(c => record ? c.telemetry_name || c.telemetry_id : criteriaSummary(c))
+    .join((evidence.assertion_logic ?? rule.assertion?.logic) === 'OR' ? ' 或 ' : ' 且 '),
+    required > 0 ? '连续满足 ' + required / 1000 + ' s' : '',
+    mode === 'HOLD' && (evidence.alarm_direction ?? rule.alarm_direction) === 'WHEN_TRUE' ? '满足时触发' : '']
+    .filter(Boolean).join('，') || '未保存判据';
+  const actualValues = criteria.filter(c => c.actual_display != null || c.actual_value != null)
+    .map(c => [c.telemetry_name || c.telemetry_id, c.actual_display ?? c.actual_value].filter(v => v != null).join(' '));
+  const actual = [record ? '记录变化 ' + cycle.changes + ' 次' : actualValues.join('，'),
+    elapsed != null ? '连续满足 ' + elapsed / 1000 + ' s' : '',
+    result === 'ABNORMAL_ACTIVE' ? '结束时仍有异常' : result === 'ENDED' ? '监视区间结束' : '',
+    violation && mode === 'HOLD' ? '区间内触发异常' : '',
+    !ended ? '未记录周期结束' : reasons[evidence.cycle_end_reason], evidence.indeterminate_reason_text]
+    .filter(Boolean).join('，') || '无实测记录';
+  const index = event.cycle_index || evidence.cycle_index;
+  const variables = variablesFor(criteria);
+  const plot = selected && (options?.plot === 'always' || (options?.plot !== 'never' &&
+    (verdict === 'FAIL' || !!violation || result === 'ABNORMAL_ACTIVE')));
+  return {id, name: (event.rule_name || rule.name || cycle.ruleId) + (index > 1 ? '（第 ' + index + ' 次）' : ''),
+    verdict, startNs, endNs, variables, requirement, actual, options, selected, plot,
+    thresholds: record ? [] : thresholdsFor(criteria),
+    violationNs: ns(violation?.observed_at_utc, violation?.occurred_at_utc)};
+}
+
+class MonitorSummary {
+  private cycles = new Map<string, Cycle>();
+  private rules = new Map<string, Json>();
+  private encountered = new Set<string>();
+  readonly anomalies: string[] = [];
+  databasePath?: string;
+  count = 0;
+
+  constructor(private session?: Json) {
+    const rules = session?.profile?.groups?.flatMap((g: Json) => g.rules) ?? session?.rules ?? [];
+    for (const rule of rules) this.rules.set(rule.rule_id, rule);
+  }
+
+  add(event: Json) {
+    this.count++;
+    this.databasePath ||= event.recording_context?.databasePath;
+    const ruleId = event.rule_id || event.monitor_id || event.evidence?.rule_id;
+    if (!ruleId) return;
+    const key = [event.session_id || event.test_monitor_id, ruleId,
+      event.cycle_id || event.evidence?.cycle_id || event.cycle_index || event.evidence?.cycle_index || 0].join('/');
+    const cycle: Cycle = this.cycles.get(key) ?? {ruleId, changes: 0};
+    switch (event.kind) {
+      case 'JUDGEMENT_CYCLE_STARTED': case 'EVENT_STARTED':
+        cycle.started ??= event;
+        break;
+      case 'JUDGEMENT_CYCLE_ENDED': case 'EVENT_ENDED':
+        cycle.ended = event;
+        break;
+      case 'ALARM_STARTED': case 'ALARM_OCCURRED': case 'VIOLATION_LOGGED': case 'VIOLATION_STARTED':
+      case 'PROMPT_STARTED': case 'PROMPT_OCCURRED':
+        if (!cycle.violation) this.anomalies.push([event.rule_name || ruleId, '触发异常', event.observed_at_utc || event.occurred_at_utc].filter(Boolean).join(' · '));
+        cycle.violation ??= event;
+        break;
+      case 'TELEMETRY_VALUE_CHANGED': case 'TELEMETRY_STATE_CHANGED':
+        cycle.changes++;
+        break;
+      default: return;
+    }
+    this.cycles.set(key, cycle);
+  }
+
+  items() {
+    const result: ReportItem[] = [];
+    for (const [key, cycle] of this.cycles) {
+      if (!cycle.started && !cycle.ended) continue;
+      this.encountered.add(cycle.ruleId);
+      result.push(cycleItem(key, cycle, this.rules.get(cycle.ruleId) ?? {}, this.session?.ended_at));
+    }
+    for (const [id, rule] of this.rules) {
+      if (this.encountered.has(id)) continue;
+      const item = cycleItem(id, {ruleId:id, changes:0}, rule);
+      result.push({...item, name: rule.name || rule.rule_name || id, plot: false,
+        verdict: rule.enabled === false ? 'SKIPPED' : 'INCOMPLETE',
+        actual: rule.enabled === false ? '未启用' : '未进入判读区间或无周期记录'});
+    }
+    return result;
+  }
+}
+
+export function monitorReportItems(events: Json[]): ReportItem[] {
+  const summary = new MonitorSummary();
+  events.forEach(event => summary.add(event));
+  return summary.items();
+}
+
+/** Read the archive sequentially, retaining only cycle boundaries and first violations. */
+export async function readMonitorReport(c: MonitorController, modelId: string, profileId: string, sessionId: string): Promise<ReportRun> {
+  const args = {profileId, sessionId};
+  const {session} = await c.request('sessions', args, modelId);
+  if (!session || session.session_id !== sessionId || session.profile_id !== profileId)
+    throw new Error('未找到对应的监视档案。');
+  if (['RUNNING','PAUSED'].includes(session.state)) throw new Error('请在监视结束后查看本次报告。');
+  const summary = new MonitorSummary(session);
+  let reportCursor = '0';
+  do {
+    if (c.getSnapshot().modelId !== modelId) throw new Error('已切换型号，取消本次报告。');
+    const {events,nextCursor} = await c.request('events',{...args,reportCursor},modelId);
+    for (const event of events) {
+      if (event.session_id !== sessionId || event.profile_id !== profileId) throw new Error('监视档案与会话不符。');
+      summary.add(event);
+    }
+    if (nextCursor && BigInt(nextCursor) <= BigInt(reportCursor)) throw new Error('监视档案分页异常。');
+    reportCursor = nextCursor;
+  } while (reportCursor);
+  if (summary.count < session.event_count) summary.anomalies.push('存档事件不完整，部分判读结果可能缺失。');
+  if (!session.profile) summary.anomalies.push('旧档案未保存准则快照，按本次事件中的判据汇总。');
+  return {modelId,runId:sessionId,name:session.profile_name || '独立监视',kind:'monitoring',status:session.state,
+    startedAtUtc:session.started_at,finishedAtUtc:session.ended_at,databasePath:summary.databasePath,
+    mode:'独立监视',commands:[],items:summary.items(),anomalies:summary.anomalies};
+}
+
+
+/** The monitor plugin stays mounted when another panel is active. Observe transitions
+ * here rather than depending on a component or exporting old sessions at startup. */
+export class MonitorCompletions {
+  private active = new Map<string, Map<string, string>>();
+  private checking = false;
+  constructor(private completed: (modelId: string, profileId: string, sessionId: string) => void) {}
+
+  observe(modelId:string, runtime:Json) {
+    if (!runtime.profileId || !runtime.sessionId) return;
+    const profiles = this.active.get(modelId) ?? new Map<string,string>();
+    if (!this.active.has(modelId)) this.active.set(modelId,profiles);
+    if (runtime.state === 'RUNNING' || runtime.state === 'PAUSED') profiles.set(runtime.profileId,runtime.sessionId);
+    if (runtime.state === 'STOPPED' && profiles.get(runtime.profileId) === runtime.sessionId) {
+      profiles.delete(runtime.profileId);
+      this.completed(modelId,runtime.profileId,runtime.sessionId);
+    }
+  }
+
+  async checkBackground(c:MonitorController) {
+    const {modelId,selected}=c.getSnapshot();
+    if (this.checking || !modelId) return;
+    this.checking = true;
+    try {
+      for (const profileId of this.active.get(modelId)?.keys() ?? []) {
+        if (c.getSnapshot().modelId !== modelId) break;
+        if (profileId !== selected) {
+          // A transient read failure must not consume the pending completion.
+          await c.request('status',{profileId},modelId).catch(() => {});
+        }
+      }
+    } finally { this.checking = false; }
+  }
+}

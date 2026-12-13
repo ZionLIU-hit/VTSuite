@@ -75,9 +75,9 @@
 .vtm-explorer{padding-block-start:3px}
 .vtm-explorer-title{min-height:27px;margin:4px 0 0}
 .vtm-explorer-title:not(:first-child){border-top:1px solid var(--tm-border);padding-top:6px;margin-top:8px}
-.vtm-explorer :is(.vtm-protocol-category,.vtm-loaded-tree,.vtm-source-node)>summary{display:flex;align-items:center;gap:5px;font-weight:600}
-.vtm-explorer :is(.vtm-protocol-category,.vtm-loaded-tree,.vtm-source-node)>summary::before{content:"\u25B8";width:9px;color:var(--tm-muted)}
-.vtm-explorer :is(.vtm-protocol-category,.vtm-loaded-tree,.vtm-source-node)[open]>summary::before{content:"\u25BE"}
+.vtm-explorer details>summary{display:flex;align-items:center;gap:5px;font-weight:600;min-width:0}
+.vtm-explorer details>summary::before{content:"▸";flex:0 0 1em;text-align:center;overflow:hidden;color:var(--tm-muted)}
+.vtm-explorer details[open]>summary::before{content:"▾"}
 .vtm-explorer .vtm-protocol-category>button{padding-inline-start:19px}
 .vtm-loaded-tree-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vtm-loaded-tree>button{padding-inline-start:19px}
@@ -302,3 +302,17 @@ dialog.vtm-plot-settings:not([open]),dialog.vtm-plot-tool-dialog:not([open]){dis
 .vtm-channel-network-dialog{width:min(540px,96vw)}.vtm-channel-network-dialog>.vtm-modal-body{gap:10px}.vtm-channel-network-dialog>.vtm-modal-body>label:not(.vtm-inline-check){display:grid;grid-template-columns:100px minmax(0,1fr);align-items:center}.vtm-channel-network-dialog>.vtm-modal-body>label>input,.vtm-channel-network-dialog>.vtm-modal-body>label>select{width:100%}.vtm-channel-network-dialog>.vtm-modal-body>p{margin:0}.vtm-channel-network-dialog>footer{display:flex;justify-content:flex-end;gap:8px;padding:8px 12px;border-top:1px solid var(--tm-border)}
 .vtm-network-backdrop{z-index:510;padding:18px}
 @media(max-width:900px){.vtm-receiver-config-modal{min-height:min(500px,calc(100vh - 24px));width:98vw;max-width:98vw}.vtm-channel-table-wrap{min-height:225px}.vtm-channel-network-dialog>.vtm-modal-body>label:not(.vtm-inline-check){grid-template-columns:84px minmax(0,1fr)}}
+.vtm-source-main-header button.vtm-device-connect { --device-action: #087a54; }
+.vtm-source-main-header button.vtm-device-disconnect { --device-action: #bf3545; }
+.vtm-source-main-header button:is(.vtm-device-connect,.vtm-device-disconnect) {
+  min-width: 6em; font-weight: 600; background: var(--device-action); color: #fff; border-color: var(--device-action);
+}
+.vtm-source-main-header button:is(.vtm-device-connect,.vtm-device-disconnect):not(:disabled):hover {
+  background: color-mix(in srgb, var(--device-action) 85%, #000);
+}
+.vtm-source-main-header button:is(.vtm-device-connect,.vtm-device-disconnect):focus-visible {
+  outline: 2px solid var(--device-action); outline-offset: 2px;
+}
+.vtm-source-main-header button:is(.vtm-device-connect,.vtm-device-disconnect):disabled {
+  background: var(--tm-layer); border-color: var(--tm-border); color: var(--tm-muted); opacity: .75; font-weight: 400;
+}

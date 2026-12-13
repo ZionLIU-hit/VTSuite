@@ -150,8 +150,8 @@ export function SourcesWorkspace({ controller, state, recordingLabel }: {
       <button onClick={() => void openDialog()} disabled={busy === '读取网卡'}>数据源设置…</button>
       <span>{activeIsSet ? state.protocol?.protocol?.protocolSetName ?? state.metadata?.protocolSetName ?? '已加载协议集'
         : state.protocol ? '已加载独立协议' : '尚未加载协议'}</span>
-      <button disabled={!activeIsSet || !!busy || allCurrentChannelsRunning} title={activeIsSet ? undefined : '请先加载遥测协议集'} onClick={() => void connect()}>{busy === 'connect' ? '正在连接…' : '连接设备'}</button>
-      <button disabled={!activeIsSet || !!busy || !runningCurrent} title={activeIsSet ? undefined : '请先加载遥测协议集'} onClick={() => void disconnect()}>{busy === 'disconnect' ? '正在断开…' : '断开设备'}</button>
+      <button className="vtm-device-connect" disabled={!activeIsSet || !!busy || allCurrentChannelsRunning} title={activeIsSet ? undefined : '请先加载遥测协议集'} onClick={() => void connect()}>{busy === 'connect' ? '正在连接…' : '连接设备'}</button>
+      <button className="vtm-device-disconnect" disabled={!activeIsSet || !!busy || !runningCurrent} title={activeIsSet ? undefined : '请先加载遥测协议集'} onClick={() => void disconnect()}>{busy === 'disconnect' ? '正在断开…' : '断开设备'}</button>
       <span>运行中 {totalRunning}</span>
     </header>
     <div className="vtm-channel-overview">

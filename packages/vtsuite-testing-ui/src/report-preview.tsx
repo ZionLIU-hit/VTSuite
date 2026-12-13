@@ -1,0 +1,443 @@
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { ExportReport, RenderReportPlot, ReportExport, ReportItem, ReportRun, ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
+
+type Locations = {sources: {id: string; displayName: string; path: string}[]; defaultRoot: string};
+type PreviewProps = {
+  runs: ReportRun[];
+  renderPlot: RenderReportPlot;
+  onExport: ExportReport;
+  onClose(): void;
+  locations?: Locations;
+  variables?: ReportVariable[];
+  onOpen?(path: string, folder: boolean): void;
+};
+type Figure = {item: ReportItem; indices: number[]};
+type PlotResult = Awaited<ReturnType<RenderReportPlot>>;
+
+const verdictLabels = {PASS: '通过', FAIL: '失败', INCOMPLETE: '未完成', SKIPPED: '跳过', INFO: '记录'};
+const identity = (v: ReportVariable) => JSON.stringify([v.sourceId ?? '', v.packetId ?? '', v.telemetryId]);
+const unique = (variables: ReportVariable[]) => [...new Map(variables.map(v => [identity(v), v])).values()];
+const plotVariables = (item: ReportItem) => unique([...item.variables, ...item.options?.variables ?? []]);
+const uuid = /[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}/i;
+const displayName = (value: string, fallback: string) => value && !uuid.test(value) ? value : fallback;
+const telemetryLabel = (value: string) => value.replace(/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\/[^/]*\//gi, '');
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+const isPlotted = (item: ReportItem) => item.selected && item.plot;
+function unavailable(run: ReportRun, item: ReportItem) {
+  if (!run.databasePath) return '未关联遥测记录，可导出文字结果。';
+  if (!item.startNs || !item.endNs || !/^\d+$/.test(item.startNs) || !/^\d+$/.test(item.endNs) ||
+      BigInt(item.endNs) < BigInt(item.startNs)) return '没有完整的时间区间，可导出文字结果。';
+  return '';
+}
+function plotAction(run: ReportRun, item: ReportItem) {
+  if (!item.selected) return '请先勾选此项，纳入结果表。';
+  return unavailable(run, item);
+}
+const dateOptions: Intl.DateTimeFormatOptions = {timeZone: 'Asia/Shanghai', hour12: false,
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'};
+const dateTime = new Intl.DateTimeFormat('zh-CN', dateOptions);
+const dateTimeMs = new Intl.DateTimeFormat('zh-CN', {...dateOptions, fractionalSecondDigits: 3});
+
+// A group never crosses recordings, judgement windows or different threshold reference curves.
+function figuresFor(run: ReportRun): Figure[] {
+  const groups = new Map<string, Figure>();
+  run.items.forEach((item, index) => {
+    if (!isPlotted(item)) return;
+    const opts = item.options ?? {};
+    const variables = plotVariables(item);
+    const thresholds = opts.showThresholds === false ? [] : item.thresholds ?? [];
+    const group = opts.group?.trim();
+    const key = JSON.stringify([
+      group ? ['group', group] : ['auto', variables.map(identity), opts.title?.trim()],
+      item.startNs, item.endNs, item.violationNs, opts.beforeSec ?? 5, opts.afterSec ?? 5,
+      opts.showWindow !== false, opts.showCommands !== false, opts.showThresholds !== false,
+      thresholds, thresholds.length && variables.length ? identity(variables[0]) : null,
+      // Invalid entries must never inherit another curve simply by sharing a group label.
+      !variables.length || !item.startNs || !item.endNs ? index : null,
+    ]);
+    const existing = groups.get(key);
+    if (existing) {
+      existing.indices.push(index);
+      existing.item.variables = unique([...existing.item.variables, ...variables]);
+      if (group) existing.item.options = {...existing.item.options, title: group};
+    } else {
+      groups.set(key, {indices: [index], item: {...item, variables}});
+    }
+  });
+  return [...groups.values()];
+}
+
+async function draw(run: ReportRun, item: ReportItem, render: RenderReportPlot): Promise<PlotResult> {
+  const reason = unavailable(run, item);
+  if (reason) return {png: '', warning: reason};
+  if (!item.variables.length) return {png: '', warning: '此项没有关联遥测。请添加要查看的遥测曲线。'};
+  try {
+    const result = await render(run, item);
+    return result.png || result.warning ? result : {png: '', warning: '该时段没有可用的遥测样本。'};
+  } catch (error) {
+    return {png: '', warning: message(error) || '历史查询失败，请重试。'};
+  }
+}
+
+/** Expand only checked plots; never change the archived data. Read one figure at a time. */
+export async function prepareReport(input: ReportExport, renderPlot: RenderReportPlot): Promise<ReportExport> {
+  const runs: ReportRun[] = [];
+  for (const run of input.runs) {
+    const items = run.items.map(({png, caption, ...item}) => ({...item, plot: isPlotted(item)} as ReportItem));
+    for (const {item, indices} of figuresFor(run)) {
+      const [first, ...peers] = indices;
+      const result = await draw(run, item, renderPlot);
+      const conclusion = peers.length
+        ? indices.map(i => run.items[i].name + ' ' + verdictLabels[run.items[i].verdict]).join('，')
+        : [item.actual, verdictLabels[item.verdict]].filter(Boolean).join(' · ');
+      items[first] = {...item, ...result, plot: !!result.png, caption: result.png ? [result.caption, conclusion].filter(Boolean).join(' · ') : undefined,
+        warning: [item.warning, result.warning].filter(Boolean).join(' ') || undefined};
+      for (const i of peers) {
+        items[i] = {...items[i], plot: false, caption: result.png ? '同图 · ' + (item.options?.title || item.name) : undefined,
+          warning: [items[i].warning, result.warning].filter(Boolean).join(' ') || undefined};
+      }
+    }
+    runs.push({...run, items});
+  }
+  return {...input, runs};
+}
+
+function formatDate(date: Date) {
+  return Number.isFinite(date.getTime()) ? dateTime.format(date) : '—';
+}
+function dateNs(ns?: string) {
+  const date = ns && /^-?\d+$/.test(ns) ? new Date(Number(BigInt(ns) / 1_000_000n)) : undefined;
+  return date && Number.isFinite(date.getTime()) ? dateTimeMs.format(date) : '—';
+}
+function range(start: string, end: string, day?: string) {
+  const short = (text: string, date?: string) => date && text.startsWith(date + ' ') ? text.slice(11) : text;
+  if (start === '—') return end === '—' ? '' : '截至 ' + short(end, day);
+  if (end === '—') return '始于 ' + short(start, day);
+  return short(start, day) + ' 至 ' + short(end, start.slice(0, 10));
+}
+
+function runInfo(run: ReportRun) {
+  const start = formatDate(new Date(run.startedAtUtc || ''));
+  const end = formatDate(new Date(run.finishedAtUtc || ''));
+  const status = ({STOPPED:'已停止', ABORTED:'已中止', COMPLETED:'已完成', ERROR:'出错'} as Record<string,string>)[run.status];
+  const database = run.databasePath?.split(/[\\/]/).pop();
+  return {status, date: start.slice(0,10), period:range(start,end), database:database && displayName(database, '')};
+}
+
+export function reportFolder(path: string) {
+  const end = Math.max(path.lastIndexOf('/'),path.lastIndexOf('\\'));
+  return end < 0 ? '报告目录' : path.slice(0, end + 1);
+}
+
+function fileStem(run: ReportRun, title: string) {
+  const stamp = new Date(run.startedAtUtc || Date.now());
+  const date = Number.isFinite(stamp.getTime()) ? stamp.toLocaleDateString('sv-SE', {timeZone:'Asia/Shanghai'}) : '';
+  return [title.trim().replace(/^[. ]+/, '').slice(0, 52) || '报告', date, (run.evidenceSha256 || run.runId).slice(-10)]
+    .filter(Boolean).join('-').replace(/[<>:"/\\|?*]/g, '_') + '.docx';
+}
+
+function Counts({items}: {items: ReportItem[]}) {
+  const count = (key: ReportItem['verdict']) => items.filter(item => item.verdict === key).length;
+  const pass = count('PASS'), fail = count('FAIL'), pending = count('INCOMPLETE'), skipped = count('SKIPPED');
+  return <div className="vtr-counts">
+    {pass > 0 && <span data-verdict="PASS">通过 {pass}</span>}{fail > 0 && <span data-verdict="FAIL">失败 {fail}</span>}
+    {pending > 0 && <span>未完成 {pending}</span>}{skipped > 0 && <span>跳过 {skipped}</span>}
+    {pass + fail > 0 && <span>通过率 {+(pass * 100 / (pass + fail)).toFixed(2)}%</span>}
+  </div>;
+}
+
+function ReferencePicker({item, choices, update}: {
+  item: ReportItem; choices: ReportVariable[]; update(value: ReportItem): void;
+}) {
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
+  const listId = useId();
+  const references = item.options?.variables ?? [];
+  const linked = new Set(item.variables.map(identity));
+  const labels = useMemo(() => {
+    const sources = new Map<string, number>();
+    const packets = new Map<string, number>();
+    const result = new Map<string, string>();
+    for (const v of choices) {
+      const id = v.sourceId;
+      if (id && !sources.has(id)) sources.set(id, sources.size + 1);
+      if (v.packetId && !packets.has(v.packetId)) packets.set(v.packetId, packets.size + 1);
+      result.set(identity(v), [telemetryLabel(v.telemetryId), v.name !== v.telemetryId && v.name,
+        id && displayName(id, '来源 ' + sources.get(id)), v.packetId && displayName(v.packetId, '报文 ' + packets.get(v.packetId))].filter(Boolean).join(' · '));
+    }
+    return result;
+  }, [choices]);
+  const key = (v: ReportVariable) => labels.get(identity(v)) || telemetryLabel(v.telemetryId);
+  const options = choices.filter(v => !linked.has(identity(v)) && key(v).toLowerCase().includes(text.trim().toLowerCase()));
+  function change(variables: ReportVariable[]) {
+    update({...item, options: {...item.options, variables}});
+    setText(''); setError('');
+  }
+  function add() {
+    const id = text.trim();
+    if (!id) return;
+    const matches = choices.filter(v => key(v) === id || v.telemetryId === id || v.name === id);
+    if (matches.length > 1) return setError('有多个同名变量，请选择具体来源。');
+    const variable = matches[0] || {telemetryId: id};
+    if (plotVariables(item).some(v => identity(v) === identity(variable))) return setError('该变量已在图中。');
+    change([...references, variable]);
+  }
+  return <div className="vtr-variables">
+    <span>图中遥测</span>
+    {plotVariables(item).map(v => <span key={identity(v)} className="vtr-chip" title={key(v)}>
+      {telemetryLabel(v.name || v.telemetryId)}
+      {!linked.has(identity(v)) && <button type="button" aria-label={'移除 ' + telemetryLabel(v.telemetryId)}
+        onClick={() => change(references.filter(other => identity(v) !== identity(other)))}>×</button>}
+    </span>)}
+    <div className="vtr-inline"><input list={listId} aria-label="对比遥测" placeholder="遥测名称或标识" value={text} maxLength={256}
+      onKeyDown={e => {if (e.key === 'Enter' && !e.nativeEvent.isComposing) {e.preventDefault(); add();}}}
+      onChange={e => {setText(e.target.value); setError('');}}/>
+    <datalist id={listId}>{options.slice(0, 100).map(v => <option key={identity(v)} value={key(v)}/>)}</datalist>
+    <button type="button" disabled={!text.trim()} onClick={add}>叠加对比曲线</button></div>
+    <small>对比曲线不参与判读。</small>
+    {error && <span role="alert">{error}</span>}
+  </div>;
+}
+
+export function ReportPreview({runs: initial, renderPlot, onExport, onClose, locations, variables = [], onOpen}: PreviewProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  const [runs, setRuns] = useState(() => initial.map(run => ({...run,
+    items: run.items.map(row => plotAction(run, row) ? {...row, plot: false} : row)})));
+  const [runIndex, setRunIndex] = useState(0);
+  const [index, setIndex] = useState(() => Math.max(0, runs[0]?.items.findIndex(isPlotted) ?? 0));
+  const [title, setTitle] = useState(runs.length > 1 ? '合并测试报告' : displayName(runs[0]?.name ?? '', '测试报告'));
+  const [filename, setFilename] = useState('');
+  const [notes, setNotes] = useState('');
+  const [append, setAppend] = useState(false);
+  const [confirmAppend, setConfirmAppend] = useState(false);
+  const [target, setTarget] = useState('');
+  const [sourceId, setSourceId] = useState('');
+  const [relativePath, setRelativePath] = useState('测试报告');
+  const [xlsx, setXlsx] = useState(false);
+  const [images, setImages] = useState(false);
+  const [settings, setSettings] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [receipt, setReceipt] = useState<Awaited<ReturnType<ExportReport>> & {backupPath?: string; xlsxPath?: string; imagesPath?: string}>();
+  const [exportedPlots, setExportedPlots] = useState(0);
+  const [loaded, setLoaded] = useState<{key: string; result: PlotResult}>();
+  const [reload, setReload] = useState(0);
+  const run = runs[runIndex];
+  const item = run?.items[index];
+  const meta = useMemo(() => runs.map(runInfo), [runs]);
+  const info = meta[runIndex];
+  const stepTime = item && 'stepTime' in item && item.stepTime === true;
+  const interval = item && range(dateNs(item.startNs), dateNs(item.endNs), info.date);
+  const flat = useMemo(() => runs.flatMap(r => r.items), [runs]);
+  const choices = useMemo(() => unique([...flat.flatMap(plotVariables), ...variables]), [flat, variables]);
+  const groups = useMemo(() => runs.map(figuresFor), [runs]);
+  const plotCount = groups.reduce((n, group) => n + group.length, 0);
+  const figure = groups[runIndex]?.find(group => group.indices.includes(index));
+  const source = locations?.sources.find(v => v.id === sourceId) || locations?.sources[0];
+
+  // Bind preview and export to exactly the same parameters. Only keep a few HD captures in memory.
+  const cache = useRef(new Map<string, Promise<PlotResult>>());
+  const cacheKey = (r: ReportRun, row: ReportItem) => JSON.stringify([r.modelId, r.runId, r.databasePath, row]);
+  const pictureKey = figure ? cacheKey(run, figure.item) : '';
+  const image = loaded?.key === pictureKey ? loaded.result : undefined;
+  const cachedRender = useMemo<RenderReportPlot>(() => (r, row) => {
+    const key = cacheKey(r, row);
+    const map = cache.current;
+    const existing = map.get(key);
+    if (existing) return existing;
+    if (map.size >= 8) map.delete(map.keys().next().value!);
+    const next = renderPlot(r, row);
+    map.set(key, next);
+    const clear = () => {if (map.get(key) === next) map.delete(key);};
+    next.then(value => {if (!value.png) clear();}, clear);
+    return next;
+  }, [renderPlot]);
+
+  useEffect(() => {
+    const current = dialog.current;
+    if (!current?.open) current?.showModal();
+    return () => {if (current?.open) current.close();};
+  }, []);
+  useEffect(() => {
+    if (!figure) return;
+    let active = true;
+    const timeout = window.setTimeout(() => {
+      void draw(run, figure.item, cachedRender).then(result => {
+        if (active) setLoaded({key: pictureKey, result});
+      });
+    }, 220);
+    return () => {active = false; window.clearTimeout(timeout);};
+  }, [pictureKey, reload, cachedRender]);
+
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => { main.current?.scrollTo({top: 0}); }, [runIndex, index, !!figure]);
+  function refreshPlot() {
+    cache.current.delete(pictureKey);
+    setLoaded(undefined);
+    setReload(v => v + 1);
+  }
+
+  function updateItem(r: number, i: number, data: ReportItem) {
+    setReceipt(undefined); setError(''); setConfirmAppend(false);
+    setRuns(current => current.map((entry, j) => j === r ? {...entry, items: entry.items.map((v, k) => k === i ? data : v)} : entry));
+  }
+  const options = item?.options ?? {};
+  const option = (changes: ReportItem['options']) => updateItem(runIndex, index, {...item, options: {...options, ...changes}});
+  const show = (r: number, i: number) => {setRunIndex(r); setIndex(i);};
+  async function save() {
+    if (busy) return;
+    const name = append ? target.trim() : filename.trim() || fileStem(runs[0], title);
+    if (!name || /[<>:"/\\|?*]/.test(name) || (append && !/\.docx$/i.test(name))) {
+      setSettings(true);
+      setError(append ? '请输入已有的 .docx 文件名。' : '请填写有效的文件名，目录在上方单独指定。');
+      return;
+    }
+    if (append && !confirmAppend) {setConfirmAppend(true); return;}
+    setConfirmAppend(false);
+    setBusy('准备报告…'); setError(''); setReceipt(undefined);
+    try {
+      let done = 0;
+      const input = await prepareReport({
+        runs, title: title.trim() || '测试报告', filename: name, append, notes, sourceId: source?.id,
+        relativePath: relativePath.trim(), xlsx, images,
+      }, (r, row) => {
+        setBusy('绘图 ' + (++done) + '/' + plotCount);
+        return cachedRender(r, row);
+      });
+      setBusy('写入 Word…');
+      const exported = await onExport(input);
+      const warnings = input.runs.flatMap(r => r.items.filter(v => v.selected && v.warning).map(v => v.name + ' · ' + v.warning));
+      setExportedPlots(input.runs.reduce((n, entry) => n + entry.items.filter(i => i.selected && i.plot && i.png).length, 0));
+      setReceipt({...exported, warnings: [...new Set([...exported.warnings ?? [], ...warnings])]});
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy('');
+    }
+  }
+  return <dialog className="vtr-preview" data-compact={!figure && flat.length <= 4 && runs.length === 1} ref={dialog} aria-labelledby={id} aria-busy={!!busy}
+    onCancel={e => {e.preventDefault(); if (!busy) onClose();}}>
+    <header><h2 id={id}>报告预览</h2>{flat.length > 1 && <Counts items={flat}/>}
+      <button className="vtr-close" aria-label="关闭" onClick={onClose} disabled={!!busy}>×</button></header>
+    <fieldset disabled={!!busy} className="vtr-main">
+      <aside>
+        <div className="vtr-titles"><span title="纳入报告结果表">入表</span><strong>{runs.length === 1 ? '判读条目' : runs.length + ' 次运行'}</strong><span title="预览曲线并加入报告">出图</span></div>
+        {runs.map((entry, r) => <section key={entry.runId + r}>
+          <button className="vtr-run" aria-pressed={runIndex === r} onClick={() => show(r, 0)}>
+            <strong>{displayName(entry.name, '运行 ' + (r+1))}</strong>
+            <small>{[meta[r].status,entry.version,entry.mode].filter(Boolean).join('　')}</small>
+            {meta[r].period && <small>北京时间　{meta[r].period}</small>}
+          </button>
+          {entry.items.map((row, i) => <div className="vtr-row" key={row.id + i} data-active={r === runIndex && i === index}>
+            <input type="checkbox" checked={row.selected} title="纳入报告结果表" aria-label={'纳入结果表 ' + displayName(row.name, String(i+1))}
+              onChange={e => {show(r, i); updateItem(r, i, {...row, selected: e.target.checked, plot: e.target.checked && row.plot});}}/>
+            <button onClick={() => show(r, i)} title={displayName(row.name,'第 ' + (i+1) + ' 项')}>
+              <span>{displayName(row.name, '第 ' + (i+1) + ' 项')}</span><small data-verdict={row.verdict}>{verdictLabels[row.verdict]}</small>
+            </button>
+            <input type="checkbox" checked={isPlotted(row)} disabled={!!plotAction(entry, row)}
+              aria-label={'出图 ' + displayName(row.name, String(i+1))}
+              title={plotAction(entry, row) || (isPlotted(row) ? '取消曲线，保留文字结果' : '预览曲线并加入报告')}
+              onChange={e => {show(r, i); updateItem(r, i, {...row, plot: e.target.checked});}}/>
+          </div>)}
+        </section>)}
+      </aside>
+      <main ref={main}>
+        {run && <>
+          {item ? <>
+            <h3><span data-verdict={item.verdict}>{verdictLabels[item.verdict]}</span>
+              {displayName(item.name, '第 ' + (index+1) + ' 项')}</h3>
+            <dl>
+              <dt>{item.verdict === 'INCOMPLETE' ? '执行情况' : '实测结果'}</dt>
+              <dd>{telemetryLabel(item.actual) || '暂无实测记录'}</dd>
+              {item.requirement && <><dt>判读要求</dt><dd>{telemetryLabel(item.requirement)}</dd></>}
+              {interval && <><dt>{stepTime ? '步骤时段' : '判读时段'}</dt><dd>{interval}</dd></>}
+            </dl>
+            {info.database && <small>遥测记录　{info.database}</small>}
+            {item.warning && <p className="vtr-warning">{item.warning}</p>}
+            {figure ? <>
+              <div className="vtr-tools">
+                {(['beforeSec', 'afterSec'] as const).map((field, n) => <label key={field}>{n ? '向后' : '向前'}
+                  <input type="number" value={options[field] ?? 5} min={0} max={86400} step="any"
+                    onChange={e => option({[field]: Math.min(86400, Math.max(0, Number(e.target.value) || 0))})}/> 秒</label>)}
+                {([['showThresholds','阈值'], ['showWindow',stepTime ? '步骤区间' : '判读区间'], ['showCommands','发令']] as const).map(([field, label]) =>
+                  <label key={field}><input type="checkbox" checked={options[field] !== false}
+                    onChange={e => option({[field]: e.target.checked})}/>{label}</label>)}
+                {image?.png && <button onClick={refreshPlot}>刷新曲线</button>}
+              </div>
+              <figure aria-busy={!image}>
+                {!image ? <p role="status">正在读取{stepTime ? '步骤' : '判读'}时段的遥测数据…</p> :
+                  image.png ? <>
+                    <img alt={displayName(item.name,'') + (stepTime ? ' 步骤时段曲线' : ' 判读曲线')} src={'data:image/png;base64,' + image.png}/>
+                    {image.warning && <p className="vtr-warning" role="status">{image.warning}</p>}
+                    <figcaption>{image.caption || '曲线将随结果一起导出'}</figcaption>
+                  </> : <div className="vtr-plot-error" role="status">
+                    <strong>未生成曲线</strong><span>{image.warning}</span>
+                    {!!figure.item.variables.length && <button type="button" onClick={refreshPlot}>重新出图</button>}
+                  </div>}
+              </figure>
+              <ReferencePicker key={runIndex + '-' + index} item={item} choices={choices}
+                update={data => updateItem(runIndex, index, data)}/>
+              <div className="vtr-tools">
+                <label>图名<input value={options.title ?? ''} placeholder={displayName(item.name, '图名')} maxLength={128} onChange={e => option({title: e.target.value})}/></label>
+                <label title="同组且时间窗和阈值兼容的曲线自动合并">分组<input value={options.group ?? ''} placeholder="自动" maxLength={64}
+                  onChange={e => option({group: e.target.value})}/></label>
+              </div>
+              {figure.indices.length > 1 && <small>合并曲线 · {figure.indices.map(i => run.items[i].name).join('、')}</small>}
+            </> : plotAction(run, item) && <small>{plotAction(run, item)}</small>}
+          </> : <p className="vtr-empty">该次运行没有判读条目。</p>}
+          {!!run.anomalies.length && <details><summary>异常记录（{run.anomalies.length}）</summary>
+            <ul>{run.anomalies.map((text, i) => <li key={i}>{telemetryLabel(text)}</li>)}</ul></details>}
+        </>}
+      </main>
+    </fieldset>
+    <fieldset disabled={!!busy} className="vtr-output" onChange={() => {setReceipt(undefined); setError(''); setConfirmAppend(false);}}>
+      <label className="vtr-wide">结论与备注<textarea rows={2} placeholder="可选" maxLength={4000} value={notes}
+        onChange={e => setNotes(e.target.value)}/></label>
+      {settings && <div className="vtr-settings">
+        <label className="vtr-wide">报告标题<input value={title} maxLength={150} onChange={e => setTitle(e.target.value)}/></label>
+        <div className="vtr-tools">
+          <label>保存位置{locations?.sources.length ? <select title={source?.path} value={source?.id || ''}
+            onChange={e => setSourceId(e.target.value)}>
+            {locations.sources.map(loc => <option key={loc.id} value={loc.id}>{loc.displayName}</option>)}
+          </select> : <span title={locations?.defaultRoot}>默认目录</span>}</label>
+          <label>子目录<input placeholder="根目录" value={relativePath} onChange={e => setRelativePath(e.target.value)}/></label>
+          <label><input type="checkbox" checked={xlsx} onChange={e => setXlsx(e.target.checked)}/>附带 Excel</label>
+          <label><input type="checkbox" checked={images} onChange={e => setImages(e.target.checked)}/>另存图片</label>
+        </div>
+        <label className="vtr-wide">{append ? '已有文档' : '文件名称'}<input key={String(append)}
+          value={append ? target : filename} onChange={e => (append ? setTarget : setFilename)(e.target.value)}
+          placeholder={append ? '当前目录中的已有文件名，例如 测试报告.docx' : '留空自动命名'}/></label>
+        {(source || locations?.defaultRoot) && <small>{[source?.path || locations?.defaultRoot, relativePath].filter(Boolean).join('\\')}</small>}
+      </div>}
+    </fieldset>
+    {confirmAppend && <div className="vtr-feedback" role="status">将先备份「{target}」，再在文档末尾追加 {runs.length} 次运行。
+      <button onClick={() => setConfirmAppend(false)}>暂不追加</button></div>}
+    {error && <div className="vtr-feedback" role="alert">{error}</div>}
+    {receipt && <div role="status" className="vtr-feedback">
+      <strong>{append ? '已追加到文档' : '报告已生成'}</strong>
+      {!onOpen && <p>保存位置　{reportFolder(receipt.path)}</p>}
+      {onOpen && <><button onClick={() => onOpen(receipt.path, false)}>打开文件</button>
+        <button onClick={() => onOpen(receipt.path, true)}>定位文件夹</button></>}
+      {receipt.backupPath && <p>原文档备份　{receipt.backupPath}</p>}
+      {receipt.xlsxPath && <p>已附带 Excel</p>}
+      {receipt.imagesPath && <p>已另存图片</p>}
+      {!!receipt.warnings?.length && <details><summary>导出提示（{receipt.warnings.length}）</summary>
+        {receipt.warnings.map((warning, i) => <p key={i}>{warning}</p>)}</details>}
+    </div>}
+    <footer>
+      <span role="status">{busy || ('入表 ' + flat.filter(i => i.selected).length + ' 项 · ' +
+        (receipt ? '已导出 ' + exportedPlots : '计划出图 ' + plotCount) + ' 张')}</span>
+      <button disabled={!!busy} aria-expanded={settings} onClick={() => setSettings(!settings)}>导出设置</button>
+      <select disabled={!!busy} value={append ? 'append' : 'new'} aria-label="导出方式" onChange={e => {
+        setAppend(e.target.value === 'append'); setSettings(true); setReceipt(undefined); setError(''); setConfirmAppend(false);
+      }}>
+        <option value="new">{runs.length > 1 ? '合并新建 Word' : '新建 Word'}</option>
+        <option value="append">追加到已有 Word</option>
+      </select>
+      <button disabled={!!busy} onClick={onClose}>{receipt ? '完成' : '取消'}</button>
+      <button disabled={!!busy || !runs.length} className="vtr-primary" onClick={() => void save()}>
+        {confirmAppend ? '确认追加' : append ? '追加报告' : runs.length > 1 ? '合并导出' : '生成 Word'}</button>
+    </footer>
+  </dialog>;
+}

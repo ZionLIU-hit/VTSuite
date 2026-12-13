@@ -1,6 +1,12 @@
 import type { Run, RunStep } from './model.js';
 
-export type FailureAttributionKind = 'SPEC_DEFECT' | 'SW_DEFECT';
+// Native identifiers remain untouched in requests and archives, including empty packet IDs.
+export function readableRunText(value: unknown): string {
+  if (value == null || typeof value === 'object') return '';
+  return String(value).replace(/\b[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}(?:\/[^/\s]*\/)?|\b[a-f\d]{32,}\b/gi, '').trim();
+}
+
+export type FailureAttributionKind = 'SPEC_DEFECT' | 'SW_DEFECT' | 'PENDING';
 export type RunPurpose = 'INITIAL' | 'SPEC_FIX_RERUN' | 'SW_REGRESSION';
 
 export interface RunAttribution {
@@ -74,8 +80,8 @@ export function clearRunAttribution(modelId: string, runId: string): ModelRunMet
 }
 
 export function failedStepIdsOf(steps: RunStep[] = []): string[] {
-  const failedStatuses = new Set(['FAIL', 'TIMEOUT', 'ABORTED', 'STOPPED', 'NOT_RUN', 'ERROR']);
-  return steps.filter(step => failedStatuses.has(step.status)).map(step => step.stepId);
+  // A stop before the trigger is not a failed check. Keep the original execution order.
+  return [...new Set(steps.filter(step => FAIL_SET.has(step.status)).map(step => step.stepId))];
 }
 
 export interface RunComparisonRow {
@@ -95,7 +101,7 @@ export interface RunComparison {
 }
 
 const PASS_SET = new Set(['PASS', 'COMPLETED', 'OK']);
-const FAIL_SET = new Set(['FAIL', 'TIMEOUT', 'ABORTED', 'ERROR']);
+const FAIL_SET = new Set(['FAIL', 'TIMEOUT', 'ERROR']);
 
 export function compareRuns(baseline: Pick<Run, 'steps'>, current: Pick<Run, 'steps'>): RunComparison {
   const baseSteps = baseline.steps ?? [];
@@ -130,7 +136,7 @@ export function compareRuns(baseline: Pick<Run, 'steps'>, current: Pick<Run, 'st
     }
     return {
       stepId,
-      name: c?.name ?? b?.name ?? stepId,
+      name: readableRunText(c?.name) || readableRunText(b?.name) || '未命名步骤',
       baselineStatus,
       currentStatus,
       change,

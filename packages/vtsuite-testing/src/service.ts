@@ -7,6 +7,8 @@ import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runti
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { ModelCommunicationSettingsService } from '../../vtsuite-library/src/catalog/communication-settings.js';
+import { TestingAgentContext } from './agent-context.js';
+import { ReportService } from './report-service.js';
 
 type Args = Record<string, unknown>;
 export type TestingOperatorMethod = 'test.publish.approve' | 'test.execute.start' | 'test.execute.confirmStep';
@@ -22,6 +24,7 @@ const uiMethods = new Set([
   'test.run.snapshot', 'test.run.ackAbnormal',
   'test.record.list', 'test.record.get', 'test.record.ackAbnormal',
   'test.record.exportCsv', 'test.record.exportXlsx', 'test.record.exportDocx', 'test.record.exportChunk',
+  'test.report.locations', 'test.report.begin', 'test.report.chunk', 'test.report.finish', 'test.report.cancel',
 ]);
 
 const agentMethods = new Set([
@@ -30,11 +33,15 @@ const agentMethods = new Set([
 ]);
 
 export class TestingService {
+  readonly agentContext: TestingAgentContext;
   private readonly access: LibraryScopeResolver;
   private readonly communications: ModelCommunicationSettingsService;
+  private reports?: ReportService;
   private startup?: Promise<() => Promise<void>>;
 
   constructor(readonly runtime: RuntimeManager, private readonly library: ReturnType<typeof createServices>) {
+    this.agentContext = new TestingAgentContext(async (sessionId, signal) =>
+      (await library.project.modelForSession(sessionId, signal))?.id);
     this.access = new LibraryScopeResolver(library);
     this.communications = new ModelCommunicationSettingsService(library.catalog, () => undefined);
   }
@@ -47,6 +54,8 @@ export class TestingService {
   }
 
   async dispose() {
+    this.agentContext.clear();
+    await this.reports?.dispose();
     const startup = this.startup;
     this.startup = undefined;
     if (startup) await startup.then(release => release(), () => {});
@@ -85,11 +94,11 @@ export class TestingService {
       if (transferFile) await rm(transferFile, { force: true }).catch(() => {});
     }
     if (result.status !== 'OK' || !scope.rootPath ||
-        (method !== 'test.spec.saveDraft' && method !== 'test.import.apply')) return result;
+        (method !== 'test.spec.saveDraft' && method !== 'test.spec.submitReview' && method !== 'test.import.apply')) return result;
     try {
-      const root = path.join(scope.rootPath, '.vtsuite', 'testing', 'drafts');
+      const root = path.join(scope.rootPath, '测试细则');
       const source = await this.library.catalog.register({
-        modelId: scope.modelId, path: root, displayName: '测试细则', category: '试验数据', resourceKind: 'test_specification',
+        modelId: scope.modelId, path: root, displayName: '测试细则', category: '测试细则', resourceKind: 'test_specification',
       }, signal);
       return { ...result, sourceId: source.id };
     } catch (error) {
@@ -101,8 +110,21 @@ export class TestingService {
 
   async forModel(modelId: string, operation: string, args: Args, signal: AbortSignal) {
     const method = operation.startsWith('test.') ? operation : 'test.' + operation;
+    if (method === 'test.ui.context') {
+      signal.throwIfAborted();
+      this.agentContext.update(modelId, args);
+      return { status: 'OK' };
+    }
     if (!uiMethods.has(method)) throw new RuntimeFailure('TEST_METHOD_DENIED', '此测试操作没有常规调用入口。');
     const scope = await this.access.forModel(modelId, signal);
+    if (method.startsWith('test.report.')) {
+      this.reports ??= new ReportService(this.runtime.options.executable, path.join(this.runtime.options.stateDirectory, 'test-report-cache'));
+      return this.reports.request(scope, method, args, signal,
+        async (operation, payload, token) => {
+          await this.ready();
+          return this.runtime.call(operation, this.access.nativeArguments(scope, payload), token, 30_000);
+        });
+    }
     if (method === 'test.import.preview' && args.bytesBase64 !== undefined) return this.previewUpload(scope, args, signal);
     return this.request(scope, method, args, signal);
   }
@@ -127,7 +149,7 @@ export class TestingService {
     try {
       await writeFile(filename, data, { flag: 'wx', signal });
       const source = { id, modelId: scope.modelId, absolutePath: filename, type: 'file' as const,
-        displayName: fileName, category: '试验数据' };
+        displayName: fileName, category: '测试细则' };
       return await this.request({ ...scope, sources: [...scope.sources, source] }, 'test.import.preview', {
         ...options, name: options.name ?? path.basename(fileName, path.extname(fileName)), resourceId: resourceId(id, ''),
       }, signal);

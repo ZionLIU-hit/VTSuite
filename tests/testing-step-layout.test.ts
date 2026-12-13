@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { bindPickedTelemetry, makeStep, telemetryAtom, telemetryIdentity, type Step } from '../packages/vtsuite-testing-ui/src/model.js';
+import { StepEditor } from '../packages/vtsuite-testing-ui/src/step-editor.js';
+
+const atom = { ...telemetryAtom({ telemetryId: 'TM_001' }), value: 1 };
+const render = (step: Step) => renderToStaticMarkup(React.createElement(StepEditor, {
+  step, resources: { protocols: [], bins: [], firmware: [] }, update() {}, browse() {},
+  definitions: [{ telemetryId: 'TM_001', sourceId: 'one' }, { telemetryId: 'TM_001', sourceId: 'two' }],
+}));
+
+test('trigger, command and telemetry editors group related fields with their actions', () => {
+  const html = render({ ...makeStep('COMMAND'), dispatch: { mode: 'CONDITION', criteria_group: { atoms: [atom] } } });
+  assert.match(html, /vt-test-step-identity.*步骤名称.*步型/s);
+  assert.match(html, /触发方式.*延时 0s · 上限 15s.*条件满足后延时.*触发条件等待上限/s);
+  assert.match(html, /data-criterion-group="trigger".*data-criterion-index="0".*data-edit-criterion.*TM_001.*工程值.*=.*1.*移除第 1 条判据/s);
+  assert.match(html, /vt-test-action.*指令来源.*目标通道.*vt-test-payload.*协议指令/s);
+  assert.doesNotMatch(html, /<span>遥控协议<|请先选择协议|vt-test-criterion-fields|placeholder="目标值"/);
+  assert.match(html, /data-criterion-group="expectation"/);
+  assert.doesNotMatch(html, /<strong>单参数判据|查看编码预览/);
+});
+
+test('branch summaries preserve range, tolerance, counter, formula and accessible removal buttons', () => {
+  const html = render({ ...makeStep('CONDITIONAL_SINGLE'), payload: { conditional_branches: [{
+    branch_id: 'first', criteria_group: { atoms: [{ ...atom, op: 'between', lower: 1, upper: 2 }] },
+    expectation: { atoms: [
+      { ...atom, op: 'approximately_equal', tolerance_mode: 'percentage', relative_tolerance: 0.02 },
+      { ...atom, op: 'counter_increment', increment: 3 },
+      { kind: 'FORMULA', expression: '1 < 2' },
+    ] },
+  }] } });
+  assert.match(html, /分支名称.*删除分支.*分支触发判据.*∈.*\[1, 2\]/s);
+  assert.match(html, /分支结果判读.*组合方式.*结果判读时限.*连续满足时长.*≈.*1 ± 2%.*Δ =.*3/s);
+  assert.match(html, /公式.*1 &lt; 2.*报告设置/s);
+  assert.match(html, /data-branch-index="0".*data-criterion-group="branch-trigger".*data-edit-criterion.*data-criterion-group="branch-expectation".*data-criterion-index="2"/s);
+  assert.equal(html.match(/aria-label="移除第 \d+ 条判据"/g)?.length, 4);
+});
+
+test('idle conditions omit individual controls and preserve exact raw values and tolerance', () => {
+  const html = render({ ...makeStep('VERDICT'), expectation: { timeout_ms: 1234, stable_for_ms: 15, atoms: [
+    { ...atom, op: 'outside', value_source: 'RAW', raw_lower: '0x00', raw_upper: '0xff' },
+    { ...atom, op: 'approximately_equal', absolute_tolerance: 0.001 },
+    { ...atom, op: 'equal', value_source: 'RAW', raw_target: '18446744073709551615' },
+    { ...atom, op: 'counter_increment', increment: 1 },
+    { ...atom, op: 'enum_equal', value: '开启' },
+  ] } });
+  assert.match(html, /时限 1.234s · 连续 0.015s/);
+  assert.match(html, /∉.*\[0x00, 0xff\].*≈.*1 ± 0.001.*18446744073709551615.*原码.*Δ =.*枚举.*开启/s);
+  assert.equal(html.match(/data-edit-criterion/g)?.length, 5);
+  assert.doesNotMatch(html, /vt-test-criterion-fields|<datalist/);
+});
+
+test('the active blank or ambiguous criterion is bound first without changing its comparison', () => {
+  const definition = { identity: { telemetryId: 'TM_001', sourceId: 'b', packetId: '2' } };
+  const empty = telemetryAtom({});
+  const approx = { ...atom, op: 'approximately_equal', absolute_tolerance: 0.001 };
+  const bound = bindPickedTelemetry([empty, approx], [definition], 1);
+  assert.equal(bound[0], empty);
+  assert.deepEqual(telemetryIdentity(bound[1]), definition.identity);
+  assert.equal(bound[1].absolute_tolerance, 0.001);
+  assert.equal(bound[1].value, 1);
+  const appended = bindPickedTelemetry([bound[1]], [definition], 0);
+  assert.equal(appended.length, 2);
+  assert.equal(appended[0], bound[1]);
+  const active = bindPickedTelemetry([empty, empty], [definition], 1);
+  assert.equal(active[0], empty);
+  assert.deepEqual(telemetryIdentity(active[1]), definition.identity);
+});

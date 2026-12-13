@@ -1,3 +1,5 @@
+import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
+
 export type Json = Record<string, unknown>;
 export type Phase = 'author' | 'review' | 'run';
 export type StepKind = 'COMMAND' | 'VERDICT' | 'TEXT' | 'CONDITIONAL_SINGLE' | 'CALL' | 'JUMP';
@@ -16,7 +18,7 @@ export type Atom = Json & {
   expression?: string;
   partial_logic?: boolean;
 };
-export type Expectation = Json & { mode?: string; timeout_ms?: number; stable_for_ms?: number; logic?: 'AND' | 'OR'; atoms: Atom[] };
+export type Expectation = Json & { mode?: string; timeout_ms?: number; stable_for_ms?: number; logic?: 'AND' | 'OR'; atoms: Atom[]; report?: ReportOptions };
 export type Dispatch = Json & { mode?: string; anchor?: string; delay_ms?: number; timeout_ms?: number; after_condition_delay_ms?: number; criteria_group?: Expectation | null };
 export type Payload = Json & {
   dispatch_mode?: string;
@@ -155,14 +157,7 @@ export function localTime(value?: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false, fractionalSecondDigits: 3, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
-export function summarizeExpectation(expectation?: Expectation) {
-  return expectation?.atoms.map(atom => atom.kind === 'FORMULA' ? atom.expression : [telemetryIdentity(atom).telemetryId, atom.op, atom.value].filter(value => value != null && value !== '').join(' ')).filter(Boolean).join(expectation.logic === 'OR' ? ' 或 ' : ' 且 ') ?? '';
-}
-export function summarizeDispatch(dispatch?: Dispatch) {
-  if (dispatch?.mode === 'CONDITION') return '条件触发';
-  const anchor = dispatch?.anchor === 'ANCHOR_T0' ? 'T0' : dispatch?.anchor === 'ANCHOR_F0' ? 'F0' : '';
-  return [anchor, dispatch?.delay_ms ? (anchor ? '+ ' : '') + dispatch.delay_ms + ' ms' : ''].filter(Boolean).join(' ') || '立即';
-}
+export { describeExpectation, preflightIssue, preflightText, summarizeDispatch, summarizeExpectation } from './review-text.js';
 export type TelemetryIdentity = { telemetryId: string; sourceId: string; packetId: string };
 export function bindTelemetry(identity: TelemetryIdentity): Pick<Atom, 'telemetry_ref' | 'source_id' | 'packet_id'> {
   return { telemetry_ref: identity.sourceId && identity.packetId ? identity : identity.telemetryId,
@@ -170,7 +165,7 @@ export function bindTelemetry(identity: TelemetryIdentity): Pick<Atom, 'telemetr
 }
 export function telemetryIdentity(atom: Atom): TelemetryIdentity {
   if (atom.telemetry_ref && typeof atom.telemetry_ref === 'object') return atom.telemetry_ref;
-  return { telemetryId: atom.telemetry_ref ?? '', sourceId: atom.source_id ?? '', packetId: atom.packet_id ?? '' };
+  return { telemetryId: atom.telemetry_ref ?? String(atom.telemetry_id ?? ''), sourceId: atom.source_id ?? '', packetId: atom.packet_id ?? '' };
 }
 export function telemetryAtom(definition: Json): Atom {
   const identity = asJson(definition.identity);
@@ -180,6 +175,70 @@ export function telemetryAtom(definition: Json): Atom {
     packetId: String(identity.packetId ?? definition.packetId ?? ''),
   }), value_source: 'ENGINEERING', op: 'equal', value: '' };
 }
+export function rebindTelemetry(atom: Atom, next: TelemetryIdentity): Atom {
+  const previous = telemetryIdentity(atom);
+  const updated: Atom = { ...atom, ...bindTelemetry(next) };
+  if (previous.telemetryId !== next.telemetryId || previous.sourceId !== next.sourceId || previous.packetId !== next.packetId) {
+    delete updated.wrap_modulus;
+    delete updated.telemetry_width_bits;
+  }
+  return updated;
+}
+
+/** Fill unfinished structured criteria first, keeping their targets and operators intact. */
+export function bindPickedTelemetry(atoms: Atom[], definitions: Json[], editingIndex = -1): Atom[] {
+  const picks = definitions.map(telemetryAtom).filter(atom => telemetryIdentity(atom).telemetryId.trim());
+  let next = 0;
+  const editing = atoms[editingIndex];
+  let preferred: Atom | undefined;
+  if (editing?.kind === 'STRUCTURED' && picks.length) {
+    const previous = telemetryIdentity(editing);
+    const selected = telemetryIdentity(picks[0]);
+    if (!previous.telemetryId.trim() || (previous.telemetryId === selected.telemetryId &&
+      (!previous.sourceId || !previous.packetId) && (previous.sourceId !== selected.sourceId || previous.packetId !== selected.packetId))) {
+      preferred = rebindTelemetry(editing, selected);
+      next++;
+    }
+  }
+  const bound = atoms.map((atom, index) => {
+    if (index === editingIndex && preferred) return preferred;
+    if (next >= picks.length || atom.kind === 'FORMULA' || telemetryIdentity(atom).telemetryId.trim()) return atom;
+    return rebindTelemetry(atom, telemetryIdentity(picks[next++]));
+  });
+  return bound.concat(picks.slice(next));
+}
+
+/** The old UI displayed "absolute" but omitted the mode unless the dropdown changed.
+ * Only repair that exact draft shape, at save/submission. Never rewrite a publication. */
+export function normalizeDraftTolerances(draft: Specification): Specification {
+  let changed = false;
+  function fixGroup(group: Expectation): Expectation {
+    if (!Array.isArray(group.atoms)) return group;
+    const atoms = group.atoms.map(atom => {
+      if (atom.kind !== 'STRUCTURED' || atom.op !== 'approximately_equal' || atom.value_source === 'RAW'
+        || atom.tolerance_mode != null || atom.relative_tolerance != null
+        || typeof atom.absolute_tolerance !== 'number' || !Number.isFinite(atom.absolute_tolerance) || atom.absolute_tolerance < 0) return atom;
+      changed = true;
+      return { ...atom, tolerance_mode: 'absolute' };
+    });
+    return { ...group, atoms };
+  }
+  function fixCriteria<T extends Step | Branch>(item: T): T {
+    return { ...item,
+      ...(item.criteria_group ? { criteria_group: fixGroup(item.criteria_group as Expectation) } : {}),
+      ...(item.dispatch?.criteria_group ? { dispatch: { ...item.dispatch, criteria_group: fixGroup(item.dispatch.criteria_group) } } : {}),
+      ...(item.expectation ? { expectation: fixGroup(item.expectation) } : {}),
+    };
+  }
+  const steps = draft.steps.map(step => {
+    const updated = fixCriteria(step);
+    const branches = step.payload?.conditional_branches;
+    if (Array.isArray(branches)) updated.payload = { ...step.payload, conditional_branches: branches.map(fixCriteria) };
+    return updated;
+  });
+  return changed ? { ...draft, steps } : draft;
+}
+
 export function evidenceIdentity(evidence: Json): Partial<TelemetryIdentity> {
   const identity = asJson(evidence.identity);
   const reference = typeof evidence.reference === 'string' ? evidence.reference.split('/') : [];

@@ -1,18 +1,90 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
+import { hasCommandDrag, readCommandDrag, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
+import type { ReviewTarget } from './review.js';
+import { CommandShelf, commandStep, useCommandCatalog } from './command-shelf.js';
+import { expandResourceGroup, ResourceFocus, useResourceLibrary } from './resource-focus.js';
+import { loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
 import { companionMonitoring, GlobalMonitoring, StageMonitoring } from './companion-monitoring.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
 import { asJson, makeStep, move, newId, stepKinds, withSteps, type Json, type Specification, type Step, type StepKind } from './model.js';
 
-export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles }: {
-  specification?: Specification; dirty: boolean; busy: boolean;
+export function Authoring({ specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles }: {
+  specification?: Specification; published?: boolean; target?: ReviewTarget; dirty: boolean; busy: boolean;
   onUpdate(spec: Specification): void; onSave(): void; onNew(): void; onImport(): void; onReview(): void; onRemove(): void;
   definitions: Json[]; resources: EditorResources; browse?: TelemetryPicker; selection?: string; select?(id: string): void;
   loadMonitoringProfiles(): Promise<Json[]>;
 }) {
+  const editor = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const root = editor.current;
+    if (!target || !root || target.stepId !== selection) return;
+    if (!target.stepId) {
+      root.querySelector<HTMLInputElement>('input[aria-label="细则名称"]')?.focus();
+      return;
+    }
+    const inspector = root.querySelector<HTMLElement>('.vt-test-inspector');
+    if (!inspector) return;
+    const branch = target.branchIndex == null ? null : inspector.querySelector<HTMLElement>(`[data-branch-index="${target.branchIndex}"]`);
+    const parent = branch ?? inspector;
+    const group = target.group === 'command' ? parent.querySelector<HTMLElement>('.vt-test-payload, .vt-test-action')
+      : target.group && parent.querySelector<HTMLElement>(`[data-criterion-group="${target.group}"]`);
+    if (group) expandResourceGroup(group);
+    const row = group && target.criterionIndex != null
+      ? group.querySelector<HTMLElement>(`[data-criterion-index="${target.criterionIndex}"]`) : null;
+    const match = row ?? group ?? parent;
+    if (!group && branch instanceof HTMLDetailsElement) branch.open = true;
+    row?.querySelector<HTMLButtonElement>('[data-edit-criterion]')?.click();
+    const frame = requestAnimationFrame(() => {
+      root.querySelector('.vt-test-step-select[aria-current="step"]')?.scrollIntoView({ block: 'nearest' });
+      match.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const field = match.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+        match.querySelector<HTMLElement>('input:not([disabled]), textarea:not([disabled]), select:not([disabled])');
+      field?.focus({ preventScroll: true });
+    });
+    match.classList.add('vt-review-located');
+    const timer = window.setTimeout(() => match.classList.remove('vt-review-located'), 3200);
+    return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); match.classList.remove('vt-review-located'); };
+  }, [target, selection]);
   const [fallbackId, setFallbackId] = useState('');
   const setSelectedId = select ?? setFallbackId;
   const [draggedStepId, setDraggedStepId] = useState('');
+  const [requestedShelf, showShelf] = useState<boolean>();
+  const [room, setRoom] = useState(false);
+  const shelf = requestedShelf ?? room;
+  const stepId = (selection ?? fallbackId) || specification?.steps?.[0]?.step_id || '';
+  const scope = JSON.stringify([specification?.model_id, specification?.specification_id, stepId]);
+  const library = useResourceLibrary(specification?.model_id ?? '', scope);
+  const { focus, telemetry, ready, receivers } = library;
+  const receiver = () => Array.from(editor.current?.querySelectorAll<HTMLElement>('[data-resource-key]') ?? [])
+    .find(group => group.dataset.resourceKey === focus.activeKey);
+  const insertTelemetry = (picks: Json[]) => {
+    const group = receiver();
+    if (busy || adding || !group || !focus.activeKey || !picks.length) return;
+    const insert = receivers.current.get(focus.activeKey);
+    if (!insert) return;
+    expandResourceGroup(group);
+    insert(picks);
+    if (!room) showShelf(undefined);
+  };
+  const catalog = useCommandCatalog(resources, !!specification);
+  useEffect(() => {
+    if (!editor.current || typeof ResizeObserver === 'undefined') return;
+    const size = new ResizeObserver(([entry]) => setRoom(entry.contentRect.width >= 1180));
+    size.observe(editor.current);
+    return () => size.disconnect();
+  }, [!!specification]);
+  const [dropAt, setDropAt] = useState<number>();
+  const [adding, setAdding] = useState(false);
+  const [problem, setProblem] = useState('');
+  const pending = useRef<AbortController>();
+  const latest = useRef(specification);
+  latest.current = specification;
+  useEffect(() => {
+    setAdding(false); setProblem(''); setDropAt(undefined);
+    return () => { pending.current?.abort(); pending.current = undefined; };
+  }, [specification?.specification_id]);
   const [showMonitor, setShowMonitor] = useState(false);
   const [monitorProfiles, setMonitorProfiles] = useState<Json[]>([]);
   const [monitorFeedback, setMonitorFeedback] = useState('');
@@ -27,7 +99,7 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
     loadMonitoringProfiles().then(profiles => {
       if (!active) return;
       setMonitorProfiles(profiles);
-      setMonitorFeedback(profiles.length ? '' : '当前型号还没有保存状态监视规则包。');
+      setMonitorFeedback(profiles.length ? '' : '请在“状态监视”中保存规则包，再回到这里选择。');
     }).catch(error => {
       if (active) setMonitorFeedback(error instanceof Error ? error.message : String(error));
     });
@@ -48,6 +120,41 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
     onUpdate(withSteps(spec, [...steps.slice(0, at), step, ...steps.slice(at)]));
     setSelectedId(step.step_id);
   };
+  const addResource = async (item: CommandDrag, at = selectedIndex + 1) => {
+    if (busy || pending.current || item.modelId !== spec.model_id) return;
+    const request = new AbortController();
+    pending.current = request;
+    setAdding(true);
+    setProblem('');
+    try {
+      const read = resources.readCommand;
+      if (!read || resources.fileError) throw new Error(resources.fileError || '请先启用遥控插件。');
+      const protocols = resources.loadedProtocols ?? resources.protocols;
+      const files = item.kind === 'bin' ? resources.bins : protocols;
+      if (!files.some(row => row.id === item.resourceId)) throw new Error('请刷新遥控资源后重试。');
+      const commands = item.kind === 'command' ? await loadCommands(read, item.resourceId, request.signal) : [];
+      const step = commandStep(item, { ...resources, protocols }, commands);
+      if (item.kind === 'bin') {
+        const result = await read('tc.bin.describe', { resourceId: item.resourceId }, request.signal);
+        const type = asJson(result.metadata).targetType;
+        if (type === 'standard' || type === 'dynamics') step.payload!.target_type = type;
+      }
+      if (request.signal.aborted) return;
+      if (latest.current !== spec) throw new Error('细则已变化，请重新选择插入位置。');
+      onUpdate(withSteps(spec, [...steps.slice(0, at), step, ...steps.slice(at)]));
+      setSelectedId(step.step_id);
+    } catch (error) {
+      if (!request.signal.aborted) setProblem(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (pending.current === request) { pending.current = undefined; setAdding(false); }
+    }
+  };
+  const dropIndex = (event: React.DragEvent) => {
+    const row = (event.target as Element).closest<HTMLElement>('[data-insert-index]');
+    if (!row) return steps.length;
+    const rect = row.getBoundingClientRect();
+    return Number(row.dataset.insertIndex) + Number(event.clientY >= rect.top + rect.height / 2);
+  };
   const duplicate = () => {
     if (!selected) return;
     const step = { ...structuredClone(selected), step_id: newId('step') };
@@ -66,6 +173,9 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
   };
   const patch = (change: Partial<Specification>) => onUpdate({ ...spec, ...change });
   const monitoring = companionMonitoring(spec, monitorProfiles);
+  const updateReport = (ruleId: string, report: ReportOptions) => patch({ monitoring_snapshot: {
+    ...snapshot, reportByRule: { ...asJson(snapshot.reportByRule), [ruleId]: report },
+  } });
   const updateGuards = (records: Json[]) => patch({ monitoring_snapshot: { ...snapshot, step_scoped_guards: records } });
   const stepIndexes = new Map(steps.map((step, index) => [step.step_id, index]));
   const stagesByStep = new Map<string, typeof monitoring.stages>();
@@ -87,49 +197,79 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
   }
   const nextStageRule = monitoring.rules.find(rule => rule.enabled && !selectedStageRules.has(rule.id));
   const stageEditor = (stage: (typeof monitoring.stages)[number]) => <StageMonitoring
-    key={stage.guards[0].index} stage={stage} steps={steps} monitoring={monitoring} onChange={updateGuards}/>;
-  return <section className="vt-test-stage" aria-label="细则编制" aria-busy={busy}>
-    <div className="vt-test-document-bar">
-      <div className="vt-test-document-title">
-        <label><span className="vt-test-sr">细则名称</span><input aria-label="细则名称" placeholder="输入细则名称" value={spec.name} disabled={busy} onChange={event => patch({ name: event.target.value })}/></label>
-        <span><Status value={dirty ? 'DRAFT' : spec.review_status}/>{dirty && <small>有未保存的修改</small>}</span>
+    key={stage.guards[0].index} stage={stage} steps={steps} monitoring={monitoring} onChange={updateGuards}
+    browse={browse} onReportChange={updateReport}/>;
+  return <section ref={editor} className="vt-test-stage" aria-label="细则编制" aria-busy={busy}>
+    <div className="vt-test-author-bar" role="group" aria-label="细则工具栏">
+      <div className="vt-test-author-name">
+        <input aria-label="细则名称" placeholder="输入细则名称" value={spec.name} disabled={busy} onChange={event => patch({ name: event.target.value })}/>
+        <span title={dirty ? '有未保存的修改' : undefined}><Status value={dirty ? 'DRAFT' : published ? 'APPROVED' : spec.review_status}/>{dirty && ' *'}</span>
       </div>
-      <label className="vt-test-version">版本 <input aria-label="细则版本" value={spec.version} disabled={busy} onChange={event => patch({ version: event.target.value })}/></label>
-      <div className="vt-test-actions">
-        <button onClick={onSave} disabled={busy || (!dirty && !!spec.revision) || !spec.name.trim()}>保存草稿</button>
-        <button className="vt-test-primary" onClick={onReview} disabled={busy || !spec.name.trim() || !steps.length}>送审</button>
-      </div>
-    </div>
-    <div className="vt-test-toolbar">
-      <div className="vt-test-actions">
+      <div role="group" aria-label="编辑步骤">
         <button disabled={busy} onClick={() => insert()}>插入步骤</button>
         <button disabled={busy || !selected} onClick={duplicate}>复制</button>
         <button disabled={busy || !selected} onClick={remove}>删除</button>
         <button disabled={busy || selectedIndex < 1} aria-label="上移步骤" title="上移步骤" onClick={() => reorder(selectedIndex, selectedIndex - 1)}>↑</button>
         <button disabled={busy || !selected || selectedIndex === steps.length - 1} aria-label="下移步骤" title="下移步骤" onClick={() => reorder(selectedIndex, selectedIndex + 1)}>↓</button>
+      </div>
+      <div role="group" aria-label="配置">
+        <button aria-expanded={shelf} disabled={busy} onClick={() => showShelf(!shelf)}>{telemetry ? '遥测库' : '指令库'}</button>
+        <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '选择状态监视规则包'}
+          onClick={() => setShowMonitor(!showMonitor)}>监视规则{unplacedStages.length > 0 ? ' !' : monitoring.profileValue ? ' ✓' : ''}</button>
+        <details className="vt-test-file-menu" onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+        }} onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.open = false; }}>
+          <summary>文件</summary>
+          <div>
+            <label>自定义版本<input aria-label="细则版本" value={spec.version} disabled={busy} onChange={event => patch({ version: event.target.value })}/></label>
+            <button disabled={busy} onClick={event => { event.currentTarget.closest('details')!.open = false; onImport(); }}>导入 Excel…</button>
+            <button disabled={busy} onClick={event => { event.currentTarget.closest('details')!.open = false; onRemove(); }}>删除草稿…</button>
+          </div>
+        </details>
+      </div>
+      <div className="vt-test-actions">
+        <button onClick={onSave} disabled={busy || (!dirty && !!spec.revision) || !spec.name.trim()}>保存草稿</button>
+        <button className="vt-test-primary" onClick={onReview} disabled={busy || !spec.name.trim() || !steps.length}>{published && !dirty ? '查看发布版' : '送审'}</button>
+      </div>
+    </div>
+    <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} warning={spec.telemetry_interruption_warning}
+      browse={browse} onReportChange={updateReport} open={showMonitor} feedback={monitorFeedback}
+      selectProfile={profile_id => {
+        if (profile_id === monitoring.profileValue) return;
+        patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id, reportByRule: undefined,
+          step_scoped_guards: profile_id ? monitoring.guardRecords : [] } });
+      }} updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })} addStage={
         <button disabled={busy || !selected || !nextStageRule || selectedStageRules.has('')}
           title={monitoring.profileValue ? '以选中步骤为起点' : '请先选择状态监视规则包'}
           onClick={() => {
             if (!selected || !nextStageRule) return;
             updateGuards([...monitoring.guardRecords, { rule_id: '', start_step_id: selected.step_id, end_step_id: selected.step_id, violation_action: 'ALARM' }]);
-          }}>添加阶段监视</button>
-      </div>
-      <span className="vt-test-spacer"/>
-      <button disabled={busy} onClick={onImport}>导入 Excel…</button>
-      <button disabled={busy} onClick={onRemove}>删除草稿…</button>
-    </div>
-    <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} warning={spec.telemetry_interruption_warning}
-      open={showMonitor} setOpen={setShowMonitor} feedback={monitorFeedback}
-      selectProfile={profile_id => {
-        if (profile_id === monitoring.profileValue) return;
-        patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id,
-          step_scoped_guards: profile_id ? monitoring.guardRecords : [] } });
-      }} updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}>
+          }}>添加阶段监视</button>}>
       {unplacedStages.map(stageEditor)}
     </GlobalMonitoring>
-    <fieldset className="vt-test-edit-layout" disabled={busy}>
+    {problem && <p role="alert" className="vt-test-inline-alert">{problem}</p>}
+    <div className="vt-test-author-workspace">
+    <fieldset className="vt-test-edit-layout" disabled={busy || adding}
+      data-dropping={dropAt !== undefined} data-append={dropAt === steps.length}
+      onDragOver={event => {
+        if (busy || adding || !hasCommandDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'copy';
+        setDropAt(dropIndex(event));
+      }}
+      onDragLeave={event => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropAt(undefined);
+      }}
+      onDrop={event => {
+        setDropAt(undefined);
+        if (!hasCommandDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        const item = readCommandDrag(event.dataTransfer, spec.model_id);
+        if (!item) return setProblem('请拖入当前型号下的遥控协议、指令或 BIN 文件。');
+        void addResource(item, dropIndex(event));
+      }}>
       {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表">{steps.map((step, index) => (
-        <li key={step.step_id} onDragOver={event => { if (draggedStepId) event.preventDefault(); }}
+        <li key={step.step_id} data-insert-index={index} data-insert={dropAt === index} onDragOver={event => { if (draggedStepId) event.preventDefault(); }}
           onDrop={event => {
             if (!draggedStepId) return;
             event.preventDefault();
@@ -145,10 +285,14 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
           }} onDragEnd={() => setDraggedStepId('')} onClick={() => setSelectedId(step.step_id)}>
           <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}</small></span>
         </button></li>
-      ))}</ol> : <Empty title="细则还没有步骤" actions={<button onClick={() => insert('VERDICT')}>添加判读步骤</button>}>插入说明、指令或判读步骤来编排测试流程。</Empty>}
-      {selected && <StepEditor key={selected.step_id} step={selected} update={edit} resources={{ ...resources, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
-        browse={browse}/>}
+      ))}</ol> : <Empty title="细则还没有步骤" actions={<><button onClick={() => { focus.activate('command', 'command'); showShelf(true); }}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty>}
+      {selected && <ResourceFocus.Provider value={focus}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, catalog, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
+        browse={browse}/></ResourceFocus.Provider>}
     </fieldset>
-    <footer className="vt-test-footer">{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
+    {shelf && <CommandShelf modelId={spec.model_id} resources={{ ...resources, catalog }} busy={busy || adding}
+      telemetry={telemetry} chooseLibrary={library.chooseLibrary} definitions={definitions} ready={ready} insertTelemetry={insertTelemetry} browse={browse}
+      close={() => showShelf(false)} insert={item => { if (!room) showShelf(undefined); void addResource(item); }}/>}
+    </div>
+    <footer className="vt-test-footer">{adding && <span role="status">正在读取指令… </span>}{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
   </section>;
 }

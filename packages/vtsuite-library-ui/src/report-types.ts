@@ -1,0 +1,33 @@
+export interface ReportVariable {
+  telemetryId: string; name?: string; sourceId?: string; packetId?: string; unit?: string;
+}
+export interface ReportOptions {
+  include?: boolean; plot?: 'always'|'failure'|'never'; beforeSec?: number; afterSec?: number;
+  title?: string; group?: string; variables?: ReportVariable[];
+  showThresholds?: boolean; showWindow?: boolean; showCommands?: boolean;
+}
+export interface ReportItem {
+  id: string; name: string; verdict: 'PASS'|'FAIL'|'INCOMPLETE'|'SKIPPED'|'INFO';
+  requirement: string; actual: string; startNs?: string; endNs?: string;
+  variables: ReportVariable[]; thresholds?: number[]; violationNs?: string;
+  options?: ReportOptions; selected: boolean; plot: boolean;
+  png?: string; warning?: string; caption?: string;
+}
+export interface ReportRun {
+  modelId: string; runId: string; name: string; kind: 'testing'|'monitoring'; status: string;
+  startedAtUtc?: string; finishedAtUtc?: string; databasePath?: string;
+  version?: string; mode?: string; evidenceSha256?: string; notes?: string;
+  commands: {timeNs: string; name: string}[]; items: ReportItem[]; anomalies: string[];
+}
+export interface ReportExport {
+  runs: ReportRun[]; filename: string; append?: boolean; xlsx?: boolean; images?: boolean;
+  notes?: string; title?: string; sourceId?: string; relativePath?: string;
+}
+export type RenderReportPlot = (run: ReportRun, item: ReportItem) => Promise<{png: string; warning?: string; caption?: string}>;
+export type ExportReport = (input: ReportExport) => Promise<{path: string; warnings?: string[]}>;
+export type ReportPolicy = 'manual'|'preview'|'auto';
+export interface ReportBridge {
+  open(runs: ReportRun[], automatic?: boolean): void;
+  policy(): ReportPolicy;
+  setPolicy(policy: ReportPolicy): void;
+}

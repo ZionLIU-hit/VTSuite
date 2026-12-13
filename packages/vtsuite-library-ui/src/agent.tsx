@@ -11,9 +11,10 @@ export interface NativeAgentPaneProps {
   openSession(sessionId: string): void;
   onClose(): void;
   onConfigureModel(): void;
+  attachContext?(sessionId: string): () => void;
 }
 /** One shared session container; Conversation, history and drafts belong to DSH. */
-export function NativeAgentPane({ controller, model, sessions, Provider, renderConversation, openSession, onClose, onConfigureModel }: NativeAgentPaneProps) {
+export function NativeAgentPane({ controller, model, sessions, Provider, renderConversation, openSession, onClose, onConfigureModel, attachContext }: NativeAgentPaneProps) {
   const catalog = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot);
   const [reference, setReference] = useState<SessionReference>(), [error, setError] = useState('');
   const [context, setContext] = useState<{ model?: { name: string; rootPath?: string | null }; sources?: { sourceId: string; name: string; category: string; path: string; exists: boolean }[]; error?: string }>();
@@ -38,11 +39,13 @@ export function NativeAgentPane({ controller, model, sessions, Provider, renderC
   useEffect(() => {
     if (!model || !reference) { setContext(undefined); return; }
     let cancelled = false;
+    let detach: (() => void) | undefined;
     void controller.call('agent_context', { modelId: model.id, sessionId: reference.sessionId }).then(result => {
+      if (!cancelled && result.linked === true) detach = attachContext?.(reference.sessionId);
       if (!cancelled) setContext(result.linked === true ? { model: result.contextModel as { name: string; rootPath?: string | null }, sources: result.contextSources as unknown as { sourceId: string; name: string; category: string; path: string; exists: boolean }[] } : { error: result.message ?? '当前会话未关联此型号。' });
     }).catch(reason => { if (!cancelled) setContext({ error: reason instanceof Error ? reason.message : String(reason) }); });
-    return () => { cancelled = true; };
-  }, [controller, model?.id, reference?.sessionId]);
+    return () => { cancelled = true; detach?.(); };
+  }, [controller, model?.id, reference?.sessionId, attachContext]);
   const switchSession = (sessionId?: string) => { controller.patch({ notice: '原会话和文字草稿已保留，可在会话列表中恢复。' }); setRequest(value => ({ epoch: value.epoch + 1, modelId: model?.id, ...(sessionId ? { sessionId } : { createNew: true }) })); };
   return <aside className="vt-agent" aria-label="型号 Agent"><header><div><strong title={model?.name}>{model?.name ?? '型号'} · DSH Agent</strong><small>{history.find(item => item.sessionId === reference?.sessionId)?.legacy ? '旧会话 · 原工作目录保留' : model?.workspaceId ? '型号工作区会话' : '旧会话保留，可设置主文件夹'}</small></div><button aria-label="收起 Agent" onClick={onClose}>×</button></header>
     <div className="vt-agent-toolbar"><button disabled={!reference} onClick={() => reference && openSession(reference.sessionId)}>在 DSH 中打开</button><button disabled={!model?.workspaceId || (!reference && !error)} onClick={() => switchSession()}>新会话</button><select disabled={!reference} aria-label="型号会话历史" value={reference?.sessionId ?? ''} onChange={event => switchSession(event.target.value)}><option value="" disabled>选择会话</option>{history.filter(item => item.sessionId === reference?.sessionId || (catalog.byId[item.sessionId as keyof typeof catalog.byId] && !catalog.byId[item.sessionId as keyof typeof catalog.byId].blank)).map(item => <option key={item.sessionId} value={item.sessionId}>{catalog.byId[item.sessionId as keyof typeof catalog.byId]?.title?.trim() || (catalog.byId[item.sessionId as keyof typeof catalog.byId]?.blank ? '新会话' : '未命名会话')}</option>)}</select></div>

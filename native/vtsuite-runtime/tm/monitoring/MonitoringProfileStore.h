@@ -31,8 +31,9 @@ public:
     bool beginSession(const MonitoringProfile& profile, const QString& sessionId,
                       const QString& startedAtUtc, QString* error = nullptr) const;
     QJsonArray sessions(const QString& profileId = {}, QString* error = nullptr) const;
+    QJsonObject reportSession(const QString& profileId, const QString& sessionId, QString* error) const;
     QJsonArray sessionEvents(const QString& profileId, const QString& sessionId,
-                             int offset, int limit, QString* error = nullptr) const;
+                             int offset, int limit, QString* error = nullptr, qint64* cursor = nullptr) const;
     bool exportSessionEvents(const QString& profileId, const QString& sessionId,
                              const QString& destination, QString* error = nullptr) const;
     QJsonArray alarmEvents(const QString& profileId = {}, QString* error = nullptr) const;

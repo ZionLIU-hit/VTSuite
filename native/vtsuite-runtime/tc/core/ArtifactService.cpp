@@ -202,7 +202,7 @@ QString ArtifactService::resolvedPath(const CommandDefinition &command,
         return {};
     }
     return catalog_->binaryContext().resolveReadPath(
-        command.resourcePath, command.metadata, error);
+        command.resourcePath, command.metadata, error, command.resourceSha256);
 }
 
 bool ArtifactService::createBinary(const QByteArray &bytes, const QString &sourceType,

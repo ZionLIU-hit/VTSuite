@@ -2,19 +2,29 @@ import type { ComponentType } from 'react';
 import type { EventPanelProps } from '../../vtsuite-events/src/client.js';
 import type { LibraryController } from './client.js';
 export interface VTSuiteWorkbench {
+  report?: import('./report-types.js').ReportBridge;
+  renderReportPlot?: import('./report-types.js').RenderReportPlot;
   monitoring?: { add(definitions: Record<string, any>[]): void };
   history?: {
     append(references: { telemetryId: string; sourceId: string; packetId: string; name?: string; variableName?: string; unit?: string }[]): void;
     fromEvent(event: Record<string, unknown>): void;
   };
   telemetrySelection?: {
-    definitions(): Record<string, any>[];
+    subscribe?(listener: () => void): () => void;
+    definitions(modelId?: string): Record<string, any>[];
     historyContext?(): Promise<{ protocolHash: string; variables: Record<string, unknown>[] }>;
     beginHistoryReplay?(): HistoryReplayDisplaySession;
     browse(request: { max: number; ids: string[]; completed(definitions: Record<string, any>[]): void; cancelled(): void }): void;
   };
   library: LibraryController;
   telemetryResource?: (action: 'load' | 'edit' | 'import' | 'sources' | 'export' | 'add-source', resourceId: string, name?: string) => void;
+  telecommandSelection?: {
+    subscribe(listener: () => void): () => void;
+    getSnapshot(): {
+      modelId: string; protocol?: { resourceId?: string; version?: string; file?: { name?: string } };
+      bins: { resourceId?: string }[]; binTotal: number;
+    };
+  };
   telecommandResource?: (action: 'edit' | 'copy', resourceId: string, name?: string) => void;
   /** Shared model-scoped event view for professional workspaces. */
   EventLog: ComponentType<Omit<EventPanelProps, 'request' | 'onPickDirectory'>>;

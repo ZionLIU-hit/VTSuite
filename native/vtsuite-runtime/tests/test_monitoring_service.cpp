@@ -12,6 +12,72 @@ class MonitoringServiceTest:public QObject {
  void open(TmService& tm,QJsonObject p){p["protocol"]=QJsonObject{{"schemaVersion","2.0"},{"protocolName","状态监视回归"},{"protocolId","monitor"},{"telemetry",QJsonArray{QJsonObject{{"id","A"},{"name","电压"},{"dataType","UInt8"},{"streamPosition",0},{"declaredLength",1}}}}};p["saveTo"]=QJsonObject{{"sourceId","files"},{"relativePath","protocol.json"}};p["activate"]=true;tm.call("tm.protocol.create",p);}
  QJsonObject profile(){MonitoringProfile p;p.profileId="profile-test";p.name="电压监视";MonitoringGroup g;g.groupId="g";g.name="常规";MonitoringRule r;r.ruleId="r";r.name="电压下限";r.requirement="HOLD";r.intervalEntryWindowMs=0;MonitoringCriterion c;c.criterionId="c";c.telemetryId="A";c.op="greater_equal";c.value=10;r.assertionCriteria.append(c);g.rules.append(r);p.groups.append(g);return MonitoringProfileCodec::toJsonObject(p);}
 private slots:
+ void reportFreezesRulesAndUsesExistingRecording(){
+  QTemporaryDir dir;
+  auto p=scope(dir.path());
+  QString sessionId, file;
+  {
+   TmService tm(dir.path());
+   open(tm,p);
+   auto frozen=profile();
+   auto group=frozen.value("groups").toArray().first().toObject();
+   auto rule=group.value("rules").toArray().first().toObject();
+   rule["report"]=QJsonObject{{"plot","always"},{"beforeSec",13}};
+   group["rules"]=QJsonArray{rule};
+   frozen["groups"]=QJsonArray{group};
+   p["profile"]=frozen;
+   tm.call("tm.monitor.save",p);
+   p.remove("profile");
+   p["profileId"]="profile-test";
+   tm.call("tm.monitor.start",p);
+   QVERIFY(!tm.call("tm.recording.status",p).value("recording").toObject().value("active").toBool());
+   tm.call("tm.monitor.stop",p);
+   p["saveTo"]=QJsonObject{{"sourceId","files"},{"relativePath","test.sqlite"}};
+   tm.call("tm.recording.start",p);
+   p.remove("saveTo");
+   file=tm.call("tm.recording.status",p).value("recording").toObject().value("path").toString();
+   QVERIFY(!file.isEmpty());
+   sessionId=tm.call("tm.monitor.start",p).value("runtime").toObject().value("sessionId").toString();
+   QVERIFY(!sessionId.isEmpty());
+   auto inject=p;
+   inject["apply"]=true;
+   for(int i=0;i<50;++i) {
+    inject["hex"]=i%2==0?"05":"14";
+    tm.call("tm.decode",inject);
+   }
+   tm.call("tm.monitor.stop",p);
+   QVERIFY(tm.call("tm.recording.status",p).value("recording").toObject().value("active").toBool());
+   tm.call("tm.recording.stop",p);
+   auto edit=p;
+   edit["profile"]=profile();
+   tm.call("tm.monitor.save",edit);
+  }
+  TmService reopened(dir.path());
+  p["sessionId"]=sessionId;
+  const auto session=reopened.call("tm.monitor.sessions",p).value("session").toObject();
+  const auto frozen=session.value("profile").toObject().value("groups").toArray().first().toObject()
+     .value("rules").toArray().first().toObject().value("report").toObject();
+  QCOMPARE(frozen.value("plot").toString(),QString("always"));
+  QCOMPARE(frozen.value("beforeSec").toInt(),13);
+  QString cursor="0";
+  int count=0;
+  do {
+   p["reportCursor"]=cursor;
+   const auto page=reopened.call("tm.monitor.events",p);
+   QVERIFY(!page.value("events").toArray().isEmpty());
+   for(const auto& row:page.value("events").toArray()){
+    const auto event=row.toObject();
+    QCOMPARE(event.value("session_id").toString(),sessionId);
+    QCOMPARE(event.value("recording_context").toObject().value("databasePath").toString(),file);
+    ++count;
+   }
+   const auto next=page.value("nextCursor").toString();
+   QVERIFY(next.isEmpty()||next.toLongLong()>cursor.toLongLong());
+   cursor=next;
+  } while(!cursor.isEmpty());
+  QCOMPARE(count,session.value("event_count").toInt());
+  QVERIFY(count>1);
+ }
  void dataToAlarmRecoveryAcknowledgementAndRestart(){
   QTemporaryDir dir;QMutex mutex;QJsonArray published;
   {

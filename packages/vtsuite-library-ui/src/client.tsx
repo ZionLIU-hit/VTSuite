@@ -1,5 +1,6 @@
+import { commandDragProps, libraryCommandDrag } from './command-drag.js';
 import { FloatingMessage, FloatingMessages } from './floating-messages.js';
-import { commandGroups, defaultCategoryDirectory, groupRegisteredFiles } from './registered-directory.js';
+import { defaultCategoryDirectory, groupRegisteredFiles } from './registered-directory.js';
 import { directoryFileActions } from './directory-file-actions.js';
 import { categoryPaths, COMMAND_CATEGORY, isProtocolDirectory, RESOURCE_CATEGORIES, RESOURCE_KINDS, RESOURCE_KIND_LABELS, resourceCategory, type ResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -41,7 +42,7 @@ const CATEGORIES: readonly string[] = RESOURCE_CATEGORIES;
 const FIRMWARE_CATEGORY = '固件与符号';
 const FIRMWARE_EXTENSIONS = new Set(['.out', '.elf', '.axf']);
 const isFirmware = (source: UiSource) => source.type === 'file' && FIRMWARE_EXTENSIONS.has(source.absolutePath.match(/\.[^.\\/]+$/)?.[0]?.toLocaleLowerCase() ?? '');
-type Dialog = { kind: 'model'; model?: UiModel } | { kind: 'copy-model'; model: UiModel } | { kind: 'root'; model: UiModel } | { kind: 'source'; modelId: string; type: 'file' | 'directory'; source?: UiSource; category?: string; draft?: { path: string; name: string; resourceKind: ResourceKind } } | { kind: 'remove-source'; source: UiSource } | { kind: 'remove-model'; model: UiModel } | null;
+type Dialog = { kind: 'organize'; model: UiModel } | { kind: 'model'; model?: UiModel } | { kind: 'copy-model'; model: UiModel } | { kind: 'root'; model: UiModel } | { kind: 'source'; modelId: string; type: 'file' | 'directory'; source?: UiSource; category?: string; draft?: { path: string; name: string; resourceKind: ResourceKind } } | { kind: 'remove-source'; source: UiSource } | { kind: 'remove-model'; model: UiModel } | null;
 interface ViewState { directoryRevision: number; models: UiModel[]; sources: UiSource[]; selectedId: string; loading: boolean; busy: boolean; error: string; notice: string; dialog: Dialog; results: UiResource[]; searchStatus: string; preview: string; previewResourceId: string; sidebarCollapsed: boolean; searchOpen: boolean; nextOffset: number | null; communicationRevisionByModel: Record<string, string>; catalogPath?: string }
 type Call = (operation: string, args: Record<string, unknown>) => Promise<UiResult>;
 export class LibraryController {
@@ -119,7 +120,7 @@ export class LibraryController {
       if (this.refreshTask) await this.refreshTask;
       await this.refresh();
       if (['model_create', 'project_initialize'].includes(operation) && result.modelId) this.select(result.modelId);
-      const detail = operation === 'model_copy' ? `已创建独立型号、四个标准目录和新 DSH 工作区；复制 ${result.copiedSourceCount ?? 0} 项主目录外引用，未复制历史会话。` : undefined;
+      const detail = operation === 'project_organize' ? result.message : operation === 'model_copy' ? `已创建独立型号、六个标准目录和新 DSH 工作区；复制 ${result.copiedSourceCount ?? 0} 项主目录外引用，未复制历史会话。` : undefined;
       const skipped = operation === 'model_copy' && Array.isArray(result.skippedModelRootSources) && result.skippedModelRootSources.length ? ` 主目录内 ${result.skippedModelRootSources.length} 项资料未复制，请在副本中重新登记。` : '';
       this.patch({ notice: result.gitStatus ? `${notice} ${result.gitStatus}` : detail ? detail + skipped : result.status === 'OPEN_REQUEST_ACCEPTED' ? '系统已接收请求，请检查实际打开的窗口。' : notice, ...(closeDialog ? { dialog: null } : {}) });
       return result;
@@ -335,8 +336,7 @@ function mountUi(root: Context) {
     useLayoutEffect(() => { if (mainScroll.current) mainScroll.current.scrollTop = controller.mainScrollTop; }, []);
     const sources = state.sources.filter(source => source.modelId === state.selectedId);
     const regularSources = sources.filter(source => !isFirmware(source));
-    const commands = commandGroups(regularSources, model?.rootPath);
-    const resourceTree = groupRegisteredFiles(commands.remaining);
+    const resourceTree = groupRegisteredFiles(regularSources);
     const categories = categoryPaths([...CATEGORIES, ...(model?.telemetryCategories ?? []), ...regularSources.map(resourceCategory)]);
     const childrenByCategory = new Map<string, string[]>();
     for (const category of categories) {
@@ -440,11 +440,13 @@ function mountUi(root: Context) {
       const directory = source.type === 'directory';
       const expandable = directory && source.exists;
       const expanded = expandable && expandedDirectories.has(source.id);
-      const label = source.displayName || source.absolutePath.split(/[\\/]/).at(-1) || source.absolutePath;
+      const filename = source.absolutePath.split(/[\\/]/).at(-1) || source.absolutePath;
+      const label = source.displayName || filename;
       const canImport = source.resourceKind === 'tc_protocol' && (directory || /\.(json|xml)$/i.test(source.absolutePath));
+      const drag = directory ? undefined : libraryCommandDrag(source, resourceId(source.id));
       return <article className={'vt-source' + (nested ? ' vt-registered-child' : '') + (striped ? ' vt-source-striped' : '')} key={source.id} onContextMenu={event => openResourceMenu(event, source)}>
         {!expandable && <span className="vt-source-icon"><Glyph kind={source.type}/></span>}
-        <div className="vt-source-detail">
+        <div className="vt-source-detail" {...commandDragProps(drag)}>
           <div>{expandable
             ? <button type="button" className="vt-directory-toggle" title={label} aria-expanded={expanded}
                 onClick={() => setExpandedDirectories(current => {
@@ -455,11 +457,14 @@ function mountUi(root: Context) {
                 })}>
                 <span className="vt-directory-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
                 <Glyph kind="directory"/>
-                <strong>{label}</strong>
+                <strong title={source.absolutePath}>{label}</strong>
               </button>
-            : <strong>{label}</strong>}
+            : <strong title={source.absolutePath}>{label}</strong>}
             <span className={'vt-status ' + (source.exists && source.documentValid !== false ? '' : 'warning')}>{!source.exists ? '不可访问' : source.documentValid === false ? '格式错误' : '可访问'}</span>
             <small title={source.documentError}>{directory ? '目录' : '文件'} · {kindLabel}{source.documentError ? ' · ' + source.documentError : ''}</small></div>
+          {nested && source.resourceKind === 'command_library' && label !== filename && <small>{filename}</small>}
+          {!nested && (source.resourceKind === 'test_specification' || source.resourceKind === 'command_library')
+            && <small title={source.absolutePath}>{source.absolutePath}</small>}
           {tags.length > 0 && <small>{tags.join(' / ')}</small>}
         </div>
         <div className="vt-source-actions">
@@ -482,11 +487,10 @@ function mountUi(root: Context) {
       const roots = resourceTree.topLevel.filter(source => resourceCategory(source) === category);
       const primary = defaultCategoryDirectory(roots, model.rootPath, category);
       const entries = roots.filter(source => source.id !== primary?.id);
-      const groups = category === COMMAND_CATEGORY ? commands.groups : [];
       const collapsed = collapsedGroups.includes(category);
       const children = childrenByCategory.get(category) ?? [];
       const primaryCount = primary?.exists ? directoryCounts.get(directoryBrowseKey(primary, '')) : 0;
-      const count = primaryCount === undefined ? undefined : entries.length + children.length + groups.length + primaryCount;
+      const count = primaryCount === undefined ? undefined : entries.length + children.length + primaryCount;
       return <section className="vt-resource-group" key={category}>
         <header onContextMenu={event => {
           if (primary) { openResourceMenu(event, primary); return; }
@@ -498,33 +502,19 @@ function mountUi(root: Context) {
             <h3 title={primary?.absolutePath ?? category}>{category.split('/').at(-1)}{count !== undefined && <span>{count}</span>}</h3>
           </button>
           <div className="vt-resource-group-actions">
+            {primary?.exists && (category === '试验数据' || category === '测试细则') &&
+              <button className="vt-group-folder-action" title={primary.absolutePath}
+                onClick={() => void controller.perform('source_open', { sourceId: primary.id }, '')}><Glyph kind="directory"/>打开文件夹</button>}
             {category === COMMAND_CATEGORY && model.rootPath && <button className="vt-group-folder-action" onClick={() => void controller.perform('model_commands_open', { modelId: model.id }, '')}><Glyph kind="directory"/>打开指令文件夹</button>}
             <button aria-label={`添加${category}`} onClick={() => add('file', category)}>＋ 添加</button>
           </div>
         </header>
         {primary?.exists && <DirectoryPreview key={directoryBrowseKey(primary, '')} source={primary} controller={controller} registered={state.sources}
-          hidden={collapsed} suppressEmpty={entries.length > 0 || children.length > 0 || groups.length > 0} onCount={updateDirectoryCount}
+          hidden={collapsed} suppressEmpty={entries.length > 0 || children.length > 0} onCount={updateDirectoryCount}
           renderRegistered={(file, index) => renderSource(file, true, index % 2 === 1)} openResource={ctx.vtsuiteWorkbench.telemetryResource}/>}
         {!collapsed && <>
           {primary && !primary.exists && <p className="vt-group-empty">默认目录不可访问。</p>}
-          {groups.map(([name, files]) => {
-            const key = model.id + '/' + name;
-            const expanded = expandedDirectories.has(key);
-            return <div key={key} className="vt-command-group">
-              <button type="button" className="vt-directory-toggle" aria-expanded={expanded}
-                onClick={() => setExpandedDirectories(current => {
-                  const next = new Set(current);
-                  if (expanded) next.delete(key);
-                  else next.add(key);
-                  return next;
-                })}>
-                <span className="vt-directory-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
-                <Glyph kind="directory"/><strong>{name}</strong><small>{files.length}</small>
-              </button>
-              {expanded && <div className="vt-directory-content">{files.map((source, index) => renderSource(source, true, index % 2 === 1))}</div>}
-            </div>;
-          })}
-          {entries.length ? entries.map((source, index) => renderSource(source, false, index % 2 === 1)) : !primary && !children.length && !groups.length && <p className="vt-group-empty">尚未登记{category}，可添加文件或目录。</p>}
+          {entries.length ? entries.map((source, index) => renderSource(source, false, index % 2 === 1)) : !primary && !children.length && <p className="vt-group-empty">尚未登记{category}，可添加文件或目录。</p>}
           {!!children.length && <div className="vt-resource-children">{children.map(renderResourceGroup)}</div>}
         </>}
       </section>;
@@ -562,6 +552,7 @@ function mountUi(root: Context) {
                     </div>
                   </div>
                 </details>
+                {model.rootPath && <button disabled={state.busy} onClick={() => controller.patch({ dialog: { kind: 'organize', model } })}>整理目录…</button>}
                 <button onClick={() => void controller.refresh()}>↻ 刷新资料</button>
               </div>}
             </header>
@@ -703,10 +694,9 @@ function DirectoryPreview({ source, controller, registered, renderRegistered, op
   </div>;
 }
 
-function DirectoryChildren({ rootSource, relativePath, recordings, depth, expanded = false, registered, controller, renderRegistered, openResource, suppressEmpty, onCount }: {
+function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, registered, controller, renderRegistered, openResource, suppressEmpty, onCount }: {
   rootSource: UiSource;
   relativePath: string;
-  recordings?: boolean;
   depth: number;
   expanded?: boolean;
   registered: UiSource[];
@@ -735,7 +725,7 @@ function DirectoryChildren({ rootSource, relativePath, recordings, depth, expand
       let totalChildren: number;
       do {
         const result = await controller.call('source_children', {
-          modelId: rootSource.modelId, sourceId: rootSource.id, relativePath, recordings,
+          modelId: rootSource.modelId, sourceId: rootSource.id, relativePath,
           ...(nextCursor ? { cursor: nextCursor } : {}),
         });
         if (currentRequest !== requestId.current) return;
@@ -793,8 +783,7 @@ function DirectoryChildren({ rootSource, relativePath, recordings, depth, expand
   const matchingRegistered = (child: BrowseChild) => child.registeredSourceId
     ? registered.find(source => source.id === child.registeredSourceId && source.modelId === rootSource.modelId)
     : undefined;
-  const childTitle = (child: BrowseChild) => child.recordings ? child.name
-    : rootSource.absolutePath.replace(/[\\/]$/, '') + '/' + child.relativePath;
+  const childTitle = (child: BrowseChild) => rootSource.absolutePath.replace(/[\\/]$/, '') + '/' + child.relativePath;
   const inspectFile = (child: BrowseChild) => controller.call('source_child_inspect', { modelId: rootSource.modelId, resourceId: child.resourceId });
   const openFile = async (child: BrowseChild, intent: 'open' | 'add-source' | 'sources' | 'export') => {
     if (!child.resourceId) return;
@@ -900,18 +889,19 @@ function DirectoryChildren({ rootSource, relativePath, recordings, depth, expand
           })}>
           <span className="vt-directory-chevron" aria-hidden="true">{childExpanded ? '▾' : '▸'}</span>
           <Glyph kind="directory"/>
-          <strong>{child.name}</strong>
+          <strong>{rootSource.category === '试验数据' && child.relativePath === 'database' ? '数据库 (database)' : child.name}</strong>
         </button>
       </div>
       <div hidden={!childExpanded}>
-        <DirectoryChildren rootSource={rootSource} relativePath={child.relativePath} recordings={child.recordings} depth={depth + 1} expanded={childExpanded}
+        <DirectoryChildren rootSource={rootSource} relativePath={child.relativePath} depth={depth + 1} expanded={childExpanded}
           registered={registered} controller={controller} renderRegistered={renderRegistered} openResource={openResource}/>
       </div>
     </div>;
     }
     return <div className={'vt-browse-file' + (striped ? ' vt-resource-striped' : '')} key={child.browseId} style={{ paddingInlineStart: Math.min(depth * 16, 320) }} onContextMenu={event => void showFileMenu(event, child)}>
       <Glyph kind="file"/>
-      <span title={childTitle(child)}>{child.name}</span>
+      <span title={childTitle(child)}
+        {...commandDragProps(libraryCommandDrag(rootSource, child.resourceId, child.name))}>{child.name}</span>
       {child.resourceId && <>
         <button type="button" aria-label={`打开 ${child.name}`} onClick={() => void openFile(child, 'open')}>打开</button>
         <button type="button" aria-label={`定位 ${child.name}`} onClick={() => locateFile(child)}>定位</button>
@@ -952,13 +942,13 @@ function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNulla
   const [name, setName] = useState(dialog.kind === 'copy-model' ? `${dialog.model.name} 副本` : initialModel?.name ?? ''), [code, setCode] = useState(initialModel?.code ?? ''), [description, setDescription] = useState(initialModel?.description ?? '');
   const [rootPath, setRootPath] = useState(''), [initializeGit, setInitializeGit] = useState(false);
   const [path, setPath] = useState(dialog.kind === 'source' ? dialog.source?.absolutePath ?? dialog.draft?.path ?? '' : ''), [displayName, setDisplayName] = useState(dialog.kind === 'source' ? dialog.source?.displayName ?? dialog.draft?.name ?? '' : ''), [category, setCategory] = useState(dialog.kind === 'source' ? dialog.source ? resourceCategory(dialog.source) : dialog.category || '工程资料' : '工程资料'), [tags, setTags] = useState(dialog.kind === 'source' ? dialog.source?.tags.join(', ') ?? '' : ''), [type, setType] = useState<'file' | 'directory'>(dialog.kind === 'source' ? dialog.type : 'file');
-  const [resourceKind, setResourceKind] = useState<ResourceKind>(dialog.kind === 'source' ? dialog.source?.resourceKind ?? dialog.draft?.resourceKind ?? (dialog.category === COMMAND_CATEGORY || dialog.category?.startsWith(COMMAND_CATEGORY + '/') ? 'command_library' : 'unspecified') : 'unspecified');
+  const [resourceKind, setResourceKind] = useState<ResourceKind>(dialog.kind === 'source' ? dialog.source?.resourceKind ?? dialog.draft?.resourceKind ?? (dialog.category === '测试细则' ? 'test_specification' : dialog.category === COMMAND_CATEGORY || dialog.category?.startsWith(COMMAND_CATEGORY + '/') ? 'command_library' : 'unspecified') : 'unspecified');
   const removing = dialog.kind === 'remove-model' || dialog.kind === 'remove-source';
   const sourcePath = dialog.kind === 'remove-source' ? dialog.source.absolutePath : '';
   const sourceName = dialog.kind === 'remove-source'
     ? (dialog.source.displayName === sourcePath ? '' : dialog.source.displayName) || sourcePath.split(/[\\/]/).filter(Boolean).at(-1) || sourcePath
     : '';
-  const title = dialog.kind === 'model' ? dialog.model ? '编辑型号' : '新建型号' : dialog.kind === 'copy-model' ? '复制型号配置' : dialog.kind === 'root' ? '设置主文件夹' : dialog.kind === 'source' ? dialog.source ? '修改资料登记' : type === 'directory' ? '添加目录' : '添加文件' : dialog.kind === 'remove-model' ? '取消型号登记' : '取消资料登记';
+  const title = dialog.kind === 'organize' ? '整理型号目录' : dialog.kind === 'model' ? dialog.model ? '编辑型号' : '新建型号' : dialog.kind === 'copy-model' ? '复制型号配置' : dialog.kind === 'root' ? '设置主文件夹' : dialog.kind === 'source' ? dialog.source ? '修改资料登记' : type === 'directory' ? '添加目录' : '添加文件' : dialog.kind === 'remove-model' ? '取消型号登记' : '取消资料登记';
   const close = () => !state.busy && controller.patch({ dialog: null });
   const choose = async (file = false) => {
     try { const value = file ? await (pickDesktopFile() ?? controller.call('pick_file', {}).then(result => result.path)) : await pickDirectory(); if (value) setPath(value); }
@@ -966,7 +956,9 @@ function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNulla
   };
   async function submit(event: React.FormEvent) {
     event.preventDefault(); setError('');
-    if (dialog.kind === 'copy-model') {
+    if (dialog.kind === 'organize') {
+      await controller.perform('project_organize', { modelId: dialog.model.id }, '目录已整理。', true);
+    } else if (dialog.kind === 'copy-model') {
       if (!name.trim()) return setError('请输入副本型号名称。');
       if (!rootPath.trim()) return setError('请为副本选择独立主文件夹，避免两个型号共享工作区目录。');
       await controller.perform('model_copy', { sourceModelId: dialog.model.id, name, code, description, rootPath }, '型号配置已复制。', true);
@@ -985,6 +977,16 @@ function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNulla
     else if (dialog.kind === 'remove-source') await controller.perform('source_unregister', { sourceId: dialog.source.id }, '已取消登记，原始文件仍在原位置。', true);
   }
   return <div className="vt-modal-backdrop" onKeyDown={event => { if (event.key === 'Escape') close(); }}><section className={removing ? 'vt-dialog vt-remove-dialog' : 'vt-dialog'} role="dialog" aria-modal="true" aria-labelledby="vt-dialog-title" aria-describedby={removing ? 'vt-remove-description' : undefined}><header><h2 id="vt-dialog-title">{title}</h2><button aria-label="关闭编辑窗口" onClick={close} disabled={state.busy}>×</button></header><form onSubmit={event => void submit(event)}>
+    {dialog.kind === 'organize' && <div>
+      <p>将“{dialog.model.name}”的旧文件整理到实际目录。请先停止录波、关闭历史查询和细则编辑。</p>
+      <p className="vt-form-help">{dialog.model.rootPath}</p>
+      <ul>
+        <li>录波和协议快照移入 数据/database。</li>
+        <li>旧草稿移入 测试细则，保留原文件名。</li>
+        <li>已登记的独立生成文件按日期移入 指令/独立指令，运行时缓存只复制。</li>
+      </ul>
+      <p>保留外部自选路径，跳过重名或锁定的录波。请先备份型号目录。</p>
+    </div>}
     {(dialog.kind === 'model' || dialog.kind === 'copy-model') && <><label>{dialog.kind === 'copy-model' ? '副本型号名称' : '型号名称'} *<input autoFocus required aria-label="型号名称" value={name} onChange={event => setName(event.target.value)} maxLength={256}/></label><label>型号编码<input aria-label="型号编码" value={code} onChange={event => setCode(event.target.value)} maxLength={128}/></label><label>型号说明<textarea aria-label="型号说明" value={description} onChange={event => setDescription(event.target.value)} maxLength={2048}/></label>{dialog.kind === 'model' && dialog.model?.rootPath && <p className="vt-form-help">主文件夹：{dialog.model.rootPath}</p>}</>}
     {(dialog.kind === 'root' || dialog.kind === 'copy-model' || dialog.kind === 'model' && !dialog.model) && <><label>主文件夹 *<div className="vt-path-input"><input required aria-label="主文件夹" value={rootPath} onChange={event => setRootPath(event.target.value)} placeholder="例如 D:\Projects\TW2"/><button type="button" onClick={() => void pickDirectory().then(value => { if (value) setRootPath(value); }).catch(reason => setError(message(reason)))}>选择目录…</button></div></label><p className="vt-form-help">{dialog.kind === 'copy-model' ? '副本使用新的主目录和 DSH 工作区，不复制文件或历史会话。外部资料引用会创建新的登记 ID；主目录内资料需手动重新登记。' : '可选择已有目录，或填写要创建的新目录。保留已有资料，并关联型号工作区。'}</p>{dialog.kind !== 'copy-model' && <><label className="vt-checkbox"><input type="checkbox" checked={initializeGit} onChange={event => setInitializeGit(event.target.checked)}/>初始化本地 Git 仓库</label><p className="vt-form-help">仅初始化本地仓库，不提交或推送。主目录外登记的资料不自动纳入此仓库。</p></>}</>}
     {dialog.kind === 'source' && <><label>资料类型<select aria-label="资料类型" value={type} onChange={event => setType(event.target.value as 'file' | 'directory')}><option value="file">文件</option><option value="directory">目录</option></select></label><label>Windows 本地路径<div className="vt-path-input"><input autoFocus aria-label="Windows 本地路径" value={path} onChange={event => setPath(event.target.value)} placeholder={type === 'directory' ? String.raw`例如 D:\资料\技术文档` : String.raw`例如 D:\资料\设计说明.docx`}/><button type="button" onClick={() => void choose(type === 'file')}>{type === 'file' ? '选择文件…' : '选择目录…'}</button></div></label><label>显示名称<input aria-label="资料显示名称" value={displayName} onChange={event => setDisplayName(event.target.value)}/></label><label>资料用途<select aria-label="资料用途" value={resourceKind} onChange={event => setResourceKind(event.target.value as ResourceKind)}>{RESOURCE_KINDS.map(kind => <option key={kind} value={kind}>{RESOURCE_KIND_LABELS[kind]}{type === 'directory' && (kind === 'tc_protocol' || kind === 'tm_protocol') ? '目录' : ''}</option>)}</select></label><label>资料分类<select aria-label="资料分类" value={category} onChange={event => setCategory(event.target.value)}>{!categoryOptions.includes(category) && <option>{category}</option>}{categoryOptions.map(c => <option key={c}>{c}</option>)}</select></label><label>标签<input aria-label="资料标签" value={tags} onChange={event => setTags(event.target.value)} placeholder="使用逗号分隔"/></label></>}
@@ -1001,7 +1003,7 @@ function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNulla
       <button type="button" onClick={close} disabled={state.busy}>{removing ? '返回' : '取消'}</button>
       {removing
         ? <button className="vt-remove-confirm" type="submit" disabled={state.busy} aria-busy={state.busy}>{state.busy ? '正在取消登记…' : '确认取消登记'}</button>
-        : <button className="vt-primary" type="submit" disabled={state.busy}>{state.busy ? '正在保存…' : dialog.kind === 'model' && !dialog.model ? '创建型号' : dialog.kind === 'copy-model' ? '创建副本' : '保存'}</button>}
+        : <button className="vt-primary" type="submit" disabled={state.busy}>{state.busy ? '正在保存…' : dialog.kind === 'model' && !dialog.model ? '创建型号' : dialog.kind === 'copy-model' ? '创建副本' : dialog.kind === 'organize' ? '开始整理' : '保存'}</button>}
     </footer>
   </form></section></div>;
 }

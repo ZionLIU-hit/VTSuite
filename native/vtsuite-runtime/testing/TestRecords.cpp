@@ -12,6 +12,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLockFile>
@@ -243,6 +244,44 @@ QJsonArray withDispositions(const QJsonArray& abnormalities, const QJsonArray& d
   return displayed;
 }
 
+// Project the published expectation for skipped steps and legacy records.
+// Never infer an unselected branch, nor mutate the hashed run.
+QJsonArray stepsWithExpectations(const QJsonArray& steps, const QJsonObject& publication) {
+  QHash<QString, QJsonObject> defaults;
+  QHash<QString, QJsonArray> branches;
+  for (const auto& entry : publication.value("specification").toObject().value("steps").toArray()) {
+    const auto item = entry.toObject();
+    const auto group = item.value("expectation").toObject();
+    if (!group.isEmpty()) defaults.insert(item.value("step_id").toString(), group);
+  }
+  for (const auto& entry : publication.value("frozen_steps").toArray()) {
+    const auto item = entry.toObject();
+    const auto options = item.value("compiled_branches").toArray();
+    if (!options.isEmpty()) branches.insert(item.value("step_id").toString(), options);
+  }
+  QJsonArray result;
+  for (const auto& entry : steps) {
+    auto step = entry.toObject();
+    if (!step.contains("judgement") && !step.contains("expectation")) {
+      const auto id = step.value("stepId").toString();
+      auto group = defaults.value(id);
+      const auto branchId = step.value("branchId").toString();
+      if (!branchId.isEmpty()) {
+        for (const auto& option : branches.value(id)) {
+          const auto branch = option.toObject();
+          if (branch.value("branch_id") != branchId) continue;
+          const auto overrideGroup = branch.value("expectation").toObject();
+          if (!overrideGroup.isEmpty()) group = overrideGroup;
+          break;
+        }
+      }
+      if (!group.isEmpty()) step["expectation"] = group;
+    }
+    result.append(step);
+  }
+  return result;
+}
+
 QJsonObject getRecord(const QJsonObject& record, const QJsonArray& dispositions, const QJsonObject& parameters) {
   const auto offset = intParameter(parameters, "offset", 0, 0, INT_MAX);
   const auto limit = intParameter(parameters, "limit", 30, 1, 200);
@@ -250,7 +289,9 @@ QJsonObject getRecord(const QJsonObject& record, const QJsonArray& dispositions,
   require(section == "steps" || section == "abnormalities" || section == "acknowledgements" || section == "monitorEvents",
           "INVALID_ARGUMENT", "测试档案分页分区无效。");
   auto run = record.value("run").toObject();
-  const auto steps = run.take("steps").toArray(), abnormalities = withDispositions(abnormalRows(run), dispositions), monitors = monitorRows(run);
+  const auto publication = record.value("publication").toObject();
+  const auto steps = stepsWithExpectations(run.take("steps").toArray(), publication);
+  const auto abnormalities = withDispositions(abnormalRows(run), dispositions), monitors = monitorRows(run);
   for (const auto* key : {"abnormalities", "abnormals", "anomalies", "monitorEvents", "monitoringEvents",
                           "monitoring_events", "acknowledgements", "dispositions", "publication", "wireHex", "events",
                           "currentStep", "confirmation"})
@@ -258,6 +299,19 @@ QJsonObject getRecord(const QJsonObject& record, const QJsonArray& dispositions,
   QJsonObject result{{"summary", record.value("summary")}, {"run", run}, {"evidenceSha256", record.value("evidenceSha256")},
                      {"stepTotal", steps.size()}, {"abnormalTotal", abnormalities.size()},
                      {"acknowledgementTotal", dispositions.size()}, {"monitorEventTotal", monitors.size()}};
+  auto settings = publication.value("monitoring_snapshot").toObject().value("reportByRule");
+  if (!settings.isObject())
+    settings = publication.value("specification").toObject().value("monitoring_snapshot").toObject().value("reportByRule");
+  auto reports = settings.toObject();
+  const auto profile = publication.value("monitoring_snapshot").toObject().value("profile").toObject();
+  for (const auto& group : profile.value("groups").toArray()) {
+    for (const auto& entry : group.toObject().value("rules").toArray()) {
+      const auto rule = entry.toObject();
+      const auto id = rule.value("rule_id").toString(rule.value("ruleId").toString());
+      if (!id.isEmpty() && !reports.contains(id) && rule.value("report").isObject()) reports[id] = rule.value("report");
+    }
+  }
+  if (!reports.isEmpty()) result["reportByRule"] = reports;
   RpcPageBudget budget(result, 730 * 1024);
   RpcPageBudget supportingBudget({}, 120 * 1024);
   for (const auto& [key, values] : {std::pair{section, section == "steps" ? steps : section == "abnormalities" ? abnormalities :

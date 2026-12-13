@@ -1,5 +1,6 @@
-import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { sourceRoot } from '../../vtsuite-library/src/search/resources.js';
@@ -288,12 +289,20 @@ export class HistoryService {
     if (directory && (directory === saved || scope.model?.sources.some(source =>
       source.type === 'directory' && isWithinDirectory(directory, source.absolutePath)))) return directory;
     if (key && directory) this.agentDirectories.delete(key);
-    // Older clients also cached the automatic fallback to the data root.
-    // A new explicit choice of that same root must continue to reach legacy recordings.
-    if (saved && settings['explicit:' + scope.id] !== saved && scope.model) {
+    // Old clients pinned 数据 explicitly even during automatic discovery. Once
+    // its last SQLite file moves to database, don't reopen an empty directory.
+    // An explicitly selected folder with remaining recordings stays accessible.
+    if (saved && scope.model) {
       const data = experimentDataSource(scope.model.sources, scope.model.rootPath);
-      if (data && path.relative(data.absolutePath, saved) === '')
+      if (data && path.relative(data.absolutePath, saved) === '') {
+        if (settings['explicit:' + scope.id] === saved) {
+          const root = scope.model.rootPath;
+          if (!root || path.relative(path.join(root, '数据'), saved) !== '') return saved;
+          const files = await readdir(await sourceRoot(data, signal), { withFileTypes: true });
+          if (files.some(file => file.isFile() && /\.sqlite$/i.test(file.name))) return saved;
+        }
         return await this.defaultRecordingDirectory(scope, signal) || saved;
+      }
     }
     return saved;
   }
@@ -490,7 +499,14 @@ export class HistoryService {
         const matched = exact.length ? exact : rows.filter(item =>
           [item.displayName, item.name].some(value => typeof value === 'string'
             && value.toLocaleLowerCase().includes(selector.toLocaleLowerCase())));
-        candidates.push(...matched.map(source => ({ source, directory: result.directory as string ?? candidateDirectory })));
+        for (const source of matched) {
+          // A managed database includes pending legacy sessions. The subsequent
+          // walk of registered directories may encounter the same file again.
+          if (typeof source.databasePath === 'string' && candidates.some(candidate =>
+            typeof candidate.source.databasePath === 'string'
+            && path.relative(candidate.source.databasePath, source.databasePath as string) === '')) continue;
+          candidates.push({ source, directory: result.directory as string ?? candidateDirectory });
+        }
         if (exact.length) break;
       } catch (error) {
         if (directory !== undefined || !(error instanceof RuntimeFailure)
@@ -967,6 +983,43 @@ export class HistoryService {
     return { status: report.status === 'OK' && replayCloseOk && liveRequirementSatisfied ? 'OK' : 'PARTIAL', queryId,
       replay: replayClosed, live: live ?? null, liveRestored, ...(liveError ? { liveError } : {}),
       report, reportReused };
+  }
+
+  // Only a report of the active recording needs a barrier. Never wait on the receive thread.
+  private async waitForReport(args: HistoryRecord, directory: string, model: NativeModelScope, signal: AbortSignal) {
+    if (!Array.isArray(args.sourceIds) || args.sourceIds.length !== 1) return;
+    const expected = path.resolve(directory, String(args.sourceIds[0]) + '.sqlite');
+    const read = async () => {
+      const response = await this.runtime.call('tm.recording.status', {modelId:model.modelId,scope:model},signal,5000);
+      const recording = response.recording as HistoryRecord | undefined;
+      return recording?.active && typeof recording.path === 'string' && !path.relative(expected,recording.path)
+        ? recording as {raw:Record<string,string>;typed:Record<string,string>} : undefined;
+    };
+    try {
+      await this.initialize();
+      let status = await read();
+      if (!status) return;
+      // Give the requested post-roll time to arrive. Larger offsets are clipped and labelled by the plot.
+      const waitMs = Math.min(15000,Number(BigInt(String(args.toNs)) / 1000000n) - Date.now() + 100);
+      if (waitMs > 0) {
+        await delay(waitMs,undefined,{signal});
+        status = await read();
+        if (!status) return;
+      }
+      const cutoff = BigInt(status.raw.accepted);
+      const deadline = Date.now() + 4000;
+      while (BigInt(status.raw.committed) < cutoff || BigInt(status.typed.finalized_upper) < cutoff) {
+        if (Date.now() >= deadline) return '记录仍在写入，本图可能缺少末尾数据，请稍后重新导出。';
+        await delay(150,undefined,{signal});
+        status = await read();
+        if (!status) return;
+      }
+      if (BigInt(status.typed.coverage_upper) < cutoff || Number(status.raw.rejected) || Number(status.typed.rejected_packets))
+        return '本次录制存在未覆盖或拒收的报文，请核对图中数据。';
+    } catch {
+      signal.throwIfAborted();
+      return '无法确认记录已写完，请核对图中末尾数据。';
+    }
   }
 
   private async readNative(method: string, args: HistoryRecord, scope: Scope, signal: AbortSignal) {
@@ -1758,7 +1811,8 @@ export class HistoryService {
 
     let directory: string;
     let modelScope = scope;
-    if (operation === 'query.open' && args.directory !== undefined) {
+    if ((operation === 'query.open' || (operation === 'variables.list' && scope.model?.actor.kind === 'ui'))
+        && args.directory !== undefined) {
       directory = cleanDirectory(args.directory);
       if (scope.model?.actor.kind === 'agent') {
         const savedDirectory = await this.sourceDirectory(scope.id);
@@ -1792,7 +1846,10 @@ export class HistoryService {
       nativeArgs.recordingId = typeof recordingId === 'string' ? recordingId.trim() : '';
       delete nativeArgs.sourceId;
     }
+    const reportWarning = operation === 'query.open' && args.useRecordingProtocol === true && scope.model?.actor.kind === 'ui'
+      ? await this.waitForReport(args,directory,scope.model,signal) : undefined;
     const result = await this.readNative(nativeOperations[operation as NativeOperation], nativeArgs, modelScope, signal);
+    if (reportWarning) result.reportWarning = reportWarning;
     if (operation === 'query.open' && typeof result.queryId === 'string') {
       if (!scope.model) throw new RuntimeFailure('MODEL_REQUIRED', '请先选择型号工作区或本地录制目录。');
       this.queries.set(result.queryId, {

@@ -1,3 +1,4 @@
+import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { createVtModeControl } from './vt-mode-control.js';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -54,8 +55,19 @@ function mount(root: Context) {
     controller.patch({ error: '', modal: { kind: 'copy-protocol', sourceResourceId: resourceId,
       sourceName: name, filename: baseName + ' 副本.json' } });
   };
+  // Publish the current selection only. Command definitions are resolved from the saved protocol.
+  const selection = {
+    subscribe: controller.subscribe,
+    getSnapshot() {
+      const { modelId, protocol, bins, binTotal } = controller.getSnapshot();
+      return { modelId, binTotal, bins: bins.map(({ resourceId }) => ({ resourceId })),
+        protocol: protocol && { resourceId: protocol.resourceId, version: protocol.version, file: { name: protocol.file?.name } } };
+    },
+  };
+  ctx.vtsuiteWorkbench.telecommandSelection = selection;
   ctx.vtsuiteWorkbench.telecommandResource = telecommandResource;
   ctx.effect(() => () => {
+    if (ctx.vtsuiteWorkbench.telecommandSelection === selection) delete ctx.vtsuiteWorkbench.telecommandSelection;
     if (ctx.vtsuiteWorkbench.telecommandResource === telecommandResource) delete ctx.vtsuiteWorkbench.telecommandResource;
   });
   ctx.slots.inject('vtsuite.model-file-create', () => ctx.slots.register({ name: 'vtsuite.model-file-create', id: PANEL, order: 10 },
@@ -81,7 +93,10 @@ function mount(root: Context) {
     useEffect(() => { void controller.refreshStatus(); }, []);
     useEffect(() => () => controller.dismissNotice(state.modelId), [controller, state.modelId]);
     const editing = state.page === 'edit', active = controller.runtime.status === 'OK';
-    return <div className="vt-workbench vtc-workbench" data-agent-expanded={state.agentExpanded} data-testid="telecommand-workbench"><main className="vtc-main vt-message-anchor" aria-label="遥控工作区"><header className="vtc-page-header"><div><strong>遥控</strong><span className="vtc-library-indicator" title={state.protocol?.file?.path}>{state.protocol ? <>{state.protocol.file?.name}{state.dirty && <span className="vtc-library-dirty">未保存</span>}</> : '未加载协议库'}</span><span>{model?.name ?? '尚未选择型号'}{model?.code ? ` · ${model.code}` : ''}</span><span className={'vtc-runtime-status ' + (active ? 'is-ready' : '')}>{active ? controller.runtime.health?.state === 'BUSY' ? '服务忙' : '运行服务就绪' : controller.runtime.status === 'STARTING' ? '服务启动中' : '遥控服务不可用'}</span></div><div className="vtc-page-actions"><FileMenu controller={controller} state={state} model={model} active={active} onOpenInterface={() => setInterfacesOpen(true)} onImportBin={() => setBinSourceOpen(true)}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></div></header>
+    return <div className="vt-workbench vtc-workbench" data-agent-expanded={state.agentExpanded} data-testid="telecommand-workbench"><main className="vtc-main vt-message-anchor" aria-label="遥控工作区"><header className="vtc-page-header"><div><strong>遥控</strong><span className="vtc-library-indicator" title={state.protocol?.file?.path}
+      {...commandDragProps(state.protocol?.resourceId && !state.dirty && !state.protocolDraft?.dirty && !state.externalChange
+        ? { kind: 'protocol', modelId: state.modelId, resourceId: state.protocol.resourceId, name: state.protocol.file?.name || '遥控协议' }
+        : undefined)}>{state.protocol ? <>{state.protocol.file?.name}{state.dirty && <span className="vtc-library-dirty">未保存</span>}</> : '未加载协议库'}</span><span>{model?.name ?? '尚未选择型号'}{model?.code ? ` · ${model.code}` : ''}</span><span className={'vtc-runtime-status ' + (active ? 'is-ready' : '')}>{active ? controller.runtime.health?.state === 'BUSY' ? '服务忙' : '运行服务就绪' : controller.runtime.status === 'STARTING' ? '服务启动中' : '遥控服务不可用'}</span></div><div className="vtc-page-actions"><FileMenu controller={controller} state={state} model={model} active={active} onOpenInterface={() => setInterfacesOpen(true)} onImportBin={() => setBinSourceOpen(true)}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></div></header>
       <div className="vtc-work-tabs" role="tablist" aria-label="遥控工作页面"><button role="tab" aria-selected={state.page === 'edit'} onClick={() => controller.patch({ page: 'edit', protocolTab: 'edit', eventsCollapsed: true })}>指令编辑{state.dirty ? ' *' : ''}</button><button role="tab" aria-selected={state.page === 'generate'} onClick={() => controller.patch({ page: 'generate', protocolTab: 'generate' })}>指令生成</button><button role="tab" aria-selected={state.page === 'decode'} onClick={() => controller.patch({ page: 'decode', binTab: 'decode' })}>指令解析</button><span/>{state.protocol && <button onClick={() => controller.patch({ modal: { kind: 'protocol-info' } })}>库信息{state.protocol.warnings?.length ? `（${state.protocol.warnings.length}）` : ''}</button>}</div>
       <FloatingMessages>
         {!active && controller.runtime.status !== 'STARTING' && <FloatingMessage

@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { formatChangeCellValue, historyFigureFromVtmTemplate, historyFigureVtmTemplate, moveHistoryFigureCurve, referenceHistoryFigureCurve, resizeFigure, type HistoryFigure } from '../packages/vtsuite-history/src/history-figures.js';
 import {
-  HistoryPlot, historyBoxGesture, historyZoomBox, isHistoryBoxLargeEnough,
+  HistoryPlot, historyBoxGesture, historyZoomBox, isHistoryBoxLargeEnough, isHistorySampleClick,
   findNearestTimeSeriesPoint, formatCalloutValue, formatCompactCalloutText, isWithinHoverRadius, pairedWheelFactor, PLOT_HOVER_MAX_DISTANCE_PX,
   historyReferenceSample, rangeFromPixelBox, rotateHistoryPlotView3D,
 } from '../packages/vtsuite-history/src/history-plot.js';
@@ -17,12 +17,16 @@ test('XY box selection maps pixel bounds to X and inverted Y data ranges', () =>
   assert.deepEqual(rangeFromPixelBox([-5, 5], -20, 120, 0, 100), [-5, 5]);
 });
 
-test('history box zoom activates after a hold even with initial movement, or immediately with the armed toolbar', () => {
-  assert.equal(historyBoxGesture(6, 319), 'pending');
-  assert.equal(historyBoxGesture(6.1, 319), 'ordinary');
-  assert.equal(historyBoxGesture(6, 320), 'box');
+test('history box zoom responds immediately to a deliberate drag or after a short hold for precise selection', () => {
+  assert.equal(historyBoxGesture(7.9, 149), 'pending');
+  assert.equal(historyBoxGesture(0, 150), 'box');
+  assert.equal(isHistorySampleClick(2, 190), true, 'shorter hold must not suppress a stationary click');
+  assert.equal(isHistorySampleClick(5, 190), false);
+  assert.equal(isHistorySampleClick(2, 320), false);
+  assert.equal(historyBoxGesture(8, 16), 'box');
+  assert.equal(historyBoxGesture(40, 60), 'box', 'fast drags do not have to wait for the hold timer');
   assert.equal(historyBoxGesture(80, 500), 'box', 'the first drag may be made after the hold');
-  assert.equal(historyBoxGesture(80, 0, true), 'box');
+  assert.equal(historyBoxGesture(0, 0, true), 'box');
   assert.equal(isHistoryBoxLargeEnough({ fromX: 25, toX: 15, fromY: 25, toY: 15 }, .5, .5), true);
   assert.equal(isHistoryBoxLargeEnough({ fromX: 25, toX: 15, fromY: 25, toY: 16 }, .5, .5), false);
   assert.equal(isHistoryBoxLargeEnough({ fromX: 25, toX: 50, fromY: 25, toY: 25 }), false);
@@ -35,6 +39,26 @@ test('a nearly horizontal time drag zooms the interval without changing Y, while
   assert.equal(historyZoomBox(horizontal, 1, 1), undefined);
   assert.equal(historyZoomBox(horizontal, .05, 1, axis), undefined);
   assert.deepEqual(historyZoomBox(horizontal, 1, 2, axis), horizontal);
+});
+
+test('reference labels use the telemetry identifier from the axis or saved curve without repeating a matching name', () => {
+  const ref = { sourceId: 'source', packetId: 'packet', telemetryId: 'V01' };
+  const plotSettings = defaultPlotSettings('time', [ref]);
+  plotSettings.referenceLines = [{ id: 'guide', axis: 'x', value: 4, label: 'guide', timeNs: '4000000000' }];
+  const render = (name: string, variableId: string, useAxis: boolean) => renderToStaticMarkup(createElement(HistoryPlot, {
+    plotSettings, mode: 'time', showControls: false, width: 900, height: 420,
+    axisOptions: useAxis ? [{ variableId, name, reference: ref }] : undefined,
+    data: { fromNs: '0', toNs: '10000000000', series: [{ variableId, name, unit: 'V',
+      points: [{ receiveNs: '4000000000', engineering: '340' }] }] },
+  }));
+  const markup = render('Voltage', 'column-1', true);
+  assert.match(render('供电模块输出电压测量通道一长名称测试', 'column-1', true),
+    /class="vh-reference-series-name">供电[^<]+… \(V01\)<\/text>/);
+  assert.match(markup, /class="vh-reference-series-name">Voltage \(V01\)<\/text>/);
+  assert.match(markup, /class="vh-reference-time">[^<]+<\/text>/);
+  assert.match(markup, /class="vh-reference-value">340 V<\/text>/);
+  assert.match(render('Voltage', 'V01', false), /class="vh-reference-series-name">Voltage \(V01\)<\/text>/);
+  assert.match(render('V01', 'V01', true), /class="vh-reference-series-name">V01<\/text>/);
 });
 
 test('a reference card leader follows its sample rather than the guide, and never bridges a gap', () => {

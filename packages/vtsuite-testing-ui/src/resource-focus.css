@@ -1,0 +1,18 @@
+.vt-test-shelf > header > div[role=group] button {
+  padding-inline: 7px;
+  border-radius: 0;
+}
+.vt-test-shelf > header > div[role=group] button:first-child { border-radius: 4px 0 0 4px; }
+.vt-test-shelf > header > div[role=group] button:last-child { border-radius: 0 4px 4px 0; }
+.vt-test-shelf .vt-test-actions input { min-width: 0; width: 0; }
+.vt-test-shelf .vt-test-shelf-items { scrollbar-gutter: stable; }
+.vt-test-shelf .vt-test-shelf-items > button {
+  border: 0;
+  padding: 7px 10px;
+  text-align: start;
+  white-space: normal;
+}
+.vt-test-tm-items button span + span { margin-inline-start: 7px; }
+.vt-test-tm-items button small { display: block; margin-top: 2px; color: var(--vt-test-muted); }
+.vt-test-tm-items button[draggable=true] { cursor: grab; }
+.vt-test-tm-items button[draggable=true]:active { cursor: grabbing; }

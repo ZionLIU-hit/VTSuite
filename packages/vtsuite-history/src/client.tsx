@@ -25,6 +25,7 @@ import { selectionToTsv, updateClipboardSelection, type ClipboardCell, type Clip
 import { defaultReportTemplate, reportSectionNames, reportSections, type HistoryReportTemplate } from './report-template.js';
 import type { HistoryCall } from './remote.js';
 import { historyRemote } from './remote.js';
+import { createReportPlot } from './report-plot.js';
 
 const PANEL = 'vtsuite-history' as MainPanelId;
 const useHistory = (controller: HistoryController) => useSyncExternalStore(controller.subscribe, controller.getSnapshot);
@@ -272,6 +273,9 @@ function mount(root: Context) {
     style.textContent = styles + historyPlotStyles + vtmButtons;
     document.head.append(style);
     const previousHistory = ctx.vtsuiteWorkbench.history;
+    const previousReportPlot = ctx.vtsuiteWorkbench.renderReportPlot;
+    const renderReportPlot = createReportPlot(call);
+    ctx.vtsuiteWorkbench.renderReportPlot = renderReportPlot;
     const historyCallbacks: NonNullable<VTSuiteWorkbench['history']> = {
       append: appendLiveSelection,
       fromEvent: appendEventSelection,
@@ -295,6 +299,7 @@ function mount(root: Context) {
       style.remove();
       controller.cancelAll();
       if (ctx.vtsuiteWorkbench.history === historyCallbacks) ctx.vtsuiteWorkbench.history = previousHistory;
+      if (ctx.vtsuiteWorkbench.renderReportPlot === renderReportPlot) ctx.vtsuiteWorkbench.renderReportPlot = previousReportPlot;
       controller.dispose();
     };
   });

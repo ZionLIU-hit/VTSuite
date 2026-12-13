@@ -66,7 +66,7 @@ void HistoryStore::setQueueLimits(int packets, qint64 bytes) {
     QMutexLocker lock(&mutex_);
     if (!worker_ || !worker_->isRunning()) { maxPackets_ = qMax(1, packets); maxBytes_ = qMax(qint64(1), bytes); }
 }
-bool HistoryStore::start(const QString& root, QString* error, bool separateObservations) {
+bool HistoryStore::start(const QString& root, QString* error, bool separateObservations, Origin origin) {
     if (worker_ && worker_->isRunning()) { if (error) *error = QStringLiteral("历史记录仍在运行或排空。"); return false; }
     stop();
     const auto failStart=[&](const QString& message) {
@@ -91,7 +91,7 @@ bool HistoryStore::start(const QString& root, QString* error, bool separateObser
         session_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
         path_ = QDir(absolute).filePath(session_ + QStringLiteral(".sqlite")); clock_.start();
     }
-    worker_.reset(QThread::create([this, absolute, separateObservations] { run(absolute, separateObservations); }));
+    worker_.reset(QThread::create([this, absolute, separateObservations, origin] { run(absolute, separateObservations, origin); }));
     worker_->start();
     QElapsedTimer startup;
     startup.start();
@@ -171,7 +171,7 @@ QJsonObject HistoryStore::status() const {
         {"journal_mode",journalMode_},{"synchronous",synchronous_},{"compile_options",compileOptions_},
         {"receive_time_basis","UTC epoch ns; clock resolution milliseconds"}};
 }
-void HistoryStore::run(QString root, bool separateObservations) {
+void HistoryStore::run(QString root, bool separateObservations, Origin origin) {
     try {
         const QString diagnosticPath=path_+QStringLiteral(".lock-diagnostic.json");
         ScopedLockObserver lockObserver([this,diagnosticPath](const SqlFailure& failure) {
@@ -222,7 +222,7 @@ void HistoryStore::run(QString root, bool separateObservations) {
         sql(c.db, QStringLiteral("PRAGMA wal_autocheckpoint=0"));
         QJsonArray options; auto opt = sql(c.db, QStringLiteral("PRAGMA compile_options"));
         while (opt.next()) options.append(opt.value(0).toString()); opt.finish();
-        sql(c.db, QStringLiteral("CREATE TABLE session(id TEXT PRIMARY KEY, state TEXT, started_ns INTEGER, ended_ns INTEGER, rejected INTEGER DEFAULT 0, error TEXT, build TEXT)"));
+        sql(c.db, QStringLiteral("CREATE TABLE session(id TEXT PRIMARY KEY, state TEXT, started_ns INTEGER, ended_ns INTEGER, rejected INTEGER DEFAULT 0, error TEXT, build TEXT, automatic INTEGER NOT NULL DEFAULT 0)"));
         sql(c.db, QStringLiteral("CREATE TABLE packet(seq INTEGER PRIMARY KEY, receive_ns INTEGER NOT NULL, monotonic_ns INTEGER NOT NULL, source TEXT NOT NULL, channel TEXT NOT NULL, raw BLOB NOT NULL, raw_length INTEGER NOT NULL)"));
         sql(c.db, QStringLiteral("CREATE INDEX packet_time ON packet(receive_ns,seq)"));
         sql(c.db, QStringLiteral("CREATE INDEX packet_source_time ON packet(source,receive_ns,seq)"));
@@ -233,9 +233,10 @@ void HistoryStore::run(QString root, bool separateObservations) {
             sql(c.db, QStringLiteral("CREATE TABLE observation_sidecar_v2(marker INTEGER PRIMARY KEY)"));
         }
         sql(c.db, QStringLiteral("PRAGMA user_version=3"));
-        QSqlQuery session(c.db); session.prepare(QStringLiteral("INSERT INTO session(id,state,started_ns,build) VALUES(?,'RECORDING',?,?)"));
+        QSqlQuery session(c.db); session.prepare(QStringLiteral("INSERT INTO session(id,state,started_ns,build,automatic) VALUES(?,'RECORDING',?,?,?)"));
         session.addBindValue(session_); session.addBindValue(QDateTime::currentMSecsSinceEpoch()*1000000LL);
-        session.addBindValue(QStringLiteral("VTSuite/") + QStringLiteral(VTSUITE_RUNTIME_VERSION)); exec(session);
+        session.addBindValue(QStringLiteral("VTSuite/") + QStringLiteral(VTSUITE_RUNTIME_VERSION));
+        session.addBindValue(origin == Origin::Automatic ? 1 : 0); exec(session);
         {
             QMutexLocker lock(&mutex_); recordingFileGuard_=fileGuard; sqliteVersion_ = versionText; journalMode_ = mode; synchronous_ = effectiveSync; compileOptions_ = options;
             if (state_ == QStringLiteral("STARTING")) state_ = QStringLiteral("RECORDING");

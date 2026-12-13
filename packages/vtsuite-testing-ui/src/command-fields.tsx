@@ -2,45 +2,28 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ValueEditor, valueText } from '../../vtsuite-telecommand-ui/src/command-value-editor.js';
 import { generationValuesWithExplicitPacketInitials, packetRoleLabel, validateGenerationValues } from '../../vtsuite-telecommand-ui/src/workspace-actions.js';
 import { Dialog, SelectField, TextField } from './components.js';
+import type { CommandRead } from './command-options.js';
 import { asJson, textOf, type Json } from './model.js';
 
-export type TcRead = (method: 'tc.command.describe' | 'tc.command.preview', args: Json, signal?: AbortSignal) => Promise<Json>;
+export type TcRead = (method: 'tc.command.describe' | 'tc.bin.describe' | Parameters<CommandRead>[0], args: Json, signal?: AbortSignal) => Promise<Json>;
 type Definition = { fields: Json[]; initialValues: Json; name?: string; targetType?: string };
-type Preview = { key: string; hex: string; length?: number };
 function failure(error: unknown) { return error instanceof Error ? error.message : String(error); }
 
-export function CommandFields({ read, protocolResourceId, commandId, parameters, targetType, onChange, onDefinition, fallback }: {
-  read: TcRead; protocolResourceId: string; commandId: string; parameters: Json; targetType: string; onChange(values: Json): void;
-  onDefinition(target?: string): void; fallback: React.ReactNode;
+export function CommandFields({ read, protocolResourceId, commandId, parameters, onChange, fallback }: {
+  read: TcRead; protocolResourceId: string; commandId: string; parameters: Json; onChange(values: Json): void;
+  fallback?: React.ReactNode;
 }) {
   const identity = JSON.stringify([protocolResourceId, commandId]);
   const [definition, setDefinition] = useState<Definition>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [previewError, setPreviewError] = useState('');
   const [invalid, setInvalid] = useState<string[]>([]);
-  const [preview, setPreview] = useState<Preview>();
   const [bits, setBits] = useState<{ field: Json; values: Json }>();
   const describeRequest = useRef<AbortController>();
-  const definitionHandler = useRef(onDefinition);
-  definitionHandler.current = onDefinition;
   const values = useMemo(() => definition
     ? generationValuesWithExplicitPacketInitials(definition.fields, { ...definition.initialValues, ...parameters })
     : parameters, [definition, parameters]);
-  const valueKey = JSON.stringify([values, targetType]);
   const issue = definition ? validateGenerationValues(definition.fields, values, invalid) : '';
-  useEffect(() => {
-    if (!definition || issue || invalid.length) return;
-    const abort = new AbortController();
-    const timer = setTimeout(() => {
-      setPreviewError('');
-      void read('tc.command.preview', { protocolResourceId, commandId, parameters: values, targetType, byteOffset: 0, byteLength: 4096 }, abort.signal)
-        .then(result => { if (!abort.signal.aborted) setPreview({ key: valueKey, hex: String(result.hex ?? ''), length: Number(result.totalBytes ?? result.length ?? 0) }); })
-        .catch(reason => { if (!abort.signal.aborted) setPreviewError(failure(reason)); });
-    }, 350);
-    return () => { clearTimeout(timer); abort.abort(); };
-  }, [identity, definition, issue, valueKey, read]);
-  useEffect(() => () => describeRequest.current?.abort(), [identity]);
   const describe = async () => {
     describeRequest.current?.abort();
     const request = new AbortController();
@@ -65,32 +48,36 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
         fieldOffset = next;
       }
       setDefinition({ fields, initialValues, name, targetType: target });
-      definitionHandler.current(target);
+
     } catch (reason) { if (!request.signal.aborted) setError(failure(reason)); }
     finally { if (!request.signal.aborted) setLoading(false); }
   };
-  return <section className="vt-test-command-fields">
-    <div className="vt-test-actions">
-      <button disabled={!protocolResourceId.trim() || !commandId.trim() || loading} onClick={() => void describe()}>{loading ? '正在读取…' : '读取协议字段'}</button>
-      {definition?.name && <strong>{definition.name}</strong>}
-    </div>
+  useEffect(() => {
+    if (!protocolResourceId || !commandId) return;
+    void describe();
+    return () => describeRequest.current?.abort();
+  }, [identity, read]);
+  if (!protocolResourceId || !commandId) return fallback ?? null;
+  const unmatched = definition && Object.keys(parameters).filter(key => !definition.fields.some(field => field.name === key));
+  return <section className="vt-test-command-fields" aria-label="本步指令参数">
+    {loading ? <small>正在读取指令参数…</small> : error && <div><button onClick={() => void describe()}>重新读取</button></div>}
     {error && <p role="alert" className="vt-test-inline-alert">{error}</p>}
     {definition ? <>
       {definition.fields.length ? <div className="vt-test-command-value-list">
         {definition.fields.map((field, index) => {
           const key = String(field.name ?? '');
-          return <div key={index}><span>{packetRoleLabel(field)}</span>
-            <ValueEditor field={field} value={values[key]} onChange={value => onChange({ ...parameters, [key]: value })}
+          const automatic = field.input_type === '校验和' ? '校验自动计算' : field.input_type === '自动长度' ? '长度自动计算' : '';
+          return <div key={index}><span title={packetRoleLabel(field)}>{packetRoleLabel(field)}</span>
+            {automatic ? <output>{automatic}</output> : <ValueEditor field={field} value={values[key]} onChange={value => onChange({ ...parameters, [key]: value })}
               onLookupValidity={valid => setInvalid(current => valid ? current.filter(item => item !== key) : Array.from(new Set([...current, key])))}
-              onBits={() => setBits({ field, values: { ...asJson(values[key]) } })}/></div>;
+              onBits={() => setBits({ field, values: { ...asJson(values[key]) } })}/>}</div>;
         })}
       </div> : <p className="vt-test-muted">此指令无参数。</p>}
-      <div className="vt-test-command-preview"><strong>编制期指令 HEX</strong>
-        <span className="vt-test-muted">接口封装在审核发布时固化。</span>
-        {issue ? <p>{issue}</p> : previewError ? <p className="vt-test-inline-alert" role="status">{previewError}</p>
-          : preview?.key === valueKey ? <><small>{preview.length || '—'} 字节</small><code>{preview.hex || '—'}</code></> : <p className="vt-test-muted">正在编码…</p>}
-      </div>
-    </> : fallback}
+      {!!unmatched?.length && <div className="vt-test-inline-alert">协议中不存在的已存参数
+        {unmatched.map(key => <button key={key} onClick={() => onChange(Object.fromEntries(Object.entries(parameters).filter(([field]) => field !== key)))}>移除 {key}</button>)}
+      </div>}
+      {issue && <p className="vt-test-inline-alert" role="status">{issue}</p>}
+    </> : !loading && fallback}
     {bits && <Dialog title={'位域取值 / ' + String(bits.field.name ?? '')} close={() => setBits(undefined)} actions={<>
       <button onClick={() => setBits(undefined)}>取消</button>
       <button className="vt-test-primary" onClick={() => { onChange({ ...parameters, [String(bits.field.name)]: bits.values }); setBits(undefined); }}>应用取值</button>

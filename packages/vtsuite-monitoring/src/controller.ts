@@ -3,13 +3,16 @@ export type Call=(op:string,args:Json)=>Promise<Json>;
 export interface MonitorState {modelId:string;profiles:Json[];templates:Json[];folders:string[];selected:string;runtime:Json;events:Json[];eventCategory:string;error:string;busy:string;editor?:Json;composer?:Json;dialog?:Json;browsing:boolean;view:string;binding:Json;}
 export class MonitorController {
   private listeners=new Set<()=>void>(); private states=new Map<string,MonitorState>(); private state:MonitorState;private polling=false;
-  constructor(readonly call:Call){this.state=this.fresh('');}
+  constructor(readonly call:Call, private readonly runtimeObserved?:(modelId:string,runtime:Json)=>void){this.state=this.fresh('');}
   fresh(modelId:string):MonitorState{return {modelId,profiles:[],templates:[],folders:[],selected:'',runtime:{},events:[],eventCategory:'all',error:'',busy:'',browsing:false,view:'overview',binding:{}};}
   getSnapshot=()=>this.state;
   subscribe=(fn:()=>void)=>{this.listeners.add(fn);return()=>{this.listeners.delete(fn);};};
   patch(p:Partial<MonitorState>,modelId=this.state.modelId){const state={...(this.states.get(modelId)??this.state),...p};this.states.set(modelId,state);if(this.state.modelId===modelId){this.state=state;this.listeners.forEach(fn=>fn());}}
   selectModel(modelId:string){if(this.state.modelId===modelId)return;this.states.set(this.state.modelId,this.state);this.state=this.states.get(modelId)??this.fresh(modelId);this.listeners.forEach(fn=>fn());void this.refresh();}
-  async request(op:string,args:Json={},modelId=this.state.modelId){const result=await this.call(op,{...args,modelId});if(result.status!=='OK')throw new Error(result.message??result.status);return result;}
+  async request(op:string,args:Json={},modelId=this.state.modelId){const result=await this.call(op,{...args,modelId});if(result.status!=='OK')throw new Error(result.message??result.status);
+    if (result.runtime) this.runtimeObserved?.(modelId,result.runtime);
+    if (op==='list') for (const profile of result.profiles) if (profile.runtime) this.runtimeObserved?.(modelId,profile.runtime);
+    return result;}
   async run(label:string,fn:()=>Promise<void>){const id=this.state.modelId;this.patch({busy:label,error:''},id);try{await fn();}catch(e){const error=e instanceof Error?e.message:String(e);const state=this.states.get(id)??this.state;const rules=state.editor?.profile.groups.flatMap((g:Json)=>g.rules)??[];const invalid=rules.find((r:Json)=>r.name&&error.includes('“'+r.name+'”'));this.patch({error,...(invalid?{editor:{...state.editor,selected:invalid.rule_id}}:{})},id);}finally{this.patch({busy:''},id);}}
   async refresh(){const id=this.state.modelId;if(!id)return;await this.run('读取监视准则',async()=>{const [p,t]=await Promise.all([this.request('list',{},id),this.request('templates',{},id)]);const current=this.states.get(id)??this.state;this.patch({profiles:p.profiles,templates:t.templates,folders:t.folders,binding:p.binding,selected:current.selected||p.profiles[0]?.profile_id||''},id);});await this.poll();}
   async poll(){if(this.polling||!this.state.modelId||!this.state.selected)return;this.polling=true;const id=this.state.modelId,profileId=this.state.selected;try{const [s,e]=await Promise.all([this.request('status',{profileId},id),this.request('events',{profileId,category:this.state.eventCategory},id)]);if(this.state.modelId===id&&this.state.selected===profileId)this.patch({runtime:s.runtime,events:e.events});}catch(e){this.patch({error:String(e)},id);}finally{this.polling=false;}}

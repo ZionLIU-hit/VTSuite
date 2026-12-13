@@ -13,7 +13,8 @@ class MonitoringService final {
 public:
   MonitoringService(const TelemetryStore*, const QString& directory, QString modelId, MonitoringEventSink);
   ~MonitoringService();
-  QJsonObject call(const QString&, const QJsonObject&, const ResourceScope&, const QJsonObject& binding);
+  QJsonObject call(const QString&, const QJsonObject&, const ResourceScope&, const QJsonObject& binding,
+                   const QString& recordingPath = {});
   QJsonObject testingCall(const QString&, const QJsonObject&, const QJsonObject& binding);
   void applyBatch(const TelemetryBatch&);
   bool active() const { return sessions_.activeCount() > 0 || !testSessions_.empty(); }

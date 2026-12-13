@@ -27,7 +27,8 @@ public:
 
     QString resolveReadPath(const QString& resourcePath,
                             const QJsonObject& metadata,
-                            QString* error = nullptr) const;
+                            QString* error = nullptr,
+                            const QString& expectedSha256 = {}) const;
     QString resolveWritePath(const QString& resourcePath,
                              QString* error = nullptr) const;
     // Registry entries using the new bin_root model must be safe relative

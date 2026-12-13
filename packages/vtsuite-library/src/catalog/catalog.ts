@@ -166,6 +166,7 @@ export class CatalogService {
       const source = data.sources.find(s => s.id === id) || fail('NOT_FOUND', '资料来源不存在。');
       if (patch.absolutePath && patch.absolutePath.toLocaleLowerCase() !== source.absolutePath.toLocaleLowerCase() && data.sources.some(other => other.id !== id && other.modelId === source.modelId && other.absolutePath.toLocaleLowerCase() === patch.absolutePath!.toLocaleLowerCase())) fail('SOURCE_ALREADY_REGISTERED', '目标路径已有登记，请修改该登记，不能创建重复来源。');
       validatePurpose({ ...source, ...patch }, patch.resourceKind ?? sourceResourceKind(source));
+      if (patch.absolutePath && patch.absolutePath !== source.absolutePath) delete source.previousBinPath;
       Object.assign(source, patch, { updatedAt: new Date().toISOString() }); return source;
     });
   }

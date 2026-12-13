@@ -941,10 +941,19 @@ export class TelecommandController {
   requestBinSave(method: string, args: Record<string, unknown>, onSaved?: (result: TcResult) => void) {
     const state = this.getSnapshot();
     if (state.dirty) return this.patch({ error: '请先保存协议定义修改。' });
-    const directories = this.library.getSnapshot().sources.filter(source => source.modelId === state.modelId && source.type === 'directory' && source.exists);
-    const directory = directories.find(source => source.resourceKind === 'command_library') ?? directories.find(source => source.category === '试验数据') ?? directories[0];
+    const { models, sources } = this.library.getSnapshot();
+    const root = models?.find(model => model.id === state.modelId)?.rootPath;
+    const directories = sources.filter(source => source.modelId === state.modelId && source.type === 'directory' && source.exists && source.resourceKind === 'command_library');
+    const key = (value: string) => value.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+    const managed = root && directories.find(source => key(source.absolutePath) === key(root) + '/指令');
+    let directory = directories[0]?.absolutePath ?? '';
+    if (managed) {
+      const base = managed.absolutePath.replace(/[\\/]+$/, '');
+      const today = new Intl.DateTimeFormat('sv-SE').format(new Date());
+      directory = [base, '独立指令', today].join(base.includes('\\') ? '\\' : '/');
+    }
     const filename = String(state.definition?.name || state.commandId || '指令').replace(/[<>:"/\\|?*]/g, '_') + '.bin';
-    this.patch({ error: '', modal: { kind: 'save-bin', method, args: structuredClone(args), protocolVersion: state.protocol?.version, directory: directory?.absolutePath ?? '', filename, onSaved } });
+    this.patch({ error: '', modal: { kind: 'save-bin', method, args: structuredClone(args), protocolVersion: state.protocol?.version, directory, managedDirectory: managed ? directory : undefined, filename, onSaved } });
   }
   async generate() { const state = this.getSnapshot(); this.requestBinSave('tc.command.generate', { protocolResourceId: state.protocol?.resourceId, commandId: state.commandId, parameters: state.values, targetType: state.definition?.target_type }); }
   async refreshBins(offset = 0, preserveLoaded = false) {

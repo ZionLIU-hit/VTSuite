@@ -26,6 +26,7 @@ export class TelemetryGateway extends TypertRemoteService {
       if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥测服务未启用，请检查插件依赖。');
       if (operation === 'status') return JSON.parse(JSON.stringify(await service.status()));
       if (operation === 'restart') return JSON.parse(JSON.stringify(await service.restartForOperator()));
+      if (operation === 'recover_recordings') return await service.recoverRecordings(args.modelId, signal);
       if (operation === 'synchronize') return JSON.parse(JSON.stringify(await service.synchronize(args, signal)));
       const access = new LibraryScopeResolver(library), scope = await access.forModel(args.modelId, signal);
       if (operation === 'pick_path' || operation === 'pick_import_protocol' || operation === 'pick_protocol_source') {
