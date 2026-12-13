@@ -936,7 +936,9 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     QJsonObject binding;
     if(!m.active.isEmpty()){const auto& d=m.documents.at(m.active);binding={{"protocol_set_id",d.metadata.value("protocolSetId")},{"protocol_set_name",d.metadata.value("protocolSetName")},{"resource_id",d.resourceId},{"version",d.version}};}
     if (method.startsWith("tm.testing.monitor.")) return m.monitoring->testingCall(method, p, binding);
-    return m.monitoring->call(method,p,scope,binding);
+    const auto recordingPath = method == "tm.monitor.start" && m.recording
+      && m.recording->status().value("state") == "RECORDING" ? m.recordingPath : QString{};
+    return m.monitoring->call(method,p,scope,binding,recordingPath);
   }
   if (method.startsWith("tm.testing.")) {
     const auto* active = m.active.isEmpty() ? nullptr : &m.documents.at(m.active);

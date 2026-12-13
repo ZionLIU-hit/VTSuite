@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import { hasCommandDrag, readCommandDrag, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
 import { CommandShelf, commandStep } from './command-shelf.js';
 import { loadCommands } from './command-options.js';
@@ -114,6 +115,9 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
   };
   const patch = (change: Partial<Specification>) => onUpdate({ ...spec, ...change });
   const monitoring = companionMonitoring(spec, monitorProfiles);
+  const updateReport = (ruleId: string, report: ReportOptions) => patch({ monitoring_snapshot: {
+    ...snapshot, reportByRule: { ...asJson(snapshot.reportByRule), [ruleId]: report },
+  } });
   const updateGuards = (records: Json[]) => patch({ monitoring_snapshot: { ...snapshot, step_scoped_guards: records } });
   const stepIndexes = new Map(steps.map((step, index) => [step.step_id, index]));
   const stagesByStep = new Map<string, typeof monitoring.stages>();
@@ -135,7 +139,8 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
   }
   const nextStageRule = monitoring.rules.find(rule => rule.enabled && !selectedStageRules.has(rule.id));
   const stageEditor = (stage: (typeof monitoring.stages)[number]) => <StageMonitoring
-    key={stage.guards[0].index} stage={stage} steps={steps} monitoring={monitoring} onChange={updateGuards}/>;
+    key={stage.guards[0].index} stage={stage} steps={steps} monitoring={monitoring} onChange={updateGuards}
+    browse={browse} onReportChange={updateReport}/>;
   return <section className="vt-test-stage" aria-label="细则编制" aria-busy={busy}>
     <div className="vt-test-document-bar">
       <div className="vt-test-document-title">
@@ -168,10 +173,10 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
       <button disabled={busy} onClick={onRemove}>删除草稿…</button>
     </div>
     <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} warning={spec.telemetry_interruption_warning}
-      open={showMonitor} setOpen={setShowMonitor} feedback={monitorFeedback}
+      browse={browse} onReportChange={updateReport} open={showMonitor} setOpen={setShowMonitor} feedback={monitorFeedback}
       selectProfile={profile_id => {
         if (profile_id === monitoring.profileValue) return;
-        patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id,
+        patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id, reportByRule: undefined,
           step_scoped_guards: profile_id ? monitoring.guardRecords : [] } });
       }} updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}>
       {unplacedStages.map(stageEditor)}

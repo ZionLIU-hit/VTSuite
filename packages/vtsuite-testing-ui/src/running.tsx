@@ -1,3 +1,4 @@
+import type { ReportPolicy } from '../../vtsuite-library-ui/src/report-types.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CommandBytes, Dialog, downloadRecord, Empty, evidenceRows, EvidenceTable, reasonText, Status, TextField, timestampFromNs,
@@ -35,13 +36,16 @@ export function preferredRun(runs: Run[], selectedRunId: string) {
 
 export function Running({
   modelId, call, initialRun, monitorTarget, refreshTick = 0,
-  onSyncRuntime, onLaunchPublication, onReviseSpec, onHistory, confirmStep,
+  onReport, reportPolicy, onReportPolicy, onSyncRuntime, onLaunchPublication, onReviseSpec, onHistory, confirmStep,
 }: {
   modelId: string;
   call: Call;
   initialRun?: Run;
   monitorTarget?: MonitorTarget;
   refreshTick?: number;
+  onReport?(ids: string[]): Promise<void>;
+  reportPolicy?: ReportPolicy;
+  onReportPolicy?(policy: ReportPolicy): void;
   onSyncRuntime?(runs: Run[], queue: QueueItem[]): void;
   onLaunchPublication?(mode: LaunchMode, publication: Publication, opts?: { selectedSteps?: string[]; parentRunId?: string; runPurpose?: RunPurpose }): void;
   onReviseSpec?(specificationId: string, publicationRevision: number): void;
@@ -53,6 +57,7 @@ export function Running({
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const [details, setDetails] = useState(initialRun);
+  const [checkedRuns, setCheckedRuns] = useState<string[]>([]);
   const [records, setRecords] = useState<RecordSummary[]>([]);
   const [recordOffset, setRecordOffset] = useState<number | null>(null);
   const [abnormalPage, setAbnormalPage] = useState<{ runId: string; items: Abnormal[]; nextOffset?: number | null }>();
@@ -250,7 +255,13 @@ export function Running({
         <button aria-pressed={section === 'record'} onClick={() => setSection('record')}>试验档案</button>
       </div>
       {section === 'record' && <button disabled={busy} onClick={() => revise(value => value + 1)}>刷新档案</button>}
+      {section === 'record' && onReport && checkedRuns.length > 0 && <button disabled={busy}
+        onClick={() => void act(() => onReport(checkedRuns))}>{checkedRuns.length > 1 ? '合并报告' : '查看报告'}（{checkedRuns.length}）</button>}
       <span className="vt-test-spacer"/>
+      {onReportPolicy && <select aria-label="运行结束后的报告处理" value={reportPolicy}
+        onChange={event => onReportPolicy(event.currentTarget.value as ReportPolicy)}>
+        <option value="manual">仅归档</option><option value="preview">结束后可预览</option><option value="auto">自动导出 Word</option>
+      </select>}
       {displayed && <div className="vt-test-segment" aria-label="监视视图">
         <button aria-pressed={viewMode === 'layered'} onClick={() => setViewMode('layered')}>分层明细</button>
         <button aria-pressed={viewMode === 'track'} onClick={() => setViewMode('track')}>流程图</button>
@@ -280,11 +291,13 @@ export function Running({
           </div>
           {!records.length ? <p className="vt-test-muted">没有已归档的运行记录。</p> :
             <div className="vt-test-table-scroll vt-monitor-archive-list"><table className="vt-test-table">
-              <thead><tr><th>细则</th><th>软件版本</th><th>模式</th><th>结果 / 归因</th><th>结束时间</th><th>异常</th></tr></thead>
+              <thead><tr>{onReport && <th>选取</th>}<th>细则</th><th>软件版本</th><th>模式</th><th>结果 / 归因</th><th>结束时间</th><th>异常</th></tr></thead>
               <tbody>{records.map(item => {
                 const itemMeta = metaStore.runs[item.runId];
                 const isInvalidated = itemMeta?.attribution?.kind === 'SPEC_DEFECT';
                 return <tr key={item.runId} className={isInvalidated ? 'is-invalidated' : undefined} data-selected={record?.summary.runId === item.runId}>
+                  {onReport && <td><input type="checkbox" aria-label={'选取报告 ' + (item.name || item.runId)} checked={checkedRuns.includes(item.runId)}
+                    onChange={e => setCheckedRuns(e.currentTarget.checked ? [...checkedRuns,item.runId] : checkedRuns.filter(id => id !== item.runId))}/></td>}
                   <td><button className="vt-test-cell-action" onClick={() => openRecord(item.runId)}>{item.name || item.runId}</button></td>
                   <td><span className="vt-monitor-meta">{itemMeta?.dutVersion || '—'}</span></td>
                   <td>{modeName(item.mode)}</td>
@@ -323,6 +336,8 @@ export function Running({
                   <button className="vt-test-primary" onClick={() => setConfirm(true)}>核对当前指令…</button>}
               </>}
               {section === 'live' && isLive(displayed.status) && <button className="vt-test-danger" disabled={busy} onClick={() => setStopRun(displayed)}>停止…</button>}
+              {onReport && !isLive(displayed.status) && (section === 'record' || reportPolicy !== 'manual') &&
+                <button className="vt-test-primary" disabled={busy} onClick={() => void act(() => onReport([displayed.runId]))}>查看报告</button>}
               {section === 'record' && (['Csv', 'Xlsx', 'Docx'] as const).map(format =>
                 <button key={format} disabled={busy} onClick={() => void act(async () => {
                   const path = await downloadRecord(call, displayed.runId, format);

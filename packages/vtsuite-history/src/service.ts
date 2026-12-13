@@ -1,5 +1,6 @@
 import { mkdir, readdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { sourceRoot } from '../../vtsuite-library/src/search/resources.js';
@@ -984,6 +985,43 @@ export class HistoryService {
       report, reportReused };
   }
 
+  // Only a report of the active recording needs a barrier. Never wait on the receive thread.
+  private async waitForReport(args: HistoryRecord, directory: string, model: NativeModelScope, signal: AbortSignal) {
+    if (!Array.isArray(args.sourceIds) || args.sourceIds.length !== 1) return;
+    const expected = path.resolve(directory, String(args.sourceIds[0]) + '.sqlite');
+    const read = async () => {
+      const response = await this.runtime.call('tm.recording.status', {modelId:model.modelId,scope:model},signal,5000);
+      const recording = response.recording as HistoryRecord | undefined;
+      return recording?.active && typeof recording.path === 'string' && !path.relative(expected,recording.path)
+        ? recording as {raw:Record<string,string>;typed:Record<string,string>} : undefined;
+    };
+    try {
+      await this.initialize();
+      let status = await read();
+      if (!status) return;
+      // Give the requested post-roll time to arrive. Larger offsets are clipped and labelled by the plot.
+      const waitMs = Math.min(15000,Number(BigInt(String(args.toNs)) / 1000000n) - Date.now() + 100);
+      if (waitMs > 0) {
+        await delay(waitMs,undefined,{signal});
+        status = await read();
+        if (!status) return;
+      }
+      const cutoff = BigInt(status.raw.accepted);
+      const deadline = Date.now() + 4000;
+      while (BigInt(status.raw.committed) < cutoff || BigInt(status.typed.finalized_upper) < cutoff) {
+        if (Date.now() >= deadline) return '记录仍在写入，本图可能缺少末尾数据，请稍后重新导出。';
+        await delay(150,undefined,{signal});
+        status = await read();
+        if (!status) return;
+      }
+      if (BigInt(status.typed.coverage_upper) < cutoff || Number(status.raw.rejected) || Number(status.typed.rejected_packets))
+        return '本次录制存在未覆盖或拒收的报文，请核对图中数据。';
+    } catch {
+      signal.throwIfAborted();
+      return '无法确认记录已写完，请核对图中末尾数据。';
+    }
+  }
+
   private async readNative(method: string, args: HistoryRecord, scope: Scope, signal: AbortSignal) {
     signal.throwIfAborted();
     await this.initialize();
@@ -1773,7 +1811,8 @@ export class HistoryService {
 
     let directory: string;
     let modelScope = scope;
-    if (operation === 'query.open' && args.directory !== undefined) {
+    if ((operation === 'query.open' || (operation === 'variables.list' && scope.model?.actor.kind === 'ui'))
+        && args.directory !== undefined) {
       directory = cleanDirectory(args.directory);
       if (scope.model?.actor.kind === 'agent') {
         const savedDirectory = await this.sourceDirectory(scope.id);
@@ -1807,7 +1846,10 @@ export class HistoryService {
       nativeArgs.recordingId = typeof recordingId === 'string' ? recordingId.trim() : '';
       delete nativeArgs.sourceId;
     }
+    const reportWarning = operation === 'query.open' && args.useRecordingProtocol === true && scope.model?.actor.kind === 'ui'
+      ? await this.waitForReport(args,directory,scope.model,signal) : undefined;
     const result = await this.readNative(nativeOperations[operation as NativeOperation], nativeArgs, modelScope, signal);
+    if (reportWarning) result.reportWarning = reportWarning;
     if (operation === 'query.open' && typeof result.queryId === 'string') {
       if (!scope.model) throw new RuntimeFailure('MODEL_REQUIRED', '请先选择型号工作区或本地录制目录。');
       this.queries.set(result.queryId, {

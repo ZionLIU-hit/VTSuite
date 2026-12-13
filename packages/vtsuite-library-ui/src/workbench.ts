@@ -2,6 +2,8 @@ import type { ComponentType } from 'react';
 import type { EventPanelProps } from '../../vtsuite-events/src/client.js';
 import type { LibraryController } from './client.js';
 export interface VTSuiteWorkbench {
+  report?: import('./report-types.js').ReportBridge;
+  renderReportPlot?: import('./report-types.js').RenderReportPlot;
   monitoring?: { add(definitions: Record<string, any>[]): void };
   history?: {
     append(references: { telemetryId: string; sourceId: string; packetId: string; name?: string; variableName?: string; unit?: string }[]): void;

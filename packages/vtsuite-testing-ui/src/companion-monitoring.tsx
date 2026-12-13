@@ -1,9 +1,12 @@
 import React from 'react';
+import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js';
+import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
+import type { TelemetryPicker } from './step-editor.js';
 import { SecondsField } from './seconds-field.js';
 import { SelectField } from './components.js';
 import { asJson, type Json, type Specification, type Step } from './model.js';
 
-type MonitorRule = { id: string; label: string; enabled: boolean };
+type MonitorRule = { id: string; label: string; enabled: boolean; report: ReportOptions };
 type Guard = { index: number; ruleId: string; violationAction: string };
 type Stage = { start: string; end: string; guards: Guard[] };
 
@@ -18,7 +21,8 @@ export function companionMonitoring(spec: Specification, profiles: Json[]) {
   if (hasEmbedded) profileOptions.unshift(['__embedded__', String(embedded.name || '内嵌监视规则包')]);
   const rules: MonitorRule[] = (Array.isArray(profile?.groups) ? profile.groups.map(asJson) : []).flatMap(group =>
     (Array.isArray(group.rules) ? group.rules.map(asJson) : []).flatMap(rule => typeof rule.rule_id === 'string' && rule.rule_id
-      ? [{ id: rule.rule_id, label: [group.name, rule.name || rule.rule_id].filter(Boolean).join(' / '), enabled: rule.enabled !== false }]
+      ? [{ id: rule.rule_id, label: [group.name, rule.name || rule.rule_id].filter(Boolean).join(' / '), enabled: rule.enabled !== false,
+        report: asJson(asJson(snapshot.reportByRule)[rule.rule_id] ?? rule.report) }]
       : []));
   const guardRecords = Array.isArray(snapshot.step_scoped_guards) ? snapshot.step_scoped_guards.map(asJson) : [];
   const stages = new Map<string, Stage>();
@@ -44,8 +48,24 @@ export function companionMonitoring(spec: Specification, profiles: Json[]) {
 }
 
 type Monitoring = ReturnType<typeof companionMonitoring>;
+type ReportProps = {
+  browse?: TelemetryPicker;
+  onReportChange(ruleId: string, report: ReportOptions): void;
+};
 
-export function GlobalMonitoring({ unplaced, monitoring, warning, open, setOpen, busy, feedback, selectProfile, updateWarning, children }: {
+// The same rule can run in several disjoint stages. Its report settings are shared across those cycles.
+function MonitorReports({ rules, browse, onReportChange }: ReportProps & { rules: MonitorRule[] }) {
+  const [selected, setSelected] = React.useState('');
+  const rule = rules.find(r => r.id === selected) ?? rules[0];
+  if (!rule) return null;
+  return <ReportSettings scope={rule.id} browse={browse} value={rule.report}
+    onChange={report => onReportChange(rule.id, report)}>
+    {rules.length > 1 && <SelectField label="监视规则" value={rule.id}
+      options={rules.map(r => [r.id, r.label])} onChange={setSelected}/>}
+  </ReportSettings>;
+}
+
+export function GlobalMonitoring({ unplaced, monitoring, warning, open, setOpen, busy, feedback, selectProfile, updateWarning, children, browse, onReportChange }: ReportProps & {
   unplaced: number; monitoring: Monitoring; warning: Specification['telemetry_interruption_warning'];
   open: boolean; setOpen(value: boolean): void; busy: boolean; feedback: string;
   selectProfile(id: string): void;
@@ -73,12 +93,13 @@ export function GlobalMonitoring({ unplaced, monitoring, warning, open, setOpen,
       {profileResolved && (globalRules.length
         ? <ul className="vt-test-monitor-rule-list" aria-label="全局监视规则">{globalRules.map(rule => <li key={rule.id}>{rule.label}</li>)}</ul>
         : <p className="vt-test-muted">此规则包当前没有全局监视规则。</p>)}
+      <MonitorReports rules={globalRules} browse={browse} onReportChange={onReportChange}/>
       {children}
     </fieldset>
   </details>;
 }
 
-export function StageMonitoring({ stage, steps, monitoring, onChange }: {
+export function StageMonitoring({ stage, steps, monitoring, onChange, browse, onReportChange }: ReportProps & {
   stage: Stage; steps: Step[]; monitoring: Monitoring; onChange(records: Json[]): void;
 }) {
   const { guardRecords, rules } = monitoring;
@@ -122,6 +143,8 @@ export function StageMonitoring({ stage, steps, monitoring, onChange }: {
       <button type="button" disabled={!unusedRule || pending} onClick={() => {
         if (unusedRule) onChange([...guardRecords, { rule_id: '', start_step_id: stage.start, end_step_id: stage.end, violation_action: 'ALARM' }]);
       }}>添加阶段规则</button>
+      <MonitorReports rules={rules.filter(rule => rule.enabled && stage.guards.some(guard => guard.ruleId === rule.id))}
+        browse={browse} onReportChange={onReportChange}/>
     </div>
   </details>;
 }

@@ -89,7 +89,7 @@ static QString categoryCondition(const QString& category) {
   const auto testingAbnormal = QStringLiteral("type='test.run.abnormal'");
   const auto receptionOrRecordingFault = QStringLiteral(
     "type IN ('tm.source.startFailed','tm.source.interrupted','tm.recording.failed')");
-  const auto business = QStringLiteral("(%1 OR %2 OR %3 OR %4)").arg(send, verdict, receptionOrRecordingFault, testingAbnormal);
+  const auto business = QStringLiteral("(%1 OR %2 OR %3 OR %4 OR type='report.exported')").arg(send, verdict, receptionOrRecordingFault, testingAbnormal);
   if (category.isEmpty() || category == "all" || category == "business") return business;
   if (category == "send") return send;
   if (category == "verdict") return verdict;

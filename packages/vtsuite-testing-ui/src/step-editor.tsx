@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js';
 import { useProtocolCommands } from './command-shelf.js';
 import { SecondsField } from './seconds-field.js';
 import { Dialog, NumberField, SelectField, TextField } from './components.js';
@@ -264,6 +265,8 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
       <button onClick={() => change([...atoms, { kind: 'FORMULA', expression: '', partial_logic: true }])}>添加公式</button>
       {browse && <button onClick={() => browse(selection => change([...atoms, ...selection.map(telemetryAtom)]))}>选取遥测…</button>}
     </div>
+    {!criteriaOnly && atoms.length > 0 && <ReportSettings value={expectation.report} browse={browse}
+      onChange={report => update({ ...expectation, report })}/>}
   </div>;
 }
 function FormulaField({ atom, suggestions, validate, onChange }: { atom: Atom; suggestions: string[]; validate?: CriterionValidator; onChange(expression: string): void }) {

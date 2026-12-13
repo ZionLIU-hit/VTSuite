@@ -749,6 +749,9 @@ bool MonitoringProfileStore::beginSession(const MonitoringProfile& profile, cons
         {"ended_at", QJsonValue::Null}, {"state", "RUNNING"}, {"event_count", 0}, {"alarm_count", 0},
         {"rules", rules}, {"configuration_reference", profileFilePath(profile.profileId)},
         {"time_basis", "UTC"}};
+    // The editable source can change after a run. Freeze once here, outside
+    // session.json which is rewritten synchronously on every event.
+    if (!writeMetadata(QDir(path).filePath("profile.json"), MonitoringProfileCodec::toJsonObject(profile), error)) return false;
     if (!writeMetadata(QDir(path).filePath("session.json"), metadata, error)) return false;
     QFile eventsFile(QDir(path).filePath("events.jsonl"));
     if (!eventsFile.open(QIODevice::WriteOnly))
@@ -902,8 +905,35 @@ QJsonArray MonitoringProfileStore::sessions(const QString& profileId, QString* e
     return result;
 }
 
+QJsonObject MonitoringProfileStore::reportSession(const QString& profileId, const QString& sessionId,
+                                                 QString* error) const
+{
+    if (!ensureArchiveIndex(error)) return {};
+    const QString key = identityKey(profileId, sessionId);
+    auto metadata = archive_->metadata.value(key);
+    if (metadata.isEmpty() || archive_->paths.value(key).isEmpty()) {
+        fail(error, QStringLiteral("未找到监视会话。"));
+        return {};
+    }
+    QFile snapshot(QDir(archive_->paths.value(key)).filePath("profile.json"));
+    if (snapshot.exists()) {
+        if (!snapshot.open(QIODevice::ReadOnly)) {
+            fail(error, QStringLiteral("无法读取本次监视准则快照。"));
+            return {};
+        }
+        const auto profile = QJsonDocument::fromJson(snapshot.readAll()).object();
+        if (profile.isEmpty() || profile.value("profile_id").toString() != profileId) {
+            fail(error, QStringLiteral("本次监视准则快照无效。"));
+            return {};
+        }
+        metadata.insert("profile", profile);
+    }
+    if (error) error->clear();
+    return metadata;
+}
+
 QJsonArray MonitoringProfileStore::sessionEvents(const QString& profileId, const QString& sessionId,
-                                                int offset, int limit, QString* error) const
+                                                int offset, int limit, QString* error, qint64* cursor) const
 {
     if (!ensureArchiveIndex(error)) return {};
     const QString path = archive_->paths.value(identityKey(profileId, sessionId));
@@ -916,10 +946,24 @@ QJsonArray MonitoringProfileStore::sessionEvents(const QString& profileId, const
         fail(error, QStringLiteral("无法读取监视会话事件：%1").arg(file.fileName()));
         return {};
     }
+    if (cursor && (*cursor < 0 || *cursor > file.size() || !file.seek(*cursor))) {
+        fail(error, QStringLiteral("监视会话分页位置无效。"));
+        return {};
+    }
     QJsonArray result;
     int position = 0;
     while (!file.atEnd() && result.size() < limit) {
+        const auto before = file.pos();
         const QByteArray raw = file.readLine();
+        if (file.error() != QFileDevice::NoError) {
+            fail(error, QStringLiteral("读取监视事件失败。"));
+            return {};
+        }
+        if (cursor && !result.isEmpty() && file.pos() - *cursor > 700 * 1024) {
+            *cursor = before;
+            if (error) error->clear();
+            return result;
+        }
         if (raw.trimmed().isEmpty()) continue;
         QJsonParseError parseError;
         const auto document = QJsonDocument::fromJson(raw, &parseError);
@@ -930,6 +974,7 @@ QJsonArray MonitoringProfileStore::sessionEvents(const QString& profileId, const
         }
         if (position++ >= offset) result.append(document.object());
     }
+    if (cursor) *cursor = file.atEnd() ? -1 : file.pos();
     if (error) error->clear();
     return result;
 }
@@ -944,7 +989,8 @@ bool MonitoringProfileStore::exportSessionEvents(const QString& profileId, const
     const QString source = QDir(path).filePath("events.jsonl");
     const QString destinationPath = QFileInfo(destination).absoluteFilePath();
     if (QFileInfo(source).absoluteFilePath() == destinationPath
-        || QFileInfo(QDir(path).filePath("session.json")).absoluteFilePath() == destinationPath)
+        || QFileInfo(QDir(path).filePath("session.json")).absoluteFilePath() == destinationPath
+        || QFileInfo(QDir(path).filePath("profile.json")).absoluteFilePath() == destinationPath)
         return fail(error, QStringLiteral("不能覆盖监视会话原始事件文件。"));
     QFile input(source);
     QSaveFile output(destination);

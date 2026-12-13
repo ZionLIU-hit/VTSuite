@@ -22,6 +22,9 @@ import { asJson, preflightText, publicationCommands, type Json, type Phase, type
 import { Review, type LaunchMode } from './review.js';
 import { RunExplorer } from './run-explorer.js';
 import { readRunMetaStore, saveRunMeta, type RunPurpose } from './run-meta.js';
+import { ReportController } from './report-controller.js';
+import { ReportPreview } from './report-preview.js';
+import reportStyles from './report-preview.css';
 import { Running } from './running.js';
 import styles from './styles.css';
 import reviewStyles from './review.css';
@@ -83,6 +86,14 @@ function mount(ctx: Context) {
     async (id, method, args) => getResult(await remote[method](id, rpcArgs(args))));
   const select = () => ctx.layout.selectPanel(PANEL);
   const selectMonitor = () => ctx.layout.selectPanel(MONITOR_PANEL);
+  const reports = new ReportController({
+    call: id => c.call(id), show: selectMonitor,
+    notify: (id, message, error) => c.patch(error ? {error:message} : {notice:message}, id),
+    renderPlot: (run, item) => {
+      if (!workbench.renderReportPlot) throw new Error('历史查询插件未加载。');
+      return workbench.renderReportPlot(run,item);
+    },
+  });
   let monitorModalState: MonitorModalState | undefined;
   const monitorModalListeners = new Set<() => void>();
   const setMonitorModal = (next: MonitorModalState | undefined) => {
@@ -95,15 +106,18 @@ function mount(ctx: Context) {
   };
   const getMonitorModal = () => monitorModalState;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = styles + '\n' + reviewStyles;
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = styles + '\n' + reviewStyles + '\n' + reportStyles;
     document.head.append(style);
     const sync = () => {
       const modelId = library.getSnapshot().selectedId;
       if (modelId !== c.getSnapshot().modelId) setMonitorModal(undefined);
       c.selectModel(modelId);
+      reports.select(modelId);
     };
     const off = library.subscribe(sync); sync();
     const previous = workbench.testing;
+    const previousReports = workbench.report;
+    workbench.report = reports;
     const actions = {
       addTelemetry: (definitions: Json[]) => { if (c.addTelemetry(definitions)) select(); },
       addCommand: (payload: Json) => { if (c.addCommand(payload)) select(); },
@@ -113,6 +127,8 @@ function mount(ctx: Context) {
     window.addEventListener('beforeunload', warnUnsaved);
     return () => {
       off(); style.remove(); window.removeEventListener('beforeunload', warnUnsaved);
+      reports.dispose();
+      if (workbench.report === reports) workbench.report = previousReports;
       if (workbench.testing === actions) workbench.testing = previous;
     };
   });
@@ -323,6 +339,7 @@ function mount(ctx: Context) {
     const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
     const shared = useSyncExternalStore(library.subscribe, library.getSnapshot);
     const modal = useSyncExternalStore(subscribeMonitorModal, getMonitorModal);
+    const report = useSyncExternalStore(reports.subscribe,reports.get);
     const [agentOpen, setAgentOpen] = useState(false);
     const [eventsCollapsed, setEventsCollapsed] = useState(true);
     const modelId = state.modelId;
@@ -355,10 +372,10 @@ function mount(ctx: Context) {
           <FloatingMessage text={state.notice} timeout={3500} dismiss={() => c.patch({ notice: '' })}/>
         </FloatingMessages>
         {!modelId ? <Empty title="请先选择测试型号" actions={<button className="vt-test-primary" onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button>}>运行监视、测试序列与试验档案按型号管理。</Empty>
-          : <Running key={modelId} modelId={modelId} call={call} initialRun={state.initialRun}
+          : <Running reportPolicy={report.policy} onReportPolicy={reports.setPolicy} onReport={reports.openRecords} key={modelId} modelId={modelId} call={call} initialRun={state.initialRun}
             monitorTarget={state.monitorTarget}
             refreshTick={state.monitorRefreshTick}
-            onSyncRuntime={(liveRuns, queue) => c.patch({ liveRuns, queue }, modelId)}
+            onSyncRuntime={(liveRuns, queue) => { c.patch({ liveRuns, queue }, modelId); reports.observe(liveRuns); }}
             onLaunchPublication={(mode, publication, opts) => setMonitorModal({
               kind: 'launch', mode, publication,
               selectedSteps: opts?.selectedSteps, parentRunId: opts?.parentRunId, runPurpose: opts?.runPurpose,
@@ -371,6 +388,15 @@ function mount(ctx: Context) {
             } : undefined}/>}
         {modelId && <EventLog modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
       </main>
+      {report.runs && <ReportPreview key={report.serial} runs={report.runs} locations={report.locations}
+        renderPlot={reports.renderPlot} onExport={reports.save} onClose={reports.close}
+        onOpen={report.locations?.sources.length ? (target, folder) => {
+          const normalized = target.replaceAll('\\','/');
+          const source = report.locations?.sources.find(entry => normalized.toLowerCase().startsWith(entry.path.replaceAll('\\','/').replace(/\/$/,'').toLowerCase() + '/'));
+          if (!source) { c.patch({error:'找不到报告所属数据目录。'},modelId); return; }
+          const resourceId = uiResourceId(source.id,normalized.slice(source.path.replace(/[\\/]$/,'').length+1));
+          void library.perform(folder ? 'resource_locate' : 'resource_open',{resourceId,...(folder ? {revealInExplorer:true} : {})},'');
+        } : undefined}/>}
       {agentOpen && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions as unknown as ISessions}
         Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.testing-run-agent', {})}
         openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => setAgentOpen(false)}

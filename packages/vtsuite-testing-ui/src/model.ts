@@ -1,3 +1,5 @@
+import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
+
 export type Json = Record<string, unknown>;
 export type Phase = 'author' | 'review' | 'run';
 export type StepKind = 'COMMAND' | 'VERDICT' | 'TEXT' | 'CONDITIONAL_SINGLE' | 'CALL' | 'JUMP';
@@ -16,7 +18,7 @@ export type Atom = Json & {
   expression?: string;
   partial_logic?: boolean;
 };
-export type Expectation = Json & { mode?: string; timeout_ms?: number; stable_for_ms?: number; logic?: 'AND' | 'OR'; atoms: Atom[] };
+export type Expectation = Json & { mode?: string; timeout_ms?: number; stable_for_ms?: number; logic?: 'AND' | 'OR'; atoms: Atom[]; report?: ReportOptions };
 export type Dispatch = Json & { mode?: string; anchor?: string; delay_ms?: number; timeout_ms?: number; after_condition_delay_ms?: number; criteria_group?: Expectation | null };
 export type Payload = Json & {
   dispatch_mode?: string;

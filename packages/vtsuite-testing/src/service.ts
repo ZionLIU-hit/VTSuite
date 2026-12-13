@@ -7,6 +7,7 @@ import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runti
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { ModelCommunicationSettingsService } from '../../vtsuite-library/src/catalog/communication-settings.js';
+import { ReportService } from './report-service.js';
 
 type Args = Record<string, unknown>;
 export type TestingOperatorMethod = 'test.publish.approve' | 'test.execute.start' | 'test.execute.confirmStep';
@@ -22,6 +23,7 @@ const uiMethods = new Set([
   'test.run.snapshot', 'test.run.ackAbnormal',
   'test.record.list', 'test.record.get', 'test.record.ackAbnormal',
   'test.record.exportCsv', 'test.record.exportXlsx', 'test.record.exportDocx', 'test.record.exportChunk',
+  'test.report.locations', 'test.report.begin', 'test.report.chunk', 'test.report.finish', 'test.report.cancel',
 ]);
 
 const agentMethods = new Set([
@@ -32,6 +34,7 @@ const agentMethods = new Set([
 export class TestingService {
   private readonly access: LibraryScopeResolver;
   private readonly communications: ModelCommunicationSettingsService;
+  private reports?: ReportService;
   private startup?: Promise<() => Promise<void>>;
 
   constructor(readonly runtime: RuntimeManager, private readonly library: ReturnType<typeof createServices>) {
@@ -47,6 +50,7 @@ export class TestingService {
   }
 
   async dispose() {
+    await this.reports?.dispose();
     const startup = this.startup;
     this.startup = undefined;
     if (startup) await startup.then(release => release(), () => {});
@@ -103,6 +107,14 @@ export class TestingService {
     const method = operation.startsWith('test.') ? operation : 'test.' + operation;
     if (!uiMethods.has(method)) throw new RuntimeFailure('TEST_METHOD_DENIED', '此测试操作没有常规调用入口。');
     const scope = await this.access.forModel(modelId, signal);
+    if (method.startsWith('test.report.')) {
+      this.reports ??= new ReportService(this.runtime.options.executable, path.join(this.runtime.options.stateDirectory, 'test-report-cache'));
+      return this.reports.request(scope, method, args, signal,
+        async (operation, payload, token) => {
+          await this.ready();
+          return this.runtime.call(operation, this.access.nativeArguments(scope, payload), token, 30_000);
+        });
+    }
     if (method === 'test.import.preview' && args.bytesBase64 !== undefined) return this.previewUpload(scope, args, signal);
     return this.request(scope, method, args, signal);
   }

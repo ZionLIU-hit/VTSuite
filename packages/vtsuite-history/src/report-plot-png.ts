@@ -1,0 +1,210 @@
+import type { ReportRun, ReportItem } from '../../vtsuite-library-ui/src/report-types.js';
+import type { HistoricalPlotPoint } from './history-plot.js';
+import type { readReportPlot } from './report-plot.js';
+
+type Data = Awaited<ReturnType<typeof readReportPlot>>;
+type Series = Data['series'][number];
+type Point = {time: bigint; value: number; cut: boolean; range?: [number, number]};
+const colors = ['#1267b4', '#008477', '#7048aa', '#b05a24'];
+const ink = '#162f48', muted = '#465d75', threshold = '#aa5812', violation = '#b52234';
+const numeric = (value?: string | number) => value == null || value === '' ? NaN : Number(value);
+const label = (value: number) => Number(value.toPrecision(8)).toString();
+
+function ticksFor(low: number, high: number, preferred: number) {
+  if (low === high) return [low];
+  const target = (high - low) / preferred;
+  const magnitude = 10 ** Math.floor(Math.log10(target));
+  const spacing = [1, 2, 2.5, 5, 10].map(n => n * magnitude).find(n => n >= target);
+  if (!spacing || !Number.isFinite(spacing)) return [low, high];
+  const start = Math.ceil(low / spacing);
+  const ticks: number[] = [];
+  for (let i = 0; i <= preferred; i++) {
+    const tick = (start + i) * spacing;
+    if (tick > high) break;
+    ticks.push(tick);
+  }
+  return ticks;
+}
+
+export function reportDate(ns: bigint) {
+  // Match the Word report and preview even on a workstation configured for UTC.
+  const d = new Date(Number(ns / 1_000_000n) + 8 * 3600_000);
+  const pad = (v: number, width = 2) => String(v).padStart(width, '0');
+  return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) + ' ' +
+    pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds()) + '.' + pad(d.getUTCMilliseconds(), 3);
+}
+
+/** Render using the same breaks, state transitions and compact isolated data as the history viewer. */
+export function reportSamples(series: Series, {from, to, start, end}: Data['window'], warnings: Set<string>) {
+  const points: Point[] = [], states = new Map<number, string>();
+  let low = Infinity, high = -Infinity, inside = false;
+  const add = (time: bigint, value: number, cut: boolean, range?: [number, number]) => {
+    if (time < from || time >= to || !Number.isFinite(value)) return;
+    if (time >= start && time <= end) inside = true;
+    low = Math.min(low, value, range?.[0] ?? value);
+    high = Math.max(high, value, range?.[1] ?? value);
+    points.push({time, value, cut, range});
+  };
+  const isolated = series.isolatedSamples;
+  if (isolated) {
+    // Isolated points have no connecting line. Keep the vertical envelope for each output pixel.
+    const buckets = new Map<number, [number, number]>();
+    for (let i = 0; i < isolated.count; i++) {
+      const value = isolated.engineering[i];
+      if (!Number.isFinite(value)) continue;
+      const offset = Number(isolated.originNs - from) + isolated.timeOffsetsNs[i];
+      const column = Math.floor(offset * 1600 / Number(to - from));
+      const pair = buckets.get(column);
+      if (!pair) buckets.set(column, [i, i]);
+      else if (value < isolated.engineering[pair[0]]) pair[0] = i;
+      else if (value > isolated.engineering[pair[1]]) pair[1] = i;
+    }
+    for (const pair of buckets.values()) for (const i of new Set(pair)) {
+      const point = isolated.pointAt(i);
+      if (point.quality === 'VALID') add(BigInt(point.receiveNs), isolated.engineering[i], true);
+    }
+  } else {
+    let previous: HistoricalPlotPoint | undefined;
+    for (const p of series.points as HistoricalPlotPoint[]) {
+      const value = series.isState && Number.isFinite(numeric(p.raw)) ? numeric(p.raw) : numeric(p.engineering);
+      if ((p.quality && p.quality !== 'VALID') || !Number.isFinite(value)) {
+        previous = undefined;
+        warnings.add('无效样本已断开');
+        continue;
+      }
+      const time = BigInt(p.receiveNs);
+      const cut = !previous || p.breakBefore === true || p.source !== previous.source || p.channel !== previous.channel ||
+        p.timeSegment !== previous.timeSegment || time < BigInt(previous.receiveNs) || !!previous.denseStateActivity;
+      if (series.isState && p.display) states.set(value, p.display);
+      let range: Point['range'];
+      if (p.denseStateActivity) {
+        const min = numeric(p.stateActivityMinimum), max = numeric(p.stateActivityMaximum);
+        if (Number.isFinite(min) && Number.isFinite(max)) range = [min, max];
+        warnings.add('密集状态变化以范围标示');
+      }
+      add(time, value, cut || !!p.denseStateActivity, range);
+      previous = p;
+    }
+  }
+  if (!points.length) warnings.add(series.name + ' 无有效样本');
+  else if (!inside) warnings.add(series.name + ' 仅在判读区间外有样本');
+  return {points, low, high, states};
+}
+
+export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
+  const {series, window: {from, to, start, end}, warnings} = data;
+  const rows = series.map(s => ({series: s, ...reportSamples(s, data.window, warnings)}));
+  if (!rows.some(row => row.points.length)) throw new Error('指定的时间窗内没有有效样本。');
+  const canvas = document.createElement('canvas');
+  const width = 978, left = 115, right = width - 32, plotWidth = right - left;
+  const rowHeight = rows.length === 1 ? 325 : rows.length === 2 ? 232 : 186;
+  const height = 127 + rowHeight * rows.length;
+  const scale = Math.min(2, 8192 / height);
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('无法创建离屏绘图画布。');
+  ctx.scale(scale, scale);
+  ctx.fillStyle = 'white';
+  ctx.fillRect(0, 0, width, height);
+  ctx.textBaseline = 'middle';
+  const text = (value: string, x: number, y: number, color = muted, size = 15,
+    align: CanvasTextAlign = 'left', maxWidth = width, bold = false) => {
+    ctx.font = (bold ? '600 ' : '') + size + 'px "Microsoft YaHei", "Segoe UI", sans-serif';
+    ctx.fillStyle = color;
+    ctx.textAlign = align;
+    ctx.fillText(value, x, y, maxWidth);
+  };
+  const line = (x1: number, y1: number, x2: number, y2: number, color: string, dash: number[] = []) => {
+    ctx.strokeStyle = color; ctx.lineWidth = dash.length ? 1.45 : 1; ctx.setLineDash(dash);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.setLineDash([]);
+  };
+  const x = (ns: bigint) => left + plotWidth * Number(ns - from) / Number(to - from);
+  const options = item.options ?? {};
+  const levels = options.showThresholds === false ? [] : [...new Set(item.thresholds?.filter(Number.isFinite) ?? [])];
+  const problem = item.violationNs && /^\d+$/.test(item.violationNs) ? BigInt(item.violationNs) : undefined;
+  const commands = options.showCommands === false ? [] : run.commands
+    .filter(c => /^\d+$/.test(c.timeNs) && BigInt(c.timeNs) >= from && BigInt(c.timeNs) < to)
+    .sort((a, b) => Number(BigInt(a.timeNs) - BigInt(b.timeNs)));
+  text(options.title || item.name, 18, 24, ink, 21, 'left', 535, true);
+  if (options.showWindow !== false) {
+    ctx.fillStyle = '#d4e9ff'; ctx.fillRect(568, 17, 18, 14);
+    text('判读区间', 591, 24);
+  }
+  if (levels.length) { line(675, 24, 702, 24, threshold, [6, 3]); text('阈值', 707, 24); }
+  if (problem != null) { line(765, 24, 792, 24, violation, [3, 2]); text('越界', 797, 24); }
+  if (commands.length) { line(855, 24, 882, 24, '#7352a3', [4, 4]); text('发令', 887, 24); }
+  let commandEnd = left - 1;
+  for (const cmd of commands) {
+    const anchor = x(BigInt(cmd.timeNs));
+    const pos = Math.min(anchor, right - 105);
+    if (pos < commandEnd) continue;
+    text(cmd.name || '发令', pos, 49, '#694998', 14, 'left', 105);
+    commandEnd = pos + 111;
+  }
+  const timeTicks = ticksFor(Number(from - start) / 1e9, Number(to - 1n - start) / 1e9, 7);
+  const tickX = (seconds: number) => x(start + BigInt(Math.round(seconds * 1e9)));
+  rows.forEach(({series: s, low, high, states, points}, i) => {
+    const color = colors[i % colors.length];
+    const top = 93 + rowHeight * i, bottom = top + rowHeight - 49;
+    const thresholds = i === 0 ? levels : [];
+    const name = s.name + (s.unit ? ' (' + s.unit + ')' : '');
+    text(name, left, top - 19, color, 17, 'left', 390, true);
+    const rangeText = points.length ? '窗内最小 ' + label(low) + '    最大 ' + label(high) : '无有效样本';
+    text(rangeText + (thresholds.length ? '     阈值 ' + thresholds.map(label).join(' / ') : ''),
+      right, top - 19, muted, 15, 'right', 420);
+    if (!points.length) return;
+    const lo = Math.min(low, ...thresholds), hi = Math.max(high, ...thresholds);
+    const pad = (hi - lo) * .1 || Math.abs(lo) * .05 || 1;
+    const y = (v: number) => bottom - (v - lo + pad) * (bottom - top) / (hi - lo + 2 * pad);
+    if (options.showWindow !== false) {
+      ctx.fillStyle = '#eaf4ff';
+      ctx.fillRect(x(start), top, Math.max(1, x(end) - x(start)), bottom - top);
+    }
+    for (const tick of timeTicks) {
+      const cx = tickX(tick);
+      line(cx, top, cx, bottom, '#d9e2ec');
+    }
+    const stateTicks = [...states.keys()].sort((a,b) => a - b);
+    const useStates = stateTicks.length > 0 && stateTicks.length <= 6 &&
+      stateTicks.every((v, j) => !j || y(stateTicks[j-1]) - y(v) >= 17);
+    const ticks = useStates ? stateTicks : ticksFor(lo, hi, 4);
+    for (const tick of ticks) {
+      const py = y(tick);
+      line(left, py, right, py, '#d9e2ec');
+      text((useStates && states.get(tick)) || label(tick), left - 10, py, muted, 15, 'right', left - 20);
+    }
+    line(left, top, left, bottom, '#91a4b9');
+    line(left, bottom, right, bottom, '#91a4b9');
+    for (const level of thresholds) line(left, y(level), right, y(level), threshold, [7, 4]);
+    for (const cmd of commands) {
+      const cx = x(BigInt(cmd.timeNs));
+      line(cx, top, cx, bottom, '#7352a3', [4, 4]);
+    }
+    if (problem != null && problem >= from && problem < to)
+      line(x(problem), top, x(problem), bottom, violation, [3, 2]);
+    ctx.beginPath();
+    ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.lineJoin = 'round';
+    let lastY = 0;
+    points.forEach((p, n) => {
+      const px = x(p.time), py = y(p.value);
+      if (!n || p.cut) ctx.moveTo(px, py);
+      else if (s.isState) ctx.lineTo(px, lastY);
+      ctx.lineTo(px, py);
+      if (p.range) {ctx.moveTo(px, y(p.range[0])); ctx.lineTo(px, y(p.range[1]));}
+      if ((!n || p.cut) && (n === points.length - 1 || points[n+1].cut)) {
+        ctx.fillStyle = color; ctx.fillRect(px - 1.75, py - 1.75, 3.5, 3.5);
+      }
+      lastY = py;
+    });
+    ctx.stroke();
+  });
+  for (const tick of timeTicks) {
+    const cx = tickX(tick);
+    text(label(tick), cx, height - 33, muted, 15, cx > right - 32 ? 'right' : 'center', 106);
+  }
+  text('相对判读开始时间 (s)', (left + right) / 2, height - 12, ink, 15, 'center');
+  const result = canvas.toDataURL('image/png');
+  if (!result.startsWith('data:image/png;base64,')) throw new Error('生成 PNG 失败，请减少单张图中的变量数。');
+  return result.slice('data:image/png;base64,'.length);
+}

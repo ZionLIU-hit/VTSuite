@@ -1084,6 +1084,9 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
       errors.append(problem("TEST_MONITORING_ACTION_INVALID", "过程监视动作需要选择告警或急停。", start, "monitoring_snapshot"));
   }
   if (!guards.isEmpty()) monitoring["step_scoped_guards"] = guards;
+  // Keep presentation choices alongside the frozen rules, outside the monitoring evaluator.
+  const auto reports = monitor.value("reportByRule").toObject();
+  if (!reports.isEmpty()) monitoring["reportByRule"] = reports;
   for (const auto& fingerprint : pinnedTelemetry)
     if (fingerprint.value("tm_protocol_sha256") != tmProtocolHash || fingerprint.value("tm_protocol_resource_id") != tmProtocolId)
       errors.append(problem("TEST_CALL_TELEMETRY_CHANGED", "当前遥测协议与被调用发布版本的遥测指纹不一致。"));

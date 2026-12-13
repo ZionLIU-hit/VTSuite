@@ -552,7 +552,10 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
     if (!QFileInfo(directory).isAbsolute() || !QFileInfo(directory).isDir())
       fail(QStringLiteral("所选录制目录不可用。"));
 
-    const auto roots = recordingRoots(directory, parameters.value("scope").toObject());
+    auto roots = recordingRoots(directory, parameters.value("scope").toObject());
+    // Reproducing a test uses only the original file and its recorded protocol.
+    const bool recorded = parameters.value("useRecordingProtocol").toBool();
+    if (recorded) roots.legacy.clear();
     if (method == QStringLiteral("tm.history.sources")) {
       const int offset = qMax(0, int(integerField(parameters, "offset", 0)));
       const int limit = qBound(1, int(integerField(parameters, "limit", 500)), 500);
@@ -613,7 +616,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
         definitions = recording.definitions;
         resolvedRecordingId = recording.id;
       }
-      if (definitions.isEmpty() && context.currentProtocol && context.currentProtocol->isLoaded()) {
+      if (!recorded && definitions.isEmpty() && context.currentProtocol && context.currentProtocol->isLoaded()) {
         context.currentProtocol->configure(context.protocolGeneration, [&](const auto& values, const auto&) {
           definitions = values;
         });
@@ -665,7 +668,9 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       quint64 generation = 0;
       QVector<TelemetryDefinition> definitions;
       QJsonObject protocolMetadata;
-      auto protocol = protocolFor(context, roots, sourceIds, &generation,
+      auto queryContext = context;
+      if (recorded) queryContext.currentProtocol.reset();
+      auto protocol = protocolFor(queryContext, roots, sourceIds, &generation,
         &definitions, &protocolMetadata, token);
       QHash<QString, TelemetryDefinition> definitionsById;
       for (const auto& definition : definitions) definitionsById.insert(definition.id, definition);

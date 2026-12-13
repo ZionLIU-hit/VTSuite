@@ -1,8 +1,12 @@
 #include "EventStore.h"
+#include "TestService.h"
+#include "tm/history/HistoryCacheCoordinator.h"
+#include <QScopeGuard>
 #include "ResourceScope.h"
 #include "RuntimeError.h"
 #include "TcService.h"
 #include "TmService.h"
+#include "testing/TestRecords.h"
 #include "testing/TestSpecifications.h"
 #include "testing/TestingRunner.h"
 
@@ -126,6 +130,119 @@ struct Fixture {
 class TestingRunnerTest final : public QObject {
   Q_OBJECT
 private slots:
+  void reportReceiptIsAnIndependentEvent() {
+    QTemporaryDir dir;
+    EventStore events(dir.path());
+    const QString secret(64, 'x');
+    auto tc = std::make_shared<TcService>(dir.path(), events, secret, false);
+    auto tm = std::make_shared<TmService>(dir.path());
+    TestService service(tc, tm, events, secret);
+    const QJsonObject scope{{"modelId","test-model"},{"rootPath",dir.path()},{"sources",QJsonArray{}},
+                            {"actor",QJsonObject{{"kind","ui"}}}};
+    const auto file = dir.filePath("result.docx");
+    QJsonObject request{{"scope",scope},{"modelId","test-model"},{"path",file},{"sha256",QString(64,'b')},
+      {"runs",QJsonArray{QJsonObject{{"kind","monitoring"},{"runId","r1"}},QJsonObject{{"kind","testing"},{"runId","r2"}}}}};
+    QCOMPARE(service.call("test.report.receipt",request).value("status").toString(),QStringLiteral("OK"));
+    const auto rows = events.query("test-model",{{"type","report.exported"}}).value("events").toArray();
+    QCOMPARE(rows.size(),2);
+    QCOMPARE(rows.first().toObject().value("runId").toString(),QStringLiteral("r1"));
+    QCOMPARE(rows.last().toObject().value("details").toObject().value("path").toString(),file);
+  }
+  void reportEvidencePreservesJudgementAndRecordingOwnership() {
+    Fixture fixture;
+    HistoryCacheCoordinator::configureForTests(fixture.directory.filePath(QStringLiteral("ledger")));
+    const auto resetLedger = qScopeGuard([] { HistoryCacheCoordinator::configureForTests({}); });
+    QVERIFY(fixture.setup());
+    auto sources = fixture.scope.value("sources").toArray();
+    sources.append(QJsonObject{{"id", "data"}, {"modelId", "test-model"}, {"type", "directory"},
+      {"category", "试验数据"}, {"absolutePath", fixture.directory.path()}});
+    fixture.scope["sources"] = sources;
+    const auto resource = ResourceScope::id("tm-src", "");
+    fixture.tm.call("tm.protocol.open", fixture.arguments({{"resourceId", resource}}));
+    const auto started = fixture.tm.call("tm.recording.start", fixture.arguments({
+      {"saveTo", QJsonObject{{"sourceId", "data"}, {"relativePath", "run.sqlite"}}}}));
+    const auto database = started.value("recording").toObject().value("path").toString();
+    QVERIFY(!database.isEmpty());
+    fixture.tm.call("tm.decode", fixture.arguments({{"resourceId", resource}, {"hex", "2A"}, {"apply", true}}));
+    const QJsonObject report{{"plot", "always"}, {"beforeSec", 1}, {"afterSec", 2}};
+    const auto check = [&](const QString& id, int value, int stable, int timeout) {
+      const QJsonObject atom{{"kind", "STRUCTURED"}, {"telemetry_ref", "A"}, {"op", "equal"}, {"value", value}};
+      const QJsonObject expectation{{"atoms", QJsonArray{atom}}, {"report", report},
+        {"timeout_ms", timeout}, {"stable_for_ms", stable}, {"max_age_ms", 60000}};
+      return QJsonObject{{"step_id", id}, {"step_name", id}, {"step_kind", "VERDICT"}, {"expectation", expectation}};
+    };
+    const QJsonArray steps{QJsonObject{{"step_id", "note"}, {"step_kind", "TEXT"}}, check("passed", 42, 50, 3000),
+      check("unstable", 42, 200, 200), check("outside", 10, 0, 100), check("stop", 10, 0, 10000)};
+    fixture.publication["specification"] = QJsonObject{{"name", "Report"}, {"steps", steps}};
+    fixture.publication["frozen_steps"] = QJsonArray{};
+    fixture.publication["monitoring_snapshot"] = QJsonObject{{"reportByRule", QJsonObject{{"rule", report}}}};
+    const auto request = fixture.pubArgs({{"selectedSteps", QJsonArray{"note", "passed", "unstable", "outside"}}});
+    const auto run = fixture.call("test.judge.start", request).value("run").toObject();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.archives.size(), 1, 4000);
+    const auto active = fixture.tm.call("tm.recording.status", fixture.arguments()).value("recording").toObject();
+    QVERIFY(active.value("active").toBool());
+    QCOMPARE(active.value("path").toString(), database);
+    TestRecords records;
+    const ResourceScope scope(fixture.arguments());
+    records.archive(scope, fixture.archives.first().toObject(), fixture.publication);
+    const auto record = records.call("test.record.get", {{"runId", run.value("runId")}}, scope);
+    QCOMPARE(record.value("run").toObject().value("recordingContext").toObject().value("databasePath").toString(), database);
+    QCOMPARE(record.value("reportByRule").toObject().value("rule").toObject(), report);
+    const auto rows = record.value("steps").toArray();
+    QVERIFY(!rows.at(0).toObject().contains("judgement"));
+    const auto pass = rows.at(1).toObject().value("judgement").toObject();
+    QCOMPARE(pass.value("verdict").toString(), QStringLiteral("PASS"));
+    QCOMPARE(pass.value("criteria").toObject().value("report").toObject(), report);
+    QCOMPARE(pass.value("extrema").toArray().at(0).toObject().value("max").toInt(), 42);
+    QVERIFY(pass.value("startNs").toString().toLongLong() > 0);
+    QVERIFY(pass.value("startNs").toString() <= pass.value("firstMatchedNs").toString());
+    QCOMPARE(pass.value("firstMatchedNs"), pass.value("stableStartNs"));
+    QVERIFY(pass.value("stableStartNs").toString() <= pass.value("endNs").toString());
+    const auto unstable = rows.at(2).toObject();
+    QCOMPARE(unstable.value("verdict").toString(), QStringLiteral("TRUE"));
+    QCOMPARE(unstable.value("judgement").toObject().value("verdict").toString(), QStringLiteral("FAIL"));
+    QCOMPARE(unstable.value("judgement").toObject().value("reason").toString(), QStringLiteral("EXPECTATION_TIMEOUT"));
+    const auto outside = rows.at(3).toObject().value("judgement").toObject();
+    QVERIFY(outside.value("firstViolationNs").toString().toLongLong() > 0);
+    QVERIFY(outside.value("firstViolationNs").toString() <= outside.value("lastViolationNs").toString());
+    QVERIFY(!outside.contains("stableStartNs"));
+    QVERIFY(!rows.at(4).toObject().contains("judgement"));
+    QCOMPARE(rows.at(4).toObject().value("expectation").toObject().value("report").toObject(), report);
+
+    fixture.tm.call("tm.recording.stop", fixture.arguments());
+    try {
+      // Exercise the exact file, protocol selection and half-open window consumed by the report plot.
+      const QFileInfo info(database);
+      auto query = fixture.arguments({{"directory",info.absolutePath()}, {"useRecordingProtocol",true},
+        {"sourceIds",QJsonArray{info.completeBaseName()}}, {"variableIds",QJsonArray{"A"}},
+        {"fromNs",QString::number(pass.value("startNs").toString().toLongLong() - 5000000000LL)},
+        {"toNs",pass.value("endNs")}});
+      const auto result = fixture.tm.call("tm.history.open", query);
+      query["queryId"] = result.value("queryId");
+      const auto described = fixture.tm.call("tm.history.describe",query);
+      QVERIFY(described.value("hasSamples").toBool());
+      query["representation"] = "viewport";
+      const auto chart = fixture.tm.call("tm.history.plot", query);
+      QCOMPARE(chart.value("queryId"), query.value("queryId"));
+      QCOMPARE(chart.value("toNs"), query.value("toNs"));
+      fixture.tm.call("tm.history.close", query);
+    } catch(const RuntimeError& e) {
+      QFAIL(qPrintable(e.code + ": " + e.message));
+    } catch(const std::exception& e) {
+      QFAIL(e.what());
+    }
+    const auto onlyLast = fixture.pubArgs({{"selectedSteps", QJsonArray{"stop"}}});
+    const auto id = fixture.call("test.judge.start", onlyLast).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("currentStep").toObject().value("phase").toString(), QStringLiteral("EXPECTATION"), 3000);
+    fixture.call("test.judge.stop", {{"runId", id}});
+    const auto interrupted = fixture.archives.last().toObject();
+    QVERIFY(!interrupted.contains("recordingContext"));
+    const auto stopped = interrupted.value("steps").toArray().last().toObject().value("judgement").toObject();
+    QCOMPARE(stopped.value("verdict").toString(), QStringLiteral("INCOMPLETE"));
+    QCOMPARE(stopped.value("reason").toString(), QStringLiteral("OPERATOR_STOPPED"));
+    QVERIFY(!fixture.tm.call("tm.recording.status", fixture.arguments()).value("recording").toObject().value("active").toBool());
+    QCOMPARE(fixture.sentCount, 0);
+  }
   void approvalsAreBoundAndObserversNeverSend() {
     Fixture fixture;
     QVERIFY(fixture.setup());

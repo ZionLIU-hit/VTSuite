@@ -32,6 +32,7 @@
 #include <cmath>
 #include <map>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 namespace vtsuite {
@@ -181,6 +182,51 @@ struct TestingRunner::Impl {
     QString action;
     QJsonObject guard;
   };
+  // Retain only transitions and extrema seen by the evaluator. Full-rate
+  // samples belong to telemetry recording, never to a test step archive.
+  struct JudgementEvidence {
+    QJsonObject timing;
+    std::map<std::tuple<int, QString, QString, QString, QString>, QJsonObject> extrema;
+
+    void observe(const QString& result, const QJsonArray& diagnostics, const QString& nowNs) {
+      if (timing.isEmpty()) return;
+      if (result == "TRUE") {
+        if (!timing.contains("firstMatchedNs")) timing["firstMatchedNs"] = nowNs;
+        if (!timing.contains("stableStartNs")) timing["stableStartNs"] = nowNs;
+      } else {
+        timing.remove("stableStartNs");
+        if (result == "FALSE") {
+          if (!timing.contains("firstViolationNs")) timing["firstViolationNs"] = nowNs;
+          timing["lastViolationNs"] = nowNs;
+        }
+      }
+      for (const auto& entry : diagnostics) {
+        const auto row = entry.toObject();
+        if (row.value("reason") != "READY" && row.value("reason") != "CONDITION_UNMET") continue;
+        const auto sample = row.value("referenced_sample").toObject(row);
+        const auto value = sample.value("value");
+        const auto received = sample.value("receive_time_ns");
+        const auto id = sample.value("telemetry_id").toString();
+        if (!value.isDouble() || id.isEmpty() || integer(received) <= 0) continue;
+        const int index = row.value("criterionIndex").toInt();
+        const auto source = sample.value("source_id").toString(), packet = sample.value("packet_id").toString();
+        const auto reference = row.value("reference").toString();
+        auto& range = extrema[{index, source, packet, id, reference}];
+        if (range.isEmpty()) {
+          range = {{"criterionIndex", index}, {"telemetryId", id}, {"reference", reference},
+            {"min", value}, {"minNs", received}, {"max", value}, {"maxNs", received}};
+          if (!source.isEmpty()) range["sourceId"] = source;
+          if (!packet.isEmpty()) range["packetId"] = packet;
+        } else if (value.toDouble() < range.value("min").toDouble()) {
+          range["min"] = value;
+          range["minNs"] = received;
+        } else if (value.toDouble() > range.value("max").toDouble()) {
+          range["max"] = value;
+          range["maxNs"] = received;
+        }
+      }
+    }
+  };
   struct Run {
     QString id, mode, state = "RUNNING", startedAtUtc, finishedAtUtc, failureCode, message;
     ResourceScope scope;
@@ -197,6 +243,7 @@ struct TestingRunner::Impl {
     qint64 startedAtNs = 0, observationFloorNs = 0, stepActivationNs = 0;
     std::optional<qint64> t0, f0;
     QJsonObject confirmation, branch, criterionContext, dispatchContext, expectation, observedBaseline;
+    JudgementEvidence judgement;
     QJsonArray commandSequence;
     int commandIndex = 0;
     bool confirmed = false, anyFailed = false, requiresTelemetry = false;
@@ -315,6 +362,20 @@ struct TestingRunner::Impl {
     run.abnormalities.append(entry);
     publishEvent(run, "test.run.abnormal", "ALARM", message, entry);
   }
+  void closeJudgement(Run& run, const QString& verdict, const QString& reason, const QString& endNs) {
+    if (run.judgement.timing.isEmpty()) return;
+    auto result = run.judgement.timing;
+    result["endNs"] = endNs;
+    result["verdict"] = verdict;
+    if (!reason.isEmpty()) result["reason"] = reason;
+    // A selected branch can override the expectation from the parent step.
+    result["criteria"] = run.expectation;
+    QJsonArray ranges;
+    for (const auto& item : run.judgement.extrema) ranges.append(item.second);
+    if (!ranges.isEmpty()) result["extrema"] = ranges;
+    replaceCurrent(run, {{"judgement", result}});
+    run.judgement = {};
+  }
   void finish(Run& run, const QString& state, const QString& code = {}, const QString& message = {}) {
     if (!run.active()) return;
     run.freeze();
@@ -322,6 +383,7 @@ struct TestingRunner::Impl {
     run.failureCode = code;
     run.message = message;
     run.finishedAtUtc = utcNow();
+    closeJudgement(run, "INCOMPLETE", code, QString::number(utcNowNs()));
     run.confirmation = {};
     closeMirror(run);
     run.executionLock.reset();
@@ -638,11 +700,13 @@ struct TestingRunner::Impl {
     run->startedAtNs = utcNowNs();
     run->observationFloorNs = run->startedAtNs;
     initializePlan(*run);
+    // Recording belongs to the telemetry connection, including for runs
+    // that do not themselves require telemetry (e.g. command-only tests).
+    const auto status = tmCall(*run, "tm.recording.status").value("recording").toObject();
+    const auto databasePath = status.value("path").toString();
+    if (status.value("active").toBool() && !databasePath.isEmpty()) run->recordingContext = {{"databasePath", databasePath}};
     if (run->requiresTelemetry || run->warnOnTelemetryInterruption) {
       run->tmFingerprint = tmCall(*run, "tm.testing.checkpoint");
-      const auto status = tmCall(*run, "tm.recording.status").value("recording").toObject();
-      const auto path = status.value("path").toString();
-      if (status.value("active").toBool() && !path.isEmpty()) run->recordingContext = {{"databasePath", path}};
       if (run->requiresTelemetry && run->execute()) {
         require(run->tmFingerprint.value("listening").toBool(), "TELEMETRY_NOT_LISTENING", "主动执行前请开始接收遥测。");
         verifyTelemetryFingerprint(*run, run->tmFingerprint, true);
@@ -1093,7 +1157,9 @@ struct TestingRunner::Impl {
   void startExpectation(Run& run, QJsonObject context = {}, qint64 observedCompletionNs = 0) {
     run.criterionContext = std::move(context);
     setPhase(run, "EXPECTATION");
-    if (atoms(run.expectation).isEmpty() && run.expectation.value("stable_for_ms").toInteger() == 0) {
+    if (!atoms(run.expectation).isEmpty()) {
+      run.judgement.timing["startNs"] = QString::number(utcNowNs());
+    } else if (run.expectation.value("stable_for_ms").toInteger() == 0) {
       replaceCurrent(run, {{"verdict", "TRUE"}, {"diagnostics", QJsonArray{}}});
       advance(run, true, observedCompletionNs);
     }
@@ -1256,8 +1322,17 @@ struct TestingRunner::Impl {
       {"reason", "WAITING_STABILITY"}, {"elapsedMs", stableElapsed}, {"requiredMs", stableFor}});
     replaceCurrent(run, {{"diagnostics", diagnostics}, {"verdict", result}, {"stableElapsedMs", stableElapsed}, {"stableRequiredMs", stableFor}});
     const auto deadlineMs = run.expectation.value("timeout_ms").toInteger(15000);
-    if (result == "TRUE" && stableElapsed >= stableFor && run.matchedAt + stableFor <= run.phaseStarted + deadlineMs) advance(run, true);
-    else if (timedOut(run, run.expectation)) failStep(run, "EXPECTATION_TIMEOUT", "预期判据未在超时前持续满足。");
+    const bool passed = result == "TRUE" && stableElapsed >= stableFor && run.matchedAt + stableFor <= run.phaseStarted + deadlineMs;
+    const bool expired = !passed && timedOut(run, run.expectation);
+    const auto nowNs = QString::number(utcNowNs());
+    run.judgement.observe(result, diagnostics, nowNs);
+    if (passed) {
+      closeJudgement(run, "PASS", {}, nowNs);
+      advance(run, true);
+    } else if (expired) {
+      closeJudgement(run, "FAIL", "EXPECTATION_TIMEOUT", nowNs);
+      failStep(run, "EXPECTATION_TIMEOUT", "预期判据未在超时前持续满足。");
+    }
   }
   void tickRun(Run& run) {
     if (run.execute()) ensureSafety(run);
