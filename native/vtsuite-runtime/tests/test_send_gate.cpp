@@ -1,6 +1,7 @@
 #include "TcService.h"
 #include "RuntimeError.h"
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
 #include <QJsonDocument>
 #include <QMessageAuthenticationCode>
@@ -11,6 +12,159 @@ using namespace vtsuite;
 class SendGateTest final : public QObject {
   Q_OBJECT
 private slots:
+  void envelopeLayoutsAreBoundToTheReviewedRequest() {
+    QTemporaryDir temp; QVERIFY(temp.isValid());
+    const auto file = temp.filePath("physical.bin");
+    const auto content = QByteArray::fromHex("010203");
+    { QFile output(file); QVERIFY(output.open(QIODevice::WriteOnly)); QCOMPARE(output.write(content), content.size()); }
+    const QString secret(64, 'a');
+    EventStore events(temp.path());
+    QList<QByteArray> writes;
+    // No network socket: record precisely what would have been handed to UDP.
+    TcService tc(temp.path(), events, secret, false, [&](const QByteArray& bytes, const QString&, quint16, QString*) {
+      writes.append(bytes); return qint64(bytes.size());
+    });
+    const QJsonObject source{{"id", "source"}, {"modelId", "model"}, {"resourceKind", "command_library"}, {"type", "file"}, {"absolutePath", file}};
+    const QJsonObject scope{{"modelId", "model"}, {"rootPath", temp.path()}, {"sources", QJsonArray{source}}};
+    QJsonObject input{{"modelId", "model"}, {"scope", scope}, {"resourceId", ResourceScope::id("source", "")}, {"targetType", "standard"}};
+    auto metadata = [&](const QString& semantics) {
+      input["metadata"] = QJsonObject{{"targetType", "standard"}, {"payloadSemantics", semantics}};
+      tc.call("tc.bin.metadata.update", input);
+    };
+    auto layout = [&](const QString& name, bool enabled = true) {
+      QJsonObject config{{"wrapStandard", enabled}, {"standardPrefix", "AA77"}};
+      if (!name.isEmpty()) config["standardEnvelope"] = name;
+      input["configuration"] = config;
+      return tc.call("tc.interface.update", input);
+    };
+    auto prepare = [&](const QString& id) {
+      input["requestId"] = id;
+      return tc.call("tc.send.prepare", input).value("request").toObject();
+    };
+    auto confirm = [&](const QJsonObject& request) {
+      const auto binding = request.value("bindingMessage").toString();
+      input["requestId"] = request.value("requestId");
+      input["bindingMessage"] = binding;
+      input["decision"] = "approve";
+      input["operatorProof"] = QString::fromLatin1(QMessageAuthenticationCode::hash(binding.toUtf8(), secret.toUtf8(), QCryptographicHash::Sha256).toHex());
+      return tc.call("tc.send.confirm", input);
+    };
+    auto wire = [](const QJsonObject& record) { return QByteArray::fromHex(record.value("hex").toString().toLatin1()); };
+    const auto zlq = QByteArray::fromHex("EB90EB901B0000000000000001000000010000005315200000001104010203B6030000");
+    const auto dms = QByteArray::fromHex("EB90EB901B000000AA0001000000010000000000531520000000110401020360040000");
+    metadata("command_payload");
+    layout({});
+    QCOMPARE(wire(prepare("legacy")), QByteArray::fromHex("AA770000000B01010102030129"));
+    layout("zlq_eb90");
+    const auto before = prepare("before");
+    QCOMPARE(wire(before), zlq);
+    QCOMPARE(QByteArray::fromHex(before.value("commandHex").toString().toLatin1()), content);
+    QCOMPARE(QByteArray::fromHex(tc.previewForTesting(input).value("wire_hex").toString().toLatin1()), zlq);
+    layout("dms_eb90");
+    try { confirm(before); QFAIL("layout change must invalidate the old authorization"); }
+    catch (const RuntimeError& error) { QCOMPARE(error.code, QStringLiteral("INTERFACE_CHANGED")); }
+    const auto after = prepare("after");
+    QCOMPARE(wire(after), dms);
+    QCOMPARE(writes.size(), 0);
+    QCOMPARE(confirm(after).value("status").toString(), QStringLiteral("LOCAL_UDP_WRITTEN"));
+    QCOMPARE(writes.size(), 1);
+    QCOMPARE(writes.first(), dms);
+    metadata("full_datagram");
+    QCOMPARE(wire(prepare("complete")), content);
+    metadata("command_payload");
+    layout("zlq_eb90", false);
+    QCOMPARE(wire(prepare("off")), content);
+    try { layout("eb90"); QFAIL("ambiguous EB90 layout must be rejected"); }
+    catch (const RuntimeError& error) { QCOMPARE(error.code, QStringLiteral("INVALID_ENVELOPE")); }
+    layout("dms_eb90");
+    { QFile output(file); QVERIFY(output.open(QIODevice::WriteOnly)); QCOMPARE(output.write(QByteArray(65476, char(0xFF))), 65476); }
+    try { prepare("oversize"); QFAIL("do not split or truncate a single DMS injection"); }
+    catch (const RuntimeError& error) { QCOMPARE(error.code, QStringLiteral("DATAGRAM_TOO_LARGE")); }
+    { QFile output(file); QVERIFY(output.open(QIODevice::WriteOnly)); QCOMPARE(output.write(content), content.size()); }
+    QJsonObject catalog{{"commandCode", "SAMPLE001"}, {"commandName", "Example"}, {"category", "A"},
+      {"reviewedHash", fileVersion(file)}};
+    input["metadata"] = catalog;
+    tc.call("tc.bin.metadata.update", input);
+    const auto reviewed = prepare("catalog");
+    QCOMPARE(reviewed.value("commandId").toString(), QStringLiteral("SAMPLE001"));
+    QCOMPARE(reviewed.value("commandName").toString(), QStringLiteral("Example"));
+    catalog["commandName"] = "Updated";
+    input["metadata"] = catalog;
+    tc.call("tc.bin.metadata.update", input);
+    try { confirm(reviewed); QFAIL("edited catalog metadata must invalidate old approval"); }
+    catch (const RuntimeError& error) { QCOMPARE(error.code, QStringLiteral("BIN_METADATA_CHANGED")); }
+    { QFile output(file); QVERIFY(output.open(QIODevice::WriteOnly)); QCOMPARE(output.write("abc"), 3); }
+    try { prepare("catalog-changed"); QFAIL("catalog entry must be re-reviewed after BIN edits"); }
+    catch (const RuntimeError& error) { QCOMPARE(error.code, QStringLiteral("RESOURCE_CHANGED")); }
+    QCOMPARE(writes.size(), 1);
+  }
+  void framedBinsAndFrozenReopen() {
+    QTemporaryDir temp; QVERIFY(temp.isValid());
+    const auto file = temp.filePath("command.bin");
+    const auto zlq = QByteArray::fromHex("EB90EB901B0000000000000001000000010000005315200000001104010203B6030000");
+    const auto dms = QByteArray::fromHex("EB90EB901B000000AA0001000000010000000000531520000000110401020360040000");
+    const auto custom = QByteArray::fromHex("AA770000000B01010102030129");
+    const auto standard = QByteArray::fromHex("EB65EB650000000B010101020302A8");
+    const auto content = QByteArray::fromHex("010203");
+    const auto replace = [](const QString& name, const QByteArray& data) {
+      QFile output(name); QVERIFY(output.open(QIODevice::WriteOnly)); QCOMPARE(output.write(data), data.size());
+    };
+    QVERIFY(QDir(temp.path()).mkpath(".vtsuite"));
+    QJsonObject endpoint{{"host", "127.0.0.1"}, {"port", 50006}, {"mode", "simulation"}, {"enabled", true},
+        {"wrapStandard", true}, {"standardPrefixEncoding", "hex"}, {"standardPrefix", "AA77"}, {"standardEnvelope", "dms_eb90"}};
+    QJsonObject config{{"schemaVersion", 1}, {"revision", "test-v1"}, {"standard", endpoint}};
+    const auto settingsFile = temp.filePath(".vtsuite/communications.json");
+    replace(settingsFile, QJsonDocument(config).toJson());
+    const QJsonObject source{{"id", "source"}, {"modelId", "model"}, {"resourceKind", "command_library"}, {"type", "file"}, {"absolutePath", file}};
+    const QJsonObject scope{{"modelId", "model"}, {"rootPath", temp.path()}, {"sources", QJsonArray{source}}, {"interfaceConfigurations", config}};
+    QJsonObject input{{"modelId", "model"}, {"scope", scope}, {"resourceId", ResourceScope::id("source", "")}};
+    const ResourceScope runtimeScope(input);
+    QList<QByteArray> writes;
+    const auto capture = [&](const QByteArray& bytes, const QString&, quint16, QString*) {
+      writes.append(bytes); return qint64(bytes.size());
+    };
+    QJsonObject frozen;
+    {
+      EventStore events(temp.path());
+      TcService tc(temp.path(), events, "test", false, capture);
+      int index = 0;
+      for (const auto& bytes : {zlq, dms, custom, standard}) {
+        replace(file, bytes);
+        input["requestId"] = QStringLiteral("duplicate-%1").arg(++index);
+        try { tc.call("tc.send.prepare", input); QFAIL("default BIN semantics must not cause nested envelopes"); }
+        catch (const RuntimeError& error) { QCOMPARE(error.code, QStringLiteral("ALREADY_WRAPPED")); }
+        try { tc.previewForTesting(input); QFAIL("testing must use the same envelope guard"); }
+        catch (const RuntimeError& error) { QCOMPARE(error.code, QStringLiteral("ALREADY_WRAPPED")); }
+      }
+      replace(file, dms);
+      input["metadata"] = QJsonObject{{"payloadSemantics", "full_datagram"}};
+      tc.call("tc.bin.metadata.update", input);
+      QCOMPARE(QByteArray::fromHex(tc.previewForTesting(input).value("wire_hex").toString().toLatin1()), dms);
+      input["metadata"] = QJsonObject{{"payloadSemantics", "command_payload"}};
+      tc.call("tc.bin.metadata.update", input);
+      auto sameMagicOnly = dms;
+      sameMagicOnly[28] = char(0x42);
+      replace(file, sameMagicOnly);
+      QCOMPARE(QByteArray::fromHex(tc.previewForTesting(input).value("wire_hex").toString().toLatin1()).mid(28, sameMagicOnly.size()), sameMagicOnly);
+      replace(file, content);
+      frozen = tc.previewForTesting(input);
+      frozen["physical_step_id"] = "physical-id";
+      QCOMPARE(writes.size(), 0);
+    }
+    EventStore events(temp.path());
+    TcService reopened(temp.path(), events, "test", false, capture);
+    reopened.sendFrozenForTesting(runtimeScope, frozen, "run", "step");
+    QCOMPARE(writes.size(), 1);
+    QCOMPARE(writes.first(), dms);
+    // Even if a model file was hand-edited without a revision bump, the
+    // reviewed layout must still match in order to dispatch a frozen packet.
+    endpoint["standardEnvelope"] = "zlq_eb90";
+    config["standard"] = endpoint;
+    replace(settingsFile, QJsonDocument(config).toJson());
+    try { reopened.sendFrozenForTesting(runtimeScope, frozen, "new-run", "step"); QFAIL("changed layout must invalidate frozen bytes"); }
+    catch (const RuntimeError& error) { QCOMPARE(error.code, QStringLiteral("INTERFACE_CHANGED")); }
+    QCOMPARE(writes.size(), 1);
+  }
   void injectedTransportFailureIsDurableAndNeverReplayed() {
     QTemporaryDir temp; QVERIFY(temp.isValid()); const auto file = temp.filePath("physical.bin");
     { QFile output(file); QVERIFY(output.open(QIODevice::WriteOnly)); QCOMPARE(output.write(QByteArray::fromHex("010203")), 3); }

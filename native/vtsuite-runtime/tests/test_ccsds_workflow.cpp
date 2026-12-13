@@ -1,6 +1,9 @@
 #include "core/CommandCore.h"
 #include "core/CommandDecoder.h"
+#include "core/ProtocolService.h"
+#include "memory/MemorySymbols.h"
 
+#include <QTemporaryDir>
 #include <QTest>
 
 using namespace vtc;
@@ -177,6 +180,60 @@ private slots:
         }
     }
 
+    void ckPairPaddingAndCorruption() {
+        struct Row { int length; bool pad; int start; const char *bodyAndChecksum; };
+        // Golden octets from the two ZLQ checksum ranges, using the synthetic
+        // header in independentGolden. The pair is never endian-swapped.
+        const Row rows[] = {
+            {0, true, 0, "66F3"}, {1, false, 0, "0B9DB0"},
+            {1, true, 0, "0BAA881A"}, {1, true, 6, "0BAA08F1"},
+            {2, true, 6, "0B30FC77"}, {3, true, 0, "0B3055AA42D8"}
+        };
+        for (const auto &row : rows) {
+            auto current = command("ck1_ck2", "little", row.length != 0);
+            current.metadata["pad_payload_to_even"] = row.pad;
+            current.fillByte = 0xAA;
+            auto *checksum = fieldForRole(&current, CcsdsPusPacketRole::PacketChecksum);
+            checksum->checksum.startField = QStringLiteral("packet[%1]").arg(row.start);
+            const auto preview = CommandEncoder().preview(current, parameters(row.length), {});
+            QVERIFY2(preview.ok && preview.sendable, qPrintable(preview.errorMessage));
+            const auto tail = QByteArray::fromHex(row.bodyAndChecksum);
+            QCOMPARE(preview.encoded, independentGolden(tail.size() - 2).left(16) + tail);
+            QCOMPARE(preview.fieldChecksums.last().byteOrder, QStringLiteral("big"));
+            QCOMPARE(preview.fieldChecksums.last().value, tail.right(2).toHex().toUInt(nullptr, 16));
+            const auto decoded = CommandDecoder().decode(preview.encoded, {current});
+            QCOMPARE(decoded.status, CommandDecodeStatus::UniqueMatch);
+            QVERIFY(decoded.candidates.first().checksumValid);
+            auto corrupt = preview.encoded;
+            corrupt[corrupt.size() - 1] = char(corrupt.back() ^ 1);
+            QVERIFY(CommandDecoder().decode(corrupt, {current}).candidates.isEmpty());
+        }
+    }
+
+    void fixedLengthOverridesPaddingAndXmlPreservesRoles() {
+        auto current = command("ck1_ck2");
+        current.fillByte = 0xAA;
+        current.metadata["pad_payload_to_even"] = true;
+        current.metadata["parameter_injection"] = true;
+        current.fixedLength = true;
+        current.fixedLengthBytes = 21;
+        const auto preview = CommandEncoder().preview(current, parameters(1), {});
+        QVERIFY2(preview.ok, qPrintable(preview.errorMessage));
+        QCOMPARE(preview.encoded.mid(16), QByteArray::fromHex("0BAAAAC630"));
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("zlq.xml");
+        QString error;
+        ProtocolService service;
+        QVERIFY2(service.exportCatalog({current}, "xml", path, nullptr, &error), qPrintable(error));
+        QList<CommandDefinition> loaded;
+        QVERIFY2(service.parse({{"path", path}}, &loaded, nullptr, &error), qPrintable(error));
+        QCOMPARE(loaded.size(), 1);
+        QCOMPARE(loaded.first().packetFormat, QStringLiteral("zlq"));
+        QCOMPARE(loaded.first().metadata, current.metadata);
+        QCOMPARE(CommandEncoder().preview(loaded.first(), parameters(1), {}).encoded, preview.encoded);
+    }
+
     void unconfiguredChecksumIsPreviewOnlyAndCannotProduceASendableFrame() {
         auto current = command(QStringLiteral("unconfigured"));
         const auto preview = CommandEncoder().preview(current, parameters(1), AppConfig{});
@@ -219,6 +276,86 @@ private slots:
         QCOMPARE(decoded.status, CommandDecodeStatus::UniqueMatch);
         QCOMPARE(decoded.candidates.first().parameters.value(little.name).toInt(), 0x1234);
         QCOMPARE(decoded.candidates.first().parameters.value(big.name).toInt(), 0x5678);
+    }
+
+    void zlqBlockLayoutPreservesScalarBytesAndChecksBounds() {
+        auto current = command("ck1_ck2");
+        current.generatorType = "memory_write";
+        current.metadata["zlq_memory_layout"] = true;
+        current.metadata["pad_payload_to_even"] = true;
+        current.fillByte = 0xAA;
+        QVERIFY(MemoryProtocolTemplate::normalize(&current));
+        QVERIFY(MemoryProtocolTemplate::validate(current));
+        FirmwareIdentity firmware;
+        firmware.sha256 = QString(64, 'a');
+        firmware.endianness = "little";
+        SymbolDescriptor symbol;
+        symbol.id = 1;
+        symbol.name = symbol.qualifiedName = "synthetic";
+        symbol.typeName = "double";
+        symbol.address = 0x1000;
+        symbol.size = 8;
+        symbol.fixedAddress = symbol.writable = true;
+        MemorySymbolService memory;
+        memory.adoptFirmware(firmware, {symbol});
+        QString error;
+        QVERIFY2(memory.addWriteOperation(1, &error), qPrintable(error));
+        QVERIFY2(memory.updateWriteValue(0, "1.0", &error), qPrintable(error));
+        CommandCatalog catalog;
+        catalog.replace({current});
+        const auto commands = memory.generateCommandsForType(catalog, MemoryOperationType::Write, &error);
+        QCOMPARE(commands.size(), 1);
+        auto values = parameters(0);
+        const auto blocks = commands.first().parameters.value("__vtc_memory_blocks").toArray();
+        QCOMPARE(blocks.size(), 1);
+        values["__vtc_memory_blocks"] = blocks;
+        const auto preview = CommandEncoder().preview(current, values, {});
+        QVERIFY2(preview.ok, qPrintable(preview.errorMessage));
+        QCOMPARE(preview.encoded.mid(16, preview.encoded.size() - 18),
+                 QByteArray::fromHex("010000100000000008000000000000F03FAA"));
+        const auto decoded = CommandDecoder().decode(preview.encoded, {current});
+        QCOMPARE(decoded.status, CommandDecodeStatus::UniqueMatch);
+        QVERIFY(decoded.candidates.first().reencodedExact);
+        values["__vtc_memory_blocks"] = QJsonArray{QJsonObject{{"address","FFFFFFFF"}, {"data","0102"}}};
+        QVERIFY(!CommandEncoder().preview(current, values, {}).ok);
+        QJsonArray many;
+        for (int i = 0; i < 255; ++i) many.append(blocks.first());
+        values["__vtc_memory_blocks"] = many;
+        QVERIFY(CommandEncoder().preview(current, values, {}).ok);
+        many.append(blocks.first());
+        values["__vtc_memory_blocks"] = many;
+        QVERIFY(!CommandEncoder().preview(current, values, {}).ok);
+        QVERIFY(!CommandEncoder().preview(current, parameters(0), {}).ok);
+    }
+
+    void zlqE1KeepsAdjacentDumpsSeparate() {
+        auto current = command("ck1_ck2");
+        current.generatorType = "memory_dump";
+        current.metadata["zlq_memory_layout"] = true;
+        QVERIFY(MemoryProtocolTemplate::normalize(&current));
+        MemoryOperation first;
+        first.operationType = MemoryOperationType::Dump;
+        first.resolvedAddress = 0x1000;
+        first.dumpLength = 8;
+        auto second = first;
+        second.resolvedAddress += 8;
+        MemorySymbolService memory;
+        memory.adoptAddressOperations({first, second}, "big");
+        CommandCatalog catalog;
+        catalog.replace({current});
+        QString error;
+        const auto commands = memory.generateCommandsForType(catalog, MemoryOperationType::Dump, &error);
+        QCOMPARE(commands.size(), 2);
+        auto values = commands.first().parameters;
+        const auto headers = parameters(0);
+        for (auto it = headers.begin(); it != headers.end(); ++it) values[it.key()] = it.value();
+        const auto preview = CommandEncoder().preview(current, values, {});
+        QVERIFY2(preview.ok, qPrintable(preview.errorMessage));
+        QCOMPARE(preview.encoded.mid(16, 8), QByteArray::fromHex("E1000010000008AA"));
+        QCOMPARE(CommandDecoder().decode(preview.encoded, {current}).status, CommandDecodeStatus::UniqueMatch);
+        first.dumpLength = 32768;
+        memory.adoptAddressOperations({first}, "big");
+        QVERIFY(memory.generateCommandsForType(catalog, MemoryOperationType::Dump, &error).isEmpty());
     }
 
     void zlqMemoryGeneratorKeepsItsThreeCoreGeneratedPayloadFields() {

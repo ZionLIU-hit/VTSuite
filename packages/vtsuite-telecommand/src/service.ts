@@ -357,6 +357,7 @@ export class TelecommandService {
           const source = registered[index];
           file.sourceId = source.id; file.resourceId = resourceId(source.id, ''); file.path = source.absolutePath;
           return { resourceId: file.resourceId, targetType: file.target_type ?? file.targetType,
+            sourceCommandId: file.source_command_id ?? file.sourceCommandId,
             payloadSemantics: file.binary_payload_semantics ?? file.payloadSemantics ?? 'command_payload' };
         });
         const fresh = await this.access.forModel(scope.modelId, signal); fresh.actor = scope.actor;

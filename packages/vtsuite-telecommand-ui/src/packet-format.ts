@@ -1,3 +1,6 @@
+import { injectionField } from './parameter-table.js';
+import { replacementField } from './telemetry-replacement.js';
+
 export type PacketParameter = Record<string, any>;
 
 /**
@@ -20,4 +23,108 @@ export function mergeNativePacketHeaders(existingFields: PacketParameter[], temp
   const additionalHeaders = existingFields.filter(field => field.packet_role && !schemaRoles.has(String(field.packet_role)));
   const originalPayload = existingFields.filter(field => !field.packet_role);
   return [...canonicalHeaders, ...additionalHeaders, ...originalPayload];
+}
+
+export function isZlqGenerator(generator: string): generator is 'parameter_injection' | 'telemetry_replacement' {
+  return generator === 'parameter_injection' || generator === 'telemetry_replacement';
+}
+
+export function generatorPayload(fields: PacketParameter[], generator: string, meta: PacketParameter = {}): { metadata: PacketParameter; payload: PacketParameter[] } {
+  const metadata = { ...meta };
+  delete metadata.parameter_injection;
+  delete metadata.telemetry_replacement;
+  delete metadata.zlq_memory_layout;
+  if (isZlqGenerator(generator)) {
+    metadata[generator] = true;
+    return { metadata, payload: [generator === 'parameter_injection' ? injectionField() : replacementField()] };
+  }
+  return { metadata, payload: fields.filter(field => !field.packet_role) };
+}
+
+const fixedHeader: Record<string, number> = {
+  packet_version: 0, packet_type: 1, secondary_header_flag: 1, primary_apid: 0x318,
+  sequence_flags: 3, sequence_count: 0, pus_version: 3, pus_flags: 0,
+  packet_counter: 0, spare: 0, secondary_apid: 0, source_address: 0,
+};
+
+function requireZlqRoles(fields: PacketParameter[]) {
+  const roles = fields.filter(field => field.packet_role).map(field => field.packet_role);
+  const required = [...Object.keys(fixedHeader), 'service_type', 'service_subtype', 'destination_address', 'packet_data_length', 'packet_checksum'];
+  if (required.length !== roles.length || !required.every(role => roles.includes(role))) {
+    throw new Error('ZLQ 包头字段缺失或重复，无法复用。');
+  }
+}
+
+/** VTC 4285cc12 defaults. These only apply on explicit request. */
+export function vtcPacketDefaults(template: PacketParameter[], generator: string): PacketParameter[] {
+  requireZlqRoles(template);
+  const initial: Record<string, number> = { service_type: 0x84, service_subtype: generator === 'memory_write' ? 4 : 3, destination_address: 0x0404 };
+  return structuredClone(template.filter(field => field.packet_role)).map(field => {
+    const role = field.packet_role;
+    if (role === 'packet_checksum') {
+      field.checksum = { algorithm: 'ck1_ck2', byte_order: 'big', result_type: 'uint16', start_field: 'packet[0]', end_field: 'payload[last]' };
+    } else if (role in initial) {
+      field.initial_value = initial[role];
+    } else if (role in fixedHeader) {
+      field.fixed_value = fixedHeader[role];
+      field.packet_fixed_value_configured = true;
+    }
+    return field;
+  });
+}
+
+export function packetPosition(field: PacketParameter): 'prefix' | 'suffix' | undefined {
+  if (field.packet_role || field.input_mode !== 'fixed' || field.metadata?.shared_packet_field !== true) return;
+  return field.metadata.packet_position === 'suffix' ? 'suffix' : 'prefix';
+}
+
+/** Only explicitly shared constants travel with a layout. Never copy a source's
+ * command identity, generator, connection, payload values or parameter table. */
+export function reusePacketLayout(target: PacketParameter, source: PacketParameter) {
+  const format = structuredClone(source.command_packet_template?.compiled_format ?? source.format ?? {});
+  const packetFormat = source.packet_format ?? format.packet_format ?? 'tw2';
+  if (!['tw2', 'zlq'].includes(packetFormat)) throw new Error('无法复用未知包格式。');
+  const dedicated = target.metadata?.parameter_injection === true || target.metadata?.telemetry_replacement === true;
+  if (dedicated && packetFormat !== 'zlq') throw new Error('参数注入与遥测替换仅支持 ZLQ 格式。');
+  const sourceFields: PacketParameter[] = structuredClone(source.parameters ?? []);
+  const header = packetFormat === 'zlq' ? sourceFields.filter(field => field.packet_role) : [];
+  if (packetFormat === 'zlq') requireZlqRoles(header);
+  const prefix = sourceFields.filter(field => packetPosition(field) === 'prefix');
+  const suffix = sourceFields.filter(field => packetPosition(field) === 'suffix');
+  if ((prefix.length || suffix.length) && (dedicated || target.generator_type?.startsWith('memory_'))) {
+    throw new Error('专用生成器使用固定数据布局，不能复用带前后缀的指令。');
+  }
+  const payload = (target.parameters as PacketParameter[]).filter(field => !field.packet_role && !packetPosition(field));
+  const parameters = [...header, ...prefix, ...payload, ...suffix];
+  const names = new Set<string>();
+  for (const field of parameters) {
+    const name = String(field.name ?? '').trim();
+    if (names.has(name)) throw new Error('报文设置与业务字段重名，请先修改字段名称（' + name + '）。');
+    names.add(name);
+  }
+  const metadata = { ...target.metadata, pad_payload_to_even: packetFormat === 'zlq' && source.metadata?.pad_payload_to_even === true };
+  const targetFormat = target.command_packet_template?.compiled_format ?? target.format ?? {};
+  format.fixed_count = targetFormat.fixed_count ?? 0;
+  if (target.generator_type === 'memory_write') {
+    format.fixed_length = !!targetFormat.fixed_length;
+    format.fixed_length_bytes = targetFormat.fixed_length_bytes ?? 0;
+  }
+  format.packet_format = packetFormat;
+  return { format, parameters, metadata, packet_format: packetFormat };
+}
+
+/** Build a fresh ZLQ command from the native role schema. Existing commands
+ * only acquire this preset from the editor's explicit apply action. */
+export function newZlqCommand(template: PacketParameter, generator: string) {
+  const generatorType = isZlqGenerator(generator) ? 'normal' : generator;
+  const fields: PacketParameter[] = template.parameters ?? [];
+  const { metadata, payload } = generatorPayload(fields, generator, template.metadata);
+  const format = { ...template.format, packet_format: 'zlq', fill_byte: 'AA', auto_reserve: false };
+  return {
+    ...template,
+    generator_type: generatorType, packet_format: 'zlq', format,
+    command_packet_template: { ...template.command_packet_template, compiled_format: structuredClone(format) },
+    metadata: { ...metadata, pad_payload_to_even: true } as PacketParameter,
+    parameters: [...vtcPacketDefaults(fields, generatorType), ...payload],
+  };
 }

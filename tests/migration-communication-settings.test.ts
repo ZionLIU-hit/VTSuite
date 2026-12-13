@@ -124,3 +124,33 @@ test('failed legacy reads and invalid JSON never initialize or overwrite communi
   await mkdir(dir, { recursive: true }); const malformed = '{ definitely not json'; await writeFile(file, malformed);
   await assert.rejects(f.service.get(model.id, signal())); assert.equal(await readFile(file, 'utf8'), malformed);
 });
+
+test('standard envelope selection is model-owned, preserves legacy prefixes and is bound to the exact review', async t => {
+  const f = await fixture(t), model = await f.model('外层封装');
+  f.legacy.set(model.id, { realSendingAllowed: true, interfaces: [{ targetType: 'standard', configuration: standard }] });
+  const initial = (await f.service.get(model.id, signal())).settings!;
+  assert.equal(initial.standard.standardEnvelope, undefined);
+  const eb65 = { ...initial.standard, wrapStandard: true, standardPrefix: 'AA 77' };
+  const saved = await f.service.update(model.id, 'standard', eb65, initial.revision, undefined, signal());
+  assert.equal(saved.status, 'OK');
+  const revision = saved.settings!.revision;
+  await assert.rejects(f.service.check(model.id, 'standard', { ...eb65, standardPrefix: 'A' }, signal()), (e: any) => e.status === 'INVALID_PREFIX');
+  const zlq = { ...eb65, standardEnvelope: 'zlq_eb90', mode: 'real', standardPrefix: 'A' };
+  const dms = { ...zlq, standardEnvelope: 'dms_eb90' };
+  const review = await f.service.review(model.id, 'standard', zlq, revision, signal());
+  const mismatch = await f.service.update(model.id, 'standard', dms, revision, review.bindingMessage, signal());
+  assert.equal(mismatch.status, 'HUMAN_APPROVAL_REQUIRED');
+  assert.equal((await f.service.update(model.id, 'standard', zlq, revision, review.bindingMessage, signal())).status, 'OK');
+  const stored = (await f.service.snapshot(model.id, signal()))!;
+  assert.equal(stored.standard.standardEnvelope, 'zlq_eb90');
+  assert.equal(stored.standard.standardPrefix, 'AA 77');
+  assert.equal(stored.dynamics.standardEnvelope, undefined);
+  const oldClient = await f.service.update(model.id, 'standard', { ...eb65, port: 50012 }, stored.revision, undefined, signal());
+  assert.equal(oldClient.settings!.standard.standardEnvelope, 'zlq_eb90');
+  const invalid = { ...eb65, standardEnvelope: 'eb90' };
+  await assert.rejects(f.service.check(model.id, 'standard', invalid, signal()), (e: any) => e.status === 'INVALID_ENVELOPE');
+  await assert.rejects(f.service.check(model.id, 'dynamics', dms, signal()), (e: any) => e.status === 'INVALID_ENVELOPE');
+  const file = path.join(model.root, '.vtsuite', 'communications.json');
+  await writeFile(file, JSON.stringify({ ...stored, standard: invalid }));
+  await assert.rejects(f.service.snapshot(model.id, signal()), (e: any) => e.status === 'INVALID_ENVELOPE');
+});

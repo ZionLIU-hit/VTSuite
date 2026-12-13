@@ -40,7 +40,7 @@ const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
   'bin-file': [
     { id: 'bin-verify', label: '验证内容' },
     { id: 'bin-decode', label: '指令解析', separatorBefore: true },
-    { id: 'bin-settings', label: '设置发送目标与内容语义' },
+    { id: 'bin-settings', label: '成品指令设置…' },
     { id: 'bin-send', label: '受控发送' },
     { id: 'bin-export', label: '复制 / 导出', separatorBefore: true },
     { id: 'bin-locate', label: '定位文件' },

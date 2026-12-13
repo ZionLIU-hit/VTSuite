@@ -10,7 +10,7 @@ export function reconcileFieldIds(fieldIds: string[], removedIndices: number[], 
   return ids;
 }
 export interface TcState {
-  modelId: string; mode: 'protocol' | 'bin'; page: 'edit' | 'generate' | 'decode'; protocolTab: 'generate' | 'edit'; binTab: 'info' | 'decode'; selectedCommandIds: string[];
+  modelId: string; mode: 'protocol' | 'bin'; page: 'edit' | 'generate' | 'decode' | 'catalog'; protocolTab: 'generate' | 'edit'; binTab: 'info' | 'decode'; selectedCommandIds: string[];
   protocol?: TcResult; protocolDraft?: ProtocolDraft; commands: Record<string, any>[]; commandTotal: number; commandOffset?: number; commandQuery: string; collapsedCategories: string[];
   commandId: string; definition?: Record<string, any>; fields: FieldRow[]; fieldIdsByCommand: Record<string, string[]>; originalFields: Record<number, Record<string, any>>; fieldCount: number; fieldMatchedCount: number; nextFieldOffset?: number; fieldQuery: string;
   values: Record<string, any>; valuesByCommand: Record<string, Record<string, any>>; valueBindingsByCommand: Record<string, Record<string, Record<string, string>>>; valuesRevision: number; edits: Record<number, Record<string, any>>; removed: number[]; added: Record<string, any>[]; addedFieldIds: string[]; commandPatch: Record<string, any>; dirty: boolean;
@@ -146,6 +146,9 @@ export class TelecommandController {
     for (const field of fields) counts.set(String(field.name ?? ''), (counts.get(String(field.name ?? '')) ?? 0) + 1);
     for (const field of fields) {
       const name = String(field.name ?? ''), identity = fieldInputIdentity(field);
+      // The current selection is derived from a versioned table. Never restore opaque bytes as form input.
+      if ((baseline.metadata?.parameter_injection === true && name === '参数注入数据') ||
+          (baseline.metadata?.telemetry_replacement === true && name === '遥测替换数据')) continue;
       if (!name || counts.get(name) !== 1 || identity.input_mode === 'fixed' || !Object.prototype.hasOwnProperty.call(raw, name) || !sameInputIdentity(identities[name], identity)) continue;
       values[name] = raw[name]; bindings[name] = identity;
     }
@@ -383,7 +386,7 @@ export class TelecommandController {
       const selectedCommandIds = sameResource ? beforeOpen.selectedCommandIds.filter(commandId => commandIds.has(commandId)) : [];
       const collapsedCategories = sameResource ? beforeOpen.collapsedCategories.filter(category => categoryNames.has(category)) : [];
       const selectedPage = pageOverride ?? (sameResource ? beforeOpen.page : 'generate');
-      this.patch({ externalChange: false, protocol, protocolDraft, fieldIdsByCommand: sameResource ? live.fieldIdsByCommand : {}, decoded: undefined, commandId: '', definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, values: {}, valuesByCommand: sameResource ? live.valuesByCommand : {}, valueBindingsByCommand: sameResource ? live.valueBindingsByCommand : {}, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, commandQuery: sameResource ? beforeOpen.commandQuery : '', collapsedCategories, selectedCommandIds, protocolScroll: sameResource ? beforeOpen.protocolScroll : 0, page: selectedPage, protocolTab: selectedPage === 'decode' ? 'generate' : selectedPage, binTab: sameResource ? beforeOpen.binTab : 'info', modal: null, notice: result.warnings?.length ? `协议已打开，${result.warnings.length} 条导入警告可在协议信息中查看。` : `已打开协议库，包含 ${commands.length} 条指令。` }, id);
+      this.patch({ externalChange: false, protocol, protocolDraft, fieldIdsByCommand: sameResource ? live.fieldIdsByCommand : {}, decoded: undefined, commandId: '', definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, values: {}, valuesByCommand: sameResource ? live.valuesByCommand : {}, valueBindingsByCommand: sameResource ? live.valueBindingsByCommand : {}, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, commandQuery: sameResource ? beforeOpen.commandQuery : '', collapsedCategories, selectedCommandIds, protocolScroll: sameResource ? beforeOpen.protocolScroll : 0, page: selectedPage, protocolTab: selectedPage === 'edit' ? 'edit' : 'generate', binTab: sameResource ? beforeOpen.binTab : 'info', modal: null, notice: result.warnings?.length ? `协议已打开，${result.warnings.length} 条导入警告可在协议信息中查看。` : `已打开协议库，包含 ${commands.length} 条指令。` }, id);
       if (returnMode === 'protocol') this.patch({ mode: 'protocol' }, id);
       await this.refreshCommands();
       if (restoreCommand) {
@@ -507,7 +510,7 @@ export class TelecommandController {
     try {
       const local = state.protocolDraft?.commands.find(c => c.command_id === state.commandId);
       if (local) {
-        const all = local.parameters ?? [], query = state.fieldQuery.trim().toLocaleLowerCase();
+        const all = state.commandPatch.parameters ?? local.parameters ?? [], query = state.fieldQuery.trim().toLocaleLowerCase();
         const matches = all.map((field: any, index: number) => ({ field, index })).filter(({ field, index }: any) => !query || [field.name, field.remark, field.unit, String(index + 1)].some(value => String(value ?? '').toLocaleLowerCase().includes(query)));
         const offset = state.nextFieldOffset, page = matches.slice(offset, offset + 200);
         const fieldIds = this.ensureFieldIds(id, state.commandId, all.length);
@@ -524,7 +527,7 @@ export class TelecommandController {
     const state = this.getSnapshot(), id = state.modelId; if (!state.protocol || !state.commandId) return;
     const local = state.protocolDraft?.commands.find(c => c.command_id === state.commandId);
     if (local) {
-      const all = local.parameters ?? [], query = state.fieldQuery.trim().toLocaleLowerCase();
+      const all = state.commandPatch.parameters ?? local.parameters ?? [], query = state.fieldQuery.trim().toLocaleLowerCase();
       const matches = all.map((field: any, index: number) => ({ field, index })).filter(({ field, index }: any) => !query || [field.name, field.remark, field.unit, String(index + 1)].some(value => String(value ?? '').toLocaleLowerCase().includes(query)));
       const fieldIds = this.ensureFieldIds(id, state.commandId, all.length);
       this.patch({ fields: matches.slice(0, 200).map(({ field, index }: any) => ({ index, fieldId: fieldIds[index], field })), originalFields: Object.fromEntries(all.map((field: any, index: number) => [index, field])), fieldMatchedCount: matches.length, fieldCount: all.length, nextFieldOffset: matches.length > 200 ? 200 : undefined }, id);
@@ -696,7 +699,7 @@ export class TelecommandController {
     catch { this.patch({ error: '无法访问剪贴板，请手动选择并复制。' }); }
   }
   editField(index: number, patch: Record<string, any>, remove: readonly string[] = []) {
-    const state = this.getSnapshot(), before = index >= state.fieldCount ? state.added[index - state.fieldCount] : state.edits[index] ?? state.fields.find(field => field.index === index)?.field;
+    const state = this.getSnapshot(), before = index >= state.fieldCount ? state.added[index - state.fieldCount] : state.edits[index] ?? state.fields.find(field => field.index === index)?.field ?? state.commandPatch.parameters?.[index] ?? state.definition?.parameters?.[index];
     const field = { ...before, ...patch };
     for (const key of remove) delete field[key];
     if (remove.includes('definition_default') && field.metadata) {
@@ -717,6 +720,10 @@ export class TelecommandController {
     const source = draft.commands.find(command => command.command_id === selectedId);
     if (!source) throw new Error('当前指令已从协议库草稿移除。');
     const definition: CommandDefinition = { ...structuredClone(source), ...state.commandPatch };
+    // Native reads compiled_format before the editable format mirror.
+    if (state.commandPatch.format && definition.command_packet_template) {
+      definition.command_packet_template = { ...definition.command_packet_template, compiled_format: structuredClone(definition.format) };
+    }
     const nextId = String(state.commandPatch.command_id ?? selectedId).trim();
     if (!nextId) throw new Error('指令 ID 不能为空。');
     if (nextId.toLocaleLowerCase() !== selectedId.toLocaleLowerCase() && draft.commands.some(command => command.command_id.toLocaleLowerCase() === nextId.toLocaleLowerCase())) throw new Error('指令 ID 已在当前协议库中使用。');
@@ -974,7 +981,7 @@ export class TelecommandController {
     catch (error) { this.patch({ error: String(error) }, id); }
   }
   async selectBin(resourceId: string, discard = false) { const state = this.getSnapshot(); if (state.binSettingsDirty && resourceId !== state.binId && !discard) return this.patch({ modal: { kind: 'unsaved-bin', nextId: resourceId } }); await this.work('读取 BIN 信息', async id => { const result = await this.api('tc.bin.describe', { resourceId }, id); this.patch({ binId: resourceId, binInfo: result, binSettings: result.metadata, binSettingsDirty: false, binHex: undefined, binVerifiedHash: undefined, decoded: undefined, binHexStale: false, modal: null }, id); }); }
-  async saveBinSettings() { const s = this.getSnapshot(); await this.work('保存 BIN 设置', async id => { const result = await this.api('tc.bin.metadata.update', { resourceId: s.binId, metadata: s.binSettings }, id); this.patch({ binInfo: result, binSettings: result.metadata, binSettingsDirty: false, notice: 'BIN 目标和内容语义已保存。' }, id); }); }
+  async saveBinSettings() { const s = this.getSnapshot(); await this.work('保存 BIN 设置', async id => { const result = await this.api('tc.bin.metadata.update', { resourceId: s.binId, metadata: s.binSettings }, id); this.patch({ binInfo: result, binSettings: result.metadata, binSettingsDirty: false, modal: null, notice: '成品指令设置已保存。' }, id); if (this.getSnapshot().modelId === id) await this.refreshBins(0, true); }); }
   async readBin(offset = 0) { const s = this.getSnapshot(); await this.work('读取 BIN', async id => { const result = await this.api('tc.bin.read', { resourceId: s.binId, offset, length: 4096, ...(s.binVerifiedHash ? { expectedVersion: s.binVerifiedHash } : {}) }, id); this.patch({ binHex: result, binHexStale: false }, id); }); }
   async verifyBin() { const s = this.getSnapshot(); await this.work('校验 BIN', async id => { const result = await this.api('tc.bin.verify', { resourceId: s.binId }, id); this.patch({ binVerifiedHash: result.payloadHash, binInfo: { ...s.binInfo, file: result.file, metadata: result.metadata, status: 'OK' }, notice: '实际文件内容已校验；设备执行状态未知。' }, id); }); }
   async decodeBin() { const s = this.getSnapshot(); if (s.dirty) return this.patch({ error: '当前协议库有未保存修改。请先保存协议库，再使用新定义解析 BIN。' }); if (!s.protocol) return this.patch({ error: '请先打开用于解析的协议库。' }); if (!s.binId) return this.patch({ error: '请先从 BIN 页选择要解析的文件。' }); await this.work('解析 BIN', async id => { const args = { resourceId: s.binId, protocolResourceId: s.protocol?.resourceId }; const result = await this.api('tc.bin.decode', args, id);

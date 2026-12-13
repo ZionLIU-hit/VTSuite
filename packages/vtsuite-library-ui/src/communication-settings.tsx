@@ -15,6 +15,14 @@ const defaults = (): ModelCommunicationSettings => ({
   standard: { targetType: 'standard', host: '127.0.0.1', port: 50006, mode: 'simulation', enabled: true, wrapStandard: false, standardPrefixEncoding: 'hex', standardPrefix: 'EB65EB65' },
   dynamics: { targetType: 'dynamics', host: '127.0.0.1', port: 50007, mode: 'simulation', enabled: true, wrapStandard: false },
 });
+const envelopeNames = {
+  raw: '直发（不加封装）',
+  eb65: '标准 · EB65 / 自定义前缀',
+  zlq_eb90: 'ZLQ 主控 · EB90',
+  dms_eb90: 'DMS 注入 · EB90',
+} as const;
+const envelopeFor = (endpoint: CommunicationEndpoint) =>
+  endpoint.targetType === 'standard' && endpoint.wrapStandard ? endpoint.standardEnvelope ?? 'eb65' : 'raw';
 const resultMessage = (result: UiResult) => String(result.message ?? result.status ?? '接口操作失败。');
 
 export function CommunicationSettingsDialog({ model, call, onClose, onChanged }: CommunicationSettingsDialogProps) {
@@ -88,9 +96,10 @@ export function CommunicationSettingsDialog({ model, call, onClose, onChanged }:
 
   const endpointEditor = (targetType: CommunicationTarget, title: string) => {
     const value = settings[targetType];
-    return <fieldset disabled={!model.rootPath || busy || persisted && !runtimeAvailable} className="vt-comm-endpoint" style={{ border: '1px solid var(--vt-border)', borderRadius: 8, padding: '14px 16px', margin: '0 0 14px' }} key={targetType}>
+    const envelope = envelopeFor(value);
+    return <fieldset disabled={!model.rootPath || busy || !!review || persisted && !runtimeAvailable} className="vt-comm-endpoint" style={{ border: '1px solid var(--vt-border)', borderRadius: 8, padding: '14px 16px', margin: '0 0 14px' }} key={targetType}>
       <legend>{title}</legend>
-      <div className="vt-comm-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: 14 }}>
+      <div className="vt-comm-grid">
         <label>目标 IP<input aria-label={`${title}目标 IP`} value={value.host} onChange={e => patch(targetType, { host: e.target.value })}/></label>
         <label>UDP 端口<input aria-label={`${title}UDP 端口`} type="number" min={1} max={65535} value={value.port} onChange={e => patch(targetType, { port: Number(e.target.value) })}/></label>
         <label>接口类型<select aria-label={`${title}接口类型`} value={value.mode} onChange={e => patch(targetType, { mode: e.target.value as CommunicationEndpoint['mode'] })}>
@@ -98,15 +107,22 @@ export function CommunicationSettingsDialog({ model, call, onClose, onChanged }:
           <option value="real" disabled={!realSendingAllowed}>真实设备{realSendingAllowed ? '' : '（当前环境未开放）'}</option>
         </select></label>
       </div>
-      <label className="vt-checkbox"><input type="checkbox" checked={value.enabled} onChange={e => patch(targetType, { enabled: e.target.checked })}/>启用此接口</label>
-      {targetType === 'standard' && <>
-        <label className="vt-checkbox"><input type="checkbox" checked={value.wrapStandard} onChange={e => patch(targetType, { wrapStandard: e.target.checked })}/>启用标准接口外层封装</label>
-        <div className="vt-comm-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: 14 }}>
+      {targetType === 'standard' && <div className="vt-comm-grid">
+        <label>外层封装<select aria-label="标准接口外层封装" value={envelope} onChange={e => {
+          const next = e.target.value as keyof typeof envelopeNames;
+          patch(targetType, next === 'raw' ? { wrapStandard: false } : { wrapStandard: true, standardEnvelope: next });
+        }}>
+          {Object.entries(envelopeNames).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
+        </select></label>
+        {envelope === 'eb65' && <>
           <label>前缀编码<select aria-label="标准接口前缀编码" value={value.standardPrefixEncoding ?? 'hex'} onChange={e => patch(targetType, { standardPrefixEncoding: e.target.value as 'hex' | 'ascii' })}><option value="hex">Hex</option><option value="ascii">ASCII</option></select></label>
-          <label className="vt-comm-prefix">前缀内容<input aria-label="标准接口自定义前缀" value={value.standardPrefix ?? 'EB65EB65'} disabled={!value.wrapStandard} placeholder={value.standardPrefixEncoding === 'ascii' ? '例如 ABK9999' : '例如 EB65EB65'} onChange={e => patch(targetType, { standardPrefix: e.target.value })}/></label>
-        </div>
-      </>}
-      <button type="button" disabled={busy || (!!review && review.targetType !== targetType)} onClick={() => void save(targetType)}>{value.mode === 'real' ? '检查并申请保存…' : '保存此接口'}</button>
+          <label className="vt-comm-prefix">前缀内容<input aria-label="标准接口自定义前缀" value={value.standardPrefix ?? 'EB65EB65'} placeholder={value.standardPrefixEncoding === 'ascii' ? '例如 ABK9999' : '例如 EB65EB65'} onChange={e => patch(targetType, { standardPrefix: e.target.value })}/></label>
+        </>}
+      </div>}
+      <div className="vt-comm-save">
+        <label className="vt-checkbox"><input type="checkbox" checked={value.enabled} onChange={e => patch(targetType, { enabled: e.target.checked })}/>启用此接口</label>
+        <button type="button" onClick={() => void save(targetType)}>{value.mode === 'real' ? '检查并申请保存…' : '保存此接口'}</button>
+      </div>
     </fieldset>;
   };
 
@@ -114,14 +130,14 @@ export function CommunicationSettingsDialog({ model, call, onClose, onChanged }:
     <section className="vt-dialog vt-communication-dialog" style={{ width: 'min(760px,100%)' }} role="dialog" aria-modal="true" aria-labelledby="vt-communication-title">
       <header><div><h2 id="vt-communication-title">型号通信接口</h2><p>{model.name}{model.rootPath ? ` · ${model.rootPath}` : ''}</p></div><button type="button" aria-label="关闭通信设置" disabled={busy} onClick={onClose}>×</button></header>
       <div className="vt-communication-body">
-        {persisted && <p className="vt-form-help">接口配置保存在此型号主目录的内部配置文件中（版本 {settings.revision}）。真实发送权限仍由当前 DSH Profile 决定。</p>}
         {!persisted && model.rootPath && <p className="vt-form-help">首次保存前将从旧 Runtime 配置迁移一次；之后以本型号主目录中的配置为准。</p>}
         {!model.rootPath && <p className="vt-form-error" role="alert">此型号尚无主文件夹。请先设置型号主文件夹，再将通信配置保存到型号。</p>}
         {settings && <>{endpointEditor('standard', '标准接口')}{endpointEditor('dynamics', '动力学接口')}</>}
         {review && <section className="vt-comm-review" aria-label="真实接口设置审核">
           <h3>审核本次真实接口配置</h3>
-          <p>目标、端口、外层前缀和配置版本已绑定到这次确认。保存设置不会发令；真实发送权限由本机 Runtime 决定，之后每次发送仍须单独审核。</p>
-          <pre>{JSON.stringify({ target: review.targetType, ...review.configuration }, null, 2)}</pre>
+          <p>{review.targetType === 'standard' ? '标准接口' : '动力学接口'} · {review.configuration.enabled ? '启用' : '停用'} · {review.configuration.host} · UDP {review.configuration.port}</p>
+          <p>{envelopeNames[envelopeFor(review.configuration)]}{envelopeFor(review.configuration) === 'eb65' && <> · {review.configuration.standardPrefixEncoding?.toUpperCase()} <code>{review.configuration.standardPrefix}</code></>}</p>
+          <p>保存设置不会发令，每次发送仍需单独确认。</p>
           <label className="vt-checkbox"><input aria-label="已核对真实接口设置" type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>我已核对当前型号的接口类型、目标和外层封装</label>
           <div className="vt-comm-actions"><button type="button" disabled={busy} onClick={() => { setReview(undefined); setConfirmed(false); }}>取消</button><button type="button" className="vt-primary" disabled={busy || !confirmed} onClick={() => void confirmReal()}>{busy ? '正在确认…' : '确认并保存此接口'}</button></div>
         </section>}

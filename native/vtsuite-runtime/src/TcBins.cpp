@@ -10,14 +10,115 @@
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QJsonDocument>
+#include <QRegularExpression>
+#include <QSqlQuery>
+#include <QSqlError>
 namespace vtsuite {
+namespace {
+using BinIndex = QHash<QString, QJsonObject>;
+
+// Metadata is scoped to the model. Only rows resolved against the current
+// resource scope may be exposed to the client.
+BinIndex binIndex(QSqlDatabase db, const QString& modelId) {
+  QSqlQuery records(db);
+  records.prepare("SELECT key,body FROM tc_state WHERE modelId=? AND key GLOB 'bin-meta:*'");
+  records.addBindValue(modelId);
+  require(records.exec(), "STATE_STORE_ERROR", records.lastError().text());
+  BinIndex index;
+  while (records.next()) index.insert(records.value(0).toString().mid(9),
+      QJsonDocument::fromJson(records.value(1).toByteArray()).object());
+  return index;
+}
+
+bool matchesBin(const QString& path, const QJsonObject& meta, const QString& query) {
+  if (query.isEmpty() || path.contains(query, Qt::CaseInsensitive)) return true;
+  for (const auto key : {"commandCode", "commandName", "category", "sourceCommandId"})
+    if (meta.value(key).toString().contains(query, Qt::CaseInsensitive)) return true;
+  return false;
+}
+
+void patchCatalog(QJsonObject& meta, const QJsonObject& patch, const QString& rid,
+                  const QString& file, const BinIndex& index, const ResourceScope& scope) {
+  for (const auto key : {"commandCode", "commandName", "category"}) {
+    if (!patch.contains(key)) continue;
+    QString value = patch.value(key).toString().trimmed();
+    const bool code = QString::fromLatin1(key) == "commandCode";
+    if (code) value = value.toUpper();
+    const int maxLength = code ? 48 : QString::fromLatin1(key) == "category" ? 64 : 160;
+    require(patch.value(key).isString() && value.size() <= maxLength
+        && !value.contains(QRegularExpression(QStringLiteral("[\\x00-\\x1f\\x7f]")))
+        && (!code || !value.contains(QRegularExpression(QStringLiteral("\\s")))),
+        "INVALID_BIN_CATALOG", "成品编号不得含空格，编号、分类和名称分别最多 48、64、160 字符。");
+    if (value.isEmpty()) meta.remove(key);
+    else meta.insert(key, value);
+  }
+  const auto code = meta.value("commandCode").toString();
+  if (!code.isEmpty()) {
+    for (auto it = index.constBegin(); it != index.constEnd(); ++it) {
+      if (it.key() == rid || it.value().value("commandCode").toString() != code) continue;
+      QString existing;
+      try { existing = scope.resolveKind(it.key(), "command_library"); }
+      catch (const RuntimeError&) { continue; } // Removed / unregistered.
+      throw RuntimeError("BIN_CODE_CONFLICT", QStringLiteral("编号 %1 已用于 %2，请改用其他编号。")
+                          .arg(code, QFileInfo(existing).fileName()));
+    }
+  }
+  if (code.isEmpty() && !meta.contains("commandName") && !meta.contains("category")) {
+    meta.remove("catalogHash");
+    return;
+  }
+  const auto hash = fileVersion(file, 512LL * 1024 * 1024);
+  require(patch.value("reviewedHash").toString() == hash,
+      "RESOURCE_CHANGED", "请校验当前 BIN 并核对内容后再保存成品信息。");
+  meta["catalogHash"] = hash;
+  meta["lastVerifiedHash"] = hash;
+  meta["lastVerifiedAt"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+}
+}
 QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   auto state = getState(m.id, "bin-workset"); auto items = state.value("items").toArray();
   const auto rid = p.value("resourceId").toString();
   if (method == "tc.bin.list") {
-    const auto all = scope.enumerate({"bin"}, p.value("sourceId").toString(), qint64(p.value("deadlineUtcMs").toDouble()), {}, "command_library"); const auto query = p.value("query").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。"); QJsonArray result; int total = 0;
-    for (const auto& value : all) { auto row = value.toObject(); if (!query.isEmpty() && !row.value("name").toString().contains(query, Qt::CaseInsensitive)) continue; if (items.contains(row.value("resourceId"))) row["state"] = "OPENED"; if (total++ >= offset && result.size() < limit) result.append(row); }
-    return {{"status", "OK"}, {"items", result}, {"total", total}, {"payloadsRead", 0}, {"nextOffset", offset + limit < total ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}};
+    const auto all = scope.enumerate({"bin"}, p.value("sourceId").toString(),
+        qint64(p.value("deadlineUtcMs").toDouble()), {}, "command_library");
+    const auto query = p.value("query").toString().trimmed();
+    const auto category = p.value("category").toString();
+    const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100);
+    require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。");
+    const auto index = binIndex(events_.database(), m.id);
+    QHash<QString, int> hashes;
+    QSet<QString> groups;
+    for (const auto& value : all) {
+      const auto meta = index.value(value.toObject().value("resourceId").toString());
+      const auto hash = meta.value("lastVerifiedHash").toString(meta.value("catalogHash").toString());
+      if (!hash.isEmpty()) ++hashes[hash];
+      groups.insert(meta.value("category").toString());
+    }
+    QStringList categories = groups.values(); categories.sort();
+    QJsonObject response{{"status", "OK"}, {"payloadsRead", 0}, {"categories", QJsonArray::fromStringList(categories)}};
+    RpcPageBudget budget(response);
+    QJsonArray result;
+    int total = 0;
+    bool full = false;
+    for (const auto& value : all) {
+      auto row = value.toObject();
+      const auto id = row.value("resourceId").toString();
+      const auto meta = index.value(id);
+      if (!matchesBin(row.value("name").toString(), meta, query)) continue;
+      if (p.contains("category") && category != meta.value("category").toString()) continue;
+      const auto hash = meta.value("lastVerifiedHash").toString(meta.value("catalogHash").toString());
+      const int matches = hashes.value(hash);
+      if (p.value("duplicatesOnly").toBool() && matches < 2) continue;
+      if (total++ < offset || full || result.size() >= limit) continue;
+      if (items.contains(row.value("resourceId"))) row["state"] = "OPENED";
+      row["metadata"] = meta;
+      row["sameContentCount"] = matches;
+      if (!budget.append(result, row)) full = true;
+    }
+    response["items"] = result;
+    response["total"] = total;
+    response["nextOffset"] = offset < total - result.size() ? QJsonValue(offset + result.size()) : QJsonValue(QJsonValue::Null);
+    return response;
   }
   if (method == "tc.bin.import") {
     const auto file = scope.resolveKind(rid, "command_library", true); const bool directory = QFileInfo(file).isDir();
@@ -77,6 +178,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       const auto key="bin-meta:"+id;
       auto meta=getState(m.id,key);
       if(!meta.contains("targetType")&&!target.isEmpty())meta["targetType"]=target;
+      if(!row.value("sourceCommandId").toString().isEmpty())meta["sourceCommandId"]=row.value("sourceCommandId").toString().left(160);
       if(!meta.contains("payloadSemantics"))meta["payloadSemantics"]=semantics;
       metadata.append({key,meta});
     }
@@ -112,7 +214,9 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     QJsonArray result; int total = 0;
     for (const auto& value : items) {
       QJsonObject row{{"resourceId", value}, {"state", "OPENED"}};
-      try { const auto file = scope.resolve(value.toString()); if (!query.isEmpty() && !file.contains(query, Qt::CaseInsensitive)) continue; row["file"] = fileMetadata(file); row["metadata"] = getState(m.id, "bin-meta:" + value.toString()); }
+      try { const auto file = scope.resolve(value.toString()); const auto info = getState(m.id, "bin-meta:" + value.toString());
+        if (!matchesBin(file, info, query)) continue;
+        row["file"] = fileMetadata(file); row["metadata"] = info; }
       catch (const RuntimeError& e) { row["status"] = e.code; row["message"] = e.message; }
       if (total++ >= offset && result.size() < limit) result.append(row);
     }
@@ -130,6 +234,10 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     const auto patch = p.value("metadata").toObject();
     if (patch.contains("targetType")) { const auto target = patch.value("targetType").toString(); require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "目标必须是 standard 或 dynamics。"); meta["targetType"] = target; }
     if (patch.contains("payloadSemantics")) { const auto semantics = patch.value("payloadSemantics").toString(); require(semantics == "command_payload" || semantics == "full_datagram" || semantics == "unknown", "INVALID_PAYLOAD_SEMANTICS", "BIN 内容语义无效。"); meta["payloadSemantics"] = semantics; }
+    if (patch.contains("commandCode") || patch.contains("category") || patch.contains("commandName")) {
+      scope.resolveKind(rid, "command_library");
+      patchCatalog(meta, patch, rid, file, binIndex(events_.database(), m.id), scope);
+    }
     putState(m.id, "bin-meta:" + rid, meta);
     if (!managedArtifactId.isEmpty()) { auto artifact = *m.catalog.findBinaryByResourceId(managedArtifactId); artifact.targetType = meta.value("targetType").toString(); artifact.metadata["binary_payload_semantics"] = meta.value("payloadSemantics"); m.catalog.upsert(artifact); QString error; require(m.catalog.saveMetadata(m.catalogPath, &error), "ARTIFACT_METADATA_SAVE_FAILED", error); }
   }
