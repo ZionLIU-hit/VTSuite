@@ -19,7 +19,8 @@ class HistoryStore : public QObject {
 public:
     explicit HistoryStore(QObject* parent = nullptr);
     ~HistoryStore() override;
-    bool start(const QString& root, QString* error = nullptr, bool separateObservations = false);
+    enum class Origin { Manual, Automatic };
+    bool start(const QString& root, QString* error = nullptr, bool separateObservations = false, Origin origin = Origin::Manual);
     void stop();
     void requestStop();
     bool append(const QByteArray& bytes, const QString& source, const QString& channel,
@@ -41,7 +42,7 @@ private:
         QString source, channel, epoch;
         qint64 sequence, receiveNs, monotonicNs;
     };
-    void run(QString root, bool separateObservations);
+    void run(QString root, bool separateObservations, Origin origin);
     void rememberFailureLocked(const QString& message);
     mutable QMutex mutex_;
     QWaitCondition ready_;

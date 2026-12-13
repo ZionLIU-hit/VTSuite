@@ -87,6 +87,18 @@ function decodeCursor(value: unknown): { directory: boolean; name: string } | un
   }
 }
 
+// Legacy sessions may stay in 数据 when migration is blocked by a writer lock.
+// Match the pair before paging without opening the database or changing discovery.
+function withoutLegacyRecordings(entries: DirectoryBrowseChild[]) {
+  const names = new Set(entries.filter(entry => !entry.directory).map(entry => entry.name.toLowerCase()));
+  return entries.filter(entry => {
+    if (entry.directory || entry.registeredSourceId) return true;
+    const match = /^([a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})\.(sqlite|protocol\.json)$/.exec(entry.name.toLowerCase());
+    if (!match) return true;
+    return !names.has(match[1] + (match[2] === 'sqlite' ? '.protocol.json' : '.sqlite'));
+  });
+}
+
 export async function listRegisteredDirectoryChildren(input: {
   source: Source;
   relativePath?: unknown;
@@ -169,7 +181,9 @@ export async function listRegisteredDirectoryChildren(input: {
     return entries;
   }
 
-  const entries = await readDirectory(parts);
+  const childrenInDirectory = await readDirectory(parts);
+  const entries = category === '试验数据' && !parts.length && path.basename(root) === '数据'
+    ? withoutLegacyRecordings(childrenInDirectory) : childrenInDirectory;
   entries.sort(compareChild);
 
   let start = 0;

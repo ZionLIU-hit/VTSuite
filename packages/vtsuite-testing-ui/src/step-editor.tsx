@@ -39,7 +39,7 @@ export function StepEditor({ step, update, resources, definitions, browse, close
     <header><span className="vt-test-step-index">{step.sequence || '—'}</span><strong>步骤配置</strong>
       {close && <button className="vt-test-icon" aria-label="关闭步骤配置" onClick={close}>×</button>}</header>
     <div className="vt-test-inspector-body">
-      <div className="vt-test-form-grid">
+      <div className="vt-test-step-identity">
         <TextField label="步骤名称" value={step.step_name} onChange={step_name => patch({ step_name })}/>
         <SelectField label="步型" value={step.step_kind} options={Object.entries(stepKinds)} onChange={value => update(changeStepKind(step, value as StepKind))}/>
         {step.step_kind === 'TEXT' && <div className="vt-test-full"><TextField label="步骤说明" multiline value={step.description ?? ''} onChange={description => patch({ description })}/></div>}
@@ -61,7 +61,10 @@ export function StepEditor({ step, update, resources, definitions, browse, close
       {step.step_kind === 'CONDITIONAL_SINGLE' && <fieldset><legend>单选分支</legend>
         {branches.map((branch, index) => <details className="vt-test-atom" key={branch.branch_id}>
           <summary>{branch.name || '分支 ' + (index + 1)}</summary>
-          <TextField label="分支名称" value={branch.name ?? ''} onChange={name => patchBranch(index, { ...branch, name })}/>
+          <div className="vt-test-step-identity">
+            <TextField label="分支名称" value={branch.name ?? ''} onChange={name => patchBranch(index, { ...branch, name })}/>
+            <button onClick={() => patch({ payload: { ...step.payload, conditional_branches: branches.filter((_, n) => n !== index) } })}>删除分支</button>
+          </div>
           <fieldset><legend>分支触发判据</legend>
             <ExpectationEditor expectation={branch.criteria_group ?? branch.dispatch?.criteria_group ?? blankExpectation()} update={criteria_group => patchBranch(index, { ...branch, criteria_group })} definitions={definitions} browse={browse} validate={resources.validateCriterion} criteriaOnly/>
           </fieldset>
@@ -71,7 +74,6 @@ export function StepEditor({ step, update, resources, definitions, browse, close
           <fieldset><legend>分支结果判读</legend>
             <ExpectationEditor expectation={branch.expectation ?? blankExpectation()} update={expectation => patchBranch(index, { ...branch, expectation })} definitions={definitions} browse={browse} validate={resources.validateCriterion}/>
           </fieldset>
-          <button onClick={() => patch({ payload: { ...step.payload, conditional_branches: branches.filter((_, n) => n !== index) } })}>删除分支</button>
         </details>)}
         <button onClick={() => patch({ payload: { ...step.payload, dispatch_mode: 'CONDITIONAL_SINGLE',
           conditional_branches: [...branches, { branch_id: newId('branch'), name: '', dispatch: { mode: 'CONDITION' } }] } })}>添加分支</button>
@@ -84,7 +86,7 @@ export function StepEditor({ step, update, resources, definitions, browse, close
       <details className="vt-test-step-options">
         <summary>高级设置</summary>
         {step.step_kind !== 'TEXT' && <TextField label="步骤说明" multiline value={step.description ?? ''} onChange={description => patch({ description })}/>}
-        <div className="vt-test-form-grid">
+        <div className="vt-test-step-row">
           <label className="vt-test-check"><input type="checkbox" checked={step.establishes_anchor === 'T0'} onChange={event => patch({ establishes_anchor: event.target.checked ? 'T0' : '' })}/>建立 T0</label>
           <label className="vt-test-check"><input type="checkbox" checked={!!step.require_manual_confirm} onChange={event => patch({ require_manual_confirm: event.target.checked })}/>执行前人工确认</label>
           {step.step_kind === 'CALL' && <NumberField label="发布版本号（可选）" optional minimum={1} value={step.payload?.publication_revision}
@@ -99,7 +101,7 @@ function DispatchEditor({ dispatch, update, definitions, browse, validate }: {
 }) {
   const patch = (change: Partial<Dispatch>) => update({ ...dispatch, ...change });
   return <>
-    <div className="vt-test-form-grid">
+    <div className="vt-test-step-row vt-test-timing">
       <SelectField label="触发方式" value={dispatch.mode ?? 'IMMEDIATE'} options={triggerModes}
         onChange={mode => patch({ mode, anchor: mode === 'DELAY' ? dispatch.anchor || 'TEST_STARTED' : 'TEST_STARTED', delay_ms: mode === 'DELAY' ? dispatch.delay_ms ?? 0 : 0,
           ...(mode === 'CONDITION' ? {} : { criteria_group: undefined, after_condition_delay_ms: undefined, timeout_ms: undefined }) })}/>
@@ -164,7 +166,7 @@ function PayloadEditor({ payload, update, resources }: { payload: Payload; updat
       assignParameters({ ...parameters, ['字段' + index]: '' });
     }}>添加指令头参数</button>}
   </div>;
-  return <div className="vt-test-form-grid">
+  return <div className="vt-test-step-row vt-test-payload">
     {next && <Dialog title="切换本步指令" close={() => setNext(undefined)} actions={<>
       <button onClick={() => setNext(undefined)}>取消</button>
       <button className="vt-test-primary" onClick={() => { update(next); setNext(undefined); }}>切换指令</button>
@@ -215,7 +217,7 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
   const formulaSuggestions = references.map(definition => definition.sourceId && definition.packetId
     ? [definition.sourceId, definition.packetId, definition.telemetryId].join('/') : definition.telemetryId).filter(Boolean);
   return <div className="vt-test-expectation">
-    {(!criteriaOnly || atoms.length > 1) && <div className="vt-test-form-grid">
+    {(!criteriaOnly || atoms.length > 1) && <div className="vt-test-step-row vt-test-timing">
       {!criteriaOnly && <>
         <SecondsField label="结果判读时限" minimumMs={0} value={expectation.timeout_ms ?? 15000} onChange={timeout_ms => update({ ...expectation, timeout_ms })}/>
         <SecondsField label="连续满足时长" minimumMs={0} value={expectation.stable_for_ms} onChange={stable_for_ms => update({ ...expectation, stable_for_ms })}/>
@@ -223,24 +225,16 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
       {atoms.length > 1 && <SelectField label="组合方式" value={expectation.logic ?? 'AND'} options={ [['AND', '全部满足'], ['OR', '任一满足']] }
         onChange={logic => update({ ...expectation, logic: logic as 'AND' | 'OR' })}/>}
     </div>}
-    {atoms.map((atom, index) => <div className="vt-test-atom" key={index}>
-      <div className="vt-test-actions"><strong>{atom.kind === 'FORMULA' ? '公式' : '单参数判据'}</strong>
-        <button aria-label={'移除第 ' + (index + 1) + ' 条判据'} className="vt-test-icon" onClick={() => change(atoms.filter((_, n) => n !== index))}>×</button></div>
-      {atom.kind === 'FORMULA' ? <>
+    {atoms.map((atom, index) => <div className="vt-test-criterion" key={index} role="group"
+      aria-label={'第 ' + (index + 1) + ' 条' + (atom.kind === 'FORMULA' ? '公式判据' : '单参数判据')}>
+      {atom.kind === 'FORMULA' ? <div className="vt-test-formula">
         <FormulaField atom={atom} suggestions={formulaSuggestions} validate={validate} onChange={expression => patch(index, { expression })}/>
         <label className="vt-test-check"><input type="checkbox" checked={!!atom.partial_logic} onChange={event => patch(index, { partial_logic: event.target.checked })}/>允许部分逻辑短路</label>
-      </> : <div className="vt-test-form-grid">
-        <div className="vt-test-full"><TextField label="遥测标识" value={telemetryIdentity(atom).telemetryId} suggestions={suggestions} onChange={telemetryId => {
+      </div> : <div className="vt-test-criterion-fields" data-op={atom.op}>
+        <TextField label="遥测标识" value={telemetryIdentity(atom).telemetryId} suggestions={suggestions} onChange={telemetryId => {
           const matches = references.filter(reference => reference.telemetryId === telemetryId);
           patch(index, bindTelemetry(matches.length === 1 ? matches[0] : { telemetryId, sourceId: '', packetId: '' }));
-        }}/></div>
-        {references.filter(ref => ref.telemetryId === telemetryIdentity(atom).telemetryId).length > 1 &&
-          (!telemetryIdentity(atom).sourceId || !telemetryIdentity(atom).packetId) &&
-          <div className="vt-test-full vt-test-inline-alert">存在同名遥测，请从列表选择具体参数。
-            {browse && <button onClick={() => browse(selection => {
-              if (selection[0]) patch(index, bindTelemetry(telemetryIdentity(telemetryAtom(selection[0]))));
-            })}>选择绑定…</button>}
-          </div>}
+        }}/>
         <SelectField label="值类型" value={atom.value_source ?? 'ENGINEERING'} options={ [['ENGINEERING', '工程值'], ['RAW', '原码']] }
           onChange={value_source => patch(index, switchValueSource(atom, value_source as 'ENGINEERING' | 'RAW'))}/>
         <SelectField label="运算符" value={atom.op ?? 'equal'} options={ops} onChange={op => patch(index, { op })}/>
@@ -259,6 +253,14 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
             <NumberField label="绝对容差" minimum={0} step={0.0001} value={atom.absolute_tolerance} onChange={absolute_tolerance => patch(index, { absolute_tolerance })}/>}
         </>}
       </div>}
+      <button aria-label={'移除第 ' + (index + 1) + ' 条判据'} className="vt-test-icon" onClick={() => change(atoms.filter((_, n) => n !== index))}>×</button>
+      {atom.kind !== 'FORMULA' && references.filter(ref => ref.telemetryId === telemetryIdentity(atom).telemetryId).length > 1 &&
+        (!telemetryIdentity(atom).sourceId || !telemetryIdentity(atom).packetId) &&
+        <div className="vt-test-inline-alert">存在同名遥测，请从列表选择具体参数。
+          {browse && <button onClick={() => browse(selection => {
+            if (selection[0]) patch(index, bindTelemetry(telemetryIdentity(telemetryAtom(selection[0]))));
+          })}>选择绑定…</button>}
+        </div>}
     </div>)}
     <div className="vt-test-actions">
       <button onClick={() => change([...atoms, telemetryAtom({})])}>添加单参</button>
@@ -300,7 +302,7 @@ function FormulaField({ atom, suggestions, validate, onChange }: { atom: Atom; s
   return <>
     <label className="vt-test-field"><span>表达式</span><textarea ref={input} value={expression} onChange={event => onChange(event.target.value)}
       placeholder="abs(参数.value - 参数.pre1) < 0.2"/></label>
-    {!!suggestions.length && <div className="vt-test-form-grid">
+    {!!suggestions.length && <div className="vt-test-step-row">
       <TextField label="插入遥测引用" value={picked} suggestions={suggestions} onChange={pick}/>
       <SelectField label="取值" value={suffix} onChange={setSuffix} options={[
         ['value', '当前工程值'], ['raw', '当前原码'], ['baseline', '发令前基线'],

@@ -914,6 +914,16 @@ export class TelemetryService {
     if (method === 'tm.protocol.create' || method === 'tm.protocol.importConfirm' || method.startsWith('tm.protocolSet.') || method === 'tm.protocol.export') requireValue(args.overwrite !== true, 'DRAFT_REQUIRED', 'Agent 不能直接覆盖协议；现有协议修改必须经过草稿应用。');
     return decorate(await this.request(method, args, scope, signal));
   }
+  // Internal UI lifecycle hook. Never accept a path, scope, or file name from the caller.
+  async recoverRecordings(modelId: unknown, signal: AbortSignal) {
+    await this.initialize();
+    signal.throwIfAborted();
+    requireValue(!this.disposed && this.runtime.status().state === 'READY', 'RUNTIME_UNAVAILABLE', '遥测 Runtime 不可用。');
+    const scope = await this.access.forModel(modelId, signal);
+    const sources = scope.sources.filter(source => source.type === 'directory' && source.category === '试验数据');
+    if (!sources.length) return { status: 'OK', removed: 0, unlocked: 0 };
+    return this.runtime.call('tm.recording.recover', this.access.nativeArguments({ ...scope, sources }, {}), signal, 60_000);
+  }
   async synchronize(args: Json, signal: AbortSignal) {
     const scope = await this.access.forModel(args.modelId, signal); this.access.checkReferences(scope, args);
     let protocolStamp: string | undefined;

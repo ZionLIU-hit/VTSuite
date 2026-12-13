@@ -3,6 +3,7 @@
 #include "TmService.h"
 #include "MonitoringService.h"
 #include "ResourceScope.h"
+#include "RecordingCleanup.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
 #include "core/TelemetryStore.h"
@@ -21,6 +22,7 @@
 #include "history/HistoryCurrentProtocol.h"
 #include "history/simple/ObservationRecorder.h"
 #include <QDateTime>
+#include <QDebug>
 #include <QCryptographicHash>
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -30,6 +32,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QNetworkInterface>
 #include <QProcess>
 #include <QTemporaryDir>
@@ -144,6 +147,32 @@ struct PreparedRecording {
   std::unique_ptr<VtmHistory::ObservationRecorder> typed;
   QString path;
 };
+// Drain in write order, then release both writers and their shared file guard
+// before inspecting the files. Never use decoded sample count as a proxy for
+// an empty capture: malformed datagrams still need to be preserved.
+void closeRecording(std::unique_ptr<HistoryStore>& raw,
+                    std::unique_ptr<VtmHistory::ObservationRecorder>& typed,
+                    QString& path, bool automatic) {
+  if (raw) raw->stop();
+  if (typed) typed->stop();
+  bool empty = false;
+  if (automatic && raw && typed) {
+    const auto capture = raw->status();
+    const auto observations = typed->status();
+    empty = capture.value("state") == "STOPPED" && capture.value("accepted") == "0"
+        && capture.value("rejected") == "0" && capture.value("committed") == "0"
+        && observations.value("state") == "STOPPED" && observations.value("stored_rows") == "0";
+  }
+  typed.reset();
+  raw.reset();
+  if (empty) {
+    try {
+      if (removeEmptyAutomaticRecording(path)) path.clear();
+    } catch (const std::exception& error) {
+      qWarning() << "Empty recording cleanup deferred:" << error.what();
+    }
+  }
+}
 struct RealtimeSampleBatch { QString cursor; QJsonObject value; };
 struct ImportProtocolSet {
   QString resourceId;
@@ -170,7 +199,16 @@ struct Model {
   std::shared_ptr<HistoryCurrentProtocol> historyProtocol;
   QJsonObject receiver;
   std::unique_ptr<MonitoringService> monitoring;
-  ~Model(){for(auto& [id,receiver]:receivers)receiver->stop();if(source)source->stop();if(recording)recording->stop();if(observations)observations->stop();}
+  void stopRecording() {
+    closeRecording(recording, observations, recordingPath, automaticRecording);
+    rawToken = {};
+    automaticRecording = false;
+  }
+  ~Model() {
+    for (auto& [id, receiver] : receivers) receiver->stop();
+    if (source) source->stop();
+    stopRecording();
+  }
 };
 QJsonArray updatedImportSetSources(ImportProtocolSet& set) {
   QJsonArray output;
@@ -651,7 +689,7 @@ private:
   QJsonObject importPage(Model&,const QJsonObject&);
   QJsonObject stageImport(Model&,QJsonObject,const QString&,const QString&,const QJsonObject&);
   QJsonObject switchImportSource(Model&,const QJsonObject&);
-  PreparedRecording prepareRecording(Model&,const ResourceScope&,const QJsonObject&,const Document&,quint64);
+  PreparedRecording prepareRecording(Model&,const ResourceScope&,const QJsonObject&,const Document&,quint64,HistoryStore::Origin);
   void recordRaw(Model&,const QByteArray&,const QString&,const QString&,qint64,UdpTelemetrySource* receiver=nullptr);
 };
 void TmWorker::activate(Model& m,const Document& d){
@@ -1519,7 +1557,13 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     auto receiver=makeReceiver(m,nextDocument,config);
     std::optional<PreparedRecording> recording;
     if(!m.recording&&!automaticDestination.isEmpty())
-      recording=prepareRecording(m,scope,automaticDestination,nextDocument,m.generation+(saved?1:0));
+      recording=prepareRecording(m,scope,automaticDestination,nextDocument,m.generation+(saved?1:0),HistoryStore::Origin::Automatic);
+    // A bind or protocol activation failure can leave a prepared recording
+    // without ever transferring it to the model.
+    const auto rollback = qScopeGuard([&] {
+      if (recording && recording->raw)
+        closeRecording(recording->raw, recording->typed, recording->path, true);
+    });
     m.lastError.clear();
     receiver->start();
     if (!receiver->isRunning()) {
@@ -1558,15 +1602,19 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
   }
   if(method=="tm.recording.start"){
     require(!m.active.isEmpty(),"PROTOCOL_REQUIRED","请先激活协议。");require(!m.recording,"RECORDING_RUNNING","记录已经启动，请先停止。");
-    auto recording=prepareRecording(m,scope,p.value("saveTo").toObject(),m.documents.at(m.active),m.generation);
+    auto recording=prepareRecording(m,scope,p.value("saveTo").toObject(),m.documents.at(m.active),m.generation,HistoryStore::Origin::Manual);
     m.recordingPath=recording.path;
     m.recording=std::move(recording.raw);
     m.observations=std::move(recording.typed);
     return status(m);
   }
-  if(method=="tm.recording.stop"){if(m.recording)m.recording->stop();if(m.observations)m.observations->stop();m.recording.reset();m.observations.reset();m.automaticRecording=false;return status(m);}  throw RuntimeError("METHOD_NOT_FOUND","未实现的遥测业务方法。");
+  if (method == "tm.recording.stop") {
+    m.stopRecording();
+    return status(m);
+  }
+  throw RuntimeError("METHOD_NOT_FOUND","未实现的遥测业务方法。");
 }
-PreparedRecording TmWorker::prepareRecording(Model& m,const ResourceScope& scope,const QJsonObject& destination,const Document& d,quint64 generation){
+PreparedRecording TmWorker::prepareRecording(Model& m,const ResourceScope& scope,const QJsonObject& destination,const Document& d,quint64 generation,HistoryStore::Origin origin){
   auto raw=std::make_unique<HistoryStore>();
   auto typed=std::make_unique<VtmHistory::ObservationRecorder>();
   QString error;
@@ -1574,7 +1622,7 @@ PreparedRecording TmWorker::prepareRecording(Model& m,const ResourceScope& scope
   try {
     const auto target = scope.destination(destination.value("sourceId").toString(), destination.value("relativePath").toString());
     root = QFileInfo(target).absolutePath();
-    require(raw->start(root,&error,true),"RECORDING_FAILED",error);
+    require(raw->start(root,&error,true,origin),"RECORDING_FAILED",error);
     const auto rawStatus=raw->status();
     session=rawStatus.value("session_id").toString(rawStatus.value("sessionId").toString());
     std::shared_ptr<HistoryCurrentProtocol> recordingProtocol;
@@ -1607,6 +1655,7 @@ TmService::~TmService(){QMetaObject::invokeMethod(worker_,[this]{delete worker_;
 QJsonObject TmService::call(const QString& method,const QJsonObject& parameters){
   QJsonObject result;std::exception_ptr error;const auto cancellation=RequestGuard::cancellation();const auto deadline=RequestGuard::deadline();
   auto onModel=[&](auto operation){QMetaObject::invokeMethod(worker_,[&]{try{RequestGuard guard(cancellation,deadline);RequestGuard::checkpoint();operation();RequestGuard::checkpoint();}catch(...){error=std::current_exception();}},Qt::BlockingQueuedConnection);if(error)std::rethrow_exception(error);};
+  if (method == "tm.recording.recover") return recoverRecordings(ResourceScope(parameters));
   if(method.startsWith("tm.history.")){
     RequestGuard guard(cancellation,deadline);ResourceScope scope(parameters);HistoryCallContext context;
     onModel([&]{context=worker_->historyContext(scope.modelId);});
