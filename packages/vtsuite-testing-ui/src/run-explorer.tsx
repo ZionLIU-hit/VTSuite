@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { readableRunText } from './run-meta.js';
 import { createPortal } from 'react-dom';
 import { isLive, move, statusLabels, statusTone, type Call, type QueueItem, type Run } from './model.js';
 
@@ -120,7 +121,7 @@ export function RunExplorer({
         <h2 className="vt-run-group-heading" id={currentHeading}>当前执行 <small className="vt-run-count">{currentRuns.length}</small></h2>
         <div className="vt-run-explorer-list" data-list="current">
           {currentRuns.length ? currentRuns.map(run => {
-            const name = run.name || run.specificationId || '测试运行';
+            const name = readableRunText(run.name) || '测试运行';
             const status = statusLabels[run.status] ?? run.status;
             const mode = run.mode === 'JUDGE' ? '判读' : '执行';
             return <div key={run.runId} className={'vt-run-tree-row' + (selectedRunId === run.runId ? ' is-selected' : '')}>
@@ -146,7 +147,7 @@ export function RunExplorer({
           {error && <p className="vt-run-explorer-hint" role="alert">{error}</p>}
           {!filteredQueue.length ? <p className="vt-run-explorer-hint">{queue.length ? '没有匹配的队列项' : '暂无排队项'}</p> :
             filteredQueue.map(({ item, index }) => {
-              const name = item.name || item.specificationId;
+              const name = readableRunText(item.name) || '未命名细则';
               return <div key={item.queueItemId} className="vt-run-tree-row" onContextMenu={event => {
                 event.preventDefault();
                 event.stopPropagation();

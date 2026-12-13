@@ -165,7 +165,7 @@ export function bindTelemetry(identity: TelemetryIdentity): Pick<Atom, 'telemetr
 }
 export function telemetryIdentity(atom: Atom): TelemetryIdentity {
   if (atom.telemetry_ref && typeof atom.telemetry_ref === 'object') return atom.telemetry_ref;
-  return { telemetryId: atom.telemetry_ref ?? '', sourceId: atom.source_id ?? '', packetId: atom.packet_id ?? '' };
+  return { telemetryId: atom.telemetry_ref ?? String(atom.telemetry_id ?? ''), sourceId: atom.source_id ?? '', packetId: atom.packet_id ?? '' };
 }
 export function telemetryAtom(definition: Json): Atom {
   const identity = asJson(definition.identity);
@@ -175,6 +175,48 @@ export function telemetryAtom(definition: Json): Atom {
     packetId: String(identity.packetId ?? definition.packetId ?? ''),
   }), value_source: 'ENGINEERING', op: 'equal', value: '' };
 }
+/** Fill unfinished structured criteria first, keeping their targets and operators intact. */
+export function bindPickedTelemetry(atoms: Atom[], definitions: Json[]): Atom[] {
+  const picks = definitions.map(telemetryAtom).filter(atom => telemetryIdentity(atom).telemetryId.trim());
+  let next = 0;
+  const bound = atoms.map(atom => {
+    if (next >= picks.length || atom.kind === 'FORMULA' || telemetryIdentity(atom).telemetryId.trim()) return atom;
+    return { ...atom, ...bindTelemetry(telemetryIdentity(picks[next++])) };
+  });
+  return bound.concat(picks.slice(next));
+}
+
+/** The old UI displayed "absolute" but omitted the mode unless the dropdown changed.
+ * Only repair that exact draft shape, at save/submission. Never rewrite a publication. */
+export function normalizeDraftTolerances(draft: Specification): Specification {
+  let changed = false;
+  function fixGroup(group: Expectation): Expectation {
+    if (!Array.isArray(group.atoms)) return group;
+    const atoms = group.atoms.map(atom => {
+      if (atom.kind !== 'STRUCTURED' || atom.op !== 'approximately_equal' || atom.value_source === 'RAW'
+        || atom.tolerance_mode != null || atom.relative_tolerance != null
+        || typeof atom.absolute_tolerance !== 'number' || !Number.isFinite(atom.absolute_tolerance) || atom.absolute_tolerance < 0) return atom;
+      changed = true;
+      return { ...atom, tolerance_mode: 'absolute' };
+    });
+    return { ...group, atoms };
+  }
+  function fixCriteria<T extends Step | Branch>(item: T): T {
+    return { ...item,
+      ...(item.criteria_group ? { criteria_group: fixGroup(item.criteria_group as Expectation) } : {}),
+      ...(item.dispatch?.criteria_group ? { dispatch: { ...item.dispatch, criteria_group: fixGroup(item.dispatch.criteria_group) } } : {}),
+      ...(item.expectation ? { expectation: fixGroup(item.expectation) } : {}),
+    };
+  }
+  const steps = draft.steps.map(step => {
+    const updated = fixCriteria(step);
+    const branches = step.payload?.conditional_branches;
+    if (Array.isArray(branches)) updated.payload = { ...step.payload, conditional_branches: branches.map(fixCriteria) };
+    return updated;
+  });
+  return changed ? { ...draft, steps } : draft;
+}
+
 export function evidenceIdentity(evidence: Json): Partial<TelemetryIdentity> {
   const identity = asJson(evidence.identity);
   const reference = typeof evidence.reference === 'string' ? evidence.reference.split('/') : [];

@@ -49,7 +49,17 @@ function samples(atoms: Row[], diagnostics: unknown) {
     values: [...values.values()] };
 }
 
-export function stepReportItem(step: Row, index: number): ReportItem {
+function stepOutcome(step: Row, stopped: boolean) {
+  if (stopped && (step.status === 'NOT_RUN' || step.status === 'STOPPED')) {
+    if (['DISPATCH','TRIGGER','WAITING_TRIGGER'].includes(step.phase)) return '等待触发时停止，未进入结果判读';
+    if (['WAIT_COMMAND','WAITING_COMMAND'].includes(step.phase)) return '等待指令时停止，未进入结果判读';
+    if (!step.startedAtUtc) return '运行已停止，未执行此步';
+    return '运行已停止，未记录判读结果';
+  }
+  return statusLabels[step.status] ?? step.status ?? '未判读';
+}
+
+export function stepReportItem(step: Row, index: number, stopped = false): ReportItem {
   const j = step.judgement;
   const group = j?.criteria ?? step.expectation ?? {};
   const atoms = group.atoms?.length ? group.atoms : group.criteria?.length ? group.criteria
@@ -63,7 +73,7 @@ export function stepReportItem(step: Row, index: number): ReportItem {
     (row.min === row.max ? row.min : row.min + ' ～ ' + row.max));
   if (actual.length) actual[0] = (raw ? '判读采样（工程值） ' : '判读采样 ') + actual[0];
   else actual.push(...values);
-  if (!j && atoms.length && step.startedAtUtc) actual.push('未保存判读区间，采用步骤时间');
+  const stepTime = !j?.startNs || !j?.endNs;
   const requirement = describeExpectation(group as Expectation);
   if (group.stable_for_ms > 0) {
     requirement.push('连续满足 ' + seconds(group.stable_for_ms));
@@ -72,12 +82,13 @@ export function stepReportItem(step: Row, index: number): ReportItem {
   if (group.timeout_ms > 0) requirement.push('限时 ' + seconds(group.timeout_ms));
   if (j?.reason === 'EXPECTATION_TIMEOUT') actual.push('判读超时');
   else if (j?.reason) actual.push(j.reason === 'OPERATOR_STOPPED' ? '人工停止' : String(j.reason));
-  if (!j || !actual.length) actual.push(statusLabels[step.status] ?? step.status ?? '未判读');
+  if (!j || !actual.length) actual.push(stepOutcome(step, stopped));
   const selected = options.include !== false;
-  return {id:'step-' + index, name:step.name || step.stepName || step.stepId || '步骤 ' + (index + 1),
+  return {id:'step-' + index, name:step.name || step.stepName || '步骤 ' + (index + 1),
     verdict, requirement:requirement.join('，') || (variables.length ? '原档案未保存判据' : '步骤记录'),
     actual:actual.join('，'), variables, options, selected, thresholds:thresholds(atoms),
     ...(raw ? {warning:'原码判据，曲线显示工程值。'} : {}),
+    ...(stepTime ? {stepTime:true} : {}),
     startNs:j?.startNs ?? ns(step.startedAtUtc),endNs:j?.endNs ?? ns(step.finishedAtUtc),
     violationNs:j?.firstViolationNs, plot:selected && !!j && (options.plot === 'always' ||
       ((options.plot ?? 'failure') === 'failure' && verdict === 'FAIL')) };
@@ -107,17 +118,22 @@ export async function readReportRun(call: Call, modelId: string, runId: string):
   const steps = await pages('steps', first.stepTotal);
   const events = await pages('monitorEvents', first.monitorEventTotal);
   const abnormalities = await pages('abnormalities', first.abnormalTotal);
-  const items = steps.map(stepReportItem);
+  const items = steps.map((step,i) => stepReportItem(step,i,summary.status === 'STOPPED'));
   items.push(...monitorReportItems(events.map(e => ({...e,report:first.reportByRule?.[e.rule_id] ?? e.report}))));
   const commands = steps.flatMap(step => [...array(step.sentCommands),...array(step.observedCommands)]
     .map(c => ({timeNs:String(c.sentAtNs ?? c.receiveTimeNs ?? ''), name:String(c.commandId ?? c.command_id ?? step.name ?? step.stepId)}))
     .filter(c => /^\d+$/.test(c.timeNs)));
-  const anomalies = abnormalities.map(a => [a.stepId,a.message || a.code,...array(a.acknowledgements).map(ack => '已解除 ' + ack.reason)].filter(Boolean).join(' · '));
+  const stepNames = new Map(steps.map((step,i) => [step.stepId,items[i].name]));
+  const anomalies = abnormalities.map(a => [a.stepId && stepNames.get(a.stepId),a.message || a.code,...array(a.acknowledgements).map(ack => '已解除 ' + ack.reason)].filter(Boolean).join(' · '));
   const meta = readRunMetaStore(modelId).runs[runId];
-  if (meta?.attribution) anomalies.push((meta.attribution.kind === 'SPEC_DEFECT' ? '细则误设，已作废' : '软件缺陷，待回归') + ' · ' + meta.attribution.reason);
-  return {modelId,runId,kind:'testing',name:summary.name || run.name || runId,status:summary.status,
+  if (meta?.attribution) {
+    const {kind,reason} = meta.attribution;
+    const label = kind === 'SPEC_DEFECT' ? '细则误设，已作废' : kind === 'SW_DEFECT' ? '软件缺陷，待回归' : '待查';
+    anomalies.push([label,reason].filter(Boolean).join('，'));
+  }
+  return {modelId,runId,kind:'testing',name:summary.name || run.name || '测试运行',status:summary.status,
     startedAtUtc:summary.startedAtUtc,finishedAtUtc:summary.finishedAtUtc, databasePath:run.recordingContext?.databasePath,
-    version:[summary.publicationRevision != null ? '细则 Rev ' + summary.publicationRevision : '',meta?.dutVersion && '软件 ' + meta.dutVersion].filter(Boolean).join(' · '),
+    version:[summary.publicationRevision != null ? '细则第 ' + summary.publicationRevision + ' 版' : '',meta?.dutVersion && '软件 ' + meta.dutVersion].filter(Boolean).join(' · '),
     mode:summary.mode === 'JUDGE' ? '伴随判读' : summary.mode === 'EXECUTE' ? '主动执行' : summary.mode,
     evidenceSha256,commands,items,anomalies};
 }

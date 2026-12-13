@@ -12,13 +12,13 @@ import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 import { testingRemote } from '../../vtsuite-testing/src/remote.js';
 import { Authoring } from './authoring.js';
-import { CommandBytes, Dialog, Empty, FeedbackList, Mark, MonitorMark, Status } from './components.js';
+import { Dialog, Empty, Mark, MonitorMark, Status } from './components.js';
 import type { TcRead } from './command-fields.js';
 import type { CriterionValidator } from './step-editor.js';
-import { TestingController, type Approval } from './controller.js';
+import { TestingController, isPublished } from './controller.js';
 import { ImportDialog } from './imports.js';
 import { LaunchDialog, QueueStartDialog, type LaunchMeta } from './launch.js';
-import { asJson, preflightText, publicationCommands, type Json, type Phase, type Publication, type QueueItem, type Run } from './model.js';
+import { asJson, type Json, type Phase, type Publication, type QueueItem, type Run } from './model.js';
 import { Review, type LaunchMode } from './review.js';
 import { RunExplorer } from './run-explorer.js';
 import { readRunMetaStore, saveRunMeta, type RunPurpose } from './run-meta.js';
@@ -27,6 +27,7 @@ import { ReportPreview } from './report-preview.js';
 import reportStyles from './report-preview.css';
 import { Running } from './running.js';
 import styles from './styles.css';
+import runningStyles from './running.css';
 import reviewStyles from './review.css';
 import { useCommandFiles } from './command-shelf.js';
 
@@ -60,7 +61,6 @@ type MonitorModalState =
 type ModalState =
   | { kind: 'import' }
   | { kind: 'remove' }
-  | { kind: 'approve'; approval: Approval }
   | MonitorModalState
   | { kind: 'agent'; text: string };
 
@@ -106,7 +106,7 @@ function mount(ctx: Context) {
   };
   const getMonitorModal = () => monitorModalState;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = styles + '\n' + reviewStyles + '\n' + reportStyles;
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = styles + '\n' + reviewStyles + '\n' + reportStyles + '\n' + runningStyles;
     document.head.append(style);
     const sync = () => {
       const modelId = library.getSnapshot().selectedId;
@@ -143,7 +143,8 @@ function mount(ctx: Context) {
       {state.listed.map(item =>
         <button key={item.specification_id} className="vt-test-explorer-item" aria-current={state.draft?.specification_id === item.specification_id ? 'true' : undefined}
           disabled={state.busy} onClick={() => { c.open(item.specification_id); select(); }}>
-          <Mark/><span><strong>{item.name || '未命名细则'}</strong><small>{item.version} <Status value={item.review_status}/></small></span>
+          <Mark/><span><strong>{item.name || '未命名细则'}</strong><small>{item.version} <Status value={state.dirty && state.draft?.specification_id === item.specification_id ? 'DRAFT'
+            : isPublished(item, state.catalogPublications) ? 'APPROVED' : item.review_status}/></small></span>
         </button>)}
       {released.map(item => <button key={item.specification_id} className="vt-test-explorer-item" aria-current={!state.draft && state.publication?.specification_id === item.specification_id ? 'true' : undefined}
         disabled={state.busy} onClick={() => { c.openReleased(item.specification_id); select(); }}>
@@ -237,20 +238,22 @@ function mount(ctx: Context) {
         </FloatingMessages>
         {!modelId ? <Empty title="请先选择测试型号" actions={<button className="vt-test-primary" onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button>}>细则、发布版本与试验档案按型号管理。</Empty>
           : state.phase === 'author' ? <Authoring key={modelId} specification={state.draft} dirty={state.dirty} busy={state.busy}
-            onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
+            onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
             definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles}
-            selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}/>
+            published={!!state.draft && isPublished(state.draft, state.catalogPublications)}
+            target={state.reviewTarget} selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}/>
           : state.phase === 'review' ? <Review resources={resources} specification={state.draft} dirty={state.dirty} preflight={state.preflight} diff={state.diff}
             publications={state.publications} publication={state.publication} busy={state.busy}
             onAuthor={() => setPhase('author')} onCheck={() => void c.check()}
-            onApprove={() => void c.prepareApproval(approval => setModal({ kind: 'approve', approval }))}
+            onLocate={target => c.locate(target)} onApprove={() => void c.publish()}
             onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch} onAgent={openAgentReview}
             onOpenMonitor={selectMonitor}
             onRestorePublication={pub => c.restoreFromPublication(pub)}/>
           : <Authoring key={modelId} specification={state.draft} dirty={state.dirty} busy={state.busy}
-            onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
+            onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
             definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles}
-            selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}/>}
+            published={!!state.draft && isPublished(state.draft, state.catalogPublications)}
+            target={state.reviewTarget} selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}/>}
         {modelId && <EventLog modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
       </main>
       {agentOpen && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions as unknown as ISessions}
@@ -285,14 +288,6 @@ function mount(ctx: Context) {
       </Dialog>}
       {modal?.kind === 'import' && <ImportDialog call={call} close={close} spreadsheets={spreadsheets} directories={directories} definitions={definitions}
         resources={resources} imported={specification => { if (c.getSnapshot().modelId === modelId) close(); void c.acceptImport(specification, modelId); }}/>}
-      {modal?.kind === 'approve' && <Dialog wide title="批准并固化发布" close={() => { if (!state.busy) close(); }} actions={<>
-        <button disabled={state.busy} onClick={close}>返回审核</button><span className="vt-test-spacer"/>
-        <button className="vt-test-primary" disabled={state.busy} onClick={() => void c.approve(modal.approval, () => { if (c.getSnapshot().modelId === modelId) close(); })}>确认发布</button></>}>
-        <div className="vt-test-summary-line"><strong>{state.draft?.name}</strong><span>将固化为新的只读版本。</span></div>
-        {state.error && <p role="alert" className="vt-test-inline-alert">{state.error}</p>}
-        {!!modal.approval.preflight.warnings?.length && <FeedbackList items={modal.approval.preflight.warnings.map(item => preflightText(item, state.draft?.steps ?? []))} tone="warn"/>}
-        <CommandBytes commands={publicationCommands(modal.approval.preflight.frozen_steps ?? [])}/>
-      </Dialog>}
       {modal?.kind === 'launch' && <LaunchDialog key={modelId} mode={modal.mode} publication={modal.publication} item={modal.item}
         initialSelectedSteps={modal.selectedSteps} parentRunId={modal.parentRunId} runPurpose={modal.runPurpose}
         defaultDutVersion={readRunMetaStore(modelId).lastDutVersion ?? ''}
@@ -353,12 +348,8 @@ function mount(ctx: Context) {
         close(); c.started(run);
       }
     };
-    const reviseSpec = (specificationId: string, publicationRevision: number) => void c.act(async (_, request) => {
-      const { publication } = await request<{ publication: Publication }>('test.publish.get', { specificationId, publicationRevision });
-      if (c.getSnapshot().modelId === modelId) {
-        c.restoreFromPublication(publication, () => select());
-      }
-    });
+    const reviseSpec = (specificationId: string, publicationRevision: number) =>
+      void c.reviseRun(specificationId, publicationRevision, select);
     return <div className="vt-test-shell" data-testid="testing-monitor-workbench">
       <main className="vt-test-main vt-message-anchor">
         <header className="vt-test-heading">

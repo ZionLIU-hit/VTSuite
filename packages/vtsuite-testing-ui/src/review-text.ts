@@ -21,7 +21,7 @@ function atomsOf(group?: Expectation | null): Atom[] {
 }
 
 function telemetryName(reference: string) {
-  return reference.replace(/^[^/]+\/[^/]+\/(?=.)/, '');
+  return reference.replace(/^[^/]+\/[^/]*\/(?=.)/, '');
 }
 
 function tolerance(atom: Atom) {
@@ -31,13 +31,14 @@ function tolerance(atom: Atom) {
   if (atom.tolerance_mode === 'absolute_and_percentage') return absolute + ' 加 ' + relative;
   if (atom.tolerance_mode === 'percentage') return relative;
   if (atom.tolerance_mode === 'absolute') return absolute;
-  return '请选择容差方式';
+  return '';
 }
 
 function condition(atom: Atom) {
   const ref = atom.telemetry_ref;
   const id = typeof ref === 'string' ? ref : ref?.telemetryId ?? atom.telemetry_id;
-  const name = typeof id === 'string' && id ? telemetryName(id) : '未选择遥测';
+  if (typeof id !== 'string' || !id.trim()) return '尚未选择遥测参数';
+  const name = telemetryName(id.trim());
   const op = atom.op || '';
   if (op === 'counter_increment') return name + ' 相比发令前计数增加 ' + valueText(atom.increment ?? 1);
   const raw = atom.value_source === 'RAW' && !op.startsWith('enum_');
@@ -49,8 +50,8 @@ function condition(atom: Atom) {
   }
   const target = valueText(raw ? atom.raw_target ?? atom.value : atom.value);
   if (op === 'approximately_equal' || op === 'approximately_not_equal') {
-    const relation = op === 'approximately_equal' ? '不超过' : '超过';
-    return `${subject} 与 ${target} 的偏差${relation}${tolerance(atom)}`;
+    const label = op === 'approximately_equal' ? '约等于' : '超出容差范围，目标值';
+    return subject + ' ' + label + ' ' + target + '（' + (tolerance(atom) || '容差类型待选择') + '）';
   }
   const label = op.startsWith('enum_') && atom.enum_label ? `${atom.enum_label}（${target}）` : target;
   return comparisons[op] ? `${subject} ${comparisons[op]} ${label}` : `${subject} 请核对判读方式`;
@@ -130,7 +131,13 @@ function readableProblem(message: string) {
   if (message.includes('判据组的逻辑关系必须为')) return '请选择全部满足或任一满足。';
   if (message.includes('条件触发需要填写判发条件')) return '请添加触发条件，或改为立即、延时触发。';
   if (message.includes('当前协议中未找到此指令')) return '当前协议中未找到此指令，请重新选择协议或指令。';
-  if (message.includes('遥测引用不存在或不唯一')) return '找不到唯一的遥测参数，请重新选取。';
+  if (message.includes('未知误差方式')) return '请选择绝对或相对容差，并填写容差值。';
+  if (message.includes('判据的绝对误差')) return '请填写大于或等于 0 的绝对容差。';
+  if (message.includes('判据的百分比误差')) return '请填写大于或等于 0 的相对容差百分比。';
+  if (message.includes('遥测引用不存在或不唯一')) {
+    return /不存在或不唯一[：:]\s*[。.]?$/.test(message) ? '尚未选择遥测，请点击“选取遥测”补全这条判据。'
+      : '请检查当前协议中是否有该遥测，重名时请从列表指定来源和报文。';
+  }
   if (message.includes('RAW 阈值')) return '请填写有效的无符号原码。';
   return message.replace(/\b(?:step|branch|spec|call)-[\da-f]{12,}\b/gi, '关联项')
     .replace(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b\/[^/\s]+\/|\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/gi, '')
@@ -162,7 +169,7 @@ export function preflightIssue(item: unknown, steps: Step[]) {
   const subject = [branch ? `分支 ${branchIndex + 1}` : '', area, target].filter(Boolean).join(' · ');
   const text = typeof item === 'string' ? item : [data.message, data.reason, data.detail].find(v => typeof v === 'string' && v.trim());
   const problem = readableProblem(String(text ?? '请检查此项配置。'));
-  return { stepIndex, message: [subject, problem].filter(Boolean).join('　') };
+  return { stepIndex, subject, problem, branchIndex, index, field, message: [subject, problem].filter(Boolean).join('　') };
 }
 
 export function preflightText(item: unknown, steps: Step[]) {

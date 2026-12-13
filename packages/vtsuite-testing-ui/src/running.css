@@ -1,0 +1,47 @@
+/* Monitor uses the same evidence line for a live step and its archived copy. */
+.vt-test-runtime .vt-step-group { flex: none; border-radius: 4px; box-shadow: none; }
+.vt-test-runtime .vt-step-group-head { padding: 0 9px 0 0; cursor: auto; }
+.vt-test-runtime .vt-step-group-head .vt-run-toggle {
+  display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px;
+  background: transparent; padding: 7px 10px; border: 0; text-align: left;
+}
+.vt-test-runtime .vt-run-toggle:disabled { opacity: 1; }
+.vt-test-runtime .vt-run-toggle:focus-visible { outline-offset: -2px; }
+.vt-run-toggle .vt-step-name { font-size: 1em; }
+.vt-run-toggle .vt-step-code, .vt-run-toggle .vt-step-time { font: inherit; font-size: .9em; }
+.vt-run-toggle .vt-step-time { margin-inline-start: auto; color: var(--vt-test-muted); }
+.vt-test-runtime .vt-step-verdict { font-size: .92em; text-align: left; min-width: auto; }
+.vt-run-toggle .vt-step-dot { height: 6px; width: 6px; margin-left: 5px; }
+.vt-run-evidence, .vt-run-message {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 19px; padding: 7px 30px;
+  font-size: .95em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.vt-run-evidence + .vt-run-evidence { border-top: 1px solid var(--vt-test-line); }
+.vt-run-evidence strong { font-weight: 500; }
+.vt-run-evidence small { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.vt-run-result { color: var(--vt-test-muted); }
+.vt-run-result[data-match="true"] { color: var(--vt-test-good); }
+.vt-test-runtime .vt-test-evidence .vt-run-evidence,
+.vt-test-runtime .vt-test-evidence .vt-run-message { padding-inline: 0; }
+.vt-test-runtime .vt-monitor-triage-bar { font-size: 1em; border-inline-start: 3px solid var(--vt-test-warn); padding-inline: 12px; }
+.vt-run-attribution { display: inline-flex; align-items: center; gap: 8px; }
+.vt-monitor-triage-bar .vt-run-next {
+  color: var(--vt-test-accent); border-color: var(--vt-test-accent);
+  width: 7.6em; font-weight: 600; cursor: pointer;
+}
+.vt-run-next option { color: var(--vt-test-text); font-weight: normal; }
+.vt-run-next option:disabled { color: var(--vt-test-muted); }
+.vt-monitor-triage-bar .vt-triage-note { overflow-wrap: anywhere; max-height: 3em; overflow: auto; }
+.vt-monitor-run-title h2 { overflow-wrap: anywhere; }
+.vt-test-runtime .vt-test-track button { padding: 4px 9px; }
+.vt-test-runtime .vt-test-track > li { min-width: 130px; }
+@container (max-width: 600px) {
+  .vt-test-runtime .vt-monitor-run-banner, .vt-test-runtime .vt-monitor-triage-bar { padding: 6px 8px; gap: 6px; }
+  .vt-test-runtime .vt-monitor-layered { padding-inline: 6px; }
+  .vt-test-runtime .vt-run-toggle { flex-wrap: wrap; }
+  .vt-run-toggle .vt-step-time { margin-inline-start: 0; }
+  .vt-run-evidence, .vt-run-message { padding-inline: 10px; gap: 4px 10px; }
+  .vt-run-evidence small { margin-inline-start: 0; }
+  .vt-test-runtime .vt-monitor-workspace.has-drawer .vt-monitor-main { display: none; }
+  .vt-test-runtime .vt-monitor-drawer { flex: 1; min-width: 0; }
+}

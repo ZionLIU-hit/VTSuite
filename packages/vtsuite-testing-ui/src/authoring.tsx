@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import { hasCommandDrag, readCommandDrag, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
+import type { ReviewTarget } from './review.js';
 import { CommandShelf, commandStep } from './command-shelf.js';
 import { loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
@@ -8,12 +9,40 @@ import { companionMonitoring, GlobalMonitoring, StageMonitoring } from './compan
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
 import { asJson, makeStep, move, newId, stepKinds, withSteps, type Json, type Specification, type Step, type StepKind } from './model.js';
 
-export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles }: {
-  specification?: Specification; dirty: boolean; busy: boolean;
+export function Authoring({ specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles }: {
+  specification?: Specification; published?: boolean; target?: ReviewTarget; dirty: boolean; busy: boolean;
   onUpdate(spec: Specification): void; onSave(): void; onNew(): void; onImport(): void; onReview(): void; onRemove(): void;
   definitions: Json[]; resources: EditorResources; browse?: TelemetryPicker; selection?: string; select?(id: string): void;
   loadMonitoringProfiles(): Promise<Json[]>;
 }) {
+  const editor = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const root = editor.current;
+    if (!target || !root || target.stepId !== selection) return;
+    if (!target.stepId) {
+      root.querySelector<HTMLInputElement>('input[aria-label="细则名称"]')?.focus();
+      return;
+    }
+    const inspector = root.querySelector<HTMLElement>('.vt-test-inspector');
+    if (!inspector) return;
+    const branch = target.branchIndex == null ? null : inspector.querySelector<HTMLElement>(`[data-branch-index="${target.branchIndex}"]`);
+    const parent = branch ?? inspector;
+    const group = target.group === 'command' ? parent.querySelector<HTMLElement>('.vt-test-payload, .vt-test-action')
+      : target.group && parent.querySelector<HTMLElement>(`[data-criterion-group="${target.group}"]`);
+    const row = group && target.criterionIndex != null
+      ? group.querySelector<HTMLElement>(`[data-criterion-index="${target.criterionIndex}"]`) : null;
+    const match = row ?? group ?? parent;
+    for (let node: HTMLElement | null = match; node && node !== root; node = node.parentElement)
+      if (node instanceof HTMLDetailsElement) node.open = true;
+    root.querySelector('.vt-test-step-select[aria-current="step"]')?.scrollIntoView({ block: 'nearest' });
+    match.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const field = match.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+      match.querySelector<HTMLElement>('input:not([disabled]), textarea:not([disabled]), select:not([disabled])');
+    field?.focus({ preventScroll: true });
+    match.classList.add('vt-review-located');
+    const timer = window.setTimeout(() => match.classList.remove('vt-review-located'), 3200);
+    return () => { window.clearTimeout(timer); match.classList.remove('vt-review-located'); };
+  }, [target, selection]);
   const [fallbackId, setFallbackId] = useState('');
   const setSelectedId = select ?? setFallbackId;
   const [draggedStepId, setDraggedStepId] = useState('');
@@ -141,16 +170,16 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
   const stageEditor = (stage: (typeof monitoring.stages)[number]) => <StageMonitoring
     key={stage.guards[0].index} stage={stage} steps={steps} monitoring={monitoring} onChange={updateGuards}
     browse={browse} onReportChange={updateReport}/>;
-  return <section className="vt-test-stage" aria-label="细则编制" aria-busy={busy}>
+  return <section ref={editor} className="vt-test-stage" aria-label="细则编制" aria-busy={busy}>
     <div className="vt-test-document-bar">
       <div className="vt-test-document-title">
         <label><span className="vt-test-sr">细则名称</span><input aria-label="细则名称" placeholder="输入细则名称" value={spec.name} disabled={busy} onChange={event => patch({ name: event.target.value })}/></label>
-        <span><Status value={dirty ? 'DRAFT' : spec.review_status}/>{dirty && <small>有未保存的修改</small>}</span>
+        <span><Status value={dirty ? 'DRAFT' : published ? 'APPROVED' : spec.review_status}/>{dirty && <small>有未保存的修改</small>}</span>
       </div>
       <label className="vt-test-version">版本 <input aria-label="细则版本" value={spec.version} disabled={busy} onChange={event => patch({ version: event.target.value })}/></label>
       <div className="vt-test-actions">
         <button onClick={onSave} disabled={busy || (!dirty && !!spec.revision) || !spec.name.trim()}>保存草稿</button>
-        <button className="vt-test-primary" onClick={onReview} disabled={busy || !spec.name.trim() || !steps.length}>送审</button>
+        <button className="vt-test-primary" onClick={onReview} disabled={busy || !spec.name.trim() || !steps.length}>{published && !dirty ? '查看发布版' : '送审'}</button>
       </div>
     </div>
     <div className="vt-test-toolbar">

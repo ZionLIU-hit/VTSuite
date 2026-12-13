@@ -18,6 +18,7 @@ struct Reference {
     QString packetId;
     int index = -1;
     int element = -1;
+    bool ambiguous = false;
     SampleKind kind = SampleKind::Current;
     int previous = 0;
 };
@@ -98,6 +99,7 @@ Reference bindReference(const TelemetryStore& store, const QString& text,
                 continue;
             if (reference.index >= 0) {
                 reference.index = -1;
+                reference.ambiguous = true;
                 return reference;
             }
             reference.index = i;
@@ -322,8 +324,30 @@ bool formulaCriterion(const QJsonObject& criterion)
 
 QString bindIssue(const TelemetryStore& store, const Reference& reference, bool enumMembership)
 {
-    if (reference.index < 0)
-        return QStringLiteral("遥测引用不存在或不唯一：%1。").arg(reference.name);
+    if (reference.index < 0) {
+        const auto field = reference.name.section(QLatin1Char('/'), -1).trimmed();
+        if (field.isEmpty())
+            return QStringLiteral("尚未选择遥测，请先选取这条判据的遥测参数。");
+        bool ambiguous = reference.ambiguous;
+        if (reference.sourceId.isEmpty() && reference.packetId.isEmpty()) {
+            // An ambiguous alias is deliberately absent from TelemetryStore's direct lookup.
+            const auto id = field.section(QLatin1Char('['), 0, 0);
+            int matches = 0;
+            for (int i = 0; i < store.size(); ++i) {
+                const auto& definition = store.definition(i);
+                if ((definition.id == id || definition.originalId == id || definition.aliases.contains(id))
+                    && ++matches > 1) {
+                    ambiguous = true;
+                    break;
+                }
+            }
+        }
+        if (ambiguous)
+            return QStringLiteral("存在多个同名遥测“%1”，请从列表指定来源和报文。").arg(field);
+        if (!reference.sourceId.isEmpty() || !reference.packetId.isEmpty())
+            return QStringLiteral("所选来源或报文中未找到“%1”，请重新选取遥测。").arg(field);
+        return QStringLiteral("当前协议未找到“%1”，请核对遥测标识或切换协议。").arg(field);
+    }
     const auto& definition = store.definition(reference.index);
     if (!definition.enabled)
         return QStringLiteral("遥测未启用：%1。").arg(reference.name);

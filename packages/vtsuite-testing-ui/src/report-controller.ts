@@ -1,7 +1,7 @@
 import type { ReportBridge, ReportExport, ReportPolicy, ReportRun, RenderReportPlot } from '../../vtsuite-library-ui/src/report-types.js';
 import { type Call, type Run, isLive } from './model.js';
 import { readReportRun } from './report-run.js';
-import { prepareReport } from './report-preview.js';
+import { prepareReport, reportFolder } from './report-preview.js';
 import { exportReport } from './report-upload.js';
 
 type Locations = {sources: {id: string; displayName: string; path: string}[]; defaultRoot: string};
@@ -89,7 +89,7 @@ export class ReportController implements ReportBridge {
       const input = await prepareReport({runs:[run],filename:automaticFilename(run)},this.renderPlot);
       const receipt = await this.save(input);
       const missing = input.runs.flatMap(r => r.items).filter(item => item.selected && item.warning).length;
-      this.host.notify(id,['已生成报告 ' + receipt.path, missing ? missing + ' 项绘图提示，详见报告' : '', ...receipt.warnings ?? []].filter(Boolean).join(' · '));
+      this.host.notify(id,['报告已保存至 ' + reportFolder(receipt.path), missing ? missing + ' 项绘图提示，详见报告' : '', ...receipt.warnings ?? []].filter(Boolean).join(' · '));
     }).catch(e => this.host.notify(id,'自动报告未生成，可从档案重试。' + message(e),true));
   }
   private check(id:string) {

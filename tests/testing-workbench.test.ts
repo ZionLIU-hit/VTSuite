@@ -47,7 +47,7 @@ test('the monitor defaults to a live run while honoring an explicit visible sele
   assert.equal(preferredRun([done], '')?.runId, 'done');
 });
 
-test('preparing approval stays read-only and an asynchronous review cannot cross models', async () => {
+test('a single-click publication cannot cross models while review is pending', async () => {
   const calls: string[] = [];
   let releaseReview: ((result: Approval) => void) | undefined;
   const controller = new TestingController(async (_modelId, method) => {
@@ -59,12 +59,12 @@ test('preparing approval stays read-only and an asynchronous review cannot cross
   }, async (_modelId, method) => { throw new Error('Unexpected human operation: ' + method); });
   controller.selectModel('one');
   await controller.acceptImport({ ...makeSpecification('one', '流程'), review_status: 'PENDING_REVIEW', revision: 'r1' }, 'one');
-  let presented = false;
-  const pending = controller.prepareApproval(() => { presented = true; });
+  controller.patch({ phase: 'review', preflight: { hash: 'check', errors: [], warnings: [], frozen_steps: [] } });
+  const pending = controller.publish();
   controller.selectModel('two');
   releaseReview?.({ bindingMessage: 'model-one-only', preflight: { errors: [], warnings: [], frozen_steps: [] } });
   await pending;
-  assert.equal(presented, false);
+  assert.equal(controller.getSnapshot().publication, undefined);
   assert.equal(controller.getSnapshot().draft, undefined);
   assert.ok(calls.includes('test.publish.review'));
   assert.ok(!calls.includes('test.publish.approve'));

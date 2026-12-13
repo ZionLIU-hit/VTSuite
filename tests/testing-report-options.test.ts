@@ -21,7 +21,7 @@ test('report options are collapsed, apply to judgements only, and leave old step
   assert.match(html, /<option value="failure" selected="">仅失败时出图/);
   assert.match(html, /前置时间（s）<input[^>]*value="5"/);
   assert.match(html, /后置时间（s）<input[^>]*value="5"/);
-  assert.match(html, /添加参考遥测/);
+  assert.match(html, /叠加对比曲线.*只用于同图对比，不参与判读/);
   assert.deepEqual(step, before);
   assert.doesNotMatch(renderStep({ ...makeStep('COMMAND'), dispatch: step.dispatch }), /报告设置/);
 });
@@ -45,7 +45,7 @@ test('reference curves use source and packet identities and never store a live v
   assert.equal(picked.length, 2);
   assert.deepEqual(picked[0], { ...def.identity, name: def.name, unit: def.unit });
   const html = renderToStaticMarkup(React.createElement(ReportSettings, { value: { variables: picked }, onChange() {} }));
-  assert.match(html, /移除参考遥测 温度 · temperature/);
+  assert.match(html, /移除对比曲线 温度 · temperature/);
   assert.doesNotMatch(html, /source-A|source-B/);
 });
 

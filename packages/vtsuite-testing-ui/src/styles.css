@@ -156,74 +156,92 @@
 }
 .vt-test-nested { display: grid; align-items: start; }
 .vt-test-nested > button { justify-self: start; }
-.vt-test-command-fields { display: grid; gap: 7px; }
-.vt-test-command-value-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 2px 14px; }
+.vt-test-command-fields { display: grid; gap: 5px; }
+.vt-test-command-value-list {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 225px), 1fr));
+  gap: 5px 16px; padding: 3px 0;
+}
 .vt-test-command-value-list > div {
-  display: grid; align-items: center; grid-template-columns: minmax(100px, .7fr) minmax(0, 1fr); gap: 8px;
-  padding: 3px 0; border-bottom: 1px solid var(--vt-test-line);
+  display: grid; align-items: center; grid-template-columns: minmax(75px, auto) minmax(0, 155px); gap: 7px;
 }
 .vt-test-command-value-list > div > span { min-width: 0; overflow-wrap: anywhere; }
 .vt-test-command-value-list :is(input, button) { width: 100%; }
+.vt-test-command-value-list button { white-space: normal; overflow-wrap: anywhere; }
 .vt-test-command-value-list input[aria-invalid="true"] { border-color: var(--vt-test-bad); }
-.vt-test-command-preview { display: grid; gap: 4px; padding: 6px 8px; border-left: 2px solid var(--vt-test-accent); background: var(--vt-test-panel); }
-.vt-test-command-preview code { white-space: pre-wrap; word-break: break-word; max-height: 10em; overflow-y: auto; }
 .vt-test-atom { margin: 0 0 5px; padding: 5px 7px; border: 1px solid var(--vt-test-line); border-radius: 4px; }
 .vt-test-atom > summary { cursor: pointer; overflow-wrap: anywhere; }
 .vt-test-atom > .vt-test-step-identity { margin-top: 5px; }
 .vt-test-step-identity, .vt-test-step-row {
   display: flex; flex-wrap: wrap; align-items: end; gap: 5px 9px;
 }
-.vt-test-step-identity > .vt-test-field { flex: 1 1 130px; max-width: 230px; }
-.vt-test-step-identity > .vt-test-field:first-child { flex: 3 1 140px; max-width: none; }
-.vt-test-step-row > .vt-test-field { flex: 1 1 155px; }
+.vt-test-step-identity > .vt-test-field { flex: 1 1 125px; max-width: 210px; }
+.vt-test-step-identity > .vt-test-field:first-child { flex: 3 1 140px; max-width: 430px; }
+.vt-test-step-row > .vt-test-field { flex: 1 1 150px; }
 .vt-test-step-row > .vt-test-full, .vt-test-step-identity > .vt-test-full { flex: 1 0 100%; min-width: 0; }
-.vt-test-payload > .vt-test-field:nth-of-type(-n+2) { flex: .5 1 135px; }
+.vt-test-payload > .vt-test-field { max-width: 250px; }
+.vt-test-payload > .vt-test-field:nth-of-type(-n+2) { flex: .5 1 120px; max-width: 154px; }
 .vt-test-payload > .vt-test-full:empty, .vt-test-payload > .vt-test-full:has(> .vt-test-nested:only-child:empty) { display: none; }
 .vt-test-timing { align-items: start; }
-.vt-test-timing > .vt-test-field { max-width: 270px; }
+.vt-test-timing > .vt-test-field { flex: 0 1 210px; }
 .vt-test-inspector-body .vt-test-field { gap: 2px; }
 .vt-test-expectation, .vt-test-formula { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
 .vt-test-criterion {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 7px; align-items: end;
   container: criterion / inline-size;
 }
-.vt-test-criterion + .vt-test-criterion { border-top: 1px solid var(--vt-test-line); padding-top: 5px; }
 .vt-test-criterion > .vt-test-inline-alert { grid-column: 1 / -1; }
 .vt-test-formula + .vt-test-icon { align-self: start; }
+.vt-test-formula summary { width: fit-content; cursor: pointer; }
+.vt-test-insert > .vt-test-field { max-width: 235px; }
+/* An expression reads left to right. Keep its delete control next to the last operand. */
+.vt-test-criterion:has(.vt-test-criterion-fields) { max-width: 580px; }
+.vt-test-criterion:has(.vt-test-range) { max-width: 705px; }
+.vt-test-criterion:has(.vt-test-tolerance) { max-width: 823px; }
 .vt-test-criterion-fields {
-  display: grid; align-items: end; gap: 4px 7px; grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: grid; align-items: center; gap: 4px 7px; grid-template-columns: repeat(2, minmax(0, 1fr));
 }
+.vt-test-criterion-fields .vt-test-field > span {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.vt-test-range, .vt-test-tolerance {
+  display: grid; grid-column: 1 / -1; min-width: 0; align-items: center; gap: 6px;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+}
+.vt-test-range > span { color: var(--vt-test-muted); }
+.vt-test-tolerance { grid-template-columns: minmax(115px, 1fr) minmax(0, 1fr); }
+.vt-test-range { max-width: 245px; }
+.vt-test-tolerance { max-width: 236px; }
 /* Use the actual editing pane width, including in a nested branch. */
 @container step-editor (min-width: 450px) {
   .vt-test-step-identity > .vt-test-field { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 6px; }
 }
-@container step-editor (270px <= width <= 335px) or (min-width: 690px) {
+@container step-editor (min-width: 265px) {
   .vt-test-timing > .vt-test-field {
     display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 6px;
   }
+  .vt-test-timing > .vt-test-field:has(input) { flex-basis: 232px; }
+  .vt-test-timing > .vt-test-field > input { max-width: 96px; }
   .vt-test-timing > .vt-test-field > small { grid-column: 1 / -1; }
 }
-@container criterion (max-width: 259px) {
+@container criterion (max-width: 245px) {
   .vt-test-criterion-fields { grid-template-columns: minmax(0, 1fr); }
+  .vt-test-tolerance { grid-template-columns: minmax(0, 1fr); }
 }
-@container criterion (min-width: 260px) and (max-width: 549px) {
-  .vt-test-criterion-fields:is([data-op="between"], [data-op="outside"]) > :first-child { grid-column: 1 / -1; }
+@container criterion (min-width: 246px) and (max-width: 489px) {
+  .vt-test-criterion-fields:has(.vt-test-range) > :first-child { grid-column: 1 / -1; }
 }
-@container criterion (min-width: 550px) {
-  .vt-test-criterion-fields { grid-template-columns: minmax(140px, 2fr) minmax(95px, 1fr) minmax(105px, 1fr) minmax(125px, 1.3fr); }
-  .vt-test-criterion-fields:is([data-op="between"], [data-op="outside"], [data-op="approximately_equal"]) {
-    grid-template-columns: minmax(155px, 1.5fr) repeat(2, minmax(0, 1fr));
-  }
+@container criterion (min-width: 490px) {
+  .vt-test-criterion-fields { grid-template-columns: minmax(135px, 1fr) 92px 105px 112px; }
+  .vt-test-criterion-fields:has(.vt-test-range) { grid-template-columns: minmax(0, 1fr) 92px 105px; }
+  .vt-test-criterion-fields:has(.vt-test-tolerance) { grid-template-columns: minmax(0, 1fr) 92px 105px 112px; }
 }
-@container criterion (min-width: 650px) {
-  .vt-test-criterion-fields:is([data-op="between"], [data-op="outside"]) {
-    grid-template-columns: minmax(150px, 1.7fr) repeat(4, minmax(105px, 1fr));
-  }
+@container criterion (min-width: 610px) {
+  .vt-test-criterion-fields:has(.vt-test-range) { grid-template-columns: minmax(0, 1fr) 92px 105px 237px; }
+  .vt-test-range { grid-column: auto; }
 }
-@container criterion (min-width: 790px) {
-  .vt-test-criterion-fields[data-op="approximately_equal"] {
-    grid-template-columns: minmax(150px, 1.7fr) repeat(5, minmax(105px, 1fr));
-  }
+@container criterion (min-width: 730px) {
+  .vt-test-criterion-fields:has(.vt-test-tolerance) { grid-template-columns: minmax(0, 1fr) 92px 105px 112px 236px; }
+  .vt-test-tolerance { grid-column: auto; }
 }
 .vt-test-hint { color: var(--vt-test-muted); font-size: .88em; padding: 3px 0; }
 .vt-test-hint code { color: var(--vt-test-text); }
@@ -584,7 +602,6 @@
 .vt-test-block > summary small { margin-inline-start: 12px; }
 .vt-test-block > :not(summary) { margin: 5px 6px 4px 9px; }
 .vt-test-block .vt-test-field { min-width: 0; }
-.vt-test-command-preview > summary { color: var(--vt-test-accent); cursor: pointer; }
 .vt-test-inspector-body .vt-test-atom > fieldset { border-inline-start: 2px solid var(--vt-test-line); padding-inline-start: 10px; }
 .vt-test-shelf {
   flex: 0 1 auto; min-width: 0; min-height: 60px; padding: 8px 14px; max-height: min(25vh, 205px);

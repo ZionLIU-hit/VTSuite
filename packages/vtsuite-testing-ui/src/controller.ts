@@ -1,11 +1,11 @@
-import { makeSpecification, makeStep, publicRef, telemetryAtom, withSteps, type Call, type Json, type Phase, type Preflight, type Publication, type QueueItem, type Run, type Specification } from './model.js';
-import type { Diff } from './review.js';
+import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type Json, type Phase, type Preflight, type Publication, type QueueItem, type Run, type Specification } from './model.js';
+import type { Diff, ReviewTarget } from './review.js';
 
 export type MonitorTarget = { kind: 'live'; runId: string } | { kind: 'record'; runId: string };
 type Specialized = (modelId: string, method: 'approvePublication' | 'startExecution' | 'confirmStep', args: Json) => Promise<object>;
 export type TestingState = {
   modelId: string; phase: Phase; draft?: Specification; dirty: boolean; busy: boolean; listed: Specification[]; authorStepId: string;
-  preflight?: Preflight; diff?: Diff; publications: Publication[]; publication?: Publication; catalogPublications: Publication[]; initialRun?: Run;
+  reviewTarget?: ReviewTarget; preflight?: Preflight; diff?: Diff; publications: Publication[]; publication?: Publication; catalogPublications: Publication[]; initialRun?: Run;
   queue: QueueItem[]; liveRuns: Run[]; monitorTarget?: MonitorTarget; monitorRefreshTick: number;
   notice: string; error: string; pendingNavigation?: () => void;
 };
@@ -14,8 +14,15 @@ const initial = (modelId: string): TestingState => ({
   queue: [], liveRuns: [], monitorRefreshTick: 0, notice: '', error: '',
 });
 export type Approval = { bindingMessage: string; preflight: Preflight };
+// Draft files are immutable inputs to publication. Compare exact source revisions,
+// so a later edit with the same human-readable version remains a separate draft.
+export function isPublished(draft: Specification, releases: Publication[]) {
+  return !!draft.revision && releases.some(item => item.specification_id === draft.specification_id &&
+    (item.source_revision ?? item.specification?.revision) === draft.revision);
+}
 export class TestingController {
   private snapshot = initial('');
+  private readonly listing = new Map<string, number>();
   private readonly models = new Map<string, TestingState>();
   private readonly listeners = new Set<() => void>();
   constructor(private readonly request: (modelId: string, method: string, args: Json) => Promise<object>, readonly ui: Specialized) {}
@@ -24,6 +31,8 @@ export class TestingController {
   private emit() { for (const listener of this.listeners) listener(); }
   patch(change: Partial<TestingState>, modelId = this.snapshot.modelId) {
     const state = { ...(this.models.get(modelId) ?? initial(modelId)), ...change };
+    if (state.phase !== 'author' || change.draft || change.authorStepId !== undefined && !change.reviewTarget)
+      state.reviewTarget = undefined;
     this.models.set(modelId, state);
     if (modelId === this.snapshot.modelId) { this.snapshot = state; this.emit(); }
   }
@@ -48,16 +57,24 @@ export class TestingController {
     finally { this.patch({ busy: false }, modelId); }
   }
   async list(modelId: string) {
+    const version = (this.listing.get(modelId) ?? 0) + 1;
+    this.listing.set(modelId, version);
     const call = this.call(modelId);
     const { specifications } = await call<{ specifications: Specification[] }>('test.spec.list');
-    this.patch({ listed: specifications ?? [] }, modelId);
     const { publications } = await call<{ publications: Publication[] }>('test.publish.list');
-    this.patch({ catalogPublications: publications ?? [] }, modelId);
+    if (this.listing.get(modelId) === version)
+      this.patch({ listed: specifications ?? [], catalogPublications: publications ?? [] }, modelId);
   }
   private guarded(continueTo: () => void) {
     if (this.snapshot.busy) return;
     if (this.snapshot.dirty) this.patch({ pendingNavigation: continueTo });
     else continueTo();
+  }
+  locate(target: ReviewTarget) {
+    const { draft, busy } = this.snapshot;
+    if (!draft || busy) return;
+    const stepId = draft.steps.find(step => step.step_id === target.stepId)?.step_id ?? '';
+    this.patch({ phase: 'author', authorStepId: stepId, reviewTarget: { ...target, stepId }, notice: '', error: '' });
   }
   open(specificationId: string) {
     if (this.snapshot.draft?.specification_id === specificationId) { this.patch({ phase: 'author' }); return; }
@@ -107,9 +124,9 @@ export class TestingController {
   }
   private async saveFor(id: string, call: Call) {
     const state = this.models.get(id);
-    const draft = state?.draft;
+    const draft = state?.draft && normalizeDraftTolerances(state.draft);
     if (!draft) throw new Error('请先选择或新建细则。');
-    if (!state?.dirty && draft.revision) return draft;
+    if (!state?.dirty && draft === state?.draft && draft.revision) return draft;
     const { specification } = await call<{ specification: Specification }>('test.spec.saveDraft', {
       specification: { ...draft, name: draft.name.trim() }, ...this.idArgs(draft),
     });
@@ -169,30 +186,28 @@ export class TestingController {
       this.patch({ publication }, id);
     });
   }
-  prepareApproval(open: (approval: Approval) => void) {
-    const { draft, dirty, modelId, preflight } = this.snapshot;
-    if (!draft || dirty) return;
+  publish() {
+    const { draft, dirty, preflight } = this.snapshot;
+    if (!draft?.revision || dirty || draft.review_status !== 'PENDING_REVIEW' ||
+        !preflight?.hash || preflight.errors.length || isPublished(draft, this.snapshot.publications)) return;
     return this.act(async (id, call) => {
       const approval = await call<Approval>('test.publish.review', this.idArgs(draft));
+      if (this.snapshot.modelId !== id || this.snapshot.draft !== draft || this.snapshot.phase !== 'review') return;
       this.patch({ preflight: approval.preflight }, id);
-      if (approval.preflight.errors?.length || !approval.bindingMessage) throw new Error('当前细则存在发布阻断项，请核对发布前检查。');
-      if (preflight?.hash && approval.preflight.hash !== preflight.hash) {
+      if (approval.preflight.errors.length || !approval.bindingMessage) throw new Error('请先处理预检中列出的问题。');
+      if (approval.preflight.hash !== preflight.hash) {
         const diff = await call<Diff>('test.spec.diff', this.idArgs(draft));
-        this.patch({ diff, notice: '审核依据已变化。请核对更新的预检和版本差异后重新批准。' }, id);
+        this.patch({ diff, notice: '预检结果已变化，请核对后重新批准。' }, id);
         return;
       }
-      if (id === modelId && this.snapshot.modelId === modelId) open(approval);
-    });
-  }
-  approve(approval: Approval, close: () => void) {
-    const { draft, dirty } = this.snapshot;
-    if (!draft || dirty) return;
-    return this.act(async (id, call) => {
-      const { publication } = await this.ui(id, 'approvePublication', { ...this.idArgs(draft), bindingMessage: approval.bindingMessage }) as { publication: Publication };
-      close();
-      const { specification } = await call<{ specification: Specification }>('test.spec.get', { specificationId: draft.specification_id });
-      this.patch({ draft: specification, notice: '已固化发布 Rev #' + publication.publication_revision + '。' }, id);
-      await this.loadPublications(id, publicRef(publication).specificationId, publication.publication_revision);
+      const { publication } = await this.ui(id, 'approvePublication', {
+        ...this.idArgs(draft), bindingMessage: approval.bindingMessage,
+      }) as { publication: Publication };
+      const merge = (items: Publication[]) => [publication, ...items.filter(item =>
+        item.specification_id !== publication.specification_id || item.publication_revision !== publication.publication_revision)];
+      const state = this.models.get(id)!;
+      this.patch({ publication, publications: merge(state.publications), catalogPublications: merge(state.catalogPublications),
+        preflight: undefined, diff: undefined, notice: '已发布第 ' + publication.publication_revision + ' 版。' }, id);
       await this.list(id);
     });
   }
@@ -217,10 +232,27 @@ export class TestingController {
       preflight: undefined, diff: undefined, notice: '已将指令加入细则草稿。' });
     return true;
   }
+  async reviseRun(specificationId: string, publicationRevision: number, showEditor: () => void) {
+    const { modelId } = this.snapshot;
+    let loaded: Publication | undefined;
+    await this.act(async (_, request) => {
+      const { publication } = await request<{ publication: Publication }>('test.publish.get', { specificationId, publicationRevision });
+      if (!publication?.specification || publication.specification_id !== specificationId || publication.publication_revision !== publicationRevision)
+        throw new Error('未能读取本次运行的细则版本。');
+      loaded = publication;
+    });
+    // Restore after the fetch releases the busy guard. Show any unsaved-draft
+    // prompt in the authoring panel, even when coming from the monitor.
+    if (!loaded || this.snapshot.modelId !== modelId) return;
+    this.restoreFromPublication(loaded);
+    showEditor();
+  }
   restoreFromPublication(publication: Publication, onReady?: () => void) {
     if (!publication.specification) return;
     this.guarded(() => {
-      const cloned = JSON.parse(JSON.stringify(publication.specification)) as Specification;
+      const cloned = structuredClone((publication.source_specification ?? publication.specification) as Specification);
+      const revisions = this.snapshot.catalogPublications.filter(item => item.specification_id === cloned.specification_id)
+        .sort((a, b) => b.publication_revision - a.publication_revision);
       const existingRevision = this.snapshot.draft?.specification_id === cloned.specification_id
         ? this.snapshot.draft.revision
         : this.snapshot.listed.find(item => item.specification_id === cloned.specification_id)?.revision;
@@ -236,7 +268,8 @@ export class TestingController {
         phase: 'author',
         preflight: undefined,
         diff: undefined,
-        notice: `已将 Rev #${publication.publication_revision} 恢复为可编辑草稿，修改后请保存并重新审核固化。`,
+        publication, publications: revisions.length ? revisions : [publication],
+        notice: `已从第 ${publication.publication_revision} 版创建草稿，修改后请重新送审。`,
       });
       onReady?.();
     });

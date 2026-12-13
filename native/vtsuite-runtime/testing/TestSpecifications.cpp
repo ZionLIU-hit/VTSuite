@@ -167,6 +167,7 @@ QJsonObject publicationSummary(const QJsonObject& publication) {
                          "source_spec_sha256", "snapshot_sha256"})
     result[key] = publication.value(key);
   result["name"] = publication.value("specification").toObject().value("name");
+  result["source_revision"] = publication.value("specification").toObject().value("revision");
   return result;
 }
 

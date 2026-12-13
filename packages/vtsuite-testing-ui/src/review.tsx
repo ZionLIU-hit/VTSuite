@@ -10,13 +10,49 @@ import type { EditorResources, ResourceChoice } from './step-editor.js';
 
 export type Diff = { changes: Json[]; previousRevision?: number };
 export type LaunchMode = 'queue' | 'direct' | 'judge';
+export type ReviewTarget = {
+  stepId: string;
+  group?: 'trigger' | 'expectation' | 'branch-trigger' | 'branch-expectation' | 'command';
+  branchIndex?: number;
+  criterionIndex?: number;
+};
 type ReviewProps = {
+  onLocate?(target: ReviewTarget): void;
   specification?: Specification; dirty: boolean; preflight?: Preflight; diff?: Diff; publications: Publication[];
   publication?: Publication; resources?: EditorResources; busy: boolean; onAuthor(): void; onCheck(): void; onApprove(): void;
   onSelectPublication(revision: number): void; onLaunch(mode: LaunchMode): void; onAgent(): void;
   onOpenMonitor?(): void; onRestorePublication?(publication: Publication): void;
 };
-type Issue = { message: string; tone: 'bad' | 'warn' };
+type Issue = {
+  subject: string; problem: string; tone: 'bad' | 'warn'; target: ReviewTarget; nested: boolean;
+};
+
+export function reviewTarget(
+  step: Step | undefined, byId: Map<string, Step>, field: string | undefined, branchIndex: number, index: number, code: unknown,
+): ReviewTarget {
+  // Expanded steps are read-only. Locate the parent call that is editable in this draft.
+  if (!step) return { stepId: '' };
+  if (step.call_step_id) {
+    let current = step;
+    const seen = new Set<string>();
+    while (typeof current.call_step_id === 'string' && !seen.has(current.step_id)) {
+      seen.add(current.step_id);
+      const parent = byId.get(current.call_step_id);
+      if (!parent) return { stepId: '' };
+      current = parent;
+    }
+    return { stepId: current.step_id, group: 'command' };
+  }
+  const branch = branchIndex >= 0;
+  const target: ReviewTarget = { stepId: step.step_id };
+  if (branch) target.branchIndex = branchIndex;
+  if (field === 'expectation') target.group = branch ? 'branch-expectation' : 'expectation';
+  else if (field === 'dispatch' || field === 'criteria_group' || code === 'TEST_BRANCH_CRITERION_REQUIRED')
+    target.group = branch ? 'branch-trigger' : 'trigger';
+  else if (field === 'payload' || field === 'target_step_id' || branch) target.group = 'command';
+  if (Number.isInteger(index) && index > 0) target.criterionIndex = index - 1;
+  return target;
+}
 
 function resourceName(choices: ResourceChoice[] | undefined, id: unknown) {
   const label = choices?.find(item => item.id === id)?.label;
@@ -60,9 +96,17 @@ function targetLabel(command: FrozenCommand) {
   return [channel, address, mode].filter(Boolean).join(' · ');
 }
 
-function IssueList({ items }: { items: Issue[] }) {
-  return <ul className="vt-review-issues">{items.map((item, index) =>
-    <li key={index} data-tone={item.tone}><b>{item.tone === 'bad' ? '阻断' : '警告'}</b> {item.message}</li>)}</ul>;
+function IssueList({ items, onLocate, busy }: { items: Issue[]; onLocate?: ReviewProps['onLocate']; busy?: boolean }) {
+  return <ul className="vt-review-issues">{items.map((item, index) => {
+    const label = item.nested ? '定位引用' : item.target.stepId ? '定位修改' : '返回编制';
+    return <li key={index} data-severity={item.tone}>
+      <b data-tone={item.tone}>{item.tone === 'bad' ? '阻断' : '警告'}</b>
+      <span className="vt-review-subject">{item.subject || (item.target.stepId ? '步骤设置' : '细则设置')}</span>
+      <span className="vt-review-problem">{item.problem}</span>
+      {onLocate && <button type="button" disabled={busy} onClick={() => onLocate(item.target)}
+        aria-label={[label, item.subject, item.problem].filter(Boolean).join(' ')}>{label}</button>}
+    </li>;
+  })}</ul>;
 }
 
 function Criteria({ value, result, fallback }: { value?: Expectation | null; result?: boolean; fallback?: string }) {
@@ -83,7 +127,7 @@ function Parameters({ payload, resources }: { payload: Payload; resources?: Edit
   const memory = ['memory_write', 'firmware_memory'].includes(payload.command_source ?? '');
   const parameters = binary ? [] : Object.entries(asJson(memory ? payload.header_parameters : payload.parameters));
   return <>
-    <div>{commandName(payload, resources)}{protocol && <small> · {protocol}</small>}</div>
+    <span>{commandName(payload, resources)}{protocol && <small>　{protocol}</small>}</span>
     {parameters.length > 0 && <dl className="vt-review-parameters">{parameters.map(([key, value]) =>
       <div key={key}><dt>{key}</dt><dd>{textOf(value) || '未填写'}</dd></div>)}</dl>}
     {memory && payload.memory_writes?.map((write, index) => <div key={index}>{textOf(write.qualifiedName)}　{textOf(write.value)}</div>)}
@@ -112,42 +156,43 @@ function EncodedCommands({ commands, showTargets }: { commands: FrozenCommand[];
 
 type RowProps = {
   step: Step; index: number; name: string; frozen?: Json; resources?: EditorResources;
-  issues: Issue[]; checked: boolean; showTargets: boolean;
+  issues: Issue[]; checked: boolean; showTargets: boolean; onLocate?: ReviewProps['onLocate']; busy?: boolean;
 };
 
-export function ReviewDetails({ step, name, frozen, resources, issues, showTargets }: RowProps) {
+export function ReviewDetails({ step, name, frozen, resources, showTargets }: RowProps) {
   const dispatch = step.dispatch;
   const branches = branchesOf(step);
   const command = step.step_kind === 'COMMAND' && !branches.length;
   const conditional = dispatch?.mode === 'CONDITION' || !!dispatch?.criteria_group;
   return <div className="vt-review-detail">
-    {!!issues.length && <IssueList items={issues}/>}
     {step.description && <p>{step.description}</p>}
-    <div className="vt-review-columns">
+    <div className="vt-review-rows">
       <section><h4>步骤触发</h4>
-        <div>{summarizeDispatch(dispatch)}</div>
+        {(!conditional || dispatch?.delay_ms || dispatch?.after_condition_delay_ms || dispatch?.anchor?.startsWith('ANCHOR_'))
+          ? <div>{summarizeDispatch(dispatch)}</div> : null}
         {conditional && <>
-          <Criteria value={dispatch?.criteria_group}/>
+          <Criteria value={dispatch?.criteria_group} fallback="未设置触发条件"/>
           {dispatch?.timeout_ms != null && <small>等待上限 {formatDuration(dispatch.timeout_ms)}</small>}
         </>}
         {step.require_manual_confirm && <small>执行前需人工确认</small>}
         {step.establishes_anchor && <small>建立 {step.establishes_anchor}</small>}
       </section>
       <section><h4>{command ? '指令内容' : '步骤动作'}</h4>
-        {command ? <Parameters payload={step.payload ?? {}} resources={resources}/> : <div>{name}</div>}
+        {command ? <div className="vt-review-command"><Parameters payload={step.payload ?? {}} resources={resources}/></div> : <div>{name}</div>}
         {!branches.length && frozen && <EncodedCommands commands={publicationCommands([frozen])} showTargets={showTargets}/>}
       </section>
-      <section><h4>结果判读</h4>
-        <Criteria result value={step.expectation} fallback={branches.length ? '见分支判据' : '未设置'}/>
-      </section>
+      {(!branches.length || step.expectation) && <section><h4>结果判读</h4>
+        <Criteria result value={step.expectation} fallback="未设置"/>
+      </section>}
     </div>
     {branches.map((branch, index) => {
       const compiled = (frozen?.compiled_branches as Json[] | undefined)?.find(row => row.branch_id === branch.branch_id);
-      return <div className="vt-review-columns vt-review-branch" key={branch.branch_id || index}>
-        <section><h4>{branch.name || '分支 ' + (index + 1)}</h4><Criteria value={branch.criteria_group ?? branch.dispatch?.criteria_group}/></section>
-        <section><Parameters payload={branch.payload ?? branch} resources={resources}/>
+      return <div className="vt-review-rows vt-review-branch" key={branch.branch_id || index}>
+        <strong>{branch.name || '分支 ' + (index + 1)}</strong>
+        <section><h4>分支触发</h4><Criteria value={branch.criteria_group ?? branch.dispatch?.criteria_group} fallback="未设置触发条件"/></section>
+        <section><h4>分支指令</h4><div className="vt-review-command"><Parameters payload={branch.payload ?? branch} resources={resources}/></div>
           {compiled && <EncodedCommands commands={publicationCommands([compiled])} showTargets={showTargets}/>}</section>
-        <section><Criteria result value={branch.expectation}/></section>
+        <section><h4>结果判读</h4><Criteria result value={branch.expectation} fallback="未设置"/></section>
       </div>;
     })}
   </div>;
@@ -170,10 +215,12 @@ function ReviewRow(props: RowProps) {
       <td>{name}</td>
       <td>{summarizeExpectation(step.expectation) || '—'}</td>
       {checked && <td>{first ? <span data-tone={first.tone}>
-        <b>{first.tone === 'bad' ? '阻断' : '警告'}</b> {!expanded && first.message}
-        {!expanded && issues.length > 1 && <small>另有 {issues.length - 1} 项</small>}
+        <b>{issues.length} 项问题</b>
       </span> : <span data-tone="good">通过</span>}</td>}
     </tr>
+    {!!issues.length && <tr><td className="vt-review-findings" colSpan={checked ? 6 : 5}>
+      <IssueList items={issues} onLocate={props.onLocate} busy={props.busy}/>
+    </td></tr>}
     {expanded && <tr><td className="vt-review-expanded" colSpan={checked ? 6 : 5}><ReviewDetails {...props}/></td></tr>}
   </>;
 }
@@ -203,12 +250,12 @@ export function Review(props: ReviewProps) {
   const { specification, publication, dirty } = props;
   if (!specification && !publication?.specification)
     return <Empty title="选择待审核的测试细则" actions={<button onClick={props.onAuthor}>返回编制</button>}>保存草稿后，可以核对步骤清单、判据与固化指令。</Empty>;
-  return <VersionReview key={[specification?.specification_id ?? publication?.specification_id, specification?.revision, dirty].join('/')} {...props}/>;
+  return <VersionReview key={[specification?.specification_id ?? publication?.specification_id, specification?.revision, dirty, props.publications[0]?.publication_revision].join('/')} {...props}/>;
 }
 
 function VersionReview({
   specification, dirty, preflight, publications, publication, resources, busy,
-  onAuthor, onCheck, onApprove, onSelectPublication, onLaunch, onAgent, onOpenMonitor, onRestorePublication,
+  onAuthor, onCheck, onApprove, onLocate, onSelectPublication, onLaunch, onAgent, onOpenMonitor, onRestorePublication,
 }: ReviewProps) {
   // The controller also loads the latest release while reviewing an unpublished draft.
   // Keep the displayed document, validation results, bytes and executable version together.
@@ -229,12 +276,15 @@ function VersionReview({
   const byStep = new Map(frozen.map(entry => [entry.step_id, entry]));
   const commands = publicationCommands(frozen);
   const targets = [...new Set(commands.map(targetLabel).filter(Boolean))];
+  const stepsById = new Map(steps.map(step => [step.step_id, step]));
   const issues = new Map<number, Issue[]>();
   for (const [items, tone] of [[errors, 'bad'], [warnings, 'warn']] as const) {
     for (const item of items) {
-      const { stepIndex, message } = preflightIssue(item, steps);
+      const { stepIndex, subject, problem, field, index, branchIndex } = preflightIssue(item, steps);
+      const step = steps[stepIndex];
       const current = issues.get(stepIndex) ?? [];
-      current.push({ tone, message });
+      current.push({ tone, subject, problem, nested: !!step?.call_step_id,
+        target: reviewTarget(step, stepsById, field, branchIndex, index, asJson(item).code) });
       issues.set(stepIndex, current);
     }
   }
@@ -271,7 +321,7 @@ function VersionReview({
           <button onClick={onCheck} disabled={busy || dirty || !document.revision}>重新预检</button>
           {!alreadyPublished && <button className="vt-test-primary" onClick={onApprove}
             disabled={busy || dirty || document.review_status !== 'PENDING_REVIEW' || !check || errors.length > 0}>
-            批准并固化发布…
+            批准并固化发布
           </button>}
           <MoreActions>
             <button onClick={onAgent} disabled={busy || !check}>辅助审阅</button>
@@ -297,14 +347,14 @@ function VersionReview({
         {targets.length === 1 && <p className="vt-review-target">发送目标　{targets[0]}</p>}
         {targets.length > 1 && <p className="vt-review-target">共 {targets.length} 个发送目标，展开步骤查看。</p>}
         {!release && !check && <p className="vt-test-muted">{dirty ? '草稿有未保存修改，请返回编制页保存后再预检。' : '请重新预检以核对步骤与指令。'}</p>}
-        {issues.has(-1) && <IssueList items={issues.get(-1)!}/>}
+        {issues.has(-1) && <IssueList items={issues.get(-1)!} onLocate={onLocate} busy={busy}/>}
         {!steps.length ? <p className="vt-test-muted">当前细则暂无步骤。</p>
           : <div className="vt-test-table-scroll"><table className="vt-test-table vt-test-review-steps">
             <thead><tr><th>步骤</th><th>名称</th><th>触发时机</th><th>动作 / 指令</th><th>预期判据</th>{check && <th>预检</th>}</tr></thead>
             <tbody key={release?.publication_revision ?? 'draft'}>{steps.map((step, index) =>
               <ReviewRow key={step.step_id || index} step={step} index={index} name={action(step, steps, resources)}
                 resources={resources} frozen={byStep.get(step.step_id)} issues={issues.get(index) ?? []}
-                checked={!!check} showTargets={targets.length > 1}/>
+                checked={!!check} showTargets={targets.length > 1} onLocate={onLocate} busy={busy}/>
             )}</tbody>
           </table></div>}
       </section>

@@ -1056,6 +1056,7 @@ struct TestingRunner::Impl {
       hasUnknown = hasUnknown || (state != "TRUE" && state != "FALSE");
       for (const auto& row : evaluated.value("diagnostics").toArray()) {
         auto decorated = row.toObject(); decorated["criterionIndex"] = i; decorated["criterionState"] = state;
+        decorated["criterion"] = criteria.at(i);
         diagnostics.append(decorated);
       }
       ++i;

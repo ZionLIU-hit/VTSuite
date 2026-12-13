@@ -60,8 +60,8 @@ function LaunchPublication(props: LaunchDialogProps) {
     <button onClick={close}>关闭</button>
     {error && <button onClick={() => { setResult(undefined); setAttempt(value => value + 1); }}>重试</button>}
   </>}>
-    <div className="vt-test-summary-line"><strong>{reference.specification?.name || String(reference.name ?? reference.specification_id)}</strong>
-      <span>Rev #{reference.publication_revision}</span></div>
+    <div className="vt-test-summary-line"><strong>{reference.specification?.name || String(reference.name || '测试细则')}</strong>
+      <span>第 {reference.publication_revision} 版</span></div>
     {error ? <p className="vt-test-inline-alert" role="alert">{error}</p>
       : <p role="status">{result ? '此固化版本没有可运行的步骤。' : '正在读取固化版本的步骤…'}</p>}
   </Dialog>;
@@ -77,6 +77,7 @@ function LaunchSetup({
     const requested = preset ? new Set(preset) : undefined;
     return new Set(steps.map(step => step.step_id).filter(id => !requested || requested.has(id)));
   });
+  const judgeSubset = mode === 'judge' && initialSelectedSteps !== undefined;
   const [startStepId, setStartStepId] = useState(steps[0]?.step_id ?? '');
   const [dutVersion, setDutVersion] = useState(defaultDutVersion);
   const [t0PresetSeconds, setT0] = useState<number | undefined>(item?.t0PresetSeconds);
@@ -102,7 +103,8 @@ function LaunchSetup({
       const presets = { ...(t0PresetSeconds !== undefined ? { t0PresetSeconds } : {}), ...(f0OffsetSeconds !== undefined ? { f0OffsetSeconds } : {}) };
       const ref = publicRef(publication);
       if (mode === 'judge') {
-        const { run } = await call<{ run: Run }>('test.judge.start', { ...ref, ...presets, ...(startStepId ? { startStepId } : {}),
+        const { run } = await call<{ run: Run }>('test.judge.start', { ...ref, ...presets,
+          ...(judgeSubset ? { selectedSteps: [...selected] } : { startStepId }),
           ...(mirror ? { mirror: { address: address.trim(), port, ...(interfaceAddress.trim() ? { interfaceAddress: interfaceAddress.trim() } : {}) } } : {}) });
         started(run, launchMeta());
       } else {
@@ -125,7 +127,7 @@ function LaunchSetup({
   const title = mode === 'judge' ? (purposeLabel ? `${purposeLabel} · 伴随判读` : '启动伴随判读')
     : mode === 'queue' ? (item ? '编辑测试序列项' : '加入测试序列')
     : grant ? '核对发令授权' : (purposeLabel ? `${purposeLabel} · 设置执行` : '设置本次执行');
-  const canSubmit = mode === 'judge' ? (!mirror || !!address.trim() && !!port && port <= 65535)
+  const canSubmit = mode === 'judge' ? (!judgeSubset || selected.size > 0) && (!mirror || !!address.trim() && !!port && port <= 65535)
     : grant ? acknowledged : selected.size > 0;
   return <Dialog wide title={title} close={safeClose} actions={<>
     <button disabled={busy} onClick={safeClose}>取消</button><span className="vt-test-spacer"/>
@@ -135,8 +137,8 @@ function LaunchSetup({
   </>}>
     {error && <p className="vt-test-inline-alert" role="alert">{error}</p>}
     <div className="vt-test-summary-line">
-      <strong>{publication.specification?.name ?? publication.specification_id}</strong>
-      <span>锁定固化版本 Rev #{publication.publication_revision}</span>
+      <strong>{publication.specification?.name || '测试细则'}</strong>
+      <span>细则第 {publication.publication_revision} 版</span>
       {purposeLabel && <span className="vt-monitor-mode-pill">{purposeLabel}</span>}
     </div>
     {grant ? <>
@@ -148,8 +150,12 @@ function LaunchSetup({
           placeholder="例如 OBC_V2.3.2（可选，自动记忆）"/>
       </div>}
       {mode === 'judge' ? <div className="vt-test-form-grid">
-        <SelectField label="起始步骤" value={startStepId} options={steps.map(step => [step.step_id, step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind])])}
-          onChange={setStartStepId}/>
+        {judgeSubset ? <div><strong>仅复测失败步骤</strong>
+          {steps.filter(step => selected.has(step.step_id)).map(step =>
+            <div key={step.step_id}>{step.sequence}. {step.step_name || stepKinds[step.step_kind]}</div>)}
+          {!selected.size && <p role="alert">此版本未找到对应的失败步骤。</p>}
+        </div> : <SelectField label="起始步骤" value={startStepId} options={steps.map(step => [step.step_id, step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind])])}
+          onChange={setStartStepId}/>}
         <label className="vt-test-check"><input type="checkbox" checked={mirror} onChange={event => useMirror(event.target.checked)}/>接收 UDP 指令镜像</label>
         {mirror && <>
           <TextField label="监听地址" value={address} onChange={setAddress} placeholder="组播地址或本机绑定地址"/>

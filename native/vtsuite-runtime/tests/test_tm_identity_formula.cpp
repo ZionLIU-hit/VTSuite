@@ -167,6 +167,33 @@ private slots:
         QCOMPARE(store.validSampleCount(0), 0);
     }
 
+    void testingCriterionBindingAndAbsoluteTolerance()
+    {
+        TelemetryDefinition first;
+        first.id = QStringLiteral("test1");
+        first.aliases.append(QStringLiteral("shared"));
+        TelemetryDefinition second;
+        second.id = QStringLiteral("test2");
+        second.aliases.append(QStringLiteral("shared"));
+        TelemetryStore store;
+        QString error;
+        QVERIFY2(store.initialize({first, second}, &error), qPrintable(error));
+        QJsonObject criterion{{"kind", "STRUCTURED"}, {"op", "approximately_equal"},
+                              {"value", 1}, {"absolute_tolerance", 0.001}};
+        const auto issue = [&](const QString& id) {
+            criterion["telemetry_ref"] = id;
+            return VerdictEngine::validateTestingCriterion(store, criterion).value("error").toString();
+        };
+        QVERIFY(issue("test1").contains(QStringLiteral("未知误差方式")));
+        criterion["tolerance_mode"] = "absolute";
+        QVERIFY(issue("test1").isEmpty());
+        QVERIFY(issue("").contains(QStringLiteral("尚未选择遥测")));
+        QVERIFY(issue("shared").contains(QStringLiteral("多个同名")));
+        QVERIFY(issue("absent").contains(QStringLiteral("当前协议未找到")));
+        criterion["source_id"] = "missing";
+        QVERIFY(issue("test1").contains(QStringLiteral("来源或报文")));
+    }
+
     void testingFormulaBindsEnumAndKeepsExactUnsignedValues()
     {
         TelemetryDefinition raw;

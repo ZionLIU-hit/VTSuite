@@ -74,7 +74,7 @@ export function ReportSettings({ value, onChange, browse, children, scope }: Pro
         </select>}
       </div>
       {included && plot !== 'never' && <>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,130px),1fr))', gap: 8 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,130px),1fr))', maxWidth: 680, gap: 8 }}>
           <Margin label="前置时间" value={settings.beforeSec} onChange={beforeSec => update({ beforeSec })}/>
           <Margin label="后置时间" value={settings.afterSec} onChange={afterSec => update({ afterSec })}/>
           <label style={field}>图表标题<input value={settings.title ?? ''} placeholder="自动生成" maxLength={128}
@@ -86,12 +86,13 @@ export function ReportSettings({ value, onChange, browse, children, scope }: Pro
         <div style={row}>
           {browse && <button type="button" onClick={() => browse(selection => {
             if (selection.length) update({ variables: addReportVariables(variables, selection) });
-          })}>添加参考遥测…</button>}
+          })}>叠加对比曲线…</button>}
+          {browse && <small>只用于同图对比，不参与判读。</small>}
           {variables.map((variable, index) => {
             const name = variable.name && variable.name !== variable.telemetryId
               ? variable.name + ' · ' + variable.telemetryId : variable.telemetryId;
             return <span key={identity(variable)} style={{ overflowWrap: 'anywhere' }}>{name}{' '}
-              <button type="button" aria-label={'移除参考遥测 ' + name} onClick={() =>
+              <button type="button" aria-label={'移除对比曲线 ' + name} onClick={() =>
                 update({ variables: variables.filter((_, n) => n !== index) })}>×</button>
             </span>;
           })}
