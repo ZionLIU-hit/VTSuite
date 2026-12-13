@@ -6,6 +6,7 @@ import {
   asJson, evidenceIdentity, isLive, localTime, normalizeHistoryEvidence, statusLabels, statusTone, textOf,
   type Abnormal, type Call, type Json, type Publication, type QueueItem, type Run, type RunStep,
 } from './model.js';
+import { formatDuration, formatRelativeTime } from './duration.js';
 import type { LaunchMode } from './review.js';
 import {
   clearRunAttribution, compareRuns, failedStepIdsOf, readRunMetaStore, saveRunMeta,
@@ -30,18 +31,6 @@ export function preferredRun(runs: Run[], selectedRunId: string) {
     ?? runs.find(run => run.mode === 'EXECUTE' && isLive(run.status))
     ?? runs.find(run => isLive(run.status))
     ?? runs[0];
-}
-
-function formatElapsed(ms?: number): string {
-  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
-  const totalSec = Math.max(0, ms / 1000);
-  if (totalSec < 60) return `${totalSec.toFixed(1)} s`;
-  const mins = Math.floor(totalSec / 60);
-  const secs = (totalSec % 60).toFixed(0).padStart(2, '0');
-  const hrs = Math.floor(mins / 60);
-  return hrs > 0
-    ? `${String(hrs).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}:${secs}`
-    : `${String(mins).padStart(2, '0')}:${secs}`;
 }
 
 export function Running({
@@ -322,8 +311,8 @@ export function Running({
               {displayedMeta?.runPurpose === 'SW_REGRESSION' && <span className="vt-attr-badge is-regression">软件回归</span>}
               {displayedMeta?.attribution?.kind === 'SPEC_DEFECT' && <span className="vt-attr-badge is-spec" title={displayedMeta.attribution.reason}>细则误设·已作废</span>}
               {displayedMeta?.attribution?.kind === 'SW_DEFECT' && <span className="vt-attr-badge is-sw" title={displayedMeta.attribution.reason}>软件缺陷·待回归</span>}
-              {typeof displayed.elapsedMs === 'number' && <span className="vt-monitor-meta">运行 {formatElapsed(displayed.elapsedMs)}</span>}
-              {typeof displayed.t0ElapsedMs === 'number' && <span className="vt-monitor-meta">T0 +{formatElapsed(Math.max(0, (displayed.elapsedMs ?? displayed.t0ElapsedMs) - displayed.t0ElapsedMs))}</span>}
+              {typeof displayed.elapsedMs === 'number' && <span className="vt-monitor-meta">运行 {formatDuration(displayed.elapsedMs)}</span>}
+              {typeof displayed.t0ElapsedMs === 'number' && <span className="vt-monitor-meta">T0 {formatRelativeTime((displayed.elapsedMs ?? displayed.t0ElapsedMs) - displayed.t0ElapsedMs)}</span>}
             </div>
             <div className="vt-test-actions">
               {section === 'live' && displayed.mode === 'EXECUTE' && isLive(displayed.status) && <>
@@ -410,7 +399,7 @@ export function Running({
                         </td>
                         <td className="vt-ev-result">
                           <span>{detail}</span>
-                          {(time || age != null) && <small>{[typeof time === 'string' ? localTime(time) : '', age != null ? `${textOf(age)} ms` : ''].filter(Boolean).join(' · ')}</small>}
+                          {(time || age != null) && <small>{[typeof time === 'string' ? localTime(time) : '', age != null ? formatDuration(age) : ''].filter(Boolean).join(' · ')}</small>}
                         </td>
                       </tr>;
                     })}</tbody>
@@ -477,7 +466,7 @@ export function Running({
           : '标记为软件缺陷后，可在被测软件修复后锁定同一固化版本发起回归测试并对比结果。'}
       </p>
       <TextField label="原因 / 备注" multiline value={attributionReason} onChange={setAttributionReason}
-        placeholder={attributionModal.kind === 'SPEC_DEFECT' ? '例如：第 4 步延时设置过短，需修改后升版重跑' : '例如：星上模式切换未在 500ms 内响应，待软件修复后回归'}/>
+        placeholder={attributionModal.kind === 'SPEC_DEFECT' ? '例如：第 4 步延时设置过短，需修改后升版重跑' : '例如：星上模式切换未在 0.5 s 内响应，待软件修复后回归'}/>
     </Dialog>}
 
     {comparison && <Dialog wide title="同细则运行结果对比（回归验证）" close={() => setComparison(undefined)}

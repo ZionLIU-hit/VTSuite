@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { NumberField, SelectField, TextField } from './components.js';
+import { useProtocolCommands } from './command-shelf.js';
+import { SecondsField } from './seconds-field.js';
+import { Dialog, NumberField, SelectField, TextField } from './components.js';
 import { CommandFields, type TcRead } from './command-fields.js';
-import { asJson, bindTelemetry, changeStepKind, newId, stepKinds, switchValueSource, telemetryAtom, telemetryIdentity, type Atom, type Branch, type Dispatch, type Expectation, type Json, type Payload, type Step, type StepKind } from './model.js';
+import { asJson, summarizeDispatch, bindTelemetry, changeStepKind, newId, stepKinds, switchValueSource, telemetryAtom, telemetryIdentity, type Atom, type Branch, type Dispatch, type Expectation, type Json, type Payload, type Step, type StepKind } from './model.js';
 
 export type CriterionValidator = (criterion: Atom) => Promise<{ valid: boolean; error?: string; references?: string[] }>;
 export type TelemetryPicker = (complete: (definitions: Json[]) => void) => void;
 export type ResourceChoice = { id: string; label: string };
-export type EditorResources = { protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
+export type EditorResources = { fileRevision?: unknown; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
 const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
 const ops: [string, string][] = [
   ['equal', '='], ['not_equal', '≠'], ['greater', '>'], ['greater_equal', '≥'], ['less', '<'], ['less_equal', '≤'],
@@ -39,9 +41,16 @@ export function StepEditor({ step, update, resources, definitions, browse, close
       <div className="vt-test-form-grid">
         <TextField label="步骤名称" value={step.step_name} onChange={step_name => patch({ step_name })}/>
         <SelectField label="步型" value={step.step_kind} options={Object.entries(stepKinds)} onChange={value => update(changeStepKind(step, value as StepKind))}/>
-        <div className="vt-test-full"><TextField label="步骤说明" multiline value={step.description ?? ''} onChange={description => patch({ description })}/></div>
+        {step.step_kind === 'TEXT' && <div className="vt-test-full"><TextField label="步骤说明" multiline value={step.description ?? ''} onChange={description => patch({ description })}/></div>}
       </div>
-      {showCommand && <fieldset><legend>指令</legend><PayloadEditor payload={step.payload ?? {}} update={payload => patch({ payload })} resources={resources}/></fieldset>}
+      {(step.step_kind !== 'TEXT' || triggerMode !== 'IMMEDIATE') && <details className="vt-test-block vt-test-trigger" open={triggerMode !== 'IMMEDIATE'}>
+        <summary>步骤触发<small>{summarizeDispatch(dispatch)}</small></summary>
+        <DispatchEditor dispatch={dispatch} update={dispatch => patch({ dispatch })} definitions={definitions} browse={browse} validate={resources.validateCriterion}/>
+      </details>}
+      {showCommand && <details className="vt-test-block vt-test-action" open>
+        <summary>指令<small>{step.payload?.command_id || (step.payload?.bin_resource_id ? 'BIN 指令文件' : '选择本步指令')}</small></summary>
+        <PayloadEditor payload={step.payload ?? {}} update={payload => patch({ payload })} resources={resources}/>
+      </details>}
       {step.step_kind === 'CALL' && <fieldset><legend>引用细则</legend>
         <ResourceField label="目标细则" value={step.payload?.call_specification_id ?? ''} options={resources.specifications ?? []}
           onChange={call_specification_id => patch({ payload: { ...step.payload, call_specification_id } })}/>
@@ -66,15 +75,14 @@ export function StepEditor({ step, update, resources, definitions, browse, close
         <button onClick={() => patch({ payload: { ...step.payload, dispatch_mode: 'CONDITIONAL_SINGLE',
           conditional_branches: [...branches, { branch_id: newId('branch'), name: '', dispatch: { mode: 'CONDITION' } }] } })}>添加分支</button>
       </fieldset>}
-      {(step.step_kind === 'VERDICT' || showCommand) && <fieldset><legend>结果判读</legend>
+      {(step.step_kind === 'VERDICT' || showCommand) && <details className="vt-test-block vt-test-verdict"
+        open={step.step_kind === 'VERDICT' || !!step.expectation?.atoms?.length}>
+        <summary>结果判读<small>{step.expectation?.atoms?.length ? step.expectation.atoms.length + ' 条判据' : showCommand ? '未配置 · 可选' : '添加判据'}</small></summary>
         <ExpectationEditor expectation={step.expectation ?? blankExpectation()} update={expectation => patch({ expectation })} definitions={definitions} browse={browse} validate={resources.validateCriterion}/>
-      </fieldset>}
-      {(step.step_kind !== 'TEXT' || triggerMode !== 'IMMEDIATE') && <details className="vt-test-step-options" open={triggerMode !== 'IMMEDIATE'}>
-        <summary>步骤触发 <small>{triggerModes.find(([mode]) => mode === triggerMode)?.[1] ?? triggerMode}</small></summary>
-        <DispatchEditor dispatch={dispatch} update={dispatch => patch({ dispatch })} definitions={definitions} browse={browse} validate={resources.validateCriterion}/>
       </details>}
       <details className="vt-test-step-options">
         <summary>高级设置</summary>
+        {step.step_kind !== 'TEXT' && <TextField label="步骤说明" multiline value={step.description ?? ''} onChange={description => patch({ description })}/>}
         <div className="vt-test-form-grid">
           <label className="vt-test-check"><input type="checkbox" checked={step.establishes_anchor === 'T0'} onChange={event => patch({ establishes_anchor: event.target.checked ? 'T0' : '' })}/>建立 T0</label>
           <label className="vt-test-check"><input type="checkbox" checked={!!step.require_manual_confirm} onChange={event => patch({ require_manual_confirm: event.target.checked })}/>执行前人工确认</label>
@@ -96,11 +104,11 @@ function DispatchEditor({ dispatch, update, definitions, browse, validate }: {
           ...(mode === 'CONDITION' ? {} : { criteria_group: undefined, after_condition_delay_ms: undefined, timeout_ms: undefined }) })}/>
       {dispatch.mode === 'DELAY' && <>
         <SelectField label="时间锚点" value={dispatch.anchor ?? 'TEST_STARTED'} options={ [['TEST_STARTED', '试验开始'], ['PREVIOUS_STEP', '上一步完成'], ['ANCHOR_T0', 'T0'], ['ANCHOR_F0', 'F0']] } onChange={anchor => patch({ anchor })}/>
-        <NumberField label="延时（ms）" minimum={0} value={dispatch.delay_ms} onChange={delay_ms => patch({ delay_ms })}/>
+        <SecondsField label="延时" minimumMs={0} value={dispatch.delay_ms} onChange={delay_ms => patch({ delay_ms })}/>
       </>}
       {dispatch.mode === 'CONDITION' && <>
-        <NumberField label="条件满足后延时（ms）" minimum={0} value={dispatch.after_condition_delay_ms} onChange={after_condition_delay_ms => patch({ after_condition_delay_ms })}/>
-        <NumberField label="触发条件等待上限（ms）" minimum={1} value={dispatch.timeout_ms ?? 15000} onChange={timeout_ms => patch({ timeout_ms })}/>
+        <SecondsField label="条件满足后延时" minimumMs={0} value={dispatch.after_condition_delay_ms} onChange={after_condition_delay_ms => patch({ after_condition_delay_ms })}/>
+        <SecondsField label="触发条件等待上限" minimumMs={1} value={dispatch.timeout_ms ?? 15000} onChange={timeout_ms => patch({ timeout_ms })}/>
       </>}
     </div>
     {dispatch.mode === 'CONDITION' && <ExpectationEditor expectation={dispatch.criteria_group ?? blankExpectation()}
@@ -108,14 +116,29 @@ function DispatchEditor({ dispatch, update, definitions, browse, validate }: {
   </>;
 }
 function ResourceField({ label, value, options, onChange }: { label: string; value: string; options: ResourceChoice[]; onChange(value: string): void }) {
-  if (options.length) return <SelectField label={label} value={value}
-    options={ [['', '请选择'], ...options.map(item => [item.id, item.label] as [string, string])] } onChange={onChange}/>;
+  if (options.length || ['遥控协议', 'BIN 指令文件'].includes(label)) return <SelectField label={label} value={value}
+    options={ [['', options.length ? '请选择' : '暂无可用资源'], ...(value && !options.some(item => item.id === value) ? [[value, '已引用的资源不在列表中'] as [string, string]] : []), ...options.map(item => [item.id, item.label] as [string, string])] } onChange={onChange}/>;
   return <TextField label={label + '标识'} value={value} onChange={onChange}/>;
 }
 function PayloadEditor({ payload, update, resources }: { payload: Payload; update(value: Payload): void; resources: EditorResources }) {
   const patch = (change: Partial<Payload>) => update({ ...payload, ...change });
   const source = payload.command_source === 'bin_artifact' ? 'bin' : payload.command_source === 'firmware_memory' ? 'memory_write' : payload.command_source ?? 'protocol_command';
   const memory = source === 'memory_write';
+  const protocol = source === 'protocol_command' ? payload.protocol_resource_id ?? '' : '';
+  const commands = useProtocolCommands(resources.readCommand, protocol, resources.fileRevision);
+  const [next, setNext] = useState<Payload>();
+  const replace = (value: Payload) => {
+    if (Object.keys(asJson(payload.parameters)).length || Object.keys(asJson(payload.header_parameters)).length
+      || payload.memory_writes?.length || payload.physical_commands?.length) setNext(value);
+    else update(value);
+  };
+  const chooseProtocol = (id: string) => replace({ dispatch_mode: 'FIXED', command_source: 'protocol_command',
+    protocol_resource_id: id, parameters: {} });
+  const chooseCommand = (id: string) => {
+    const target = commands?.rows.find(row => row.id === id)?.targetType;
+    replace({ dispatch_mode: 'FIXED', command_source: 'protocol_command', protocol_resource_id: protocol, command_id: id,
+      parameters: {}, target_type: target || 'standard' });
+  };
   const parameters = asJson(memory ? payload.header_parameters : payload.parameters);
   const assignParameters = (values: Json) => patch(memory ? { header_parameters: values } : { parameters: values });
   const rename = (old: string, value: string) => {
@@ -125,34 +148,41 @@ function PayloadEditor({ payload, update, resources }: { payload: Payload; updat
   const manualFields = <div className="vt-test-nested">
     {memory && <strong>指令头字段</strong>}
     {Object.entries(parameters).map(([field, value]) => <div key={field} className="vt-test-parameter-row">
-      <label className="vt-test-field"><span>字段</span><input defaultValue={field} onBlur={event => {
+      <label className="vt-test-field"><span>参数名</span><input readOnly={!memory} defaultValue={field} onBlur={event => {
         rename(field, event.target.value.trim());
         event.currentTarget.value = field;
       }}/></label>
-      <TextField label="内容" value={typeof value === 'string' ? value : textOfParameter(value)}
+      <TextField label="本步取值" value={typeof value === 'string' ? value : textOfParameter(value)}
         onChange={newValue => assignParameters({ ...parameters, [field]: typeof value === 'boolean' ? newValue === 'true' : newValue })}/>
       <button className="vt-test-icon" aria-label={'移除字段 ' + field} onClick={() =>
         assignParameters(Object.fromEntries(Object.entries(parameters).filter(([key]) => key !== field)))}>×</button>
     </div>)}
-    <button onClick={() => {
+    {memory && <button onClick={() => {
       let index = 1;
       while (Object.prototype.hasOwnProperty.call(parameters, '字段' + index)) index++;
       assignParameters({ ...parameters, ['字段' + index]: '' });
-    }}>添加字段</button>
+    }}>添加指令头参数</button>}
   </div>;
   return <div className="vt-test-form-grid">
+    {next && <Dialog title="切换本步指令" close={() => setNext(undefined)} actions={<>
+      <button onClick={() => setNext(undefined)}>取消</button>
+      <button className="vt-test-primary" onClick={() => { update(next); setNext(undefined); }}>切换指令</button>
+    </>}><p>切换后将清空本步已有的指令参数。触发条件和结果判读会保留。</p></Dialog>}
     <SelectField label="指令来源" value={source} options={ [['protocol_command', '协议指令'], ['bin', 'BIN 指令文件'], ['memory_write', '固件内存写']] }
-      onChange={command_source => patch({ command_source, dispatch_mode: 'FIXED' })}/>
+      onChange={command_source => replace({ command_source, dispatch_mode: 'FIXED' })}/>
     <SelectField label="目标通道" value={payload.target_type ?? 'standard'} options={ [['standard', '标准通道'], ['dynamics', '动力学通道']] } onChange={target_type => patch({ target_type })}/>
     {source === 'protocol_command' && <>
-      <ResourceField label="遥控协议" value={payload.protocol_resource_id ?? ''} options={resources.protocols} onChange={protocol_resource_id => patch({ protocol_resource_id })}/>
-      <TextField label="指令代号" value={payload.command_id ?? ''} onChange={command_id => patch({ command_id })}/>
+      <ResourceField label="遥控协议" value={protocol} options={resources.protocols} onChange={chooseProtocol}/>
+      <SelectField label="协议指令" value={payload.command_id ?? ''} disabled={!protocol || !commands}
+          options={ [['', !protocol ? '请先选择协议' : !commands ? '正在读取…' : commands.error ? '指令读取失败' : commands.rows.length ? '请选择指令' : '没有可选指令'],
+            ...(commands?.rows ?? []).map(row => [row.id, row.label] as [string, string])] } onChange={chooseCommand}/>
+      {(resources.fileError || commands?.error) && <p className="vt-test-full vt-test-inline-alert">{commands?.error || resources.fileError} {resources.refreshFiles && <button onClick={resources.refreshFiles}>重试</button>}</p>}
     </>}
     {(source === 'protocol_command' || memory) && <div className="vt-test-full">
       {source === 'protocol_command' && resources.readCommand ? <CommandFields key={String(payload.protocol_resource_id) + ':' + String(payload.command_id)}
         read={resources.readCommand} protocolResourceId={payload.protocol_resource_id ?? ''} commandId={payload.command_id ?? ''}
         parameters={parameters} targetType={payload.target_type ?? 'standard'} onChange={assignParameters}
-        onDefinition={target_type => { if (!payload.target_type && target_type) patch({ target_type }); }} fallback={manualFields}/> : manualFields}
+        fallback={Object.keys(parameters).length ? <details><summary>已保存的本步参数</summary>{manualFields}</details> : null}/> : manualFields}
     </div>}
     {source === 'bin' && <ResourceField label="BIN 指令文件" value={payload.bin_resource_id ?? ''} options={resources.bins} onChange={bin_resource_id => patch({ bin_resource_id })}/>}
     {['firmware_memory', 'memory_write'].includes(source) && <>
@@ -186,8 +216,8 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
   return <div className="vt-test-expectation">
     {(!criteriaOnly || atoms.length > 1) && <div className="vt-test-form-grid">
       {!criteriaOnly && <>
-        <NumberField label="结果判读时限（ms）" minimum={0} value={expectation.timeout_ms ?? 15000} onChange={timeout_ms => update({ ...expectation, timeout_ms })}/>
-        <NumberField label="连续满足时长（ms）" minimum={0} value={expectation.stable_for_ms} onChange={stable_for_ms => update({ ...expectation, stable_for_ms })}/>
+        <SecondsField label="结果判读时限" minimumMs={0} value={expectation.timeout_ms ?? 15000} onChange={timeout_ms => update({ ...expectation, timeout_ms })}/>
+        <SecondsField label="连续满足时长" minimumMs={0} value={expectation.stable_for_ms} onChange={stable_for_ms => update({ ...expectation, stable_for_ms })}/>
       </>}
       {atoms.length > 1 && <SelectField label="组合方式" value={expectation.logic ?? 'AND'} options={ [['AND', '全部满足'], ['OR', '任一满足']] }
         onChange={logic => update({ ...expectation, logic: logic as 'AND' | 'OR' })}/>}
@@ -203,8 +233,13 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
           const matches = references.filter(reference => reference.telemetryId === telemetryId);
           patch(index, bindTelemetry(matches.length === 1 ? matches[0] : { telemetryId, sourceId: '', packetId: '' }));
         }}/></div>
-        <TextField label="来源标识" value={telemetryIdentity(atom).sourceId} onChange={sourceId => patch(index, bindTelemetry({ ...telemetryIdentity(atom), sourceId }))}/>
-        <TextField label="报文标识" value={telemetryIdentity(atom).packetId} onChange={packetId => patch(index, bindTelemetry({ ...telemetryIdentity(atom), packetId }))}/>
+        {references.filter(ref => ref.telemetryId === telemetryIdentity(atom).telemetryId).length > 1 &&
+          (!telemetryIdentity(atom).sourceId || !telemetryIdentity(atom).packetId) &&
+          <div className="vt-test-full vt-test-inline-alert">存在同名遥测，请从列表选择具体参数。
+            {browse && <button onClick={() => browse(selection => {
+              if (selection[0]) patch(index, bindTelemetry(telemetryIdentity(telemetryAtom(selection[0]))));
+            })}>选择绑定…</button>}
+          </div>}
         <SelectField label="值类型" value={atom.value_source ?? 'ENGINEERING'} options={ [['ENGINEERING', '工程值'], ['RAW', '原码']] }
           onChange={value_source => patch(index, switchValueSource(atom, value_source as 'ENGINEERING' | 'RAW'))}/>
         <SelectField label="运算符" value={atom.op ?? 'equal'} options={ops} onChange={op => patch(index, { op })}/>

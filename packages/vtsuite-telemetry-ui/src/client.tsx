@@ -389,7 +389,7 @@ function Explorer({ controller }: { controller: TelemetryController }) {
             const isOpen=event.currentTarget.open;
             if(searching){setSearchCollapsedFolders(previous=>{const next=new Set(previous);isOpen?next.delete(key):next.add(key);return next;});return;}
             setCollapsedFolders(previous=>{const next=new Set(previous);isOpen?next.delete(key):next.add(key);return next;});
-          }}><summary onContextMenu={event=>openContext(event,[{label:'新建子文件夹…',run:()=>folderDialog('create',folder)},{label:'重命名文件夹…',run:()=>folderDialog('rename',folder)},{label:'删除文件夹…',run:()=>folderDialog('remove',folder)}])}>▸ {folder.name}</summary>{nodes(String(folder.id))}</details>;
+          }}><summary title={folder.name} onContextMenu={event=>openContext(event,[{label:'新建子文件夹…',run:()=>folderDialog('create',folder)},{label:'重命名文件夹…',run:()=>folderDialog('rename',folder)},{label:'删除文件夹…',run:()=>folderDialog('remove',folder)}])}><span className="vtm-tree-label">{folder.name}</span></summary>{nodes(String(folder.id))}</details>;
         })}{[...packets.keys()].filter(key=>(org.assignments[packetId(key)]??'')===parentId && (!searching || treeSearch.visiblePackets.has(key))).map(key=>buttons.get(key))}</>;
         const organized=<>{nodes('')}</>;
         const sourceOpen=!collapsedSources.has(String(sourceId));

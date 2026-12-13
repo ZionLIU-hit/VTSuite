@@ -1,5 +1,6 @@
 import React from 'react';
-import { NumberField, SelectField } from './components.js';
+import { SecondsField } from './seconds-field.js';
+import { SelectField } from './components.js';
 import { asJson, type Json, type Specification, type Step } from './model.js';
 
 type MonitorRule = { id: string; label: string; enabled: boolean };
@@ -64,8 +65,8 @@ export function GlobalMonitoring({ unplaced, monitoring, warning, open, setOpen,
         <SelectField label="状态监视规则包" value={profileValue} options={ [['', '不使用'], ...profileOptions] } onChange={selectProfile}/>
         <label className="vt-test-check"><input type="checkbox" checked={!!warning?.enabled}
           onChange={event => updateWarning({ enabled: event.target.checked, timeout_ms: timeout })}/>遥测中断提醒</label>
-        {warning?.enabled && <NumberField label="中断提醒时限（ms）" minimum={1} value={timeout}
-          onChange={timeout_ms => updateWarning({ enabled: true, timeout_ms: timeout_ms ?? 3000 })}/>}
+        {warning?.enabled && <SecondsField label="中断提醒时限" minimumMs={1} value={timeout}
+          onChange={timeout_ms => updateWarning({ enabled: true, timeout_ms })}/>}
       </div>
       {feedback && <p className="vt-test-muted" role="status">{feedback}</p>}
       {profileValue && !profileResolved && !feedback && <p className="vt-test-muted">当前型号找不到此规则包。</p>}

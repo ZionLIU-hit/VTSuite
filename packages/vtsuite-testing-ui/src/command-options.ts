@@ -1,0 +1,77 @@
+import type { Json } from './model.js';
+
+const lists = {
+  'tc.protocol.list': { rows: 'protocols', limit: 500 },
+  'tc.bin.list': { rows: 'items', limit: 500 },
+  'tc.command.list': { rows: 'commands', limit: 200 },
+} as const;
+type ListMethod = keyof typeof lists;
+export type CommandRead = (method: ListMethod, args: Json, signal?: AbortSignal) => Promise<Json>;
+export type CommandOption = { id: string; label: string; targetType?: string; path?: string };
+
+// Only request summaries. In particular, do not open a BIN or load the fields of
+// every command in a protocol just to populate the authoring picker.
+async function readList(read: CommandRead, method: ListMethod, args: Json, signal?: AbortSignal) {
+  const { rows, limit } = lists[method];
+  const result = new Map<string, CommandOption>();
+  const commands = method === 'tc.command.list';
+  let offset = 0;
+  let version: unknown;
+  for (;;) {
+    signal?.throwIfAborted();
+    const page = await read(method, { ...args, offset, limit }, signal);
+    signal?.throwIfAborted();
+    if (page.status && page.status !== 'OK') throw new Error(String(page.message || '遥控资源读取失败。'));
+    if (commands && offset && page.protocolVersion !== version) throw new Error('遥控协议在读取期间发生变化，请重新选择。');
+    version = page.protocolVersion;
+    const items = page[rows];
+    if (!Array.isArray(items)) throw new Error('无法读取遥控资源列表，请刷新后重试。');
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      const row = item as Json;
+      // The runtime resolves overlapping registrations to the most specific
+      // owner. Reconstructing IDs from sourceId would lose directory members.
+      const id = commands ? row.command_id : row.resourceId;
+      if (row.exists === false || row.enabled === false || typeof id !== 'string' || !id || result.has(id)) continue;
+      const name = typeof row.name === 'string' ? row.name.trim() : '';
+      const path = !commands && typeof row.path === 'string' ? row.path : undefined;
+      const label = commands ? (name && name !== id ? id + ' ' + name : id)
+        : name || path?.split(/[\\/]/).at(-1);
+      if (!label) continue;
+      const target = row.target_type ?? row.targetType;
+      result.set(id, { id, label, ...(path ? { path } : {}),
+        ...(typeof target === 'string' && target ? { targetType: target } : {}) });
+    }
+    const next = page.nextOffset;
+    if (next == null) break;
+    if (typeof next !== 'number' || !Number.isSafeInteger(next) || next <= offset || !items.length ||
+        (typeof page.total === 'number' && next >= page.total))
+      throw new Error('遥控资源分页异常，请刷新后重试。');
+    offset = next;
+  }
+  const options = [...result.values()];
+  if (!commands) {
+    const names = new Set<string>(), duplicates = new Set<string>();
+    for (const { label } of options) {
+      if (names.has(label)) duplicates.add(label);
+      names.add(label);
+    }
+    for (const item of options) {
+      if (item.path && duplicates.has(item.label)) item.label = item.path;
+    }
+  }
+  return options;
+}
+
+export async function loadCommandFiles(read: CommandRead, signal?: AbortSignal) {
+  const [protocols, bins] = await Promise.all([
+    readList(read, 'tc.protocol.list', {}, signal),
+    readList(read, 'tc.bin.list', {}, signal),
+  ]);
+  return { protocols, bins };
+}
+
+export async function loadCommands(read: CommandRead, protocolResourceId: string, signal?: AbortSignal) {
+  if (!protocolResourceId) return [];
+  return readList(read, 'tc.command.list', { protocolResourceId }, signal);
+}

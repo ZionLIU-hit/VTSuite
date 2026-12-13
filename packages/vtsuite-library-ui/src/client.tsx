@@ -1,3 +1,4 @@
+import { commandDragProps, libraryCommandDrag } from './command-drag.js';
 import { FloatingMessage, FloatingMessages } from './floating-messages.js';
 import { defaultCategoryDirectory, groupRegisteredFiles } from './registered-directory.js';
 import { directoryFileActions } from './directory-file-actions.js';
@@ -442,9 +443,10 @@ function mountUi(root: Context) {
       const filename = source.absolutePath.split(/[\\/]/).at(-1) || source.absolutePath;
       const label = source.displayName || filename;
       const canImport = source.resourceKind === 'tc_protocol' && (directory || /\.(json|xml)$/i.test(source.absolutePath));
+      const drag = directory ? undefined : libraryCommandDrag(source, resourceId(source.id));
       return <article className={'vt-source' + (nested ? ' vt-registered-child' : '') + (striped ? ' vt-source-striped' : '')} key={source.id} onContextMenu={event => openResourceMenu(event, source)}>
         {!expandable && <span className="vt-source-icon"><Glyph kind={source.type}/></span>}
-        <div className="vt-source-detail">
+        <div className="vt-source-detail" {...commandDragProps(drag)}>
           <div>{expandable
             ? <button type="button" className="vt-directory-toggle" title={label} aria-expanded={expanded}
                 onClick={() => setExpandedDirectories(current => {
@@ -898,7 +900,8 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
     }
     return <div className={'vt-browse-file' + (striped ? ' vt-resource-striped' : '')} key={child.browseId} style={{ paddingInlineStart: Math.min(depth * 16, 320) }} onContextMenu={event => void showFileMenu(event, child)}>
       <Glyph kind="file"/>
-      <span title={childTitle(child)}>{child.name}</span>
+      <span title={childTitle(child)}
+        {...commandDragProps(libraryCommandDrag(rootSource, child.resourceId, child.name))}>{child.name}</span>
       {child.resourceId && <>
         <button type="button" aria-label={`打开 ${child.name}`} onClick={() => void openFile(child, 'open')}>打开</button>
         <button type="button" aria-label={`定位 ${child.name}`} onClick={() => locateFile(child)}>定位</button>

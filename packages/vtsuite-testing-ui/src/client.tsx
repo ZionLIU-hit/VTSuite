@@ -18,12 +18,14 @@ import type { CriterionValidator } from './step-editor.js';
 import { TestingController, type Approval } from './controller.js';
 import { ImportDialog } from './imports.js';
 import { LaunchDialog, QueueStartDialog, type LaunchMeta } from './launch.js';
-import { asJson, publicationCommands, type Json, type Phase, type Publication, type QueueItem, type Run } from './model.js';
+import { asJson, preflightText, publicationCommands, type Json, type Phase, type Publication, type QueueItem, type Run } from './model.js';
 import { Review, type LaunchMode } from './review.js';
 import { RunExplorer } from './run-explorer.js';
 import { readRunMetaStore, saveRunMeta, type RunPurpose } from './run-meta.js';
 import { Running } from './running.js';
 import styles from './styles.css';
+import reviewStyles from './review.css';
+import { useCommandFiles } from './command-shelf.js';
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
@@ -93,7 +95,7 @@ function mount(ctx: Context) {
   };
   const getMonitorModal = () => monitorModalState;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = styles;
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = styles + '\n' + reviewStyles;
     document.head.append(style);
     const sync = () => {
       const modelId = library.getSnapshot().selectedId;
@@ -161,11 +163,13 @@ function mount(ctx: Context) {
     useEffect(() => { setModal(undefined); setImportGuard(false); }, [modelId]);
     const sources = shared.sources.filter(item => item.modelId === modelId && item.exists);
     const files = sources.filter(item => item.type === 'file');
-    const choices = files.map(item => ({ id: uiResourceId(item.sourceId), label: item.displayName, item }));
+    const choices = files.map(item => ({ id: uiResourceId(item.sourceId), label: item.displayName || item.absolutePath.split(/[\\/]/).at(-1) || item.absolutePath, item }));
+    const options = useCommandFiles(readCommand, !!modelId && !!state.draft && state.phase !== 'run', shared.directoryRevision);
     const resources = {
-      readCommand, validateCriterion,
-      protocols: choices.filter(item => item.item.resourceKind === 'tc_protocol'),
-      bins: choices.filter(item => item.item.resourceKind === 'command_library' || /\.bin$/i.test(item.item.absolutePath)),
+      readCommand, validateCriterion, refreshFiles: options.refreshFiles, fileRevision: options.files,
+      fileError: options.fileError, loadingFiles: !options.files && !options.fileError,
+      protocols: options.files?.protocols ?? choices.filter(item => item.item.resourceKind === 'tc_protocol'),
+      bins: options.files?.bins ?? choices.filter(item => item.item.resourceKind === 'command_library' || /\.bin$/i.test(item.item.absolutePath)),
       firmware: choices.filter(item => /\.(elf|out)$/i.test(item.item.absolutePath)),
       specifications: Array.from(new Map(state.catalogPublications.filter(item => item.specification_id !== state.draft?.specification_id)
         .map(item => [item.specification_id, { id: item.specification_id, label: String(item.name ?? item.specification_id) }])).values()),
@@ -220,7 +224,7 @@ function mount(ctx: Context) {
             onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
             definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles}
             selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}/>
-          : state.phase === 'review' ? <Review specification={state.draft} dirty={state.dirty} preflight={state.preflight} diff={state.diff}
+          : state.phase === 'review' ? <Review resources={resources} specification={state.draft} dirty={state.dirty} preflight={state.preflight} diff={state.diff}
             publications={state.publications} publication={state.publication} busy={state.busy}
             onAuthor={() => setPhase('author')} onCheck={() => void c.check()}
             onApprove={() => void c.prepareApproval(approval => setModal({ kind: 'approve', approval }))}
@@ -270,7 +274,7 @@ function mount(ctx: Context) {
         <button className="vt-test-primary" disabled={state.busy} onClick={() => void c.approve(modal.approval, () => { if (c.getSnapshot().modelId === modelId) close(); })}>确认发布</button></>}>
         <div className="vt-test-summary-line"><strong>{state.draft?.name}</strong><span>将固化为新的只读版本。</span></div>
         {state.error && <p role="alert" className="vt-test-inline-alert">{state.error}</p>}
-        {!!modal.approval.preflight.warnings?.length && <FeedbackList items={modal.approval.preflight.warnings} tone="warn"/>}
+        {!!modal.approval.preflight.warnings?.length && <FeedbackList items={modal.approval.preflight.warnings.map(item => preflightText(item, state.draft?.steps ?? []))} tone="warn"/>}
         <CommandBytes commands={publicationCommands(modal.approval.preflight.frozen_steps ?? [])}/>
       </Dialog>}
       {modal?.kind === 'launch' && <LaunchDialog key={modelId} mode={modal.mode} publication={modal.publication} item={modal.item}

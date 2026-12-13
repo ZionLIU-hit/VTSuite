@@ -155,14 +155,7 @@ export function localTime(value?: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false, fractionalSecondDigits: 3, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
-export function summarizeExpectation(expectation?: Expectation) {
-  return expectation?.atoms.map(atom => atom.kind === 'FORMULA' ? atom.expression : [telemetryIdentity(atom).telemetryId, atom.op, atom.value].filter(value => value != null && value !== '').join(' ')).filter(Boolean).join(expectation.logic === 'OR' ? ' 或 ' : ' 且 ') ?? '';
-}
-export function summarizeDispatch(dispatch?: Dispatch) {
-  if (dispatch?.mode === 'CONDITION') return '条件触发';
-  const anchor = dispatch?.anchor === 'ANCHOR_T0' ? 'T0' : dispatch?.anchor === 'ANCHOR_F0' ? 'F0' : '';
-  return [anchor, dispatch?.delay_ms ? (anchor ? '+ ' : '') + dispatch.delay_ms + ' ms' : ''].filter(Boolean).join(' ') || '立即';
-}
+export { describeExpectation, preflightIssue, preflightText, summarizeDispatch, summarizeExpectation } from './review-text.js';
 export type TelemetryIdentity = { telemetryId: string; sourceId: string; packetId: string };
 export function bindTelemetry(identity: TelemetryIdentity): Pick<Atom, 'telemetry_ref' | 'source_id' | 'packet_id'> {
   return { telemetry_ref: identity.sourceId && identity.packetId ? identity : identity.telemetryId,

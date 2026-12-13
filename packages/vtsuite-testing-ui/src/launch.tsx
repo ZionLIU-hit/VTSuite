@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { PresetSecondsField } from './seconds-field.js';
 import { CommandBytes, Dialog, NumberField, SelectField, TextField } from './components.js';
 import { publicRef, stepKinds, type Call, type FrozenCommand, type Json, type Publication, type QueueItem, type Run } from './model.js';
 import type { LaunchMode } from './review.js';
@@ -170,8 +171,8 @@ function LaunchSetup({
         </label>)}</div>
       </>}
       <div className="vt-test-form-grid vt-test-presets">
-        <NumberField label="T0 预置偏移（秒）" value={t0PresetSeconds} optional step={0.001} onChange={setT0}/>
-        <NumberField label="F0 预置偏移（秒）" value={f0OffsetSeconds} optional step={0.001} onChange={setF0}/>
+        <PresetSecondsField label="T0 预置偏移" value={t0PresetSeconds} onChange={setT0}/>
+        <PresetSecondsField label="F0 预置偏移" value={f0OffsetSeconds} onChange={setF0}/>
       </div>
     </fieldset>}
   </Dialog>;

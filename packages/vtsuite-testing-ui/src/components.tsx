@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, type ReactNode } from 'react';
+import { formatDuration } from './duration.js';
 import { asJson, evidenceIdentity, localTime, statusLabels, statusTone, textOf, type Call, type FrozenCommand, type Json } from './model.js';
 
 export function Mark() {
@@ -62,10 +63,19 @@ export function NumberField({ label, value, minimum, onChange, optional, step = 
 }
 export function CommandBytes({ commands }: { commands: FrozenCommand[] }) {
   if (!commands.length) return <p className="vt-test-muted">此操作没有待发送的指令。</p>;
-  return <div className="vt-test-table-scroll"><table className="vt-test-table vt-test-bytes">
-    <thead><tr><th style={{ width: 44 }}>#</th><th>指令 / 发送目标</th><th>固化字节（HEX）</th></tr></thead>
+  const targets = commands.map(command => {
+    const endpoint = command.interface_snapshot;
+    const type = command.target_type === 'standard' ? '标准通道' : command.target_type === 'dynamics' ? '动力学通道' : command.target_type;
+    const mode = endpoint?.mode === 'simulation' ? '仿真' : endpoint?.mode === 'physical' ? '实物' : endpoint?.mode;
+    const address = endpoint?.host && endpoint.port ? String(endpoint.host) + ':' + String(endpoint.port) : endpoint?.host;
+    return [type, address, mode].filter(Boolean).join(' · ');
+  });
+  const shared = targets[0] && targets.every(target => target === targets[0]);
+  return <div className="vt-test-table-scroll">
+    {shared && <p className="vt-test-hint">发送目标　{targets[0]}</p>}
+    <table className="vt-test-table vt-test-bytes">
+    <thead><tr><th style={{ width: 44 }}>#</th><th>{shared ? '指令' : '指令 / 发送目标'}</th><th>固化字节（HEX）</th></tr></thead>
     <tbody>{commands.map((command, index) => {
-      const endpoint = command.interface_snapshot;
       const wire = command.wire_hex || '';
       const payload = command.command_payload_hex || '';
       const primaryHex = wire || payload || '—';
@@ -73,7 +83,7 @@ export function CommandBytes({ commands }: { commands: FrozenCommand[] }) {
       return <tr key={command.physical_step_id ?? index}>
         <td className="vt-test-number">{index + 1}</td>
         <td><strong>{command.command_id ?? command.physical_step_id ?? '指令'}</strong>
-          <small>{[command.target_type, endpoint?.host && endpoint?.port ? String(endpoint.host) + ':' + String(endpoint.port) : '', endpoint?.mode].filter(Boolean).join(' · ')}</small></td>
+          {!shared && <small>{targets[index]}</small>}</td>
         <td><code>{primaryHex}</code>{showDistinctPayload && <small>指令载荷：<code>{payload}</code></small>}</td></tr>;
     })}</tbody>
   </table></div>;
@@ -102,7 +112,7 @@ export function EvidenceTable({ value }: { value: unknown }) {
           {typeof (sample.raw ?? entry.raw) === 'string' && <small>原码 <code>{textOf(sample.raw ?? entry.raw)}</code></small>}</td>
         <td>{textOf(entry.target ?? entry.expected ?? entry.targetValue) || '—'}</td>
         <td>{textOf(sample.frame_sequence ?? entry.frameSequence ?? entry.frame_sequence ?? entry.frameSeq ?? entry.sequence ?? entry.seq ?? sample.sequence ?? sample.seq) || '—'}</td>
-        <td>{localTime(typeof time === 'string' ? time : undefined)}{age != null && <small>{textOf(age)} ms</small>}</td>
+        <td>{localTime(typeof time === 'string' ? time : undefined)}{age != null && <small>{formatDuration(age)}</small>}</td>
         <td>{reasonText(entry)}</td>
       </tr>;
     })}</tbody>
@@ -116,10 +126,10 @@ export function timestampFromNs(value: unknown) {
 }
 export function reasonText(row: Json) {
   const name = textOf(row.reason ?? row.code ?? row.status);
-  if (name === 'STALE') return '数据过期' + (row.max_age_ms != null ? '（上限 ' + textOf(row.max_age_ms) + ' ms）' : '');
+  if (name === 'STALE') return '数据过期' + (row.max_age_ms != null ? '（上限 ' + formatDuration(row.max_age_ms) + '）' : '');
   if (name === 'HISTORY_MISSING') return '缺少历史样本（当前 ' + textOf(row.available_samples) + ' / ' + textOf(row.required_samples) + ' 条）';
-  if (name === 'WAITING_STABILITY') return '持续满足 ' + textOf(row.elapsedMs) + ' / ' + textOf(row.requiredMs) + ' ms';
-  if (name === 'WAITING_DELAY') return '等待延时，剩余 ' + textOf(row.remainingMs) + ' ms';
+  if (name === 'WAITING_STABILITY') return '持续满足 ' + formatDuration(row.elapsedMs) + ' / ' + formatDuration(row.requiredMs);
+  if (name === 'WAITING_DELAY') return '等待延时，剩余 ' + formatDuration(row.remainingMs);
   if (name === 'WAITING_COMMAND') return '等待匹配指令（' + textOf(row.matchedCount) + ' / ' + textOf(row.expectedCount) + '）';
   if (name === 'ANCHOR_UNAVAILABLE') return '等待 ' + textOf(row.anchor) + ' 锚点';
   return textOf(row.message ?? row.detail) || ({

@@ -1,4 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { hasCommandDrag, readCommandDrag, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
+import { CommandShelf, commandStep } from './command-shelf.js';
+import { loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
 import { companionMonitoring, GlobalMonitoring, StageMonitoring } from './companion-monitoring.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
@@ -13,6 +16,17 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
   const [fallbackId, setFallbackId] = useState('');
   const setSelectedId = select ?? setFallbackId;
   const [draggedStepId, setDraggedStepId] = useState('');
+  const [shelf, showShelf] = useState(false);
+  const [dropAt, setDropAt] = useState<number>();
+  const [adding, setAdding] = useState(false);
+  const [problem, setProblem] = useState('');
+  const pending = useRef<AbortController>();
+  const latest = useRef(specification);
+  latest.current = specification;
+  useEffect(() => {
+    setAdding(false); setProblem(''); setDropAt(undefined);
+    return () => { pending.current?.abort(); pending.current = undefined; };
+  }, [specification?.specification_id]);
   const [showMonitor, setShowMonitor] = useState(false);
   const [monitorProfiles, setMonitorProfiles] = useState<Json[]>([]);
   const [monitorFeedback, setMonitorFeedback] = useState('');
@@ -47,6 +61,40 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
     const at = selectedIndex < 0 ? steps.length : selectedIndex + 1;
     onUpdate(withSteps(spec, [...steps.slice(0, at), step, ...steps.slice(at)]));
     setSelectedId(step.step_id);
+  };
+  const addResource = async (item: CommandDrag, at = selectedIndex + 1) => {
+    if (busy || pending.current || item.modelId !== spec.model_id) return;
+    const request = new AbortController();
+    pending.current = request;
+    setAdding(true);
+    setProblem('');
+    try {
+      const read = resources.readCommand;
+      if (!read || resources.fileError) throw new Error(resources.fileError || '请先启用遥控插件。');
+      const files = item.kind === 'bin' ? resources.bins : resources.protocols;
+      if (!files.some(row => row.id === item.resourceId)) throw new Error('请刷新遥控资源后重试。');
+      const commands = item.kind === 'command' ? await loadCommands(read, item.resourceId, request.signal) : [];
+      const step = commandStep(item, resources, commands);
+      if (item.kind === 'bin') {
+        const result = await read('tc.bin.describe', { resourceId: item.resourceId }, request.signal);
+        const type = asJson(result.metadata).targetType;
+        if (type === 'standard' || type === 'dynamics') step.payload!.target_type = type;
+      }
+      if (request.signal.aborted) return;
+      if (latest.current !== spec) throw new Error('细则已变化，请重新选择插入位置。');
+      onUpdate(withSteps(spec, [...steps.slice(0, at), step, ...steps.slice(at)]));
+      setSelectedId(step.step_id);
+    } catch (error) {
+      if (!request.signal.aborted) setProblem(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (pending.current === request) { pending.current = undefined; setAdding(false); }
+    }
+  };
+  const dropIndex = (event: React.DragEvent) => {
+    const row = (event.target as Element).closest<HTMLElement>('[data-insert-index]');
+    if (!row) return steps.length;
+    const rect = row.getBoundingClientRect();
+    return Number(row.dataset.insertIndex) + Number(event.clientY >= rect.top + rect.height / 2);
   };
   const duplicate = () => {
     if (!selected) return;
@@ -102,6 +150,7 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
     </div>
     <div className="vt-test-toolbar">
       <div className="vt-test-actions">
+        <button aria-expanded={shelf} disabled={busy} onClick={() => showShelf(!shelf)}>遥控资源</button>
         <button disabled={busy} onClick={() => insert()}>插入步骤</button>
         <button disabled={busy || !selected} onClick={duplicate}>复制</button>
         <button disabled={busy || !selected} onClick={remove}>删除</button>
@@ -127,9 +176,29 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
       }} updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}>
       {unplacedStages.map(stageEditor)}
     </GlobalMonitoring>
-    <fieldset className="vt-test-edit-layout" disabled={busy}>
+    {shelf && <CommandShelf modelId={spec.model_id} resources={resources} busy={busy || adding} insert={item => void addResource(item)}/>}
+    {problem && <p role="alert" className="vt-test-inline-alert">{problem}</p>}
+    <fieldset className="vt-test-edit-layout" disabled={busy || adding}
+      data-dropping={dropAt !== undefined} data-append={dropAt === steps.length}
+      onDragOver={event => {
+        if (busy || adding || !hasCommandDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'copy';
+        setDropAt(dropIndex(event));
+      }}
+      onDragLeave={event => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropAt(undefined);
+      }}
+      onDrop={event => {
+        setDropAt(undefined);
+        if (!hasCommandDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        const item = readCommandDrag(event.dataTransfer, spec.model_id);
+        if (!item) return setProblem('请拖入当前型号下的遥控协议、指令或 BIN 文件。');
+        void addResource(item, dropIndex(event));
+      }}>
       {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表">{steps.map((step, index) => (
-        <li key={step.step_id} onDragOver={event => { if (draggedStepId) event.preventDefault(); }}
+        <li key={step.step_id} data-insert-index={index} data-insert={dropAt === index} onDragOver={event => { if (draggedStepId) event.preventDefault(); }}
           onDrop={event => {
             if (!draggedStepId) return;
             event.preventDefault();
@@ -145,10 +214,10 @@ export function Authoring({ specification, dirty, busy, onUpdate, onSave, onNew,
           }} onDragEnd={() => setDraggedStepId('')} onClick={() => setSelectedId(step.step_id)}>
           <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}</small></span>
         </button></li>
-      ))}</ol> : <Empty title="细则还没有步骤" actions={<button onClick={() => insert('VERDICT')}>添加判读步骤</button>}>插入说明、指令或判读步骤来编排测试流程。</Empty>}
+      ))}</ol> : <Empty title="细则还没有步骤" actions={<><button onClick={() => showShelf(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty>}
       {selected && <StepEditor key={selected.step_id} step={selected} update={edit} resources={{ ...resources, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
         browse={browse}/>}
     </fieldset>
-    <footer className="vt-test-footer">{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
+    <footer className="vt-test-footer">{adding && <span role="status">正在读取指令… </span>}{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
   </section>;
 }

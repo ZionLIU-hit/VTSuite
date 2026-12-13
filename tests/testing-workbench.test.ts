@@ -78,8 +78,8 @@ test('frame evidence uses native timing, precise raw samples and blockage explan
   ] }));
   assert.match(rendered, /701/);
   assert.match(rendered, /18446744073709551615/);
-  assert.match(rendered, /750 ms/);
-  assert.match(rendered, /数据过期（上限 500 ms）/);
+  assert.match(rendered, /0\.75 s/);
+  assert.match(rendered, /数据过期（上限 0\.5 s）/);
   assert.match(rendered, /缺少历史样本（当前 2 \/ 10 条）/);
   const history = normalizeHistoryEvidence({ telemetry_id: 'YawInternal', reference: 'udp-b/pkt-1/Yaw' });
   assert.deepEqual(history, { telemetry_id: 'YawInternal', reference: 'udp-b/pkt-1/Yaw', telemetryId: 'Yaw', sourceId: 'udp-b', packetId: 'pkt-1' });
@@ -209,6 +209,6 @@ test('structured authoring separates global and phase rules, trigger and verdict
   assert.doesNotMatch(html, /表格速编|结构化精编|BIN 制品|等待触发超时/);
   for (const label of ['全局监视', '阶段监视', '状态监视规则包', '高级设置', 'BIN 指令文件'])
     assert.ok(html.includes(label), label);
-  for (const label of ['触发条件等待上限（ms）', '结果判读时限（ms）'])
+  for (const label of ['触发条件等待上限（s）', '结果判读时限（s）'])
     assert.equal(html.split(label).length, 2, label);
 });

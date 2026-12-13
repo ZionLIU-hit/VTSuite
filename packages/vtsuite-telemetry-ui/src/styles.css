@@ -75,9 +75,9 @@
 .vtm-explorer{padding-block-start:3px}
 .vtm-explorer-title{min-height:27px;margin:4px 0 0}
 .vtm-explorer-title:not(:first-child){border-top:1px solid var(--tm-border);padding-top:6px;margin-top:8px}
-.vtm-explorer :is(.vtm-protocol-category,.vtm-loaded-tree,.vtm-source-node)>summary{display:flex;align-items:center;gap:5px;font-weight:600}
-.vtm-explorer :is(.vtm-protocol-category,.vtm-loaded-tree,.vtm-source-node)>summary::before{content:"\u25B8";width:9px;color:var(--tm-muted)}
-.vtm-explorer :is(.vtm-protocol-category,.vtm-loaded-tree,.vtm-source-node)[open]>summary::before{content:"\u25BE"}
+.vtm-explorer details>summary{display:flex;align-items:center;gap:5px;font-weight:600;min-width:0}
+.vtm-explorer details>summary::before{content:"▸";flex:0 0 1em;text-align:center;overflow:hidden;color:var(--tm-muted)}
+.vtm-explorer details[open]>summary::before{content:"▾"}
 .vtm-explorer .vtm-protocol-category>button{padding-inline-start:19px}
 .vtm-loaded-tree-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vtm-loaded-tree>button{padding-inline-start:19px}
