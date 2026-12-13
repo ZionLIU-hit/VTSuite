@@ -186,10 +186,22 @@ export function rebindTelemetry(atom: Atom, next: TelemetryIdentity): Atom {
 }
 
 /** Fill unfinished structured criteria first, keeping their targets and operators intact. */
-export function bindPickedTelemetry(atoms: Atom[], definitions: Json[]): Atom[] {
+export function bindPickedTelemetry(atoms: Atom[], definitions: Json[], editingIndex = -1): Atom[] {
   const picks = definitions.map(telemetryAtom).filter(atom => telemetryIdentity(atom).telemetryId.trim());
   let next = 0;
-  const bound = atoms.map(atom => {
+  const editing = atoms[editingIndex];
+  let preferred: Atom | undefined;
+  if (editing?.kind === 'STRUCTURED' && picks.length) {
+    const previous = telemetryIdentity(editing);
+    const selected = telemetryIdentity(picks[0]);
+    if (!previous.telemetryId.trim() || (previous.telemetryId === selected.telemetryId &&
+      (!previous.sourceId || !previous.packetId) && (previous.sourceId !== selected.sourceId || previous.packetId !== selected.packetId))) {
+      preferred = rebindTelemetry(editing, selected);
+      next++;
+    }
+  }
+  const bound = atoms.map((atom, index) => {
+    if (index === editingIndex && preferred) return preferred;
     if (next >= picks.length || atom.kind === 'FORMULA' || telemetryIdentity(atom).telemetryId.trim()) return atom;
     return rebindTelemetry(atom, telemetryIdentity(picks[next++]));
   });

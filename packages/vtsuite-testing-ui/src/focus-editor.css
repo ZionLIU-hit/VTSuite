@@ -1,0 +1,108 @@
+.vt-test-inspector .vt-test-inspector-body {
+  --canvas: color-mix(in srgb, var(--vt-test-panel) 86%, var(--vt-test-line));
+  --control: color-mix(in srgb, var(--vt-test-bg) 65%, var(--vt-test-line));
+  flex: 1;
+  background: var(--canvas);
+  gap: 9px;
+  padding: 10px;
+}
+.vt-test-inspector-body :is(.vt-card-content, .vt-time-fields)[hidden] { display: none; }
+.vt-test-inspector-body :is(.vt-test-block, .vt-test-step-options),
+.vt-test-inspector-body > :is(.vt-test-step-identity, fieldset) {
+  min-width: 0; border-radius: 8px; background: var(--vt-test-bg); padding: 8px 12px; border: 0;
+}
+.vt-test-inspector-body > .vt-test-step-identity { max-width: none; }
+.vt-test-inspector-body .vt-test-atom { padding: 5px; background: var(--canvas); border-color: transparent; }
+.vt-test-inspector-body .vt-test-atom > .vt-test-block { margin-top: 7px; }
+.vt-test-inspector-body .vt-test-block > header,
+.vt-test-inspector-body .vt-card-tools {
+  display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; min-width: 0;
+}
+.vt-test-inspector-body .vt-test-block > header > small { overflow-wrap: anywhere; color: var(--vt-test-muted); }
+.vt-test-inspector-body .vt-card-tools { margin-left: auto; justify-content: end; }
+.vt-test-inspector-body .vt-test-block button[data-fold] {
+  display: inline-flex; gap: 8px; align-items: center; padding: 0;
+  font-weight: 650; text-align: start; background: none; border: 0;
+}
+.vt-test-block button[data-fold]::before {
+  content: ''; width: 6px; height: 6px; border: solid var(--vt-test-muted); border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg); margin-left: 2px;
+}
+.vt-test-block button[data-fold][aria-expanded=true]::before { transform: rotate(45deg); margin-top: -3px; }
+.vt-test-block .vt-card-content:not(:empty) { padding-top: 4px; }
+.vt-test-inspector-body :is(.vt-test-block, .vt-test-step-identity, .vt-test-step-options) :is(input:not([type=checkbox],[type=radio]), select, textarea) {
+  min-width: 0; max-width: 100%; background-color: var(--control); border: 1px solid transparent; border-radius: 5px;
+}
+.vt-test-inspector-body :is(.vt-test-block, .vt-test-step-identity, .vt-test-step-options) :is(input:not([type=checkbox],[type=radio]), select, textarea):is(:hover, :focus) {
+  border-color: var(--vt-test-accent); background-color: var(--vt-test-bg);
+}
+.vt-test-inspector-body .vt-test-block :is(input, select, textarea)[aria-invalid=true] { border-color: var(--vt-test-bad); }
+.vt-card-tools > .vt-test-field > span {
+  position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden;
+}
+.vt-test-inspector-body .vt-test-block .vt-card-tools > :is(select,.vt-test-field) select,
+.vt-test-inspector-body .vt-test-block .vt-card-tools > select,
+.vt-test-inspector-body .vt-card-time > button {
+  background-color: var(--control); border: 1px solid transparent; border-radius: 16px; min-height: 25px;
+  width: auto; max-width: 100%; padding: 2px 8px; color: var(--vt-test-text); font-size: .9em; cursor: pointer;
+}
+.vt-test-inspector-body .vt-test-block .vt-card-tools :is(select, button):is(:hover,:focus-visible,[aria-expanded=true]) {
+  border-color: var(--vt-test-accent); color: var(--vt-test-accent); background-color: var(--vt-test-selection);
+}
+.vt-card-time { position: relative; max-width: 100%; }
+.vt-card-time > button { white-space: normal; font-variant-numeric: tabular-nums; }
+.vt-card-time .vt-time-fields {
+  position: absolute; z-index: 5; display: grid; gap: 8px; overflow: auto;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 154px), 1fr)); padding: 10px;
+  border: 1px solid var(--vt-test-line); border-radius: 7px; background: var(--vt-test-bg);
+  box-shadow: 0 5px 18px #15294b20;
+}
+.vt-test-inspector-body .vt-test-expectation { gap: 0; }
+.vt-test-inspector-body .vt-test-criterion {
+  align-items: center; padding-block: 1px; gap: 4px; border-bottom: 1px solid var(--control);
+}
+.vt-test-inspector-body .vt-test-criterion[data-editing] { grid-template-columns: minmax(0, 1fr) auto auto; padding-block: 5px; }
+.vt-test-inspector-body .vt-test-criterion > button, .vt-test-inspector-body .vt-rule-add button {
+  border: 1px solid transparent; background: transparent; color: var(--vt-test-muted); padding: 2px 5px;
+}
+.vt-test-inspector-body .vt-rule-add { gap: 5px; margin-top: 3px; }
+.vt-test-inspector-body .vt-rule-add button,
+.vt-test-inspector-body .vt-test-criterion > button.vt-rule-done { color: var(--vt-test-accent); font-size: .91em; }
+.vt-test-inspector-body .vt-test-criterion > button.vt-rule-read {
+  display: flex; align-items: baseline; text-align: left; gap: 3px 11px; white-space: normal; flex-wrap: wrap;
+  min-width: 0; color: var(--vt-test-text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.vt-rule-read .vt-rule-name { flex: 0 0 clamp(96px, 24%, 200px); font-weight: 550; }
+.vt-rule-read .vt-rule-op { min-width: 30px; color: var(--vt-test-accent); font-weight: 600; text-align: center; }
+.vt-rule-read small { color: var(--vt-test-muted); font-size: .87em; min-width: 3em; }
+.vt-rule-read .vt-rule-source { display: block; font-weight: 400; }
+.vt-rule-read .vt-rule-expression { font-family: var(--vt-test-code); }
+.vt-test-inspector-body .vt-test-criterion > button:is(:hover,:focus-visible),
+.vt-test-inspector-body .vt-rule-add button:is(:hover,:focus-visible) { background: var(--vt-test-selection); }
+.vt-test-inspector-body .vt-test-criterion > .vt-test-icon:hover { color: var(--vt-test-bad); }
+.vt-test-inspector-body .vt-test-payload { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); max-width: 980px; }
+.vt-test-inspector-body .vt-test-payload > .vt-test-field { max-width: 410px; }
+.vt-test-inspector-body .vt-test-command-value-list {
+  display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px 12px; max-width: 940px;
+}
+.vt-test-inspector-body .vt-test-command-value-list > div {
+  display: grid; grid-template-columns: minmax(0,1fr); align-content: end; gap: 3px;
+}
+.vt-test-inspector-body .vt-test-command-value-list > div > span,
+.vt-test-payload > .vt-test-field > span { color: var(--vt-test-muted); font-size: .89em; }
+.vt-test-command-value-list output { min-height: 29px; display: flex; align-items: center; }
+.vt-test-inspector-body > .vt-test-step-options { padding-block: 0; }
+@container step-editor (min-width: 925px) {
+  .vt-test-inspector-body .vt-test-command-value-list { grid-template-columns: repeat(4,minmax(0,1fr)); }
+}
+@container step-editor (max-width: 560px) {
+  .vt-test-inspector-body .vt-test-command-value-list { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .vt-test-inspector-body .vt-test-criterion[data-editing] { grid-template-columns: minmax(0,1fr) auto; }
+  .vt-test-inspector-body .vt-test-criterion[data-editing] > :first-child { grid-column: 1/-1; }
+  .vt-test-inspector-body .vt-rule-done { justify-self: end; }
+  .vt-test-inspector-body .vt-test-criterion > button.vt-rule-read { gap: 2px 5px; }
+  .vt-rule-read .vt-rule-name { flex: 0 1 auto; }
+}
+@container step-editor (max-width: 350px) {
+  .vt-test-inspector-body .vt-test-command-value-list { grid-template-columns: 1fr; }
+}

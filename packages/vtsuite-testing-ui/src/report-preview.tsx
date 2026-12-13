@@ -322,7 +322,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
       <button className="vtr-close" aria-label="关闭" onClick={onClose} disabled={!!busy}>×</button></header>
     <fieldset disabled={!!busy} className="vtr-main">
       <aside>
-        <div className="vtr-titles"><span title="纳入报告结果表">入表</span><strong>{runs.length === 1 ? '判读条目' : runs.length + ' 次运行'}</strong><span>报告曲线</span></div>
+        <div className="vtr-titles"><span title="纳入报告结果表">入表</span><strong>{runs.length === 1 ? '判读条目' : runs.length + ' 次运行'}</strong><span title="预览曲线并加入报告">出图</span></div>
         {runs.map((entry, r) => <section key={entry.runId + r}>
           <button className="vtr-run" aria-pressed={runIndex === r} onClick={() => show(r, 0)}>
             <strong>{displayName(entry.name, '运行 ' + (r+1))}</strong>
@@ -335,13 +335,10 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
             <button onClick={() => show(r, i)} title={displayName(row.name,'第 ' + (i+1) + ' 项')}>
               <span>{displayName(row.name, '第 ' + (i+1) + ' 项')}</span><small data-verdict={row.verdict}>{verdictLabels[row.verdict]}</small>
             </button>
-            <button type="button" className="vtr-plot-toggle" aria-pressed={isPlotted(row)}
-              disabled={!!plotAction(entry, row)}
-              aria-label={'报告曲线 ' + displayName(row.name, String(i+1))}
+            <input type="checkbox" checked={isPlotted(row)} disabled={!!plotAction(entry, row)}
+              aria-label={'出图 ' + displayName(row.name, String(i+1))}
               title={plotAction(entry, row) || (isPlotted(row) ? '取消曲线，保留文字结果' : '预览曲线并加入报告')}
-              onClick={() => {show(r, i); updateItem(r, i, {...row, plot: !row.plot});}}>
-              {isPlotted(row) ? '取消出图' : unavailable(entry,row) ? '不可用' : '出图'}
-            </button>
+              onChange={e => {show(r, i); updateItem(r, i, {...row, plot: e.target.checked});}}/>
           </div>)}
         </section>)}
       </aside>
@@ -387,13 +384,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
                   onChange={e => option({group: e.target.value})}/></label>
               </div>
               {figure.indices.length > 1 && <small>合并曲线 · {figure.indices.map(i => run.items[i].name).join('、')}</small>}
-            </> : <div className="vtr-no-plot">
-              {!item.selected ? <><span>未纳入结果表</span>
-                <button onClick={() => updateItem(runIndex,index,{...item, selected:true})}>纳入结果表</button></> :
-                unavailable(run,item) ? <span>{unavailable(run,item)}</span> :
-                <button onClick={() => updateItem(runIndex,index,{...item, plot:true})}>
-                  {stepTime ? '按步骤时段出图' : '预览并加入曲线'}</button>}
-            </div>}
+            </> : plotAction(run, item) && <small>{plotAction(run, item)}</small>}
           </> : <p className="vtr-empty">该次运行没有判读条目。</p>}
           {!!run.anomalies.length && <details><summary>异常记录（{run.anomalies.length}）</summary>
             <ul>{run.anomalies.map((text, i) => <li key={i}>{telemetryLabel(text)}</li>)}</ul></details>}

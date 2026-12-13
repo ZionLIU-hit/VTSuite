@@ -41,7 +41,7 @@
 }
 .vtr-preview :is(aside,main) {min-height: 0; overflow: auto; overflow-wrap: anywhere;}
 .vtr-preview aside {border-right: 1px solid var(--line);}
-.vtr-preview :is(.vtr-row,.vtr-titles) {display: grid; align-items: center; grid-template-columns: 2.2em 1fr 5em; padding: 0 7px; gap: 6px; text-align: center;}
+.vtr-preview :is(.vtr-row,.vtr-titles) {display: grid; align-items: center; grid-template-columns: 2.2em 1fr 2.2em; padding: 0 7px; gap: 6px; text-align: center;}
 .vtr-preview .vtr-titles {position: sticky; top: 0; background: var(--paper); padding-block: 8px; color: var(--muted);}
 .vtr-preview .vtr-titles strong {text-align: left; color: var(--ink);}
 .vtr-preview :is(.vtr-run,.vtr-row button) {
@@ -53,13 +53,7 @@
 .vtr-preview .vtr-row input {justify-self: center;}
 .vtr-preview .vtr-row button {display: flex; align-items: center; justify-content: space-between; gap: 6px;}
 .vtr-preview .vtr-row button small {flex: none;}
-.vtr-preview .vtr-row .vtr-plot-toggle {
-  justify-content: center; color: var(--accent); font-size: .91em; padding: 3px 0;
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); border-radius: 4px; background: var(--paper);
-}
-.vtr-preview .vtr-row .vtr-plot-toggle[aria-pressed=true] {background: var(--accent); color: white;}
-.vtr-preview .vtr-row .vtr-plot-toggle:not(:disabled):hover {background: var(--chosen); color: var(--accent);}
-.vtr-preview .vtr-row .vtr-plot-toggle:disabled {border-color: var(--line); color: var(--muted);}
+.vtr-preview .vtr-row input:enabled {cursor: pointer;}
 .vtr-preview .vtr-plot-error {
   padding: 12px; display: flex; align-items: center; gap: 7px 12px; flex-wrap: wrap;
   background: var(--tint); text-align: left;
@@ -75,8 +69,6 @@
 .vtr-preview :is([data-verdict=FAIL],[role=alert]) {color: color-mix(in srgb, #dc374a 80%, var(--ink));}
 .vtr-preview :is([data-verdict=INCOMPLETE],.vtr-warning) {color: color-mix(in srgb, #b67c22 80%, var(--ink));}
 .vtr-preview h3 > span {font-size: .9em; padding-right: 12px; border-right: 1px solid var(--line);}
-.vtr-preview .vtr-no-plot {display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--muted); font-size: .94em;}
-.vtr-preview .vtr-no-plot button {color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--line));}
 .vtr-preview dt {align-self: baseline;}
 .vtr-preview dl {display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 6px 14px; align-items: baseline; font-variant-numeric: tabular-nums;}
 .vtr-preview dd {white-space: pre-line;}

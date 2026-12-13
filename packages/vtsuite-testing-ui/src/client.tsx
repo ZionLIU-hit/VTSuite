@@ -18,8 +18,8 @@ import type { CriterionValidator } from './step-editor.js';
 import { bindTestingAgent } from './agent-context.js';
 import { TestingController, isPublished, explorerVersion } from './controller.js';
 import { ImportDialog } from './imports.js';
-import { LaunchDialog, QueueStartDialog, type LaunchMeta } from './launch.js';
-import { asJson, type Json, type Phase, type Publication, type QueueItem, type Run } from './model.js';
+import { LaunchDialog, startQueuedItem, type LaunchMeta } from './launch.js';
+import { asJson, isLive, type Json, type Phase, type Publication, type QueueItem, type Run } from './model.js';
 import { Review, type LaunchMode } from './review.js';
 import { RunExplorer } from './run-explorer.js';
 import { saveRunMeta, type RunPurpose } from './run-meta.js';
@@ -28,6 +28,8 @@ import { ReportPreview } from './report-preview.js';
 import reportStyles from './report-preview.css';
 import { Running } from './running.js';
 import styles from './styles.css';
+import editorStyles from './focus-editor.css';
+import resourceStyles from './resource-focus.css';
 import launchStyles from './launch.css';
 import runningStyles from './running.css';
 import reviewStyles from './review.css';
@@ -59,9 +61,7 @@ type Remote = {
   startExecution(modelId: string, args: Json): Promise<unknown>;
   confirmStep(modelId: string, args: Json): Promise<unknown>;
 };
-type MonitorModalState =
-  | { kind: 'launch'; mode: LaunchMode; publication: Publication; item?: QueueItem; selectedSteps?: string[]; parentRunId?: string; runPurpose?: RunPurpose }
-  | { kind: 'queue-start'; item: QueueItem };
+type MonitorModalState = { kind: 'launch'; mode: LaunchMode; publication: Publication; item?: QueueItem; selectedSteps?: string[]; parentRunId?: string; runPurpose?: RunPurpose };
 type ModalState =
   | { kind: 'import' }
   | { kind: 'remove' }
@@ -109,7 +109,7 @@ function mount(ctx: Context) {
   };
   const getMonitorModal = () => monitorModalState;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = styles + '\n' + reviewStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles;
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = styles + '\n' + reviewStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + resourceStyles;
     document.head.append(style);
     const sync = () => {
       const modelId = library.getSnapshot().selectedId;
@@ -204,7 +204,8 @@ function mount(ctx: Context) {
     };
     const spreadsheets = choices.filter(item => /\.xlsx?$/i.test(item.item.absolutePath));
     const directories = sources.filter(item => item.type === 'directory').map(item => ({ id: item.sourceId, label: item.displayName }));
-    const definitions = workbench.telemetrySelection?.definitions() ?? [];
+    const telemetry = workbench.telemetrySelection;
+    const definitions = useSyncExternalStore(telemetry?.subscribe ?? noSelection, () => telemetry?.definitions(modelId)) ?? [];
     const browse = workbench.telemetrySelection ? (complete: (definitions: Json[]) => void) => {
       workbench.telemetrySelection?.browse({
         max: 30, ids: [], completed: picked => { if (c.getSnapshot().modelId === modelId) { complete(picked); select(); } },
@@ -295,8 +296,6 @@ function mount(ctx: Context) {
         call={call} startExecution={startExecution} close={close} started={runStarted} queued={() => {
           if (c.getSnapshot().modelId === modelId) { close(); c.bumpMonitor(); c.patch({ notice: modal.item ? '已保存测试序列项设置。' : '已加入测试序列。' }); selectMonitor(); }
         }}/>}
-      {modal?.kind === 'queue-start' && <QueueStartDialog item={modal.item}
-        call={call} startExecution={startExecution} close={close} started={runStarted}/>}
     </div>;
   }
   function RunExplorerPane({ active }: PropsRuntime<'vtsuite.explorer'>) {
@@ -315,7 +314,19 @@ function mount(ctx: Context) {
       activeRunId={state.monitorTarget?.kind === 'live' ? state.monitorTarget.runId : state.initialRun?.runId}
       call={call}
       onRefresh={() => c.bumpMonitor()}
-      onStartQueueItem={item => { selectMonitor(); setMonitorModal({ kind: 'queue-start', item }); }}
+      onStartQueueItem={async (item, signal) => {
+        const run = await startQueuedItem(item, call, () => {
+          const latest = c.getSnapshot();
+          if (signal.aborted || latest.modelId !== modelId || monitorModalState || latest.monitorTarget?.kind === 'record'
+            || latest.liveRuns.some(other => other.mode === 'EXECUTE' && isLive(other.status))) return;
+          return latest.queue.find(row => row.queueItemId === item.queueItemId);
+        }, args => c.ui(modelId, 'startExecution', args) as Promise<{ run: Run }>);
+        saveRunMeta(modelId, run.runId, { runPurpose: 'INITIAL' });
+        if (c.getSnapshot().modelId === modelId) {
+          c.started(run);
+          selectMonitor();
+        }
+      }}
       onEditQueueItem={editQueue}
       monitorTarget={state.monitorTarget} refreshTick={state.monitorRefreshTick}
       onSelectRecord={(runId, previousRunId) => { c.patch({ monitorTarget: { kind: 'record', runId, previousRunId } }); selectMonitor(); }}
@@ -392,8 +403,6 @@ function mount(ctx: Context) {
         call={call} startExecution={startExecution} close={close} started={runStarted} queued={() => {
           if (c.getSnapshot().modelId === modelId) { close(); c.bumpMonitor(); c.patch({ notice: modal.item ? '已保存测试序列项设置。' : '已加入测试序列。' }); }
         }}/>}
-      {modal?.kind === 'queue-start' && <QueueStartDialog item={modal.item}
-        call={call} startExecution={startExecution} close={close} started={runStarted}/>}
     </div>;
   }
   function Agent(props: PropsRuntime<'vtsuite.testing-agent'> & PropsRenderFactories) {

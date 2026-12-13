@@ -78,8 +78,25 @@ export function validateLaunchGrant(grant: ExecutionGrant, expected: Partial<Que
       !expected.selectedSteps?.length || !Array.isArray(item.selectedSteps) ||
       expected.selectedSteps.length !== item.selectedSteps.length ||
       expected.selectedSteps.some((step, index) => step !== item.selectedSteps[index]))
-    throw new Error('执行内容已变化，请关闭窗口并重新选择。');
+    throw new Error('执行内容已变化，请重新选择。');
   return grant;
+}
+
+// This path runs only from the queue row's explicit start action. Check the
+// clicked snapshot and the live queue again after the async request completes.
+export async function startQueuedItem(item: QueueItem, call: Call, currentItem: () => QueueItem | undefined,
+    startExecution: StartExecution) {
+  if (!item.queueItemId) throw new Error('队列项缺失，请刷新队列。');
+  const grant = validateLaunchGrant(await call<ExecutionGrant>('test.execute.reviewGrant', {
+    queueItemId: item.queueItemId,
+  }), item);
+  const current = currentItem();
+  if (!current || current.queueItemId !== item.queueItemId) throw new Error('队列项已切换或移除，本次启动已取消。');
+  validateLaunchGrant(grant, current);
+  if (!Number.isFinite(grant.expiresUtcMs) || grant.expiresUtcMs! <= Date.now())
+    throw new Error('启动授权已过期，请重新启动。');
+  const { run } = await startExecution({ grantId: grant.grantId, bindingMessage: grant.bindingMessage });
+  return run;
 }
 
 function useLaunchPreview(call: Call, expected?: Partial<QueueItem>) {
@@ -91,13 +108,12 @@ function useLaunchPreview(call: Call, expected?: Partial<QueueItem>) {
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
-        const payload = expected.queueItemId ? { queueItemId: expected.queueItemId } : expected;
-        const grant = validateLaunchGrant(await call<ExecutionGrant>('test.execute.reviewGrant', payload), expected);
+        const grant = validateLaunchGrant(await call<ExecutionGrant>('test.execute.reviewGrant', expected), expected);
         if (!cancelled) setPreview({ expected, attempt, grant });
       } catch (reason) {
         if (!cancelled) setPreview({ expected, attempt, error: reason instanceof Error ? reason.message : String(reason) });
       }
-    }, expected.queueItemId ? 0 : 180);
+    }, 180);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [call, expected, attempt]);
   const retry = () => setAttempt(value => value + 1);
@@ -219,44 +235,5 @@ function LaunchSetup({
       </details>
     </fieldset>
     {mode === 'direct' && <div className="vt-launch-preview" aria-live="polite">{preview.content}</div>}
-  </Dialog>;
-}
-
-export function QueueStartDialog({ item, call, startExecution, close, started }: {
-  item: QueueItem;
-  call: Call;
-  startExecution: StartExecution;
-  close(): void;
-  started(run: Run, meta: LaunchMeta): void;
-}) {
-  const { grant, retry, content } = useLaunchPreview(call, item);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const confirmStart = async () => {
-    if (busy || !grant) return;
-    setBusy(true); setError('');
-    try {
-      const { run } = await startExecution({ grantId: grant.grantId, bindingMessage: grant.bindingMessage });
-      started(run, { runPurpose: 'INITIAL' });
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-      retry();
-    } finally {
-      setBusy(false);
-    }
-  };
-  return <Dialog className="vt-launch" title="启动队列项" close={() => { if (!busy) close(); }} actions={<>
-    <button disabled={busy} onClick={close}>取消</button><span className="vt-test-spacer"/>
-    <button className="vt-test-primary" disabled={busy || !grant} onClick={() => void confirmStart()}>
-      {busy ? '正在启动…' : '授权并启动'}
-    </button>
-  </>}>
-    <div className="vt-launch-heading">
-      <strong>{item.name}</strong><span>第 {item.publicationRevision} 版</span><span>{item.selectedSteps.length} 步</span>
-      {item.t0PresetSeconds != null && <span>T0 {item.t0PresetSeconds} s</span>}
-      {item.f0OffsetSeconds != null && <span>F0 {item.f0OffsetSeconds} s</span>}
-    </div>
-    {error && <p className="vt-test-inline-alert" role="alert">{error}</p>}
-    <div className="vt-launch-preview" aria-live="polite">{content}</div>
   </Dialog>;
 }

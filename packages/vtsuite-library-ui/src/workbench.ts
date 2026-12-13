@@ -10,7 +10,8 @@ export interface VTSuiteWorkbench {
     fromEvent(event: Record<string, unknown>): void;
   };
   telemetrySelection?: {
-    definitions(): Record<string, any>[];
+    subscribe?(listener: () => void): () => void;
+    definitions(modelId?: string): Record<string, any>[];
     historyContext?(): Promise<{ protocolHash: string; variables: Record<string, unknown>[] }>;
     beginHistoryReplay?(): HistoryReplayDisplaySession;
     browse(request: { max: number; ids: string[]; completed(definitions: Record<string, any>[]): void; cancelled(): void }): void;

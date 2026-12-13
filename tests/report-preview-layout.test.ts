@@ -22,7 +22,7 @@ const preview = (entry: ReportRun) => renderToStaticMarkup(React.createElement(R
 test('stopped trigger reports step times without presenting them as measured judgement data', () => {
   const html = preview(run);
   assert.match(html,/等待触发时停止，未进入结果判读/);
-  assert.match(html,/按步骤时段出图/);
+  assert.doesNotMatch(html,/按步骤时段出图|预览并加入曲线/);
   assert.match(html,/21:08:13.909 至 21:08:27.206/);
   assert.doesNotMatch(html,/未保存判读区间|判读时段|\.sqlite|ffffffffff|2d892e84|通过率/);
   assert.match(preview({...run,databasePath:undefined}),/未关联遥测记录，可导出文字结果/);
@@ -57,12 +57,15 @@ test('pending attribution remains undecided in the archive and the preview', asy
 
 test('report membership and plotting use separate controls, disabled for unavailable recordings', () => {
   const html = preview(run);
-  assert.match(html, /纳入结果表 test1/);
-  assert.match(html, /aria-pressed="false" aria-label="报告曲线 test1"/);
+  assert.match(html, /<input type="checkbox"[^>]*aria-label="纳入结果表 test1"[^>]*checked=""/);
+  assert.match(html, /<input type="checkbox" aria-label="出图 test1" title="预览曲线并加入报告"\/>/);
   assert.match(html, /计划出图 0 张/);
-  assert.match(preview({...run,items:[{...run.items[0],plot:true}]}), /取消出图/);
-  assert.match(preview({...run,items:[{...run.items[0],plot:true}]}), /正在读取步骤时段的遥测数据/);
-  assert.match(preview({...run,databasePath:undefined}), /disabled="" aria-label="报告曲线 test1"/);
+  const plotted = preview({...run,items:[{...run.items[0],plot:true}]});
+  assert.match(plotted, /<input type="checkbox" aria-label="出图 test1"[^>]*checked=""/);
+  assert.match(plotted, /正在读取步骤时段的遥测数据/);
+  assert.match(plotted, /计划出图 1 张/);
+  assert.doesNotMatch(plotted, /取消出图|vtr-plot-toggle/);
+  assert.match(preview({...run,databasePath:undefined}), /disabled="" aria-label="出图 test1"/);
   assert.match(preview({...run,items:[{...run.items[0],selected:false,plot:true}]}), /请先勾选此项，纳入结果表/);
 });
 

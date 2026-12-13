@@ -34,7 +34,7 @@ export function RunExplorer({
   refreshTick?: number;
   call: Call;
   onRefresh(): void;
-  onStartQueueItem(item: QueueItem): void;
+  onStartQueueItem(item: QueueItem, signal: AbortSignal): void | Promise<void>;
   onEditQueueItem(item: QueueItem): void;
   onSelectRun(runId: string): void;
   onOpenReview(): void;
@@ -44,6 +44,9 @@ export function RunExplorer({
   const [query, setQuery] = useState('');
   const [menu, setMenu] = useState<ContextMenuState>();
   const [busy, setBusy] = useState(false);
+  const [starting, setStarting] = useState('');
+  const pendingStart = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => pendingStart.current?.abort(), [active, showingRecords, modelId]);
   const [error, setError] = useState('');
   const currentHeading = useId();
   const queueHeading = useId();
@@ -96,6 +99,28 @@ export function RunExplorer({
   const selectedRunId = currentRuns.some(run => run.runId === activeRunId) ? activeRunId : currentRuns[0]?.runId;
   const menuIndex = menu ? queue.findIndex(item => item.queueItemId === menu.queueItemId) : -1;
   const menuItem = active ? queue[menuIndex] : undefined;
+
+  const start = async (item: QueueItem) => {
+    if (!active || showingRecords || currentlySending || busy || pendingStart.current) return;
+    const pending = new AbortController();
+    pendingStart.current = pending;
+    setMenu(undefined);
+    setStarting(item.queueItemId);
+    setBusy(true);
+    setError('');
+    try {
+      await onStartQueueItem(item, pending.signal);
+    } catch (reason) {
+      if (!pending.signal.aborted) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+        onRefresh();
+      }
+    } finally {
+      pendingStart.current = undefined;
+      setStarting('');
+      setBusy(false);
+    }
+  };
 
   const updateQueue = async (method: string, args: Record<string, unknown>) => {
     if (busy) return;
@@ -176,12 +201,14 @@ export function RunExplorer({
                   disabled={busy} onClick={() => onEditQueueItem(item)}>
                   <span className="vt-run-seq-num">{index + 1}</span>
                   <span className="vt-run-item-name">{name}</span>
-                  <small className="vt-run-item-meta">R{item.publicationRevision} · {item.selectedSteps.length} 步</small>
+                  <small className="vt-run-item-meta">第 {item.publicationRevision} 版 · {item.selectedSteps.length} 步</small>
                 </button>
                 <div className="vt-run-row-actions">
-                  <button type="button" className="vt-run-row-action" title={currentlySending ? '已有主动执行运行中' : '核对后启动此队列项'}
-                    aria-label={'启动 ' + name} disabled={busy || currentlySending} onClick={() => onStartQueueItem(item)}>▶</button>
-                  <button type="button" className="vt-run-row-action" title="更多队列操作" aria-label={'更多操作 ' + name} aria-haspopup="menu"
+                  <button type="button" className="vt-run-row-action vt-run-start" title={currentlySending ? '已有主动执行运行中' : '授权并立即启动 ' + name}
+                    aria-label={'启动 ' + name} disabled={busy || currentlySending || !active} onClick={() => void start(item)}>
+                    {starting === item.queueItemId ? '启动中' : '启动'}
+                  </button>
+                  <button type="button" className="vt-run-row-action" disabled={busy} title="更多队列操作" aria-label={'更多操作 ' + name} aria-haspopup="menu"
                     aria-expanded={menu?.queueItemId === item.queueItemId} aria-controls={menu?.queueItemId === item.queueItemId ? menuId : undefined}
                     onClick={event => {
                       if (menu?.queueItemId === item.queueItemId) { setMenu(undefined); return; }
@@ -199,7 +226,7 @@ export function RunExplorer({
 
     {menu && menuItem && createPortal(<div className="vt-run-explorer-menu" ref={menuRef} id={menuId}
       role="menu" aria-label={`${menuItem.name || menuItem.specificationId} 队列操作`} style={{ left: menu.x, top: menu.y }}>
-        <button role="menuitem" disabled={busy || currentlySending} onClick={() => { setMenu(undefined); onStartQueueItem(menuItem); }}>启动执行…</button>
+        <button role="menuitem" disabled={busy || currentlySending} onClick={() => void start(menuItem)}>启动执行</button>
         <button role="menuitem" disabled={busy} onClick={() => { setMenu(undefined); onEditQueueItem(menuItem); }}>编辑步骤与预置…</button>
         <hr/>
         <button role="menuitem" disabled={busy || menuIndex === 0} onClick={() => { setMenu(undefined); reorder(menuIndex, menuIndex - 1); }}>上移</button>

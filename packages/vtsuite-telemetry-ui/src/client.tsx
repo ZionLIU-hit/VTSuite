@@ -169,8 +169,13 @@ function mount(root: Context) {
       </> : <><button onClick={() => controller.closeEditor()}>关闭</button>{state.editor.isNew ? <button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>选择位置并保存</button> : <><button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button onClick={() => void controller.save()}>保存</button></>}</>}</footer></section></div>}<Modals controller={controller} state={state}/></div>;
   }
   ctx.effect(() => {
+    const empty: Record<string, any>[] = [];
     ctx.vtsuiteWorkbench.telemetrySelection = {
-      definitions: () => controller.getSnapshot().definitions,
+      subscribe: controller.subscribe,
+      definitions: modelId => {
+        const state = controller.getSnapshot();
+        return modelId && state.modelId !== modelId ? empty : state.definitions;
+      },
       historyContext: async () => {
         const state = controller.getSnapshot();
         if (!state.protocol) throw new Error('请先在遥测工作区加载协议。');
