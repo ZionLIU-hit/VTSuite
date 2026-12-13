@@ -206,6 +206,12 @@ bool validateExpression(const QJsonObject& expression, QString* error)
 }
 }
 
+bool TestSpecificationJsonCodec::validateCriterionExpression(const QJsonObject& expression,
+                                                             QString* error)
+{
+    return validateExpression(expression, error);
+}
+
 bool TestSpecificationJsonCodec::loadFromFile(
     const QString& filePath, TestSpecification* specification, QString* error)
 {

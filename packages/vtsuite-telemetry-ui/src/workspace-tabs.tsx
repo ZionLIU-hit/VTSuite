@@ -1,11 +1,11 @@
-import React, { useEffect, useRef, useState, type ReactNode } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import type { TelemetryController, TmState, WorkspaceDockPreference } from './controller.js';
+import { packetKeyFromPageId, packetPageTitles, type TelemetryController, type TmState, type WorkspaceDockPreference } from './controller.js';
 import { newTelemetryPageActions, telemetryPageActions } from './page-actions.js';
 
 interface DockState extends WorkspaceDockPreference { open: string[]; closed: string[]; hydrated: boolean }
 const docks = new WeakMap<TelemetryController, Map<string, DockState>>();
-const dockStyle = '.vtm-dock{display:flex;flex:1;min-height:0;flex-direction:column;overflow:hidden}.vtm-dock-panes{display:flex;flex:1;min-height:0;overflow:hidden}.vtm-dock-pane{display:flex;min-width:0;min-height:0;flex-direction:column;overflow:hidden}.vtm-dock-pane>section{flex:1;min-width:0;min-height:0}.vtm-dock-splitter{z-index:4;flex:0 0 7px;cursor:col-resize;touch-action:none;background:var(--tm-bg);border-inline:1px solid var(--tm-border)}.vtm-dock-splitter:hover,.vtm-dock-splitter:focus-visible{background:color-mix(in srgb,var(--tm-accent) 34%,var(--tm-bg));outline:0}.vtm-dock-right{display:flex;flex:1;min-width:0;min-height:0;flex-direction:column;overflow:hidden}.vtm-dock-right-tabs{display:flex;min-width:0;align-items:center;gap:3px;overflow:auto;padding:3px 6px;border-bottom:1px solid var(--tm-border)}.vtm-dock-right-tab{display:flex;flex:0 1 auto;min-width:0;align-items:center;border-bottom:2px solid transparent}.vtm-dock-right-tab.active{border-color:var(--tm-accent);color:var(--tm-accent)}.vtm-dock-right-tab>button:first-child{max-width:185px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:0;background:transparent}.vtm-dock-right-tab>button:last-child{border:0;background:transparent;padding-inline:5px}.vtm-dock-menu{position:fixed;z-index:1500;display:flex;flex-direction:column;min-width:180px;background:var(--tm-bg);color:var(--tm-text);border:1px solid var(--tm-border);padding:5px;box-shadow:var(--dsw-elevation-prominent)}.vtm-dock-menu button{text-align:left;padding:7px 12px}.vtm-floating{position:fixed;z-index:950;display:flex;flex-direction:column;left:12%;top:12%;width:74%;height:72%;resize:both;overflow:hidden;background:var(--tm-bg);color:inherit;border:1px solid var(--tm-border);box-shadow:var(--dsw-elevation-prominent)}.vtm-floating>div:last-child{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}.vtm-floating>div:last-child>section{flex:1;min-height:0}.vtm-floating-title{display:flex;gap:8px;padding:6px 10px;cursor:move;border-bottom:1px solid var(--tm-border);touch-action:none}.vtm-floating-title strong{flex:1}.vtm-popout-root{height:100vh;display:flex;flex-direction:column;overflow:hidden}.vtm-popout-root>section{flex:1;min-height:0}';
+const dockStyle = '.vtm-dock{display:flex;flex:1;min-height:0;flex-direction:column;overflow:hidden}.vtm-dock-panes{display:flex;flex:1;min-height:0;overflow:hidden}.vtm-dock-pane{display:flex;min-width:0;min-height:0;flex-direction:column;overflow:hidden}.vtm-dock-pane>section{flex:1;min-width:0;min-height:0}.vtm-dock-splitter{z-index:4;flex:0 0 7px;cursor:col-resize;touch-action:none;background:var(--tm-bg);border-inline:1px solid var(--tm-border)}.vtm-dock-splitter:hover,.vtm-dock-splitter:focus-visible{background:color-mix(in srgb,var(--tm-accent) 34%,var(--tm-bg));outline:0}.vtm-dock-right{display:flex;flex:1;min-width:0;min-height:0;flex-direction:column;overflow:hidden}.vtm-dock>.vtm-dock-panes .vtm-tabs{flex:0 0 35px;min-width:0;box-sizing:border-box;overflow-y:hidden;scrollbar-width:none}.vtm-dock-right-tab>button:first-child{max-width:185px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.vtm-dock-menu{position:fixed;z-index:1500;display:flex;flex-direction:column;min-width:180px;background:var(--tm-bg);color:var(--tm-text);border:1px solid var(--tm-border);padding:5px;box-shadow:var(--dsw-elevation-prominent)}.vtm-dock-menu button{text-align:left;padding:7px 12px}.vtm-floating{position:fixed;z-index:950;display:flex;flex-direction:column;left:12%;top:12%;width:74%;height:72%;resize:both;overflow:hidden;background:var(--tm-bg);color:inherit;border:1px solid var(--tm-border);box-shadow:var(--dsw-elevation-prominent)}.vtm-floating>div:last-child{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}.vtm-floating>div:last-child>section{flex:1;min-height:0}.vtm-floating-title{display:flex;gap:8px;padding:6px 10px;cursor:move;border-bottom:1px solid var(--tm-border);touch-action:none}.vtm-floating-title strong{flex:1}.vtm-popout-root{height:100vh;display:flex;flex-direction:column;overflow:hidden}.vtm-popout-root>section{flex:1;min-height:0}';
 
 function initialDock(state: TmState): DockState {
   const saved = state.workspaceDockLoaded ? state.workspaceDock : undefined;
@@ -36,8 +36,14 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
     redraw(n => n + 1);
     if (persist) controller.saveWorkspaceDock(serializedDock(dock));
   };
-  const title = (id: string) => id === 'live' ? '遥测显示' : id === 'source' ? '接收与记录' : id === 'editor' ? '协议编辑' : id === 'plot' ? '实时临时图' : state.pages.find(p => p.id === id)?.name ?? id;
-  const available = ['live','source','editor', ...(state.plotReferences.length ? ['plot'] : []), ...[...state.pages].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map(p => p.id)];
+  const packetTitles = useMemo(() => packetPageTitles(state), [state.protocol, state.definitions]);
+  const title = (id: string) => id === 'live' ? '遥测显示' : id === 'source' ? '接收与记录' : id === 'editor' ? '协议编辑' : id === 'plot' ? '实时临时图' : packetTitles.get(id) ?? state.pages.find(p => p.id === id)?.name ?? id;
+  const available = ['live','source','editor', ...(state.plotReferences.length ? ['plot'] : []), ...packetTitles.keys(), ...[...state.pages].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map(p => p.id)];
+  const packetPatch = (id: string) => {
+    if (id === 'live') return { packet: '' };
+    const packet = packetKeyFromPageId(id);
+    return packet !== undefined ? { packet } : {};
+  };
   const rightPages = [...new Set(dock.rightPages)].filter(id => available.includes(id) && id !== 'source' && id !== dock.primary && !dock.detached.includes(id));
   const activeRight = rightPages.includes(dock.activeRight ?? '') ? dock.activeRight : rightPages.at(-1);
   const viewIds = [...new Set([...dock.open,dock.primary,...rightPages,...dock.detached])].filter(id=>available.includes(id));
@@ -76,10 +82,10 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
     const primary=available.includes(dock.primary)&&dock.primary!==page.id?dock.primary:'live';
     change({rightPages:[...new Set([...dock.rightPages,page.id])],activeRight:page.id,primary,open:[...new Set([...dock.open,primary])]});
     if(state.page!==primary)controller.patch({page:primary},state.modelId);
-  },[controller,state.page,state.modelId,state.pages]);
+  },[controller,state.page,state.modelId,state.pages,packetTitles,state.workspaceDockLoaded]);
   useEffect(()=>{const pointer=(event:PointerEvent)=>{if(!(event.target instanceof Element)||!event.target.closest('.vtm-dock-menu'))setMenu(undefined);};const key=(event:KeyboardEvent)=>{if(event.key==='Escape')setMenu(undefined);};const resize=()=>setMenu(undefined);window.addEventListener('pointerdown',pointer);window.addEventListener('resize',resize);window.addEventListener('keydown',key);return()=>{window.removeEventListener('pointerdown',pointer);window.removeEventListener('resize',resize);window.removeEventListener('keydown',key);};},[]);
-  const select = (id: string) => { change({primary:id,open:[...new Set([...dock.open,id])],closed:dock.closed.filter(value=>value!==id)});controller.patch({page:id}); };
-  const selectRight = (id: string) => { if(rightPages.includes(id))change({activeRight:id}); };
+  const select = (id: string) => { change({primary:id,open:[...new Set([...dock.open,id])],closed:dock.closed.filter(value=>value!==id)});controller.patch({page:id,...packetPatch(id)}); };
+  const selectRight = (id: string) => { if(rightPages.includes(id)){change({activeRight:id});const pkt=packetKeyFromPageId(id);if(pkt!==undefined)controller.patch({packet:pkt});} };
   const close = async (id: string, discard = false, afterClose?: () => void) => {
     const current = state.pages.find(p => p.id === id);
     const page = current && !discard ? await controller.flushPageEdits(current) : current;
@@ -91,7 +97,7 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
     const primary=dock.primary===id?open.find(x=>!['source','editor'].includes(x))??'live':dock.primary;
     change({open,rightPages:right,primary,activeRight:dock.activeRight===id?right.at(-1):dock.activeRight,
       detached:dock.detached.filter(x=>x!==id),closed:[...new Set([...dock.closed,id])]});
-    if(state.page===id)controller.patch({page:primary});
+    if(state.page===id)controller.patch({page:primary,...packetPatch(primary)});
     afterClose?.();
   };
   const openMenu = (event: React.MouseEvent | React.KeyboardEvent, id: string) => {
@@ -107,19 +113,19 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
   const moveRight = (id: string) => {
     const primary=dock.primary===id?dock.open.find(x=>x!==id&&!['source','editor'].includes(x))??'live':dock.primary;
     change({open:dock.open.filter(x=>x!==id),rightPages:[...new Set([...rightPages,id])],activeRight:id,primary,detached:dock.detached.filter(x=>x!==id)});
-    if(state.page===id)controller.patch({page:primary});
+    if(state.page===id)controller.patch({page:primary,...packetPatch(primary)});
   };
   const moveLeft = (id: string) => {
     change({rightPages:rightPages.filter(x=>x!==id),activeRight:dock.activeRight===id?rightPages.find(x=>x!==id):dock.activeRight,
       detached:dock.detached.filter(x=>x!==id),open:[...new Set([...dock.open,id])],primary:id});
-    controller.patch({page:id});
+    controller.patch({page:id,...packetPatch(id)});
   };
   const detach = (id: string) => {
     const primary=dock.primary===id?dock.open.find(x=>x!==id)??'live':dock.primary;
     change({open:dock.open.filter(x=>x!==id),rightPages:rightPages.filter(x=>x!==id),
       activeRight:dock.activeRight===id?rightPages.find(x=>x!==id):dock.activeRight,
       detached:[...new Set([...dock.detached,id])],primary});
-    if(state.page===id)controller.patch({page:primary});
+    if(state.page===id)controller.patch({page:primary,...packetPatch(primary)});
   };
   const returnDetached = (id: string) => {
     const page=state.pages.find(item=>item.id===id);
@@ -128,20 +134,20 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
   };
   const renderPageView=(id:string)=>renderPage({...state,page:id});
   return <div className="vtm-dock"><style>{dockStyle}</style>
-    <div className="vtm-tabs" role="tablist" aria-label="左侧遥测页面"
-      onContextMenu={event => openMenu(event, '')}
-      onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) openMenu(event, ''); }}>
-      {[...new Set(['live', ...dock.open.filter(id => !rightPages.includes(id) && !dock.detached.includes(id)), ...(dock.primary === 'source' ? ['source'] : []), ...(dock.primary === 'editor' ? ['editor'] : [])])]
-        .filter(id => available.includes(id)).map(id => <div className={'vtm-tab ' + (dock.primary === id ? 'active' : '')} key={id} onContextMenu={event => openMenu(event, id)}>
-          <button role="tab" aria-selected={dock.primary === id} onClick={() => select(id)}
-            onKeyDown={event => { if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') openMenu(event, id); }}>
-            {title(id)}{state.pages.some(page => page.id === id && (!page.saved || page.dirty)) ? ' *' : ''}
-          </button>
-          {id !== 'live' && <button aria-label={'关闭 ' + title(id)} onClick={() => void close(id)}>×</button>}
-        </div>)}
-    </div>
     <div className="vtm-dock-panes" ref={paneRoot}>
       <div className="vtm-dock-pane" style={{flex: rightPages.length&&!sourceFocused ? 'none' : '1 1 0', width: rightPages.length&&!sourceFocused ? String(dock.splitRatio * 100) + '%' : '100%'}}>
+        <div className="vtm-tabs" role="tablist" aria-label="左侧遥测页面"
+          onContextMenu={event => openMenu(event, '')}
+          onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) openMenu(event, ''); }}>
+          {[...new Set(['live', ...dock.open.filter(id => !rightPages.includes(id) && !dock.detached.includes(id)), ...(dock.primary === 'source' ? ['source'] : []), ...(dock.primary === 'editor' ? ['editor'] : [])])]
+            .filter(id => available.includes(id)).map(id => <div className={'vtm-tab ' + (dock.primary === id ? 'active' : '')} key={id} onContextMenu={event => openMenu(event, id)}>
+              <button role="tab" aria-selected={dock.primary === id} onClick={() => select(id)}
+                onKeyDown={event => { if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') openMenu(event, id); }}>
+                {title(id)}{state.pages.some(page => page.id === id && (!page.saved || page.dirty)) ? ' *' : ''}
+              </button>
+              {id !== 'live' && <button aria-label={'关闭 ' + title(id)} onClick={() => void close(id)}>×</button>}
+            </div>)}
+        </div>
         {renderPageView(available.includes(dock.primary) ? dock.primary : 'live')}
       </div>
       {rightPages.length > 0 && <>
@@ -153,8 +159,9 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
           onPointerCancel={event => {if(splitDrag.current===event.pointerId){splitDrag.current=undefined;controller.saveWorkspaceDock(serializedDock(dock));}}}
           onKeyDown={event=>{if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;event.preventDefault();change({splitRatio:Math.max(.25,Math.min(.75,dock.splitRatio+(event.key==='ArrowLeft'?-.025:.025)))});}}/>
         <div className="vtm-dock-right" style={{display:sourceFocused?'none':'flex',flex:'1 1 0',minWidth:0}}>
-          <div className="vtm-dock-right-tabs" role="tablist" aria-label="右侧工作区页面" onContextMenu={event=>openMenu(event,'')}>
-            {rightPages.map(id=><div key={id} className={'vtm-dock-right-tab'+(activeRight===id?' active':'')} onContextMenu={event=>openMenu(event,id)}>
+          <div className="vtm-tabs vtm-dock-right-tabs" role="tablist" aria-label="右侧工作区页面" onContextMenu={event=>openMenu(event,'')}
+            onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) openMenu(event, ''); }}>
+            {rightPages.map(id=><div key={id} className={'vtm-tab vtm-dock-right-tab'+(activeRight===id?' active':'')} onContextMenu={event=>openMenu(event,id)}>
               <button role="tab" aria-selected={activeRight===id} title={title(id)} onClick={()=>selectRight(id)}
                 onKeyDown={event=>{if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10')openMenu(event,id);}}>{title(id)}</button>
               <button aria-label={'关闭 '+title(id)} onClick={()=>void close(id)}>×</button>

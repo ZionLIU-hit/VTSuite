@@ -1,0 +1,1569 @@
+#include "TestSpecifications.h"
+#include "RequestGuard.h"
+#include "RuntimeError.h"
+#include "TcService.h"
+#include "TmService.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QLockFile>
+#include <QMap>
+#include <QMessageAuthenticationCode>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QScopeGuard>
+#include <QSet>
+#include <QTemporaryDir>
+#include <QUuid>
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <iterator>
+
+namespace vtsuite {
+namespace {
+constexpr qint64 kJsonLimit = 32LL * 1024 * 1024;
+constexpr qint64 kWorkbookLimit = 32LL * 1024 * 1024;
+constexpr int kMaxSteps = 10000;
+const QString kDraftExtension = ".vtspec.json";
+
+QString uniqueId() {
+  return QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
+QByteArray compact(const QJsonObject& value) {
+  return QJsonDocument(value).toJson(QJsonDocument::Compact);
+}
+
+QString digest(const QJsonObject& value) {
+  return QString::fromLatin1(QCryptographicHash::hash(compact(value), QCryptographicHash::Sha256).toHex());
+}
+
+QJsonValue withoutPhysicalIds(const QJsonValue& value) {
+  if (value.isArray()) {
+    QJsonArray result;
+    for (const auto& entry : value.toArray()) result.append(withoutPhysicalIds(entry));
+    return result;
+  }
+  if (value.isObject()) {
+    auto result = value.toObject();
+    result.remove("physical_step_id");
+    for (auto it = result.begin(); it != result.end(); ++it) it.value() = withoutPhysicalIds(it.value());
+    return result;
+  }
+  return value;
+}
+
+QString checkedId(const QString& id) {
+  static const QRegularExpression allowed("^[a-z0-9][a-z0-9_-]{0,95}$");
+  require(allowed.match(id).hasMatch(), "TEST_SPEC_ID_INVALID", "细则标识只能包含小写字母、数字、连字符和下划线。");
+  return id;
+}
+
+QString modelRoot(const ResourceScope& scope) {
+  const QFileInfo info(scope.rootPath);
+  require(info.isAbsolute() && info.isDir() && !info.isSymLink() && !info.isJunction(),
+    "ROOT_REQUIRED", "型号主目录不可用。");
+  return info.canonicalFilePath();
+}
+
+QString childDirectory(const QString& root, const QString& part, bool create) {
+  const auto path = QDir(root).filePath(part);
+  QFileInfo info(path);
+  require(!info.isSymLink() && !info.isJunction() && (!info.exists() || info.isDir()),
+    "OUTSIDE_REGISTERED_SCOPE", "测试细则目录不能重定向。");
+  if (!info.exists() && create) {
+    require(QDir(root).mkdir(part) || QFileInfo(path).isDir(), "TEST_STORAGE_FAILED", "无法创建测试细则目录。");
+    info.refresh();
+    require(info.isDir() && !info.isSymLink() && !info.isJunction(),
+      "OUTSIDE_REGISTERED_SCOPE", "测试细则目录不能重定向。");
+  }
+  return path;
+}
+
+QString directory(const ResourceScope& scope, const QStringList& parts, bool create = false) {
+  auto root = modelRoot(scope);
+  for (const auto& part : QStringList{".vtsuite", "testing"} + parts)
+    root = childDirectory(root, part, create);
+  return root;
+}
+
+QString revisionPath(const ResourceScope& scope, const QString& id, int revision, bool create = false) {
+  require(revision > 0, "PUBLICATION_REVISION_REQUIRED", "请选择已发布版本。");
+  return QDir(directory(scope, {"publications", checkedId(id)}, create)).filePath(QString("rev-%1.json").arg(revision));
+}
+
+QJsonObject readJson(const QString& path, const QString& missingCode, qint64 maxBytes = kJsonLimit) {
+  QFileInfo info(path);
+  require(!info.isSymLink() && !info.isJunction(), "OUTSIDE_REGISTERED_SCOPE", "测试细则文件不能重定向。");
+  require(info.isFile(), missingCode, "测试细则或发布版本不存在。");
+  QJsonParseError error;
+  const auto content = QJsonDocument::fromJson(readBounded(path, maxBytes), &error);
+  require(error.error == QJsonParseError::NoError && content.isObject(), "TEST_STORAGE_CORRUPT", "测试细则文件损坏。");
+  return content.object();
+}
+
+void writeFile(const QString& path, const QByteArray& bytes) {
+  const QFileInfo info(path);
+  require(!info.isSymLink() && !info.isJunction(), "OUTSIDE_REGISTERED_SCOPE", "测试细则文件不能重定向。");
+  QSaveFile file(path);
+  require(file.open(QIODevice::WriteOnly), "TEST_STORAGE_FAILED", file.errorString());
+  require(file.write(bytes) == bytes.size() && file.commit(), "TEST_STORAGE_FAILED", "无法完整保存测试细则文件。");
+}
+
+void writeJson(const QString& path, const QJsonObject& value) {
+  const auto bytes = compact(value);
+  require(bytes.size() <= kJsonLimit, "TEST_STORAGE_LIMIT", "测试细则内容超出存储上限。");
+  writeFile(path, bytes);
+}
+
+void lockModel(QLockFile& lock) {
+  require(lock.tryLock(0), "TEST_STORAGE_BUSY", "另一工位正在修改同一型号的测试细则，请刷新后重试。");
+}
+
+void versionMatches(const QJsonObject& draft, const QString& expected) {
+  require(!expected.isEmpty() && draft.value("revision") == expected,
+    "VERSION_CONFLICT", "细则草稿已变化，请刷新后核对修改。");
+}
+
+bool interruption(const RuntimeError& error) {
+  return error.code == "REQUEST_CANCELLED" || error.code == "REQUEST_TIMEOUT";
+}
+
+QJsonObject scopedRequest(const QJsonObject& p, QJsonObject request = {}) {
+  request["scope"] = p.value("scope");
+  request["modelId"] = p.value("modelId");
+  if (p.contains("deadlineUtcMs")) request["deadlineUtcMs"] = p.value("deadlineUtcMs");
+  return request;
+}
+
+QJsonObject problem(const QString& code, const QString& message, const QString& step = {}, const QString& field = {}) {
+  return {{"code", code}, {"message", message}, {"step_id", step}, {"field", field}};
+}
+
+QJsonObject draftSummary(const QJsonObject& draft) {
+  QJsonObject result;
+  for (const auto* key : {"specification_id", "name", "version", "model_id", "review_status", "revision", "updated_at_utc"})
+    result[key] = draft.value(key);
+  result["step_count"] = draft.value("steps").toArray().size();
+  return result;
+}
+
+QJsonObject publicationSummary(const QJsonObject& publication) {
+  QJsonObject result;
+  for (const auto* key : {"specification_id", "publication_revision", "published_at_utc", "published_by",
+                         "source_spec_sha256", "snapshot_sha256"})
+    result[key] = publication.value(key);
+  result["name"] = publication.value("specification").toObject().value("name");
+  return result;
+}
+
+struct DraftFile {
+  QString path;
+  QJsonObject content;
+};
+
+QList<DraftFile> draftFiles(const ResourceScope& scope, const QString& id = {}) {
+  static const QRegularExpression datedName(R"(_[0-9]{8}-[0-9]{6}_[A-F0-9]{8}$)");
+  const QDir root(directory(scope, {"drafts"}));
+  QList<DraftFile> drafts;
+  QSet<QString> seen;
+  for (const auto& entry : root.entryList({"*" + kDraftExtension}, QDir::Files, QDir::Time)) {
+    RequestGuard::checkpoint();
+    const auto stem = entry.chopped(kDraftExtension.size());
+    const bool hasDatedName = datedName.match(stem).hasMatch();
+    if (!id.isEmpty() && stem != id && !hasDatedName) continue;
+    const auto path = root.filePath(entry);
+    QJsonObject content;
+    try {
+      content = readJson(path, "TEST_SPEC_NOT_FOUND");
+    } catch (const RuntimeError& error) {
+      if (id.isEmpty() || stem == id || interruption(error)) throw;
+      continue;
+    }
+    const auto storedId = content.value("specification_id").toString();
+    if (!id.isEmpty() && stem != id && storedId != id) continue;
+    checkedId(storedId);
+    require((hasDatedName || storedId == stem) && (id.isEmpty() || storedId == id)
+      && content.value("model_id") == scope.modelId && content.value("schema_version") == "2.0",
+      "TEST_STORAGE_CORRUPT", "测试细则身份与型号目录不匹配。");
+    // The newest file wins if the old name survived a process interruption during a rename.
+    if (seen.contains(storedId)) continue;
+    seen.insert(storedId);
+    drafts.append({path, content});
+    if (!id.isEmpty()) break;
+  }
+  return drafts;
+}
+
+DraftFile findDraft(const ResourceScope& scope, const QString& id) {
+  return draftFiles(scope, checkedId(id)).value(0);
+}
+
+DraftFile requireDraft(const ResourceScope& scope, const QString& id) {
+  auto draft = findDraft(scope, id);
+  require(!draft.path.isEmpty(), "TEST_SPEC_NOT_FOUND", "测试细则或发布版本不存在。");
+  return draft;
+}
+
+QJsonObject validatedDraft(const ResourceScope& scope, const QString& id) {
+  return requireDraft(scope, id).content;
+}
+
+QJsonObject normalizeDraft(QJsonObject proposed, const ResourceScope& scope) {
+  const auto id = proposed.value("specification_id").toString();
+  proposed["specification_id"] = id.isEmpty() ? QString("spec-") + uniqueId() : checkedId(id);
+  require(proposed.value("schema_version").toString("2.0") == "2.0",
+    "TEST_SPEC_SCHEMA_UNSUPPORTED", "测试细则需要 2.0 版本数据格式。");
+  const auto name = proposed.value("name").toString().trimmed();
+  require(!name.isEmpty() && name.size() <= 240, "TEST_SPEC_NAME_REQUIRED", "请填写 1–240 个字符的细则名称。");
+  require(!proposed.contains("model_id") || proposed.value("model_id") == scope.modelId,
+    "MODEL_SCOPE_DENIED", "细则属于其他型号。");
+  require(proposed.value("steps").isArray() && proposed.value("steps").toArray().size() <= kMaxSteps,
+    "TEST_STEP_LIMIT", "每份细则最多包含 10000 步。");
+  auto steps = proposed.value("steps").toArray();
+  QSet<QString> ids;
+  for (qsizetype i = 0; i < steps.size(); ++i) {
+    require(steps[i].isObject(), "TEST_STEP_INVALID", "步骤必须是结构化对象。");
+    auto step = steps[i].toObject();
+    const auto id = step.value("step_id").toString("step-" + uniqueId());
+    require(!id.trimmed().isEmpty() && id.size() <= 128 && !ids.contains(id),
+      "TEST_STEP_ID_INVALID", "步骤标识为空或重复。");
+    ids.insert(id);
+    step["step_id"] = id;
+    step["sequence"] = i + 1;
+    steps[i] = step;
+  }
+  proposed["schema_version"] = "2.0";
+  proposed["model_id"] = scope.modelId;
+  proposed["name"] = name;
+  proposed["version"] = proposed.value("version").toString("1.0");
+  proposed["steps"] = steps;
+  proposed.remove("published_revision");
+  proposed["review_status"] = "DRAFT";
+  proposed["revision"] = uniqueId();
+  proposed["updated_at_utc"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+  return proposed;
+}
+
+QJsonObject payloadRequest(const QJsonObject& p, const QJsonObject& payload) {
+  auto result = scopedRequest(p);
+  const QHash<QString, QString> fields{
+    {"protocol_resource_id", "protocolResourceId"}, {"command_id", "commandId"},
+    {"bin_resource_id", "resourceId"}, {"artifact_id", "artifactId"},
+    {"target_type", "targetType"}, {"firmware_resource_id", "firmwareResourceId"},
+    {"firmware_version", "firmwareVersion"}, {"header_parameters", "headerParameters"},
+    {"memory_writes", "operations"}, {"addresses", "addresses"}, {"byte_order", "byteOrder"},
+    {"parameters", "parameters"}
+  };
+  for (auto it = fields.cbegin(); it != fields.cend(); ++it) {
+    if (payload.contains(it.key())) result[it.value()] = payload.value(it.key());
+    else if (payload.contains(it.value())) result[it.value()] = payload.value(it.value());
+  }
+  if (!result.contains("resourceId") && payload.contains("resource_id"))
+    result["resourceId"] = payload.value("resource_id");
+  const auto source = payload.value("command_source").toString().trimmed().toLower();
+  const bool protocol = source == "protocol_command";
+  const bool bin = source == "bin" || source == "bin_artifact";
+  const bool artifact = source == "artifact" || source == "command_artifact";
+  const bool memory = source == "memory_write" || source == "firmware_memory" ||
+    source == "firmware_memory_write" || source == "elf_memory_write";
+  require(source.isEmpty() || protocol || bin || artifact || memory, "TEST_COMMAND_SOURCE_INVALID", "请选择支持的指令来源。");
+  if (protocol || memory) {
+    result.remove("resourceId");
+    result.remove("artifactId");
+  } else if (bin) {
+    require(!result.value("resourceId").toString().isEmpty(), "TEST_COMMAND_SOURCE_INVALID", "请选择 BIN 文件。");
+    result.remove("artifactId");
+  } else if (artifact) {
+    require(!result.value("artifactId").toString().isEmpty(), "TEST_COMMAND_SOURCE_INVALID", "请选择指令制品。");
+    result.remove("resourceId");
+  }
+  if ((!source.isEmpty() && !memory) || result.value("operations").toArray().isEmpty()) result.remove("operations");
+  if ((!source.isEmpty() && !memory) || result.value("addresses").toArray().isEmpty()) result.remove("addresses");
+  if (memory)
+    require(result.contains("operations") || result.contains("addresses"), "TEST_MEMORY_WRITE_REQUIRED", "请至少添加一项内存写入。");
+  return result;
+}
+
+QJsonArray criteriaAtoms(const QJsonObject& group) {
+  auto result = group.value("atoms").toArray();
+  if (result.isEmpty()) result = group.value("criteria").toArray();
+  if (result.isEmpty() && (group.contains("expression") || group.contains("telemetry_ref"))) result.append(group);
+  return result;
+}
+
+void appendChanges(QJsonArray& changes, const QString& path, const QJsonValue& before, const QJsonValue& after) {
+  if (before == after) return;
+  if (before.isObject() && after.isObject()) {
+    const auto previous = before.toObject(), current = after.toObject();
+    auto names = previous.keys();
+    for (const auto& name : current.keys()) if (!previous.contains(name)) names.append(name);
+    std::sort(names.begin(), names.end());
+    for (const auto& name : names) appendChanges(changes, path + "/" + name, previous.value(name), current.value(name));
+    return;
+  }
+  if (before.isArray() && after.isArray()) {
+    const auto previous = before.toArray(), current = after.toArray();
+    for (qsizetype i = 0; i < qMax(previous.size(), current.size()); ++i)
+      appendChanges(changes, path + "/" + QString::number(i + 1),
+        i < previous.size() ? previous.at(i) : QJsonValue(QJsonValue::Undefined),
+        i < current.size() ? current.at(i) : QJsonValue(QJsonValue::Undefined));
+    return;
+  }
+  changes.append(QJsonObject{{"path", path}, {"before", before.isUndefined() ? QJsonValue::Null : before},
+    {"after", after.isUndefined() ? QJsonValue::Null : after}});
+}
+
+QJsonObject compareSpec(QJsonObject specification) {
+  for (const auto* field : {"updated_at_utc", "review_status", "revision"}) specification.remove(field);
+  return specification;
+}
+
+QString safeFilePart(QString value, const QString& fallback, qsizetype maximum) {
+  static const QRegularExpression forbidden(R"([<>:"/\\|?*\x00-\x1F])");
+  static const QRegularExpression deviceName(R"(^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$))",
+    QRegularExpression::CaseInsensitiveOption);
+  value = value.trimmed();
+  value.replace(forbidden, "_");
+  value = value.left(maximum);
+  if (!value.isEmpty() && value.at(value.size() - 1).isHighSurrogate()) value.chop(1);
+  while (value.endsWith('.') || value.endsWith(' ')) value.chop(1);
+  if (value.isEmpty()) return fallback;
+  if (deviceName.match(value).hasMatch()) value.prepend('_');
+  return value;
+}
+
+QString draftChecksum(const QJsonObject& draft) {
+  return digest(compareSpec(draft)).left(8).toUpper();
+}
+
+QString saveDraftFile(const ResourceScope& scope, const QJsonObject& draft, const QString& previousPath) {
+  const auto checksum = draftChecksum(draft);
+  const auto suffix = "_" + checksum + kDraftExtension;
+  if (previousPath.endsWith(suffix)) {
+    writeJson(previousPath, draft);
+    return previousPath;
+  }
+  const auto timestamp = QDateTime::fromString(draft.value("updated_at_utc").toString(), Qt::ISODateWithMs);
+  const auto date = (timestamp.isValid() ? timestamp.toLocalTime() : QDateTime::currentDateTime())
+    .toString("yyyyMMdd-HHmmss");
+  const auto filename = safeFilePart(draft.value("name").toString(), "测试细则", 70) + "_" + date + suffix;
+  const auto path = QDir(directory(scope, {"drafts"}, true)).filePath(filename);
+  require(!QFileInfo::exists(path), "TEST_STORAGE_CONFLICT", "同名测试细则文件已存在。");
+  writeJson(path, draft);
+  if (!previousPath.isEmpty() && !QFile::remove(previousPath)) {
+    QFile::remove(path);
+    throw RuntimeError("TEST_STORAGE_FAILED", "无法替换原测试细则文件。");
+  }
+  return path;
+}
+
+QString savePublishedBins(const ResourceScope& scope, const QString& draftPath, const QJsonArray& frozen,
+                           int revision, QStringList& createdFiles, QString& createdDirectory) {
+  QJsonArray commands;
+  for (const auto& value : frozen) {
+    const auto step = value.toObject();
+    for (const auto& command : step.value("compiled_commands").toArray()) commands.append(command);
+    for (const auto& branch : step.value("compiled_branches").toArray())
+      for (const auto& command : branch.toObject().value("compiled_commands").toArray()) commands.append(command);
+  }
+  if (commands.isEmpty()) return {};
+  const auto stem = QFileInfo(draftPath).fileName().chopped(kDraftExtension.size());
+  const auto commandRoot = childDirectory(modelRoot(scope), "指令", true);
+  const bool folderExists = QFileInfo::exists(QDir(commandRoot).filePath(stem));
+  const auto folder = childDirectory(commandRoot, stem, true);
+  if (!folderExists) createdDirectory = folder;
+
+  for (qsizetype i = 0; i < commands.size(); ++i) {
+    RequestGuard::checkpoint();
+    const auto command = commands.at(i).toObject();
+    const auto hex = command.value("command_payload_hex").toString().toLatin1();
+    const auto bytes = QByteArray::fromHex(hex);
+    const auto hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+    require(!bytes.isEmpty() && bytes.toHex() == hex.toLower() && hash == command.value("payload_sha256").toString().toLatin1(),
+      "PUBLICATION_INTEGRITY_FAILED", "固化指令的 BIN 内容校验失败。");
+    const auto label = safeFilePart(command.value("command_name").toString(), "指令", 48);
+    const auto filename = QString("R%1_%2_%3.bin").arg(revision).arg(i + 1, 3, 10, QLatin1Char('0')).arg(label);
+    const auto path = QDir(folder).filePath(filename);
+    const QFileInfo info(path);
+    require(!info.isSymLink() && !info.isJunction(), "OUTSIDE_REGISTERED_SCOPE", "BIN 文件不能重定向。");
+    if (info.exists()) {
+      require(info.isFile() && info.size() == bytes.size() && readBounded(path, bytes.size()) == bytes,
+        "TEST_STORAGE_CONFLICT", "同名 BIN 文件已存在且内容不同。");
+      continue;
+    }
+    writeFile(path, bytes);
+    createdFiles.append(path);
+  }
+  return stem;
+}
+
+bool hasMonitoring(const QJsonObject& snapshot) {
+  return !snapshot.value("profile").toObject().isEmpty()
+    || !snapshot.value("profile_id").toString(snapshot.value("profileId").toString()).isEmpty()
+    || !snapshot.value("step_scoped_guards").toArray().isEmpty();
+}
+
+void excelBridge(const QString& operation, const QString& input, const QString& output, const QString& sheet = {}) {
+  const QDir application(QCoreApplication::applicationDirPath());
+  const auto python = application.filePath("python/python.exe");
+  const auto script = application.filePath("tools/word_bridge/testing_excel.py");
+  require(QFileInfo::exists(python) && QFileInfo::exists(script), "DOCUMENT_RUNTIME_MISSING",
+    "当前运行包缺少离线 Excel 处理依赖。");
+  QProcess process;
+  process.setProgram(python);
+  process.setArguments({script, operation, "--input", input, "--output", output, "--sheet", sheet});
+  process.start();
+  require(process.waitForStarted(3000), "DOCUMENT_RUNTIME_FAILED", process.errorString());
+  QElapsedTimer timer;
+  timer.start();
+  try {
+    while (!process.waitForFinished(50)) {
+      RequestGuard::checkpoint();
+      require(timer.elapsed() < 45000, "TEST_WORKBOOK_TIMEOUT", "读取或生成 Excel 超过 45 秒，请分批处理。");
+    }
+  } catch (...) {
+    process.kill();
+    process.waitForFinished();
+    throw;
+  }
+  require(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+    "TEST_WORKBOOK_INVALID", QString::fromUtf8(process.readAllStandardError()).trimmed().left(1200));
+}
+
+QString cell(const QJsonArray& row, int index) {
+  return index < 0 || index >= row.size() ? QString{} : row[index].toString().trimmed();
+}
+
+QString headerText(QString value) {
+  value = value.normalized(QString::NormalizationForm_KC).toLower();
+  value.remove(QRegularExpression(R"([\s/*()（）:：]+)"));
+  return value;
+}
+
+QString heading(const QString& raw) {
+  const auto label = headerText(raw);
+  if (label == "关键字" || label == "keyword" || label == "关键字类型") return "keyword";
+  if (label == "序号" || label == "步骤") return "sequence";
+  if (label.contains("工作程序内容") || label.contains("测试工作内容") || label.contains("测试内容") || label == "操作内容"
+      || label == "测试步骤" || label == "说明" || label == "description") return "description";
+  if (label.contains("指令或参数") || label.contains("指令参数") || label.contains("遥控指令")
+      || label == "指令" || label == "指令代号" || label == "command") return "command";
+  if (label.contains("判读要求") || label == "判读" || label == "判读条件" || label == "预期结果" || label == "判据"
+      || label == "检查要求" || label == "condition") return "condition";
+  if (label == "标志" || label == "标记" || label == "mark") return "mark";
+  if (label.contains("期望执行时间") || label == "执行时间" || label == "expected") return "expected";
+  if (label.contains("超时") || label == "timeout") return "timeout";
+  if (label.contains("阶段") || label == "phase") return "phase";
+  if (label.contains("动作") || label == "action") return "action";
+  if (label == "参数" || label.contains("参数代号") || label.contains("遥测参数") || label == "parameter") return "parameter";
+  if (label.contains("参考值") || label == "reference") return "reference";
+  if (label.contains("范围值") || label == "范围" || label.contains("公差") || label == "range") return "range";
+  return {};
+}
+
+struct SheetLayout {
+  QString name;
+  QString format;
+  QJsonArray rows;
+  QHash<QString, int> columns;
+  int headerIndex = -1;
+};
+
+SheetLayout sheetLayout(const QJsonObject& sheet) {
+  SheetLayout layout{sheet.value("sheet").toString(), {}, sheet.value("rows").toArray(), {}, -1};
+  for (int line = 0; line < qMin<qsizetype>(20, layout.rows.size()); ++line) {
+    const auto values = layout.rows[line].toObject().value("cells").toArray();
+    QHash<QString, int> columns;
+    for (int column = 0; column < values.size(); ++column) {
+      const auto name = heading(cell(values, column));
+      if (!name.isEmpty() && !columns.contains(name)) columns.insert(name, column);
+    }
+    if (columns.contains("parameter") && columns.contains("reference") && columns.contains("range")) {
+      layout.format = "FLIGHT";
+    } else if (columns.contains("description") && (columns.contains("command") || columns.contains("condition"))) {
+      layout.format = columns.value("mark", 4) > 4 || values.size() > 7 || columns.contains("sequence") ? "DMS_11" : "DMS_7";
+    } else {
+      continue;
+    }
+    layout.columns = columns;
+    layout.headerIndex = line;
+    break;
+  }
+  return layout;
+}
+
+QStringList tokens(const QString& text) {
+  static const QRegularExpression pattern(R"((?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*\.)*([A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_]))");
+  auto iterator = pattern.globalMatch(text);
+  QStringList found;
+  while (iterator.hasNext()) {
+    const auto code = iterator.next().captured(1).toUpper();
+    if (!found.contains(code)) found.append(code);
+  }
+  return found;
+}
+
+QJsonObject timing(QString text) {
+  auto anchor = QString("PREVIOUS_STEP");
+  text = text.trimmed().normalized(QString::NormalizationForm_KC);
+  if (text.isEmpty()) return {{"mode", "IMMEDIATE"}, {"anchor", "TEST_STARTED"}, {"delay_ms", 0}};
+  const auto upper = text.toUpper();
+  if (upper.startsWith("T0:")) { anchor = "ANCHOR_T0"; text = text.mid(3); }
+  if (upper.startsWith("F:")) { anchor = "ANCHOR_F0"; text = text.mid(2); }
+  if (upper.startsWith("F0:")) { anchor = "ANCHOR_F0"; text = text.mid(3); }
+  bool ok = false;
+  const auto seconds = text.toDouble(&ok);
+  if (!ok || !std::isfinite(seconds) || seconds < 0 || seconds > 604800) return {};
+  return {{"mode", "DELAY"}, {"anchor", anchor}, {"delay_ms", qRound64(seconds * 1000)}};
+}
+
+QJsonObject flightCriterion(QString ref, QString reference, const QString& range) {
+  ref = ref.trimmed().replace(QChar(0x3002), '.');
+  if (ref.endsWith(".value", Qt::CaseInsensitive)) ref.chop(6);
+  if (ref.isEmpty() || reference.isEmpty()) return {};
+  reference = reference.trimmed().normalized(QString::NormalizationForm_KC);
+  const QList<QPair<QString, QString>> operators{{"大于或等于", ">="}, {"小于或等于", "<="}, {"大于等于", ">="},
+    {"小于等于", "<="}, {"不等于", "!="}, {"大于", ">"}, {"小于", "<"}, {"等于", "="}, {"≥", ">="}, {"≤", "<="},
+    {">=", ">="}, {"<=", "<="}, {"!=", "!="}, {"==", "="}, {">", ">"}, {"<", "<"}, {"=", "="}};
+  QString op = "=";
+  for (const auto& entry : operators) {
+    if (!reference.startsWith(entry.first)) continue;
+    op = entry.second;
+    reference = reference.mid(entry.first.size()).trimmed();
+    break;
+  }
+  const QHash<QString, QString> canonical{{"=", "equal"}, {"!=", "not_equal"}, {">", "greater"},
+    {">=", "greater_equal"}, {"<", "less"}, {"<=", "less_equal"}};
+  QJsonObject criterion{{"telemetry_ref", ref}, {"kind", "STRUCTURED"}, {"op", canonical.value(op)}, {"value_source", "ENGINEERING"}};
+  static const QRegularExpression hex(R"(^0[xX][0-9A-Fa-f]{1,16}$)");
+  if (hex.match(reference).hasMatch()) {
+    criterion["value"] = reference;
+    criterion["value_source"] = "RAW";
+  } else {
+    bool ok = false;
+    const auto number = reference.toDouble(&ok);
+    if (!ok || !std::isfinite(number)) return {};
+    criterion["value"] = number;
+  }
+  if (!range.isEmpty() && op == "=" && criterion.value("value_source") == "ENGINEERING") {
+    auto text = range.normalized(QString::NormalizationForm_KC).trimmed();
+    if (text.startsWith(QChar(0x00b1))) text.remove(0, 1);
+    bool ok = false;
+    const auto tolerance = text.toDouble(&ok);
+    if (!ok || !std::isfinite(tolerance) || tolerance < 0) return {};
+    criterion["op"] = "approximately_equal";
+    criterion["absolute_tolerance"] = tolerance;
+    criterion["tolerance_mode"] = "absolute";
+  }
+  return criterion;
+}
+
+QString expressionFrom(const QJsonObject& atom) {
+  if (atom.contains("expression")) return atom.value("expression").toString();
+  const auto ref = atom.value("telemetry_ref").toString();
+  const auto value = atom.value("value");
+  const auto text = value.isString() ? value.toString() : QString::number(value.toDouble(), 'g', 16);
+  auto op = atom.value("op").toString();
+  if (op == "approximately_equal")
+    return QString("abs(%1 - %2) <= %3").arg(ref, text, QString::number(atom.value("absolute_tolerance").toDouble(), 'g', 16));
+  const QHash<QString, QString> symbolic{{"=", "=="}, {"equal", "=="}, {"not_equal", "!="},
+    {"greater", ">"}, {"greater_equal", ">="}, {"less", "<"}, {"less_equal", "<="}};
+  op = symbolic.value(op, op);
+  return QString("%1%2 %3 %4").arg(ref, atom.value("value_source") == "RAW" ? ".raw" : ".value", op, text);
+}
+}
+
+TestSpecifications::TestSpecifications(TcService& tc, TmService& tm, QString operatorSecret)
+  : tc_(tc), tm_(tm), operatorSecret_(std::move(operatorSecret)) {}
+
+QJsonObject TestSpecifications::saveDraft(QJsonObject proposed, const QString& expectedRevision, const ResourceScope& scope) {
+  auto draft = normalizeDraft(std::move(proposed), scope);
+  QLockFile lock(QDir(directory(scope, {}, true)).filePath(".specifications.lock"));
+  lockModel(lock);
+  const auto previous = findDraft(scope, draft.value("specification_id").toString());
+  if (!previous.path.isEmpty()) versionMatches(previous.content, expectedRevision);
+  else require(expectedRevision.isEmpty(), "VERSION_CONFLICT", "原细则已删除，请另存为新细则。");
+  saveDraftFile(scope, draft, previous.path);
+  return draft;
+}
+
+QJsonObject TestSpecifications::publication(const ResourceScope& scope, const QJsonObject& p) const {
+  const auto id = p.value("specificationId").toString();
+  const auto revision = p.value("publicationRevision").toInt();
+  auto snapshot = readJson(revisionPath(scope, id, revision), "PUBLICATION_NOT_FOUND");
+  const auto hash = snapshot.take("snapshot_sha256").toString();
+  const auto specification = snapshot.value("specification").toObject();
+  const auto source = snapshot.value("source_specification").isObject()
+    ? snapshot.value("source_specification").toObject() : specification;
+  require(!hash.isEmpty() && hash == digest(snapshot) && snapshot.value("specification_id") == id
+    && snapshot.value("publication_revision") == revision && specification.value("model_id") == scope.modelId
+    && specification.value("specification_id") == id && source.value("model_id") == scope.modelId
+    && source.value("specification_id") == id && snapshot.value("source_spec_sha256") == digest(source),
+    "PUBLICATION_INTEGRITY_FAILED", "已发布细则校验失败，请恢复原发布文件。");
+  snapshot["snapshot_sha256"] = hash;
+  return snapshot;
+}
+
+QJsonArray TestSpecifications::publicationList(const ResourceScope& scope, const QString& id) const {
+  if (id.isEmpty()) {
+    QJsonArray all;
+    const auto root = QDir(directory(scope, {"publications"}));
+    for (const auto& entry : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks))
+      for (const auto& revision : publicationList(scope, entry)) all.append(revision);
+    return all;
+  }
+  const auto files = QDir(directory(scope, {"publications", checkedId(id)})).entryList({"rev-*.json"}, QDir::Files);
+  QList<int> revisions;
+  for (const auto& file : files) {
+    const auto revision = file.mid(4, file.size() - 9).toInt();
+    if (revision > 0) revisions.append(revision);
+  }
+  std::sort(revisions.begin(), revisions.end(), std::greater<int>());
+  QJsonArray entries;
+  for (const auto revision : revisions) {
+    RequestGuard::checkpoint();
+    entries.append(publicationSummary(publication(scope, {{"specificationId", id}, {"publicationRevision", revision}})));
+  }
+  return entries;
+}
+
+QJsonArray TestSpecifications::commands(const QJsonObject& payload, const QJsonObject& p,
+                                        const ResourceScope& scope, const QString& physicalPrefix) {
+  QJsonArray frozen;
+  if (!payload.value("physical_commands").toArray().isEmpty()) {
+    for (const auto& entry : payload.value("physical_commands").toArray()) {
+      require(entry.isObject() && entry.toObject().value("physical_commands").toArray().isEmpty(),
+        "TEST_PHYSICAL_COMMAND_INVALID", "物理指令列表只能包含单层指令。");
+      for (const auto& command : commands(entry.toObject(), p, scope, physicalPrefix + QString("-physical-%1").arg(frozen.size())))
+        frozen.append(command);
+    }
+    return frozen;
+  }
+  auto request = payloadRequest(p, payload);
+  if (request.contains("operations") || request.contains("addresses")) {
+    require(!request.contains("operations") || !request.contains("addresses"), "TEST_MEMORY_WRITE_INVALID",
+      "请选择符号写入或地址写入，不能在同一条指令中混用。");
+    if (!request.contains("addresses")) {
+      const auto firmware = tc_.call("tc.firmware.describe", request);
+      request["firmwareResourceId"] = firmware.value("resourceId");
+      request["firmwareVersion"] = firmware.value("version");
+    }
+    const auto firmwareId = request.value("firmwareResourceId").toString();
+    const auto firmwareVersion = request.value("firmwareVersion").toString();
+    request["limit"] = 20;
+    for (;;) {
+      const auto generated = tc_.call("tc.memory.write.preview", request);
+      for (const auto& physical : generated.value("previews").toArray()) {
+        const auto item = physical.toObject();
+        auto encode = request;
+        encode["commandId"] = item.value("commandId");
+        encode["parameters"] = item.value("parameters");
+        auto command = tc_.previewForTesting(encode);
+        command["physical_step_id"] = physicalPrefix + QString("#cmd-%1").arg(frozen.size());
+        if (!firmwareId.isEmpty()) {
+          auto dependency = command.value("dependency").toObject();
+          dependency["firmware_resource_id"] = firmwareId;
+          dependency["firmware_sha256"] = firmwareVersion;
+          command["dependency"] = dependency;
+        }
+        frozen.append(command);
+      }
+      const auto offset = generated.value("nextOffset");
+      if (!offset.isDouble()) break;
+      require(offset.toInt() > request.value("offset").toInt(), "TEST_MEMORY_PREVIEW_FAILED", "无法读取完整的内存修改指令。");
+      request["offset"] = offset;
+    }
+    if (!firmwareId.isEmpty())
+      require(fileVersion(scope.resolve(firmwareId), 512LL * 1024 * 1024) == firmwareVersion,
+        "FIRMWARE_CHANGED", "内存修改预编码期间固件已改变。");
+  } else {
+    auto command = tc_.previewForTesting(request);
+    command["physical_step_id"] = physicalPrefix + "#cmd-0";
+    frozen.append(command);
+  }
+  require(!frozen.isEmpty(), "TEST_COMMAND_REQUIRED", "此步骤未生成可固化的物理指令。");
+  return frozen;
+}
+
+QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonObject& p, const ResourceScope& scope) {
+  QJsonArray errors, warnings, frozen;
+  QJsonObject referenceBindings, protocolDependencies, interfaceRevisions, monitoring;
+  QSet<QString> firmwareHashes, binHashes;
+  QString tmProtocolHash, tmProtocolId;
+  QJsonArray steps, calledSpecifications;
+  QHash<QString, QJsonObject> pinnedSteps;
+  QHash<QString, QJsonObject> draftTargets, publicationTargets;
+  QHash<QString, QString> callEnds;
+  QList<QJsonObject> pinnedTelemetry;
+  QSet<QString> expandedIds;
+  using Expand = std::function<void(const QJsonObject&, const QString&, QStringList, const QJsonObject&)>;
+  const Expand expand = [&](const QJsonObject& specification, const QString& parent, QStringList stack,
+                            const QJsonObject& snapshot) {
+    RequestGuard::checkpoint();
+    const auto specificationId = specification.value("specification_id").toString();
+    require(!stack.contains(specificationId), "TEST_CALL_CYCLE",
+      "测试细则调用形成环：" + (stack + QStringList{specificationId}).join(" → "));
+    require(stack.size() <= 32, "TEST_CALL_DEPTH_LIMIT", "测试细则调用深度不能超过 32 层。");
+    stack.append(specificationId);
+    const auto sourceSteps = specification.value("steps").toArray();
+    require(steps.size() + sourceSteps.size() <= kMaxSteps, "TEST_STEP_LIMIT", "展开调用后的步骤数不能超过 10000。");
+    QHash<QString, QString> ids;
+    QHash<QString, QJsonObject> publishedSteps;
+    for (const auto& entry : snapshot.value("frozen_steps").toArray()) {
+      const auto step = entry.toObject();
+      publishedSteps.insert(step.value("step_id").toString(), step);
+    }
+    for (const auto& entry : sourceSteps) {
+      const auto oldId = entry.toObject().value("step_id").toString();
+      const auto newId = parent.isEmpty() ? oldId : QString("call-")
+        + digest({{"parent", parent}, {"step_id", oldId}}).left(32);
+      ids.insert(oldId, newId);
+    }
+    for (const auto& entry : sourceSteps) {
+      RequestGuard::checkpoint();
+      auto step = entry.toObject();
+      const auto oldId = step.value("step_id").toString(), id = ids.value(oldId);
+      const auto kind = step.value("step_kind").toString();
+      const auto payload = step.value("payload").toObject();
+      require(steps.size() < kMaxSteps && !expandedIds.contains(id), "TEST_STEP_LIMIT",
+        "展开后的步骤超出 10000，或包含重复步骤标识。");
+      expandedIds.insert(id);
+      if (!parent.isEmpty()) {
+        step["source_step_id"] = oldId;
+        step["call_step_id"] = parent;
+        step["step_id"] = id;
+        const auto dispatch = step.value("dispatch").toObject();
+        if (dispatch.value("anchor") == "TEST_STARTED" && dispatch.value("delay_ms").toInteger() > 0)
+          errors.append(problem("TEST_CALL_RELATIVE_TIME_INVALID",
+            "被调用步骤的正延时不能相对细则启动，请换用上一步、T0 或 F0。", id, "dispatch"));
+      }
+      step["sequence"] = steps.size() + 1;
+      if (kind == "JUMP") {
+        const auto target = step.value("target_step_id").toString(payload.value("target_step_id").toString());
+        step["target_step_id"] = ids.value(target);
+      }
+      if (kind == "CALL") {
+        const auto target = payload.value("specification_id").toString(payload.value("call_specification_id").toString(
+          step.value("target_specification_id").toString()));
+        auto version = payload.value("publication_revision");
+        if (version.isUndefined()) version = payload.value("target_publication_revision");
+        step["step_kind"] = "TEXT";
+        step["expanded_call"] = QJsonObject{{"specification_id", target},
+          {"publication_revision", version.isUndefined() ? QJsonValue::Null : version}};
+        step.remove("payload");
+        step.remove("expectation");
+        steps.append(step);
+        try {
+          require(entry.toObject().value("expectation").toObject().isEmpty(), "TEST_CALL_EXPECTATION_INVALID",
+            "调用步骤的判据应写在被调用细则中。");
+          checkedId(target);
+          require(!stack.contains(target), "TEST_CALL_CYCLE",
+            "测试细则调用形成环：" + (stack + QStringList{target}).join(" → "));
+          require(version.isUndefined() || version.isNull() || version.toInt() > 0, "PUBLICATION_REVISION_REQUIRED",
+            "被调用细则的发布版本必须是正整数。");
+          const auto number = version.toInt();
+          QJsonObject destination, pinned;
+          int nestedDepth = 0;
+          QJsonArray transitive;
+          if (number > 0) {
+            const auto key = target + "#" + QString::number(number);
+            if (!publicationTargets.contains(key))
+              publicationTargets.insert(key, publication(scope, {{"specificationId", target}, {"publicationRevision", number}}));
+            pinned = publicationTargets.value(key);
+            destination = pinned.value("specification").toObject();
+            const auto prior = pinned.value("dependency_fingerprint").toObject();
+            transitive = prior.value("called_specifications").toArray();
+            for (const auto& dependency : transitive) {
+              const auto linked = dependency.toObject().value("specification_id").toString();
+              require(!stack.contains(linked), "TEST_CALL_CYCLE", "被调用发布版本含指向上级细则的调用。");
+            }
+            nestedDepth = prior.value("call_depth").toInt();
+            require(stack.size() + nestedDepth <= 32,
+              "TEST_CALL_DEPTH_LIMIT", "测试细则调用深度不能超过 32 层。");
+            if (!prior.value("tm_protocol_sha256").toString().isEmpty()) pinnedTelemetry.append(prior);
+          } else {
+            if (!draftTargets.contains(target)) draftTargets.insert(target, validatedDraft(scope, target));
+            destination = draftTargets.value(target);
+          }
+          const auto childMonitoring = pinned.value("monitoring_snapshot").toObject();
+          const auto sourceMonitoring = destination.value("monitoring_snapshot").toObject();
+          require(!hasMonitoring(childMonitoring) && !hasMonitoring(sourceMonitoring)
+              && !destination.value("telemetry_interruption_warning").toObject().value("enabled").toBool(),
+            "TEST_CALL_MONITORING_INCOMPATIBLE", "请将被调用细则的过程监视和遥测中断规则配置到主细则。");
+          require(!destination.value("steps").toArray().isEmpty(), "TEST_CALL_EMPTY", "被调用细则没有可执行步骤。");
+          calledSpecifications.append(QJsonObject{{"specification_id", target},
+            {"publication_revision", number}, {"call_step_id", id}, {"depth", stack.size() + nestedDepth},
+            {"sha256", number > 0 ? pinned.value("snapshot_sha256").toString() : digest(destination)}});
+          for (const auto& dependency : transitive) {
+            auto priorCall = dependency.toObject();
+            priorCall["depth"] = stack.size() + priorCall.value("depth").toInt();
+            calledSpecifications.append(priorCall);
+          }
+          expand(destination, id, stack, pinned);
+          callEnds[id] = steps.last().toObject().value("step_id").toString();
+        } catch (const RuntimeError& error) {
+          if (interruption(error)) throw;
+          errors.append(problem(error.code, error.message, id, "payload"));
+        }
+      } else {
+        steps.append(step);
+        if (publishedSteps.contains(oldId)) pinnedSteps.insert(id, publishedSteps.value(oldId));
+      }
+    }
+  };
+  try {
+    expand(draft, {}, {}, {});
+  } catch (const RuntimeError& error) {
+    if (interruption(error)) throw;
+    errors.append(problem(error.code, error.message));
+  }
+  if (steps.isEmpty()) errors.append(problem("TEST_EMPTY", "请至少添加一个测试步骤。"));
+
+  auto trackCommands = [&](const QJsonArray& output) {
+    for (const auto& entry : output) {
+      const auto command = entry.toObject(), dependency = command.value("dependency").toObject();
+      const auto protocol = dependency.value("protocol_resource_id").toString();
+      if (!protocol.isEmpty()) protocolDependencies[protocol] = dependency.value("protocol_sha256");
+      const auto bin = dependency.value("bin_sha256").toString();
+      const auto firmware = dependency.value("firmware_sha256").toString();
+      if (!bin.isEmpty()) binHashes.insert(bin);
+      if (!firmware.isEmpty()) firmwareHashes.insert(firmware);
+      const auto target = command.value("target_type").toString();
+      const auto revision = command.value("interface_snapshot").toObject().value("revision");
+      if (!target.isEmpty()) interfaceRevisions[target] = revision;
+    }
+  };
+  auto trackTelemetry = [&](const QJsonObject& check) {
+    const auto protocol = check.value("resourceId").toString(check.value("protocolResourceId").toString());
+    const auto version = check.value("protocolVersion").toString();
+    require((tmProtocolHash.isEmpty() || version.isEmpty() || tmProtocolHash == version)
+      && (tmProtocolId.isEmpty() || protocol.isEmpty() || tmProtocolId == protocol),
+      "TEST_TM_CHANGED", "预检期间生效遥测协议已改变，请重新预检。");
+    if (!version.isEmpty()) tmProtocolHash = version;
+    if (!protocol.isEmpty()) tmProtocolId = protocol;
+  };
+  auto checkCriterion = [&](const QJsonObject& criterion, const QString& id, const QString& field) {
+    if (criterion.isEmpty()) return;
+    try {
+      const auto check = tm_.call("tm.testing.validate", scopedRequest(p, {{"criterion", criterion}}));
+      if (!check.value("valid").toBool()) {
+        errors.append(problem("TEST_CRITERION_INVALID", check.value("error").toString("遥测判据无效。"), id, field));
+        return;
+      }
+      trackTelemetry(check);
+      const auto compiled = check.value("compiled");
+      referenceBindings[id + "/" + field] = compiled.isUndefined() ? check.value("references") : compiled;
+    } catch (const RuntimeError& error) {
+      if (interruption(error)) throw;
+      errors.append(problem(error.code, error.message, id, field));
+    }
+  };
+  auto checkExpectation = [&](const QJsonObject& expectation, const QString& id, const QString& field, bool validateTiming = true) {
+    if (expectation.isEmpty()) return;
+    const int timeout = expectation.value("timeout_ms").toInt(15000);
+    const int stable = expectation.value("stable_for_ms").toInt();
+    if (validateTiming && (timeout < 0 || stable < 0 || stable > timeout))
+      errors.append(problem("TEST_EXPECTATION_TIME_INVALID", "持续满足时间必须在预期超时范围内。", id, field));
+    if ((expectation.contains("atoms") && !expectation.value("atoms").isArray()) ||
+        (expectation.contains("criteria") && !expectation.value("criteria").isArray()))
+      errors.append(problem("TEST_CRITERION_INVALID", "判据组应包含判据列表。", id, field));
+    const auto atoms = criteriaAtoms(expectation);
+    const auto logic = expectation.value("logic").toString("AND");
+    if (logic != "AND" && logic != "OR")
+      errors.append(problem("TEST_EXPECTATION_LOGIC_INVALID", "判据组的逻辑关系必须为 AND 或 OR。", id, field));
+    for (qsizetype i = 0; i < atoms.size(); ++i) {
+      const auto atom = atoms[i].toObject();
+      if (atom.isEmpty()) errors.append(problem("TEST_CRITERION_INVALID", "判据不能为空。", id, field));
+      else checkCriterion(atom, id, field + "/" + QString::number(i + 1));
+    }
+  };
+
+  QHash<QString, qsizetype> order;
+  for (qsizetype index = 0; index < steps.size(); ++index)
+    order.insert(steps[index].toObject().value("step_id").toString(), index);
+  QList<QPair<qsizetype, qsizetype>> jumps;
+  qsizetype nextReachable = 0;
+  bool t0OnMainPath = false;
+  bool t0Seen = false;
+  for (qsizetype index = 0; index < steps.size(); ++index) {
+    RequestGuard::checkpoint();
+    const auto step = steps[index].toObject();
+    const auto id = step.value("step_id").toString();
+    const auto kind = step.value("step_kind").toString();
+    const auto dispatch = step.value("dispatch").toObject();
+    const auto payload = step.value("payload").toObject();
+    const auto expectation = step.value("expectation").toObject();
+    const bool followsMainPath = index == nextReachable;
+    if (followsMainPath) ++nextReachable;
+    if (kind == "JUMP") {
+      const auto target = step.value("target_step_id").toString();
+      const auto indexOfTarget = order.value(target, -1);
+      if (indexOfTarget <= index) {
+        errors.append(problem("TEST_CONTROL_FLOW_INVALID", "跳转目标必须是本细则中在当前位置之后的步骤。", id, "target_step_id"));
+      } else {
+        jumps.append({index, indexOfTarget});
+        if (followsMainPath) nextReachable = indexOfTarget;
+      }
+    }
+    if (dispatch.value("anchor") == "ANCHOR_T0" && (!t0Seen || (followsMainPath && !t0OnMainPath)))
+      warnings.append(problem("TEST_T0_PRESET_REQUIRED", "本步骤之前没有建立 T0，本次运行需预置 T0。", id, "dispatch"));
+    const auto anchor = dispatch.value("anchor").toString("TEST_STARTED");
+    if (anchor != "TEST_STARTED" && anchor != "PREVIOUS_STEP" && anchor != "STEP_STARTED"
+        && anchor != "ANCHOR_T0" && anchor != "ANCHOR_F0")
+      errors.append(problem("TEST_DISPATCH_ANCHOR_INVALID", "无法识别时间锚点。", id, "dispatch"));
+    const auto dispatchMode = dispatch.value("mode").toString("IMMEDIATE");
+    if (dispatchMode != "IMMEDIATE" && dispatchMode != "DELAY" && dispatchMode != "CONDITION")
+      errors.append(problem("TEST_DISPATCH_MODE_INVALID", "请选择立即、延时或条件触发。", id, "dispatch"));
+    if (step.value("establishes_anchor") == "T0") {
+      if (t0Seen) errors.append(problem("TEST_T0_DUPLICATED", "细则包含多个 T0 建立点，请指定唯一的 T0。", id));
+      t0Seen = true;
+      t0OnMainPath = t0OnMainPath || followsMainPath;
+    }
+    if (dispatch.value("delay_ms").toDouble() < 0 || dispatch.value("after_condition_delay_ms").toDouble() < 0)
+      errors.append(problem("TEST_DISPATCH_TIME_INVALID", "触发延时不能为负数。", id, "dispatch"));
+    checkExpectation(expectation, id, "expectation");
+    if (kind == "TEXT" && step.value("import_needs_resolution").toBool())
+      warnings.append(problem("TEST_IMPORT_REVIEW_REQUIRED", "此导入行仍为说明，请确认是否需要补全指令或判据。", id));
+    if (kind == "VERDICT" && criteriaAtoms(expectation).isEmpty())
+      errors.append(problem("TEST_EXPECTATION_REQUIRED", "判读步骤至少需要一条预期判据。", id, "expectation"));
+    const auto dispatchCriteria = dispatch.value("criteria_group").toObject();
+    if (dispatchMode == "CONDITION" && criteriaAtoms(dispatchCriteria).isEmpty())
+      errors.append(problem("TEST_DISPATCH_CRITERION_REQUIRED", "条件触发需要填写判发条件。", id, "dispatch"));
+    checkExpectation(dispatchCriteria, id, "dispatch", false);
+
+    QJsonArray compiledCommands, compiledBranches;
+    if (kind == "BRANCH" || kind == "CONDITIONAL_SINGLE" ||
+        (kind == "COMMAND" && payload.value("dispatch_mode") == "CONDITIONAL_SINGLE")) {
+      auto branches = payload.value("conditional_branches").toArray();
+      if (branches.isEmpty()) branches = step.value("conditional_branches").toArray();
+      if (branches.isEmpty()) errors.append(problem("TEST_BRANCH_REQUIRED", "单选分支至少需要一条分支。", id, "payload"));
+      QSet<QString> ids, branchHex;
+      for (qsizetype i = 0; i < branches.size(); ++i) {
+        const auto branch = branches[i].toObject();
+        const auto branchId = branch.value("branch_id").toString(QString("branch-%1").arg(i + 1));
+        if (branchId.isEmpty() || ids.contains(branchId))
+          errors.append(problem("TEST_BRANCH_ID_DUPLICATE", "分支标识为空或重复。", id, branchId));
+        ids.insert(branchId);
+        auto criteria = branch.value("criteria_group").toObject();
+        if (criteria.isEmpty()) criteria = branch.value("dispatch").toObject().value("criteria_group").toObject();
+        if (criteriaAtoms(criteria).isEmpty())
+          errors.append(problem("TEST_BRANCH_CRITERION_REQUIRED", "单选分支至少需要一条触发判据。", id, branchId));
+        checkExpectation(criteria, id, branchId + "/criteria_group", false);
+        const auto branchExpectation = branch.value("expectation").toObject();
+        checkExpectation(branchExpectation, id, branchId + "/expectation");
+        try {
+          auto branchPayload = branch.value("payload").toObject();
+          if (branchPayload.isEmpty()) branchPayload = branch;
+          const auto physical = commands(branchPayload, p, scope, id + "#" + branchId);
+          if (!physical.isEmpty()) {
+            const auto first = physical.first().toObject();
+            const auto wire = first.value("wire_hex").toString();
+            const auto content = first.value("command_payload_hex").toString();
+            if (branchHex.contains(wire) || branchHex.contains(content))
+              errors.append(problem("TEST_BRANCH_HEX_AMBIGUOUS", "多个分支的首条指令字节一致，伴随判读无法区分。", id, branchId));
+            branchHex.insert(wire);
+            branchHex.insert(content);
+          }
+          trackCommands(physical);
+          compiledBranches.append(QJsonObject{{"branch_id", branchId}, {"criteria_group", criteria},
+            {"expectation", branchExpectation}, {"compiled_commands", physical}});
+        } catch (const RuntimeError& error) {
+          if (interruption(error)) throw;
+          errors.append(problem(error.code, error.message, id, branchId));
+        }
+      }
+    } else if (kind == "COMMAND") {
+      try {
+        compiledCommands = commands(payload, p, scope, id);
+        trackCommands(compiledCommands);
+      } catch (const RuntimeError& error) {
+        if (interruption(error)) throw;
+        errors.append(problem(error.code, error.message, id, "payload"));
+      }
+    } else if (kind != "VERDICT" && kind != "TEXT" && kind != "JUMP") {
+      errors.append(problem("TEST_STEP_KIND_INVALID", "请选用支持的测试步型。", id, "step_kind"));
+    }
+    if (pinnedSteps.contains(id)) {
+      const auto immutable = pinnedSteps.value(id);
+      if (withoutPhysicalIds(immutable.value("compiled_commands")) != withoutPhysicalIds(compiledCommands)
+          || withoutPhysicalIds(immutable.value("compiled_branches")) != withoutPhysicalIds(compiledBranches))
+        errors.append(problem("TEST_CALL_FINGERPRINT_CHANGED", "当前资源与被调用发布版本的固化指令不一致。", id, "payload"));
+    }
+    frozen.append(QJsonObject{{"step_id", id}, {"compiled_commands", compiledCommands}, {"compiled_branches", compiledBranches}});
+  }
+
+  const auto monitor = draft.value("monitoring_snapshot").toObject();
+  const auto profile = monitor.value("profile").toObject();
+  const auto profileId = monitor.value("profile_id").toString(monitor.value("profileId").toString());
+  if (!profile.isEmpty() || !profileId.isEmpty()) {
+    try {
+      const auto result = profile.isEmpty() ? tm_.call("tm.monitor.get", scopedRequest(p, {{"profileId", profileId}}))
+        : tm_.call("tm.monitor.validate", scopedRequest(p, {{"profile", profile}}));
+      trackTelemetry(tm_.call("tm.testing.checkpoint", scopedRequest(p)));
+      const auto validation = result.value("validation").toObject();
+      for (const auto& error : validation.value("errors").toArray())
+        errors.append(problem("TEST_MONITORING_INVALID", error.toString(), {}, "monitoring_snapshot"));
+      for (const auto& warning : validation.value("warnings").toArray())
+        warnings.append(problem("TEST_MONITORING_WARNING", warning.toString(), {}, "monitoring_snapshot"));
+      monitoring["profile"] = result.value("profile");
+    } catch (const RuntimeError& error) {
+      if (interruption(error)) throw;
+      errors.append(problem(error.code, error.message, {}, "monitoring_snapshot"));
+    }
+  }
+  auto guards = monitor.value("step_scoped_guards").toArray();
+  QHash<QString, QMap<int, int>> ruleIntervals;
+  QSet<QString> enabledRuleIds;
+  const auto groups = monitoring.value("profile").toObject().value("groups").toArray();
+  for (const auto& group : groups)
+    for (const auto& rule : group.toObject().value("rules").toArray()) {
+      const auto definition = rule.toObject();
+      if (definition.value("enabled").toBool())
+        enabledRuleIds.insert(definition.value("rule_id").toString(definition.value("ruleId").toString()));
+    }
+  for (qsizetype i = 0; i < guards.size(); ++i) {
+    auto guard = guards[i].toObject();
+    const auto start = guard.value("start_step_id").toString(), configuredEnd = guard.value("end_step_id").toString();
+    const auto end = callEnds.value(configuredEnd, configuredEnd);
+    const auto ruleId = guard.value("rule_id").toString();
+    guard["end_step_id"] = end;
+    guards[i] = guard;
+    if (!order.contains(start) || !order.contains(end) || order.value(start) > order.value(end))
+      errors.append(problem("TEST_MONITORING_INTERVAL_INVALID", "过程监视的起止步骤不存在或顺序错误。", start, "monitoring_snapshot"));
+    else {
+      const auto startIndex = order.value(start), endIndex = order.value(end);
+      auto& intervals = ruleIntervals[ruleId];
+      const auto next = intervals.lowerBound(startIndex);
+      if ((next != intervals.end() && next.key() <= endIndex)
+          || (next != intervals.begin() && std::prev(next).value() >= startIndex)) {
+        errors.append(problem("TEST_MONITORING_INTERVAL_OVERLAP", "同一监视准则的阶段区间不能重叠。", start, "monitoring_snapshot"));
+      } else {
+        intervals.insert(startIndex, endIndex);
+      }
+      for (const auto& [from, to] : jumps) {
+        const bool skipsStart = from < startIndex && startIndex < to && to <= endIndex;
+        const bool skipsEnd = startIndex <= from && from < endIndex && endIndex < to;
+        if (skipsStart || skipsEnd)
+          errors.append(problem("TEST_MONITORING_JUMP_CONFLICT", "跳转会越过过程监视的开始或结束步骤。", start, "monitoring_snapshot"));
+      }
+    }
+    if (ruleId.isEmpty() || !enabledRuleIds.contains(ruleId))
+      errors.append(problem("TEST_MONITORING_RULE_INVALID", "阶段监视所选准则不存在或尚未启用。", start, "monitoring_snapshot"));
+    const auto action = guard.value("violation_action").toString("ALARM");
+    if (action != "ALARM" && action != "ABORT_TEST")
+      errors.append(problem("TEST_MONITORING_ACTION_INVALID", "过程监视动作需要选择告警或急停。", start, "monitoring_snapshot"));
+  }
+  if (!guards.isEmpty()) monitoring["step_scoped_guards"] = guards;
+  for (const auto& fingerprint : pinnedTelemetry)
+    if (fingerprint.value("tm_protocol_sha256") != tmProtocolHash || fingerprint.value("tm_protocol_resource_id") != tmProtocolId)
+      errors.append(problem("TEST_CALL_TELEMETRY_CHANGED", "当前遥测协议与被调用发布版本的遥测指纹不一致。"));
+
+  QJsonArray tcHashes, firmware, bins;
+  for (const auto& key : protocolDependencies.keys()) tcHashes.append(protocolDependencies.value(key));
+  auto sorted = [](const QSet<QString>& values) {
+    auto list = values.values();
+    std::sort(list.begin(), list.end());
+    return list;
+  };
+  for (const auto& hash : sorted(firmwareHashes)) firmware.append(hash);
+  for (const auto& hash : sorted(binHashes)) bins.append(hash);
+  QJsonObject dependencies{{"tc_protocol_sha256", tcHashes.size() == 1 ? tcHashes.first() : QJsonValue(tcHashes)},
+    {"tc_protocols", protocolDependencies}, {"tm_protocol_sha256", tmProtocolHash},
+    {"tm_protocol_resource_id", tmProtocolId}, {"firmware_sha256s", firmware}, {"bin_sha256s", bins},
+    {"interface_revisions", interfaceRevisions}};
+  int maxCallDepth = 0;
+  for (const auto& call : calledSpecifications) maxCallDepth = qMax(maxCallDepth, call.toObject().value("depth").toInt());
+  dependencies["called_specifications"] = calledSpecifications;
+  dependencies["call_depth"] = maxCallDepth;
+  QJsonObject result{{"errors", errors}, {"warnings", warnings}, {"frozen_steps", frozen},
+    {"source_spec_sha256", digest(draft)}, {"dependency_fingerprint", dependencies}, {"compiled_formula_asts", referenceBindings},
+    {"monitoring_snapshot", monitoring}, {"expanded_steps", steps}};
+  result["hash"] = digest(result);
+  return result;
+}
+
+QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& incoming, const ResourceScope& scope) {
+  auto p = incoming;
+  if (p.contains("testPayloadId")) {
+    const auto id = p.take("testPayloadId").toString();
+    static const QRegularExpression transferId("^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$");
+    require(transferId.match(id).hasMatch(), "TEST_TRANSFER_INVALID", "测试细则临时载荷标识无效。");
+    const auto path = QDir(directory(scope, {"transfers"})).filePath(id + ".json");
+    const auto transfer = readJson(path, "TEST_TRANSFER_MISSING", 48LL * 1024 * 1024);
+    require(transfer.value("modelId") == scope.modelId && transfer.value("method") == method,
+      "TEST_TRANSFER_INVALID", "测试细则临时载荷与型号或操作不一致。");
+    const auto payload = transfer.value("payload").toObject();
+    if (method == "test.spec.saveDraft" || method == "test.import.recheck")
+      p["specification"] = payload.value("specification");
+    else if (method == "test.import.preview")
+      for (const auto* key : {"fileName", "bytesBase64"}) p[key] = payload.value(key);
+    else throw RuntimeError("TEST_TRANSFER_INVALID", "当前操作不接受临时载荷。");
+  }
+  if (method.startsWith("test.import.")) return import(method, p, scope);
+  const auto id = p.value("specificationId").toString();
+  const auto expected = p.value("expectedRevision").toString();
+  if (method == "test.spec.validateCriterion") {
+    const auto criterion = p.value("criterion").toObject();
+    require(!criterion.isEmpty(), "TEST_CRITERION_REQUIRED", "请填写需要校验的判据。");
+    try {
+      return tm_.call("tm.testing.validate", scopedRequest(p, {{"criterion", criterion}}));
+    } catch (const RuntimeError& error) {
+      if (interruption(error)) throw;
+      return {{"status", "OK"}, {"valid", false}, {"error", error.message}, {"references", QJsonArray{}}};
+    }
+  }
+  if (method == "test.spec.saveDraft")
+    return {{"status", "OK"}, {"specification", saveDraft(p.value("specification").toObject(), expected, scope)}};
+  if (method == "test.spec.list") {
+    QJsonArray drafts;
+    for (const auto& entry : draftFiles(scope)) drafts.append(draftSummary(entry.content));
+    return {{"status", "OK"}, {"specifications", drafts}};
+  }
+  if (method == "test.publish.get") return {{"status", "OK"}, {"publication", publication(scope, p)}};
+  if (method == "test.publish.list") return {{"status", "OK"}, {"publications", publicationList(scope, id)}};
+  if (method == "test.spec.get") return {{"status", "OK"}, {"specification", validatedDraft(scope, id)}};
+  if (method == "test.spec.delete" || method == "test.spec.submitReview") {
+    QLockFile lock(QDir(directory(scope, {}, true)).filePath(".specifications.lock"));
+    lockModel(lock);
+    const auto existing = requireDraft(scope, id);
+    auto draft = existing.content;
+    versionMatches(draft, expected);
+    if (method == "test.spec.delete") {
+      require(QFile::remove(existing.path), "TEST_STORAGE_FAILED", "无法删除测试细则草稿。");
+      return {{"status", "OK"}, {"deleted", true}};
+    }
+    draft["review_status"] = "PENDING_REVIEW";
+    draft["revision"] = uniqueId();
+    draft["updated_at_utc"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    saveDraftFile(scope, draft, existing.path);
+    return {{"status", "OK"}, {"specification", draft}};
+  }
+  require(method == "test.spec.preflight" || method == "test.spec.diff" || method == "test.publish.review"
+    || method == "test.publish.approve", "METHOD_NOT_FOUND", "未知测试细则接口。");
+  if (method.startsWith("test.publish."))
+    require(!operatorSecret_.isEmpty() && scope.actor.value("kind") == "ui",
+      "HUMAN_APPROVAL_REQUIRED", "发布需要人工界面授权。");
+  const auto draft = validatedDraft(scope, id);
+  if (!expected.isEmpty()) versionMatches(draft, expected);
+  const auto check = preflight(draft, p, scope);
+  if (method == "test.spec.preflight") return {{"status", "OK"}, {"preflight", check}};
+  const auto previous = publicationList(scope, id);
+  const auto last = previous.at(0).toObject();
+  const auto latestRevision = last.value("publication_revision").toInt();
+  if (method == "test.spec.diff") {
+    QJsonArray diff;
+    const auto snapshot = latestRevision ? publication(scope, {{"specificationId", id}, {"publicationRevision", latestRevision}}) : QJsonObject{};
+    const auto source = snapshot.value("source_specification").isObject()
+      ? snapshot.value("source_specification").toObject() : snapshot.value("specification").toObject();
+    appendChanges(diff, "specification", compareSpec(source), compareSpec(draft));
+    appendChanges(diff, "frozen_steps", snapshot.value("frozen_steps").toArray(), check.value("frozen_steps"));
+    appendChanges(diff, "monitoring_snapshot", snapshot.value("monitoring_snapshot").toObject(), check.value("monitoring_snapshot"));
+    return {{"status", "OK"}, {"changes", diff}, {"previousRevision", latestRevision}};
+  }
+  require(draft.value("review_status") == "PENDING_REVIEW", "TEST_REVIEW_REQUIRED", "请先提交细则审核。");
+  versionMatches(draft, expected);
+  require(check.value("errors").toArray().isEmpty(), "TEST_PREFLIGHT_BLOCKED", "请先处理预检阻断项。");
+  const auto binding = QString::fromUtf8(compact({{"operation", "test.publish.approve"}, {"modelId", scope.modelId},
+    {"specificationId", id}, {"revision", expected}, {"preflight_hash", check.value("hash")}}));
+  if (method == "test.publish.review")
+    return {{"status", "REVIEW_REQUIRED"}, {"bindingMessage", binding}, {"preflight", check}};
+  const auto proof = QString::fromLatin1(QMessageAuthenticationCode::hash(binding.toUtf8(),
+    operatorSecret_.toUtf8(), QCryptographicHash::Sha256).toHex());
+  require(p.value("bindingMessage") == binding && p.value("operatorProof") == proof,
+    "HUMAN_APPROVAL_REQUIRED", "发布需要绑定当前草稿和预检结果的人工授权。");
+  QLockFile lock(QDir(directory(scope, {}, true)).filePath(".specifications.lock"));
+  lockModel(lock);
+  const auto existing = requireDraft(scope, id);
+  versionMatches(existing.content, expected);
+  const auto current = publicationList(scope, id).at(0).toObject();
+  if (current.value("source_spec_sha256") == check.value("source_spec_sha256")) {
+    const auto committed = publication(scope, {{"specificationId", id},
+      {"publicationRevision", current.value("publication_revision")}});
+    if (committed.value("dependency_fingerprint") == check.value("dependency_fingerprint")
+        && committed.value("frozen_steps") == check.value("frozen_steps")
+        && committed.value("compiled_formula_asts") == check.value("compiled_formula_asts")
+        && committed.value("monitoring_snapshot") == check.value("monitoring_snapshot"))
+      return {{"status", "OK"}, {"publication", committed}};
+  }
+  const auto revision = current.value("publication_revision").toInt() + 1;
+  auto effective = draft;
+  effective["steps"] = check.value("expanded_steps");
+  QJsonObject snapshot{{"specification_id", id}, {"publication_revision", revision},
+    {"published_at_utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+    {"published_by", scope.actor.value("actorId").toString("operator_ui_confirmed")},
+    {"specification", effective}};
+  if (effective != draft) snapshot["source_specification"] = draft;
+  for (const auto* key : {"source_spec_sha256", "dependency_fingerprint", "frozen_steps",
+                          "compiled_formula_asts", "monitoring_snapshot"})
+    snapshot[key] = check.value(key);
+  const auto file = revisionPath(scope, id, revision, true);
+  require(!QFileInfo::exists(file), "VERSION_CONFLICT", "发布版本已存在，请刷新。");
+
+  auto draftPath = existing.path;
+  if (!draftPath.endsWith("_" + draftChecksum(draft) + kDraftExtension))
+    draftPath = saveDraftFile(scope, draft, draftPath);
+  QStringList createdBins;
+  QString createdBinDirectory;
+  auto rollbackBins = qScopeGuard([&] {
+    for (const auto& path : createdBins) QFile::remove(path);
+    if (!createdBinDirectory.isEmpty()) QDir().rmdir(createdBinDirectory);
+  });
+  const auto binDirectory = savePublishedBins(scope, draftPath, check.value("frozen_steps").toArray(),
+    revision, createdBins, createdBinDirectory);
+  if (!binDirectory.isEmpty()) snapshot["bin_directory"] = binDirectory;
+  snapshot["snapshot_sha256"] = digest(snapshot);
+  writeJson(file, snapshot);
+  rollbackBins.dismiss();
+  return {{"status", "OK"}, {"publication", snapshot}};
+}
+
+QJsonObject TestSpecifications::import(const QString& method, const QJsonObject& p, const ResourceScope& scope) {
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  const auto modelKey = modelRoot(scope) + "|" + scope.modelId;
+  for (auto it = previews_.begin(); it != previews_.end();) {
+    if (it->expiresAt <= now) it = previews_.erase(it);
+    else ++it;
+  }
+  if (method == "test.import.preview") {
+    const auto pending = std::count_if(previews_.cbegin(), previews_.cend(), [](const Preview& preview) {
+      return preview.applied.isEmpty();
+    });
+    require(pending < 12, "TEST_PREVIEW_LIMIT", "已有 12 份待处理的导入预览，请先保存或等待过期。");
+    QTemporaryDir temporary;
+    require(temporary.isValid(), "TEST_WORKBOOK_FAILED", "无法建立 Excel 临时工作目录。");
+    const auto resourceId = p.value("resourceId").toString();
+    QString path, name;
+    if (!resourceId.isEmpty()) {
+      path = scope.resolve(resourceId);
+      name = QFileInfo(path).fileName();
+      require(QFileInfo(path).size() <= kWorkbookLimit, "TEST_WORKBOOK_LIMIT", "Excel 文件不能超过 32 MiB。");
+    } else {
+      name = QFileInfo(p.value("fileName").toString()).fileName();
+      const auto encoded = p.value("bytesBase64").toString();
+      require(encoded.size() <= 4 * (kWorkbookLimit + 2) / 3, "TEST_WORKBOOK_LIMIT", "Excel 文件不能超过 32 MiB。");
+      const auto bytes = QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+      require(bytes && !bytes.decoded.isEmpty() && bytes.decoded.size() <= kWorkbookLimit,
+        "TEST_WORKBOOK_INVALID", "请选择有效的 Excel 文件。");
+      path = temporary.filePath("input." + QFileInfo(name).suffix().toLower());
+      writeFile(path, bytes.decoded);
+    }
+    const auto extension = QFileInfo(name).suffix().toLower();
+    require(extension == "xls" || extension == "xlsx", "TEST_WORKBOOK_INVALID", "请选择 .xls 或 .xlsx 工作簿。");
+    const auto output = temporary.filePath("workbook.json");
+    excelBridge("read", path, output, p.value("sheet").toString());
+    const auto sheets = readJson(output, "TEST_WORKBOOK_INVALID").value("sheets").toArray();
+    SheetLayout selected;
+    QJsonArray sheetNames;
+    for (const auto& entry : sheets) {
+      const auto candidate = sheetLayout(entry.toObject());
+      if (candidate.headerIndex < 0) continue;
+      sheetNames.append(candidate.name);
+      if (selected.headerIndex < 0) selected = candidate;
+    }
+    require(selected.headerIndex >= 0, "TEST_WORKBOOK_LAYOUT_UNKNOWN",
+      "未识别到 7 列／11 列工作程序或飞行程序判读表，请检查表头。");
+
+    QHash<QString, QJsonArray> catalog;
+    QString catalogWarning;
+    if (selected.format != "FLIGHT") {
+      try {
+        const auto protocols = scope.enumerate({"xml", "json"}, {}, RequestGuard::deadline(), {}, "tc_protocol");
+        for (const auto& entry : protocols) {
+          const auto protocol = entry.toObject().value("resourceId");
+          auto request = scopedRequest(p, {{"protocolResourceId", protocol}, {"limit", 160}});
+          for (;;) {
+            const auto response = tc_.call("tc.command.list", request);
+            for (const auto& rawCommand : response.value("commands").toArray()) {
+              const auto command = rawCommand.toObject();
+              const auto code = command.value("command_id").toString();
+              if (!code.isEmpty()) catalog[code.toUpper()].append(QJsonObject{{"command_source", "protocol_command"},
+                {"protocol_resource_id", protocol}, {"command_id", code}, {"parameters", QJsonObject{}}});
+            }
+            if (!response.value("nextOffset").isDouble()) break;
+            request["offset"] = response.value("nextOffset");
+          }
+        }
+        const auto binaries = scope.enumerate({"bin"}, {}, RequestGuard::deadline(), {}, "command_library");
+        for (const auto& entry : binaries) {
+          const auto file = entry.toObject();
+          const auto code = QFileInfo(file.value("name").toString()).completeBaseName();
+          if (!code.isEmpty()) catalog[code.toUpper()].append(QJsonObject{{"command_source", "bin"},
+            {"bin_resource_id", file.value("resourceId")}, {"command_id", code}});
+        }
+      } catch (const RuntimeError& error) {
+        if (interruption(error)) throw;
+        catalogWarning = error.message;
+      }
+    }
+
+    QJsonArray rows, steps;
+    bool t0Seen = false;
+    static const QRegularExpression descriptionCode(R"(^(?:BC|YKE|YKM|PSS|ZK|KC)[0-9]+$)");
+    static const QRegularExpression injectionCode(R"(^(?:YKE|YKM)[0-9]*$)");
+    static const QRegularExpression tmReference(R"(^(?:TM|TME|TMB|THIS)\.)", QRegularExpression::CaseInsensitiveOption);
+    for (int line = selected.headerIndex + 1; line < selected.rows.size(); ++line) {
+      RequestGuard::checkpoint();
+      const auto original = selected.rows[line].toObject();
+      const auto values = original.value("cells").toArray();
+      QSet<int> invalid;
+      for (const auto& column : original.value("invalid_columns").toArray()) invalid.insert(column.toInt(-1));
+      bool blockedCells = false;
+      bool populated = false;
+      for (auto it = selected.columns.cbegin(); it != selected.columns.cend(); ++it) {
+        if (it.key() == "sequence") continue;
+        if (invalid.contains(it.value())) blockedCells = true;
+        else if (!cell(values, it.value()).isEmpty()) populated = true;
+      }
+      if (!blockedCells && !populated) continue;
+      const auto read = [&](const QString& name) { return cell(values, selected.columns.value(name, -1)); };
+      const auto num = original.value("number").toInt();
+      const auto id = QString("row-%1").arg(num);
+      QString title = read("description");
+      QString commandText = read("command");
+      QString condition = read("condition");
+      QString mark = read("mark");
+      QString expectedTime = read("expected");
+      QString timeoutText = read("timeout");
+      QString keyword = read("keyword").toUpper();
+      QJsonArray issues, atoms;
+      auto report = [&](const QString& code, const QString& message, const QString& field) {
+        issues.append(problem(code, message, id, field));
+      };
+      QString kind = "TEXT";
+      QJsonObject payload;
+      bool manual = keyword == "PLUSE" || keyword == "PAUSE";
+      bool t0 = mark.compare("T0", Qt::CaseInsensitive) == 0;
+      bool misplaced = false;
+      for (auto* content : {&keyword, &commandText, &condition, &expectedTime, &timeoutText}) {
+        if (content->compare("T0", Qt::CaseInsensitive) != 0) continue;
+        misplaced = true;
+        if (mark.isEmpty() || t0) { t0 = true; content->clear(); }
+      }
+      if (misplaced) {
+        if (t0) report("TEST_T0_RELOCATED", "已将独立 T0 移到标志列。", "establishes_anchor");
+        else report("TEST_T0_MARK_CONFLICT", "标志列已有内容，无法自动归位 T0。", "establishes_anchor");
+      }
+      if (!mark.isEmpty() && !t0)
+        report("TEST_IMPORT_MARK_UNKNOWN", "原标志已保留在预览源行，请核对其用途。", "establishes_anchor");
+      if (t0 && t0Seen) report("TEST_T0_DUPLICATED", "另有步骤建立 T0，请确认唯一建立点。", "establishes_anchor");
+      auto dispatch = timing(expectedTime);
+      if (dispatch.isEmpty()) {
+        report("TEST_IMPORT_TIME_INVALID", "期望时间需要秒数、T0:秒数或 F:秒数。", "dispatch");
+        dispatch = timing({});
+      }
+      int timeout = selected.format == "FLIGHT" ? 1500000 : 10000;
+      if (!timeoutText.isEmpty()) {
+        const auto parsed = timing(timeoutText);
+        if (parsed.isEmpty() || parsed.value("anchor") != "PREVIOUS_STEP" || parsed.value("delay_ms").toInteger() <= 0)
+          report("TEST_IMPORT_TIMEOUT_INVALID", "超时需要填写正秒数。", "expectation");
+        else timeout = parsed.value("delay_ms").toInt();
+      }
+      if (selected.format == "FLIGHT") {
+        QStringList label;
+        for (const auto& part : {read("phase"), read("action")}) if (!part.isEmpty()) label.append(part);
+        title = label.join("：");
+        const auto ref = read("parameter"), value = read("reference"), range = read("range");
+        if (!ref.isEmpty() || !value.isEmpty() || !range.isEmpty()) {
+          const auto criterion = flightCriterion(ref, value, range);
+          if (criterion.isEmpty()) report("TEST_FLIGHT_CRITERION_INVALID", "请核对遥测代号、参考值和公差。", "expectation");
+          else { atoms.append(criterion); kind = "VERDICT"; }
+        }
+      } else {
+        const bool legacyControl = keyword == "PAR" || keyword == "CHANGE" || keyword == "HOLD" || keyword == "CALL";
+        const bool telemetry = tmReference.match(commandText).hasMatch();
+        if (!condition.isEmpty()) {
+          static const QRegularExpression operatorStart(R"(^(?:[=<>!≥≤]|大于|小于|等于|不等于))");
+          if (telemetry && operatorStart.match(condition).hasMatch()) {
+            const auto criterion = flightCriterion(commandText, condition, {});
+            if (criterion.isEmpty()) report("TEST_CRITERION_REVIEW_REQUIRED", "请核对迁移后的遥测判据。", "expectation");
+            else atoms.append(criterion);
+          } else {
+            atoms.append(QJsonObject{{"kind", "FORMULA"}, {"expression", condition}, {"partial_logic", true}});
+          }
+        }
+        if (legacyControl) {
+          report("TEST_IMPORT_CONTROL_REVIEW", keyword + " 已保留为说明，请改写为单线步骤或过程监视。", "step_kind");
+          atoms = {};
+        } else if ((telemetry || commandText.isEmpty()) && !atoms.isEmpty() && keyword != "TEXT") {
+          kind = "VERDICT";
+        }
+        if (!blockedCells && !legacyControl && !telemetry && keyword != "TEXT" && (kind != "VERDICT" || !commandText.isEmpty())
+            && (!manual || !commandText.isEmpty()) && (!misplaced || t0)) {
+          const auto direct = tokens(commandText);
+          const auto described = tokens(title);
+          QStringList detected;
+          if (catalog.contains(commandText.trimmed().toUpper())) detected.append(commandText.trimmed().toUpper());
+          for (const auto& code : direct)
+            if (catalog.contains(code) && !detected.contains(code)) detected.append(code);
+          const bool unresolvedExplicitCommand = !commandText.isEmpty() && detected.isEmpty();
+          for (const auto& code : described)
+            if (descriptionCode.match(code).hasMatch() && catalog.contains(code) && !detected.contains(code)) detected.append(code);
+          QStringList unknownInjection;
+          for (const auto& code : direct + described)
+            if (injectionCode.match(code).hasMatch() && !catalog.contains(code) && !unknownInjection.contains(code)) unknownInjection.append(code);
+          QJsonArray candidates;
+          for (const auto& code : detected)
+            for (const auto& entry : catalog.value(code)) candidates.append(entry);
+          if (!unknownInjection.isEmpty()) {
+            report("TEST_IMPORT_INJECTION_MISSING", "型号库缺少指令代号：" + unknownInjection.join("、"), "payload");
+          } else if (!catalogWarning.isEmpty() && (!commandText.isEmpty() || !detected.isEmpty())) {
+            report("TEST_IMPORT_CATALOG_UNAVAILABLE", "指令库未完整读取：" + catalogWarning, "payload");
+          } else if (unresolvedExplicitCommand) {
+            report("TEST_IMPORT_COMMAND_UNMATCHED", "指令列未精确匹配型号中的协议或 BIN，请核对原代号。", "payload");
+          } else if (candidates.size() > 1) {
+            report("TEST_IMPORT_COMMAND_AMBIGUOUS", "多个资源精确命中代号，请人工选择：" + detected.join("、"), "payload");
+          } else if (candidates.size() == 1) {
+            payload = candidates.first().toObject();
+            try {
+              tc_.previewForTesting(payloadRequest(p, payload));
+              kind = "COMMAND";
+            } catch (const RuntimeError& error) {
+              if (interruption(error)) throw;
+              report(error.code, "指令已定位，仍需补全：" + error.message, "payload");
+            }
+          }
+        }
+      }
+      if (title.isEmpty()) title = commandText.isEmpty() ? QString("原表第 %1 行").arg(num) : commandText;
+      if (blockedCells) {
+        kind = "TEXT";
+        manual = false;
+        t0 = false;
+        dispatch = timing({});
+        payload = {};
+        atoms = {};
+        report("TEST_IMPORT_EXCEL_FORMULA", "步骤列含 Excel 公式或错误值，已转为说明，请改成明确的文本或数值后复查。", "row");
+      }
+      t0Seen = t0Seen || t0;
+      QJsonObject step{{"step_id", id}, {"sequence", steps.size() + 1}, {"step_kind", kind}, {"step_name", title.left(240)},
+        {"description", title}, {"require_manual_confirm", manual}, {"dispatch", dispatch}, {"payload", payload}};
+      if (t0) step["establishes_anchor"] = "T0";
+      if (!atoms.isEmpty() && kind != "TEXT")
+        step["expectation"] = QJsonObject{{"mode", "HYBRID"}, {"logic", "AND"}, {"timeout_ms", timeout}, {"stable_for_ms", 0}, {"atoms", atoms}};
+      if (kind == "TEXT" && !issues.isEmpty())
+        step["import_needs_resolution"] = true;
+      steps.append(step);
+      rows.append(QJsonObject{{"row_number", num}, {"original", values}, {"step", step}, {"original_command", commandText},
+        {"status", issues.isEmpty() ? "OK" : "WARNING"}, {"diagnostics", issues}, {"import_diagnostics", issues}});
+    }
+    require(!steps.isEmpty() && steps.size() <= kMaxSteps, "TEST_WORKBOOK_EMPTY", "所选工作表没有可转换的测试步骤。");
+    const auto specName = p.value("name").toString(QFileInfo(name).completeBaseName() + " / " + selected.name);
+    const auto draft = normalizeDraft({{"name", specName.left(240)}, {"version", "1.0"}, {"steps", steps}}, scope);
+    const auto id = uniqueId();
+    QJsonObject value{{"preview_id", id}, {"revision", uniqueId()}, {"format", selected.format}, {"sheet", selected.name},
+      {"available_sheets", sheetNames}, {"rows", rows}, {"specification", draft}};
+    previews_.insert(id, {modelKey, now + 600000, value, {}});
+    return {{"status", "OK"}, {"preview", value}};
+  }
+  const auto id = p.value("previewId").toString();
+  auto preview = previews_.find(id);
+  require(preview != previews_.end() && preview->modelKey == modelKey, "TEST_PREVIEW_EXPIRED", "导入预览已过期，请重新导入工作簿。");
+  require(preview->value.value("revision") == p.value("expectedRevision"), "VERSION_CONFLICT", "导入预览已变化，请刷新后编辑。");
+  if (!preview->applied.isEmpty()) {
+    require(method == "test.import.apply", "TEST_PREVIEW_APPLIED", "该预览已保存为草稿。");
+    return {{"status", "OK"}, {"specification", preview->applied}};
+  }
+  if (method == "test.import.recheck") {
+    auto incoming = p.value("specification").toObject();
+    incoming["specification_id"] = preview->value.value("specification").toObject().value("specification_id");
+    auto draft = normalizeDraft(incoming, scope);
+    auto steps = draft.value("steps").toArray();
+    for (qsizetype i = 0; i < steps.size(); ++i) {
+      auto step = steps[i].toObject();
+      if (step.value("step_kind") != "TEXT") step.remove("import_needs_resolution");
+      steps[i] = step;
+    }
+    draft["steps"] = steps;
+    const auto check = preflight(draft, p, scope);
+    auto rows = preview->value.value("rows").toArray();
+    QHash<QString, QJsonObject> byId;
+    QHash<QString, QJsonArray> errorsByStep, warningsByStep;
+    for (const auto& entry : steps) {
+      const auto step = entry.toObject();
+      byId.insert(step.value("step_id").toString(), step);
+    }
+    for (const auto& error : check.value("errors").toArray())
+      errorsByStep[error.toObject().value("step_id").toString()].append(error);
+    for (const auto& warning : check.value("warnings").toArray())
+      warningsByStep[warning.toObject().value("step_id").toString()].append(warning);
+    for (int i = 0; i < rows.size(); ++i) {
+      auto row = rows[i].toObject();
+      const auto current = row.value("step").toObject();
+      const auto stepId = current.value("step_id").toString();
+      const auto revised = byId.value(stepId);
+      QJsonArray diagnostics;
+      if (current == revised || revised.value("import_needs_resolution").toBool())
+        diagnostics = row.value("import_diagnostics").toArray();
+      const auto rowErrors = errorsByStep.value(stepId);
+      for (const auto& error : rowErrors) diagnostics.append(error);
+      for (const auto& warning : warningsByStep.value(stepId)) diagnostics.append(warning);
+      row["step"] = revised;
+      row["diagnostics"] = diagnostics;
+      row["status"] = !rowErrors.isEmpty() ? "ERROR" : diagnostics.isEmpty() ? "OK" : "WARNING";
+      rows[i] = row;
+    }
+    preview->value["rows"] = rows;
+    preview->value["revision"] = uniqueId();
+    preview->value["specification"] = draft;
+    preview->expiresAt = now + 600000;
+    return {{"status", "OK"}, {"preview", preview->value}};
+  }
+  if (method == "test.import.apply") {
+    const auto draft = saveDraft(preview->value.value("specification").toObject(), {}, scope);
+    preview->value = {{"revision", preview->value.value("revision")}};
+    preview->applied = draft;
+    return {{"status", "OK"}, {"specification", draft}};
+  }
+  require(method == "test.import.exportConverted", "METHOD_NOT_FOUND", "未知测试细则导入接口。");
+  const auto target = p.value("saveTo").toObject();
+  const auto sourceId = target.value("sourceId").toString();
+  const auto relative = target.value("relativePath").toString();
+  require(QFileInfo(relative).suffix().compare("xlsx", Qt::CaseInsensitive) == 0,
+    "TEST_WORKBOOK_INVALID", "请使用 .xlsx 文件名。");
+  const auto path = scope.destination(sourceId, relative);
+  require(!QFileInfo::exists(path), "RESOURCE_EXISTS", "导出目标已存在，请另选文件名。");
+  QTemporaryDir temporary;
+  require(temporary.isValid(), "TEST_WORKBOOK_FAILED", "无法建立 Excel 临时工作目录。");
+  const auto input = temporary.filePath("converted.json");
+  const auto output = temporary.filePath("converted.xlsx");
+  QJsonArray rows;
+  const auto specification = preview->value.value("specification").toObject();
+  for (const auto& entry : specification.value("steps").toArray()) {
+    const auto step = entry.toObject();
+    const auto expectation = step.value("expectation").toObject();
+    const auto dispatch = step.value("dispatch").toObject();
+    QStringList expressions;
+    for (const auto& atom : expectation.value("atoms").toArray()) expressions.append(expressionFrom(atom.toObject()));
+    const auto condition = expressions.size() <= 1 ? expressions.value(0)
+      : "(" + expressions.join(expectation.value("logic") == "OR" ? ") || (" : ") && (") + ")";
+    QString expected;
+    if (dispatch.value("mode") == "DELAY") {
+      if (dispatch.value("anchor") == "ANCHOR_T0") expected = "T0:";
+      else if (dispatch.value("anchor") == "ANCHOR_F0") expected = "F:";
+      expected += QString::number(dispatch.value("delay_ms").toDouble() / 1000, 'g', 12);
+    }
+    const auto stepKind = step.value("step_kind");
+    auto keyword = QString{};
+    if (step.value("require_manual_confirm").toBool()) keyword = "PLUSE";
+    else if (stepKind == "TEXT") keyword = "TEXT";
+    rows.append(QJsonArray{keyword, step.value("description").toString(step.value("step_name").toString()),
+      stepKind == "COMMAND" ? step.value("payload").toObject().value("command_id").toString() : QString{},
+      condition, step.value("establishes_anchor").toString(), expected,
+      expectation.contains("timeout_ms") ? QString::number(expectation.value("timeout_ms").toDouble() / 1000, 'g', 12) : QString{}});
+  }
+  writeJson(input, {{"rows", rows}});
+  excelBridge("write", input, output);
+  require(!QFileInfo::exists(path), "RESOURCE_EXISTS", "导出目标已存在，请另选文件名。");
+  writeFile(path, readBounded(output, kWorkbookLimit));
+  return {{"status", "OK"}, {"resourceId", ResourceScope::id(sourceId, relative)}, {"file", fileMetadata(path)}};
+}
+
+} // namespace vtsuite

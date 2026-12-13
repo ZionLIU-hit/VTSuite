@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type {} from '../../vtsuite-library-ui/src/workbench.js';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
+import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
 import { CommunicationSettingsDialog } from '../../vtsuite-library-ui/src/communication-settings.js';
 import { BinImportDialog, BinImportSourceDialog } from '../../vtsuite-library-ui/src/resource-import-dialogs.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
@@ -101,7 +102,7 @@ function mount(root: Context) {
         <FloatingMessage text={state.notice} dismiss={() => controller.dismissNotice()}/>
         <FloatingMessage text={state.busy ? state.busy + '…' : ''} tone="progress"/>
       </FloatingMessages>
-      <div className="vtc-editor-area">{!model ? <div className="vtc-central-empty"><TcMark size={42}/><h2>选择型号开始遥控工作</h2><p>协议、BIN 和固件继续由综合库统一登记。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>到型号库创建或选择型号</button></div> : <CommandView controller={controller} state={state}/>}</div>
+      <div className="vtc-editor-area">{!model ? <div className="vtc-central-empty"><TcMark size={42}/><h2>选择型号开始遥控工作</h2><p>协议、BIN 和固件继续由综合库统一登记。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>到型号库创建或选择型号</button></div> : <CommandView controller={controller} state={state} addTestStep={ctx.vtsuiteWorkbench.testing?.addCommand}/>}</div>
       <EventLog modelId={state.modelId} modelCode={model?.code} onReviewRequest={requestId => void controller.reviewRequest(requestId)} collapsed={state.eventsCollapsed} height={state.eventHeight} onCollapsedChange={eventsCollapsed => controller.patch({ eventsCollapsed })} onHeightChange={eventHeight => controller.patch({ eventHeight })}/>
     </main><NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tc-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/><Modals controller={controller} library={library} pickDirectory={pickDirectory}/>
       {model && interfacesOpen && <CommunicationSettingsDialog model={model} call={library.call}
@@ -119,7 +120,7 @@ function mount(root: Context) {
         }}/>}
     </div>;
   }
-  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -90, label: '遥控' }, () => <TcMark/>));
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -90, label: '遥控' }, ({ size }) => <FeatureMark kind="telecommand" size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, (props: PropsRuntime<'vtsuite.explorer'> & { active: boolean }) => <Explorer controller={controller} library={library} active={props.active}/>));
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tc-agent': { kind: 'single', scope: 'session' } } }, Workspace));
   ctx.slots.inject('vtsuite.tc-agent', () => ctx.slots.register({ name: 'vtsuite.tc-agent' }, Agent));

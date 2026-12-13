@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { TelemetryController, packetKeyFromPageId, packetPageId, packetPageTitles } from '../packages/vtsuite-telemetry-ui/src/controller.js';
+import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
 import { defaultHiddenColumns, definitionClipboard, displayCell, displayColumns, fitColumnWidths, liveRowStripe, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths } from '../packages/vtsuite-telemetry-ui/src/table.js';
 import { createSearchMatcher, telemetrySearch } from '../packages/vtsuite-telemetry-ui/src/telemetry-search.js';
 
@@ -94,4 +96,58 @@ test('adjacent live columns keep their group width and matching paired widths on
   assert.equal(resizeAdjacentWidths(fitted, 'id', 'name', -5000, fitted.id, fitted.name).id, 50);
   const compact = fitColumnWidths(selected, {}, 700, false);
   assert.equal(Object.values(compact).reduce((sum, width) => sum + width, 0), 700);
+});
+
+test('clicking packets opens distinct packet tabs with source disambiguation and preserves live tab', () => {
+  const keyA = JSON.stringify(['src-a', 'pkt-1', '']);
+  const keyB = JSON.stringify(['src-b', 'pkt-2', '']);
+  const pageA = packetPageId(keyA);
+  const pageB = packetPageId(keyB);
+  assert.equal(packetKeyFromPageId(pageA), keyA);
+  assert.equal(packetKeyFromPageId('live'), undefined);
+
+  const titles = packetPageTitles({
+    protocol: {
+      setMetadata: {
+        sources: [
+          {
+            sourceId: 'src-a',
+            groupName: '飞控通道',
+            protocol: { telemetryModel: { packets: [{ id: 'pkt-1', name: '关键遥测' }, { id: 'pkt-only-a', name: '唯一分包' }] } },
+          },
+          {
+            sourceId: 'src-b',
+            groupName: '载荷通道',
+            protocol: { telemetryModel: { packets: [{ id: 'pkt-2', name: '关键遥测' }] } },
+          },
+        ],
+      },
+    } as any,
+    definitions: [
+      { id: 'TM1', sourceId: 'src-a', packetBindings: [{ sourceId: 'src-a', packetId: 'pkt-1' }] },
+      { id: 'TM2', sourceId: 'src-a', packetBindings: [{ sourceId: 'src-a', packetId: 'pkt-only-a' }] },
+      { id: 'TM3', sourceId: 'src-b', packetBindings: [{ sourceId: 'src-b', packetId: 'pkt-2' }] },
+    ],
+  });
+  assert.equal(titles.get(pageA), '飞控通道 / 关键遥测');
+  assert.equal(titles.get(pageB), '载荷通道 / 关键遥测');
+  assert.equal(titles.get(packetPageId(JSON.stringify(['src-a', 'pkt-only-a', '']))), '唯一分包');
+
+  const library = { getSnapshot: () => ({ selectedId: 'model-1' }), subscribe: () => () => {} } as unknown as LibraryController;
+  const controller = new TelemetryController(library, async () => ({ status: 'OK' }));
+  try {
+    controller.showPacket(keyA);
+    assert.equal(controller.getSnapshot().page, pageA);
+    assert.equal(controller.getSnapshot().packet, keyA);
+
+    controller.showPacket(keyB);
+    assert.equal(controller.getSnapshot().page, pageB);
+    assert.equal(controller.getSnapshot().packet, keyB);
+
+    controller.showPacket('');
+    assert.equal(controller.getSnapshot().page, 'live');
+    assert.equal(controller.getSnapshot().packet, '');
+  } finally {
+    controller.dispose();
+  }
 });

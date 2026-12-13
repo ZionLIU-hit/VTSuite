@@ -2,6 +2,7 @@
 #include "history/HistoryCurrentProtocol.h"
 #include "history/HistoryIntervals.h"
 #include "history/HistoryIntervals.h"
+#include "tm/history/HistoryCacheCoordinator.h"
 #include "tm/history/HistoryStore.h"
 #include "tm/history/simple/Observation.h"
 #include "tm/history/simple/ObservationRecorder.h"
@@ -9,6 +10,7 @@
 
 #include <QDir>
 #include <QJsonDocument>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <exception>
@@ -76,6 +78,9 @@ private slots:
     try {
     QTemporaryDir temporary;
     QVERIFY(temporary.isValid());
+    // The process-wide ledger is independent of HistoryCallContext::cacheDirectory.
+    HistoryCacheCoordinator::configureForTests(temporary.filePath(QStringLiteral("ledger")));
+    const auto resetLedger = qScopeGuard([] { HistoryCacheCoordinator::configureForTests({}); });
     const QString records = QDir(temporary.path()).filePath(QStringLiteral("records"));
     QVERIFY(QDir().mkpath(records));
     const auto definitions = QVector<TelemetryDefinition>{numericDefinition(), stateDefinition()};

@@ -2,6 +2,14 @@ import { build } from 'esbuild';
 import { mkdir, copyFile, readFile, writeFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+
+// ExcelJS uses a PassThrough to make legacy ZIP streams async iterable.
+// A flattened offline install may resolve the older version used by JSZip.
+const requireExcel = createRequire(import.meta.resolve('exceljs'));
+if (typeof requireExcel('readable-stream').PassThrough.prototype[Symbol.asyncIterator] !== 'function') {
+  throw new Error('ExcelJS needs an async iterable readable-stream. Restore the dependencies from pnpm-lock.yaml before building.');
+}
 
 if (process.argv.includes('--native')) {
   if (process.platform !== 'win32') throw new Error('Windows Runtime packaging requires Windows.');
@@ -69,7 +77,7 @@ await copyFile('packages/vtsuite-library-ui/dist/client.js', uiDir + '/client.js
 console.log('Built VTSuite Client UI and Host Remote adapter.');
 
 // Professional Host modules remain independent of every client UI package.
-for (const folder of ['vtsuite-runtime-host', 'vtsuite-events', 'vtsuite-telecommand', 'vtsuite-telecommand-ui', 'vtsuite-telemetry', 'vtsuite-telemetry-ui', 'vtsuite-monitoring']) {
+for (const folder of ['vtsuite-runtime-host', 'vtsuite-events', 'vtsuite-telecommand', 'vtsuite-telecommand-ui', 'vtsuite-telemetry', 'vtsuite-telemetry-ui', 'vtsuite-monitoring', 'vtsuite-testing', 'vtsuite-testing-ui']) {
   await build({ entryPoints: [`packages/${folder}/src/index.ts`], bundle: true, platform: 'node', format: 'esm', target: 'node22', banner: nodeBanner, external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-typert-protocol'], outfile: `packages/${folder}/dist/index.js` });
 }
 await build({ entryPoints: ['packages/vtsuite-events/src/client.tsx'], bundle: true, platform: 'browser', format: 'esm', target: 'es2022', external: ['react', 'react/jsx-runtime'], loader: { '.css': 'text' }, outfile: 'packages/vtsuite-events/dist/client.js' });
@@ -87,3 +95,10 @@ const historyClient = await build({
   loader: { '.css': 'text' }, write: false,
 });
 await writeFile('packages/vtsuite-history/dist/client.js', `window.__ModuleLoader__.load({id:'@vtsuite/history',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${historyClient.outputFiles[0].text}\nreturn module.exports;}});\n`);
+
+const testingClient = await build({
+  entryPoints: ['packages/vtsuite-testing-ui/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs',
+  target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client', '@deepseek-ai/dsh-client-ui-primitives'],
+  loader: { '.css': 'text' }, write: false,
+});
+await writeFile('packages/vtsuite-testing-ui/dist/client.js', `window.__ModuleLoader__.load({id:'@vtsuite/testing-ui',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${testingClient.outputFiles[0].text}\nreturn module.exports;}});\n`);

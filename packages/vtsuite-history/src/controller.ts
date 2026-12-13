@@ -76,6 +76,7 @@ export interface HistoryRow {
 }
 
 export interface HistoryQueryTab {
+  historyPane?: 'left' | 'right' | 'float-left' | 'float-right';
   /** Local UI identity. Several figures may borrow the same frozen native query. */
   localTabId?: string;
   borrowedFigure?: { requestId: string; consumerId: string };
@@ -103,6 +104,10 @@ export interface HistoryQueryTab {
   plotSeries?: Json[];
   plotFromNs?: string;
   plotToNs?: string;
+  activePlotPanel?: number;
+  referenceLinked?: boolean;
+  /** When omitted, all time panels use the tab's plot window. */
+  panelWindows?: Array<{ fromNs: string; toNs: string }>;
   loading: boolean;
   loadingPlot: boolean;
   error: string;
@@ -361,13 +366,20 @@ export class HistoryController {
     catch (error) { if (this.state.modelId === modelId) this.patch({ error: error instanceof Error ? error.message : String(error) }); }
     finally { if (this.state.modelId === modelId && this.state.loading === label) this.patch({ loading: '' }); }
   }
-  async loadSources(directory?: string, fallbackDirectory?: string) {
+  async loadSources(directory?: string, fallbackDirectory?: string, options: { preserve?: boolean } = {}) {
     const requestId = ++this.requestEpoch;
     this.active.get('sources')?.abort();
-    this.active.get('variables')?.abort();
+    if (!options.preserve) this.active.get('variables')?.abort();
     const controller = new AbortController();
     this.active.set('sources', controller);
-    this.patch({ loading: '本地录制', error: '', sources: [], selectedSourceIds: [], variables: [], variableResolutionIssues: [], pendingError: '' });
+    if (!options.preserve) {
+      this.patch({
+        loading: '本地录制',
+        error: '',
+        ...(directory?.trim() ? { sources: [], selectedSourceIds: [], variables: [], variableResolutionIssues: [] } : {}),
+        pendingError: '',
+      });
+    }
     let loadedDirectory = directory?.trim() || '';
     try {
       const fetchSources = async (targetDirectory?: string) => {
@@ -399,13 +411,15 @@ export class HistoryController {
       if (!result || requestId !== this.requestEpoch) return;
       this.patch({ sources: result.sources, sourceDirectory: result.directory });
     } catch (error) {
-      if (!controller.signal.aborted) this.patch({ error: error instanceof Error ? error.message : String(error) });
+      if (!controller.signal.aborted && !options.preserve) this.patch({ error: error instanceof Error ? error.message : String(error) });
     } finally {
       if (this.active.get('sources') === controller) this.active.delete('sources');
       if (this.state.loading === '本地录制') this.patch({ loading: '' });
     }
     if (requestId === this.requestEpoch && !controller.signal.aborted) {
-      await this.loadVariables([], { silent: true });
+      if (!options.preserve || !this.state.variables.length) {
+        await this.loadVariables(this.state.selectedSourceIds, { silent: true });
+      }
     }
   }
   setSelectedSources(ids: string[]) {
@@ -712,13 +726,17 @@ export class HistoryController {
     return this.request('query.sample', { queryId, variableId: sampleVariable,
       ...(point.sampleIdentity ? { sampleIdentity: point.sampleIdentity } : { targetNs: point.receiveNs }) }, signal);
   }
-  async loadPacket(queryId: string, row: HistoryRow) {
+  async loadPacket(tabRef: string, row: HistoryRow) {
+    const tab = this.findTab(tabRef);
+    if (!tab) return;
+    const queryId = tab.queryId;
+    const tabKey = historyTabKey(tab);
     const sessionId = row.recordingId ?? row.sessionId ?? row.session;
     if (!sessionId || !row.sequence) { this.patch({ error: '该样本没有可追溯的物理包身份。' }); return; }
     try {
       const result = await this.request('query.packet', { queryId, recordingId: sessionId, sessionId, sequence: row.sequence });
-      this.updateTab(queryId, { rawPacket: result });
-    } catch (error) { this.updateTab(queryId, { error: error instanceof Error ? error.message : String(error) }); }
+      this.updateTab(tabKey, { rawPacket: result });
+    } catch (error) { this.updateTab(tabKey, { error: error instanceof Error ? error.message : String(error) }); }
   }
   async setValueMode(queryId: string, valueMode: HistoryValueMode) {
     const tab = this.findTab(queryId); if (!tab) return;

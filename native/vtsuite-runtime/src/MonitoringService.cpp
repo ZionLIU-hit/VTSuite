@@ -8,6 +8,8 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QRegularExpression>
+#include <utility>
 namespace vtsuite {
 namespace {
 QJsonObject encoded(const MonitoringTemplate& t) { return {{"templateId",t.templateId},{"name",t.name},{"description",t.description},{"folder",t.folder},{"profile",MonitoringProfileCodec::toJsonObject(t.profile)},{"sourceProtocol",t.sourceProtocol}}; }
@@ -97,6 +99,7 @@ MonitoringService::MonitoringService(const TelemetryStore* telemetry,const QStri
 MonitoringService::~MonitoringService() { sessions_.stopAll(); QObject::disconnect(&sessions_,nullptr,&sessions_,nullptr); }
 void MonitoringService::applyBatch(const TelemetryBatch& batch) {
   for(const auto& id:sessions_.activeProfileIds())if(auto* runtime=sessions_.existingRuntime(id))runtime->evaluateAppliedBatch(batch);
+  for (const auto& [id, session] : testSessions_) session->runtime->evaluateAppliedBatch(batch);
 }
 void MonitoringService::bind(MonitoringProfile& profile,const QJsonObject& binding) const {
   profile.telemetryProtocol=binding;
@@ -233,5 +236,57 @@ QJsonObject MonitoringService::call(const QString& method,const QJsonObject& p,c
     require(success,"TEMPLATE_FOLDER_FAILED",error);return {{"status","OK"}};
   }
   throw RuntimeError("METHOD_NOT_FOUND","未知状态监视操作。");
+}
+QJsonObject MonitoringService::testingCall(const QString& method, const QJsonObject& params, const QJsonObject& binding) {
+  const auto id = params.value("monitorId").toString();
+  static const QRegularExpression monitorKey(QStringLiteral("^[a-f0-9-]{36}/.{1,128}$"));
+  require(monitorKey.match(id).hasMatch(), "MONITOR_INVALID", "测试过程监视标识无效。");
+  const auto operation = method.mid(QStringLiteral("tm.testing.monitor.").size());
+  const auto found = testSessions_.find(id);
+  if (operation == "start") {
+    require(found == testSessions_.end(), "MONITOR_RUNNING", "测试过程准则已运行。");
+    MonitoringProfile profile;
+    QString error;
+    require(MonitoringProfileCodec::fromJsonObject(params.value("profile").toObject(), &profile, &error), "MONITOR_INVALID", error);
+    const auto included = params.value("ruleIds").toArray(), excluded = params.value("excludedRuleIds").toArray();
+    bool enabled = false;
+    for (auto& group : profile.groups) {
+      group.rules.removeIf([&](const MonitoringRule& rule) {
+        return (!included.isEmpty() && !included.contains(rule.ruleId)) || excluded.contains(rule.ruleId);
+      });
+      for (const auto& rule : group.rules) enabled = enabled || rule.enabled;
+    }
+    profile.groups.removeIf([](const MonitoringGroup& group) { return group.rules.isEmpty(); });
+    if (!enabled) {
+      require(included.isEmpty(), "MONITOR_INVALID", "步骤区间绑定了不存在或禁用的过程准则。");
+      return {{"status", "OK"}, {"started", false}};
+    }
+    const auto reviewedVersion = profile.telemetryProtocol.value("version").toString();
+    require(reviewedVersion.isEmpty() || reviewedVersion == binding.value("version").toString(),
+      "TELEMETRY_CHANGED", "过程准则绑定的遥测协议同当前已加载版本不一致。");
+    const auto check = validation(profile, binding);
+    require(check.value("status") != "ERROR", "MONITOR_INVALID", QString::fromUtf8(QJsonDocument(check).toJson(QJsonDocument::Compact)));
+    auto session = std::make_unique<TestSession>();
+    session->runtime = std::make_unique<MonitoringRuntime>(telemetry_, nullptr);
+    auto* entry = session.get();
+    auto* runtime = entry->runtime.get();
+    runtime->setEmbeddedTestSession(true);
+    runtime->setEventContext({{"test_monitor_id", id}});
+    QObject::connect(runtime, &MonitoringRuntime::eventRecorded, runtime, [entry](const QJsonObject& event) { entry->pendingEvents.append(event); });
+    require(runtime->start(profile, &error), "MONITOR_START_FAILED", error);
+    testSessions_.emplace(id, std::move(session));
+    return {{"status", "OK"}, {"started", true}};
+  }
+  require(operation == "poll" || operation == "finish", "METHOD_NOT_FOUND", "未知测试过程监视操作。");
+  if (found == testSessions_.end()) return {{"status", "OK"}, {"events", QJsonArray{}}};
+  auto& session = *found->second;
+  if (operation == "finish") {
+    QString error;
+    if (session.runtime->sessionState() != MonitoringSessionState::Stopped)
+      require(session.runtime->stop(&error), "MONITOR_CONTROL_FAILED", error);
+  }
+  const auto events = std::exchange(session.pendingEvents, {});
+  if (operation == "finish") testSessions_.erase(found);
+  return {{"status", "OK"}, {"events", events}};
 }
 }

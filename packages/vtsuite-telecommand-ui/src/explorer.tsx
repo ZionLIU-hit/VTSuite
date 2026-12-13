@@ -7,6 +7,8 @@ import { buildBinTree, dispatchBinMenuAction, selectionFromTree, type BinTreeNod
 
 interface MenuState { kind: 'resource-menu'; context: ResourceContext; x: number; y: number; commandId?: string; commandIds?: string[]; category?: string; resourceId?: string; resourceIds?: string[]; name?: string }
 
+const FolderIcon = <svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M1.75 2.5A1.25 1.25 0 0 0 .5 3.75v8.5c0 .69.56 1.25 1.25 1.25h12.5c.69 0 1.25-.56 1.25-1.25V5.5c0-.69-.56-1.25-1.25-1.25H7.62L6.37 2.86A1.25 1.25 0 0 0 5.45 2.5H1.75Z"/></svg>;
+
 export function Explorer({ controller, library, active }: { controller: TelecommandController; library: LibraryController; active: boolean }) {
   const state = useTc(controller), protocolList = useRef<HTMLDivElement>(null), binList = useRef<HTMLDivElement>(null);
   const [folderCollapsed, setFolderCollapsed] = useState<Record<string, boolean>>({});
@@ -109,8 +111,10 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       style={{ '--tc-category-depth': depth } as React.CSSProperties}
       onContextMenu={event => openMenu(event, 'protocol-category', { category })}>
       <button className="vtc-category" data-category={category} title={category} aria-expanded={!collapsed} onClick={() => controller.patch({ collapsedCategories: collapsed ? state.collapsedCategories.filter(value => value !== category) : [...state.collapsedCategories, category] })}>
-        <span aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
+        <span className="vtc-tree-chevron" aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
+        <span className="vtc-tree-folder-icon" aria-hidden="true">{FolderIcon}</span>
         <span className="vtc-category-name">{categoryName}</span>
+        <small className="vtc-folder-count">{direct.length}</small>
       </button>
       {!collapsed && <div role="group">
         {direct.map(command => {
@@ -150,7 +154,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     const collapsed = folderCollapsed[node.key] ?? controller.scrollPositions.get(`${state.modelId}:bin-folder:${node.key}`) === 1;
     const toggle = () => { const next = !collapsed; setFolderCollapsed(current => ({ ...current, [node.key]: next })); controller.scrollPositions.set(`${state.modelId}:bin-folder:${node.key}`, next ? 1 : 0); };
     const resourceIds = descendants(node);
-    return <section className="vtc-bin-directory" key={node.key} role="treeitem" aria-expanded={!collapsed} onContextMenu={event => { const selectedInFolder = selectedBins.filter(id => resourceIds.includes(id)); openMenu(event, 'bin-directory', { resourceId: node.resourceId, resourceIds: selectedInFolder.length > 1 ? selectedInFolder : resourceIds, name: node.name }); }}><button className="vtc-bin-folder" data-folder-key={node.key} style={{ paddingInlineStart: 5 + depth * 13 }} onClick={toggle}><span>{collapsed ? '▸' : '▾'}</span>{node.name}</button>{!collapsed && <div role="group">{[...node.children.values()].map(child => renderBinNode(child, depth + 1))}</div>}</section>;
+    return <section className="vtc-bin-directory" key={node.key} role="treeitem" aria-expanded={!collapsed} onContextMenu={event => { const selectedInFolder = selectedBins.filter(id => resourceIds.includes(id)); openMenu(event, 'bin-directory', { resourceId: node.resourceId, resourceIds: selectedInFolder.length > 1 ? selectedInFolder : resourceIds, name: node.name }); }}><button className="vtc-bin-folder" data-folder-key={node.key} onClick={toggle}><span className="vtc-tree-chevron" aria-hidden="true">{collapsed ? '▸' : '▾'}</span><span className="vtc-tree-folder-icon" aria-hidden="true">{FolderIcon}</span><span className="vtc-bin-folder-name">{node.name}</span><small className="vtc-folder-count">{resourceIds.length}</small></button>{!collapsed && <div role="group">{[...node.children.values()].map(child => renderBinNode(child, depth + 1))}</div>}</section>;
   };
   const onTreeKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     const target = event.target as HTMLElement;

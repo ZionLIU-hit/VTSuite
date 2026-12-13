@@ -27,6 +27,63 @@ export function indexDefinitions(definitions: Definition[]) {
 export function matchesReference(d: Definition, ref: Reference) { return (String(d.id) === ref.telemetryId || d.aliases?.includes(ref.telemetryId)) && definitionReferences(d).some(r => r.sourceId === ref.sourceId && r.packetId === ref.packetId); }
 const storedDefinition = (definition: Definition) => { const result = structuredClone(definition); delete result.identity; delete result.index; return result; };
 export const refKey = (r: Reference) => JSON.stringify([r.sourceId, r.packetId, r.telemetryId]);
+export const PACKET_PAGE_PREFIX = 'packet:';
+export const packetPageId = (packetKey: string) => PACKET_PAGE_PREFIX + packetKey;
+export const packetKeyFromPageId = (pageId: string): string | undefined =>
+  pageId.startsWith(PACKET_PAGE_PREFIX) ? pageId.slice(PACKET_PAGE_PREFIX.length) : undefined;
+export function packetKey(ref: { sourceId: string; packetId: string }, definition: Definition) {
+  return JSON.stringify([ref.sourceId, ref.packetId, ref.packetId ? '' : definition.subsystem ?? '']);
+}
+export function collectPacketGroups(state: Pick<TmState, 'protocol' | 'definitions'>) {
+  const active = state.protocol?.setMetadata ?? state.protocol?.protocol;
+  const groups = new Map<string, Map<string, { name: string; count: number }>>();
+  for (const source of active?.sources ?? []) groups.set(source.sourceId, new Map());
+  const packetNames = (protocol?: Definition) => new Map<string, string>(
+    (protocol?.telemetryModel?.packets ?? []).map((packet: Definition) => [packet.id, packet.name]));
+  const names = new Map<string, Map<string, string>>([['', packetNames(active)]]);
+  for (const source of active?.sources ?? []) names.set(source.sourceId, packetNames(source.protocol));
+  for (const definition of state.definitions) {
+    for (const ref of definitionReferences(definition)) {
+      const key = packetKey(ref, definition), group = groups.get(ref.sourceId) ?? new Map();
+      const existing = group.get(key);
+      if (existing) existing.count++;
+      else group.set(key, { name: names.get(ref.sourceId)?.get(ref.packetId) || definition.subsystem || '未命名分包', count: 1 });
+      groups.set(ref.sourceId, group);
+    }
+  }
+  for (const [sourceId, group] of groups) {
+    const ordered = [...(names.get(sourceId)?.keys() ?? [])];
+    const rank = new Map(ordered.map((id, index) => [id, index]));
+    const orderOf = (key: string) => { const [, packetId] = JSON.parse(key); return rank.get(packetId) ?? ordered.length; };
+    groups.set(sourceId, new Map([...group].sort(([left], [right]) => orderOf(left) - orderOf(right))));
+  }
+  return groups;
+}
+export function packetPageTitles(state: Pick<TmState, 'protocol' | 'definitions'>): Map<string, string> {
+  const active = state.protocol?.setMetadata ?? state.protocol?.protocol;
+  const sources = active?.sources ?? [];
+  const sourceNames = new Map<string, string>(
+    sources.map((source: Definition) => [String(source.sourceId ?? ''), String(source.groupName || source.protocol?.protocolName || source.sourceId || '')]),
+  );
+  const groups = collectPacketGroups(state);
+  const nameSources = new Map<string, Set<string>>();
+  for (const [sourceId, packets] of groups) {
+    for (const packet of packets.values()) {
+      const owners = nameSources.get(packet.name) ?? new Set<string>();
+      owners.add(sourceId);
+      nameSources.set(packet.name, owners);
+    }
+  }
+  const titles = new Map<string, string>();
+  for (const [sourceId, packets] of groups) {
+    const prefix = sourceNames.get(sourceId) || sourceId;
+    for (const [key, packet] of packets) {
+      const ambiguous = (nameSources.get(packet.name)?.size ?? 0) > 1 && Boolean(prefix);
+      titles.set(packetPageId(key), ambiguous ? `${prefix} / ${packet.name}` : packet.name);
+    }
+  }
+  return titles;
+}
 export interface Page { id: string; name: string; references: Reference[]; layout?: Record<string, any>; order?: number; saved: boolean; dirty?: boolean; revision: string; protocolResourceId?: string }
 export interface WorkspaceDockPreference { primary: string; rightPages: string[]; activeRight?: string; detached: string[]; splitRatio: number }
 export interface VisibleWindowHint {
@@ -80,6 +137,7 @@ type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'm
 const initial = (modelId: string): TmState => ({ modelId, resources: [], libraryCategories: [], saveLocations: {}, definitions: [], originals: [], page: 'live', packet: '', query: '', selected: [], values: {}, historyReplay: false, paused: false, twoColumns: true, autoUpdateFollowing: false, dirty: false, editorIssues: [], externalChange: false, busy: '', error: '', notice: '', pages: [], workspaceDockLoaded: false, plotStreams: {}, plotReferences: [], plotSamples: [], plotType: 'time', plotTemplates: [], tableDisplay: {}, agentExpanded: false, modal: null });
 export class TelemetryController {
   addToMonitoring?: (definitions: Definition[]) => void;
+  testingSelection?: () => import('../../vtsuite-library-ui/src/workbench.js').VTSuiteWorkbench['testing'];
   historySelection?: () => import('../../vtsuite-library-ui/src/workbench.js').VTSuiteWorkbench['history'];
   private readonly restoredViews = new Set<string>();
   private readonly plotEdits = new Map<string, () => Promise<void>>();
@@ -164,9 +222,9 @@ export class TelemetryController {
       const active = this.getSnapshot();
       if (!active.protocol || active.protocol.resourceId !== view.resourceId) return;
       const hasPacket = view.packet && active.definitions.some(definition => definitionReferences(definition).some(ref =>
-        JSON.stringify([ref.sourceId, ref.packetId, ref.packetId ? '' : definition.subsystem ?? '']) === view.packet));
-      this.patch({ packet: hasPacket ? view.packet : '', ...(active.protocol.version !== view.version
-        ? { notice: '协议文件已更新，已恢复当前保存版本。' } : {}) }, modelId);
+        packetKey(ref, definition) === view.packet));
+      this.patch({ ...(hasPacket ? { page: packetPageId(view.packet), packet: view.packet } : { packet: '' }),
+        ...(active.protocol.version !== view.version ? { notice: '协议文件已更新，已恢复当前保存版本。' } : {}) }, modelId);
     } catch (error) {
       this.patch({ notice: '未能恢复上次加载的协议集：' + (error instanceof Error ? error.message : String(error)) }, modelId);
     } finally {
@@ -181,7 +239,7 @@ export class TelemetryController {
   }
   showPacket(packet: string, additional: Partial<TmState> = {}) {
     const state = this.getSnapshot();
-    this.patch({ page: 'live', comparison: undefined, ...additional, packet });
+    this.patch({ page: packet ? packetPageId(packet) : 'live', comparison: undefined, ...additional, packet });
     if (state.protocol && (state.protocol.setMetadata ?? state.metadata)?.documentType === 'vtm.protocol-set') {
       void this.rememberWorkspaceView(state.modelId, {
         resourceId: state.protocol.resourceId, version: String(state.protocol.version ?? ''), packet,

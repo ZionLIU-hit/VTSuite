@@ -31,6 +31,8 @@ private:
   QObject* tmReadExecutor_;
   QThread historyRpcWorker_;
   QObject* historyExecutor_;
+  QThread testRecordWorker_;
+  QObject* testRecordExecutor_;
   QMutex tmHandlerMutex_;
   RpcHandler tmHandler_;
   std::unique_ptr<EventStore> events_;

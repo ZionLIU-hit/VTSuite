@@ -1,0 +1,126 @@
+import React from 'react';
+import { NumberField, SelectField } from './components.js';
+import { asJson, type Json, type Specification, type Step } from './model.js';
+
+type MonitorRule = { id: string; label: string; enabled: boolean };
+type Guard = { index: number; ruleId: string; violationAction: string };
+type Stage = { start: string; end: string; guards: Guard[] };
+
+export function companionMonitoring(spec: Specification, profiles: Json[]) {
+  const snapshot = asJson(spec.monitoring_snapshot);
+  const embedded = asJson(snapshot.profile);
+  const hasEmbedded = Object.keys(embedded).length > 0;
+  const profileId = String(snapshot.profile_id ?? snapshot.profileId ?? '');
+  const profile = hasEmbedded ? embedded : profiles.find(item => item.profile_id === profileId);
+  const profileOptions: [string, string][] = profiles.flatMap(item => typeof item.profile_id === 'string'
+    ? [[item.profile_id, String(item.name || item.profile_id)] as [string, string]] : []);
+  if (hasEmbedded) profileOptions.unshift(['__embedded__', String(embedded.name || '内嵌监视规则包')]);
+  const rules: MonitorRule[] = (Array.isArray(profile?.groups) ? profile.groups.map(asJson) : []).flatMap(group =>
+    (Array.isArray(group.rules) ? group.rules.map(asJson) : []).flatMap(rule => typeof rule.rule_id === 'string' && rule.rule_id
+      ? [{ id: rule.rule_id, label: [group.name, rule.name || rule.rule_id].filter(Boolean).join(' / '), enabled: rule.enabled !== false }]
+      : []));
+  const guardRecords = Array.isArray(snapshot.step_scoped_guards) ? snapshot.step_scoped_guards.map(asJson) : [];
+  const stages = new Map<string, Stage>();
+  const scopedRules = new Set<string>();
+  guardRecords.forEach((record, index) => {
+    const start = String(record.start_step_id ?? '');
+    const end = String(record.end_step_id ?? '');
+    const ruleId = String(record.rule_id ?? '');
+    const key = JSON.stringify([start, end]);
+    const stage = stages.get(key) ?? { start, end, guards: [] };
+    stage.guards.push({ index, ruleId, violationAction: String(record.violation_action ?? 'ALARM') });
+    stages.set(key, stage);
+    scopedRules.add(ruleId);
+  });
+  return {
+    snapshot, profileOptions, guardRecords, rules,
+    stages: [...stages.values()],
+    globalRules: rules.filter(rule => rule.enabled && !scopedRules.has(rule.id)),
+    profileValue: hasEmbedded ? '__embedded__' : profileId,
+    profileLabel: String(profile?.name || (hasEmbedded ? '内嵌监视规则包' : profileId)),
+    profileResolved: !!profile,
+  };
+}
+
+type Monitoring = ReturnType<typeof companionMonitoring>;
+
+export function GlobalMonitoring({ unplaced, monitoring, warning, open, setOpen, busy, feedback, selectProfile, updateWarning, children }: {
+  unplaced: number; monitoring: Monitoring; warning: Specification['telemetry_interruption_warning'];
+  open: boolean; setOpen(value: boolean): void; busy: boolean; feedback: string;
+  selectProfile(id: string): void;
+  updateWarning(value: NonNullable<Specification['telemetry_interruption_warning']>): void;
+  children?: React.ReactNode;
+}) {
+  const { profileValue, profileLabel, profileOptions, profileResolved, globalRules } = monitoring;
+  const timeout = warning?.timeout_ms ?? 3000;
+  return <details className="vt-test-global-monitoring" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>
+      <strong>全局监视</strong>
+      {unplaced > 0 && <span role="alert">{unplaced} 个阶段需要重新定位</span>}
+      <span>{profileLabel || '未选规则包'}{profileResolved && ` · ${globalRules.length} 条全局规则`}</span>
+    </summary>
+    <fieldset disabled={busy}>
+      <div className="vt-test-form-grid">
+        <SelectField label="状态监视规则包" value={profileValue} options={ [['', '不使用'], ...profileOptions] } onChange={selectProfile}/>
+        <label className="vt-test-check"><input type="checkbox" checked={!!warning?.enabled}
+          onChange={event => updateWarning({ enabled: event.target.checked, timeout_ms: timeout })}/>遥测中断提醒</label>
+        {warning?.enabled && <NumberField label="中断提醒时限（ms）" minimum={1} value={timeout}
+          onChange={timeout_ms => updateWarning({ enabled: true, timeout_ms: timeout_ms ?? 3000 })}/>}
+      </div>
+      {feedback && <p className="vt-test-muted" role="status">{feedback}</p>}
+      {profileValue && !profileResolved && !feedback && <p className="vt-test-muted">当前型号找不到此规则包。</p>}
+      {profileResolved && (globalRules.length
+        ? <ul className="vt-test-monitor-rule-list" aria-label="全局监视规则">{globalRules.map(rule => <li key={rule.id}>{rule.label}</li>)}</ul>
+        : <p className="vt-test-muted">此规则包当前没有全局监视规则。</p>)}
+      {children}
+    </fieldset>
+  </details>;
+}
+
+export function StageMonitoring({ stage, steps, monitoring, onChange }: {
+  stage: Stage; steps: Step[]; monitoring: Monitoring; onChange(records: Json[]): void;
+}) {
+  const { guardRecords, rules } = monitoring;
+  const first = steps.findIndex(step => step.step_id === stage.start);
+  const last = steps.findIndex(step => step.step_id === stage.end);
+  const valid = first >= 0 && last >= first;
+  const label = (step: Step) => `${step.sequence}. ${step.step_name || '未命名步骤'}`;
+  const stepOptions: [string, string][] = steps.map(step => [step.step_id, label(step)]);
+  const ruleOptions: [string, string][] = rules.filter(rule => rule.enabled).map(rule => [rule.id, rule.label]);
+  const pending = stage.guards.some(guard => !guard.ruleId);
+  const [open, setOpen] = React.useState(pending);
+  React.useEffect(() => { if (pending) setOpen(true); }, [pending]);
+  const unusedRule = rules.find(rule => rule.enabled && !stage.guards.some(guard => guard.ruleId === rule.id));
+  const stageIndexes = new Set(stage.guards.map(guard => guard.index));
+  const updateStage = (fields: Json) => onChange(guardRecords.map((record, index) =>
+    stageIndexes.has(index) ? { ...record, ...fields } : record));
+  const updateGuard = (target: number, fields: Json) => onChange(guardRecords.map((record, index) =>
+    index === target ? { ...record, ...fields } : record));
+  return <details className="vt-test-stage-monitoring" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>
+      <strong>{valid ? '阶段监视' : '待定位的阶段监视'}</strong>
+      <span>{valid && (first === last ? `第 ${steps[first].sequence} 步 · ` : `第 ${steps[first].sequence}–${steps[last].sequence} 步 · `)}
+        {stage.guards.length} 条规则</span>
+    </summary>
+    <div className="vt-test-stage-monitoring-body">
+      <div className="vt-test-stage-monitoring-fields">
+        <SelectField label="开始步骤" value={stage.start} options={last === -1 ? stepOptions : stepOptions.slice(0, last + 1)}
+          onChange={start_step_id => updateStage({ start_step_id })}/>
+        <SelectField label="结束步骤" value={stage.end} options={stepOptions.slice(Math.max(first, 0))}
+          onChange={end_step_id => updateStage({ end_step_id })}/>
+      </div>
+      {stage.guards.map(guard => <div className="vt-test-stage-monitoring-fields" key={guard.index}>
+        <SelectField label="监视规则" value={guard.ruleId}
+          options={ [['', '请选择监视规则'], ...ruleOptions.filter(([id]) => id === guard.ruleId || !stage.guards.some(item => item.ruleId === id))] }
+          onChange={rule_id => updateGuard(guard.index, { rule_id })}/>
+        <SelectField label="违例动作" value={guard.violationAction}
+          options={ [['ALARM', '告警'], ['ABORT_TEST', '主动执行时中止']] }
+          onChange={violation_action => updateGuard(guard.index, { violation_action })}/>
+        <button type="button" onClick={() => onChange(guardRecords.filter((_, index) => index !== guard.index))}>移除规则</button>
+      </div>)}
+      <button type="button" disabled={!unusedRule || pending} onClick={() => {
+        if (unusedRule) onChange([...guardRecords, { rule_id: '', start_step_id: stage.start, end_step_id: stage.end, violation_action: 'ALARM' }]);
+      }}>添加阶段规则</button>
+    </div>
+  </details>;
+}

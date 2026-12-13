@@ -1,4 +1,5 @@
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
+import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
 import {TemplateInsert} from './template-insert.js';
 import React,{useEffect,useRef,useState,useSyncExternalStore} from 'react';
 import type {Context} from '@deepseek-ai/cordis';
@@ -49,7 +50,7 @@ function mount(ctx:Context){
    {selectedEvent&&<Modal title="事件详情" onClose={()=>setSelectedEvent(undefined)} footer={<><button onClick={()=>void navigator.clipboard.writeText(JSON.stringify(selectedEvent,null,2))}>复制详情</button>{w.history&&<button onClick={()=>{w.history?.fromEvent({...selectedEvent,modelId:s.modelId});setSelectedEvent(undefined);}}>加入历史查询…</button>}{selectedEvent.event_class==='ALARM'&&!selectedEvent.acknowledged&&<button onClick={()=>void c.run('确认告警',async()=>{await c.request('acknowledge',{profileId:s.selected,eventId:selectedEvent.event_id});setSelectedEvent(undefined);await c.poll();})}>确认告警</button>}<button onClick={()=>setSelectedEvent(undefined)}>关闭</button></>}><strong>{selectedEvent.rule_name}</strong><p>{eventStatus(selectedEvent.kind)}</p><pre>{JSON.stringify(selectedEvent.evidence??selectedEvent,null,2)}</pre></Modal>}
   </div></DialogErrorContext.Provider>;
  }
- ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:PANEL,order:-88,label:'状态监视'},Mark));
+ ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:PANEL,order:-88,label:'状态监视'},({ size }) => <FeatureMark kind="monitoring" size={size}/>));
  ctx.slots.inject('vtsuite.explorer',()=>ctx.slots.register({name:'vtsuite.explorer',id:PANEL},Explorer));
  ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:PANEL},Workspace));
 }

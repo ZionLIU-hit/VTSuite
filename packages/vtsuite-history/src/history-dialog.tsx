@@ -9,13 +9,14 @@ export function downloadHistoryDiagnostics(filename: string, contents: unknown) 
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function HistoryDialog({ title, onClose, className = '', modal = true, draggable = true, initialPosition, children }: {
+export function HistoryDialog({ title, onClose, className = '', modal = true, draggable = true, initialPosition, onActivate, children }: {
   title: string;
   onClose(): void;
   className?: string;
   modal?: boolean;
   draggable?: boolean;
   initialPosition?: { left?: number; right?: number; top?: number };
+  onActivate?(): void;
   children: React.ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -61,7 +62,8 @@ export function HistoryDialog({ title, onClose, className = '', modal = true, dr
       }
       : undefined;
   return <dialog ref={ref} className={`vh-dialog ${className}`} aria-label={title} aria-modal={modal} style={style}
-    onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerCancel={handlePointerUp}
+    onPointerDown={event => { onActivate?.(); handlePointerDown(event); }} onFocus={onActivate}
+    onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerCancel={handlePointerUp}
     onCancel={event => { event.preventDefault(); onClose(); }}
     onKeyDown={event => {
       if (!modal && event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onClose(); return; }

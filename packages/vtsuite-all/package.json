@@ -40,7 +40,9 @@
     "@vtsuite/telemetry": "workspace:*",
     "@vtsuite/telemetry-ui": "workspace:*",
     "@vtsuite/monitoring": "workspace:*",
-    "@vtsuite/history": "workspace:*"
+    "@vtsuite/history": "workspace:*",
+    "@vtsuite/testing": "workspace:*",
+    "@vtsuite/testing-ui": "workspace:*"
   },
   "bundledDependencies": [
     "@vtsuite/library",
@@ -52,6 +54,8 @@
     "@vtsuite/telemetry",
     "@vtsuite/telemetry-ui",
     "@vtsuite/monitoring",
-    "@vtsuite/history"
+    "@vtsuite/history",
+    "@vtsuite/testing",
+    "@vtsuite/testing-ui"
   ]
 }

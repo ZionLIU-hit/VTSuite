@@ -86,17 +86,18 @@ static QString categoryCondition(const QString& category) {
   // Classify stored event types at read time, including rows from older builds.
   const auto send = QStringLiteral("type LIKE 'tc.send.%'");
   const auto verdict = QStringLiteral("type LIKE 'tm.verdict.%'");
+  const auto testingAbnormal = QStringLiteral("type='test.run.abnormal'");
   const auto receptionOrRecordingFault = QStringLiteral(
     "type IN ('tm.source.startFailed','tm.source.interrupted','tm.recording.failed')");
-  const auto business = QStringLiteral("(%1 OR %2 OR %3)").arg(send, verdict, receptionOrRecordingFault);
+  const auto business = QStringLiteral("(%1 OR %2 OR %3 OR %4)").arg(send, verdict, receptionOrRecordingFault, testingAbnormal);
   if (category.isEmpty() || category == "all" || category == "business") return business;
   if (category == "send") return send;
   if (category == "verdict") return verdict;
   if (category == "diagnostic") return QStringLiteral("NOT ") + business;
   if (category == "alert") return QStringLiteral(
-    "(%1 OR ((%2 OR %3) AND (json_extract(body,'$.severity') IN ('warning','error') "
+    "(%1 OR %4 OR ((%2 OR %3) AND (json_extract(body,'$.severity') IN ('warning','error') "
     "OR status IN ('STATE_UNCERTAIN','LOCAL_SEND_FAILED') OR type IN ('tc.send.uncertain','tc.send.failed'))))")
-    .arg(receptionOrRecordingFault, send, verdict);
+    .arg(receptionOrRecordingFault, send, verdict, testingAbnormal);
   throw RuntimeError("INVALID_ARGUMENT", "事件分类无效。");
 }
 QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) const {

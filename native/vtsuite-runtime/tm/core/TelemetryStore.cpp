@@ -1,13 +1,70 @@
 #include "TelemetryStore.h"
 
-void TelemetryStore::restoreRuntimeValue(int index,const TelemetryRuntimeValue& value) {
-    runtimeValues_[index]=value;
-    totalValueUpdates_=qMax(totalValueUpdates_,value.updateSequence);
-}
-
 #include <QRegularExpression>
 #include <QSet>
 #include <QDateTime>
+#include <cmath>
+
+namespace {
+// Preserve the tenth preceding sample until an in-place conversion of the
+// provisional newest value either succeeds or invalidates it.
+constexpr int historyCapacity = TelemetryStore::retainedValidSamples + 1;
+
+bool validSampleValue(const TelemetryRuntimeValue& value)
+{
+    return value.updateSequence > 0 && value.quality == DataQuality::Valid
+        && (std::isfinite(value.engineeringValue) || !value.rawInteger.isEmpty()
+            || !value.logicalRawHex.isEmpty());
+}
+}
+
+void TelemetryStore::restoreRuntimeValue(int index, const TelemetryRuntimeValue& value)
+{
+    runtimeValues_[index] = value;
+    totalValueUpdates_ = qMax(totalValueUpdates_, value.updateSequence);
+    auto& history = sampleHistory_[index];
+    history = {};
+    if (value.updateSequence > 0)
+        rememberSample(index, {value.updateSequence, 0, 0, value.receiveTimestampNs});
+}
+
+const TelemetryStore::ValidSample* TelemetryStore::validSample(int index, int previous) const
+{
+    const auto& history = sampleHistory_.at(index);
+    if (previous < 0 || previous >= validSampleCount(index)) return nullptr;
+    const int slot = (history.next + historyCapacity - previous - 1) % historyCapacity;
+    return &history.samples[slot];
+}
+
+void TelemetryStore::rememberSample(int index, const SampleStamp& stamp,
+                                    bool acceptsConversion, bool revisesDecodedSample)
+{
+    auto& history = sampleHistory_[index];
+    const auto& value = runtimeValues_.at(index);
+    const auto* previous = validSample(index, 0);
+    if (previous && previous->value.observation.isKnown() && value.observation.isKnown()
+        && !previous->value.observation.compatibleWith(value.observation)) {
+        history.count = 0;
+        history.next = 0;
+        previous = nullptr;
+    }
+
+    // A non-derived conversion revises the provisional engineering value of
+    // the same decoded sample. It cannot count as a second telemetry frame.
+    if (revisesDecodedSample && previous
+        && previous->stamp.sequence == history.latest.sequence) {
+        history.next = (history.next + historyCapacity - 1) % historyCapacity;
+        --history.count;
+    }
+    history.latest = stamp;
+    history.pendingConversion = acceptsConversion;
+    if (!validSampleValue(value)) return;
+    if (history.next == history.samples.size())
+        history.samples.append(ValidSample{value, stamp});
+    else history.samples[history.next] = {value, stamp};
+    history.next = (history.next + 1) % historyCapacity;
+    history.count = qMin(historyCapacity, history.count + 1);
+}
 
 bool TelemetryStore::initialize(QVector<TelemetryDefinition> definitions, QString* error)
 {
@@ -47,9 +104,12 @@ bool TelemetryStore::initialize(QVector<TelemetryDefinition> definitions, QStrin
     }
     definitions_ = std::move(definitions);
     runtimeValues_.fill(TelemetryRuntimeValue{}, definitions_.size());
+    sampleHistory_.fill(SampleHistory{}, definitions_.size());
     idToIndex_ = std::move(index);
     totalValueUpdates_ = 0;
     lastBatchSequence_ = 0;
+    lastFrameOrdinal_ = 0;
+    lastFrameReceiveTimeNs_ = 0;
     invalidUpdateCount_ = 0;
     if (error) {
         error->clear();
@@ -60,8 +120,11 @@ bool TelemetryStore::initialize(QVector<TelemetryDefinition> definitions, QStrin
 void TelemetryStore::resetRuntimeValues()
 {
     runtimeValues_.fill(TelemetryRuntimeValue{}, definitions_.size());
+    sampleHistory_.fill(SampleHistory{}, definitions_.size());
     totalValueUpdates_ = 0;
     lastBatchSequence_ = 0;
+    lastFrameOrdinal_ = 0;
+    lastFrameReceiveTimeNs_ = 0;
     invalidUpdateCount_ = 0;
 }
 
@@ -121,8 +184,13 @@ void TelemetryStore::applyBatch(const TelemetryBatch& batch)
         runtime.alarmLevel = AlarmLevel::Normal;
         ++runtime.updateSequence;
         ++totalValueUpdates_;
+        rememberSample(update.telemetryIndex, {
+            totalValueUpdates_, batch.batchSequence, batch.logicalFrameOrdinal,
+            batch.timestampNs}, definition.formula.has_value() && !definition.isDerived);
     }
     lastBatchSequence_ = batch.batchSequence;
+    lastFrameOrdinal_ = batch.logicalFrameOrdinal;
+    lastFrameReceiveTimeNs_ = batch.timestampNs;
 }
 
 void TelemetryStore::setCalculatedValue(int index, double engineeringValue,
@@ -155,6 +223,14 @@ void TelemetryStore::setCalculatedValue(int index, double engineeringValue,
         runtime.lastValidSampleTimestampNs = timestampNs;
     ++runtime.updateSequence;
     ++totalValueUpdates_;
+    const auto previousStamp = sampleHistory_.at(index).latest;
+    const bool revisesDecodedSample = !derived && sampleHistory_.at(index).pendingConversion
+        && previousStamp.frameSequence == lastBatchSequence_;
+    rememberSample(index, {totalValueUpdates_,
+                           revisesDecodedSample ? previousStamp.frameSequence : lastBatchSequence_,
+                           lastFrameOrdinal_,
+                           lastFrameReceiveTimeNs_ > 0 ? lastFrameReceiveTimeNs_ : timestampNs},
+                   false, revisesDecodedSample);
 }
 
 int TelemetryStore::indexForReference(const QString& reference, int* elementIndex) const

@@ -8,3 +8,27 @@ export function SidebarMark() {
 export function TelemetryMark({ size = 24 }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="15" rx="2"/><path d="M5 12h3l2-5 3 10 2.5-7 1.5 2h2M9 22h6M12 19v3"/></svg>;
 }
+
+const featureGlyphs = {
+  telecommand: <path d="M21 3 13.4 21 10 14 3 10.6 21 3ZM21 3 10 14" />,
+  telemetry: <path d="M2 12h4l3-7 4 14 3-9 2 2h4" />,
+  monitoring: <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Zm7 0 2 2 4-4" />,
+  history: <path d="M3 11a9 9 0 1 1 2.5 7M3 5v6h6m3-4v5l3 2" />,
+  testing: <>
+    <path d="M8 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" />
+    <rect x="8" y="2.5" width="8" height="5" rx="1.5" />
+    <path d="m7.5 12 1.5 1.5 2.5-2.5m2.5 1.5h3m-9 5h3m3 0h3" />
+  </>,
+  running: <>
+    <path d="M5.5 6.5v4m0 3v4m5.5-12.5h9m-9 14h9" />
+    <circle cx="5.5" cy="5" r="1.5" />
+    <circle cx="5.5" cy="12" r="1.5" />
+    <circle cx="5.5" cy="19" r="1.5" />
+    <path d="m12.5 8.5 6.5 3.5-6.5 3.5Z" fill="currentColor" stroke="none" />
+  </>,
+};
+
+export function FeatureMark({ kind, size = 24 }: { kind: keyof typeof featureGlyphs; size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{featureGlyphs[kind]}</svg>;
+}

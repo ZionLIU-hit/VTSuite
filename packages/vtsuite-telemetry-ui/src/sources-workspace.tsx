@@ -164,24 +164,29 @@ export function SourcesWorkspace({ controller, state, recordingLabel }: {
         const sourceNames = (item.protocolSourceIds ?? []).map((id: string) =>
           set?.sources?.find((source: Definition) => source.sourceId === id)?.groupName ?? id).join('、');
         return <details key={item.id ?? index}><summary>
-          <i className={'vtm-channel-status' + (diagnostic?.running ? ' running' : item.enabled === false ? ' disabled' : '')}/>
-          <strong>{item.name || '接收通道'}</strong><span>{item.listenAddress}:{item.port}</span>
-          <span>{set?.name ?? (item.protocolResourceId ? '协议集' : '独立协议')}</span>
-          <span>{diagnostic?.running ? '运行中' : item.enabled === false ? '已禁用' : '已停止'}</span>
+          <span className="vtm-channel-title"><i className={'vtm-channel-status' + (diagnostic?.running ? ' running' : item.enabled === false ? ' disabled' : '')}/><strong>{item.name || '接收通道'}</strong></span>
+          <span className="vtm-channel-endpoint">{item.listenAddress}:{item.port}</span>
+          <span className="vtm-channel-proto">{set?.name ?? (item.protocolResourceId ? '协议集' : '独立协议')}</span>
+          <span className={'vtm-channel-state' + (diagnostic?.running ? ' running' : item.enabled === false ? ' disabled' : '')}>{diagnostic?.running ? '运行中' : item.enabled === false ? '已禁用' : '已停止'}</span>
         </summary>
-          <p>网卡：{iface?.name ?? (unavailable ? '不可用：' + item.interfaceName : item.interfaceName || '自动选择')}；组播目的地址：{item.multicastGroup || '无'}；来源：{sourceNames || '未绑定'}</p>
-          {unavailable && <p className="vtm-error">保存的网络接口目前不可用，请在数据源设置中选择其他网卡或自动选择。</p>}
-          {diagnostic ? <dl>{[['接收', diagnostic.receivedDatagrams], ['解码', diagnostic.decodedFrames], ['拒绝', diagnostic.rejectedFrames]].map(([label, value]) =>
-            <div key={String(label)}><dt>{String(label)}</dt><dd>{String(value ?? 0)}</dd></div>)}</dl> : <p className="vtm-muted">暂无运行数据。</p>}
-          <button disabled={!!busy || !!state.busy || diagnostic?.running} title={diagnostic?.running ? '断开通道后可删除' : undefined}
-            onClick={() => {controller.patch({ error: '' }, state.modelId);setPendingRemoval(item);}}>删除通道…</button>
-          {activeResourceId && !activeIsSet && !item.protocolResourceId && <button
-            disabled={!!busy || !!state.busy || (item.enabled === false && !diagnostic?.running)}
-            onClick={() => void controller.run(diagnostic?.running ? '断开旧版通道' : '连接旧版通道', async () => {
-              await controller.request(diagnostic?.running ? 'tm.source.stop' : 'tm.source.start',
-                { configurationId: item.id, resourceId: activeResourceId }, state.modelId);
-              await load();
-            })}>{diagnostic?.running ? '断开旧版通道' : '连接旧版通道'}</button>}
+          <div className="vtm-channel-detail">
+            <p className="vtm-channel-meta">网卡：{iface?.name ?? (unavailable ? '不可用：' + item.interfaceName : item.interfaceName || '自动选择')} · 组播：{item.multicastGroup || '无'} · 来源：{sourceNames || '未绑定'}</p>
+            {unavailable && <p className="vtm-error">保存的网络接口目前不可用，请在数据源设置中选择其他网卡或自动选择。</p>}
+            <div className="vtm-channel-detail-bar">
+              {diagnostic ? <dl className="vtm-channel-stats">{[['接收', diagnostic.receivedDatagrams], ['解码', diagnostic.decodedFrames], ['拒绝', diagnostic.rejectedFrames]].map(([label, value]) =>
+                <div key={String(label)}><dt>{String(label)}</dt><dd>{String(value ?? 0)}</dd></div>)}</dl> : <span className="vtm-muted">暂无运行数据</span>}
+              <span className="vtm-flex"/>
+              {activeResourceId && !activeIsSet && !item.protocolResourceId && <button className="vtm-btn-compact"
+                disabled={!!busy || !!state.busy || (item.enabled === false && !diagnostic?.running)}
+                onClick={() => void controller.run(diagnostic?.running ? '断开旧版通道' : '连接旧版通道', async () => {
+                  await controller.request(diagnostic?.running ? 'tm.source.stop' : 'tm.source.start',
+                    { configurationId: item.id, resourceId: activeResourceId }, state.modelId);
+                  await load();
+                })}>{diagnostic?.running ? '断开旧版通道' : '连接旧版通道'}</button>}
+              <button className="vtm-btn-compact" disabled={!!busy || !!state.busy || diagnostic?.running} title={diagnostic?.running ? '断开通道后可删除' : undefined}
+                onClick={() => {controller.patch({ error: '' }, state.modelId);setPendingRemoval(item);}}>删除通道…</button>
+            </div>
+          </div>
         </details>;
       })}
       {!items.length && <p className="vtm-muted">当前型号尚未配置接收通道。</p>}
