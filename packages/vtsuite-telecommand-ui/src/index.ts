@@ -10,6 +10,7 @@ import { LibraryScopeResolver, runtimeErrorResult } from '../../vtsuite-runtime-
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 import type { TelecommandService } from '../../vtsuite-telecommand/src/service.js';
 import { telecommandRemote } from './remote.js';
+import { prepareBinDirectory } from './bin-directory.js';
 export const name = 'vtsuite-telecommand-ui';
 export const inject = ['typert', 'vtsuiteLibrary'];
 export class TelecommandGateway extends TypertRemoteService {
@@ -30,6 +31,7 @@ export class TelecommandGateway extends TypertRemoteService {
       if (operation === 'restart') { if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用或缺少依赖。'); return JSON.parse(JSON.stringify(await service.restartForOperator())); }
       const access = new LibraryScopeResolver(library), scope = await access.forModel(args.modelId, signal);
       if (operation === 'resolve_path') {
+        if (args.prepareBinDirectory === true) return await prepareBinDirectory(scope, args.path, signal);
         const selected = await inspectSourcePath(args.path, signal), actual = await realpath(selected.absolutePath);
         for (const source of scope.sources) {
           let root: string; try { root = await sourceRoot(source, signal); } catch { continue; }

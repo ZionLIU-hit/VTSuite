@@ -127,7 +127,7 @@ test('Host-created protocols and generated BINs receive authoritative kinds in t
     const generatedSource = (await library.catalog.load(signal())).sources.find(source => source.id === artifact.sourceId);
     assert.equal(generatedSource?.resourceKind, 'command_library');
     assert.equal(generatedSource?.category, COMMAND_CATEGORY);
-    assert.equal(path.relative(f.resources, path.dirname(artifact.path)), '指令');
+    assert.match(path.relative(f.resources, path.dirname(artifact.path)).split(path.sep).join('/'), /^指令\/独立指令\/\d{4}-\d{2}-\d{2}$/);
     assert.equal(path.basename(artifact.path), `测试指令_${artifact.sha256.slice(0, 10)}.bin`);
     const original = await readFile(artifact.path);
     const repeat = await call('tc.command.generate', { protocolResourceId: created.resourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 7 } });

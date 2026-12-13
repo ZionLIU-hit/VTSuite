@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { commandGroups, defaultCategoryDirectory, groupRegisteredFiles, registeredFileNames } from '../packages/vtsuite-library-ui/src/registered-directory.js';
+import { defaultCategoryDirectory, groupRegisteredFiles, registeredFileNames } from '../packages/vtsuite-library-ui/src/registered-directory.js';
 import type { UiSource } from '../packages/vtsuite-library-ui/src/remote.js';
 
 function source(id: string, absolutePath: string, patch: Partial<UiSource> = {}): UiSource {
@@ -42,7 +42,7 @@ test('nested registered resources follow the nearest accessible ancestor without
   assert.deepEqual(groupRegisteredFiles([missingFolder, direct]).topLevel, [missingFolder, direct]);
 });
 
-test('legacy command folder is the managed root, loose BINs group by origin and day, spec folders stay intact', () => {
+test('command and specification folders follow the actual registered hierarchy', () => {
   const root = source('指令', 'D:/型号/指令', { type: 'directory', resourceKind: 'command_library', tags: ['测试数据'] });
   const spec = source('细则', 'D:/型号/指令/细则', { type: 'directory', category: '指令', resourceKind: 'command_library' });
   const bin = (name: string, createdAt: string) => source(name, 'D:/型号/指令/' + name, {
@@ -54,12 +54,11 @@ test('legacy command folder is the managed root, loose BINs group by origin and 
   const nested = bin('细则/nested.bin', first.createdAt!);
   const runtime = { ...first, id: 'cached', category: '协议与配置', absolutePath: 'D:/cache/generated/artifact_abc_standard.bin' };
   const input = [root, spec, first, second, other, runtime, nested];
-  const { remaining, groups } = commandGroups(input, 'D:/型号');
-  assert.equal(defaultCategoryDirectory(remaining, 'D:/型号', '指令'), root);
-  assert.deepEqual(remaining, [root, spec, nested]);
-  assert.deepEqual(groupRegisteredFiles(remaining).children.get(spec.id), [nested]);
-  assert.deepEqual(new Map(groups).get('独立指令 · 2026-12-09'), [first, second]);
-  assert.deepEqual(new Map(groups).get('独立指令 · 2026-12-10'), [other]);
-  assert.deepEqual(new Map(groups).get('运行时生成 · 2026-12-09'), [runtime]);
-  assert.deepEqual(root.tags, ['测试数据']);
+  assert.equal(defaultCategoryDirectory(input, 'D:/型号', '指令'), root);
+  const tree = groupRegisteredFiles(input);
+  assert.deepEqual(tree.children.get(spec.id), [nested]);
+  assert.equal(tree.children.get(root.id)?.length, 4);
+  assert.ok(tree.topLevel.includes(runtime));
+  const specRoot = source('测试细则', 'D:/型号/测试细则', { type: 'directory', resourceKind: 'test_specification', category: '测试细则' });
+  assert.equal(defaultCategoryDirectory([specRoot], 'D:/型号', '测试细则'), specRoot);
 });

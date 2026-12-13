@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatCalloutValue, historyReferenceApplies, HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes, type HistoryPlotProps } from './history-plot.js';
+import { copyHistoryFigure, isFigureCopyShortcut } from './history-figure-copy.js';
 import { decodeHistoryViewport } from './history-viewport.js';
-import { FigureMenu, FigureTool, useDismissibleDetails } from './figure-tools.js';
+import { FigureMenu, FigureSplitTool, FigureTool, useDismissibleDetails } from './figure-tools.js';
 import { HistoryDialog } from './history-dialog.js';
 import type { HistoryTrajectory } from './history-trajectory.js';
 import { historyTabKey, formatReceiveTime, type HistoryController, type HistoryQueryTab, type HistoryRow, type Json } from './controller.js';
@@ -48,6 +49,29 @@ export function historyWindowChange(tab: HistoryQueryTab, index: number, range: 
   return { plotFromNs: range.fromNs, plotToNs: range.toNs, activePlotPanel: index,
     panelWindows: tab.panelWindows && (tab.figure?.panels ?? [undefined]).map((_, i) =>
       i === index ? range : historyPanelRange(tab, i)) };
+}
+
+// Reset the window and configured axes together. Linked peers share time, never value scales.
+export function fitHistoryPanel(tab: HistoryQueryTab, figure: HistoryFigure, index: number): Partial<HistoryQueryTab> {
+  const target = figure.panels[index]!;
+  const time = timePanel(target);
+  const panels = figure.panels.map((panel, i) => {
+    const peer = i !== index;
+    if (peer && (!time || tab.panelWindows || !timePanel(panel) || panel.settings?.axes.x.automatic !== false)) return panel;
+    const settings = settingsForPanel(panel, tab.columns);
+    const axes = { ...settings.axes };
+    const reset: (keyof PlotSettings['axes'])[] = peer ? ['x'] : time ? ['x', 'left', 'right']
+      : panel.type === 'xy' ? ['x', 'y', 'right'] : ['x', 'y', 'z'];
+    for (const axis of reset) axes[axis] = { ...axes[axis], automatic: true, min: undefined, max: undefined };
+    const next = { ...panel, settings: { ...settings, axes } };
+    if (panel.type === 'xyz') {
+      next.settings.view3d = defaultPlotSettings('xyz', []).view3d;
+      next.panX = next.panY = 0;
+    }
+    return next;
+  });
+  return { figure: { ...figure, panels }, activePlotPanel: index,
+    ...(time && historyWindowChange(tab, index, { fromNs: tab.fromNs, toNs: tab.toNs })) };
 }
 
 // A vertical guide has one absolute time, even when panels show different windows.
@@ -482,18 +506,40 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   const range = historyPanelRange(tab, active);
   useEffect(() => { setReferenceTimeNs(undefined); setReferencePreview(undefined); }, [referenceLinked, canLink, tab.queryId]);
   const panel = config.panels[active] ?? config.panels[0]!;
+  const linkDisabled = !canLink || !timePanel(panel);
+  const boxDisabled = panel.type === 'xyz';
+  useEffect(() => { if (boxDisabled) setBoxZoom(false); }, [boxDisabled]);
   const currentSettings = panelSettings[active]!;
   const notifyInfo = useCallback((notice: string) => controller.patch({ notice, error: '' }), [controller]);
   const notifyError = useCallback((error: string) => controller.patch({ error }), [controller]);
-  const exportImage = async (format: 'png' | 'jpg' | 'copy', fullLegend = false) => {
-    const svg = grid.current?.querySelectorAll<SVGSVGElement>('.vh-figure-panel')[active]?.querySelector<SVGSVGElement>('svg.vh-plot-svg');
+  const copyFigure = useCallback(async () => {
+    if (!grid.current) return;
+    try {
+      await copyHistoryFigure(grid.current);
+      notifyInfo('已复制整个图窗及图例。');
+    } catch (error) { notifyError(error instanceof Error ? error.message : String(error)); }
+  }, [notifyError, notifyInfo]);
+  useEffect(() => {
+    const element = grid.current;
+    const scope = element?.closest<HTMLElement>('.vh-result-pane, .vh-floating-result') ??
+      element?.closest<HTMLElement>('.vh-figures');
+    if (!element || !scope) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isFigureCopyShortcut(event, element)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void copyFigure();
+    };
+    scope.addEventListener('keydown', onKeyDown);
+    return () => scope.removeEventListener('keydown', onKeyDown);
+  }, [copyFigure]);
+  const exportImage = async (format: 'png' | 'jpg', fullLegend = false) => {
+    const svg = grid.current?.querySelectorAll<HTMLElement>('.vh-figure-panel')[active]?.querySelector<SVGSVGElement>('svg.vh-plot-svg');
     if (!svg) { notifyError('当前子图没有可导出的图形。'); return; }
     try {
       const mime = format === 'jpg' ? 'image/jpeg' : 'image/png';
       const bytes = await captureHistoryPlotPng(svg, 2, mime, fullLegend);
-      const blob = new Blob([new Uint8Array(bytes)], {type:mime});
-      if (format === 'copy') { await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]); notifyInfo('已复制当前子图及图例。'); }
-      else download(blob, `历史绘图-子图${active+1}.${format}`);
+      download(new Blob([new Uint8Array(bytes)], { type: mime }), `历史绘图-子图${active+1}.${format}`);
     } catch (error) { notifyError(error instanceof Error ? error.message : String(error)); }
   };
   const tabRef = historyTabKey(tab);
@@ -580,35 +626,10 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   const changeRange = (fromNs: string, toNs: string, index = active) =>
     controller.updateTab(tabRef, historyWindowChange(tab, index, { fromNs, toNs }));
   const fitAll = (index = active) => {
-    const panel = config.panels[index]!;
-    const currentSettings = panelSettings[index]!;
-    const resetSettings = (settings: PlotSettings, extras: Partial<HistoryFigurePanel> = {}) =>
-      updatePanel(index, { ...extras, settings, settingsOrigin: panel.settingsOrigin === 'template' ? 'template' : 'edited' });
     setLocated(undefined);
     setLocatorInfo('');
-    if (panel.type === 'xy') {
-      const axes = currentSettings.axes;
-      resetSettings({ ...currentSettings, axes: { ...axes,
-        x: { ...axes.x, automatic: true, min: undefined, max: undefined },
-        y: { ...axes.y, automatic: true, min: undefined, max: undefined },
-        right: { ...axes.right, automatic: true, min: undefined, max: undefined },
-      } });
-    } else if (panel.type === 'xyz') {
-      const axes = currentSettings.axes;
-      resetSettings({ ...currentSettings, axes: { ...axes,
-        x: { ...axes.x, automatic: true, min: undefined, max: undefined },
-        y: { ...axes.y, automatic: true, min: undefined, max: undefined },
-        z: { ...axes.z, automatic: true, min: undefined, max: undefined },
-      }, view3d: { azimuth: 45, elevation: 28, zoom: 1 } }, { panX: 0, panY: 0 });
-    } else {
-      const axes = currentSettings.axes;
-      resetSettings({ ...currentSettings, axes: { ...axes,
-        x: { ...axes.x, automatic: true, min: undefined, max: undefined },
-        left: { ...axes.left, automatic: true, min: undefined, max: undefined },
-        right: { ...axes.right, automatic: true, min: undefined, max: undefined },
-      } });
-      changeRange(tab.fromNs, tab.toNs, index);
-    }
+    setBoxZoom(false);
+    controller.updateTab(tabRef, fitHistoryPanel(tab, config, index));
   };
   const updatePanel = (index: number, update: Partial<HistoryFigure['panels'][number]>) => {
     const figure = { ...config, panels: config.panels.map((value, panelIndex) => {
@@ -721,8 +742,9 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
           }}/>{column.name}
         </label>)}</div>
       </details>
-      <FigureTool icon="zoom" label="框选放大" pressed={boxZoom} disabled={!['time','step','xy'].includes(panel.type)} onClick={()=>setBoxZoom(value=>!value)}/>
-      <FigureTool icon="fit" label="适应全图" onClick={()=>fitAll()}/>
+      <FigureSplitTool icon="zoom" label="框选放大" pressed={boxZoom} disabled={boxDisabled}
+        onClick={() => setBoxZoom(value => !value)}
+        secondary={{ icon: 'fit', label: '适应全图', onClick: () => fitAll() }}/>
       <FigureTool icon="settings" label="曲线设置…" pressed={editing} onClick={()=>{ setSettingsTab('curves'); setEditing(value=>!value); }}/>
       <FigureMenu icon="template" label="绘图样式">
         <button role="menuitem" onClick={()=>applyPresetType('time')}>时间曲线</button>
@@ -744,12 +766,12 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
         <button role="menuitem" onClick={()=>templateInput.current?.click()}>使用绘图模板…</button>
         <button role="menuitem" onClick={exportTemplate}>将当前图保存为模板…</button>
       </FigureMenu>
-      <FigureTool icon="link" label="辅助线联动" pressed={referenceLinked} disabled={!canLink || !timePanel(panel)}
+      <FigureSplitTool icon="link" label="辅助线联动" pressed={referenceLinked} disabled={linkDisabled}
         onClick={() => controller.updateTab(tabRef, { referenceLinked: !referenceLinked,
-          figure: referenceLinked ? config : linkHistoryReferences(config, tab, active) })}/>
-      <FigureTool icon="linkedZoom" label="缩放联动" pressed={zoomLinked} disabled={!canLink || !timePanel(panel)}
-        onClick={() => controller.updateTab(tabRef, { plotFromNs: range.fromNs, plotToNs: range.toNs,
-          panelWindows: zoomLinked ? config.panels.map(() => range) : undefined })}/>
+          figure: referenceLinked ? config : linkHistoryReferences(config, tab, active) })}
+        secondary={{ icon: 'linkedZoom', label: '缩放联动', pressed: zoomLinked, disabled: linkDisabled,
+          onClick: () => controller.updateTab(tabRef, { plotFromNs: range.fromNs, plotToNs: range.toNs,
+            panelWindows: zoomLinked ? config.panels.map(() => range) : undefined }) }}/>
       {onReplay && <FigureMenu icon="replay" label="全遥测回放">
         <button role="menuitem" onClick={() => onReplay(range.fromNs)}>从当前起点开始全遥测回放</button>
       </FigureMenu>}
@@ -764,7 +786,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
         <button role="menuitem" onClick={()=>controller.setTabView(tabRef,'table')}>查看数据表</button>
       </FigureMenu>
       <FigureTool icon="report" label="加入本次报告" onClick={()=>onReport?.()} disabled={!onReport}/>
-      <FigureTool icon="copy" label="复制图像" onClick={()=>void exportImage('copy')}/>
+      <FigureTool icon="copy" label="复制图像" onClick={()=>void copyFigure()}/>
       <input ref={templateInput} hidden type="file" accept=".vtplot,.json" onChange={event=>{void importTemplate(event.target.files?.[0]);event.target.value='';}}/>
     </div>
     <div ref={grid} className="vh-figure-grid" style={{
@@ -773,8 +795,13 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
     }}>
     {config.panels.map((value, index) => <div key={index} className={'vh-figure-panel' + (active === index ? ' active' : '')}
       data-history-panel-index={index} role="region" aria-label={value.title || `子图 ${index + 1}`}
-      aria-current={active === index ? 'true' : undefined} tabIndex={config.panels.length > 1 ? 0 : undefined}
-      onPointerDownCapture={() => activatePanel(index)} onFocusCapture={() => activatePanel(index)}>
+      aria-current={active === index ? 'true' : undefined} tabIndex={0}
+      onPointerDownCapture={event => {
+        // Plot gestures may prevent the browser's default focus transfer.
+        if (event.button === 0 && !(event.target as Element).closest('button, input, textarea, select, [contenteditable]'))
+          event.currentTarget.focus({ preventScroll: true });
+        else activatePanel(index);
+      }} onFocusCapture={() => activatePanel(index)}>
         {value.title && <div className="vh-figure-title">{value.title}</div>}
         <FigurePanel panel={value} range={historyPanelRange(tab, index)} tab={tab} controller={controller}
           changeRange={(fromNs, toNs) => changeRange(fromNs, toNs, index)} onSample={onSample}
@@ -803,8 +830,8 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
           onClearChangeMarker={() => { setLocated(undefined); setLocatorInfo(''); }}
           onOpenSettings={targetTab => { setActive(index); setSettingsTab(targetTab ?? 'curves'); setEditing(true); }}
           onLocateCurve={varId => { setActive(index); setVariable(varId); setLocated(undefined); setLocatorInfo(''); setLocatorOpen(true); }}
-          onFitAll={() => { setActive(index); fitAll(index); }}
-          onCopyImage={() => { setActive(index); void exportImage('copy'); }}
+          onFitAll={() => fitAll(index)}
+          onCopyImage={() => { setActive(index); void copyFigure(); }}
           onNotify={notifyInfo}/>
       </div>)}
       <div ref={curveDragPreview} hidden className="vh-curve-drag-preview" aria-hidden="true"/>

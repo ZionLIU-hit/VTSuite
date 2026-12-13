@@ -48,10 +48,13 @@ test('draft names follow the VTP format and approved BINs share the draft basena
       payload: { physical_commands: [payload, { ...payload, parameters: { Mode: 0, Value: 123 } }] },
     }];
     const original = await f.save(specificationId, steps);
-    const draftFolder = path.join(f.resources, '.vtsuite', 'testing', 'drafts');
+    const draftFolder = path.join(f.resources, '测试细则');
+    const oldFolder = path.join(f.resources, '.vtsuite', 'testing', 'drafts');
+    await assert.rejects(readdir(oldFolder), { code: 'ENOENT' });
+    await mkdir(oldFolder, { recursive: true });
     const [originalFile] = await readdir(draftFolder);
     assert.match(originalFile, /^spec-legacy-name_\d{8}-\d{6}_[A-F0-9]{8}\.vtspec\.json$/);
-    const legacyFile = path.join(draftFolder, specificationId + '.vtspec.json');
+    const legacyFile = path.join(oldFolder, specificationId + '.vtspec.json');
     await rename(path.join(draftFolder, originalFile), legacyFile);
     assert.deepEqual((await f.call('test.spec.get', { specificationId })).specification, original);
 
@@ -61,6 +64,7 @@ test('draft names follow the VTP format and approved BINs share the draft basena
     const edited = (await f.call('test.spec.saveDraft', {
       specification, expectedRevision: original.revision,
     })).specification as Record<string, any>;
+    assert.deepEqual(await readdir(oldFolder), []);
     const namedFiles = await readdir(draftFolder);
     assert.equal(namedFiles.length, 1);
     assert.match(namedFiles[0], /^姿态_速率_复核_\d{8}-\d{6}_[A-F0-9]{8}\.vtspec\.json$/);

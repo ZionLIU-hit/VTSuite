@@ -265,6 +265,53 @@ private slots:
     QCOMPARE(fixture.failure("test.execute.reviewGrant", request), QStringLiteral("INVALID_GUARD_SELECTION"));
     QCOMPARE(fixture.sentCount, 0);
   }
+  void datedDraftsReadBothLocationsAndMoveOnlyOnExplicitWrite() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+    const auto call = [&](const QString& method, QJsonObject args) {
+      const auto params = fixture.arguments(args);
+      return specs.call(method, params, ResourceScope(params));
+    };
+    const auto create = [&](const QString& id) {
+      const QJsonObject step{{"step_id", "step"}, {"step_kind", "TEXT"}, {"step_name", id}};
+      const QJsonObject spec{{"specification_id", id}, {"name", id}, {"steps", QJsonArray{step}}};
+      return call("test.spec.saveDraft", {{"specification", spec}}).value("specification").toObject();
+    };
+    const QDir drafts(fixture.directory.filePath("测试细则"));
+    const QDir old(fixture.directory.filePath(".vtsuite/testing/drafts"));
+    const auto saved = create("first");
+    const auto name = drafts.entryList({"*.vtspec.json"}, QDir::Files).value(0);
+    QVERIFY(!name.isEmpty());
+    QVERIFY(QDir().mkpath(old.path()));
+    const auto legacy = old.filePath(name);
+    QVERIFY(QFile::rename(drafts.filePath(name), legacy));
+    QVERIFY(QDir().rmdir(drafts.path()));
+    const QJsonObject args{{"specificationId", "first"}, {"expectedRevision", saved.value("revision")}};
+    QCOMPARE(call("test.spec.get", args).value("specification").toObject(), saved);
+    QCOMPARE(call("test.spec.list", {}).value("specifications").toArray().size(), 1);
+    QVERIFY(!drafts.exists());
+    create("second");
+    QCOMPARE(call("test.spec.list", {}).value("specifications").toArray().size(), 2);
+    QVERIFY(QFileInfo::exists(legacy));
+    const auto pending = call("test.spec.submitReview", args).value("specification").toObject();
+    QVERIFY(!QFileInfo::exists(legacy));
+    QVERIFY(QFileInfo::exists(drafts.filePath(name)));
+    QVERIFY(QFile::copy(drafts.filePath(name), legacy));
+    const QJsonObject removeArgs{{"specificationId", "first"}, {"expectedRevision", pending.value("revision")}};
+    try {
+      call("test.spec.delete", removeArgs);
+      QFAIL("Expected a cross-directory identity conflict");
+    } catch (const RuntimeError& error) {
+      QCOMPARE(error.code, QStringLiteral("TEST_STORAGE_CONFLICT"));
+    }
+    QVERIFY(QFileInfo::exists(legacy));
+    QVERIFY(QFileInfo::exists(drafts.filePath(name)));
+    QVERIFY(QFile::remove(legacy));
+    QVERIFY(call("test.spec.delete", removeArgs).value("deleted").toBool());
+    QCOMPARE(call("test.spec.list", {}).value("specifications").toArray().size(), 1);
+    QVERIFY(!QFileInfo::exists(drafts.filePath(name)));
+  }
   void approvedBinsFollowTheNamedDraft() {
     Fixture fixture;
     QVERIFY(fixture.setup());
@@ -277,15 +324,19 @@ private slots:
     const QJsonObject step{{"step_id", "first"}, {"step_kind", "COMMAND"}, {"step_name", "First"}, {"payload", payload}};
     const QJsonObject spec{{"specification_id", "spec-old"}, {"name", "Example / test"}, {"steps", QJsonArray{step}}};
     const auto draft = call("test.spec.saveDraft", {{"specification", spec}}).value("specification").toObject();
-    const QDir drafts(fixture.directory.filePath(".vtsuite/testing/drafts"));
+    const QDir drafts(fixture.directory.filePath("测试细则"));
+    const QDir old(fixture.directory.filePath(".vtsuite/testing/drafts"));
+    QVERIFY(!old.exists());
+    QVERIFY(QDir().mkpath(old.path()));
     const auto files = drafts.entryList({"*.vtspec.json"}, QDir::Files);
     QCOMPARE(files.size(), 1);
     QVERIFY(files.first().startsWith("Example _ test_"));
-    const auto legacy = drafts.filePath("spec-old.vtspec.json");
+    const auto legacy = old.filePath("spec-old.vtspec.json");
     QVERIFY(QFile::rename(drafts.filePath(files.first()), legacy));
     QJsonObject args{{"specificationId", "spec-old"}, {"expectedRevision", draft.value("revision")}};
     QCOMPARE(call("test.spec.get", args).value("specification").toObject(), draft);
     const auto pending = call("test.spec.submitReview", args).value("specification").toObject();
+    QVERIFY(!QFileInfo::exists(legacy));
     args["expectedRevision"] = pending.value("revision");
     const auto check = call("test.spec.preflight", args).value("preflight").toObject();
     QVERIFY2(check.value("errors").toArray().isEmpty(), QJsonDocument(check).toJson().constData());

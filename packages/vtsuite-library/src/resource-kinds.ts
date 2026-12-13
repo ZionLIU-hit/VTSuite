@@ -3,7 +3,7 @@ import { fail } from './types.js';
 export const RESOURCE_KINDS = ['unspecified', 'tc_protocol', 'tm_protocol', 'command_library', 'test_specification'] as const;
 export type ResourceKind = typeof RESOURCE_KINDS[number];
 export const COMMAND_CATEGORY = '指令';
-export const RESOURCE_CATEGORIES = ['协议与配置', '工程资料', '代码与脚本', '试验数据', COMMAND_CATEGORY] as const;
+export const RESOURCE_CATEGORIES = ['协议与配置', '工程资料', '代码与脚本', '试验数据', '测试细则', COMMAND_CATEGORY] as const;
 export const RECORDING_SUBDIRECTORY = 'database';
 
 type RecordingSource = { type: string; category?: string; displayName?: string; absolutePath?: string };
@@ -53,6 +53,7 @@ export function isGeneratedBin(source: { type?: string; resourceKind?: ResourceK
 }
 
 export function resourceCategory(source: Parameters<typeof isGeneratedBin>[0] & { category: string }) {
+  if (source.category === '试验数据' && sourceResourceKind(source) === 'test_specification') return '测试细则';
   return source.category === '协议与配置' && sourceResourceKind(source) === 'command_library'
     ? COMMAND_CATEGORY : source.category || '工程资料';
 }
@@ -65,4 +66,5 @@ export function categoryPaths(categories: readonly string[]) {
 }
 export const projectFolders = [
   ['协议', '协议与配置'], ['工程资料', '工程资料'], ['代码', '代码与脚本'], ['数据', '试验数据'],
+  ['测试细则', '测试细则'], [COMMAND_CATEGORY, COMMAND_CATEGORY],
 ] as const;

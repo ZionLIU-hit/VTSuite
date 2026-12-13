@@ -85,11 +85,11 @@ export class TestingService {
       if (transferFile) await rm(transferFile, { force: true }).catch(() => {});
     }
     if (result.status !== 'OK' || !scope.rootPath ||
-        (method !== 'test.spec.saveDraft' && method !== 'test.import.apply')) return result;
+        (method !== 'test.spec.saveDraft' && method !== 'test.spec.submitReview' && method !== 'test.import.apply')) return result;
     try {
-      const root = path.join(scope.rootPath, '.vtsuite', 'testing', 'drafts');
+      const root = path.join(scope.rootPath, '测试细则');
       const source = await this.library.catalog.register({
-        modelId: scope.modelId, path: root, displayName: '测试细则', category: '试验数据', resourceKind: 'test_specification',
+        modelId: scope.modelId, path: root, displayName: '测试细则', category: '测试细则', resourceKind: 'test_specification',
       }, signal);
       return { ...result, sourceId: source.id };
     } catch (error) {
@@ -127,7 +127,7 @@ export class TestingService {
     try {
       await writeFile(filename, data, { flag: 'wx', signal });
       const source = { id, modelId: scope.modelId, absolutePath: filename, type: 'file' as const,
-        displayName: fileName, category: '试验数据' };
+        displayName: fileName, category: '测试细则' };
       return await this.request({ ...scope, sources: [...scope.sources, source] }, 'test.import.preview', {
         ...options, name: options.name ?? path.basename(fileName, path.extname(fileName)), resourceId: resourceId(id, ''),
       }, signal);

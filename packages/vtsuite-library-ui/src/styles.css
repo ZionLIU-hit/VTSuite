@@ -1084,9 +1084,6 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-shell-overlay
   background:transparent;
 }
 .vt-main .vt-directory-toggle:hover { background:var(--vt-layer2); }
-.vt-command-group { padding: 5px 12px; }
-.vt-command-group > .vt-directory-toggle { width: 100%; justify-content: flex-start; }
-.vt-command-group > .vt-directory-toggle small { color: var(--vt-muted); }
 .vt-directory-toggle svg { flex:none; width:18px; height:18px; color:var(--vt-accent); }
 .vt-directory-chevron { flex:none; width:10px; color:var(--vt-muted); }
 .vt-directory-toggle strong { overflow:hidden; text-overflow:ellipsis; }

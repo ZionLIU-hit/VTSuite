@@ -175,6 +175,7 @@ export class LibraryUiHost extends TypertRemoteService {
         }));
         return { status: 'OK', models: enhanced, sources: identified, catalogPath: catalog.filename, catalogRevision };
       }
+      if (operation === 'project_organize') return await project.organize(args.modelId, signal);
       if (operation === 'project_initialize') return await project.initialize(args, signal);
       if (operation === 'project_git_diagnose') {
         if (typeof args.sessionId === 'string' && args.sessionId) {
@@ -223,8 +224,6 @@ export class LibraryUiHost extends TypertRemoteService {
         try {
           return { ...await listRegisteredDirectoryChildren({
             source,
-            modelRoot: data.models.find(model => model.id === source.modelId)?.rootPath,
-            recordings: args.recordings === true,
             relativePath: args.relativePath,
             cursor: args.cursor,
             limit: args.limit,

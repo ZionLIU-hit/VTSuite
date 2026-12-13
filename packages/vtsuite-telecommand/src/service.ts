@@ -1,9 +1,9 @@
 import path from 'node:path';
-import { mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { VtPolicy } from './vt-policy.js';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
-import { ResourceResolver } from '../../vtsuite-library/src/search/resources.js';
+import { ResourceResolver, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 import { resourceId } from '../../vtsuite-library/src/search/resources.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
@@ -322,6 +322,33 @@ export class TelecommandService {
     if (result.status === 'OK' && Array.isArray(generated) && generated.length) {
       try {
         const files = generated.filter(file => typeof file.path === 'string');
+        // Operation receipts are immutable. The catalog keeps the old path when
+        // the user archives a flat BIN or copies a generated cache entry.
+        if (method === 'tc.artifact.list' || result.operationId) {
+          const catalog = await this.library.catalog.load(signal);
+          const sources = catalog.sources.filter(source => source.modelId === scope.modelId && source.type === 'file');
+          const key = (value: string) => path.normalize(value).toLowerCase();
+          const current = new Map(sources.map(source => [key(source.absolutePath), source]));
+          const moved = new Map(sources.filter(source => source.previousBinPath && source.resourceKind === 'command_library')
+            .map(source => [key(source.previousBinPath!), source]));
+          for (const file of files) {
+            const previous = file.path as string;
+            let source = current.get(key(previous));
+            if (!source) {
+              source = moved.get(key(previous));
+              // A new, explicitly named save can reuse a former root filename.
+              if (source && scope.rootPath && path.relative(path.join(scope.rootPath, '指令'), path.dirname(previous)) === ''
+                && await lstat(previous).catch(error => { if (error.code !== 'ENOENT') throw error; })) source = undefined;
+            }
+            if (!source) continue;
+            if (method !== 'tc.artifact.list') await sourceRoot(source, signal);
+            file.path = source.absolutePath;
+            file.sourceId = source.id;
+            file.resourceId = resourceId(source.id, '');
+          }
+          // Inspection must not register files or repopulate a cleared workset.
+          if (method === 'tc.artifact.list') return result;
+        }
         const registered = await this.library.catalog.registerMany(files.map(file => ({
           modelId: scope.modelId, path: file.path, displayName: file.name ?? file.source_command_id ?? '遥控 BIN',
           category: COMMAND_CATEGORY, resourceKind: 'command_library', tags: ['遥控', 'BIN', 'Runtime 产物'],

@@ -4,8 +4,9 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { CatalogService } from './catalog.js';
-import { checkSignal, fail, text, type Catalog, type Model, type Source } from '../types.js';
-import { projectFolders } from '../resource-kinds.js';
+import { checkSignal, fail, text, type Catalog, type Model } from '../types.js';
+import { organizeProject, standardSource } from './project-layout.js';
+import { projectFolders, RECORDING_SUBDIRECTORY } from '../resource-kinds.js';
 export { projectFolders } from '../resource-kinds.js';
 
 const exec = promisify(execFile);
@@ -22,6 +23,9 @@ const identity = (value: string) => process.platform === 'win32' ? value.toLower
 export class ProjectService {
   runtime?: ProjectRuntime;
   constructor(readonly catalog: CatalogService) {}
+  organize(modelId: unknown, signal: AbortSignal) {
+    return organizeProject(this.catalog, text(modelId, 'modelId', true), signal);
+  }
   async initialize(args: Record<string, unknown>, signal: AbortSignal) {
     const input = text(args.rootPath, 'rootPath', true, 32767);
     if (!path.isAbsolute(input) || input.includes('\0')) fail('INVALID_ARGUMENT', '主文件夹必须是本机绝对路径。');
@@ -48,6 +52,9 @@ export class ProjectService {
         catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') fail('PATH_CONFLICT', `“${folder}”被同名文件占用，请调整名称或选择其他主目录。原文件未修改。`); throw error; }
         if (!(await lstat(target)).isDirectory()) fail('PATH_CONFLICT', `“${folder}”必须是实际目录，不能是同名文件、符号链接或 Junction。`);
       }
+      const database = path.join(rootPath, '数据', RECORDING_SUBDIRECTORY);
+      await mkdir(database, { recursive: true });
+      if (!(await lstat(database)).isDirectory()) fail('PATH_CONFLICT', '数据库必须是实际目录。');
       let gitStatus = '未请求初始化 Git';
       if (args.initializeGit === true) {
         let top: string | undefined;
@@ -65,8 +72,7 @@ export class ProjectService {
       for (const [folder, category] of projectFolders) {
         const absolutePath = path.join(rootPath, folder);
         if (data.sources.some(s => s.modelId === model.id && identity(s.absolutePath) === identity(absolutePath))) continue;
-        const source: Source = { id: randomUUID(), modelId: model.id, type: 'directory', absolutePath, displayName: folder, category, tags: [], createdAt: now, updatedAt: now };
-        data.sources.push(source);
+        data.sources.push(standardSource(model.id, absolutePath, category));
       }
       return { status: 'OK', ...model, rootPath, workspaceId: workspace.workspaceId, modelId: model.id, gitStatus };
     });

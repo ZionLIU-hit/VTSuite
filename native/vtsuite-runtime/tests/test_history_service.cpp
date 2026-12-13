@@ -1,4 +1,7 @@
 #include "HistoryService.h"
+#include "history/HistoryCurrentProtocol.h"
+#include "tm/history/HistoryCacheCoordinator.h"
+#include "tm/history/HistoryStore.h"
 #include "history/HistoryPairedReduction.h"
 #include <QScopeGuard>
 #include "plot/PlotDsl.h"
@@ -58,6 +61,49 @@ private slots:
     QCOMPARE(result.value("status").toString(), QStringLiteral("OK"));
     QCOMPARE(result.value("directory").toString(), directory.path());
     QVERIFY(result.value("sources").toArray().isEmpty());
+  }
+
+  void managedDatabaseIncludesOnlyRegisteredLegacySessions() {
+    QTemporaryDir project;
+    QVERIFY(project.isValid());
+    HistoryCacheCoordinator::configureForTests(project.filePath(QStringLiteral("ledger")));
+    const auto resetLedger = qScopeGuard([] { HistoryCacheCoordinator::configureForTests({}); });
+    const auto data = project.filePath(QStringLiteral("数据"));
+    const auto database = QDir(data).filePath(QStringLiteral("database"));
+    QStringList sessions;
+    for (const auto& directory : {data, database}) {
+      HistoryStore store;
+      QString error;
+      QVERIFY2(store.start(directory, &error), qPrintable(error));
+      QVERIFY(store.append(QByteArray(8, 'x'), "fixture", "test", 1760000000000000000LL));
+      sessions.append(store.status().value("session_id").toString());
+      store.stop();
+    }
+    HistoryService service;
+    HistoryCallContext context;
+    context.modelId = QStringLiteral("model");
+    TelemetryDefinition variable;
+    variable.id = variable.name = variable.sourceSymbol = QStringLiteral("V");
+    variable.dataType = TelemetryDataType::UInt64;
+    variable.declaredLength = 8;
+    variable.bitWidth = 64;
+    context.currentProtocol = std::make_shared<HistoryCurrentProtocol>();
+    context.currentProtocol->setCurrent({variable}, {});
+    context.protocolGeneration = context.currentProtocol->generation();
+    QJsonObject args{{"modelId", context.modelId}, {"directory", database}};
+    const auto list = [&]() { return service.call("tm.history.sources", args, {}, context).value("sources").toArray(); };
+    QCOMPARE(list().size(), 1);
+    args["scope"] = QJsonObject{{"rootPath", project.path()}, {"sources", QJsonArray{
+      QJsonObject{{"type", "directory"}, {"absolutePath", data}}}}};
+    const auto both = list();
+    QCOMPARE(both.size(), 2);
+    QCOMPARE(both.first().toObject().value("id").toString(), sessions.last());
+    QCOMPARE(both.last().toObject().value("id").toString(), sessions.first());
+    args["recordingId"] = sessions.first();
+    QCOMPARE(service.call("tm.history.variables", args, {}, context).value("variables").toArray().size(), 1);
+    const auto oldName = sessions.first() + QStringLiteral(".sqlite");
+    QVERIFY(QFile::copy(QDir(data).filePath(oldName), QDir(database).filePath(oldName)));
+    QCOMPARE(list().size(), 2);
   }
 
   void emptyQueryWindowRejectedBeforeReadingRecordings() {

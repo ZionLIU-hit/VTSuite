@@ -4,12 +4,18 @@
 #include "RequestGuard.h"
 #include "presentation/CommandParameterPresentation.h"
 #include <QCryptographicHash>
+#include <QDate>
 #include <QFileInfo>
 #include <QFile>
 #include <QDir>
 #include <QHash>
 namespace vtsuite {
 namespace {
+void checkBinDirectory(const QString& path) {
+  const QFileInfo info(path);
+  require(!info.isSymLink() && !info.isJunction() && (!info.exists() || info.isDir()),
+      "BIN_SAVE_FAILED", "指令目录不可用或存在重定向。");
+}
 QString generatedPath(const QDir& directory, const QString& name, const QString& digest,
     const QByteArray& bytes, QHash<QString, QByteArray>& planned) {
   const int filenameBudget = 259 - QDir::toNativeSeparators(directory.absolutePath()).size() - 1;
@@ -123,10 +129,16 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
   activate(m, doc); QList<vtc::ArtifactService::BinaryInput> inputs;
   const auto& context = m.catalog.binaryContext();
   const bool modelOutput = !namedSave && !scope.rootPath.isEmpty();
-  require(!modelOutput || (!context.modelCommands().isEmpty() && QFileInfo(scope.rootPath).isDir() && !QFileInfo(scope.rootPath).isSymLink()),
+  require(!modelOutput || (!context.modelCommands().isEmpty() && QFileInfo(scope.rootPath).isDir() && !QFileInfo(scope.rootPath).isSymLink() && !QFileInfo(scope.rootPath).isJunction()),
       "BIN_SAVE_FAILED", "型号主目录不可用，请在型号库检查主文件夹。");
-  const QDir outputDirectory(modelOutput ? context.modelCommands() : QDir(context.binRoot()).filePath("指令"));
-  if (!namedSave) require(!QFileInfo(outputDirectory.absolutePath()).isSymLink(), "BIN_SAVE_FAILED", "指令目录不能重定向。");
+  QDir outputDirectory(modelOutput ? context.modelCommands() : QDir(context.binRoot()).filePath("指令"));
+  if (!namedSave) checkBinDirectory(outputDirectory.absolutePath());
+  if (modelOutput) {
+    outputDirectory.setPath(outputDirectory.filePath("独立指令"));
+    checkBinDirectory(outputDirectory.absolutePath());
+    outputDirectory.setPath(outputDirectory.filePath(QDate::currentDate().toString(Qt::ISODate)));
+    checkBinDirectory(outputDirectory.absolutePath());
+  }
   QHash<QString, QByteArray> planned;
   for (const auto& g : generated) {
     vtc::PreviewResult encoded;
@@ -145,7 +157,7 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
     if (!namedSave) {
       input.verifiedContentSha256 = QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex());
       const QDir directory(c->targetType == "dynamics" ? outputDirectory.filePath("动力学") : outputDirectory.absolutePath());
-      require(!QFileInfo(directory.absolutePath()).isSymLink(), "BIN_SAVE_FAILED", "指令目录不能重定向。");
+      checkBinDirectory(directory.absolutePath());
       input.outputPath = generatedPath(directory, c->name, input.verifiedContentSha256, r.encoded, planned);
       input.saveInModelCommands = modelOutput;
     }

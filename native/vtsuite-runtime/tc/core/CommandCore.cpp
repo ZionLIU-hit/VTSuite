@@ -2472,7 +2472,7 @@ bool CommandCatalog::loadBinaryPayload(CommandDefinition *command, QString *erro
         return false;
     }
     const QString resource = binaryContext_.resolveReadPath(
-        command->resourcePath, command->metadata, error);
+        command->resourcePath, command->metadata, error, command->resourceSha256);
     if (resource.isEmpty()) return false;
     QFile payload(resource);
     if (!payload.open(QIODevice::ReadOnly)) {

@@ -147,12 +147,47 @@ bool loadProtocol(const QString& path, QVector<TelemetryDefinition>* definitions
   return ProtocolJsonCodec::loadFromFile(path, definitions, error, metadata);
 }
 
-Recording readRecording(const QString& directory, const QString& id, bool requireProtocol) {
+// A managed database may coexist with old, still-open sessions. Resolve each
+// session once against its real folder; never borrow snapshots from another root.
+struct RecordingRoots {
+  QString primary;
+  QString legacy;
+
+  bool legacySession(const QString& id) const {
+    if (legacy.isEmpty() || QUuid(id).isNull()) return false;
+    const QFileInfo file(QDir(legacy).filePath(id + QStringLiteral(".sqlite")));
+    const QFileInfo snapshot(protocolSnapshotPath(file.filePath()));
+    return file.isFile() && !file.isSymLink() && !snapshot.isSymLink()
+      && !QFileInfo::exists(QDir(primary).filePath(file.fileName()));
+  }
+};
+
+RecordingRoots recordingRoots(const QString& directory, const QJsonObject& scope) {
+  RecordingRoots roots{directory, {}};
+  const auto project = scope.value("rootPath").toString();
+  if (!QDir::isAbsolutePath(project)) return roots;
+  const QFileInfo data(QDir(project).filePath(QStringLiteral("数据")));
+  const QFileInfo database(QDir(data.filePath()).filePath(QStringLiteral("database")));
+  if (data.isSymLink() || data.isJunction() || database.isSymLink() || database.isJunction()
+      || database != QFileInfo(directory)) return roots;
+  for (const auto& item : scope.value("sources").toArray()) {
+    const auto source = item.toObject();
+    if (source.value("type") == QStringLiteral("directory")
+        && QFileInfo(source.value("absolutePath").toString()) == data) {
+      roots.legacy = data.absoluteFilePath();
+      break;
+    }
+  }
+  return roots;
+}
+
+Recording readRecording(const RecordingRoots& roots, const QString& id, bool requireProtocol) {
   if (id.isEmpty() || id.contains(QLatin1Char('/')) || id.contains(QLatin1Char('\\')))
     fail(QStringLiteral("录制会话 ID 无效。"));
   Recording recording;
   recording.id = id;
-  recording.databasePath = QDir(directory).filePath(id + QStringLiteral(".sqlite"));
+  const auto& root = roots.legacySession(id) ? roots.legacy : roots.primary;
+  recording.databasePath = QDir(root).filePath(id + QStringLiteral(".sqlite"));
   if (!QFileInfo::exists(recording.databasePath))
     fail(QStringLiteral("找不到录制 %1.sqlite。").arg(id));
 
@@ -233,19 +268,23 @@ QJsonObject publicSampleIdentity(const HistoryStateChangeSearch::Cursor& cursor,
   return result;
 }
 
-QJsonArray listRecordings(const QString& directory, const HistoryCallContext& context,
+QJsonArray listRecordings(const RecordingRoots& roots, const HistoryCallContext& context,
                           const std::shared_ptr<std::atomic_bool>& cancellation) {
-  const QFileInfo root(directory);
-  if (!root.isAbsolute() || !root.isDir()) fail(QStringLiteral("所选录制目录不可用。"));
   QString currentFingerprint;
   if (context.currentProtocol && context.currentProtocol->isLoaded())
     currentFingerprint = context.currentProtocol->decodeFingerprint(context.protocolGeneration);
   QJsonArray sources;
-  const auto files = QDir(directory).entryInfoList({QStringLiteral("*.sqlite")}, QDir::Files, QDir::Name);
+  auto files = QDir(roots.primary).entryInfoList({QStringLiteral("*.sqlite")}, QDir::Files, QDir::Name);
+  if (!roots.legacy.isEmpty()) {
+    for (const auto& file : QDir(roots.legacy).entryInfoList({QStringLiteral("*.sqlite")}, QDir::Files, QDir::Name)) {
+      checkpoint(cancellation);
+      if (roots.legacySession(file.completeBaseName())) files.append(file);
+    }
+  }
   for (const auto& file : files) {
     checkpoint(cancellation);
     const QString id = file.completeBaseName();
-    auto recording = readRecording(directory, id, false);
+    auto recording = readRecording(roots, id, false);
     if (recording.definitions.isEmpty() && currentFingerprint.isEmpty()) continue;
     if (recording.protocolFingerprint.isEmpty()) recording.protocolFingerprint = currentFingerprint;
     const qint64 toExclusiveNs = recording.metadata.maxReceiveNs == std::numeric_limits<qint64>::max()
@@ -270,7 +309,7 @@ QJsonArray listRecordings(const QString& directory, const HistoryCallContext& co
 }
 
 std::shared_ptr<HistoryCurrentProtocol> protocolFor(
-    const HistoryCallContext& context, const QString& directory, const QStringList& recordingIds,
+    const HistoryCallContext& context, const RecordingRoots& roots, const QStringList& recordingIds,
     quint64* generation, QVector<TelemetryDefinition>* definitions, QJsonObject* metadata,
     const std::shared_ptr<std::atomic_bool>& cancellation) {
   if (context.currentProtocol && context.currentProtocol->isLoaded()) {
@@ -282,10 +321,10 @@ std::shared_ptr<HistoryCurrentProtocol> protocolFor(
     return context.currentProtocol;
   }
   if (recordingIds.isEmpty()) fail(QStringLiteral("查询需要至少一个录制来源。"));
-  auto recording = readRecording(directory, recordingIds.first(), true);
+  auto recording = readRecording(roots, recordingIds.first(), true);
   for (qsizetype index = 1; index < recordingIds.size(); ++index) {
     checkpoint(cancellation);
-    const auto candidate = readRecording(directory, recordingIds[index], true);
+    const auto candidate = readRecording(roots, recordingIds[index], true);
     if (candidate.protocolFingerprint != recording.protocolFingerprint)
       fail(QStringLiteral("所选录制使用不同的协议快照，请分别查询或先选择匹配的当前协议。"));
   }
@@ -297,13 +336,13 @@ std::shared_ptr<HistoryCurrentProtocol> protocolFor(
   return protocol;
 }
 
-QJsonArray frozenBounds(const QString& directory, const QStringList& ids,
+QJsonArray frozenBounds(const RecordingRoots& roots, const QStringList& ids,
                         qint64 fromNs, qint64 toNs,
                         const std::shared_ptr<std::atomic_bool>& cancellation) {
   QJsonArray result;
   for (const auto& id : ids) {
     checkpoint(cancellation);
-    const auto recording = readRecording(directory, id, false);
+    const auto recording = readRecording(roots, id, false);
     const auto& metadata = recording.metadata;
     if (metadata.upperSequence <= 0 || metadata.maxReceiveNs < fromNs || metadata.minReceiveNs > toNs) continue;
     result.append(QJsonObject{
@@ -513,10 +552,11 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
     if (!QFileInfo(directory).isAbsolute() || !QFileInfo(directory).isDir())
       fail(QStringLiteral("所选录制目录不可用。"));
 
+    const auto roots = recordingRoots(directory, parameters.value("scope").toObject());
     if (method == QStringLiteral("tm.history.sources")) {
       const int offset = qMax(0, int(integerField(parameters, "offset", 0)));
       const int limit = qBound(1, int(integerField(parameters, "limit", 500)), 500);
-      const auto all = listRecordings(directory, context, token);
+      const auto all = listRecordings(roots, context, token);
       const QString keyword = parameters.value("keyword").toString().trimmed();
       const bool hasFrom = parameters.contains("fromNs");
       const bool hasTo = parameters.contains("toNs");
@@ -569,7 +609,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       QVector<TelemetryDefinition> definitions;
       QString resolvedRecordingId = recordingId;
       if (!recordingId.isEmpty()) {
-        const auto recording = readRecording(directory, recordingId, false);
+        const auto recording = readRecording(roots, recordingId, false);
         definitions = recording.definitions;
         resolvedRecordingId = recording.id;
       }
@@ -625,7 +665,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       quint64 generation = 0;
       QVector<TelemetryDefinition> definitions;
       QJsonObject protocolMetadata;
-      auto protocol = protocolFor(context, directory, sourceIds, &generation,
+      auto protocol = protocolFor(context, roots, sourceIds, &generation,
         &definitions, &protocolMetadata, token);
       QHash<QString, TelemetryDefinition> definitionsById;
       for (const auto& definition : definitions) definitionsById.insert(definition.id, definition);
@@ -648,7 +688,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       request.requireSampleCount = false;
       request.plotPixelWidth = qBound(120, int(integerField(parameters, "pixelWidth", 1200)), 10000);
       request.useFixedBounds = true;
-      request.fixedBounds = frozenBounds(directory, sourceIds, fromNs, toNs, token);
+      request.fixedBounds = frozenBounds(roots, sourceIds, fromNs, toNs, token);
       if (parameters.contains("maxSamples")) request.maxSamples = qMax<qint64>(1, integerField(parameters, "maxSamples"));
 
       const QString queryId = QUuid::createUuid().toString(QUuid::WithoutBraces);

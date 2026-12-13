@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
@@ -288,12 +288,20 @@ export class HistoryService {
     if (directory && (directory === saved || scope.model?.sources.some(source =>
       source.type === 'directory' && isWithinDirectory(directory, source.absolutePath)))) return directory;
     if (key && directory) this.agentDirectories.delete(key);
-    // Older clients also cached the automatic fallback to the data root.
-    // A new explicit choice of that same root must continue to reach legacy recordings.
-    if (saved && settings['explicit:' + scope.id] !== saved && scope.model) {
+    // Old clients pinned 数据 explicitly even during automatic discovery. Once
+    // its last SQLite file moves to database, don't reopen an empty directory.
+    // An explicitly selected folder with remaining recordings stays accessible.
+    if (saved && scope.model) {
       const data = experimentDataSource(scope.model.sources, scope.model.rootPath);
-      if (data && path.relative(data.absolutePath, saved) === '')
+      if (data && path.relative(data.absolutePath, saved) === '') {
+        if (settings['explicit:' + scope.id] === saved) {
+          const root = scope.model.rootPath;
+          if (!root || path.relative(path.join(root, '数据'), saved) !== '') return saved;
+          const files = await readdir(await sourceRoot(data, signal), { withFileTypes: true });
+          if (files.some(file => file.isFile() && /\.sqlite$/i.test(file.name))) return saved;
+        }
         return await this.defaultRecordingDirectory(scope, signal) || saved;
+      }
     }
     return saved;
   }
@@ -490,7 +498,14 @@ export class HistoryService {
         const matched = exact.length ? exact : rows.filter(item =>
           [item.displayName, item.name].some(value => typeof value === 'string'
             && value.toLocaleLowerCase().includes(selector.toLocaleLowerCase())));
-        candidates.push(...matched.map(source => ({ source, directory: result.directory as string ?? candidateDirectory })));
+        for (const source of matched) {
+          // A managed database includes pending legacy sessions. The subsequent
+          // walk of registered directories may encounter the same file again.
+          if (typeof source.databasePath === 'string' && candidates.some(candidate =>
+            typeof candidate.source.databasePath === 'string'
+            && path.relative(candidate.source.databasePath, source.databasePath as string) === '')) continue;
+          candidates.push({ source, directory: result.directory as string ?? candidateDirectory });
+        }
         if (exact.length) break;
       } catch (error) {
         if (directory !== undefined || !(error instanceof RuntimeFailure)

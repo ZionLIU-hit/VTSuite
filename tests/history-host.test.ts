@@ -1230,3 +1230,20 @@ test('opening history before the first recording does not pin the managed data r
     assert.equal((await list()).directory, database);
   } finally { await service.dispose(); }
 });
+
+test('a saved managed data root follows migrated recordings while a populated legacy folder remains selectable', async () => {
+  const { service, signal, model, library, recordingDirectory, inputs } = await setup();
+  try {
+    const data = path.join(recordingDirectory, '数据');
+    const database = path.join(data, 'database');
+    await mkdir(database, { recursive: true });
+    await library.catalog.change(signal, catalog => { catalog.models.find(item => item.id === model.id)!.rootPath = recordingDirectory; });
+    await library.catalog.register({ modelId: model.id, path: data, category: '试验数据' }, signal);
+    const list = (directory?: string) => service.forUi('sources.list', { modelId: model.id, directory }, signal);
+    assert.equal((await list(data)).directory, data);
+    assert.equal((await list()).directory, database);
+    assert.equal((inputs.at(-1)!.args.scope as HistoryRecord).rootPath, recordingDirectory);
+    await writeFile(path.join(data, 'unmoved.sqlite'), '');
+    assert.equal((await list()).directory, data);
+  } finally { await service.dispose(); }
+});

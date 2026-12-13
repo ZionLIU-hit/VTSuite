@@ -9,7 +9,7 @@ export function SaveBinModal({ controller, library, pickDirectory }: ModalProps)
     const name = String(modal.filename ?? '').trim();
     if (!name || /[\\/<>:"|?*]/.test(name) || name === '.' || name === '..') throw new Error('请填写有效的 BIN 文件名。');
     const filename = /\.bin$/i.test(name) ? name : name + '.bin';
-    const destination = await controller.request('resolve_path', { path: modal.directory }, modelId);
+    const destination = await controller.request('resolve_path', { path: modal.directory, prepareBinDirectory: modal.directory === modal.managedDirectory }, modelId);
     if (destination.status === 'REGISTRATION_REQUIRED') throw new Error('请先在型号库登记保存目录。');
     if (destination.type !== 'directory') throw new Error('保存位置必须是当前型号已登记的目录。');
     const result = await controller.api(modal.method, { ...modal.args, saveTo: { sourceId: destination.sourceId, relativePath: [destination.relativePath, filename].filter(Boolean).join('/'), protocolVersion: modal.protocolVersion } }, modelId);
