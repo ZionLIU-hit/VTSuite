@@ -1,3 +1,9 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { SpecialEditor } from '../packages/vtsuite-testing-ui/src/special-command-editor.js';
+import { pendingStep, type PendingItem } from '../packages/vtsuite-telecommand-ui/src/pending.js';
+import { checkSpecialCommands, specialPatch, specialDetails, type SpecialCommand } from '../packages/vtsuite-testing-ui/src/special-commands.js';
+
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { TestingController } from '../packages/vtsuite-testing-ui/src/controller.js';
@@ -111,4 +117,67 @@ test('pending commands keep named interfaces without copying mutable addresses o
     bin_resource_id: 'resource1', target_type: 'dynamics', ...route });
   assert.ok(!c.addCommands([{ ...bin, ...route, interface_id: '' }]).ok);
   assert.equal(c.getSnapshot().draft, draft);
+});
+
+const injection: SpecialCommand = { kind: 'parameter_injection', revision: 'table-1', items: [{
+  field: { row: 1, code: '0F00', type: 'int16', name: '温度', little: true, unit: '℃', description: '',
+    symbol: 'T', group: '', variable: '', options: [], initial: '' }, value: '-2',
+}] };
+const replacement: SpecialCommand = { kind: 'telemetry_replacement', rows: [
+  { address: '0x101', length: '4', offset: '-2' }, { address: '0x102', length: '8', offset: '' },
+] };
+
+function specialPending(data: SpecialCommand) {
+  const { parameters } = specialPatch({ header: 'AA' }, data);
+  const item: PendingItem = {
+    model: 'A', key: 'K', name: '测试', code: 'T', hash: 'hash', target: 'standard', size: 1, semantics: 'command_payload',
+    source: { kind: 'command', protocolResourceId: 'P', protocolVersion: '1', commandId: 'T', parameters },
+    specialSnapshot: data.kind === 'parameter_injection' ? { revision: data.revision, items: data.items } : { rows: data.rows, revision: '' },
+  };
+  return pendingStep(item);
+}
+
+test('special commands keep editable rows, automatic offsets and exact TC encoding through pending and JSON', () => {
+  const c = controller();
+  assert.deepEqual(c.addCommands([specialPending(injection), specialPending(replacement)]), { ok: true, count: 2 });
+  const [a, b] = c.getSnapshot().draft!.steps.map(step => JSON.parse(JSON.stringify(step.payload)));
+  assert.equal(a.command_source, 'protocol_command');
+  assert.deepEqual(a.special_command, injection);
+  assert.deepEqual(a.parameters, { header: 'AA', 参数注入数据: '0F00FEFF' });
+  assert.deepEqual(specialDetails(a)?.rows, [{ name: '0F00 温度', value: '-2 ℃' }]);
+  assert.deepEqual(b.special_command, replacement);
+  assert.deepEqual(b.parameters, { header: 'AA', 遥测替换数据: 'E3020000010100000004FFFFFFFE000001020000000800000002' });
+  assert.match(specialDetails(b)!.rows[1].value, /偏移 2（自动）/);
+  b.special_command.rows[0].length = '6';
+  assert.equal(specialDetails(b), undefined);
+  assert.match(specialDetails(specialPatch(b.parameters, b.special_command))!.rows[1].value, /偏移 4（自动）/);
+  a.special_command.items[0].value = '65536';
+  assert.deepEqual(specialPatch(a.parameters, a.special_command).parameters, { header: 'AA', 参数注入数据: '' });
+});
+
+test('special snapshot and encoded command disagreements reject the entire transfer', () => {
+  const c = controller();
+  const result = c.addCommands([specialPending(injection), { ...specialPending(replacement), parameters: { 遥测替换数据: '00' } }]);
+  assert.equal(result.ok, false);
+  assert.equal(c.getSnapshot().draft, undefined);
+});
+
+test('special preflight inspects conditional branch snapshots as well as regular commands', () => {
+  const step = makeStep('CONDITIONAL_SINGLE');
+  const payload = specialPatch({}, replacement);
+  step.payload = { conditional_branches: [{ branch_id: 'B', payload }] };
+  assert.doesNotThrow(() => checkSpecialCommands([step]));
+  payload.parameters['遥测替换数据'] = 'E300';
+  assert.throws(() => checkSpecialCommands([step]), /第 1 步第 1 个分支专用参数与码字不一致/);
+});
+
+test('restored editor exposes named injection inputs and editable replacement entries without a live service', () => {
+  const render = (data: SpecialCommand) => renderToStaticMarkup(createElement(SpecialEditor, {
+    data, kind: data.kind, parameters: specialPatch({}, data).parameters,
+    read: async () => { throw new Error('no remote request'); }, change() {},
+  }));
+  assert.match(render(injection), /温度 本次值/);
+  const html = render(replacement);
+  assert.match(html, /第 1 条地址/);
+  assert.match(html, /自动 2/);
 });

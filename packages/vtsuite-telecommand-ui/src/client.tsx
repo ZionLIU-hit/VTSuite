@@ -18,7 +18,7 @@ import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { telecommandRemote, type TcCall } from './remote.js';
 import { TelecommandController, type TcState } from './controller.js';
-import { PendingPanel } from './pending-panel.js';
+import { PendingPanel, useSendRoutes } from './pending-panel.js';
 import { ZlqSplitPage } from './zlq-split-modal.js';
 import splitStyles from './zlq-split-page.css';
 import explorerStyles from './explorer-page.css';
@@ -94,6 +94,7 @@ function mount(root: Context) {
   function Agent(props: PropsRuntime<'vtsuite.tc-agent'> & PropsRenderFactories) { return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>; }
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.tc-agent'> & PropsRenderFactories) {
     const state = useTc(controller), shared = useSyncExternalStore(library.subscribe, library.getSnapshot), model = shared.models.find(m => m.id === state.modelId);
+    const sendRoutes = useSendRoutes(controller, state);
     const [interfacesOpen, setInterfacesOpen] = useState(false);
     const [binSourceOpen, setBinSourceOpen] = useState(false);
     const [binImport, setBinImport] = useState<{ resourceId: string; name: string }>();
@@ -133,8 +134,8 @@ function mount(root: Context) {
       </FloatingMessages>
       <div className="vtc-editor-area">{!model ? <div className="vtc-central-empty"><TcMark size={42}/><h2>选择型号开始遥控工作</h2><p>协议、BIN 和固件继续由综合库统一登记。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>到型号库创建或选择型号</button></div> : <React.Fragment key={state.modelId}>
         <div className="vtc-send-page" hidden={state.page !== 'catalog'}>
-          <BinCatalog key={JSON.stringify([state.modelId, state.catalogFilter])} controller={controller} state={state} onImport={() => setBinSourceOpen(true)}/>
-          <PendingPanel controller={controller} state={state} testing={ctx.vtsuiteWorkbench.testing}/>
+          <BinCatalog interfaces={sendRoutes} key={JSON.stringify([state.modelId, state.catalogFilter])} controller={controller} state={state} onImport={() => setBinSourceOpen(true)}/>
+          <PendingPanel interfaces={sendRoutes} controller={controller} state={state} testing={ctx.vtsuiteWorkbench.testing}/>
           <InspectionPanel controller={controller} state={state}/>
         </div>
         <div className="vtc-cut-workspace" hidden={state.page !== 'split'}><ZlqSplitPage controller={controller} state={state}/></div>

@@ -114,6 +114,23 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     if (id === 'bin-open-directory') { controller.patch({ modal: { kind: 'resource', resourceType: 'bin', action: 'open-directory', path: '', candidates: [], registration: false } }); return; }
     if (id === 'bin-clear') { controller.patch({ modal: { kind: 'clear-bins' } }); return; }
     if (id === 'bin-refresh' && menu.context === 'bin-empty') { controller.catalogChanged(state.modelId); return; }
+    if (id === 'bin-load') {
+      const ids = [...new Set(menu.resourceIds ?? (menu.resourceId ? [menu.resourceId] : []))];
+      if (!ids.length) return;
+      await controller.work('加入指令工作集', async modelId => {
+        try {
+          for (const resourceId of ids) {
+            if (controller.getSnapshot().modelId !== modelId) return;
+            await controller.api('tc.bin.workset.openFile', { resourceId }, modelId);
+          }
+          controller.patch({ catalogFilter: { openedOnly: true }, notice: '所选指令已加入工作集。' }, modelId);
+        } finally {
+          controller.catalogChanged(modelId);
+          if (controller.getSnapshot().modelId === modelId) await controller.refreshBins(0, true);
+        }
+      });
+      return;
+    }
     if (id === 'bin-enqueue') { enqueue(menu.resourceIds ?? []); return; }
     if (id === 'bin-decode' && menu.resourceId) { schedule(() => controller.previewBin(menu.resourceId!)); return; }
     await dispatchBinMenuAction(menu.context, id, menu.resourceId, menu.resourceIds, menu.name, {
@@ -241,22 +258,22 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       </div>
     </div>
     <div className="vtc-explorer-mode" hidden={!catalog}>
-      <div className="vtc-tree-heading"><strong>指令目录</strong></div>
+      <div className="vtc-tree-heading"><strong>指令资源</strong></div>
       <div className="vtc-explorer-actions">
-        <button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-file' } })}>打开文件</button>
-        <button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-directory' } })}>打开目录</button>
+        <button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-file' } })}>加载文件</button>
+        <button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-directory' } })}>加载目录</button>
       </div>
       <div className="vtc-catalog-filters" ref={binList} onContextMenu={event => openMenu(event, 'bin-empty')}
         onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:bin', event.currentTarget.scrollTop)}>
-        <button aria-pressed={!filter?.folder && !filter?.openedOnly} onClick={() => controller.patch({ catalogFilter: undefined })}>全部指令<small>{index?.total}</small></button>
-        <button aria-pressed={!!filter?.openedOnly} onClick={() => controller.patch({ catalogFilter: { openedOnly: true } })}>已打开<small>{index?.opened}</small></button>
+        <button title="本型号已登记的 BIN 和目录中的指令，可直接发送" aria-pressed={!filter?.folder && !filter?.openedOnly} onClick={() => controller.patch({ catalogFilter: undefined })}>型号指令库<small>{index?.total}</small></button>
+        <button title="已加载的指令引用，重启保留。移除不影响原文件" aria-pressed={!!filter?.openedOnly} onClick={() => controller.patch({ catalogFilter: { openedOnly: true } })}>指令工作集<small>{index?.opened}</small></button>
         {!!folders.size && <div className="vtc-filter-divider"/>}
         {[...folders.values()].map(renderFolder)}
       </div>
       {filter?.openedOnly && !!index?.opened && <button className="vtc-clear-open" disabled={!!state.busy}
-        onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空打开记录</button>}
+        onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空工作集</button>}
     </div>
-    {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).filter(item => menu.opened || !['bin-remove', 'bin-remove-batch'].includes(item.id)).map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}
+    {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).filter(item => menu.opened ? item.id !== 'bin-load' : !['bin-remove', 'bin-remove-batch'].includes(item.id)).map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}
   </section>;
 }
 

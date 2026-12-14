@@ -21,6 +21,7 @@ export type Atom = Json & {
 export type Expectation = Json & { mode?: string; timeout_ms?: number; stable_for_ms?: number; logic?: 'AND' | 'OR'; atoms: Atom[]; report?: ReportOptions };
 export type Dispatch = Json & { mode?: string; anchor?: string; delay_ms?: number; timeout_ms?: number; after_condition_delay_ms?: number; criteria_group?: Expectation | null };
 export type Payload = Json & {
+  special_command?: import('./special-commands.js').SpecialCommand;
   dispatch_mode?: string;
   command_source?: string;
   command_id?: string;

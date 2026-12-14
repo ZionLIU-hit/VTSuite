@@ -19,6 +19,9 @@ test('trigger, command and telemetry editors group related fields with their act
   assert.match(html, /vt-test-action.*指令来源.*目标通道.*vt-test-payload.*协议指令/s);
   assert.doesNotMatch(html, /<span>遥控协议<|请先选择协议|vt-test-criterion-fields|placeholder="目标值"/);
   assert.match(html, /data-criterion-group="expectation"/);
+  assert.match(html, /浏览遥测…/);
+  assert.match(html, /浏览协议指令/);
+  assert.doesNotMatch(html, /vt-test-shelf/);
   assert.doesNotMatch(html, /<strong>单参数判据|查看编码预览/);
 });
 

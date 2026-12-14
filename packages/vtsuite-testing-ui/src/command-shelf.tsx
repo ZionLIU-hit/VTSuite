@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { commandDragProps, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
-import { loadCommandFiles, loadCommands, type CommandRead } from './command-options.js';
-import { telemetryCatalog, telemetryDragType } from './resource-focus.js';
-import type { EditorResources, ResourceChoice, TelemetryPicker } from './step-editor.js';
-import { makeStep, type Json, type Payload, type Step } from './model.js';
+import { loadCommandFiles, loadCommands, type CommandOption, type CommandRead } from './command-options.js';
+import { Dialog } from './components.js';
+import { emptySpecial } from './special-commands.js';
+import type { EditorResources, ResourceChoice } from './step-editor.js';
+import { makeStep, type Payload, type Step } from './model.js';
 
-type CommandChoice = ResourceChoice & { targetType?: string };
+type CommandChoice = CommandOption;
 type Files = Awaited<ReturnType<typeof loadCommandFiles>>;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -33,7 +34,7 @@ export function commandKey(protocol: string, command: string) {
   return JSON.stringify([protocol, command]);
 }
 
-// One set of summaries is shared by the shelf and every branch of the current editor.
+// One set of summaries is shared by the picker and every branch of the current editor.
 // A command ID is only unique within its protocol. Never bind an ambiguous ID by name.
 export function catalogRows(groups: { protocol: ResourceChoice; commands: CommandChoice[] }[]): CatalogCommand[] {
   const seen = new Set<string>(), duplicate = new Set<string>();
@@ -85,81 +86,109 @@ export function commandStep(item: CommandDrag, files: Pick<EditorResources, 'pro
     payload.protocol_resource_id = file.id;
     payload.parameters = {};
     if (command) payload.command_id = command.id;
+    if (command?.specialKind) payload.special_command = emptySpecial(command.specialKind);
   }
   return { ...makeStep('COMMAND'), step_name: command?.label || file.label, payload };
 }
 
-export function CommandShelf({ resources, modelId, insert, busy, close, telemetry, chooseLibrary, definitions, ready, insertTelemetry, browse }: {
-  telemetry: boolean; chooseLibrary(kind: 'command' | 'telemetry'): void; definitions: Json[]; ready: boolean;
-  insertTelemetry(picks: Json[]): void; browse?: TelemetryPicker;
-  resources: EditorResources; modelId: string; insert(item: CommandDrag): void; busy: boolean; close(): void;
+type BrowserRow = CommandOption & { protocolResourceId?: string };
+type GroupBy = 'category' | 'folder';
+
+export function commandGroups(rows: BrowserRow[], by: GroupBy, search: string, selected: string) {
+  const query = search.trim().toLocaleLowerCase();
+  const groups = new Map<string, number>();
+  const found = [];
+  let total = 0;
+  for (const row of rows) {
+    const path = row.path?.replaceAll('\\', '/') || '';
+    const folder = path.slice(0, Math.max(0, path.lastIndexOf('/')));
+    const category = row.category?.trim() || '未分类';
+    if (query && ![row.label, path, category].some(value => value.toLocaleLowerCase().includes(query))) continue;
+    const group = by === 'category' ? category : folder || '未分目录';
+    groups.set(group, (groups.get(group) || 0) + 1);
+    total++;
+    if (!selected || group === selected) found.push({ row, group });
+  }
+  return { found, total, groups: [...groups].sort(([a], [b]) => a.localeCompare(b, 'zh-CN', { numeric: true })) };
+}
+
+// Insertion is non-modal so rows can also be dragged onto the step list.
+// A field picker can only change the current command.
+export function CommandBrowser({ resources, modelId = '', insert, busy, close, mode, rows, value }: {
+  resources: EditorResources; modelId?: string; insert(item: CommandDrag): void; busy?: boolean; close(): void;
+  mode?: 'bin' | 'command'; rows?: CatalogCommand[]; value?: string;
 }) {
-  const [bin, showBins] = useState(false);
+  const [bin, showBins] = useState(mode === 'bin');
+  const [by, groupBy] = useState<GroupBy>(bin ? 'folder' : 'category');
+  const [group, selectGroup] = useState('');
   const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(80);
-  const [tmSearch, searchTm] = useState('');
-  const [tmLimit, setTmLimit] = useState(80);
-  const telemetryRows = useMemo(() => telemetry ? telemetryCatalog(definitions) : [], [definitions, telemetry]);
-  const tmQuery = tmSearch.trim().toLocaleLowerCase();
-  const found = useMemo(() => tmQuery ? telemetryRows.filter(row => row.search.includes(tmQuery)) : telemetryRows, [telemetryRows, tmQuery]);
+  const choose = (group: string) => { selectGroup(group); setLimit(80); };
+  const switchTo = (bin: boolean) => { showBins(bin); groupBy(bin ? 'folder' : 'category'); choose(''); setSearch(''); };
   const catalog = resources.catalog;
-  const rows: (ResourceChoice & { protocolResourceId?: string })[] = bin ? resources.bins : catalog?.rows ?? [];
-  const query = search.trim().toLocaleLowerCase();
-  const filtered = !telemetry && query ? rows.filter(row => row.label.toLocaleLowerCase().includes(query)) : rows;
+  const items = bin ? resources.bins : rows ?? catalog?.rows;
+  const { groups, found, total } = useMemo(() => commandGroups(items || [], by, search, group), [items, by, search, group]);
   const error = resources.fileError || (!bin && catalog?.error);
-  const commands = (binOnly: boolean) => {
-    chooseLibrary('command');
-    if (bin !== binOnly) { showBins(binOnly); setSearch(''); setLimit(80); }
-  };
-  return <aside className="vt-test-shelf" aria-label={telemetry ? '遥测库' : '指令库'}>
-    <header>
-      <div role="group" aria-label="资源类型">
-        <button aria-pressed={!telemetry && !bin} onClick={() => commands(false)}>协议指令</button>
-        <button aria-pressed={!telemetry && bin} onClick={() => commands(true)}>BIN</button>
-        <button aria-pressed={telemetry} onClick={() => chooseLibrary('telemetry')}>遥测</button>
-      </div>
-      <button className="vt-test-icon" onClick={close} aria-label="收起资源库">×</button>
-    </header>
-    {telemetry ? <>
-      <div className="vt-test-actions">
-        <input type="search" aria-label="搜索遥测" value={tmSearch} placeholder="名称、标识或分包"
-          onChange={event => { searchTm(event.target.value); setTmLimit(80); }}/>
-        {browse && <button disabled={busy || !ready} onClick={() => browse(insertTelemetry)}>多选</button>}
-      </div>
-      <div className="vt-test-shelf-items vt-test-tm-items">
-        {!telemetryRows.length ? <small>请先在遥测中加载协议</small>
-          : !found.length ? <small>未找到匹配的遥测</small>
-          : !ready && <small>选择判据区，或将遥测拖入条件列表</small>}
-        {found.slice(0, tmLimit).map(({ id, key, name, detail, definition }) =>
-          <button key={key} disabled={busy} aria-disabled={!ready || busy} draggable={!busy}
-            title={[id, name, detail].filter(Boolean).join(' · ')}
-            onDragStart={event => {
-              event.dataTransfer.setData(telemetryDragType, JSON.stringify({ modelId, key }));
-              event.dataTransfer.effectAllowed = 'copy';
-            }}
-            onClick={() => { if (ready) insertTelemetry([definition]); }}>
-            <span>{id}</span>{name && <span>{name}</span>}{detail && <small>{detail}</small>}
-          </button>)}
-        {found.length > tmLimit && <button onClick={() => setTmLimit(tmLimit + 80)}>加载更多</button>}
-      </div>
-    </> : <>
-      <div className="vt-test-actions">
-        <input type="search" value={search} aria-label="搜索指令" placeholder={bin ? '搜索文件名' : '搜索名称或代号'}
-          onChange={e => { setSearch(e.target.value); setLimit(80); }}/>
-        <button className="vt-test-icon" aria-label="刷新指令列表" title="刷新指令列表" onClick={resources.refreshFiles}>↻</button>
-      </div>
-      {error && <p role="alert" className="vt-test-inline-alert">{error}</p>}
-      <div className="vt-test-shelf-items">
-        {filtered.slice(0, limit).map(row => {
+  const loading = resources.loadingFiles || (!bin && catalog?.loading);
+  return <Dialog className="vt-command-browser" title={mode ? (bin ? '选择 BIN 指令' : '选择协议指令') : '插入指令'}
+    nonModal={!mode} close={close} actions={<><span>{found.length} 条</span><button onClick={close}>取消</button></>}>
+    <div className="vt-test-actions">
+      {!mode && <>
+        <button aria-pressed={!bin} onClick={() => switchTo(false)}>协议指令</button>
+        <button aria-pressed={bin} onClick={() => switchTo(true)}>BIN 文件</button>
+      </>}
+      {bin && <select value={by} aria-label="分组方式" onChange={event => { groupBy(event.target.value as GroupBy); choose(''); }}>
+        <option value="folder">按目录</option><option value="category">按分类</option>
+      </select>}
+      <input type="search" value={search} aria-label="搜索指令" placeholder="搜索编号、名称或分类"
+        onChange={e => { setSearch(e.target.value); choose(''); }}/>
+      {resources.refreshFiles && <button disabled={loading} onClick={() => { choose(''); resources.refreshFiles?.(); }}>刷新</button>}
+    </div>
+    {error && <p role="alert" className="vt-test-inline-alert">{error}</p>}
+    <div className="vt-command-groups">
+      <nav aria-label={by === 'folder' ? '指令目录' : '指令分类'}>
+        <button aria-pressed={!group} onClick={() => choose('')}>全部<small>{total}</small></button>
+        {groups.map(([name, count]) => <button key={name} title={name} aria-pressed={group === name} onClick={() => choose(name)}>
+          <span>{name}</span><small>{count}</small>
+        </button>)}
+      </nav>
+      <div key={JSON.stringify([bin, by, search, group])} className="vt-command-results">
+        {found.slice(0, limit).map(({ row, group }) => {
           const item: CommandDrag = bin ? { modelId, kind: 'bin', resourceId: row.id, name: row.label }
             : { modelId, kind: 'command', resourceId: row.protocolResourceId!, name: row.label, commandId: row.id };
-          return <button key={commandKey(item.resourceId, row.id)} disabled={busy} {...commandDragProps(item)} onClick={() => insert(item)}
-            title={row.label + '，点击插入当前步之后，或拖至步骤列表'}>{row.label}</button>;
+          const key = bin ? row.id : commandKey(item.resourceId, row.id);
+          const detail = by === 'folder' && row.category ? row.category : group;
+          return <button key={key} disabled={busy} aria-current={value === key || undefined}
+            {...commandDragProps(!mode && !busy ? item : undefined)} onClick={() => insert(item)} title={row.path ?? row.label}>
+            <span>{row.label}</span><small>{detail}</small><b>{mode ? '选择' : '插入'}</b>
+          </button>;
         })}
-        {filtered.length > limit && <button onClick={() => setLimit(limit + 80)}>加载更多</button>}
-        {!error && !filtered.length && <small>{resources.loadingFiles || (!bin && catalog?.loading) ? '正在读取…'
-          : query ? '未找到匹配项' : bin ? '没有可用的 BIN 文件' : '请在遥控中加载指令协议'}</small>}
+        {found.length > limit && <button onClick={() => setLimit(limit + 80)}>加载更多</button>}
+        {!error && !found.length && <p>{loading ? '正在读取…' : search || group || catalog?.rows.length && !bin
+          ? '未找到匹配项' : bin ? '没有已登记的 BIN 文件' : '请在遥控中加载协议'}</p>}
       </div>
-    </>}
-  </aside>;
+    </div>
+  </Dialog>;
+}
+
+export function CommandPicker({ label, resources, rows, bin, value, fallback, onChange }: {
+  label: string; resources: EditorResources; rows?: CatalogCommand[]; bin?: boolean; value: string;
+  fallback?: string; onChange(value: string): void;
+}) {
+  const [open, show] = useState(false);
+  const current = bin ? resources.bins.find(row => row.id === value)
+    : rows?.find(row => commandKey(row.protocolResourceId, row.id) === value);
+  const selected = current?.label || fallback || (value ? '已引用的文件' : '请选择');
+  return <>
+    <div className="vt-test-field vt-command-picker">
+      <span>{label}</span>
+      <button type="button" aria-haspopup="dialog" aria-label={'浏览' + label + '，' + selected} title={selected}
+        onClick={() => show(true)}><span>{selected}</span><b>浏览…</b></button>
+    </div>
+    {open && <CommandBrowser mode={bin ? 'bin' : 'command'} resources={resources} rows={rows} value={value}
+      close={() => show(false)} insert={item => {
+        show(false);
+        onChange(item.kind === 'command' ? commandKey(item.resourceId, item.commandId) : item.resourceId);
+      }}/>}
+  </>;
 }

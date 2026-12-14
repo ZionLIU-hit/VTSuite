@@ -1,3 +1,4 @@
+import { needsReception, startError, TelemetryStartAlert } from '../packages/vtsuite-testing-ui/src/start-alert.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
@@ -67,7 +68,7 @@ test('row details keep parameters, trigger, result formula and encoded bytes ava
   assert.match(html, /test2 &gt; test1/);
   assert.match(html, /判读时限 15 s/);
   assert.match(html, /连续满足 0.1 s/);
-  assert.match(html, /<details[^>]*>.*ABCDEF00/s);
+  assert.match(html, /<details[^>]*>.*AB CD EF 00/s);
   assert.doesNotMatch(html, /127\.0\.0\.1|step-[a-z0-9]+/);
 });
 
@@ -89,6 +90,16 @@ test('branch commands stay paired to their branch id when compiled results omit 
   const html = renderToStaticMarkup(React.createElement(ReviewDetails, { step, index: 0, name: '2 个分支',
     frozen: { compiled_branches: [{ branch_id: 'two', compiled_commands: [{ command_id: 'TC_004', wire_hex: '0011' }] }] },
     issues: [], checked: true, showTargets: false }));
-  assert.doesNotMatch(html.split('已找到的分支')[0], /0011/);
-  assert.match(html.split('已找到的分支')[1], /0011/);
+  assert.doesNotMatch(html.split('已找到的分支')[0], /00 11/);
+  assert.match(html.split('已找到的分支')[1], /00 11/);
+});
+
+test('missing telemetry reception opens an alert for either way of starting a run', () => {
+  assert.ok(needsReception(startError({ code: 'TELEMETRY_NOT_LISTENING' })));
+  assert.ok(needsReception(startError(new Error('主动执行前请开始接收遥测。'))));
+  assert.ok(!needsReception(startError(new Error('队列项已切换或移除'))));
+  const html = renderToStaticMarkup(React.createElement(TelemetryStartAlert, { dismiss() {} }));
+  assert.match(html, /role="alertdialog"/);
+  assert.match(html, /无法启动执行/);
+  assert.match(html, /开始接收遥测/);
 });

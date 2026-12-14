@@ -175,3 +175,59 @@ test('switching models during prepare aborts the original request and never conf
   assert.equal(c.getSnapshot().modelId,'B');
   assert.equal(c.getSnapshot().pending.length,0);
 });
+
+const directFile = { resourceId: 'one.bin', name: 'one.bin', size: 16, metadata: { catalogHash: 'binary' } };
+const directRoute = { interfaceId: 'a', interfaceName: '接口 A', revision: 'v2', enabled: true,
+  targetType: 'standard' as const, mode: 'simulation', host: '127.0.0.1', port: 50010 };
+
+test('direct catalog send binds one file and interface without changing the existing queue', async t => {
+  const { c, calls } = fixture({ beforeReturn: req => { req.target = directRoute; } });
+  t.after(() => c.dispose());
+  await c.enqueueBins(['other.bin'], 'A');
+  const before = c.getSnapshot();
+  await Promise.all([c.sendCatalogBin('A', directFile, directRoute), c.sendCatalogBin('A', directFile, directRoute)]);
+  assert.equal(c.getSnapshot().error, '');
+  assert.equal(c.getSnapshot().pending, before.pending);
+  assert.equal(c.getSnapshot().currentPending, before.currentPending);
+  const prepared = calls.filter(call => call.method === 'tc.send.prepare');
+  assert.equal(prepared.length, 1);
+  assert.equal(prepared[0].resourceId, 'one.bin');
+  assert.equal(prepared[0].expectedVersion, 'binary');
+  assert.equal(prepared[0].interfaceId, 'a');
+  assert.equal(prepared[0].interfaceRevision, 'v2');
+  assert.equal(calls.filter(call => call.decision === 'approve').length, 1);
+  assert.equal(c.getSnapshot().eventsCollapsed, false);
+});
+
+test('direct send refuses mismatched, disabled or changed files, models and interfaces without fallback', async t => {
+  const { c, calls, bin } = fixture();
+  t.after(() => c.dispose());
+  await c.sendCatalogBin('B', directFile, directRoute);
+  await c.sendCatalogBin('A', directFile, { ...directRoute, enabled: false });
+  await c.sendCatalogBin('A', directFile, { ...directRoute, targetType: 'dynamics' });
+  await c.sendCatalogBin('A', { ...directFile, name: 'renamed.bin' }, directRoute);
+  bin.hash = 'changed';
+  await c.sendCatalogBin('A', directFile, directRoute);
+  assert.ok(!calls.some(call => call.method === 'tc.send.prepare'));
+  for (const patch of [{ interfaceId: undefined }, { revision: 'v3' }, { enabled: false }, { port: 50011 }, { mode: 'real' }]) {
+    const f = fixture({ beforeReturn: req => { req.target = { ...directRoute, ...patch }; } });
+    t.after(() => f.c.dispose());
+    await f.c.sendCatalogBin('A', directFile, directRoute);
+    assert.ok(f.calls.some(call => call.method === 'tc.command.abort'));
+    assert.ok(!f.calls.some(call => call.decision === 'approve'));
+  }
+});
+
+test('direct send recovers only the matching receipt and never retries a lost write', async t => {
+  const route = { ...directRoute, interfaceId: undefined };
+  for (const lost of ['written', 'unknown'] as const) {
+    const { c, calls } = fixture({ lost, beforeReturn: req => { req.target = route; } });
+    t.after(() => c.dispose());
+    await c.sendCatalogBin('A', directFile, route);
+    assert.equal(c.getSnapshot().pending.length, 0);
+    assert.equal(calls.filter(call => call.method === 'tc.send.prepare').length, 1);
+    assert.equal(calls.filter(call => call.decision === 'approve').length, 1);
+    assert.equal(calls.filter(call => call.method === 'tc.command.status').length, 1);
+    assert.equal(!!c.getSnapshot().error, lost === 'unknown');
+  }
+});

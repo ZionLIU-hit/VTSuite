@@ -15,10 +15,10 @@ test('authoring lists all registered file pages with runtime IDs and no payload 
       { resourceId: protocol, name: 'TC.json' },
       { resourceId: 'missing', name: 'old.json', exists: false },
     ], nextOffset: null };
-    assert.equal(method, 'tc.bin.workset.list');
-    const first = { resourceId: a, file: { name: 'one.bin', path: 'C:/Test/dated/one.bin' } };
+    assert.equal(method, 'tc.bin.list');
+    const first = { resourceId: a, name: 'one.bin', path: 'C:/Test/dated/one.bin' };
     if (!args.offset) return { items: [first], nextOffset: 1, total: 3 };
-    return { items: [first, { resourceId: b, file: { name: 'one.bin', path: 'C:/Test/export/one.bin' }, metadata: {targetType: 'dynamics'} }, { resourceId: 'stale', status: 'NOT_FOUND' }],
+    return { items: [first, { resourceId: b, name: 'one.bin', path: 'C:/Test/export/one.bin', metadata: {targetType: 'dynamics'} }, { resourceId: 'stale', status: 'NOT_FOUND' }],
       nextOffset: null, total: 3 };
   };
   const { protocols, bins } = await loadCommandFiles(read);
@@ -26,7 +26,7 @@ test('authoring lists all registered file pages with runtime IDs and no payload 
   assert.deepEqual(bins.map(item => item.id), [a, b]);
   assert.notEqual(bins[0].label, bins[1].label);
   assert.equal(bins[1].targetType, 'dynamics');
-  assert.deepEqual(calls.sort(), ['tc.bin.workset.list/0', 'tc.bin.workset.list/1', 'tc.protocol.list/0']);
+  assert.deepEqual(calls.sort(), ['tc.bin.list/0', 'tc.bin.list/1', 'tc.protocol.list/0']);
 });
 
 test('commands are read only for the chosen protocol and a single version', async () => {
@@ -39,7 +39,7 @@ test('commands are read only for the chosen protocol and a single version', asyn
     calls.push(Number(args.offset));
     return args.offset === 0 ? {
       protocolVersion: 'a', commands: [
-        { command_id: 'TC1', name: '测试', target_type: 'standard' },
+        { command_id: 'TC1', name: '测试', target_type: 'standard', category: '数据采集', specialKind: 'parameter_injection' },
         { command_id: 'removed', name: '已禁用', enabled: false },
       ], nextOffset: 2,
     } : {
@@ -48,7 +48,7 @@ test('commands are read only for the chosen protocol and a single version', asyn
   };
   assert.deepEqual(await loadCommands(read, ''), []);
   assert.deepEqual(await loadCommands(read, 'tc'), [
-    { id: 'TC1', label: 'TC1 测试', targetType: 'standard' },
+    { id: 'TC1', label: 'TC1 测试', targetType: 'standard', category: '数据采集', specialKind: 'parameter_injection' },
     { id: 'TC2', label: 'TC2', targetType: 'dynamics' },
   ]);
   assert.deepEqual(calls, [0, 2]);

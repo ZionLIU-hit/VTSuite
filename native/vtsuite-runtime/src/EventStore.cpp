@@ -28,6 +28,7 @@ EventStore::EventStore(const QString& directory) : directory_(directory) {
   require(db_.open(), "EVENT_STORE_ERROR", db_.lastError().text());
   QSqlQuery q(db_);
   require(q.exec("CREATE TABLE IF NOT EXISTS event_display_boundary(modelId TEXT PRIMARY KEY, seq INTEGER NOT NULL)"), "EVENT_STORE_ERROR", q.lastError().text());
+  require(q.exec("CREATE TABLE IF NOT EXISTS send_display_boundary(modelId TEXT PRIMARY KEY, seq INTEGER NOT NULL)"), "EVENT_STORE_ERROR", q.lastError().text());
   for (const auto& sql : {
       "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA busy_timeout=5000",
       "CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,eventId TEXT NOT NULL UNIQUE,modelId TEXT NOT NULL,timestampUtc TEXT NOT NULL,type TEXT NOT NULL,status TEXT NOT NULL,body TEXT NOT NULL)",
@@ -76,9 +77,17 @@ QJsonObject EventStore::append(QJsonObject e) {
   q.addBindValue(QString::fromUtf8(QJsonDocument(e).toJson(QJsonDocument::Compact))); execute(q);
   e["seq"] = q.lastInsertId().toDouble(); return e;
 }
-QJsonObject EventStore::clearDisplay(const QString& modelId) {
+QJsonObject EventStore::clearDisplay(const QString& modelId, bool sendOnly) {
   require(!modelId.isEmpty(), "MODEL_REQUIRED", "清空显示必须指定型号。");
-  QSqlQuery q(db_); q.prepare("INSERT OR REPLACE INTO event_display_boundary(modelId,seq) SELECT ?,COALESCE(MAX(seq),0) FROM events WHERE modelId=?");
+  QSqlQuery q(db_);
+  if (!sendOnly) {
+    // Preserve the pre-upgrade cutoff for the independent command log.
+    q.prepare("INSERT OR IGNORE INTO send_display_boundary(modelId,seq) SELECT ?,COALESCE((SELECT seq FROM event_display_boundary WHERE modelId=?),0)");
+    q.addBindValue(modelId); q.addBindValue(modelId); execute(q);
+  }
+  q.prepare(sendOnly
+    ? "INSERT OR REPLACE INTO send_display_boundary(modelId,seq) SELECT ?,COALESCE(MAX(seq),0) FROM events WHERE modelId=?"
+    : "INSERT OR REPLACE INTO event_display_boundary(modelId,seq) SELECT ?,COALESCE(MAX(seq),0) FROM events WHERE modelId=?");
   q.addBindValue(modelId); q.addBindValue(modelId); execute(q);
   return {{"status","OK"}};
 }
@@ -108,7 +117,14 @@ QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) cons
   QList<QVariant> args{modelId, qint64(f.value("after").toDouble(0))};
   qint64 boundary = 0;
   if (!f.value("includeCleared").toBool()) {
-    QSqlQuery cleared(db_); cleared.prepare("SELECT seq FROM event_display_boundary WHERE modelId=?"); cleared.addBindValue(modelId); execute(cleared);
+    QSqlQuery cleared(db_);
+    if (f.value("sendOnly").toBool() && f.value("category").toString() == "send") {
+      cleared.prepare("SELECT COALESCE((SELECT seq FROM send_display_boundary WHERE modelId=?),(SELECT seq FROM event_display_boundary WHERE modelId=?),0)");
+      cleared.addBindValue(modelId);
+    } else {
+      cleared.prepare("SELECT seq FROM event_display_boundary WHERE modelId=?");
+    }
+    cleared.addBindValue(modelId); execute(cleared);
     if (cleared.next()) boundary = cleared.value(0).toLongLong();
     sql += " AND seq>?"; args << boundary;
   }

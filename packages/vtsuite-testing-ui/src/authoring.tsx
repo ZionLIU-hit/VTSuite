@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import { hasCommandDrag, readCommandDrag, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
 import type { ReviewTarget } from './review.js';
-import { CommandShelf, commandStep, useCommandCatalog } from './command-shelf.js';
-import { expandResourceGroup, ResourceFocus, useResourceLibrary } from './resource-focus.js';
+import { CommandBrowser, commandStep, useCommandCatalog } from './command-shelf.js';
+import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
 import { loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
 import { companionMonitoring, GlobalMonitoring, StageMonitoring } from './companion-monitoring.js';
@@ -50,34 +50,12 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
   const [fallbackId, setFallbackId] = useState('');
   const setSelectedId = select ?? setFallbackId;
   const [draggedStepId, setDraggedStepId] = useState('');
-  const [requestedShelf, showShelf] = useState<boolean>();
-  const [room, setRoom] = useState(false);
-  const shelf = requestedShelf ?? room;
+  const [inserting, setInserting] = useState(false);
   const stepId = (selection ?? fallbackId) || specification?.steps?.[0]?.step_id || '';
   useEffect(() => {
     if (stepId && !target) editor.current?.querySelector('.vt-test-step-select[aria-current="step"]')?.scrollIntoView({ block: 'nearest' });
   }, [stepId, target]);
-  const scope = JSON.stringify([specification?.model_id, specification?.specification_id, stepId]);
-  const library = useResourceLibrary(specification?.model_id ?? '', scope);
-  const { focus, telemetry, ready, receivers } = library;
-  const receiver = () => Array.from(editor.current?.querySelectorAll<HTMLElement>('[data-resource-key]') ?? [])
-    .find(group => group.dataset.resourceKey === focus.activeKey);
-  const insertTelemetry = (picks: Json[]) => {
-    const group = receiver();
-    if (busy || adding || !group || !focus.activeKey || !picks.length) return;
-    const insert = receivers.current.get(focus.activeKey);
-    if (!insert) return;
-    expandResourceGroup(group);
-    insert(picks);
-    if (!room) showShelf(undefined);
-  };
   const catalog = useCommandCatalog(resources, !!specification);
-  useEffect(() => {
-    if (!editor.current || typeof ResizeObserver === 'undefined') return;
-    const size = new ResizeObserver(([entry]) => setRoom(entry.contentRect.width >= 1180));
-    size.observe(editor.current);
-    return () => size.disconnect();
-  }, [!!specification]);
   const [dropAt, setDropAt] = useState<number>();
   const [adding, setAdding] = useState(false);
   const [problem, setProblem] = useState('');
@@ -85,7 +63,7 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
   const latest = useRef(specification);
   latest.current = specification;
   useEffect(() => {
-    setAdding(false); setProblem(''); setDropAt(undefined);
+    setAdding(false); setInserting(false); setProblem(''); setDropAt(undefined);
     return () => { pending.current?.abort(); pending.current = undefined; };
   }, [specification?.specification_id]);
   const [showMonitor, setShowMonitor] = useState(false);
@@ -216,7 +194,7 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
         <button disabled={busy || !selected || selectedIndex === steps.length - 1} aria-label="下移步骤" title="下移步骤" onClick={() => reorder(selectedIndex, selectedIndex + 1)}>↓</button>
       </div>
       <div role="group" aria-label="配置">
-        <button aria-expanded={shelf} disabled={busy} onClick={() => showShelf(!shelf)}>{telemetry ? '遥测库' : '指令库'}</button>
+        <button aria-haspopup="dialog" disabled={busy || adding} onClick={() => setInserting(true)}>插入指令…</button>
         <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '选择状态监视规则包'}
           onClick={() => setShowMonitor(!showMonitor)}>监视规则{unplacedStages.length > 0 ? ' !' : monitoring.profileValue ? ' ✓' : ''}</button>
         <details className="vt-test-file-menu" onBlur={event => {
@@ -269,7 +247,7 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
         event.preventDefault();
         const item = readCommandDrag(event.dataTransfer, spec.model_id);
         if (!item) return setProblem('请拖入当前型号下的遥控协议、指令或 BIN 文件。');
-        void addResource(item, dropIndex(event));
+        setInserting(false); void addResource(item, dropIndex(event));
       }}>
       {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表">{steps.map((step, index) => (
         <li key={step.step_id} data-insert-index={index} data-insert={dropAt === index} onDragOver={event => { if (draggedStepId) event.preventDefault(); }}
@@ -288,13 +266,12 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
           }} onDragEnd={() => setDraggedStepId('')} onClick={() => setSelectedId(step.step_id)}>
           <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}</small></span>
         </button></li>
-      ))}</ol> : <Empty title="细则还没有步骤" actions={<><button onClick={() => { focus.activate('command', 'command'); showShelf(true); }}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty>}
-      {selected && <ResourceFocus.Provider value={focus}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, catalog, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
+      ))}</ol> : <Empty title="细则还没有步骤" actions={<><button onClick={() => setInserting(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty>}
+      {selected && <ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, catalog, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
         browse={browse}/></ResourceFocus.Provider>}
     </fieldset>
-    {shelf && <CommandShelf modelId={spec.model_id} resources={{ ...resources, catalog }} busy={busy || adding}
-      telemetry={telemetry} chooseLibrary={library.chooseLibrary} definitions={definitions} ready={ready} insertTelemetry={insertTelemetry} browse={browse}
-      close={() => showShelf(false)} insert={item => { if (!room) showShelf(undefined); void addResource(item); }}/>}
+    {inserting && <CommandBrowser modelId={spec.model_id} resources={{ ...resources, catalog }} busy={busy || adding}
+      close={() => setInserting(false)} insert={item => { setInserting(false); void addResource(item); }}/>}
     </div>
     <footer className="vt-test-footer">{adding && <span role="status">正在读取指令… </span>}{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
   </section>;

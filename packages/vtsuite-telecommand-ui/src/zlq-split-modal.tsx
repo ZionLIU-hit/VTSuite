@@ -80,11 +80,12 @@ function PacketTable({ plan, busy, onQueue }: {
     {error && <p role="alert" className="vtc-form-error">{error}</p>}
     <div className="vtc-split-table" key={page}>
       <table className="vtc-form-table">
-        <thead><tr><th>源包</th><th>起始地址</th><th>有效数据</th><th>CK1 / CK2</th></tr></thead>
+        <thead><tr><th>包号</th><th>起始地址 HEX</th><th>有效数据</th><th>包长</th><th>CK1 / CK2</th><th>文件名</th></tr></thead>
         <tbody>{packets.map(packet => <tr key={packet.number} aria-selected={selected === packet}
           onClick={() => select(packet)}>
+          <td>{packet.number}</td><td><code>{asHex(packet.address)}</code></td>
+          <td>{packet.length} B</td><td>{packet.bytes.length} B</td><td><code>{packet.checksum}</code></td>
           <td><button aria-pressed={selected === packet}>{packet.name}</button></td>
-          <td><code>{asHex(packet.address)}</code></td><td>{packet.length} B</td><td><code>{packet.checksum}</code></td>
         </tr>)}</tbody>
       </table>
     </div>
@@ -103,17 +104,35 @@ function PacketTable({ plan, busy, onQueue }: {
 export function ZlqSplitPage({ controller, state }: { controller: TelecommandController; state: TcState }) {
   const outlet = outletFor(controller);
   const sidebar = useSyncExternalStore(outlet.subscribe, outlet.get, () => null);
-  const [source, setSource] = useState<File>(), [destination, setDestination] = useState('0404'), [address, setAddress] = useState('');
+  const [source, setSource] = useState<File>(), [destination, setDestination] = useState('0404'), [address, setAddress] = useState('00000001');
+  const [customDestination, setCustomDestination] = useState('');
+  const picker = (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: { pick(): Promise<string | null> } }).__DSH_DIRECTORY_PICKER__;
+  const [output, setOutput] = useState<{ parentId: string; path: string }>();
+  const [saved, setSaved] = useState<{ firstId: string; directory: string; count: number }>();
   const [plan, setPlan] = useState<SplitPlan>(), [error, setError] = useState(''), [progress, setProgress] = useState('');
   const [first, setFirst] = useState('1'), [last, setLast] = useState('');
   const [stats, setStats] = useState<{ length: number; checksum: string }>(), [rangeError, setRangeError] = useState('');
   const taskRef = useRef<AbortController>(), file = useRef<HTMLInputElement>(null);
   useEffect(() => () => taskRef.current?.abort(), []);
-  const reset = () => { setPlan(undefined); setError(''); setStats(undefined); setRangeError(''); };
+  const reset = () => { setPlan(undefined); setError(''); setStats(undefined); setRangeError(''); setSaved(undefined); };
+  useEffect(() => {
+    taskRef.current?.abort(); setOutput(undefined); setSaved(undefined); setProgress('');
+  }, [state.modelId]);
+  const chooseOutput = async () => {
+    try {
+      const path = await picker?.pick();
+      if (!path || controller.getSnapshot().modelId !== state.modelId) return;
+      const choice = await controller.request('resolve_path', { path }, state.modelId);
+      if (controller.getSnapshot().modelId !== state.modelId) return;
+      if (choice.status !== 'OK' || choice.type !== 'directory' || !choice.resourceId)
+        throw new Error('请选择当前型号已登记的指令目录或其中的子目录。');
+      setOutput({ parentId: choice.resourceId, path }); setError(''); setSaved(undefined);
+    } catch (err) { setError(message(err)); }
+  };
   const preview = () => {
     if (!source) return;
     try {
-      const next = planSplit(source, destination, address);
+      const next = planSplit(source, destination || customDestination, address);
       reset(); setPlan(next); setFirst('1'); setLast(String(next.count));
     } catch (err) { setError(message(err)); }
   };
@@ -127,11 +146,11 @@ export function ZlqSplitPage({ controller, state }: { controller: TelecommandCon
     }, 150);
     return () => { clearTimeout(timer); task.abort(); };
   }, [plan, first, last]);
-  const save = async (action: 'zip' | 'queue', start = Number(first), end = Number(last)) => {
+  const save = async (action: 'zip' | 'queue' | 'directory', start = Number(first), end = Number(last)) => {
     if (!plan || !source || taskRef.current) return;
     if (action === 'queue' && state.binSettingsDirty) { setError('请先在发送管理保存当前指令设置。'); return; }
     const task = new AbortController();
-    taskRef.current = task; setError('');
+    taskRef.current = task; setError(''); setSaved(undefined);
     try {
       if (action === 'zip') {
         setProgress('正在导出…');
@@ -139,8 +158,10 @@ export function ZlqSplitPage({ controller, state }: { controller: TelecommandCon
         if (!task.signal.aborted) download(source.name.replace(/\.[^.]+$/, '') + '-拆包-' + start + '-' + end + '.zip', bytes, 'application/zip');
       } else {
         setProgress('正在保存切包…');
-        await transferSplitRange(controller, state.modelId, source.name, plan, start, end, task.signal,
-          saved => setProgress('已保存 ' + saved + ' / ' + (end - start + 1) + ' 包'));
+        const result = await transferSplitRange(controller, state.modelId, source.name, plan, start, end, task.signal,
+          saved => setProgress('已保存 ' + saved + ' / ' + (end - start + 1) + ' 包'),
+          action === 'directory' ? (output ? { parentId: output.parentId } : {}) : undefined);
+        if (result && !task.signal.aborted) setSaved(result);
       }
     } catch (err) {
       if (!task.signal.aborted) setError(message(err));
@@ -153,7 +174,7 @@ export function ZlqSplitPage({ controller, state }: { controller: TelecommandCon
   const count = Number(last) - Number(first) + 1;
   const changeRange = (from: string, to: string) => {
     if (from === first && to === last) return;
-    setFirst(from); setLast(to); setStats(undefined); setRangeError(''); setError('');
+    setFirst(from); setLast(to); setStats(undefined); setRangeError(''); setError(''); setSaved(undefined);
   };
   const config = <section className="vtc-split-config" aria-label="切包配置">
     <input type="file" hidden ref={file} aria-label="源文件" disabled={busy}
@@ -164,10 +185,23 @@ export function ZlqSplitPage({ controller, state }: { controller: TelecommandCon
       }}/>
     <button disabled={busy} onClick={() => file.current?.click()}>{source ? '更换源文件…' : '选择源文件…'}</button>
     {source && <div className="vtc-split-file"><strong>{source.name}</strong><span>{source.size.toLocaleString()} B</span></div>}
-    <label>目的地址<input disabled={busy} spellCheck={false} value={destination} placeholder="HEX" onChange={e => { reset(); setDestination(e.target.value); }}/></label>
+    <div className="vtc-split-file">
+      <div className="vtc-split-bar"><strong>BIN 输出目录</strong>
+        {picker && <button disabled={busy} onClick={() => void chooseOutput()}>选择…</button>}
+        {output && <button disabled={busy} onClick={() => { setOutput(undefined); setSaved(undefined); }}>默认</button>}
+      </div>
+      <span>{output?.path ?? '指令 / 独立指令 / 当日日期'}</span>
+    </div>
+    <label>目的地址<select disabled={busy} value={destination} onChange={e => { reset(); setDestination(e.target.value); }}>
+      <option value="0404">飞控（0404）</option>
+      <option value="0418">综2（0418）</option>
+      <option value="0420">图导（0420）</option>
+      <option value="">自定义 HEX</option>
+    </select></label>
+    {!destination && <label>自定义<input disabled={busy} spellCheck={false} value={customDestination} placeholder="HEX" onChange={e => { reset(); setCustomDestination(e.target.value); }}/></label>}
     <label>起始地址<input disabled={busy} spellCheck={false} value={address} placeholder="HEX" onChange={e => { reset(); setAddress(e.target.value); }}/></label>
-    <small>每包最多 228 B 有效数据</small>
-    <button className={plan ? '' : 'vtc-primary'} disabled={busy || !source || !address || !destination} onClick={preview}>{plan ? '重新切包' : '开始切包'}</button>
+    <small>地址用十六进制 · 每包有效数据 ≤ 228 B</small>
+    <button className={plan ? '' : 'vtc-primary'} disabled={busy || !source || !address || !(destination || customDestination)} onClick={preview}>{plan ? '重新切包' : '开始切包'}</button>
     {plan && <>
       <div className="vtc-split-bar"><strong>切包范围</strong><button disabled={busy} onClick={() => changeRange('1', String(plan.count))}>全部</button></div>
       <label>起始包<input type="number" min={1} max={plan.count} value={first} disabled={busy}
@@ -176,6 +210,7 @@ export function ZlqSplitPage({ controller, state }: { controller: TelecommandCon
         onChange={e => changeRange(first, e.target.value)}/></label>
       <output aria-live="polite">{stats ? <>{count} 包 · {stats.length.toLocaleString()} B<br/>累加和 <code>{stats.checksum}</code></> : rangeError || '计算中…'}</output>
       {count > maxZipEntries && <div role="alert" className="vtc-form-error">单个 ZIP 最多包含 65,535 个 BIN，请分段导出。</div>}
+      <button disabled={!stats || busy} onClick={() => void save('directory')}>保存范围 BIN</button>
       <button disabled={!stats || count > maxZipEntries || busy} onClick={() => void save('zip')}>导出范围 ZIP</button>
       <button className="vtc-primary" disabled={!stats || busy} title="按包号保存到型号指令目录并加入待发区" onClick={() => void save('queue')}>范围加入待发区</button>
     </>}
@@ -185,6 +220,10 @@ export function ZlqSplitPage({ controller, state }: { controller: TelecommandCon
     <div className="vtc-split-content">
       {error && <p role="alert" className="vtc-form-error">{error}</p>}
       {progress && <div role="status">{progress}</div>}
+      {saved && <div role="status" className="vtc-split-bar">
+        <span>已保存 {saved.count} 个 BIN · {saved.directory}</span>
+        <button onClick={() => void controller.request('locate', { resourceId: saved.firstId }, state.modelId).catch(err => setError(message(err)))}>打开输出目录</button>
+      </div>}
       {plan ? <PacketTable plan={plan} busy={busy} onQueue={(start, end) => void save('queue', start, end)}/>
         : <div className="vtc-split-empty">{source ? '填写地址后开始切包' : '选择源文件后在这里预览切包结果'}</div>}
     </div>

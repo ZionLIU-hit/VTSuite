@@ -20,6 +20,27 @@ class EventExportTest final : public QObject {
     }}};
   }
 private slots:
+  void separateDisplayBoundariesDoNotEraseEvents() {
+    QTemporaryDir temp;
+    EventStore events(temp.filePath("runtime"));
+    const QJsonObject sends{{"category","send"},{"sendOnly",true}};
+    const QJsonObject all{{"category","business"}};
+    const auto count = [&](QJsonObject filter) { return events.query("m", filter).value("events").toArray().size(); };
+    const QJsonObject sent{{"modelId","m"},{"type","tc.send.udpWritten"},{"status","LOCAL_UDP_WRITTEN"}};
+    events.append(sent);
+    events.clearDisplay("m");
+    QCOMPARE(count(sends), 1);
+    QCOMPARE(count(all), 0);
+    events.append(sent);
+    events.clearDisplay("m", true);
+    QCOMPARE(count(sends), 0);
+    QCOMPARE(count(all), 1);
+    events.append(sent);
+    QCOMPARE(count(sends), 1);
+    QCOMPARE(count(all), 2);
+    QCOMPARE(count({{"category","send"},{"includeCleared",true}}), 3);
+  }
+
   void sendListShowsBoundedCommandPreviewWithOriginalDetail() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

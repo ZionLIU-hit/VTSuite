@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { CommandShelf } from '../packages/vtsuite-testing-ui/src/command-shelf.js';
+import { CommandBrowser, commandGroups } from '../packages/vtsuite-testing-ui/src/command-shelf.js';
 import { readTelemetryDrop, telemetryCatalog, telemetryDragType } from '../packages/vtsuite-testing-ui/src/resource-focus.js';
 import { telemetryAtom, telemetryIdentity } from '../packages/vtsuite-testing-ui/src/model.js';
 
@@ -12,7 +12,7 @@ const definitions = [
   { telemetryId: 'TM2', name: '电压' },
 ];
 
-test('shelf indexes all source/packet identities, including same-name and unpacketized telemetry', () => {
+test('telemetry catalog indexes all source/packet identities, including same-name and unpacketized telemetry', () => {
   const rows = telemetryCatalog(definitions);
   assert.equal(rows.length, 4);
   assert.equal(new Set(rows.map(item => item.key)).size, 4);
@@ -36,29 +36,29 @@ test('drop re-resolves the current model and exact packet and rejects stale, amb
   assert.equal(readTelemetryDrop({ getData: () => '{' }, definitions, 'active'), undefined);
 });
 
-test('telemetry shelf limits mounting to 80 rows, retains a single multiselect entry and offers command tabs', () => {
-  const html = renderToStaticMarkup(React.createElement(CommandShelf, {
-    modelId: 'active', resources: { protocols: [], bins: [], firmware: [] }, telemetry: true, ready: true, busy: false,
-    definitions: Array.from({ length: 300 }, (_, i) => ({ telemetryId: 'TM_' + i })),
-    chooseLibrary() {}, insert() {}, insertTelemetry() {}, close() {}, browse() {},
+test('insert browser lists by command category, limits rows and keeps drag insertion without a telemetry shelf', () => {
+  const rows = Array.from({ length: 300 }, (_, i) => ({ id: 'TC' + i, label: '指令_' + i, protocolResourceId: 'tc', category: '分包一' }));
+  const html = renderToStaticMarkup(React.createElement(CommandBrowser, {
+    modelId: 'active', resources: { protocols: [], bins: [], firmware: [], catalog: { rows } }, insert() {}, close() {},
   }));
-  assert.match(html, /搜索遥测/);
-  assert.match(html, /协议指令/);
+  assert.match(html, /搜索指令/);
+  assert.match(html, /分包一/);
   assert.match(html, /加载更多/);
-  assert.equal(html.match(/>多选</g)?.length, 1);
   assert.equal(html.match(/draggable="true"/g)?.length, 80);
-  assert.doesNotMatch(html, /TM_80/);
+  assert.doesNotMatch(html, /指令_80|遥测/);
 });
 
-test('empty and unregistered shelves never send an insertion to an earlier condition', () => {
-  const shelf = (rows: typeof definitions) => renderToStaticMarkup(React.createElement(CommandShelf, {
-    modelId: 'active', resources: { protocols: [], bins: [], firmware: [] }, telemetry: true, ready: false, busy: false,
-    definitions: rows, chooseLibrary() {}, insert() {}, insertTelemetry() { assert.fail(); }, close() {}, browse() {},
-  }));
-  assert.match(shelf([]), /请先在遥测中加载协议/);
-  const html = shelf(definitions);
-  assert.match(html, /disabled="">多选/);
-  assert.match(html, /aria-disabled="true" draggable="true"/);
+test('BIN browser separates folders with matching names and supports querying metadata', () => {
+  const rows = [
+    { id: 'a', label: 'TC001 开机', path: 'D:\\A\\test\\TC001.bin', category: '开关' },
+    { id: 'b', label: 'TC001 开机', path: 'D:/B/test/TC001.bin', category: '开关' },
+    { id: 'c', label: 'A.bin' },
+  ];
+  const result = commandGroups(rows, 'folder', 'tc001', 'D:/A/test');
+  assert.equal(result.groups.length, 2);
+  assert.deepEqual(result.found.map(item => item.row.id), ['a']);
+  assert.deepEqual(commandGroups(rows, 'category', '开关', '').groups, [['开关', 2]]);
+  assert.deepEqual(commandGroups(rows, 'category', '', '未分类').found.map(item => item.row.id), ['c']);
 });
 
 test('duplicate packet names preserve separate identities without exposing internal UUIDs', () => {

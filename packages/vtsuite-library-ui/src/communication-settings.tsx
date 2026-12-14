@@ -10,6 +10,13 @@ export interface CommunicationSettingsDialogProps {
   onChanged?(settings: ModelCommunicationSettings): void;
 }
 type Review = { targetType: CommunicationTarget; bindingMessage: string; configuration: CommunicationEndpoint; expectedRevision: string };
+// The persisted mode is a compatibility detail. Use the target, never a second user choice.
+export function modeForTarget(host: string): CommunicationEndpoint['mode'] {
+  if (host === '::1' || host === '0:0:0:0:0:0:0:1') return 'simulation';
+  const octets = host.split('.');
+  return octets.length === 4 && octets[0] === '127' &&
+    octets.every(part => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255) ? 'simulation' : 'real';
+}
 const defaults = (): ModelCommunicationSettings => ({
   schemaVersion: 1, revision: '',
   standard: { targetType: 'standard', host: '127.0.0.1', port: 50006, mode: 'simulation', enabled: true, wrapStandard: true, standardEnvelope: 'zlq_eb90', standardPrefixEncoding: 'hex', standardPrefix: 'EB65EB65' },
@@ -88,14 +95,14 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
     } catch (reason) { setError(resultMessage(reason as UiResult)); }
     finally { setBusy(false); }
   };
+  const mode = modeForTarget(draft.host);
   const save = async () => {
     if (disabled || review && !confirmed) return;
     setBusy(true); setError(''); setNotice('');
     try {
       const targetType = draft.targetType;
-      const args = { modelId: model.id, targetType, configuration: draft, expectedRevision: settings.revision };
-      if (draft.mode === 'real') {
-        if (!real) throw Error('当前环境未启用真实发送，无法保存真实目标。');
+      const args = { modelId: model.id, targetType, configuration: { ...draft, mode }, expectedRevision: settings.revision };
+      if (mode === 'real') {
         if (!review) {
           const checked = await call('communication.review', args);
           if (checked.status !== 'REVIEW_REQUIRED' || typeof checked.bindingMessage !== 'string') throw Error(resultMessage(checked));
@@ -105,7 +112,7 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
         }
       }
       accept(await call('communication.update', { ...args, ...review }), identifier(draft));
-      setNotice('已保存 ' + label(draft));
+      setNotice('已保存 ' + label(draft) + (mode === 'real' && !real ? ' · 当前环境未启用对外发送' : ''));
     } catch (reason) { setError(resultMessage(reason as UiResult)); }
     finally { setBusy(false); }
   };
@@ -137,25 +144,22 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
                 }}><option value="standard">标准</option><option value="dynamics">动力学</option></select></label>
                 <label>目标 IP<input value={draft.host} spellCheck={false} onChange={e => patch({ host: e.target.value.trim() })}/></label>
                 <label>UDP 端口<input type="number" min={1} max={65535} value={draft.port || ''} placeholder="1 – 65535" onChange={e => patch({ port: Number(e.target.value) })}/></label>
-                <label>运行模式<select value={draft.mode} onChange={e => patch({ mode: e.target.value as Draft['mode'] })}>
-                  <option value="simulation">仿真 · 仅回环</option><option value="real" disabled={!real}>真实设备</option>
-                </select></label>
                 <label>外层封装<select value={envelope} disabled={draft.targetType === 'dynamics'} onChange={e => {
                   const layout = e.target.value as keyof typeof envelopeNames;
                   patch(layout === 'raw' ? { wrapStandard: false } : { wrapStandard: true, standardEnvelope: layout });
                 }}>{Object.entries(envelopeNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
+                <label className="vt-checkbox"><input type="checkbox" checked={draft.enabled} onChange={e => patch({ enabled: e.target.checked })}/>启用接口</label>
                 {envelope === 'eb65' && <>
                   <label>前缀编码<select value={draft.standardPrefixEncoding} onChange={e => patch({ standardPrefixEncoding: e.target.value as 'hex' | 'ascii' })}><option value="hex">HEX</option><option value="ascii">ASCII</option></select></label>
                   <label>前缀<input value={draft.standardPrefix ?? ''} onChange={e => patch({ standardPrefix: e.target.value })}/></label>
                 </>}
               </div>
               <div className="vt-comm-save">
-                <label className="vt-checkbox"><input type="checkbox" checked={draft.enabled} onChange={e => patch({ enabled: e.target.checked })}/>启用接口</label>
                 {saved?.interfaceId && <button type="button" onClick={() => void remove()}>删除接口</button>}
               </div>
             </fieldset>
-            {review && <section className="vt-comm-review" aria-label="真实接口设置审核">
-              <h3>核对真实接口 · {label(review.configuration)}</h3>
+            {review && <section className="vt-comm-review" aria-label="目标接口设置审核">
+              <h3>核对目标接口 · {label(review.configuration)}</h3>
               <p>{review.configuration.enabled ? '启用' : '停用'} · {review.configuration.host} · UDP {review.configuration.port}</p>
               <p><EnvelopeSummary endpoint={review.configuration}/></p>
               <label className="vt-checkbox"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>已核对目标、端口及封装</label>
@@ -167,11 +171,11 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
         {error && <p className="vt-form-error" role="alert">{error}</p>}
       </div>
       <footer className="vt-comm-footer">
-        <span role="status">{busy ? '正在处理…' : notice || (!real ? '未启用真实发送' : '')}</span>
+        <span role="status">{busy ? '正在处理…' : notice || (mode === 'real' && !real ? '当前环境可保存配置，未启用对外发送' : '')}</span>
         <div className="vt-comm-actions">
           <button type="button" disabled={busy} onClick={review ? () => setReview(undefined) : close}>{review ? '返回' : '关闭'}</button>
           <button type="button" className="vt-primary" disabled={disabled || !dirty || !!review && !confirmed} onClick={() => void save()}>
-            {review ? '确认保存' : draft.mode === 'real' ? '核对并保存…' : '保存'}
+            {review ? '确认保存' : mode === 'real' ? '核对并保存…' : '保存'}
           </button>
         </div>
       </footer>

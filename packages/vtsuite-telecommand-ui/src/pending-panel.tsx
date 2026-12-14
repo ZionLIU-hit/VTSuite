@@ -9,8 +9,37 @@ const statuses: Record<string, string> = {
   LOCAL_UDP_WRITTEN: '本机已写入', PENDING_AUTH: '待授权', STATE_UNCERTAIN: '状态未知', LOCAL_SENDING: '写入中', CANCELLED: '已取消',
   LOCAL_SEND_FAILED: '写入失败', AUTH_REJECTED: '已拒绝', EXPIRED: '已过期'
 };
-type Props = { state: TcState; controller: TelecommandController; testing?: TestBridge };
-export function PendingPanel({ state: s, controller: c, testing }: Props) {
+export function useSendRoutes(c: TelecommandController, s: TcState) {
+  const [loaded, setLoaded] = useState<{ model: string; revision?: string; routes: PendingRoute[] }>();
+  const [refreshId, setRefreshId] = useState(0);
+  // Keep explicit choices when folder navigation remounts the catalog.
+  const [choices, setChoices] = useState<Record<string, string>>({});
+  const key = (resourceId: string) => JSON.stringify([s.modelId, resourceId]);
+  useEffect(() => {
+    if (!s.modelId || s.page !== 'catalog') return;
+    let serial = 0;
+    const refresh = () => {
+      const request = ++serial;
+      void c.api('tc.interface.list', {}, s.modelId).then(result => {
+        if (request === serial) setLoaded({ model: s.modelId, revision: s.communicationRevision,
+          routes: result.interfaces.map((item: { configuration: PendingRoute }) => item.configuration).filter(Boolean)
+            .map((route: PendingRoute) => result.realSendingAllowed === false && route.mode === 'real'
+              ? { ...route, enabled: false } : route) });
+      }).catch(() => { if (request === serial) setLoaded(undefined); });
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => { ++serial; window.removeEventListener('focus', refresh); };
+  }, [c, s.modelId, s.page, s.communicationRevision, refreshId]);
+  return {
+    routes: loaded?.model === s.modelId && loaded.revision === s.communicationRevision ? loaded.routes : [],
+    choice: (resourceId: string) => choices[key(resourceId)],
+    choose: (resourceId: string, value: string) => setChoices(old => ({ ...old, [key(resourceId)]: value })),
+    refresh: () => setRefreshId(id => id + 1),
+  };
+}
+type Props = { interfaces?: ReturnType<typeof useSendRoutes>; state: TcState; controller: TelecommandController; testing?: TestBridge };
+export function PendingPanel({ state: s, controller: c, interfaces, testing }: Props) {
   const list = s.pending, key = s.currentPending;
   const index = list.findIndex(row => row.key === key), current = list[index];
   const [checked, setChecked] = useState<string[]>([]);
@@ -19,24 +48,8 @@ export function PendingPanel({ state: s, controller: c, testing }: Props) {
   const focusRow = useRef<HTMLTableRowElement>(null);
   const all = useRef<HTMLInputElement>(null);
   const blocked = !!s.busy || !!s.modal;
-  const [loaded, setLoaded] = useState<{ modelId: string; routes: PendingRoute[] }>();
-  const routes = loaded?.modelId === s.modelId ? loaded.routes : [];
+  const routes = interfaces?.routes ?? [];
   const endpoint = current && routes.find(route => route.targetType === current.target && route.interfaceId === current.interfaceId);
-  const [refreshId, setRefreshId] = useState(0);
-  const hasRows = list.length > 0;
-  useEffect(() => {
-    if (!s.modelId || !hasRows) return;
-    let live = true;
-    const refresh = () => {
-      void c.api('tc.interface.list', {}, s.modelId).then(result => {
-        if (live && Array.isArray(result.interfaces)) setLoaded({ modelId: s.modelId,
-          routes: result.interfaces.map(item => item.configuration).filter(Boolean) });
-      }).catch(() => { if (live) setLoaded(undefined); });
-    };
-    refresh();
-    window.addEventListener('focus', refresh);
-    return () => { live = false; window.removeEventListener('focus', refresh); };
-  }, [c, s.modelId, s.communicationRevision, hasRows, refreshId]);
   const routeEditor = (row: PendingItem, index: number) => {
     const options = routes.filter(item => item.targetType === row.target);
     const active = options.find(item => item.interfaceId === row.interfaceId);
@@ -89,7 +102,7 @@ export function PendingPanel({ state: s, controller: c, testing }: Props) {
       <button title="下移当前行" aria-label="下移" disabled={blocked || index < 0 || index === list.length - 1} onClick={() => c.editQueue(key, 'down')}>↓</button>
       <button disabled={blocked || !current} onClick={() => c.editQueue(key, 'duplicate')}>复制</button>
       <button disabled={blocked || !current} onClick={() => c.editQueue(key, 'remove')}>移除</button>
-      <button disabled={blocked || !list.length} onClick={() => { if (window.confirm('清空当前型号的待发区？已保存的指令和细则会保留。')) c.editQueue(key, 'clear'); }}>清空</button>
+      <button disabled={blocked || !list.length} onClick={() => c.editQueue(key, 'clear')}>清空</button>
     </header>
     <div className="vtc-catalog-list">
       <table><thead><tr>
@@ -109,13 +122,13 @@ export function PendingPanel({ state: s, controller: c, testing }: Props) {
         <td onClick={e => { if ((e.target as HTMLElement).closest('select')) e.stopPropagation(); }}>{routeEditor(row, i)}</td>
         <td>{row.result ? statuses[row.result] ?? row.result : '待发'}</td>
       </tr>)}</tbody></table>
-      {!list.length && <div className="vtc-drop-hint">双击或拖入指令，也可勾选后批量加入</div>}
+      {!list.length && <div className="vtc-drop-hint">点击 ＋ 或拖入指令，也可勾选后批量加入</div>}
     </div>
     {current && <div className="vtc-pending-detail">
       <span title={current.name}>{index + 1}. {current.name}</span>
       <small>{current.source.kind === 'bin' ? current.semantics === 'full_datagram' ? '完整报文' : 'BIN' : '生成值'} · {current.size} 字节</small>
-      {endpoint ? <small>{endpoint.mode === 'real' ? '真实' : endpoint.mode === 'simulation' ? '仿真' : '目标'} {endpoint.host}:{endpoint.port}{endpoint.enabled ? '' : ' · 停用'}</small>
-        : <button disabled={blocked} onClick={() => setRefreshId(id => id + 1)}>刷新接口</button>}
+      {endpoint ? <small>目标 {endpoint.host}:{endpoint.port}{endpoint.enabled ? '' : ' · 停用'}</small>
+        : <button disabled={blocked} onClick={interfaces?.refresh}>刷新接口</button>}
       <button disabled={blocked || s.binSettingsDirty} onClick={() => void c.previewPending(key)}>查看内容</button>
     </div>}
     <footer>

@@ -21,8 +21,21 @@
 .vtc-send-page input[type=checkbox]{min-height:0;width:14px;height:14px;accent-color:var(--tc-accent);vertical-align:middle}
 .vtc-send-page .vtc-catalog-list tbody tr[draggable=true]{cursor:grab}
 .vtc-send-page .vtc-catalog-list tbody tr[draggable=true]:active{cursor:grabbing}
+.vtc-send-page>.vtc-catalog>header small{color:var(--tc-muted);font-size:12px}
+.vtc-send-page>.vtc-catalog td:nth-child(4) small{display:block;margin:0;color:var(--tc-muted);font-size:11px}
+.vtc-send-page .vtc-catalog-list .vtc-route{max-width:135px;text-align:left}
+.vtc-send-page .vtc-route select{padding:2px 4px;min-height:26px;width:128px;max-width:100%;text-overflow:ellipsis}
+.vtc-send-page .vtc-bin-actions{width:76px}
+.vtc-send-page .vtc-send-one{padding:2px 6px;min-height:24px;background:transparent;color:var(--tc-accent);border:0}
+.vtc-send-page .vtc-send-one:not(:disabled):hover{background:color-mix(in srgb,var(--tc-accent) 12%,transparent)}
 .vtc-send-page:has(>.vtc-inspection){grid-template-rows:minmax(330px,1fr) auto}
-.vtc-inspection{grid-column:1/-1;height:clamp(180px,29vh,320px);min-width:0;overflow:auto;border-top:1px solid var(--tc-border);padding:0 12px 8px;overflow-wrap:anywhere}
+@container (min-width:721px){
+ .vtc-send-page:has(>.vtc-inspection[data-origin=catalog])>.vtc-pending{grid-column:2;grid-row:1/3}
+ .vtc-send-page:has(>.vtc-inspection[data-origin=pending])>.vtc-catalog{grid-column:1;grid-row:1/3}
+ .vtc-inspection[data-origin=catalog]{grid-column:1;grid-row:2}
+ .vtc-inspection[data-origin=pending]{grid-column:2;grid-row:2;border-inline-start:1px solid var(--tc-border)}
+}
+.vtc-inspection{grid-column:1/-1;max-height:clamp(160px,28vh,320px);min-width:0;overflow:auto;border-top:1px solid var(--tc-border);padding:0 12px 8px;overflow-wrap:anywhere}
 .vtc-inspection header{color:var(--tc-muted);font-size:var(--vtsuite-font-detail,13px);gap:8px}
 .vtc-inspection header strong{max-width:40%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--tc-text);margin-inline-end:0}
 .vtc-inspection .vtc-decode-match{border:none;margin-bottom:0}
@@ -42,7 +55,7 @@
 .vtc-drop-hint{padding:32px 14px;text-align:center;color:var(--tc-muted)}
 .vtc-transfer-steps{max-height:38vh;overflow:auto;line-height:1.9;overflow-wrap:anywhere}
 @container (max-width:720px){
- .vtc-inspection{min-height:220px}
+ .vtc-inspection[data-origin=catalog]{grid-row:2}
  .vtc-send-page>.vtc-catalog,.vtc-send-page>.vtc-pending{grid-column:1/-1;min-height:290px}
  .vtc-send-page>.vtc-pending{border-top:1px solid var(--tc-border);border-inline-start:0}
 }

@@ -12,6 +12,33 @@ using namespace vtsuite;
 class SendGateTest final : public QObject {
   Q_OBJECT
 private slots:
+  void offlineTargetSettingsDoNotEnableNetworkSending() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    EventStore events(temp.path());
+    int writes = 0;
+    const QString secret(64, 'a');
+    TcService tc(temp.path(), events, secret, false,
+      [&](const QByteArray&, const QString&, quint16, QString*) { ++writes; return qint64(-1); });
+    const QJsonObject scope{{"modelId","m"},{"rootPath",temp.path()},{"sources",QJsonArray{}}};
+    const QJsonObject config{{"host","192.0.2.1"},{"port",31000},{"mode","real"},{"enabled",true}};
+    QJsonObject args{{"modelId","m"},{"scope",scope},{"targetType","standard"},
+                     {"externalStorage",true},{"configuration",config}};
+    const auto review = tc.call("tc.interface.review", args);
+    QCOMPARE(review.value("status").toString(), QStringLiteral("REVIEW_REQUIRED"));
+    const auto binding = review.value("bindingMessage").toString();
+    QVERIFY(!binding.isEmpty());
+    args["bindingMessage"] = binding;
+    try { tc.call("tc.interface.update", args); QFAIL("a review is required"); }
+    catch (const RuntimeError& e) { QCOMPARE(e.code, QStringLiteral("HUMAN_APPROVAL_REQUIRED")); }
+    args["operatorProof"] = QString::fromLatin1(QMessageAuthenticationCode::hash(
+      binding.toUtf8(), secret.toUtf8(), QCryptographicHash::Sha256).toHex());
+    const auto saved = tc.call("tc.interface.update", args);
+    QCOMPARE(saved.value("configuration").toObject().value("host").toString(), QStringLiteral("192.0.2.1"));
+    QCOMPARE(tc.call("tc.interface.list", args).value("realSendingAllowed").toBool(true), false);
+    QCOMPARE(writes, 0);
+  }
+
   void namedRoutesStayBoundToFamilyAndRevision() {
     QTemporaryDir temp; QVERIFY(temp.isValid());
     const auto file = temp.filePath("route.bin");
@@ -58,7 +85,7 @@ private slots:
     args["interfaceRevision"] = "v1";
     custom["targetType"] = "dynamics"; useRoute(custom); reject("INTERFACE_CHANGED");
     custom["targetType"] = "standard"; custom["enabled"] = false; useRoute(custom); reject("INTERFACE_DISABLED");
-    custom["enabled"] = true; custom["mode"] = "real"; useRoute(custom); reject("REAL_SENDING_DISABLED");
+    custom["enabled"] = true; custom["mode"] = "real"; custom["host"] = "192.0.2.1"; useRoute(custom); reject("REAL_SENDING_DISABLED");
     QCOMPARE(writes, 0);
   }
   void envelopeLayoutsAreBoundToTheReviewedRequest() {

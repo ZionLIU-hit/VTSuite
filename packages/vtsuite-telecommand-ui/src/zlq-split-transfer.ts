@@ -6,7 +6,8 @@ export const maxSplitBatch = 1024;
 type Queue = Pick<TelecommandController, 'request' | 'getSnapshot' | 'enqueueBins'>;
 
 export async function transferSplitRange(controller: Queue, modelId: string, source: string, plan: SplitPlan,
-  first: number, last: number, signal: AbortSignal, onProgress?: (saved: number) => void) {
+  first: number, last: number, signal: AbortSignal, onProgress?: (saved: number) => void,
+  output?: { parentId?: string }) {
   if (!Number.isInteger(first) || !Number.isInteger(last) || first < 1 || last < first || last > plan.count)
     throw new Error('请选择有效切包范围。');
   const check = () => {
@@ -14,6 +15,7 @@ export async function transferSplitRange(controller: Queue, modelId: string, sou
     if (controller.getSnapshot().modelId !== modelId) throw new Error('当前型号已切换，未加入待发区。');
   };
   const ids: string[] = [], hashes: string[] = [];
+  let folderId: string | undefined, directory = '', firstId = '';
   for (let n = first; n <= last; n += maxSplitBatch) {
     check();
     const end = Math.min(n + maxSplitBatch - 1, last);
@@ -24,6 +26,7 @@ export async function transferSplitRange(controller: Queue, modelId: string, sou
     if (bytes.length !== to - from) throw new Error('源文件读取不完整，请重新选择文件。');
     const result = await controller.request('split_store', {
       source, first: n, address: plan.address, destination: plan.destination,
+      ...(output && { output: folderId ? { folderId } : output }),
       data: Array.from(bytes, byte => asHex(byte, 2)).join(''),
     }, modelId, signal);
     check();
@@ -33,10 +36,20 @@ export async function transferSplitRange(controller: Queue, modelId: string, sou
         result.resourceIds.some((id: unknown) => typeof id !== 'string' || !id)) {
       throw new Error('切包保存回执不完整，未加入待发区。');
     }
-    ids.push(...result.resourceIds);
-    hashes.push(...result.hashes);
-    onProgress?.(ids.length);
+    if (output) {
+      if (typeof result.folderId !== 'string' || !result.folderId || typeof result.directory !== 'string' ||
+          !result.directory || (folderId && folderId !== result.folderId)) throw new Error('切包输出目录回执无效。');
+      folderId = result.folderId;
+      directory = result.directory;
+      firstId ||= result.resourceIds[0];
+    } else {
+      ids.push(...result.resourceIds);
+      hashes.push(...result.hashes);
+    }
+    onProgress?.(end - first + 1);
   }
   check();
+  if (output) return { firstId, directory, count: last - first + 1 };
   if (!await controller.enqueueBins(ids, modelId, hashes)) throw new Error('切包已保存，未加入待发区。请在发送管理中核对。');
+  return undefined;
 }

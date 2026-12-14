@@ -1,7 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { formatSeconds } from './duration.js';
 import type { Expectation } from './model.js';
-import { useResourceFocus } from './resource-focus.js';
 import { SecondsField } from './seconds-field.js';
 
 export function EditorCard({ title, group, resourceKey, open = true, tools, children, className, note }: {
@@ -10,10 +9,8 @@ export function EditorCard({ title, group, resourceKey, open = true, tools, chil
 }) {
   const [expanded, setExpanded] = useState(open);
   const id = useId();
-  const focus = useResourceFocus();
-  const activate = () => focus?.activate(resourceKey, group ? 'telemetry' : 'command');
   return <section className={'vt-test-block ' + className} data-criterion-group={group}
-    data-resource-key={resourceKey} onFocusCapture={activate} onClickCapture={activate}>
+    data-resource-key={resourceKey}>
     <header>
       {!children ? <strong>{title}</strong> : <button type="button" data-fold aria-expanded={expanded} aria-controls={id}
         onClick={() => setExpanded(!expanded)}>{title}</button>}

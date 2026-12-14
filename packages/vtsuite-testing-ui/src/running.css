@@ -114,3 +114,16 @@
   background: color-mix(in srgb, var(--vt-test-accent) 9%, transparent);
 }
 .vt-run-row-action.vt-run-start:hover:not(:disabled) { color: white; background: var(--vt-test-accent); }
+
+dialog.vt-telemetry-start-alert {
+  box-sizing: border-box; margin: auto; width: min(410px, 92vw); padding: 20px 22px 16px;
+  background: var(--dsw-alias-bg-layer-1, white); border-radius: 10px; border: 1px solid #e97070;
+  border-top: 4px solid #d42d37; box-shadow: 0 14px 55px #0003; font: inherit; text-align: left;
+}
+dialog.vt-telemetry-start-alert::backdrop { background: #14233a55; }
+dialog.vt-telemetry-start-alert strong { display: block; color: #d42d37; font-size: 17px; }
+dialog.vt-telemetry-start-alert p { color: var(--dsw-alias-label-primary, #442126); margin: 10px 0 20px; }
+dialog.vt-telemetry-start-alert button {
+  display: block; margin-inline-start: auto; background: #c42e39; color: white; border: 0;
+  padding: 6px 18px; font: inherit; border-radius: 5px; cursor: pointer;
+}

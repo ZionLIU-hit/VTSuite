@@ -74,7 +74,7 @@ export function SimpleModal({ controller, library, pickDirectory }: ModalProps) 
         controller.patch({ modal: null, notice: clear ? '工作集已清空，源文件保留。' : `已移除 ${removed} 项，源文件保留。` }, id);
       } catch (error) { throw new Error(`已移除 ${removed} 项；其余项目未完成：${error instanceof Error ? error.message : String(error)}`); }
       finally { controller.catalogChanged(id); await controller.refreshBins(); }
-    })}>确认移除</button></>}><p>{clear ? '移除本次已打开的全部 BIN' : `移除所选 ${ids.length} 个 BIN`}，磁盘文件和型号登记保留。</p>{state.binSettingsDirty && <p className="vtc-warning">当前 BIN 的未保存设置将放弃。</p>}</Frame>;
+    })}>确认移除</button></>}><p>{clear ? '清空当前型号的指令工作集' : `移除所选 ${ids.length} 个 BIN`}，磁盘文件和型号登记保留。</p>{state.binSettingsDirty && <p className="vtc-warning">当前 BIN 的未保存设置将放弃。</p>}</Frame>;
   }
   if (modal.kind === 'send' || modal.kind === 'send-result') {
     const request = modal.request, target = request.target ?? {}, pending = request.state === 'PENDING_AUTH', model = library.getSnapshot().models.find(m => m.id === request.modelId);

@@ -19,3 +19,10 @@
 .vte-send-table tbody tr:hover,.vte-send-table tbody tr[aria-selected=true]{background:var(--dsw-alias-bg-layer-2)}
 .vte-send-table td[data-severity=warning],.vte-send-table td[data-severity=error]{color:var(--dsw-alias-state-warn-label)}
 .vte-sends .vte-close-send{float:right}
+
+.vte-panel { border-top: 1px solid var(--dsw-alias-border-l2, #bbc7d6); box-shadow: 0 -2px 3px #29476615; }
+.vte-panel > header { background: color-mix(in srgb, #7796c2 11%, var(--dsw-alias-bg-layer-1, white)); border-bottom: 1px solid var(--dsw-alias-border-l2, #d9e0ea); padding-block-start: 3px; }
+.vte-panel > .vte-resize { background: #7891b43d; height: 4px; }
+.vte-panel > .vte-resize::after { content: ''; display: block; margin: auto; width: 52px; height: 3px; background: #7891b4; border-radius: 2px; }
+.vte-panel > .vte-resize:is(:hover,:focus-visible) { background: #477be0; }
+.vte-panel.is-collapsed > header { height: 35px; }

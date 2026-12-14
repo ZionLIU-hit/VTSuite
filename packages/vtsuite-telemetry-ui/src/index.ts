@@ -12,6 +12,7 @@ import { LibraryScopeResolver, runtimeErrorResult } from '../../vtsuite-runtime-
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { importProtocolBatch, exportPacketWorkbooks } from './batch-host.js';
 import { telemetryRemote } from './remote.js';
 export const name = 'vtsuite-telemetry-ui';
 export const inject = ['typert', 'vtsuiteLibrary', 'vtsuiteTelemetry'];
@@ -29,10 +30,11 @@ export class TelemetryGateway extends TypertRemoteService {
       if (operation === 'recover_recordings') return await service.recoverRecordings(args.modelId, signal);
       if (operation === 'synchronize') return JSON.parse(JSON.stringify(await service.synchronize(args, signal)));
       const access = new LibraryScopeResolver(library), scope = await access.forModel(args.modelId, signal);
+      if (operation === 'export_packet_workbooks') return await exportPacketWorkbooks(service, scope, args, signal);
       if (operation === 'pick_path' || operation === 'pick_import_protocol' || operation === 'pick_protocol_source') {
         const picker = this.ctx.get('vtsuiteLibraryUi') as { request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> } | undefined;
         if (!picker) throw new RuntimeFailure('PICKER_UNAVAILABLE', '原生文件选择器不可用。');
-        const picked = await picker.request('pick_file', operation === 'pick_import_protocol' ? { purpose: args.workbookOnly ? 'tm-packet' : 'tm-import' } : {}, signal) as { status: string; path?: string };
+        const picked = await picker.request('pick_file', operation === 'pick_import_protocol' ? { purpose: args.workbookOnly ? 'tm-packet' : 'tm-import-batch' } : {}, signal) as { status: string; path?: string; paths?: string[] };
         if (operation === 'pick_protocol_source') {
           if (picked.status !== 'OK' || !picked.path) return picked;
           const source = await inspectSourcePath(picked.path, signal);
@@ -41,6 +43,8 @@ export class TelemetryGateway extends TypertRemoteService {
           return JSON.parse(JSON.stringify(await service.authorizePickedProtocolSource(scope, source.absolutePath, signal)));
         }
         if (operation === 'pick_path' || picked.status !== 'OK' || !picked.path) return picked;
+        if (!args.workbookOnly && picked.paths && picked.paths.length > 1)
+          return JSON.parse(JSON.stringify(await importProtocolBatch(service, scope, picked.paths, signal)));
         const source = await inspectSourcePath(picked.path, signal);
         if (args.workbookOnly && !/\.xlsx$/i.test(source.absolutePath)) throw new RuntimeFailure('FORMAT_UNSUPPORTED', '请选择 .xlsx 分包文件。');
         if (source.type !== 'file' || !/\.(json|xml|lzp|docx|xls|xlsx)$/i.test(source.absolutePath)) throw new RuntimeFailure('FORMAT_UNSUPPORTED', '请选择 JSON、XLSX、XML、LZP、DOCX 或 XLS 遥测协议文件。');
