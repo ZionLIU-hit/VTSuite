@@ -1,5 +1,4 @@
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
-import { TelemetryBrowser } from '../../vtsuite-testing-ui/src/telemetry-browser.js';
 import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js';
 import React,{useEffect,useRef,useState,useContext} from 'react';
 import { MonitorController,type MonitorState } from './controller.js';
@@ -19,9 +18,8 @@ export function CriteriaTable({title,value,onChange,onEdit,record=false}:{title:
  const move=(delta:number)=>{const list=[...value.criteria];if(selected+delta<0||selected+delta>=list.length)return;[list[selected],list[selected+delta]]=[list[selected+delta],list[selected]];onChange({...value,criteria:list});setSelected(selected+delta);};
  return <section className="vtsm-section"><header><strong>{title}</strong><span>{value.criteria.length} 项</span>{!record&&<Choice label="组合逻辑" value={value.logic} items={[["AND","全部满足（AND）"],["OR","任一满足（OR）"]]} onChange={logic=>onChange({...value,logic})}/>}</header><div className="vtsm-criteria-scroll"><table><thead><tr><th>遥测变量</th><th>{record?'变化记录':'判据'}</th></tr></thead><tbody>{value.criteria.map((c:Json,index:number)=><tr key={c.criterion_id} className={selected===index?'selected':''} onClick={()=>setSelected(index)} onDoubleClick={()=>onEdit(index)}><td title={c.telemetry_id}>{c.calculation?c.calculation.telemetry_ids.join('、'):c.telemetry_name||c.telemetry_id||'未选择'}</td><td>{record?'记录实际变化':criteriaSummary(c)}</td></tr>)}</tbody></table></div><div className="vtsm-actions"><button onClick={()=>onEdit(-1)}>新增判据</button><button disabled={selected<0||!value.criteria[selected]} onClick={()=>onEdit(selected)}>编辑</button><button disabled={selected<0} onClick={()=>{onChange({...value,criteria:value.criteria.filter((_:Json,i:number)=>i!==selected)});setSelected(-1);}}>删除</button><button disabled={selected<0} onClick={()=>onChange({...value,criteria:[...value.criteria,independent(value.criteria[selected])]})}>复制</button><button disabled={selected<=0} onClick={()=>move(-1)}>上移</button><button disabled={selected<0||selected===value.criteria.length-1} onClick={()=>move(1)}>下移</button></div></section>;
 }
-export interface Picker {definitions():Json[];browse(max:number,ids:string[],done:(defs:Json[]|null)=>void):void;}
+export interface Picker {definitions():Json[];browse(max:number,ids:string[],done:(defs:Json[]|null)=>void,title?:string):void;}
 export function ProfileEditor({controller:c,state:s,picker}:{controller:MonitorController;state:MonitorState;picker:Picker}){
- const [comparison, setComparison] = useState<{modelId: string; ruleId: string; select(rows: Json[]): void}>();
  const e=s.editor!,p=e.profile;const [menu,setMenu]=useState<{x:number;y:number}>();
  const group=p.groups.find((g:Json)=>g.group_id===e.selected||g.rules.some((r:Json)=>r.rule_id===e.selected)),rule=group?.rules.find((r:Json)=>r.rule_id===e.selected);
  const updateRule=(fn:(r:Json)=>void)=>c.modify(profile=>{const r=profile.groups.flatMap((g:Json)=>g.rules).find((r:Json)=>r.rule_id===e.selected);if(r)fn(r);});
@@ -65,15 +63,18 @@ export function ProfileEditor({controller:c,state:s,picker}:{controller:MonitorC
  {rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<section className="vtsm-section"><header><strong>时间约束</strong></header>{rule.judgement_interval.requirement==='HOLD'?<><Seconds optional label="异常确认" value={rule.timing.abnormal_confirm_ms} onChange={v=>updateRule(r=>r.timing.abnormal_confirm_ms=v??0)}/><Seconds optional label="恢复确认" value={rule.timing.recovery_confirm_ms} onChange={v=>updateRule(r=>r.timing.recovery_confirm_ms=v??0)}/></>:rule.judgement_interval.requirement==='REACH'&&<Seconds label="连续满足" value={rule.timing.continuous_satisfaction_ms} onChange={v=>updateRule(r=>r.timing.continuous_satisfaction_ms=v??0)}/>}<Seconds optional label="数据有效期" value={rule.timing.maximum_data_age_ms} onChange={v=>updateRule(r=>{if(v===undefined)delete r.timing.maximum_data_age_ms;else r.timing.maximum_data_age_ms=v;})}/></section>}</div>
  <CriteriaTable title="判读内容" value={rule.assertion} record={rule.judgement_interval.requirement==='RECORD_CHANGES'} onChange={v=>updateRule(r=>r.assertion=v)} onEdit={index=>criterion(index)}/>
  <ReportSettings scope={rule.rule_id} value={rule.report} onChange={value=>updateRule(r=>r.report=value)}
-   browse={select=>setComparison({ modelId:s.modelId, ruleId:e.selected, select })}/>
+   browse={select=>{
+     const modelId=s.modelId;
+     c.patch({browsing:true});
+     picker.browse(30,[],rows=>{
+       c.patch({browsing:false},modelId);
+       const live=c.getSnapshot();
+       if(rows?.length && live.modelId===modelId && live.editor && live.editor.selected===e.selected && live.editor.profile===e.profile) select(rows);
+     },'选择对比曲线');
+   }}/>
  </>:group?<><label>规则分组名称<input value={group.name} onChange={event=>c.modify(p=>p.groups.find((g:Json)=>g.group_id===group.group_id).name=event.target.value)}/></label><p>分组用于组织规则。每条规则可设置判读区间、时间约束、判读内容和告警动作。</p></>:<p>选择分组或新增规则。</p>}</div></div>
  {menu&&<div className="vtsm-context" style={{left:Math.min(menu.x,window.innerWidth-235),top:Math.min(menu.y,window.innerHeight-370)}} onMouseLeave={()=>setMenu(undefined)} role="menu"><button onClick={()=>treeAction('rule')}>新增规则</button><button onClick={()=>treeAction('copy')}>复制{rule?'规则':'分组'}</button><button onClick={()=>treeAction('delete')}>删除{rule?'规则':'分组'}</button><button onClick={()=>treeAction('up')}>上移</button><button onClick={()=>treeAction('down')}>下移</button>{rule&&<><details><summary>移动到分组</summary><button onClick={()=>treeAction('move','__vtm_internal_ungrouped__')}>未分组</button>{p.groups.filter((g:Json)=>g.group_id!=='__vtm_internal_ungrouped__').map((g:Json)=><button key={g.group_id} onClick={()=>treeAction('move',g.group_id)}>{g.name}</button>)}</details><details><summary>批量设置判读模式</summary>{modes.map(([key,text])=><button key={key} onClick={()=>treeAction('mode',key)}>{text}</button>)}</details><details><summary>批量设置判读区间</summary>{[['FULL','全程'],['CONDITION','条件期间'],['COPY_FIRST','使用第一条规则的区间']].map(([key,text])=><button key={key} onClick={()=>treeAction('interval',key)}>{text}</button>)}</details><button disabled={(e.selection?.length??0)<2} onClick={()=>treeAction('merge')}>合并规则</button></>}</div>}
  </Modal>
- {comparison && comparison.modelId === s.modelId && comparison.ruleId === e.selected &&
-   <TelemetryBrowser definitions={picker.definitions()} onClose={()=>setComparison(undefined)} onSelect={rows=>{
-     if(c.getSnapshot().modelId === comparison.modelId && c.getSnapshot().editor?.selected === comparison.ruleId) comparison.select(rows);
-     setComparison(undefined);
-   }}/>}
  {e.boundary&&<Modal title={e.boundary.which==='start'?'编辑开始条件':'编辑结束条件'} onClose={()=>{c.edit({boundary:undefined});c.patch({error:''});}} footer={<><button onClick={()=>{c.edit({boundary:undefined});c.patch({error:''});}}>取消</button><button onClick={()=>{if(!e.boundary.value.criteria.length){c.patch({error:'请至少配置一条条件判据。'});return;}c.patch({error:''});updateRule(r=>r.judgement_interval[e.boundary.which]=e.boundary.value);c.edit({boundary:undefined});}}>保存条件</button></>}><CriteriaTable title={e.boundary.which==='start'?'开始条件':'结束条件'} value={e.boundary.value} onChange={value=>c.edit({boundary:{...e.boundary,value}})} onEdit={index=>criterion(index,e.boundary.which)}/></Modal>}
  {e.criterion&&<CriterionEditor controller={c} state={s} picker={picker}/>}
  </>;
@@ -87,7 +88,15 @@ function CriterionEditor({controller:c,state:s,picker}:{controller:MonitorContro
  const setIds=(defs:Json[])=>{const chosen=method==='SINGLE'?defs.slice(-1):[...new Map(defs.map(d=>[d.id,d])).values()];if(method==='SINGLE'){const d=chosen[0];update({telemetry_id:d?.id??'',telemetry_name:d?.name??'',telemetry_type:d?.dataType??'',calculation:undefined});}else update({telemetry_id:'',telemetry_name:'',calculation:{...v.calculation,method,telemetry_ids:chosen.map(d=>d.id)}});};
  const matchesVariable=createSearchMatcher(query);
  const add=(d:Json)=>{setIds(method==='SINGLE'?[d]:[...ids.map(id=>definitions.find(d=>d.id===id)??{id}),d]);setPending(undefined);setQuery('');};
- const browse=()=>{const modelId=s.modelId; c.patch({browsing:true});picker.browse(max,ids,defs=>{c.patch({browsing:false},modelId);if(c.getSnapshot().modelId!==modelId)return;if(defs)setIds(defs);});};
+ const browse=()=>{
+   const modelId=s.modelId;
+   c.patch({browsing:true});
+   picker.browse(max,ids,defs=>{
+     c.patch({browsing:false},modelId);
+     const live=c.getSnapshot();
+     if(defs && live.modelId===modelId && live.editor?.criterion===draft)setIds(defs);
+   });
+ };
  const target=(key:string,text:string)=>update({['_input_'+key]:text,target_configured:text.trim()!==''});
  const text=(key:string)=>v['_input_'+key]!==undefined?v['_input_'+key]:v.target_configured===false?'':String(v.value_source==='RAW'?v[key==='value'?'raw_target':'raw_'+key]??'':v[key]??v.values?.[0]??'');
  const apply=()=>{

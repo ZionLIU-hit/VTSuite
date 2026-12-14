@@ -8,7 +8,7 @@ import { applyEditorOperation, rewriteProtocolReferences, type EditorIssue, type
 import type { IssueSeverity, ProtocolIssue } from './issue-panel.js';
 import { newTelemetryProtocol } from '../../vtsuite-telemetry/src/protocol-defaults.js';
 import { currentValueHint, LiveValueCache, type LiveValue } from './live-value-cache.js';
-import type { HistoryReplayDisplaySession, HistoryReplayPosition, HistoryReplayRestoreResult } from '../../vtsuite-library-ui/src/workbench.js';
+import type { TelemetryBrowseRequest, HistoryReplayDisplaySession, HistoryReplayPosition, HistoryReplayRestoreResult } from '../../vtsuite-library-ui/src/workbench.js';
 export type Definition = Record<string, any>;
 export interface Reference { sourceId: string; packetId: string; telemetryId: string }
 export const identity = (d: Definition): Reference => ({ sourceId: String(d.identity?.sourceId ?? d.sourceId ?? d.sourceIds?.[0] ?? ''), packetId: String(d.identity?.packetId ?? d.packetId ?? d.packetBindings?.[0]?.packetId ?? ''), telemetryId: String(d.identity?.telemetryId ?? d.id ?? d.telemetryId ?? '') });
@@ -130,10 +130,18 @@ export function appendSampleBatches(existing: PlotSample[], batches: Definition[
   }
   return { samples: output, originNs: origin.toString() };
 }
+interface ActiveSelection extends TelemetryBrowseRequest {
+  keys: string[];
+  catalog: Map<string, Definition>;
+  protocolVersion?: string;
+  protocolId?: string;
+  message?: string;
+}
+
 export interface TmState {
   modelId: string; resources: Definition[]; libraryCategories: string[]; packetOrganizations?: Record<string, any>; saveLocations: SaveLocations; protocol?: TmResult; definitions: Definition[]; originals: Definition[]; metadata?: Definition; originalMetadata?: Definition;
   editor?: ProtocolDraft; editorFocus?: { rowIndex: number; field?: string; edit?: boolean; packetId?: string }; recentPageId?: string; page: string; packet: string; comparison?: { left: string; right: string }; query: string; selected: string[]; activeCell?: { key: string; column: string }; values: Record<string, Definition>; historyReplay: boolean; paused: boolean; twoColumns: boolean; autoUpdateFollowing: boolean;
-  selectionRequest?: {max:number;ids:string[];protocolVersion?:string;protocolId?:string;completed(definitions:Definition[]):void;cancelled():void};
+  selectionRequest?: ActiveSelection;
   dirty: boolean; editorIssues: EditorIssue[]; externalChange: boolean; busy: string; error: string; notice: string; status?: TmResult; pages: Page[]; workspaceDock?: WorkspaceDockPreference; workspaceDockLoaded: boolean; plotStreams: Record<string, { samples: PlotSample[]; originNs?: string; cursor?: string; gap?: boolean; streamEpoch?: string }>; plotReferences: Reference[]; plotSamples: PlotSample[]; plotType: 'time' | 'step' | 'xy' | 'xyz'; plotTemplates: any[]; tableDisplay: Definition; agentExpanded: boolean; modal: { kind: string; [key: string]: any } | null;
 }
 export type PacketDestination = { packetId: string; name: string; replace: boolean };
@@ -199,7 +207,25 @@ export class TelemetryController {
   private disposed = false;
   private stamps = new Map<string, string>(); private resourceSync = new Map<string,string>(); private plotCursors = new Map<string,Map<string,string>>(); private plotOrigins = new Map<string,Map<string,string>>(); private activePlotPages = new Map<string,Set<string>>(); private issueRequest = 0; private workspaceDockTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly valueCacheCapacity = 12000;
-  constructor(readonly library: LibraryController, readonly call: TmCall) { this.selectedId = library.getSnapshot().selectedId; this.off = library.subscribe(() => { const id = library.getSnapshot().selectedId; if (id !== this.selectedId) { const previousId=this.selectedId,old=this.states.get(previousId);if(old?.selectionRequest){old.selectionRequest.cancelled();this.states.set(previousId,{...old,selectionRequest:undefined});} this.valueAbort.get(previousId)?.abort(); this.valueCaches.get(previousId)?.clear();this.valueCaches.delete(previousId);this.pendingValues.delete(previousId);if(old?.values&&Object.keys(old.values).length)this.states.set(previousId,{...old,values:{}});for(const[key,viewport]of this.visibleReferences)if(viewport.modelId===previousId)this.visibleReferences.delete(key);this.selectedId = id; this.emit(); void this.refresh(); } }); }
+  constructor(readonly library: LibraryController, readonly call: TmCall) {
+    this.selectedId = library.getSnapshot().selectedId;
+    this.off = library.subscribe(() => {
+      const id = library.getSnapshot().selectedId;
+      if (id === this.selectedId) return;
+      const previousId = this.selectedId, old = this.states.get(previousId);
+      this.valueAbort.get(previousId)?.abort();
+      this.valueCaches.get(previousId)?.clear();
+      this.valueCaches.delete(previousId);
+      this.pendingValues.delete(previousId);
+      if (old) this.states.set(previousId, { ...old, selectionRequest: undefined, values: {} });
+      for (const [key, viewport] of this.visibleReferences)
+        if (viewport.modelId === previousId) this.visibleReferences.delete(key);
+      this.selectedId = id;
+      this.emit();
+      old?.selectionRequest?.cancelled(false);
+      void this.refresh();
+    });
+  }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
   getSnapshot = () => { if (!this.selectedId) return this.empty; if (!this.states.has(this.selectedId)) this.states.set(this.selectedId, initial(this.selectedId)); return this.states.get(this.selectedId)!; };
   private emit() { for (const listener of this.listeners) listener(); }
@@ -207,6 +233,15 @@ export class TelemetryController {
     const current = this.states.get(modelId) ?? initial(modelId);
     const next = { ...current, ...value };
     if (value.page && next.pages.some(page => page.id === value.page)) next.recentPageId = value.page;
+    const request = next.selectionRequest;
+    if (request && (next.protocol?.version !== request.protocolVersion ||
+        next.protocol?.resourceId !== request.protocolId || next.definitions !== current.definitions || next.historyReplay)) {
+      next.selectionRequest = undefined;
+      this.states.set(modelId, next);
+      this.emit();
+      request.cancelled();
+      return;
+    }
     this.states.set(modelId, next);
   } this.emit(); }
   async request(method: string, args: Record<string, unknown> = {}, modelId = this.selectedId, signal?: AbortSignal) { const result = await this.call('api', JSON.parse(JSON.stringify({ ...args, modelId, method })), signal); if (!['OK', 'VALIDATION_FAILED', 'IMPORT_REVIEW_REQUIRED', 'REVIEW_REQUIRED'].includes(result.status)) throw new Error(result.message ?? result.status); return result; }
@@ -1309,6 +1344,87 @@ export class TelemetryController {
         .catch(error => this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId));
     }, 250));
   }
+  beginSelection(request: TelemetryBrowseRequest) {
+    const state = this.getSnapshot();
+    if (state.selectionRequest || state.historyReplay || !state.modelId || state.editor || state.modal) {
+      request.cancelled();
+      return false;
+    }
+    const catalog = new Map<string, Definition>();
+    const byId = new Map<string, string[]>();
+    for (const definition of state.definitions) {
+      for (const ref of definitionReferences(definition)) {
+        const key = refKey(ref);
+        if (catalog.has(key)) continue;
+        catalog.set(key, { ...definition, identity: ref });
+        const matches = byId.get(ref.telemetryId) ?? [];
+        matches.push(key);
+        byId.set(ref.telemetryId, matches);
+      }
+    }
+    const keys = new Set<string>();
+    let message = '';
+    const preload = (ref: Reference) => {
+      const matches = (byId.get(ref.telemetryId) ?? []).filter(key => {
+        const identity = catalog.get(key)!.identity;
+        return (!ref.sourceId || ref.sourceId === identity.sourceId) && (!ref.packetId || ref.packetId === identity.packetId);
+      });
+      if (matches.length === 1) keys.add(matches[0]);
+      else message = '部分原有遥测缺失或存在多个绑定，请重新选取。';
+    };
+    for (const item of request.initial ?? []) preload(identity(item));
+    const initialIds = new Set([...keys].map(key => catalog.get(key)!.identity.telemetryId));
+    for (const id of request.ids) if (!initialIds.has(id)) preload({ telemetryId: id, sourceId: '', packetId: '' });
+    if (request.max > 0 && keys.size > request.max) message = '最多选择 ' + request.max + ' 项遥测，请移除多余选项。';
+    if (!catalog.size) message = '请先加载遥测协议后再浏览选取。';
+    this.patch({ selectionRequest: { ...request, keys: [...keys], catalog, message,
+      protocolVersion: state.protocol?.version, protocolId: state.protocol?.resourceId },
+      page: 'live', packet: '', comparison: undefined, query: '', selected: [], activeCell: undefined });
+    return true;
+  }
+
+  addSelection(keys: string[]) {
+    const request = this.getSnapshot().selectionRequest;
+    if (!request) return;
+    const next = new Set(request.keys);
+    let message = '';
+    for (const key of keys) {
+      if (next.has(key)) continue;
+      if (!request.catalog.has(key)) { message = '该遥测不在当前协议中。'; continue; }
+      if (request.max > 0 && next.size >= request.max) {
+        message = '最多选择 ' + request.max + ' 项遥测，请先移除已有选择。';
+        break;
+      }
+      next.add(key);
+    }
+    this.patch({ selectionRequest: { ...request, keys: [...next], message } });
+  }
+
+  removeSelection(keys?: string[]) {
+    const request = this.getSnapshot().selectionRequest;
+    if (!request) return;
+    const remove = new Set(keys);
+    this.patch({ selectionRequest: { ...request, keys: keys ? request.keys.filter(key => !remove.has(key)) : [],
+      message: '' } });
+  }
+
+  finishSelection(clickedKey?: string) {
+    if (clickedKey) this.addSelection([clickedKey]);
+    const request = this.getSnapshot().selectionRequest;
+    if (!request || (clickedKey && !request.keys.includes(clickedKey)) ||
+        (!request.keys.length && !request.allowEmpty) || (request.max > 0 && request.keys.length > request.max)) return;
+    const rows = request.keys.map(key => request.catalog.get(key)!);
+    this.patch({ selectionRequest: undefined, selected: [], activeCell: undefined });
+    request.completed(rows);
+  }
+
+  cancelSelection(restore = true) {
+    const request = this.getSnapshot().selectionRequest;
+    if (!request) return;
+    this.patch({ selectionRequest: undefined, selected: [], activeCell: undefined });
+    if (restore) request.cancelled(); else request.cancelled(false);
+  }
+
   selectedDefinitions(): Definition[] {
     const state = this.getSnapshot();
     if (!state.selected.length) return [];
@@ -1501,5 +1617,5 @@ export class TelemetryController {
     await this.addPlotPage(type, selected);
   }
   hasUnsavedChanges() { return [...this.states.values()].some(s => s.editor?.dirty || s.dirty || s.pages.some(page=>!page.saved||page.dirty)); }
-  dispose() { this.disposed = true; for (const controller of this.valueAbort.values()) controller.abort(); for (const timer of this.workspaceDockTimers.values()) clearTimeout(timer); this.off(); this.listeners.clear(); }
+  dispose() { this.cancelSelection(false); this.disposed = true; for (const controller of this.valueAbort.values()) controller.abort(); for (const timer of this.workspaceDockTimers.values()) clearTimeout(timer); this.off(); this.listeners.clear(); }
 }

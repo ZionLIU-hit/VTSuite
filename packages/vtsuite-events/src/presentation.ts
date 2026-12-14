@@ -71,6 +71,18 @@ export function isSend(event: VTSuiteEvent) {
   return event.type.startsWith('tc.send.');
 }
 
+// The event type identifies its origin. A failed send stays a send even
+// when also returned by the runtime's cross-category alert filter.
+export function eventKind({ type }: Pick<VTSuiteEvent, 'type'>) {
+  if (type.startsWith('tc.send.')) return 'send';
+  if (type.startsWith('tm.verdict.alarm') || type === 'tm.source.startFailed'
+      || type === 'tm.source.interrupted' || type === 'tm.recording.failed') return 'alert';
+  if (type.startsWith('tm.verdict.')) return 'verdict';
+  if (type.startsWith('test.run.')) return 'test';
+  if (type === 'report.exported') return 'report';
+  return 'diagnostic';
+}
+
 // Group only send phases. Other events (especially alarms) may carry the same
 // correlation id. Retain the original ordered phases for inspection and export.
 export function eventGroups(events: VTSuiteEvent[]) {

@@ -428,7 +428,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
         {confirmAppend ? '确认追加' : append ? '追加报告' : runs.length > 1 ? '合并导出' : '生成 Word'}</button>
     </footer>
   </dialog>
-  {choices && <TelemetryBrowser definitions={choices} onClose={() => setChoices(undefined)} onSelect={rows => {
+  {choices && <TelemetryBrowser title="正在选择对比曲线" definitions={choices} onClose={() => setChoices(undefined)} onSelect={rows => {
     if (rows.length) option({ variables: addReportVariables(options.variables ?? [], rows) });
     setChoices(undefined);
   }}/>}

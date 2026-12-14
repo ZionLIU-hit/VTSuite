@@ -68,17 +68,18 @@ test('mixed timelines keep source order, command evidence, trigger indices, time
   const html = renderToStaticMarkup(React.createElement(Running, { initialRun, modelId: 'demo', onHistory() {},
     call: async () => { throw Error('unexpected call'); }, confirmStep: async () => { throw Error('unexpected confirmation'); },
   }));
-  assert.match(html, /data-split="true".*发令与流程.*步骤 · 时间.*纯判读/s);
+  assert.match(html, /步骤起止.*本机发令.*判读起止.*状态/s);
+  assert.doesNotMatch(html, /data-split|data-lane|步骤 · 时间/);
   const rows = html.split('data-run-step=').slice(1);
   assert.equal(rows.length, 4);
-  assert.match(rows[0], /"0" data-lane="command".*13:08:15.345Z.*aria-expanded="false".*切换模式.*test1 0/s);
-  assert.match(rows[1], /"1" data-lane="verdict".*aria-expanded="true".*等待触发判据超时.*触发 1.*test1.*触发 2.*test1/s);
-  assert.match(rows[2], /"2" data-lane="command"/);
-  assert.match(rows[3], /"3" data-lane="other"/);
+  assert.match(rows[0], /"0".*aria-expanded="false".*发令.*切换模式.*test1 0.*13:08:13.045Z.*13:08:15.345Z/s);
+  assert.match(rows[1], /"1".*aria-expanded="true".*纯判读.*等待触发判据超时.*触发 1.*test1.*触发 2.*test1/s);
+  assert.match(rows[2], /"2".*单选分支.*选择通道/s);
+  assert.match(rows[3], /"3".*说明/s);
   assert.equal(html.match(/查看历史曲线/g)?.length, 2);
 });
 
-test('failed command verdicts stay with the command in a single lane', () => {
+test('failed command verdicts stay with the command row', () => {
   const initialRun: Run = { status: 'FAIL', runId: 'single', mode: 'EXECUTE', abnormals: [], steps: [
     { stepId: 'command', name: '切换模式', kind: 'COMMAND', status: 'FAIL', phase: 'EXPECTATION',
       diagnostics: [{ ...missing, criterionIndex: 1, reason: 'READY', criterionState: 'FALSE', value: 0 }] },
@@ -86,6 +87,49 @@ test('failed command verdicts stay with the command in a single lane', () => {
   const html = renderToStaticMarkup(React.createElement(Running, { initialRun, modelId: 'demo',
     call: async () => { throw Error('unexpected call'); }, confirmStep: async () => { throw Error('unexpected confirmation'); },
   }));
-  assert.match(html, /data-split="false".*data-lane="command".*判读 2.*test1.*>0<.*未满足/s);
-  assert.doesNotMatch(html, /纯判读|vt-run-columns/);
+  assert.match(html, /切换模式.*判读 2.*test1.*>0<.*未满足/s);
+  assert.doesNotMatch(html, /纯判读|vt-run-axis/);
+});
+
+const ns = (iso: string) => (BigInt(Date.parse(iso)) * 1_000_000n).toString();
+function timeline(step: Run['steps'][number], overrides: Partial<Run> = {}) {
+  const initialRun: Run = { status: 'PASS', runId: 'times', mode: 'EXECUTE', abnormals: [], steps: [step], ...overrides };
+  return renderToStaticMarkup(React.createElement(Running, { initialRun, modelId: 'demo',
+    call: async () => { throw Error('unexpected call'); }, confirmStep: async () => { throw Error('unexpected confirmation'); },
+  }));
+}
+
+test('execution times distinguish step, physical writes and judgement across midnight', () => {
+  const start = new Date(2026, 11, 13, 23, 59, 59, 790).getTime();
+  const at = (ms: number) => new Date(start + ms).toISOString();
+  const html = timeline({ stepId: 's', kind: 'COMMAND', name: '切换', status: 'PASS',
+    startedAtUtc: at(0), finishedAtUtc: at(600), sentCommands: [{ sentAtNs: ns(at(10)) }, { sentAtNs: ns(at(35)) }],
+    judgement: { startNs: ns(at(40)), endNs: ns(at(540)) },
+  }, { startedAtUtc: at(-10), finishedAtUtc: at(800) });
+  const row = html.split('data-run-step=')[1];
+  assert.match(row, /步骤起止.*23:59:59.790.*2026-12-14.*00:00:00.390.*vt-run-scale/s);
+  assert.match(row, /本机发令.*2 条.*23:59:59.800.*23:59:59.825/s);
+  assert.match(row, /判读起止.*23:59:59.830.*00:00:00.330/s);
+});
+
+test('companion mode uses observed receipts and preserves same-millisecond boundaries', () => {
+  const stamp = '2026-12-13T13:08:13.045Z';
+  const html = timeline({ stepId: 's', status: 'PASS', kind: 'COMMAND', startedAtUtc: stamp, finishedAtUtc: stamp,
+    observedCommands: [{ receiveTimeNs: ns(stamp) }], sentCommands: [{ sentAtNs: ns('2026-12-13T13:08:10.012Z') }],
+    judgement: { startNs: ns(stamp), endNs: ns(stamp) },
+  }, { mode: 'JUDGE', startedAtUtc: stamp, finishedAtUtc: stamp });
+  assert.match(html, /指令观测.*13:08:13.045Z/s);
+  assert.equal(html.match(/同毫秒/g)?.length, 2);
+  assert.doesNotMatch(html, /本机发令|13:08:10.012Z|vt-run-scale|NaN/);
+});
+
+test('running and legacy steps do not invent judgement or send times', () => {
+  const stamp = '2026-12-13T13:08:13.045Z';
+  const html = timeline({ stepId: 's', status: 'WAITING', kind: 'VERDICT', phase: 'EXPECTATION', startedAtUtc: stamp },
+    { status: 'RUNNING', stepId: 's', startedAtUtc: stamp });
+  assert.match(html, /判读结束后记录区间.*正在判读/s);
+  assert.equal(html.match(/<time /g)?.length, 1);
+  assert.doesNotMatch(html, /vt-run-scale|NaN|同毫秒/);
+  const legacy = timeline({ stepId: 'old', status: 'PASS', startedAtUtc: 'bad', sentCommands: [{}], judgement: { startNs: '0' } });
+  assert.doesNotMatch(legacy, /<time |NaN|Invalid Date|同毫秒/);
 });

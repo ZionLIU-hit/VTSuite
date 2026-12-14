@@ -262,8 +262,10 @@ export function Running({
     onChange={event => onReportPolicy(event.currentTarget.value as ReportPolicy)}>
     <option value="manual">仅归档</option><option value="preview">结束后可预览</option><option value="auto">自动导出 Word</option>
   </select>;
-  const split = displayed?.steps?.some(step => runLane(step) === 'command') &&
-    displayed.steps.some(step => runLane(step) === 'verdict');
+  const start = instant(displayed?.startedAtUtc);
+  const end = instant(displayed?.finishedAtUtc);
+  const day = start?.day ?? instant(displayed?.steps?.find(step => step.startedAtUtc)?.startedAtUtc)?.day;
+  const commandLabel = displayed?.mode === 'JUDGE' ? '指令观测' : '本机发令';
   const locateStep = (index: number) => {
     const row = stepsArea.current?.querySelector<HTMLElement>(`[data-run-step="${index}"]`);
     const step = displayed?.steps?.[index];
@@ -367,13 +369,12 @@ export function Running({
             {displayedMeta?.attribution && <span className="vt-triage-note" title={displayedMeta.attribution.reason}>{displayedMeta.attribution.reason}</span>}
           </div>}
 
-          <div ref={stepsArea} className="vt-monitor-layered vt-run-timeline" data-split={!!split}>
-            {split && <div className="vt-run-columns" aria-hidden="true">
-              <span>{displayed.steps.some(step => runLane(step) === 'other') ? '发令与流程' : '发令'}</span><span>步骤 · 时间 ↓</span><span>纯判读</span>
+          <div ref={stepsArea} className="vt-monitor-layered vt-run-timeline">
+            {!!displayed.steps?.length && <div className="vt-run-columns" aria-hidden="true">
+              <span>步骤</span><span>步骤起止</span><span>{commandLabel}</span><span>判读起止</span><span>状态</span>
             </div>}
             {(displayed.steps ?? []).map((step, index) => {
               const tone = statusTone(stepState(displayed, step));
-              const lane = runLane(step);
               const kind = step.kind === 'BRANCH' ? '分支发令'
                 : typeof step.kind === 'string' && Object.hasOwn(stepKinds, step.kind) ? stepKinds[step.kind as keyof typeof stepKinds] : '';
               const isCurrent = isLive(displayed.status) && focused === step;
@@ -381,31 +382,44 @@ export function Running({
               const hasDetail = Boolean(step.message || rows.length);
               const collapsed = collapsedSteps[step.stepId] ?? (displayed.steps.length > 1 && step.status === 'PASS' && !step.message);
               const brief = collapsed && rows.length ? readingSummary(step, rows) : '';
-              const stamp = step.finishedAtUtc || step.startedAtUtc;
-              const start = step.startedAtUtc && localTime(step.startedAtUtc);
-              const end = step.finishedAtUtc && localTime(step.finishedAtUtc);
-              const times = [start && '开始 ' + start, end && '结束 ' + end].filter(Boolean).join('　');
-              return <section key={step.stepId} tabIndex={-1} data-run-step={index} data-lane={lane}
+              const from = instant(step.startedAtUtc);
+              const to = instant(step.finishedAtUtc);
+              const judgement = asJson(step.judgement);
+              const ongoing = isCurrent && !!from && !to;
+              const waitingForInterval = ongoing && step.phase === 'EXPECTATION' && !judgement.startNs && !judgement.endNs;
+              return <section key={step.stepId} tabIndex={-1} data-run-step={index}
                 className={'vt-run-row' + (isCurrent ? ' is-current' : '')} data-tone={tone} aria-label={`第 ${index + 1} 步 ${kind}`}>
-                <div className="vt-run-axis" title={times}>
-                  <span className="vt-step-code">{index + 1}</span>
-                  {stamp && <time className="vt-step-time" dateTime={stamp} aria-label={times}>{end || start}</time>}
-                </div>
-                <div className="vt-step-group">
-                  <header className="vt-step-group-head">
-                    <button type="button" className="vt-run-toggle" aria-expanded={hasDetail ? !collapsed : undefined}
-                      disabled={!hasDetail} onClick={() => toggleStepCollapsed(step.stepId, collapsed)}>
-                      <span className="vt-step-chevron" aria-hidden="true">{hasDetail && (collapsed ? '▸' : '▾')}</span>
-                      {kind && <span className="vt-run-kind">{kind}</span>}
-                      <strong className="vt-step-name" title={step.name}>{readable(step.name) || '未命名步骤'}</strong>
-                      {brief && <span className="vt-run-brief" title={brief}>{brief}</span>}
-                      <span className="vt-step-verdict" data-tone={tone}>{stepLabel(displayed, step)}</span>
-                    </button>
-                    {onHistory && step.startedAtUtc && <button type="button" className="vt-step-history-btn" title="查看历史曲线"
+                <header className="vt-run-summary">
+                  <button type="button" className="vt-run-toggle" aria-expanded={hasDetail ? !collapsed : undefined}
+                    disabled={!hasDetail} onClick={() => toggleStepCollapsed(step.stepId, collapsed)}>
+                    <span className="vt-step-chevron" aria-hidden="true">{hasDetail && (collapsed ? '▸' : '▾')}</span>
+                    <span className="vt-step-code">{index + 1}</span>
+                    {kind && <span className="vt-run-kind">{kind}</span>}
+                    <strong className="vt-step-name" title={step.name}>{readable(step.name) || '未命名步骤'}</strong>
+                    {brief && <span className="vt-run-brief" title={brief}>{brief}</span>}
+                  </button>
+                  <span className="vt-run-clock" aria-label="步骤起止">
+                    <Interval from={from} to={to} day={day} ongoing={ongoing}/>
+                    {start && end && from && to && start.ms < end.ms && start.ms <= from.ms && from.ms <= to.ms && to.ms <= end.ms &&
+                      <span className="vt-run-scale" title="此步骤在整次运行中的位置" aria-hidden="true">
+                        <i style={{ insetInlineStart: `min(100% - 2px, ${100 * (from.ms - start.ms) / (end.ms - start.ms)}%)`,
+                          width: 100 * (to.ms - from.ms) / (end.ms - start.ms) + '%' }}/>
+                      </span>}
+                  </span>
+                  <span className="vt-run-clock" aria-label={commandLabel}>
+                    <CommandTime step={step} day={day} observed={displayed.mode === 'JUDGE'}/>
+                  </span>
+                  <span className="vt-run-clock" aria-label="判读起止" title={waitingForInterval ? '判读结束后记录区间' : undefined}>
+                    <Interval from={instant(timestampFromNs(judgement.startNs))} to={instant(timestampFromNs(judgement.endNs))}
+                      day={day} ongoing={ongoing && step.phase === 'EXPECTATION'}/>
+                  </span>
+                  <span className="vt-run-state">
+                    <span className="vt-step-verdict" data-tone={tone}>{stepLabel(displayed, step)}</span>
+                    {onHistory && from && <button type="button" className="vt-step-history-btn" title="查看历史曲线"
                       onClick={() => history(step)}>曲线</button>}
-                  </header>
-                  {hasDetail && !collapsed && <div className="vt-step-group-body"><RunEvidence run={displayed} step={step} rows={rows}/></div>}
-                </div>
+                  </span>
+                </header>
+                {hasDetail && !collapsed && <div className="vt-step-group-body"><RunEvidence run={displayed} step={step} rows={rows}/></div>}
               </section>;
             })}
             {record?.nextOffset != null && section === 'record' && <div className="vt-monitor-load-more">
@@ -518,10 +532,46 @@ function stepLabel(run: Run, step: RunStep) {
   return statusLabels[status] ?? status;
 }
 
-function runLane(step: RunStep) {
-  if (step.kind === 'VERDICT') return 'verdict';
-  if (step.kind === 'COMMAND' || step.kind === 'CONDITIONAL_SINGLE' || step.kind === 'BRANCH') return 'command';
-  return 'other';
+const timeFormat = new Intl.DateTimeFormat('zh-CN', {
+  hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3,
+});
+function instant(value: unknown) {
+  if (typeof value !== 'string' || !value) return;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return;
+  const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(n => String(n).padStart(2, '0')).join('-');
+  return { iso: value, day, clock: timeFormat.format(date), ms: date.getTime() };
+}
+type Instant = ReturnType<typeof instant>;
+
+function Clock({ value, day }: { value: Instant; day?: string }) {
+  if (!value) return <>—</>;
+  return <time dateTime={value.iso} title={value.day + ' ' + value.clock}>
+    {day !== value.day && <span>{value.day} </span>}{value.clock}
+  </time>;
+}
+
+function Interval({ from, to, day, ongoing }: { from: Instant; to: Instant; day?: string; ongoing?: boolean }) {
+  if (!from && !to) return <>—</>;
+  const same = from && to && from.ms === to.ms;
+  return <span className="vt-run-range">
+    <Clock value={from} day={day}/>
+    {same ? <small>同毫秒</small> : <>
+      <span className="vt-run-to">至</span>
+      {ongoing && !to ? <small>…</small> : <Clock value={to} day={day}/>}
+    </>}
+  </span>;
+}
+
+function CommandTime({ step, day, observed }: { step: RunStep; day?: string; observed: boolean }) {
+  const items = observed ? step.observedCommands : step.sentCommands;
+  if (!Array.isArray(items) || !items.length) return <>—</>;
+  const at = (entry: unknown) => instant(timestampFromNs(asJson(entry)[observed ? 'receiveTimeNs' : 'sentAtNs']));
+  if (items.length === 1) return <Clock value={at(items[0])} day={day}/>;
+  return <span className="vt-run-batch">
+    <small>{items.length} 条</small>
+    <Interval from={at(items[0])} to={at(items[items.length - 1])} day={day}/>
+  </span>;
 }
 
 function reading(step: RunStep, entry: Json) {

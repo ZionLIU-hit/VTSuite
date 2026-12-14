@@ -1,5 +1,6 @@
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
-import { selectionBasket } from '../../vtsuite-monitoring/src/model.js';
+import { SelectionBasket } from './selection-basket.js';
+import basketStyles from './selection-basket.css';
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
@@ -107,7 +108,7 @@ function mount(root: Context) {
   controller.addToMonitoring = monitoring ? definitions => monitoring.add(definitions) : undefined;
   controller.testingSelection = () => ctx.vtsuiteWorkbench.testing;
   controller.historySelection = () => ctx.vtsuiteWorkbench.history;
-  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telemetry-ui'; style.textContent = styles + vtmButtons + reviewStyles; document.head.append(style);
+  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telemetry-ui'; style.textContent = styles + vtmButtons + reviewStyles + basketStyles; document.head.append(style);
     const timer = setInterval(() => { void controller.poll(false); }, 400); void controller.refresh();
     const stopRecovery = watchRecordingRecovery(library, call);
     const before = (e: BeforeUnloadEvent) => { if (controller.hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; } };
@@ -118,7 +119,16 @@ function mount(root: Context) {
   function Agent(props: PropsRuntime<'vtsuite.tm-agent'> & PropsRenderFactories) { return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>; }
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.tm-agent'> & PropsRenderFactories) {
     const state = useTm(controller), shared = useSyncExternalStore(library.subscribe, library.getSnapshot), model = shared.models.find(m => m.id === state.modelId);
-    useEffect(()=>{const request=state.selectionRequest;if(request&&(request.protocolVersion!==state.protocol?.version||request.protocolId!==state.protocol?.resourceId)){controller.patch({selectionRequest:undefined});request.cancelled();}},[state.selectionRequest,state.protocol?.version,state.protocol?.resourceId]);
+    const picking = state.selectionRequest;
+    useEffect(() => {
+      if (!picking) return;
+      const escape = (e: KeyboardEvent) => {
+        if (e.key === 'Escape' && !e.defaultPrevented && !controller.getSnapshot().modal &&
+            !document.querySelector('.vtm-context, dialog[open][aria-modal=true]')) controller.cancelSelection();
+      };
+      window.addEventListener('keydown', escape);
+      return () => window.removeEventListener('keydown', escape);
+    }, [!!picking]);
     useEffect(() => {
       if (!state.editor || state.modal) return;
       const key = (event: KeyboardEvent) => {
@@ -145,17 +155,16 @@ function mount(root: Context) {
         </FloatingMessage>}
         <FloatingMessage text={state.busy ? state.busy + '…' : ''} tone="progress"/>
       </FloatingMessages>
-      {state.selectionRequest && <div className="vtm-notice" role="region" aria-label="浏览选取监视遥测"><strong>浏览选取遥测</strong><span>可以切换分包和临时页面；已选 {state.selectionRequest.ids.length} 项{state.selectionRequest.max ? `，最多 ${state.selectionRequest.max} 项` : ''}。</span>{state.selectionRequest.ids.map((id,index)=><span key={id} className="vtm-selection-chip">{id}<button aria-label={'移除 '+id} onClick={()=>controller.patch({selectionRequest:{...state.selectionRequest!,ids:state.selectionRequest!.ids.filter(v=>v!==id)}})}>×</button>{[-1,1].map(delta=><button key={delta} aria-label={(delta<0?'上移 ':'下移 ')+id} disabled={index+delta<0||index+delta>=state.selectionRequest!.ids.length} onClick={()=>{const ids=[...state.selectionRequest!.ids];[ids[index],ids[index+delta]]=[ids[index+delta],ids[index]];controller.patch({selectionRequest:{...state.selectionRequest!,ids}});}}>{delta<0?'↑':'↓'}</button>)}</span>)}<button onClick={()=>{
-        const request=state.selectionRequest!;const ids=controller.selectedDefinitions().map(d=>d.identity.telemetryId);
-        let next:string[];try{next=selectionBasket(request.ids,ids,request.max);}catch(error){controller.patch({error:String(error)});return;}
-        if(request.max && next.length>request.max){controller.patch({error:`最多选择 ${request.max} 项遥测。`});return;}
-        controller.patch({selectionRequest:{...request,ids:next},selected:[]});
-      }}>加入已选</button><button onClick={()=>controller.patch({selectionRequest:{...state.selectionRequest!,ids:[]},selected:[]})}>清空已选</button><button className="vtm-confirm-action" onClick={()=>{
-        const request=state.selectionRequest!;let ids:string[];try{ids=selectionBasket(request.ids,controller.selectedDefinitions().map(d=>d.identity.telemetryId),request.max);}catch(error){controller.patch({error:String(error)});return;}
-        if(request.max && ids.length>request.max){controller.patch({error:request.max?`请选择 ${request.max} 项遥测。`:'请至少选择一项遥测。'});return;}
-        const selected=ids.map(id=>state.definitions.find(d=>d.id===id)).filter(Boolean) as Definition[];
-        controller.patch({selectionRequest:undefined});request.completed(selected);
-      }}>确认选取并返回</button><button onClick={()=>{const request=state.selectionRequest!;controller.patch({selectionRequest:undefined});request.cancelled();}}>取消选取</button></div>}
+      {picking && <SelectionBasket title={picking.title} allowEmpty={picking.allowEmpty}
+        limit={picking.max} message={picking.message}
+        items={picking.keys.map(key => {
+          const definition = picking.catalog.get(key)!;
+          const { sourceId, packetId, telemetryId } = identity(definition);
+          return { key, id: telemetryId, name: definition.name ?? definition.displayName ?? '',
+            detail: [definition.sourceName || sourceId, definition.packetName || packetId].filter(Boolean).join(' · ') };
+        })}
+        onRemove={keys => controller.removeSelection(keys)} onClear={() => controller.removeSelection()}
+        onCancel={() => controller.cancelSelection()} onComplete={() => controller.finishSelection()}/>}
       <TelemetryDock controller={controller} state={state} renderPage={pageState => { const plotPage=pageState.pages.find(page=>page.id===pageState.page&&page.layout?.kind==='plot'); const packetForPage=packetKeyFromPageId(pageState.page); return !model ? <div className="vtm-empty"><TelemetryMark size={48}/><h2>选择型号开始遥测工作</h2><p>协议、页面和接收设置由当前型号统一管理。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button></div> : pageState.page === 'source' ? <Sources controller={controller} state={pageState}/> : pageState.page === 'plot' || plotPage ? <LivePlot controller={controller} state={pageState} page={plotPage} templates={pageState.plotTemplates} onSaveTemplates={async templates => { await controller.request('tm.preferences.update', { preferences: { plotTemplates: templates } }); controller.patch({ plotTemplates: templates }); }} onClose={() => controller.patch({ page: 'live' })}/> : pageState.page === 'live' ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: '' }}/> : packetForPage !== undefined ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: packetForPage }}/> : <TelemetryTable controller={controller} state={pageState}/>}}/>
       <EventLog modelId={state.modelId} modelCode={model?.code}/>
       <footer className="vtm-status"><span>{state.definitions.length} 项遥测</span><span>{state.selected.length} 项已选</span>{state.status?.pendingApply && <span className="vtm-pending-badge" title="下次启动接收时生效">协议待应用</span>}<span>{state.status ? `接收 ${state.status.receivedDatagrams ?? 0} · 解码 ${state.status.decodedPackets ?? 0} · 拒绝 ${state.status.rejectedPackets ?? 0} · ${state.status.state ?? 'READY'}` : '连接 TM Core…'}</span></footer>
@@ -177,6 +186,13 @@ function mount(root: Context) {
   }
   ctx.effect(() => {
     const empty: Record<string, any>[] = [];
+    let wasActive = ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL;
+    const off = ctx.layout.panelInfo.subscribe(() => {
+      const active = ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL;
+      const left = wasActive && !active;
+      wasActive = active;
+      if (left) controller.cancelSelection(false);
+    });
     ctx.vtsuiteWorkbench.telemetrySelection = {
       subscribe: controller.subscribe,
       definitions: modelId => {
@@ -201,7 +217,10 @@ function mount(root: Context) {
         ctx.layout.selectPanel(PANEL);
         return session;
       },
-      browse: request => { controller.patch({selectionRequest:{...request,ids:[...request.ids],protocolVersion:controller.getSnapshot().protocol?.version,protocolId:controller.getSnapshot().protocol?.resourceId},selected:[]});ctx.layout.selectPanel(PANEL); }
+      browse: request => {
+        if (!controller.beginSelection(request)) return '遥测显示正在编辑、回放或选取，请先结束当前操作。';
+        ctx.layout.selectPanel(PANEL);
+      }
     };
     ctx.vtsuiteWorkbench.telemetryResource = (action, resourceId, name) => {
       ctx.layout.selectPanel(PANEL);
@@ -212,7 +231,7 @@ function mount(root: Context) {
       else if(action==='sources')openProtocolSetSources(resourceId,name);
       else void controller.loadProtocolSet(resourceId);
     };
-    return () => { delete ctx.vtsuiteWorkbench.telemetryResource; delete ctx.vtsuiteWorkbench.telemetrySelection; };
+    return () => { off(); controller.cancelSelection(false); delete ctx.vtsuiteWorkbench.telemetryResource; delete ctx.vtsuiteWorkbench.telemetrySelection; };
   });
   const createModelProtocol = async (resourceKind: 'tm_protocol' | 'tm_protocol_set') => {
     const modelId = library.getSnapshot().selectedId;
@@ -660,6 +679,16 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
         data-telemetry-value={displayCell(definition, value, column.key, logicalIndex)}
         data-telemetry-quality={String(value?.quality ?? '')}
         title={displayCell(definition, value, column.key, logicalIndex)}
+        onClick={event => {
+          if (state.selectionRequest && event.button === 0 && event.detail <= 1 &&
+              !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) controller.addSelection([rowKey]);
+        }}
+        onDoubleClick={event => {
+          if (!state.selectionRequest || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          event.stopPropagation();
+          controller.finishSelection(rowKey);
+        }}
         onPointerDown={event => {
           if (event.button !== 0) return;
           root.current?.focus();
@@ -766,6 +795,8 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
       style={{ left: menu.x, top: menu.y, maxHeight: `calc(100vh - ${menu.y + 4}px)` }}
       onPointerDown={event => event.stopPropagation()}>
       {menu.row && <>
+        {state.selectionRequest && <button role="menuitem" disabled={!state.selected.length}
+          onClick={() => { controller.addSelection(state.selected); setMenu(undefined); }}>加入本轮选择</button>}
         <ContextSubmenu label="复制">
           <button role="menuitem" onClick={() => { clipboard(false, true); setMenu(undefined); }}>单元格 <kbd>Ctrl+C</kbd></button>
           <button role="menuitem" onClick={() => { clipboard(false); setMenu(undefined); }}>选中行</button>
