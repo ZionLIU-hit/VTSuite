@@ -1,8 +1,8 @@
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
-import { VariableList } from './variable-list.js';
+import { HistoryVariablePicker } from './history-variable-picker.js';
 import { useDismissibleDetails } from './figure-tools.js';
 import { watchHistoryPaint } from './history-paint.js';
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client';
@@ -22,7 +22,7 @@ import { TelemetryChipList } from './telemetry-chip-list.js';
 import { HistoryReplayDialog } from './history-replay-dialog.js';
 import { HistoryResultTabs } from './history-result-tabs.js';
 import { captureHistoryPlotPng } from './history-plot.js';
-import { borrowedFigureVariableIds, HistoryController, historyTabKey, historyVariableKey, MAX_HISTORY_VARIABLES, monitoringTemplateReferences, queryTemplateDocument, nsToLocalInput, formatReceiveTime, type HistoryState, type HistoryQueryTab, type HistoryReplayAgentCommand, type HistorySampling, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
+import { borrowedFigureVariableIds, HistoryController, historyTabKey, historyVariableKey, monitoringTemplateReferences, queryTemplateDocument, nsToLocalInput, formatReceiveTime, type HistoryState, type HistoryQueryTab, type HistoryReplayAgentCommand, type HistorySampling, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
 import { selectionToTsv, updateClipboardSelection, type ClipboardCell, type ClipboardMatrix } from './history-copy.js';
 import { defaultReportTemplate, reportSectionNames, reportSections, type HistoryReportTemplate } from './report-template.js';
 import type { HistoryCall } from './remote.js';
@@ -349,7 +349,7 @@ function mount(root: Context) {
     return <aside ref={panel} className="vh-pending" style={{ left: position.left, top: position.top }}
       aria-label="待确认历史查询变量">
       <header onPointerDown={event => {
-        if (!(event.target instanceof Element) || event.target.closest('button')) return;
+        if (event.button !== 0 || !(event.target instanceof Element) || event.target.closest('button')) return;
         drag.current = { x: event.clientX, y: event.clientY, left: position.left, top: position.top };
         event.currentTarget.setPointerCapture(event.pointerId);
       }} onPointerMove={event => {
@@ -363,7 +363,7 @@ function mount(root: Context) {
           left: Math.max(8, Math.min(maxLeft, origin.left + event.clientX - origin.x)),
           top: Math.max(8, Math.min(maxTop, origin.top + event.clientY - origin.y)),
         });
-      }} onPointerUp={() => { drag.current = undefined; }}>
+      }} onLostPointerCapture={() => { drag.current = undefined; }}>
         <strong>待加入历史查询 · {state.pendingVariables.length} 项</strong>
         <button className="vh-btn small" aria-label="关闭待加入历史查询" onClick={discard}>×</button>
       </header>
@@ -372,7 +372,7 @@ function mount(root: Context) {
         items={state.pendingVariables.map(variable => ({
           key: historyVariableKey(variable),
           name: variable.name || '未命名遥测',
-          telemetryId: variable.telemetryId,
+          telemetryId: variable.telemetryId || variable.id,
         }))}
         onRemove={key => {
           const variable = state.pendingVariables.find(item => historyVariableKey(item) === key);
@@ -682,24 +682,6 @@ function mount(root: Context) {
     </HistoryDialog>;
   }
 
-  function VariableSelection({ state, complete }: { state: HistoryState; complete(): void }) {
-    const sourceLabel = (sourceId: string) => String(state.sources.find(item => String(item.id) === sourceId)?.name ?? sourceId);
-    const rows = useMemo(() => state.variables.map(variable => ({
-      key: historyVariableKey(variable), value: variable, id: variable.telemetryId ?? variable.id, name: variable.name,
-      unit: variable.unit, search: [variable.id, variable.sourceSymbol, variable.group, variable.sourceId, variable.packetId],
-      detail: [variable.variableName, state.selectedSourceIds.length > 1 && variable.sourceId ? sourceLabel(variable.sourceId) : '']
-        .filter(Boolean).join(' · '),
-    })), [state.variables, state.sources, state.selectedSourceIds]);
-    return <VariableList rows={rows} label="历史参数" query={state.variableQuery} limit={MAX_HISTORY_VARIABLES}
-      empty="请先加载遥测协议或选择录制目录以读取参数目录" selected={new Set(state.selectedVariables.map(historyVariableKey))}
-      onQuery={variableQuery => controller.patch({ variableQuery })} onToggle={variable => controller.toggleVariable(variable)}
-      onAccept={variable => {
-        const live = controller.getSnapshot().selectedVariables;
-        if (!live.some(existing => historyVariableKey(existing) === historyVariableKey(variable))) controller.toggleVariable(variable);
-        complete();
-      }}/>;
-  }
-
   function ExportDialog({ tab, kind, close }: { tab: HistoryQueryTab; kind: 'export' | 'report'; close(): void }) {
     const state = useHistory(controller);
     const [filename, setFilename] = useState(kind === 'report' ? '历史查询报告.docx' : '历史查询.xlsx');
@@ -877,7 +859,6 @@ function mount(root: Context) {
     });
     const layoutRef = useRef<HTMLDivElement>(null);
     const resultsRef = useRef<HTMLElement>(null);
-    const [variableBrowserOpen, setVariableBrowserOpen] = useState(false);
     const [sourceOpen, setSourceOpen] = useState(false);
     const [templateOpen, setTemplateOpen] = useState(false);
     const [templateName, setTemplateName] = useState('');
@@ -887,12 +868,6 @@ function mount(root: Context) {
     const [monitorPicker, setMonitorPicker] = useState<{ templates: Json[]; selectedId: string; query: string; loading: boolean; error: string }>();
     const templateMenuRef = useRef<HTMLDivElement>(null);
     const templateFileRef = useRef<HTMLInputElement>(null);
-    const [variablePickerOpen, setVariablePickerOpen] = useState(false);
-    const [variablePickerLimit, setVariablePickerLimit] = useState(60);
-    const [variablePickerActiveIndex, setVariablePickerActiveIndex] = useState(-1);
-    const [variablePickerStyle, setVariablePickerStyle] = useState<React.CSSProperties>();
-    const variablePickerRef = useRef<HTMLDivElement>(null);
-    const variableSearchInputRef = useRef<HTMLInputElement>(null);
     const [selectedDraftKeys, setSelectedDraftKeys] = useState<string[]>([]);
     const draftAnchor = useRef('');
     const draftList = useRef<HTMLDivElement>(null);
@@ -982,22 +957,6 @@ function mount(root: Context) {
         window.removeEventListener('blur', onBlur);
       };
     }, [templateMenuOpen]);
-    useEffect(() => {
-      if (!variablePickerOpen) return;
-      const dismiss = (event: PointerEvent) => {
-        if (!variablePickerRef.current?.contains(event.target as Node)) setVariablePickerOpen(false);
-      };
-      const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setVariablePickerOpen(false); };
-      const onBlur = () => setVariablePickerOpen(false);
-      document.addEventListener('pointerdown', dismiss, true);
-      document.addEventListener('keydown', escape);
-      window.addEventListener('blur', onBlur);
-      return () => {
-        document.removeEventListener('pointerdown', dismiss, true);
-        document.removeEventListener('keydown', escape);
-        window.removeEventListener('blur', onBlur);
-      };
-    }, [variablePickerOpen]);
     useEffect(() => {
       const availableKeys = new Set(state.selectedVariables.map(historyVariableKey));
       setSelectedDraftKeys(current => {
@@ -1129,36 +1088,6 @@ function mount(root: Context) {
       if (!keys.length) return;
       setDraftMenu({ x: Math.min(event.clientX, window.innerWidth - 188), y: Math.min(event.clientY, window.innerHeight - 48), keys, label });
     };
-    const allFiltered = state.variableQuery ? state.variables.filter(variable => {
-      const words = state.variableQuery.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-      const search = [variable.telemetryId ?? variable.id, variable.id, variable.name, variable.variableName, variable.sourceSymbol, variable.unit, variable.group].join(' ').toLocaleLowerCase();
-      return words.every(word => search.includes(word));
-    }) : state.variables;
-    const visibleVariableMatches = allFiltered.slice(0, variablePickerLimit);
-    useLayoutEffect(() => {
-      if (!variablePickerOpen) { setVariablePickerStyle(undefined); return; }
-      const updatePosition = () => {
-        const anchor = variablePickerRef.current?.querySelector<HTMLElement>('.vh-variable-search') ?? variablePickerRef.current;
-        if (!anchor) return;
-        const rect = anchor.getBoundingClientRect();
-        const width = Math.min(Math.max(rect.width, 300), Math.max(220, window.innerWidth - 16));
-        const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-        const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - 12);
-        const spaceAbove = Math.max(0, rect.top - 48);
-        const openAbove = spaceBelow < 180 && spaceAbove > spaceBelow;
-        const maxHeight = Math.max(140, Math.min(340, openAbove ? spaceAbove : spaceBelow));
-        setVariablePickerStyle(openAbove
-          ? { position: 'fixed', left, bottom: Math.max(8, window.innerHeight - rect.top + 4), width, maxHeight }
-          : { position: 'fixed', left, top: Math.min(window.innerHeight - 140, rect.bottom + 4), width, maxHeight });
-      };
-      updatePosition();
-      window.addEventListener('resize', updatePosition);
-      window.addEventListener('scroll', updatePosition, true);
-      return () => {
-        window.removeEventListener('resize', updatePosition);
-        window.removeEventListener('scroll', updatePosition, true);
-      };
-    }, [variablePickerOpen, conditionsWidth, conditionsCollapsed]);
     const resizeConditions = (event: React.PointerEvent<HTMLDivElement>) => {
       if (conditionsCollapsed || !layoutRef.current) return;
       const rect = layoutRef.current.getBoundingClientRect();
@@ -1196,90 +1125,7 @@ function mount(root: Context) {
               </div>
             </section>
             <section className="vh-section">
-              <div className="vh-section-title"><span>查询变量 · {state.selectedVariables.length} / {MAX_HISTORY_VARIABLES}</span><span className="vh-flex"/>
-                <button className="vh-btn small" onClick={() => { setVariableBrowserOpen(true); if (!state.variables.length && !state.loading) void controller.loadVariables(state.selectedSourceIds, { silent: true }); }}>浏览选取…</button>
-              </div>
-              <div className="vh-variable-picker" ref={variablePickerRef}
-                onBlur={event => {
-                  const related = event.relatedTarget as Node | null;
-                  if (related && !event.currentTarget.contains(related)) setVariablePickerOpen(false);
-                }}>
-                <div className="vh-input-row vh-variable-search">
-                  <input ref={variableSearchInputRef} aria-label="搜索遥测变量" value={state.variableQuery}
-                    aria-expanded={variablePickerOpen} aria-haspopup="listbox"
-                    onFocus={() => {
-                      setVariablePickerOpen(true);
-                      if (!state.variables.length && !state.loading) void controller.loadVariables(state.selectedSourceIds, { silent: true });
-                    }}
-                    onClick={() => setVariablePickerOpen(true)}
-                    onChange={event => {
-                      controller.patch({ variableQuery: event.target.value });
-                      setVariablePickerOpen(true);
-                      setVariablePickerLimit(60);
-                      setVariablePickerActiveIndex(-1);
-                    }}
-                    onKeyDown={event => {
-                      if (event.key === 'ArrowDown') {
-                        event.preventDefault();
-                        setVariablePickerOpen(true);
-                        setVariablePickerActiveIndex(index => visibleVariableMatches.length ? Math.min(visibleVariableMatches.length - 1, index + 1) : -1);
-                      } else if (event.key === 'ArrowUp') {
-                        event.preventDefault();
-                        setVariablePickerActiveIndex(index => Math.max(0, index - 1));
-                      } else if (event.key === 'Enter' && variablePickerOpen && variablePickerActiveIndex >= 0) {
-                        const target = visibleVariableMatches[variablePickerActiveIndex];
-                        if (target) {
-                          event.preventDefault();
-                          controller.toggleVariable(target);
-                        }
-                      } else if (event.key === 'Escape' && variablePickerOpen) {
-                        event.preventDefault();
-                        setVariablePickerOpen(false);
-                      }
-                    }}
-                    placeholder="搜索 ID、名称或变量名"/>
-                  <button type="button" className="vh-btn small vh-search-clear" aria-label="清空搜索"
-                    onMouseDown={event => event.preventDefault()}
-                    onClick={() => {
-                      controller.patch({ variableQuery: '' });
-                      setVariablePickerLimit(60);
-                      setVariablePickerActiveIndex(-1);
-                      variableSearchInputRef.current?.focus();
-                    }}>清空</button>
-                </div>
-                {variablePickerOpen && <div className="vh-variable-matches" style={variablePickerStyle}
-                  role="listbox" aria-label="匹配的遥测变量">
-                  <div className="vh-variable-matches-list">
-                    {visibleVariableMatches.map((variable, index) => {
-                      const key = historyVariableKey(variable);
-                      const selected = state.selectedVariables.some(item => historyVariableKey(item) === key);
-                      const active = index === variablePickerActiveIndex;
-                      const subParts = [variable.telemetryId ?? variable.id, variable.variableName, state.selectedSourceIds.length > 1 ? sourceName(variable.sourceId ?? '') : ''].filter(Boolean);
-                      return <label className={'vh-variable-row' + (active ? ' is-active' : '') + (selected ? ' is-selected' : '')} key={key}
-                        onMouseEnter={() => setVariablePickerActiveIndex(index)}>
-                        <input type="checkbox" checked={selected} onChange={() => controller.toggleVariable(variable)}/>
-                        <span className="vh-variable-main">
-                          <strong>{variable.name || variable.id}{variable.unit ? ` (${variable.unit})` : ''}</strong>
-                          <small>{subParts.join(' · ')}</small>
-                        </span>
-                      </label>;
-                    })}
-                    {!state.variables.length && <div className="vh-empty">
-                      <strong>{state.loading === '参数目录' || state.loading === '本地录制' ? '正在读取参数目录…' : '尚未读取参数目录'}</strong>
-                      {state.loading !== '参数目录' && state.loading !== '本地录制' && <button type="button" className="vh-btn small" onClick={() => { void controller.loadVariables([], { silent: false }); }}>刷新参数目录</button>}
-                    </div>}
-                    {state.variables.length > 0 && !allFiltered.length && <div className="vh-empty"><strong>没有匹配参数</strong></div>}
-                  </div>
-                  {state.variables.length > 0 && <div className="vh-variable-matches-footer">
-                    <span>{allFiltered.length > visibleVariableMatches.length
-                      ? `显示 ${visibleVariableMatches.length} / ${allFiltered.length} 项`
-                      : `共 ${allFiltered.length} 项（已选 ${state.selectedVariables.length}）`}</span>
-                    {allFiltered.length > visibleVariableMatches.length && <button type="button" className="vh-btn small"
-                      onClick={() => setVariablePickerLimit(limit => limit + 60)}>显示更多</button>}
-                  </div>}
-                </div>}
-              </div>
-              {state.loading === '参数目录' && <p className="vh-info" role="status">正在读取参数目录…</p>}
+              <HistoryVariablePicker controller={controller} state={state}/>
               {state.variableResolutionIssues.length > 0 && <div className="vh-resolution-issues" role="alert">
                 {state.variableResolutionIssues.map((issue, index) => <p key={index}>{issue}</p>)}
               </div>}
@@ -1399,15 +1245,6 @@ function mount(root: Context) {
         openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => setAgentOpen(false)}
         onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}
       {sourceOpen && <SourceDialog onClose={() => setSourceOpen(false)}/>}
-      {variableBrowserOpen && <Modal title={`浏览选取 · ${state.selectedVariables.length} / ${MAX_HISTORY_VARIABLES}`} wide
-        onClose={() => setVariableBrowserOpen(false)} footer={<>
-          <button className="vh-btn" disabled={!state.selectedVariables.length} onClick={() => controller.clearVariables()}>清空已选</button>
-          <span className="vh-flex"/><button className="vh-btn vtm-confirm-action" onClick={() => setVariableBrowserOpen(false)}>完成</button>
-        </>}>
-        {!state.variables.length ? <div className="vh-empty"><strong>{state.loading === '参数目录' || state.loading === '本地录制' ? '正在读取参数目录…' : '尚未读取参数目录，请先加载遥测协议'}</strong><button className="vh-btn" onClick={() => { void controller.loadVariables([], { silent: false }); }}>刷新参数目录</button></div>
-            : <VariableSelection state={state} complete={() => setVariableBrowserOpen(false)}/>}
-        {state.error && <p role="alert" className="vh-error">{state.error}</p>}
-      </Modal>}
       {floatingTabs.map(tab => {
         const id = historyTabKey(tab);
         const returnToPane = () => moveTab(id, tab.historyPane === 'float-left' ? 'left' : 'right');
@@ -1502,7 +1339,7 @@ function mount(root: Context) {
       <FloatingMessages>
         <FloatingMessage text={state.notice} tone="info" timeout={3200} dismiss={() => controller.patch({ notice: '' })}/>
         <FloatingMessage
-          text={!sourceOpen && !variableBrowserOpen && !outputModal && !templateOpen && !monitorPicker && !templateManagerOpen
+          text={!sourceOpen && !outputModal && !templateOpen && !monitorPicker && !templateManagerOpen
             ? (activeTab?.error || state.error) : ''}
           tone="error"
           dismiss={() => {

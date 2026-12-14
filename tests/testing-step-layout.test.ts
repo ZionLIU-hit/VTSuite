@@ -3,7 +3,8 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { bindPickedTelemetry, makeStep, telemetryAtom, telemetryIdentity, type Step } from '../packages/vtsuite-testing-ui/src/model.js';
-import { TelemetryBrowser } from '../packages/vtsuite-testing-ui/src/telemetry-browser.js';
+import { browserCatalog, TelemetryBrowser } from '../packages/vtsuite-testing-ui/src/telemetry-browser.js';
+import { createSearchMatcher } from '../packages/vtsuite-library/src/search/matcher.js';
 import { VariableList } from '../packages/vtsuite-history/src/variable-list.js';
 import { StepEditor } from '../packages/vtsuite-testing-ui/src/step-editor.js';
 
@@ -88,14 +89,17 @@ test('a row picker replaces the chosen reference, preserves its operator and app
   assert.equal(prior.telemetry_width_bits, 16);
 });
 
-test('telemetry browser shares the history variable list and supports multi-term, cross-field matching', () => {
+test('offline telemetry selection uses a packet table and floating basket with multi-term matching', () => {
   const defs = ['工程包', '状态包'].map(packetId => ({ telemetryId: 'TM001', name: '温度',
     packetId, sourceId: 'test', variableName: 'tempA' }));
   const dialog = renderToStaticMarkup(React.createElement(TelemetryBrowser, {
     definitions: defs, onClose() {}, onSelect() {},
   }));
-  assert.match(dialog, /<dialog.*vh-dialog wide.*浏览选取 · 0 \/ 30/s);
-  assert.match(dialog, /aria-multiselectable="true".*tempA.*工程包.*状态包/s);
+  assert.match(dialog, /<dialog.*vt-telemetry-browser.*浏览选取遥测/s);
+  assert.match(dialog, /<nav.*全部遥测.*工程包.*状态包.*<table.*编号.*遥测名称.*单位.*变量名.*分包.*来源/s);
+  assert.equal((dialog.match(/>TM001<\/button>/g) || []).length, 2);
+  assert.match(dialog, /tempA.*工程包.*状态包.*vtm-selection-basket.*尚未添加遥测.*取消.*完成并返回/s);
+  assert.doesNotMatch(dialog, /vh-variables|vh-variable-row/);
   const list = renderToStaticMarkup(React.createElement(VariableList<string>, {
     rows: defs.map(d => ({ key: d.packetId, value: d.packetId, id: d.telemetryId, name: d.name,
       detail: d.packetId, search: [d.variableName] })),
@@ -104,4 +108,18 @@ test('telemetry browser shares the history variable list and supports multi-term
   }));
   assert.match(list, /aria-selected="true".*工程包/s);
   assert.doesNotMatch(list, /状态包/);
+});
+
+test('offline browser indexes archive-only fields and all packet bindings independently', () => {
+  const data = browserCatalog([
+    { id: 'A', name: '温度', variableName: 'TempMain', unit: '℃', packetBindings: [
+      {sourceId:'仪器一', packetId:'工程包'}, {sourceId:'仪器二', packetId:'工程包'},
+    ] },
+    { telemetryId:'B', name:'温度参考', sourceId:'旧档案', packetId:'状态包' },
+  ]);
+  assert.equal(data.groups.size, 3);
+  assert.equal(data.byKey.size, 3);
+  const match = createSearchMatcher('温度 工程 仪器二 ℃ main');
+  assert.deepEqual(data.rows.filter(row => match(row.fields)).map(row => row.source), ['仪器二']);
+  assert.equal(data.rows.find(row => row.id === 'B')?.packet, '状态包');
 });

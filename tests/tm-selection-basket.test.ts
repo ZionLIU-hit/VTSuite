@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { TelemetryController, refKey, type Definition } from '../packages/vtsuite-telemetry-ui/src/controller.js';
+import { SelectionBasket } from '../packages/vtsuite-telemetry-ui/src/selection-basket.js';
+import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
+
+const key = (packetId: string, telemetryId = 'A') => refKey({ sourceId: 's', packetId, telemetryId });
+const defs = [{ id: 'A', name: '温度', sourceId: 's', packetId: 'p1', unit: '℃' },
+  { id: 'A', name: '温度', sourceId: 's', packetId: 'p2' },
+  { id: 'B', name: '偏差', sourceId: 's', packetId: 'p2' }];
+function setup() {
+  let selectedId = 'm', emit = () => {};
+  const library = { getSnapshot: () => ({ selectedId }), subscribe(listener: () => void) { emit = listener; return () => {}; } };
+  const c = new TelemetryController(library as unknown as LibraryController, async () => ({ status: 'OK' }));
+  c.patch({ definitions: defs, protocol: { status: 'OK', resourceId: 'p', version: 'v1' } });
+  const results: Definition[][] = [], cancels: (boolean | undefined)[] = [];
+  const request = { ids: [] as string[], max: 2, completed(rows: Definition[]) { results.push(rows); },
+    cancelled(restore?: boolean) { cancels.push(restore); } };
+  return { c, results, cancels, request, switchModel(id: string) { selectedId = id; emit(); } };
+}
+
+test('basket retains exact packet identities across search and page switches and confirms a double click once', t => {
+  const { c, request, results, cancels } = setup(); t.after(() => c.dispose());
+  c.beginSelection(request);
+  c.addSelection([key('p1'), key('p1')]);
+  c.patch({ page: 'temporary', query: '温度' });
+  c.addSelection([key('p2')]);
+  c.finishSelection(key('p2', 'B'));
+  assert.equal(results.length, 0);
+  assert.match(c.getSnapshot().selectionRequest!.message!, /最多选择 2/);
+  c.finishSelection(key('p2'));
+  c.finishSelection(key('p2'));
+  assert.equal(results.length, 1);
+  assert.deepEqual(results[0].map(row => row.identity.packetId), ['p1', 'p2']);
+  assert.equal(results[0][0].unit, '℃');
+  assert.deepEqual(cancels, []);
+});
+
+test('initial bindings and unambiguous legacy IDs round trip, removing and clearing never leak the table selection', t => {
+  const { c, request, results } = setup(); t.after(() => c.dispose());
+  c.beginSelection({ ...request, ids: ['A','B'], initial: [{ identity: { sourceId: 's', packetId: 'p1', telemetryId: 'A' } }] });
+  assert.deepEqual(c.getSnapshot().selectionRequest!.keys, [key('p1'), key('p2', 'B')]);
+  c.removeSelection([key('p1')]);
+  assert.deepEqual(c.getSnapshot().selectionRequest!.keys, [key('p2', 'B')]);
+  c.select(key('p2'), false);
+  c.removeSelection();
+  c.finishSelection();
+  assert.equal(results.length, 0);
+  c.cancelSelection();
+  c.beginSelection({ ...request, ids: ['A'], allowEmpty: true });
+  assert.deepEqual(c.getSnapshot().selectionRequest!.keys, []);
+  assert.match(c.getSnapshot().selectionRequest!.message!, /多个绑定/);
+  c.finishSelection();
+  assert.deepEqual(results, [[]]);
+});
+
+test('cancel, protocol replacement, model switch and disposal cannot submit or revive an old request', t => {
+  const { c, request, results, cancels, switchModel } = setup(); t.after(() => c.dispose());
+  c.beginSelection(request);
+  c.cancelSelection();
+  c.beginSelection(request);
+  c.patch({ protocol: { status: 'OK', resourceId: 'p', version: 'v2' } });
+  c.beginSelection(request);
+  switchModel('');
+  switchModel('m');
+  assert.equal(c.getSnapshot().selectionRequest, undefined);
+  c.finishSelection();
+  c.beginSelection(request);
+  c.dispose();
+  assert.deepEqual(cancels, [undefined, undefined, false, false]);
+  assert.deepEqual(results, []);
+});
+
+test('floating selection basket exposes chip identity and remove, clear and completion controls', () => {
+  const html = renderToStaticMarkup(createElement(SelectionBasket, { items: [{key: '1', name: '温度', id: 'TM001'}],
+    limit: 3, onClear() {}, onRemove() {}, onCancel() {}, onComplete() {} }));
+  assert.match(html, /正在选择遥测 · 1 项.*温度.*TM001.*移除 TM001.*移除.*清空.*取消.*完成并返回/s);
+});

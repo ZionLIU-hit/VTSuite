@@ -1,3 +1,4 @@
+import selectionStyles from '../../vtsuite-telemetry-ui/src/selection-basket.css';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import specialStyles from '../../vtsuite-telecommand-ui/src/parameter-injection.css';
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
@@ -33,7 +34,7 @@ import styles from './styles.css';
 import editorStyles from './focus-editor.css';
 import resourceStyles from './resource-focus.css';
 import browserStyles from './telemetry-browser.css';
-import { TelemetryBrowser } from './telemetry-browser.js';
+import { authoringSelection } from './authoring-selection.js';
 import launchStyles from './launch.css';
 import runningStyles from './running.css';
 import reviewStyles from './review.css';
@@ -119,7 +120,7 @@ function mount(ctx: Context) {
   };
   const getMonitorModal = () => monitorModalState;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + resourceStyles + '\n' + browserStyles;
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + resourceStyles + '\n' + browserStyles + '\n' + selectionStyles;
     document.head.append(style);
     const sync = () => {
       const modelId = library.getSnapshot().selectedId;
@@ -244,9 +245,15 @@ function mount(ctx: Context) {
     const directories = sources.filter(item => item.type === 'directory').map(item => ({ id: item.sourceId, label: item.displayName }));
     const telemetry = workbench.telemetrySelection;
     const definitions = useSyncExternalStore(telemetry?.subscribe ?? noSelection, () => telemetry?.definitions(modelId)) ?? [];
-    const [picker, setPicker] = useState<{ complete(rows: Json[]): void; limit: number }>();
-    useEffect(() => setPicker(undefined), [modelId, state.phase, state.draft]);
-    const browse = (complete: (rows: Json[]) => void, limit = 30) => setPicker({ complete, limit });
+    const browse = (complete: (rows: Json[]) => void, limit = 30, title = '正在选择遥测') => {
+      if (!telemetry || !definitions.length) {
+        c.patch({ error: '请先在遥测显示中加载协议。' });
+        return;
+      }
+      const request = authoringSelection(state, () => c.getSnapshot(), complete, select, limit, title);
+      const error = telemetry.browse(request);
+      if (error) c.patch({ error });
+    };
     const close = () => setModal(undefined);
     const showImport = () => c.beforeImport(() => {
       if (state.dirty) setImportGuard(true); else setModal({ kind: 'import' });
@@ -326,12 +333,6 @@ function mount(ctx: Context) {
         {state.publications.length > 0 && <p>该细则的已发布版本仍可从资源管理器查看。</p>}
         {state.error && <p role="alert" className="vt-test-inline-alert">{state.error}</p>}
       </Dialog>}
-      {picker && <TelemetryBrowser definitions={definitions} limit={picker.limit} onClose={() => setPicker(undefined)}
-        onSelect={rows => {
-          setPicker(undefined);
-          const live = c.getSnapshot();
-          if (live.modelId === modelId && live.draft === state.draft && live.phase === state.phase) picker.complete(rows);
-        }}/>}
       {modal?.kind === 'import' && <ImportDialog call={call} close={close} spreadsheets={spreadsheets} directories={directories} definitions={definitions}
         resources={resources} imported={specification => { if (c.getSnapshot().modelId === modelId) close(); void c.acceptImport(specification, modelId); }}/>}
       {modal?.kind === 'launch' && <LaunchDialog key={modelId} mode={modal.mode} publication={modal.publication} item={modal.item}

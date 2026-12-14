@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { eventGroups, mergeEventPage, presentEvent, latestSendEvents, sendEventRow } from '../packages/vtsuite-events/src/presentation.js';
+import { eventKind, eventGroups, mergeEventPage, presentEvent, latestSendEvents, sendEventRow } from '../packages/vtsuite-events/src/presentation.js';
 test('memory send details show actual Core data cells instead of zero-valued template placeholders', () => {
   const event = { eventId: 'e1', seq: 1, timestampUtc: '2026-10-28T17:33:02Z', modelId: 'm1', source: 'ui', type: 'tc.send.udpWritten', status: 'LOCAL_UDP_WRITTEN', severity: 'info' as const, summary: '本机 UDP 已写入；设备执行结果未知。', details: { parameters: { __vtc_memory_cells: [{ address: '0X20000000', data: 18 }], 参数个数: 1, 数据单元地址: 0, 数据单元数据: 0 }, hex: '16 01 12 52' } };
   const view = presentEvent(event);
@@ -58,4 +58,26 @@ test('duplicate pages, backfill and subscription boundaries preserve unique chro
   assert.deepEqual(mergeEventPage(page, [earlier], 3), [event]);
   assert.equal(sendEventRow(event).time.slice(-4), '.123');
   assert.match(sendEventRow(event).reason, /设备执行结果未知/);
+});
+
+test('runtime rows have distinct kinds and retain the send identity when filtering alarms', () => {
+  for (const [type, expected] of Object.entries({
+    'tc.send.failed': 'send', 'tc.send.udpWritten': 'send', 'tm.verdict.rule_passed': 'verdict',
+    'tm.verdict.alarm_started': 'alert', 'tm.source.interrupted': 'alert', 'tm.source.startFailed': 'alert',
+    'tm.recording.failed': 'alert', 'report.exported': 'report', 'test.run.abnormal': 'test', 'ipc.reconnected': 'diagnostic',
+  })) assert.equal(eventKind({ type }), expected, type);
+});
+
+test('mixed history uses a single clear boundary and newest sequence across all categories', () => {
+  const entry = (seq: number, type: string) => ({
+    seq, type, eventId: String(seq), requestId: 'r', modelId: 'm', source: 'ui', timestampUtc: '2026-12-13T12:15:00Z',
+    status: 'OK', severity: 'info' as const, summary: '事件',
+  });
+  const requested = entry(1, 'tc.send.requested'), report = entry(2, 'report.exported');
+  const written = entry(3, 'tc.send.udpWritten'), verdict = entry(4, 'tm.verdict.rule_passed');
+  const all = mergeEventPage([requested, report], [verdict, written, report], 0);
+  assert.deepEqual(eventGroups(all).map(g => g.latest.seq), [4, 3, 2]);
+  assert.deepEqual(eventGroups(all)[1].phases.map(e => e.seq), [3, 1]);
+  assert.deepEqual(mergeEventPage(all, [requested, written], 4), []);
+  assert.deepEqual(mergeEventPage(all, [verdict, entry(5, 'tc.send.requested')], 4).map(e => e.seq), [5]);
 });

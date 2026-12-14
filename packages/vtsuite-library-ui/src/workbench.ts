@@ -1,6 +1,16 @@
 import type { ComponentType } from 'react';
 import type { EventPanelProps } from '../../vtsuite-events/src/client.js';
 import type { LibraryController } from './client.js';
+export interface TelemetryBrowseRequest {
+  max: number;
+  ids: string[];
+  initial?: Record<string, unknown>[];
+  title?: string;
+  allowEmpty?: boolean;
+  completed(definitions: Record<string, any>[]): void;
+  cancelled(restore?: boolean): void;
+}
+
 export interface VTSuiteWorkbench {
   report?: import('./report-types.js').ReportBridge;
   renderReportPlot?: import('./report-types.js').RenderReportPlot;
@@ -14,7 +24,7 @@ export interface VTSuiteWorkbench {
     definitions(modelId?: string): Record<string, any>[];
     historyContext?(): Promise<{ protocolHash: string; variables: Record<string, unknown>[] }>;
     beginHistoryReplay?(): HistoryReplayDisplaySession;
-    browse(request: { max: number; ids: string[]; completed(definitions: Record<string, any>[]): void; cancelled(): void }): void;
+    browse(request: TelemetryBrowseRequest): string | void;
   };
   library: LibraryController;
   telemetryResource?: (action: 'load' | 'edit' | 'import' | 'sources' | 'export' | 'add-source', resourceId: string, name?: string) => void;

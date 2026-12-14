@@ -11,7 +11,7 @@ import { CommandFields, type TcRead } from './command-fields.js';
 import { asJson, bindPickedTelemetry, rebindTelemetry, changeStepKind, newId, stepKinds, switchValueSource, telemetryAtom, telemetryIdentity, type Atom, type Branch, type Dispatch, type Expectation, type Json, type Payload, type Step, type StepKind } from './model.js';
 
 export type CriterionValidator = (criterion: Atom) => Promise<{ valid: boolean; error?: string; references?: string[] }>;
-export type TelemetryPicker = (complete: (definitions: Json[]) => void, limit?: number) => void;
+export type TelemetryPicker = (complete: (definitions: Json[]) => void, limit?: number, title?: string) => void;
 export type ResourceChoice = { id: string; label: string };
 export type EditorResources = { interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
 const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
@@ -377,7 +377,7 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
             rebind(index, rebindTelemetry(atom, matches.length === 1 ? matches[0] : { telemetryId, sourceId: '', packetId: '' }));
           }}/>
           {browse && <button type="button" aria-label="浏览选取遥测" title="浏览选取遥测"
-            onClick={() => browse(picks => insert(picks, 'replace'))}>浏览…</button>}
+            onClick={() => browse(picks => insert(picks, 'replace'), 30, '选择单参遥测')}>浏览…</button>}
         </div>
         <SelectField label="值类型" value={atom.value_source ?? 'ENGINEERING'} options={ [['ENGINEERING', '工程值'], ['RAW', '原码']] }
           onChange={value_source => patch(index, switchValueSource(atom, value_source as 'ENGINEERING' | 'RAW'))}/>
@@ -417,7 +417,7 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
         <div className="vt-test-inline-alert">存在同名遥测，请从列表选择具体参数。
           {browse && <button onClick={() => browse(selection => {
             if (selection[0]) rebind(index, rebindTelemetry(atom, telemetryIdentity(telemetryAtom(selection[0]))));
-          }, 1)}>选择绑定…</button>}
+          }, 1, '选择遥测绑定')}>选择绑定…</button>}
         </div>}
       </>}
       <button aria-label={'移除第 ' + (index + 1) + ' 条判据'} className="vt-test-icon" onClick={() => {
@@ -427,9 +427,9 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
     <div className="vt-test-actions vt-rule-add">
       <button onClick={() => add(telemetryAtom({}))}>＋ 单参</button>
       <button onClick={() => add({ kind: 'FORMULA', expression: '', partial_logic: true })}>＋ 公式</button>
-      {browse && <button onClick={() => browse(insert)}>浏览遥测…</button>}
+      {browse && <button onClick={() => browse(insert, 30, '选择判据遥测')}>浏览遥测…</button>}
     </div>
-    {!criteriaOnly && atoms.length > 0 && <ReportSettings value={expectation.report} browse={browse}
+    {!criteriaOnly && atoms.length > 0 && <ReportSettings value={expectation.report} browse={browse && (apply => browse(apply, 30, '选择对比曲线'))}
       onChange={report => update({ ...expectation, report })}/>}
   </div>;
 }

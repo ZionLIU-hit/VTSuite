@@ -54,9 +54,9 @@ export function TelemetryChipList({ items, ariaLabel, onRemove }: {
           if (event.key === 'Delete' || event.key === 'Backspace') {
             event.preventDefault();
             remove(item.key, currentIndex);
-          } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+          } else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
             event.preventDefault();
-            const delta = event.key === 'ArrowLeft' ? -1 : 1;
+            const delta = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1;
             const next = items[currentIndex + delta];
             if (next) {
               setSelectedKey(next.key);
