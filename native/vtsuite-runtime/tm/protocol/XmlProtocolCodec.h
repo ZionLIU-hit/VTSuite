@@ -14,6 +14,10 @@ public:
     static bool loadFromFile(const QString& filePath,
                              QVector<TelemetryDefinition>* definitions, QString* error,
                              QJsonObject* metadata = nullptr);
+    static bool saveSatelliteToFile(const QString& filePath,
+                                    const QVector<TelemetryDefinition>& definitions,
+                                    const QString& protocolId, const QString& protocolName,
+                                    QString* error, const QJsonObject& metadata = {});
     static bool saveToFile(const QString& filePath,
                            const QVector<TelemetryDefinition>& definitions,
                            const QString& protocolId, const QString& protocolName,

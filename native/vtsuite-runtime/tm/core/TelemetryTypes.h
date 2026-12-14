@@ -168,6 +168,13 @@ struct TelemetryDefinition
     // Set only for a field with an explicit payload override.  Otherwise a
     // packet's byte_order may replace the imported protocol default.
     std::optional<Endianness> payloadByteOrderOverride;
+    // Interchange metadata. Keep original spelling and precision even if a
+    // legacy conversion has no executable equivalent in the current engine.
+    QString normalRange;
+    QString displayType;
+    QString sourceFunction;
+    QString sourceCoefficient;
+    QJsonObject satelliteAttributes;
 };
 
 struct TelemetryObservationContext

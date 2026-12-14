@@ -1,4 +1,5 @@
 import { identity, refKey, type Definition } from './controller.js';
+import { sourceFormula } from './protocol-exchange.js';
 export interface DisplayColumn { key: string; label: string; width: number; minimumWidth?: number }
 export function liveRowStripe(index: number) { return Math.max(0, Math.trunc(index)) % 2 === 1 ? 'vtm-row-alt' : 'vtm-row-even'; }
 export const displayColumns: DisplayColumn[] = [
@@ -46,7 +47,7 @@ export function displayCell(definition: Definition, value: Definition | undefine
   if (column === 'name') return text(definition.name);
   if (column === 'variable') return text(definition.variableName ?? definition.sourceSymbol ?? definition.variable);
   if (column === 'unit') return text(value?.unit ?? definition.unit);
-  if (column === 'formula') { const formula=definition.conversion?.formula??definition.formula,conversion=definition.conversion??{};if(formula?.expression)return String(formula.expression);if(formula?.type==='Linear')return `raw × ${formula.parameters?.k??1} + ${formula.parameters?.b??0}`;if(formula&&formula.type!=='Direct')return formula.type+': '+JSON.stringify(formula.parameters??{});if(conversion.scale===null)return '未配置工程换算';const scale=conversion.scale??definition.scale??1,bias=conversion.bias??definition.bias??0;return scale===1&&bias===0?'raw':`raw × ${scale} ${bias<0?'-':'+'} ${Math.abs(bias)}`; }
+  if (column === 'formula') { const source = sourceFormula(definition); if (source) return source; const formula=definition.conversion?.formula??definition.formula,conversion=definition.conversion??{};if(formula?.expression)return String(formula.expression);if(formula?.type==='Linear')return `raw × ${formula.parameters?.k??1} + ${formula.parameters?.b??0}`;if(formula&&formula.type!=='Direct')return formula.type+': '+JSON.stringify(formula.parameters??{});if(conversion.scale===null)return '未配置工程换算';const scale=conversion.scale??definition.scale??1,bias=conversion.bias??definition.bias??0;return scale===1&&bias===0?'raw':`raw × ${scale} ${bias<0?'-':'+'} ${Math.abs(bias)}`; }
   if (column === 'dataDescription') {
     const description = text(definition.description);
     const mappings = Object.entries(definition.enumMapping ?? {})
@@ -72,7 +73,7 @@ export function tableClipboard(rows: Definition[], selected: string[], columns: 
   return [...(includeHeaders ? [columns.map(c => c.label).join('\t')] : []), ...chosen.map(row => columns.map(column => displayCell(row, values[refKey(identity(row))], column.key, rows.indexOf(row)).replaceAll('\t', ' ').replaceAll('\r', '').replaceAll('\n', ' ')).join('\t'))].join('\r\n');
 }
 export function definitionClipboard(rows: Definition[], kind: 'id' | 'variable' | 'formula' | 'id-name' | 'full'): string {
-  const field=(value:unknown)=>String(value??'').replace(/[\t\r\n]/g,' '),lines=rows.map(d=>{const id=field(identity(d).telemetryId),name=field(d.name),formula=field(d.conversion?.formula?.expression??d.formula?.expression??'');if(kind==='id')return id;if(kind==='variable')return name;if(kind==='formula')return formula;if(kind==='id-name')return id+'\t'+name;return [id,name,formula,field(d.unit),field(d.dataType??'Unknown')].join('\t');});
+  const field=(value:unknown)=>String(value??'').replace(/[\t\r\n]/g,' '),lines=rows.map(d=>{const id=field(identity(d).telemetryId),name=field(d.name),formula=field(sourceFormula(d) || (d.conversion?.formula?.expression??d.formula?.expression??''));if(kind==='id')return id;if(kind==='variable')return name;if(kind==='formula')return formula;if(kind==='id-name')return id+'\t'+name;return [id,name,formula,field(d.unit),field(d.dataType??'Unknown')].join('\t');});
   return [...(kind==='full'?['遥测ID\t变量名称\t公式\t单位\t数据类型']:[]),...lines].join('\n');
 }
 export interface CellCoordinate { row: number; column: number }

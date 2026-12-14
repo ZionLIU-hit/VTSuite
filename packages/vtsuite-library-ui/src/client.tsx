@@ -592,7 +592,8 @@ function mountUi(root: Context) {
         </>}
         {resourceMenu.source.telemetryKind && ctx.vtsuiteWorkbench.telemetryResource && <>
           {(resourceMenu.source.telemetryKind==='set' ? [['load','加载协议集'],['add-source','添加遥测协议…'],['sources','编辑协议集来源…'],['export','导出协议集…']] as const
-            : resourceMenu.source.telemetryKind==='protocol' ? [['edit','编辑遥测协议…'],['export','导出遥测协议…']] as const : []).map(([action,label])=>
+            : resourceMenu.source.telemetryKind==='protocol' ? [['edit','编辑遥测协议…'],['export','导出遥测协议…']] as const
+            : resourceMenu.source.telemetryKind==='external' ? [['import','导入遥测协议…']] as const : []).map(([action,label])=>
             <button key={action} role="menuitem" onClick={()=>{const id=resourceId(resourceMenu.source.id);setResourceMenu(undefined);ctx.vtsuiteWorkbench.telemetryResource?.(action,id,resourceMenu.source.displayName || resourceMenu.source.absolutePath.split(/[\\/]/).at(-1));}}>{label}</button>)}
           <button role="menuitem" onClick={()=>{
             const source=resourceMenu.source, name=source.absolutePath.split(/[\\/]/).at(-1)??source.displayName;

@@ -15,6 +15,7 @@
 #include "protocol/ProtocolIssueQuery.h"
 #include "protocol/ProtocolImportDraft.h"
 #include "protocol/XmlProtocolCodec.h"
+#include "protocol/LegacyConversion.h"
 #include "protocol/LegacyFrameDecoder.h"
 #include "protocol/DatagramRouting.h"
 #include "datasource/UdpTelemetrySource.h"
@@ -426,7 +427,27 @@ QJsonObject bridgeImport(const QString& path,const QString& stateDirectory) {
 }
 void bridgeExport(const QJsonObject& protocol,const QVector<TelemetryDefinition>& definitions,const QString& target,const QString& stateDirectory) {
   const auto app=QCoreApplication::applicationDirPath(),python=QDir(app).filePath("python/python.exe"),bridge=QDir(app).filePath("tools/word_bridge/main.py");require(QFileInfo::exists(python)&&QFileInfo::exists(bridge),"DOCUMENT_RUNTIME_MISSING","离线协议文档导出运行依赖不完整。");
-  QDir().mkpath(QDir(stateDirectory).filePath("tm-exports"));QTemporaryDir temporary(QDir(stateDirectory).filePath("tm-exports/export-XXXXXX"));require(temporary.isValid(),"EXPORT_FAILED","无法创建协议导出工作目录。");const auto input=temporary.filePath("protocol.json");auto bridgeProtocol=protocol;QHash<QString,const TelemetryDefinition*> typed;for(const auto& definition:definitions)typed.insert(definition.id,&definition);QJsonArray bridgeFields;for(const auto& value:protocol.value("telemetry").toArray()){auto field=value.toObject();if(!field.contains("endianness"))field["endianness"]="BigEndian";const auto conversion=field.value("conversion").toObject();for(const auto& key:{"scale","bias","formula"})if(conversion.contains(key))field[key]=conversion.value(key);if(const auto* definition=typed.value(field.value("id").toString(),nullptr)){field["scale"]=definition->scale.has_value()?QJsonValue(*definition->scale):QJsonValue(QJsonValue::Null);field["bias"]=definition->bias;}bridgeFields.append(field);}bridgeProtocol["telemetry"]=bridgeFields;writeJson(input,bridgeProtocol,false);const auto output=temporary.filePath(QFileInfo(target).fileName());QProcess process;process.setProgram(python);process.setArguments({bridge,QFileInfo(target).suffix().compare("docx",Qt::CaseInsensitive)==0?"protocol-export":"protocol-xls-export","--input",input,"--output",output});process.start();require(process.waitForStarted(3000),"DOCUMENT_RUNTIME_FAILED",process.errorString());waitForBridge(process);require(process.exitStatus()==QProcess::NormalExit&&process.exitCode()==0,"EXPORT_FAILED",QString::fromUtf8(process.readAllStandardError()));const auto bytes=readBounded(output,64*1024*1024);QSaveFile file(target);require(file.open(QIODevice::WriteOnly),"EXPORT_FAILED",file.errorString());require(file.write(bytes)==bytes.size(),"EXPORT_FAILED",file.errorString());RequestGuard::checkpoint();require(file.commit(),"EXPORT_FAILED",file.errorString());
+  QDir().mkpath(QDir(stateDirectory).filePath("tm-exports"));QTemporaryDir temporary(QDir(stateDirectory).filePath("tm-exports/export-XXXXXX"));require(temporary.isValid(),"EXPORT_FAILED","无法创建协议导出工作目录。");const auto input=temporary.filePath("protocol.json");auto bridgeProtocol=protocol;
+  // XLSX carries canonical definitions. Only the older adapters need the
+  // extra flat aliases, which would otherwise shadow edited conversions.
+  if(QFileInfo(target).suffix().compare("xlsx",Qt::CaseInsensitive)!=0) {
+    QHash<QString,const TelemetryDefinition*> typed;
+    for(const auto& definition:definitions)typed.insert(definition.id,&definition);
+    QJsonArray bridgeFields;
+    for(const auto& value:protocol.value("telemetry").toArray()){
+      auto field=value.toObject();
+      if(!field.contains("endianness"))field["endianness"]="BigEndian";
+      const auto conversion=field.value("conversion").toObject();
+      for(const auto& key:{"scale","bias","formula"})if(conversion.contains(key))field[key]=conversion.value(key);
+      if(const auto* definition=typed.value(field.value("id").toString(),nullptr)){
+        field["scale"]=definition->scale.has_value()?QJsonValue(*definition->scale):QJsonValue(QJsonValue::Null);
+        field["bias"]=definition->bias;
+      }
+      bridgeFields.append(field);
+    }
+    bridgeProtocol["telemetry"]=bridgeFields;
+  }
+  writeJson(input,bridgeProtocol,false);const auto output=temporary.filePath(QFileInfo(target).fileName());QProcess process;process.setProgram(python);process.setArguments({bridge,QFileInfo(target).suffix().compare("docx",Qt::CaseInsensitive)==0?"protocol-export":"protocol-xls-export","--input",input,"--output",output});process.start();require(process.waitForStarted(3000),"DOCUMENT_RUNTIME_FAILED",process.errorString());waitForBridge(process);require(process.exitStatus()==QProcess::NormalExit&&process.exitCode()==0,"EXPORT_FAILED",QString::fromUtf8(process.readAllStandardError()));const auto bytes=readBounded(output,64*1024*1024);QSaveFile file(target);require(file.open(QIODevice::WriteOnly),"EXPORT_FAILED",file.errorString());require(file.write(bytes)==bytes.size(),"EXPORT_FAILED",file.errorString());RequestGuard::checkpoint();require(file.commit(),"EXPORT_FAILED",file.errorString());
 }
 QJsonObject importArguments(QJsonObject p) {
   ResourceScope scope(p);
@@ -589,14 +610,56 @@ QJsonArray protocolSetImportSources(const QJsonObject& root,const QString& sourc
   return summaries;
 }
 
+// Decode spreadsheet formulas before the first preview. The issue must refer
+// to the original row so users can correct a bad coefficient in the workbook.
+void prepareWorkbookConversions(QJsonObject& draft) {
+  auto protocol=draft.value("protocol").toObject();
+  auto items=protocol.value("telemetry").toArray();
+  auto issues=draft.value("issues").toArray();
+  for(qsizetype i=0;i<items.size();++i) {
+    auto field=items[i].toObject();
+    QString message;
+    bool valid=true;
+    const bool unresolved=field.value("availability")=="conversion_unresolved";
+    const bool edited=field.take("_compileSourceFunction").toBool();
+    if(edited)items[i]=field;
+    if(edited || unresolved || (!field.contains("conversion") && !field.contains("signTelemetryId")
+        && !field.contains("scale") && !field.contains("formula"))) {
+      valid=LegacyConversion::apply(&field,&message);
+      items[i]=field;
+    }
+    if(message.isEmpty())continue;
+    issues.append(QJsonObject{
+      {"severity",valid?"warning":"error"},
+      {"code",valid?"CONVERSION_FUNCTION_UNRESOLVED":"WORKBOOK_CONVERSION_INVALID"},
+      {"field","conversion"},{"telemetryId",field.value("id")},{"telemetryName",field.value("name")},
+      {"functionCode",field.value("sourceFunction")},{"originalValue",field.value("sourceCoefficient")},
+      {"table_index",field.value("sourceTableIndex")},{"row_index",field.value("sourceRowIndex")},
+      {"draftRowIndex",int(i)},{"message",message}});
+  }
+  protocol["telemetry"]=items;
+  draft["protocol"]=protocol;
+  draft["issues"]=issues;
+  auto statistics=draft.value("statistics").toObject();
+  int errors=0,warnings=0;
+  for(const auto& issue:issues) {
+    if(issue.toObject().value("severity")=="error")++errors;
+    if(issue.toObject().value("severity")=="warning")++warnings;
+  }
+  statistics["error_count"]=errors;
+  statistics["warning_count"]=warnings;
+  draft["statistics"]=statistics;
+}
+
 ImportedDraft readImportDraft(const QJsonObject& p,const QString& stateDirectory) {
   ResourceScope scope(p);
   const auto rid=p.value("resourceId").toString();
   const auto file=scope.resolveKind(rid,"tm_protocol");
   const auto ext=QFileInfo(file).suffix().toLower();
   if(ext=="xml"||ext=="lzp") {QJsonObject draft;QString error;require(XmlProtocolCodec::importDraft(file,&draft,&error),"PROTOCOL_IMPORT_FAILED",error);return {draft,rid,fileVersion(file)};}
-  if(ext=="docx"||ext=="xls") {
+  if(ext=="docx"||ext=="xls"||ext=="xlsx") {
     auto draft=bridgeImport(file,stateDirectory);QString error;
+    if(ext=="xlsx")prepareWorkbookConversions(draft);
     const auto imported=draft.value("protocol").toObject();bool needsProjection=false;
     for(const auto& value:imported.value("telemetry").toArray()){
       const auto legacy=value.toObject().value("legacy").toObject();
@@ -605,7 +668,7 @@ ImportedDraft readImportDraft(const QJsonObject& p,const QString& stateDirectory
     if(needsProjection){QVector<TelemetryDefinition> definitions;QJsonObject metadata;require(ProtocolJsonCodec::loadFromObject(imported,&definitions,&error,&metadata),"PROTOCOL_IMPORT_FAILED",error);const auto projected=ProtocolJsonCodec::toJsonObject(definitions,metadata,&error);require(error.isEmpty(),"PROTOCOL_IMPORT_FAILED",error);draft["protocol"]=projected;}
     ProtocolImportDraft checked;require(checked.loadFromJson(draft,&error),"PROTOCOL_IMPORT_FAILED",error);return {checked.toJson(),rid,fileVersion(file)};
   }
-  require(ext=="json","FORMAT_UNSUPPORTED","当前遥测协议支持 JSON、XML、LZP、DOCX 和 XLS。");
+  require(ext=="json","FORMAT_UNSUPPORTED","当前遥测协议支持 JSON、XML、XLSX、LZP、DOCX 和 XLS。");
   const auto bytes=readBounded(file,64*1024*1024);
   QJsonParseError parseError;const auto parsed=QJsonDocument::fromJson(bytes,&parseError);
   require(parseError.error==QJsonParseError::NoError&&parsed.isObject(),"PROTOCOL_INVALID",parseError.errorString());
@@ -1166,7 +1229,7 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     auto next=p;next.remove("protocolSourceId");next["resourceId"]=rid;next["protocol"]=protocol;auto result=call("tm.protocol.update",next);if(!addedProtocolSourceId.isEmpty())result["addedProtocolSourceId"]=addedProtocolSourceId;return result;
   }
   if(method=="tm.protocol.list") {
-    const auto all=scope.enumerate({"json","xml","lzp","docx","xls"},p.value("sourceId").toString(),qint64(p.value("deadlineUtcMs").toDouble()),p.value("relativeDirectory").toString(),"tm_protocol");
+    const auto all=scope.enumerate({"json","xml","lzp","docx","xls","xlsx"},p.value("sourceId").toString(),qint64(p.value("deadlineUtcMs").toDouble()),p.value("relativeDirectory").toString(),"tm_protocol");
     QHash<QString,QJsonObject> owners;
     for(const auto& value:scope.sources) {
       const auto owner=value.toObject();
@@ -1331,9 +1394,15 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
         require(value.toObject().value("severity")!="error","PACKET_DEPENDENCY_REQUIRED",value.toObject().value("message").toString());
     }
     const auto extension=QFileInfo(target).suffix().toLower();
-    if(extension=="xml")require(XmlProtocolCodec::saveToFile(target,definitions,metadata.value("protocolId").toString(),metadata.value("protocolName").toString(),&error,metadata),"EXPORT_FAILED",error);
-    else if(extension=="docx"||extension=="xls"){require(protocol.value("documentType")!="vtm.protocol-set","FORMAT_UNSUPPORTED","完整协议集请导出 JSON；文档格式请单独导出来源。");bridgeExport(ProtocolJsonCodec::storageObject(protocol),definitions,target,stateDirectory);}
-    else {require(extension=="json","FORMAT_UNSUPPORTED","遥测协议导出支持 JSON、XML、DOCX 和 XLS。");writeJson(target,ProtocolJsonCodec::storageObject(protocol),p.value("overwrite").toBool());}
+    if(extension=="xml") {
+      require(protocol.value("documentType")!="vtm.protocol-set","FORMAT_UNSUPPORTED","完整协议集请导出 JSON；XML 请单独导出来源。");
+      const auto format=p.value("xmlFormat").toString("satellite");
+      require(format=="satellite"||format=="telemetryProtocol","FORMAT_UNSUPPORTED","未知遥测 XML 格式。");
+      const auto save = format=="telemetryProtocol" ? XmlProtocolCodec::saveToFile : XmlProtocolCodec::saveSatelliteToFile;
+      require(save(target,definitions,metadata.value("protocolId").toString(),metadata.value("protocolName").toString(),&error,metadata),"EXPORT_FAILED",error);
+    }
+    else if(extension=="docx"||extension=="xls"||extension=="xlsx"){require(protocol.value("documentType")!="vtm.protocol-set","FORMAT_UNSUPPORTED","完整协议集请导出 JSON；文档格式请单独导出来源。");bridgeExport(ProtocolJsonCodec::storageObject(protocol),definitions,target,stateDirectory);}
+    else {require(extension=="json","FORMAT_UNSUPPORTED","遥测协议导出支持 JSON、XML、XLSX、DOCX 和 XLS。");writeJson(target,ProtocolJsonCodec::storageObject(protocol),p.value("overwrite").toBool());}
     return {{"status","OK"},{"file",fileMetadata(target)},{"resourceId",ResourceScope::id(dest.value("sourceId").toString(),dest.value("relativePath").toString())}};
   }
   if(method=="tm.telemetry.search"||method=="tm.telemetry.describe"){

@@ -1,5 +1,6 @@
 #include "ProtocolJsonCodec.h"
 #include "Float32Padding.h"
+#include "LegacyConversion.h"
 #include "TelemetryProtocolModel.h"
 #include "ProtocolDatagramFraming.h"
 #include "ProtocolCondition.h"
@@ -802,6 +803,11 @@ QJsonObject telemetryDefinitionToJson(const TelemetryDefinition& sourceDefinitio
     if (!definition.description.isEmpty()) item.insert(QStringLiteral("description"), definition.description);
     if (!definition.notes.isEmpty()) item.insert(QStringLiteral("notes"), definition.notes);
     if (!definition.unit.isEmpty()) item.insert(QStringLiteral("unit"), definition.unit);
+    if (!definition.normalRange.isEmpty()) item.insert(QStringLiteral("normalRange"), definition.normalRange);
+    if (!definition.displayType.isEmpty()) item.insert(QStringLiteral("displayType"), definition.displayType);
+    if (!definition.sourceFunction.isEmpty()) item.insert(QStringLiteral("sourceFunction"), definition.sourceFunction);
+    if (!definition.sourceCoefficient.isEmpty()) item.insert(QStringLiteral("sourceCoefficient"), definition.sourceCoefficient);
+    if (!definition.satelliteAttributes.isEmpty()) item.insert(QStringLiteral("satelliteAttributes"), definition.satelliteAttributes);
     item.insert(QStringLiteral("dataType"), ProtocolJsonCodec::dataTypeToString(definition.dataType));
     if (!definition.rawFloatPaddingMode.isEmpty())
         item.insert(QStringLiteral("rawFloatPaddingMode"), definition.rawFloatPaddingMode);
@@ -1925,7 +1931,16 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
         if (!array.at(i).isObject()) {
             return fail(error, QStringLiteral("第 %1 个遥测定义必须是对象。").arg(i + 1));
         }
-        const QJsonObject item = array.at(i).toObject();
+        QJsonObject item = array.at(i).toObject();
+        // Explicit native conversions have priority over interchange text.
+        // Importing uncompiled numeric Func codes must never imply identity.
+        if (!item.contains("conversion") && !item.contains("scale") && !item.contains("formula")
+            && !item.contains("unsupportedConversion") && !item.contains("signTelemetryId")
+            && (item.contains("sourceFunction") || item.contains("sourceCoefficient"))) {
+            QString issue;
+            if (!LegacyConversion::apply(&item, &issue))
+                return fail(error, QStringLiteral("遥测 %1：%2").arg(item.value("id").toString(), issue));
+        }
         QJsonObject legacy;
         const QJsonValue legacyValue = item.value(QStringLiteral("legacy"));
         if (!legacyValue.isUndefined() && !legacyValue.isObject())
@@ -1984,6 +1999,11 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
                 .toString().trimmed();
         if (definition.originalId == definition.id) definition.originalId.clear();
         definition.unit = item.value(QStringLiteral("unit")).toString();
+        definition.normalRange = item.value(QStringLiteral("normalRange")).toString();
+        definition.displayType = item.value(QStringLiteral("displayType")).toString();
+        definition.sourceFunction = item.value(QStringLiteral("sourceFunction")).toString();
+        definition.sourceCoefficient = item.value(QStringLiteral("sourceCoefficient")).toString();
+        definition.satelliteAttributes = item.value(QStringLiteral("satelliteAttributes")).toObject();
         if (definition.id.isEmpty()) {
             return fail(error, QStringLiteral("第 %1 个遥测定义的 id 为空。").arg(i + 1));
         }
@@ -2198,6 +2218,8 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
         definition.enabled = enabledValue.toBool(true);
         definition.availability = item.value(QStringLiteral("availability"))
             .toString(QStringLiteral("available"));
+        if (definition.availability == QStringLiteral("conversion_unresolved"))
+            definition.enabled = false;
         const QJsonValue decodeConditionValue = item.value(QStringLiteral("decodeCondition"));
         if (!decodeConditionValue.isUndefined()) {
             if (!decodeConditionValue.isObject())
