@@ -274,6 +274,43 @@ export function Running({
     row.scrollIntoView({ block: 'center', inline: 'nearest' });
     row.focus({ preventScroll: true });
   };
+  const failure = showTriage && displayed ? failureSummary(displayed) : undefined;
+  const triageControls = showTriage && displayed && <>
+    <label className="vt-run-attribution">异常归因
+      <select aria-label="异常归因" value={displayedMeta?.attribution?.kind ?? ''} disabled={busy}
+        onChange={event => {
+          const choice = event.currentTarget.value;
+          if (choice === 'clear') { setMetaStore(clearRunAttribution(modelId, displayed.runId)); onMetaChange?.(); }
+          else if (choice === 'edit' && displayedMeta?.attribution) editAttribution(displayedMeta.attribution.kind);
+          else if (Object.hasOwn(attributions, choice)) editAttribution(choice as FailureAttributionKind);
+        }}>
+        <option value="" disabled>未标记</option>
+        <option value="SPEC_DEFECT">细则误设（作废）</option>
+        <option value="SW_DEFECT">软件缺陷</option>
+        <option value="PENDING">待查</option>
+        {displayedMeta?.attribution && <optgroup label="当前标记">
+          <option value="edit">修改说明</option>
+          <option value="clear">撤销标记</option>
+        </optgroup>}
+      </select>
+    </label>
+    {(canRevise || canRerun) && <select aria-label="后续操作" className="vt-run-next" value="" disabled={busy}
+      onChange={event => {
+        switch (event.currentTarget.value) {
+          case 'revise': onReviseSpec?.(displayed.specificationId!, displayed.publicationRevision!); break;
+          case 'full': launchRegression(false); break;
+          case 'failed': launchRegression(true); break;
+        }
+      }}>
+      <option value="" disabled>后续操作</option>
+      {canRevise && <option value="revise">修订细则</option>}
+      {canRerun && <option value="full">同版本全量回归</option>}
+      {canRerun && <option value="failed" disabled={incomplete || !displayedFailedSteps.length}>
+        仅复测失败步骤{incomplete ? '（请先加载全部步骤）' : displayedFailedSteps.length ? '（' + displayedFailedSteps.length + ' 步）' : '（无失败步骤）'}
+      </option>}
+    </select>}
+    {displayedMeta?.attribution && <span className="vt-triage-note" title={displayedMeta.attribution.reason}>{displayedMeta.attribution.reason}</span>}
+  </>;
   return <section className="vt-test-stage vt-test-runtime" aria-label="运行监视" aria-busy={busy}>
     {error && <div role="alert" className="vt-test-inline-alert">{error}<button className="vt-test-icon" aria-label="关闭错误" onClick={() => { setError(''); errorSource.current = ''; }}>×</button></div>}
     {notice && <p role="status" className="vt-test-positive-note">{notice}</p>}
@@ -295,6 +332,7 @@ export function Running({
             </div>
             <div className="vt-test-actions">
               {policy}
+              {!failure && triageControls}
               {(displayed.steps?.length ?? 0) > 1 && <select aria-label="定位步骤" className="vt-run-locate" value=""
                 onChange={event => locateStep(Number(event.currentTarget.value))}>
                 <option value="" disabled>定位步骤</option>
@@ -332,46 +370,16 @@ export function Running({
             </div>
           </div>
 
-          {showTriage && <div className="vt-monitor-triage-bar" role="group" aria-label="异常处置">
-            <label className="vt-run-attribution">异常归因
-              <select aria-label="异常归因" value={displayedMeta?.attribution?.kind ?? ''} disabled={busy}
-                onChange={event => {
-                  const choice = event.currentTarget.value;
-                  if (choice === 'clear') { setMetaStore(clearRunAttribution(modelId, displayed.runId)); onMetaChange?.(); }
-                  else if (choice === 'edit' && displayedMeta?.attribution) editAttribution(displayedMeta.attribution.kind);
-                  else if (Object.hasOwn(attributions, choice)) editAttribution(choice as FailureAttributionKind);
-                }}>
-                <option value="" disabled>未标记</option>
-                <option value="SPEC_DEFECT">细则误设（作废）</option>
-                <option value="SW_DEFECT">软件缺陷</option>
-                <option value="PENDING">待查</option>
-                {displayedMeta?.attribution && <optgroup label="当前标记">
-                  <option value="edit">修改说明</option>
-                  <option value="clear">撤销标记</option>
-                </optgroup>}
-              </select>
-            </label>
-            {(canRevise || canRerun) && <select aria-label="后续操作" className="vt-run-next" value="" disabled={busy}
-              onChange={event => {
-                switch (event.currentTarget.value) {
-                  case 'revise': onReviseSpec?.(displayed.specificationId!, displayed.publicationRevision!); break;
-                  case 'full': launchRegression(false); break;
-                  case 'failed': launchRegression(true); break;
-                }
-              }}>
-              <option value="" disabled>后续操作</option>
-              {canRevise && <option value="revise">修订细则</option>}
-              {canRerun && <option value="full">同版本全量回归</option>}
-              {canRerun && <option value="failed" disabled={incomplete || !displayedFailedSteps.length}>
-                仅复测失败步骤{incomplete ? '（请先加载全部步骤）' : displayedFailedSteps.length ? '（' + displayedFailedSteps.length + ' 步）' : '（无失败步骤）'}
-              </option>}
-            </select>}
-            {displayedMeta?.attribution && <span className="vt-triage-note" title={displayedMeta.attribution.reason}>{displayedMeta.attribution.reason}</span>}
+          {failure && <div className="vt-monitor-triage-bar" role="group" aria-label="异常处置">
+            {failure.index >= 0
+              ? <button className="vt-run-failure" title={failure.text} onClick={() => locateStep(failure.index)}>{failure.text}</button>
+              : <strong className="vt-run-failure" title={failure.text}>{failure.text}</strong>}
+            {triageControls}
           </div>}
 
           <div ref={stepsArea} className="vt-monitor-layered vt-run-timeline">
             {!!displayed.steps?.length && <div className="vt-run-columns" aria-hidden="true">
-              <span>步骤</span><span>步骤起止</span><span>{commandLabel}</span><span>判读起止</span><span>状态</span>
+              <span>步骤</span><span>判读 / 结果摘要</span><span>耗时 / 时序</span><span>状态</span>
             </div>}
             {(displayed.steps ?? []).map((step, index) => {
               const tone = statusTone(stepState(displayed, step));
@@ -379,47 +387,60 @@ export function Running({
                 : typeof step.kind === 'string' && Object.hasOwn(stepKinds, step.kind) ? stepKinds[step.kind as keyof typeof stepKinds] : '';
               const isCurrent = isLive(displayed.status) && focused === step;
               const rows = evidenceRows(step.diagnostics);
-              const hasDetail = Boolean(step.message || rows.length);
-              const collapsed = collapsedSteps[step.stepId] ?? (displayed.steps.length > 1 && step.status === 'PASS' && !step.message);
-              const brief = collapsed && rows.length ? readingSummary(step, rows) : '';
               const from = instant(step.startedAtUtc);
               const to = instant(step.finishedAtUtc);
               const judgement = asJson(step.judgement);
               const ongoing = isCurrent && !!from && !to;
-              const waitingForInterval = ongoing && step.phase === 'EXPECTATION' && !judgement.startNs && !judgement.endNs;
-              return <section key={step.stepId} tabIndex={-1} data-run-step={index}
+              const observed = displayed.mode === 'JUDGE';
+              const commands = observed ? step.observedCommands : step.sentCommands;
+              const count = Array.isArray(commands) ? commands.length : 0;
+              const hasDetail = Boolean(rows.length || from || to || count || judgement.startNs || judgement.endNs);
+              const collapsed = collapsedSteps[step.stepId] ?? (displayed.steps.length > 1 && tone !== 'bad' && !isCurrent);
+              const brief = readingSummary(step, rows, !isLive(displayed.status) || !!to);
+              const unstarted = !from && ['NOT_RUN', 'SKIPPED_BY_SELECTION', 'SKIPPED_BY_FLOW'].includes(step.status);
+              const duration = from && to && to.ms >= from.ms ? to.ms - from.ms : undefined;
+              const label = stepLabel(displayed, step);
+              return <section key={step.stepId} tabIndex={-1} data-run-step={index} data-unstarted={unstarted || undefined}
                 className={'vt-run-row' + (isCurrent ? ' is-current' : '')} data-tone={tone} aria-label={`第 ${index + 1} 步 ${kind}`}>
                 <header className="vt-run-summary">
                   <button type="button" className="vt-run-toggle" aria-expanded={hasDetail ? !collapsed : undefined}
                     disabled={!hasDetail} onClick={() => toggleStepCollapsed(step.stepId, collapsed)}>
                     <span className="vt-step-chevron" aria-hidden="true">{hasDetail && (collapsed ? '▸' : '▾')}</span>
                     <span className="vt-step-code">{index + 1}</span>
-                    {kind && <span className="vt-run-kind">{kind}</span>}
+                    <span className="vt-run-kind" data-kind={step.kind}>{kind || '—'}</span>
                     <strong className="vt-step-name" title={step.name}>{readable(step.name) || '未命名步骤'}</strong>
-                    {brief && <span className="vt-run-brief" title={brief}>{brief}</span>}
                   </button>
-                  <span className="vt-run-clock" aria-label="步骤起止">
-                    <Interval from={from} to={to} day={day} ongoing={ongoing}/>
+                  <span className="vt-run-result-cell">
+                    {(brief || count <= 1) && <span className="vt-run-brief" title={brief}>{brief || '—'}</span>}
+                    {count > 1 && <span className="vt-run-sent-count">{count} 条{observed ? '观测' : '发令'}</span>}
+                  </span>
+                  <span className="vt-run-duration" title={from && to ? from.day + ' ' + from.clock + ' 至 ' + (to.day === from.day ? '' : to.day + ' ') + to.clock : undefined}>
+                    {duration != null ? duration < 1000 ? duration + ' ms' : formatDuration(duration) : ongoing ? '进行中' : '—'}
                     {start && end && from && to && start.ms < end.ms && start.ms <= from.ms && from.ms <= to.ms && to.ms <= end.ms &&
                       <span className="vt-run-scale" title="此步骤在整次运行中的位置" aria-hidden="true">
                         <i style={{ insetInlineStart: `min(100% - 2px, ${100 * (from.ms - start.ms) / (end.ms - start.ms)}%)`,
                           width: 100 * (to.ms - from.ms) / (end.ms - start.ms) + '%' }}/>
                       </span>}
                   </span>
-                  <span className="vt-run-clock" aria-label={commandLabel}>
-                    <CommandTime step={step} day={day} observed={displayed.mode === 'JUDGE'}/>
-                  </span>
-                  <span className="vt-run-clock" aria-label="判读起止" title={waitingForInterval ? '判读结束后记录区间' : undefined}>
-                    <Interval from={instant(timestampFromNs(judgement.startNs))} to={instant(timestampFromNs(judgement.endNs))}
-                      day={day} ongoing={ongoing && step.phase === 'EXPECTATION'}/>
-                  </span>
                   <span className="vt-run-state">
-                    <span className="vt-step-verdict" data-tone={tone}>{stepLabel(displayed, step)}</span>
-                    {onHistory && from && <button type="button" className="vt-step-history-btn" title="查看历史曲线"
-                      onClick={() => history(step)}>曲线</button>}
+                    <span className="vt-step-verdict" title={label} data-tone={tone}>{label}</span>
+                    {onHistory && from && hasHistoryReference(step.diagnostics) &&
+                      <button type="button" className="vt-step-history-btn" title="将相关遥测和时间范围带入历史查询，不会生成报告曲线"
+                        aria-label={'查历史 · ' + (step.name || '第 ' + (index + 1) + ' 步')} onClick={() => history(step)}>查历史</button>}
                   </span>
                 </header>
-                {hasDetail && !collapsed && <div className="vt-step-group-body"><RunEvidence run={displayed} step={step} rows={rows}/></div>}
+                {hasDetail && !collapsed && <div className="vt-step-group-body">
+                  <RunEvidence run={displayed} step={step} rows={rows} brief={brief}/>
+                  <div className="vt-run-times">
+                    {(from || to) && <span className="vt-run-clock">步骤起止<Interval from={from} to={to} day={day} ongoing={ongoing}/></span>}
+                    {count > 0 && <span className="vt-run-clock">{commandLabel}<CommandTime step={step} day={day} observed={observed}/></span>}
+                    {(judgement.startNs || judgement.endNs || (ongoing && step.phase === 'EXPECTATION')) &&
+                      <span className="vt-run-clock" title={ongoing && !judgement.startNs ? '判读结束后记录区间' : undefined}>
+                        判读起止<Interval from={instant(timestampFromNs(judgement.startNs))} to={instant(timestampFromNs(judgement.endNs))}
+                          day={day} ongoing={ongoing && step.phase === 'EXPECTATION'}/>
+                      </span>}
+                  </div>
+                </div>}
               </section>;
             })}
             {record?.nextOffset != null && section === 'record' && <div className="vt-monitor-load-more">
@@ -570,7 +591,7 @@ function CommandTime({ step, day, observed }: { step: RunStep; day?: string; obs
   if (items.length === 1) return <Clock value={at(items[0])} day={day}/>;
   return <span className="vt-run-batch">
     <small>{items.length} 条</small>
-    <Interval from={at(items[0])} to={at(items[items.length - 1])} day={day}/>
+    {items.map((item, index) => <Clock key={index} value={at(item)} day={day}/>)}
   </span>;
 }
 
@@ -588,22 +609,48 @@ function reading(step: RunStep, entry: Json) {
   return { sample, criterion, name, raw, value, useRaw };
 }
 
-function readingSummary(step: RunStep, rows: Json[]) {
-  const { name, value, useRaw } = reading(step, rows[0]);
-  if (!value || rows[0].reason === 'NOT_RECEIVED') return `${rows.length} 条记录`;
-  return `${name || '当前值'} ${useRaw ? '原码 ' : ''}${value}${rows.length > 1 ? '　+' + (rows.length - 1) : ''}`;
+function hasHistoryReference(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some(hasHistoryReference);
+  const entry = asJson(value);
+  return !!evidenceIdentity(entry).telemetryId || !!(typeof entry.variableId === 'string' && entry.variableId)
+    || Object.values(entry).some(hasHistoryReference);
 }
 
-function RunEvidence({ run, step, rows }: { run: Run; step: RunStep; rows: Json[] }) {
+function failureSummary(run: Run) {
+  const index = run.steps?.findIndex(step => ['FAIL', 'TIMEOUT', 'ERROR'].includes(step.status)) ?? -1;
+  if (index < 0 && !['FAIL', 'TIMEOUT', 'ERROR'].includes(run.status)) return;
+  const step = run.steps?.[index];
+  const reason = readable(step?.message) || readable(run.message) ||
+    readable(run.abnormals?.find(item => step && item.stepId === step.stepId)?.message);
+  const label = run.mode === 'JUDGE' ? '判读失败' : '执行失败';
+  const where = step ? '第 ' + (index + 1) + ' 步「' + (readable(step.name) || '未命名步骤') + '」' : '';
+  return { index, text: [label, where + reason].filter(Boolean).join(' · ') };
+}
+
+function readingSummary(step: RunStep, rows: Json[], ended: boolean) {
+  const message = readable(step.message);
+  if (!rows.length || (message && statusTone(step.status) === 'bad')) return message;
+  const entry = rows.find(row => row.criterionState === 'FALSE') ?? rows[0];
+  const { name, value, useRaw } = reading(step, entry);
+  const suffix = rows.length > 1 ? '　+' + (rows.length - 1) : '';
+  if (entry.reason === 'NOT_RECEIVED') return (ended ? '结束前未收到遥测' : '尚未收到遥测') + suffix;
+  if (entry.reason && entry.reason !== 'READY') return [name, readable(reasonText(entry))].filter(Boolean).join(' · ') + suffix;
+  if (!value) return message || readable(reasonText(entry));
+  return (name || '当前值') + (useRaw ? ' 原码' : '') + ' = ' + value + suffix;
+}
+
+function RunEvidence({ run, step, rows, brief }: { run: Run; step: RunStep; rows: Json[]; brief: string }) {
   const phase = ['DISPATCH', 'WAITING_TRIGGER', 'TRIGGER'].includes(step.phase ?? '') ? '触发'
     : ['EXPECTATION', 'WAITING_EXPECTATION', 'EXPECT'].includes(step.phase ?? '') ? '判读' : '判据';
   const ended = !isLive(run.status) || !!step.finishedAtUtc;
   const message = readable(step.message);
   return <>
-    {message && <div className="vt-run-message">{message}</div>}
+    {message && message !== brief && <div className="vt-run-message">{message}</div>}
     {rows.map((entry, index) => {
       const { sample, criterion, name, raw, value, useRaw } = reading(step, entry);
       const missing = entry.reason === 'NOT_RECEIVED';
+      const invalid = entry.reason === 'STALE' || entry.reason === 'INVALID_QUALITY' || entry.reason === 'BEFORE_WATERLINE';
       const stamp = entry.timestampUtc ?? entry.receiveTimeUtc ?? sample.timestampUtc ?? timestampFromNs(sample.receive_time_ns ?? entry.receive_time_ns);
       const seq = readable(sample.frame_sequence ?? entry.frameSequence ?? entry.frame_sequence ?? entry.frameSeq ?? entry.sequence ?? entry.seq ?? sample.sequence ?? sample.seq);
       const age = sample.age_ms ?? entry.ageMs ?? entry.age_ms ?? sample.ageMs;
@@ -621,7 +668,7 @@ function RunEvidence({ run, step, rows }: { run: Run; step: RunStep; rows: Json[
       return <div key={index} className="vt-run-evidence">
         {rule && <span className="vt-run-criterion">{phase} {typeof entry.criterionIndex === 'number' ? entry.criterionIndex + 1 : index + 1}</span>}
         {rule && <strong>{rule}</strong>}
-        {!missing && value && <span>{expression && name ? name : useRaw ? '当前原码' : '当前值'} <b>{value}</b></span>}
+        {!missing && !invalid && value && <span>{expression && name ? name : useRaw ? '当前原码' : '当前值'} <b>{value}</b></span>}
         {reason && reason !== '—' && <span className="vt-run-result" data-match={entry.criterionState === 'TRUE'}>{expression && missing && name ? name + ' ' : ''}{reason}</span>}
         {data && <small>{data}</small>}
       </div>;

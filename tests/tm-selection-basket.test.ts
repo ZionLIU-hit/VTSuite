@@ -78,3 +78,14 @@ test('floating selection basket exposes chip identity and remove, clear and comp
     limit: 3, onClear() {}, onRemove() {}, onCancel() {}, onComplete() {} }));
   assert.match(html, /正在选择遥测 · 1 项.*温度.*TM001.*移除 TM001.*移除.*清空.*取消.*完成并返回/s);
 });
+
+test('empty, single and overflowing selections keep one scrollable list before the controls', () => {
+  for (const count of [0, 1, 14]) {
+    const items = Array.from({ length: count }, (_, i) => ({ key: String(i), name: '温度', id: 'TM' + i }));
+    const html = renderToStaticMarkup(createElement(SelectionBasket, { items, limit: 30,
+      onClear() {}, onRemove() {}, onCancel() {}, onComplete() {} }));
+    assert.match(html, /class="vtm-basket-list".*class="vtm-basket-controls"/s);
+    assert.equal(html.includes('尚未添加遥测'), !count);
+    assert.equal(html.match(/class="vtm-basket-chip"/g)?.length ?? 0, count);
+  }
+});
