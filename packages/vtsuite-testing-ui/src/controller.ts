@@ -20,6 +20,12 @@ function pendingStep(row: Json, modelId: string): Step {
   const target = row.target_type;
   if (target !== undefined && target !== 'standard' && target !== 'dynamics') throw new Error('目标通道无效。');
   const payload: Payload = { dispatch_mode: 'FIXED', target_type: target ?? 'standard' };
+  if (row.interface_id !== undefined || row.interface_name !== undefined) {
+    const route = id(row.interface_id);
+    if (!target || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(route)) throw new Error('待发项接口标识无效。');
+    payload.interface_id = route;
+    payload.interface_name = id(row.interface_name) || route;
+  }
   if (row.command_source === 'bin') {
     payload.command_source = 'bin';
     payload.bin_resource_id = id(row.bin_resource_id);

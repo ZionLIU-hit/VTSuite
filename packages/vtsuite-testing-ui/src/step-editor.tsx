@@ -12,7 +12,7 @@ import { asJson, bindPickedTelemetry, rebindTelemetry, changeStepKind, newId, st
 export type CriterionValidator = (criterion: Atom) => Promise<{ valid: boolean; error?: string; references?: string[] }>;
 export type TelemetryPicker = (complete: (definitions: Json[]) => void) => void;
 export type ResourceChoice = { id: string; label: string };
-export type EditorResources = { loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
+export type EditorResources = { interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
 const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
 const ops: [string, string][] = [
   ['equal', '='], ['not_equal', '≠'], ['greater', '>'], ['greater_equal', '≥'], ['less', '<'], ['less_equal', '≤'],
@@ -188,7 +188,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
     const row = commands?.rows.find(entry => commandKey(entry.protocolResourceId, entry.id) === key);
     if (!row || key === currentKey) return;
     const binding = { protocol_resource_id: row.protocolResourceId, command_id: row.id, target_type: row.targetType || 'standard' };
-    replace(memory ? { ...payload, ...binding, header_parameters: {} }
+    replace(memory ? { ...payload, ...binding, interface_id: undefined, interface_name: undefined, header_parameters: {} }
       : { dispatch_mode: 'FIXED', command_source: 'protocol_command', ...binding, parameters: {} });
   };
   const parameters = asJson(memory ? payload.header_parameters : payload.parameters);
@@ -215,11 +215,22 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
       assignParameters({ ...parameters, ['字段' + index]: '' });
     }}>添加指令头参数</button>}
   </div>;
+  const routes = (resources.interfaces ?? []).filter(row => row.interfaceId && row.enabled !== false &&
+    (row.targetType === 'standard' || row.targetType === 'dynamics'));
+  const channels: [string, string][] = [['standard', '标准通道'], ['dynamics', '动力学通道']];
+  for (const route of routes) channels.push([String(route.interfaceId), String(route.interfaceName)]);
+  if (payload.interface_id && !routes.some(row => row.interfaceId === payload.interface_id))
+    channels.push([payload.interface_id, (payload.interface_name || payload.interface_id) + '（不可用）']);
   return <EditorCard title={branch ? '分支指令' : '指令'} className="vt-test-action" resourceKey="command"
     note={payload.command_id} tools={<>
     <SelectField label="指令来源" value={source} options={ [['protocol_command', '协议指令'], ['bin', 'BIN 指令文件'], ['memory_write', '固件内存写']] }
       onChange={command_source => replace({ command_source, dispatch_mode: 'FIXED' })}/>
-    <SelectField label="目标通道" value={payload.target_type ?? 'standard'} options={ [['standard', '标准通道'], ['dynamics', '动力学通道']] } onChange={target_type => patch({ target_type })}/>
+    <SelectField label="目标通道" value={payload.interface_id ?? payload.target_type ?? 'standard'} options={channels}
+      onChange={key => {
+        const route = routes.find(row => row.interfaceId === key);
+        if (route) patch({ target_type: String(route.targetType), interface_id: key, interface_name: String(route.interfaceName) });
+        else if (key === 'standard' || key === 'dynamics') patch({ target_type: key, interface_id: undefined, interface_name: undefined });
+      }}/>
     </>}>
     <div className="vt-test-step-row vt-test-payload">
     {next && <Dialog title="切换本步指令" close={() => setNext(undefined)} actions={<>

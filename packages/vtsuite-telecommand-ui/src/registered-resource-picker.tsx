@@ -61,7 +61,8 @@ export function RegisteredResourcePicker({ controller, library, pickDirectory }:
         const info = await controller.api('tc.bin.describe', { resourceId }, modelId);
         controller.patch({ binId: resourceId, binInfo: info, binSettings: info.metadata, binSettingsDirty: false, binHex: undefined, decoded: undefined, binVerifiedHash: undefined }, modelId);
       }
-      controller.patch({ modal: null }, modelId);
+      controller.patch({ modal: null, catalogFilter: { openedOnly: true } }, modelId);
+      controller.catalogChanged(modelId);
       await controller.refreshBins();
     });
     if (protocol) await controller.openProtocol(protocol, false, modal.returnMode);

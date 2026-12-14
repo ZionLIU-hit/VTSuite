@@ -12,6 +12,55 @@ using namespace vtsuite;
 class SendGateTest final : public QObject {
   Q_OBJECT
 private slots:
+  void namedRoutesStayBoundToFamilyAndRevision() {
+    QTemporaryDir temp; QVERIFY(temp.isValid());
+    const auto file = temp.filePath("route.bin");
+    { QFile out(file); QVERIFY(out.open(QIODevice::WriteOnly)); QCOMPARE(out.write("abc"), 3); }
+    EventStore events(temp.path());
+    int writes = 0;
+    TcService tc(temp.path(), events, QString(64, 'a'), false,
+      [&](const QByteArray& data, const QString&, quint16, QString*) { ++writes; return qint64(data.size()); });
+    QJsonObject builtin{{"host","127.0.0.1"},{"port",50006},{"mode","simulation"},{"enabled",true},
+      {"targetType","standard"},{"wrapStandard",true},{"standardEnvelope","zlq_eb90"},{"revision","v1"}};
+    auto custom = builtin;
+    custom["interfaceId"] = "e57cebfe-fa55-4882-bb8d-664216e5558d";
+    custom["interfaceName"] = "Port B"; custom["port"] = 50402;
+    custom["wrapStandard"] = false; custom.remove("revision");
+    const QJsonObject source{{"id","src"},{"modelId","m"},{"resourceKind","command_library"},{"type","file"},{"absolutePath",file}};
+    QJsonObject scope{{"modelId","m"},{"rootPath",temp.path()},{"sources",QJsonArray{source}}};
+    auto useRoute = [&](const QJsonObject& route) {
+      scope["interfaceConfigurations"] = QJsonObject{{"standard",builtin},{"routes",QJsonArray{route}}};
+    };
+    useRoute(custom);
+    QJsonObject args{{"modelId","m"},{"scope",scope},{"resourceId",ResourceScope::id("src","")},
+      {"metadata",QJsonObject{{"targetType","standard"},{"payloadSemantics","command_payload"}}}};
+    tc.call("tc.bin.metadata.update", args);
+    args["interfaceId"] = custom.value("interfaceId"); args["interfaceRevision"] = "v1";
+    args["requestId"] = "route";
+    const auto request = tc.call("tc.send.prepare", args).value("request").toObject();
+    QCOMPARE(request.value("target").toObject().value("port").toInt(), 50402);
+    QCOMPARE(request.value("target").toObject().value("revision").toString(), QStringLiteral("v1"));
+    QCOMPARE(QByteArray::fromHex(request.value("hex").toString().toLatin1()), QByteArray("abc"));
+    QVERIFY(QDir(temp.path()).mkdir(".vtsuite"));
+    { QFile saved(temp.filePath(".vtsuite/communications.json")); QVERIFY(saved.open(QIODevice::WriteOnly));
+      saved.write(QJsonDocument(QJsonObject{{"schemaVersion",1},{"revision","v1"},{"standard",builtin},
+                                            {"routes",QJsonArray{custom}}}).toJson()); }
+    QCOMPARE(tc.previewForTesting(args).value("interface_snapshot"), request.value("target"));
+    auto reject = [&](const QString& expected) {
+      args["scope"] = scope;
+      try { tc.call("tc.send.prepare", args); QFAIL("Unexpected fallback to a default interface"); }
+      catch (const RuntimeError& e) { QCOMPARE(e.code,expected); }
+    };
+    args["interfaceId"] = "missing"; reject("REQUEST_ID_CONFLICT");
+    args["requestId"] = "unknown"; reject("INTERFACE_CHANGED");
+    args["interfaceId"] = custom.value("interfaceId");
+    args["interfaceRevision"] = "v0"; reject("INTERFACE_CHANGED");
+    args["interfaceRevision"] = "v1";
+    custom["targetType"] = "dynamics"; useRoute(custom); reject("INTERFACE_CHANGED");
+    custom["targetType"] = "standard"; custom["enabled"] = false; useRoute(custom); reject("INTERFACE_DISABLED");
+    custom["enabled"] = true; custom["mode"] = "real"; useRoute(custom); reject("REAL_SENDING_DISABLED");
+    QCOMPARE(writes, 0);
+  }
   void envelopeLayoutsAreBoundToTheReviewedRequest() {
     QTemporaryDir temp; QVERIFY(temp.isValid());
     const auto file = temp.filePath("physical.bin");

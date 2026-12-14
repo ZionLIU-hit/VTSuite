@@ -4,7 +4,8 @@ import { TelecommandController } from '../packages/vtsuite-telecommand-ui/src/co
 import { TestingController } from '../packages/vtsuite-testing-ui/src/controller.js';
 import { type TestBridge } from '../packages/vtsuite-telecommand-ui/src/pending.js';
 
-function fixture() {
+function fixture(options: { beforeReturn?: (request: any) => void; lost?: 'written' | 'unknown'; failWrite?: boolean } = {}) {
+  let prepared: any;
   let model = 'A', notify = () => {};
   const calls: any[] = [];
   const bin = { hash: 'binary', target: 'standard', semantic: 'command_payload' };
@@ -12,15 +13,36 @@ function fixture() {
   const library = { getSnapshot: () => ({ selectedId: model }), subscribe: (fn: typeof notify) => { notify = fn; return () => {}; } };
   const c = new TelecommandController(library as any, async (operation, args: any) => {
     calls.push(args);
+    if (operation === 'confirm_send') {
+      assert.equal(args.requestId, prepared.requestId);
+      assert.equal(args.decision, 'approve');
+      assert.equal(args.bindingMessage, prepared.bindingMessage);
+      if (options.lost) throw Error('reply lost');
+      if (options.failWrite) return { status:'LOCAL_SEND_FAILED', request: {
+        ...prepared, state:'LOCAL_SEND_FAILED', error:'mock failure' } };
+      return { status: 'LOCAL_UDP_WRITTEN', request: { ...prepared, state:'LOCAL_UDP_WRITTEN' } };
+    }
     if (operation !== 'api') throw Error('Unexpected operation');
+    if (args.method === 'tc.command.status') {
+      if (options.lost === 'unknown') throw Error('offline');
+      return { status:'OK', request:{ ...prepared, state:'LOCAL_UDP_WRITTEN' } };
+    }
+    if (args.method === 'tc.interface.describe') return { status:'OK', configuration:{
+      interfaceId:'a', enabled:true, targetType:bin.target, revision:'2' } };
     if (args.method === 'tc.bin.verify') {
       if (args.resourceId === 'gone') throw Error('missing file');
       return { status: 'OK', resourceId: args.resourceId, file: { name: args.resourceId, size: 16 }, payloadHash: bin.hash,
         metadata: { payloadSemantics: bin.semantic, targetType: bin.target } };
     }
     if (args.method === 'tc.command.preview') return preview;
-    if (args.method === 'tc.send.prepare') return { status: 'PENDING_AUTH', request: {
-      modelId: model, requestId: args.requestId, state: 'PENDING_AUTH', targetType: bin.target, semantics: bin.semantic, logicalPayloadHash: bin.hash } };
+    if (args.method === 'tc.send.prepare') {
+      prepared = { modelId: model, requestId: args.requestId, state: 'PENDING_AUTH', targetType: bin.target,
+        semantics: bin.semantic, logicalPayloadHash: bin.hash, bindingMessage: 'bound-request',
+        ...(args.commandId ? { commandId: args.commandId, targetType: preview.targetType, logicalPayloadHash: preview.payloadHash,
+          protocolResourceVersion:preview.protocolVersion } : {}) };
+      options.beforeReturn?.(prepared);
+      return { status: 'PENDING_AUTH', request: prepared };
+    }
     if (args.method === 'tc.command.abort') return { status: 'OK', request: { requestId: args.requestId, state: 'CANCELLED' } };
     throw Error('Unexpected method');
   });
@@ -76,23 +98,80 @@ test('no partial admission or transfer on changed BIN, missing file, split hash 
   bin.target = 'standard';
   const keys = c.getSnapshot().pending.map(row => row.key);
   await c.transferPending(keys, bridge, bridge.commandDestination());
-  await c.reviewPending(keys[0]);
+  await c.sendPending(keys[0]);
   assert.ok(c.getSnapshot().error);
   assert.ok(!calls.some(r => r.method === 'tc.send.prepare'));
   assert.equal(testing.getSnapshot().draft, undefined);
 });
-test('review resolves the queued item rather than current browser selection, cancel retains item', async t => {
+test('a manual click writes only the selected row once, with no review or result dialogs', async t => {
   const { c, calls } = fixture(); t.after(() => c.dispose());
   await c.enqueueBins(['first','second']);
-  c.patch({ binId: 'not-in-queue' });
-  const [,row] = c.getSnapshot().pending;
-  await c.reviewPending(row.key);
-  const request = calls.at(-1);
-  assert.equal(request.method, 'tc.send.prepare');
-  assert.equal(request.resourceId, 'second');
-  assert.equal(request.expectedVersion, 'binary');
-  assert.equal(c.getSnapshot().modal?.checked, false);
-  await c.cancelSend();
-  assert.deepEqual(c.getSnapshot().pending.map(r => r.result), [undefined, 'CANCELLED']);
-  assert.equal(calls.at(-1).method, 'tc.command.abort');
+  const [first,row] = c.getSnapshot().pending;
+  c.patch({ currentPending: row.key, binId: 'not-in-queue' });
+  await c.sendPending(first.key);
+  assert.ok(!calls.some(r => r.method === 'tc.send.prepare'));
+  await Promise.all([c.sendPending(row.key), c.sendPending(row.key)]);
+  await c.sendPending(row.key);
+  const requests = calls.filter(r => r.method === 'tc.send.prepare');
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].resourceId, 'second');
+  assert.equal(requests[0].expectedVersion, 'binary');
+  assert.equal(calls.filter(r => r.decision === 'approve').length, 1);
+  assert.equal(c.getSnapshot().modal, null);
+  assert.equal(c.getSnapshot().eventsCollapsed, false);
+  assert.deepEqual(c.getSnapshot().pending.map(r => r.result), [undefined, 'LOCAL_UDP_WRITTEN']);
+});
+test('changed selection, mismatched hash and stale interfaces abort the manual request', async t => {
+  for (const change of ['selection','hash','target','revision']) {
+    const { c, calls } = fixture({ beforeReturn(req) {
+      if (change === 'selection') c.patch({ currentPending:c.getSnapshot().pending[1].key });
+      if (change === 'hash') req.logicalPayloadHash = 'changed';
+      if (change === 'revision') req.target = { revision:'wrong' };
+      if (change === 'target') req.target = { interfaceId: 'a', revision:'wrong' };
+    } });
+    t.after(() => c.dispose());
+    await c.enqueueBins(['first','second']);
+    if (change === 'target') c.patch({pending:c.getSnapshot().pending.map(item => ({...item, interfaceId:'a',interfaceRevision:'2'}))});
+    await c.sendPending(c.getSnapshot().currentPending, change === 'revision' ? '2' : undefined);
+    if (change === 'revision') assert.equal(calls.at(-2).interfaceRevision,'2');
+    assert.equal(calls.at(-1).method,'tc.command.abort');
+    assert.ok(!calls.some(r => r.decision));
+    assert.ok(c.getSnapshot().error);
+  }
+});
+test('lost acknowledgement reads status once and never replays an uncertain datagram', async t => {
+  for (const lost of ['written','unknown'] as const) {
+    const { c, calls, preview } = fixture({ lost }); t.after(() => c.dispose());
+    c.patch({ page:'generate', definition:{ name:'demo' }, commandId:'C',
+      protocol:{ status:'OK', resourceId:'p', version:'v1' }, values:{ times:3 }, preview });
+    c.enqueueGenerated();
+    const key = c.getSnapshot().currentPending;
+    await c.sendPending(key);
+    await c.sendPending(key);
+    assert.equal(calls.filter(r => r.decision === 'approve').length,1);
+    assert.equal(calls.filter(r => r.method === 'tc.command.status').length,1);
+    assert.equal(c.getSnapshot().pending[0].result, lost === 'written' ? 'LOCAL_UDP_WRITTEN' : 'STATE_UNCERTAIN');
+    assert.equal(c.getSnapshot().modal, null);
+  }
+});
+
+test('manual write failure stays in the queue and does not launch dialogs or automatic retries', async t => {
+  const { c, calls } = fixture({ failWrite:true }); t.after(() => c.dispose());
+  await c.enqueueBins(['A']);
+  await c.sendPending(c.getSnapshot().currentPending);
+  assert.equal(calls.filter(r => r.decision).length,1);
+  assert.equal(c.getSnapshot().pending[0].result,'LOCAL_SEND_FAILED');
+  assert.equal(c.getSnapshot().eventsCollapsed,false);
+  assert.equal(c.getSnapshot().modal,null);
+  assert.match(c.getSnapshot().error,/mock failure/);
+});
+test('switching models during prepare aborts the original request and never confirms it', async t => {
+  const { c, calls, switchModel } = fixture({ beforeReturn() { switchModel('B'); } }); t.after(() => c.dispose());
+  await c.enqueueBins(['A']);
+  await c.sendPending(c.getSnapshot().currentPending);
+  assert.equal(calls.at(-1).method,'tc.command.abort');
+  assert.equal(calls.at(-1).modelId,'A');
+  assert.ok(!calls.some(r => r.decision));
+  assert.equal(c.getSnapshot().modelId,'B');
+  assert.equal(c.getSnapshot().pending.length,0);
 });

@@ -1229,3 +1229,14 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-shell-overlay
 .vt-browse-file-context-detail { padding:4px 8px; color:var(--vt-muted); font-size:var(--vtsuite-font-detail,12px); white-space:normal; overflow-wrap:anywhere; }
 
 .vt-source-detail[draggable=true], .vt-browse-file span[draggable=true] { cursor: grab; }
+
+.vt-route-editor{display:grid;grid-template-columns:minmax(170px,26%) minmax(0,1fr);gap:20px}
+.vt-route-editor nav{display:flex;flex-direction:column;gap:4px;overflow:auto;max-height:min(48vh,425px);padding-right:10px;border-right:1px solid var(--vt-border)}
+.vt-route-editor nav button{display:grid;text-align:left;gap:4px;min-height:fit-content;border:0;background:transparent}
+.vt-route-editor nav button:first-child{color:var(--vt-accent);border:1px solid var(--vt-border);text-align:center}
+.vt-route-editor nav button[aria-pressed=true]{color:var(--vt-accent);background:color-mix(in srgb,var(--vt-accent,#1567cf) 9%,transparent)}
+.vt-route-editor nav button span,.vt-route-editor nav button small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vt-route-editor nav button small{font-size:12px;opacity:.78}
+.vt-route-fields{border:0;margin:0;padding:0;min-width:0}
+.vt-route-editor .vt-comm-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:650px){.vt-route-editor,.vt-route-editor .vt-comm-grid{grid-template-columns:1fr}.vt-route-editor nav{max-height:130px}}

@@ -3,6 +3,7 @@
 #include "protocol/ProtocolImportDraft.h"
 #include "ResourceScope.h"
 #include "TmService.h"
+#include "RuntimeError.h"
 
 #include <QFile>
 #include <QHash>
@@ -20,6 +21,67 @@ class ProtocolIssueQueryTest final : public QObject
     Q_OBJECT
 
 private slots:
+    void singlePacketExportUsesSavedVersionAndRestrictsBindings()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("main.json");
+        const auto write = [&](const QString& title) {
+            QSaveFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            const auto protocol = QStringLiteral(R"({
+                "schemaVersion":"2.0","protocolId":"T","protocolName":"%1","edsByteOffset":2,
+                "telemetryModel":{"schemaVersion":"1.0","offsetBase":"packet_start",
+                    "templates":[],"packets":[{"id":"A","name":"Alpha"},{"id":"B","name":"Beta"}]},
+                "telemetryIdPacketSequences":{"Alpha":1,"Beta":2},
+                "packetOrder":["Alpha","Beta"],
+                "telemetry":[
+                    {"id":"SHARED","name":"status","dataType":"UInt8","streamPosition":2,
+                     "declaredLength":1,"packetBindings":[{"packetId":"A"},{"packetId":"B"}]},
+                    {"id":"ONE","name":"only one","dataType":"UInt8","streamPosition":3,
+                     "declaredLength":1,"packetBindings":[{"packetId":"A"}]},
+                    {"id":"TWO","name":"only two","dataType":"UInt8","streamPosition":3,
+                     "declaredLength":1,"packetBindings":[{"packetId":"B"}]}]
+            })").arg(title).toUtf8();
+            QCOMPARE(file.write(protocol), protocol.size());
+            QVERIFY(file.commit());
+        };
+        write("old");
+        TmService service(directory.filePath("runtime"));
+        const QJsonObject source{{"id","folder"},{"modelId","model"},{"type","directory"},
+                                 {"absolutePath",directory.path()},{"resourceKind","tm_protocol"}};
+        const QJsonObject scope{{"modelId","model"},{"rootPath",directory.path()},
+                                {"sources",QJsonArray{source}}};
+        QJsonObject args{{"modelId","model"},{"scope",scope},
+                         {"resourceId",ResourceScope::id("folder","main.json")}};
+        const auto old = service.call("tm.protocol.snapshot",args);
+        write("new");
+        args["saved"]=true;
+        args["packetId"]="A";
+        args["saveTo"]=QJsonObject{{"sourceId","folder"},{"relativePath","single.json"}};
+        args["version"]=old.value("version");
+        QVERIFY_EXCEPTION_THROWN(service.call("tm.protocol.export",args), RuntimeError);
+        const auto current = service.call("tm.protocol.describe",args);
+        args["version"]=current.value("version");
+        QCOMPARE(service.call("tm.protocol.export",args).value("status").toString(),QString("OK"));
+        QFile output(directory.filePath("single.json"));
+        QVERIFY(output.open(QIODevice::ReadOnly));
+        const auto packet = QJsonDocument::fromJson(output.readAll()).object();
+        QCOMPARE(packet.value("protocolName").toString(),QString("new"));
+        QCOMPARE(packet.value("edsByteOffset").toInt(),2);
+        QCOMPARE(packet.value("packetOrder").toArray(),QJsonArray{"Alpha"});
+        QCOMPARE(packet.value("telemetryIdPacketSequences").toObject().size(),1);
+        QCOMPARE(packet.value("telemetryModel").toObject().value("packets").toArray().size(),1);
+        const auto rows = packet.value("telemetry").toArray();
+        QCOMPARE(rows.size(),2);
+        QCOMPARE(rows[1].toObject().value("id").toString(),QString("ONE"));
+        QCOMPARE(rows[0].toObject().value("packetBindings").toArray().size(),1);
+        args["overwrite"]=true;
+        args["saveTo"]=QJsonObject{{"sourceId","folder"},{"relativePath","main.json"}};
+        QVERIFY_EXCEPTION_THROWN(service.call("tm.protocol.export",args), RuntimeError);
+        QCOMPARE(service.call("tm.protocol.describe",args).value("total").toInt(),3);
+    }
+
     void satelliteXmlHonorsVisibleEditsAndWorksWithoutExtension()
     {
         QTemporaryDir directory;

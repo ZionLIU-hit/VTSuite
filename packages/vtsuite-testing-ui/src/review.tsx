@@ -91,7 +91,8 @@ function action(step: Step, steps: Step[], resources?: EditorResources) {
 
 function targetLabel(command: FrozenCommand) {
   const endpoint = command.interface_snapshot;
-  const channel = command.target_type === 'standard' ? '标准通道' : command.target_type === 'dynamics' ? '动力学通道' : command.target_type;
+  const channel = typeof endpoint?.interfaceName === 'string' ? endpoint.interfaceName :
+      command.target_type === 'standard' ? '标准通道' : command.target_type === 'dynamics' ? '动力学通道' : command.target_type;
   const address = endpoint?.host && endpoint.port ? endpoint.host + ':' + endpoint.port : endpoint?.host;
   const mode = endpoint?.mode === 'simulation' ? '仿真' : endpoint?.mode === 'physical' ? '实物' : endpoint?.mode;
   return [channel, address, mode].filter(Boolean).join(' · ');

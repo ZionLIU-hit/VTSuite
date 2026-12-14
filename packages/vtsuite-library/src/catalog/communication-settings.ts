@@ -18,7 +18,13 @@ export interface CommunicationEndpoint {
   standardPrefixEncoding?: 'hex' | 'ascii';
   standardPrefix?: string;
 }
+export interface CommunicationRoute extends CommunicationEndpoint {
+  interfaceId: string;
+  interfaceName: string;
+}
+const routeId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 export interface ModelCommunicationSettings {
+  routes?: CommunicationRoute[];
   schemaVersion: 1;
   revision: string;
   standard: CommunicationEndpoint;
@@ -65,6 +71,19 @@ const cleanEndpoint = (value: unknown, targetType: CommunicationTarget): Communi
   result.targetType = targetType;
   return result as unknown as CommunicationEndpoint;
 };
+function routeIdentity(source: Record<string, unknown>, routes: CommunicationRoute[], target: CommunicationTarget) {
+  const interfaceId = source.interfaceId;
+  const interfaceName = typeof source.interfaceName === 'string' ? source.interfaceName.trim() : '';
+  if (typeof interfaceId !== 'string' || !routeId.test(interfaceId) || /^0+(-0+)+$/.test(interfaceId) ||
+      source.targetType !== target || !['standard', 'dynamics'].includes(target))
+    return fail('INVALID_INTERFACE', '接口标识或所属目标无效。');
+  if (!interfaceName || interfaceName.length > 48 || /[\x00-\x1f\x7f]/.test(interfaceName))
+    return fail('INVALID_INTERFACE', '请输入 1 至 48 个字符的接口名称。');
+  if (routes.length >= 128 || ['标准接口', '动力学接口', '标准', '动力学'].includes(interfaceName) ||
+      routes.some(item => item.interfaceId === interfaceId || item.interfaceName.toLowerCase() === interfaceName.toLowerCase()))
+    return fail('INVALID_INTERFACE', '接口名称或标识重复，或自定义接口已达到 128 个。');
+  return { interfaceId, interfaceName };
+}
 const assertSettings = (raw: unknown): ModelCommunicationSettings => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('CONFIGURATION_INVALID', '型号通信配置不是 JSON 对象；原文件已保留。');
   const value = raw as Record<string, unknown>;
@@ -90,7 +109,16 @@ const assertSettings = (raw: unknown): ModelCommunicationSettings => {
     }
     return cleanEndpoint(source, targetType);
   };
-  return { schemaVersion: 1, revision, standard: endpoint(value.standard, 'standard'), dynamics: endpoint(value.dynamics, 'dynamics') };
+  const routes: CommunicationRoute[] = [];
+  if (value.routes !== undefined) {
+    if (!Array.isArray(value.routes)) return fail('CONFIGURATION_INVALID', '自定义接口列表损坏。');
+    for (const item of value.routes) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return fail('CONFIGURATION_INVALID', '自定义接口配置无效。');
+      const identity = routeIdentity(item, routes, item.targetType);
+      routes.push({ ...endpoint(item, item.targetType), ...identity });
+    }
+  }
+  return { schemaVersion: 1, revision, standard: endpoint(value.standard, 'standard'), dynamics: endpoint(value.dynamics, 'dynamics'), ...(routes.length ? { routes } : {}) };
 };
 const pathExists = async (value: string) => { try { await lstat(value); return true; } catch (error) { if (isNotFound(error)) return false; throw error; } };
 
@@ -197,7 +225,14 @@ export class ModelCommunicationSettingsService {
 
   private validateConfiguration(targetType: CommunicationTarget, current: ModelCommunicationSettings, raw: unknown) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fail('INVALID_ARGUMENT', '需要完整接口配置对象。');
-    const config = cleanEndpoint({ ...current[targetType], ...raw }, targetType);
+    if (targetType !== 'standard' && targetType !== 'dynamics') return fail('INVALID_TARGET_TYPE', '接口目标无效。');
+    const fields = raw as Record<string, unknown>;
+    const named = 'interfaceId' in fields || 'interfaceName' in fields;
+    const prior = named ? current.routes?.find(r => r.interfaceId === fields.interfaceId) : current[targetType];
+    const identity = named ? routeIdentity(fields, (current.routes ?? []).filter(r => r !== prior), targetType) : undefined;
+    if (prior && prior.targetType !== targetType) return fail('INVALID_TARGET_TYPE', '已保存的接口不可变更所属目标。');
+    const base = prior ?? defaultEndpoint(targetType);
+    const config = cleanEndpoint({ ...base, ...raw }, targetType);
     if (isIP(config.host) === 0) fail('INVALID_TARGET', '目标 IP 格式无效。');
     if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) fail('INVALID_INTERFACE', 'UDP 端口需为 1–65535。');
     if (config.mode !== 'simulation' && config.mode !== 'real') fail('INVALID_INTERFACE_MODE', '接口必须为仿真或真实设备。');
@@ -209,23 +244,26 @@ export class ModelCommunicationSettingsService {
         if (config.wrapStandard && (config.standardEnvelope ?? 'eb65') === 'eb65') return fail(problem[0], problem[1]);
         // Switching away from EB65 hides its editor. Discard an incomplete
         // edit in that case, keeping the model's previously saved prefix.
-        config.standardPrefix = current.standard.standardPrefix;
-        config.standardPrefixEncoding = current.standard.standardPrefixEncoding;
+        config.standardPrefix = base.standardPrefix;
+        config.standardPrefixEncoding = base.standardPrefixEncoding;
       }
     }
     const simulationLoopback = config.host === '::1' || config.host === '0:0:0:0:0:0:0:1'
       || (isIP(config.host) === 4 && config.host.startsWith('127.'));
     if (config.mode === 'simulation' && !simulationLoopback) fail('SIMULATION_TARGET_REQUIRED', '仿真接口仅允许 loopback 目标。');
-    return { ...current, [targetType]: config } as ModelCommunicationSettings;
+    if (!identity) return { settings: { ...current, [targetType]: config }, configuration: config };
+    const route = { ...config, ...identity };
+    const routes = prior ? current.routes!.map(r => r === prior ? route : r) : [...current.routes ?? [], route];
+    return { settings: { ...current, routes }, configuration: route };
   }
 
   async check(modelId: string, targetType: CommunicationTarget, raw: unknown, signal: AbortSignal): Promise<SettingsResult> {
     const current = await this.get(modelId, signal); if (!current.settings) return current;
     const candidate = this.validateConfiguration(targetType, current.settings, raw);
     const runtime = this.runtimeForModel(modelId);
-    if (!runtime) return { status: candidate[targetType].mode === 'real' ? 'TC_UNAVAILABLE' : 'OK', modelId, configuration: candidate[targetType], modelRevision: current.settings.revision, realSendingAllowed: current.realSendingAllowed === true, deviceConnectionVerified: false };
-    const result = await this.invokeRuntime(runtime, 'tc.interface.review', { modelId, targetType, configuration: candidate[targetType], expectedRevision: current.settings.revision, externalStorage: true }, signal);
-    return { ...result, status: String(result.status ?? 'CONFIGURATION_REVIEW_FAILED') === 'REVIEW_REQUIRED' ? 'OK' : String(result.status ?? 'CONFIGURATION_REVIEW_FAILED'), modelId, configuration: candidate[targetType], modelRevision: current.settings.revision, realSendingAllowed: current.realSendingAllowed === true, deviceConnectionVerified: false };
+    if (!runtime) return { status: candidate.configuration.mode === 'real' ? 'TC_UNAVAILABLE' : 'OK', modelId, configuration: candidate.configuration, modelRevision: current.settings.revision, realSendingAllowed: current.realSendingAllowed === true, deviceConnectionVerified: false };
+    const result = await this.invokeRuntime(runtime, 'tc.interface.review', { modelId, targetType, configuration: candidate.configuration, expectedRevision: current.settings.revision, externalStorage: true }, signal);
+    return { ...result, status: String(result.status ?? 'CONFIGURATION_REVIEW_FAILED') === 'REVIEW_REQUIRED' ? 'OK' : String(result.status ?? 'CONFIGURATION_REVIEW_FAILED'), modelId, configuration: candidate.configuration, modelRevision: current.settings.revision, realSendingAllowed: current.realSendingAllowed === true, deviceConnectionVerified: false };
   }
 
   async review(modelId: string, targetType: CommunicationTarget, raw: unknown, expectedRevision: string, signal: AbortSignal): Promise<SettingsResult> {
@@ -233,9 +271,9 @@ export class ModelCommunicationSettingsService {
     if (!current.settings || current.settings.revision !== expectedRevision) return { status: 'VERSION_CONFLICT', message: '型号接口配置已变化，请重新加载。' };
     const candidate = this.validateConfiguration(targetType, current.settings, raw), runtime = this.runtimeForModel(modelId);
     if (!runtime) return { status: 'TC_UNAVAILABLE', message: '申请真实接口审核需要 VTSuite Runtime。' };
-    const review = await this.invokeRuntime(runtime, 'tc.interface.review', { modelId, targetType, configuration: candidate[targetType], expectedRevision, externalStorage: true }, signal);
+    const review = await this.invokeRuntime(runtime, 'tc.interface.review', { modelId, targetType, configuration: candidate.configuration, expectedRevision, externalStorage: true }, signal);
     if (review.status !== 'REVIEW_REQUIRED') return { ...review, status: String(review.status ?? 'CONFIGURATION_REVIEW_FAILED') };
-    return { ...review, status: 'REVIEW_REQUIRED', configuration: candidate[targetType], expectedRevision };
+    return { ...review, status: 'REVIEW_REQUIRED', configuration: candidate.configuration, expectedRevision };
   }
 
   async update(modelId: string, targetType: CommunicationTarget, raw: unknown, expectedRevision: string, bindingMessage: unknown, signal: AbortSignal): Promise<SettingsResult> {
@@ -244,7 +282,7 @@ export class ModelCommunicationSettingsService {
       if (!await pathExists(location.file)) return { status: 'VERSION_CONFLICT', message: '型号通信配置不存在或尚未读取。' };
       const current = assertSettings(JSON.parse(await readFile(location.file, 'utf8')));
       if (!expectedRevision || current.revision !== expectedRevision) return { status: 'VERSION_CONFLICT', message: '型号接口配置已变化；请重新加载，旧审核不会被使用。' };
-      const candidate = this.validateConfiguration(targetType, current, raw), configuration = candidate[targetType], runtime = this.runtimeForModel(modelId);
+      const candidate = this.validateConfiguration(targetType, current, raw), configuration = candidate.configuration, runtime = this.runtimeForModel(modelId);
       if (!runtime) return { status: 'TC_UNAVAILABLE', message: '保存通信设置需要 VTSuite Runtime，以执行 Native 校验与人工审核。' };
       const review = await this.invokeRuntime(runtime, 'tc.interface.review', { modelId, targetType, configuration, expectedRevision, externalStorage: true }, signal);
       if (review.status !== 'REVIEW_REQUIRED') return { status: String(review.status ?? 'CONFIGURATION_REJECTED'), message: String(review.message ?? 'Native Runtime 拒绝此接口配置。') };
@@ -257,9 +295,23 @@ export class ModelCommunicationSettingsService {
         : await this.invokeRuntime(runtime, 'tc.interface.update', { modelId, targetType, configuration, expectedRevision, externalStorage: true }, signal);
       if (savedNative.status !== 'OK') return { status: String(savedNative.status ?? 'CONFIGURATION_REJECTED'), message: String(savedNative.message ?? 'Native Runtime 拒绝保存接口配置。') };
       const revision = randomUUID();
-      const settings: ModelCommunicationSettings = { ...candidate, revision };
+      const settings: ModelCommunicationSettings = { ...candidate.settings, revision };
       await this.save(location.file, settings, current.revision);
-      return { status: 'OK', settings, configuration: { ...settings[targetType], revision }, persisted: true, realSendingAllowed: latestInterface.realSendingAllowed === true, runtimeAvailable: true };
+      return { status: 'OK', settings, configuration: { ...configuration, revision }, persisted: true, realSendingAllowed: latestInterface.realSendingAllowed === true, runtimeAvailable: true };
+    });
+  }
+
+  async removeRoute(modelId: string, interfaceId: string, expectedRevision: string, signal: AbortSignal): Promise<SettingsResult> {
+    const { file } = await this.storage(modelId, signal);
+    return this.exclusive(file, async () => {
+      if (!await pathExists(file)) return fail('VERSION_CONFLICT', '接口配置文件已移除。');
+      const current = assertSettings(JSON.parse(await readFile(file, 'utf8')));
+      if (current.revision !== expectedRevision) return fail('VERSION_CONFLICT', '接口配置已变化，请重新打开。');
+      if (!current.routes?.some(r => r.interfaceId === interfaceId)) return fail('INVALID_INTERFACE', '无法删除内置接口或不存在的接口。');
+      const settings = { ...current, routes: current.routes.filter(r => r.interfaceId !== interfaceId), revision: randomUUID() };
+      signal.throwIfAborted();
+      await this.save(file, settings, current.revision);
+      return { status: 'OK', settings, persisted: true };
     });
   }
 

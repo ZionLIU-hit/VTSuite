@@ -429,6 +429,47 @@ private slots:
     QCOMPARE(call("test.spec.list", {}).value("specifications").toArray().size(), 1);
     QVERIFY(!QFileInfo::exists(drafts.filePath(name)));
   }
+  void namedRouteSurvivesDraftAndPreflight() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const QString id = "e57cebfe-fa55-4882-bb8d-664216e5558d";
+    const QJsonObject standard{{"host", "127.0.0.1"}, {"port", 50006}, {"enabled", true},
+      {"targetType", "standard"}, {"mode", "simulation"}, {"wrapStandard", false}, {"revision", "r1"}};
+    auto route = standard;
+    route["interfaceId"] = id;
+    route["interfaceName"] = "Bench";
+    route["port"] = 50401;
+    QJsonObject configuration{{"schemaVersion", 1}, {"standard", standard}, {"revision", "r1"}, {"routes", QJsonArray{route}}};
+    fixture.scope["interfaceConfigurations"] = configuration;
+    QVERIFY(QDir().mkpath(fixture.directory.filePath(".vtsuite")));
+    QFile file(fixture.directory.filePath(".vtsuite/communications.json"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(QJsonDocument(configuration).toJson());
+    file.close();
+    TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+    const auto call = [&](const QString& method, QJsonObject args) {
+      const auto params = fixture.arguments(args);
+      return specs.call(method, params, ResourceScope(params));
+    };
+    const QJsonObject payload{{"command_source", "bin"}, {"bin_resource_id", ResourceScope::id("bin", "")},
+      {"target_type", "standard"}, {"interface_id", id}, {"interface_name", "Bench"}};
+    const QJsonObject step{{"step_id", "first"}, {"step_kind", "COMMAND"}, {"step_name", "First"}, {"payload", payload}};
+    const QJsonObject spec{{"specification_id", "route-spec"}, {"name", "Route"}, {"steps", QJsonArray{step}}};
+    const auto draft = call("test.spec.saveDraft", {{"specification", spec}}).value("specification").toObject();
+    QJsonObject args{{"specificationId", "route-spec"}, {"expectedRevision", draft.value("revision")}};
+    const auto check = call("test.spec.preflight", args).value("preflight").toObject();
+    QVERIFY2(check.value("errors").toArray().isEmpty(), QJsonDocument(check).toJson().constData());
+    const auto frozen = check.value("frozen_steps").toArray().first().toObject().value("compiled_commands").toArray();
+    QCOMPARE(frozen.size(), 1);
+    const auto endpoint = frozen.first().toObject().value("interface_snapshot").toObject();
+    QCOMPARE(endpoint.value("interfaceId").toString(), id);
+    QCOMPARE(endpoint.value("port").toInt(), 50401);
+    configuration["routes"] = QJsonArray{};
+    fixture.scope["interfaceConfigurations"] = configuration;
+    QVERIFY(!call("test.spec.preflight", args).value("preflight").toObject().value("errors").toArray().isEmpty());
+    QCOMPARE(fixture.sentCount, 0);
+  }
+
   void approvedBinsFollowTheNamedDraft() {
     Fixture fixture;
     QVERIFY(fixture.setup());

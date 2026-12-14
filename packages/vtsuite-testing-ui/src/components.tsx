@@ -66,7 +66,8 @@ export function CommandBytes({ commands }: { commands: FrozenCommand[] }) {
   return <ol className="vt-launch-commands" aria-label="本次指令和各自目标">
     {commands.map((command, index) => {
       const endpoint = command.interface_snapshot;
-      const channel = command.target_type === 'standard' ? '标准通道' : command.target_type === 'dynamics' ? '动力学通道' : command.target_type;
+      const channel = typeof endpoint?.interfaceName === 'string' ? endpoint.interfaceName :
+      command.target_type === 'standard' ? '标准通道' : command.target_type === 'dynamics' ? '动力学通道' : command.target_type;
       const mode = endpoint?.mode === 'simulation' ? '仿真' : endpoint?.mode === 'physical' ? '实物' : endpoint?.mode;
       const address = endpoint?.host && endpoint.port ? String(endpoint.host) + ':' + String(endpoint.port) : endpoint?.host;
       const wire = command.wire_hex || '';

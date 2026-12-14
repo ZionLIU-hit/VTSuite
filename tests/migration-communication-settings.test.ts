@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { pendingBin, pendingInput, pendingStep, validatePending } from '../packages/vtsuite-telecommand-ui/src/pending.js';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -184,4 +186,54 @@ test('existing standard targets retain their previous layout until explicitly mi
   const saved = await f.service.update(model.id, 'standard', migration, initial.revision, reviewed.bindingMessage, signal());
   assert.equal(saved.status, 'OK');
   assert.deepEqual(saved.settings!.standard, migration);
+});
+
+test('named interfaces retain the two built-ins, validate the selected family and bind real approval to a specific name', async t => {
+  const f = await fixture(t), model = await f.model('接口路由');
+  f.legacy.set(model.id, { realSendingAllowed: true, interfaces: [] });
+  const initial = (await f.service.get(model.id, signal())).settings!;
+  const route = { ...initial.standard, interfaceId: randomUUID(), interfaceName: '主控 B', port: 51402,
+    standardEnvelope: 'dms_eb90' as const };
+  const create = await f.service.update(model.id, 'standard', route, initial.revision, undefined, signal());
+  assert.equal(create.status, 'OK');
+  const revision = create.settings!.revision;
+  assert.deepEqual((await f.service.snapshot(model.id, signal()))!.routes, [route]);
+  assert.deepEqual(create.settings!.standard, initial.standard);
+  assert.deepEqual(create.settings!.dynamics, initial.dynamics);
+  const check = (patch: object) => f.service.check(model.id, 'standard', { ...route, ...patch }, signal());
+  await assert.rejects(check({ interfaceId: randomUUID() }), (error: any) => error.status === 'INVALID_INTERFACE');
+  await assert.rejects(check({ host: '192.0.2.1' }), (error: any) => error.status === 'SIMULATION_TARGET_REQUIRED');
+  await assert.rejects(check({ targetType: 'dynamics' }), (error: any) => error.status === 'INVALID_INTERFACE');
+  await assert.rejects(check({ port: 65536 }), (error: any) => error.status === 'INVALID_INTERFACE');
+  const real = { ...route, mode: 'real' };
+  const review = await f.service.review(model.id, 'standard', real, revision, signal());
+  const changed = await f.service.update(model.id, 'standard', { ...real, interfaceName: '主控 A' }, revision, review.bindingMessage, signal());
+  assert.equal(changed.status, 'HUMAN_APPROVAL_REQUIRED');
+  const extra = { ...initial.dynamics, interfaceId: randomUUID(), interfaceName: '动力学 B', port: 51403 };
+  const updated = await f.service.update(model.id, 'dynamics', extra, revision, undefined, signal());
+  assert.deepEqual(updated.settings!.routes, [route, extra]);
+  await assert.rejects(f.service.removeRoute(model.id, route.interfaceId, revision, signal()), (err: any) => err.status === 'VERSION_CONFLICT');
+  await assert.rejects(f.service.removeRoute(model.id, 'standard', updated.settings!.revision, signal()), (err: any) => err.status === 'INVALID_INTERFACE');
+  const after = await f.service.removeRoute(model.id, route.interfaceId, updated.settings!.revision, signal());
+  assert.deepEqual(after.settings!.routes, [extra]);
+  assert.deepEqual(after.settings!.standard, initial.standard);
+  assert.deepEqual(after.settings!.dynamics, initial.dynamics);
+});
+
+test('pending actions retain a named interface and refuse stale, disabled or missing targets', async () => {
+  const bin = { status: 'OK', resourceId:'a', file:{name:'a',size:3}, payloadHash:'sha',
+    metadata:{targetType:'standard',payloadSemantics:'command_payload'} };
+  const original = pendingBin('m', 'a', bin);
+  assert.deepEqual(pendingInput(original), { resourceId:'a', expectedVersion:'sha' });
+  const row = { ...original, interfaceId:randomUUID(), interfaceRevision:'v1', interfaceName:'主控 B' };
+  assert.deepEqual(pendingInput(row), { resourceId:'a', expectedVersion:'sha', interfaceId:row.interfaceId, interfaceRevision:'v1' });
+  assert.equal(pendingStep(row).interface_id, row.interfaceId);
+  assert.equal(pendingStep(row).interface_name, row.interfaceName);
+  const check = (patch: object) => validatePending(row, 'm', async method =>
+    method === 'tc.interface.describe' ? {status:'OK', configuration:{ interfaceId:row.interfaceId, interfaceName:row.interfaceName,
+      targetType:'standard', revision:'v1', enabled:true, ...patch }} : bin);
+  await check({});
+  for (const patch of [{enabled:false},{interfaceId:undefined},{revision:'v2'},{targetType:'dynamics'}]) {
+    await assert.rejects(check(patch), /接口已变化/);
+  }
 });

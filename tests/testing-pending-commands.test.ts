@@ -101,3 +101,14 @@ test('release-only view is restored by undo and a model switch isolates the undo
   assert.equal(c.getSnapshot().publication, publication);
   assert.equal(c.getSnapshot().viewingRelease, true);
 });
+
+test('pending commands keep named interfaces without copying mutable addresses or falling back to a builtin', () => {
+  const c = controller();
+  const route = { interface_id: 'e57cebfe-fa55-4882-bb8d-664216e5558d', interface_name: '工位 B' };
+  assert.ok(c.addCommands([{ ...bin, ...route, host: 'localhost', port: 3 }]).ok);
+  const draft = c.getSnapshot().draft!;
+  assert.deepEqual(draft.steps[0].payload, { dispatch_mode: 'FIXED', command_source: 'bin',
+    bin_resource_id: 'resource1', target_type: 'dynamics', ...route });
+  assert.ok(!c.addCommands([{ ...bin, ...route, interface_id: '' }]).ok);
+  assert.equal(c.getSnapshot().draft, draft);
+});

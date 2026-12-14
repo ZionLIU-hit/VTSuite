@@ -20,6 +20,23 @@ class EventExportTest final : public QObject {
     }}};
   }
 private slots:
+  void sendListShowsBoundedCommandPreviewWithOriginalDetail() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    EventStore events(temp.filePath("runtime"));
+    const auto code = QStringLiteral("AF ").repeated(32) + "01";
+    const QJsonObject details{{"commandId", "C1"}, {"commandName", "Test"}, {"hex", "11 " + code}, {"commandHex", code}};
+    const auto original = events.append({{"modelId", "model-a"}, {"type", "tc.send.udpWritten"},
+      {"status", "LOCAL_UDP_WRITTEN"}, {"details", details}});
+    const auto page = events.query("model-a", {{"category", "send"}});
+    const auto row = page.value("events").toArray().first().toObject();
+    const auto preview = row.value("details").toObject();
+    QVERIFY(row.value("detailsDeferred").toBool());
+    QCOMPARE(preview.value("commandHexPreview").toString(), code.left(95));
+    QVERIFY(preview.value("commandHexTruncated").toBool());
+    QVERIFY(!preview.contains("commandHex") && !preview.contains("hex"));
+    QCOMPARE(events.describe("model-a",original.value("eventId").toString()).value("details").toObject(), details);
+  }
   void classifiesLegacyRowsByEventTypeInPagesAndExport() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

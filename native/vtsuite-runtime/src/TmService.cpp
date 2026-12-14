@@ -1362,7 +1362,21 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     m.documents[targetId]=std::move(d);return documentJson(m.documents.at(targetId),p);
   }
   if(method=="tm.protocol.export"){
-    auto& d=document(m,scope,p.value("resourceId").toString());const auto dest=p.value("saveTo").toObject();const auto target=scope.destination(dest.value("sourceId").toString(),dest.value("relativePath").toString());require(p.value("overwrite").toBool()||!QFileInfo::exists(target),"FILE_EXISTS","导出目标已存在，需要确认覆盖。");QString error;
+    // An export launched from the file tree addresses the saved version. Do
+    // not replace a live decoder's older snapshot during an active recording.
+    const auto rid=p.value("resourceId").toString(m.active);
+    std::optional<Document> saved;
+    if(p.value("saved").toBool())saved=readDocument(scope,rid);
+    const auto& d=saved ? *saved : document(m,scope,rid);
+    if(p.contains("version"))
+      require(p.value("version")==d.version,"VERSION_CONFLICT","协议已改变，请重新选择导出内容。");
+    const auto dest=p.value("saveTo").toObject();
+    const auto target=scope.destination(dest.value("sourceId").toString(),dest.value("relativePath").toString());
+    if(!p.value("protocolSourceId").toString().isEmpty()||!p.value("packetId").toString().isEmpty())
+      require(!QFileInfo::exists(target)||QFileInfo(target)!=QFileInfo(d.path),
+              "INVALID_DESTINATION","单独导出来源或分包时不能覆盖原协议。");
+    require(p.value("overwrite").toBool()||!QFileInfo::exists(target),"FILE_EXISTS","导出目标已存在，需要确认覆盖。");
+    QString error;
     auto protocol=d.protocol;auto definitions=d.definitions;auto metadata=d.metadata;const auto sid=p.value("protocolSourceId").toString();if(!sid.isEmpty()){bool found=false;for(const auto& s:protocol.value("sources").toArray())if(s.toObject().value("sourceId")==sid){protocol=s.toObject().value("protocol").toObject();found=true;break;}require(found,"SOURCE_NOT_FOUND","协议集中未找到该来源。");parseProtocol(protocol,&definitions,&metadata,true);}
     const auto packetId=p.value("packetId").toString();
     if(!packetId.isEmpty()){
@@ -1386,7 +1400,34 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
         telemetry.append(field);
       }
       require(!telemetry.isEmpty(),"PACKET_EMPTY","所选分包没有可独立导出的遥测。");
-      model["packets"]=packets;protocol["telemetryModel"]=model;protocol["telemetry"]=telemetry;
+      // Keep hidden XLSX metadata self-contained. Unrelated packet routes,
+      // conditions and display layouts must not travel with a single packet.
+      const auto packet=packets.first().toObject();
+      QJsonArray templates;
+      for(const auto& value:model.value("templates").toArray())
+        if(value.toObject().value("id")==packet.value("templateId"))templates.append(value);
+      model["templates"]=templates;
+      model["packets"]=packets;
+      protocol["telemetryModel"]=model;
+      protocol["telemetry"]=telemetry;
+      protocol["packetOrder"]=QJsonArray{name.isEmpty()?packetId:name};
+      for(const auto& key:{"telemetryIdPacketSequences","telemetryIdPacketSuffixes"}){
+        auto map=protocol.value(key).toObject();
+        if(map.contains(name))protocol[key]=QJsonObject{{name,map.value(name)}};
+        else protocol.remove(key);
+      }
+      if(protocol.value("telemetryIdDefaultPacket")!=name)protocol.remove("telemetryIdDefaultPacket");
+      protocol.remove("displayViews");
+      QJsonObject conditions;
+      const auto originalConditions=protocol.value("conditionDefinitions").toObject();
+      const auto keepCondition=[&](const QJsonObject& object){
+        const auto id=object.value("conditionRef").toString();
+        if(originalConditions.contains(id))conditions[id]=originalConditions.value(id);
+      };
+      keepCondition(packet);
+      for(const auto& field:telemetry)keepCondition(field.toObject());
+      if(conditions.isEmpty())protocol.remove("conditionDefinitions");
+      else protocol["conditionDefinitions"]=conditions;
       parseProtocol(protocol,&definitions,&metadata,true);
       FormulaEngine formulas;QStringList errors;
       require(formulas.configure(definitions,&errors),"PACKET_DEPENDENCY_REQUIRED",errors.join('\n'));

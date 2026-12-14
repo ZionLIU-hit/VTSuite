@@ -133,7 +133,7 @@ function mount(root: Context) {
       </FloatingMessages>
       <div className="vtc-editor-area">{!model ? <div className="vtc-central-empty"><TcMark size={42}/><h2>选择型号开始遥控工作</h2><p>协议、BIN 和固件继续由综合库统一登记。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>到型号库创建或选择型号</button></div> : <React.Fragment key={state.modelId}>
         <div className="vtc-send-page" hidden={state.page !== 'catalog'}>
-          <BinCatalog controller={controller} state={state} onImport={() => setBinSourceOpen(true)}/>
+          <BinCatalog key={JSON.stringify([state.modelId, state.catalogFilter])} controller={controller} state={state} onImport={() => setBinSourceOpen(true)}/>
           <PendingPanel controller={controller} state={state} testing={ctx.vtsuiteWorkbench.testing}/>
           <InspectionPanel controller={controller} state={state}/>
         </div>

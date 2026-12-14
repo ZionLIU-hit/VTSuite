@@ -832,7 +832,7 @@ struct TestingRunner::Impl {
         if (!run.selected.contains(id)) continue;
         for (const auto& entry : allCommands(run.frozen.value(id))) {
           const auto command = entry.toObject();
-          const auto key = command.value("target_type").toString();
+          const auto key = command.value("interface_snapshot").toObject().value("interfaceId").toString(command.value("target_type").toString());
           if (i == run.index) {
             const auto signature = compact({{"interface", command.value("interface_snapshot")}, {"resource", command.value("dependency")}});
             if (!verifiedResources.contains(signature)) {

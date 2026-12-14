@@ -5,3 +5,17 @@
 
 .vte-export-dialog{box-sizing:border-box;font-size:var(--vtsuite-font-detail,13px)}.vte-export-dialog button{font:inherit;min-height:30px;padding:5px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:5px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);cursor:pointer}.vte-export-dialog button:disabled{opacity:.5;cursor:default}.vte-export-dialog header button{min-height:26px;padding:2px 7px;border:0}.vte-export-dialog footer button:last-child{background:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground)}
 .vte-event-time{display:flex;flex-direction:column;gap:2px;flex:none;min-width:80px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums;line-height:1.25}.vte-event-time span:first-child{font-size:11px;color:var(--dsw-alias-label-secondary)}.vte-event-time span:last-child{font-size:12px;color:var(--dsw-alias-label-primary)}
+
+.vte-body.vte-sends:not(.has-detail){grid-template-columns:minmax(0,1fr)}
+.vte-sends .vte-send-table{table-layout:fixed;width:100%;min-width:770px;border-collapse:collapse;font-size:var(--vtsuite-font-detail,13px)}
+.vte-sends .vte-send-table th,.vte-sends .vte-send-table td{box-sizing:border-box;text-align:left;padding:5px 9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:0;border-bottom:1px solid var(--dsw-alias-border-l2);font-variant-numeric:tabular-nums}
+.vte-sends .vte-send-table th{position:sticky;top:0;background:var(--dsw-alias-bg-layer-1);font-weight:500;color:var(--dsw-alias-label-secondary)}
+.vte-send-table th:first-child{width:112px}
+.vte-send-table th:nth-child(2),.vte-send-table th:nth-child(4){width:12%}
+.vte-send-table th:nth-child(3){width:22%}
+.vte-send-table th:last-child{width:116px}
+.vte-sends .vte-send-table td button{display:block;width:100%;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0;border:0;background:none;color:inherit;font:inherit}
+.vte-send-table tbody tr{cursor:pointer}
+.vte-send-table tbody tr:hover,.vte-send-table tbody tr[aria-selected=true]{background:var(--dsw-alias-bg-layer-2)}
+.vte-send-table td[data-severity=warning],.vte-send-table td[data-severity=error]{color:var(--dsw-alias-state-warn-label)}
+.vte-sends .vte-close-send{float:right}

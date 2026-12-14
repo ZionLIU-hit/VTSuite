@@ -66,6 +66,7 @@ export class TestingService {
     const interfaceConfigurations = settings ? {
       standard: { ...settings.standard, revision: settings.revision },
       dynamics: { ...settings.dynamics, revision: settings.revision },
+      ...(settings.routes?.length ? { routes: settings.routes } : {}),
     } : undefined;
     return this.access.nativeArguments({ ...scope, interfaceConfigurations }, args);
   }

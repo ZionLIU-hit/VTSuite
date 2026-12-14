@@ -114,6 +114,7 @@ export class LibraryUiHost extends TypertRemoteService {
     if (operation === 'communication.get') return this.communicationSettings.get(String(args.modelId ?? ''), signal);
     if (operation === 'communication.check') return this.communicationSettings.check(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, signal);
     if (operation === 'communication.review') return this.communicationSettings.review(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), signal);
+    if (operation === 'communication.remove') return this.communicationSettings.removeRoute(String(args.modelId ?? ''), String(args.interfaceId ?? ''), String(args.expectedRevision ?? ''), signal);
     if (operation === 'communication.update') return this.communicationSettings.update(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), args.bindingMessage, signal);
     const protocolResource = async (value: unknown, modelId: string, format: 'source' | 'target') => {
       if (typeof value !== 'string') throw Object.assign(new Error('请选择当前型号已登记的协议文件。'), { status: 'INVALID_ARGUMENT' });
@@ -292,9 +293,9 @@ export class LibraryUiHost extends TypertRemoteService {
       }
       if (operation === 'pick_file') {
         if (process.platform !== 'win32') return { status: 'UNSUPPORTED_PLATFORM', message: '文件选择需要 Windows Desktop；也可手动填写 Host 绝对路径。' };
-        const script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); Add-Type -AssemblyName System.Windows.Forms; $picker=New-Object System.Windows.Forms.OpenFileDialog; $picker.Title='选择登记到 VTSuite 的文件'; if($env:VTSUITE_PICK_TM -eq '1'){$picker.Title='导入遥测协议'; $picker.Filter='遥测协议 (*.json;*.xlsx;*.xml;*.xls;*.lzp;*.docx)|*.json;*.xlsx;*.xml;*.xls;*.lzp;*.docx|Excel 工作簿 (*.xlsx)|*.xlsx|XML (*.xml)|*.xml|JSON (*.json)|*.json|所有文件 (*.*)|*.*'}; $picker.CheckFileExists=$true; $owner=New-Object System.Windows.Forms.Form; $owner.TopMost=$true; $owner.ShowInTaskbar=$false; $owner.Opacity=0; $owner.Show(); try{if($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($picker.FileName)}}finally{$picker.Dispose();$owner.Dispose()}";
+        const script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); Add-Type -AssemblyName System.Windows.Forms; $picker=New-Object System.Windows.Forms.OpenFileDialog; $picker.Title='选择登记到 VTSuite 的文件'; if($env:VTSUITE_PICK_TM -eq '1'){$picker.Title='导入遥测协议'; $picker.Filter='遥测协议 (*.json;*.xlsx;*.xml;*.xls;*.lzp;*.docx)|*.json;*.xlsx;*.xml;*.xls;*.lzp;*.docx|Excel 工作簿 (*.xlsx)|*.xlsx|XML (*.xml)|*.xml|JSON (*.json)|*.json|所有文件 (*.*)|*.*'}; if($env:VTSUITE_PICK_TM -eq '2'){$picker.Title='导入分包 XLSX'; $picker.Filter='Excel 工作簿 (*.xlsx)|*.xlsx'}; $picker.CheckFileExists=$true; $owner=New-Object System.Windows.Forms.Form; $owner.TopMost=$true; $owner.ShowInTaskbar=$false; $owner.Opacity=0; $owner.Show(); try{if($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($picker.FileName)}}finally{$picker.Dispose();$owner.Dispose()}";
         const result = await promisify(execFile)('powershell.exe', ['-NoProfile', '-STA', '-Command', script], { windowsHide: true, signal, encoding: 'utf8',
-          env: { ...process.env, VTSUITE_PICK_TM: args.purpose === 'tm-import' ? '1' : '0' } });
+          env: { ...process.env, VTSUITE_PICK_TM: args.purpose === 'tm-packet' ? '2' : args.purpose === 'tm-import' ? '1' : '0' } });
         return { status: 'OK', path: result.stdout.trim() || null };
       }
       if (operation === 'agent_session' || operation === 'agent_sessions') {

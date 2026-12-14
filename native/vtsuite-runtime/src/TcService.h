@@ -53,7 +53,7 @@ private:
     QJsonObject input, parameters, configuration;
   };
   PreparedDatagram prepareDatagram(const QJsonObject& parameters, const ResourceScope& scope, TcModel& model);
-  QJsonObject currentTestingInterface(const ResourceScope& scope, const QString& target) const;
+  QJsonObject currentTestingInterface(const ResourceScope& scope, const QString& target, const QString& interfaceId) const;
   TcModel& model(const ResourceScope& scope);
   ProtocolDocument& document(TcModel& model, const ResourceScope& scope, const QString& resourceId, bool reload = false);
   void activate(TcModel& model, const ProtocolDocument& document);

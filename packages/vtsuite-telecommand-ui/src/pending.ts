@@ -4,11 +4,19 @@ import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js
 export type TestBridge = NonNullable<VTSuiteWorkbench['testing']>;
 type Source = { kind: 'bin'; resourceId: string } |
   { kind: 'command'; protocolResourceId: string; protocolVersion: string; commandId: string; parameters: Record<string, unknown> };
+export interface PendingRoute {
+  interfaceId?: string; interfaceName?: string; revision: string; mode?: string;
+  targetType: 'standard' | 'dynamics'; enabled: boolean; host: string; port: number;
+}
 export interface PendingItem {
+  interfaceId?: string; interfaceName?: string; interfaceRevision?: string;
   specialSnapshot?: import('./controller.js').SpecialSnapshot;
   key: string; model: string; name: string; code: string; target: 'standard' | 'dynamics';
   semantics: 'command_payload' | 'full_datagram'; hash: string; size: number; source: Source;
   requestId?: string; result?: string;
+}
+export function canSendPending(row: PendingItem) {
+  return !row.result || ['LOCAL_SEND_FAILED', 'CANCELLED', 'AUTH_REJECTED', 'EXPIRED'].includes(row.result);
 }
 export type QueueEdit = 'up' | 'down' | 'duplicate' | 'remove' | 'clear';
 export function editPending(items: PendingItem[], key: string, action: QueueEdit | number) {
@@ -32,17 +40,19 @@ export function pendingBin(model: string, resourceId: string, result: TcResult):
   if (meta.catalogHash && meta.catalogHash !== hash) throw Error('文件内容与登记时不一致，请重新核对。');
   if (!['command_payload', 'full_datagram'].includes(meta.payloadSemantics)) throw Error('请先在指令设置中确认报文类型。');
   if (!['standard', 'dynamics'].includes(meta.targetType)) throw Error('请确认指令目标接口。');
-  return { key: crypto.randomUUID(), model, name: meta.commandName || file.name, code: meta.commandCode || '',
+  return { key: crypto.randomUUID(), model, name: meta.commandName || file.name, code: meta.commandCode || meta.sourceCommandId || '',
     target: meta.targetType, semantics: meta.payloadSemantics, hash, size: file.size, source: { kind: 'bin', resourceId } };
 }
 export function pendingInput(row: PendingItem) {
   const src = row.source;
-  return src.kind === 'bin' ? { resourceId: src.resourceId, expectedVersion: row.hash } :
-    { commandId: src.commandId, protocolResourceId: src.protocolResourceId, parameters: structuredClone(src.parameters),
+  const route = row.interfaceId ? { interfaceId: row.interfaceId, interfaceRevision: row.interfaceRevision } : {};
+  return src.kind === 'bin' ? { ...route, resourceId: src.resourceId, expectedVersion: row.hash } :
+    { ...route, commandId: src.commandId, protocolResourceId: src.protocolResourceId, parameters: structuredClone(src.parameters),
       targetType: row.target, expectedPayloadHash: row.hash };
 }
 export function pendingStep(row: PendingItem) {
-  const src = row.source, common = { model_id: row.model, display_name: row.name, target_type: row.target };
+  const src = row.source, common = { model_id: row.model, display_name: row.name, target_type: row.target,
+    ...(row.interfaceId ? { interface_id: row.interfaceId, interface_name: row.interfaceName } : {}) };
   return src.kind === 'bin' ? { ...common, command_source: 'bin', bin_resource_id: src.resourceId } :
     { ...common, command_source: 'protocol_command', protocol_resource_id: src.protocolResourceId,
       command_id: src.commandId, parameters: structuredClone(src.parameters) };
@@ -50,9 +60,15 @@ export function pendingStep(row: PendingItem) {
 export async function validatePending(row: PendingItem, model: string,
     api: (method: string, args: Record<string, unknown>, id: string) => Promise<TcResult>) {
   if (row.model !== model) throw Error('型号已切换，请返回原型号。');
+  if (row.interfaceId) {
+    const route = (await api('tc.interface.describe', { interfaceId: row.interfaceId, targetType: row.target }, model)).configuration;
+    if (!route?.enabled || route.interfaceId !== row.interfaceId || route.targetType !== row.target ||
+        !row.interfaceRevision || route.revision !== row.interfaceRevision || route.interfaceName !== row.interfaceName)
+      throw Error('接口已变化或停用，请重新选择。');
+  }
   const src = row.source;
   if (src.kind === 'bin') {
-    const now = pendingBin(model, src.resourceId, await api('tc.bin.verify', pendingInput(row), model));
+    const now = pendingBin(model, src.resourceId, await api('tc.bin.verify', { resourceId: src.resourceId, expectedVersion: row.hash }, model));
     if (now.hash !== row.hash || now.target !== row.target || now.semantics !== row.semantics || now.name !== row.name || now.code !== row.code)
       throw Error('指令内容或设置已改变，请重新加入。');
   } else {

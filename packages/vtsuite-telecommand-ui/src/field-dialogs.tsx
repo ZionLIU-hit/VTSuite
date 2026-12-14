@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import type { TelecommandController } from './controller.js';
 import { Frame } from './modal-frame.js';
 import {
-  bitDefinitionsIssue, bitRangeWidth, candidateIssue, candidateRangeIssue, fieldEndian, rangeIssue, resolvedEditorType,
+  bitDefinitionsIssue, bitRangeWidth, candidateIssue, candidateRangeIssue, fieldEndian, fieldSumLabels, rangeIssue, resolvedEditorType, splitFieldSum,
   resolvedWireType, type BitDefinition, type Candidate, type SpecialFieldKind,
 } from './field-rules.js';
 
@@ -120,23 +120,29 @@ export function FieldDialog({ controller, modal }: { controller: TelecommandCont
     const resultTypes = checksum ? ['uint8', 'uint16'] : ['uint8', 'uint16', 'uint32'];
     const resultType = rule.result_type === 'uint08' ? 'uint8' : rule.result_type;
     const update = (key: string, value: string) => setRule({ ...rule, [key]: value });
+    const { algorithm, invert, supported } = splitFieldSum(rule.algorithm);
     const choice = (label: string, key: string) => <label>{label}<select value={names.includes(rule[key]) ? rule[key] : ''} onChange={e => update(key, e.target.value)}>
       <option value="">请选择字段</option>{names.map(name => <option key={name} value={name}>{name}</option>)}
     </select></label>;
     return frame(checksum ? '配置校验和' : '配置自动长度', <div className="vtc-field-rule-grid">
-      {checksum && <label>算法<select value="sum" onChange={e => update('algorithm', e.target.value)}><option value="sum">字节求和</option></select></label>}
+      {checksum && <label>算法<select value={algorithm} onChange={e => update('algorithm', e.target.value + (invert ? '_not' : ''))}>
+        {!supported && <option value={algorithm}>不支持的算法</option>}
+        {Object.entries(fieldSumLabels).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+      </select></label>}
       {choice('起始字段', 'start_field')}{choice('结束字段', 'end_field')}
-      <label>结果类型<select value={resultTypes.includes(resultType) ? resultType : ''} onChange={e => update('result_type', e.target.value)}>
+      {checksum && <label>按位取反<input type="checkbox" checked={invert} onChange={e => update('algorithm', algorithm + (e.target.checked ? '_not' : ''))}/></label>}
+      <label>{checksum ? '保留结果' : '结果类型'}<select value={resultTypes.includes(resultType) ? resultType : ''} onChange={e => update('result_type', e.target.value)}>
         {!resultTypes.includes(resultType) && <option value="">请选择结果类型</option>}
-        {resultTypes.map(type => <option key={type} value={type}>{type.slice(4)} 位无符号整数</option>)}
+        {resultTypes.map(type => <option key={type} value={type}>{checksum ? (type === 'uint8' ? '低 8 位（1 字节）' : '全部 16 位（2 字节）') : type.slice(4) + ' 位无符号整数'}</option>)}
       </select></label>
-      <label>字节序<select value={rule.byte_order} onChange={e => update('byte_order', e.target.value)}><option value="big">大端</option><option value="little">小端</option></select></label>
+      {resultType !== 'uint8' && <label>输出字节序<select value={rule.byte_order} onChange={e => update('byte_order', e.target.value)}><option value="big">大端</option><option value="little">小端</option></select></label>}
     </div>, () => {
       const issue = rangeIssue(names, rule.start_field, rule.end_field);
       if (issue) return setError(issue);
       if (!resultTypes.includes(resultType)) return setError('请选择支持的结果类型。');
       const config = { start_field: rule.start_field, end_field: rule.end_field, result_type: resultType, byte_order: rule.byte_order };
-      apply({ [ruleKey]: checksum ? { algorithm: 'sum', ...config } : config, byte_order: rule.byte_order, output_type: resultType === 'uint8' ? 'uint08' : resultType });
+      if (checksum && !supported) return setError('请选择支持的校验算法。');
+      apply({ [ruleKey]: checksum ? { algorithm: rule.algorithm, ...config } : config, byte_order: rule.byte_order, output_type: resultType === 'uint8' ? 'uint08' : resultType });
     }, 'vtc-field-compact');
   }
 

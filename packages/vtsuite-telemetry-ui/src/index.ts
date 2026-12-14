@@ -32,7 +32,7 @@ export class TelemetryGateway extends TypertRemoteService {
       if (operation === 'pick_path' || operation === 'pick_import_protocol' || operation === 'pick_protocol_source') {
         const picker = this.ctx.get('vtsuiteLibraryUi') as { request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> } | undefined;
         if (!picker) throw new RuntimeFailure('PICKER_UNAVAILABLE', '原生文件选择器不可用。');
-        const picked = await picker.request('pick_file', operation === 'pick_import_protocol' ? { purpose: 'tm-import' } : {}, signal) as { status: string; path?: string };
+        const picked = await picker.request('pick_file', operation === 'pick_import_protocol' ? { purpose: args.workbookOnly ? 'tm-packet' : 'tm-import' } : {}, signal) as { status: string; path?: string };
         if (operation === 'pick_protocol_source') {
           if (picked.status !== 'OK' || !picked.path) return picked;
           const source = await inspectSourcePath(picked.path, signal);
@@ -42,6 +42,7 @@ export class TelemetryGateway extends TypertRemoteService {
         }
         if (operation === 'pick_path' || picked.status !== 'OK' || !picked.path) return picked;
         const source = await inspectSourcePath(picked.path, signal);
+        if (args.workbookOnly && !/\.xlsx$/i.test(source.absolutePath)) throw new RuntimeFailure('FORMAT_UNSUPPORTED', '请选择 .xlsx 分包文件。');
         if (source.type !== 'file' || !/\.(json|xml|lzp|docx|xls|xlsx)$/i.test(source.absolutePath)) throw new RuntimeFailure('FORMAT_UNSUPPORTED', '请选择 JSON、XLSX、XML、LZP、DOCX 或 XLS 遥测协议文件。');
         const result = await service.importPickedProtocol(scope, source.absolutePath, signal);
         return JSON.parse(JSON.stringify({ ...result, sourceName: path.basename(source.absolutePath) }));

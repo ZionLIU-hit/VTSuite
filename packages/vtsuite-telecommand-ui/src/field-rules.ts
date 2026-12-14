@@ -1,4 +1,16 @@
 export const numericTypes = ['uint08', 'uint16', 'uint24', 'uint32', 'uint48', 'uint64', 'sint08', 'sint16', 'sint24', 'sint32', 'sint48', 'sint64', 'float32', 'float64'];
+export const fieldSumLabels = {
+  sum: '字节累加',
+  word_sum_be: '16 位字累加（大端）',
+  ck1_ck2: 'CK1 / CK2 双累加',
+} as const;
+
+// Preserve the single algorithm identifier used by both protocol codecs.
+export function splitFieldSum(id: string) {
+  const invert = id.endsWith('_not');
+  const algorithm = invert ? id.slice(0, -4) : id;
+  return { algorithm, invert, supported: Object.hasOwn(fieldSumLabels, algorithm) };
+}
 export const specialFieldKinds = {
   '对查值': 'lookup',
   '指令组合': 'combination',

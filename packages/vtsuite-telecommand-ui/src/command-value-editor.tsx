@@ -1,15 +1,28 @@
 import React, { useEffect, useId, useState } from 'react';
-import { resolvedEditorType } from './field-rules.js';
+import { resolvedEditorType, resolvedWireType } from './field-rules.js';
+
+export function automaticFieldText(field: Record<string, any>, preview: Record<string, any> | undefined, index: number) {
+  // Use the complete preview's numeric results, independent of the displayed HEX page.
+  if (resolvedEditorType(field) === '校验和' || field.packet_role === 'packet_checksum') {
+    const item = preview?.fieldChecksums?.find((entry: { fieldIndex: number }) => entry.fieldIndex === index);
+    if (field.checksum?.algorithm === 'unconfigured' || item?.valid === false) return '未配置算法';
+    if (!Number.isInteger(item?.value)) return '自动计算';
+    const digits = resolvedWireType(field) === 'uint08' ? 2 : 4;
+    return '0x' + item.value.toString(16).toUpperCase().padStart(digits, '0');
+  }
+  const length = preview?.fieldLengths?.[index];
+  return Number.isInteger(length) ? String(length) : '自动计算';
+}
 
 export function valueText(value: any): string { return value === undefined || value === null ? '' : typeof value === 'string' ? value : JSON.stringify(value); }
-export function ValueEditor({ field, value, onChange, onBits, onBlur, onLookupValidity }: { field: Record<string, any>; value: any; onChange(value: any): void; onBits(): void; onBlur?(): void; onLookupValidity?(valid: boolean): void }) {
+export function ValueEditor({ field, value, preview, index = -1, onChange, onBits, onBlur, onLookupValidity }: { field: Record<string, any>; preview?: Record<string, any>; index?: number; value: any; onChange(value: any): void; onBits(): void; onBlur?(): void; onLookupValidity?(valid: boolean): void }) {
   const lookupId = useId();
   const lookupOptions = field.input_options ?? [];
   const selectedOption = lookupOptions.find((option: any) => JSON.stringify(option.value) === JSON.stringify(value));
   const [lookupQuery, setLookupQuery] = useState(() => selectedOption?.label ?? '');
   useEffect(() => { setLookupQuery(selectedOption?.label ?? ''); }, [field.name, value, selectedOption?.label]);
-  const fixed = field.input_mode === 'fixed', automatic = ['校验和', '自动长度'].includes(field.input_type);
-  if (automatic) return <span className="vtc-muted">由核心计算</span>;
+  const fixed = field.input_mode === 'fixed', automatic = field.packet_field_automatic || ['校验和', '自动长度'].includes(resolvedEditorType(field));
+  if (automatic) return <output className="vtc-muted" title="自动计算">{automaticFieldText(field, preview, index)}</output>;
   if (fixed) return <span className="vtc-fixed-value">{valueText(field.fixed_value)}</span>;
   if (field.bit_items?.length) return <button className="vtc-bit-value" onBlur={onBlur} onClick={onBits}>{value ? valueText(value) : '编辑位域…'}</button>;
   if (lookupOptions.length) return <><input aria-label={`参数 ${field.name}`} list={`vtc-lookup-${lookupId}`} value={lookupQuery} aria-invalid={lookupQuery !== String(selectedOption?.label ?? '')} placeholder="搜索或选择含义" onBlur={onBlur} onChange={event => { const text = event.target.value; setLookupQuery(text); const match = lookupOptions.find((option: any) => String(option.label ?? valueText(option.value)) === text); const valid = !!match; onLookupValidity?.(valid); if (match) onChange(match.value); }}/><datalist id={`vtc-lookup-${lookupId}`}>{lookupOptions.map((option: any, i: number) => <option key={i} value={String(option.label ?? valueText(option.value))}>{valueText(option.value)}</option>)}</datalist></>;
