@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { UiModel, UiResult } from './remote.js';
-import type { CommunicationEndpoint, CommunicationTarget, ModelCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
+import type { CommunicationEndpoint, CommunicationTarget, ModelCommunicationSettings, CommunicationRoute } from '../../vtsuite-library/src/catalog/communication-settings.js';
 
 export type CommunicationSettingsCall = (operation: string, args: Record<string, unknown>) => Promise<UiResult>;
 export interface CommunicationSettingsDialogProps {
@@ -29,121 +29,152 @@ function EnvelopeSummary({ endpoint }: { endpoint: CommunicationEndpoint }) {
 }
 const resultMessage = (result: UiResult) => String(result.message ?? result.status ?? '接口操作失败。');
 
-export function CommunicationSettingsDialog({ model, call, onClose, onChanged }: CommunicationSettingsDialogProps) {
+
+type Draft = CommunicationEndpoint & Partial<Pick<CommunicationRoute, 'interfaceId' | 'interfaceName'>>;
+const label = (value: Draft) => value.interfaceName || (value.targetType === 'standard' ? '标准接口' : '动力学接口');
+const identifier = (value: Draft) => value.interfaceId || value.targetType;
+
+export function CommunicationSettingsDialog(props: CommunicationSettingsDialogProps) {
+  return <InterfaceEditor key={props.model.id} {...props}/>;
+}
+
+function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSettingsDialogProps) {
   const [settings, setSettings] = useState(defaults);
-  const [realSendingAllowed, setRealSendingAllowed] = useState(false);
-  const [runtimeAvailable, setRuntimeAvailable] = useState(false);
-  const [persisted, setPersisted] = useState(false);
+  const [draft, setDraft] = useState<Draft>(settings.standard);
+  const [real, setReal] = useState(false);
+  const [available, setAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(() => setNotice(''), 3000);
-    return () => clearTimeout(timer);
-  }, [notice]);
   const [review, setReview] = useState<Review>();
   const [confirmed, setConfirmed] = useState(false);
-  const [migrateStandard, setMigrateStandard] = useState(false);
-  const reload = async () => {
-    setBusy(true); setError(''); setNotice(''); setReview(undefined); setConfirmed(false); setMigrateStandard(false);
-    try {
-      const result = await call('communication.get', { modelId: model.id });
-      if (result.status !== 'OK' || !result.settings) throw new Error(resultMessage(result));
-      setSettings(result.settings as unknown as ModelCommunicationSettings);
-      onChanged?.(result.settings as unknown as ModelCommunicationSettings);
-      setRealSendingAllowed(result.realSendingAllowed === true);
-      setRuntimeAvailable(result.runtimeAvailable === true);
-      setPersisted(result.persisted === true);
-    } catch (reason) { setError(resultMessage(reason as UiResult)); }
-    finally { setBusy(false); }
+  const routes: Draft[] = [settings.standard, settings.dynamics, ...(settings.routes ?? [])];
+  const saved = routes.find(item => identifier(item) === identifier(draft));
+  const dirty = saved !== draft;
+  const disabled = busy || !available || !model.rootPath || !settings.revision;
+  const editing = disabled || !!review;
+  const accept = (result: UiResult, selected?: string) => {
+    if (result.status !== 'OK' || !result.settings) throw Error(resultMessage(result));
+    const next = result.settings as unknown as ModelCommunicationSettings;
+    setSettings(next); setReview(undefined); setConfirmed(false);
+    setDraft([next.standard, next.dynamics, ...(next.routes ?? [])].find(r => identifier(r) === selected) ?? next.standard);
+    if (result.realSendingAllowed !== undefined) setReal(result.realSendingAllowed === true);
+    if (result.runtimeAvailable !== undefined) setAvailable(result.runtimeAvailable === true);
+    onChanged?.(next);
   };
-  useEffect(() => { void reload(); }, [model.id]);
-
-  const patch = (target: CommunicationTarget, update: Partial<CommunicationEndpoint>) =>
-    setSettings(current => ({ ...current, [target]: { ...current[target], ...update } }));
-  const save = async (targetType: CommunicationTarget) => {
+  useEffect(() => {
+    let active = true;
+    setBusy(true);
+    call('communication.get', { modelId: model.id }).then(result => {
+      if (active) accept(result);
+    }).catch(reason => { if (active) setError(resultMessage(reason)); }).finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
+  }, [model.id]);
+  const discard = () => !dirty || window.confirm('放弃当前接口的未保存修改？');
+  const select = (value: Draft) => {
+    if (!discard()) return;
+    setError(''); setNotice(''); setDraft(value);
+  };
+  const add = () => select({ ...defaults().standard, interfaceId: crypto.randomUUID(), interfaceName: '', port: 0 });
+  const patch = (update: Partial<Draft>) => {
+    setNotice(''); setError(''); setDraft(prev => ({ ...prev, ...update }));
+  };
+  const remove = async () => {
+    if (!saved?.interfaceId || !window.confirm('删除接口「' + label(saved) + '」？引用它的待发项和细则需要重新选择接口。')) return;
     setBusy(true); setError(''); setNotice('');
     try {
-      const configuration = targetType === 'standard' && migrateStandard
-        ? { ...settings.standard, wrapStandard: true, standardEnvelope: 'zlq_eb90' as const }
-        : settings[targetType];
-      if (configuration.mode === 'real') {
-        if (!realSendingAllowed) throw new Error('当前运行环境未启用真实发送，无法保存真实目标设置。');
-        const checked = await call('communication.review', { modelId: model.id, targetType, configuration, expectedRevision: settings.revision });
-        if (checked.status !== 'REVIEW_REQUIRED' || typeof checked.bindingMessage !== 'string') throw new Error(resultMessage(checked));
-        setReview({ targetType, bindingMessage: checked.bindingMessage, configuration: checked.configuration as CommunicationEndpoint, expectedRevision: settings.revision });
-        setConfirmed(false);
-        return;
-      }
-      const result = await call('communication.update', { modelId: model.id, targetType, configuration, expectedRevision: settings.revision });
-      if (result.status !== 'OK' || !result.settings) throw new Error(resultMessage(result));
-      const next = result.settings as unknown as ModelCommunicationSettings;
-      setSettings(next); setPersisted(result.persisted === true); setMigrateStandard(false); onChanged?.(next);
-      setRuntimeAvailable(result.runtimeAvailable === true);
-      setNotice('此接口设置已保存在当前型号主目录。');
+      accept(await call('communication.remove', { modelId: model.id, interfaceId: saved.interfaceId, expectedRevision: settings.revision }));
+      setNotice('已删除 ' + label(saved));
     } catch (reason) { setError(resultMessage(reason as UiResult)); }
     finally { setBusy(false); }
   };
-  const confirmReal = async () => {
-    if (!review || !confirmed) return;
-    setBusy(true); setError('');
+  const save = async () => {
+    if (disabled || review && !confirmed) return;
+    setBusy(true); setError(''); setNotice('');
     try {
-      const result = await call('communication.update', {
-        modelId: model.id, targetType: review.targetType, configuration: review.configuration,
-        expectedRevision: review.expectedRevision, bindingMessage: review.bindingMessage,
-      });
-      if (result.status !== 'OK' || !result.settings) throw new Error(resultMessage(result));
-      const next = result.settings as unknown as ModelCommunicationSettings;
-      setSettings(next); setPersisted(true); setReview(undefined); setConfirmed(false); setMigrateStandard(false); onChanged?.(next);
-      setNotice('此型号的真实接口设置已保存；发令仍逐次经过 Runtime 审核。');
+      const targetType = draft.targetType;
+      const args = { modelId: model.id, targetType, configuration: draft, expectedRevision: settings.revision };
+      if (draft.mode === 'real') {
+        if (!real) throw Error('当前环境未启用真实发送，无法保存真实目标。');
+        if (!review) {
+          const checked = await call('communication.review', args);
+          if (checked.status !== 'REVIEW_REQUIRED' || typeof checked.bindingMessage !== 'string') throw Error(resultMessage(checked));
+          setReview({ targetType, bindingMessage: checked.bindingMessage, configuration: checked.configuration as CommunicationEndpoint, expectedRevision: settings.revision });
+          setConfirmed(false);
+          return;
+        }
+      }
+      accept(await call('communication.update', { ...args, ...review }), identifier(draft));
+      setNotice('已保存 ' + label(draft));
     } catch (reason) { setError(resultMessage(reason as UiResult)); }
     finally { setBusy(false); }
   };
-
-  const endpointEditor = (targetType: CommunicationTarget, title: string) => {
-    const value = settings[targetType];
-    const envelope = envelopeFor(value);
-    return <fieldset disabled={!model.rootPath || busy || !!review || !settings.revision || persisted && !runtimeAvailable} className="vt-comm-endpoint" style={{ border: '1px solid var(--vt-border)', borderRadius: 8, padding: '14px 16px', margin: '0 0 14px' }} key={targetType}>
-      <legend>{title}{envelope === 'zlq_eb90' && ' · ZLQ'}</legend>
-      <div className="vt-comm-grid">
-        <label>目标 IP<input aria-label={`${title}目标 IP`} value={value.host} onChange={e => patch(targetType, { host: e.target.value })}/></label>
-        <label>UDP 端口<input aria-label={`${title}UDP 端口`} type="number" min={1} max={65535} value={value.port} onChange={e => patch(targetType, { port: Number(e.target.value) })}/></label>
-        <label>接口类型<select aria-label={`${title}接口类型`} value={value.mode} onChange={e => patch(targetType, { mode: e.target.value as CommunicationEndpoint['mode'] })}>
-          <option value="simulation">仿真（仅 loopback）</option>
-          <option value="real" disabled={!realSendingAllowed}>真实设备{realSendingAllowed ? '' : '（当前环境未开放）'}</option>
-        </select></label>
-      </div>
-      {targetType === 'standard' && envelope !== 'zlq_eb90' && <div className="vt-comm-save vt-form-help">
-        <span style={{ overflowWrap: 'anywhere' }}>原配置 · <EnvelopeSummary endpoint={value}/></span>
-        <label className="vt-checkbox"><input type="checkbox" checked={migrateStandard} onChange={e => setMigrateStandard(e.target.checked)}/>保存时改用内置 ZLQ 封装</label>
-      </div>}
-      <div className="vt-comm-save">
-        <label className="vt-checkbox"><input type="checkbox" checked={value.enabled} onChange={e => patch(targetType, { enabled: e.target.checked })}/>启用此接口</label>
-        <button type="button" onClick={() => void save(targetType)}>{value.mode === 'real' ? '检查并申请保存…' : '保存此接口'}</button>
-      </div>
-    </fieldset>;
-  };
-
-  return <div className="vt-modal-backdrop" onKeyDown={event => { if (event.key === 'Escape' && !busy) onClose(); }}>
-    <section className="vt-dialog vt-communication-dialog" style={{ width: 'min(760px,100%)' }} role="dialog" aria-modal="true" aria-labelledby="vt-communication-title">
-      <header><div><h2 id="vt-communication-title">型号通信接口</h2><p>{model.name}{model.rootPath ? ` · ${model.rootPath}` : ''}</p></div><button type="button" aria-label="关闭通信设置" disabled={busy} onClick={onClose}>×</button></header>
+  const envelope = envelopeFor(draft);
+  const close = () => { if (!busy && discard()) onClose(); };
+  return <div className="vt-modal-backdrop" onKeyDown={e => { if (e.key === 'Escape') close(); }}>
+    <section className="vt-dialog vt-communication-dialog" style={{ width: 'min(820px,100%)' }} role="dialog" aria-modal="true" aria-labelledby="vt-communication-title">
+      <header><div><h2 id="vt-communication-title">通信接口 · {model.name}</h2></div>
+        <button type="button" aria-label="关闭通信设置" disabled={busy} onClick={close}>×</button>
+      </header>
       <div className="vt-communication-body">
-        {!persisted && model.rootPath && <p className="vt-form-help">首次保存前将从旧 Runtime 配置迁移一次；之后以本型号主目录中的配置为准。</p>}
-        {!model.rootPath && <p className="vt-form-error" role="alert">此型号尚无主文件夹。请先设置型号主文件夹，再将通信配置保存到型号。</p>}
-        {settings && <>{endpointEditor('standard', '标准接口')}{endpointEditor('dynamics', '动力学接口')}</>}
-        {review && <section className="vt-comm-review" aria-label="真实接口设置审核">
-          <h3>审核本次真实接口配置</h3>
-          <p>{review.targetType === 'standard' ? '标准接口' : '动力学接口'} · {review.configuration.enabled ? '启用' : '停用'} · {review.configuration.host} · UDP {review.configuration.port}</p>
-          <p><EnvelopeSummary endpoint={review.configuration}/></p>
-          <p>保存设置不会发令，每次发送仍需单独确认。</p>
-          <label className="vt-checkbox"><input aria-label="已核对真实接口设置" type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>我已核对当前型号的接口类型、目标和外层封装</label>
-          <div className="vt-comm-actions"><button type="button" disabled={busy} onClick={() => { setReview(undefined); setConfirmed(false); }}>取消</button><button type="button" className="vt-primary" disabled={busy || !confirmed} onClick={() => void confirmReal()}>{busy ? '正在确认…' : '确认并保存此接口'}</button></div>
-        </section>}
-        {error && <p className="vt-form-error" role="alert">{error}<button type="button" onClick={() => setError('')}>关闭</button></p>}
-        {notice && <p className="vt-notice" role="status">{notice}</p>}
+        <div className="vt-route-editor">
+          <nav aria-label="型号接口">
+            <button type="button" disabled={editing} onClick={add}>＋ 新增接口</button>
+            {routes.map(value => <button type="button" key={identifier(value)} disabled={editing} onClick={() => select(value)}
+              aria-pressed={saved === value} title={label(value) + ' · ' + value.host + ' · ' + value.port}>
+              <span>{label(value)}</span><small>{value.enabled ? '' : '停用 · '}{value.host} · {value.port}</small>
+            </button>)}
+          </nav>
+          <div>
+            <fieldset className="vt-route-fields" disabled={editing}>
+              <div className="vt-comm-grid">
+                <label>接口名称<input value={draft.interfaceName ?? label(draft)} maxLength={48} placeholder="例如 主控 A"
+                  disabled={!draft.interfaceId} onChange={e => patch({ interfaceName: e.target.value })}/></label>
+                <label>指令类型<select value={draft.targetType} disabled={!!saved} onChange={e => {
+                  const kind = e.target.value as CommunicationTarget;
+                  setDraft({ ...defaults()[kind], interfaceId: draft.interfaceId, interfaceName: draft.interfaceName,
+                    host: draft.host, port: draft.port, mode: draft.mode, enabled: draft.enabled });
+                }}><option value="standard">标准</option><option value="dynamics">动力学</option></select></label>
+                <label>目标 IP<input value={draft.host} spellCheck={false} onChange={e => patch({ host: e.target.value.trim() })}/></label>
+                <label>UDP 端口<input type="number" min={1} max={65535} value={draft.port || ''} placeholder="1 – 65535" onChange={e => patch({ port: Number(e.target.value) })}/></label>
+                <label>运行模式<select value={draft.mode} onChange={e => patch({ mode: e.target.value as Draft['mode'] })}>
+                  <option value="simulation">仿真 · 仅回环</option><option value="real" disabled={!real}>真实设备</option>
+                </select></label>
+                <label>外层封装<select value={envelope} disabled={draft.targetType === 'dynamics'} onChange={e => {
+                  const layout = e.target.value as keyof typeof envelopeNames;
+                  patch(layout === 'raw' ? { wrapStandard: false } : { wrapStandard: true, standardEnvelope: layout });
+                }}>{Object.entries(envelopeNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
+                {envelope === 'eb65' && <>
+                  <label>前缀编码<select value={draft.standardPrefixEncoding} onChange={e => patch({ standardPrefixEncoding: e.target.value as 'hex' | 'ascii' })}><option value="hex">HEX</option><option value="ascii">ASCII</option></select></label>
+                  <label>前缀<input value={draft.standardPrefix ?? ''} onChange={e => patch({ standardPrefix: e.target.value })}/></label>
+                </>}
+              </div>
+              <div className="vt-comm-save">
+                <label className="vt-checkbox"><input type="checkbox" checked={draft.enabled} onChange={e => patch({ enabled: e.target.checked })}/>启用接口</label>
+                {saved?.interfaceId && <button type="button" onClick={() => void remove()}>删除接口</button>}
+              </div>
+            </fieldset>
+            {review && <section className="vt-comm-review" aria-label="真实接口设置审核">
+              <h3>核对真实接口 · {label(review.configuration)}</h3>
+              <p>{review.configuration.enabled ? '启用' : '停用'} · {review.configuration.host} · UDP {review.configuration.port}</p>
+              <p><EnvelopeSummary endpoint={review.configuration}/></p>
+              <label className="vt-checkbox"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>已核对目标、端口及封装</label>
+            </section>}
+          </div>
+        </div>
+        {!model.rootPath ? <p className="vt-form-error">请先设置型号主目录。</p> :
+          !busy && !available && !error && <p className="vt-form-error">遥控运行服务未就绪，暂时无法保存。</p>}
+        {error && <p className="vt-form-error" role="alert">{error}</p>}
       </div>
-      <footer className="vt-comm-footer"><span>{busy ? '正在读取或保存…' : realSendingAllowed ? 'Runtime 允许逐次审核真实发送' : '当前运行环境的真实发送未启用'}</span><button type="button" disabled={busy} onClick={onClose}>关闭</button></footer>
+      <footer className="vt-comm-footer">
+        <span role="status">{busy ? '正在处理…' : notice || (!real ? '未启用真实发送' : '')}</span>
+        <div className="vt-comm-actions">
+          <button type="button" disabled={busy} onClick={review ? () => setReview(undefined) : close}>{review ? '返回' : '关闭'}</button>
+          <button type="button" className="vt-primary" disabled={disabled || !dirty || !!review && !confirmed} onClick={() => void save()}>
+            {review ? '确认保存' : draft.mode === 'real' ? '核对并保存…' : '保存'}
+          </button>
+        </div>
+      </footer>
     </section>
   </div>;
 }

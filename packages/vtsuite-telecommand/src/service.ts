@@ -82,7 +82,7 @@ export class TelecommandService {
     }));
   }
   private configurations(settings: ModelCommunicationSettings) {
-    return { standard: { ...settings.standard, revision: settings.revision }, dynamics: { ...settings.dynamics, revision: settings.revision } };
+    return { ...(settings.routes ? { routes: settings.routes } : {}), standard: { ...settings.standard, revision: settings.revision }, dynamics: { ...settings.dynamics, revision: settings.revision } };
   }
   private async rawCommunicationCall(modelId: string, method: string, args: Record<string, unknown>, signal: AbortSignal, confirm: boolean) {
     const current = this.communicationScope.getStore();
@@ -221,10 +221,14 @@ export class TelecommandService {
       const state = await this.communications.get(scope.modelId, signal), settings = state.settings!;
       const target = args.targetType === 'dynamics' ? 'dynamics' : 'standard';
       if (args.targetType !== undefined && args.targetType !== 'standard' && args.targetType !== 'dynamics') throw new RuntimeFailure('INVALID_TARGET_TYPE', '目标必须为 standard/dynamics。');
-      const endpoint = { ...settings[target], revision: settings.revision };
-      if (method === 'tc.interface.list') return { status: 'OK', interfaces: ['standard', 'dynamics'].map(key => ({ targetType: key, configuration: { ...settings[key as 'standard' | 'dynamics'], revision: settings.revision } })), realSendingAllowed: state.realSendingAllowed, persisted: state.persisted, revision: settings.revision };
-      if (method === 'tc.interface.describe') return { status: 'OK', targetType: target, configuration: endpoint, realSendingAllowed: state.realSendingAllowed, deviceConnectionVerified: false, persisted: state.persisted };
-      if (method === 'tc.interface.check') return this.communications.check(scope.modelId, target, args.configuration ?? endpoint, signal);
+      const route = settings.routes?.find(item => item.interfaceId === args.interfaceId);
+      if (args.interfaceId !== undefined && (!route || (args.targetType !== undefined && target !== route.targetType)))
+        throw new RuntimeFailure('INVALID_INTERFACE', '未找到该目标下的指定接口。');
+      const endpoint = { ...(route ?? settings[target]), revision: settings.revision };
+      if (method === 'tc.interface.list') return { status: 'OK', interfaces: [settings.standard, settings.dynamics, ...(settings.routes ?? [])].map(configuration => ({ targetType: configuration.targetType, configuration: { ...configuration, revision: settings.revision } })), realSendingAllowed: state.realSendingAllowed, persisted: state.persisted, revision: settings.revision };
+      if (method === 'tc.interface.describe') return { status: 'OK', targetType: endpoint.targetType, configuration: endpoint, realSendingAllowed: state.realSendingAllowed, deviceConnectionVerified: false, persisted: state.persisted };
+      if (route && method !== 'tc.interface.check') throw new RuntimeFailure('INVALID_INTERFACE', '请从型号通信接口设置修改命名接口。');
+      if (method === 'tc.interface.check') return this.communications.check(scope.modelId, endpoint.targetType, route ? { ...endpoint, ...(args.configuration ?? {}), interfaceId: route.interfaceId } : args.configuration ?? endpoint, signal);
       if (method === 'tc.interface.review') return this.communications.review(scope.modelId, target, args.configuration, String(args.expectedRevision ?? settings.revision), signal);
       return this.communications.update(scope.modelId, target, args.configuration, String(args.expectedRevision ?? settings.revision), undefined, signal);
     });

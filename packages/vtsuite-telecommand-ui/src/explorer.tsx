@@ -4,10 +4,11 @@ import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
 import { TelecommandController } from './controller.js';
 import { useTc } from './components.js';
 import { resourceMenuItems, type ResourceContext } from './resource-menus.js';
-import { buildBinTree, dispatchBinMenuAction, selectionFromTree, visibleBinIds, type BinTreeNode } from './resource-tree.js';
+import { catalogTree, type CatalogBranch } from './catalog-folders.js';
+import { dispatchBinMenuAction, selectionFromTree } from './resource-tree.js';
 import { ZlqSplitSidebar } from './zlq-split-modal.js';
 
-interface MenuState { kind: 'resource-menu'; context: ResourceContext; x: number; y: number; commandId?: string; commandIds?: string[]; category?: string; resourceId?: string; resourceIds?: string[]; name?: string }
+interface MenuState { opened?: boolean; kind: 'resource-menu'; context: ResourceContext; x: number; y: number; commandId?: string; commandIds?: string[]; category?: string; resourceId?: string; resourceIds?: string[]; name?: string }
 
 const FolderIcon = <svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M1.75 2.5A1.25 1.25 0 0 0 .5 3.75v8.5c0 .69.56 1.25 1.25 1.25h12.5c.69 0 1.25-.56 1.25-1.25V5.5c0-.69-.56-1.25-1.25-1.25H7.62L6.37 2.86A1.25 1.25 0 0 0 5.45 2.5H1.75Z"/></svg>;
 
@@ -18,17 +19,14 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   const [folderCollapsed, setFolderCollapsed] = useState<Record<string, boolean>>({});
   const folderKey = (key: string) => `${state.modelId}:bin-folder:${key}`;
   const isCollapsed = (key: string) => folderCollapsed[folderKey(key)] ?? controller.scrollPositions.get(folderKey(key)) === 1;
-  const binTree = buildBinTree(state.bins, library.getSnapshot().sources);
-  const binOrder = visibleBinIds(binTree, isCollapsed);
-  const visible = new Set(binOrder);
-  const [selectedBinsByModel, setSelectedBinsByModel] = useState<Record<string, string[]>>({});
-  const selectedBins = (selectedBinsByModel[state.modelId] ?? []).filter(id => visible.has(id));
-  const setSelection = (ids: string[]) => setSelectedBinsByModel(current => ({ ...current, [state.modelId]: ids }));
-  const previewTimer = useRef<ReturnType<typeof setTimeout>>();
+  const index = state.catalogIndex;
+  const filter = state.catalogFilter;
+  const roots = library.getSnapshot().sources.filter(row => row.modelId === state.modelId &&
+    row.type === 'directory' && row.resourceKind === 'command_library').map(row => row.absolutePath);
+  const folders = catalogTree(index?.folders ?? [], roots);
   const actions = useRef(Promise.resolve());
   const viewRevision = useRef(0);
-  const cancelPreview = () => clearTimeout(previewTimer.current);
-  useEffect(() => () => { cancelPreview(); viewRevision.current++; }, [active, state.modelId, state.page, state.binQuery]);
+  useEffect(() => () => { viewRevision.current++; }, [active, state.modelId, state.page, state.binQuery]);
   useEffect(() => {
     if (!active) return;
     void library.refresh(); void controller.refreshStatus();
@@ -56,7 +54,6 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   const categories: string[] = state.protocolDraft?.categories ?? state.protocol?.categories ?? [...new Set(state.commands.map((command: any) => String(command.category ?? '未分类')))];
   const openMenu = (event: React.MouseEvent, context: ResourceContext, extra: Partial<MenuState> = {}) => {
     if (context.startsWith('protocol-') && !state.protocol) return;
-    cancelPreview();
     event.preventDefault(); event.stopPropagation();
     controller.patch({ modal: { kind: 'resource-menu', context, x: event.clientX, y: event.clientY, ...extra } });
   };
@@ -85,16 +82,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     }).catch(error => controller.patch({ error: String(error) }, state.modelId));
   };
   const enqueue = (ids: string[]) => {
-    cancelPreview();
     if (ids.length) schedule(() => controller.enqueueBins(ids, state.modelId));
-  };
-  const selectBinRows = (event: React.MouseEvent, resourceId: string) => {
-    cancelPreview();
-    setSelection(selectionFromTree(binOrder, selectedBins, resourceId, event));
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.detail > 1) return;
-    previewTimer.current = setTimeout(() => {
-      schedule(() => controller.previewBin(resourceId));
-    }, 200);
   };
   const invokeMenu = async (menu: MenuState, id: string) => {
     controller.patch({ modal: null });
@@ -125,7 +113,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     if (id === 'bin-open-file') { controller.patch({ modal: { kind: 'resource', resourceType: 'bin', action: 'open', path: '', candidates: [], registration: false } }); return; }
     if (id === 'bin-open-directory') { controller.patch({ modal: { kind: 'resource', resourceType: 'bin', action: 'open-directory', path: '', candidates: [], registration: false } }); return; }
     if (id === 'bin-clear') { controller.patch({ modal: { kind: 'clear-bins' } }); return; }
-    if (id === 'bin-refresh' && menu.context === 'bin-empty') { await refreshOpenedBins(); return; }
+    if (id === 'bin-refresh' && menu.context === 'bin-empty') { controller.catalogChanged(state.modelId); return; }
     if (id === 'bin-enqueue') { enqueue(menu.resourceIds ?? []); return; }
     if (id === 'bin-decode' && menu.resourceId) { schedule(() => controller.previewBin(menu.resourceId!)); return; }
     await dispatchBinMenuAction(menu.context, id, menu.resourceId, menu.resourceIds, menu.name, {
@@ -189,54 +177,31 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       </div>}
     </section>;
   };
-  const refreshOpenedBins = async () => {
-    cancelPreview();
-    await controller.work('刷新 BIN 工作集', async modelId => {
-      for (const folder of binTree.filter(node => !node.row && node.resourceId)) await controller.api('tc.bin.workset.openDirectory', { resourceId: folder.resourceId }, modelId);
-    });
-    await controller.refreshBins();
-  };
-  const descendants = (node: BinTreeNode): string[] => [...(node.row ? [String(node.row.resourceId)] : []), ...[...node.children.values()].flatMap(descendants)];
-  const renderBinNode = (node: BinTreeNode, depth = 0): React.ReactNode => {
-    if (node.row) {
-      const row = node.row, resourceId = String(row.resourceId), selected = selectedBins.includes(resourceId);
-      const menuIds = selected && selectedBins.length > 1 ? selectedBins : [resourceId];
-      const editing = state.binSettingsDirty && state.binId === resourceId;
-      return <div className={'vtc-bin-row ' + (selected ? 'is-selected' : '')}
-        key={node.key} role="treeitem" aria-selected={selected}
-        onContextMenu={event => {
-          if (!selected) setSelection([resourceId]);
-          openMenu(event, menuIds.length > 1 ? 'bin-files' : 'bin-file', { resourceId, resourceIds: menuIds, name: row.file?.name });
-        }}>
-        <button data-bin-resource-id={resourceId}
-          {...commandDragProps(row.file && !editing ? { kind: 'bin', modelId: state.modelId, resourceId, name: node.name } : undefined)}
-          title={[row.file?.path ?? row.message, row.metadata?.category, row.metadata?.commandCode, row.file && (editing ? '保存设置后可加入待发区' : '双击加入待发区，或拖入待发区、测试细则')].filter(Boolean).join('\n')}
-          onClick={event => selectBinRows(event, resourceId)}
-          onDoubleClick={event => {
-            if (row.file && !editing && !event.ctrlKey && !event.metaKey && !event.shiftKey) enqueue([resourceId]);
-          }}>
-          <span>{row.metadata?.commandName || node.name}</span><small>{row.metadata?.commandCode || (row.file ? row.file.size.toLocaleString() + ' 字节' : row.status)}</small>
-        </button>
-      </div>;
-    }
-    const collapsed = isCollapsed(node.key);
+  const renderFolder = (node: CatalogBranch): React.ReactNode => {
+    const collapsed = isCollapsed(node.path), key = folderKey(node.path);
     const toggle = () => {
-      const key = folderKey(node.key);
-      if (!collapsed) setSelection(selectedBins.filter(id => !resourceIds.includes(id)));
       setFolderCollapsed(current => ({ ...current, [key]: !collapsed }));
       controller.scrollPositions.set(key, collapsed ? 0 : 1);
     };
-    const resourceIds = descendants(node);
-    return <section className="vtc-bin-directory" key={node.key} role="treeitem" aria-expanded={!collapsed} onContextMenu={event => { const selectedInFolder = selectedBins.filter(id => resourceIds.includes(id)); openMenu(event, 'bin-directory', { resourceId: node.resourceId, resourceIds: selectedInFolder.length > 1 ? selectedInFolder : resourceIds, name: node.name }); }}><button className="vtc-bin-folder" data-folder-key={node.key} onClick={toggle}><span className="vtc-tree-chevron" aria-hidden="true">{collapsed ? '▸' : '▾'}</span><span className="vtc-tree-folder-icon" aria-hidden="true">{FolderIcon}</span><span className="vtc-bin-folder-name">{node.name}</span><small className="vtc-folder-count">{resourceIds.length}</small></button>{!collapsed && <div role="group">{[...node.children.values()].map(child => renderBinNode(child, depth + 1))}</div>}</section>;
+    return <div key={node.path} className="vtc-filter-branch">
+      <div className="vtc-filter-row" data-active={filter?.folder === node.path}>
+        {node.children.size > 0 ? <button className="vtc-filter-toggle" aria-expanded={!collapsed}
+          aria-label={(collapsed ? '展开' : '收起') + node.name} onClick={toggle}>{collapsed ? '▸' : '▾'}</button> : <i/>}
+        <button title={node.path} aria-pressed={filter?.folder === node.path}
+          onClick={() => controller.patch({ catalogFilter: { folder: node.path } })}>
+          {FolderIcon}<span>{node.name}</span><small>{node.count}</small>
+        </button>
+      </div>
+      {!collapsed && [...node.children.values()].map(renderFolder)}
+    </div>;
   };
   const onTreeKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
-    if (!protocolPage && !catalog) return;
+    if (!protocolPage) return;
     const target = event.target as HTMLElement;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.closest('[data-resource-context-menu]')) return;
-    const commandRow = target.closest<HTMLElement>('.vtc-command-row'), category = target.closest<HTMLButtonElement>('.vtc-category'), binFile = target.closest<HTMLButtonElement>('[data-bin-resource-id]'), binFolder = target.closest<HTMLButtonElement>('.vtc-bin-folder');
+    const commandRow = target.closest<HTMLElement>('.vtc-command-row'), category = target.closest<HTMLButtonElement>('.vtc-category');
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
       if (protocolPage) controller.patch({ selectedCommandIds: state.commands.map(command => String(command.command_id)) });
-      else if (catalog) setSelection(binOrder);
       event.preventDefault(); return;
     }
     if (category && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
@@ -245,25 +210,15 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       if (shouldCollapse && !collapsed || !shouldCollapse && collapsed) controller.patch({ collapsedCategories: collapsed ? state.collapsedCategories.filter(value => value !== path) : [...state.collapsedCategories, path] });
       event.preventDefault(); return;
     }
-    if (binFolder && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-      const collapsed = isCollapsed(binFolder.dataset.folderKey ?? '');
-      const shouldCollapse = event.key === 'ArrowLeft';
-      if (shouldCollapse && !collapsed || !shouldCollapse && collapsed) binFolder.click();
-      event.preventDefault(); return;
-    }
-    const commandItem = commandRow ?? category;
-    const binItem = binFile ?? binFolder;
-    if (!commandItem && !binItem) return;
-    const collection = commandItem ? Array.from(protocolList.current?.querySelectorAll<HTMLElement>('.vtc-category, .vtc-command-row') ?? []).filter(item => item.getClientRects().length) : Array.from(binList.current?.querySelectorAll<HTMLElement>('.vtc-bin-folder, [data-bin-resource-id]') ?? []).filter(item => item.getClientRects().length);
-    const current = commandItem ?? binItem!;
+    const current = commandRow ?? category;
+    if (!current) return;
+    const collection = Array.from(protocolList.current?.querySelectorAll<HTMLElement>('.vtc-category, .vtc-command-row') ?? []).filter(item => item.getClientRects().length);
     const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
     if (step) {
       const at = collection.indexOf(current), next = collection[at + step]; if (!next) return;
       next.focus();
-      if (commandItem && next.matches('.vtc-command-row')) {
+      if (next.matches('.vtc-command-row')) {
         const id = next.dataset.commandId; if (id) controller.patch({ selectedCommandIds: selectionFromTree(state.commands.map(command => String(command.command_id)), state.selectedCommandIds, id, event) });
-      } else if (!commandItem && next.dataset.binResourceId) {
-        setSelection(selectionFromTree(binOrder, selectedBins, next.dataset.binResourceId, event));
       }
       event.preventDefault(); return;
     }
@@ -272,13 +227,6 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       const commandId = commandRow.dataset.commandId; if (!commandId) return;
       const page = event.shiftKey ? 'generate' : event.ctrlKey || event.metaKey ? 'edit' : state.page === 'edit' ? 'edit' : 'generate';
       controller.patch({ selectedCommandIds: [commandId] }); void controller.selectCommand(commandId, true, page); event.preventDefault();
-    } else if (binFile) {
-      const resourceId = binFile.dataset.binResourceId;
-      if (resourceId && !event.repeat) enqueue(selectedBins.includes(resourceId) ? selectedBins : [resourceId]);
-      event.preventDefault();
-    } else if (binFolder) {
-      if (isCollapsed(binFolder.dataset.folderKey ?? '')) binFolder.click();
-      event.preventDefault();
     }
   };
   return <section className="vtc-explorer" aria-label="遥控资源管理器" onKeyDown={onTreeKeyDown}>
@@ -293,23 +241,22 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       </div>
     </div>
     <div className="vtc-explorer-mode" hidden={!catalog}>
-      <div className="vtc-tree-heading"><strong>已打开的指令 · {state.binTotal}</strong>
-        {state.binTotal > 0 && <button className="vtc-clear-open" title="清空工作集" disabled={!!state.busy}
-          onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空</button>}
+      <div className="vtc-tree-heading"><strong>指令目录</strong></div>
+      <div className="vtc-explorer-actions">
+        <button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-file' } })}>打开文件</button>
+        <button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-directory' } })}>打开目录</button>
       </div>
-      <div className="vtc-explorer-actions"><button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-file' } })}>打开文件</button><button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-directory' } })}>打开目录</button><button aria-label="刷新 BIN 工作集" title="刷新" onClick={() => void refreshOpenedBins()}>↻</button></div>
-      <input aria-label="BIN 文件搜索" placeholder="搜索文件、编号、名称或分类" value={state.binQuery} onChange={event => { setSelection([]); controller.patch({ binQuery: event.target.value }); }}/>
-      <div className="vtc-bin-workset" role="tree" aria-label="已打开的指令" aria-multiselectable="true" ref={binList} onContextMenu={event => openMenu(event, 'bin-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:bin', event.currentTarget.scrollTop)}>
-        {binTree.map(node => renderBinNode(node))}
-        {!state.bins.length && <p className="vtc-empty-note">{state.binQuery ? '没有匹配的指令。' : '打开已登记的文件或目录，可双击指令加入待发区。'}</p>}
-        {state.binOffset !== undefined && <button className="vtc-load-more" onClick={() => void controller.refreshBins(state.binOffset)}>继续加载（{state.bins.length}/{state.binTotal}）</button>}
+      <div className="vtc-catalog-filters" ref={binList} onContextMenu={event => openMenu(event, 'bin-empty')}
+        onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:bin', event.currentTarget.scrollTop)}>
+        <button aria-pressed={!filter?.folder && !filter?.openedOnly} onClick={() => controller.patch({ catalogFilter: undefined })}>全部指令<small>{index?.total}</small></button>
+        <button aria-pressed={!!filter?.openedOnly} onClick={() => controller.patch({ catalogFilter: { openedOnly: true } })}>已打开<small>{index?.opened}</small></button>
+        {!!folders.size && <div className="vtc-filter-divider"/>}
+        {[...folders.values()].map(renderFolder)}
       </div>
-      <footer>
-        <span>{selectedBins.length ? `已选 ${selectedBins.length} 条` : '双击添加'}</span>
-        <button className="vtc-queue-selection" disabled={!selectedBins.length || state.binSettingsDirty} onClick={() => enqueue(selectedBins)}>加入待发区</button>
-      </footer>
+      {filter?.openedOnly && !!index?.opened && <button className="vtc-clear-open" disabled={!!state.busy}
+        onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空打开记录</button>}
     </div>
-    {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}
+    {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).filter(item => menu.opened || !['bin-remove', 'bin-remove-batch'].includes(item.id)).map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}
   </section>;
 }
 

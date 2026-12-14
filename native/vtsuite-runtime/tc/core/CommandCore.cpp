@@ -310,6 +310,34 @@ bool isOutputDataType(const QString &value) {
                          QStringLiteral("float32"), QStringLiteral("float32Inv"), QStringLiteral("float64"), QStringLiteral("float64Inv")}.contains(type);
 }
 
+namespace {
+enum class FieldSum { Bytes, BigEndianWords, CkPair, Invalid };
+
+// The wire format already stores the algorithm in both JSON and XML.
+// A suffix keeps legacy readers from silently omitting the inversion.
+FieldSum fieldSumKind(QString algorithm, bool *invert = nullptr) {
+    algorithm = algorithm.trimmed().toLower();
+    const bool complement = algorithm.endsWith(QStringLiteral("_not"));
+    if (complement) algorithm.chop(4);
+    if (invert) *invert = complement;
+    if (algorithm == QStringLiteral("sum")) return FieldSum::Bytes;
+    if (algorithm == QStringLiteral("word_sum_be")) return FieldSum::BigEndianWords;
+    if (algorithm == QStringLiteral("ck1_ck2")) return FieldSum::CkPair;
+    return FieldSum::Invalid;
+}
+
+struct CkPairAccumulator {
+    unsigned c0 = 0, c1 = 0;
+    void add(quint8 byte) {
+        c0 = (c0 + byte) % 255;
+        c1 = (c1 + c0) % 255;
+    }
+    quint16 result() const {
+        return quint16(((255 - ((c0 + c1) % 255)) << 8) | (c1 == 0 ? 255 : c1));
+    }
+};
+} // namespace
+
 bool validateChecksumDefinition(const CommandDefinition &command, int checksumFieldIndex,
                                QString *error) {
     auto fail = [error](const QString &message) {
@@ -321,9 +349,8 @@ bool validateChecksumDefinition(const CommandDefinition &command, int checksumFi
     const auto &field = command.fields.at(checksumFieldIndex);
     if (canonicalInputDataType(field.inputType) != QStringLiteral("校验和"))
         return fail(QStringLiteral("字段“%1”不是校验和字段").arg(field.name));
-    const QString algorithm = field.checksum.algorithm.trimmed().toLower();
-    if (algorithm != QStringLiteral("sum"))
-        return fail(QStringLiteral("%1：第一版校验和算法只能是 sum").arg(field.name));
+    if (fieldSumKind(field.checksum.algorithm) == FieldSum::Invalid)
+        return fail(QStringLiteral("%1：不支持的字段校验算法 %2").arg(field.name, field.checksum.algorithm));
     const QString resultType = field.checksum.resultType.trimmed().toLower();
     if (resultType != QStringLiteral("uint8") && resultType != QStringLiteral("uint08")
         && resultType != QStringLiteral("uint16"))
@@ -905,8 +932,10 @@ bool calculateFieldChecksum(const FieldChecksumDefinition &definition,
         if (error) *error = QStringLiteral("%1：校验和覆盖范围无效").arg(fields.at(checksumFieldIndex).name);
         return false;
     }
-    if (definition.algorithm.trimmed().toLower() != QStringLiteral("sum")) {
-        if (error) *error = QStringLiteral("%1：第一版校验和算法只能是 sum").arg(fields.at(checksumFieldIndex).name);
+    bool invert = false;
+    const auto kind = fieldSumKind(definition.algorithm, &invert);
+    if (kind == FieldSum::Invalid) {
+        if (error) *error = QStringLiteral("%1：不支持的字段校验算法 %2").arg(fields.at(checksumFieldIndex).name, definition.algorithm);
         return false;
     }
     QString resultType = definition.resultType.trimmed().toLower();
@@ -920,14 +949,35 @@ bool calculateFieldChecksum(const FieldChecksumDefinition &definition,
         if (error) *error = QStringLiteral("%1：校验和字节序只能是 big 或 little").arg(fields.at(checksumFieldIndex).name);
         return false;
     }
-    quint64 sum = 0;
+    quint16 sum = 0;
+    CkPairAccumulator pair;
+    int highByte = -1;
     for (int chunkIndex = 0; chunkIndex < fieldChunks.size(); ++chunkIndex) {
         if (chunkIndex >= chunkFieldIndices.size()) continue;
         const int fieldIndex = chunkFieldIndices.at(chunkIndex);
         if (fieldIndex < startIndex || fieldIndex > endIndex) continue;
-        for (const char byte : fieldChunks.at(chunkIndex)) sum += quint8(byte);
+        for (const char byte : fieldChunks.at(chunkIndex)) {
+            if (kind == FieldSum::Bytes) {
+                sum = quint16(sum + quint8(byte));
+            } else if (kind == FieldSum::BigEndianWords) {
+                // Pair consecutive wire bytes, including across field boundaries.
+                if (highByte < 0) highByte = quint8(byte);
+                else {
+                    sum = quint16(sum + (highByte << 8) + quint8(byte));
+                    highByte = -1;
+                }
+            } else {
+                pair.add(quint8(byte));
+            }
+        }
     }
-    *value = resultType == QStringLiteral("uint8") ? (sum & 0xff) : (sum & 0xffff);
+    if (highByte >= 0) {
+        if (error) *error = QStringLiteral("%1：按 16 位字累加时，校验范围的字节数必须为偶数。").arg(fields.at(checksumFieldIndex).name);
+        return false;
+    }
+    if (kind == FieldSum::CkPair) sum = pair.result();
+    if (invert) sum = quint16(~sum);
+    *value = resultType == QStringLiteral("uint8") ? (sum & 0xff) : sum;
     output->clear();
     if (resultType == QStringLiteral("uint8")) output->append(char(*value));
     else appendUnsigned(output, *value, 2, byteOrder == QStringLiteral("little"));
@@ -3508,7 +3558,7 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
         QByteArray encodedLength; appendUnsigned(&encodedLength, length, width, field.computedLength.byteOrder == "little");
         fieldChunks[output] = encodedLength; bodySegments[segmentByChunk.at(output)].bytes = encodedLength;
         bodySegments[segmentByChunk.at(output)].role = QStringLiteral("computed_length");
-        result.fieldLengths.append(QJsonObject{{"field_name", field.name}, {"start_field", field.computedLength.startField},
+        result.fieldLengths.append(QJsonObject{{"field_index", fieldIndex}, {"field_name", field.name}, {"start_field", field.computedLength.startField},
             {"end_field", field.computedLength.endField}, {"result_type", field.computedLength.resultType},
             {"byte_order", field.computedLength.byteOrder}, {"value", qint64(length)}, {"hex", CommandEncoder::hex(encodedLength)}});
     }
@@ -3749,7 +3799,7 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
             result.segments.append({field.description.isEmpty() ? field.name : field.description,
                 field.packetRole, fieldIndex, firstByte, byteCount, encoded.mid(firstByte, byteCount)});
             if (field.packetRole == QLatin1String(CcsdsPusPacketRole::PacketDataLength))
-                result.fieldLengths.append(QJsonObject{{"field_name", field.name},
+                result.fieldLengths.append(QJsonObject{{"field_index", fieldIndex}, {"field_name", field.name},
                     {"start_field", "CCSDS packet byte 0"}, {"end_field", "payload last byte"},
                     {"result_type", "uint16"}, {"byte_order", "big"},
                     {"value", qint64(dataLength)}, {"hex", CommandEncoder::hex(encoded.mid(4, 2))}});
@@ -3776,12 +3826,10 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
             if (ckPair) {
                 // The two octets are ordered CK1, CK2. Represent zero residues
                 // as FF exactly as the ZLQ plugin does, including after padding.
-                unsigned c0 = 0, c1 = 0;
-                for (qsizetype index = firstByte; index < encoded.size() - 2; ++index) {
-                    c0 = (c0 + quint8(encoded.at(index))) % 255;
-                    c1 = (c1 + c0) % 255;
-                }
-                checksum = quint16(((255 - ((c0 + c1) % 255)) << 8) | (c1 == 0 ? 255 : c1));
+                CkPairAccumulator pair;
+                for (qsizetype index = firstByte; index < encoded.size() - 2; ++index)
+                    pair.add(quint8(encoded.at(index)));
+                checksum = pair.result();
             } else {
                 for (qsizetype index = firstByte; index < encoded.size() - 2; ++index)
                     checksum = quint16(checksum + quint8(encoded.at(index)));

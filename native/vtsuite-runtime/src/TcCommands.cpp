@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QDir>
 #include <QHash>
+#include <QSet>
 namespace vtsuite {
 namespace {
 void checkBinDirectory(const QString& path) {
@@ -124,13 +125,25 @@ QJsonObject TcService::previewJson(const vtc::PreviewResult& r, const ProtocolDo
   require(offset >= 0 && length > 0 && length <= 16384 && offset <= r.encoded.size(), "INVALID_RANGE", "HEX 范围无效。");
   QJsonArray segments;
   for (const auto& s : r.segments) if (s.offset < offset + length && s.offset + s.length > offset) segments.append(QJsonObject{{"name", s.name}, {"role", s.role}, {"fieldIndex", s.fieldIndex}, {"offset", s.offset}, {"length", s.length}});
+  // Keep lengths independent of HEX pagination without repeating field names or rules.
+  // Above 1024 automatic lengths, return those intersecting the requested page only.
+  QJsonObject lengths;
+  QSet<int> pageFields;
+  if (r.fieldLengths.size() > 1024)
+    for (const auto& s : segments) pageFields.insert(s.toObject().value("fieldIndex").toInt());
+  for (const auto& entry : r.fieldLengths) {
+    const auto item = entry.toObject();
+    const int index = item.value("field_index").toInt(-1);
+    if (index >= 0 && (r.fieldLengths.size() <= 1024 || pageFields.contains(index)))
+      lengths.insert(QString::number(index), item.value("value"));
+  }
   QJsonArray checksums; for (const auto& c : r.fieldChecksums) checksums.append(QJsonObject{{"fieldIndex", c.fieldIndex}, {"algorithm", c.algorithm}, {"value", double(c.value)}, {"valid", c.algorithm != "unconfigured"}});
   return {{"status", "OK"}, {"commandId", r.commandId}, {"protocolResourceId", doc.resourceId}, {"protocolVersion", doc.version}, {"targetType", r.targetType}, {"target", r.target},
     {"transport", interfaceConfiguration(doc.modelId, r.targetType)}, {"payloadSemantics", "command_payload"}, {"hex", vtc::CommandEncoder::hex(r.encoded.mid(offset, length))}, {"byteOffset", offset}, {"bytesReturned", qMin(length, int(r.encoded.size()) - offset)}, {"totalBytes", r.encoded.size()},
     {"payloadHash", QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex())}, {"checksumKnown", r.checksumKnown}, {"checksumValid", r.checksumValid},
     {"sendabilityKnown", r.sendabilityKnown}, {"sendable", r.sendable},
     {"sendabilityMessage", r.sendabilityMessage},
-    {"fieldChecksums", checksums}, {"fieldMap", segments}, {"nextOffset", offset + length < r.encoded.size() ? QJsonValue(offset + length) : QJsonValue(QJsonValue::Null)}};
+    {"fieldChecksums", checksums}, {"fieldLengths", lengths}, {"fieldMap", segments}, {"nextOffset", offset + length < r.encoded.size() ? QJsonValue(offset + length) : QJsonValue(QJsonValue::Null)}};
 }
 QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryCommand>& generated, const ProtocolDocument& doc, const ResourceScope& scope, const QString& sourceType, const QString& targetType, const QJsonObject& saveTo) {
   const bool namedSave = !saveTo.isEmpty();

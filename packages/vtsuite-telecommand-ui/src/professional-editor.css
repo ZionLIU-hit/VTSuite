@@ -102,6 +102,7 @@
 .vtc-field-rule-grid{display:grid;gap:8px}
 .vtc-field-rule-grid label{display:grid;grid-template-columns:90px minmax(0,1fr);gap:8px;align-items:center}
 .vtc-field-rule-grid :is(input,select){width:100%;min-width:0}
+.vtc-field-rule-grid input[type=checkbox]{width:15px;height:15px;margin:0;justify-self:start}
 .vtc-field-table-scroll{max-height:min(270px,45vh);overflow:auto;border:1px solid var(--tc-border);border-radius:5px}
 .vtc-field-table-scroll .vtc-form-table{margin:0}
 .vtc-field-table-scroll th{position:sticky;top:0;z-index:1}

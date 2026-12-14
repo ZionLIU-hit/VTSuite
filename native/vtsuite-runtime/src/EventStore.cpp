@@ -120,7 +120,30 @@ QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) cons
   const bool latest = f.value("latest").toBool(); sql += latest ? " ORDER BY seq DESC LIMIT ?" : " ORDER BY seq LIMIT ?"; args << limit;
   QSqlQuery q(db_); q.prepare(sql); for (const auto& a : args) q.addBindValue(a); execute(q);
   QJsonArray result; double cursor = f.value("after").toDouble(0);
-  while (q.next()) { RequestGuard::checkpoint(); auto row = QJsonDocument::fromJson(q.value(1).toByteArray()).object(); const auto seq = q.value(0).toDouble(); cursor = qMax(cursor, seq); row["seq"] = seq; auto details = row.value("details").toObject(); if (details.contains("hex") || details.contains("commandHex")) { details.remove("hex"); details.remove("commandHex"); details.remove("parameters"); row["details"] = details; row["detailsDeferred"] = true; } if (latest) result.prepend(row); else result.append(row); }
+  while (q.next()) {
+    RequestGuard::checkpoint();
+    auto row = QJsonDocument::fromJson(q.value(1).toByteArray()).object();
+    const auto seq = q.value(0).toDouble();
+    cursor = qMax(cursor, seq);
+    row["seq"] = seq;
+    auto details = row.value("details").toObject();
+    if (details.contains("hex") || details.contains("commandHex")) {
+      // Bound the list payload even for large datagrams. describe/export
+      // always retain the complete immutable send-time record.
+      const auto code = details.value("commandHex").toString().simplified().remove(' ');
+      if (!code.isEmpty()) {
+        details["commandHexPreview"] = QString::fromLatin1(QByteArray::fromHex(code.left(64).toLatin1()).toHex(' ')).toUpper();
+        details["commandHexTruncated"] = code.size() > 64;
+      }
+      details.remove("hex");
+      details.remove("commandHex");
+      details.remove("parameters");
+      row["details"] = details;
+      row["detailsDeferred"] = true;
+    }
+    if (latest) result.prepend(row);
+    else result.append(row);
+  }
   return {{"status", "OK"}, {"events", result}, {"cursor", cursor}, {"firstCursor", result.isEmpty() ? QJsonValue(QJsonValue::Null) : result.first().toObject().value("seq")}, {"hasMore", result.size() == limit}, {"displayBoundary", double(boundary)}};
 }
 QJsonObject EventStore::describe(const QString& modelId, const QString& eventId) const {

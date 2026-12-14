@@ -52,3 +52,18 @@
   .vtm-protocol-review > .vtm-editor-header > fieldset+fieldset { border:0; padding-left:10px; }
   .vtm-review-tabs { column-gap:10px; }
 }
+
+.vtm-modal.vtm-export { width:min(470px,94vw); font-size:13px; }
+.vtm-export > header { gap:12px; padding:12px 16px; }
+.vtm-export > header select { flex:1; max-width:65%; font-weight:400; }
+.vtm-export > header span { min-width:0; flex:1; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; color:var(--tm-muted); font-size:13px; }
+.vtm-export .vtm-modal-body { display:flex; flex-direction:column; gap:12px; padding:16px; }
+.vtm-export .vtm-modal-body > label:not(.vtm-inline-check) { display:grid; grid-template-columns:64px minmax(0,1fr); align-items:center; gap:6px; }
+.vtm-export-formats { display:grid; grid-template-columns:repeat(3,minmax(50px,1fr)) minmax(90px,1.4fr); gap:6px; }
+.vtm-export .vtm-export-formats button[aria-pressed=true] { color:var(--tm-accent); background:color-mix(in srgb,var(--tm-accent) 8%,var(--tm-bg)); border-color:var(--tm-accent); font-weight:600; }
+.vtm-export select,.vtm-export input { min-width:0; text-overflow:ellipsis; }
+.vtm-export > footer { padding:10px 16px; }
+.vtm-export > footer .vtm-confirm-action { color:white; background:var(--tm-accent); border-color:transparent; padding:5px 14px; }
+.vtm-packet-import { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 16px 0; }
+.vtm-packet-import label { display:flex; gap:8px; align-items:center; }
+.vtm-packet-import select,.vtm-packet-import input { max-width:230px; }

@@ -57,3 +57,37 @@ export function businessValue(value: unknown): string {
   if (typeof value === 'object') return Object.entries(value as Record<string, unknown>).map(([key, v]) => `${key}：${businessValue(v)}`).join('；');
   return String(value);
 }
+
+// The archive includes preparation, authorization and write events. Present
+// just the newest phase of each request, not three apparent sends.
+export function latestSendEvents(events: VTSuiteEvent[]) {
+  const seen = new Set<string>(), rows: VTSuiteEvent[] = [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
+    if (event.requestId && seen.has(event.requestId)) continue;
+    if (event.requestId) seen.add(event.requestId);
+    rows.push(event);
+  }
+  return rows;
+}
+
+const sendTime = new Intl.DateTimeFormat('zh-CN', {
+  hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23',
+});
+export function sendEventRow(event: VTSuiteEvent) {
+  const d = event.details ?? {};
+  const target = (d.target ?? event.target ?? {}) as Record<string, unknown>;
+  const fallback = d.targetType === 'standard' ? '标准' : d.targetType === 'dynamics' ? '动力学' : '—';
+  const time = new Date(d.sentAtNs && /^\d{16,19}$/.test(String(d.sentAtNs))
+    ? Number(String(d.sentAtNs).slice(0, -6)) : event.timestampUtc);
+  const written = event.status === 'LOCAL_UDP_WRITTEN';
+  return {
+    time: Number.isFinite(time.getTime()) ? sendTime.format(time) : '—',
+    code: String(d.commandId || '—'), name: String(d.commandName || (d.commandId ? '—' : event.summary)),
+    endpoint: String(target.interfaceName || fallback),
+    address: target.host && target.port ? target.host + ':' + target.port : '',
+    hex: String(d.commandHexPreview || d.commandHex || '—') + (d.commandHexTruncated ? ' …' : ''),
+    status: written ? '本机已写入' : eventStatus(event.status),
+    reason: String(d.error || eventStatus(event.status)),
+  };
+}

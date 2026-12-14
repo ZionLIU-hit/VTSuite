@@ -9,13 +9,15 @@ export function reconcileFieldIds(fieldIds: string[], removedIndices: number[], 
   addedIds.forEach((id, index) => ids.splice(insertionIndex + index, 0, id));
   return ids;
 }
-import { editPending, pendingBin, pendingInput, pendingStep, validatePending, type PendingItem, type QueueEdit, type TestBridge } from './pending.js';
+import { canSendPending, editPending, pendingBin, pendingInput, pendingStep, validatePending, type PendingItem, type QueueEdit, type TestBridge } from './pending.js';
 import { hasUniqueDecodedMatch } from './workspace-actions.js';
 import { compileInjection, injectionName, isParameterInjection, type ParameterItem } from './parameter-table.js';
 import { compileReplacement, replacementName, isTelemetryReplacement, type ReplacementRow } from './telemetry-replacement.js';
 
 export interface SpecialSnapshot { items?: ParameterItem[]; rows?: ReplacementRow[]; revision: string; restoreHash?: string }
 export interface TcState {
+  catalogFilter?: import('./catalog-folders.js').CatalogFilter;
+  catalogIndex?: import('./catalog-folders.js').CatalogIndex;
   inspectedPending?: string;
   specialSnapshot?: SpecialSnapshot;
   reedit?: { hash: string; name: string };
@@ -60,7 +62,7 @@ export class TelecommandController {
       for (const [modelId, revision] of Object.entries(revisions)) {
         const prior = this.communicationRevisions.get(modelId);
         this.communicationRevisions.set(modelId, revision);
-        if (prior !== undefined && prior !== revision) this.invalidateCommunicationPreview(modelId, true);
+        if (prior !== undefined && prior !== revision) this.invalidateCommunicationPreview(modelId, true, revision);
         else if (prior === undefined) this.invalidateCommunicationPreview(modelId, false, revision);
       }
       if (id !== this.activeId) { this.activeId = id; if (id && !this.states.has(id)) this.states.set(id, { ...initial(id), communicationRevision: this.communicationRevisions.get(id) }); this.emit(); }
@@ -1175,6 +1177,15 @@ export class TelecommandController {
         kind: 'command', protocolResourceId: p.protocolResourceId, protocolVersion: p.protocolVersion,
         commandId: s.commandId, parameters: structuredClone(s.values) } }], s.modelId);
   }
+  setPendingInterface(key: string, route: import('./pending.js').PendingRoute) {
+    const s = this.getSnapshot(), item = s.pending.find(row => row.key === key);
+    if (!item || s.busy || s.modal || item.model !== s.modelId || !route.enabled || item.target !== route.targetType ||
+        !canSendPending(item)) return;
+    this.patch({ currentPending: key, error: '', pending: s.pending.map(row => row !== item ? row : {
+      ...row, interfaceId: route.interfaceId, interfaceName: route.interfaceName, interfaceRevision: route.interfaceId ? route.revision : undefined,
+      requestId: undefined, result: undefined,
+    }) });
+  }
   editQueue(key: string, action: QueueEdit | number) {
     const s = this.getSnapshot();
     if (!s.busy && !s.modal) this.patch(editPending(s.pending, key, action));
@@ -1187,22 +1198,62 @@ export class TelecommandController {
     await validatePending(row, model, this.api.bind(this));
     if (this.activeId !== model) throw Error('型号已切换。');
   }
-  async reviewPending(key: string) {
+  // A manual click authorizes exactly the visible queue item. Never use the
+  // catalog selection, bulk checkboxes, or a request prepared by another caller.
+  async sendPending(key: string, expectedRevision?: string) {
     const s = this.getSnapshot(), row = s.pending.find(r => r.key === key);
-    if (!row || s.modal) return;
-    if (row.result === 'LOCAL_UDP_WRITTEN') return this.patch({ error: '此项已写入，请复制为新项后再复核。' });
-    if (row.result === 'PENDING_AUTH' && row.requestId) return this.reviewRequest(row.requestId);
-    await this.work('准备发送审核', async id => {
+    if (!row || key !== s.currentPending || s.busy || s.modal || s.page !== 'catalog') return;
+    if (!canSendPending(row))
+      return this.patch({ error: '此项已写入或状态待核对，请查看发令记录。' });
+    await this.work('发送当前指令', async id => {
+      const current = () => {
+        const live = this.getSnapshot();
+        return live.modelId === id && live.page === 'catalog' && !live.modal &&
+          live.currentPending === key && live.pending.includes(row) &&
+          live.communicationRevision === s.communicationRevision &&
+          !(row.source.kind === 'bin' && live.binSettingsDirty) &&
+          !(row.source.kind === 'command' && live.protocol?.resourceId === row.source.protocolResourceId &&
+            (live.dirty || live.externalChange));
+      };
       await this.checkPending(row, id);
-      const result = await this.api('tc.send.prepare', { ...pendingInput(row), requestId: crypto.randomUUID() }, id);
+      if (!current()) throw Error('待发项、接口或草稿已变化，请重新核对。');
+      const requestId = crypto.randomUUID();
+      const result = await this.api('tc.send.prepare', { ...pendingInput(row), requestId,
+        ...(expectedRevision ? { interfaceRevision: expectedRevision } : {}) }, id);
       const req = result.request;
-      if (!req?.requestId || req.modelId !== id || req.targetType !== row.target || req.logicalPayloadHash !== row.hash ||
-          req.semantics !== row.semantics || (row.source.kind === 'command' && req.protocolResourceVersion !== row.source.protocolVersion)) {
-        if (req?.requestId && req.state === 'PENDING_AUTH') await this.api('tc.command.abort', { requestId: req.requestId }, id);
-        throw Error('审核内容与待发项不一致，请重新加入。');
+      if (!current() || result.status !== 'PENDING_AUTH' || req?.state !== 'PENDING_AUTH' ||
+          req.requestId !== requestId || req.modelId !== id || !req.bindingMessage ||
+          req.targetType !== row.target || req.logicalPayloadHash !== row.hash || req.semantics !== row.semantics ||
+          (row.source.kind === 'bin' && ((req.commandId || '') !== row.code || (req.commandName && req.commandName !== row.name))) ||
+          (expectedRevision && req.target?.revision !== expectedRevision) ||
+          (row.interfaceId && (req.target?.interfaceId !== row.interfaceId || req.target?.revision !== row.interfaceRevision)) ||
+          (row.source.kind === 'command' && (req.protocolResourceVersion !== row.source.protocolVersion ||
+            req.commandId !== row.source.commandId))) {
+        if (result.status === 'PENDING_AUTH' && req?.requestId === requestId && req?.modelId === id)
+          await this.api('tc.command.abort', { requestId }, id);
+        throw Error('发送内容、接口或所选指令已变化，未发送。');
       }
-      this.patch({ pending: s.pending.map(r => r === row ? { ...r, requestId: req.requestId, result: req.state } : r),
-        modal: { kind: 'send', request: req, checked: false } }, id);
+      const finish = (receipt: TcResult['request']) => {
+        const state = receipt?.requestId === requestId && receipt.modelId === id &&
+          receipt.logicalPayloadHash === row.hash && receipt.state ? receipt.state : 'STATE_UNCERTAIN';
+        const pending = this.states.get(id)!.pending.map(item => item === row ? { ...item, requestId, result: state } : item);
+        this.patch({ pending, eventsCollapsed: false }, id);
+        return state;
+      };
+      try {
+        const receipt = (await this.request('confirm_send', { requestId, bindingMessage: req.bindingMessage, decision: 'approve' }, id)).request;
+        const state = finish(receipt);
+        if (state === 'LOCAL_SEND_FAILED') this.patch({ error: row.name + ' 写入失败。' + (receipt?.error || '') }, id);
+        else if (state !== 'LOCAL_UDP_WRITTEN') this.patch({ error: '请核对发令记录，本次不会自动重发。' }, id);
+      } catch (error) {
+        // Recover the same request after a lost reply. Never issue a second write.
+        let receipt;
+        try {
+          receipt = (await this.api('tc.command.status', { requestId }, id)).request;
+          if (receipt?.state === 'PENDING_AUTH') receipt = (await this.api('tc.command.abort', { requestId }, id)).request;
+        } catch { receipt = undefined; }
+        if (finish(receipt) !== 'LOCAL_UDP_WRITTEN') throw error;
+      }
     });
   }
   async transferPending(keys: string[], testing: TestBridge, destination: ReturnType<TestBridge['commandDestination']>) {

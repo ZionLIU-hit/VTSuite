@@ -32,6 +32,8 @@ export type Payload = Json & {
   physical_commands?: Json[];
   conditional_branches?: Branch[];
   target_type?: string;
+  interface_id?: string;
+  interface_name?: string;
   call_specification_id?: string;
   publication_revision?: number;
 };

@@ -203,7 +203,19 @@ function mount(ctx: Context) {
     const options = useCommandFiles(readCommand, !!modelId && !!state.draft && state.phase !== 'run',
       shared.directoryRevision + '/' + commandSource);
     const loadedProtocols = useMemo(() => currentProtocols(commandSource, options.files?.protocols), [commandSource, options.files]);
+    const [interfaces, setInterfaces] = useState<{ read: TcRead; rows: Json[] }>();
+    useEffect(() => {
+      if (!modelId || !options.files) return;
+      const request = new AbortController();
+      void readCommand('tc.interface.list', {}, request.signal).then(result => {
+        if (request.signal.aborted) return;
+        const rows = Array.isArray(result.interfaces) ? result.interfaces.map(row => asJson(asJson(row).configuration)) : [];
+        setInterfaces({ read: readCommand, rows });
+      }).catch(() => { if (!request.signal.aborted) setInterfaces(undefined); });
+      return () => request.abort();
+    }, [modelId, readCommand, options.files]);
     const resources = {
+      interfaces: interfaces?.read === readCommand ? interfaces.rows : undefined,
       readCommand, validateCriterion, refreshFiles: options.refreshFiles, fileRevision: options.files,
       fileError: options.fileError, loadingFiles: !options.files && !options.fileError,
       loadedProtocols,

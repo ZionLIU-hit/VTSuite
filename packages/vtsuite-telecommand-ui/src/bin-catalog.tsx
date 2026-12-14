@@ -3,12 +3,15 @@ import type { TcState, TelecommandController } from './controller.js';
 import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
 import { useTc } from './components.js';
 import { Frame } from './modal-frame.js';
+import { selectionFromTree } from './resource-tree.js';
 import { suggestBinIdentity } from './bin-identity.js';
 
-type Row = { name: string; path: string; resourceId: string; size: number; sameContentCount: number; metadata: Record<string, string> };
+type Row = { state?: string; name: string; path: string; resourceId: string; size: number; sameContentCount: number; metadata: Record<string, string> };
 const semantics: Record<string, string> = { command_payload: '源包', full_datagram: '完整报文', unknown: '未确认' };
 
 export function BinCatalog({ controller, state, onImport }: { controller: TelecommandController; state: TcState; onImport(): void }) {
+  const filter = state.catalogFilter;
+  const scope = filter?.openedOnly ? '已打开' : filter?.folder?.split('/').at(-1);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('*');
   const [duplicates, setDuplicates] = useState(false);
@@ -17,12 +20,12 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
   const offset = pages.at(-1)!;
   const resetPage = () => setPages([0]);
   const [page, setPage] = useState<{ rows: Row[]; total: number; next?: number; groups: string[] }>({ rows: [], total: 0, groups: [] });
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState(true);
   const [issue, setIssue] = useState('');
   const id = state.modelId;
   const [picks, setPicks] = useState<string[]>([]);
   const tap = useRef<ReturnType<typeof setTimeout>>();
-  useEffect(() => () => clearTimeout(tap.current), [id, state.page, query, category, duplicates, offset, state.inspectedPending]);
+  useEffect(() => () => clearTimeout(tap.current), [id, state.page, query, category, duplicates, offset, state.inspectedPending, filter]);
   useEffect(() => setPicks([]), [query, category, duplicates]);
   const stage = async (ids: string[]) => {
     clearTimeout(tap.current);
@@ -43,15 +46,26 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
     setPending(true);
     const timer = setTimeout(() => {
       void controller.api('tc.bin.list', { query: query.trim(), offset, limit: 100, duplicatesOnly: duplicates,
-        ...(category === '*' ? {} : { category }) }, id).then(result => {
+        ...(category === '*' ? {} : { category }), ...filter }, id).then(async result => {
         if (!live) return;
         if (offset && offset >= result.total) { resetPage(); return; }
+        const folders = [...(result.folders ?? [])];
+        let slot = result.folderNextOffset;
+        while (slot != null && live) {
+          const extra = await controller.api('tc.bin.list', { folderOffset: slot, limit: 1 }, id);
+          if (!live) return;
+          folders.push(...(extra.folders ?? []));
+          if (extra.folderNextOffset != null && extra.folderNextOffset <= slot) throw Error('指令目录分页没有前进。');
+          slot = extra.folderNextOffset;
+        }
+        if (!live) return;
+        controller.patch({ catalogIndex: { folders, total: result.catalogTotal ?? result.total, opened: result.openedTotal ?? 0 } }, id);
         setIssue('');
         setPage({ rows: result.items ?? [], total: result.total, next: result.nextOffset ?? undefined, groups: result.categories ?? [] });
       }).catch(error => { if (live) setIssue(String(error)); }).finally(() => { if (live) setPending(false); });
     }, 160);
     return () => { live = false; clearTimeout(timer); };
-  }, [controller, id, state.page, state.catalogRevision, query, offset, category, duplicates, reload]);
+  }, [controller, id, state.page, state.catalogRevision, filter, query, offset, category, duplicates, reload]);
   const blocked = !!state.busy || pending || !!issue;
   const preview = (row: Row) => controller.previewBin(row.resourceId);
   const scanPage = async () => {
@@ -77,7 +91,7 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
   };
   return <section className="vtc-catalog" aria-label="成品指令库">
     <header>
-      <strong>指令库</strong>
+      <strong title={filter?.folder}>指令库{scope && ' / ' + scope}</strong>
       <button disabled={!!state.busy} onClick={onImport}>导入 BIN</button>
     </header>
     <header>
@@ -95,12 +109,40 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
       <table><thead><tr><th><input type="checkbox" aria-label="选择本页指令" checked={!!page.rows.length && page.rows.every(r => picks.includes(r.resourceId))} disabled={blocked || !page.rows.length} onChange={e => setPicks(e.target.checked ? [...new Set([...picks, ...page.rows.map(r => r.resourceId)])] : picks.filter(k => !page.rows.some(r => r.resourceId === k)))}/></th><th>编号</th><th>指令名称 / 文件</th><th>分类</th><th>内容</th><th aria-label="加入待发区"/></tr></thead>
         <tbody>{!issue && page.rows.map(row => {
           const meta = row.metadata;
-          return <tr key={row.resourceId} aria-selected={row.resourceId === state.binId}
+          return <tr key={row.resourceId}
+            onContextMenu={event => {
+              event.preventDefault();
+              clearTimeout(tap.current);
+              if (blocked || state.binSettingsDirty) return;
+              const ids = picks.length > 1 && picks.includes(row.resourceId) ? picks : [row.resourceId];
+              controller.patch({ modal: { kind: 'resource-menu', context: ids.length > 1 ? 'bin-files' : 'bin-file',
+                x: Math.max(4, Math.min(event.clientX, window.innerWidth - 226)), y: Math.max(4, Math.min(event.clientY, window.innerHeight - 320)),
+                resourceId: row.resourceId, resourceIds: ids, name: row.name, opened: filter?.openedOnly || (ids.length === 1 && row.state === 'OPENED') } });
+            }} aria-selected={row.resourceId === state.binId}
             {...commandDragProps(!blocked && !(state.binSettingsDirty && row.resourceId === state.binId)
               ? { kind: 'bin', modelId: id, resourceId: row.resourceId, name: meta.commandName || row.name } : undefined)}
-            onClick={() => { if (blocked) return; clearTimeout(tap.current); tap.current = setTimeout(() => { if (current()) void preview(row); }, 250); }}
-            onDoubleClick={() => { if (!blocked) void stage([row.resourceId]); }}
-            onKeyDown={e => { if (e.key === 'Enter' && !blocked) { e.preventDefault(); void stage([row.resourceId]); } }}>
+            onClick={event => {
+              if (blocked) return;
+              clearTimeout(tap.current);
+              if (event.ctrlKey || event.metaKey || event.shiftKey) {
+                setPicks(selectionFromTree(page.rows.map(item => item.resourceId), picks, row.resourceId, event));
+              } else tap.current = setTimeout(() => { if (current() && !controller.getSnapshot().modal) void preview(row); }, 250);
+            }}
+            onDoubleClick={e => { if (!blocked && !e.shiftKey && !e.metaKey && !e.ctrlKey) void stage([row.resourceId]); }}
+            onKeyDown={e => {
+              if (blocked || (e.target as HTMLElement).closest('input')) return;
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (!e.repeat) void stage(picks.includes(row.resourceId) ? picks : [row.resourceId]);
+              } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const sibling = e.key === 'ArrowDown' ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling;
+                sibling?.querySelector<HTMLButtonElement>('.vtc-bin-link')?.focus();
+              } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+                e.preventDefault();
+                setPicks(page.rows.map(item => item.resourceId));
+              }
+            }}>
             <td onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
               <input type="checkbox" aria-label={'选择 ' + (meta.commandName || row.name)} disabled={blocked}
                 checked={picks.includes(row.resourceId)} onChange={e => setPicks(e.target.checked ? [...picks, row.resourceId] : picks.filter(k => k !== row.resourceId))}/>
@@ -118,7 +160,7 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
       </table>
       {issue ? <p role="alert" className="vtc-form-error">{issue}</p> : !page.rows.length &&
         <p>{pending ? '正在读取…' : !id ? '请先选择型号。' : duplicates ? '没有相同的已校验内容。可先取消筛选，点击“本页查重”。' :
-          query || category !== '*' ? '没有匹配的指令。' : '请在当前型号登记 BIN 文件或指令目录。'}</p>}
+          query || category !== '*' || filter?.folder ? '没有匹配的指令。' : filter?.openedOnly ? '尚未打开指令。' : '请在当前型号登记 BIN 文件或指令目录。'}</p>}
     </div>
     <footer>
       <span>{page.total ? (offset + 1) + '–' + (offset + page.rows.length) + ' / ' : ''}{page.total} 条</span>

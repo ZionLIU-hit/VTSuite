@@ -5,14 +5,17 @@
 #include "core/CommandSetService.h"
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QJsonDocument>
+#include <QMap>
 #include <QRegularExpression>
 #include <QSqlQuery>
 #include <QSqlError>
+#include <utility>
 namespace vtsuite {
 namespace {
 using BinIndex = QHash<QString, QJsonObject>;
@@ -35,6 +38,19 @@ bool matchesBin(const QString& path, const QJsonObject& meta, const QString& que
   for (const auto key : {"commandCode", "commandName", "category", "sourceCommandId"})
     if (meta.value(key).toString().contains(query, Qt::CaseInsensitive)) return true;
   return false;
+}
+
+// Workset ids are persisted across restarts. They are not proof of a current
+// registration. Ignore stale entries without dropping temporarily offline ids
+// or modifying the workset during a paged read.
+QString openedBin(const ResourceScope& scope, const QString& id) {
+  try {
+    const auto file = scope.resolveKind(id, "command_library");
+    return file.endsWith(".bin", Qt::CaseInsensitive) ? file : QString{};
+  } catch (const RuntimeError& error) {
+    if (error.code == "REQUEST_CANCELLED" || error.code == "REQUEST_TIMEOUT") throw;
+    return {};
+  }
 }
 
 void patchCatalog(QJsonObject& meta, const QJsonObject& patch, const QString& rid,
@@ -79,6 +95,14 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   auto state = getState(m.id, "bin-workset"); auto items = state.value("items").toArray();
   const auto rid = p.value("resourceId").toString();
   if (method == "tc.bin.list") {
+    // folder is a display filter only. Never enumerate or stat the supplied path.
+    auto folder = p.value("folder").toString().replace('\\', '/');
+    const int folderOffset = p.value("folderOffset").toInt(0);
+    require((!p.contains("folder") || p.value("folder").isString())
+        && (folder.isEmpty() || QDir::isAbsolutePath(folder)) && folderOffset >= 0,
+        "INVALID_ARGUMENT", "指令目录筛选需要绝对路径及有效的分页位置。");
+    if (!folder.isEmpty() && !folder.endsWith('/')) folder.append('/');
+    const bool openedOnly = p.value("openedOnly").toBool();
     const auto all = scope.enumerate({"bin"}, p.value("sourceId").toString(),
         qint64(p.value("deadlineUtcMs").toDouble()), {}, "command_library");
     const auto query = p.value("query").toString().trimmed();
@@ -88,14 +112,48 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     const auto index = binIndex(events_.database(), m.id);
     QHash<QString, int> hashes;
     QSet<QString> groups;
+    QMap<QString, int> folders;
+    QSet<QString> opened, unmatched;
+    for (const auto& item : items) unmatched.insert(item.toString());
     for (const auto& value : all) {
-      const auto meta = index.value(value.toObject().value("resourceId").toString());
+      const auto row = value.toObject();
+      const auto id = row.value("resourceId").toString();
+      if (unmatched.remove(id)) opened.insert(id);
+      ++folders[QFileInfo(row.value("path").toString()).path()];
+      const auto meta = index.value(id);
       const auto hash = meta.value("lastVerifiedHash").toString(meta.value("catalogHash").toString());
       if (!hash.isEmpty()) ++hashes[hash];
       groups.insert(meta.value("category").toString());
     }
+    // A later, more specific registration can change the id of an opened
+    // file. Match its resolved path only against the authorized enumeration.
+    if (!unmatched.isEmpty()) {
+      QSet<QString> paths;
+      for (const auto& id : std::as_const(unmatched)) {
+        const auto path = openedBin(scope, id);
+        if (!path.isEmpty()) paths.insert(path.toCaseFolded());
+      }
+      for (const auto& value : all) {
+        const auto row = value.toObject();
+        if (paths.contains(row.value("path").toString().toCaseFolded()))
+          opened.insert(row.value("resourceId").toString());
+      }
+    }
     QStringList categories = groups.values(); categories.sort();
     QJsonObject response{{"status", "OK"}, {"payloadsRead", 0}, {"categories", QJsonArray::fromStringList(categories)}};
+    response["openedTotal"] = opened.size();
+    response["catalogTotal"] = all.size();
+    QJsonArray folderPage;
+    RpcPageBudget folderBudget({}, 160 * 1024);
+    int folderIndex = 0;
+    for (auto it = folders.cbegin(); it != folders.cend(); ++it) {
+      if (folderIndex++ < folderOffset) continue;
+      if (folderPage.size() >= 200 || !folderBudget.append(folderPage,
+          QJsonObject{{"path", it.key()}, {"count", it.value()}})) break;
+    }
+    response["folders"] = folderPage;
+    response["folderNextOffset"] = folderOffset < folders.size() - folderPage.size()
+      ? QJsonValue(folderOffset + folderPage.size()) : QJsonValue(QJsonValue::Null);
     RpcPageBudget budget(response);
     QJsonArray result;
     int total = 0;
@@ -103,6 +161,8 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     for (const auto& value : all) {
       auto row = value.toObject();
       const auto id = row.value("resourceId").toString();
+      if (openedOnly && !opened.contains(id)) continue;
+      if (!folder.isEmpty() && !row.value("path").toString().startsWith(folder, Qt::CaseInsensitive)) continue;
       const auto meta = index.value(id);
       if (!matchesBin(row.value("name").toString(), meta, query)) continue;
       if (p.contains("category") && category != meta.value("category").toString()) continue;
@@ -110,7 +170,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       const int matches = hashes.value(hash);
       if (p.value("duplicatesOnly").toBool() && matches < 2) continue;
       if (total++ < offset || full || result.size() >= limit) continue;
-      if (items.contains(row.value("resourceId"))) row["state"] = "OPENED";
+      if (opened.contains(id)) row["state"] = "OPENED";
       row["metadata"] = meta;
       row["sameContentCount"] = matches;
       if (!budget.append(result, row)) full = true;
@@ -206,19 +266,27 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   }
   if (method == "tc.bin.workset.remove" || method == "tc.bin.workset.clear") {
     QJsonArray retained;
-    if (method.endsWith("remove")) { scope.resolve(rid); for (const auto& id : items) if (id != rid) retained.append(id); }
+    if (method.endsWith("remove")) {
+      const auto target = scope.resolveKind(rid, "command_library");
+      for (const auto& id : std::as_const(items))
+        if (id != rid && openedBin(scope, id.toString()).compare(target, Qt::CaseInsensitive) != 0)
+          retained.append(id);
+    }
     state["items"] = retained; putState(m.id, "bin-workset", state); return {{"status", "OK"}, {"sourceFilesDeleted", false}};
   }
   if (method == "tc.bin.workset.list" || method == "tc.bin.workset.refresh") {
     const auto query = p.value("query").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。");
     QJsonArray result; int total = 0;
+    QSet<QString> seen;
     for (const auto& value : items) {
-      QJsonObject row{{"resourceId", value}, {"state", "OPENED"}};
-      try { const auto file = scope.resolve(value.toString()); const auto info = getState(m.id, "bin-meta:" + value.toString());
-        if (!matchesBin(file, info, query)) continue;
-        row["file"] = fileMetadata(file); row["metadata"] = info; }
-      catch (const RuntimeError& e) { row["status"] = e.code; row["message"] = e.message; }
-      if (total++ >= offset && result.size() < limit) result.append(row);
+      const auto file = openedBin(scope, value.toString());
+      if (file.isEmpty() || seen.contains(file.toCaseFolded())) continue;
+      seen.insert(file.toCaseFolded());
+      const auto info = getState(m.id, "bin-meta:" + value.toString());
+      if (!matchesBin(file, info, query)) continue;
+      if (total++ >= offset && result.size() < limit)
+        result.append(QJsonObject{{"resourceId", value}, {"state", "OPENED"},
+                                  {"file", fileMetadata(file)}, {"metadata", info}});
     }
     return {{"status", "OK"}, {"items", result}, {"total", total}, {"payloadsRead", 0}, {"nextOffset", offset + limit < total ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}};
   }

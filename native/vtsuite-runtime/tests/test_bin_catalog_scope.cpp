@@ -1,0 +1,107 @@
+#include "RuntimeError.h"
+#include "TcService.h"
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
+#include <QTest>
+
+using namespace vtsuite;
+
+namespace {
+QJsonObject source(const QString& id, const QString& path, const QString& type = "directory") {
+  return {{"modelId", "demo"}, {"id", id}, {"absolutePath", path},
+          {"type", type}, {"resourceKind", "command_library"}};
+}
+QJsonObject query(TcService& service, const QJsonArray& sources, const QString& method,
+                  QJsonObject args = {}) {
+  args["modelId"] = "demo";
+  args["scope"] = QJsonObject{{"modelId", "demo"}, {"sources", sources}};
+  return service.call("tc.bin." + method, args);
+}
+bool writeBin(const QString& path) {
+  QFile file(path);
+  return QDir().mkpath(QFileInfo(path).path()) && file.open(QIODevice::WriteOnly)
+      && file.write("test") == 4;
+}
+}
+
+class BinCatalogScopeTest : public QObject {
+  Q_OBJECT
+private slots:
+  void staleIdsAreNotActionable() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("library");
+    const auto removed = temp.filePath("removed.bin");
+    QVERIFY(writeBin(removed));
+    QVERIFY(writeBin(root + "/a/first.bin"));
+    QVERIFY(writeBin(root + "/a/child/second.bin"));
+    QVERIFY(writeBin(root + "/ab/third.bin"));
+    EventStore events(temp.filePath("state"));
+    TcService service(temp.filePath("state"), events, "test");
+    const auto library = source("library", root);
+    const auto old = source("old", removed, "file");
+    const auto oldId = ResourceScope::id("old", "");
+    const auto id = ResourceScope::id("library", "a/first.bin");
+    query(service, {old, library}, "workset.openFile", {{"resourceId", oldId}});
+    query(service, {old, library}, "workset.openFile", {{"resourceId", id}});
+    // A removed registration must never turn into a selectable dummy folder.
+    for (const auto& method : {"workset.list", "workset.refresh"}) {
+      const auto opened = query(service, {library}, method, {{"limit", 1}});
+      QCOMPARE(opened.value("total").toInt(), 1);
+      QCOMPARE(opened.value("items").toArray().at(0).toObject().value("resourceId").toString(), id);
+      QVERIFY(opened.value("nextOffset").isNull());
+    }
+    try {
+      query(service, {library}, "describe", {{"resourceId", oldId}});
+      QFAIL("Cross-scope resource accepted");
+    } catch (const RuntimeError& error) {
+      QCOMPARE(error.code, QStringLiteral("MODEL_SCOPE_DENIED"));
+    }
+    const auto page = query(service, {library}, "list",
+        {{"folder", QString(root + "/a/").replace('/', '\\')}, {"limit", 1}});
+    QCOMPARE(page.value("total").toInt(), 2);
+    QCOMPARE(page.value("nextOffset").toInt(), 1);
+    QCOMPARE(page.value("openedTotal").toInt(), 1);
+    QCOMPARE(page.value("catalogTotal").toInt(), 3);
+    QCOMPARE(page.value("folders").toArray().size(), 3);
+    QCOMPARE(page.value("payloadsRead").toInt(-1), 0);
+    QCOMPARE(query(service, {library}, "list", {{"folder", temp.filePath("unregistered")}})
+      .value("total").toInt(-1), 0);
+    const auto filtered = query(service, {library}, "list",
+        {{"query", "third"}, {"openedOnly", true}});
+    QCOMPARE(filtered.value("total").toInt(-1), 0);
+    QCOMPARE(filtered.value("folders").toArray(), page.value("folders").toArray());
+    // Switching to a more specific registration must not duplicate the file.
+    const auto named = source("named", root + "/a/first.bin", "file");
+    const auto alias = ResourceScope::id("named", "");
+    const auto precise = query(service, {library, named}, "list", {{"openedOnly", true}});
+    QCOMPARE(precise.value("total").toInt(), 1);
+    QCOMPARE(precise.value("items").toArray().at(0).toObject().value("resourceId").toString(), alias);
+    query(service, {library, named}, "workset.remove", {{"resourceId", alias}});
+    QCOMPARE(query(service, {library, named}, "list").value("openedTotal").toInt(-1), 0);
+    QCOMPARE(query(service, {old, library}, "list").value("openedTotal").toInt(-1), 1);
+    QVERIFY(QFileInfo::exists(removed));
+  }
+
+  void directorySummariesHaveIndependentPages() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("library");
+    for (int i = 0; i < 201; ++i)
+      QVERIFY(writeBin(root + "/" + QString::number(i) + "/command.bin"));
+    EventStore events(temp.filePath("state"));
+    TcService service(temp.filePath("state"), events, "test");
+    const auto library = source("library", root);
+    const auto first = query(service, {library}, "list", {{"limit", 1}});
+    QCOMPARE(first.value("folders").toArray().size(), 200);
+    QCOMPARE(first.value("folderNextOffset").toInt(), 200);
+    const auto last = query(service, {library}, "list", {{"folderOffset", 200}, {"limit", 1}});
+    QVERIFY(last.value("folderNextOffset").isNull());
+    QCOMPARE(last.value("folders").toArray().size(), 1);
+    QCOMPARE(last.value("folders").toArray().at(0).toObject().value("count").toInt(), 1);
+    QCOMPARE(last.value("items"), first.value("items"));
+  }
+};
+QTEST_GUILESS_MAIN(BinCatalogScopeTest)
+#include "test_bin_catalog_scope.moc"

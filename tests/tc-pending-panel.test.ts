@@ -19,14 +19,19 @@ const result = await build({
   loader: { '.css': 'text' }, define: { 'process.env.NODE_ENV': '"production"' },
 });
 const { render } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
-test('staging and manual review have distinct controls and transfer identifies its destination', () => {
-  const row = pendingBin('m', 'asset', { status: 'OK', file: { name:'demo', size: 12 }, metadata: { targetType:'standard', payloadSemantics:'command_payload' }, payloadHash:'hash', resourceId:'asset' });
+test('staging and immediate send have distinct controls and transfer identifies its destination', () => {
+  const row = pendingBin('m', 'asset', { status: 'OK', file: { name:'demo', size: 12 }, metadata: { targetType:'standard', payloadSemantics:'command_payload', sourceCommandId:'C1' }, payloadHash:'hash', resourceId:'asset' });
   const state = { page: 'catalog', modelId:'m', pending: [row], currentPending: row.key, binSettings: {} };
   const base = render(state);
   assert.match(base,/加入待发区/);
-  assert.match(base,/复核发送第 1 条/);
+  assert.match(base,/立即发送第 1 条/);
+  assert.match(base,/C1/);
   assert.match(base,/全部转入测试细则/);
-  assert.doesNotMatch(base,/确认本次发送/);
+  assert.doesNotMatch(base,/复核发送|确认本次发送/);
+  for (const status of ['LOCAL_UDP_WRITTEN','STATE_UNCERTAIN','PENDING_AUTH']) {
+    const after = render({ ...state, pending:[{ ...row, result: status }] });
+    assert.match(after, /<button[^>]*disabled[^>]*>立即发送第 1 条/);
+  }
   const dialog = render({ ...state, modal: { kind:'pending-transfer', keys:[row.key], destination:{name:'离线草稿',stepCount:2} } });
   assert.match(dialog,/追加到「离线草稿」/);
   assert.match(dialog,/从第 3 步开始/);

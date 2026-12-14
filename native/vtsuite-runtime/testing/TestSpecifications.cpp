@@ -275,7 +275,7 @@ QJsonObject payloadRequest(const QJsonObject& p, const QJsonObject& payload) {
   const QHash<QString, QString> fields{
     {"protocol_resource_id", "protocolResourceId"}, {"command_id", "commandId"},
     {"bin_resource_id", "resourceId"}, {"artifact_id", "artifactId"},
-    {"target_type", "targetType"}, {"firmware_resource_id", "firmwareResourceId"},
+    {"target_type", "targetType"}, {"interface_id", "interfaceId"}, {"firmware_resource_id", "firmwareResourceId"},
     {"firmware_version", "firmwareVersion"}, {"header_parameters", "headerParameters"},
     {"memory_writes", "operations"}, {"addresses", "addresses"}, {"byte_order", "byteOrder"},
     {"parameters", "parameters"}
@@ -284,6 +284,10 @@ QJsonObject payloadRequest(const QJsonObject& p, const QJsonObject& payload) {
     if (payload.contains(it.key())) result[it.value()] = payload.value(it.key());
     else if (payload.contains(it.value())) result[it.value()] = payload.value(it.value());
   }
+  if (payload.contains("interface_name") || result.contains("interfaceId"))
+    require(!result.value("interfaceId").toString().trimmed().isEmpty() &&
+            (!payload.contains("interfaceId") || payload.value("interfaceId") == result.value("interfaceId")),
+            "INVALID_INTERFACE", "细则中的接口标识缺失或不一致，请重新选择。");
   if (!result.contains("resourceId") && payload.contains("resource_id"))
     result["resourceId"] = payload.value("resource_id");
   const auto source = payload.value("command_source").toString().trimmed().toLower();
@@ -665,7 +669,12 @@ QJsonArray TestSpecifications::commands(const QJsonObject& payload, const QJsonO
     for (const auto& entry : payload.value("physical_commands").toArray()) {
       require(entry.isObject() && entry.toObject().value("physical_commands").toArray().isEmpty(),
         "TEST_PHYSICAL_COMMAND_INVALID", "物理指令列表只能包含单层指令。");
-      for (const auto& command : commands(entry.toObject(), p, scope, physicalPrefix + QString("-physical-%1").arg(frozen.size())))
+      auto physical = entry.toObject();
+      if (!physical.contains("interface_id") && !physical.contains("interfaceId")) {
+        for (const auto* key : {"interface_id", "interfaceId", "interface_name"})
+          if (payload.contains(key)) physical[key] = payload.value(key);
+      }
+      for (const auto& command : commands(physical, p, scope, physicalPrefix + QString("-physical-%1").arg(frozen.size())))
         frozen.append(command);
     }
     return frozen;
@@ -859,7 +868,7 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
       const auto firmware = dependency.value("firmware_sha256").toString();
       if (!bin.isEmpty()) binHashes.insert(bin);
       if (!firmware.isEmpty()) firmwareHashes.insert(firmware);
-      const auto target = command.value("target_type").toString();
+      const auto target = command.value("interface_snapshot").toObject().value("interfaceId").toString(command.value("target_type").toString());
       const auto revision = command.value("interface_snapshot").toObject().value("revision");
       if (!target.isEmpty()) interfaceRevisions[target] = revision;
     }

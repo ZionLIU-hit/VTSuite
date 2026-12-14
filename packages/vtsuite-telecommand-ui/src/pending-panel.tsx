@@ -2,11 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { hasCommandDrag, readCommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
 import { Frame } from './modal-frame.js';
 import type { TcState, TelecommandController } from './controller.js';
-import type { TestBridge } from './pending.js';
+import { canSendPending, type TestBridge, type PendingItem, type PendingRoute } from './pending.js';
 
 const dragType = 'application/x-vtsuite-pending-item';
 const statuses: Record<string, string> = {
-  LOCAL_UDP_WRITTEN: '本机已写入', PENDING_AUTH: '待复核', CANCELLED: '已取消',
+  LOCAL_UDP_WRITTEN: '本机已写入', PENDING_AUTH: '待授权', STATE_UNCERTAIN: '状态未知', LOCAL_SENDING: '写入中', CANCELLED: '已取消',
   LOCAL_SEND_FAILED: '写入失败', AUTH_REJECTED: '已拒绝', EXPIRED: '已过期'
 };
 type Props = { state: TcState; controller: TelecommandController; testing?: TestBridge };
@@ -19,6 +19,44 @@ export function PendingPanel({ state: s, controller: c, testing }: Props) {
   const focusRow = useRef<HTMLTableRowElement>(null);
   const all = useRef<HTMLInputElement>(null);
   const blocked = !!s.busy || !!s.modal;
+  const [loaded, setLoaded] = useState<{ modelId: string; routes: PendingRoute[] }>();
+  const routes = loaded?.modelId === s.modelId ? loaded.routes : [];
+  const endpoint = current && routes.find(route => route.targetType === current.target && route.interfaceId === current.interfaceId);
+  const [refreshId, setRefreshId] = useState(0);
+  const hasRows = list.length > 0;
+  useEffect(() => {
+    if (!s.modelId || !hasRows) return;
+    let live = true;
+    const refresh = () => {
+      void c.api('tc.interface.list', {}, s.modelId).then(result => {
+        if (live && Array.isArray(result.interfaces)) setLoaded({ modelId: s.modelId,
+          routes: result.interfaces.map(item => item.configuration).filter(Boolean) });
+      }).catch(() => { if (live) setLoaded(undefined); });
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => { live = false; window.removeEventListener('focus', refresh); };
+  }, [c, s.modelId, s.communicationRevision, hasRows, refreshId]);
+  const routeEditor = (row: PendingItem, index: number) => {
+    const options = routes.filter(item => item.targetType === row.target);
+    const active = options.find(item => item.interfaceId === row.interfaceId);
+    const stale = row.interfaceId && (!active || active.revision !== row.interfaceRevision);
+    const builtin = row.target === 'standard' ? '标准' : '动力学';
+    if (options.length <= 1 && !row.interfaceId) return builtin;
+    return <select aria-label={'第 ' + (index + 1) + ' 条接口'} value={stale ? 'stale' : row.interfaceId ?? ''}
+      style={{ maxWidth: '135px', width: 'auto', padding: '2px 4px' }}
+      title={active ? (active.interfaceName ?? builtin) + ' · ' + active.host + ' · ' + active.port : row.interfaceName}
+      disabled={blocked || !canSendPending(row)}
+      onChange={e => {
+        const choice = options.find(item => (item.interfaceId ?? '') === e.target.value);
+        if (choice) c.setPendingInterface(row.key, choice);
+      }}>
+      {stale && <option disabled value="stale">{row.interfaceName} · 需重选</option>}
+      {options.map(item => <option key={item.interfaceId ?? 'default'} value={item.interfaceId ?? ''} disabled={!item.enabled}>
+        {item.interfaceName ?? builtin} · {item.port}{item.enabled ? '' : ' · 停用'}
+      </option>)}
+    </select>;
+  };
   useEffect(() => { focusRow.current?.scrollIntoView?.({ block: 'nearest' }); }, [key, index, s.page]);
   useEffect(() => { if (all.current) all.current.indeterminate = !!selected.length && selected.length < list.length; });
   useEffect(() => { setChecked(old => old.filter(k => list.some(r => r.key === k))); }, [list]);
@@ -68,7 +106,7 @@ export function PendingPanel({ state: s, controller: c, testing }: Props) {
         <td>{i + 1}</td>
         <td title={row.name + ' · ' + row.size + ' 字节'}><button className="vtc-bin-link" disabled={blocked}>{row.name}</button>
           {row.code && row.code !== row.name && <small>{row.code}</small>}</td>
-        <td>{row.target === 'standard' ? '标准' : '动力学'}</td>
+        <td onClick={e => { if ((e.target as HTMLElement).closest('select')) e.stopPropagation(); }}>{routeEditor(row, i)}</td>
         <td>{row.result ? statuses[row.result] ?? row.result : '待发'}</td>
       </tr>)}</tbody></table>
       {!list.length && <div className="vtc-drop-hint">双击或拖入指令，也可勾选后批量加入</div>}
@@ -76,12 +114,16 @@ export function PendingPanel({ state: s, controller: c, testing }: Props) {
     {current && <div className="vtc-pending-detail">
       <span title={current.name}>{index + 1}. {current.name}</span>
       <small>{current.source.kind === 'bin' ? current.semantics === 'full_datagram' ? '完整报文' : 'BIN' : '生成值'} · {current.size} 字节</small>
+      {endpoint ? <small>{endpoint.mode === 'real' ? '真实' : endpoint.mode === 'simulation' ? '仿真' : '目标'} {endpoint.host}:{endpoint.port}{endpoint.enabled ? '' : ' · 停用'}</small>
+        : <button disabled={blocked} onClick={() => setRefreshId(id => id + 1)}>刷新接口</button>}
       <button disabled={blocked || s.binSettingsDirty} onClick={() => void c.previewPending(key)}>查看内容</button>
     </div>}
     <footer>
       <button disabled={blocked || !rows.length} onClick={openTransfer}>{selected.length ? '选中 ' + selected.length + ' 条' : '全部'}转入测试细则…</button>
-      <button className="vtc-primary" disabled={blocked || !current || current.result === 'LOCAL_UDP_WRITTEN'}
-        onClick={() => void c.reviewPending(key)}>{current ? '复核发送第 ' + (index + 1) + ' 条' : '复核发送'}</button>
+      <button className="vtc-primary" disabled={blocked || !current || (current.source.kind === 'bin' && s.binSettingsDirty) ||
+        !canSendPending(current) || !endpoint?.enabled || !endpoint.revision ||
+        (!!current.interfaceId && endpoint.revision !== current.interfaceRevision)}
+        onClick={event => { if (event.detail <= 1) void c.sendPending(key, endpoint?.revision); }}>{current ? '立即发送第 ' + (index + 1) + ' 条' : '立即发送'}</button>
     </footer>
     {transfer && testing && <Frame controller={c} title="转入测试细则" footer={<>
       <button disabled={!!s.busy} onClick={() => c.patch({ modal: null, error: '' })}>取消</button>
@@ -89,7 +131,7 @@ export function PendingPanel({ state: s, controller: c, testing }: Props) {
     </>}>
       <p>{transfer.destination.newDraft ? '新建草稿' : '追加到'}「{transfer.destination.name}」 · 从第 {transfer.destination.stepCount + 1} 步开始</p>
       <ol start={transfer.destination.stepCount + 1} className="vtc-transfer-steps">{list.filter(row => transfer.keys.includes(row.key)).map(row =>
-        <li key={row.key}>{row.name} · {row.target === 'standard' ? '标准' : '动力学'}</li>)}</ol>
+        <li key={row.key}>{row.name} · {row.interfaceName ?? (row.target === 'standard' ? '标准' : '动力学')}</li>)}</ol>
       <p>每条指令生成一个步骤，保留待发区原顺序。仅修改草稿，不会执行。</p>
     </Frame>}
   </section>;

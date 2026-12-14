@@ -525,7 +525,7 @@ function mountUi(root: Context) {
         <FloatingMessage text={state.notice} dismiss={() => controller.patch({ notice: '' })} timeout={5000}/>
       </FloatingMessages>
       <main className="vt-main" ref={mainScroll} onScroll={event => { controller.mainScrollTop = event.currentTarget.scrollTop; }} aria-label="综合库工作区">
-        <header className="vt-page-header"><div><p className="vt-breadcrumb" title={state.catalogPath}>综合库 / 型号</p><h1>{model?.name ?? '型号库'}</h1><div className="vt-model-meta"><span>{model?.code || '未填写型号编码'}</span><span>{sources.length} 项资料来源</span><span className={'vt-status ' + statusClass}>{status}</span></div></div><div className="vt-header-actions"><button onClick={() => setAgentExpanded(value => !value)} aria-pressed={agentExpanded}>DSH Agent</button>{model && <><button onClick={() => controller.patch({ dialog: { kind: 'model', model } })}>型号设置</button>{!model.rootPath && <button onClick={() => controller.patch({ dialog: { kind: 'root', model } })}>设置主文件夹</button>}<button onClick={() => add('file')}>＋ 添加文件</button><button className="vt-primary" onClick={() => add('directory')}>＋ 添加目录</button></>}</div></header>
+        <header className="vt-page-header"><div><p className="vt-breadcrumb" title={state.catalogPath}>综合库 / 型号</p><h1>{model?.name ?? '型号库'}</h1><div className="vt-model-meta"><span>{model?.code || '未填写型号编码'}</span><span>{sources.length} 项资料来源</span><span className={'vt-status ' + statusClass}>{status}</span></div></div><div className="vt-header-actions"><button onClick={() => setAgentExpanded(value => !value)} aria-pressed={agentExpanded}>DSH Agent</button>{model && <><button onClick={() => controller.patch({ dialog: { kind: 'model', model } })}>型号设置</button>{!model.rootPath && <button onClick={() => controller.patch({ dialog: { kind: 'root', model } })}>设置主文件夹</button>}</>}</div></header>
         {!model ? <section className="vt-empty"><SatelliteMark size={40}/><h2>{state.loading ? '正在读取综合库' : '先创建一个型号'}</h2><p>选择主文件夹，集中管理资料与型号会话。</p><button className="vt-primary" onClick={() => controller.patch({ dialog: { kind: 'model' } })}>新建型号</button></section> : <>
           {model.description && <p className="vt-description">{model.description}</p>}
           <section className="vt-search vt-floating-search" ref={searchAnchor} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); controller.patch({ searchOpen: false }); } }}>
@@ -539,10 +539,14 @@ function mountUi(root: Context) {
               <h2>工程资源</h2>
               {model && <div className="vt-resource-toolbar">
                 <details ref={newResource} className="vt-model-settings-menu vt-create-resource-menu">
-                  <summary>新建</summary>
-                  <div role="menu" aria-label="新建工程资源" onClick={event => {
+                  <summary>文件</summary>
+                  <div role="menu" aria-label="工程资源文件" onClick={event => {
                     if (event.target instanceof Element && event.target.closest('button')) newResource.current?.removeAttribute('open');
                   }}>
+                    <div role="group" aria-label="添加已有资料">
+                      <button role="menuitem" onClick={() => add('file')}>添加文件…</button>
+                      <button role="menuitem" onClick={() => add('directory')}>添加目录…</button>
+                    </div>
                     <div role="group" aria-label="新建文件">{props.renderSlot('vtsuite.model-file-create', {})}</div>
                     <div role="group" aria-label="导入文件">{props.renderSlot('vtsuite.model-file-import', {})}</div>
                     <div role="group" aria-label="分类管理">
