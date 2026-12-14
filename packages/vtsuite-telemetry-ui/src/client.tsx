@@ -30,6 +30,8 @@ import { ProtocolSettings, FieldSettings } from './protocol-settings.js';
 import { IssuePanel, type IssueSeverity, type ProtocolIssue } from './issue-panel.js';
 import { ImportTableMapper } from './import-mapping.js';
 import styles from './styles.css';
+import reviewStyles from './protocol-review.css';
+import { edsAddress } from './eds-offset.js';
 import vtmButtons from '../../vtsuite-library-ui/src/vtm-buttons.css';
 
 interface TelemetryContextAction {
@@ -104,7 +106,7 @@ function mount(root: Context) {
   controller.addToMonitoring = monitoring ? definitions => monitoring.add(definitions) : undefined;
   controller.testingSelection = () => ctx.vtsuiteWorkbench.testing;
   controller.historySelection = () => ctx.vtsuiteWorkbench.history;
-  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telemetry-ui'; style.textContent = styles + vtmButtons; document.head.append(style);
+  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telemetry-ui'; style.textContent = styles + vtmButtons + reviewStyles; document.head.append(style);
     const timer = setInterval(() => { void controller.poll(false); }, 400); void controller.refresh();
     const stopRecovery = watchRecordingRecovery(library, call);
     const before = (e: BeforeUnloadEvent) => { if (controller.hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; } };
@@ -156,16 +158,16 @@ function mount(root: Context) {
       <TelemetryDock controller={controller} state={state} renderPage={pageState => { const plotPage=pageState.pages.find(page=>page.id===pageState.page&&page.layout?.kind==='plot'); const packetForPage=packetKeyFromPageId(pageState.page); return !model ? <div className="vtm-empty"><TelemetryMark size={48}/><h2>选择型号开始遥测工作</h2><p>协议、页面和接收设置由当前型号统一管理。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button></div> : pageState.page === 'source' ? <Sources controller={controller} state={pageState}/> : pageState.page === 'plot' || plotPage ? <LivePlot controller={controller} state={pageState} page={plotPage} templates={pageState.plotTemplates} onSaveTemplates={async templates => { await controller.request('tm.preferences.update', { preferences: { plotTemplates: templates } }); controller.patch({ plotTemplates: templates }); }} onClose={() => controller.patch({ page: 'live' })}/> : pageState.page === 'live' ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: '' }}/> : packetForPage !== undefined ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: packetForPage }}/> : <TelemetryTable controller={controller} state={pageState}/>}}/>
       <EventLog modelId={state.modelId} modelCode={model?.code}/>
       <footer className="vtm-status"><span>{state.definitions.length} 项遥测</span><span>{state.selected.length} 项已选</span>{state.status?.pendingApply && <span className="vtm-pending-badge" title="下次启动接收时生效">协议待应用</span>}<span>{state.status ? `接收 ${state.status.receivedDatagrams ?? 0} · 解码 ${state.status.decodedPackets ?? 0} · 拒绝 ${state.status.rejectedPackets ?? 0} · ${state.status.state ?? 'READY'}` : '连接 TM Core…'}</span></footer>
-    </main>{state.agentExpanded && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tm-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}{state.editor && <div className="vtm-modal-backdrop vtm-editor-backdrop"><section className="vtm-modal vtm-editor-dialog" role="dialog" aria-modal="true" aria-label="遥测协议编辑器"><header><strong>{state.editor.importDraft ? '导入并确认遥测协议' : '编辑遥测协议'}</strong><button aria-label="关闭协议编辑器" onClick={() => controller.closeEditor()}>×</button></header>{state.error && <div role="alert" className="vtm-error">{state.error}</div>}<Editor controller={controller} state={{ ...state, ...state.editor }}/><footer>{state.editor.importDraft ? <>
+    </main>{state.agentExpanded && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tm-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}{state.editor && <div className="vtm-modal-backdrop vtm-editor-backdrop"><section className={'vtm-modal vtm-editor-dialog' + (state.editor.importDraft ? ' vtm-import-dialog' : '')} style={state.editor.importDraft ? { height: 'min(90vh, ' + Math.max(478, Math.min(780, 256 + 30 * state.editor.definitions.length)) + 'px)' } : undefined} role="dialog" aria-modal="true" aria-label="遥测协议编辑器"><header><strong>{state.editor.importDraft ? '导入遥测协议' : '编辑遥测协议'}</strong><button aria-label="关闭协议编辑器" onClick={() => controller.closeEditor()}>×</button></header>{state.error && <div role="alert" className="vtm-error">{state.error}</div>}<Editor key={String(state.editor.importDraft?.draftId ?? '') + '/' + String(state.editor.importDraft?.protocolSetSourceId ?? '')} controller={controller} state={{ ...state, ...state.editor }}/><footer>{state.editor.importDraft ? <>
         <span className="vtm-import-source" title={state.editor.sourceName}>{state.editor.sourceName}</span>
         <span className="vtm-flex"/>
-        <button onClick={() => controller.closeEditor()}>返回</button><button
-          disabled={!!state.busy || (!!state.editor.importDraft.warningReviewRequired
+        <button onClick={() => controller.closeEditor()}>取消</button><button className="vtm-review-primary"
+          disabled={!!state.busy || !!state.editor.offsetError || (!!state.editor.importDraft.warningReviewRequired
             && Number(state.editor.importDraft.warningTotal) > 0
             && !state.editor.importDraft.warningReviewAccepted)}
           onClick={() => void controller.confirmImport()}>
           {state.editor.importDraft.warningReviewRequired && Number(state.editor.importDraft.warningTotal) > 0
-            ? '已查看警告，继续导入' : '确认导入并选择保存位置'}
+            ? '继续导入' : '确认导入…'}
         </button>
       </> : <><button onClick={() => controller.closeEditor()}>关闭</button>{state.editor.isNew ? <button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>选择位置并保存</button> : <><button disabled={!!state.editor.dirty || !state.editor.protocol?.resourceId} title={state.editor.dirty ? '请先保存修改' : undefined} onClick={() => controller.patch({ modal: { kind: 'export', resourceId: state.editor?.protocol?.resourceId, protocolSourceId: state.editor?.protocol?.protocolSourceId } })}>导出…</button><button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button onClick={() => void controller.save()}>保存</button></>}</>}</footer></section></div>}<Modals controller={controller} state={state}/></div>;
   }
@@ -858,11 +860,59 @@ const editorColumns: { key: string; label: string; width: number; optional?: boo
     return String(byte) + ' 字节 D' + bit + ' ～ ' + Math.floor(end / 8) + ' 字节 D' + (7 - end % 8);
   } },
 ];
+function reviewColumns(offset: number): typeof editorColumns {
+  const byKey = (key: string) => editorColumns.find(column => column.key === key)!;
+  const primary = [
+    { ...byKey('id'), label: '编号', width: 108 },
+    { ...byKey('name'), label: '遥测名称', width: 156 },
+    { ...byKey('type'), width: 88 },
+    { key: 'eds', label: 'EDS 位置', width: 86, read: (d: Definition) => edsAddress(d, offset) },
+    { ...byKey('position'), label: '解码位置', width: 92, read: (d: Definition) => edsAddress(d) },
+    { ...byKey('length'), label: '长度 (B)', width: 76, read: (d: Definition) => d.isDerived ? '—' : telemetryOccupiedBits(d) / 8 },
+    { ...byKey('formula'), label: '公式', width: 130 },
+    { ...byKey('sourceCoefficient'), label: '系数', width: 92 },
+    { ...byKey('unit'), width: 60 },
+    { ...byKey('enum'), label: '物理意义', width: 166, read: (d: Definition) => byKey('enum').read(d) || d.description },
+  ];
+  const keys = new Set(primary.map(c => c.key));
+  return [...primary, ...editorColumns.filter(c => !keys.has(c.key)).map(c => ({ ...c, optional: true }))];
+}
+
+function EdsOffset({ controller, state }: { controller: TelemetryController; state: TmState }) {
+  const offset = Number(state.metadata?.edsByteOffset ?? 0);
+  const error = state.editor?.offsetError;
+  const text = state.editor?.offsetText ?? (offset > 0 ? '+' : '') + offset;
+  return <div className="vtm-eds-offset" title="对当前协议来源的全部物理字段生效。正数向后移，负数向前移。分包头和外层封装不参与平移。">
+    <label>报文偏置
+      <input aria-label="报文偏置（字节）" aria-invalid={!!error} value={text} spellCheck={false}
+        onFocus={e => e.currentTarget.select()}
+        onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); controller.setEdsOffset(String(offset)); } }}
+        onChange={e => controller.setEdsOffset(e.target.value)}/>
+      <span>字节</span>
+    </label>
+    {(!!offset || error) && <button type="button" onClick={() => controller.setEdsOffset('0')}>归零</button>}
+  </div>;
+}
+
 function Editor({ controller, state }: { controller: TelemetryController; state: TmState }) {
   const [scroll, setScroll] = useState(0), [query, setQuery] = useState(''), [selected, setSelected] = useState<number[]>([]), [context, setContext] = useState<{ x: number; y: number }>();
-  const hiddenColumns: string[] = state.tableDisplay.editorHiddenColumns ?? ['sourceCoefficient', 'normalRange', 'displayType', 'positions', 'enum', 'endianness', 'rawFloat', 'source'];
+  const draft = state.editor?.importDraft;
+  const [panel, setPanel] = useState<'table' | 'settings' | 'issues' | 'mapping'>('table');
+  const problems = Number(draft?.errorTotal ?? 0);
+  const warnings = Number(draft?.warningTotal ?? 0);
+  const offset = Number(state.metadata?.edsByteOffset ?? 0);
+  const mappingAvailable = Number(draft?.tableCount) > 0 &&
+    !/\.xlsx$/i.test(state.editor?.sourceName ?? '') && draft?.statistics?.source_format !== 'VTSuite.Telemetry.1';
+  useEffect(() => {
+    if (problems || draft?.warningReviewRequired) setPanel('issues');
+  }, [problems, draft?.warningReviewRequired]);
+  const columnKey = draft ? 'importHiddenColumns' : 'editorHiddenColumns';
+  const hiddenColumns: string[] = state.tableDisplay[columnKey] ?? (draft
+    ? ['variable', 'description', 'normalRange', 'displayType', 'positions', 'endianness', 'rawFloat', 'source', 'preview', ...((state.metadata?.telemetryModel?.packets?.length ?? 0) <= 1 ? ['packet'] : [])]
+    : ['sourceCoefficient', 'normalRange', 'displayType', 'positions', 'enum', 'endianness', 'rawFloat', 'source']);
   const columnWidths: Record<string, number> = state.tableDisplay.editorColumnWidths ?? {};
-  const visibleEditorColumns = editorColumns.filter(column => !column.optional || !hiddenColumns.includes(column.key));
+  const columns = draft ? reviewColumns(offset) : editorColumns;
+  const visibleEditorColumns = columns.filter(column => !column.optional || !hiddenColumns.includes(column.key));
   const editorTableWidth = 40 + visibleEditorColumns.reduce((total, column) => total + (columnWidths[column.key] ?? column.width), 0);
   const table = useRef<HTMLDivElement>(null);
   const resizeCleanup = useRef<(() => void)>();
@@ -898,6 +948,7 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
   useEffect(() => {
     const focus = state.editorFocus;
     if (!focus) return;
+    setPanel('table');
     const focusPacketIndex = focus.packetId
       ? packets.findIndex(item => String(item.id ?? '') === focus.packetId) : -1;
     const focusPacket = packets[focusPacketIndex];
@@ -1013,10 +1064,38 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
   const plannedEnabled = plannedDefinitions.length > 0
     && plannedDefinitions.every(definition => definition.enabled === true);
 
-  return <section className="vtm-editor">{isSetRoot && <div className="vtm-notice">请选择协议集中的来源进行编辑。<select aria-label="编辑协议集来源" defaultValue="" onChange={e => void controller.editSource(e.target.value)}><option value="" disabled>选择来源…</option>{(state.metadata?.sources ?? []).map((source: Definition) => <option key={source.sourceId} value={source.sourceId}>{source.groupName ?? source.sourceId}</option>)}</select></div>}{importSetSources.length > 0 && <div className="vtm-notice vtm-import-source-picker"><strong>正在修正协议集来源</strong><select aria-label="选择待导入协议集来源" value={selectedImportSource} disabled={!!state.busy} onChange={event => void controller.switchImportSetSource(event.target.value)}>{importSetSources.map(source => <option key={source.sourceId} value={source.sourceId}>{[source.groupName || source.originalFilename || source.sourceId, Number(source.errorTotal)>0 ? ('错误 ' + source.errorTotal) : Number(source.warningTotal)>0 ? ('警告 ' + source.warningTotal) : source.reviewed ? '已完成' : '待核对'].join(' · ')}</option>)}</select><span>逐项修正来源错误并确认警告，保存时保留完整协议集。</span></div>}<div className="vtm-editor-header"><fieldset className="vtm-protocol-meta"><legend>协议基本信息</legend>{[['protocolId', '协议 ID'], ['protocolName', '协议名称'], ['version', '版本'], ['createdAt', '创建时间'], ['description', '协议说明']].map(([key, label]) => <label key={key}>{label}{key === 'description' ? <textarea rows={2} value={String(state.metadata?.[key] ?? '')} onChange={e => controller.metadata({ ...state.metadata, [key]: e.target.value })}/> : <input readOnly={key === 'createdAt'} value={String(state.metadata?.[key] ?? '')} onChange={e => controller.metadata({ ...state.metadata, [key]: e.target.value })}/>}</label>)}</fieldset><fieldset><legend>协议与分包设置</legend><ProtocolSettings value={state.metadata ?? {}} onChange={metadata=>controller.metadata(metadata)} definitions={state.definitions} packetIndex={packetIndex} setPacketIndex={selectPacket} onDefinitionsChange={definitions=>controller.patchEditor({definitions,dirty:true})} onRenumber={renumber} onError={message=>controller.patch({error:message})} externalPacketIds={externalPacketIds}/></fieldset></div>
-    <div className="vtm-toolbar vtm-editor-toolbar"><button disabled={isSetRoot} onClick={() => add(true)}>添加遥测</button><button disabled={selected.length !== 1 || isSetRoot} onClick={() => editRow(selected[0])}>编辑遥测…</button><button disabled={selected.length !== 1 || isSetRoot} onClick={duplicateRow}>复制</button><button disabled={!selected.length} onClick={remove}>删除</button><button disabled={!selected.length} onClick={() => move(-1)}>上移</button><button disabled={!selected.length} onClick={() => move(1)}>下移</button><button disabled={!selected.length} onClick={copyDefinitions}>复制选中定义</button><button onClick={() => controller.patch({ modal: { kind: 'paste' } })}>粘贴定义…</button><button disabled={isSetRoot} onClick={renumber}>按 ID 格式重新编号</button><button onClick={() => void controller.validate()}>验证公式 / 协议</button><label className="vtm-linked"><input type="checkbox" checked={state.autoUpdateFollowing} onChange={e => void controller.preference(e.target.checked)}/>自动更新后续遥测 ID 和报文位置</label><input placeholder="筛选编辑列表" aria-label="筛选编辑列表" value={query} onChange={e => { setQuery(e.target.value); if (table.current) table.current.scrollTop = 0; }}/><details className="vtm-editor-column-menu"><summary>显示列</summary><div className="vtm-dropdown">{editorColumns.filter(column => column.optional).map(column => <label key={column.key}><input type="checkbox" checked={!hiddenColumns.includes(column.key)} onChange={event => controller.display({ editorHiddenColumns: event.target.checked ? hiddenColumns.filter(key => key !== column.key) : [...hiddenColumns, column.key] })}/>{column.label}</label>)}</div></details><span>{filtered.length} 项</span></div>
-    {state.editor?.importDraft && <details className="vtm-inline-review" key={String(state.editor.importDraft.draftId)} open>
-      <summary>导入校验 · 错误 {state.editor.importDraft.errorTotal ?? 0} · 警告 {state.editor.importDraft.warningTotal ?? 0}</summary>
+  return <section className="vtm-editor vtm-protocol-review">{isSetRoot && <div className="vtm-notice">请选择协议集中的来源进行编辑。<select aria-label="编辑协议集来源" defaultValue="" onChange={e => void controller.editSource(e.target.value)}><option value="" disabled>选择来源…</option>{(state.metadata?.sources ?? []).map((source: Definition) => <option key={source.sourceId} value={source.sourceId}>{source.groupName ?? source.sourceId}</option>)}</select></div>}{importSetSources.length > 0 && <div className="vtm-notice vtm-import-source-picker"><strong>正在修正协议集来源</strong><select aria-label="选择待导入协议集来源" value={selectedImportSource} disabled={!!state.busy} onChange={event => void controller.switchImportSetSource(event.target.value)}>{importSetSources.map(source => <option key={source.sourceId} value={source.sourceId}>{[source.groupName || source.originalFilename || source.sourceId, Number(source.errorTotal)>0 ? ('错误 ' + source.errorTotal) : Number(source.warningTotal)>0 ? ('警告 ' + source.warningTotal) : source.reviewed ? '已完成' : '待核对'].join(' · ')}</option>)}</select><span>逐项修正来源错误并确认警告，保存时保留完整协议集。</span></div>}
+    <nav className="vtm-review-tabs" aria-label="协议视图">
+      <button aria-pressed={panel === 'table'} onClick={() => setPanel('table')}>{draft ? '遥测预览' : '遥测定义'} <span>{state.definitions.length}</span></button>
+      <button aria-pressed={panel === 'settings'} onClick={() => setPanel('settings')}>协议与分包</button>
+      {draft && <button className={problems ? 'has-errors' : warnings ? 'has-warnings' : ''} aria-pressed={panel === 'issues'} onClick={() => setPanel('issues')}>
+        校验结果 {problems > 0 && <span>{problems} 错误</span>} {warnings > 0 && <span>{warnings} 警告</span>}
+      </button>}
+      {mappingAvailable && <button aria-pressed={panel === 'mapping'} onClick={() => setPanel('mapping')}>来源映射</button>}
+      <span className="vtm-flex"/>
+      {!isSetRoot && <EdsOffset controller={controller} state={state}/>}
+    </nav>
+    {state.editor?.offsetError && <div role="alert" className="vtm-offset-error">{state.editor.offsetError}</div>}
+    {panel === 'settings' && <div className="vtm-editor-header"><fieldset className="vtm-protocol-meta"><legend>协议基本信息</legend>{[['protocolId', '协议 ID'], ['protocolName', '协议名称'], ['protocolVersion', '版本'], ['createdAt', '创建时间'], ['description', '协议说明']].map(([key, label]) => <label key={key}>{label}{key === 'description' ? <textarea rows={2} value={String(state.metadata?.[key] ?? '')} onChange={e => controller.metadata({ ...state.metadata, [key]: e.target.value })}/> : <input readOnly={key === 'createdAt'} value={String(state.metadata?.[key] ?? '')} onChange={e => controller.metadata({ ...state.metadata, [key]: e.target.value })}/>}</label>)}</fieldset><fieldset><legend>协议与分包设置</legend><ProtocolSettings value={state.metadata ?? {}} onChange={metadata=>controller.metadata(metadata)} definitions={state.definitions} packetIndex={packetIndex} setPacketIndex={selectPacket} onDefinitionsChange={definitions=>controller.patchEditor({definitions,dirty:true})} onRenumber={renumber} onError={message=>controller.patch({error:message})} externalPacketIds={externalPacketIds}/></fieldset></div>}
+    {panel === 'table' && <div className="vtm-review-tools">
+      <input type="search" placeholder="搜索编号或名称" aria-label="筛选编辑列表" value={query} onChange={e => { setQuery(e.target.value); setSelected([]); setScroll(0); if (table.current) table.current.scrollTop = 0; }}/>
+      {packets.length > 0 && <select aria-label="筛选分包" value={packetIndex} onChange={e => selectPacket(Number(e.target.value))}>
+        <option value={-1}>全部分包</option>{packets.map((item, i) => <option key={item.id} value={i}>{item.name || item.id}</option>)}
+      </select>}
+      {filtered.length !== state.definitions.length && <small>{filtered.length} 项</small>}
+      <span className="vtm-flex"/>
+      {!draft && <button disabled={isSetRoot} onClick={() => add(true)}>添加遥测</button>}
+      <button disabled={selected.length !== 1 || isSetRoot} onClick={() => editRow(selected[0])}>编辑</button>
+      <details className="vtm-editor-column-menu" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) event.currentTarget.open = false; }}><summary>显示列</summary><div className="vtm-dropdown">{columns.filter(column => column.optional).map(column => <label key={column.key}><input type="checkbox" checked={!hiddenColumns.includes(column.key)} onChange={event => controller.display({ [columnKey]: event.target.checked ? hiddenColumns.filter(key => key !== column.key) : [...hiddenColumns, column.key] })}/>{column.label}</label>)}</div></details>
+      <details className="vtm-editor-column-menu" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) event.currentTarget.open = false; }}>
+        <summary>更多</summary>
+        <div className="vtm-dropdown" onClick={event => {
+          if ((event.target as HTMLElement).closest('button')) event.currentTarget.closest('details')!.open = false;
+        }}>{draft && <button disabled={isSetRoot} onClick={() => add(true)}>添加遥测</button>}<button disabled={selected.length !== 1 || isSetRoot} onClick={duplicateRow}>复制</button><button disabled={!selected.length} onClick={remove}>删除</button><button disabled={!selected.length} onClick={() => move(-1)}>上移</button><button disabled={!selected.length} onClick={() => move(1)}>下移</button><button disabled={!selected.length} onClick={copyDefinitions}>复制选中定义</button><button onClick={() => controller.patch({ modal: { kind: 'paste' } })}>粘贴定义…</button><button disabled={isSetRoot} onClick={renumber}>按 ID 格式重新编号</button><button onClick={() => { if (draft) setPanel('issues'); void controller.validate(); }}>验证公式 / 协议</button><label className="vtm-linked"><input type="checkbox" checked={state.autoUpdateFollowing} onChange={e => void controller.preference(e.target.checked)}/>自动更新后续遥测 ID 和报文位置</label></div>
+      </details>
+    </div>}
+    {state.editor?.importDraft && panel === 'issues' && <section className="vtm-review-issues">
+      <button className="vtm-review-validate" disabled={!!state.busy || !!state.editor.offsetError} onClick={() => void controller.validate()}>重新校验</button>
       {plannedDefinitions.length > 0 && <label className="vtm-planned-import"><input type="checkbox" checked={plannedEnabled} onChange={event => controller.patchEditor({ definitions: state.definitions.map(definition => definition.availability === 'planned' ? { ...definition, enabled: event.target.checked } : definition), dirty: true, importDraft: { ...state.editor!.importDraft!, warningReviewRequired: false, warningReviewAccepted: false } })}/>导入并启用 {plannedDefinitions.length} 条 planned 遥测</label>}      {state.editor.importDraft.warningReviewRequired && Number(state.editor.importDraft.warningTotal) > 0 &&
         Number(state.editor.importDraft.errorTotal) === 0 && <label className="vtm-warning-review-ack">
           <input type="checkbox" checked={!!state.editor.importDraft.warningReviewAccepted}
@@ -1041,9 +1120,11 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
         onSeverity={severity => void controller.filterIssues(severity, String(state.editor?.importDraft?.issueQuery ?? ''))}
         onQuery={query => void controller.filterIssues((state.editor?.importDraft?.issueSeverity ?? 'all') as IssueSeverity, query)}
         onNext={() => void controller.nextImportIssues()}
-        onLocate={(issue, edit) => controller.locateIssue(issue, edit)}/>
+        onLocate={(issue, edit) => { setPanel('table'); controller.locateIssue(issue, edit); }}/>
 
-      {Number(state.editor.importDraft.tableCount ?? 0) > 0 && <ImportTableMapper controller={controller}
+    </section>}
+    {state.editor?.importDraft && panel === 'mapping' && mappingAvailable && !state.editor.offsetError &&
+      <div className="vtm-review-mapping"><ImportTableMapper controller={controller}
         draft={state.editor.importDraft} protocol={controller.importProtocol()}
         onDraft={(draft, protocol) => {
           controller.setImportDraft({
@@ -1051,14 +1132,14 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
             sourceEdited: true,
           }, protocol, state.editor?.sourceName);
           controller.patchEditor({ dirty: true });
-        }}/>}
-    </details>}
-    <div className="vtm-table-scroll" ref={table} onScroll={e => setScroll(e.currentTarget.scrollTop)}><table className="vtm-editor-table" style={{width:editorTableWidth}}>
+          setPanel('table');
+        }}/></div>}
+    <div className="vtm-table-scroll" style={panel === 'table' ? undefined : { display: 'none' }} ref={table} onScroll={e => setScroll(e.currentTarget.scrollTop)}><table className="vtm-editor-table" style={{width:editorTableWidth}}>
       <colgroup><col style={{width:40}}/>{visibleEditorColumns.map(column=><col key={column.key} style={{width:columnWidths[column.key] ?? column.width}}/>)}</colgroup><thead><tr><th scope="col" className="vtm-editor-row-number">序号</th>{visibleEditorColumns.map(column => <th key={column.key} style={{width:columnWidths[column.key] ?? column.width}}>{column.label}<span role="separator" aria-orientation="vertical" className="vtm-column-resizer" onPointerDown={event => resizeEditorColumn(event,column,columnWidths[column.key] ?? column.width)}/></th>)}</tr></thead><tbody>
       {start > 0 && <tr style={{ height: start * 30 }}><td colSpan={visibleEditorColumns.length + 1}/></tr>}
       {shown.map(({ d, index }) => <tr data-definition-index={index} className={selected.includes(index) ? 'selected' : ''} key={index} onDoubleClick={() => editRow(index)} onClick={event => setSelected(event.ctrlKey || event.metaKey ? selected.includes(index) ? selected.filter(i => i !== index) : [...selected, index] : [index])} onContextMenu={event => { event.preventDefault(); if (!selected.includes(index)) setSelected([index]); setContext({ x: Math.min(event.clientX, window.innerWidth - 200), y: Math.min(event.clientY, window.innerHeight - 260) }); }}>
         <th scope="row" className="vtm-editor-row-number">{index + 1}</th>
-        {visibleEditorColumns.map(column => { const text = String(column.read(d) ?? ''); return <td key={column.key} title={text}>{text}</td>; })}
+        {visibleEditorColumns.map(column => { const text = String(column.read(d) ?? ''); return <td key={column.key} data-column={column.key} title={text}>{text}</td>; })}
       </tr>)}
       {start + shown.length < filtered.length && <tr style={{ height: (filtered.length - start - shown.length) * 30 }}><td colSpan={visibleEditorColumns.length + 1}/></tr>}
     </tbody></table></div>

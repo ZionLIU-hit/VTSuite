@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readFile, realpath, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
 import lockfile from 'proper-lockfile';
 import type { NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { normalizeType, parameterValue, parseOptions, resolveInitial, type ParameterDefinition, type TableInfo, type TableReview } from './parameter-table.js';
-
-interface Table extends TableInfo { schemaVersion: 1; modelId: string; rows: ParameterDefinition[] }
+import { ParameterCache, cacheFile, type Table } from '../../vtsuite-telecommand/src/parameter-cache.js';
 interface Candidate { modelId: string; file: string; token: string; filename: string; workbook: ExcelJS.Workbook; sheet: string; rows: ParameterDefinition[]; expires: number }
 type Scope = Pick<NativeModelScope, 'modelId' | 'rootPath'>;
 
@@ -57,6 +56,14 @@ export function readParameterSheet(sheet: ExcelJS.Worksheet) {
         description: read('数据说明', '说明'), initial: read('初始化值', '初始值', '值'),
         options: parseOptions(read('取值含义'), type),
       };
+      if (type === 'raw') {
+        const length = read('原码长度', '原码字节数', '字节长度', '长度（字节）', '长度(字节)', '长度');
+        if (length && length !== '/') {
+          if (!/^\d+$/.test(length) || Number(length) < 1 || Number(length) > 65522)
+            throw new Error('原码长度应为 1–65522 的整数字节数');
+          field.rawLength = Number(length);
+        }
+      }
       if (field.initial) parameterValue(field, resolveInitial(field));
       for (const option of field.options) parameterValue(field, option.value);
       rows.push(field);
@@ -67,17 +74,6 @@ export function readParameterSheet(sheet: ExcelJS.Worksheet) {
   return rows;
 }
 
-async function statOptional(file: string) {
-  try { return await lstat(file); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-}
-async function cacheFile(scope: Scope) {
-  if (!scope.rootPath) throw new Error('请先为当前型号设置主目录');
-  const directory = path.join(await realpath(scope.rootPath), '.vtsuite');
-  const info = await statOptional(directory);
-  if (info && (info.isSymbolicLink() || !info.isDirectory())) throw new Error('型号配置目录必须是普通目录');
-  return path.join(directory, 'parameter-table.json');
-}
 function summarize(table: Table): TableInfo {
   const { filename, sheet, revision, count, importedAt } = table;
   return { filename, sheet, revision, count, importedAt };
@@ -95,27 +91,14 @@ function review(candidate: Candidate, sheet: ExcelJS.Worksheet): TableReview {
 // Per-gateway state. The picker grants one immutable import snapshot; clients cannot pass an arbitrary file path.
 export class ParameterTableStore {
   private candidate?: Candidate;
-  private cache?: { file: string; stamp: string; table: Table };
-  private async load(modelId: string, file: string) {
-    const info = await statOptional(file);
-    if (!info) return undefined;
-    if (!info.isFile() || info.isSymbolicLink()) throw new Error('参数总表缓存必须是普通文件');
-    const stamp = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join('/');
-    if (this.cache?.file === file && this.cache.stamp === stamp && this.cache.table.modelId === modelId) return this.cache.table;
-    const table = JSON.parse(await readFile(file, 'utf8')) as Table;
-    if (table.modelId !== modelId) throw new Error('总表属于其他型号，请检查型号主目录');
-    if (table.schemaVersion !== 1 || !table.revision || !Array.isArray(table.rows) || table.rows.length !== table.count)
-      throw new Error('参数总表缓存无效，原文件已保留');
-    this.cache = { file, stamp, table };
-    return table;
-  }
+  private readonly reader = new ParameterCache();
 
   async request(scope: Scope, args: Record<string, unknown>, signal: AbortSignal, pick: () => Promise<string | null>) {
     signal.throwIfAborted();
     const { modelId } = scope, file = await cacheFile(scope);
     if (this.candidate && this.candidate.expires <= Date.now()) this.candidate = undefined;
     if (args.action === 'search') {
-      const table = await this.load(modelId, file);
+      const table = await this.reader.load(modelId, file);
       if (!table) return { status: 'OK', info: null, rows: [], total: 0 };
       const terms = String(args.query ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
       const matches = terms.length ? table.rows.filter(row => {
@@ -156,7 +139,7 @@ export class ParameterTableStore {
     await mkdir(path.dirname(file), { recursive: true });
     const release = await lockfile.lock(file, { realpath: false });
     try {
-      const current = await this.load(modelId, file);
+      const current = await this.reader.load(modelId, file);
       if ((current?.revision ?? '') !== args.revision) throw new Error('参数总表已变化，请重新打开后核对');
       const temp = file + '.' + randomUUID() + '.tmp';
       const handle = await open(temp, 'wx');
@@ -168,7 +151,7 @@ export class ParameterTableStore {
         await rename(temp, file);
       } finally { await rm(temp, { force: true }); }
       this.candidate = undefined;
-      this.cache = undefined;
+      this.reader.invalidate();
       return { status: 'OK', info: summarize(table) };
     } finally { await release(); }
   }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QCache>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMutex>
@@ -52,6 +53,10 @@ private:
 
   mutable QMutex mutex_;
   QHash<QString, QueryHandle> queries_;
+  std::weak_ptr<HistoryCurrentProtocol> catalogProtocol_;
+  quint64 catalogGeneration_ = 0;
+  QList<qsizetype> catalogOrder_;
+  QCache<QByteArray, QJsonObject> viewports_{16 * 1024 * 1024};
   HistoryReplayService replayService_;
   QJsonObject plot(const QueryHandle& handle, const QJsonObject& parameters,
                    const QString& queryId,

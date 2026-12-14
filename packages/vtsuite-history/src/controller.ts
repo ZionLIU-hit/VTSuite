@@ -207,7 +207,9 @@ function queryTab(result: HistoryResult, request: Json, view: HistoryQueryTab['v
     queryId: String(result.queryId), title,
     sourceIds, fromNs, toNs, columns, rows: result.rows ?? [], pages: result.rows?.length ? [result.rows] : [], pageIndex: 0, pageSize: 100,
     nextCursor: result.nextCursor == null ? undefined : String(result.nextCursor),
-    hasMore: result.hasMore === false ? false : true, totalRows: result.totalRows == null ? undefined : String(result.totalRows),
+    hasMore: result.hasMore !== false,
+    totalRows: result.totalRows != null ? String(result.totalRows)
+      : result.hasMore === false ? String(result.rows?.length ?? 0) : undefined,
     warnings: result.warnings ?? [], diagnostics: result.diagnostics ?? [], valueMode: request.valueMode ?? 'engineering',
     sampling: request.sampling ?? 'raw', plotType: 'time', loading: false, loadingPlot: false, error: '',
     selectedCells: [], view,
@@ -659,13 +661,15 @@ export class HistoryController {
     this.active.set(key, controller);
     try {
       const result = await this.request('query.page', { queryId: tab.queryId, afterCursor: tab.nextCursor,
-        limit: tab.pageSize, valueMode: tab.valueMode, sampling: tab.sampling }, signal);
+        limit: tab.pageSize, valueMode: tab.valueMode, sampling: tab.sampling, deferTotal: true }, signal);
       if (signal.aborted || this.active.get(key) !== controller) return;
       const rows = result.rows ?? [];
       const pages = [...tab.pages, rows];
       this.updateTab(tabKey, { rows, pages, pageIndex: pages.length - 1,
         nextCursor: result.nextCursor == null ? undefined : String(result.nextCursor),
-        hasMore: result.hasMore === true, totalRows: result.totalRows == null ? tab.totalRows : String(result.totalRows),
+        hasMore: result.hasMore === true,
+        totalRows: result.totalRows != null ? String(result.totalRows)
+          : result.hasMore === false ? String(pages.reduce((count, page) => count + page.length, 0)) : tab.totalRows,
         loading: false, warnings: result.warnings ?? tab.warnings });
     } catch (error) {
       if (!signal.aborted) this.updateTab(tabKey, { loading: false, error: error instanceof Error ? error.message : String(error) });

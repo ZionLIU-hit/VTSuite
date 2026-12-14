@@ -24,6 +24,7 @@ import splitStyles from './zlq-split-page.css';
 import explorerStyles from './explorer-page.css';
 import generationStyles from './generation.css';
 import sendStyles from './send.css';
+import { InspectionPanel } from './decode-view.js';
 import { BinCatalog } from './bin-catalog.js';
 import { CommandView, TcMark, useTc } from './components.js';
 import { Explorer } from './explorer.js';
@@ -134,6 +135,7 @@ function mount(root: Context) {
         <div className="vtc-send-page" hidden={state.page !== 'catalog'}>
           <BinCatalog controller={controller} state={state} onImport={() => setBinSourceOpen(true)}/>
           <PendingPanel controller={controller} state={state} testing={ctx.vtsuiteWorkbench.testing}/>
+          <InspectionPanel controller={controller} state={state}/>
         </div>
         <div className="vtc-cut-workspace" hidden={state.page !== 'split'}><ZlqSplitPage controller={controller} state={state}/></div>
         {(state.page === 'edit' || state.page === 'generate') && <CommandView controller={controller} state={state}/>}

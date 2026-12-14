@@ -18,6 +18,10 @@
 #include "protocol/ProtocolJsonCodec.h"
 
 #include <QDateTime>
+#include <QCryptographicHash>
+#include <QMap>
+#include <QSet>
+#include <utility>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -123,14 +127,27 @@ QStringList splitIds(const QJsonArray& values) {
   return ids;
 }
 
-struct Recording {
+// Preserve the sorted, last-definition-wins ordering of the original JSON
+// catalog without constructing a JSON object for every variable on each page.
+QList<qsizetype> catalogOrder(const QVector<TelemetryDefinition>& definitions) {
+  QMap<QString,qsizetype> byId;
+  for (qsizetype index=0;index<definitions.size();++index)
+    byId.insert(definitions[index].id,index);
+  return byId.values();
+}
+
+struct ProtocolSnapshot {
+  QVector<TelemetryDefinition> definitions;
+  QJsonObject protocolMetadata;
+  QString protocolFingerprint;
+  QList<qsizetype> order;
+};
+
+struct Recording : ProtocolSnapshot {
   QString id;
   QString databasePath;
   QString protocolSnapshotPath;
   HistoryRecordingMetadata metadata;
-  QVector<TelemetryDefinition> definitions;
-  QJsonObject protocolMetadata;
-  QString protocolFingerprint;
 };
 
 QString protocolSnapshotPath(const QString& databasePath) {
@@ -138,13 +155,39 @@ QString protocolSnapshotPath(const QString& databasePath) {
   return info.dir().filePath(info.completeBaseName() + QStringLiteral(".protocol.json"));
 }
 
-bool loadProtocol(const QString& path, QVector<TelemetryDefinition>* definitions,
-                  QJsonObject* metadata, QString* error) {
-  if (!QFileInfo::exists(path)) {
-    if (error) *error = QStringLiteral("录制缺少同名 .protocol.json 协议快照。%1").arg(QFileInfo(path).fileName());
-    return false;
+ProtocolSnapshot parsedSnapshot(const QString& path) {
+  // Recordings may be copied or their protocols replaced in place. Hash the
+  // actual bytes, including display-only changes omitted by decodeFingerprint.
+  // Recording state, provenance and sequence bounds are never cached.
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly)) fail(file.errorString());
+  const auto bytes = file.readAll();
+  if (file.error() != QFile::NoError) fail(file.errorString());
+  const auto key = QCryptographicHash::hash(bytes,QCryptographicHash::Sha256);
+  static QMutex cacheMutex;
+  static QCache<QByteArray,ProtocolSnapshot> cache(64*1024*1024);
+  {
+    QMutexLocker lock(&cacheMutex);
+    if (const auto* cached=cache.object(key)) return *cached;
   }
-  return ProtocolJsonCodec::loadFromFile(path, definitions, error, metadata);
+  QJsonParseError parseError;
+  const auto document=QJsonDocument::fromJson(bytes,&parseError);
+  if (parseError.error!=QJsonParseError::NoError)
+    fail(QStringLiteral("协议加载失败：文件不是合法 JSON（%1，偏移 %2）。")
+         .arg(parseError.errorString()).arg(parseError.offset));
+  if (!document.isObject()) fail(QStringLiteral("协议加载失败：根节点必须是 JSON 对象。"));
+  ProtocolSnapshot result;
+  QString error;
+  if (!ProtocolJsonCodec::loadFromObject(document.object(),&result.definitions,&error,&result.protocolMetadata))
+    fail(error);
+  HistoryCurrentProtocol protocol;
+  protocol.setCurrent(result.definitions,result.protocolMetadata);
+  result.protocolFingerprint=protocol.decodeFingerprint(protocol.generation());
+  result.order=catalogOrder(result.definitions);
+  const auto cost=2*bytes.size()+result.definitions.size()*qsizetype(sizeof(TelemetryDefinition));
+  QMutexLocker lock(&cacheMutex);
+  cache.insert(key,new ProtocolSnapshot(result),cost);
+  return result;
 }
 
 // A managed database may coexist with old, still-open sessions. Resolve each
@@ -198,12 +241,7 @@ Recording readRecording(const RecordingRoots& roots, const QString& id, bool req
 
   recording.protocolSnapshotPath = protocolSnapshotPath(recording.databasePath);
   if (QFileInfo::exists(recording.protocolSnapshotPath)) {
-    QString error;
-    if (!loadProtocol(recording.protocolSnapshotPath, &recording.definitions,
-                      &recording.protocolMetadata, &error)) fail(error);
-    auto protocol = std::make_shared<HistoryCurrentProtocol>();
-    protocol->setCurrent(recording.definitions, recording.protocolMetadata);
-    recording.protocolFingerprint = protocol->decodeFingerprint(protocol->generation());
+    static_cast<ProtocolSnapshot&>(recording) = parsedSnapshot(recording.protocolSnapshotPath);
   } else if (requireProtocol) {
     fail(QStringLiteral("录制缺少同名 .protocol.json 协议快照。"));
   }
@@ -225,12 +263,6 @@ QJsonObject definitionIdentity(const TelemetryDefinition& definition, const QStr
           {"packetId", packetId}, {"name", definition.name}, {"variableName", definition.sourceSymbol},
           {"unit", definition.unit}, {"group", definition.subsystem}, {"type", int(definition.dataType)},
           {"bitWidth", definition.bitWidth}, {"isState", definition.semanticType != TelemetrySemanticType::Numeric}};
-}
-
-QJsonObject definitionsFor(const QVector<TelemetryDefinition>& definitions, const QString& recordingId) {
-  QJsonObject columns;
-  for (const auto& definition : definitions) columns.insert(definition.id, definitionIdentity(definition, recordingId));
-  return columns;
 }
 
 QStringList matchingKeywordFields(const QJsonObject& value, const QString& keyword,
@@ -453,6 +485,7 @@ void HistoryService::clearScope(const QString& modelId) {
     if (it->modelId == modelId) it = queries_.erase(it);
     else ++it;
   }
+  viewports_.clear();
   replayService_.clearScope(modelId);
 }
 
@@ -493,6 +526,33 @@ QJsonObject HistoryService::plot(const QueryHandle& query, const QJsonObject& pa
 
   const bool compactViewport = parameters.value("representation").toString() == QStringLiteral("viewport");
   const bool summaryOnly = parameters.value("summaryOnly").toBool();
+  // Each query id pins its recording boundaries and protocol. Reuse compact
+  // viewports across panel switches, keeping full point and summary reads fresh.
+  QByteArray viewportKey;
+  if (compactViewport && !summaryOnly) {
+    query.request.currentProtocol->ensureCurrent(query.request.protocolGeneration);
+    viewportKey = QJsonDocument(QJsonArray{queryId, QJsonArray::fromStringList(ids), plotType,
+      QString::number(fromNs), QString::number(toExclusiveNs), pixelWidth,
+      parameters.value("valueMode").toString(QStringLiteral("decoded")),
+      parameters.value("preserveContinuity").toBool(true),
+      parameters.value("preserveTransitions").toBool(false)}).toJson(QJsonDocument::Compact);
+    QMutexLocker lock(&mutex_);
+    checkpoint(token);
+    if (const auto* cached = viewports_.object(viewportKey)) return *cached;
+  }
+  const auto finish = [&](QJsonObject result) {
+    result.insert("queryId", queryId);
+    if (!viewportKey.isEmpty()) {
+      query.request.currentProtocol->ensureCurrent(query.request.protocolGeneration);
+      checkpoint(token);
+      // Include sparse precision overrides and dense state activity in the budget.
+      const auto cost = viewportKey.size() + 2 * QJsonDocument(result).toJson(QJsonDocument::Compact).size();
+      QMutexLocker lock(&mutex_);
+      if (queries_.contains(queryId) && cost <= viewports_.maxCost())
+        viewports_.insert(viewportKey, new QJsonObject(result), cost);
+    }
+    return result;
+  };
   if ((compactViewport || summaryOnly) && plotType == QStringLiteral("time")) {
     if (auto isolated = tryIsolatedHistoryViewport(query.manifest, query.columns, ids,
         fromNs, toExclusiveNs, pixelWidth, *token, summaryOnly)) {
@@ -519,8 +579,7 @@ QJsonObject HistoryService::plot(const QueryHandle& query, const QJsonObject& pa
   auto result = summaryOnly
     ? historyTimePlotSummary(*data, query.columns, ids, fromNs, toExclusiveNs, pixelWidth, plotType, timings.sourceInputSamples)
     : historyPlotJson(*data, query.columns, ids, fromNs, toExclusiveNs, pixelWidth, compactViewport);
-  result.insert("queryId", queryId);
-  return result;
+  return finish(result);
 }
 
 QJsonObject HistoryService::call(const QString& method, const QJsonObject& parameters,
@@ -539,6 +598,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       QMutexLocker lock(&mutex_);
       for (auto it = queries_.begin(); it != queries_.end();) {
         if (now - it->openedAtMs > 30 * 60 * 1000) {
+          viewports_.clear();
           expiredQueries.append({it.key(), it->modelId});
           it = queries_.erase(it);
         }
@@ -610,50 +670,57 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
     if (method == QStringLiteral("tm.history.variables")) {
       const QString recordingId = parameters.value("recordingId").toString().trimmed();
       QVector<TelemetryDefinition> definitions;
-      QString resolvedRecordingId = recordingId;
+      QList<qsizetype> order;
       if (!recordingId.isEmpty()) {
         const auto recording = readRecording(roots, recordingId, false);
         definitions = recording.definitions;
-        resolvedRecordingId = recording.id;
+        order = recording.order;
       }
       if (!recorded && definitions.isEmpty() && context.currentProtocol && context.currentProtocol->isLoaded()) {
-        context.currentProtocol->configure(context.protocolGeneration, [&](const auto& values, const auto&) {
+        const auto generation = context.protocolGeneration ? context.protocolGeneration : context.currentProtocol->generation();
+        context.currentProtocol->configure(generation, [&](const auto& values, const auto&) {
           definitions = values;
         });
+        QMutexLocker lock(&mutex_);
+        if (catalogProtocol_.lock()!=context.currentProtocol || catalogGeneration_!=generation) {
+          catalogProtocol_=context.currentProtocol;
+          catalogGeneration_=generation;
+          catalogOrder_=catalogOrder(definitions);
+        }
+        order=catalogOrder_;
       }
       if (definitions.isEmpty()) {
         fail(recordingId.isEmpty()
           ? QStringLiteral("请先加载遥测协议或选择包含协议快照的本地录制。")
           : QStringLiteral("录制没有协议快照，请先选择已加载的遥测协议。"));
       }
-      auto all = definitionsFor(definitions, resolvedRecordingId);
-      QJsonArray variables;
-      QStringList ids;
-      for (const auto& id : all.keys()) {
-        const auto variable = all.value(id).toObject();
-        const QString keyword = parameters.value("keyword").toString().trimmed();
-        const auto matchedFields = matchingKeywordFields(variable, keyword,
-          {"id", "telemetryId", "name", "variableName", "unit", "group", "referenceSourceId", "packetId"});
-        if (!keyword.isEmpty() && matchedFields.isEmpty()) continue;
-        if (!keyword.isEmpty()) {
-          QJsonObject filteredVariable = variable;
-          QJsonArray fields;
-          for (const auto& field : matchedFields) fields.append(field);
-          filteredVariable.insert("matchFields", fields);
-          all.insert(id, filteredVariable);
-        }
-        ids.append(id);
-      }
       const int offset = qMax(0, int(integerField(parameters, "offset", 0)));
       const int limit = qBound(1, int(integerField(parameters, "limit", 500)), 500);
-      for (int index = offset; index < ids.size() && variables.size() < limit; ++index) {
-        checkpoint(token);
-        variables.append(all.value(ids[index]));
+      const QString keyword = parameters.value("keyword").toString().trimmed();
+      QJsonArray variables;
+      int total = 0;
+      if (keyword.isEmpty()) {
+        total=int(order.size());
+        for (int index=offset; index<total && variables.size()<limit; ++index) {
+          checkpoint(token);
+          variables.append(definitionIdentity(definitions.at(order.at(index)),recordingId));
+        }
+      } else {
+        for (const auto index:std::as_const(order)) {
+          checkpoint(token);
+          auto variable=definitionIdentity(definitions.at(index),recordingId);
+          const auto fields=matchingKeywordFields(variable,keyword,
+            {"id", "telemetryId", "name", "variableName", "unit", "group", "referenceSourceId", "packetId"});
+          if (fields.isEmpty()) continue;
+          if (total++ < offset || variables.size()>=limit) continue;
+          variable.insert("matchFields",QJsonArray::fromStringList(fields));
+          variables.append(variable);
+        }
       }
-      const bool more = offset + variables.size() < ids.size();
-      return {{"status", "OK"}, {"recordingId", resolvedRecordingId}, {"sourceId", resolvedRecordingId},
+      const bool more = offset + variables.size() < total;
+      return {{"status", "OK"}, {"recordingId", recordingId}, {"sourceId", recordingId},
         {"variables", variables}, {"items", variables}, {"offset", offset}, {"limit", limit},
-        {"total", ids.size()}, {"nextOffset", more ? QJsonValue(offset + variables.size()) : QJsonValue(QJsonValue::Null)}};
+        {"total", total}, {"nextOffset", more ? QJsonValue(offset + variables.size()) : QJsonValue(QJsonValue::Null)}};
     }
 
     if (method == QStringLiteral("tm.history.open")) {
@@ -672,9 +739,12 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       if (recorded) queryContext.currentProtocol.reset();
       auto protocol = protocolFor(queryContext, roots, sourceIds, &generation,
         &definitions, &protocolMetadata, token);
-      QHash<QString, TelemetryDefinition> definitionsById;
-      for (const auto& definition : definitions) definitionsById.insert(definition.id, definition);
-      for (const auto& id : ids) if (!definitionsById.contains(id))
+      const QSet<QString> requested(ids.cbegin(), ids.cend());
+      QJsonObject selectedColumns;
+      for (const auto& definition : std::as_const(definitions))
+        if (requested.contains(definition.id))
+          selectedColumns.insert(definition.id, definitionIdentity(definition, sourceIds.first()));
+      for (const auto& id : ids) if (!selectedColumns.contains(id))
         fail(QStringLiteral("当前协议缺少遥测 %1。").arg(id));
 
       HistoryQueryRequest request;
@@ -715,7 +785,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       handle.hasSamples = metadata.value("has_samples").toBool();
       handle.sourceIds = QJsonArray::fromStringList(sourceIds);
       handle.frozenBounds = request.fixedBounds;
-      handle.columns = definitionsFor(definitions, sourceIds.first());
+      handle.columns = selectedColumns;
       if (sourceIds.size() > 1) {
         const QJsonArray recordings = QJsonArray::fromStringList(sourceIds);
         for (const auto& id : ids) {
@@ -787,6 +857,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       replayService_.closeForQuery(queryId, modelId);
       QMutexLocker lock(&mutex_);
       queries_.remove(queryId);
+      viewports_.clear();
       return {{"status", "OK"}, {"closed", true}, {"queryId", queryId}};
     }
 
@@ -1100,7 +1171,11 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
         fail(QStringLiteral("历史采样模式只支持原始采样或每秒末次。"));
       const QString afterCursor = parameters.value("afterCursor").toString();
       const bool explicitWindow = parameters.contains("fromNs") || parameters.contains("toNs");
-      const bool scopedSecond = sampling == QStringLiteral("second") && (explicitWindow
+      // The interactive table only needs the look-ahead row. Preserve exact
+      // counts and legacy numeric cursors for callers that did not opt in.
+      const bool deferred = parameters.value("deferTotal").toBool() && !explicitWindow
+        && !parameters.contains("variableIds");
+      const bool scopedSecond = sampling == QStringLiteral("second") && (deferred || explicitWindow
         || parameters.contains("variableIds") || afterCursor.startsWith(QStringLiteral("s:")));
       QJsonArray rows;
       bool hasMore = false;
@@ -1123,8 +1198,12 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
         for (const auto& value : page.rows) {
           const auto row = value.toObject();
           auto result = publicRow(row);
-          result.insert("bucketStartNs", row.value("time_ns"));
-          result.insert("timeNs", row.value("frame_context").toObject().value("time_ns"));
+          // The table shows the beginning of each second. Explicit viewport
+          // reads additionally expose the timestamp of the last actual sample.
+          if (!deferred) {
+            result.insert("bucketStartNs", row.value("time_ns"));
+            result.insert("timeNs", row.value("frame_context").toObject().value("time_ns"));
+          }
           rows.append(result);
         }
         return {{"status","OK"},{"queryId",queryId},{"rows",rows},{"hasMore",!page.nextCursor.isEmpty()},
@@ -1133,7 +1212,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       }
       qint64 totalRows = query.totalRows;
       bool totalRowsKnown = query.totalRowsKnown;
-      if (!explicitWindow && (!totalRowsKnown || sampling != query.sampling)) {
+      if (!deferred && !explicitWindow && (!totalRowsKnown || sampling != query.sampling)) {
         totalRows = VtmHistory::SimpleHistory::setSampling(query.descriptorPath, sampling, *token);
         totalRowsKnown = true;
         QMutexLocker lock(&mutex_);
@@ -1143,7 +1222,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
           queries_[queryId].totalRowsKnown = true;
         }
       }
-      QJsonValue totalRowsValue = explicitWindow || !totalRowsKnown
+      QJsonValue totalRowsValue = explicitWindow || !totalRowsKnown || (deferred && sampling != query.sampling)
         ? QJsonValue(QJsonValue::Null) : QJsonValue(QString::number(totalRows));
       if (sampling == QStringLiteral("raw")) {
         const qint64 fromNs = integerField(parameters, "fromNs", query.fromNs);

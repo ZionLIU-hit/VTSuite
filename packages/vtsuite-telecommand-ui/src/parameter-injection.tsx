@@ -119,12 +119,18 @@ function InjectionSession({ controller, state }: { controller: TelecommandContro
   const { modelId } = state;
   const [refresh, setRefresh] = useState(0);
   const table = useTable({ controller, modelId }, refresh);
-  const [selection, setSelection] = useState<{ revision: string; items: ParameterItem[] }>({ revision: '', items: [] });
-  const revision = table.info?.revision ?? '';
-  const items = selection.revision === revision ? selection.items : [];
-  const encoded = useMemo(() => compileInjection(items), [items]);
-  const setItems = (items: ParameterItem[]) => setSelection({ revision, items });
   const stored = state.values[injectionName];
+  const [selection, setSelection] = useState<{ revision: string; items: ParameterItem[]; restoreHash?: string }>(() => {
+    const snapshot = state.specialSnapshot;
+    return snapshot?.items && stored && compileInjection(snapshot.items).hex === stored
+      ? { revision: snapshot.revision, items: snapshot.items, restoreHash: snapshot.restoreHash } : { revision: '', items: [] };
+  });
+  const revision = table.info?.revision ?? '';
+  const restoring = !!selection.items.length && !!selection.restoreHash && selection.revision !== revision;
+  const waiting = !table.info && table.pending && !!selection.items.length;
+  const items = restoring || waiting || selection.revision === revision ? selection.items : [];
+  const encoded = useMemo(() => compileInjection(items), [items]);
+  const setItems = (items: ParameterItem[]) => setSelection(restoring && items.length ? { ...selection, items } : { revision, items });
   const hadInput = useRef(false);
   useLayoutEffect(() => {
     // Never replay a raw payload restored by the recent-values store after a model/command switch.
@@ -135,8 +141,13 @@ function InjectionSession({ controller, state }: { controller: TelecommandContro
       setSelection({ revision, items: [] });
       return;
     }
+    if (waiting) return;
+    const snapshot = controller.getSnapshot().specialSnapshot;
+    if (encoded.hex && snapshot?.items !== items) {
+      controller.patch({ specialSnapshot: { revision: selection.revision, items, ...(restoring ? { restoreHash: selection.restoreHash } : {}) } });
+    } else if (!encoded.hex && snapshot) controller.patch({ specialSnapshot: undefined });
     if (stored !== encoded.hex && (items.length || stored !== undefined)) controller.setValue(injectionName, encoded.hex);
-  }, [controller, encoded.hex, stored, modelId, state.commandId, items.length, revision]);
+  }, [controller, encoded.hex, stored, modelId, state.commandId, items, revision, waiting, restoring, selection]);
   useEffect(() => {
     const reset = (e: Event) => {
       if ((e as CustomEvent).detail !== modelId) return;
@@ -160,9 +171,10 @@ function InjectionSession({ controller, state }: { controller: TelecommandContro
       <button disabled={disabled} onClick={() => controller.patch({ modal: { kind: 'parameter-table' } })}>{table.info ? '管理总表' : '加载 XLSX'}</button>
     </div>
     {table.error && <p className="vtc-form-error" role="alert">{table.error}</p>}
-    {table.info && <>
-      <ParameterList table={table} selected={items} disabled={disabled}
-        add={field => setItems([...items, { field, value: resolveInitial(field) }])}/>
+    {restoring && !waiting && <p role="status">正在编辑生成快照。当前参数总表版本不同，清空后可改用当前总表。</p>}
+    {(table.info || restoring) && <>
+      {!restoring && <ParameterList table={table} selected={items} disabled={disabled}
+        add={field => setItems([...items, { field, value: resolveInitial(field) }])}/>}
       <div className="vtc-pt-bar"><strong>本次注入 · {items.length} 项</strong>
         {items.length > 0 && <button disabled={disabled} onClick={() => setItems([])}>清空</button>}
       </div>

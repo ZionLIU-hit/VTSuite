@@ -826,7 +826,7 @@ function mount(root: Context) {
       })}>导出诊断…</button>
       {[['查询 ID',tab.queryId],['数据来源',tab.sourceIds.map(sourceName).join('、')],['接收时间下界（含）',tab.fromNs],
         ['接收时间上界（不含）',tab.toNs],['参数数量',tab.columns.length],['读取模式',tab.sampling === 'raw' ? '原始采样' : '每秒末次'],
-        ['当前已读取行数',tab.rows.length],['总行数',tab.totalRows ?? '采样视图不提供精确总数'],
+        ['已读取行数',tab.pages.reduce((count,page)=>count+page.length,0)],['总行数',tab.totalRows ?? '读取到最后一页后显示'],
         ['部分覆盖',tab.warnings.length ? '有诊断，请核对下方信息' : 'Native 未报告部分覆盖']].map(([label,value]) =>
         <dl className="vh-diagnostic" key={label}><dt>{String(label)}</dt><dd>{String(value)}</dd></dl>)}
       {tab.warnings.map((warning,index)=><p key={index} className="vh-error">{warning}</p>)}

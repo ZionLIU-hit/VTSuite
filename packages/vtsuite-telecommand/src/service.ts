@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { lstat, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
+import { DecodeSnapshots } from './decode-snapshots.js';
 import { VtPolicy } from './vt-policy.js';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { ResourceResolver, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
@@ -63,6 +64,7 @@ export class TelecommandService {
     }
     return { status: 'OK', available: true, ...this.policy.snapshot() };
   }
+  private readonly decodeSnapshots = new DecodeSnapshots();
   readonly agentWorkflows = new AgentWorkflows(this);
   readonly access: LibraryScopeResolver;
   readonly communications: ModelCommunicationSettingsService;
@@ -240,6 +242,24 @@ export class TelecommandService {
         if (existing && existing.resourceKind !== 'tc_protocol') throw new RuntimeFailure('RESOURCE_KIND_MISMATCH', '目标已有其他用途登记，请先在型号库确认其用途，不能直接覆盖。');
       }
     }
+    // Snapshots are local metadata. Never send them to the encoder or include
+    // them in the operation ID that controls idempotent file creation.
+    let snapshot, snapshotWarning;
+    if (method === 'tc.command.generate' || (method === 'tc.command.decode' && args.specialSnapshot != null)) {
+      try { snapshot = await this.decodeSnapshots.prepare(scope, args); }
+      catch (error) {
+        if (args.specialSnapshot != null) throw error;
+        snapshotWarning = '参数总表不可用，未保存本次反解快照。';
+      }
+    }
+    if ('specialSnapshot' in args) {
+      args = { ...args };
+      delete args.specialSnapshot;
+      if (method === 'tc.command.decode') {
+        delete args.parameters;
+        delete args.commandId;
+      }
+    }
     const importCommit = method === 'tc.bin.import' && args.confirmCopy === true;
     const generation = ['tc.command.generate', 'tc.memory.write.generate', 'tc.memory.dump.generate'].includes(method);
     const operationId = importCommit
@@ -291,6 +311,26 @@ export class TelecommandService {
       }
     } finally { if (payloadFile) await rm(payloadFile, { force: true }); }
     if (result.receipt) result = await readReceipt();
+    if (result.status === 'OK') {
+      if (method === 'tc.bin.decode' || method === 'tc.command.decode') {
+        await this.decodeSnapshots.enrich(scope, result, signal, snapshot);
+      } else if (method === 'tc.command.generate') {
+        if (snapshotWarning) result.snapshotWarning = snapshotWarning;
+        if (snapshot) {
+          const artifact = (result.artifacts ?? result.files)?.[0];
+          const hash = String(artifact?.content_sha256 ?? artifact?.sha256 ?? '');
+          const source = artifact?.source_command_id ?? artifact?.sourceCommandId;
+          try {
+            if (source && source !== snapshot.commandId) throw new Error('生成回执中的指令与快照不符。');
+            if (await this.decodeSnapshots.save(scope, hash, snapshot))
+              result.snapshotWarning = '相同 BIN 对应多份不同的生成记录，反解时不能自动确认。';
+          } catch {
+            // The native write already succeeded. Do not ask for a second write.
+            result.snapshotWarning = 'BIN 已生成，但反解快照未保存。';
+          }
+        }
+      }
+    }
     if (method === 'tc.bin.import' && result.status === 'IMPORT_REVIEW_REQUIRED' && !args.offset) {
       const entries = [...result.entries];
       let cursor = result.nextOffset;

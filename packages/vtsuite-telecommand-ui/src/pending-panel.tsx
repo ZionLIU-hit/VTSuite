@@ -62,7 +62,7 @@ export function PendingPanel({ state: s, controller: c, testing }: Props) {
       <tbody>{list.map((row, i) => <tr key={row.key} ref={row.key === key ? focusRow : undefined}
         aria-selected={row.key === key} draggable={!blocked} onDragEnd={() => setOver(false)}
         onDragStart={e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData(dragType, row.key); }}
-        onDrop={e => drop(e, i)} onClick={() => !blocked && c.patch({ currentPending: row.key })}>
+        onDrop={e => drop(e, i)} onClick={() => !blocked && void c.previewPending(row.key)}>
         <td onClick={e => e.stopPropagation()}><input type="checkbox" aria-label={'选择第 ' + (i + 1) + ' 条转入测试细则'} checked={checked.includes(row.key)} disabled={blocked}
           onChange={e => setChecked(e.target.checked ? [...checked, row.key] : checked.filter(k => k !== row.key))}/></td>
         <td>{i + 1}</td>
@@ -76,8 +76,7 @@ export function PendingPanel({ state: s, controller: c, testing }: Props) {
     {current && <div className="vtc-pending-detail">
       <span title={current.name}>{index + 1}. {current.name}</span>
       <small>{current.source.kind === 'bin' ? current.semantics === 'full_datagram' ? '完整报文' : 'BIN' : '生成值'} · {current.size} 字节</small>
-      {current.source.kind === 'bin' && <button disabled={blocked} onClick={() => { if (current.source.kind === 'bin') void c.previewBin(current.source.resourceId); }}>查看内容</button>}
-      {current.source.kind === 'command' && <details key={key}><summary>参数</summary><pre>{JSON.stringify(current.source.parameters, null, 2)}</pre></details>}
+      <button disabled={blocked || s.binSettingsDirty} onClick={() => void c.previewPending(key)}>查看内容</button>
     </div>}
     <footer>
       <button disabled={blocked || !rows.length} onClick={openTransfer}>{selected.length ? '选中 ' + selected.length + ' 条' : '全部'}转入测试细则…</button>

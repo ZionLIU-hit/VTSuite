@@ -7,7 +7,7 @@ export function isParameterInjection(definition?: Record<string, any>) {
 }
 
 export interface ParameterDefinition {
-  row: number; code: string; name: string; type: string; little: boolean;
+  row: number; code: string; name: string; type: string; little: boolean; rawLength?: number;
   symbol: string; variable: string; group: string; description: string; unit: string; initial: string;
   options: { value: string; label: string }[];
 }
@@ -61,7 +61,12 @@ export function parameterValue(field: ParameterDefinition, input: string) {
   const text = input.trim();
   if (!text) throw new Error('请输入本次值');
   const type = normalizeType(field.type);
-  if (type === 'raw') return rawBytes(text);
+  if (type === 'raw') {
+    const encoded = rawBytes(text);
+    if (field.rawLength != null && encoded.length !== 2 * field.rawLength)
+      throw new Error('原码长度必须为 ' + field.rawLength + ' 字节');
+    return encoded;
+  }
   const bits = Number(type.match(/\d+$/)![0]);
   const bytes = new Uint8Array(bits / 8);
   const raw = /^(int32|float32|float64)$/.test(type) && /^0x/i.test(text);

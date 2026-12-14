@@ -21,8 +21,17 @@
 .vtc-send-page input[type=checkbox]{min-height:0;width:14px;height:14px;accent-color:var(--tc-accent);vertical-align:middle}
 .vtc-send-page .vtc-catalog-list tbody tr[draggable=true]{cursor:grab}
 .vtc-send-page .vtc-catalog-list tbody tr[draggable=true]:active{cursor:grabbing}
-.vtc-send-page .vtc-catalog-info{max-height:32%;overflow:auto;overflow-wrap:anywhere}
-.vtc-send-page .vtc-catalog-info pre,.vtc-pending-detail pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+.vtc-send-page:has(>.vtc-inspection){grid-template-rows:minmax(330px,1fr) auto}
+.vtc-inspection{grid-column:1/-1;height:clamp(180px,29vh,320px);min-width:0;overflow:auto;border-top:1px solid var(--tc-border);padding:0 12px 8px;overflow-wrap:anywhere}
+.vtc-inspection header{color:var(--tc-muted);font-size:var(--vtsuite-font-detail,13px);gap:8px}
+.vtc-inspection header strong{max-width:40%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--tc-text);margin-inline-end:0}
+.vtc-inspection .vtc-decode-match{border:none;margin-bottom:0}
+.vtc-inspection .vtc-decode-match table{width:100%;table-layout:auto;min-width:0}
+.vtc-inspection .vtc-decode-match th:nth-child(n){width:auto}
+.vtc-inspection .vtc-decode-match :is(th,td){padding:4px 8px;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.vtc-inspection .vtc-raw-hex{margin:0;padding-top:6px}
+.vtc-inspection .vtc-raw-hex>div{flex-wrap:wrap}
+.vtc-inspection .vtc-raw-hex pre{flex-basis:320px;user-select:text}
 .vtc-send-page .vtc-pending-detail{max-height:25%;overflow:auto;color:var(--tc-muted)}
 .vtc-send-page .vtc-pending-detail span{color:var(--tc-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vtc-send-page .vtc-pending-detail details[open]{width:100%}
@@ -33,6 +42,7 @@
 .vtc-drop-hint{padding:32px 14px;text-align:center;color:var(--tc-muted)}
 .vtc-transfer-steps{max-height:38vh;overflow:auto;line-height:1.9;overflow-wrap:anywhere}
 @container (max-width:720px){
+ .vtc-inspection{min-height:220px}
  .vtc-send-page>.vtc-catalog,.vtc-send-page>.vtc-pending{grid-column:1/-1;min-height:290px}
  .vtc-send-page>.vtc-pending{border-top:1px solid var(--tc-border);border-inline-start:0}
 }

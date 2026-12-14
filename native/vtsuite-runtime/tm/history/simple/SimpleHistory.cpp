@@ -1976,9 +1976,20 @@ void orderedRows(const QJsonObject& m,const std::optional<FrameKey>& after,
         sourceStream.store->initialize(session,m.value("decoder_fingerprint").toString(),{},{});
         for(const auto& domain:sourceStream.store->domains())sourceStream.domains.insert(domain.key,domain);
         sourceStream.request={{},integer(m,"from_ns"),integer(m,"to_ns"),integer(source,"upper_sequence"),false};
-        for(const auto& variable:sourceStream.store->variables())if(ids.contains(variable.id)){
+        // A table may display just a few IDs from a protocol of thousands.
+        // Use the dictionary's unique id index instead of parsing every enum.
+        const auto selectVariable=[&](const Variable& variable) {
             sourceStream.variables.insert(variable.key,variable);
             sourceStream.request.variables.append(variable.key);
+        };
+        if(ids.size()<=100) {
+            for(const auto& id:ids)
+                if(const auto variable=sourceStream.store->variable(id)) selectVariable(*variable);
+            std::sort(sourceStream.request.variables.begin(),sourceStream.request.variables.end());
+        } else {
+            const QSet<QString> wanted(ids.cbegin(),ids.cend());
+            for(const auto& variable:sourceStream.store->variables())
+                if(wanted.contains(variable.id)) selectVariable(variable);
         }
         if(sourceStream.request.variables.isEmpty())continue;
         if(after){
@@ -2235,6 +2246,8 @@ std::shared_ptr<const VtmPlot::PlotDataSet> plot(const std::shared_ptr<const His
                 SimplePlot::Window window;
                 bool exactCoordinates;
                 std::map<qint64,std::unique_ptr<SimplePlot::ObservationReducer>> reducers;
+                qint64 lastDomain=0;
+                SimplePlot::ObservationReducer* lastReducer=nullptr;
             };
             std::vector<PanelRead> reads;
             for(const auto& panel:panels) {
@@ -2283,9 +2296,14 @@ std::shared_ptr<const VtmPlot::PlotDataSet> plot(const std::shared_ptr<const His
                         continue;
                     }
                     if(row.timeNs<target.window.fromNs || row.timeNs>target.window.toNs) continue;
-                    auto& reducer=target.reducers[row.domain];
-                    if(!reducer) reducer=std::make_unique<SimplePlot::ObservationReducer>(variable.key,target.window);
-                    if(reducer->append(row)==SimplePlot::AppendResult::OutOfOrder)
+                    // A compact block normally stays within a single domain.
+                    if(!target.lastReducer || target.lastDomain!=row.domain) {
+                        auto& reducer=target.reducers[row.domain];
+                        if(!reducer) reducer=std::make_unique<SimplePlot::ObservationReducer>(variable.key,target.window);
+                        target.lastReducer=reducer.get();
+                        target.lastDomain=row.domain;
+                    }
+                    if(target.lastReducer->append(row)==SimplePlot::AppendResult::OutOfOrder)
                         HistorySql::fail(QStringLiteral("历史观测读取顺序违反时间/序号契约。"));
                 }
                 return !cancel.load(std::memory_order_relaxed);
