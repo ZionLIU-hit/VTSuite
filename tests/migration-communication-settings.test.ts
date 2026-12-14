@@ -154,3 +154,34 @@ test('standard envelope selection is model-owned, preserves legacy prefixes and 
   await writeFile(file, JSON.stringify({ ...stored, standard: invalid }));
   await assert.rejects(f.service.snapshot(model.id, signal()), (e: any) => e.status === 'INVALID_ENVELOPE');
 });
+
+test('a fresh standard interface uses ZLQ, dynamics stays raw and port changes preserve both', async t => {
+  const f = await fixture(t), model = await f.model('新型号');
+  const initial = (await f.service.get(model.id, signal())).settings!;
+  assert.equal(initial.standard.wrapStandard, true);
+  assert.equal(initial.standard.standardEnvelope, 'zlq_eb90');
+  assert.equal(initial.standard.mode, 'simulation');
+  assert.equal(initial.dynamics.wrapStandard, false);
+  assert.equal(initial.dynamics.standardEnvelope, undefined);
+  const changed = await f.service.update(model.id, 'standard', { port: 51234 }, initial.revision, undefined, signal());
+  assert.equal(changed.status, 'OK');
+  assert.deepEqual(changed.settings!.standard, { ...initial.standard, port: 51234 });
+  assert.deepEqual(changed.settings!.dynamics, initial.dynamics);
+});
+
+test('existing standard targets retain their previous layout until explicitly migrated and reviewed', async t => {
+  const f = await fixture(t), model = await f.model('原接口');
+  const existing = { ...standard, mode: 'real', wrapStandard: true, standardPrefix: 'CAFE' };
+  f.legacy.set(model.id, { realSendingAllowed: true, interfaces: [{ targetType: 'standard', configuration: existing }] });
+  const initial = (await f.service.get(model.id, signal())).settings!;
+  assert.deepEqual(initial.standard, existing);
+  const oldReview = await f.service.review(model.id, 'standard', existing, initial.revision, signal());
+  const migration = { ...existing, standardEnvelope: 'zlq_eb90' };
+  const rejected = await f.service.update(model.id, 'standard', migration, initial.revision, oldReview.bindingMessage, signal());
+  assert.equal(rejected.status, 'HUMAN_APPROVAL_REQUIRED');
+  assert.deepEqual((await f.service.snapshot(model.id, signal()))!.standard, existing);
+  const reviewed = await f.service.review(model.id, 'standard', migration, initial.revision, signal());
+  const saved = await f.service.update(model.id, 'standard', migration, initial.revision, reviewed.bindingMessage, signal());
+  assert.equal(saved.status, 'OK');
+  assert.deepEqual(saved.settings!.standard, migration);
+});

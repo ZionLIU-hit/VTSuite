@@ -6,13 +6,12 @@ import { type ModalProps as Props } from './modal-frame.js';
 import { SimpleModal } from './simple-modals.js';
 import { RegisteredResourcePicker } from './registered-resource-picker.js';
 import { ProtocolFileModal } from './protocol-file-modal.js';
-import { ZlqSplitModal } from './zlq-split-modal.js';
 import { ParameterTableManager } from './parameter-injection.js';
 import { XlsxProtocolModal } from './xlsx-protocol-modal.js';
 import { SaveBinModal } from './save-bin-modal.js';
 export function Modals(props: Props) {
   const state = useTc(props.controller), modal = state.modal; if (!modal) return null;
-  if (modal.kind === 'zlq-split') return <ZlqSplitModal key={state.modelId} controller={props.controller}/>;
+  if (modal.kind === 'pending-transfer') return null;
   if (modal.kind === 'xlsx-protocol') return <XlsxProtocolModal key={state.modelId} controller={props.controller}/>;
   if (modal.kind === 'parameter-table') return <ParameterTableManager key={state.modelId} modelId={state.modelId} controller={props.controller} onClose={() => props.controller.patch({ modal: null })}/>;
   if (modal.kind === 'resource') return <RegisteredResourcePicker {...props}/>;

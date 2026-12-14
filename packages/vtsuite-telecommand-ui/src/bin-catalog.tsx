@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import type { TcState, TelecommandController } from './controller.js';
 import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
+import { DecodeView } from './decode-view.js';
 import { useTc } from './components.js';
 import { Frame } from './modal-frame.js';
 import { suggestBinIdentity } from './bin-identity.js';
@@ -8,7 +9,7 @@ import { suggestBinIdentity } from './bin-identity.js';
 type Row = { name: string; path: string; resourceId: string; size: number; sameContentCount: number; metadata: Record<string, string> };
 const semantics: Record<string, string> = { command_payload: '源包', full_datagram: '完整报文', unknown: '未确认' };
 
-export function BinCatalog({ controller, state }: { controller: TelecommandController; state: TcState }) {
+export function BinCatalog({ controller, state, onImport }: { controller: TelecommandController; state: TcState; onImport(): void }) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('*');
   const [duplicates, setDuplicates] = useState(false);
@@ -20,6 +21,14 @@ export function BinCatalog({ controller, state }: { controller: TelecommandContr
   const [pending, setPending] = useState(false);
   const [issue, setIssue] = useState('');
   const id = state.modelId;
+  const [picks, setPicks] = useState<string[]>([]);
+  const tap = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(tap.current), [id, state.page, query, category, duplicates, offset]);
+  useEffect(() => setPicks([]), [query, category, duplicates]);
+  const stage = async (ids: string[]) => {
+    clearTimeout(tap.current);
+    if (await controller.enqueueBins(ids, id)) setPicks(old => old.filter(key => !ids.includes(key)));
+  };
   const current = () => controller.getSnapshot().modelId === id;
   const selectedRow = page.rows.find(row => row.resourceId === state.binId);
   const revision = JSON.stringify(['catalogHash', 'commandCode', 'commandName', 'category', 'targetType', 'payloadSemantics']
@@ -30,7 +39,7 @@ export function BinCatalog({ controller, state }: { controller: TelecommandContr
     previous.current = { resource: state.binId, revision };
   }, [state.binId, revision]);
   useEffect(() => {
-    if (!id) return;
+    if (!id || state.page !== 'catalog') return;
     let live = true;
     setPending(true);
     const timer = setTimeout(() => {
@@ -43,17 +52,9 @@ export function BinCatalog({ controller, state }: { controller: TelecommandContr
       }).catch(error => { if (live) setIssue(String(error)); }).finally(() => { if (live) setPending(false); });
     }, 160);
     return () => { live = false; clearTimeout(timer); };
-  }, [controller, id, query, offset, category, duplicates, reload]);
+  }, [controller, id, state.page, state.catalogRevision, query, offset, category, duplicates, reload]);
   const blocked = !!state.busy || pending || !!issue;
-  const preview = async (row: Row) => {
-    if (blocked) return;
-    if (state.binId !== row.resourceId) await controller.selectBin(row.resourceId);
-    if (!current() || controller.getSnapshot().binId !== row.resourceId || controller.getSnapshot().binSettingsDirty) return;
-    controller.patch({ binHex: undefined, binVerifiedHash: undefined }, id);
-    await controller.verifyBin();
-    const snapshot = controller.getSnapshot();
-    if (current() && snapshot.binId === row.resourceId && !snapshot.error && snapshot.binVerifiedHash) await controller.readBin();
-  };
+  const preview = (row: Row) => controller.previewBin(row.resourceId);
   const scanPage = async () => {
     await controller.work('核对本页 BIN', async modelId => {
       let count = 0;
@@ -78,6 +79,10 @@ export function BinCatalog({ controller, state }: { controller: TelecommandContr
   };
   return <section className="vtc-catalog" aria-label="成品指令库">
     <header>
+      <strong>指令库</strong>
+      <button disabled={!!state.busy} onClick={onImport}>导入 BIN</button>
+    </header>
+    <header>
       <input type="search" value={query} placeholder="搜索编号、名称、分类或源指令" aria-label="搜索成品指令" onChange={e => { setQuery(e.target.value); resetPage(); }}/>
       <select value={category} aria-label="筛选成品分类" onChange={e => { setCategory(e.target.value); resetPage(); }}>
         <option value="*">全部分类</option>
@@ -89,20 +94,27 @@ export function BinCatalog({ controller, state }: { controller: TelecommandContr
       <button disabled={pending || !!state.busy} onClick={() => setReload(value => value + 1)}>刷新</button>
     </header>
     <div className="vtc-catalog-list">
-      <table><thead><tr><th>编号</th><th>指令名称 / 文件</th><th>分类</th><th>内容</th><th>字节</th><th>来源</th></tr></thead>
+      <table><thead><tr><th><input type="checkbox" aria-label="选择本页指令" checked={!!page.rows.length && page.rows.every(r => picks.includes(r.resourceId))} disabled={blocked || !page.rows.length} onChange={e => setPicks(e.target.checked ? [...new Set([...picks, ...page.rows.map(r => r.resourceId)])] : picks.filter(k => !page.rows.some(r => r.resourceId === k)))}/></th><th>编号</th><th>指令名称 / 文件</th><th>分类</th><th>内容</th><th aria-label="加入待发区"/></tr></thead>
         <tbody>{!issue && page.rows.map(row => {
           const meta = row.metadata;
           return <tr key={row.resourceId} aria-selected={row.resourceId === state.binId}
             {...commandDragProps(!blocked && !(state.binSettingsDirty && row.resourceId === state.binId)
               ? { kind: 'bin', modelId: id, resourceId: row.resourceId, name: meta.commandName || row.name } : undefined)}
-            onClick={() => void preview(row)}>
+            onClick={() => { if (blocked) return; clearTimeout(tap.current); tap.current = setTimeout(() => { if (current()) void preview(row); }, 250); }}
+            onDoubleClick={() => { if (!blocked) void stage([row.resourceId]); }}
+            onKeyDown={e => { if (e.key === 'Enter' && !blocked) { e.preventDefault(); void stage([row.resourceId]); } }}>
+            <td onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
+              <input type="checkbox" aria-label={'选择 ' + (meta.commandName || row.name)} disabled={blocked}
+                checked={picks.includes(row.resourceId)} onChange={e => setPicks(e.target.checked ? [...picks, row.resourceId] : picks.filter(k => k !== row.resourceId))}/>
+            </td>
             <td>{meta.commandCode || '—'}</td>
-            <td><button className="vtc-bin-link" disabled={blocked} title={row.path}>{meta.commandName || row.name}</button>
+            <td><button className="vtc-bin-link" disabled={blocked} title={row.path + ' · ' + row.size + ' 字节'}>{meta.commandName || row.name}</button>
               {row.sameContentCount > 1 && <small title={'最近校验内容相同，共 ' + row.sameContentCount + ' 条'}>同内容 ×{row.sameContentCount}</small>}</td>
             <td>{meta.category || '未分类'}</td>
             <td title={meta.payloadSemantics ? undefined : '未设置，默认按接口封装'}>{semantics[meta.payloadSemantics] || '源包（默认）'}</td>
-            <td>{row.size.toLocaleString()}</td>
-            <td title={row.path}>{meta.sourceCommandId || row.name}</td>
+            <td onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
+              <button className="vtc-add-one" aria-label={'加入待发区 ' + (meta.commandName || row.name)} title={'加入待发区 · ' + row.size + ' 字节'}
+                disabled={blocked || state.binSettingsDirty} onClick={() => void stage([row.resourceId])}>＋</button></td>
           </tr>;
         })}</tbody>
       </table>
@@ -115,19 +127,23 @@ export function BinCatalog({ controller, state }: { controller: TelecommandContr
       <button disabled={blocked || !offset} onClick={() => setPages(previous => previous.slice(0, -1))}>上一页</button>
       <button disabled={blocked || page.next == null} onClick={() => setPages(previous => [...previous, page.next!])}>下一页</button>
       <span className="vtc-catalog-gap"/>
+      {!!picks.length && <button disabled={blocked} onClick={() => setPicks([])}>取消勾选</button>}
       <button disabled={blocked || !selected} onClick={() => controller.patch({ modal: { kind: 'bin-settings', categories: page.groups } })}>编辑指令{state.binSettingsDirty ? ' *' : ''}</button>
       <button disabled={blocked || !selected || state.binSettingsDirty} onClick={() => void verifyAndRead()}>预览</button>
-      <button className="vtc-primary" disabled={blocked || !selected || changed || state.binSettingsDirty || state.binHexStale || !hash || !hex || state.binSettings.payloadSemantics === 'unknown'}
-        onClick={() => void controller.prepareSend('bin')}>申请发送审核</button>
+      <button className="vtc-primary" disabled={blocked || state.binSettingsDirty || (!picks.length && (!selected || changed))}
+        onClick={() => void stage(picks.length ? picks : [state.binId])}>加入待发区{picks.length ? ' (' + picks.length + ')' : ''} →</button>
     </footer>
-    {selected && <div className="vtc-catalog-info">
-      <div title={selected.path}><strong>{selected.name}</strong> · {state.binSettings.targetType === 'dynamics' ? '动力学接口' : '标准接口'} · {selected.path}</div>
+    {state.binId && state.binInfo && <div className="vtc-catalog-info">
+      <div title={state.binInfo.file?.path}><strong>{state.binInfo.file?.name}</strong> · {state.binSettings.targetType === 'dynamics' ? '动力学接口' : '标准接口'}</div>
       {changed && <p className="vtc-form-error">文件内容与登记时不一致，请核对后重新编辑保存。</p>}
       {state.binHexStale ? <span>文件已变化，请重新预览。</span> : hash && hex ? <>
         <div className="vtc-catalog-bytes"><span title={hash}>SHA-256 {hash.slice(0, 12)}…</span><span>{hex.offset}–{hex.offset + hex.length} / {hex.totalBytes} 字节</span>
           <button disabled={blocked || !hex.offset} onClick={() => void controller.readBin(Math.max(0, hex.offset - 4096))}>上一段</button>
           <button disabled={blocked || hex.nextOffset == null} onClick={() => void controller.readBin(hex.nextOffset)}>下一段</button></div>
         <pre>{hex.hex}</pre>
+        {state.decoded && <details open><summary>指令解析</summary>
+          <DecodeView value={state.decoded} rawHex={state.decoded.decoded?.hex ?? state.decoded.hex} onCopy={text => void controller.copy(text)}/>
+        </details>}
       </> : <span>选择“预览”核对 BIN 原始内容。</span>}
     </div>}
   </section>;

@@ -1,0 +1,37 @@
+.vtc-explorer .vtc-tree-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex: none;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  line-height: 20px;
+}
+.vtc-tree-heading > strong { font-weight: 600; }
+.vtc-tree-heading > span { color: var(--tc-muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+.vtc-explorer .vtc-explorer-mode > footer .vtc-queue-selection:not(:disabled) {
+  color: var(--tc-accent);
+  border-color: color-mix(in srgb, var(--tc-accent) 32%, transparent);
+  background: color-mix(in srgb, var(--tc-accent) 8%, transparent);
+}
+.vtc-explorer .vtc-explorer-mode > footer .vtc-queue-selection:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--tc-accent) 15%, transparent);
+}
+.vtc-explorer .vtc-bin-row > button[data-bin-resource-id] {
+  padding: 3px 6px;
+  color: inherit;
+}
+.vtc-explorer .vtc-bin-row > button[data-bin-resource-id] > small {
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vtc-explorer .vtc-tree-heading .vtc-clear-open {
+  background: transparent;
+  border: 0;
+  color: var(--tc-muted);
+  font-size: 12px;
+  padding: 0 4px;
+  min-height: 20px;
+}
+.vtc-explorer .vtc-tree-heading .vtc-clear-open:hover { color: var(--tc-accent); }

@@ -1,4 +1,3 @@
-import { DecodeView } from './decode-view.js';
 export { DecodeView } from './decode-view.js';
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { TcResult } from './remote.js';
@@ -14,10 +13,12 @@ import { ResourceButton } from './shared-controls.js';
 import { fieldHexFromPreview, generationValuesWithExplicitPacketInitials, nativePreviewSendability, packetRoleLabel, validateGenerationValues } from './workspace-actions.js';
 export { ResourceButton } from './shared-controls.js';
 export function TcMark({ size = 22 }: { size?: number }) { return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 19 6-6M7 7a7 7 0 0 0 10 10L7 7Z"/><path d="M13 4a7 7 0 0 1 7 7M13 8a3 3 0 0 1 3 3M3 21h7"/><circle cx="12" cy="12" r="1"/></svg>; }
-export const useTc = (controller: TelecommandController) => useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+export const useTc = (controller: TelecommandController) => useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
 export { valueText } from './command-value-editor.js';
 export function HexView({ result, stale = false, highlightedField, onNext, onFirst, onCopy }: { result?: TcResult; stale?: boolean; highlightedField?: number; onNext?(): void; onFirst?(): void; onCopy?(hex: string): void }) {
-  if (!result) return null;
+  if (!result || stale) return <section className="vtc-hex vtc-hex-placeholder" aria-label="实际编码 HEX">
+    <header><strong>源包 HEX</strong></header><div className="vtc-hex-scroll">—</div>
+  </section>;
   const bytes = String(result.hex ?? '').split(/\s+/).filter(Boolean), offset = result.byteOffset ?? result.offset ?? 0, map = result.fieldMap ?? [];
   const segmentAt = new Map<number, Record<string, any>>();
   for (const segment of map) {
@@ -25,20 +26,57 @@ export function HexView({ result, stale = false, highlightedField, onNext, onFir
     const end = Math.min(offset + bytes.length, Number(segment.offset ?? 0) + Number(segment.length ?? 0));
     for (let index = start; index < end; index++) segmentAt.set(index, segment);
   }
-  return <section className={'vtc-hex ' + (stale ? 'is-stale' : '')} aria-label="实际编码 HEX"><header><strong>源包 HEX</strong><span>{result.totalBytes ?? result.length} 字节</span>{stale ? <span className="vtc-warning">预览已失效，请重新校验</span> : result.checksumKnown ? <span>{result.checksumValid ? '校验通过' : '校验未通过'}</span> : null}<div>{onCopy && <button disabled={stale} onClick={() => onCopy(bytes.join(' '))}>{offset > 0 || result.nextOffset != null ? '复制本段 HEX' : '复制 HEX'}</button>}{offset > 0 && onFirst && <button disabled={stale} onClick={onFirst}>回到开头</button>}{result.nextOffset != null && onNext && <button disabled={stale} onClick={onNext}>下一段</button>}</div></header><div className="vtc-hex-scroll" aria-label={`${offset} 偏移开始的 HEX 字节`}><div className="vtc-hex-bytes">{bytes.map((byte, column) => { const index = offset + column, segment = segmentAt.get(index), rawFieldIndex = segment?.fieldIndex ?? segment?.field_index, fieldIndex = Number(rawFieldIndex); return <span key={index} className={'vtc-byte ' + (segment && Number.isFinite(fieldIndex) ? `field-${Math.abs(fieldIndex + 1) % 6}` : '') + (highlightedField !== undefined && fieldIndex === highlightedField ? ' is-highlighted' : '')} title={segment ? `${segment.name} · 偏移 ${segment.offset} · ${segment.length} 字节` : `偏移 ${index}`}>{byte}</span>; })}</div></div></section>;
+  return <section className="vtc-hex" aria-label="实际编码 HEX"><header><strong>源包 HEX</strong><span>{result.totalBytes ?? result.length} 字节</span>{result.checksumKnown ? <span>{result.checksumValid ? '校验通过' : '校验未通过'}</span> : null}<div>{onCopy && <button onClick={() => onCopy(bytes.join(' '))}>{offset > 0 || result.nextOffset != null ? '复制本段 HEX' : '复制 HEX'}</button>}{offset > 0 && onFirst && <button onClick={onFirst}>回到开头</button>}{result.nextOffset != null && onNext && <button onClick={onNext}>下一段</button>}</div></header><div className="vtc-hex-scroll" aria-label={`${offset} 偏移开始的 HEX 字节`}><div className="vtc-hex-bytes">{bytes.map((byte, column) => { const index = offset + column, segment = segmentAt.get(index), rawFieldIndex = segment?.fieldIndex ?? segment?.field_index, fieldIndex = Number(rawFieldIndex); return <span key={index} className={'vtc-byte ' + (segment && Number.isFinite(fieldIndex) ? `field-${Math.abs(fieldIndex + 1) % 6}` : '') + (highlightedField !== undefined && fieldIndex === highlightedField ? ' is-highlighted' : '')} title={segment ? `${segment.name} · 偏移 ${segment.offset} · ${segment.length} 字节` : `偏移 ${index}`}>{byte}</span>; })}</div></div></section>;
 }
 
-export function CommandView({ controller, state, addTestStep }: { controller: TelecommandController; state: TcState; addTestStep?(payload: Record<string, unknown>): void }) {
-  if (state.page === 'decode') return <BinView controller={controller} state={state} addTestStep={addTestStep}/>;
+export function CommandView({ controller, state }: { controller: TelecommandController; state: TcState }) {
   if (!state.definition) return <div className="vtc-central-empty"><TcMark size={42}/><h2>{state.protocol ? '选择一条指令' : '选择遥控协议库'}</h2>{!state.protocol && <ResourceButton controller={controller} resourceType="protocol" action="open">打开已登记协议</ResourceButton>}</div>;
   const generator = String(state.commandPatch.generator_type ?? state.definition.generator_type ?? 'command').toLowerCase();
   const operation = generator.includes('memory_write') ? 'write' : generator.includes('memory_dump') ? 'dump' : undefined;
   if (state.page === 'edit') return <ProfessionalEditor controller={controller} state={state}/>;
-  if (operation) return <MemoryWorkspace key={`${state.modelId}:${state.commandId}:${operation}`} controller={controller} state={state} operation={operation}/>;
-  return <GenerationView key={JSON.stringify([state.modelId, state.protocol?.resourceId, state.commandId])} controller={controller} state={state} addTestStep={addTestStep}/>;
+  if (operation) return <MemoryWorkspace key={JSON.stringify([state.modelId, state.protocol?.resourceId, state.protocol?.version, state.commandId, operation])} controller={controller} state={state} operation={operation}/>;
+  return <GenerationView key={JSON.stringify([state.modelId, state.protocol?.resourceId, state.commandId])} controller={controller} state={state}/>;
 }
 
-function GenerationView({ controller, state, addTestStep }: { controller: TelecommandController; state: TcState; addTestStep?(payload: Record<string, unknown>): void }) {
+function inputKey(s: TcState) {
+  return JSON.stringify([s.modelId, s.protocol?.resourceId, s.protocol?.version, s.commandId, s.definition?.target_type,
+    s.valuesRevision, s.communicationRevision]);
+}
+
+// Abort on navigation or edit. The runtime may finish an already dispatched RPC despite cancellation.
+export function scheduleGenerationPreview(controller: TelecommandController, state: TcState, byteOffset: number,
+  complete: (preview?: TcResult, error?: string) => void) {
+  const abort = new AbortController();
+  const key = inputKey(state);
+  const current = () => {
+    const live = controller.getSnapshot();
+    return !abort.signal.aborted && live.page === 'generate' && !live.dirty && !live.protocolDraft?.dirty
+      && !live.externalChange && key === inputKey(live);
+  };
+  const timer = setTimeout(async () => {
+    if (!current()) return;
+    try {
+      const result = await controller.api('tc.command.preview', {
+        protocolResourceId: state.protocol?.resourceId, commandId: state.commandId, parameters: state.values,
+        targetType: state.definition?.target_type, byteOffset, byteLength: 4096,
+      }, state.modelId, abort.signal);
+      if (!current()) return;
+      if (result.status !== 'OK' || !result.hex) throw new Error(result.message || '未生成源包。');
+      if (result.commandId !== state.commandId || result.protocolResourceId !== state.protocol?.resourceId ||
+          result.protocolVersion !== state.protocol?.version)
+        throw new Error('指令定义已变化，请重新加载协议库。');
+      if (state.communicationRevision && result.transport?.revision && result.transport.revision !== state.communicationRevision)
+        throw new Error('通信配置已变化，请刷新后重试。');
+      controller.patch({ preview: result, previewStale: false }, state.modelId);
+      complete(result);
+    } catch (error) {
+      if (current()) complete(undefined, error instanceof Error ? error.message : String(error));
+    }
+  }, byteOffset ? 0 : 260);
+  return () => { clearTimeout(timer); abort.abort(); };
+}
+
+function GenerationView({ controller, state }: { controller: TelecommandController; state: TcState }) {
   const table = useRef<HTMLDivElement>(null), key = `${state.modelId}:${state.commandId}:generate`;
   const [invalidLookupFields, setInvalidLookupFields] = useState<string[]>([]);
   useLayoutEffect(() => { if (table.current) table.current.scrollTop = controller.scrollPositions.get(key) ?? 0; }, [key]);
@@ -46,56 +84,66 @@ function GenerationView({ controller, state, addTestStep }: { controller: Teleco
   const fields = state.fields.filter(row => !state.removed.includes(row.index)).map(row => ({ ...row, field: controller.currentField(row) }));
   const injection = isParameterInjection(state.definition);
   const replacement = isTelemetryReplacement(state.definition);
-  const [showHeader, setShowHeader] = useState(false);
+  const [details, setDetails] = useState(false);
   const formKey = JSON.stringify([state.modelId, state.protocol?.resourceId, state.commandId, state.protocol?.version]);
-  const hasHeader = fields.some(({field}) => !!field.packet_role && field.input_mode === 'fixed');
   const visibleRows = fields.filter(({ field }) => field.packet_role
-    ? field.input_mode !== 'fixed' || showHeader
+    ? field.input_mode !== 'fixed' || details
     : !injection && !replacement);
   const generationValues = generationValuesWithExplicitPacketInitials(fields.map(row => row.field), state.values);
   const validation = validateGenerationValues(fields.map(row => row.field), state.values, invalidLookupFields);
-  const nativeSendability = nativePreviewSendability(state.definition?.packet_format ?? state.definition?.format?.packet_format, !state.previewStale ? state.preview : undefined);
-  const nativeSendabilityBlocked = nativeSendability.blocked;
-  const nativeSendabilityMessage = nativeSendability.message;
-  const validate = () => { if (!validation) return true; controller.patch({ error: validation }); return false; };
+  const input = inputKey(state);
+  const [segment, setSegment] = useState({ input, offset: 0 });
+  const offset = segment.input === input ? segment.offset : 0;
+  const [attempt, setAttempt] = useState(0);
+  const [review, setReview] = useState<{ id: string; result?: TcResult; error?: string }>();
+  const id = JSON.stringify([input, offset, attempt]);
+  const blocked = state.externalChange ? '协议已更新，请重新加载。'
+    : state.dirty || state.protocolDraft?.dirty ? '请先保存协议修改。'
+    : !state.protocol?.resourceId ? '请选择协议库。' : validation;
+  const preview = !blocked && !state.previewStale && review?.id === id && review.result === state.preview
+    ? review.result : undefined;
+  const error = !blocked && review?.id === id ? review.error : undefined;
+  useEffect(() => {
+    if (blocked) { setReview(undefined); return; }
+    if (preview || error || state.busy) return;
+    return scheduleGenerationPreview(controller, state, offset, (result, error) => setReview({ id, result, error }));
+  }, [controller, id, blocked, preview, error, state.busy]);
+  const sendability = nativePreviewSendability(state.definition?.packet_format ?? state.definition?.format?.packet_format, preview);
+  const disabled = !!state.busy || !preview || sendability.blocked || !!(preview.checksumKnown && !preview.checksumValid);
   const target = String(state.definition?.target_type ?? 'standard');
   return <div className="vtc-command-view vtc-generation-view">
-    <div className="vtc-command-heading"><div><strong>{state.definition?.name}</strong><small>ID: {state.commandId}　分类: {state.definition?.category ?? '未分类'}　目标: {target === 'dynamics' ? '动态接口' : '标准接口'}　版本: {state.definition?.version ?? '1.0'}</small></div>
-      {hasHeader && <button aria-expanded={showHeader} onClick={() => setShowHeader(value => !value)}>{showHeader ? '收起固定头尾' : '查看固定头尾'}</button>}
+    <div className="vtc-command-heading"><div><strong>{state.definition?.name}</strong><small>{state.commandId} · {target === 'dynamics' ? '动力学接口' : '标准接口'}{details && ` · ${state.definition?.category || '未分类'} · 版本 ${state.definition?.version ?? '1.0'}`}</small></div>
+      <button aria-expanded={details} onClick={() => setDetails(value => !value)}>{details ? '收起详情' : '显示详情'}</button>
     </div>
     <div className="vtc-field-scroll vtc-generation-scroll" ref={table} onScroll={event => controller.scrollPositions.set(key, event.currentTarget.scrollTop)}>
-      <table className="vtc-field-table vtc-generation-table"><thead><tr><th>参数</th><th>数据类型</th><th>输入值</th><th>编码 HEX</th><th>说明</th></tr></thead><tbody>{visibleRows.map(row => {
-        const field = row.field, index = row.index, meanings = [field.remark || field.description, field.unit && `单位 ${field.unit}`, field.min !== undefined || field.max !== undefined ? `${field.min ?? '不限'} ～ ${field.max ?? '不限'}` : ''].filter(Boolean).join(' · ');
+      {!!visibleRows.length && <table className="vtc-field-table vtc-generation-table"><thead><tr><th>参数</th><th>输入值</th><th>单位</th><th>说明</th>{details && <><th>数据类型</th><th>编码 HEX</th></>}</tr></thead><tbody>{visibleRows.map(row => {
+        const field = row.field, index = row.index, meanings = [field.remark || field.description, field.min !== undefined || field.max !== undefined ? `${field.min ?? '不限'} ～ ${field.max ?? '不限'}` : ''].filter(Boolean).join(' · ');
         const invalid = !!state.error && (state.error.includes(String(field.name ?? '')) || state.error.includes(String(index)));
         return <tr key={row.fieldId} className={(state.highlightedField === index ? 'is-highlighted ' : '') + (invalid ? 'is-invalid' : '')} onClick={() => controller.patch({ highlightedField: index })}>
           <td><strong>{packetRoleLabel(field)}</strong></td>
-          <td>{resolvedEditorType(field)}</td>
           <td><ValueEditor field={field} value={generationValues[field.name]} onChange={value => controller.setValue(field.name, value)} onBlur={() => void controller.flushValues()} onLookupValidity={valid => setInvalidLookupFields(current => valid ? current.filter(name => name !== field.name) : current.includes(field.name) ? current : [...current, field.name])} onBits={() => controller.patch({ modal: { kind: 'bits', field, values: typeof generationValues[field.name] === 'object' ? { ...generationValues[field.name] } : {} } })}/></td>
-          <td><code className="vtc-parameter-hex">{fieldHexFromPreview(state.previewStale ? undefined : state.preview, index)}</code></td>
+          <td>{field.unit || '—'}</td>
           <td><span className="vtc-field-output" title={meanings}>{meanings || '—'}</span></td>
+          {details && <><td>{resolvedEditorType(field)}</td><td><code className="vtc-parameter-hex">{fieldHexFromPreview(preview, index)}</code></td></>}
         </tr>;
-      })}</tbody></table>
+      })}</tbody></table>}
       {replacement && <TelemetryReplacement key={formKey} controller={controller} state={state}/>}
       {injection && <ParameterInjection key={formKey} controller={controller} state={state}/>}
-      {!fields.length && <p className="vtc-empty-note">当前指令没有参数。</p>}
+      {!fields.length && !injection && !replacement && <p className="vtc-empty-note">当前指令没有参数。</p>}
       {state.nextFieldOffset !== undefined && <button className="vtc-load-more" onClick={() => void controller.loadFields()}>继续加载参数</button>}
     </div>
-    <HexView onCopy={hex => void controller.copy(hex)} result={state.preview} stale={state.previewStale || invalidLookupFields.length > 0} highlightedField={state.highlightedField} onFirst={() => { if (validate()) void controller.encode(0); }} onNext={() => { if (validate()) void controller.encode(state.preview?.nextOffset); }}/>
-    <footer className="vtc-operation-bar"><span className={nativeSendabilityBlocked ? 'vtc-native-sendability-error' : undefined} role={nativeSendabilityBlocked ? 'alert' : 'status'}>{nativeSendabilityMessage || validation || (state.previewStale ? '参数或定义已变化，需重新预览' : state.preview?.checksumKnown ? state.preview.checksumValid ? '校验通过' : '校验失败' : '')}</span><button disabled={!!state.busy} onClick={() => void controller.clearValues()}>清空本指令输入</button><button disabled={!!state.busy || !!validation} onClick={() => { if (validate()) void controller.encode(); }}>校验预览</button><button disabled={!!state.busy || !!validation || nativeSendabilityBlocked} onClick={() => { if (validate()) void controller.generate(); }}>保存 BIN</button>{addTestStep && <button disabled={!!state.busy || state.dirty || !!validation || !state.protocol?.resourceId} onClick={() => {
-      if (validate()) addTestStep({ command_source: 'protocol_command', command_id: state.commandId,
-        protocol_resource_id: state.protocol?.resourceId, parameters: structuredClone(generationValues), target_type: target });
-    }}>加入测试细则…</button>}<button className="vtc-primary" disabled={!!state.busy || !!validation || nativeSendabilityBlocked || (!!state.preview && state.previewStale)} onClick={() => { if (validate()) void controller.prepareSend(); }}>申请发送审核</button></footer>
-  </div>;
-}export const DATA_TYPES = ['uint08', 'uint16', 'uint24', 'uint32', 'uint48', 'uint64', 'sint08', 'sint16', 'sint24', 'sint32', 'sint48', 'sint64', 'float32', 'float64', '值', '原码', '指令组合', '对查值', '按位编辑', '校验和', '自动长度'];
-export function BinView({ controller, state, addTestStep }: { controller: TelecommandController; state: TcState; addTestStep?(payload: Record<string, unknown>): void }) {
-  if (!state.binInfo) return <div className="vtc-central-empty"><TcMark size={42}/><h2>选择 BIN 文件</h2></div>;
-  const decoded = state.decoded?.decoded;
-  const copy = (text: string) => { void navigator.clipboard?.writeText(text).then(() => controller.patch({ notice: '已复制到剪贴板。' })).catch(() => controller.patch({ error: '无法访问剪贴板，请手动选择并复制。' })); };
-  return <div className="vtc-bin-view vtc-bin-decode-view"><div className="vtc-command-heading"><div><strong title={state.binInfo.file?.path}>{state.binInfo.file?.name}</strong></div>
-    {addTestStep && <button disabled={!state.binId || !!state.busy || state.binSettingsDirty} onClick={() => addTestStep({
-      command_source: 'bin', bin_resource_id: state.binId, ...(state.binSettings.targetType ? { target_type: state.binSettings.targetType } : {}),
-    })}>将 BIN 加入测试细则…</button>}</div>
-
-    <div className="vtc-decode-scroll"><DecodeView value={state.decoded} rawHex={decoded?.hex ?? state.decoded?.hex} onCopy={copy}/></div>
+    <HexView onCopy={hex => void controller.copy(hex)} result={preview} highlightedField={state.highlightedField}
+      onFirst={() => setSegment({ input, offset: 0 })} onNext={() => setSegment({ input, offset: preview?.nextOffset ?? 0 })}/>
+    <footer className="vtc-operation-bar">
+      <span className={sendability.blocked || error ? 'vtc-native-sendability-error' : undefined} role="status">
+        {blocked || error || sendability.message || (!preview && '正在更新预览…')}
+      </span>
+      {error && <button disabled={!!state.busy} onClick={() => setAttempt(value => value + 1)}>重试预览</button>}
+      <button disabled={!!state.busy} onClick={() => void controller.clearValues()}>清空输入</button>
+      <button disabled={disabled} onClick={() => void controller.generate()}>保存 BIN</button>
+      <button className="vtc-primary" disabled={disabled} onClick={() => void controller.enqueueGenerated()}>加入待发区</button>
+    </footer>
   </div>;
 }
+
+export const DATA_TYPES = ['uint08', 'uint16', 'uint24', 'uint32', 'uint48', 'uint64', 'sint08', 'sint16', 'sint24', 'sint32', 'sint48', 'sint64', 'float32', 'float64', '值', '原码', '指令组合', '对查值', '按位编辑', '校验和', '自动长度'];

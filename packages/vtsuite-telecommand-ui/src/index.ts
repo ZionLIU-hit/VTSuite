@@ -10,6 +10,7 @@ import { LibraryScopeResolver, runtimeErrorResult } from '../../vtsuite-runtime-
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 import type { TelecommandService } from '../../vtsuite-telecommand/src/service.js';
 import { telecommandRemote } from './remote.js';
+import { storeSplitRange } from './zlq-split-store.js';
 import { prepareBinDirectory } from './bin-directory.js';
 import { ParameterTableStore } from './parameter-table-store.js';
 export const name = 'vtsuite-telecommand-ui';
@@ -32,6 +33,7 @@ export class TelecommandGateway extends TypertRemoteService {
       if (operation === 'status') return JSON.parse(JSON.stringify(service ? await service.status() : { status: 'CAPABILITY_UNAVAILABLE', message: '遥控服务未启用或缺少依赖，请检查插件设置。' }));
       if (operation === 'restart') { if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用或缺少依赖。'); return JSON.parse(JSON.stringify(await service.restartForOperator())); }
       const access = new LibraryScopeResolver(library), scope = await access.forModel(args.modelId, signal);
+      if (operation === 'split_store') return await storeSplitRange(scope, args, signal);
       if (operation === 'parameter_table') {
         return await this.parameterTables.request(scope, args, signal, async () => {
           const picker = this.ctx.get('vtsuiteLibraryUi') as { request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> } | undefined;

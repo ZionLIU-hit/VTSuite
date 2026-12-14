@@ -9,8 +9,10 @@ export function reconcileFieldIds(fieldIds: string[], removedIndices: number[], 
   addedIds.forEach((id, index) => ids.splice(insertionIndex + index, 0, id));
   return ids;
 }
+import { editPending, pendingBin, pendingInput, pendingStep, validatePending, type PendingItem, type QueueEdit, type TestBridge } from './pending.js';
 export interface TcState {
-  modelId: string; mode: 'protocol' | 'bin'; page: 'edit' | 'generate' | 'decode' | 'catalog'; protocolTab: 'generate' | 'edit'; binTab: 'info' | 'decode'; selectedCommandIds: string[];
+  pending: PendingItem[]; currentPending: string; catalogRevision: number;
+  modelId: string; mode: 'protocol' | 'bin'; page: 'edit' | 'generate' | 'split' | 'catalog'; protocolTab: 'generate' | 'edit'; binTab: 'info' | 'decode'; selectedCommandIds: string[];
   protocol?: TcResult; protocolDraft?: ProtocolDraft; commands: Record<string, any>[]; commandTotal: number; commandOffset?: number; commandQuery: string; collapsedCategories: string[];
   commandId: string; definition?: Record<string, any>; fields: FieldRow[]; fieldIdsByCommand: Record<string, string[]>; originalFields: Record<number, Record<string, any>>; fieldCount: number; fieldMatchedCount: number; nextFieldOffset?: number; fieldQuery: string;
   values: Record<string, any>; valuesByCommand: Record<string, Record<string, any>>; valueBindingsByCommand: Record<string, Record<string, Record<string, string>>>; valuesRevision: number; edits: Record<number, Record<string, any>>; removed: number[]; added: Record<string, any>[]; addedFieldIds: string[]; commandPatch: Record<string, any>; dirty: boolean;
@@ -20,7 +22,7 @@ export interface TcState {
   externalChange?: boolean; busy: string; error: string; notice: string; modal: { kind: string; [key: string]: any } | null;
   eventsCollapsed: boolean; eventHeight: number; agentExpanded: boolean; protocolScroll: number; binScroll: number;
 }
-const initial = (modelId: string): TcState => ({ modelId, mode: 'protocol', page: 'generate', protocolTab: 'generate', binTab: 'info', selectedCommandIds: [], commands: [], commandTotal: 0, commandQuery: '', collapsedCategories: [], commandId: '', fields: [], fieldIdsByCommand: {}, originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, fieldQuery: '', values: {}, valuesByCommand: {}, valueBindingsByCommand: {}, valuesRevision: 0, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, previewStale: false, bins: [], binTotal: 0, binQuery: '', binId: '', binSettings: {}, binSettingsDirty: false, binHexStale: false, firmwareId: '', firmwareParseRevision: 0, symbols: [], busy: '', error: '', notice: '', modal: null, eventsCollapsed: false, eventHeight: 200, agentExpanded: window.innerWidth >= 1440, protocolScroll: 0, binScroll: 0 });
+const initial = (modelId: string): TcState => ({ modelId, mode: 'bin', page: 'catalog', pending: [], currentPending: '', catalogRevision: 0, protocolTab: 'generate', binTab: 'info', selectedCommandIds: [], commands: [], commandTotal: 0, commandQuery: '', collapsedCategories: [], commandId: '', fields: [], fieldIdsByCommand: {}, originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, fieldQuery: '', values: {}, valuesByCommand: {}, valueBindingsByCommand: {}, valuesRevision: 0, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, previewStale: false, bins: [], binTotal: 0, binQuery: '', binId: '', binSettings: {}, binSettingsDirty: false, binHexStale: false, firmwareId: '', firmwareParseRevision: 0, symbols: [], busy: '', error: '', notice: '', modal: null, eventsCollapsed: true, eventHeight: 200, agentExpanded: false, protocolScroll: 0, binScroll: 0 });
 const fieldInputIdentity = (field: Record<string, any>) => ({ input_type: String(field.input_type ?? field.inputType ?? ''), data_type: String(field.data_type ?? field.output_type ?? field.outputType ?? field.type ?? ''), input_mode: String(field.input_mode ?? field.inputMode ?? 'parameter') });
 const sameInputIdentity = (left?: Record<string, string>, right?: Record<string, string>) => !!left && !!right && left.input_type === right.input_type && left.data_type === right.data_type && left.input_mode === right.input_mode;
 const allowed = new Set(['OK', 'PENDING_AUTH', 'EXISTING_REQUEST', 'IMPORT_REVIEW_REQUIRED', 'REVIEW_REQUIRED', 'AUTH_REJECTED', 'LOCAL_UDP_WRITTEN', 'LOCAL_SEND_FAILED', 'REGISTRATION_REQUIRED', 'OPEN_REQUEST_ACCEPTED']);
@@ -107,6 +109,9 @@ export class TelecommandController {
     const receivedNotice = Object.prototype.hasOwnProperty.call(patch, 'notice') && typeof patch.notice === 'string' && !!patch.notice;
     const nextPatch = pageChanged || modeChanged ? { ...patch, notice: '' } : patch;
     const next = { ...prior, ...nextPatch }, oldTimer = this.noticeTimers.get(modelId);
+    const request = patch.modal?.request;
+    if (request?.requestId && request.state && next.pending.some(row => row.requestId === request.requestId))
+      next.pending = next.pending.map(row => row.requestId === request.requestId ? { ...row, result: request.state } : row);
     if (oldTimer && (!next.notice || receivedNotice || next.notice !== prior.notice || pageChanged || modeChanged)) { clearTimeout(oldTimer); this.noticeTimers.delete(modelId); }
     if (next.notice && (receivedNotice || next.notice !== prior.notice) && !pageChanged && !modeChanged) {
       const notice = next.notice;
@@ -300,7 +305,7 @@ export class TelecommandController {
     try {
       const result = await this.api('tc.interface.list', {}, modelId);
       if (result.status !== 'OK' || !Array.isArray(result.interfaces)) return;
-      const targetType = state.preview?.targetType ?? state.definition?.target_type ?? state.modal?.request?.targetType ?? 'standard';
+      const targetType = state.modal?.request?.targetType ?? state.preview?.targetType ?? state.definition?.target_type ?? 'standard';
       const endpoint = result.interfaces.find((item: Record<string, any>) => item.targetType === targetType)?.configuration;
       if (typeof endpoint?.revision === 'string' && endpoint.revision) this.invalidateCommunicationPreview(modelId, false, endpoint.revision);
     } catch { /* A failed check does not change the saved preview; the final Native send gate remains authoritative. */ }
@@ -327,7 +332,7 @@ export class TelecommandController {
     const state = this.getSnapshot(); if (!state.protocol || state.busy) return;
     if (!discard && (this.hasEditorChanges(state) || state.protocolDraft?.dirty)) return this.patch({ modal: { kind: 'reload-changed' } });
     await this.openProtocol(state.protocol.resourceId, true, state.mode);
-    if (state.page === 'decode' && state.binId && !this.getSnapshot().dirty && !this.getSnapshot().busy) await this.decodeBin();
+    if (state.page === 'catalog' && state.binId && !this.getSnapshot().dirty && !this.getSnapshot().busy) await this.decodeBin();
   }
   async synchronizeResources() {
     const before = this.getSnapshot(), id = before.modelId;
@@ -337,7 +342,7 @@ export class TelecommandController {
       const result = await this.request('synchronize', before.protocol ? { protocolResourceId: before.protocol.resourceId } : {}, id);
       let current = this.getSnapshot(); if (current.modelId !== id || current.busy) return;
       const revision = result.revision + ':' + result.sourceRevision;
-      if (this.resourceRevisions.get(id) !== revision) { await this.library.refresh(); await this.refreshBins(0, true); this.resourceRevisions.set(id, revision); }
+      if (this.resourceRevisions.get(id) !== revision) { await this.library.refresh(); await this.refreshBins(0, true); this.resourceRevisions.set(id, revision); this.catalogChanged(id); }
       current = this.getSnapshot(); if (current.modelId !== id || current.busy) return;
       const expected = current.protocol?.file ? `${current.protocol.file.size}:${Date.parse(current.protocol.file.modifiedAt)}` : undefined;
       if (current.protocol && before.protocol?.resourceId === current.protocol.resourceId && result.protocolStamp && result.protocolStamp !== expected) {
@@ -392,7 +397,7 @@ export class TelecommandController {
       if (restoreCommand) {
         const page = beforeOpen.page;
         await this.selectCommand(restoreCommand, true, page === 'edit' || page === 'generate' ? page : undefined);
-        if (page === 'decode') this.patch({ page: 'decode' }, id);
+        if (page === 'catalog' || page === 'split') this.patch({ page, mode: 'bin' }, id);
       }
     });
   }
@@ -963,6 +968,10 @@ export class TelecommandController {
     this.patch({ error: '', modal: { kind: 'save-bin', method, args: structuredClone(args), protocolVersion: state.protocol?.version, directory, managedDirectory: managed ? directory : undefined, filename, onSaved } });
   }
   async generate() { const state = this.getSnapshot(); this.requestBinSave('tc.command.generate', { protocolResourceId: state.protocol?.resourceId, commandId: state.commandId, parameters: state.values, targetType: state.definition?.target_type }); }
+  catalogChanged(modelId = this.activeId) {
+    const s = this.states.get(modelId);
+    if (s) this.patch({ catalogRevision: s.catalogRevision + 1 }, modelId);
+  }
   async refreshBins(offset = 0, preserveLoaded = false) {
     const state = this.getSnapshot(), id = state.modelId; if (!id) return;
     try {
@@ -998,6 +1007,102 @@ export class TelecommandController {
       }
       this.patch({ decoded: { ...result, records, nextOffset: null } }, id);
     } else this.patch({ decoded: result }, id); }); }
+  async previewBin(resourceId: string) {
+    const { modelId, binSettingsDirty, busy } = this.getSnapshot();
+    if (!modelId || binSettingsDirty || busy) return;
+    await this.work('预览指令', async id => {
+      const result = await this.api('tc.bin.verify', { resourceId }, id);
+      const data = await this.api('tc.bin.read', { resourceId, expectedVersion: result.payloadHash, length: 4096 }, id);
+      this.patch({ binId: resourceId, binInfo: result, binSettings: result.metadata, binHex: data,
+        binVerifiedHash: result.payloadHash, binHexStale: false, decoded: undefined, binTab: 'info' }, id);
+    });
+    const now = this.getSnapshot();
+    if (now.modelId === modelId && now.binId === resourceId && !now.error && now.protocol && !now.dirty && !now.externalChange) await this.decodeBin();
+  }
+  private appendPending(rows: PendingItem[], model: string) {
+    const s = this.getSnapshot();
+    if (!rows.length || s.modelId !== model || rows.some(r => r.model !== model)) throw Error('型号已切换，未加入待发区。');
+    this.patch({ page: 'catalog', mode: 'bin', pending: [...s.pending, ...rows], currentPending: rows[0].key }, model);
+  }
+  async enqueueBins(resourceIds: string[], expectedModelId = this.activeId, splitHashes?: readonly string[]) {
+    const start = this.getSnapshot();
+    if (!resourceIds.length || start.modelId !== expectedModelId || !expectedModelId) return false;
+    let done = false;
+    await this.work('加入待发区', async id => {
+      if (start.binSettingsDirty) throw Error('请先保存当前指令设置。');
+      const rows: PendingItem[] = [];
+      for (const resourceId of resourceIds) {
+        if (this.activeId !== id) throw Error('型号已切换，未加入待发区。');
+        const expectedVersion = splitHashes ? splitHashes[rows.length] : resourceId === start.binId ? start.binVerifiedHash : undefined;
+        if (splitHashes && !expectedVersion) throw Error('缺少切包校验信息。');
+        const result = await this.api('tc.bin.verify', { resourceId, ...(expectedVersion ? { expectedVersion } : {}) }, id);
+        const entry = pendingBin(id, resourceId, result);
+        if (expectedVersion && entry.hash !== expectedVersion) throw Error('指令内容已改变，请重新核对。');
+        if (splitHashes && (entry.target !== 'standard' || entry.semantics !== 'command_payload')) throw Error('切包接口或报文类型不匹配。');
+        rows.push(entry);
+      }
+      this.appendPending(rows, id);
+      if (splitHashes) this.catalogChanged(id);
+      done = true;
+    });
+    return done;
+  }
+  enqueueGenerated() {
+    const s = this.getSnapshot(), p = s.preview;
+    if (!s.modelId || s.busy || s.dirty || s.externalChange || !p?.payloadHash || s.previewStale ||
+        p.protocolResourceId !== s.protocol?.resourceId || p.protocolVersion !== s.protocol?.version || p.commandId !== s.commandId ||
+        (p.sendabilityKnown && !p.sendable) || (p.checksumKnown && !p.checksumValid) || !['standard', 'dynamics'].includes(p.targetType))
+      return this.patch({ error: '请等待当前指令通过预览校验后再加入。' });
+    this.appendPending([{ key: crypto.randomUUID(), model: s.modelId, name: s.definition?.name || s.commandId, code: s.commandId,
+      hash: p.payloadHash, target: p.targetType, size: p.totalBytes, semantics: 'command_payload', source: {
+        kind: 'command', protocolResourceId: p.protocolResourceId, protocolVersion: p.protocolVersion,
+        commandId: s.commandId, parameters: structuredClone(s.values) } }], s.modelId);
+  }
+  editQueue(key: string, action: QueueEdit | number) {
+    const s = this.getSnapshot();
+    if (!s.busy && !s.modal) this.patch(editPending(s.pending, key, action));
+  }
+  private async checkPending(row: PendingItem, model: string) {
+    const live = this.getSnapshot();
+    if (live.modelId !== model || !live.pending.includes(row)) throw Error('待发区或型号已变化。');
+    if (row.source.kind === 'command' && live.protocol?.resourceId === row.source.protocolResourceId && (live.dirty || live.externalChange))
+      throw Error('请先保存或重新加载已修改的协议。');
+    await validatePending(row, model, this.api.bind(this));
+    if (this.activeId !== model) throw Error('型号已切换。');
+  }
+  async reviewPending(key: string) {
+    const s = this.getSnapshot(), row = s.pending.find(r => r.key === key);
+    if (!row || s.modal) return;
+    if (row.result === 'LOCAL_UDP_WRITTEN') return this.patch({ error: '此项已写入，请复制为新项后再复核。' });
+    if (row.result === 'PENDING_AUTH' && row.requestId) return this.reviewRequest(row.requestId);
+    await this.work('准备发送审核', async id => {
+      await this.checkPending(row, id);
+      const result = await this.api('tc.send.prepare', { ...pendingInput(row), requestId: crypto.randomUUID() }, id);
+      const req = result.request;
+      if (!req?.requestId || req.modelId !== id || req.targetType !== row.target || req.logicalPayloadHash !== row.hash ||
+          req.semantics !== row.semantics || (row.source.kind === 'command' && req.protocolResourceVersion !== row.source.protocolVersion)) {
+        if (req?.requestId && req.state === 'PENDING_AUTH') await this.api('tc.command.abort', { requestId: req.requestId }, id);
+        throw Error('审核内容与待发项不一致，请重新加入。');
+      }
+      this.patch({ pending: s.pending.map(r => r === row ? { ...r, requestId: req.requestId, result: req.state } : r),
+        modal: { kind: 'send', request: req, checked: false } }, id);
+    });
+  }
+  async transferPending(keys: string[], testing: TestBridge, destination: ReturnType<TestBridge['commandDestination']>) {
+    const s = this.getSnapshot(), selected = new Set(keys), rows = s.pending.filter(row => selected.has(row.key));
+    await this.work('核对待发指令', async id => {
+      if (!rows.length || rows.length !== selected.size) throw Error('所选待发项已变化。');
+      for (const row of rows) {
+        try { await this.checkPending(row, id); }
+        catch (error) { throw Error('「' + row.name + '」' + String(error)); }
+      }
+      const latest = testing.commandDestination();
+      if (latest.modelId !== id || JSON.stringify(latest) !== JSON.stringify(destination)) throw Error('目标细则已变化，请取消后重新选择。');
+      const result = testing.addCommands(rows.map(pendingStep));
+      if (!result.ok) throw Error(result.error);
+      this.patch({ modal: null, notice: '已转入 ' + result.count + ' 个步骤。' }, id);
+    });
+  }
   async prepareSend(source: 'command' | 'bin' = 'command') {
     const s = this.getSnapshot(); if (s.dirty || source === 'bin' && s.binSettingsDirty) return this.patch({ error: source === 'bin' ? '请先保存 BIN 设置，再准备发送。' : '请先保存协议库修改，再准备发送。' });
     if (source === 'bin' ? !s.binId : !s.protocol || !s.commandId) return this.patch({ error: source === 'bin' ? '请先从 BIN 页选择要发送审核的文件。' : '请先在指令生成页选择一条指令。' });
