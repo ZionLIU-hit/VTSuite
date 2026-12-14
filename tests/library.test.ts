@@ -254,3 +254,19 @@ test('UI source actions resolve registered directories and retain executable res
   await services.catalog.unregister(source.id, signal());
   await assert.rejects(services.native.sourceAction(source.id, 'open', signal()), { status: 'NOT_FOUND' });
 });
+
+test('model and resource search combine unordered terms across fields before pagination', async t => {
+  const { docs, services, model, source } = await setup(t);
+  const tool = plugin.createTools(services).find(item => item.name === 'vtsuite_model_list')!;
+  const found = await tool.execute({ query: 'tw2　天问' }, { signal: signal() } as never) as { models: { modelId: string }[] };
+  assert.deepEqual(found.models.map(item => item.modelId), [model.id]);
+  await services.catalog.updateSource({ sourceId: source.id, tags: ['试验产品'] }, signal());
+  for (const name of ['Alpha1.bin', 'Alpha2.bin', 'Beta.bin']) await writeFile(path.join(docs, name), 'test');
+  const query = ' 试验\t BIN  alpha ';
+  const first = await services.search.search({ query, limit: 1 }, signal());
+  assert.equal(first.nextOffset, 1);
+  const last = await services.search.search({ query, offset: 1 }, signal());
+  assert.equal(last.nextOffset, null);
+  assert.deepEqual([...first.results, ...last.results].map(row => row.filename).sort(), ['Alpha1.bin', 'Alpha2.bin']);
+  assert.equal((await services.search.search({ query: 'Alpha Beta' }, signal())).results.length, 0);
+});

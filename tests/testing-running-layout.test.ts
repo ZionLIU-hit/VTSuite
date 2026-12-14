@@ -51,3 +51,41 @@ test('triage accepts failures but stays hidden for passed runs, including zero r
   assert.doesNotMatch(passed, /异常归因|同版本全量回归|后续操作/);
   assert.match(passed, /已满足/);
 });
+
+test('mixed timelines keep source order, command evidence, trigger indices, times and history actions', () => {
+  const startedAtUtc = '2026-12-13T13:08:13.045Z';
+  const finishedAtUtc = '2026-12-13T13:08:15.345Z';
+  const command = { stepId: 'command', name: '切换模式', kind: 'COMMAND', startedAtUtc, finishedAtUtc, status: 'PASS',
+    phase: 'EXPECTATION', diagnostics: [{ ...missing, reason: 'READY', criterionState: 'TRUE', value: 0 }] };
+  const initialRun: Run = { status: 'FAIL', runId: 'mixed', mode: 'EXECUTE', abnormals: [], steps: [
+    command,
+    { stepId: 'verdict', name: '状态检查', kind: 'VERDICT', status: 'FAIL', phase: 'DISPATCH',
+      startedAtUtc: finishedAtUtc, message: '等待触发判据超时。',
+      diagnostics: [0, 1].map(criterionIndex => ({ ...missing, criterionIndex })) },
+    { stepId: 'next', kind: 'CONDITIONAL_SINGLE', name: '选择通道', status: 'NOT_RUN' },
+    { stepId: 'note', kind: 'TEXT', name: '说明', status: 'NOT_RUN' },
+  ] };
+  const html = renderToStaticMarkup(React.createElement(Running, { initialRun, modelId: 'demo', onHistory() {},
+    call: async () => { throw Error('unexpected call'); }, confirmStep: async () => { throw Error('unexpected confirmation'); },
+  }));
+  assert.match(html, /data-split="true".*发令与流程.*步骤 · 时间.*纯判读/s);
+  const rows = html.split('data-run-step=').slice(1);
+  assert.equal(rows.length, 4);
+  assert.match(rows[0], /"0" data-lane="command".*13:08:15.345Z.*aria-expanded="false".*切换模式.*test1 0/s);
+  assert.match(rows[1], /"1" data-lane="verdict".*aria-expanded="true".*等待触发判据超时.*触发 1.*test1.*触发 2.*test1/s);
+  assert.match(rows[2], /"2" data-lane="command"/);
+  assert.match(rows[3], /"3" data-lane="other"/);
+  assert.equal(html.match(/查看历史曲线/g)?.length, 2);
+});
+
+test('failed command verdicts stay with the command in a single lane', () => {
+  const initialRun: Run = { status: 'FAIL', runId: 'single', mode: 'EXECUTE', abnormals: [], steps: [
+    { stepId: 'command', name: '切换模式', kind: 'COMMAND', status: 'FAIL', phase: 'EXPECTATION',
+      diagnostics: [{ ...missing, criterionIndex: 1, reason: 'READY', criterionState: 'FALSE', value: 0 }] },
+  ] };
+  const html = renderToStaticMarkup(React.createElement(Running, { initialRun, modelId: 'demo',
+    call: async () => { throw Error('unexpected call'); }, confirmStep: async () => { throw Error('unexpected confirmation'); },
+  }));
+  assert.match(html, /data-split="false".*data-lane="command".*判读 2.*test1.*>0<.*未满足/s);
+  assert.doesNotMatch(html, /纯判读|vt-run-columns/);
+});

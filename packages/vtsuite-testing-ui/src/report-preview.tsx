@@ -1,6 +1,11 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ExportReport, RenderReportPlot, ReportExport, ReportItem, ReportRun, ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
 
+import { addReportVariables, reportVariable, reportVariableKey as identity } from '../../vtsuite-library-ui/src/judgement-output.js';
+import type { Json } from './model.js';
+import { TelemetryBrowser } from './telemetry-browser.js';
+import { telemetryCatalog } from './resource-focus.js';
+
 type Locations = {sources: {id: string; displayName: string; path: string}[]; defaultRoot: string};
 type PreviewProps = {
   runs: ReportRun[];
@@ -9,13 +14,13 @@ type PreviewProps = {
   onClose(): void;
   locations?: Locations;
   variables?: ReportVariable[];
+  definitions?: Json[];
   onOpen?(path: string, folder: boolean): void;
 };
 type Figure = {item: ReportItem; indices: number[]};
 type PlotResult = Awaited<ReturnType<RenderReportPlot>>;
 
 const verdictLabels = {PASS: '通过', FAIL: '失败', INCOMPLETE: '未完成', SKIPPED: '跳过', INFO: '记录'};
-const identity = (v: ReportVariable) => JSON.stringify([v.sourceId ?? '', v.packetId ?? '', v.telemetryId]);
 const unique = (variables: ReportVariable[]) => [...new Map(variables.map(v => [identity(v), v])).values()];
 const plotVariables = (item: ReportItem) => unique([...item.variables, ...item.options?.variables ?? []]);
 const uuid = /[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}/i;
@@ -146,60 +151,42 @@ function Counts({items}: {items: ReportItem[]}) {
   </div>;
 }
 
-function ReferencePicker({item, choices, update}: {
-  item: ReportItem; choices: ReportVariable[]; update(value: ReportItem): void;
+// Keep archived references selectable when the original protocol is no longer loaded.
+export function comparisonChoices(definitions: Json[], archived: ReportVariable[], item: ReportItem) {
+  const used = new Set(plotVariables(item).map(identity));
+  const rows = new Map<string, Json>();
+  for (const entry of telemetryCatalog(definitions)) {
+    // The dialog receives one row per binding. Avoid expanding all bindings again.
+    const { packetBindings, sourceIds, ...definition } = entry.definition;
+    const v = reportVariable(definition);
+    if (v && !used.has(identity(v))) rows.set(identity(v), definition);
+  }
+  for (const v of archived) {
+    const key = identity(v);
+    if (!used.has(key) && !rows.has(key)) rows.set(key, {...v, id: v.telemetryId, name: v.name || telemetryLabel(v.telemetryId)});
+  }
+  return [...rows.values()];
+}
+
+function ReferencePicker({item, browse, update}: {
+  item: ReportItem; browse(): void; update(value: ReportItem): void;
 }) {
-  const [text, setText] = useState('');
-  const [error, setError] = useState('');
-  const listId = useId();
   const references = item.options?.variables ?? [];
   const linked = new Set(item.variables.map(identity));
-  const labels = useMemo(() => {
-    const sources = new Map<string, number>();
-    const packets = new Map<string, number>();
-    const result = new Map<string, string>();
-    for (const v of choices) {
-      const id = v.sourceId;
-      if (id && !sources.has(id)) sources.set(id, sources.size + 1);
-      if (v.packetId && !packets.has(v.packetId)) packets.set(v.packetId, packets.size + 1);
-      result.set(identity(v), [telemetryLabel(v.telemetryId), v.name !== v.telemetryId && v.name,
-        id && displayName(id, '来源 ' + sources.get(id)), v.packetId && displayName(v.packetId, '报文 ' + packets.get(v.packetId))].filter(Boolean).join(' · '));
-    }
-    return result;
-  }, [choices]);
-  const key = (v: ReportVariable) => labels.get(identity(v)) || telemetryLabel(v.telemetryId);
-  const options = choices.filter(v => !linked.has(identity(v)) && key(v).toLowerCase().includes(text.trim().toLowerCase()));
-  function change(variables: ReportVariable[]) {
-    update({...item, options: {...item.options, variables}});
-    setText(''); setError('');
-  }
-  function add() {
-    const id = text.trim();
-    if (!id) return;
-    const matches = choices.filter(v => key(v) === id || v.telemetryId === id || v.name === id);
-    if (matches.length > 1) return setError('有多个同名变量，请选择具体来源。');
-    const variable = matches[0] || {telemetryId: id};
-    if (plotVariables(item).some(v => identity(v) === identity(variable))) return setError('该变量已在图中。');
-    change([...references, variable]);
-  }
   return <div className="vtr-variables">
     <span>图中遥测</span>
-    {plotVariables(item).map(v => <span key={identity(v)} className="vtr-chip" title={key(v)}>
+    {plotVariables(item).map(v => <span key={identity(v)} className="vtr-chip"
+      title={[telemetryLabel(v.telemetryId), displayName(v.packetId || '', ''), displayName(v.sourceId || '', '')].filter(Boolean).join(' · ')}>
       {telemetryLabel(v.name || v.telemetryId)}
       {!linked.has(identity(v)) && <button type="button" aria-label={'移除 ' + telemetryLabel(v.telemetryId)}
-        onClick={() => change(references.filter(other => identity(v) !== identity(other)))}>×</button>}
+        onClick={() => update({...item, options: {...item.options, variables: references.filter(other => identity(v) !== identity(other))}})}>×</button>}
     </span>)}
-    <div className="vtr-inline"><input list={listId} aria-label="对比遥测" placeholder="遥测名称或标识" value={text} maxLength={256}
-      onKeyDown={e => {if (e.key === 'Enter' && !e.nativeEvent.isComposing) {e.preventDefault(); add();}}}
-      onChange={e => {setText(e.target.value); setError('');}}/>
-    <datalist id={listId}>{options.slice(0, 100).map(v => <option key={identity(v)} value={key(v)}/>)}</datalist>
-    <button type="button" disabled={!text.trim()} onClick={add}>叠加对比曲线</button></div>
+    <button type="button" onClick={browse}>浏览选取对比曲线…</button>
     <small>对比曲线不参与判读。</small>
-    {error && <span role="alert">{error}</span>}
   </div>;
 }
 
-export function ReportPreview({runs: initial, renderPlot, onExport, onClose, locations, variables = [], onOpen}: PreviewProps) {
+export function ReportPreview({runs: initial, renderPlot, onExport, onClose, locations, variables = [], definitions = [], onOpen}: PreviewProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
   const [runs, setRuns] = useState(() => initial.map(run => ({...run,
@@ -230,7 +217,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
   const stepTime = item && 'stepTime' in item && item.stepTime === true;
   const interval = item && range(dateNs(item.startNs), dateNs(item.endNs), info.date);
   const flat = useMemo(() => runs.flatMap(r => r.items), [runs]);
-  const choices = useMemo(() => unique([...flat.flatMap(plotVariables), ...variables]), [flat, variables]);
+  const [choices, setChoices] = useState<Json[]>();
   const groups = useMemo(() => runs.map(figuresFor), [runs]);
   const plotCount = groups.reduce((n, group) => n + group.length, 0);
   const figure = groups[runIndex]?.find(group => group.indices.includes(index));
@@ -316,7 +303,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
       setBusy('');
     }
   }
-  return <dialog className="vtr-preview" data-compact={!figure && flat.length <= 4 && runs.length === 1} ref={dialog} aria-labelledby={id} aria-busy={!!busy}
+  return <><dialog className="vtr-preview" data-compact={!figure && flat.length <= 4 && runs.length === 1} ref={dialog} aria-labelledby={id} aria-busy={!!busy}
     onCancel={e => {e.preventDefault(); if (!busy) onClose();}}>
     <header><h2 id={id}>报告预览</h2>{flat.length > 1 && <Counts items={flat}/>}
       <button className="vtr-close" aria-label="关闭" onClick={onClose} disabled={!!busy}>×</button></header>
@@ -376,7 +363,8 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
                     {!!figure.item.variables.length && <button type="button" onClick={refreshPlot}>重新出图</button>}
                   </div>}
               </figure>
-              <ReferencePicker key={runIndex + '-' + index} item={item} choices={choices}
+              <ReferencePicker key={runIndex + '-' + index} item={item}
+                browse={() => setChoices(comparisonChoices(definitions, [...run.items.flatMap(plotVariables), ...variables], item))}
                 update={data => updateItem(runIndex, index, data)}/>
               <div className="vtr-tools">
                 <label>图名<input value={options.title ?? ''} placeholder={displayName(item.name, '图名')} maxLength={128} onChange={e => option({title: e.target.value})}/></label>
@@ -439,5 +427,10 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
       <button disabled={!!busy || !runs.length} className="vtr-primary" onClick={() => void save()}>
         {confirmAppend ? '确认追加' : append ? '追加报告' : runs.length > 1 ? '合并导出' : '生成 Word'}</button>
     </footer>
-  </dialog>;
+  </dialog>
+  {choices && <TelemetryBrowser definitions={choices} onClose={() => setChoices(undefined)} onSelect={rows => {
+    if (rows.length) option({ variables: addReportVariables(options.variables ?? [], rows) });
+    setChoices(undefined);
+  }}/>}
+  </>;
 }

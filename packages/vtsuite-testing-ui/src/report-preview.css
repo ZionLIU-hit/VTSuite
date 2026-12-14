@@ -17,10 +17,10 @@
 .vtr-preview *, .vtr-preview {box-sizing: border-box; min-width: 0;}
 .vtr-preview :is(h2,h3,p,figure,fieldset,dl,dd) {margin: 0; border: none; padding: 0;}
 .vtr-preview :is(h2,h3) {font-weight: 650; font-size: 1.14em;}
-.vtr-preview :is(header,footer,.vtr-tools,.vtr-inline,.vtr-variables,.vtr-counts,label,h3) {
+.vtr-preview :is(header,footer,.vtr-tools,.vtr-variables,.vtr-counts,label,h3) {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px;
 }
-.vtr-preview :is(label,.vtr-inline) {gap: 6px;}
+.vtr-preview label {gap: 6px;}
 .vtr-preview :is(header,footer) {padding: 9px 14px; background: var(--tint); flex: none;}
 .vtr-preview header {border-bottom: 1px solid var(--line);}
 .vtr-preview footer {border-top: 1px solid var(--line);}
@@ -80,7 +80,6 @@
 .vtr-preview :is(figure > p,.vtr-empty) {background: var(--tint); padding: 18px; text-align: center;}
 .vtr-preview .vtr-chip {display: inline-flex; align-items: center; gap: 4px; border-radius: 3px; background: var(--chosen); padding: 2px 6px;}
 .vtr-preview .vtr-chip button {min-height: auto; padding: 0 2px; border: none; background: none;}
-.vtr-preview .vtr-inline input {width: 11em;}
 .vtr-preview fieldset.vtr-output {flex: none; max-height: 36vh; overflow: auto; padding: 9px 14px; border-top: 1px solid var(--line);}
 .vtr-preview .vtr-wide {display: grid; grid-template-columns: 5.5em 1fr;}
 .vtr-preview .vtr-wide textarea {min-height: 44px; resize: vertical;}

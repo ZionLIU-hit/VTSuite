@@ -1,3 +1,4 @@
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 export type CommandDefinition = Record<string, any> & { command_id: string; name: string; category?: string };
 
 export interface ProtocolDraft {
@@ -33,8 +34,8 @@ export function discardProtocolDraft(draft: ProtocolDraft): ProtocolDraft {
 }
 
 export function draftSummary(commands: CommandDefinition[], query = '') {
-  const normalized = query.trim().toLocaleLowerCase();
-  return commands.filter(c => !normalized || [c.command_id, c.name, c.description, c.category].some(v => String(v ?? '').toLocaleLowerCase().includes(normalized)))
+  const matches = createSearchMatcher(query);
+  return commands.filter(c => matches([c.command_id, c.name, c.description, c.category || '未分类']))
     .map(c => ({ command_id: c.command_id, name: c.name, description: c.description ?? '', category: c.category || '未分类', generator_type: c.generator_type, target_type: c.target_type }));
 }
 

@@ -21,7 +21,7 @@ test('report options are collapsed, apply to judgements only, and leave old step
   assert.match(html, /<option value="failure" selected="">仅失败时出图/);
   assert.match(html, /前置时间（s）<input[^>]*value="5"/);
   assert.match(html, /后置时间（s）<input[^>]*value="5"/);
-  assert.match(html, /叠加对比曲线.*只用于同图对比，不参与判读/);
+  assert.match(html, /浏览选取对比曲线.*对比曲线不参与判读/);
   assert.deepEqual(step, before);
   assert.doesNotMatch(renderStep({ ...makeStep('COMMAND'), dispatch: step.dispatch }), /报告设置/);
 });
@@ -33,7 +33,7 @@ test('each conditional branch keeps its own result settings without changing the
   ] } });
   assert.equal(html.split('报告设置').length, 3);
   assert.match(html, /<option value="always" selected="">始终出图/);
-  assert.match(html, /<option value="never" selected="">不出图/);
+  assert.match(html, /<option value="never" selected="">只入表，不出图/);
   assert.match(html, /前置时间（s）<input[^>]*value="0"/);
   assert.match(html, /后置时间（s）<input[^>]*value="2.5"/);
 });
@@ -63,4 +63,14 @@ test('the authored report override stays with its monitor rule when the same rul
   assert.deepEqual(monitoring.rules.find(r => r.id === 'phase')?.report, spec.monitoring_snapshot.reportByRule.phase);
   assert.equal(monitoring.stages.length, 2);
   assert.equal(profile.groups[0].rules[1].report.plot, 'never');
+});
+
+test('report settings distinguish a text-only detail row from summary-only inclusion', () => {
+  const settings = (include: boolean) => renderToStaticMarkup(React.createElement(ReportSettings, {
+    value: { include, plot: 'never' }, onChange() {}, browse() {},
+  }));
+  assert.match(settings(true), /写入判读明细表.*只入表，不出图.*判读项、判读要求、实测结果和结论/);
+  assert.doesNotMatch(settings(true), /前置时间|浏览选取对比曲线/);
+  assert.match(settings(false), /仅计入汇总.*仍计入报告汇总，不写入明细表/);
+  assert.doesNotMatch(settings(false), /自动出图|前置时间|浏览选取对比曲线/);
 });

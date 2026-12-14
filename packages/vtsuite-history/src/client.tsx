@@ -1,3 +1,5 @@
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
+import { VariableList } from './variable-list.js';
 import { useDismissibleDetails } from './figure-tools.js';
 import { watchHistoryPaint } from './history-paint.js';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -680,31 +682,22 @@ function mount(root: Context) {
     </HistoryDialog>;
   }
 
-  function VariableSelection({ state }: { state: HistoryState }) {
-    const terms = state.variableQuery.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-    const filtered = state.variables.filter(variable => {
-      const text = [variable.telemetryId ?? variable.id, variable.id, variable.name, variable.variableName,
-        variable.sourceSymbol, variable.unit, variable.group, variable.sourceId].join(' ').toLocaleLowerCase();
-      return terms.every(term => text.includes(term));
-    });
+  function VariableSelection({ state, complete }: { state: HistoryState; complete(): void }) {
     const sourceLabel = (sourceId: string) => String(state.sources.find(item => String(item.id) === sourceId)?.name ?? sourceId);
-    return <>
-      <div className="vh-input-row vh-variable-search"><input aria-label="搜索历史参数" value={state.variableQuery}
-        onChange={event => controller.patch({ variableQuery: event.target.value })} placeholder="ID / 名称 / 变量名"/>
-        <span className="vh-muted">{filtered.length}</span></div>
-      <div className="vh-variables" role="listbox" aria-label="历史参数目录" aria-multiselectable="true">
-        {filtered.map(variable => {
-          const checked = state.selectedVariables.some(item => historyVariableKey(item) === historyVariableKey(variable));
-          return <label className="vh-variable-row" key={historyVariableKey(variable)} title={variable.id}>
-            <input type="checkbox" checked={checked} onChange={() => controller.toggleVariable(variable)}/>
-            <span className="vh-variable-main"><strong>{variable.name || variable.id}{variable.unit ? ' (' + variable.unit + ')' : ''}</strong>
-            <small>{variable.telemetryId ?? variable.id}{variable.variableName ? ' · ' + variable.variableName : ''}{state.selectedSourceIds.length > 1 && variable.sourceId ? ' · ' + sourceLabel(variable.sourceId) : ''}</small></span>
-          </label>;
-        })}
-        {!state.variables.length && <div className="vh-empty"><strong>请先加载遥测协议或选择录制目录以读取参数目录</strong></div>}
-        {state.variables.length > 0 && !filtered.length && <div className="vh-empty"><strong>没有匹配参数</strong></div>}
-      </div>
-    </>;
+    const rows = useMemo(() => state.variables.map(variable => ({
+      key: historyVariableKey(variable), value: variable, id: variable.telemetryId ?? variable.id, name: variable.name,
+      unit: variable.unit, search: [variable.id, variable.sourceSymbol, variable.group, variable.sourceId, variable.packetId],
+      detail: [variable.variableName, state.selectedSourceIds.length > 1 && variable.sourceId ? sourceLabel(variable.sourceId) : '']
+        .filter(Boolean).join(' · '),
+    })), [state.variables, state.sources, state.selectedSourceIds]);
+    return <VariableList rows={rows} label="历史参数" query={state.variableQuery} limit={MAX_HISTORY_VARIABLES}
+      empty="请先加载遥测协议或选择录制目录以读取参数目录" selected={new Set(state.selectedVariables.map(historyVariableKey))}
+      onQuery={variableQuery => controller.patch({ variableQuery })} onToggle={variable => controller.toggleVariable(variable)}
+      onAccept={variable => {
+        const live = controller.getSnapshot().selectedVariables;
+        if (!live.some(existing => historyVariableKey(existing) === historyVariableKey(variable))) controller.toggleVariable(variable);
+        complete();
+      }}/>;
   }
 
   function ExportDialog({ tab, kind, close }: { tab: HistoryQueryTab; kind: 'export' | 'report'; close(): void }) {
@@ -1092,8 +1085,8 @@ function mount(root: Context) {
       controller.appendTemplateVariables(monitoringTemplateReferences(template));
       setMonitorPicker(undefined);
     };
-    const monitorTemplates = (monitorPicker?.templates ?? []).filter(template =>
-      `${template.name ?? ''} ${template.folder ?? ''}`.toLocaleLowerCase().includes((monitorPicker?.query ?? '').trim().toLocaleLowerCase()));
+    const matchesTemplate = createSearchMatcher(monitorPicker?.query ?? '');
+    const monitorTemplates = (monitorPicker?.templates ?? []).filter(template => matchesTemplate([template.name, template.folder]));
     const selectedMonitorTemplate = monitorPicker?.templates.find(template => String(template.templateId) === monitorPicker.selectedId);
     const selectedMonitorReferences = selectedMonitorTemplate ? monitoringTemplateReferences(selectedMonitorTemplate) : [];
     const variableRows = state.selectedVariables;
@@ -1412,7 +1405,7 @@ function mount(root: Context) {
           <span className="vh-flex"/><button className="vh-btn vtm-confirm-action" onClick={() => setVariableBrowserOpen(false)}>完成</button>
         </>}>
         {!state.variables.length ? <div className="vh-empty"><strong>{state.loading === '参数目录' || state.loading === '本地录制' ? '正在读取参数目录…' : '尚未读取参数目录，请先加载遥测协议'}</strong><button className="vh-btn" onClick={() => { void controller.loadVariables([], { silent: false }); }}>刷新参数目录</button></div>
-            : <VariableSelection state={state}/>}
+            : <VariableSelection state={state} complete={() => setVariableBrowserOpen(false)}/>}
         {state.error && <p role="alert" className="vh-error">{state.error}</p>}
       </Modal>}
       {floatingTabs.map(tab => {

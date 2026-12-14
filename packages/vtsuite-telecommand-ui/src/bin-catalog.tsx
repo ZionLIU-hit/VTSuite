@@ -109,7 +109,7 @@ export function BinCatalog({ controller, state, onImport, interfaces }: {
       <button disabled={!!state.busy} onClick={onImport}>导入 BIN</button>
     </header>
     <header>
-      <input type="search" value={query} placeholder="搜索编号、名称、分类或源指令" aria-label="搜索成品指令" onChange={e => { setQuery(e.target.value); resetPage(); }}/>
+      <input type="search" value={query} placeholder="搜索编号、名称、分类或源指令" aria-label="搜索成品指令" title="多个关键词用空格分隔" onChange={e => { setQuery(e.target.value); resetPage(); }}/>
       <select value={category} aria-label="筛选成品分类" onChange={e => { setCategory(e.target.value); resetPage(); }}>
         <option value="*">全部分类</option>
         {Array.from(new Set(['YKE', 'YKM', ...page.groups, ...(category !== '*' ? [category] : [])])).map(group =>

@@ -3,6 +3,8 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { bindPickedTelemetry, makeStep, telemetryAtom, telemetryIdentity, type Step } from '../packages/vtsuite-testing-ui/src/model.js';
+import { TelemetryBrowser } from '../packages/vtsuite-testing-ui/src/telemetry-browser.js';
+import { VariableList } from '../packages/vtsuite-history/src/variable-list.js';
 import { StepEditor } from '../packages/vtsuite-testing-ui/src/step-editor.js';
 
 const atom = { ...telemetryAtom({ telemetryId: 'TM_001' }), value: 1 };
@@ -70,4 +72,36 @@ test('the active blank or ambiguous criterion is bound first without changing it
   const active = bindPickedTelemetry([empty, empty], [definition], 1);
   assert.equal(active[0], empty);
   assert.deepEqual(telemetryIdentity(active[1]), definition.identity);
+});
+
+test('a row picker replaces the chosen reference, preserves its operator and appends extra picks', () => {
+  const prior = { ...atom, value: 3, op: 'greater', telemetry_width_bits: 16 };
+  const blank = telemetryAtom({});
+  const picked = [{ telemetryId: 'TM_003', sourceId: 's1', packetId: 'p1' },
+    { telemetryId: 'TM_003', sourceId: 's1', packetId: 'p2' }];
+  const result = bindPickedTelemetry([blank, prior], picked, 1, 'replace');
+  assert.equal(result[0], blank);
+  assert.equal(result[1].value, 3);
+  assert.equal(result[1].op, 'greater');
+  assert.equal(result[1].telemetry_width_bits, undefined);
+  assert.deepEqual(result.slice(1).map(telemetryIdentity), picked);
+  assert.equal(prior.telemetry_width_bits, 16);
+});
+
+test('telemetry browser shares the history variable list and supports multi-term, cross-field matching', () => {
+  const defs = ['工程包', '状态包'].map(packetId => ({ telemetryId: 'TM001', name: '温度',
+    packetId, sourceId: 'test', variableName: 'tempA' }));
+  const dialog = renderToStaticMarkup(React.createElement(TelemetryBrowser, {
+    definitions: defs, onClose() {}, onSelect() {},
+  }));
+  assert.match(dialog, /<dialog.*vh-dialog wide.*浏览选取 · 0 \/ 30/s);
+  assert.match(dialog, /aria-multiselectable="true".*tempA.*工程包.*状态包/s);
+  const list = renderToStaticMarkup(React.createElement(VariableList<string>, {
+    rows: defs.map(d => ({ key: d.packetId, value: d.packetId, id: d.telemetryId, name: d.name,
+      detail: d.packetId, search: [d.variableName] })),
+    label: '遥测参数', empty: '', selected: new Set(['工程包']), limit: 30, query: '温度 tm00 temp 工程',
+    onQuery() {}, onToggle() {}, onAccept() {},
+  }));
+  assert.match(list, /aria-selected="true".*工程包/s);
+  assert.doesNotMatch(list, /状态包/);
 });

@@ -64,7 +64,7 @@ export function HistoryDialog({ title, onClose, className = '', modal = true, dr
   return <dialog ref={ref} className={`vh-dialog ${className}`} aria-label={title} aria-modal={modal} style={style}
     onPointerDown={event => { onActivate?.(); handlePointerDown(event); }} onFocus={onActivate}
     onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerCancel={handlePointerUp}
-    onCancel={event => { event.preventDefault(); onClose(); }}
+    onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}
     onKeyDown={event => {
       if (!modal && event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); onClose(); return; }
       if (event.key !== 'Enter' || event.defaultPrevented || event.nativeEvent.isComposing) return;

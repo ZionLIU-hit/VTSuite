@@ -1,3 +1,4 @@
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useState } from 'react';
 import { replaceSourceConversion, sourceFormula } from './protocol-exchange.js';
 import type { Definition } from './controller.js';
@@ -149,9 +150,9 @@ function ExactPositionEditor({ value, focus, onApply }: { value: Definition[]; f
 }
 function FormulaSettings({ value, onChange, title, definitions, focusField }: { title: string; value: Definition; onChange(value: Definition): void; definitions: Definition[]; focusField?: string }) {
   const [search, setSearch] = useState('');
-  const term = search.trim().toLocaleLowerCase();
+  const matchesVariable = createSearchMatcher(search);
   const choices = definitions.filter(item=>item.id!==value.id && (
-    item.id === value.signTelemetryId || !term || [item.id,item.name].some(text=>String(text??'').toLocaleLowerCase().includes(term))
+    item.id === value.signTelemetryId || matchesVariable([item.id, item.name, item.variableName, item.sourceSymbol])
   ));
   const visible = choices.slice(0,60);
   const current = choices.find(item=>item.id===value.signTelemetryId);

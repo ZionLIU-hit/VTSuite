@@ -1,3 +1,4 @@
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { needsReception, startError, TelemetryStartAlert } from './start-alert.js';
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { RecordExplorer } from './record-explorer.js';
@@ -91,9 +92,10 @@ export function RunExplorer({
     };
   }, [menu]);
 
-  const keyword = query.trim().toLocaleLowerCase();
+  const matches = createSearchMatcher(query);
   const filteredQueue = queue.map((item, index) => ({ item, index })).filter(({ item }) =>
-    `${item.name ?? ''} ${item.specificationId} Rev #${item.publicationRevision}`.toLocaleLowerCase().includes(keyword));
+    matches([readableRunText(item.name) || '未命名细则', item.specificationId, 'Rev #' + item.publicationRevision,
+      '第' + item.publicationRevision + '版', item.selectedSteps.length + '步']));
   const currentRuns = liveRuns.filter(run => isLive(run.status))
     .sort((a, b) => Number(b.mode === 'EXECUTE') - Number(a.mode === 'EXECUTE'));
   const currentlySending = currentRuns.some(run => run.mode === 'EXECUTE');
@@ -182,7 +184,7 @@ export function RunExplorer({
       <section className="vt-run-explorer-group vt-run-explorer-queue" aria-labelledby={queueHeading}>
         <h2 className="vt-run-group-heading" id={queueHeading}><span aria-hidden="true" className="vt-run-folder-icon">{FolderIcon}</span>待执行队列 <small className="vt-run-count">{queue.length}</small></h2>
         <div className="vt-run-explorer-search">
-          <input aria-label="搜索待执行队列" placeholder="搜索待执行队列" value={query} onChange={event => setQuery(event.target.value)}/>
+          <input aria-label="搜索待执行队列" placeholder="搜索待执行队列" title="多个关键词用空格分隔" value={query} onChange={event => setQuery(event.target.value)}/>
           <button type="button" title="刷新测试序列" aria-label="刷新测试序列" onClick={() => { setError(''); onRefresh(); }}>
             <span aria-hidden="true">↻</span><span className="vt-run-refresh-text">刷新</span>
           </button>

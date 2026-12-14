@@ -1,28 +1,72 @@
 /* Monitor uses the same evidence line for a live step and its archived copy. */
-.vt-test-runtime .vt-step-group { flex: none; border-radius: 4px; box-shadow: none; }
-.vt-test-runtime .vt-step-group-head { padding: 0 9px 0 0; cursor: auto; }
+.vt-test-runtime .vt-run-timeline {
+  --run-tracks: 10em minmax(0, 1fr);
+  padding: 0 12px 12px; gap: 0; container: run-list / inline-size;
+}
+.vt-run-row, .vt-run-columns {
+  display: grid; grid-template-columns: var(--run-tracks); flex: none; min-width: 0;
+  align-items: start; border-bottom: 1px solid var(--vt-test-line);
+}
+.vt-run-columns { display: none; }
+.vt-run-row { scroll-margin-top: 35px; }
+.vt-run-row:hover { background: var(--vt-test-panel); }
+.vt-run-row.is-current { background: var(--vt-test-selection); }
+.vt-run-axis {
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  grid-column: 1; grid-row: 1; align-self: stretch; padding: 7px 0;
+  background: var(--vt-test-panel); font-variant-numeric: tabular-nums;
+}
+.vt-run-axis .vt-step-code {
+  display: grid; place-items: center; font: inherit; font-size: 12px; font-weight: 600;
+  min-width: 21px; height: 21px; border-radius: 12px;
+  color: var(--vt-test-muted); background: var(--vt-test-bg); border: 1px solid var(--vt-test-line);
+}
+.vt-run-row.is-current .vt-step-code { background: var(--vt-test-accent); border-color: transparent; color: white; }
+.vt-run-axis .vt-step-time { font: 12px var(--vt-test-code); }
+.vt-test-runtime .vt-run-row .vt-step-group {
+  min-width: 0; grid-column: 2; grid-row: 1; border: 0; background: transparent; border-radius: 0;
+}
+.vt-test-runtime .vt-step-group-head { padding: 0 8px; cursor: auto; background: transparent; gap: 6px; }
 .vt-test-runtime .vt-step-group-head .vt-run-toggle {
-  display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px;
-  background: transparent; padding: 7px 10px; border: 0; text-align: left;
+  display: flex; flex: 1; min-width: 0; align-items: center; gap: 7px;
+  background: transparent; padding: 6px 0; border: 0; text-align: left; min-height: 35px;
 }
 .vt-test-runtime .vt-run-toggle:disabled { opacity: 1; }
 .vt-test-runtime .vt-run-toggle:focus-visible { outline-offset: -2px; }
 .vt-run-toggle .vt-step-name { font-size: 1em; }
-.vt-run-toggle .vt-step-code, .vt-run-toggle .vt-step-time { font: inherit; font-size: .9em; }
-.vt-run-toggle .vt-step-time { margin-inline-start: auto; color: var(--vt-test-muted); }
-.vt-test-runtime .vt-step-verdict { font-size: .92em; text-align: left; min-width: auto; }
-.vt-run-toggle .vt-step-dot { height: 6px; width: 6px; margin-left: 5px; }
+.vt-run-brief { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: .91em; color: var(--vt-test-muted); }
+.vt-run-kind, .vt-run-criterion { flex: none; font-size: .9em; color: var(--vt-test-muted); }
+.vt-test-runtime .vt-step-verdict { font-size: .92em; min-width: auto; margin-left: auto; }
+.vt-run-row .vt-step-group-body { border: 0; padding: 0 9px 5px 27px; }
 .vt-run-evidence, .vt-run-message {
-  display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 19px; padding: 7px 30px;
-  font-size: .95em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 10px; padding: 2px 0;
+  font-size: .92em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
 }
-.vt-run-evidence + .vt-run-evidence { border-top: 1px solid var(--vt-test-line); }
+.vt-run-row[data-tone="bad"] .vt-run-message { color: var(--vt-test-bad); }
 .vt-run-evidence strong { font-weight: 500; }
-.vt-run-evidence small { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.vt-run-evidence small { margin-inline-start: auto; font-variant-numeric: tabular-nums; color: var(--vt-test-muted); }
 .vt-run-result { color: var(--vt-test-muted); }
 .vt-run-result[data-match="true"] { color: var(--vt-test-good); }
-.vt-test-runtime .vt-test-evidence .vt-run-evidence,
-.vt-test-runtime .vt-test-evidence .vt-run-message { padding-inline: 0; }
+
+/* Keep one DOM row per step so independent verdicts never appear simultaneous with commands. */
+@container run-list (min-width: 800px) {
+  .vt-run-timeline[data-split=true] > * { --run-tracks: minmax(0, 1fr) 10em minmax(0, 1fr); }
+  .vt-run-columns {
+    display: grid; position: sticky; top: 0; z-index: 1; background: var(--vt-test-panel);
+    color: var(--vt-test-muted); font-weight: 600; padding-block: 5px; text-align: center;
+  }
+  .vt-run-timeline[data-split=true] .vt-run-axis { grid-column: 2; }
+  .vt-run-timeline[data-split=true] .vt-run-row .vt-step-group { grid-column: 1; }
+  .vt-run-timeline[data-split=true] .vt-run-row[data-lane="verdict"] .vt-step-group { grid-column: 3; }
+  .vt-run-timeline[data-split=true] .vt-run-row:not([data-lane="other"]) .vt-run-kind { display: none; }
+}
+@container run-list (max-width: 540px) {
+  .vt-run-row { --run-tracks: 6.7em minmax(0, 1fr); }
+  .vt-run-axis { flex-direction: column; gap: 3px; }
+  .vt-run-brief { display: none; }
+  .vt-run-toggle .vt-step-name { white-space: normal; overflow-wrap: anywhere; }
+  .vt-run-row .vt-step-group-body { padding-left: 8px; }
+}
 .vt-test-runtime .vt-monitor-triage-bar { font-size: 1em; border-inline-start: 3px solid var(--vt-test-warn); padding-inline: 12px; }
 .vt-run-attribution { display: inline-flex; align-items: center; gap: 8px; }
 .vt-monitor-triage-bar .vt-run-next {
@@ -39,8 +83,6 @@
   .vt-test-runtime .vt-monitor-run-banner, .vt-test-runtime .vt-monitor-triage-bar { padding: 6px 8px; gap: 6px; }
   .vt-test-runtime .vt-monitor-layered { padding-inline: 6px; }
   .vt-test-runtime .vt-run-toggle { flex-wrap: wrap; }
-  .vt-run-toggle .vt-step-time { margin-inline-start: 0; }
-  .vt-run-evidence, .vt-run-message { padding-inline: 10px; gap: 4px 10px; }
   .vt-run-evidence small { margin-inline-start: 0; }
   .vt-test-runtime .vt-monitor-workspace.has-drawer .vt-monitor-main { display: none; }
   .vt-test-runtime .vt-monitor-drawer { flex: 1; min-width: 0; }
@@ -117,13 +159,13 @@
 
 dialog.vt-telemetry-start-alert {
   box-sizing: border-box; margin: auto; width: min(410px, 92vw); padding: 20px 22px 16px;
-  background: var(--dsw-alias-bg-layer-1, white); border-radius: 10px; border: 1px solid #e97070;
-  border-top: 4px solid #d42d37; box-shadow: 0 14px 55px #0003; font: inherit; text-align: left;
+  background: var(--dsw-alias-bg-layer-1, white); border-radius: 10px; border: 1px solid var(--vt-test-line, #d9dee7);
+  box-shadow: 0 14px 55px #0003; font: inherit; text-align: left;
 }
 dialog.vt-telemetry-start-alert::backdrop { background: #14233a55; }
 dialog.vt-telemetry-start-alert strong { display: block; color: #d42d37; font-size: 17px; }
-dialog.vt-telemetry-start-alert p { color: var(--dsw-alias-label-primary, #442126); margin: 10px 0 20px; }
+dialog.vt-telemetry-start-alert p { color: var(--vt-test-text, inherit); margin: 10px 0 20px; }
 dialog.vt-telemetry-start-alert button {
-  display: block; margin-inline-start: auto; background: #c42e39; color: white; border: 0;
+  display: block; margin-inline-start: auto; background: var(--vt-test-accent, #376ed0); color: white; border: 0;
   padding: 6px 18px; font: inherit; border-radius: 5px; cursor: pointer;
 }

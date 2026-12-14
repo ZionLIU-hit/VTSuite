@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { Review, ReviewDetails } from '../packages/vtsuite-testing-ui/src/review.js';
+import { reviewFieldLoader, reviewParameters } from '../packages/vtsuite-testing-ui/src/review-fields.js';
+import { Review, ReviewBytes, ReviewDetails } from '../packages/vtsuite-testing-ui/src/review.js';
 import { makeSpecification, makeStep, withSteps, type Preflight, type Publication } from '../packages/vtsuite-testing-ui/src/model.js';
 
 const command = { ...makeStep('COMMAND'), step_name: '示例指令',
@@ -68,7 +69,10 @@ test('row details keep parameters, trigger, result formula and encoded bytes ava
   assert.match(html, /test2 &gt; test1/);
   assert.match(html, /判读时限 15 s/);
   assert.match(html, /连续满足 0.1 s/);
-  assert.match(html, /<details[^>]*>.*AB CD EF 00/s);
+  assert.match(html, /查看指令字节/);
+  assert.doesNotMatch(html, /AB CD EF 00/);
+  const bytes = renderToStaticMarkup(React.createElement(ReviewBytes, { commands:frozen.compiled_commands, multipleTargets:false }));
+  assert.match(bytes, /AB CD EF 00/);
   assert.doesNotMatch(html, /127\.0\.0\.1|step-[a-z0-9]+/);
 });
 
@@ -90,8 +94,9 @@ test('branch commands stay paired to their branch id when compiled results omit 
   const html = renderToStaticMarkup(React.createElement(ReviewDetails, { step, index: 0, name: '2 个分支',
     frozen: { compiled_branches: [{ branch_id: 'two', compiled_commands: [{ command_id: 'TC_004', wire_hex: '0011' }] }] },
     issues: [], checked: true, showTargets: false }));
-  assert.doesNotMatch(html.split('已找到的分支')[0], /00 11/);
-  assert.match(html.split('已找到的分支')[1], /00 11/);
+  assert.doesNotMatch(html.split('已找到的分支')[0], /查看指令字节/);
+  assert.match(html.split('已找到的分支')[1], /查看指令字节/);
+  assert.doesNotMatch(html, /00 11/);
 });
 
 test('missing telemetry reception opens an alert for either way of starting a run', () => {
@@ -102,4 +107,62 @@ test('missing telemetry reception opens an alert for either way of starting a ru
   assert.match(html, /role="alertdialog"/);
   assert.match(html, /无法启动执行/);
   assert.match(html, /开始接收遥测/);
+});
+
+test('review summary offers expand-all and compact criterion tags without empty detail columns', () => {
+  const step = { ...command, payload: { ...command.payload, protocol_resource_id:'r' } };
+  const html = renderToStaticMarkup(React.createElement(ReviewDetails, { step, index: 0, name:'TC_001', frozen,
+    issues: [], checked: true, showTargets:true, resources:{protocols:[{id:'r',label:'Test_TC.json'}],bins:[],firmware:[]} }));
+  assert.doesNotMatch(html,/步骤触发|立即执行|结果判读|未设置/);
+  assert.equal(html.match(/采样间隔/g)?.length,1);
+  assert.match(html,/<footer[^>]*>.*Test_TC.json.*标准通道.*127\.0\.0\.1:50006.*查看指令字节.*<\/footer>/);
+  const many = {...verdict, expectation:{...verdict.expectation,atoms:Array(4).fill(verdict.expectation.atoms[0])}};
+  const summary = render({specification:withSteps(draft,[step,many]),preflight});
+  assert.match(summary,/全部展开/);
+  assert.match(summary,/全部满足 · 4 条判据/);
+  assert.match(summary,/data-kind="COMMAND">发令/);
+  assert.match(summary,/data-kind="VERDICT">纯判读/);
+  assert.match(summary,/<code>TC_001<\/code>/);
+  assert.doesNotMatch(summary,/采样间隔/);
+});
+
+test('review preserves original meanings and encoded values and separates automatic fields', () => {
+  const result = reviewParameters({parameters:{开关:1,字节:17,长度:0,原码:'0011'}}, [], [
+    {name:'开关',input_options:[{value:1,label:'A开机'}]},
+    {name:'字节',input_type:'uint08'}, {name:'校验',input_type:'校验和'}, {name:'长度',input_type:'自动长度'},
+  ]);
+  assert.deepEqual(result.rows,[{name:'开关',value:'A开机 (1)'},{name:'字节',value:'17',hex:'0x11'},{name:'原码',value:'0011'}]);
+  assert.deepEqual(result.notes,['校验和自动计算','长度自动计算']);
+  const compiled = reviewParameters({parameters:{周期:7}},[{parameters:{周期:8}}],[]);
+  assert.deepEqual(compiled.rows,[{name:'周期',value:'8',hex:'0x08'}]);
+});
+
+test('review describes only expanded commands, shares pages, and rejects mismatched protocol versions', async () => {
+  const offsets:unknown[] = [];
+  const loader = reviewFieldLoader(async (method,args) => {
+    assert.equal(method,'tc.command.describe');
+    offsets.push(args.fieldOffset);
+    return {protocolVersion:'v1',definition:{parameters:[{name:args.fieldOffset?'B':'A'}]},nextFieldOffset:args.fieldOffset?null:1};
+  });
+  assert.deepEqual(offsets,[]);
+  const first = loader.load('r','c','v1');
+  assert.equal(loader.load('r','c','v1'),first);
+  assert.deepEqual(await first,[{name:'A'},{name:'B'}]);
+  assert.deepEqual(offsets,[0,1]);
+  await assert.rejects(loader.load('r','c','v0'),/协议版本已变化/);
+  loader.dispose();
+});
+
+test('expand-all bounds concurrent field reads even for many distinct commands', async () => {
+  let active = 0, maximum = 0, completed = 0;
+  const loader = reviewFieldLoader(async () => {
+    maximum = Math.max(maximum, ++active);
+    await Promise.resolve();
+    active--; completed++;
+    return { definition:{parameters:[]} };
+  });
+  await Promise.all(Array.from({length:23},(_,i)=>loader.load('protocol','cmd'+i,'')));
+  assert.equal(maximum,4);
+  assert.equal(completed,23);
+  loader.dispose();
 });

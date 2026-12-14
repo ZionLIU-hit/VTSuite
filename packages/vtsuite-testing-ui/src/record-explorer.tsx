@@ -1,3 +1,4 @@
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import { statusLabels, statusTone, type Call } from './model.js';
 import { readRunMetaStore, readableRunText, type FailureAttributionKind } from './run-meta.js';
@@ -75,16 +76,31 @@ export function RecordExplorer({ modelId, active, target, call, select, onReport
     if (target.runId !== id || target.previousRunId !== previous) select(id, previous);
   }, [active, records, target, loading, error, select, list.nextOffset]);
 
-  const keyword = query.trim().toLocaleLowerCase();
+  const keyword = query.trim();
   const entries = useMemo(() => records.map((item, index) => {
     const attribution = meta[item.runId]?.attribution;
     const tag = attribution && attributions[attribution.kind];
     const time = recordTime(item);
     return { item, index, tag, time };
   }), [records, meta]);
-  const visible = entries.filter(({item, tag, time}) =>
-    !keyword || [title(item), mode(item), result(item), time, tag, meta[item.runId]?.dutVersion,
-      item.publicationRevision && '第' + item.publicationRevision + '版'].join(' ').toLocaleLowerCase().includes(keyword));
+  const visible = useMemo(() => {
+    const matches = createSearchMatcher(keyword);
+    return entries.filter(({item, tag, time}) => {
+      const info = meta[item.runId];
+      return matches([title(item), mode(item), item.mode, result(item), item.status, time, tag, info?.dutVersion,
+        info?.attribution?.reason, item.specificationId, item.runId, item.stepCount ? item.stepCount + '步' : '',
+        item.abnormalCount ? '异常 ' + item.abnormalCount : '', item.publicationRevision ? '第' + item.publicationRevision + '版' : '']);
+    });
+  }, [entries, keyword, meta]);
+
+  // Keep the original record order and comparison baseline. Search older summaries
+  // only while a query is active, stopping once a page of matches is available.
+  useEffect(() => {
+    const next = list.nextOffset;
+    if (!active || !keyword || error || loading || next == null || next <= offset || visible.length >= 30) return;
+    const timer = setTimeout(() => setOffset(next), 240);
+    return () => clearTimeout(timer);
+  }, [active, keyword, error, loading, offset, list.nextOffset, visible.length]);
 
   async function exportSelection() {
     if (!onReport || exporting || !checked.length) return;
@@ -95,7 +111,7 @@ export function RecordExplorer({ modelId, active, target, call, select, onReport
   }
   return <section className="vt-record-explorer" aria-label="历史记录" aria-busy={loading}>
     <div className="vt-run-explorer-search">
-      <input type="search" aria-label="搜索历史记录" placeholder="名称、日期或结果" value={query} onChange={e => setQuery(e.target.value)}/>
+      <input type="search" aria-label="搜索历史记录" placeholder="名称、日期或结果" title="多个关键词用空格分隔" value={query} onChange={e => setQuery(e.target.value)}/>
       <button type="button" disabled={loading} aria-label="刷新历史记录" onClick={() => {
         setOffset(0); refresh(n => n + 1);
       }}><span aria-hidden="true">↻</span><span className="vt-run-refresh-text">刷新</span></button>
@@ -103,7 +119,7 @@ export function RecordExplorer({ modelId, active, target, call, select, onReport
     {error && <p role="alert" className="vt-run-explorer-hint">{error}</p>}
     <div className="vt-run-explorer-list" data-list="history">
       {!visible.length && !loading && !error && <p className="vt-run-explorer-hint">{keyword
-        ? list.nextOffset != null ? '当前已加载记录中无匹配项' : '没有匹配的记录' : '暂无历史记录'}</p>}
+        ? list.nextOffset != null ? '正在搜索更早记录…' : '没有匹配的记录' : '暂无历史记录'}</p>}
       {visible.map(({item, index, tag, time}) => {
         const selected = target.runId === item.runId;
         const attribute = meta[item.runId]?.attribution;

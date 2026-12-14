@@ -1,3 +1,4 @@
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import { commandDragProps, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
 import { loadCommandFiles, loadCommands, type CommandOption, type CommandRead } from './command-options.js';
@@ -95,7 +96,7 @@ type BrowserRow = CommandOption & { protocolResourceId?: string };
 type GroupBy = 'category' | 'folder';
 
 export function commandGroups(rows: BrowserRow[], by: GroupBy, search: string, selected: string) {
-  const query = search.trim().toLocaleLowerCase();
+  const matches = createSearchMatcher(search);
   const groups = new Map<string, number>();
   const found = [];
   let total = 0;
@@ -103,7 +104,7 @@ export function commandGroups(rows: BrowserRow[], by: GroupBy, search: string, s
     const path = row.path?.replaceAll('\\', '/') || '';
     const folder = path.slice(0, Math.max(0, path.lastIndexOf('/')));
     const category = row.category?.trim() || '未分类';
-    if (query && ![row.label, path, category].some(value => value.toLocaleLowerCase().includes(query))) continue;
+    if (!matches([row.id, row.label, path, category])) continue;
     const group = by === 'category' ? category : folder || '未分目录';
     groups.set(group, (groups.get(group) || 0) + 1);
     total++;

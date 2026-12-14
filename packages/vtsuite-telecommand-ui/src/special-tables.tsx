@@ -33,7 +33,7 @@ export function ParameterList({ table, add, selected = [], disabled = false }: {
 }) {
   return <>
     <div className="vtc-pt-bar">
-      <input type="search" placeholder="搜索名称、编码、变量符号或分组" aria-label="搜索参数总表"
+      <input type="search" placeholder="搜索名称、编码、变量符号或分组" aria-label="搜索参数总表" title="多个关键词用空格分隔"
         value={table.query} onChange={e => table.search(e.target.value)}/>
       <span>{table.total ? (table.offset + 1) + '–' + (table.offset + table.rows.length) + ' / ' + table.total : '0 项'}</span>
       {table.total > 60 && <>

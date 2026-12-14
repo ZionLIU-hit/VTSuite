@@ -1,3 +1,4 @@
+import { createSearchMatcher } from '../search/matcher.js';
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { CatalogService } from '../catalog/catalog.js';
 import { ProjectService } from '../catalog/project.js';
@@ -61,8 +62,8 @@ export function createTools(services: ReturnType<typeof createServices>): ToolDe
       const m = await catalog.create(args, signal); return { status: 'OK', ...m, modelId: m.id };
     }),
     tool('model_list', '列出或按名称、编码、说明查找型号及登记来源数量。', { query: string('可选查询词。') }, async (args, signal) => {
-      const query = text(args.query, 'query').toLocaleLowerCase(), data = await catalog.load(signal);
-      return { status: 'OK', models: data.models.filter(m => [m.name, m.code, m.description].some(v => v.toLocaleLowerCase().includes(query))).map(m => ({ ...m, modelId: m.id, sourceCount: data.sources.filter(s => s.modelId === m.id).length })) };
+      const matches = createSearchMatcher(text(args.query, 'query')), data = await catalog.load(signal);
+      return { status: 'OK', models: data.models.filter(m => matches([m.name, m.code, m.description])).map(m => ({ ...m, modelId: m.id, sourceCount: data.sources.filter(s => s.modelId === m.id).length })) };
     }),
     tool('model_update', '修改型号名称、编码或说明，内部 modelId 保持稳定。', { modelId, name: string('新的型号名称。'), code: string('新的型号编码。'), description: string('新的说明。') }, async (args, signal) => {
       const m = await catalog.updateModel(args, signal); return { status: 'OK', ...m, modelId: m.id };

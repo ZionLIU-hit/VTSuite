@@ -265,13 +265,19 @@ QJsonObject definitionIdentity(const TelemetryDefinition& definition, const QStr
           {"bitWidth", definition.bitWidth}, {"isState", definition.semanticType != TelemetrySemanticType::Numeric}};
 }
 
-QStringList matchingKeywordFields(const QJsonObject& value, const QString& keyword,
+QStringList matchingKeywordFields(const QJsonObject& value, const QStringList& terms,
                                   std::initializer_list<const char*> fields) {
   QStringList matched;
-  if (keyword.isEmpty()) return matched;
-  for (const auto* field : fields)
-    if (value.value(QLatin1String(field)).toString().contains(keyword, Qt::CaseInsensitive))
-      matched.append(QLatin1String(field));
+  for (const auto& term : terms) {
+    bool found = false;
+    for (const auto* field : fields) {
+      const auto key = QLatin1String(field);
+      if (!value.value(key).toString().contains(term, Qt::CaseInsensitive)) continue;
+      if (!matched.contains(key)) matched.append(key);
+      found = true;
+    }
+    if (!found) return {};
+  }
   return matched;
 }
 
@@ -620,7 +626,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       const int offset = qMax(0, int(integerField(parameters, "offset", 0)));
       const int limit = qBound(1, int(integerField(parameters, "limit", 500)), 500);
       const auto all = listRecordings(roots, context, token);
-      const QString keyword = parameters.value("keyword").toString().trimmed();
+      const auto keyword = parameters.value("keyword").toString().simplified().split(' ', Qt::SkipEmptyParts);
       const bool hasFrom = parameters.contains("fromNs");
       const bool hasTo = parameters.contains("toNs");
       const qint64 fromNs = hasFrom ? integerField(parameters, "fromNs") : std::numeric_limits<qint64>::min();
@@ -696,7 +702,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
       }
       const int offset = qMax(0, int(integerField(parameters, "offset", 0)));
       const int limit = qBound(1, int(integerField(parameters, "limit", 500)), 500);
-      const QString keyword = parameters.value("keyword").toString().trimmed();
+      const auto keyword = parameters.value("keyword").toString().simplified().split(' ', Qt::SkipEmptyParts);
       QJsonArray variables;
       int total = 0;
       if (keyword.isEmpty()) {

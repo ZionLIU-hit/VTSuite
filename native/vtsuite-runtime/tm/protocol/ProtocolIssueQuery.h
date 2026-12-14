@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RpcPageBudget.h"
+#include "core/SearchMatcher.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -55,7 +56,7 @@ inline QJsonArray filterProtocolIssues(const QJsonArray& issues,
                                        const QString& severity,
                                        const QString& query)
 {
-    const QString needle = query.trimmed().toCaseFolded();
+    const SearchMatcher match(query);
     QJsonArray filtered;
     for (const QJsonValue& value : issues) {
         if (!value.isObject()) continue;
@@ -63,7 +64,7 @@ inline QJsonArray filterProtocolIssues(const QJsonArray& issues,
         if (severity != QStringLiteral("all")
             && protocolIssueSeverity(issue) != severity)
             continue;
-        if (!needle.isEmpty()) {
+        if (!match.empty()) {
             QStringList searchable;
             for (const QString& key : {
                      QStringLiteral("telemetryId"), QStringLiteral("telemetry_id"),
@@ -76,7 +77,7 @@ inline QJsonArray filterProtocolIssues(const QJsonArray& issues,
                 const QJsonValue field = issue.value(key);
                 if (field.isString()) searchable.append(field.toString());
             }
-            if (!searchable.join(QLatin1Char(' ')).toCaseFolded().contains(needle))
+            if (!match({searchable.join(QLatin1Char(' '))}))
                 continue;
         }
         filtered.append(issue);

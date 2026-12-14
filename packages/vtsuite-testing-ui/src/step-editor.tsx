@@ -11,7 +11,7 @@ import { CommandFields, type TcRead } from './command-fields.js';
 import { asJson, bindPickedTelemetry, rebindTelemetry, changeStepKind, newId, stepKinds, switchValueSource, telemetryAtom, telemetryIdentity, type Atom, type Branch, type Dispatch, type Expectation, type Json, type Payload, type Step, type StepKind } from './model.js';
 
 export type CriterionValidator = (criterion: Atom) => Promise<{ valid: boolean; error?: string; references?: string[] }>;
-export type TelemetryPicker = (complete: (definitions: Json[]) => void) => void;
+export type TelemetryPicker = (complete: (definitions: Json[]) => void, limit?: number) => void;
 export type ResourceChoice = { id: string; label: string };
 export type EditorResources = { interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
 const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
@@ -78,9 +78,9 @@ export function StepEditor({ step, update, resources, definitions, browse, close
         <SelectField label="步型" value={step.step_kind} options={Object.entries(stepKinds)} onChange={value => update(changeStepKind(step, value as StepKind))}/>
         {step.step_kind === 'TEXT' && <div className="vt-test-full"><TextField label="步骤说明" multiline value={step.description ?? ''} onChange={description => patch({ description })}/></div>}
       </div>
+      {showCommand && <PayloadEditor payload={step.payload ?? {}} update={payload => patch({ payload })} resources={resources}/>}
       {(step.step_kind !== 'TEXT' || triggerMode !== 'IMMEDIATE') &&
         <DispatchEditor dispatch={dispatch} update={dispatch => patch({ dispatch })} definitions={definitions} browse={browse} validate={resources.validateCriterion}/>}
-      {showCommand && <PayloadEditor payload={step.payload ?? {}} update={payload => patch({ payload })} resources={resources}/>}
       {step.step_kind === 'CALL' && <fieldset><legend>引用细则</legend>
         <ResourceField label="目标细则" value={step.payload?.call_specification_id ?? ''} options={resources.specifications ?? []}
           onChange={call_specification_id => patch({ payload: { ...step.payload, call_specification_id } })}/>
@@ -94,9 +94,9 @@ export function StepEditor({ step, update, resources, definitions, browse, close
             <TextField label="分支名称" value={branch.name ?? ''} onChange={name => patchBranch(index, { ...branch, name })}/>
             <button onClick={() => patch({ payload: { ...step.payload, conditional_branches: branches.filter((_, n) => n !== index) } })}>删除分支</button>
           </div>
+          <PayloadEditor branch payload={branch.payload ?? {}} update={payload => patchBranch(index, { ...branch, payload })} resources={resources}/>
           <RuleCard group="branch-trigger" title="分支触发判据" value={branch.criteria_group ?? branch.dispatch?.criteria_group ?? blankExpectation()}
             update={criteria_group => patchBranch(index, { ...branch, criteria_group })} definitions={definitions} browse={browse} validate={resources.validateCriterion}/>
-          <PayloadEditor branch payload={branch.payload ?? {}} update={payload => patchBranch(index, { ...branch, payload })} resources={resources}/>
           <RuleCard group="branch-expectation" title="分支结果判读" value={branch.expectation ?? blankExpectation()}
             update={expectation => patchBranch(index, { ...branch, expectation })} definitions={definitions} browse={browse} validate={resources.validateCriterion}/>
         </details>)}
@@ -321,9 +321,9 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
   }, [definitions, current >= 0]);
   const open = (index: number) => edit({ group: groupKey, index });
   const add = (atom: Atom) => { change([...atoms, atom]); open(atoms.length); };
-  const insert = (picked: Json[]) => {
+  const insert = (picked: Json[], mode: 'fill' | 'replace' = 'fill') => {
     if (!picked.length) return;
-    const updated = bindPickedTelemetry(atoms, picked, current);
+    const updated = bindPickedTelemetry(atoms, picked, current, mode);
     const first = updated.findIndex((atom, i) => atom !== atoms[i]);
     if (first === -1) return;
     change(updated);
@@ -371,10 +371,14 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
         <FormulaField atom={atom} suggestions={formulaSuggestions} validate={validate} onChange={expression => patch(index, { expression })}/>
         <label className="vt-test-check"><input type="checkbox" checked={!!atom.partial_logic} onChange={event => patch(index, { partial_logic: event.target.checked })}/>允许部分逻辑短路</label>
       </div> : <div className="vt-test-criterion-fields" data-op={atom.op}>
-        <TextField label="遥测标识" placeholder="遥测标识" value={telemetryIdentity(atom).telemetryId} suggestions={suggestions} onChange={telemetryId => {
-          const matches = references.filter(reference => reference.telemetryId === telemetryId);
-          rebind(index, rebindTelemetry(atom, matches.length === 1 ? matches[0] : { telemetryId, sourceId: '', packetId: '' }));
-        }}/>
+        <div className="vt-criterion-source">
+          <TextField label="遥测标识" placeholder="遥测标识" value={telemetryIdentity(atom).telemetryId} suggestions={suggestions} onChange={telemetryId => {
+            const matches = references.filter(reference => reference.telemetryId === telemetryId);
+            rebind(index, rebindTelemetry(atom, matches.length === 1 ? matches[0] : { telemetryId, sourceId: '', packetId: '' }));
+          }}/>
+          {browse && <button type="button" aria-label="浏览选取遥测" title="浏览选取遥测"
+            onClick={() => browse(picks => insert(picks, 'replace'))}>浏览…</button>}
+        </div>
         <SelectField label="值类型" value={atom.value_source ?? 'ENGINEERING'} options={ [['ENGINEERING', '工程值'], ['RAW', '原码']] }
           onChange={value_source => patch(index, switchValueSource(atom, value_source as 'ENGINEERING' | 'RAW'))}/>
         <label className="vt-test-field"><span>运算符</span><select title={opHints[atom.op ?? ''] || '运算符'}
@@ -413,7 +417,7 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
         <div className="vt-test-inline-alert">存在同名遥测，请从列表选择具体参数。
           {browse && <button onClick={() => browse(selection => {
             if (selection[0]) rebind(index, rebindTelemetry(atom, telemetryIdentity(telemetryAtom(selection[0]))));
-          })}>选择绑定…</button>}
+          }, 1)}>选择绑定…</button>}
         </div>}
       </>}
       <button aria-label={'移除第 ' + (index + 1) + ' 条判据'} className="vt-test-icon" onClick={() => {

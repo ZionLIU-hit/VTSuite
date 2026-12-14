@@ -55,7 +55,18 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     return () => { window.removeEventListener('mousedown', close); window.removeEventListener('keydown', key); };
   }, [state.modal?.kind]);
 
-  const categories: string[] = state.protocolDraft?.categories ?? state.protocol?.categories ?? [...new Set(state.commands.map((command: any) => String(command.category ?? '未分类')))];
+  const searchingCommands = !!state.commandQuery?.trim();
+  const shownCategories = [...new Set(state.commands.map(command => String(command.category || '未分类')))];
+  const categories: string[] = searchingCommands ? shownCategories
+    : state.protocolDraft?.categories ?? state.protocol?.categories ?? shownCategories;
+  const [collapsedMatches, setCollapsedMatches] = useState<string[]>([]);
+  useEffect(() => setCollapsedMatches([]), [state.modelId, state.protocol?.resourceId, state.commandQuery]);
+  const collapsedCategories = searchingCommands ? collapsedMatches : state.collapsedCategories;
+  const toggleCategory = (name: string) => {
+    const next = collapsedCategories.includes(name) ? collapsedCategories.filter(entry => entry !== name) : [...collapsedCategories, name];
+    if (searchingCommands) setCollapsedMatches(next);
+    else controller.patch({ collapsedCategories: next });
+  };
   const openMenu = (event: React.MouseEvent, context: ResourceContext, extra: Partial<MenuState> = {}) => {
     if (context.startsWith('protocol-') && !state.protocol) return;
     event.preventDefault(); event.stopPropagation();
@@ -101,7 +112,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     }
     if (id === 'category-toggle') {
       const value = menu.category ?? '';
-      controller.patch({ collapsedCategories: state.collapsedCategories.includes(value) ? state.collapsedCategories.filter(category => category !== value) : [...state.collapsedCategories, value] }); return;
+      toggleCategory(value); return;
     }
     if (id === 'command-new') { controller.patch({ modal: { kind: 'command-new', name: '新指令', commandId: suggestedCommandId(state.commands), category: menu.category ?? '未分类' } }); return; }
     if (id === 'category-new') { controller.patch({ modal: { kind: 'create-category', name: '' } }); return; }
@@ -138,14 +149,14 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   const categoryPaths = [...new Set(categories.flatMap(category => { const parts = category.split('/').filter(Boolean); return parts.map((_, index) => parts.slice(0, index + 1).join('/')); }))];
   const renderCategory = (category: string): React.ReactNode => {
     const children = categoryPaths.filter(path => path.includes('/') && path.slice(0, path.lastIndexOf('/')) === category);
-    const direct = state.commands.filter(command => (command.category ?? '未分类') === category);
-    const collapsed = state.collapsedCategories.includes(category);
+    const direct = state.commands.filter(command => (command.category || '未分类') === category);
+    const collapsed = collapsedCategories.includes(category);
     const categoryName = category.split('/').at(-1);
     const depth = category.split('/').length - 1;
     return <section className="vtc-category-node" key={category} role="treeitem" aria-expanded={!collapsed}
       style={{ '--tc-category-depth': depth } as React.CSSProperties}
       onContextMenu={event => openMenu(event, 'protocol-category', { category })}>
-      <button className="vtc-category" data-category={category} title={category} aria-expanded={!collapsed} onClick={() => controller.patch({ collapsedCategories: collapsed ? state.collapsedCategories.filter(value => value !== category) : [...state.collapsedCategories, category] })}>
+      <button className="vtc-category" data-category={category} title={category} aria-expanded={!collapsed} onClick={() => toggleCategory(category)}>
         <span className="vtc-tree-chevron" aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
         <span className="vtc-tree-folder-icon" aria-hidden="true">{FolderIcon}</span>
         <span className="vtc-category-name">{categoryName}</span>
@@ -210,8 +221,8 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     }
     if (category && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       const path = category.dataset.category; if (!path) return;
-      const collapsed = state.collapsedCategories.includes(path), shouldCollapse = event.key === 'ArrowLeft';
-      if (shouldCollapse && !collapsed || !shouldCollapse && collapsed) controller.patch({ collapsedCategories: collapsed ? state.collapsedCategories.filter(value => value !== path) : [...state.collapsedCategories, path] });
+      const collapsed = collapsedCategories.includes(path), shouldCollapse = event.key === 'ArrowLeft';
+      if (shouldCollapse && !collapsed || !shouldCollapse && collapsed) toggleCategory(path);
       event.preventDefault(); return;
     }
     const current = commandRow ?? category;
@@ -237,7 +248,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     {active && state.page === 'split' && <ZlqSplitSidebar controller={controller}/>}
     <div className="vtc-explorer-mode" hidden={!protocolPage}>
       <div className="vtc-tree-heading"><strong>遥控协议</strong><span>{state.commandTotal}</span></div>
-      <input aria-label="遥控指令搜索" placeholder="搜索指令名称或编号" value={state.commandQuery} onChange={event => controller.patch({ commandQuery: event.target.value })}/>
+      <input aria-label="遥控指令搜索" title="多个关键词用空格分隔" placeholder="搜索编号、名称、分类或说明" value={state.commandQuery} onChange={event => controller.patch({ commandQuery: event.target.value })}/>
       <div className="vtc-command-tree" role="tree" aria-label="协议指令" aria-multiselectable="true" ref={protocolList} onContextMenu={event => openMenu(event, 'protocol-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:protocol', event.currentTarget.scrollTop)}>
         {[...categoryPaths.filter(path => !path.includes('/'))].map(renderCategory)}
         {!state.commands.length && <p className="vtc-empty-note">{state.commandQuery ? '没有匹配的指令。' : state.protocol ? '当前协议库没有指令。' : '请先打开遥控协议库。'}</p>}

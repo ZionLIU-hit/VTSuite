@@ -1,3 +1,4 @@
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatCalloutValue, historyReferenceApplies, HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes, type HistoryPlotProps } from './history-plot.js';
 import { copyHistoryFigure, isFigureCopyShortcut } from './history-figure-copy.js';
@@ -1006,8 +1007,8 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
     id: globalThis.crypto?.randomUUID?.() ?? `reference-${Date.now()}`,
     axis: panel.type === 'xy' ? 'y' : panel.type === 'xyz' ? 'z' : 'left', value: 0, label: referenceName, plotType: panel.type,
   }] });
-  const filteredVars = varFilter.trim() ? columns.filter(col =>
-    `${col.name ?? ''} ${col.telemetryId ?? ''} ${col.id}`.toLocaleLowerCase().includes(varFilter.trim().toLocaleLowerCase())) : columns;
+  const matchesVariable = createSearchMatcher(varFilter);
+  const filteredVars = varFilter.trim() ? columns.filter(col => matchesVariable([col.name, col.telemetryId, col.id])) : columns;
   return <HistoryDialog title="曲线设置" className="vh-floating-tool vh-curve-settings-dialog" modal={false}
     initialPosition={{ right: 24, top: 88 }} onClose={onClose}>
     <header><strong>曲线设置</strong><button className="vh-btn small" aria-label="关闭曲线设置" onClick={onClose}>×</button></header>

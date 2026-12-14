@@ -38,6 +38,8 @@ test('drop re-resolves the current model and exact packet and rejects stale, amb
 
 test('insert browser lists by command category, limits rows and keeps drag insertion without a telemetry shelf', () => {
   const rows = Array.from({ length: 300 }, (_, i) => ({ id: 'TC' + i, label: '指令_' + i, protocolResourceId: 'tc', category: '分包一' }));
+  assert.deepEqual(commandGroups(rows, 'category', '  分包一   tc299 指令  ', '').found.map(x => x.row.id), ['TC299']);
+  assert.equal(commandGroups(rows, 'category', 'tc299 分包二', '').total, 0);
   const html = renderToStaticMarkup(React.createElement(CommandBrowser, {
     modelId: 'active', resources: { protocols: [], bins: [], firmware: [], catalog: { rows } }, insert() {}, close() {},
   }));

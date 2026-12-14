@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ReportRun } from '../packages/vtsuite-library-ui/src/report-types.js';
-import { prepareReport, ReportPreview } from '../packages/vtsuite-testing-ui/src/report-preview.js';
+import { comparisonChoices, prepareReport, ReportPreview } from '../packages/vtsuite-testing-ui/src/report-preview.js';
 import { readReportRun, stepReportItem } from '../packages/vtsuite-testing-ui/src/report-run.js';
 import type { Call } from '../packages/vtsuite-testing-ui/src/model.js';
 
@@ -34,7 +34,8 @@ test('the local calendar day is retained on crossing midnight, comparison curves
     options:{variables:[{sourceId:id, telemetryId:'TEMP', name:'温度'}]},
   }]});
   assert.match(html,/21:08:13.909 至 2026\/12\/14 00:04:00.000/);
-  assert.match(html,/叠加对比曲线/);
+  assert.match(html,/浏览选取对比曲线/);
+  assert.doesNotMatch(html,/datalist|遥测名称或标识/);
   assert.match(html,/对比曲线不参与判读/);
   assert.doesNotMatch(html,/2d892e84/);
 });
@@ -81,4 +82,24 @@ test('unusable time window or missing data cannot count as an exported plot', as
   assert.match(rows[0].warning!, /时间区间/);
   assert.match(rows[1].warning!, /没有可用的遥测样本/);
   assert.ok(rows.every(row => row.selected && !row.plot && row.verdict === 'INCOMPLETE'));
+});
+
+test('comparison browse keeps source and packet identity and excludes existing curves', () => {
+  const variable = {sourceId:'A', packetId:'P', telemetryId:'TEMP'};
+  const second = {...variable, packetId:'Q'};
+  const other = {...variable, sourceId:'B'};
+  const choices = comparisonChoices([{id:'TEMP', name:'温度', packetBindings:[
+    {sourceId:'A', packetId:'P'}, {sourceId:'A', packetId:'Q'}, {sourceId:'B', packetId:'P'}]}],
+    [variable, second, other, {telemetryId:'HISTORY'}],
+    {...run.items[0], variables:[variable], options:{variables:[second]}});
+  assert.deepEqual(choices, [{identity:other, name:'温度', id:'TEMP'}, {telemetryId:'HISTORY', id:'HISTORY', name:'HISTORY'}]);
+});
+
+test('text-only detail keeps actual, requirement and conclusion without invoking plot generation', async () => {
+  const row = stepReportItem({...step, expectation:{...step.expectation, report:{include:true, plot:'never'}}},0,true);
+  assert.ok(row.selected && !row.plot);
+  const output = await prepareReport({runs:[{...run,items:[row]}], append:false, filename:'report.docx'}, async () => assert.fail('unexpected plot'));
+  const detail = output.runs[0].items[0];
+  assert.ok(detail.selected && detail.requirement && detail.actual && detail.verdict);
+  assert.ok(!detail.png);
 });
