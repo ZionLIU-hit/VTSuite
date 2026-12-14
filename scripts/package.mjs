@@ -21,7 +21,7 @@ const runtimeFiles = [
   'vtsuite-runtime.exe', 'Qt6Core.dll', 'Qt6Network.dll', 'Qt6Sql.dll', 'libgcc_s_seh-1.dll',
   'libstdc++-6.dll', 'libwinpthread-1.dll', 'plugins/sqldrivers/qsqlite.dll', 'qt.conf',
   'python/python.exe', 'python/python313.zip', 'tools/word_bridge/main.py',
-  'tools/word_bridge/testing_excel.py', 'tools/testing/document_renderer.py',
+  'tools/word_bridge/testing_excel.py', 'tools/word_bridge/telemetry_xlsx.py', 'tools/testing/document_renderer.py',
 ];
 for (const file of runtimeFiles) {
   const entry = await stat(path.join(runtime, file));

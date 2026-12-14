@@ -1,5 +1,8 @@
 #include "formula/FormulaEngine.h"
 #include "core/TelemetryStore.h"
+#include "protocol/LegacyConversion.h"
+#include "protocol/LegacyFrameDecoder.h"
+#include "protocol/ProtocolImportDraft.h"
 #include "protocol/ProtocolJsonCodec.h"
 #include "testverdict/VerdictEngine.h"
 
@@ -111,6 +114,127 @@ private:
     }
 
 private slots:
+    void legacyNumberedConversionAliasesAndUnsupportedCodes()
+    {
+        struct Case { const char* code; const char* coefficient; double scale, bias; };
+        const Case known[] = {
+            {"Func001", "/", 1, 0}, {"FUNC2", "", 1, 0}, {"func03", "", 1, 0},
+            {"Func0004", "", 1, 0}, {"func5", "4", 1, 4}, {"Func06", "4", 1, -4},
+            {"Func007", "2*3", 6, 0}, {"Func0008", "4", 0.25, 0}, {"func10", "2,-3", 2, -3},
+            {"Func010", "min(2,3)， -1", 2, -1}, {"func0010", "1；2", 1, 2}
+        };
+        QString issue;
+        for (const auto& item : known) {
+            auto d = field("A", 0);
+            d["sourceFunction"] = item.code;
+            d["sourceCoefficient"] = item.coefficient;
+            QVERIFY2(LegacyConversion::apply(&d, &issue), qPrintable(issue));
+            QVERIFY(issue.isEmpty());
+            QCOMPARE(d.value("sourceFunction").toString(), QString::fromLatin1(item.code));
+            const auto conversion = d.value("conversion").toObject();
+            QCOMPARE(conversion.value("scale").toDouble(1), item.scale);
+            QCOMPARE(conversion.value("bias").toDouble(), item.bias);
+        }
+        auto expression = field("A", 0);
+        expression["sourceFunction"] = "FuncExpr";
+        expression["sourceCoefficient"] = "A=Math.pow(A,2)+1";
+        QVERIFY2(LegacyConversion::apply(&expression, &issue), qPrintable(issue));
+        QCOMPARE(expression.value("conversion").toObject().value("formula").toObject()
+                     .value("expression").toString(), QStringLiteral("pow(raw,2)+1"));
+        for (const auto& code : {"func9", "Func011", "Func12", "Func013", "Func14", "func15"}) {
+            auto d = field("B", 0);
+            d["sourceFunction"] = code;
+            d["sourceCoefficient"] = "k=12";
+            QVERIFY(LegacyConversion::apply(&d, &issue));
+            QVERIFY(issue.contains(QStringLiteral("无法解析")));
+            QCOMPARE(d.value("sourceFunction").toString(), QString::fromLatin1(code));
+            QCOMPARE(d.value("sourceCoefficient").toString(), QStringLiteral("k=12"));
+            QCOMPARE(d.value("availability").toString(), QStringLiteral("conversion_unresolved"));
+            QVERIFY(!d.value("enabled").toBool(true));
+            QVERIFY(!d.contains("conversion"));
+        }
+        auto invalid = field("C", 0);
+        invalid["sourceFunction"] = "Func008";
+        invalid["sourceCoefficient"] = "0";
+        QVERIFY(!LegacyConversion::apply(&invalid, &issue));
+        QVERIFY(!issue.isEmpty());
+        invalid["sourceFunction"] = "FuncCustom";
+        QVERIFY(!LegacyConversion::apply(&invalid, &issue));
+    }
+
+    void unresolvedFormulaSurvivesConfirmationAndClearsOnlyOnCorrection()
+    {
+        auto d = field("TM1", 0);
+        d["subsystem"] = "TM";
+        d["sourceTableIndex"] = 0;
+        d["sourceRowIndex"] = 1;
+        d["sourceFunction"] = "func15";
+        d["sourceCoefficient"] = "1,2,3";
+        d["satelliteAttributes"] = QJsonObject{{"TmFuncName", "unknown"}, {"DisplayAttributes", "keep"}};
+        QString error;
+        QVERIFY(LegacyConversion::apply(&d, &error));
+        QJsonObject protocol{{"schemaVersion", "2.0"}, {"protocolId", "test"}, {"protocolName", "test"},
+                             {"telemetry", QJsonArray{d}}};
+        ProtocolImportDraft draft;
+        const QJsonObject document{{"schema_version", "1.0"}, {"draft_id", "tm-1"},
+            {"source_document", "test.xlsx"}, {"protocol", protocol},
+            {"issues", QJsonArray{}}, {"statistics", QJsonObject{}}};
+        QVERIFY2(draft.loadFromJson(document, &error), qPrintable(error));
+        QVERIFY2(draft.replaceProtocol(draft.protocol(), &error), qPrintable(error));
+        QVERIFY(!draft.hasErrors());
+        QCOMPARE(draft.issues().first().toObject().value("code").toString(),
+                 QStringLiteral("CONVERSION_FUNCTION_UNRESOLVED"));
+        QVERIFY2(draft.confirm(&error), qPrintable(error));
+        QJsonObject formal;
+        QVERIFY2(draft.toFormalProtocol(&formal, &error), qPrintable(error));
+        const auto preserved = formal.value("telemetry").toArray().first().toObject();
+        QCOMPARE(preserved.value("sourceFunction").toString(), QStringLiteral("func15"));
+        QVERIFY(!preserved.value("enabled").toBool(true));
+        d["conversion"] = QJsonObject{{"scale", 2.0}};
+        protocol["telemetry"] = QJsonArray{d};
+        QVERIFY2(draft.replaceProtocol(protocol, &error), qPrintable(error));
+        const auto fixed = draft.protocol().value("telemetry").toArray().first().toObject();
+        QVERIFY(!fixed.contains("sourceFunction"));
+        QVERIFY(!fixed.contains("sourceCoefficient"));
+        QVERIFY(!fixed.value("satelliteAttributes").toObject().contains("TmFuncName"));
+        QVERIFY(fixed.value("satelliteAttributes").toObject().contains("DisplayAttributes"));
+        QCOMPARE(fixed.value("availability").toString(), QStringLiteral("available"));
+        QVERIFY(!fixed.value("enabled").toBool(true));
+    }
+
+    void signedThreeByteValuesUsePhysicalWidthForLiveAndHistory()
+    {
+        for (const auto order : {Endianness::BigEndian, Endianness::LittleEndian}) {
+            TelemetryDefinition d;
+            d.id = d.name = QStringLiteral("I24");
+            d.dataType = TelemetryDataType::Int32;
+            d.streamPosition = 0;
+            d.elementLength = d.declaredLength = 3;
+            d.bitWidth = 24;
+            d.endianness = order;
+            QString error;
+            LegacyFrameDecoder live, history;
+            QVERIFY2(live.configure({d}, &error), qPrintable(error));
+            QVERIFY2(history.configure({d}, &error), qPrintable(error));
+            history.prepareHistoryQueryExecution();
+            for (const int number : {-8388608, -2, -1, 0, 8388607}) {
+                QByteArray packet(3, '\0');
+                for (int i = 0; i < 3; ++i)
+                    packet[order == Endianness::BigEndian ? 2 - i : i] =
+                        static_cast<char>((static_cast<quint32>(number) >> (8 * i)) & 0xff);
+                TelemetryBatch batch, replay;
+                QVERIFY2(live.decodePacket(packet, 42, &batch, &error), qPrintable(error));
+                LegacyFrameDecoder::HistoryPreparedPacket prepared;
+                QVERIFY2(history.prepareHistoryPacket(packet, 42, &prepared, &error), qPrintable(error));
+                QVERIFY2(history.decodeHistoryPrepared(prepared, {0}, &replay, &error), qPrintable(error));
+                QCOMPARE(batch.updates.size(), 1);
+                QCOMPARE(replay.updates.size(), 1);
+                QCOMPARE(batch.updates.first().rawInteger, QString::number(number));
+                QCOMPARE(replay.updates.first().rawInteger, QString::number(number));
+            }
+        }
+    }
+
     void testingFormulaUsesPreviousValidSamplesAndWaterline()
     {
         TelemetryDefinition reading;

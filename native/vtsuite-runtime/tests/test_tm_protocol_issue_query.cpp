@@ -1,4 +1,5 @@
 #include "protocol/ProtocolIssueQuery.h"
+#include "protocol/XmlProtocolCodec.h"
 #include "protocol/ProtocolImportDraft.h"
 #include "ResourceScope.h"
 #include "TmService.h"
@@ -19,6 +20,79 @@ class ProtocolIssueQueryTest final : public QObject
     Q_OBJECT
 
 private slots:
+    void satelliteXmlHonorsVisibleEditsAndWorksWithoutExtension()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("satellite.xml");
+        TelemetryDefinition status;
+        status.id = "STATE";
+        status.name = QStringLiteral("供电状态");
+        status.dataType = TelemetryDataType::UInt8;
+        status.declaredLength = status.elementLength = 1;
+        status.streamPosition = 0;
+        status.streamBit = status.bitLsb = 4;
+        status.bitWidth = 1;
+        status.bitNumbering = BitNumbering::LSB0;
+        status.enumMapping = {{0, QStringLiteral("未加电")}, {1, QStringLiteral("已加电")}};
+        status.displayType = QStringLiteral("显示物理意义");
+        status.normalRange = "0~1";
+        status.sourceFunction = "func15";
+        status.sourceCoefficient = "10000,255,-4.83";
+        status.enabled = false;
+        status.availability = "conversion_unresolved";
+        TelemetryDefinition number;
+        number.id = "AMOUNT";
+        number.name = "A & B";
+        number.dataType = TelemetryDataType::Int32;
+        number.streamPosition = 1;
+        number.declaredLength = number.elementLength = 3;
+        number.bitWidth = 24;
+        number.bitFieldSigned = true;
+        number.unit = "m/s";
+        number.sourceFunction = "Func007";
+        number.sourceCoefficient = "0.125";
+        number.scale = 0.125;
+        QString error;
+        QVERIFY2(XmlProtocolCodec::saveSatelliteToFile(path, {status, number}, "PROTO", "Example",
+                                                       &error), qPrintable(error));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto original = file.readAll();
+        file.close();
+        const auto marker = original.indexOf("<?vtsuite-protocol-v1 ");
+        QVERIFY(marker > 0);
+        const auto visible = original.left(marker);
+        QVERIFY(visible.contains("<Satellite "));
+        QVERIFY(visible.contains("<GetData>0.4</GetData>"));
+        QVERIFY(visible.contains("<Signbit>23</Signbit>"));
+        QVERIFY(visible.contains("A &amp; B"));
+        for (int variant = 0; variant < 3; ++variant) {
+            auto xml = variant == 1 ? visible : original;
+            if (variant == 2) xml.replace("A &amp; B", "new name");
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(xml), xml.size());
+            file.close();
+            QVector<TelemetryDefinition> result;
+            QVERIFY2(XmlProtocolCodec::loadFromFile(path, &result, &error), qPrintable(error));
+            QCOMPARE(result.size(), 2);
+            QCOMPARE(result[0].streamBit, 4);
+            QCOMPARE(result[0].bitWidth, 1);
+            QCOMPARE(result[0].sourceFunction, status.sourceFunction);
+            QCOMPARE(result[0].sourceCoefficient, status.sourceCoefficient);
+            QVERIFY(!result[0].enabled);
+            QCOMPARE(result[0].availability, status.availability);
+            QCOMPARE(result[0].enumMapping, status.enumMapping);
+            QCOMPARE(result[0].displayType, status.displayType);
+            QCOMPARE(result[0].normalRange, status.normalRange);
+            QCOMPARE(result[1].name, variant == 2 ? QStringLiteral("new name") : number.name);
+            QCOMPARE(result[1].unit, number.unit);
+            QCOMPARE(result[1].dataType, number.dataType);
+            QCOMPARE(result[1].declaredLength, 3);
+            QCOMPARE(result[1].scale.value_or(1), 0.125);
+        }
+    }
+
     void unsupportedConversionIsAFieldErrorAndClearsAfterEitherEditPath()
     {
         const auto makeDraft = [](bool enabledBeforeUnsupported) {

@@ -1,4 +1,5 @@
 #include "LegacyXmlProtocolImporter.h"
+#include "LegacyConversion.h"
 #include "ProtocolCondition.h"
 #include "TelemetryProtocolModel.h"
 #include "PacketIdentifierValue.h"
@@ -401,17 +402,18 @@ std::optional<double> constantCoefficient(const QString& source, QString* error)
     return value;
 }
 
-QStringList coefficientArguments(const QString& source)
+using LegacyConversion::coefficientArguments;
+
+QString canonicalFunction(const QString& function)
 {
-    QStringList arguments;int start=0,depth=0;
-    for(int index=0;index<source.size();++index) {
-        if(source[index]==QLatin1Char('('))++depth;
-        else if(source[index]==QLatin1Char(')'))--depth;
-        else if(source[index]==QLatin1Char(',')&&depth==0) {
-            arguments.append(source.mid(start,index-start));start=index+1;
-        }
-    }
-    arguments.append(source.mid(start));return arguments;
+    const QString text = function.trimmed();
+    static const QRegularExpression numbered(QStringLiteral("^Func([0-9]{1,4})$"),
+                                               QRegularExpression::CaseInsensitiveOption);
+    const auto match = numbered.match(text);
+    if (!match.hasMatch()) return text;
+    const int number = match.captured(1).toInt();
+    return number >= 1 && number <= 17
+        ? QStringLiteral("Func%1").arg(number, 4, 10, QLatin1Char('0')) : text;
 }
 
 bool isImplementedLegacyFunction(const QString& function)
@@ -723,7 +725,8 @@ QJsonObject makeDefinition(const QJsonObject& values, const QJsonObject& raw,
                              QStringLiteral("该说明不会参与解码；请检查是否应配置枚举映射。")));
     }
 
-    const QString function = values.value(QStringLiteral("FuncStr")).toString().trimmed();
+    const QString originalFunction = values.value(QStringLiteral("FuncStr")).toString().trimmed();
+    const QString function = canonicalFunction(originalFunction);
     const QString coefficient = values.value(QStringLiteral("Coeff")).toString().trimmed();
     // The supported nested TMDisplay CRecordDB envelope omits both legacy
     // conversion cells for a direct field. Absence of both means raw identity;
@@ -848,7 +851,31 @@ QJsonObject makeDefinition(const QJsonObject& values, const QJsonObject& raw,
         {QStringLiteral("enabled"), true}, {QStringLiteral("availability"), QStringLiteral("available")}};
     if (zeroExtendFloat32)
         definition.insert(QStringLiteral("rawFloatPaddingMode"), floatPaddingMode);
-    if (unsupportedFunction) {
+    if (!originalFunction.isEmpty()) definition.insert("sourceFunction", originalFunction);
+    if (!coefficient.isEmpty()) definition.insert("sourceCoefficient", coefficient);
+    if (satellitePositionOrder) {
+        for (auto key : {"Range", "Display"}) {
+            const auto text = raw.value(key).toString().trimmed();
+            if (!text.isEmpty() && text != "/")
+                definition.insert(key == QLatin1String("Range") ? "normalRange" : "displayType", text);
+        }
+        QJsonObject attributes;
+        for (const auto key : {"DisplayAttributes", "TmFuncName", "TmFuncParameters",
+                              "TmFuncSpecial", "CalibrationName", "CalibrationCode", "CalibrationParameters"}) {
+            const auto value = raw.value(key);
+            if (!value.toString().isEmpty() || !value.toObject().isEmpty()) attributes.insert(key, value);
+        }
+        if (raw.contains("TmFuncOrder")) attributes.insert("TmFuncOrder", raw.value("TmFuncOrder"));
+        if (!attributes.isEmpty()) definition.insert("satelliteAttributes", attributes);
+    }
+    if (unsupportedFunction && function.startsWith("Func") && function.size() == 8
+        && function.mid(4).toInt() >= 1 && function.mid(4).toInt() <= 15) {
+        definition.insert("enabled", false);
+        definition.insert("availability", "conversion_unresolved");
+        issues->append(issue("warning", "CONVERSION_FUNCTION_UNRESOLVED", tableIndex, rowIndex,
+            "TmFunc/@code", QStringLiteral("遥测 %1 的 %2（无法解析），已保留公式及系数并停用该项。")
+                .arg(telemetryId, originalFunction)));
+    } else if (unsupportedFunction) {
         const bool enabledBeforeUnsupported = definition.value(QStringLiteral("enabled")).toBool(true);
         definition.insert(QStringLiteral("enabled"), false);
         definition.insert(QStringLiteral("availability"), QStringLiteral("conversion_unsupported"));
@@ -1534,7 +1561,17 @@ void parseSatelliteFunction(QXmlStreamReader& xml, QJsonObject* raw)
     raw->insert(QStringLiteral("TmFuncCode"),
                 satelliteAttribute(attributes, QStringLiteral("code")));
     QJsonObject parameters;
-    parseSatelliteSimpleChildren(xml, &parameters);
+    QJsonArray order;
+    QStringList operands;
+    while (xml.readNextStartElement()) {
+        const QString key = localName(xml);
+        const QString text = xml.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
+        parameters.insert(key, text);
+        order.append(key);
+        operands.append(text);
+    }
+    if (!order.isEmpty()) raw->insert("TmFuncOrder", order);
+    raw->insert("TmFuncOperands", operands.join(','));
     raw->insert(QStringLiteral("TmFuncParameters"), parameters);
     for (const QString& key : parameters.keys())
         raw->insert(QStringLiteral("TmFunc.%1").arg(key), parameters.value(key));
@@ -1787,7 +1824,7 @@ QJsonObject parseSatelliteTelemetry(QXmlStreamReader& xml, QString* conditionErr
     }
     raw.insert(QStringLiteral("FuncStr"), raw.value(QStringLiteral("TmFuncCode")).toString());
 
-    const QString function = raw.value(QStringLiteral("TmFuncCode")).toString();
+    const QString function = canonicalFunction(raw.value(QStringLiteral("TmFuncCode")).toString());
     const QJsonObject parameters = raw.value(QStringLiteral("TmFuncParameters")).toObject();
     QString coefficient;
     if (function == QStringLiteral("Func0005"))
@@ -1806,6 +1843,11 @@ QJsonObject parseSatelliteTelemetry(QXmlStreamReader& xml, QString* conditionErr
             + QLatin1Char(',') + parameters.value(QStringLiteral("角度当量系数k")).toString();
     else if (function == QStringLiteral("FuncExpr"))
         coefficient = parameters.value(QStringLiteral("Expression")).toString();
+    else if (!parameters.isEmpty()) {
+        // Preserve the declared order of unknown operands. QJsonObject alone
+        // would sort the keys, reversing some of the original argument lists.
+        coefficient = raw.value("TmFuncOperands").toString();
+    }
     raw.insert(QStringLiteral("Coeff"), coefficient);
     return raw;
 }
@@ -2071,7 +2113,8 @@ void parseSatelliteCatalog(QXmlStreamReader& xml, const QString& entryName,
             xml.skipCurrentElement();
             continue;
         }
-        const SatelliteCatalogEntry entry = parseSatelliteCatalogEntry(xml);
+        SatelliteCatalogEntry entry = parseSatelliteCatalogEntry(xml);
+        if (entryName == QStringLiteral("TmFunc")) entry.code = canonicalFunction(entry.code);
         if (entry.code.isEmpty()) {
             issues->append(issue(QStringLiteral("error"),
                                  QStringLiteral("CATALOG_CODE_MISSING"),
@@ -2183,7 +2226,7 @@ bool validateSatelliteRecordCatalogs(const QJsonObject& raw,
         }
     }
 
-    const QString functionCode = raw.value(QStringLiteral("TmFuncCode")).toString().trimmed();
+    const QString functionCode = canonicalFunction(raw.value(QStringLiteral("TmFuncCode")).toString().trimmed());
     if (functionCode == QStringLiteral("Func0010")) {
         const QJsonObject parameters = raw.value(QStringLiteral("TmFuncParameters")).toObject();
         const QString kText = parameters.value(QStringLiteral("比例系数k")).toString().trimmed();
@@ -2590,6 +2633,7 @@ bool LegacyXmlProtocolImporter::importSatelliteFile(const QString& filePath,
         return false;
     }
 
+    const bool unboundLayout = frameHeader.isEmpty() && rootAttributes.value("vtsuiteLayout") == "unbound";
     for (SatellitePacket& packet : packets) {
         for (const QJsonValue& value : frameHeader) {
             const QJsonObject field = value.toObject();
@@ -2653,7 +2697,7 @@ bool LegacyXmlProtocolImporter::importSatelliteFile(const QString& filePath,
         const bool headerRouteValid = !packetGroup.isEmpty()
             && satelliteHeaderCanRoute(frameHeader, packet);
         const bool packetRouteValid = satelliteRouteValid || headerRouteValid;
-        if (!packetRouteValid) {
+        if (!packetRouteValid && !unboundLayout) {
             issues.append(issue(QStringLiteral("error"),
                                 QStringLiteral("SATELLITE_PACKET_ROUTE_INVALID"),
                                 packetIndex, -1, QStringLiteral("TmPkt"),
@@ -2872,6 +2916,7 @@ bool LegacyXmlProtocolImporter::importSatelliteFile(const QString& filePath,
             .value(QStringLiteral("offsetBit")).toInteger() / 8;
     packetIds.resize(packets.size());
     for (int packetIndex = 0; packetIndex < packets.size(); ++packetIndex) {
+        if (unboundLayout) continue;
         if (packetIndex >= matchedPackets.size() || packetIndex >= routePackets.size()
             || packetIndex >= packetRouteAccepted.size()) {
             issues.append(issue(QStringLiteral("error"),
@@ -2901,6 +2946,7 @@ bool LegacyXmlProtocolImporter::importSatelliteFile(const QString& filePath,
         routedPackets.append(packet);
     }
     telemetryModel.insert(QStringLiteral("packets"), routedPackets);
+    if (unboundLayout) telemetryModel = {};
     for (int definitionIndex = 0; definitionIndex < definitions.size(); ++definitionIndex) {
         QJsonObject definition = definitions.at(definitionIndex).toObject();
         const int packetIndex = definition.value(QStringLiteral("sourceTableIndex")).toInt(-1);
@@ -2963,5 +3009,83 @@ bool LegacyXmlProtocolImporter::importSatelliteFile(const QString& filePath,
             {QStringLiteral("error_count"), errorCount},
             {QStringLiteral("warning_count"), warningCount}}}};
     if (error) error->clear();
+    return true;
+}
+
+QStringList LegacyConversion::coefficientArguments(const QString& source)
+{
+    QStringList arguments;
+    qsizetype start = 0;
+    int depth = 0;
+    for (qsizetype index = 0; index < source.size(); ++index) {
+        const QChar c = source.at(index);
+        if (c == QLatin1Char('(')) ++depth;
+        else if (c == QLatin1Char(')')) --depth;
+        else if (!depth && QStringLiteral(",，;；").contains(c)) {
+            arguments.append(source.mid(start, index - start).trimmed());
+            start = index + 1;
+        }
+    }
+    arguments.append(source.mid(start).trimmed());
+    return arguments;
+}
+
+bool LegacyConversion::apply(QJsonObject* definition, QString* issue)
+{
+    if (issue) issue->clear();
+    const auto reject = [issue](const QString& message) {
+        if (issue) *issue = message;
+        return false;
+    };
+    if (!definition) return reject(QStringLiteral("缺少遥测定义。"));
+    const QString original = definition->value(QStringLiteral("sourceFunction")).toString().trimmed();
+    const QString coefficient = definition->value(QStringLiteral("sourceCoefficient")).toString().trimmed();
+    if (original.isEmpty() || original == QStringLiteral("/")) {
+        if (coefficient.isEmpty() || coefficient == QStringLiteral("/")) return true;
+        return reject(QStringLiteral("填写了公式系数，但没有公式编号。"));
+    }
+
+    const QString function = canonicalFunction(original);
+    if (!isImplementedLegacyFunction(function)) {
+        static const QRegularExpression numbered(QStringLiteral("^Func[0-9]+$"),
+                                                  QRegularExpression::CaseInsensitiveOption);
+        if (!numbered.match(original).hasMatch())
+            return reject(QStringLiteral("未识别旧版换算函数 %1").arg(original));
+        definition->insert(QStringLiteral("enabled"), false);
+        definition->insert(QStringLiteral("availability"), QStringLiteral("conversion_unresolved"));
+        if (issue) *issue = QStringLiteral("%1（无法解析），已保留原始公式和系数，未启用此遥测。").arg(original);
+        return true;
+    }
+
+    auto conversion = definition->value(QStringLiteral("conversion")).toObject();
+    if (function == QStringLiteral("FuncIfelse")) {
+        // A satellite XML formula may already have been compiled from its
+        // three separate operands. A placeholder alone is not executable.
+        const auto formula = conversion.value(QStringLiteral("formula")).toObject();
+        if (formula.value(QStringLiteral("expression")).toString().trimmed().isEmpty())
+            return reject(QStringLiteral("FuncIfelse 缺少可执行条件表达式。"));
+        return true;
+    }
+    const auto compiled = linearConversion(function, coefficient);
+    if (!compiled.warning.isEmpty()) return reject(compiled.warning);
+    const auto formula = legacyFormula(function, compiled, definition->value(QStringLiteral("id")).toString());
+    if (function == QStringLiteral("FuncExpr") && (formula.isEmpty() || coefficient == QStringLiteral("/")
+        || coefficient.contains(QStringLiteral("功能未实现"))))
+        return reject(QStringLiteral("FuncExpr 缺少表达式。"));
+
+    QString signId;
+    if (function == QStringLiteral("Func0017")) {
+        signId = coefficientArguments(coefficient).value(0).trimmed();
+        if (signId.isEmpty()) return reject(QStringLiteral("Func0017 缺少符号遥测代号。"));
+    }
+    conversion.remove(QStringLiteral("scale"));
+    conversion.remove(QStringLiteral("bias"));
+    conversion.remove(QStringLiteral("formula"));
+    if (!formula.isEmpty()) conversion.insert(QStringLiteral("formula"), formula);
+    if (compiled.scale && *compiled.scale != 1.0) conversion.insert(QStringLiteral("scale"), *compiled.scale);
+    if (compiled.bias != 0.0) conversion.insert(QStringLiteral("bias"), compiled.bias);
+    if (conversion.isEmpty()) definition->remove(QStringLiteral("conversion"));
+    else definition->insert(QStringLiteral("conversion"), conversion);
+    if (!signId.isEmpty()) definition->insert(QStringLiteral("signTelemetryId"), signId);
     return true;
 }

@@ -16,6 +16,7 @@ import { FeatureMark, TelemetryMark } from '../../vtsuite-library-ui/src/icons.j
 import { watchRecordingRecovery } from './recording-recovery.js';
 import { telemetryRemote, type TmCall } from './remote.js';
 import { TelemetryController, collectPacketGroups, identity, definitionReferences, indexDefinitions, packetKey, packetKeyFromPageId, refKey, type TmState, type Definition, type Page } from './controller.js';
+import { formatFromFilename, protocolFilename, protocolFormats, sourceFormula, type ProtocolFormat } from './protocol-exchange.js';
 import { definitionClipboard, displayCell, displayColumns, defaultHiddenColumns, fitColumnWidths, liveRowStripe, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
 import { nextTelemetryId, renumberTelemetryIds, telemetryInsertionStart, telemetryOccupiedBits } from '../../vtsuite-telemetry/src/editor-operations.js';
 import { initialSaveLocation, saveLocationGroup } from './save-locations.js';
@@ -166,7 +167,7 @@ function mount(root: Context) {
           {state.editor.importDraft.warningReviewRequired && Number(state.editor.importDraft.warningTotal) > 0
             ? '已查看警告，继续导入' : '确认导入并选择保存位置'}
         </button>
-      </> : <><button onClick={() => controller.closeEditor()}>关闭</button>{state.editor.isNew ? <button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>选择位置并保存</button> : <><button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button onClick={() => void controller.save()}>保存</button></>}</>}</footer></section></div>}<Modals controller={controller} state={state}/></div>;
+      </> : <><button onClick={() => controller.closeEditor()}>关闭</button>{state.editor.isNew ? <button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>选择位置并保存</button> : <><button disabled={!!state.editor.dirty || !state.editor.protocol?.resourceId} title={state.editor.dirty ? '请先保存修改' : undefined} onClick={() => controller.patch({ modal: { kind: 'export', resourceId: state.editor?.protocol?.resourceId, protocolSourceId: state.editor?.protocol?.protocolSourceId } })}>导出…</button><button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button onClick={() => void controller.save()}>保存</button></>}</>}</footer></section></div>}<Modals controller={controller} state={state}/></div>;
   }
   ctx.effect(() => {
     const empty: Record<string, any>[] = [];
@@ -201,7 +202,7 @@ function mount(root: Context) {
       if(action==='edit')void controller.editRegisteredProtocol(resourceId);
       else if(action==='import')void controller.openFile(name ?? '',{resourceId},true);
       else if(action==='add-source')openProtocolSetAddSource(resourceId,name);
-      else if(action==='export')controller.patch({modal:{kind:'export',resourceId}});
+      else if(action==='export')controller.patch({modal:{kind:'export',resourceId,name}});
       else if(action==='sources')openProtocolSetSources(resourceId,name);
       else void controller.loadProtocolSet(resourceId);
     };
@@ -411,7 +412,7 @@ function Explorer({ controller }: { controller: TelemetryController }) {
           {label:'编辑来源…',run:()=>void controller.editSource(sourceId)},
           {label:'来源操作…',run:()=>controller.patch({modal:{kind:'set-source',resourceId:state.protocol?.resourceId,version:state.protocol?.version,protocol:active,name:active?.protocolSetName}})},
           {label:'新建分包文件夹…',run:()=>folderDialog('create')},
-          {label:'导出来源 JSON…',run:()=>controller.patch({modal:{kind:'source-export',protocolSourceId:sourceId}})},
+          {label:'导出来源协议…',run:()=>controller.patch({modal:{kind:'source-export',protocolSourceId:sourceId,name:source?.originalFilename ?? source?.groupName}})},
           {label:'导出完整协议集…',run:()=>controller.patch({modal:{kind:'export'}})},
         ])} title={source.groupName ?? source.protocol?.protocolName ?? '协议来源'}><span className="vtm-tree-label">{source.groupName ?? source.protocol?.protocolName ?? '协议来源'}</span></summary>{organized}</details> : <React.Fragment key={sourceId}>{organized}</React.Fragment>;
       })}
@@ -842,7 +843,10 @@ const editorColumns: { key: string; label: string; width: number; optional?: boo
   { key: 'length', label: '长度', width: 64, read: (d: Definition) => d.declaredLength },
   { key: 'unit', label: '单位', width: 68, read: (d: Definition) => d.unit },
   { key: 'description', label: '数据说明', width: 160, optional: true, read: (d: Definition) => d.description },
-  { key: 'formula', label: '处理公式', width: 180, optional: true, read: (d: Definition) => (d.conversion?.formula ?? d.formula)?.expression },
+  { key: 'formula', label: '处理公式', width: 180, optional: true, read: (d: Definition) => sourceFormula(d) || (d.conversion?.formula ?? d.formula)?.expression },
+  { key: 'sourceCoefficient', label: '公式系数', width: 144, optional: true, read: (d: Definition) => d.sourceCoefficient },
+  { key: 'normalRange', label: '正常值范围', width: 116, optional: true, read: (d: Definition) => d.normalRange },
+  { key: 'displayType', label: '缺省显示类型', width: 110, optional: true, read: (d: Definition) => d.displayType },
   { key: 'positions', label: '对位位置', width: 180, optional: true, read: (d: Definition) => Array.isArray(d.positions) ? d.positions.map((p: Definition) => String(p.byteOffset ?? p.byte ?? 0) + ':D' + String(p.bit)).join(', ') : '' },
   { key: 'enum', label: '对查值', width: 180, optional: true, read: (d: Definition) => Object.entries(d.enumMapping ?? {}).map(([raw, text]) => raw + '=' + text).join(', ') },
   { key: 'endianness', label: '字节序', width: 90, optional: true, read: (d: Definition) => d.endianness },
@@ -856,7 +860,7 @@ const editorColumns: { key: string; label: string; width: number; optional?: boo
 ];
 function Editor({ controller, state }: { controller: TelemetryController; state: TmState }) {
   const [scroll, setScroll] = useState(0), [query, setQuery] = useState(''), [selected, setSelected] = useState<number[]>([]), [context, setContext] = useState<{ x: number; y: number }>();
-  const hiddenColumns: string[] = state.tableDisplay.editorHiddenColumns ?? ['positions', 'enum', 'endianness', 'rawFloat', 'source'];
+  const hiddenColumns: string[] = state.tableDisplay.editorHiddenColumns ?? ['sourceCoefficient', 'normalRange', 'displayType', 'positions', 'enum', 'endianness', 'rawFloat', 'source'];
   const columnWidths: Record<string, number> = state.tableDisplay.editorColumnWidths ?? {};
   const visibleEditorColumns = editorColumns.filter(column => !column.optional || !hiddenColumns.includes(column.key));
   const editorTableWidth = 40 + visibleEditorColumns.reduce((total, column) => total + (columnWidths[column.key] ?? column.width), 0);
@@ -1072,7 +1076,12 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
   const projectRoot = library.models.find(model => model.id === state.modelId)?.rootPath;
   const sources = library.sources.filter(s =>
     s.modelId === state.modelId && s.exists && ((group !== 'saveAs' && !copyFile) || isProtocolDirectory(s, 'tm_protocol')));
-  const originalName = String(state.editor?.sourceName ?? state.protocol?.file?.name ?? state.metadata?.protocolName ?? state.metadata?.protocolSetName ?? 'telemetry.json');
+  const exporting = modal.kind === 'export' || modal.kind === 'source-export';
+  const [format, setFormat] = useState<ProtocolFormat>('json');
+  const wholeSet = exporting && !modal.protocolSourceId && (modal.resourceId && modal.resourceId !== state.protocol?.resourceId
+    ? state.resources.find(resource => resource.resourceId === modal.resourceId)?.telemetryKind === 'set'
+    : (state.protocol?.setMetadata ?? state.metadata)?.documentType === 'vtm.protocol-set');
+  const originalName = String((exporting ? modal.name : undefined) ?? state.editor?.sourceName ?? state.protocol?.file?.name ?? state.metadata?.protocolName ?? state.metadata?.protocolSetName ?? 'telemetry.json');
   const baseName = originalName.replace(/\.[^.]+$/, '').replace(/[<>:"/\\|?*]/g, '_');
   const extension = originalName.match(/\.[^.]+$/)?.[0] ?? '.json';
   const defaultFilename = modal.kind === 'open' ? 'telemetry.json' : modal.kind === 'raw' ? baseName + '-frame.bin'
@@ -1142,10 +1151,11 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
   const movePackets: Definition[] = (modal.protocolSourceId
     ? currentProtocol?.sources?.find((source:Definition)=>source.sourceId===modal.protocolSourceId)?.protocol
     : currentProtocol)?.telemetryModel?.packets ?? [];
-  const title: Record<string, string> = { 'add-set-source': '添加遥测协议', 'packet-organize':({move:'跨来源移动分包',assign:'分包归组',create:'新建分包文件夹',rename:'重命名分包文件夹',remove:'删除分包文件夹'} as Definition)[modal.action], open: modal.importResource ? '导入遥测协议' : '加载遥测协议集', 'import-mapping': '来源与字段映射', 'save-as': state.editor?.isNew ? '保存新遥测协议' : state.editor?.importDraft ? '保存导入协议' : '协议另存为', export: '导出协议', 'library-copy': '复制遥测协议文件', 'add-target-page': openFavorite ? '打开常用绘图' : targetPlot ? '加入目标绘图页面' : '加入目标页面', 'view-enum': ['对查值', modal.definition?.id, modal.definition?.name].filter(Boolean).join(' · '), 'rename-page': '重命名页面', 'page-category':'设置页面分类', 'delete-page': '删除页面？', 'move-packet': '移动分包', 'page-refs': '页面遥测成员与顺序', 'source-export': '单独导出来源协议', 'set-source': '协议集来源', 'rename-set-source': '重命名协议来源', 'replace-set-source': '替换协议来源', field: modal.insert ? '添加遥测' : ['编辑遥测', modal.definition?.id, modal.definition?.name].filter(Boolean).join(' · '), metadata: '协议报文与高级设置', paste: '粘贴遥测定义', issues: '校验结果', 'formula-preview': '公式试算', unsaved: '协议有未保存的修改', 'close-page': '页面有未保存的修改', 'close-editor': '协议有未保存的修改', 'record-location': '自动记录目录', record: '开始记录遥测', raw: modal.captureKind === 'rejected' ? '捕获失败 UDP 数据报' : '原始报文与下一帧导出' };
+  const title: Record<string, string> = { 'add-set-source': '添加遥测协议', 'packet-organize':({move:'跨来源移动分包',assign:'分包归组',create:'新建分包文件夹',rename:'重命名分包文件夹',remove:'删除分包文件夹'} as Definition)[modal.action], open: modal.importResource ? '导入遥测协议' : '加载遥测协议集', 'import-mapping': '来源与字段映射', 'save-as': state.editor?.isNew ? '保存新遥测协议' : state.editor?.importDraft ? '保存导入协议（JSON）' : '协议另存为', export: '导出协议', 'library-copy': '复制遥测协议文件', 'add-target-page': openFavorite ? '打开常用绘图' : targetPlot ? '加入目标绘图页面' : '加入目标页面', 'view-enum': ['对查值', modal.definition?.id, modal.definition?.name].filter(Boolean).join(' · '), 'rename-page': '重命名页面', 'page-category':'设置页面分类', 'delete-page': '删除页面？', 'move-packet': '移动分包', 'page-refs': '页面遥测成员与顺序', 'source-export': '单独导出来源协议', 'set-source': '协议集来源', 'rename-set-source': '重命名协议来源', 'replace-set-source': '替换协议来源', field: modal.insert ? '添加遥测' : ['编辑遥测', modal.definition?.id, modal.definition?.name].filter(Boolean).join(' · '), metadata: '协议报文与高级设置', paste: '粘贴遥测定义', issues: '校验结果', 'formula-preview': '公式试算', unsaved: '协议有未保存的修改', 'close-page': '页面有未保存的修改', 'close-editor': '协议有未保存的修改', 'record-location': '自动记录目录', record: '开始记录遥测', raw: modal.captureKind === 'rejected' ? '捕获失败 UDP 数据报' : '原始报文与下一帧导出' };
   const close = () => controller.patch({ modal: null });
   const dataRoot = group === 'record' ? experimentDataSource(sources, projectRoot)?.id : undefined;
   const selectDestination = (id: string) => {
+    if (exporting) setOverwrite(false);
     if (group === 'record') {
       if (sourceId === dataRoot && relativePath === RECORDING_SUBDIRECTORY) setRelativePath('');
       if (id === dataRoot && !relativePath) setRelativePath(RECORDING_SUBDIRECTORY);
@@ -1153,7 +1163,18 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
     setSourceId(id);
   };
   const recordDir = recordingSubdirectory(relativePath, sourceId === dataRoot);
-  const saveTo = { sourceId, relativePath: group === 'record' ? [recordDir, 'recording.sqlite'].filter(Boolean).join('/') : relativePath };
+  const saveTo = { sourceId, relativePath: group === 'record' ? [recordDir, 'recording.sqlite'].filter(Boolean).join('/')
+    : exporting ? protocolFilename(relativePath, format) : relativePath };
+  const exportProtocol = () => controller.run('导出协议', async () => {
+    if (wholeSet && formatFromFilename(relativePath, 'json') !== 'json')
+      throw new Error('完整协议集请导出为 JSON。导出 XLSX 或 XML 请选择单个来源。');
+    const exported = await controller.request('tm.protocol.export', {
+      resourceId: modal.resourceId ?? state.protocol?.resourceId, protocolSourceId: modal.protocolSourceId,
+      packetId: modal.packetId, saveTo, overwrite, ...(format === 'telemetryProtocol' ? { xmlFormat: format } : {}),
+    });
+    await remember();
+    controller.patch({ notice: '协议已导出：' + (exported.file?.path ?? saveTo.relativePath), modal: null });
+  });
   const remember = async () => { if(group) await controller.rememberSaveLocation(group,saveTo.sourceId,saveTo.relativePath,state.modelId); };
   const saveProtocol = async () => { await controller.save(saveTo, overwrite); if (!controller.getSnapshot().editor?.dirty && !controller.getSnapshot().error) await remember(); };
   const copyProtocol = () => controller.run('复制遥测协议文件', async () => {
@@ -1234,13 +1255,23 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
       <option value="">{listingSets ? '正在读取…' : '选择已登记的协议集'}</option>
       {protocolSets.map(resource=><option key={resource.resourceId} value={resource.resourceId}>{resource.displayName ?? resource.name}</option>)}
     </select></label>}
-    {modal.kind === 'open' && modal.importResource && <form className="vtm-open-file" onSubmit={event=>{event.preventDefault();if(path.trim())void controller.openFile(path.trim(), undefined, !!modal.importResource);}}><label>协议文件<input value={path} onChange={event=>setPath(event.target.value)} placeholder="JSON / XML / LZP / DOCX / XLS"/></label><button type="button" onClick={()=>void pickProtocolFile()}>选择协议文件…</button><button type="button" onClick={()=>void pickRegisteredProtocol()}>浏览已登记文件…</button><button disabled={!path.trim() || !!state.busy}>打开</button></form>}
+    {modal.kind === 'open' && modal.importResource && <form className="vtm-open-file" onSubmit={event=>{event.preventDefault();if(path.trim())void controller.openFile(path.trim(), undefined, !!modal.importResource);}}><label>协议文件<input value={path} onChange={event=>setPath(event.target.value)} placeholder="JSON / XLSX / XML / LZP / DOCX / XLS"/></label><button type="button" onClick={()=>void pickProtocolFile()}>选择协议文件…</button><button type="button" onClick={()=>void pickRegisteredProtocol()}>浏览已登记文件…</button><button disabled={!path.trim() || !!state.busy}>打开</button></form>}
     {modal.kind === 'formula-preview' && <>
       <label>表达式<input value={formula} onChange={event => setFormula(event.target.value)}/></label>
       <label>变量 JSON<textarea rows={3} value={variables} onChange={event => setVariables(event.target.value)}/></label>
       {formulaResult && <output aria-live="polite">{formulaResult}</output>}
     </>}
-    {['save-as', 'export', 'record', 'record-location', 'raw', 'source-export', 'library-copy'].includes(modal.kind) && <><Destination sources={sources} sourceId={sourceId} setSourceId={selectDestination} relativePath={relativePath} setRelativePath={setRelativePath} directoryOnly={group === 'record'} compact={modal.kind === 'save-as' || copyFile}/>{modal.kind === 'save-as' && <button className="vtm-pick-save" onClick={()=>void controller.run('选择保存位置',async()=>{
+    {exporting && <label>导出格式<select value={format} onChange={event => {
+      const next = event.target.value as ProtocolFormat;
+      setFormat(next); setRelativePath(protocolFilename(relativePath, next)); setOverwrite(false);
+    }}>{protocolFormats.filter(([key]) => !wholeSet || key === 'json').map(([key, text]) =>
+      <option key={key} value={key}>{text}</option>)}</select></label>}
+    {wholeSet && <p className="vtm-muted">导出 XLSX 或 XML 时，请先选择单个协议来源。</p>}
+    {['save-as', 'export', 'record', 'record-location', 'raw', 'source-export', 'library-copy'].includes(modal.kind) && <><Destination sources={sources} sourceId={sourceId} setSourceId={selectDestination} relativePath={relativePath} setRelativePath={path => {
+      setRelativePath(path);
+      if (exporting && !wholeSet) setFormat(formatFromFilename(path, format));
+      setOverwrite(false);
+    }} directoryOnly={group === 'record'} compact={modal.kind === 'save-as' || copyFile}/>{modal.kind === 'save-as' && <button className="vtm-pick-save" onClick={()=>void controller.run('选择保存位置',async()=>{
       const result=await controller.call('pick_save_protocol',{modelId:state.modelId,sourceId,filename:relativePath});
       if(result.status!=='OK')throw new Error(result.message??result.status);
       if(result.sourceId&&result.relativePath){setSourceId(result.sourceId);setRelativePath(result.relativePath);setOverwrite(false);}
@@ -1316,10 +1347,10 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
         void (targetPageId === 'new' ? controller.addPage(true) : controller.addSelectionToPage(targetPageId));
       }
     }}>{openFavorite ? '打开' : '加入'}</button>}
-    {modal.kind === 'source-export' && <button className="vtm-confirm-action" onClick={()=>void controller.run('导出来源协议',async()=>{await controller.request('tm.protocolSet.exportSource',{resourceId:modal.resourceId ?? state.protocol?.resourceId,protocolSourceId:modal.protocolSourceId,saveTo,overwrite});await remember();controller.patch({notice:'来源协议已导出：'+relativePath,modal:null});})}>导出来源</button>}
+
     {modal.kind === 'rename-set-source' && <button className="vtm-confirm-action" disabled={!protocolSourceId || !name.trim() || !!state.busy} onClick={() => void setOperation('rename')}>保存名称</button>}
     {modal.kind === 'replace-set-source' && sourceReplacement && <button className="vtm-confirm-action" disabled={!!state.busy || ((sourceReplacement.conflicts.length > 0 || sourceReplacement.affectedReferences.length > 0 || sourceReplacement.receiverChannels.length > 0) && !acknowledgeSourceImpact)} onClick={() => void setOperation('replace')}>确认替换来源</button>}
-    {modal.kind === 'export' && <button className="vtm-confirm-action" onClick={() => void controller.run('导出协议', async () => { const exported = await controller.request('tm.protocol.export', { resourceId: modal.resourceId ?? state.protocol?.resourceId, protocolSourceId: modal.protocolSourceId, packetId: modal.packetId, saveTo, overwrite }); await remember(); controller.patch({ notice: '协议已导出：' + (exported.file?.path ?? relativePath), modal: null }); })}>导出</button>}
+    {exporting && <button className="vtm-confirm-action" disabled={!!state.busy || !sourceId || !relativePath.trim()} onClick={() => void exportProtocol()}>导出</button>}
     {modal.kind === 'field' && <button className="vtm-confirm-action" onClick={() => { try { const definition = field; controller.operate({ kind: modal.insert ? 'insert' : 'replace', index: modal.index, definition }); close(); } catch (error) { controller.patch({ error: error instanceof Error ? error.message : String(error) }); } }}>应用修改</button>}
     {modal.kind === 'metadata' && <button className="vtm-confirm-action" onClick={() => { try { controller.metadata(field); close(); } catch { controller.patch({ error: '协议配置 JSON 无效。' }); } }}>应用配置草稿</button>}
     {modal.kind === 'paste' && <button onClick={() => { try { const definitions = JSON.parse(json); if (!Array.isArray(definitions)) throw new Error('需要遥测定义数组。'); definitions.forEach(definition => controller.operate({ kind: 'insert', index: controller.editorState().definitions.length, definition })); close(); } catch (error) { controller.patch({ error: error instanceof Error ? error.message : String(error) }); } }}>粘贴到末尾</button>}

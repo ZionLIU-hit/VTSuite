@@ -50,7 +50,7 @@ def cell_text(node):
     return "".join(node.xpath(".//m:t/text()", namespaces={"m": MAIN}))
 
 
-def read_xlsx(path, preferred):
+def read_xlsx(path, preferred, *, row_limit=MAX_ROWS + 25):
     with zipfile.ZipFile(path) as archive:
         if sum(item.file_size for item in archive.infolist()) > 2 * MAX_XML_BYTES:
             raise ValueError("工作簿解压内容超出大小限制")
@@ -97,8 +97,8 @@ def read_xlsx(path, preferred):
                     numbers = int(row.get("r", str(len(rows) + 1)))
                     rows.append({"number": numbers, "cells": [values.get(i, "") for i in range(max(values) + 1)],
                                  "invalid_columns": invalid})
-                if len(rows) > MAX_ROWS + 25:
-                    raise ValueError("工作表超过 10000 个有效步骤")
+                if len(rows) > row_limit:
+                    raise ValueError(f"工作表超过 {row_limit} 行")
             if rows:
                 yield sheet.get("name"), rows
 
@@ -150,35 +150,63 @@ def read_xls(path, preferred):
 
 
 def export_xlsx(path, rows):
+    write_workbook(path, [("测试细则", (16, 54, 25, 54, 12, 21, 17), [HEADERS, *rows], False)])
+
+
+def write_workbook(path, sheets, *, filter_headers=False):
+    """Write text safely, including strings beginning with Excel operators."""
     types = element(TYPES, "Types")
     subelement(types, TYPES, "Default", Extension="rels", ContentType="application/vnd.openxmlformats-package.relationships+xml")
     subelement(types, TYPES, "Default", Extension="xml", ContentType="application/xml")
     subelement(types, TYPES, "Override", PartName="/xl/workbook.xml", ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml")
-    subelement(types, TYPES, "Override", PartName="/xl/worksheets/sheet1.xml", ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")
     root_links = element(PACKAGE_REL, "Relationships")
     subelement(root_links, PACKAGE_REL, "Relationship", Id="rId1", Type=f"{OFFICE_REL}/officeDocument", Target="xl/workbook.xml")
     workbook = element(MAIN, "workbook", {"r": OFFICE_REL})
-    sheet = subelement(subelement(workbook, MAIN, "sheets"), MAIN, "sheet", name="测试细则", sheetId="1")
-    sheet.set(f"{{{OFFICE_REL}}}id", "rId1")
+    sheet_list = subelement(workbook, MAIN, "sheets")
     links = element(PACKAGE_REL, "Relationships")
-    subelement(links, PACKAGE_REL, "Relationship", Id="rId1", Type=f"{OFFICE_REL}/worksheet", Target="worksheets/sheet1.xml")
-    data = element(MAIN, "worksheet")
-    columns = subelement(data, MAIN, "cols")
-    for index, width in enumerate((16, 54, 25, 54, 12, 21, 17), 1):
-        subelement(columns, MAIN, "col", min=str(index), max=str(index), width=str(width), customWidth="1")
-    sheet_data = subelement(data, MAIN, "sheetData")
-    for index, values in enumerate([HEADERS, *rows], 1):
-        row = subelement(sheet_data, MAIN, "row", r=str(index))
-        for column, value in enumerate(values):
-            if value:
-                cell = subelement(row, MAIN, "c", r=f"{chr(ord('A') + column)}{index}", t="inlineStr")
-                subelement(subelement(cell, MAIN, "is"), MAIN, "t").text = str(value)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for number, (title, widths, rows, hidden) in enumerate(sheets, 1):
+            target = f"worksheets/sheet{number}.xml"
+            subelement(types, TYPES, "Override", PartName="/xl/" + target, ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")
+            sheet = subelement(sheet_list, MAIN, "sheet", name=title, sheetId=str(number))
+            if hidden:
+                sheet.set("state", "hidden")
+            sheet.set(f"{{{OFFICE_REL}}}id", f"rId{number}")
+            subelement(links, PACKAGE_REL, "Relationship", Id=f"rId{number}", Type=f"{OFFICE_REL}/worksheet", Target=target)
+            data = element(MAIN, "worksheet")
+            if filter_headers and not hidden:
+                views = subelement(data, MAIN, "sheetViews")
+                view = subelement(views, MAIN, "sheetView", workbookViewId="0")
+                subelement(view, MAIN, "pane", xSplit="2", ySplit="1", topLeftCell="C2",
+                           activePane="bottomRight", state="frozen")
+            columns = subelement(data, MAIN, "cols")
+            for index, width in enumerate(widths, 1):
+                subelement(columns, MAIN, "col", min=str(index), max=str(index), width=str(width), customWidth="1")
+            sheet_data = subelement(data, MAIN, "sheetData")
+            index = 0
+            for index, values in enumerate(rows, 1):
+                row = subelement(sheet_data, MAIN, "row", r=str(index))
+                for column, value in enumerate(values):
+                    if value is None or value == "":
+                        continue
+                    address = f"{chr(ord('A') + column)}{index}"
+                    if isinstance(value, (int, float)):
+                        cell = subelement(row, MAIN, "c", r=address, t="n")
+                        subelement(cell, MAIN, "v").text = str(value)
+                    else:
+                        if len(str(value).encode("utf-16-le")) > 65534:
+                            raise ValueError(f"{title} {address} 超出 Excel 单元格长度限制")
+                        cell = subelement(row, MAIN, "c", r=address, t="inlineStr")
+                        subelement(subelement(cell, MAIN, "is"), MAIN, "t").text = str(value)
+            if filter_headers and not hidden and index and 0 < len(widths) <= 26:
+                subelement(data, MAIN, "autoFilter", ref=f"A1:{chr(64 + len(widths))}{index}")
+            archive.writestr("xl/" + target, etree.tostring(data, encoding="utf-8", xml_declaration=True))
         for name, node in (
             ("[Content_Types].xml", types), ("_rels/.rels", root_links), ("xl/workbook.xml", workbook),
-            ("xl/_rels/workbook.xml.rels", links), ("xl/worksheets/sheet1.xml", data),
+            ("xl/_rels/workbook.xml.rels", links),
         ):
             archive.writestr(name, etree.tostring(node, encoding="utf-8", xml_declaration=True))
+
 
 
 def main():

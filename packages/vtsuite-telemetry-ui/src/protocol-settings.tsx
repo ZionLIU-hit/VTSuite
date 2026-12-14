@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { replaceSourceConversion, sourceFormula } from './protocol-exchange.js';
 import type { Definition } from './controller.js';
 import { explicitPositionLayout, hasPrecisePositions, hasWholeBytePositions, type ExactPosition } from '../../vtsuite-telemetry/src/editor-operations.js';
 export function ConditionEditor({ value, onChange, definitions }: { value?: Definition; onChange(value: Definition): void; definitions: Definition[] }) {
@@ -101,7 +102,7 @@ export function FieldSettings({ value, onChange, definitions, packets, focusFiel
       }}><option value="">未绑定</option>{packets.map(packet => <option key={packet.id} value={packet.id}>{packet.name ?? packet.id}</option>)}</select></label> : textField('subsystem','分包')}
       <label>原始数据类型<select autoFocus={focusField === "dataType"} value={value.dataType ?? 'UInt8'} onChange={event => update({ dataType: event.target.value })}>{rawTypes.map(type => <option key={type}>{type}</option>)}</select></label>
       {array && <>{numberField('elementCount','元素数',1)}{numberField('elementLength','元素长度',1)}</>}
-      {textField('unit','单位')}
+      {textField('unit','单位')}{textField('normalRange','正常值范围')}{textField('displayType','缺省显示类型')}
       <label>数据说明<textarea rows={3} value={value.description ?? ''} onChange={event => update({ description: event.target.value })}/></label>
     </div></fieldset>
     <fieldset><legend>报文位置与位长度</legend><div className="vtm-detail-fields">
@@ -116,12 +117,12 @@ export function FieldSettings({ value, onChange, definitions, packets, focusFiel
       <label>整字节模式<span className="vtm-inline-check"><input type="checkbox" disabled={precisePositions} checked={wholeByte} onChange={event => update(event.target.checked ? { streamBit: 7, bitWidth: undefined, declaredLength: Math.max(1, endByte-startByte+1) } : { bitWidth: width })}/>启用</span></label>
       {numberField('declaredLength','占用字节数',1,precisePositions)}
       <div className="vtm-detail-field"><span>结束位置与占用</span><output>{precisePositions ? exactRange + ' · 位宽与跨度已锁定' : `第 ${endByte} 字节 D${endBit}，占用 ${endByte-startByte+1} 字节`}</output></div>
-      <label>参与解码<span className="vtm-inline-check"><input type="checkbox" checked={value.enabled !== false} onChange={event => update({ enabled:event.target.checked })}/>启用</span></label>
+      <label>参与解码<span className="vtm-inline-check"><input type="checkbox" disabled={value.availability === 'conversion_unresolved'} checked={value.enabled !== false && value.availability !== 'conversion_unresolved'} onChange={event => update({ enabled:event.target.checked })}/>启用</span></label>
     </div>{!array && Array.isArray(value.positions) && value.positions.length > 0 && <ExactPositionEditor
       value={value.positions} focus={focusField === 'positions'} onApply={(positions, layout) => update({ positions, ...layout })}/>}
       <details><summary>解码条件</summary><ConditionEditor value={value.decodeCondition} definitions={definitions} onChange={decodeCondition => update({ decodeCondition })}/></details></fieldset>
     <MappingEditor title="对查值" value={value.enumMapping} onChange={enumMapping => update({ enumMapping })}/>
-    <FormulaSettings title="公式与符号位" value={value} onChange={onChange} definitions={definitions} focusField={focusField}/>
+    <FormulaSettings title="公式与符号位" value={value} onChange={next => onChange(replaceSourceConversion(value, next))} definitions={definitions} focusField={focusField}/>
     <details className="vtm-detail-advanced" onToggle={event=>setAdvanced(event.currentTarget.open)}><summary>位域与来源配置</summary>{advanced && <>
       <label>所属来源<input value={(value.sourceIds ?? []).join(',')} onChange={event => update({ sourceIds:event.target.value.split(',').map(item=>item.trim()).filter(Boolean) })}/></label>
       <label>工程值类型<select value={value.conversion?.outputType ?? ''} onChange={event => update({ conversion:{...value.conversion,outputType:event.target.value||undefined} })}><option value="">继承原始类型</option>{rawTypes.map(type=><option key={type}>{type}</option>)}</select></label>
@@ -163,7 +164,11 @@ function FormulaSettings({ value, onChange, title, definitions, focusField }: { 
     update({ type: 'ArithmeticExpression', expression: (formula?.expression ?? '') + token, dependencies });
   };
 
-  return <fieldset><legend>{title}</legend><div className="vtm-detail-fields"><label>公式（可留空）<textarea autoFocus={/formula|conversion|TmFunc/i.test(focusField ?? "")} rows={3} value={formula?.expression ?? ''} onChange={event=>{
+  return <fieldset><legend>{title}</legend><div className="vtm-detail-fields">
+    {value.sourceFunction && <label>原始公式<input readOnly value={sourceFormula(value)}/></label>}
+    {value.sourceCoefficient && <label>公式系数<input readOnly value={value.sourceCoefficient}/></label>}
+    {value.availability === 'conversion_unresolved' && <span className="vtm-muted">此项未参与解码。填写有效换算后可手动启用。</span>}
+    <label>公式（可留空）<textarea autoFocus={/formula|conversion|TmFunc/i.test(focusField ?? "")} rows={3} value={formula?.expression ?? ''} onChange={event=>{
     const expression=event.target.value;
     if (expression.trim()) update({type:'ArithmeticExpression',expression,dependencies:formula?.dependencies??['raw']});
     else if (formula?.type==='ArithmeticExpression') { const next: Definition={...value,conversion:{...conversion}};delete next.formula;delete next.conversion.formula;onChange(next); }

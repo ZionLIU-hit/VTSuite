@@ -1183,6 +1183,7 @@ export class TelemetryController {
     let savedCopy: { modelId: string; resourceId: string; protocolSourceId?: string } | undefined;
     await this.run('保存遥测协议', async () => {
       const state = this.editorState();
+      if (saveTo && !/\.json$/i.test(String(saveTo.relativePath ?? ''))) throw new Error('请先将协议保存为 .json，再通过“导出”选择 XLSX 或 XML。');
       if (state.editor?.isNew) {
         if (!saveTo) throw new Error('请选择遥测协议保存目录和文件名。');
         const created = await this.request('tm.protocol.create', {

@@ -12,15 +12,23 @@ from word_bridge.legacy_xls_exporter import export_legacy_xls
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="VTSuite telemetry protocol bridge")
-    parser.add_argument("command", choices=["protocol-import", "protocol-xls-import", "protocol-export", "protocol-xls-export"])
+    parser.add_argument("command", choices=["protocol-import", "protocol-xls-import", "protocol-export", "protocol-xls-export",
+                                            "protocol-xlsx-import", "protocol-xlsx-export"])
     parser.add_argument("--input", required=True)
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
     try:
-        if args.command in ("protocol-import", "protocol-xls-import"):
-            draft = import_protocol(args.input) if args.command == "protocol-import" else import_legacy_xls(args.input)
+        if args.command.endswith("-import"):
+            if Path(args.input).suffix.lower() == ".xlsx":
+                from word_bridge.telemetry_xlsx import import_xlsx
+                draft = import_xlsx(args.input)
+            else:
+                draft = import_protocol(args.input) if args.command == "protocol-import" else import_legacy_xls(args.input)
             write_draft(draft, args.output)
             print(json.dumps(draft["statistics"], ensure_ascii=False))
+        elif Path(args.output).suffix.lower() == ".xlsx":
+            from word_bridge.telemetry_xlsx import export_xlsx
+            export_xlsx(args.input, args.output)
         elif args.command == "protocol-export":
             export_protocol(args.input, args.output)
         else:
