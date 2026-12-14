@@ -15,7 +15,7 @@ import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { FeatureMark, TelemetryMark } from '../../vtsuite-library-ui/src/icons.js';
 import { watchRecordingRecovery } from './recording-recovery.js';
 import { telemetryRemote, type TmCall } from './remote.js';
-import { TelemetryController, collectPacketGroups, identity, definitionReferences, indexDefinitions, packetKey, packetKeyFromPageId, refKey, type TmState, type Definition, type Page } from './controller.js';
+import { TelemetryController, packetDestination, collectPacketGroups, identity, definitionReferences, indexDefinitions, packetKey, packetKeyFromPageId, refKey, type TmState, type Definition, type Page } from './controller.js';
 import { ProtocolExport } from './protocol-export.js';
 import { sourceFormula } from './protocol-exchange.js';
 import { definitionClipboard, displayCell, displayColumns, defaultHiddenColumns, fitColumnWidths, liveRowStripe, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
@@ -166,12 +166,12 @@ function mount(root: Context) {
         </span>
         <span className="vtm-flex"/>
         <button onClick={() => controller.closeEditor()}>取消</button><button className="vtm-review-primary"
-          disabled={!!state.busy || !!state.editor.offsetError || !!(state.editor.packetImport && !state.editor.packetImport.packetId && !state.editor.packetImport.name.trim()) || (!!state.editor.importDraft.warningReviewRequired
+          disabled={!!state.busy || !!state.editor.offsetError || packetNameMissing(state.editor) || (!!state.editor.importDraft.warningReviewRequired
             && Number(state.editor.importDraft.warningTotal) > 0
             && !state.editor.importDraft.warningReviewAccepted)}
           onClick={() => void controller.confirmImport()}>
           {state.editor.importDraft.warningReviewRequired && Number(state.editor.importDraft.warningTotal) > 0
-            ? '继续导入' : state.editor.packetImport ? state.editor.packetImport.replace ? '替换分包草稿' : '加入协议草稿' : state.editor.importTarget ? '合并至草稿' : '确认导入…'}
+            ? '继续导入' : importActionLabel(state.editor)}
         </button>
       </> : <><button onClick={() => controller.closeEditor()}>关闭</button>{state.editor.isNew ? <button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>选择位置并保存</button> : <><button disabled={!!state.editor.dirty || !state.editor.protocol?.resourceId} title={state.editor.dirty ? '请先保存修改' : undefined} onClick={() => void controller.openExport(state.editor?.protocol?.resourceId, state.editor?.protocol?.protocolSourceId)}>导出…</button><button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button onClick={() => void controller.save()}>保存</button></>}</>}</footer></section></div>}<Modals controller={controller} state={state}/></div>;
   }
@@ -901,11 +901,29 @@ function EdsOffset({ controller, state }: { controller: TelemetryController; sta
   </div>;
 }
 
+function packetNameMissing(editor: TmState['editor']) {
+  const packet = packetDestination(editor);
+  return !!packet && !packet.packetId && !packet.name.trim();
+}
+
+function importActionLabel(editor: TmState['editor']) {
+  const packet = packetDestination(editor);
+  if (!packet) return editor?.importTarget ? '合并至草稿' : '确认导入…';
+  return !packet.packetId ? '新建分包并加入草稿' : packet.replace ? '替换分包草稿' : '追加至分包草稿';
+}
+
 function Editor({ controller, state }: { controller: TelemetryController; state: TmState }) {
   const [scroll, setScroll] = useState(0), [query, setQuery] = useState(''), [selected, setSelected] = useState<number[]>([]), [context, setContext] = useState<{ x: number; y: number }>();
   const draft = state.editor?.importDraft;
   const target = state.editor?.packetImport;
   const destination = state.editor?.importTarget;
+  const packetTarget = packetDestination(state.editor);
+  const parent = destination?.base ?? target?.parent;
+  const conflicts = useMemo(() => {
+    if (!packetTarget || !parent || packetTarget.replace) return [];
+    const existing = new Set(parent.definitions.map(d => d.id));
+    return state.definitions.filter(d => existing.has(String(d.id).trim())).map(d => d.id);
+  }, [!!packetTarget, packetTarget?.replace, parent?.definitions, state.definitions]);
   const chooseTarget = draft && !target && !draft.protocolSetResourceId;
   const jsonFiles = chooseTarget ? state.resources.filter(item => /\.json$/i.test(item.name ?? item.path ?? '')
     && item.telemetryKind !== 'external' && item.documentType !== 'vtm.protocol-set') : [];
@@ -1093,7 +1111,22 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
         <input aria-label="协议名称" value={String(state.metadata?.protocolName ?? '')}
           onChange={e => controller.metadata({ ...state.metadata, protocolName: e.target.value })}/>
       </label>}
-      {destination ? <span className="vtm-import-base">原有 {destination.base.definitions.length} 项 · 报文偏置 {destination.base.metadata?.edsByteOffset ?? 0} 字节</span>
+      {packetTarget && parent && <>
+        <label>目标分包<select className="vtm-packet-choice" value={packetTarget.packetId} disabled={!!state.busy}
+          onChange={e => controller.updatePacketDestination({ packetId: e.target.value, replace: false })}>
+          <option value="">＋ 新建分包</option>
+          {(parent.metadata?.telemetryModel?.packets ?? []).map((p: Definition) =>
+            <option key={p.id} value={p.id}>{p.name || p.id}</option>)}
+        </select></label>
+        {packetTarget.packetId
+          ? <label>写入方式<select className="vtm-packet-choice" value={packetTarget.replace ? 'replace' : 'append'} disabled={!!state.busy}
+              onChange={e => controller.updatePacketDestination({ replace: e.target.value === 'replace' })}>
+              <option value="append">追加遥测</option><option value="replace">替换包内全部遥测</option>
+            </select></label>
+          : <label>分包名称<input value={packetTarget.name} disabled={!!state.busy} placeholder="输入新分包名称"
+              onChange={e => controller.updatePacketDestination({ name: e.target.value })}/></label>}
+      </>}
+      {destination ? <span className="vtm-import-base" title={'原有 ' + destination.base.definitions.length + ' 项遥测'}>偏置 {destination.base.metadata?.edsByteOffset ?? 0} 字节</span>
         : <EdsOffset controller={controller} state={state}/>}
       <span className="vtm-flex"/>
       {mappingAvailable && <button aria-expanded={panel === 'mapping'}
@@ -1111,22 +1144,12 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
       <span className="vtm-flex"/>
       {!isSetRoot && <EdsOffset controller={controller} state={state}/>}
     </nav>}
+    {conflicts.length > 0 && <div role="alert" className="vtm-offset-error">
+      {conflicts.slice(0, 3).join('、')}{conflicts.length > 3 ? ' 等 ' + conflicts.length + ' 项' : ''} 与原协议编号重复
+      <button disabled={!!state.busy || isSetRoot} onClick={() => controller.renumberImportConflicts()}>仅重编冲突项</button>
+    </div>}
     {state.editor?.offsetError && <div role="alert" className="vtm-offset-error">{state.editor.offsetError}</div>}
     {panel === 'settings' && <div className="vtm-editor-header">{!destination && !target && <fieldset className="vtm-protocol-meta"><legend>协议基本信息</legend>{[['protocolId', '协议 ID'], ['protocolName', '协议名称'], ['protocolVersion', '版本'], ['createdAt', '创建时间'], ['description', '协议说明']].filter(([key]) => !chooseTarget || key !== 'protocolName').map(([key, label]) => <label key={key}>{label}{key === 'description' ? <textarea rows={2} value={String(state.metadata?.[key] ?? '')} onChange={e => controller.metadata({ ...state.metadata, [key]: e.target.value })}/> : <input readOnly={key === 'createdAt'} value={String(state.metadata?.[key] ?? '')} onChange={e => controller.metadata({ ...state.metadata, [key]: e.target.value })}/>}</label>)}</fieldset>}<fieldset><legend>协议与分包设置</legend><ProtocolSettings value={state.metadata ?? {}} onChange={metadata=>controller.metadata(metadata)} definitions={state.definitions} packetIndex={packetIndex} setPacketIndex={selectPacket} onDefinitionsChange={definitions=>controller.patchEditor({definitions,dirty:true})} onRenumber={renumber} onError={message=>controller.patch({error:message})} externalPacketIds={externalPacketIds}/></fieldset></div>}
-    {target && <div className="vtm-packet-import">
-      <label>目标分包<select value={target.packetId} disabled={!!state.busy} onChange={event =>
-        controller.patchEditor({packetImport:{...target,packetId:event.target.value,replace:false}})}>
-        <option value="">新建分包</option>
-        {(target.parent.metadata?.telemetryModel?.packets ?? []).map((p:Definition)=>
-          <option key={p.id} value={p.id}>{p.name || p.id}</option>)}
-      </select></label>
-      {target.packetId
-        ? <label>写入方式<select value={target.replace?'replace':'append'} disabled={!!state.busy}
-            onChange={e=>controller.patchEditor({packetImport:{...target,replace:e.target.value==='replace'}})}>
-            <option value="append">追加遥测</option><option value="replace">替换包内全部遥测</option></select></label>
-        : <label>分包名称<input value={target.name} disabled={!!state.busy}
-            onChange={e=>controller.patchEditor({packetImport:{...target,name:e.target.value}})}/></label>}
-    </div>}
     {(draft || panel === 'table') && <div className="vtm-review-tools">
       <input type="search" placeholder="搜索编号或名称" aria-label="筛选编辑列表" value={query} onChange={e => { setQuery(e.target.value); setSelected([]); setScroll(0); if (table.current) table.current.scrollTop = 0; }}/>
       {packets.length > 0 && <select aria-label="筛选分包" value={packetIndex} onChange={e => selectPacket(Number(e.target.value))}>

@@ -30,6 +30,8 @@ function fixture(special?: Record<string, unknown>) {
     assert.equal(operation, 'api');
     calls.push(args);
     switch (args.method) {
+      case 'tc.protocol.open': return { status: 'OK', resourceId: 'p', version: 'v1' };
+      case 'tc.protocol.snapshot': return { status: 'OK', commands: [definition], version: 'v1' };
       case 'tc.bin.verify': return { ...file };
       case 'tc.bin.read': return packet;
       case 'tc.bin.decode': return { ...file, decoded };
@@ -47,11 +49,14 @@ function fixture(special?: Record<string, unknown>) {
 
 test('catalogue and pending BIN share the inspector, with a transient copy and no writes', async t => {
   const { c, calls, render } = fixture(); t.after(() => c.dispose());
-  await c.previewBin('bin');
-  assert.match(render(), /指令库 · 原始.bin/);
+  await c.inspectCommand({ resourceId: 'bin' });
+  assert.equal(c.getSnapshot().modal?.kind, 'inspection');
+  assert.match(render(), /指令工作集 · 原始.bin/);
   assert.match(render(), /data-origin="catalog"/);
+  c.patch({ modal: null });
   await c.enqueueBins(['bin']);
-  await c.previewPending(c.getSnapshot().currentPending);
+  await c.inspectCommand({ pendingKey: c.getSnapshot().currentPending });
+  assert.equal(c.getSnapshot().modal?.kind, 'inspection');
   assert.match(render(), /待发区 · 原始.bin/);
   assert.match(render(), /data-origin="pending"/);
   assert.match(render(), /重新编辑/);
@@ -147,4 +152,20 @@ test('memory blocks, dynamic cells and dump fields retain decoded values for the
     assert.deepEqual(c.getSnapshot().values, parameters);
     assert.notEqual(c.getSnapshot().values, parameters);
   }
+});
+
+test('opening a protocol in the inspector stays on the same BIN and never sends it', async t => {
+  const { c, calls, render } = fixture(); t.after(() => c.dispose());
+  c.patch({ page: 'catalog', protocol: undefined, protocolDraft: undefined });
+  await c.inspectCommand({ resourceId: 'bin' });
+  assert.match(render(), /原始 HEX/);
+  assert.equal(c.getSnapshot().decoded, undefined);
+  await c.inspectWithProtocol('p');
+  const s = c.getSnapshot();
+  assert.equal(s.modal?.kind, 'inspection', s.error);
+  assert.equal(s.page, 'catalog');
+  assert.equal(s.binId, 'bin');
+  assert.match(render(), /重新编辑/);
+  assert.equal(calls.filter(a => a.method === 'tc.bin.decode').length, 1);
+  assert.ok(!calls.some(a => /send|generate|inputs.set/.test(a.method)));
 });

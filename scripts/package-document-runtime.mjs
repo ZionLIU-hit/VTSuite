@@ -77,6 +77,11 @@ async function stageRuntime(target) {
     });
   }
   await writeFile(path.join(target, 'python313._pth'), isolatedPath);
+  // Compile only the staged archive, never mutate the operator's source.
+  const compiled = targetArchive + '.tmp';
+  await run(path.join(target, 'python.exe'), ['-I', '-B', 'scripts/precompile-document-runtime.py', compiled],
+    { timeout: 30_000, maxBuffer: 64 * 1024, windowsHide: true });
+  await rename(compiled, targetArchive);
   await verifyRuntime(target);
 }
 

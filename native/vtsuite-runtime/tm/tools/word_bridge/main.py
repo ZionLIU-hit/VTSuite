@@ -5,10 +5,6 @@ import json
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from word_bridge.protocol_importer import import_protocol, write_draft
-from word_bridge.legacy_xls_importer import import_legacy_xls
-from word_bridge.protocol_exporter import export_protocol
-from word_bridge.legacy_xls_exporter import export_legacy_xls
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="VTSuite telemetry protocol bridge")
@@ -22,16 +18,23 @@ def main() -> int:
             if Path(args.input).suffix.lower() == ".xlsx":
                 from word_bridge.telemetry_xlsx import import_xlsx
                 draft = import_xlsx(args.input)
+            elif args.command == "protocol-import":
+                from word_bridge.protocol_importer import import_protocol
+                draft = import_protocol(args.input)
             else:
-                draft = import_protocol(args.input) if args.command == "protocol-import" else import_legacy_xls(args.input)
-            write_draft(draft, args.output)
+                from word_bridge.legacy_xls_importer import import_legacy_xls
+                draft = import_legacy_xls(args.input)
+            # Keep the XLSX/XLS path independent of the DOCX parser and renderer.
+            Path(args.output).write_text(json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8")
             print(json.dumps(draft["statistics"], ensure_ascii=False))
         elif Path(args.output).suffix.lower() == ".xlsx":
             from word_bridge.telemetry_xlsx import export_xlsx
             export_xlsx(args.input, args.output)
         elif args.command == "protocol-export":
+            from word_bridge.protocol_exporter import export_protocol
             export_protocol(args.input, args.output)
         else:
+            from word_bridge.legacy_xls_exporter import export_legacy_xls
             export_legacy_xls(args.input, args.output)
         return 0
     except Exception as error:

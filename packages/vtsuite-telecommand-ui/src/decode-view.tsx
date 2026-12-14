@@ -57,7 +57,7 @@ export function DecodeView({ value, rawHex, onCopy, onEdit, hideHex, heading }: 
     </header>
     {decoded.error_message && <p role="alert">{decoded.error_message}</p>}
     {matches.map((match, i) => <section className="vtc-decode-match" key={i}>
-      <h3><span className="vtc-decode-protocol">遥控协议：{decoded.protocolName || '—'}</span>
+      <h3>{!heading && <span className="vtc-decode-protocol">遥控协议：{decoded.protocolName || '—'}</span>}
         <strong>{match.name ?? match.command_name ?? '候选 ' + (i + 1)}</strong>
         {match.command_id && <code>{match.command_id}</code>}{tables[i].title && <span>{tables[i].title}</span>}
         {match.special?.source === 'snapshot' && <small>生成快照</small>}
@@ -81,12 +81,12 @@ export function InspectionPanel({ controller, state }: { controller: Telecommand
   if (!name || (!generated && !state.binInfo)) return null;
   const stale = !generated && state.binHexStale;
   const changed = !generated && hash && state.binSettings.catalogHash && state.binSettings.catalogHash !== hash;
-  const blocked = !!state.busy || !!state.modal;
+  const blocked = !!state.busy || (!!state.modal && state.modal.kind !== 'inspection');
   const invalid = state.dirty || state.externalChange || state.protocol?.version !== state.decoded?.protocolVersion ||
     state.protocol?.resourceId !== state.decoded?.protocolResourceId;
   const hex = data?.hex ?? state.decoded?.hex;
   const heading = <>
-      <strong title={hash ? name + ' · SHA-256 ' + hash : name}>{row ? '待发区' : '指令库'} · {name}</strong>
+      <strong title={hash ? name + ' · SHA-256 ' + hash : name}>{row ? '待发区' : '指令工作集'} · {name}</strong>
       <span>{row?.interfaceName || ((row?.target ?? state.binSettings.targetType) === 'dynamics' ? '动力学指令' : '标准指令')} · {row?.size ?? data?.totalBytes ?? state.binInfo?.file?.size} 字节</span>
   </>;
   const ready = !!state.decoded && !invalid && !stale;
@@ -96,7 +96,7 @@ export function InspectionPanel({ controller, state }: { controller: Telecommand
     {stale ? <span>文件已变化，请重新预览。</span> : <>
       {ready ? <DecodeView value={state.decoded} heading={heading} hideHex onCopy={value => void controller.copy(value)}
         onEdit={blocked || changed || !hash ? undefined : () => void controller.reeditDecoded()}/> :
-        !blocked && !!state.protocol && <p>{state.error || '请确认协议已保存，重新预览以解析指令。'}</p>}
+        !blocked && !state.error && !!state.protocol && <p>请确认协议已保存，重新反解指令。</p>}
       {hex && <details className="vtc-raw-hex" open={!state.decoded || invalid}><summary>原始 HEX</summary>
         <div><pre>{hex}</pre>
           {data && data.totalBytes > 4096 && <>
@@ -109,4 +109,52 @@ export function InspectionPanel({ controller, state }: { controller: Telecommand
       </details>}
     </>}
   </section>;
+}
+
+export function InspectionDialog({ controller, state }: { controller: TelecommandController; state: TcState }) {
+  const ref = React.useRef<HTMLDialogElement>(null);
+  const [protocols, setProtocols] = React.useState<{ resourceId: string; name: string; path: string }[]>([]);
+  const [issue, setIssue] = React.useState('');
+  const source = state.pending.find(row => row.key === state.inspectedPending)?.source;
+  const required = source?.kind === 'command' ? source.protocolResourceId : undefined;
+  const choose = !state.protocol || (required && state.protocol.resourceId !== required);
+  React.useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  React.useEffect(() => {
+    if (!choose) return;
+    let live = true;
+    async function list() {
+      const rows = [];
+      let offset = 0;
+      while (live) {
+        const page = await controller.api('tc.protocol.list', { limit: 100, offset }, state.modelId);
+        rows.push(...(page.protocols ?? page.items ?? []));
+        if (page.nextOffset == null) break;
+        if (!Number.isInteger(page.nextOffset) || page.nextOffset <= offset) throw Error('协议列表分页异常。');
+        offset = page.nextOffset;
+      }
+      if (live) setProtocols(rows.filter(row => row.exists !== false && (!required || required === row.resourceId)));
+    }
+    void list().catch(error => { if (live) setIssue(String(error)); });
+    return () => { live = false; };
+  }, [controller, state.modelId, choose, required]);
+  const close = () => {
+    if (!controller.getSnapshot().busy) controller.patch({ modal: null, inspectedPending: undefined, error: '' }, state.modelId);
+  };
+  return <dialog ref={ref} className="vtc-inspect-dialog" aria-label="指令反解" onCancel={e => { e.preventDefault(); close(); }}>
+    <div className="vtc-inspect-title">
+      <strong>指令反解</strong>
+      {choose ? <select aria-label="打开遥控协议" value="" disabled={!!state.busy || state.dirty || !protocols.length}
+        onChange={e => void controller.inspectWithProtocol(e.target.value)}>
+        <option value="">{protocols.length ? '选择遥控协议' : '暂无可用协议'}</option>
+        {protocols.map(p => <option key={p.resourceId} value={p.resourceId} title={p.path}>{p.name}</option>)}
+      </select> : <span>{state.protocol?.name || state.decoded?.decoded?.protocolName}</span>}
+      <button aria-label="关闭反解" disabled={!!state.busy} onClick={close}>×</button>
+    </div>
+    {(issue || state.error) && <p role="alert" className="vtc-form-error">{issue || state.error}</p>}
+    {state.busy ? <p role="status">{state.busy}…</p> : <InspectionPanel controller={controller} state={state}/>}
+  </dialog>;
 }

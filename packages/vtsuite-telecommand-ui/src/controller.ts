@@ -421,8 +421,9 @@ export class TelecommandController {
       const restoreCommand = sameResource && commandIds.has(beforeOpen.commandId) ? beforeOpen.commandId : '';
       const selectedCommandIds = sameResource ? beforeOpen.selectedCommandIds.filter(commandId => commandIds.has(commandId)) : [];
       const collapsedCategories = sameResource ? beforeOpen.collapsedCategories.filter(category => categoryNames.has(category)) : [];
-      const selectedPage = pageOverride ?? (sameResource ? beforeOpen.page : 'generate');
-      this.patch({ externalChange: false, protocol, protocolDraft, fieldIdsByCommand: sameResource ? live.fieldIdsByCommand : {}, decoded: undefined, commandId: '', definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, values: {}, valuesByCommand: sameResource ? live.valuesByCommand : {}, valueBindingsByCommand: sameResource ? live.valueBindingsByCommand : {}, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, commandQuery: sameResource ? beforeOpen.commandQuery : '', collapsedCategories, selectedCommandIds, protocolScroll: sameResource ? beforeOpen.protocolScroll : 0, page: selectedPage, protocolTab: selectedPage === 'edit' ? 'edit' : 'generate', binTab: sameResource ? beforeOpen.binTab : 'info', modal: null, notice: result.warnings?.length ? `协议已打开，${result.warnings.length} 条导入警告可在协议信息中查看。` : `已打开协议库，包含 ${commands.length} 条指令。` }, id);
+      const inspection = returnMode === 'bin' && beforeOpen.modal?.kind === 'inspection' ? beforeOpen.modal : null;
+      const selectedPage = inspection ? 'catalog' : pageOverride ?? (sameResource ? beforeOpen.page : 'generate');
+      this.patch({ externalChange: false, protocol, protocolDraft, fieldIdsByCommand: sameResource ? live.fieldIdsByCommand : {}, decoded: undefined, commandId: '', definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, values: {}, valuesByCommand: sameResource ? live.valuesByCommand : {}, valueBindingsByCommand: sameResource ? live.valueBindingsByCommand : {}, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, commandQuery: sameResource ? beforeOpen.commandQuery : '', collapsedCategories, selectedCommandIds, protocolScroll: sameResource ? beforeOpen.protocolScroll : 0, page: selectedPage, protocolTab: selectedPage === 'edit' ? 'edit' : 'generate', binTab: sameResource ? beforeOpen.binTab : 'info', modal: inspection, notice: result.warnings?.length ? `协议已打开，${result.warnings.length} 条导入警告可在协议信息中查看。` : `已打开协议库，包含 ${commands.length} 条指令。` }, id);
       if (returnMode === 'protocol') this.patch({ mode: 'protocol' }, id);
       await this.refreshCommands();
       if (restoreCommand) {
@@ -1054,6 +1055,23 @@ export class TelecommandController {
       }
       this.patch({ decoded: { ...result, records, nextOffset: null } }, id);
     } else this.patch({ decoded: result }, id); }); }
+  async inspectCommand(target: { resourceId: string } | { pendingKey: string }) {
+    const s = this.getSnapshot();
+    if (!s.modelId || s.busy || s.modal || s.binSettingsDirty) return;
+    if ('pendingKey' in target && !s.pending.some(row => row.key === target.pendingKey && row.model === s.modelId)) return;
+    this.patch({ modal: { kind: 'inspection', target }, error: '' }, s.modelId);
+    if ('pendingKey' in target) await this.previewPending(target.pendingKey);
+    else await this.previewBin(target.resourceId);
+  }
+  async inspectWithProtocol(resourceId: string) {
+    const { modal, modelId, busy, dirty } = this.getSnapshot();
+    if (modal?.kind !== 'inspection' || busy || dirty || !resourceId) return;
+    await this.openProtocol(resourceId, false, 'bin');
+    const now = this.getSnapshot();
+    if (now.modelId !== modelId || now.modal !== modal || now.error || now.protocol?.resourceId !== resourceId) return;
+    if ('pendingKey' in modal.target) await this.previewPending(modal.target.pendingKey);
+    else await this.previewBin(modal.target.resourceId);
+  }
   async previewBin(resourceId: string, row?: PendingItem) {
     const { modelId, binSettingsDirty, busy } = this.getSnapshot();
     if (!modelId || binSettingsDirty || busy) return;
@@ -1071,7 +1089,7 @@ export class TelecommandController {
   }
   async previewPending(key: string) {
     const s = this.getSnapshot(), row = s.pending.find(item => item.key === key);
-    if (!row || row.model !== s.modelId || s.busy || s.modal || s.binSettingsDirty) return;
+    if (!row || row.model !== s.modelId || s.busy || (s.modal && s.modal.kind !== 'inspection') || s.binSettingsDirty) return;
     const source = row.source;
     if (source.kind === 'bin') return this.previewBin(source.resourceId, row);
     await this.work('解析待发项', async id => {
@@ -1111,7 +1129,7 @@ export class TelecommandController {
         (row && (row.hash !== hash || live.inspectedPending !== row.key)) ||
         (!command && ((live.binSettings.catalogHash && live.binSettings.catalogHash !== hash) || live.binHexStale || live.binVerifiedHash !== hash || live.binId !== result?.resourceId));
     };
-    if (state.busy || state.modal || !hasUniqueDecodedMatch(decoded) || result?.records || invalid())
+    if (state.busy || (state.modal && state.modal.kind !== 'inspection') || !hasUniqueDecodedMatch(decoded) || result?.records || invalid())
       return this.patch({ error: '需要当前协议下唯一且有效的解析结果，请重新预览。' });
     const match = decoded.matches[0], special = match.special, commandId = match.command_id;
     const definition = state.protocolDraft?.commands.find(entry => entry.command_id === commandId);
@@ -1139,7 +1157,7 @@ export class TelecommandController {
       const specialSnapshot = special?.items ? { items: structuredClone(special.items), revision: special.tableRevision,
         ...(special.source === 'snapshot' ? { restoreHash: row?.specialSnapshot?.restoreHash ?? hash } : {}) } :
         special?.rows ? { rows: structuredClone(special.rows), revision: '' } : undefined;
-      this.patch({ page: 'generate', mode: 'protocol', protocolTab: 'generate', fieldQuery: '',
+      this.patch({ modal: null, page: 'generate', mode: 'protocol', protocolTab: 'generate', fieldQuery: '',
         values, valuesRevision: live.valuesRevision + 1, preview: undefined, previewStale: false, specialSnapshot,
         reedit: { hash, name: row?.name || state.binInfo?.file?.name || commandId } }, id);
     });

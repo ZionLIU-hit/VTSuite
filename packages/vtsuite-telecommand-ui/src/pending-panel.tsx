@@ -111,12 +111,12 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
         <th>序号</th><th>指令</th><th>接口</th><th>状态</th>
       </tr></thead>
       <tbody>{list.map((row, i) => <tr key={row.key} ref={row.key === key ? focusRow : undefined}
-        aria-selected={row.key === key} draggable={!blocked} onDragEnd={() => setOver(false)}
-        onDragStart={e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData(dragType, row.key); }}
-        onDrop={e => drop(e, i)} onClick={() => !blocked && void c.previewPending(row.key)}>
+        aria-selected={row.key === key} onDrop={e => drop(e, i)}
+        onClick={() => { if (!blocked && key !== row.key) c.patch({ currentPending: row.key }); }}>
         <td onClick={e => e.stopPropagation()}><input type="checkbox" aria-label={'选择第 ' + (i + 1) + ' 条转入测试细则'} checked={checked.includes(row.key)} disabled={blocked}
           onChange={e => setChecked(e.target.checked ? [...checked, row.key] : checked.filter(k => k !== row.key))}/></td>
-        <td>{i + 1}</td>
+        <td><span className="vtc-drag-grip" title="拖动排序" draggable={!blocked} onDragEnd={() => setOver(false)}
+          onDragStart={e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData(dragType, row.key); }}>⠿</span>{i + 1}</td>
         <td title={row.name + ' · ' + row.size + ' 字节'}><button className="vtc-bin-link" disabled={blocked}>{row.name}</button>
           {row.code && row.code !== row.name && <small>{row.code}</small>}</td>
         <td onClick={e => { if ((e.target as HTMLElement).closest('select')) e.stopPropagation(); }}>{routeEditor(row, i)}</td>
@@ -124,16 +124,10 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
       </tr>)}</tbody></table>
       {!list.length && <div className="vtc-drop-hint">点击 ＋ 或拖入指令，也可勾选后批量加入</div>}
     </div>
-    {current && <div className="vtc-pending-detail">
-      <span title={current.name}>{index + 1}. {current.name}</span>
-      <small>{current.source.kind === 'bin' ? current.semantics === 'full_datagram' ? '完整报文' : 'BIN' : '生成值'} · {current.size} 字节</small>
-      {endpoint ? <small>目标 {endpoint.host}:{endpoint.port}{endpoint.enabled ? '' : ' · 停用'}</small>
-        : <button disabled={blocked} onClick={interfaces?.refresh}>刷新接口</button>}
-      <button disabled={blocked || s.binSettingsDirty} onClick={() => void c.previewPending(key)}>查看内容</button>
-    </div>}
     <footer>
       <button disabled={blocked || !rows.length} onClick={openTransfer}>{selected.length ? '选中 ' + selected.length + ' 条' : '全部'}转入测试细则…</button>
-      <button className="vtc-primary" disabled={blocked || !current || (current.source.kind === 'bin' && s.binSettingsDirty) ||
+      <button disabled={blocked || !current || s.binSettingsDirty} onClick={() => void c.inspectCommand({ pendingKey: key })}>反解指令</button>
+      <button className="vtc-primary" title={endpoint ? endpoint.host + ':' + endpoint.port : undefined} disabled={blocked || !current || (current.source.kind === 'bin' && s.binSettingsDirty) ||
         !canSendPending(current) || !endpoint?.enabled || !endpoint.revision ||
         (!!current.interfaceId && endpoint.revision !== current.interfaceRevision)}
         onClick={event => { if (event.detail <= 1) void c.sendPending(key, endpoint?.revision); }}>{current ? '立即发送第 ' + (index + 1) + ' 条' : '立即发送'}</button>

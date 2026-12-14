@@ -180,15 +180,17 @@ export function nextTelemetryId(definitions:TelemetryDefinition[],metadata:Telem
   const sample=definitions.find(d=>scope(d)===scope(target))??target,shape=idShape(String(sample.id??'')),prefix=shape?.[1]??'TMK',suffix=shape?.[3]??'',width=shape?.[2].length??3,expression=new RegExp('^'+escape(prefix)+'(\\d+)'+escape(suffix)+'$');let next=0;for(const definition of definitions){const match=expression.exec(String(definition.id));if(match)next=Math.max(next,Number(match[1]));}return prefix+String(next+1).padStart(width,'0')+suffix;
 }
 
-/** Renumber a protocol in table order without losing formula or condition references. */
-export function renumberTelemetryIds(input: TelemetryDefinition[], metadata: TelemetryDefinition) {
+/** A partial map is for unambiguous, single-source imports. Without it, renumber in table order. */
+export function renumberTelemetryIds(input: TelemetryDefinition[], metadata: TelemetryDefinition, requested?: Map<string, string>) {
   const originals = clone(input);
   const definitions: TelemetryDefinition[] = [];
   for (const original of originals) {
     const definition = clone(original);
-    definition.id = nextTelemetryId(definitions, metadata, original);
+    definition.id = requested ? requested.get(original.id) ?? original.id : nextTelemetryId(definitions, metadata, original);
     definitions.push(definition);
   }
+  if (requested && [originals, definitions].some(rows => new Set(rows.map(d => d.id)).size !== rows.length))
+    throw Error('工作簿内有重复编号，无法确定遥测引用，请手动修改。');
 
   const changes: ProtocolReferenceChange[] = originals.flatMap((definition, originalIndex) => {
     const oldId = String(definition.id ?? '');
@@ -213,8 +215,8 @@ export function renumberTelemetryIds(input: TelemetryDefinition[], metadata: Tel
 
   const rewritten = definitions.map((definition, index) => {
     const source = sourceScope(originals[index]);
-    const remap = new Map<string, string>();
-    for (const change of changes) {
+    const remap = requested ?? new Map<string, string>();
+    if (!requested) for (const change of changes) {
       const candidates = originals.map((candidate, candidateIndex) => ({ candidate, candidateIndex }))
         .filter(item => String(item.candidate.id) === change.oldId && sourceScope(item.candidate) === source);
       if (candidates.length === 1 && candidates[0].candidateIndex === change.originalIndex)
@@ -223,13 +225,23 @@ export function renumberTelemetryIds(input: TelemetryDefinition[], metadata: Tel
         remap.set(change.oldId, change.newId);
     }
     const next = clone(definition);
-    for (const key of ['formula', 'conversion', 'sourceFieldId', 'signTelemetryId', 'decodeCondition'])
+    for (const key of ['formula', 'conversion', 'sourceFieldId', 'signTelemetryId'])
       if (next[key] != null) next[key] = references(next[key], remap);
+    if (requested && next.identity) next.identity.telemetryId = next.id;
+    if (requested && next.decodeCondition && typeof next.decodeCondition === 'object')
+      rewriteConditionIds(next.decodeCondition, remap);
+    else if (next.decodeCondition != null) next.decodeCondition = references(next.decodeCondition, remap);
     return next;
   });
   const rewrittenMetadata = rewriteProtocolReferences(metadata, originals, changes);
   if (rewrittenMetadata.issues.length) throw new Error(rewrittenMetadata.issues.map(issue => issue.message).join('\n'));
   return { definitions: rewritten, metadata: rewrittenMetadata.metadata, referenceChanges: changes };
+}
+// A comparison literal may itself look like an ID. Only rewrite the referenced field.
+function rewriteConditionIds(node: TelemetryDefinition, ids: Map<string, string>) {
+  if (!node || typeof node !== 'object') return;
+  if (ids.has(node.telemetryId)) node.telemetryId = ids.get(node.telemetryId);
+  if (Array.isArray(node.children)) node.children.forEach(child => rewriteConditionIds(child, ids));
 }
 const referencePatterns = new WeakMap<Map<string, string>, RegExp | null>();
 function references(value: unknown, ids: Map<string, string>): unknown {
