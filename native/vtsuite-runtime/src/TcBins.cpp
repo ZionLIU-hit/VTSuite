@@ -103,8 +103,11 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
         "INVALID_ARGUMENT", "指令目录筛选需要绝对路径及有效的分页位置。");
     if (!folder.isEmpty() && !folder.endsWith('/')) folder.append('/');
     const bool openedOnly = p.value("openedOnly").toBool();
-    const auto all = scope.enumerate({"bin"}, p.value("sourceId").toString(),
-        qint64(p.value("deadlineUtcMs").toDouble()), {}, "command_library");
+    const auto sourceId = p.value("sourceId").toString();
+    const auto deadline = qint64(p.value("deadlineUtcMs").toDouble());
+    const auto all = openedOnly
+        ? scope.registeredFiles(items, {"bin"}, sourceId, deadline, "command_library")
+        : scope.enumerate({"bin"}, sourceId, deadline, {}, "command_library");
     const auto query = p.value("query").toString().trimmed();
     const auto category = p.value("category").toString();
     const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100);
@@ -114,11 +117,11 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     QSet<QString> groups;
     QMap<QString, int> folders;
     QSet<QString> opened, unmatched;
-    for (const auto& item : items) unmatched.insert(item.toString());
+    if (!openedOnly) for (const auto& item : items) unmatched.insert(item.toString());
     for (const auto& value : all) {
       const auto row = value.toObject();
       const auto id = row.value("resourceId").toString();
-      if (unmatched.remove(id)) opened.insert(id);
+      if (openedOnly || unmatched.remove(id)) opened.insert(id);
       ++folders[QFileInfo(row.value("path").toString()).path()];
       const auto meta = index.value(id);
       const auto hash = meta.value("lastVerifiedHash").toString(meta.value("catalogHash").toString());
@@ -161,7 +164,6 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     for (const auto& value : all) {
       auto row = value.toObject();
       const auto id = row.value("resourceId").toString();
-      if (openedOnly && !opened.contains(id)) continue;
       if (!folder.isEmpty() && !row.value("path").toString().startsWith(folder, Qt::CaseInsensitive)) continue;
       const auto meta = index.value(id);
       if (!matchesBin(row.value("name").toString(), meta, query)) continue;
@@ -260,7 +262,13 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   if (method == "tc.bin.workset.openDirectory") {
     const auto directory = scope.resolveKind(rid, "command_library", true); require(QFileInfo(directory).isDir(), "DIRECTORY_REQUIRED", "需要目录来源。"); const auto [sid, relative] = ResourceScope::decode(rid);
     const auto files = scope.enumerate({"bin"}, sid, qint64(p.value("deadlineUtcMs").toDouble()), relative, "command_library"); int count = 0;
-    for (const auto& file : files) { const auto id = file.toObject().value("resourceId"); if (!items.contains(id)) items.append(id); ++count; }
+    QSet<QString> known;
+    for (const auto& item : std::as_const(items)) known.insert(item.toString());
+    for (const auto& file : files) {
+      const auto id = file.toObject().value("resourceId").toString();
+      if (!known.contains(id)) { items.append(id); known.insert(id); }
+      ++count;
+    }
     state["items"] = items; putState(m.id, "bin-workset", state); event(scope, "tc.bin.directoryOpened", "OPENED", "目录已建立轻量 BIN 工作集。", {{"count", count}, {"resourceRef", rid}});
     return {{"status", "OK"}, {"openedCount", count}, {"payloadsRead", 0}};
   }

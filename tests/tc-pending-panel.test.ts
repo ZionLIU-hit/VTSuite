@@ -24,6 +24,9 @@ test('staging and immediate send have distinct controls and transfer identifies 
   const state = { page: 'catalog', modelId:'m', pending: [row], currentPending: row.key, binSettings: {} };
   const base = render(state);
   assert.match(base,/加入待发区/);
+  assert.equal(base.match(/反解指令/g)?.length, 2);
+  assert.doesNotMatch(base, /查看内容|vtc-pending-detail|<tr[^>]* draggable=/);
+  assert.match(base, /vtc-drag-grip/);
   assert.match(base,/双击发送本行/);
   const empty = render({ ...state, pending: [], catalogFilter: { openedOnly: true } });
   assert.match(empty,/工作集/);

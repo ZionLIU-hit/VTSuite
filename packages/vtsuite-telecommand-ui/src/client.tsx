@@ -24,7 +24,7 @@ import splitStyles from './zlq-split-page.css';
 import explorerStyles from './explorer-page.css';
 import generationStyles from './generation.css';
 import sendStyles from './send.css';
-import { InspectionPanel } from './decode-view.js';
+import { InspectionDialog } from './decode-view.js';
 import { BinCatalog } from './bin-catalog.js';
 import { CommandView, TcMark, useTc } from './components.js';
 import { Explorer } from './explorer.js';
@@ -136,13 +136,13 @@ function mount(root: Context) {
         <div className="vtc-send-page" hidden={state.page !== 'catalog'}>
           <BinCatalog interfaces={sendRoutes} key={JSON.stringify([state.modelId, state.catalogFilter])} controller={controller} state={state} onImport={() => setBinSourceOpen(true)}/>
           <PendingPanel interfaces={sendRoutes} controller={controller} state={state} testing={ctx.vtsuiteWorkbench.testing}/>
-          <InspectionPanel controller={controller} state={state}/>
         </div>
         <div className="vtc-cut-workspace" hidden={state.page !== 'split'}><ZlqSplitPage controller={controller} state={state}/></div>
         {(state.page === 'edit' || state.page === 'generate') && <CommandView controller={controller} state={state}/>}
       </React.Fragment>}</div>
       {state.page === 'catalog' && <EventLog sendOnly modelId={state.modelId} modelCode={model?.code} onReviewRequest={requestId => void controller.reviewRequest(requestId)} collapsed={state.eventsCollapsed} height={state.eventHeight} onCollapsedChange={eventsCollapsed => controller.patch({ eventsCollapsed })} onHeightChange={eventHeight => controller.patch({ eventHeight })}/>}
-    </main><NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tc-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/><Modals controller={controller} library={library} pickDirectory={pickDirectory}/>
+    </main><NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tc-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>
+    {state.modal?.kind === 'inspection' ? <InspectionDialog controller={controller} state={state}/> : <Modals controller={controller} library={library} pickDirectory={pickDirectory}/>}
       {model && interfacesOpen && <CommunicationSettingsDialog model={model} call={library.call}
         onClose={() => setInterfacesOpen(false)} onChanged={settings => library.publishCommunicationRevision(model.id, settings)}/>}
       {model && binSourceOpen && <BinImportSourceDialog sources={shared.sources.filter(source => source.modelId === model.id)}

@@ -59,6 +59,50 @@ QString ResourceScope::resolveKind(const QString& rid, const QString& kind, bool
   require(registeredKind == kind, "RESOURCE_KIND_MISMATCH", kind == "tc_protocol" ? "该资料未登记为遥控协议，不能使用遥控协议 API。" : kind == "tm_protocol" ? "该资料未登记为遥测协议，请先在型号库设置资料用途。" : "该资料未登记为指令库，请先在型号库设置资料用途。");
   return actual;
 }
+QJsonObject ResourceScope::registeredMetadata(const QString& actual, const QString& kind) const {
+  const auto owner = effectiveSource(actual); const auto ownerKind = owner.value("resourceKind").toString("unspecified");
+  if (ownerKind == "conflict" || (!kind.isEmpty() && ownerKind != kind)) return {};
+  const auto ownerId = owner.value("id").toString(); if (ownerId.isEmpty()) return {};
+  const auto relative = owner.value("type") == "directory" ? QDir(checkedSourceRoot(owner)).relativeFilePath(actual) : QString();
+  auto metadata = fileMetadata(actual); metadata["resourceId"] = id(ownerId, relative); metadata["sourceId"] = ownerId; metadata["resourceKind"] = ownerKind; metadata["state"] = "REGISTERED";
+  return metadata;
+}
+
+// Resolve persisted references in the current scope. Do not walk registered
+// directories to rediscover a subset of files that is already known by id.
+QJsonArray ResourceScope::registeredFiles(const QJsonArray& ids, const QStringList& extensions,
+    const QString& selectedSource, qint64 deadline, const QString& kind) const {
+  QJsonArray result;
+  QSet<QString> seen;
+  QString root;
+  bool directory = false;
+  if (!selectedSource.isEmpty()) {
+    const auto selected = source(selectedSource);
+    if (selected.value("resourceKind") != kind) return result;
+    root = checkedSourceRoot(selected);
+    directory = selected.value("type") == "directory";
+  }
+  for (const auto& value : ids) {
+    require(!deadline || QDateTime::currentMSecsSinceEpoch() < deadline, "REQUEST_TIMEOUT", "资源元数据查询超时。");
+    try {
+      const auto actual = resolve(value.toString());
+      const auto key = actual.toCaseFolded();
+      if (seen.contains(key) || !extensions.contains(QFileInfo(actual).suffix().toLower())) continue;
+      if (!root.isEmpty() && root.compare(actual, Qt::CaseInsensitive) != 0) {
+        const auto relative = QDir(root).relativeFilePath(actual);
+        if (!directory || relative == ".." || relative.startsWith("../") || QDir::isAbsolutePath(relative)) continue;
+      }
+      const auto metadata = registeredMetadata(actual, kind);
+      if (metadata.isEmpty()) continue;
+      seen.insert(key);
+      result.append(metadata);
+    } catch (const RuntimeError& error) {
+      if (error.code == "REQUEST_CANCELLED" || error.code == "REQUEST_TIMEOUT") throw;
+      // Offline or unregistered files stay persisted but are not actionable.
+    }
+  }
+  return result;
+}
 QJsonArray ResourceScope::enumerate(const QStringList& extensions, const QString& selectedSource, qint64 deadline, const QString& relativeDirectory, const QString& kind) const {
   QJsonArray result; QSet<QString> seen; int visited = 0;
   for (const auto& value : sources) {
@@ -70,11 +114,8 @@ QJsonArray ResourceScope::enumerate(const QStringList& extensions, const QString
       if (!extensions.contains(QFileInfo(file).suffix().toLower())) return;
       const auto actual = QFileInfo(file).canonicalFilePath(), key = actual.toCaseFolded();
       if (seen.contains(key)) return;
-      const auto owner = effectiveSource(actual); const auto ownerKind = owner.value("resourceKind").toString("unspecified");
-      if (ownerKind == "conflict" || (!kind.isEmpty() && ownerKind != kind)) return;
-      const auto ownerId = owner.value("id").toString(); if (ownerId.isEmpty()) return;
-      const auto relative = owner.value("type") == "directory" ? QDir(checkedSourceRoot(owner)).relativeFilePath(actual) : QString();
-      auto metadata = fileMetadata(actual); metadata["resourceId"] = id(ownerId, relative); metadata["sourceId"] = ownerId; metadata["resourceKind"] = ownerKind; metadata["state"] = "REGISTERED";
+      const auto metadata = registeredMetadata(actual, kind);
+      if (metadata.isEmpty()) return;
       seen.insert(key); result.append(metadata);
     };
     if (s.value("type") == "file") { append(root, {}); continue; }

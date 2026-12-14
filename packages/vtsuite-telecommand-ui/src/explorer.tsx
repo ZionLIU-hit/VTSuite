@@ -8,7 +8,7 @@ import { catalogTree, type CatalogBranch } from './catalog-folders.js';
 import { dispatchBinMenuAction, selectionFromTree } from './resource-tree.js';
 import { ZlqSplitSidebar } from './zlq-split-modal.js';
 
-interface MenuState { opened?: boolean; kind: 'resource-menu'; context: ResourceContext; x: number; y: number; commandId?: string; commandIds?: string[]; category?: string; resourceId?: string; resourceIds?: string[]; name?: string }
+interface MenuState { kind: 'resource-menu'; context: ResourceContext; x: number; y: number; commandId?: string; commandIds?: string[]; category?: string; resourceId?: string; resourceIds?: string[]; name?: string }
 
 const FolderIcon = <svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M1.75 2.5A1.25 1.25 0 0 0 .5 3.75v8.5c0 .69.56 1.25 1.25 1.25h12.5c.69 0 1.25-.56 1.25-1.25V5.5c0-.69-.56-1.25-1.25-1.25H7.62L6.37 2.86A1.25 1.25 0 0 0 5.45 2.5H1.75Z"/></svg>;
 
@@ -21,24 +21,28 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   const isCollapsed = (key: string) => folderCollapsed[folderKey(key)] ?? controller.scrollPositions.get(folderKey(key)) === 1;
   const index = state.catalogIndex;
   const filter = state.catalogFilter;
-  const roots = library.getSnapshot().sources.filter(row => row.modelId === state.modelId &&
-    row.type === 'directory' && row.resourceKind === 'command_library').map(row => row.absolutePath);
-  const folders = catalogTree(index?.folders ?? [], roots);
+  const sources = library.getSnapshot().sources;
+  const folders = React.useMemo(() => {
+    const roots = sources.filter(row => row.modelId === state.modelId &&
+      row.type === 'directory' && row.resourceKind === 'command_library').map(row => row.absolutePath);
+    return catalogTree(index?.folders ?? [], roots);
+  }, [sources, state.modelId, index?.folders]);
+  useEffect(() => {
+    if (!catalog || !filter?.folder || !index) return;
+    const selected = filter.folder.toLowerCase();
+    if (!index.folders.some(({ path }) => path.toLowerCase() === selected || path.toLowerCase().startsWith(selected + '/')))
+      controller.patch({ catalogFilter: undefined });
+  }, [controller, catalog, filter, index]);
   const actions = useRef(Promise.resolve());
   const viewRevision = useRef(0);
   useEffect(() => () => { viewRevision.current++; }, [active, state.modelId, state.page, state.binQuery]);
   useEffect(() => {
     if (!active) return;
     void library.refresh(); void controller.refreshStatus();
-    const timer = setInterval(() => {
-      void controller.refreshStatus();
-      const current = controller.getSnapshot();
-      if (current.modelId && current.page === 'catalog' && !current.busy && current.bins.length <= 100) void controller.refreshBins();
-    }, 3000);
+    const timer = setInterval(() => void controller.refreshStatus(), 3000);
     return () => clearInterval(timer);
   }, [active, state.modelId, controller, library]);
   useEffect(() => { if (!active || !state.protocol) return; const timer = setTimeout(() => void controller.refreshCommands(), 180); return () => clearTimeout(timer); }, [active, state.modelId, state.commandQuery, state.protocol?.resourceId, state.protocolDraft?.commands.length]);
-  useEffect(() => { if (!active || !catalog || !state.modelId) return; const timer = setTimeout(() => void controller.refreshBins(0, true), 180); return () => clearTimeout(timer); }, [active, state.modelId, catalog, state.binQuery]);
   useLayoutEffect(() => {
     const element = protocolPage ? protocolList.current : catalog ? binList.current : null;
     if (element) element.scrollTop = controller.scrollPositions.get(state.modelId + ':explorer:' + (protocolPage ? 'protocol' : 'bin')) ?? 0;
@@ -110,34 +114,17 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     if (id === 'command-remove' && menu.commandId) { controller.patch({ modal: { kind: 'command-remove', commandId: menu.commandId, name: menu.name } }); return; }
     if (id === 'command-move-batch') { const commandIds = menu.commandIds ?? state.selectedCommandIds; controller.patch({ modal: { kind: 'move-category', commandIds, category: '' } }); return; }
     if (id === 'command-remove-batch') { const commandIds = menu.commandIds ?? state.selectedCommandIds; controller.patch({ modal: { kind: 'command-remove', commandIds } }); return; }
-    if (id === 'bin-open-file') { controller.patch({ modal: { kind: 'resource', resourceType: 'bin', action: 'open', path: '', candidates: [], registration: false } }); return; }
+    if (id === 'bin-open-file') { controller.patch({ modal: { kind: 'resource', resourceType: 'bin', action: 'open-file', path: '', candidates: [], registration: false } }); return; }
     if (id === 'bin-open-directory') { controller.patch({ modal: { kind: 'resource', resourceType: 'bin', action: 'open-directory', path: '', candidates: [], registration: false } }); return; }
     if (id === 'bin-clear') { controller.patch({ modal: { kind: 'clear-bins' } }); return; }
     if (id === 'bin-refresh' && menu.context === 'bin-empty') { controller.catalogChanged(state.modelId); return; }
-    if (id === 'bin-load') {
-      const ids = [...new Set(menu.resourceIds ?? (menu.resourceId ? [menu.resourceId] : []))];
-      if (!ids.length) return;
-      await controller.work('加入指令工作集', async modelId => {
-        try {
-          for (const resourceId of ids) {
-            if (controller.getSnapshot().modelId !== modelId) return;
-            await controller.api('tc.bin.workset.openFile', { resourceId }, modelId);
-          }
-          controller.patch({ catalogFilter: { openedOnly: true }, notice: '所选指令已加入工作集。' }, modelId);
-        } finally {
-          controller.catalogChanged(modelId);
-          if (controller.getSnapshot().modelId === modelId) await controller.refreshBins(0, true);
-        }
-      });
-      return;
-    }
     if (id === 'bin-enqueue') { enqueue(menu.resourceIds ?? []); return; }
-    if (id === 'bin-decode' && menu.resourceId) { schedule(() => controller.previewBin(menu.resourceId!)); return; }
+    if (id === 'bin-decode' && menu.resourceId) { void controller.inspectCommand({ resourceId: menu.resourceId! }); return; }
     await dispatchBinMenuAction(menu.context, id, menu.resourceId, menu.resourceIds, menu.name, {
       selectFile: selectBinFor,
       locate: async resourceId => { await controller.work('定位资源', async modelId => { await controller.request('locate', { resourceId }, modelId); controller.patch({ notice: '已向文件管理器发送定位请求。' }, modelId); }); },
       remove: (resourceIds, name) => controller.patch({ modal: { kind: 'remove-bin', resourceId: resourceIds[0], resourceIds, name } }),
-      refreshDirectory: async resourceId => { await controller.work('刷新 BIN 文件夹', async modelId => { await controller.api('tc.bin.workset.openDirectory', { resourceId }, modelId); }); await controller.refreshBins(); },
+      refreshDirectory: async resourceId => { await controller.work('刷新 BIN 文件夹', async modelId => { await controller.api('tc.bin.workset.openDirectory', { resourceId }, modelId); controller.catalogChanged(modelId); }); },
       runFileAction: async (action, resourceId, name) => {
         if (action === 'bin-verify') { await controller.verifyBin(); return; }
         if (action === 'bin-settings') { controller.patch({ modal: { kind: 'bin-settings' } }); return; }
@@ -205,7 +192,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
         {node.children.size > 0 ? <button className="vtc-filter-toggle" aria-expanded={!collapsed}
           aria-label={(collapsed ? '展开' : '收起') + node.name} onClick={toggle}>{collapsed ? '▸' : '▾'}</button> : <i/>}
         <button title={node.path} aria-pressed={filter?.folder === node.path}
-          onClick={() => controller.patch({ catalogFilter: { folder: node.path } })}>
+          onClick={() => controller.patch({ catalogFilter: { folder: node.path, openedOnly: true } })}>
           {FolderIcon}<span>{node.name}</span><small>{node.count}</small>
         </button>
       </div>
@@ -258,22 +245,24 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       </div>
     </div>
     <div className="vtc-explorer-mode" hidden={!catalog}>
-      <div className="vtc-tree-heading"><strong>指令资源</strong></div>
+      <div className="vtc-tree-heading">
+        <strong>指令工作集</strong>
+        <button className="vtc-clear-open" disabled={!!state.busy || !index?.opened}
+          onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空工作集</button>
+      </div>
       <div className="vtc-explorer-actions">
         <button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-file' } })}>加载文件</button>
         <button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-directory' } })}>加载目录</button>
       </div>
       <div className="vtc-catalog-filters" ref={binList} onContextMenu={event => openMenu(event, 'bin-empty')}
         onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:bin', event.currentTarget.scrollTop)}>
-        <button title="本型号已登记的 BIN 和目录中的指令，可直接发送" aria-pressed={!filter?.folder && !filter?.openedOnly} onClick={() => controller.patch({ catalogFilter: undefined })}>型号指令库<small>{index?.total}</small></button>
-        <button title="已加载的指令引用，重启保留。移除不影响原文件" aria-pressed={!!filter?.openedOnly} onClick={() => controller.patch({ catalogFilter: { openedOnly: true } })}>指令工作集<small>{index?.opened}</small></button>
+        <button title="仅显示已加载的指令，重启保留。移除不影响原文件" aria-pressed={!filter?.folder}
+          onClick={() => controller.patch({ catalogFilter: undefined })}>全部已加载<small>{index?.opened}</small></button>
         {!!folders.size && <div className="vtc-filter-divider"/>}
         {[...folders.values()].map(renderFolder)}
       </div>
-      {filter?.openedOnly && !!index?.opened && <button className="vtc-clear-open" disabled={!!state.busy}
-        onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空工作集</button>}
     </div>
-    {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).filter(item => menu.opened ? item.id !== 'bin-load' : !['bin-remove', 'bin-remove-batch'].includes(item.id)).map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}
+    {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}
   </section>;
 }
 

@@ -1,5 +1,29 @@
+import { renumberTelemetryIds } from '../../vtsuite-telemetry/src/editor-operations.js';
 import type { Definition } from './controller.js';
 import { offsetDefinitions } from './eds-offset.js';
+
+/** Only called on explicit request. Reserve unchanged workbook IDs before assigning new ones. */
+export function renumberPacketConflicts(incoming: Definition[], metadata: Definition, existing: Definition[]) {
+  const reserved = new Set(existing.map(d => String(d.id).trim()));
+  const used = new Set([...reserved, ...incoming.map(d => String(d.id).trim())]);
+  const changes = new Map<string, string>();
+  const cursors = new Map<string, number>();
+  for (const { id } of incoming) {
+    if (!reserved.has(String(id).trim())) continue;
+    const shape = /^([A-Za-z_][A-Za-z0-9_]*?)([0-9]+)([A-Za-z_]*)$/.exec(id);
+    if (!shape) throw Error('无法安全重编 ' + id + '，请手动修改本次导入的编号。');
+    const [, prefix, digits, suffix] = shape;
+    const key = prefix + '/' + digits.length + '/' + suffix;
+    let sequence = cursors.get(key) ?? 0, next;
+    do {
+      next = prefix + String(++sequence).padStart(digits.length, '0') + suffix;
+    } while (used.has(next));
+    cursors.set(key, sequence);
+    used.add(next);
+    changes.set(id, next);
+  }
+  return renumberTelemetryIds(incoming, metadata, changes);
+}
 
 export interface PacketImportOptions {
   /** Omit for a new named packet. An existing packet keeps its route and header. */
@@ -86,6 +110,13 @@ export function mergePacket(target: Definition, incoming: Definition, options: P
   const packet = options.packetId ? packets.find(p => p.id === options.packetId)
     : addPacket(next, incoming, options.name?.trim() ?? '');
   if (!packet) throw Error('目标分包不存在，请重新选择。');
+  if (!options.packetId) {
+    const originalName = incoming.telemetryModel?.packets?.[0]?.name;
+    for (const key of ['telemetryIdPacketSequences', 'telemetryIdPacketSuffixes']) {
+      const value = originalName ? incoming[key]?.[originalName] : undefined;
+      if (value != null) next[key] = { ...next[key], [packet.name]: value };
+    }
+  }
   const owners: string[] = packet.protocolSetSourceIds ?? [];
   if (owners.length > 1) throw Error('目标分包属于多个来源，请在单个协议来源中导入。');
 
@@ -98,7 +129,17 @@ export function mergePacket(target: Definition, incoming: Definition, options: P
     delete row.identity;
     row.id = id;
     row.subsystem = packet.name || packet.id;
-    row.packetBindings = [{ packetId: packet.id, ...(owners.length ? { sourceId: owners[0] } : {}) }];
+    if (!options.packetId && row.packetBindings?.length) {
+      row.packetBindings = row.packetBindings.map((binding: Definition) => {
+        if (binding.packetId !== incoming.telemetryModel?.packets?.[0]?.id)
+          throw Error('遥测 ' + id + ' 引用了不存在的分包 ' + binding.packetId);
+        const mapped: Definition = { ...binding, packetId: packet.id };
+        delete mapped.sourceId;
+        return mapped;
+      });
+    } else {
+      row.packetBindings = [{ packetId: packet.id, ...(owners.length ? { sourceId: owners[0] } : {}) }];
+    }
     entries.set(id, row);
   }
 
@@ -127,7 +168,7 @@ export function mergePacket(target: Definition, incoming: Definition, options: P
           old.subsystem = packets.find(p => p.id === others[0].packetId)?.name ?? others[0].packetId;
       }
     } else if (replacement) {
-      throw Error('遥测编号 ' + old.id + ' 已在目标协议中使用，请修改编号或选择替换对应分包。');
+      throw Error('遥测编号 ' + old.id + ' 已在目标协议中使用，请先修改本次导入的编号。');
     }
     retained.push(old);
   }

@@ -16,10 +16,12 @@ public:
   QString resolveKind(const QString& resourceId, const QString& resourceKind, bool allowDirectory = false) const;
   QString destination(const QString& sourceId, const QString& relativePath) const;
   QJsonObject source(const QString& sourceId) const;
+  QJsonArray registeredFiles(const QJsonArray& ids, const QStringList& extensions, const QString& sourceId, qint64 deadlineUtcMs, const QString& resourceKind) const;
   QJsonArray enumerate(const QStringList& extensions, const QString& sourceId = {}, qint64 deadlineUtcMs = 0, const QString& relativeDirectory = {}, const QString& resourceKind = {}) const;
   static QString id(const QString& sourceId, const QString& relativePath);
   static QPair<QString, QString> decode(const QString& resourceId);
 private:
+  QJsonObject registeredMetadata(const QString& actual, const QString& kind) const;
   QString checkedSourceRoot(const QJsonObject& source) const;
   QJsonObject effectiveSource(const QString& canonicalPath) const;
   mutable QHash<QString, QString> roots_;

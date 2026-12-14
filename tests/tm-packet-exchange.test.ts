@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Definition } from '../packages/vtsuite-telemetry-ui/src/controller.js';
-import { mergePacket } from '../packages/vtsuite-telemetry-ui/src/packet-exchange.js';
+import { mergePacket, renumberPacketConflicts } from '../packages/vtsuite-telemetry-ui/src/packet-exchange.js';
 
 function row(id: string, start = 0, ...packets: string[]): Definition {
   return { id, name: id, dataType: 'UInt8', streamPosition: start, declaredLength: 1,
@@ -39,18 +39,22 @@ test('a single packet workbook imports its own template and expands local condit
   base.conditionDefinitions = { c: { telemetryId:'t1' } };
   const condition = { telemetryId:'t3' };
   const book = { edsByteOffset:6, conditionDefinitions:{ c:condition },
+    telemetryIdPacketSequences:{ Old:7 }, telemetryIdPacketSuffixes:{ Old:'_T' },
     telemetryModel:{ templates:[{ id:'header',fields:[{id:'src'}] }], packets:[{
       id:'a',name:'Old',templateId:'header',conditionRef:'c',protocolSetSourceIds:['foreign'] }] },
     telemetry:[row('t3',6,'a'),{ ...row('t4',7,'a'),conditionRef:'c' }] };
+  book.telemetry[0].packetBindings[0].routeId = 'route';
   const merged = mergePacket(base,book,{name:'New'});
   const packet = merged.telemetryModel.packets[2];
   assert.notEqual(packet.id,'a');
+  assert.deepEqual(merged.telemetryIdPacketSequences,{ New:7 });
+  assert.deepEqual(merged.telemetryIdPacketSuffixes,{ New:'_T' });
   assert.equal(packet.protocolSetSourceIds,undefined);
   assert.notEqual(packet.templateId,'header');
   assert.deepEqual(merged.telemetryModel.templates[1],{ ...book.telemetryModel.templates[0], id:packet.templateId });
   assert.deepEqual(merged.telemetryModel.templates[0],base.telemetryModel.templates[0]);
   assert.equal(merged.telemetry[2].streamPosition,6);
-  assert.deepEqual(merged.telemetry[2].packetBindings,[{packetId:packet.id}]);
+  assert.deepEqual(merged.telemetry[2].packetBindings,[{packetId:packet.id,routeId:'route'}]);
   assert.deepEqual(merged.telemetry[3].decodeCondition,condition);
   assert.deepEqual(packet.condition,condition);
   assert.deepEqual(merged.conditionDefinitions,base.conditionDefinitions);
@@ -88,4 +92,14 @@ test('unbound groups stay unbound, merge errors leave originals untouched', () =
   assert.throws(()=>mergePacket(base,{...book,telemetryModel:{packets:[{},{}]}},{name:'New'}),/多个分包/);
   assert.throws(()=>mergePacket(target(),{telemetry:[row('t2')]},{packetId:'a',replace:true}),/t2/);
   assert.deepEqual(base,original);
+});
+
+test('collision numbering reserves incoming IDs and rejects ambiguous references', () => {
+  const rows = ['TM001','TM002','TM005'].map(id=>row(id));
+  const base = ['TM001','TM002','TM003','TM004'].map(id=>row(id));
+  const result = renumberPacketConflicts(rows,{},base);
+  assert.deepEqual(result.definitions.map(d=>d.id),['TM006','TM007','TM005']);
+  assert.deepEqual(rows.map(d=>d.id),['TM001','TM002','TM005']);
+  assert.throws(()=>renumberPacketConflicts([rows[0],rows[0]],{},base),/重复编号/);
+  assert.throws(()=>renumberPacketConflicts([row('001')],{},[row('001')]),/手动修改/);
 });

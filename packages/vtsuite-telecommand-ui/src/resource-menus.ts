@@ -38,8 +38,7 @@ const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
   ],
   'bin-file': [
     { id: 'bin-enqueue', label: '加入待发区' },
-    { id: 'bin-load', label: '加入指令工作集' },
-    { id: 'bin-decode', label: '预览与解析', separatorBefore: true },
+    { id: 'bin-decode', label: '反解指令', separatorBefore: true },
     { id: 'bin-verify', label: '验证内容' },
     { id: 'bin-settings', label: '成品指令设置…' },
     { id: 'bin-export', label: '复制 / 导出', separatorBefore: true },
@@ -48,7 +47,6 @@ const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
   ],
   'bin-files': [
     { id: 'bin-enqueue', label: '将所选指令加入待发区' },
-    { id: 'bin-load', label: '加入指令工作集' },
     { id: 'bin-remove-batch', label: '从工作集移除所选 BIN', separatorBefore: true },
   ],
   'bin-directory': [

@@ -23,7 +23,8 @@ export function BinCatalog({ controller, state, onImport, interfaces }: {
 }) {
   const firstClick = useRef<{ row: Row; route: string }>();
   const filter = state.catalogFilter;
-  const scope = filter?.openedOnly ? '工作集' : filter?.folder?.split('/').at(-1);
+  const scope = filter?.folder?.split('/').at(-1);
+  const [selection, select] = useState('');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('*');
   const [duplicates, setDuplicates] = useState(false);
@@ -36,18 +37,15 @@ export function BinCatalog({ controller, state, onImport, interfaces }: {
   const [issue, setIssue] = useState('');
   const id = state.modelId;
   const [picks, setPicks] = useState<string[]>([]);
-  const tap = useRef<ReturnType<typeof setTimeout>>();
   useEffect(() => () => {
-    clearTimeout(tap.current);
     firstClick.current = undefined;
-  }, [id, state.page, query, category, duplicates, offset, state.inspectedPending, filter, reload, page, state.modal]);
-  useEffect(() => setPicks([]), [query, category, duplicates]);
+  }, [id, state.page, query, category, duplicates, offset, filter, reload, page, state.modal]);
+  useEffect(() => setPicks([]), [query, category, duplicates, state.catalogRevision]);
   const stage = async (ids: string[]) => {
-    clearTimeout(tap.current);
     if (await controller.enqueueBins(ids, id)) setPicks(old => old.filter(key => !ids.includes(key)));
   };
   const current = () => controller.getSnapshot().modelId === id;
-  const selectedRow = page.rows.find(row => row.resourceId === state.binId);
+  const selected = page.rows.find(row => row.resourceId === selection);
   const revision = JSON.stringify(['catalogHash', 'commandCode', 'commandName', 'category', 'targetType', 'payloadSemantics']
     .map(field => state.binInfo?.metadata?.[field]));
   const previous = useRef({ resource: state.binId, revision });
@@ -61,20 +59,20 @@ export function BinCatalog({ controller, state, onImport, interfaces }: {
     setPending(true);
     const timer = setTimeout(() => {
       void controller.api('tc.bin.list', { query: query.trim(), offset, limit: 100, duplicatesOnly: duplicates,
-        ...(category === '*' ? {} : { category }), ...filter }, id).then(async result => {
+        ...(category === '*' ? {} : { category }), ...filter, openedOnly: true }, id).then(async result => {
         if (!live) return;
         if (offset && offset >= result.total) { resetPage(); return; }
         const folders = [...(result.folders ?? [])];
         let slot = result.folderNextOffset;
         while (slot != null && live) {
-          const extra = await controller.api('tc.bin.list', { folderOffset: slot, limit: 1 }, id);
+          const extra = await controller.api('tc.bin.list', { folderOffset: slot, limit: 1, openedOnly: true }, id);
           if (!live) return;
           folders.push(...(extra.folders ?? []));
           if (extra.folderNextOffset != null && extra.folderNextOffset <= slot) throw Error('指令目录分页没有前进。');
           slot = extra.folderNextOffset;
         }
         if (!live) return;
-        controller.patch({ catalogIndex: { folders, total: result.catalogTotal ?? result.total, opened: result.openedTotal ?? 0 } }, id);
+        controller.patch({ catalogIndex: { folders, total: result.openedTotal ?? result.total, opened: result.openedTotal ?? 0 } }, id);
         setIssue('');
         setPage({ rows: result.items ?? [], total: result.total, next: result.nextOffset ?? undefined, groups: result.categories ?? [] });
       }).catch(error => { if (live) setIssue(String(error)); }).finally(() => { if (live) setPending(false); });
@@ -82,7 +80,6 @@ export function BinCatalog({ controller, state, onImport, interfaces }: {
     return () => { live = false; clearTimeout(timer); };
   }, [controller, id, state.page, state.catalogRevision, filter, query, offset, category, duplicates, reload]);
   const blocked = !!state.busy || !!state.modal || pending || !!issue;
-  const preview = (row: Row) => controller.previewBin(row.resourceId);
   const scanPage = async () => {
     await controller.work('核对本页 BIN', async modelId => {
       let count = 0;
@@ -96,18 +93,19 @@ export function BinCatalog({ controller, state, onImport, interfaces }: {
     });
     if (current()) setReload(value => value + 1);
   };
-  const selected = selectedRow;
   const hash = state.binVerifiedHash;
-  const changed = !!hash && !!state.binSettings.catalogHash && state.binSettings.catalogHash !== hash;
-  const verifyAndRead = async () => {
+  const changed = selection === state.binId && !!hash && !!state.binSettings.catalogHash && state.binSettings.catalogHash !== hash;
+  const edit = async () => {
     if (!selected) return;
-    await preview(selected);
-    if (current()) setReload(value => value + 1);
+    if (!state.binSettingsDirty) await controller.selectBin(selected.resourceId);
+    const now = controller.getSnapshot();
+    if (current() && now.binId === selected.resourceId && now.binInfo && !now.error && !now.modal)
+      controller.patch({ modal: { kind: 'bin-settings', categories: page.groups } }, id);
   };
-  return <section className="vtc-catalog" aria-label="成品指令库" onClickCapture={() => clearTimeout(tap.current)}>
+  return <section className="vtc-catalog" aria-label="指令工作集">
     <header>
-      <strong title={filter?.folder}>指令库{scope && ' / ' + scope}</strong>
-      <small>单击预览 · 双击发送本行</small>
+      <strong title={filter?.folder}>{scope || '指令列表'}</strong>
+      <small>双击发送本行</small>
       <button disabled={!!state.busy} onClick={onImport}>导入 BIN</button>
     </header>
     <header>
@@ -132,33 +130,28 @@ export function BinCatalog({ controller, state, onImport, interfaces }: {
           const disabled = blocked || state.binSettingsDirty || !route?.enabled || !route.revision ||
             meta.payloadSemantics === 'unknown' || (row === selected && changed);
           const sendOne = () => {
-            clearTimeout(tap.current);
             if (!disabled && route) void controller.sendCatalogBin(id, row, route);
           };
-          return <tr key={row.resourceId}
+          return <tr key={row.resourceId} data-resource-id={row.resourceId}
             onContextMenu={event => {
               event.preventDefault();
-              clearTimeout(tap.current);
               if (blocked || state.binSettingsDirty) return;
               const ids = picks.length > 1 && picks.includes(row.resourceId) ? picks : [row.resourceId];
               controller.patch({ modal: { kind: 'resource-menu', context: ids.length > 1 ? 'bin-files' : 'bin-file',
                 x: Math.max(4, Math.min(event.clientX, window.innerWidth - 226)), y: Math.max(4, Math.min(event.clientY, window.innerHeight - 320)),
-                resourceId: row.resourceId, resourceIds: ids, name: row.name, opened: filter?.openedOnly || (ids.length === 1 && row.state === 'OPENED') } });
-            }} aria-selected={row.resourceId === state.binId}
-            {...commandDragProps(!blocked && !(state.binSettingsDirty && row.resourceId === state.binId)
-              ? { kind: 'bin', modelId: id, resourceId: row.resourceId, name: meta.commandName || row.name } : undefined)}
+                resourceId: row.resourceId, resourceIds: ids, name: row.name, opened: true } });
+            }} aria-selected={row.resourceId === selection}
             onClick={event => {
-              if (blocked || event.detail > 1 || event.button !== 0 || event.altKey) return;
+              if (blocked || state.binSettingsDirty || event.detail > 1 || event.button !== 0 || event.altKey) return;
               firstClick.current = undefined;
               if (event.ctrlKey || event.metaKey || event.shiftKey) {
                 setPicks(selectionFromTree(page.rows.map(item => item.resourceId), picks, row.resourceId, event));
               } else {
                 if (route && !disabled) firstClick.current = { row, route: routeKey(route) };
-                tap.current = setTimeout(() => { if (current() && !controller.getSnapshot().modal) void preview(row); }, 500);
+                select(row.resourceId);
               }
             }}
             onDoubleClick={e => {
-              clearTimeout(tap.current);
               const first = firstClick.current;
               firstClick.current = undefined;
               if (e.detail === 2 && e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
@@ -172,6 +165,8 @@ export function BinCatalog({ controller, state, onImport, interfaces }: {
               } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                 e.preventDefault();
                 const sibling = e.key === 'ArrowDown' ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling;
+                const nextId = sibling?.getAttribute('data-resource-id');
+                if (nextId && !state.binSettingsDirty) select(nextId);
                 sibling?.querySelector<HTMLButtonElement>('.vtc-bin-link')?.focus();
               } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
                 e.preventDefault();
@@ -182,7 +177,10 @@ export function BinCatalog({ controller, state, onImport, interfaces }: {
               <input type="checkbox" aria-label={'选择 ' + (meta.commandName || row.name)} disabled={blocked}
                 checked={picks.includes(row.resourceId)} onChange={e => setPicks(e.target.checked ? [...picks, row.resourceId] : picks.filter(k => k !== row.resourceId))}/>
             </td>
-            <td>{meta.commandCode || meta.sourceCommandId || '—'}</td>
+            <td><span className="vtc-drag-grip" title="拖到待发区" aria-label="拖动指令"
+              {...commandDragProps(!blocked && !state.binSettingsDirty
+                ? { kind: 'bin', modelId: id, resourceId: row.resourceId, name: label } : undefined)}
+              onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>⠿</span>{meta.commandCode || meta.sourceCommandId || '—'}</td>
             <td><button className="vtc-bin-link" disabled={blocked} title={row.path + ' · ' + row.size + ' 字节'}>{meta.commandName || row.name}</button>
               {row.sameContentCount > 1 && <small title={'最近校验内容相同，共 ' + row.sameContentCount + ' 条'}>同内容 ×{row.sameContentCount}</small>}</td>
             <td>{meta.category || '未分类'}<small>{semantics[meta.payloadSemantics] || '源包（默认）'}</small></td>
@@ -204,7 +202,7 @@ export function BinCatalog({ controller, state, onImport, interfaces }: {
       </table>
       {issue ? <p role="alert" className="vtc-form-error">{issue}</p> : !page.rows.length &&
         <p>{pending ? '正在读取…' : !id ? '请先选择型号。' : duplicates ? '没有相同的已校验内容。可先取消筛选，点击“本页查重”。' :
-          query || category !== '*' || filter?.folder ? '没有匹配的指令。' : filter?.openedOnly ? '工作集为空，可从型号指令库右键添加。' : '请在当前型号登记 BIN 文件或指令目录。'}</p>}
+          query || category !== '*' || filter?.folder ? '没有匹配的指令。' : '工作集为空，请加载文件或目录。'}</p>}
     </div>
     <footer>
       <span>{page.total ? (offset + 1) + '–' + (offset + page.rows.length) + ' / ' : ''}{page.total} 条</span>
@@ -212,10 +210,10 @@ export function BinCatalog({ controller, state, onImport, interfaces }: {
       <button disabled={blocked || page.next == null} onClick={() => setPages(previous => [...previous, page.next!])}>下一页</button>
       <span className="vtc-catalog-gap"/>
       {!!picks.length && <button disabled={blocked} onClick={() => setPicks([])}>取消勾选</button>}
-      <button disabled={blocked || !selected} onClick={() => controller.patch({ modal: { kind: 'bin-settings', categories: page.groups } })}>编辑指令{state.binSettingsDirty ? ' *' : ''}</button>
-      <button disabled={blocked || !selected || state.binSettingsDirty} onClick={() => void verifyAndRead()}>预览</button>
+      <button disabled={blocked || !selected} onClick={() => void edit()}>编辑指令{state.binSettingsDirty ? ' *' : ''}</button>
+      <button disabled={blocked || !selected || state.binSettingsDirty} onClick={() => void controller.inspectCommand({ resourceId: selection })}>反解指令</button>
       <button className="vtc-primary" disabled={blocked || state.binSettingsDirty || (!picks.length && (!selected || changed))}
-        onClick={() => void stage(picks.length ? picks : [state.binId])}>加入待发区{picks.length ? ' (' + picks.length + ')' : ''} →</button>
+        onClick={() => void stage(picks.length ? picks : [selection])}>加入待发区{picks.length ? ' (' + picks.length + ')' : ''} →</button>
     </footer>
   </section>;
 }

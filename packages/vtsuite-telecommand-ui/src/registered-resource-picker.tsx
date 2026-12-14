@@ -57,13 +57,8 @@ export function RegisteredResourcePicker({ controller, library, pickDirectory }:
       if (!resourceId) throw new Error('RESOURCE_NOT_FOUND：请选择当前型号已登记的资源。');
       if (modal.resourceType === 'protocol') { if (modal.action === 'import') importProtocol = resourceId; else protocol = resourceId; controller.patch({ modal: null }, modelId); return; }
       await controller.api(directory ? 'tc.bin.workset.openDirectory' : 'tc.bin.workset.openFile', { resourceId }, modelId);
-      if (!directory) {
-        const info = await controller.api('tc.bin.describe', { resourceId }, modelId);
-        controller.patch({ binId: resourceId, binInfo: info, binSettings: info.metadata, binSettingsDirty: false, binHex: undefined, decoded: undefined, binVerifiedHash: undefined }, modelId);
-      }
-      controller.patch({ modal: null, catalogFilter: { openedOnly: true } }, modelId);
+      controller.patch({ modal: null, catalogFilter: undefined }, modelId);
       controller.catalogChanged(modelId);
-      await controller.refreshBins();
     });
     if (protocol) await controller.openProtocol(protocol, false, modal.returnMode);
     if (importProtocol) await controller.importProtocol(importProtocol);

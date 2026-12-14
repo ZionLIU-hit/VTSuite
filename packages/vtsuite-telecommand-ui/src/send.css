@@ -7,9 +7,9 @@
 .vtc-send-page>.vtc-catalog,.vtc-send-page>.vtc-pending{display:flex;flex-flow:column;min-width:0;min-height:330px;padding:0 12px;overflow:auto}
 .vtc-send-page .vtc-pending{border-inline-start:1px solid var(--tc-border);background:color-mix(in srgb,var(--tc-layer2) 20%,transparent)}
 .vtc-send-page .vtc-pending.is-over{outline:2px dashed var(--tc-accent);outline-offset:-4px}
-.vtc-send-page header,.vtc-send-page footer,.vtc-send-page .vtc-pending-detail{display:flex;flex-wrap:wrap;gap:5px;align-items:center;flex:none;padding:7px 0}
+.vtc-send-page header,.vtc-send-page footer{display:flex;flex-wrap:wrap;gap:5px;align-items:center;flex:none;padding:7px 0}
 .vtc-send-page header:first-child{min-height:42px}
-.vtc-send-page header strong,.vtc-send-page .vtc-pending-detail span{margin-inline-end:auto;min-width:0}
+.vtc-send-page header strong{margin-inline-end:auto;min-width:0}
 .vtc-send-page header strong span{color:var(--tc-accent);margin-left:4px;font-variant-numeric:tabular-nums}
 .vtc-send-page .vtc-catalog header+header{padding-top:0}
 .vtc-send-page .vtc-catalog>header input[type=search]{flex:1 1 160px;min-width:95px}
@@ -19,8 +19,6 @@
 .vtc-send-page .vtc-catalog-list :is(td,th):first-child{width:25px;text-align:center}
 .vtc-send-page .vtc-catalog-list button{max-width:100%;text-overflow:ellipsis;overflow:hidden}
 .vtc-send-page input[type=checkbox]{min-height:0;width:14px;height:14px;accent-color:var(--tc-accent);vertical-align:middle}
-.vtc-send-page .vtc-catalog-list tbody tr[draggable=true]{cursor:grab}
-.vtc-send-page .vtc-catalog-list tbody tr[draggable=true]:active{cursor:grabbing}
 .vtc-send-page>.vtc-catalog>header small{color:var(--tc-muted);font-size:12px}
 .vtc-send-page>.vtc-catalog td:nth-child(4) small{display:block;margin:0;color:var(--tc-muted);font-size:11px}
 .vtc-send-page .vtc-catalog-list .vtc-route{max-width:135px;text-align:left}
@@ -28,16 +26,8 @@
 .vtc-send-page .vtc-bin-actions{width:76px}
 .vtc-send-page .vtc-send-one{padding:2px 6px;min-height:24px;background:transparent;color:var(--tc-accent);border:0}
 .vtc-send-page .vtc-send-one:not(:disabled):hover{background:color-mix(in srgb,var(--tc-accent) 12%,transparent)}
-.vtc-send-page:has(>.vtc-inspection){grid-template-rows:minmax(330px,1fr) auto}
-@container (min-width:721px){
- .vtc-send-page:has(>.vtc-inspection[data-origin=catalog])>.vtc-pending{grid-column:2;grid-row:1/3}
- .vtc-send-page:has(>.vtc-inspection[data-origin=pending])>.vtc-catalog{grid-column:1;grid-row:1/3}
- .vtc-inspection[data-origin=catalog]{grid-column:1;grid-row:2}
- .vtc-inspection[data-origin=pending]{grid-column:2;grid-row:2;border-inline-start:1px solid var(--tc-border)}
-}
-.vtc-inspection{grid-column:1/-1;max-height:clamp(160px,28vh,320px);min-width:0;overflow:auto;border-top:1px solid var(--tc-border);padding:0 12px 8px;overflow-wrap:anywhere}
-.vtc-inspection header{color:var(--tc-muted);font-size:var(--vtsuite-font-detail,13px);gap:8px}
-.vtc-inspection header strong{max-width:40%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--tc-text);margin-inline-end:0}
+.vtc-inspection header{display:flex;align-items:center;flex-wrap:wrap;padding:10px 0;color:var(--tc-muted);font-size:var(--vtsuite-font-detail,13px);gap:8px}
+.vtc-inspection header strong{max-width:40%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--tc-text);margin-inline-end:auto}
 .vtc-inspection .vtc-decode-match{border:none;margin-bottom:0}
 .vtc-inspection .vtc-decode-match table{width:100%;table-layout:auto;min-width:0}
 .vtc-inspection .vtc-decode-match th:nth-child(n){width:auto}
@@ -45,17 +35,27 @@
 .vtc-inspection .vtc-raw-hex{margin:0;padding-top:6px}
 .vtc-inspection .vtc-raw-hex>div{flex-wrap:wrap}
 .vtc-inspection .vtc-raw-hex pre{flex-basis:320px;user-select:text}
-.vtc-send-page .vtc-pending-detail{max-height:25%;overflow:auto;color:var(--tc-muted)}
-.vtc-send-page .vtc-pending-detail span{color:var(--tc-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.vtc-send-page .vtc-pending-detail details[open]{width:100%}
 .vtc-send-page summary{cursor:pointer}
-.vtc-pending>footer{justify-content:space-between}
+.vtc-pending>footer>button:first-child{margin-inline-end:auto}
+.vtc-pending>footer>.vtc-primary{min-width:9em;font-variant-numeric:tabular-nums}
 .vtc-send-page .vtc-add-one{padding:0 4px;min-height:22px;line-height:18px;border:0;color:var(--tc-accent);background:transparent;font-size:17px}
 .vtc-send-page .vtc-catalog-list tr:hover .vtc-add-one{background:var(--tc-accent);color:var(--dsw-alias-label-primary-foreground)}
 .vtc-drop-hint{padding:32px 14px;text-align:center;color:var(--tc-muted)}
 .vtc-transfer-steps{max-height:38vh;overflow:auto;line-height:1.9;overflow-wrap:anywhere}
 @container (max-width:720px){
- .vtc-inspection[data-origin=catalog]{grid-row:2}
  .vtc-send-page>.vtc-catalog,.vtc-send-page>.vtc-pending{grid-column:1/-1;min-height:290px}
  .vtc-send-page>.vtc-pending{border-top:1px solid var(--tc-border);border-inline-start:0}
 }
+.vtc-send-page .vtc-catalog-list{scrollbar-gutter:stable}
+.vtc-send-page .vtc-catalog-list tbody tr{cursor:pointer;user-select:none}
+.vtc-send-page .vtc-drag-grip{display:inline-block;vertical-align:middle;line-height:20px;width:18px;margin-right:3px;text-align:center;color:var(--tc-muted)}
+.vtc-send-page .vtc-drag-grip[draggable=true]{cursor:grab}
+.vtc-send-page .vtc-drag-grip[draggable=true]:hover{color:var(--tc-accent);background:var(--tc-layer2);border-radius:4px}
+.vtc-send-page .vtc-drag-grip[draggable=true]:active{cursor:grabbing}
+.vtc-inspect-dialog{box-sizing:border-box;width:min(840px,92vw);max-height:80vh;padding:0 18px 14px;border:1px solid var(--tc-border);border-radius:10px;background:var(--tc-bg,#fff);color:var(--tc-text);box-shadow:0 12px 50px #14243d26}
+.vtc-inspect-dialog::backdrop{background:#15283f44}
+.vtc-inspect-title{display:flex;gap:16px;align-items:center;position:sticky;top:0;background:inherit;border-bottom:1px solid var(--tc-border);padding:12px 0;z-index:2}
+.vtc-inspect-title strong{font-size:16px}
+.vtc-inspect-title span{color:var(--tc-muted)}
+.vtc-inspect-title button{margin-left:auto;border:none;background:none;font-size:20px}
+.vtc-inspection{min-width:0;overflow-wrap:anywhere}

@@ -71,7 +71,9 @@ private slots:
     const auto filtered = query(service, {library}, "list",
         {{"query", "third"}, {"openedOnly", true}});
     QCOMPARE(filtered.value("total").toInt(-1), 0);
-    QCOMPARE(filtered.value("folders").toArray(), page.value("folders").toArray());
+    QCOMPARE(filtered.value("folders").toArray().size(), 1);
+    QCOMPARE(filtered.value("openedTotal").toInt(), 1);
+    QCOMPARE(filtered.value("catalogTotal").toInt(), 1);
     // Switching to a more specific registration must not duplicate the file.
     const auto named = source("named", root + "/a/first.bin", "file");
     const auto alias = ResourceScope::id("named", "");
@@ -82,6 +84,38 @@ private slots:
     QCOMPARE(query(service, {library, named}, "list").value("openedTotal").toInt(-1), 0);
     QCOMPARE(query(service, {old, library}, "list").value("openedTotal").toInt(-1), 1);
     QVERIFY(QFileInfo::exists(removed));
+  }
+
+  void worksetDoesNotEnumerateUnloadedFiles() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("library");
+    QVERIFY(writeBin(root + "/a/one.bin"));
+    QVERIFY(writeBin(root + "/a/two.bin"));
+    QVERIFY(writeBin(root + "/ab/third.bin"));
+    // A full crawl would exceed the directory depth limit of 12.
+    QVERIFY(writeBin(root + QStringLiteral("/d").repeated(14) + "/unrelated.bin"));
+    EventStore events(temp.filePath("state"));
+    TcService service(temp.filePath("state"), events, "test");
+    const auto library = source("library", root);
+    QJsonObject args{{"openedOnly", true}, {"limit", 1}};
+    QCOMPARE(query(service, {library}, "list", args).value("total").toInt(-1), 0);
+    query(service, {library}, "workset.openDirectory", {{"resourceId", ResourceScope::id("library", "a")}});
+    const auto first = query(service, {library}, "list", args);
+    QCOMPARE(first.value("total").toInt(), 2);
+    QCOMPARE(first.value("folders").toArray().size(), 1);
+    QCOMPARE(first.value("folders").toArray().first().toObject().value("count").toInt(), 2);
+    QCOMPARE(first.value("nextOffset").toInt(), 1);
+    QCOMPARE(first.value("payloadsRead").toInt(-1), 0);
+    args["query"] = "two";
+    const auto second = query(service, {library}, "list", args);
+    QCOMPARE(second.value("total").toInt(), 1);
+    QCOMPARE(second.value("items").toArray().first().toObject().value("name").toString(), QString("two.bin"));
+    args["folder"] = root + "/ab";
+    QCOMPARE(query(service, {library}, "list", args).value("total").toInt(-1), 0);
+    query(service, {library}, "workset.clear");
+    QVERIFY(query(service, {library}, "list", args).value("folders").toArray().isEmpty());
+    QVERIFY(QFileInfo::exists(root + "/a/one.bin"));
   }
 
   void directorySummariesHaveIndependentPages() {
