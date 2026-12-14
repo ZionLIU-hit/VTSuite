@@ -29,9 +29,12 @@ export interface CommunicationNativeAdapter {
   confirm(method: string, args: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>>;
 }
 type SettingsResult = Record<string, unknown> & { status: string; settings?: ModelCommunicationSettings; realSendingAllowed?: boolean; runtimeAvailable?: boolean; persisted?: boolean; migratedFromRuntime?: boolean; bindingMessage?: string; message?: string; targetType?: CommunicationTarget; configuration?: CommunicationEndpoint };
-const defaultEndpoint = (targetType: CommunicationTarget): CommunicationEndpoint => ({
+// Supplied profiles can predate standardEnvelope. Only a missing interface
+// should acquire a new default, never a stored endpoint with legacy fields.
+const defaultEndpoint = (targetType: CommunicationTarget, fresh = true): CommunicationEndpoint => ({
   targetType, host: '127.0.0.1', port: targetType === 'standard' ? 50006 : 50007,
-  mode: 'simulation', enabled: true, wrapStandard: false,
+  mode: 'simulation', enabled: true, wrapStandard: fresh && targetType === 'standard',
+  ...(fresh && targetType === 'standard' ? { standardEnvelope: 'zlq_eb90' as const } : {}),
   ...(targetType === 'standard' ? { standardPrefixEncoding: 'hex' as const, standardPrefix: 'EB65EB65' } : {}),
 });
 const endpointKeys = ['targetType', 'host', 'port', 'mode', 'enabled', 'wrapStandard', 'standardEnvelope', 'standardPrefixEncoding', 'standardPrefix'] as const;
@@ -50,7 +53,7 @@ function prefixProblem(config: CommunicationEndpoint): [string, string] | undefi
 }
 const cleanEndpoint = (value: unknown, targetType: CommunicationTarget): CommunicationEndpoint => {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
-  const defaults = defaultEndpoint(targetType), result: Record<string, unknown> = { ...defaults };
+  const defaults = defaultEndpoint(targetType, value === undefined), result: Record<string, unknown> = { ...defaults };
   for (const key of endpointKeys) if (key in source && key !== 'targetType') result[key] = source[key];
   if ('standardEnvelope' in result && (targetType !== 'standard'
       || !['eb65', 'zlq_eb90', 'dms_eb90'].some(layout => result.standardEnvelope === layout))) {
@@ -193,12 +196,8 @@ export class ModelCommunicationSettingsService {
   }
 
   private validateConfiguration(targetType: CommunicationTarget, current: ModelCommunicationSettings, raw: unknown) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('INVALID_ARGUMENT', '需要完整接口配置对象。');
-    const config = cleanEndpoint(raw, targetType);
-    // Old callers updating host/port should not silently reset a chosen layout.
-    if (targetType === 'standard' && config.standardEnvelope === undefined && current.standard.standardEnvelope) {
-      config.standardEnvelope = current.standard.standardEnvelope;
-    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fail('INVALID_ARGUMENT', '需要完整接口配置对象。');
+    const config = cleanEndpoint({ ...current[targetType], ...raw }, targetType);
     if (isIP(config.host) === 0) fail('INVALID_TARGET', '目标 IP 格式无效。');
     if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) fail('INVALID_INTERFACE', 'UDP 端口需为 1–65535。');
     if (config.mode !== 'simulation' && config.mode !== 'real') fail('INVALID_INTERFACE_MODE', '接口必须为仿真或真实设备。');

@@ -1,0 +1,64 @@
+import type { TcResult } from './remote.js';
+import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
+
+export type TestBridge = NonNullable<VTSuiteWorkbench['testing']>;
+type Source = { kind: 'bin'; resourceId: string } |
+  { kind: 'command'; protocolResourceId: string; protocolVersion: string; commandId: string; parameters: Record<string, unknown> };
+export interface PendingItem {
+  key: string; model: string; name: string; code: string; target: 'standard' | 'dynamics';
+  semantics: 'command_payload' | 'full_datagram'; hash: string; size: number; source: Source;
+  requestId?: string; result?: string;
+}
+export type QueueEdit = 'up' | 'down' | 'duplicate' | 'remove' | 'clear';
+export function editPending(items: PendingItem[], key: string, action: QueueEdit | number) {
+  const list = items.slice(), i = list.findIndex(row => row.key === key);
+  if (action === 'clear') return { pending: [], currentPending: '' };
+  if (i < 0) return { pending: items, currentPending: '' };
+  const [row] = list.splice(i, 1);
+  if (action === 'remove') return { pending: list, currentPending: (list[i] ?? list[i - 1])?.key ?? '' };
+  if (action === 'duplicate') {
+    const copy = { ...row, key: crypto.randomUUID(), requestId: undefined, result: undefined };
+    list.splice(i, 0, row, copy);
+    return { pending: list, currentPending: copy.key };
+  }
+  const destination = typeof action === 'number' ? action : i + (action === 'up' ? -1 : 1);
+  list.splice(Math.max(0, Math.min(destination, list.length)), 0, row);
+  return { pending: list, currentPending: key };
+}
+export function pendingBin(model: string, resourceId: string, result: TcResult): PendingItem {
+  const { metadata: meta, file, payloadHash: hash } = result;
+  if (result.resourceId !== resourceId || !hash || !meta || !file) throw Error('无法确认 BIN 来源。');
+  if (meta.catalogHash && meta.catalogHash !== hash) throw Error('文件内容与登记时不一致，请重新核对。');
+  if (!['command_payload', 'full_datagram'].includes(meta.payloadSemantics)) throw Error('请先在指令设置中确认报文类型。');
+  if (!['standard', 'dynamics'].includes(meta.targetType)) throw Error('请确认指令目标接口。');
+  return { key: crypto.randomUUID(), model, name: meta.commandName || file.name, code: meta.commandCode || '',
+    target: meta.targetType, semantics: meta.payloadSemantics, hash, size: file.size, source: { kind: 'bin', resourceId } };
+}
+export function pendingInput(row: PendingItem) {
+  const src = row.source;
+  return src.kind === 'bin' ? { resourceId: src.resourceId, expectedVersion: row.hash } :
+    { commandId: src.commandId, protocolResourceId: src.protocolResourceId, parameters: structuredClone(src.parameters),
+      targetType: row.target, expectedPayloadHash: row.hash };
+}
+export function pendingStep(row: PendingItem) {
+  const src = row.source, common = { model_id: row.model, display_name: row.name, target_type: row.target };
+  return src.kind === 'bin' ? { ...common, command_source: 'bin', bin_resource_id: src.resourceId } :
+    { ...common, command_source: 'protocol_command', protocol_resource_id: src.protocolResourceId,
+      command_id: src.commandId, parameters: structuredClone(src.parameters) };
+}
+export async function validatePending(row: PendingItem, model: string,
+    api: (method: string, args: Record<string, unknown>, id: string) => Promise<TcResult>) {
+  if (row.model !== model) throw Error('型号已切换，请返回原型号。');
+  const src = row.source;
+  if (src.kind === 'bin') {
+    const now = pendingBin(model, src.resourceId, await api('tc.bin.verify', pendingInput(row), model));
+    if (now.hash !== row.hash || now.target !== row.target || now.semantics !== row.semantics || now.name !== row.name || now.code !== row.code)
+      throw Error('指令内容或设置已改变，请重新加入。');
+  } else {
+    const now = await api('tc.command.preview', { protocolResourceId: src.protocolResourceId, commandId: src.commandId,
+      parameters: structuredClone(src.parameters), targetType: row.target, byteLength: 1 }, model);
+    if (now.protocolVersion !== src.protocolVersion || now.payloadHash !== row.hash || now.targetType !== row.target ||
+        now.commandId !== src.commandId || now.protocolResourceId !== src.protocolResourceId || (now.sendabilityKnown && !now.sendable))
+      throw Error('协议或指令内容已改变，请重新生成。');
+  }
+}

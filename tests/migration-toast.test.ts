@@ -14,7 +14,7 @@ test('successful operation notices float for three seconds, clear on navigation,
     assert.equal(controller.getSnapshot().notice, '');
     assert.equal(controller.getSnapshot().error, '需要继续处理的错误');
     controller.patch({ notice: 'BIN 已打开' });
-    controller.patch({ page: 'decode' });
+    controller.patch({ page: 'generate' });
     assert.equal(controller.getSnapshot().notice, '');
   } finally {
     await controller.dispose();

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { forbiddenResourceMenuItems, resourceMenuItems, type ResourceContext } from '../packages/vtsuite-telecommand-ui/src/resource-menus.js';
 import { addCategory, addCommand, chunkCommandChanges, cloneCommand, commandChanges, createProtocolDraft, mergeProtocolImport, moveCommands, protocolImportConflicts, removeCategory, removeCommand, renameCategory, replaceCommand, undoLastProtocolImport } from '../packages/vtsuite-telecommand-ui/src/protocol-draft.js';
 import { TelecommandController, reconcileFieldIds } from '../packages/vtsuite-telecommand-ui/src/controller.js';
-import { buildBinTree, dispatchBinMenuAction, selectionFromTree, type BinMenuHandlers } from '../packages/vtsuite-telecommand-ui/src/resource-tree.js';
+import { buildBinTree, dispatchBinMenuAction, selectionFromTree, visibleBinIds, type BinMenuHandlers } from '../packages/vtsuite-telecommand-ui/src/resource-tree.js';
 
 const contexts: ResourceContext[] = ['protocol-empty', 'protocol-category', 'protocol-command', 'protocol-commands', 'bin-empty', 'bin-file', 'bin-files', 'bin-directory'];
 
@@ -21,7 +21,7 @@ test('protocol menus are file-agnostic and cover category and command editing', 
   assert.deepEqual(resourceMenuItems('protocol-empty').map(item => item.id), ['command-new', 'category-new', 'protocol-refresh']);
   assert.ok(resourceMenuItems('protocol-category').some(item => item.id === 'category-rename'));
   assert.ok(resourceMenuItems('protocol-command').some(item => item.id === 'command-generate'));
-  assert.ok(resourceMenuItems('protocol-command').some(item => item.id === 'command-decode'));
+  assert.ok(!resourceMenuItems('protocol-command').some(item => item.id === 'command-decode'));
   assert.deepEqual(resourceMenuItems('protocol-commands').map(item => item.id), ['command-copy-batch', 'command-export-batch', 'command-move-batch', 'command-remove-batch']);
   for (const context of ['protocol-empty', 'protocol-category', 'protocol-command'] as const) {
     assert.ok(resourceMenuItems(context).every(item => item.id !== 'protocol-new'));
@@ -30,9 +30,12 @@ test('protocol menus are file-agnostic and cover category and command editing', 
 
 test('BIN menus never show protocol library or command-definition operations', () => {
   assert.deepEqual(resourceMenuItems('bin-empty').map(item => item.id), ['bin-open-file', 'bin-open-directory', 'bin-refresh', 'bin-clear']);
-  assert.deepEqual(resourceMenuItems('bin-files').map(item => item.id), ['bin-remove-batch']);
+  assert.deepEqual(resourceMenuItems('bin-files').map(item => item.id), ['bin-enqueue', 'bin-remove-batch']);
+  assert.equal(resourceMenuItems('bin-file')[0].id, 'bin-enqueue');
+  assert.equal(resourceMenuItems('bin-file')[0].label, '加入待发区');
   for (const context of ['bin-empty', 'bin-file', 'bin-files', 'bin-directory'] as const) {
     const ids = resourceMenuItems(context).map(item => item.id);
+    assert.ok(!ids.includes('bin-send'));
     assert.equal(ids.some(id => id.startsWith('protocol-') || id.startsWith('command-') || id.startsWith('category-')), false, context);
   }
 });
@@ -43,6 +46,17 @@ test('protocol and BIN tree selection helper retains Ctrl and Shift extended-sel
   assert.deepEqual(selectionFromTree(items, ['A'], 'C', { ctrlKey: true }), ['A', 'C']);
   assert.deepEqual(selectionFromTree(items, ['A'], 'D', { shiftKey: true }), ['A', 'B', 'C', 'D']);
   assert.deepEqual(selectionFromTree(items, ['A', 'C'], 'C', { metaKey: true }), ['A']);
+});
+
+test('pending selection follows the visible tree order and never includes collapsed children', () => {
+  const rid = (path: string) => 'vts1.' + Buffer.from(JSON.stringify(['root', path])).toString('base64url');
+  const rows = ['A/1.bin', 'B/2.bin', 'A/3.bin', 'C/4.bin'].map(path => ({ resourceId: rid(path), file: { name: path.split('/').at(-1) } }));
+  const tree = buildBinTree(rows, [{ sourceId: 'root', type: 'directory', displayName: '指令' }]);
+  const order = visibleBinIds(tree, key => key === 'root:B');
+  assert.deepEqual(order, [rid('A/1.bin'), rid('A/3.bin'), rid('C/4.bin')]);
+  assert.deepEqual(selectionFromTree(order, [order[0]], order[2], { shiftKey: true }), order);
+  assert.deepEqual(selectionFromTree(order, [order[2]], order[0], { ctrlKey: true }), [order[2], order[0]]);
+  assert.deepEqual(visibleBinIds(tree, key => key === 'root'), []);
 });
 
 test('BIN explorer preserves Chinese directory labels and round-trips their registered identities', () => {
@@ -91,6 +105,7 @@ test('BIN folder locate and remove dispatch never asks the file-only BIN descrip
   assert.equal(await dispatchBinMenuAction('bin-directory', 'bin-remove-directory', directoryId, children, 'nested', handlers), true);
   assert.equal(await dispatchBinMenuAction('bin-directory', 'bin-refresh', directoryId, children, 'nested', handlers), true);
   assert.equal(await dispatchBinMenuAction('bin-file', 'bin-locate', children[0], [children[0]], 'file.bin', handlers), true);
+  assert.equal(await dispatchBinMenuAction('bin-file', 'bin-send', children[0], [children[0]], 'file.bin', handlers), false);
   assert.deepEqual(located, [directoryId, children[0]]);
   assert.deepEqual(removed, [children]);
   assert.deepEqual(refreshed, [directoryId]);

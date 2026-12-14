@@ -16,7 +16,7 @@ import { Dialog, Empty, Mark, MonitorMark, Status } from './components.js';
 import type { TcRead } from './command-fields.js';
 import type { CriterionValidator } from './step-editor.js';
 import { bindTestingAgent } from './agent-context.js';
-import { TestingController, isPublished, explorerVersion } from './controller.js';
+import { TestingController, isPublished, explorerVersion, type CommandDestination, type CommandTransfer } from './controller.js';
 import { ImportDialog } from './imports.js';
 import { LaunchDialog, startQueuedItem, type LaunchMeta } from './launch.js';
 import { asJson, isLive, type Json, type Phase, type Publication, type QueueItem, type Run } from './model.js';
@@ -44,7 +44,12 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 }
 declare module '../../vtsuite-library-ui/src/workbench.js' {
   interface VTSuiteWorkbench {
-    testing?: { addTelemetry(definitions: Json[]): void; addCommand(payload: Json): void };
+    testing?: {
+      addTelemetry(definitions: Json[]): void;
+      addCommand(payload: Json): void;
+      commandDestination(): CommandDestination;
+      addCommands(payloads: Json[]): CommandTransfer;
+    };
   }
 }
 
@@ -124,6 +129,12 @@ function mount(ctx: Context) {
     const actions = {
       addTelemetry: (definitions: Json[]) => { if (c.addTelemetry(definitions)) select(); },
       addCommand: (payload: Json) => { if (c.addCommand(payload)) select(); },
+      commandDestination: () => c.commandDestination(),
+      addCommands: (payloads: Json[]) => {
+        const result = c.addCommands(payloads);
+        if (result.ok) select();
+        return result;
+      },
     };
     workbench.testing = actions;
     const warnUnsaved = (event: BeforeUnloadEvent) => { if (c.getSnapshot().dirty) { event.preventDefault(); event.returnValue = ''; } };
@@ -238,7 +249,9 @@ function mount(ctx: Context) {
         </div>
         <FloatingMessages>
           {!modal && <FloatingMessage text={state.error} tone="error" dismiss={() => c.patch({ error: '' })}/>}
-          <FloatingMessage text={state.notice} timeout={3500} dismiss={() => c.patch({ notice: '' })}/>
+          <FloatingMessage text={state.notice} timeout={state.commandUndo ? undefined : 3500} dismiss={() => c.patch({ notice: '' })}>
+            {state.commandUndo && <button type="button" onClick={() => c.undoCommands()}>撤销本次转入</button>}
+          </FloatingMessage>
         </FloatingMessages>
         {!modelId ? <Empty title="请先选择测试型号" actions={<button className="vt-test-primary" onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button>}>细则、发布版本与历史记录按型号管理。</Empty>
           : state.phase === 'author' ? <Authoring key={modelId} specification={state.draft} dirty={state.dirty} busy={state.busy}

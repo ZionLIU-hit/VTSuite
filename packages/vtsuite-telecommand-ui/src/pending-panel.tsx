@@ -1,0 +1,97 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { hasCommandDrag, readCommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
+import { Frame } from './modal-frame.js';
+import type { TcState, TelecommandController } from './controller.js';
+import type { TestBridge } from './pending.js';
+
+const dragType = 'application/x-vtsuite-pending-item';
+const statuses: Record<string, string> = {
+  LOCAL_UDP_WRITTEN: '本机已写入', PENDING_AUTH: '待复核', CANCELLED: '已取消',
+  LOCAL_SEND_FAILED: '写入失败', AUTH_REJECTED: '已拒绝', EXPIRED: '已过期'
+};
+type Props = { state: TcState; controller: TelecommandController; testing?: TestBridge };
+export function PendingPanel({ state: s, controller: c, testing }: Props) {
+  const list = s.pending, key = s.currentPending;
+  const index = list.findIndex(row => row.key === key), current = list[index];
+  const [checked, setChecked] = useState<string[]>([]);
+  const selected = list.filter(r => checked.includes(r.key));
+  const [over, setOver] = useState(false);
+  const focusRow = useRef<HTMLTableRowElement>(null);
+  const all = useRef<HTMLInputElement>(null);
+  const blocked = !!s.busy || !!s.modal;
+  useEffect(() => { focusRow.current?.scrollIntoView?.({ block: 'nearest' }); }, [key, index, s.page]);
+  useEffect(() => { if (all.current) all.current.indeterminate = !!selected.length && selected.length < list.length; });
+  useEffect(() => { setChecked(old => old.filter(k => list.some(r => r.key === k))); }, [list]);
+  const rows = selected.length ? selected : list;
+  const openTransfer = () => {
+    if (!testing?.commandDestination || !testing.addCommands) return c.patch({ error: '未加载测试细则插件。' });
+    const destination = testing.commandDestination();
+    if (destination.modelId !== s.modelId) return c.patch({ error: '请将测试细则切换至当前型号。' });
+    c.patch({ error: '', modal: { kind: 'pending-transfer', keys: rows.map(r => r.key), destination } });
+  };
+  const drop = (event: React.DragEvent, position: number) => {
+    event.preventDefault(); event.stopPropagation(); setOver(false);
+    if (blocked) return;
+    const data = event.dataTransfer, sourceKey = data.getData(dragType);
+    if (sourceKey && list.some(r => r.key === sourceKey)) return c.editQueue(sourceKey, position);
+    const ref = readCommandDrag(data, s.modelId);
+    if (ref?.kind === 'bin') void c.enqueueBins([ref.resourceId], s.modelId);
+    else c.patch({ error: '请拖入当前型号的成品指令。' });
+  };
+  const transfer = s.modal?.kind === 'pending-transfer' ? s.modal : null;
+  return <section className={'vtc-pending' + (over ? ' is-over' : '')} aria-label="待发区"
+    onDragOver={e => {
+      if (blocked || !(hasCommandDrag(e.dataTransfer) || e.dataTransfer.types.includes(dragType))) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = hasCommandDrag(e.dataTransfer) ? 'copy' : 'move'; setOver(true);
+    }}
+    onDragLeave={e => { if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setOver(false); }}
+    onDrop={e => drop(e, list.length - 1)}>
+    <header><strong>待发区 <span>{list.length}</span></strong>
+      <button title="上移当前行" aria-label="上移" disabled={blocked || index <= 0} onClick={() => c.editQueue(key, 'up')}>↑</button>
+      <button title="下移当前行" aria-label="下移" disabled={blocked || index < 0 || index === list.length - 1} onClick={() => c.editQueue(key, 'down')}>↓</button>
+      <button disabled={blocked || !current} onClick={() => c.editQueue(key, 'duplicate')}>复制</button>
+      <button disabled={blocked || !current} onClick={() => c.editQueue(key, 'remove')}>移除</button>
+      <button disabled={blocked || !list.length} onClick={() => { if (window.confirm('清空当前型号的待发区？已保存的指令和细则会保留。')) c.editQueue(key, 'clear'); }}>清空</button>
+    </header>
+    <div className="vtc-catalog-list">
+      <table><thead><tr>
+        <th><input ref={all} type="checkbox" aria-label="全选转入测试细则" disabled={!list.length || blocked} checked={!!list.length && selected.length === list.length}
+          onChange={e => setChecked(e.target.checked ? list.map(r => r.key) : [])}/></th>
+        <th>序号</th><th>指令</th><th>接口</th><th>状态</th>
+      </tr></thead>
+      <tbody>{list.map((row, i) => <tr key={row.key} ref={row.key === key ? focusRow : undefined}
+        aria-selected={row.key === key} draggable={!blocked} onDragEnd={() => setOver(false)}
+        onDragStart={e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData(dragType, row.key); }}
+        onDrop={e => drop(e, i)} onClick={() => !blocked && c.patch({ currentPending: row.key })}>
+        <td onClick={e => e.stopPropagation()}><input type="checkbox" aria-label={'选择第 ' + (i + 1) + ' 条转入测试细则'} checked={checked.includes(row.key)} disabled={blocked}
+          onChange={e => setChecked(e.target.checked ? [...checked, row.key] : checked.filter(k => k !== row.key))}/></td>
+        <td>{i + 1}</td>
+        <td title={row.name + ' · ' + row.size + ' 字节'}><button className="vtc-bin-link" disabled={blocked}>{row.name}</button>
+          {row.code && row.code !== row.name && <small>{row.code}</small>}</td>
+        <td>{row.target === 'standard' ? '标准' : '动力学'}</td>
+        <td>{row.result ? statuses[row.result] ?? row.result : '待发'}</td>
+      </tr>)}</tbody></table>
+      {!list.length && <div className="vtc-drop-hint">双击或拖入指令，也可勾选后批量加入</div>}
+    </div>
+    {current && <div className="vtc-pending-detail">
+      <span title={current.name}>{index + 1}. {current.name}</span>
+      <small>{current.source.kind === 'bin' ? current.semantics === 'full_datagram' ? '完整报文' : 'BIN' : '生成值'} · {current.size} 字节</small>
+      {current.source.kind === 'bin' && <button disabled={blocked} onClick={() => { if (current.source.kind === 'bin') void c.previewBin(current.source.resourceId); }}>查看内容</button>}
+      {current.source.kind === 'command' && <details key={key}><summary>参数</summary><pre>{JSON.stringify(current.source.parameters, null, 2)}</pre></details>}
+    </div>}
+    <footer>
+      <button disabled={blocked || !rows.length} onClick={openTransfer}>{selected.length ? '选中 ' + selected.length + ' 条' : '全部'}转入测试细则…</button>
+      <button className="vtc-primary" disabled={blocked || !current || current.result === 'LOCAL_UDP_WRITTEN'}
+        onClick={() => void c.reviewPending(key)}>{current ? '复核发送第 ' + (index + 1) + ' 条' : '复核发送'}</button>
+    </footer>
+    {transfer && testing && <Frame controller={c} title="转入测试细则" footer={<>
+      <button disabled={!!s.busy} onClick={() => c.patch({ modal: null, error: '' })}>取消</button>
+      <button className="vtc-primary" disabled={!!s.busy} onClick={() => void c.transferPending(transfer.keys, testing, transfer.destination)}>转入 {transfer.keys.length} 步</button>
+    </>}>
+      <p>{transfer.destination.newDraft ? '新建草稿' : '追加到'}「{transfer.destination.name}」 · 从第 {transfer.destination.stepCount + 1} 步开始</p>
+      <ol start={transfer.destination.stepCount + 1} className="vtc-transfer-steps">{list.filter(row => transfer.keys.includes(row.key)).map(row =>
+        <li key={row.key}>{row.name} · {row.target === 'standard' ? '标准' : '动力学'}</li>)}</ol>
+      <p>每条指令生成一个步骤，保留待发区原顺序。仅修改草稿，不会执行。</p>
+    </Frame>}
+  </section>;
+}

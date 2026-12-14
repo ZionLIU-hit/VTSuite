@@ -3,11 +3,11 @@ import type { EventRequest, VTSuiteEvent } from './types.js';
 import styles from './styles.css';
 import { businessValue, eventStatus, formatEventTimestamp, presentEvent } from './presentation.js';
 import { EventExportDialog } from './export-dialog.js';
-export interface EventPanelProps { modelId: string; modelCode?: string; request: EventRequest; onPickDirectory?(): Promise<string | null>; onReviewRequest?(requestId: string): void; collapsed?: boolean; height?: number; onCollapsedChange?(value: boolean): void; onHeightChange?(value: number): void }
+export interface EventPanelProps { sendOnly?: boolean; modelId: string; modelCode?: string; request: EventRequest; onPickDirectory?(): Promise<string | null>; onReviewRequest?(requestId: string): void; collapsed?: boolean; height?: number; onCollapsedChange?(value: boolean): void; onHeightChange?(value: number): void }
 /** Reusable public Event Store view. It owns no telecommand history database. */
 export function EventPanel(props: EventPanelProps) {
   const { modelId, request, onReviewRequest } = props;
-  const [localCollapsed, setLocalCollapsed] = useState(false), [localHeight, setLocalHeight] = useState(220), [category, setCategory] = useState('business');
+  const [localCollapsed, setLocalCollapsed] = useState(false), [localHeight, setLocalHeight] = useState(220), [category, setCategory] = useState(props.sendOnly ? 'send' : 'business');
   const collapsed = props.collapsed ?? localCollapsed, height = props.height ?? localHeight;
   const setCollapsed = (value: boolean) => props.onCollapsedChange ? props.onCollapsedChange(value) : setLocalCollapsed(value);
   const setHeight = (value: number) => props.onHeightChange ? props.onHeightChange(value) : setLocalHeight(value);
@@ -65,7 +65,7 @@ export function EventPanel(props: EventPanelProps) {
       onPointerDown={e => { drag.current = { y: e.clientY, height }; e.currentTarget.setPointerCapture(e.pointerId); }}
       onPointerMove={e => { if (drag.current) setHeight(Math.max(120, Math.min(420, drag.current.height + drag.current.y - e.clientY))); }} onPointerUp={() => { drag.current = null; }}
       onKeyDown={e => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); setHeight(Math.max(120, Math.min(420, height + (e.key === 'ArrowUp' ? 20 : -20)))); } }} onPointerCancel={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}/>
-    <header><button className="vte-title" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '▸' : '▾'} 事件记录</button><div className="vte-filters" role="group" aria-label="事件分类">{[['business', '全部'], ['send', '发令'], ['verdict', '判读'], ['alert', '告警'], ['diagnostic', '系统诊断']].map(([value, label]) => <button key={value} aria-pressed={category === value} onClick={() => setCategory(value)}>{label}</button>)}</div><button disabled={!modelId || clearing} title="清空当前型号的事件显示；历史归档仍可导出，新事件继续显示" onClick={() => void clearDisplay()}>清空显示</button><button disabled={!modelId} onClick={beginExport}>导出 JSONL</button></header>
+    <header><button className="vte-title" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '▸' : '▾'} {props.sendOnly ? '发令记录' : '事件记录'}</button>{!props.sendOnly && <div className="vte-filters" role="group" aria-label="事件分类">{[['business', '全部'], ['send', '发令'], ['verdict', '判读'], ['alert', '告警'], ['diagnostic', '系统诊断']].map(([value, label]) => <button key={value} aria-pressed={category === value} onClick={() => setCategory(value)}>{label}</button>)}</div>}<button disabled={!modelId || clearing} title="清空当前型号的事件显示；历史归档仍可导出，新事件继续显示" onClick={() => void clearDisplay()}>清空显示</button><button disabled={!modelId} onClick={beginExport}>导出 JSONL</button></header>
     {!collapsed && <><div className="vte-body"><div className="vte-timeline" aria-label="统一事件时间线">{error && <p role="alert">{error}</p>}{!events.length && !error && <p className="vte-empty">{category === 'verdict' ? '当前型号暂无匹配判读事件。' : '当前型号暂无匹配事件。'}</p>}{[...events].reverse().map(event => {
       const displayTime = formatEventTimestamp(event.timestampUtc);
       return <button key={event.eventId} className={'vte-event ' + (selected?.eventId === event.eventId ? 'is-selected' : '')} onClick={() => setSelected(event)}>

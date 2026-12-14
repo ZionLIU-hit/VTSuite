@@ -54,6 +54,9 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
   const [room, setRoom] = useState(false);
   const shelf = requestedShelf ?? room;
   const stepId = (selection ?? fallbackId) || specification?.steps?.[0]?.step_id || '';
+  useEffect(() => {
+    if (stepId && !target) editor.current?.querySelector('.vt-test-step-select[aria-current="step"]')?.scrollIntoView({ block: 'nearest' });
+  }, [stepId, target]);
   const scope = JSON.stringify([specification?.model_id, specification?.specification_id, stepId]);
   const library = useResourceLibrary(specification?.model_id ?? '', scope);
   const { focus, telemetry, ready, receivers } = library;

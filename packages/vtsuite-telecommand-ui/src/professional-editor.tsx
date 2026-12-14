@@ -18,6 +18,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   const meta = useRef<HTMLElement>(null);
   const [confirmGenerator, setConfirmGenerator] = useState('');
   const [copySource, setCopySource] = useState('');
+  const [metaOpen, setMetaOpen] = useState(true);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [rowMenu, setRowMenu] = useState<{ index: number; x: number; y: number } | null>(null);
   const table = useRef<HTMLDivElement>(null), drag = useRef<{ y: number; height: number } | null>(null), resize = useRef<{ x: number; index: number; width: number } | null>(null), resetStaleFieldQuery = useRef(false), staleFieldQuery = useRef('');
@@ -26,7 +27,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   const [widths, setWidths] = useState(() => defaultWidths.map((width, i) => controller.scrollPositions.get(`${widthsKey}:${i}`) ?? width));
   useEffect(() => { const style = document.createElement('style'); style.dataset.vtsuiteProfessionalEditor = 'true'; style.textContent = editorCss; document.head.append(style); return () => style.remove(); }, []);
   useEffect(() => {
-    setCopySource(''); setConfirmGenerator(''); setRowMenu(null);
+    setCopySource(''); setConfirmGenerator(''); setRowMenu(null); setMetaOpen(true);
     setMetaHeight(controller.scrollPositions.get(`${state.modelId}:${state.commandId}:meta-height`));
     setWidths(defaultWidths.map((width, i) => controller.scrollPositions.get(`${widthsKey}:${i}`) ?? width));
   }, [state.modelId, state.commandId]);
@@ -218,8 +219,8 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
       fixed_length_bytes: kind === 'fixed' ? Math.max(18, format.fixed_length_bytes || 0) : 0, fixed_count: 0 }
   }, true);
   return <div className="vtc-original-editor" data-testid="protocol-editor">
-    <header className="vtc-original-editor-heading"><div><strong>{commandPatch.name ?? definition.name ?? '指令'}</strong></div><span className={hasDraft ? 'is-dirty' : ''}>{hasDraft ? '未保存修改' : '已保存'}</span></header>
-    <section ref={meta} className="vtc-original-editor-meta" style={{ height: metaHeight }}>
+    <header className="vtc-original-editor-heading"><div><strong>{commandPatch.name ?? definition.name ?? '指令'}</strong></div><button type="button" aria-expanded={metaOpen} onClick={() => setMetaOpen(open => !open)}>{metaOpen ? '收起指令设置' : '展开指令设置'}</button></header>
+    <section ref={meta} className="vtc-original-editor-meta" style={{ height: metaHeight, display: metaOpen ? undefined : 'none' }}>
       <div className="vtc-original-editor-panels">
         <fieldset className="vtc-original-editor-panel vtc-editor-identity"><legend>基本信息</legend><div className="vtc-original-editor-basic">
           <label>指令 ID<input aria-label="指令 ID" value={commandPatch.command_id ?? state.commandId} onChange={event => basicChanged('command_id', event.target.value)}/></label>
@@ -317,7 +318,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
         </fieldset>
       </details>}
     </section>
-    <div className="vtc-original-editor-splitter" role="separator" aria-orientation="horizontal" aria-label="调整上部信息与参数表比例" tabIndex={0} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }} onKeyDown={event => { if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return; event.preventDefault(); const height = Math.max(90, Math.min(465, (meta.current?.getBoundingClientRect().height ?? metaHeight ?? 272) + (event.key === 'ArrowDown' ? 12 : -12))); setMetaHeight(height); controller.scrollPositions.set(`${state.modelId}:${state.commandId}:meta-height`, height); }}><span/></div>
+    <div className="vtc-original-editor-splitter" style={{display: metaOpen ? undefined : 'none'}} role="separator" aria-orientation="horizontal" aria-label="调整上部信息与参数表比例" tabIndex={0} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }} onKeyDown={event => { if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return; event.preventDefault(); const height = Math.max(90, Math.min(465, (meta.current?.getBoundingClientRect().height ?? metaHeight ?? 272) + (event.key === 'ArrowDown' ? 12 : -12))); setMetaHeight(height); controller.scrollPositions.set(`${state.modelId}:${state.commandId}:meta-height`, height); }}><span/></div>
     {blockLayout || dedicated ? <div className="vtc-original-editor-table-shell">
       <div className="vtc-original-editor-table-tools"><strong>业务数据</strong></div>
       <div className="vtc-original-editor-empty">{blockLayout
@@ -361,7 +362,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
       </div>
     </div>}
     {state.error && <div className="vtc-original-editor-error" role="alert">{validationError}</div>}
-    <footer className="vtc-original-editor-footer"><span>{hasDraft ? '协议库存在未保存的定义修改' : '协议定义已保存'}</span><div><button disabled={!hasDraft || !!state.busy} onClick={() => setConfirmDiscard(true)}>放弃修改</button><button className="vtc-primary" disabled={!hasDraft || !!state.busy} onClick={() => void controller.saveProtocol()}>保存协议库</button></div></footer>
+    <footer className="vtc-original-editor-footer"><span>{hasDraft ? '未保存修改' : ''}</span><div><button disabled={!hasDraft || !!state.busy} onClick={() => setConfirmDiscard(true)}>放弃修改</button><button className="vtc-primary" disabled={!hasDraft || !!state.busy} onClick={() => void controller.saveProtocol()}>保存协议库</button></div></footer>
     {confirmGenerator && <div className="vtc-original-editor-confirm-backdrop" role="presentation">
       <section className="vtc-original-editor-confirm" role="alertdialog" aria-modal="true" aria-labelledby="vtc-generator-heading">
         <h2 id="vtc-generator-heading">切换生成器？</h2>

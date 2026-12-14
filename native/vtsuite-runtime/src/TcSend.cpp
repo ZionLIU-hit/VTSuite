@@ -45,7 +45,10 @@ static void validateEnvelope(const QJsonObject& config, const QString& target) {
 }
 static QJsonObject endpoint(QJsonObject settings, const QString& target) {
   auto config = settings.value(target).toObject();
-  if (config.isEmpty()) config = {{"host", "127.0.0.1"}, {"port", target == "standard" ? 50006 : 50007}, {"mode", "simulation"}, {"enabled", true}, {"wrapStandard", false}, {"revision", "initial"}};
+  if (config.isEmpty()) {
+    config = {{"host", "127.0.0.1"}, {"port", target == "standard" ? 50006 : 50007}, {"mode", "simulation"}, {"enabled", true}, {"wrapStandard", target == "standard"}, {"revision", "initial"}};
+    if (target == "standard") config["standardEnvelope"] = "zlq_eb90";
+  }
   // Older Profile settings are read-only migration input. The model-owned
   // record controls the interface; maxDatagramBytes is never user authority.
   config.remove("maxDatagramBytes");

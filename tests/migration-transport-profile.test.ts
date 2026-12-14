@@ -46,7 +46,7 @@ test('model-root interface settings flow through Host and Native Runtime to a re
   const command = await call('tc.command.preview', { protocolResourceId: resource, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 513 } });
   const udpPort = (receiver.address() as any).port;
   const firstInterfaces = first.interfaces as any[];
-  const hexPrefix = { ...firstInterfaces[0].configuration, host: '127.0.0.1', port: udpPort, mode: 'simulation', enabled: true, wrapStandard: true, standardPrefixEncoding: 'hex', standardPrefix: 'AA77' };
+  const hexPrefix = { ...firstInterfaces[0].configuration, host: '127.0.0.1', port: udpPort, mode: 'simulation', enabled: true, wrapStandard: true, standardEnvelope: 'eb65', standardPrefixEncoding: 'hex', standardPrefix: 'AA77' };
   const hexSaved = await call('tc.interface.update', { targetType: 'standard', configuration: hexPrefix, expectedRevision: first.revision });
   assert.equal(hexSaved.status, 'OK'); assert.equal(hexSaved.persisted, true);
   assert.equal(JSON.parse(await readFile(configPath, 'utf8')).standard.maxDatagramBytes, undefined);

@@ -53,7 +53,8 @@ private slots:
     const auto zlq = QByteArray::fromHex("EB90EB901B0000000000000001000000010000005315200000001104010203B6030000");
     const auto dms = QByteArray::fromHex("EB90EB901B000000AA0001000000010000000000531520000000110401020360040000");
     metadata("command_payload");
-    layout({});
+    QCOMPARE(wire(prepare("fresh")), zlq);
+    layout("eb65");
     QCOMPARE(wire(prepare("legacy")), QByteArray::fromHex("AA770000000B01010102030129"));
     layout("zlq_eb90");
     const auto before = prepare("before");
@@ -177,7 +178,10 @@ private slots:
     tc.call("tc.bin.metadata.update", input); const auto prepared = tc.call("tc.send.prepare", input).value("request").toObject(); QCOMPARE(writes, 0);
     const auto binding = prepared.value("bindingMessage").toString(); input["bindingMessage"] = binding; input["decision"] = "approve"; input["operatorProof"] = QString::fromLatin1(QMessageAuthenticationCode::hash(binding.toUtf8(), secret.toUtf8(), QCryptographicHash::Sha256).toHex());
     const auto result = tc.call("tc.send.confirm", input); QCOMPARE(result.value("status").toString(), QStringLiteral("LOCAL_SEND_FAILED")); QCOMPARE(writes, 1); QCOMPARE(result.value("request").toObject().value("deviceResult").toString(), QStringLiteral("UNKNOWN"));
-    QCOMPARE(attempted, QByteArray::fromHex("010203")); QCOMPARE(attemptedHost, QStringLiteral("127.0.0.1"));
+    QCOMPARE(QByteArray::fromHex(prepared.value("commandHex").toString().toLatin1()), QByteArray::fromHex("010203"));
+    QCOMPARE(attempted, QByteArray::fromHex("EB90EB901B0000000000000001000000010000005315200000001104010203B6030000"));
+    QCOMPARE(attempted, QByteArray::fromHex(prepared.value("hex").toString().toLatin1()));
+    QCOMPARE(attemptedHost, QStringLiteral("127.0.0.1"));
     tc.call("tc.send.confirm", input); QCOMPARE(writes, 1);
     const auto list = events.query("model", {}); bool found = false; for (const auto& event : list.value("events").toArray()) if (event.toObject().value("type") == "tc.send.failed") found = true; QVERIFY(found);
   }

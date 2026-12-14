@@ -1,4 +1,4 @@
-import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type Json, type Phase, type Preflight, type Publication, type QueueItem, type Run, type Specification } from './model.js';
+import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type Json, type Payload, type Phase, type Preflight, type Publication, type QueueItem, type Run, type Specification, type Step } from './model.js';
 import type { Diff, ReviewTarget } from './review.js';
 
 export type MonitorTarget = { kind: 'live'; runId: string } | { kind: 'record'; runId: string; previousRunId?: string };
@@ -8,7 +8,33 @@ export type TestingState = {
   viewingRelease?: boolean; reviewTarget?: ReviewTarget; preflight?: Preflight; diff?: Diff; publications: Publication[]; publication?: Publication; catalogPublications: Publication[]; initialRun?: Run;
   queue: QueueItem[]; liveRuns: Run[]; monitorTarget?: MonitorTarget; monitorRefreshTick: number;
   notice: string; error: string; pendingNavigation?: () => void;
+  commandUndo?: Pick<TestingState, 'draft' | 'dirty' | 'authorStepId' | 'phase' | 'preflight' | 'diff' | 'publications' | 'publication' | 'viewingRelease'>;
 };
+export type CommandTransfer = { ok: true; count: number } | { ok: false; error: string };
+export type CommandDestination = { draftId?: string; modelId: string; name: string; newDraft: boolean; stepCount: number };
+
+// Only copy authoring fields. The pending list can also contain UI-only metadata.
+function pendingStep(row: Json, modelId: string): Step {
+  if (!row || row.model_id !== modelId) throw new Error('型号不一致。');
+  const id = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+  const target = row.target_type;
+  if (target !== undefined && target !== 'standard' && target !== 'dynamics') throw new Error('目标通道无效。');
+  const payload: Payload = { dispatch_mode: 'FIXED', target_type: target ?? 'standard' };
+  if (row.command_source === 'bin') {
+    payload.command_source = 'bin';
+    payload.bin_resource_id = id(row.bin_resource_id);
+    if (!payload.bin_resource_id) throw new Error('缺少 BIN 资源。');
+  } else if (row.command_source === 'protocol_command') {
+    payload.command_source = 'protocol_command';
+    payload.protocol_resource_id = id(row.protocol_resource_id);
+    payload.command_id = id(row.command_id);
+    if (!payload.protocol_resource_id || !payload.command_id) throw new Error('缺少协议或指令编号。');
+    const values = row.parameters;
+    if (values !== undefined && (!values || typeof values !== 'object' || Array.isArray(values))) throw new Error('指令参数格式无效。');
+    payload.parameters = structuredClone((values ?? {}) as Json);
+  } else throw new Error('指令来源无效。');
+  return { ...makeStep('COMMAND'), step_name: id(row.display_name) || payload.command_id || payload.bin_resource_id!, payload };
+}
 const initial = (modelId: string): TestingState => ({
   modelId, phase: 'author', authorStepId: '', dirty: false, busy: false, listed: [], publications: [], catalogPublications: [],
   queue: [], liveRuns: [], monitorRefreshTick: 0, notice: '', error: '',
@@ -37,6 +63,10 @@ export class TestingController {
   private emit() { for (const listener of this.listeners) listener(); }
   patch(change: Partial<TestingState>, modelId = this.snapshot.modelId) {
     const state = { ...(this.models.get(modelId) ?? initial(modelId)), ...change };
+    // Undo is scoped to the unchanged draft and must never roll back a later edit or save.
+    if (state.commandUndo && !change.commandUndo && ('draft' in change || 'notice' in change || state.busy || state.phase !== 'author')) {
+      state.commandUndo = undefined;
+    }
     if (state.phase !== 'review') state.viewingRelease = undefined;
     if (state.phase !== 'author' || change.draft || change.authorStepId !== undefined && !change.reviewTarget)
       state.reviewTarget = undefined;
@@ -238,6 +268,37 @@ export class TestingController {
       ...(!this.snapshot.draft ? { publications: [], publication: undefined } : {}),
       preflight: undefined, diff: undefined, notice: '已将指令加入细则草稿。' });
     return true;
+  }
+  commandDestination(): CommandDestination {
+    const { modelId, draft } = this.snapshot;
+    return { modelId, ...(draft ? { draftId: draft.specification_id } : {}), newDraft: !draft, name: draft ? draft.name.trim() || '未命名细则' : '指令测试细则', stepCount: draft?.steps.length ?? 0 };
+  }
+  addCommands(payloads: Json[]): CommandTransfer {
+    const { modelId, draft, busy, pendingNavigation, phase, dirty, authorStepId, preflight, diff, publications, publication, viewingRelease } = this.snapshot;
+    if (!modelId || (draft && draft.model_id !== modelId)) return { ok: false, error: '请先选择相同的测试型号。' };
+    if (busy || pendingNavigation) return { ok: false, error: '请先完成测试细则中的当前操作。' };
+    if (!payloads.length) return { ok: false, error: '请选择待转入的指令。' };
+    const steps: Step[] = [];
+    try {
+      for (const row of payloads) steps.push(pendingStep(row, modelId));
+    } catch (error) {
+      return { ok: false, error: '第 ' + (steps.length + 1) + ' 条指令未转入，' + this.message(error) + '本次未修改细则。' };
+    }
+    const { name } = this.commandDestination();
+    const base = draft ?? makeSpecification(modelId, name);
+    this.patch({
+      commandUndo: { draft, dirty, authorStepId, phase, preflight, diff, publications, publication, viewingRelease },
+      draft: withSteps({ ...base, review_status: 'DRAFT' }, [...base.steps, ...steps]),
+      phase: 'author', authorStepId: steps[0].step_id, dirty: true, preflight: undefined, diff: undefined,
+      ...(!draft ? { publications: [], publication: undefined } : {}),
+      error: '', notice: (draft ? '已追加至' : '已新建') + '《' + name + '》，共转入 ' + steps.length + ' 条指令。',
+    });
+    return { ok: true, count: steps.length };
+  }
+  undoCommands() {
+    const { commandUndo, busy } = this.snapshot;
+    if (!commandUndo || busy) return;
+    this.patch({ ...commandUndo, commandUndo: undefined, notice: '已撤销本次转入。' });
   }
   async reviseRun(specificationId: string, publicationRevision: number, showEditor: () => void) {
     const { modelId } = this.snapshot;

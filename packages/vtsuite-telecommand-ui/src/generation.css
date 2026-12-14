@@ -1,0 +1,21 @@
+.vtc-generation-view .vtc-command-heading {
+  padding-block: 8px;
+  gap: 12px;
+}
+.vtc-generation-view .vtc-command-heading > div {
+  display: flex;
+  flex-direction: row;
+  gap: 12px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.vtc-generation-view .vtc-field-table.vtc-generation-table th:first-child { width: 22%; }
+.vtc-generation-view .vtc-field-table.vtc-generation-table th:nth-child(2) { width: 28%; }
+.vtc-generation-view .vtc-field-table.vtc-generation-table th:nth-child(3) { width: 9%; }
+.vtc-generation-view .vtc-field-table.vtc-generation-table th:nth-child(4) { width: auto; }
+.vtc-generation-view .vtc-field-table.vtc-generation-table td:nth-child(2) > :is(input,select) { width: 100%; }
+.vtc-generation-view .vtc-generation-table tr { height: 40px; }
+.vtc-generation-view .vtc-hex-placeholder .vtc-hex-scroll { color: var(--tc-muted); }
+.vtc-generation-view .vtc-operation-bar { padding-block: 8px; margin-top: 8px; }
+.vtc-generation-view .vtc-operation-bar > span { overflow-wrap: anywhere; }
+.vtc-memory-workspace > .vtc-memory-preview { max-height: min(180px, 26vh); }

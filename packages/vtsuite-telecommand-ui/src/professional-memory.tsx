@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { TelecommandController, type TcState } from './controller.js';
 import { ResourceButton } from './shared-controls.js';
 import type { TcResult } from './remote.js';
-import { artifactIdForSend, cellClipboardValue, nativePreviewSendability, toMemoryOperations, type MemoryOperationDraft } from './workspace-actions.js';
+import { cellClipboardValue, nativePreviewSendability, toMemoryOperations, type MemoryOperationDraft } from './workspace-actions.js';
 
 type SymbolRecord = Record<string, any>;
 type Operation = MemoryOperationDraft;
@@ -17,7 +17,6 @@ type MemoryDraft = {
   splitRatio: number;
   firmwareResourceId?: string;
   firmwareVersion?: string;
-  selectedArtifactId?: string;
   selectedCellKey?: string;
   selectedCellText?: string;
   firmwareParseRevision?: number;
@@ -45,10 +44,11 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
   const mode = operation === 'write' ? 'write' : 'dump';
   const memoryDefinition = state.protocolDraft?.commands.find(command => command.command_id === state.commandId) ?? state.definition;
   const memoryPacketFormat = String(memoryDefinition?.packet_format ?? memoryDefinition?.format?.packet_format ?? 'tw2').toLowerCase();
-  const activeDraftKey = draftKey(state.modelId, state.commandId, mode);
-  const [draft, setDraft] = useState<MemoryDraft>(() => draftFor(controller, state.modelId, state.commandId, mode));
+  const draftCommand = JSON.stringify([state.protocol?.resourceId, state.protocol?.version, state.commandId]);
+  const activeDraftKey = draftKey(state.modelId, draftCommand, mode);
+  const [draft, setDraft] = useState<MemoryDraft>(() => draftFor(controller, state.modelId, draftCommand, mode));
   const nativeMemoryPreviewBlocked = (draft.result?.previews ?? []).some((preview: any) => nativePreviewSendability(memoryPacketFormat, preview).blocked);
-  useEffect(() => { setDraft(draftFor(controller, state.modelId, state.commandId, mode)); }, [controller, activeDraftKey]);
+  useEffect(() => { setDraft(draftFor(controller, state.modelId, draftCommand, mode)); }, [controller, activeDraftKey]);
   useEffect(() => {
     if (!state.communicationRevision) return;
     const previewRevision = draft.result?.previews?.find((preview: any) => preview.transport?.revision)?.transport?.revision;
@@ -69,7 +69,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     if (!state.firmwareId || !firmwareVersion) return;
     const firmwareParseRevision = state.firmwareParseRevision ?? 0;
     if (draft.firmwareResourceId !== state.firmwareId || draft.firmwareVersion !== firmwareVersion || draft.firmwareParseRevision !== firmwareParseRevision) {
-      update({ firmwareResourceId: state.firmwareId, firmwareVersion, firmwareParseRevision, symbols: [], total: 0, nextOffset: undefined, selected: [], selectedOperations: [], operations: [], result: undefined, previewStale: false, selectedArtifactId: undefined, notice: '固件已更换或重新解析；旧符号操作和预览已清除，请重新搜索并加入变量。' });
+      update({ firmwareResourceId: state.firmwareId, firmwareVersion, firmwareParseRevision, symbols: [], total: 0, nextOffset: undefined, selected: [], selectedOperations: [], operations: [], result: undefined, previewStale: false, notice: '固件已更换或重新解析；旧符号操作和预览已清除，请重新搜索并加入变量。' });
     }
   }, [state.firmwareId, state.firmwareInfo?.version, state.firmwareParseRevision]);
   const search = async (offset = 0) => {
@@ -117,7 +117,8 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
   const startSplit = (event: React.PointerEvent<HTMLDivElement>) => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); resizeActive.current = true; };
   const moveSplit = (event: React.PointerEvent<HTMLDivElement>) => { if (!resizeActive.current) return; const root = event.currentTarget.parentElement; if (!root) return; const bounds = root.getBoundingClientRect(); update({ splitRatio: Math.round(Math.max(25, Math.min(75, (event.clientY - bounds.top) / bounds.height * 100))) }); };
   const stopSplit = () => { resizeActive.current = false; };
-  const run = async (generate: boolean, offset = 0) => {
+  const previewSerial = React.useRef(0);
+  const run = async (generate: boolean, offset = 0, signal?: AbortSignal) => {
     if (!state.protocol) { controller.patch({ error: '先打开包含内存操作指令的协议库。' }); return; }
     if (state.dirty || state.protocolDraft?.dirty) { controller.patch({ error: '协议库有未保存修改。请先保存，再预览或生成内存指令，避免使用旧定义。' }); return; }
     if (!state.firmwareId) { controller.patch({ error: '请选择当前型号已登记的固件。' }); return; }
@@ -129,34 +130,60 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
       firmwareResourceId: state.firmwareId, firmwareVersion: draft.firmwareVersion,
       operations: toMemoryOperations(mode, draft.operations), offset, limit: 20,
     };
+    const serial = ++previewSerial.current;
     const accept = (result: TcResult) => {
-    const previousPreviews = generate ? draft.result?.previews : undefined;
-    const previousProtocolVersion = previousPreviews?.[0]?.protocolVersion;
-    const generatedProtocolVersion = result.artifacts?.[0]?.source_protocol_version ?? result.artifacts?.[0]?.sourceProtocolVersion;
-    const sameInputVersion = !!previousPreviews?.length
-      && !!previousProtocolVersion
-      && previousProtocolVersion === generatedProtocolVersion
-      && previousProtocolVersion === state.protocol?.version
-      && draft.firmwareResourceId === state.firmwareId && draft.firmwareVersion === state.firmwareInfo?.version;
-    const resultWithPreview = {
-      ...result,
-      ...(sameInputVersion ? { previews: previousPreviews, total: draft.result?.total, nextOffset: draft.result?.nextOffset } : {}),
-      ...(!generate && draft.result?.artifacts ? { artifacts: draft.result.artifacts } : {}),
-    };
-    const nonSendable = (resultWithPreview.previews ?? []).find((preview: any) => nativePreviewSendability(memoryPacketFormat, preview).blocked);
-    update({ result: resultWithPreview, previewStale: false, communicationRevision: state.communicationRevision, selectedArtifactId: generate ? undefined : draft.selectedArtifactId,
-      notice: nonSendable ? String(nonSendable.sendabilityMessage ?? 'Native Core 尚未确认此内存报文可发送；配置 CCSDS/PUS 校验规则后重新校验。') : generate ? `已保存 ${result.artifacts?.length ?? 0} 个 BIN；未发送。` : `${result.total ?? result.previews?.length ?? 0} 条有序物理指令预览` });
+      const previousPreviews = generate ? draft.result?.previews : undefined;
+      const previousProtocolVersion = previousPreviews?.[0]?.protocolVersion;
+      const generatedProtocolVersion = result.artifacts?.[0]?.source_protocol_version ?? result.artifacts?.[0]?.sourceProtocolVersion;
+      const sameInputVersion = !!previousPreviews?.length
+        && !!previousProtocolVersion
+        && previousProtocolVersion === generatedProtocolVersion
+        && previousProtocolVersion === state.protocol?.version
+        && draft.firmwareResourceId === state.firmwareId && draft.firmwareVersion === state.firmwareInfo?.version;
+      const resultWithPreview = {
+        ...result,
+        ...(sameInputVersion ? { previews: previousPreviews, total: draft.result?.total, nextOffset: draft.result?.nextOffset } : {}),
+        ...(!generate && draft.result?.artifacts ? { artifacts: draft.result.artifacts } : {}),
+      };
+      const nonSendable = (resultWithPreview.previews ?? []).find((preview: any) => nativePreviewSendability(memoryPacketFormat, preview).blocked);
+      update({ result: resultWithPreview, previewStale: false, communicationRevision: state.communicationRevision,
+        notice: nonSendable ? String(nonSendable.sendabilityMessage ?? 'Native Core 尚未确认此内存报文可发送；配置 CCSDS/PUS 校验规则后重新校验。') : generate ? `已保存 ${result.artifacts?.length ?? 0} 个 BIN；未发送。` : `${result.total ?? result.previews?.length ?? 0} 条有序物理指令预览` });
     };
     if (generate) { controller.requestBinSave(`tc.memory.${mode}.generate`, args, accept); return; }
-    await controller.work('预览内存指令', async id => { accept(await controller.api(`tc.memory.${mode}.preview`, args, id)); });
+    const current = () => {
+      const live = controller.getSnapshot();
+      return serial === previewSerial.current && !signal?.aborted && live.page === 'generate' && live.modelId === state.modelId && live.commandId === state.commandId
+        && !live.dirty && !live.externalChange && !live.protocolDraft?.dirty
+        && live.protocol?.resourceId === state.protocol?.resourceId && live.protocol?.version === state.protocol?.version
+        && live.firmwareId === state.firmwareId && live.firmwareInfo?.version === draft.firmwareVersion
+        && live.firmwareParseRevision === state.firmwareParseRevision && live.communicationRevision === state.communicationRevision
+        && drafts.get(controller)?.get(activeDraftKey)?.operations === draft.operations;
+    };
+    if (!current()) return;
+    try {
+      const result = await controller.api(`tc.memory.${mode}.preview`, args, state.modelId, signal);
+      if (!current()) return;
+      if (!result.previews?.length || result.previews.some((item: any) =>
+        item.protocolVersion !== state.protocol?.version || item.protocolResourceId !== state.protocol?.resourceId
+        || (state.communicationRevision && item.transport?.revision && item.transport.revision !== state.communicationRevision)))
+        throw new Error('没有匹配当前协议的预览，请检查操作列表及协议版本。');
+      accept(result);
+    } catch (error) {
+      if (current()) update({ notice: error instanceof Error ? error.message : String(error), previewStale: true });
+    }
   };
-  const prepareArtifactSend = async (artifactId: string) => {
-    if (!artifactId) return controller.patch({ error: '生成的工程产物缺少资源标识，无法准备发送审核。' });
-    await controller.work('准备工程产物发送审核', async id => {
-      const prepared = await controller.api('tc.send.prepare', { ...(artifactId.startsWith('vts1.') ? { resourceId: artifactId } : { artifactId }), requestId: crypto.randomUUID() }, id);
-      controller.patch({ modal: { kind: 'send', request: prepared.request, checked: false }, eventsCollapsed: false }, id);
-    });
-  };
+  const [retry, setRetry] = useState(0);
+  const previewDisabled = !state.protocol || state.dirty || state.externalChange || state.protocolDraft?.dirty
+    || !state.firmwareId || !draft.firmwareVersion || draft.firmwareResourceId !== state.firmwareId
+    || draft.firmwareVersion !== state.firmwareInfo?.version || !draft.operations.length
+    || (mode === 'write' && draft.operations.some(row => !row.value.trim()));
+  useEffect(() => {
+    if (previewDisabled) return;
+    const abort = new AbortController();
+    const timer = setTimeout(() => void run(false, 0, abort.signal), 300);
+    return () => { clearTimeout(timer); abort.abort(); previewSerial.current++; };
+  }, [activeDraftKey, draft.operations, previewDisabled, state.communicationRevision, state.firmwareParseRevision, retry]);
+  const artifactIds: string[] = (draft.result?.artifacts ?? []).map((file: any) => String(file.resourceId ?? ''));
   const firmwareName = state.firmwareInfo?.firmware?.file_name ?? state.firmwareInfo?.firmware?.firmware_name ?? state.firmwareInfo?.firmware?.name;
   const firmware = state.firmwareInfo?.firmware ?? {};
   const firmwareArchitecture = firmware.architecture || '架构未知';
@@ -165,7 +192,10 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
   const firmwareParseLabel: Record<string, string> = { PARSED: '已解析', NOT_LOADED: '未载入', STALE: '文件已变更', UNAVAILABLE: '不可访问', UNSELECTED: '未选择' };
   const firmwareSymbolCount = state.firmwareInfo?.symbolCount ?? firmware.symbol_count ?? 0;
   const firmwareSha256 = String(firmware.sha256 ?? state.firmwareInfo?.version ?? '');
-  const resultPreviews = draft.result?.previews ?? [];
+  const resultPreviews = previewDisabled || draft.previewStale || draft.communicationRevision !== state.communicationRevision
+    || state.firmwareParseRevision !== draft.firmwareParseRevision ? [] : draft.result?.previews ?? [];
+  const canSave = !state.busy && !previewDisabled && !!resultPreviews.length && !nativeMemoryPreviewBlocked;
+  const canQueue = canSave && artifactIds.length > 0 && artifactIds.every(Boolean);
   const count = draft.operations.length;
   const copyMenu = useState<{ x: number; y: number; value: string } | null>(null);
   const openCopyMenu = (event: React.MouseEvent<HTMLTableRowElement>, id: number) => { const cell = (event.target as HTMLElement).closest('td'); if (!cell) return; event.preventDefault(); if (!draft.selectedOperations.includes(id)) update({ selectedOperations: [id] }); copyMenu[1]({ x: event.clientX, y: event.clientY, value: cell.innerText.trim() }); };
@@ -211,15 +241,32 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
       </section>
     </div>
     {copyMenu[0] && <div className="vtc-memory-cell-menu" role="menu" style={{ left: copyMenu[0].x, top: copyMenu[0].y }}><button role="menuitem" onClick={() => { copyValue(copyMenu[0]!.value); copyMenu[1](null); }}>复制单元格</button></div>}
-    {draft.result && <section className="vtc-memory-preview"><header><h3>{draft.result.artifacts ? `已保存 ${draft.result.artifacts.length} 个 BIN` : `核心生成 ${draft.result.total ?? resultPreviews.length} 条物理指令`}</h3></header><div>{resultPreviews.map((preview: any) => {
+    </div>
+    <section className="vtc-memory-preview"><header><h3>源包 HEX{resultPreviews.length ? ` · ${draft.result?.total ?? resultPreviews.length} 条` : ''}</h3></header><div>{resultPreviews.map((preview: any) => {
       const parameters = preview.parameters ?? {};
       const cells = Array.isArray(parameters.__vtc_memory_cells) ? parameters.__vtc_memory_cells : [];
       const fields = Object.entries(parameters).filter(([name]) => name !== '__vtc_memory_cells');
       return <article key={preview.physicalIndex}><strong>第 {Number(preview.physicalIndex) + 1} 条 · {preview.totalBytes} 字节</strong><button onClick={() => copyValue(preview.hex ?? '')}>复制 HEX</button><pre>{preview.hex}</pre>
         {(fields.length > 0 || cells.length > 0) && <details className="vtc-memory-core-values"><summary>生成参数与数据单元</summary>{fields.length > 0 && <dl>{fields.map(([name, value]) => <React.Fragment key={name}><dt>{name}</dt><dd>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd></React.Fragment>)}</dl>}{cells.length > 0 && <table><thead><tr><th>单元地址</th><th>数据</th></tr></thead><tbody>{cells.map((cell: any, index: number) => <tr key={index}><td>{cell.address}</td><td>{cell.data}</td></tr>)}</tbody></table>}</details>}
       </article>;
-    })}</div>{draft.result.nextOffset != null && <button onClick={() => void run(false, draft.result?.nextOffset)}>继续读取预览</button>}{draft.result.artifacts?.length > 0 && <div className="vtc-memory-artifacts">{draft.result.artifacts.map((artifact: any, index: number) => { const artifactId = artifactIdForSend(artifact); return <div className="vtc-memory-artifact" key={artifactId || index}><label htmlFor={`memory-artifact-${state.modelId}-${state.commandId}-${index}`}><input id={`memory-artifact-${state.modelId}-${state.commandId}-${index}`} type="radio" name={`memory-artifact-${state.modelId}-${state.commandId}`} checked={draft.selectedArtifactId === artifactId} onChange={() => update({ selectedArtifactId: artifactId })}/><span><strong>{artifact.name ?? artifact.file?.name ?? `第 ${index + 1} 条 BIN`}</strong><small>{artifact.path ?? artifact.file?.path ?? artifactId}</small></span></label><button disabled={!!state.busy || !artifactId || draft.selectedArtifactId !== artifactId} onClick={() => void prepareArtifactSend(artifactId)}>准备审核发送</button></div>; })}</div>}</section>}
-    </div>
-    <footer className="vtc-memory-operation-bar"><span className={draft.previewStale || nativeMemoryPreviewBlocked ? 'vtc-native-sendability-error' : undefined} role={draft.previewStale || nativeMemoryPreviewBlocked ? 'alert' : 'status'}>{draft.notice || (state.firmwareId ? '' : '请选择已登记固件。')}</span><button disabled={!!state.busy || !count} onClick={() => void run(false)}>校验预览</button><button className="vtc-primary" disabled={!!state.busy || !count || nativeMemoryPreviewBlocked} onClick={() => void run(true)}>保存 BIN</button></footer>
+    })}</div>
+      {resultPreviews.length > 0 && draft.result?.nextOffset != null && <button onClick={() => void run(false, draft.result?.nextOffset)}>继续读取预览</button>}
+      {artifactIds.length > 0 && <div className="vtc-memory-artifacts">{draft.result?.artifacts.map((artifact: any, index: number) =>
+        <div className="vtc-memory-artifact" key={artifactIds[index] || index}>
+          <span><strong>{artifact.name ?? artifact.file?.name ?? `第 ${index + 1} 条 BIN`}</strong>
+            <small>{artifact.path ?? artifact.file?.path ?? artifactIds[index]}</small></span>
+          {artifactIds.length > 1 && <button disabled={!canSave || !artifactIds[index]} onClick={() => void controller.enqueueBins([artifactIds[index]], state.modelId)}>加入待发区</button>}
+        </div>)}</div>}
+    </section>
+    <footer className="vtc-memory-operation-bar">
+      <span className={draft.previewStale || nativeMemoryPreviewBlocked ? 'vtc-native-sendability-error' : undefined} role="status">
+        {!state.firmwareId ? '请选择已登记固件。' : state.dirty || state.externalChange ? '请先保存或重新加载协议。'
+          : count && previewDisabled ? '请完善操作参数。' : count && !resultPreviews.length && !draft.previewStale ? '正在更新预览…' : draft.notice}
+      </span>
+      {draft.previewStale && !previewDisabled && <button disabled={!!state.busy} onClick={() => setRetry(value => value + 1)}>重试预览</button>}
+      <button className={artifactIds.length ? '' : 'vtc-primary'} disabled={!canSave} onClick={() => void run(true)}>保存 BIN</button>
+      {artifactIds.length > 0 && <button className="vtc-primary" disabled={!canQueue} onClick={() => void controller.enqueueBins(artifactIds, state.modelId)}>
+        {artifactIds.length > 1 ? `全部加入待发区（${artifactIds.length}）` : '加入待发区'}</button>}
+    </footer>
   </section>;
 }

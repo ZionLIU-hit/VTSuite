@@ -12,17 +12,21 @@ export interface CommunicationSettingsDialogProps {
 type Review = { targetType: CommunicationTarget; bindingMessage: string; configuration: CommunicationEndpoint; expectedRevision: string };
 const defaults = (): ModelCommunicationSettings => ({
   schemaVersion: 1, revision: '',
-  standard: { targetType: 'standard', host: '127.0.0.1', port: 50006, mode: 'simulation', enabled: true, wrapStandard: false, standardPrefixEncoding: 'hex', standardPrefix: 'EB65EB65' },
+  standard: { targetType: 'standard', host: '127.0.0.1', port: 50006, mode: 'simulation', enabled: true, wrapStandard: true, standardEnvelope: 'zlq_eb90', standardPrefixEncoding: 'hex', standardPrefix: 'EB65EB65' },
   dynamics: { targetType: 'dynamics', host: '127.0.0.1', port: 50007, mode: 'simulation', enabled: true, wrapStandard: false },
 });
 const envelopeNames = {
   raw: '直发（不加封装）',
-  eb65: '标准 · EB65 / 自定义前缀',
+  eb65: '标准前缀',
   zlq_eb90: 'ZLQ 主控 · EB90',
   dms_eb90: 'DMS 注入 · EB90',
 } as const;
 const envelopeFor = (endpoint: CommunicationEndpoint) =>
   endpoint.targetType === 'standard' && endpoint.wrapStandard ? endpoint.standardEnvelope ?? 'eb65' : 'raw';
+function EnvelopeSummary({ endpoint }: { endpoint: CommunicationEndpoint }) {
+  const format = envelopeFor(endpoint);
+  return <>{envelopeNames[format]}{format === 'eb65' && <> · {endpoint.standardPrefixEncoding?.toUpperCase()} <code>{endpoint.standardPrefix}</code></>}</>;
+}
 const resultMessage = (result: UiResult) => String(result.message ?? result.status ?? '接口操作失败。');
 
 export function CommunicationSettingsDialog({ model, call, onClose, onChanged }: CommunicationSettingsDialogProps) {
@@ -40,8 +44,9 @@ export function CommunicationSettingsDialog({ model, call, onClose, onChanged }:
   }, [notice]);
   const [review, setReview] = useState<Review>();
   const [confirmed, setConfirmed] = useState(false);
+  const [migrateStandard, setMigrateStandard] = useState(false);
   const reload = async () => {
-    setBusy(true); setError(''); setNotice(''); setReview(undefined); setConfirmed(false);
+    setBusy(true); setError(''); setNotice(''); setReview(undefined); setConfirmed(false); setMigrateStandard(false);
     try {
       const result = await call('communication.get', { modelId: model.id });
       if (result.status !== 'OK' || !result.settings) throw new Error(resultMessage(result));
@@ -60,7 +65,9 @@ export function CommunicationSettingsDialog({ model, call, onClose, onChanged }:
   const save = async (targetType: CommunicationTarget) => {
     setBusy(true); setError(''); setNotice('');
     try {
-      const configuration = settings[targetType];
+      const configuration = targetType === 'standard' && migrateStandard
+        ? { ...settings.standard, wrapStandard: true, standardEnvelope: 'zlq_eb90' as const }
+        : settings[targetType];
       if (configuration.mode === 'real') {
         if (!realSendingAllowed) throw new Error('当前运行环境未启用真实发送，无法保存真实目标设置。');
         const checked = await call('communication.review', { modelId: model.id, targetType, configuration, expectedRevision: settings.revision });
@@ -72,7 +79,7 @@ export function CommunicationSettingsDialog({ model, call, onClose, onChanged }:
       const result = await call('communication.update', { modelId: model.id, targetType, configuration, expectedRevision: settings.revision });
       if (result.status !== 'OK' || !result.settings) throw new Error(resultMessage(result));
       const next = result.settings as unknown as ModelCommunicationSettings;
-      setSettings(next); setPersisted(result.persisted === true); onChanged?.(next);
+      setSettings(next); setPersisted(result.persisted === true); setMigrateStandard(false); onChanged?.(next);
       setRuntimeAvailable(result.runtimeAvailable === true);
       setNotice('此接口设置已保存在当前型号主目录。');
     } catch (reason) { setError(resultMessage(reason as UiResult)); }
@@ -88,7 +95,7 @@ export function CommunicationSettingsDialog({ model, call, onClose, onChanged }:
       });
       if (result.status !== 'OK' || !result.settings) throw new Error(resultMessage(result));
       const next = result.settings as unknown as ModelCommunicationSettings;
-      setSettings(next); setPersisted(true); setReview(undefined); setConfirmed(false); onChanged?.(next);
+      setSettings(next); setPersisted(true); setReview(undefined); setConfirmed(false); setMigrateStandard(false); onChanged?.(next);
       setNotice('此型号的真实接口设置已保存；发令仍逐次经过 Runtime 审核。');
     } catch (reason) { setError(resultMessage(reason as UiResult)); }
     finally { setBusy(false); }
@@ -97,8 +104,8 @@ export function CommunicationSettingsDialog({ model, call, onClose, onChanged }:
   const endpointEditor = (targetType: CommunicationTarget, title: string) => {
     const value = settings[targetType];
     const envelope = envelopeFor(value);
-    return <fieldset disabled={!model.rootPath || busy || !!review || persisted && !runtimeAvailable} className="vt-comm-endpoint" style={{ border: '1px solid var(--vt-border)', borderRadius: 8, padding: '14px 16px', margin: '0 0 14px' }} key={targetType}>
-      <legend>{title}</legend>
+    return <fieldset disabled={!model.rootPath || busy || !!review || !settings.revision || persisted && !runtimeAvailable} className="vt-comm-endpoint" style={{ border: '1px solid var(--vt-border)', borderRadius: 8, padding: '14px 16px', margin: '0 0 14px' }} key={targetType}>
+      <legend>{title}{envelope === 'zlq_eb90' && ' · ZLQ'}</legend>
       <div className="vt-comm-grid">
         <label>目标 IP<input aria-label={`${title}目标 IP`} value={value.host} onChange={e => patch(targetType, { host: e.target.value })}/></label>
         <label>UDP 端口<input aria-label={`${title}UDP 端口`} type="number" min={1} max={65535} value={value.port} onChange={e => patch(targetType, { port: Number(e.target.value) })}/></label>
@@ -107,17 +114,9 @@ export function CommunicationSettingsDialog({ model, call, onClose, onChanged }:
           <option value="real" disabled={!realSendingAllowed}>真实设备{realSendingAllowed ? '' : '（当前环境未开放）'}</option>
         </select></label>
       </div>
-      {targetType === 'standard' && <div className="vt-comm-grid">
-        <label>外层封装<select aria-label="标准接口外层封装" value={envelope} onChange={e => {
-          const next = e.target.value as keyof typeof envelopeNames;
-          patch(targetType, next === 'raw' ? { wrapStandard: false } : { wrapStandard: true, standardEnvelope: next });
-        }}>
-          {Object.entries(envelopeNames).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
-        </select></label>
-        {envelope === 'eb65' && <>
-          <label>前缀编码<select aria-label="标准接口前缀编码" value={value.standardPrefixEncoding ?? 'hex'} onChange={e => patch(targetType, { standardPrefixEncoding: e.target.value as 'hex' | 'ascii' })}><option value="hex">Hex</option><option value="ascii">ASCII</option></select></label>
-          <label className="vt-comm-prefix">前缀内容<input aria-label="标准接口自定义前缀" value={value.standardPrefix ?? 'EB65EB65'} placeholder={value.standardPrefixEncoding === 'ascii' ? '例如 ABK9999' : '例如 EB65EB65'} onChange={e => patch(targetType, { standardPrefix: e.target.value })}/></label>
-        </>}
+      {targetType === 'standard' && envelope !== 'zlq_eb90' && <div className="vt-comm-save vt-form-help">
+        <span style={{ overflowWrap: 'anywhere' }}>原配置 · <EnvelopeSummary endpoint={value}/></span>
+        <label className="vt-checkbox"><input type="checkbox" checked={migrateStandard} onChange={e => setMigrateStandard(e.target.checked)}/>保存时改用内置 ZLQ 封装</label>
       </div>}
       <div className="vt-comm-save">
         <label className="vt-checkbox"><input type="checkbox" checked={value.enabled} onChange={e => patch(targetType, { enabled: e.target.checked })}/>启用此接口</label>
@@ -136,7 +135,7 @@ export function CommunicationSettingsDialog({ model, call, onClose, onChanged }:
         {review && <section className="vt-comm-review" aria-label="真实接口设置审核">
           <h3>审核本次真实接口配置</h3>
           <p>{review.targetType === 'standard' ? '标准接口' : '动力学接口'} · {review.configuration.enabled ? '启用' : '停用'} · {review.configuration.host} · UDP {review.configuration.port}</p>
-          <p>{envelopeNames[envelopeFor(review.configuration)]}{envelopeFor(review.configuration) === 'eb65' && <> · {review.configuration.standardPrefixEncoding?.toUpperCase()} <code>{review.configuration.standardPrefix}</code></>}</p>
+          <p><EnvelopeSummary endpoint={review.configuration}/></p>
           <p>保存设置不会发令，每次发送仍需单独确认。</p>
           <label className="vt-checkbox"><input aria-label="已核对真实接口设置" type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>我已核对当前型号的接口类型、目标和外层封装</label>
           <div className="vt-comm-actions"><button type="button" disabled={busy} onClick={() => { setReview(undefined); setConfirmed(false); }}>取消</button><button type="button" className="vt-primary" disabled={busy || !confirmed} onClick={() => void confirmReal()}>{busy ? '正在确认…' : '确认并保存此接口'}</button></div>
