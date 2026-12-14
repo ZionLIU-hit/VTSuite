@@ -104,6 +104,7 @@ test('two frozen results keep their own identity, input range and continuation c
     await controller.loadMore('query-1');
     assert.equal(requests.at(-1)?.args.queryId, 'query-1');
     assert.equal(requests.at(-1)?.args.afterCursor, '1');
+    assert.equal(requests.at(-1)?.args.deferTotal, true);
     const [older, newer] = controller.getSnapshot().tabs;
     assert.deepEqual(older?.sourceIds, ['record1']);
     assert.deepEqual(newer?.sourceIds, ['record2']);
@@ -116,5 +117,31 @@ test('two frozen results keep their own identity, input range and continuation c
     assert.equal(requests.at(-1)?.args.queryId, 'query-1');
     assert.equal(requests.at(-1)?.args.variableId, 'A');
     assert.deepEqual(requests.at(-1)?.args.sampleIdentity, identity);
+  } finally { controller.dispose(); }
+});
+
+test('interactive paging derives the total only after the final page and resets it on sampling changes', async () => {
+  const calls: Record<string, unknown>[] = [];
+  const controller = new HistoryController(async (operation, args) => {
+    if (operation === 'query.open') return { status: 'OK', queryId: 'paged', columns: args.columns, hasMore: true };
+    if (operation !== 'query.page') return { status: 'OK' };
+    calls.push(args);
+    return args.afterCursor
+      ? { status: 'OK', rows: [{ timeNs: '2000000000' }], hasMore: false }
+      : { status: 'OK', rows: [{ timeNs: '1000000000' }], hasMore: true, nextCursor: 's:next' };
+  });
+  try {
+    controller.patch({ selectedSourceIds: ['run'], selectedVariables: [{ id: 'V1', name: 'V1', sourceId: 'run' }],
+      sampling: 'second' });
+    await controller.openQuery();
+    assert.equal(controller.getSnapshot().tabs[0]?.totalRows, undefined);
+    await controller.loadMore('paged');
+    assert.equal(controller.getSnapshot().tabs[0]?.totalRows, '2');
+    assert.equal(calls[1]?.afterCursor, 's:next');
+    await controller.setSampling('paged', 'raw');
+    assert.equal(controller.getSnapshot().tabs[0]?.totalRows, undefined);
+    assert.equal(calls[2]?.afterCursor, undefined);
+    assert.equal(calls[2]?.sampling, 'raw');
+    assert.ok(calls.every(call => call.deferTotal === true));
   } finally { controller.dispose(); }
 });

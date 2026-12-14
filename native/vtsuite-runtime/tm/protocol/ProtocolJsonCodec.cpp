@@ -1920,6 +1920,11 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
         return fail(error, QStringLiteral("telemetry 节点必须是数组。"));
     }
 
+    if (root.contains("edsByteOffset")) {
+        const int offset = root.value("edsByteOffset").toInt(65536);
+        if (offset < -65535 || offset > 65535)
+            return fail(error, QStringLiteral("EDS 报文偏置须为 −65535 到 65535 之间的整数字节数。"));
+    }
     const QJsonArray array = root.value(QStringLiteral("telemetry")).toArray();
     QVector<TelemetryDefinition> parsed;
     parsed.reserve(array.size());
@@ -2459,7 +2464,7 @@ QJsonObject ProtocolJsonCodec::toJsonObject(
              QStringLiteral("createdAt"), QStringLiteral("description"),
              QStringLiteral("sourceFormat"),
              QStringLiteral("defaultEndianness"), QStringLiteral("defaultBitNumbering"),
-             QStringLiteral("defaultNewTelemetryStart"),
+             QStringLiteral("edsByteOffset"), QStringLiteral("defaultNewTelemetryStart"),
               QStringLiteral("telemetryIdFixedPrefix"), QStringLiteral("telemetryIdFixedSuffix"),
              QStringLiteral("telemetryIdDefaultPacket"),
              QStringLiteral("telemetryIdIncludesPacketNumber"),

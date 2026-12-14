@@ -1,3 +1,4 @@
+import { offsetDefinitions } from './eds-offset.js';
 import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
 import { destinationDirectory, type SaveLocations, type SaveLocationGroup } from './save-locations.js';
 import type { TmCall, TmResult } from './remote.js';
@@ -133,7 +134,7 @@ export interface TmState {
   selectionRequest?: {max:number;ids:string[];protocolVersion?:string;protocolId?:string;completed(definitions:Definition[]):void;cancelled():void};
   dirty: boolean; editorIssues: EditorIssue[]; externalChange: boolean; busy: string; error: string; notice: string; status?: TmResult; pages: Page[]; workspaceDock?: WorkspaceDockPreference; workspaceDockLoaded: boolean; plotStreams: Record<string, { samples: PlotSample[]; originNs?: string; cursor?: string; gap?: boolean; streamEpoch?: string }>; plotReferences: Reference[]; plotSamples: PlotSample[]; plotType: 'time' | 'step' | 'xy' | 'xyz'; plotTemplates: any[]; tableDisplay: Definition; agentExpanded: boolean; modal: { kind: string; [key: string]: any } | null;
 }
-type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'metadata' | 'originalMetadata' | 'dirty' | 'editorIssues'> & { importDraft?: TmResult; sourceName?: string; isNew?: boolean };
+type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'metadata' | 'originalMetadata' | 'dirty' | 'editorIssues'> & { importDraft?: TmResult; sourceName?: string; isNew?: boolean; offsetError?: string; offsetText?: string };
 const initial = (modelId: string): TmState => ({ modelId, resources: [], libraryCategories: [], saveLocations: {}, definitions: [], originals: [], page: 'live', packet: '', query: '', selected: [], values: {}, historyReplay: false, paused: false, twoColumns: true, autoUpdateFollowing: false, dirty: false, editorIssues: [], externalChange: false, busy: '', error: '', notice: '', pages: [], workspaceDockLoaded: false, plotStreams: {}, plotReferences: [], plotSamples: [], plotType: 'time', plotTemplates: [], tableDisplay: {}, agentExpanded: false, modal: null });
 export class TelemetryController {
   addToMonitoring?: (definitions: Definition[]) => void;
@@ -842,10 +843,29 @@ export class TelemetryController {
     const { telemetry = [], ...metadata } = protocol;
     const issueSeverity: IssueSeverity = Number(draft.errorTotal) > 0 ? 'error' : Number(draft.warningTotal) > 0 ? 'warning' : 'all';
     this.patch({ editor: { importDraft: { ...draft, issueSeverity, issueQuery: '' }, sourceName, metadata, definitions: telemetry, originals: telemetry, originalMetadata: metadata, editorIssues: [], dirty: false }, modal: null });
-    if (draft.draftId) void this.filterIssues(issueSeverity, '');
+    if (draft.draftId && (Number(draft.errorTotal) || Number(draft.warningTotal))) void this.filterIssues(issueSeverity, '');
+  }
+  setEdsOffset(text: string) {
+    const editor = this.getSnapshot().editor;
+    if (!editor) return;
+    try {
+      if (!/^[+-]?\d+$/.test(text.trim())) throw Error('请输入整数字节数，可用负号向前移动');
+      const offset = Number(text);
+      const previous = Number(editor.metadata?.edsByteOffset ?? 0);
+      const definitions = offsetDefinitions(editor.definitions, previous, offset);
+      if (definitions === editor.definitions) {
+        this.patchEditor({ offsetText: text, offsetError: undefined });
+        return;
+      }
+      this.patchEditor({ definitions, metadata: { ...editor.metadata, edsByteOffset: offset },
+        dirty: true, offsetError: undefined, offsetText: text });
+    } catch (error) {
+      this.patchEditor({ offsetText: text, offsetError: (error as Error).message });
+    }
   }
   importProtocol() {
     const state = this.editorState();
+    if (state.editor?.offsetError) throw Error(state.editor.offsetError);
     return { ...state.metadata, telemetry: state.definitions.map(storedDefinition) };
   }
   async confirmImport() {
@@ -1162,6 +1182,7 @@ export class TelemetryController {
     });
   }
   async validate() { await this.run('校验协议', async () => { const state = this.editorState();
+    if (state.editor?.offsetError) throw Error(state.editor.offsetError);
     if (state.editor?.importDraft) {
       const result = await this.request('tm.protocol.importValidate', { draftId: state.editor.importDraft.draftId, protocol: this.importProtocol() });
       this.patchEditor({ importDraft: { ...state.editor.importDraft, ...result, definitions: undefined } });
@@ -1183,6 +1204,7 @@ export class TelemetryController {
     let savedCopy: { modelId: string; resourceId: string; protocolSourceId?: string } | undefined;
     await this.run('保存遥测协议', async () => {
       const state = this.editorState();
+      if (state.editor?.offsetError) throw Error(state.editor.offsetError);
       if (saveTo && !/\.json$/i.test(String(saveTo.relativePath ?? ''))) throw new Error('请先将协议保存为 .json，再通过“导出”选择 XLSX 或 XML。');
       if (state.editor?.isNew) {
         if (!saveTo) throw new Error('请选择遥测协议保存目录和文件名。');

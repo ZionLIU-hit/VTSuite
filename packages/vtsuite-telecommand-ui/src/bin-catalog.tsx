@@ -1,7 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import type { TcState, TelecommandController } from './controller.js';
 import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
-import { DecodeView } from './decode-view.js';
 import { useTc } from './components.js';
 import { Frame } from './modal-frame.js';
 import { suggestBinIdentity } from './bin-identity.js';
@@ -23,7 +22,7 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
   const id = state.modelId;
   const [picks, setPicks] = useState<string[]>([]);
   const tap = useRef<ReturnType<typeof setTimeout>>();
-  useEffect(() => () => clearTimeout(tap.current), [id, state.page, query, category, duplicates, offset]);
+  useEffect(() => () => clearTimeout(tap.current), [id, state.page, query, category, duplicates, offset, state.inspectedPending]);
   useEffect(() => setPicks([]), [query, category, duplicates]);
   const stage = async (ids: string[]) => {
     clearTimeout(tap.current);
@@ -71,7 +70,6 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
   const selected = selectedRow;
   const hash = state.binVerifiedHash;
   const changed = !!hash && !!state.binSettings.catalogHash && state.binSettings.catalogHash !== hash;
-  const hex = state.binHex;
   const verifyAndRead = async () => {
     if (!selected) return;
     await preview(selected);
@@ -133,19 +131,6 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
       <button className="vtc-primary" disabled={blocked || state.binSettingsDirty || (!picks.length && (!selected || changed))}
         onClick={() => void stage(picks.length ? picks : [state.binId])}>加入待发区{picks.length ? ' (' + picks.length + ')' : ''} →</button>
     </footer>
-    {state.binId && state.binInfo && <div className="vtc-catalog-info">
-      <div title={state.binInfo.file?.path}><strong>{state.binInfo.file?.name}</strong> · {state.binSettings.targetType === 'dynamics' ? '动力学接口' : '标准接口'}</div>
-      {changed && <p className="vtc-form-error">文件内容与登记时不一致，请核对后重新编辑保存。</p>}
-      {state.binHexStale ? <span>文件已变化，请重新预览。</span> : hash && hex ? <>
-        <div className="vtc-catalog-bytes"><span title={hash}>SHA-256 {hash.slice(0, 12)}…</span><span>{hex.offset}–{hex.offset + hex.length} / {hex.totalBytes} 字节</span>
-          <button disabled={blocked || !hex.offset} onClick={() => void controller.readBin(Math.max(0, hex.offset - 4096))}>上一段</button>
-          <button disabled={blocked || hex.nextOffset == null} onClick={() => void controller.readBin(hex.nextOffset)}>下一段</button></div>
-        <pre>{hex.hex}</pre>
-        {state.decoded && <details open><summary>指令解析</summary>
-          <DecodeView value={state.decoded} rawHex={state.decoded.decoded?.hex ?? state.decoded.hex} onCopy={text => void controller.copy(text)}/>
-        </details>}
-      </> : <span>选择“预览”核对 BIN 原始内容。</span>}
-    </div>}
   </section>;
 }
 

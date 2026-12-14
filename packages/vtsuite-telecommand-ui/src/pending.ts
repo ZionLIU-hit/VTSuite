@@ -5,6 +5,7 @@ export type TestBridge = NonNullable<VTSuiteWorkbench['testing']>;
 type Source = { kind: 'bin'; resourceId: string } |
   { kind: 'command'; protocolResourceId: string; protocolVersion: string; commandId: string; parameters: Record<string, unknown> };
 export interface PendingItem {
+  specialSnapshot?: import('./controller.js').SpecialSnapshot;
   key: string; model: string; name: string; code: string; target: 'standard' | 'dynamics';
   semantics: 'command_payload' | 'full_datagram'; hash: string; size: number; source: Source;
   requestId?: string; result?: string;

@@ -34,8 +34,8 @@ export function CommandView({ controller, state }: { controller: TelecommandCont
   const generator = String(state.commandPatch.generator_type ?? state.definition.generator_type ?? 'command').toLowerCase();
   const operation = generator.includes('memory_write') ? 'write' : generator.includes('memory_dump') ? 'dump' : undefined;
   if (state.page === 'edit') return <ProfessionalEditor controller={controller} state={state}/>;
-  if (operation) return <MemoryWorkspace key={JSON.stringify([state.modelId, state.protocol?.resourceId, state.protocol?.version, state.commandId, operation])} controller={controller} state={state} operation={operation}/>;
-  return <GenerationView key={JSON.stringify([state.modelId, state.protocol?.resourceId, state.commandId])} controller={controller} state={state}/>;
+  if (operation && !state.reedit) return <MemoryWorkspace key={JSON.stringify([state.modelId, state.protocol?.resourceId, state.protocol?.version, state.commandId, operation])} controller={controller} state={state} operation={operation}/>;
+  return <GenerationView key={JSON.stringify([state.modelId, state.protocol?.resourceId, state.commandId, state.reedit?.hash])} controller={controller} state={state}/>;
 }
 
 function inputKey(s: TcState) {
@@ -86,11 +86,16 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
   const replacement = isTelemetryReplacement(state.definition);
   const [details, setDetails] = useState(false);
   const formKey = JSON.stringify([state.modelId, state.protocol?.resourceId, state.commandId, state.protocol?.version]);
-  const visibleRows = fields.filter(({ field }) => field.packet_role
+  const memoryKey = state.reedit && (Array.isArray(state.values.__vtc_memory_blocks) ? '__vtc_memory_blocks' :
+    Array.isArray(state.values.__vtc_memory_cells) ? '__vtc_memory_cells' : undefined);
+  const memory: Record<string, any>[] = memoryKey ? state.values[memoryKey] : [];
+  const columnNames = Object.keys(memory[0] ?? {});
+  const editable = memoryKey ? fields.filter(({ field }) => field.packet_role || (field.name in state.values && !columnNames.includes(field.name))) : fields;
+  const visibleRows = editable.filter(({ field }) => field.packet_role
     ? field.input_mode !== 'fixed' || details
     : !injection && !replacement);
   const generationValues = generationValuesWithExplicitPacketInitials(fields.map(row => row.field), state.values);
-  const validation = validateGenerationValues(fields.map(row => row.field), state.values, invalidLookupFields);
+  const validation = validateGenerationValues(editable.map(row => row.field), state.values, invalidLookupFields);
   const input = inputKey(state);
   const [segment, setSegment] = useState({ input, offset: 0 });
   const offset = segment.input === input ? segment.offset : 0;
@@ -113,6 +118,7 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
   const target = String(state.definition?.target_type ?? 'standard');
   return <div className="vtc-command-view vtc-generation-view">
     <div className="vtc-command-heading"><div><strong>{state.definition?.name}</strong><small>{state.commandId} · {target === 'dynamics' ? '动力学接口' : '标准接口'}{details && ` · ${state.definition?.category || '未分类'} · 版本 ${state.definition?.version ?? '1.0'}`}</small></div>
+      {state.reedit && <small>编辑副本 · {state.reedit.name}</small>}
       <button aria-expanded={details} onClick={() => setDetails(value => !value)}>{details ? '收起详情' : '显示详情'}</button>
     </div>
     <div className="vtc-field-scroll vtc-generation-scroll" ref={table} onScroll={event => controller.scrollPositions.set(key, event.currentTarget.scrollTop)}>
@@ -127,9 +133,16 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
           {details && <><td>{resolvedEditorType(field)}</td><td><code className="vtc-parameter-hex">{fieldHexFromPreview(preview, index)}</code></td></>}
         </tr>;
       })}</tbody></table>}
+      {memoryKey && memory.length > 0 && <table className="vtc-field-table"><thead><tr><th>序号</th>
+        {columnNames.map(name => <th key={name}>{name === 'address' ? '地址 HEX' : name === 'data' ? '数据 HEX' : name}</th>)}
+      </tr></thead><tbody>{memory.map((cell, i) => <tr key={i}><td>{i + 1}</td>{columnNames.map(name =>
+        <td key={name}><input aria-label={'第 ' + (i + 1) + ' 条 ' + name} value={String(cell[name] ?? '')}
+          disabled={!!state.busy || typeof cell[name] === 'object'} spellCheck={false}
+          onChange={e => controller.setValue(memoryKey, memory.map((row, j) => i === j ? { ...row, [name]: e.target.value } : row))}/></td>)}</tr>)}
+      </tbody></table>}
       {replacement && <TelemetryReplacement key={formKey} controller={controller} state={state}/>}
       {injection && <ParameterInjection key={formKey} controller={controller} state={state}/>}
-      {!fields.length && !injection && !replacement && <p className="vtc-empty-note">当前指令没有参数。</p>}
+      {!fields.length && !memoryKey && !injection && !replacement && <p className="vtc-empty-note">当前指令没有参数。</p>}
       {state.nextFieldOffset !== undefined && <button className="vtc-load-more" onClick={() => void controller.loadFields()}>继续加载参数</button>}
     </div>
     <HexView onCopy={hex => void controller.copy(hex)} result={preview} highlightedField={state.highlightedField}
@@ -139,7 +152,7 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
         {blocked || error || sendability.message || (!preview && '正在更新预览…')}
       </span>
       {error && <button disabled={!!state.busy} onClick={() => setAttempt(value => value + 1)}>重试预览</button>}
-      <button disabled={!!state.busy} onClick={() => void controller.clearValues()}>清空输入</button>
+      <button disabled={!!state.busy} onClick={() => void controller.clearValues()}>{state.reedit ? '退出副本' : '清空输入'}</button>
       <button disabled={disabled} onClick={() => void controller.generate()}>保存 BIN</button>
       <button className="vtc-primary" disabled={disabled} onClick={() => void controller.enqueueGenerated()}>加入待发区</button>
     </footer>

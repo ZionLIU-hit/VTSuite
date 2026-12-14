@@ -15,7 +15,7 @@ export function SaveBinModal({ controller, library, pickDirectory }: ModalProps)
     const result = await controller.api(modal.method, { ...modal.args, saveTo: { sourceId: destination.sourceId, relativePath: [destination.relativePath, filename].filter(Boolean).join('/'), protocolVersion: modal.protocolVersion } }, modelId);
     await library.refresh(); await controller.refreshBins();
     modal.onSaved?.(result);
-    controller.patch({ modal: null, notice: result.artifacts?.length === 1 ? `已保存：${result.artifacts[0].name}` : `已保存 ${result.artifacts?.length ?? 0} 个 BIN` }, modelId);
+    controller.patch({ modal: null, error: result.snapshotWarning ?? '', notice: result.artifacts?.length === 1 ? `已保存：${result.artifacts[0].name}` : `已保存 ${result.artifacts?.length ?? 0} 个 BIN` }, modelId);
   });
   return <Frame title="保存 BIN" controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-primary" disabled={!!state.busy || !modal.directory || !String(modal.filename ?? '').trim()} onClick={submit}>保存</button></>}>
     <label>保存目录<div className="vtc-path-input"><input aria-label="BIN 保存目录" list="vtc-bin-save-directories" value={modal.directory ?? ''} onChange={event => controller.modal({ directory: event.target.value })}/><button disabled={!!state.busy} onClick={() => void pickDirectory().then(directory => { if (directory) controller.modal({ directory }); }).catch(error => controller.patch({ error: String(error) }))}>选择目录…</button></div><datalist id="vtc-bin-save-directories">{directories.map(directory => <option key={directory.id} value={directory.absolutePath}>{directory.displayName}</option>)}</datalist></label>

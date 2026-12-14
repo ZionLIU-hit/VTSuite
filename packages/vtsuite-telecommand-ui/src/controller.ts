@@ -10,7 +10,16 @@ export function reconcileFieldIds(fieldIds: string[], removedIndices: number[], 
   return ids;
 }
 import { editPending, pendingBin, pendingInput, pendingStep, validatePending, type PendingItem, type QueueEdit, type TestBridge } from './pending.js';
+import { hasUniqueDecodedMatch } from './workspace-actions.js';
+import { compileInjection, injectionName, isParameterInjection, type ParameterItem } from './parameter-table.js';
+import { compileReplacement, replacementName, isTelemetryReplacement, type ReplacementRow } from './telemetry-replacement.js';
+
+export interface SpecialSnapshot { items?: ParameterItem[]; rows?: ReplacementRow[]; revision: string; restoreHash?: string }
 export interface TcState {
+  inspectedPending?: string;
+  specialSnapshot?: SpecialSnapshot;
+  reedit?: { hash: string; name: string };
+
   pending: PendingItem[]; currentPending: string; catalogRevision: number;
   modelId: string; mode: 'protocol' | 'bin'; page: 'edit' | 'generate' | 'split' | 'catalog'; protocolTab: 'generate' | 'edit'; binTab: 'info' | 'decode'; selectedCommandIds: string[];
   protocol?: TcResult; protocolDraft?: ProtocolDraft; commands: Record<string, any>[]; commandTotal: number; commandOffset?: number; commandQuery: string; collapsedCategories: string[];
@@ -109,6 +118,14 @@ export class TelecommandController {
     const receivedNotice = Object.prototype.hasOwnProperty.call(patch, 'notice') && typeof patch.notice === 'string' && !!patch.notice;
     const nextPatch = pageChanged || modeChanged ? { ...patch, notice: '' } : patch;
     const next = { ...prior, ...nextPatch }, oldTimer = this.noticeTimers.get(modelId);
+    if (next.commandId !== prior.commandId || next.protocol?.resourceId !== prior.protocol?.resourceId || next.protocol?.version !== prior.protocol?.version) {
+      next.reedit = undefined;
+      next.specialSnapshot = undefined;
+    }
+    if (next.inspectedPending && (next.currentPending !== next.inspectedPending || !next.pending.some(row => row.key === next.inspectedPending))) {
+      next.inspectedPending = undefined;
+      next.decoded = undefined;
+    }
     const request = patch.modal?.request;
     if (request?.requestId && request.state && next.pending.some(row => row.requestId === request.requestId))
       next.pending = next.pending.map(row => row.requestId === request.requestId ? { ...row, result: request.state } : row);
@@ -211,7 +228,13 @@ export class TelecommandController {
       this.patch({ error: `最近输入保存失败：${message}` }, modelId);
     }
   }
+  endReedit() {
+    const state = this.getSnapshot();
+    this.patch({ reedit: undefined, specialSnapshot: undefined, values: this.visibleCommandValues(state),
+      valuesRevision: state.valuesRevision + 1, preview: undefined, previewStale: false });
+  }
   async clearValues() {
+    if (this.getSnapshot().reedit) return this.endReedit();
     const state = this.getSnapshot(); if (!state.protocol || !state.commandId) return;
     const key = this.valueKey(state.modelId, state.protocol.resourceId, state.commandId), timer = this.valueTimers.get(key); if (timer) clearTimeout(timer); this.valueTimers.delete(key);
     await this.flushValueKey(key);
@@ -690,6 +713,12 @@ export class TelecommandController {
   stageCategoryRename(from: string, to: string) { const s = this.getSnapshot(); if (!s.protocolDraft) return; if (this.hasEditorChanges(s)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'rename-category', from, to } } }); try { const protocolDraft = renameCategory(s.protocolDraft, from, to); this.patch({ protocolDraft, dirty: true, protocol: { ...s.protocol!, status: s.protocol?.status ?? 'OK', categories: protocolDraft.categories }, notice: `分类已改为“${to}”，保存协议库后写入文件。` }); void this.refreshCommands(); } catch (error) { this.patch({ error: String(error) }); } }
   stageNewCategory(category: string) { const s = this.getSnapshot(); if (!s.protocolDraft) return; if (this.hasEditorChanges(s)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'create-category', category } } }); try { const protocolDraft = addCategory(s.protocolDraft, category); this.patch({ protocolDraft, dirty: true, protocol: { ...s.protocol!, status: s.protocol?.status ?? 'OK', categories: protocolDraft.categories }, notice: `已创建分类“${category.trim()}”草稿。` }); } catch (error) { this.patch({ error: String(error) }); } }
   setValue(name: string, value: any) {
+    const editing = this.getSnapshot();
+    // Re-edit is a transient copy. Keep both the queue and recent inputs intact.
+    if (editing.reedit) {
+      this.patch({ values: { ...editing.values, [name]: value }, valuesRevision: editing.valuesRevision + 1, previewStale: !!editing.preview });
+      return;
+    }
     const state = this.getSnapshot(), definition = this.definitionForValues(state), fields: Record<string, any>[] = definition?.parameters ?? [];
     const matches = fields.filter(field => field.name === name && (field.input_mode ?? field.inputMode) !== 'fixed');
     if (matches.length !== 1) { this.patch({ error: `${matches.length ? '参数名称重复' : '当前指令中不存在参数'}：${name}` }); return; }
@@ -964,10 +993,18 @@ export class TelecommandController {
       const today = new Intl.DateTimeFormat('sv-SE').format(new Date());
       directory = [base, '独立指令', today].join(base.includes('\\') ? '\\' : '/');
     }
-    const filename = String(state.definition?.name || state.commandId || '指令').replace(/[<>:"/\\|?*]/g, '_') + '.bin';
+    const filename = (String(state.definition?.name || state.commandId || '指令') + (state.reedit ? '_副本' : '')).replace(/[<>:"/\\|?*]/g, '_') + '.bin';
     this.patch({ error: '', modal: { kind: 'save-bin', method, args: structuredClone(args), protocolVersion: state.protocol?.version, directory, managedDirectory: managed ? directory : undefined, filename, onSaved } });
   }
-  async generate() { const state = this.getSnapshot(); this.requestBinSave('tc.command.generate', { protocolResourceId: state.protocol?.resourceId, commandId: state.commandId, parameters: state.values, targetType: state.definition?.target_type }); }
+  private snapshotArgs(state: TcState) {
+    const snapshot = state.specialSnapshot;
+    const injection = snapshot?.items && isParameterInjection(state.definition) && state.values[injectionName] &&
+      compileInjection(snapshot.items).hex === state.values[injectionName];
+    const replacement = snapshot?.rows && isTelemetryReplacement(state.definition) && state.values[replacementName] &&
+      compileReplacement(snapshot.rows).hex === state.values[replacementName];
+    return injection || replacement ? { specialSnapshot: structuredClone(snapshot) } : {};
+  }
+  async generate() { const state = this.getSnapshot(); this.requestBinSave('tc.command.generate', { ...this.snapshotArgs(state), protocolResourceId: state.protocol?.resourceId, commandId: state.commandId, parameters: state.values, targetType: state.definition?.target_type }); }
   catalogChanged(modelId = this.activeId) {
     const s = this.states.get(modelId);
     if (s) this.patch({ catalogRevision: s.catalogRevision + 1 }, modelId);
@@ -993,7 +1030,9 @@ export class TelecommandController {
   async saveBinSettings() { const s = this.getSnapshot(); await this.work('保存 BIN 设置', async id => { const result = await this.api('tc.bin.metadata.update', { resourceId: s.binId, metadata: s.binSettings }, id); this.patch({ binInfo: result, binSettings: result.metadata, binSettingsDirty: false, modal: null, notice: '成品指令设置已保存。' }, id); if (this.getSnapshot().modelId === id) await this.refreshBins(0, true); }); }
   async readBin(offset = 0) { const s = this.getSnapshot(); await this.work('读取 BIN', async id => { const result = await this.api('tc.bin.read', { resourceId: s.binId, offset, length: 4096, ...(s.binVerifiedHash ? { expectedVersion: s.binVerifiedHash } : {}) }, id); this.patch({ binHex: result, binHexStale: false }, id); }); }
   async verifyBin() { const s = this.getSnapshot(); await this.work('校验 BIN', async id => { const result = await this.api('tc.bin.verify', { resourceId: s.binId }, id); this.patch({ binVerifiedHash: result.payloadHash, binInfo: { ...s.binInfo, file: result.file, metadata: result.metadata, status: 'OK' }, notice: '实际文件内容已校验；设备执行状态未知。' }, id); }); }
-  async decodeBin() { const s = this.getSnapshot(); if (s.dirty) return this.patch({ error: '当前协议库有未保存修改。请先保存协议库，再使用新定义解析 BIN。' }); if (!s.protocol) return this.patch({ error: '请先打开用于解析的协议库。' }); if (!s.binId) return this.patch({ error: '请先从 BIN 页选择要解析的文件。' }); await this.work('解析 BIN', async id => { const args = { resourceId: s.binId, protocolResourceId: s.protocol?.resourceId }; const result = await this.api('tc.bin.decode', args, id);
+  async decodeBin() { const s = this.getSnapshot(); if (s.dirty) return this.patch({ error: '当前协议库有未保存修改。请先保存协议库，再使用新定义解析 BIN。' }); if (!s.protocol) return this.patch({ error: '请先打开用于解析的协议库。' }); if (!s.binId) return this.patch({ error: '请先从 BIN 页选择要解析的文件。' }); await this.work('解析 BIN', async id => { const args = { resourceId: s.binId, protocolResourceId: s.protocol?.resourceId }; const result = { protocolVersion: s.protocol?.version, protocolResourceId: s.protocol?.resourceId,
+      ...await this.api('tc.bin.decode', args, id) } as TcResult;
+    if (s.binVerifiedHash && result.payloadHash !== s.binVerifiedHash) throw Error('RESOURCE_CHANGED · 文件内容已改变，请重新预览。');
     if (result.records) {
       const records = [...result.records];
       let cursor = result.nextOffset;
@@ -1007,17 +1046,95 @@ export class TelecommandController {
       }
       this.patch({ decoded: { ...result, records, nextOffset: null } }, id);
     } else this.patch({ decoded: result }, id); }); }
-  async previewBin(resourceId: string) {
+  async previewBin(resourceId: string, row?: PendingItem) {
     const { modelId, binSettingsDirty, busy } = this.getSnapshot();
     if (!modelId || binSettingsDirty || busy) return;
     await this.work('预览指令', async id => {
-      const result = await this.api('tc.bin.verify', { resourceId }, id);
+      this.patch({ currentPending: row?.key ?? this.getSnapshot().currentPending, inspectedPending: row?.key,
+        decoded: undefined, binId: '', binInfo: undefined, binVerifiedHash: undefined, binHex: undefined }, id);
+      const result = await this.api('tc.bin.verify', row ? pendingInput(row) : { resourceId }, id);
+      if (row && result.payloadHash !== row.hash) throw Error('待发项内容已改变，请重新加入。');
       const data = await this.api('tc.bin.read', { resourceId, expectedVersion: result.payloadHash, length: 4096 }, id);
       this.patch({ binId: resourceId, binInfo: result, binSettings: result.metadata, binHex: data,
         binVerifiedHash: result.payloadHash, binHexStale: false, decoded: undefined, binTab: 'info' }, id);
     });
     const now = this.getSnapshot();
     if (now.modelId === modelId && now.binId === resourceId && !now.error && now.protocol && !now.dirty && !now.externalChange) await this.decodeBin();
+  }
+  async previewPending(key: string) {
+    const s = this.getSnapshot(), row = s.pending.find(item => item.key === key);
+    if (!row || row.model !== s.modelId || s.busy || s.modal || s.binSettingsDirty) return;
+    const source = row.source;
+    if (source.kind === 'bin') return this.previewBin(source.resourceId, row);
+    await this.work('解析待发项', async id => {
+      this.patch({ currentPending: key, inspectedPending: key, binId: '', binInfo: undefined,
+        binHex: undefined, binVerifiedHash: undefined, decoded: undefined }, id);
+      if (s.protocol?.resourceId !== source.protocolResourceId || s.protocol?.version !== source.protocolVersion || s.dirty || s.externalChange)
+        throw Error('请先打开待发项对应的已保存协议版本。');
+      if (row.size > 65507) throw Error('待发项超过单条指令解析上限。');
+      const parts: string[] = [];
+      let offset = 0;
+      for (;;) {
+        const page = await this.api('tc.command.preview', { ...pendingInput(row), byteOffset: offset, byteLength: 4096 }, id);
+        if (page.payloadHash !== row.hash || page.protocolVersion !== source.protocolVersion || page.commandId !== source.commandId ||
+            page.protocolResourceId !== source.protocolResourceId || page.targetType !== row.target || page.totalBytes !== row.size)
+          throw Error('待发指令或协议已改变，请重新生成。');
+        parts.push(page.hex);
+        if (page.nextOffset == null) break;
+        if (!Number.isInteger(page.nextOffset) || page.nextOffset <= offset || page.nextOffset >= row.size) throw Error('待发指令分页异常。');
+        offset = page.nextOffset;
+      }
+      const hex = parts.join(' ');
+      const result = await this.api('tc.command.decode', { protocolResourceId: source.protocolResourceId,
+        commandId: source.commandId, parameters: source.parameters, hex,
+        ...(row.specialSnapshot ? { specialSnapshot: row.specialSnapshot } : {}) }, id);
+      if (result.protocolVersion !== source.protocolVersion) throw Error('解析期间协议版本已改变。');
+      this.patch({ decoded: { ...result, hex, payloadHash: row.hash, protocolResourceId: source.protocolResourceId } }, id);
+    });
+  }
+  async reeditDecoded() {
+    const state = this.getSnapshot(), result = state.decoded, decoded = result?.decoded, hash = result?.payloadHash;
+    const row = state.pending.find(item => item.key === state.inspectedPending);
+    const command = row?.source.kind === 'command' ? row.source : undefined;
+    const invalid = () => {
+      const live = this.getSnapshot();
+      return live.modelId !== state.modelId || live.decoded !== result || !hash || !live.protocol || live.dirty || live.externalChange ||
+        live.protocol.version !== result?.protocolVersion || live.protocol.resourceId !== result?.protocolResourceId ||
+        (row && (row.hash !== hash || live.inspectedPending !== row.key)) ||
+        (!command && ((live.binSettings.catalogHash && live.binSettings.catalogHash !== hash) || live.binHexStale || live.binVerifiedHash !== hash || live.binId !== result?.resourceId));
+    };
+    if (state.busy || state.modal || !hasUniqueDecodedMatch(decoded) || result?.records || invalid())
+      return this.patch({ error: '需要当前协议下唯一且有效的解析结果，请重新预览。' });
+    const match = decoded.matches[0], special = match.special, commandId = match.command_id;
+    const definition = state.protocolDraft?.commands.find(entry => entry.command_id === commandId);
+    if (!definition || !match.parameters || match.reencoded_exact === false || (command && command.commandId !== commandId) ||
+        (special && !special.verified) || (isParameterInjection(definition) && !special?.items?.length) ||
+        (isTelemetryReplacement(definition) && !special?.rows?.length))
+      return this.patch({ error: '缺少可验证的协议定义或专用参数，无法载入。' });
+    await this.work('校验编辑副本', async id => {
+      if (row) await this.checkPending(row, id);
+      else if ((await this.api('tc.bin.verify', { resourceId: state.binId, expectedVersion: hash }, id)).payloadHash !== hash)
+        throw Error('BIN 已改变，请重新预览。');
+      const values = structuredClone(match.parameters);
+      const proof = await this.api('tc.command.preview', { protocolResourceId: state.protocol!.resourceId,
+        commandId, parameters: values, targetType: definition.target_type, byteLength: 1 }, id);
+      if (invalid() || proof.protocolVersion !== state.protocol!.version || proof.payloadHash !== hash ||
+          proof.commandId !== commandId || proof.protocolResourceId !== state.protocol!.resourceId)
+        throw Error('重新编码与原始指令不一致，未载入编辑器。');
+      await this.selectCommand(commandId, true);
+      if (this.getSnapshot().fieldQuery && !invalid()) {
+        this.patch({ fieldQuery: '' }, id);
+        await this.searchFields();
+      }
+      const live = this.getSnapshot();
+      if (invalid() || live.commandId !== commandId || !live.definition) throw Error('当前指令已变化，请重新预览。');
+      const specialSnapshot = special?.items ? { items: structuredClone(special.items), revision: special.tableRevision,
+        ...(special.source === 'snapshot' ? { restoreHash: row?.specialSnapshot?.restoreHash ?? hash } : {}) } :
+        special?.rows ? { rows: structuredClone(special.rows), revision: '' } : undefined;
+      this.patch({ page: 'generate', mode: 'protocol', protocolTab: 'generate', fieldQuery: '',
+        values, valuesRevision: live.valuesRevision + 1, preview: undefined, previewStale: false, specialSnapshot,
+        reedit: { hash, name: row?.name || state.binInfo?.file?.name || commandId } }, id);
+    });
   }
   private appendPending(rows: PendingItem[], model: string) {
     const s = this.getSnapshot();
@@ -1053,7 +1170,7 @@ export class TelecommandController {
         p.protocolResourceId !== s.protocol?.resourceId || p.protocolVersion !== s.protocol?.version || p.commandId !== s.commandId ||
         (p.sendabilityKnown && !p.sendable) || (p.checksumKnown && !p.checksumValid) || !['standard', 'dynamics'].includes(p.targetType))
       return this.patch({ error: '请等待当前指令通过预览校验后再加入。' });
-    this.appendPending([{ key: crypto.randomUUID(), model: s.modelId, name: s.definition?.name || s.commandId, code: s.commandId,
+    this.appendPending([{ ...this.snapshotArgs(s), key: crypto.randomUUID(), model: s.modelId, name: s.definition?.name || s.commandId, code: s.commandId,
       hash: p.payloadHash, target: p.targetType, size: p.totalBytes, semantics: 'command_payload', source: {
         kind: 'command', protocolResourceId: p.protocolResourceId, protocolVersion: p.protocolVersion,
         commandId: s.commandId, parameters: structuredClone(s.values) } }], s.modelId);

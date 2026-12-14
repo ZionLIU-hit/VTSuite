@@ -45,7 +45,21 @@ QJsonObject withProtocolRemarks(QJsonObject decoded, const ProtocolDocument& doc
   for (int i = 0; i < matches.size(); ++i) {
     auto match = matches[i].toObject(); const auto id = match.value("command_id").toString();
     const auto definition = std::find_if(document.commands.begin(), document.commands.end(), [&](const auto& c) { return c.commandId == id; });
-    if (definition != document.commands.end()) match["remark"] = definition->description;
+    if (definition != document.commands.end()) {
+      match["remark"] = definition->description;
+      // Dedicated ZLQ generators share the normal command shape. Carry their
+      // declared identity with each candidate instead of inferring it from HEX.
+      const bool injection = definition->metadata.value("parameter_injection").toBool();
+      const bool replacement = definition->metadata.value("telemetry_replacement").toBool();
+      if (injection || replacement) {
+        match["specialKind"] = injection ? "parameter_injection" : "telemetry_replacement";
+        const bool even = definition->metadata.value("pad_payload_to_even").toBool();
+        if (injection == replacement || definition->packetFormat != "zlq"
+            || definition->fixedLength || (definition->autoReserve && !even))
+          match["specialLayoutUnsupported"] = true;
+        if (even) match["specialPadByte"] = double(definition->fillByte);
+      }
+    }
     auto fields = match.value("fields").toArray(); QJsonArray businessRows; QList<vtc::CommandParameterRow> clipboardRows;
     for (int j = 0; j < fields.size(); ++j) {
       auto field = fields[j].toObject(); const int index = field.value("field_index").toInt(-1);
@@ -174,7 +188,7 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
       require(!QFileInfo::exists(inputs[i].outputPath), "RESOURCE_EXISTS", "同名 BIN 已存在，请修改文件名；不会覆盖原文件。");
     }
     RequestGuard::checkpoint(); require(artifacts.exportBinaryCopies(inputs, &error), "BIN_SAVE_FAILED", error);
-    for (const auto& input : inputs) result.append(QJsonObject{{"name", QFileInfo(input.outputPath).fileName()}, {"path", input.outputPath}, {"source_command_id", input.sourceCommandId}, {"source_protocol_version", doc.version}, {"physical_index", input.physicalIndex}, {"target_type", input.metadata.value("target_type")}, {"binary_payload_semantics", "command_payload"}, {"size", input.bytes.size()}, {"saved", true}});
+    for (const auto& input : inputs) result.append(QJsonObject{{"name", QFileInfo(input.outputPath).fileName()}, {"path", input.outputPath}, {"source_command_id", input.sourceCommandId}, {"source_protocol_version", doc.version}, {"physical_index", input.physicalIndex}, {"target_type", input.metadata.value("target_type")}, {"binary_payload_semantics", "command_payload"}, {"size", input.bytes.size()}, {"sha256", QString::fromLatin1(QCryptographicHash::hash(input.bytes, QCryptographicHash::Sha256).toHex())}, {"saved", true}});
     event(scope, "tc.bin.saved", "OK", "BIN 已按指定名称保存，尚未发送。", {{"count", result.size()}, {"resourceRef", doc.resourceId}});
     return result;
   }

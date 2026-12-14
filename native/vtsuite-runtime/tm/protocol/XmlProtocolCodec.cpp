@@ -1393,6 +1393,13 @@ static bool importDraftImpl(const QString& filePath, QJsonObject* draft, QString
     if (!protocolDescription.isEmpty()) protocol.insert(QStringLiteral("description"), protocolDescription);
     if (!defaultEndianness.isEmpty()) protocol.insert(QStringLiteral("defaultEndianness"), defaultEndianness);
     if (!defaultBitNumbering.isEmpty()) protocol.insert(QStringLiteral("defaultBitNumbering"), defaultBitNumbering);
+    if (rootAttributes.hasAttribute(QStringLiteral("edsByteOffset"))) {
+        bool ok = false;
+        const auto offset = attribute(rootAttributes, "edsByteOffset").toInt(&ok);
+        if (!ok || offset < -65535 || offset > 65535)
+            return fail(error, QStringLiteral("EDS 报文偏置无效。"));
+        protocol.insert(QStringLiteral("edsByteOffset"), offset);
+    }
     if (!defaultNewTelemetryStart.isEmpty())
         protocol.insert(QStringLiteral("defaultNewTelemetryStart"),
                         defaultNewTelemetryStart);
@@ -1673,7 +1680,7 @@ bool XmlProtocolCodec::saveToFile(
     for (const QString& key : {QStringLiteral("protocolVersion"), QStringLiteral("createdAt"),
              QStringLiteral("description"), QStringLiteral("defaultEndianness"),
              QStringLiteral("defaultBitNumbering"),
-             QStringLiteral("defaultNewTelemetryStart"),
+             QStringLiteral("edsByteOffset"), QStringLiteral("defaultNewTelemetryStart"),
              QStringLiteral("telemetryIdDefaultPacket"),
              QStringLiteral("telemetryIdIncludesPacketNumber"),
              QStringLiteral("telemetryIdNumberStart"),
