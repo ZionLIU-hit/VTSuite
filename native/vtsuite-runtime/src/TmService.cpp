@@ -1,6 +1,7 @@
 #include "RpcPageBudget.h"
 #include <optional>
 #include "TmService.h"
+#include "core/SearchMatcher.h"
 #include "MonitoringService.h"
 #include "ResourceScope.h"
 #include "RecordingCleanup.h"
@@ -1448,7 +1449,7 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
   }
   if(method=="tm.telemetry.search"||method=="tm.telemetry.describe"){
     auto& d=document(m,scope,p.value("resourceId").toString());
-    const auto query=p.value("query").toString().trimmed();
+    const SearchMatcher search(p.value("query").toString());
     const auto ref=p.value("reference").toObject();
     const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(100),PageLimit);
     QJsonObject result{{"status","OK"},{"resourceId",d.resourceId},{"version",d.version},{"items",QJsonArray{}},{"offset",offset},{"limit",limit}};
@@ -1458,7 +1459,7 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
       const auto& f=d.definitions[i];
       if(!ref.isEmpty()&&!matches(f,ref,d.metadata))continue;
       const auto visibleId=identity(f,p.value("sourceId").toString(ref.value("sourceId").toString()),p.value("packetId").toString(ref.value("packetId").toString()),d.metadata).value("telemetryId").toString();
-      if(!query.isEmpty()&&!f.id.contains(query,Qt::CaseInsensitive)&&!visibleId.contains(query,Qt::CaseInsensitive)&&!f.originalId.contains(query,Qt::CaseInsensitive)&&!f.name.contains(query,Qt::CaseInsensitive)&&!f.sourceSymbol.contains(query,Qt::CaseInsensitive))continue;
+      if (!search({f.id, visibleId, f.originalId, f.name, f.sourceSymbol})) continue;
       const QJsonObject filter{{"telemetryId",visibleId},{"sourceId",p.value("sourceId")},{"packetId",p.value("packetId")}};
       if(!matches(f,filter,d.metadata))continue;
       if(total>=offset&&!full&&items.size()<limit){

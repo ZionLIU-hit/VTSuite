@@ -276,3 +276,41 @@ test('saving a searched tail field retains the active filter and stable field id
     assert.deepEqual(controller.errorField(), { name: '字段1500', index: 1499 }, 'error location must search the entire definition and prefer the full field name over prefixes');
   } finally { controller.dispose(); if (oldWindow === undefined) delete (globalThis as any).window; else (globalThis as any).window = oldWindow; }
 });
+
+test('command and parameter terms match across fields before slicing successive pages', async () => {
+  const oldWindow = (globalThis as any).window;
+  (globalThis as any).window = { innerWidth: 1280 };
+  const library = { subscribe: () => () => {}, getSnapshot: () => ({ selectedId: 'model-a' }) };
+  const controller = new TelecommandController(library as any, async () => { throw new Error('draft search must stay local'); });
+  try {
+    const parameters = Array.from({ length: 402 }, (_, index) => ({
+      name: '温度' + index, remark: index % 2 ? '传感器' : '电源', unit: 'Kelvin',
+    }));
+    const commands = Array.from({ length: 402 }, (_, index) => ({
+      command_id: 'Cmd' + index, name: '设置', category: index % 2 ? '热控/A组' : '电源/A组',
+      description: '测试', parameters: index === 1 ? parameters : [],
+    }));
+    controller.patch({ protocol: { status: 'OK', resourceId: 'r', version: '1' },
+      protocolDraft: createProtocolDraft({ resourceId: 'r', version: '1', commands }),
+      commandId: 'Cmd1', commandQuery: ' 热控　测试 CMD  设置 ', fieldQuery: '传感器\t温度 kelv' });
+    await controller.refreshCommands();
+    assert.equal(controller.getSnapshot().commandTotal, 201);
+    assert.equal(controller.getSnapshot().commandOffset, 200);
+    await controller.refreshCommands(200);
+    assert.equal(controller.getSnapshot().commands.at(-1)?.command_id, 'Cmd401');
+    assert.equal(controller.getSnapshot().commandOffset, undefined);
+    await controller.searchFields();
+    assert.equal(controller.getSnapshot().fieldMatchedCount, 201);
+    assert.equal(controller.getSnapshot().nextFieldOffset, 200);
+    await controller.loadFields();
+    assert.equal(controller.getSnapshot().fields.at(-1)?.index, 401);
+    assert.equal(controller.getSnapshot().nextFieldOffset, undefined);
+    controller.patch({ commandQuery: '设置 不存在' });
+    await controller.refreshCommands();
+    assert.equal(controller.getSnapshot().commandTotal, 0);
+  } finally {
+    controller.dispose();
+    if (oldWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = oldWindow;
+  }
+});

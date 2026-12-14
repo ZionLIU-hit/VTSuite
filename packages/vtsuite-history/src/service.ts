@@ -1,3 +1,4 @@
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { mkdir, readdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -496,9 +497,8 @@ export class HistoryService {
         const all = Array.isArray(result.sources) ? result.sources : Array.isArray(result.items) ? result.items : [];
         const rows = all.filter((value): value is HistoryRecord => !!value && typeof value === 'object' && !Array.isArray(value));
         const exact = rows.filter(item => [item.id, item.recordingId, item.sessionId].some(value => value === selector));
-        const matched = exact.length ? exact : rows.filter(item =>
-          [item.displayName, item.name].some(value => typeof value === 'string'
-            && value.toLocaleLowerCase().includes(selector.toLocaleLowerCase())));
+        const matchesName = createSearchMatcher(selector);
+        const matched = exact.length ? exact : rows.filter(item => matchesName([item.displayName, item.name]));
         for (const source of matched) {
           // A managed database includes pending legacy sessions. The subsequent
           // walk of registered directories may encounter the same file again.

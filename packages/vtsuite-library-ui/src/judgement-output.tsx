@@ -11,25 +11,29 @@ type Props = {
 };
 const field: React.CSSProperties = { display: 'grid', minWidth: 0, gap: 3 };
 const row: React.CSSProperties = { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 12px' };
-const modes = { failure: '仅失败时出图', always: '始终出图', never: '不出图' } as const;
+const modes = { failure: '仅失败时出图', always: '始终出图', never: '只入表，不出图' } as const;
 const flags = [['showThresholds', '判据阈值'], ['showWindow', '判读区间'], ['showCommands', '发令标记']] as const;
-const identity = (v: ReportVariable) => JSON.stringify([v.sourceId ?? '', v.packetId ?? '', v.telemetryId]);
+export const reportVariableKey = (v: ReportVariable) => JSON.stringify([v.sourceId ?? '', v.packetId ?? '', v.telemetryId]);
 
 // Keep references only. Neither a full definition nor a copy of live data belongs to the report settings.
+export function reportVariable(definition: Definition): ReportVariable | undefined {
+  const ref = definition.identity && typeof definition.identity === 'object' ? definition.identity as Definition : {};
+  const telemetryId = String(ref.telemetryId ?? definition.telemetryId ?? definition.id ?? '').trim();
+  if (!telemetryId) return;
+  return {
+    telemetryId,
+    sourceId: String(ref.sourceId ?? definition.sourceId ?? ''),
+    packetId: String(ref.packetId ?? definition.packetId ?? ''),
+    name: String(definition.name || telemetryId),
+    unit: String(definition.unit ?? ''),
+  };
+}
+
 export function addReportVariables(current: ReportVariable[], picked: Definition[]): ReportVariable[] {
-  const variables = new Map(current.map(v => [identity(v), v]));
+  const variables = new Map(current.map(v => [reportVariableKey(v), v]));
   for (const definition of picked) {
-    const ref = definition.identity && typeof definition.identity === 'object' ? definition.identity as Definition : {};
-    const telemetryId = String(ref.telemetryId ?? definition.telemetryId ?? definition.id ?? '').trim();
-    if (!telemetryId) continue;
-    const variable: ReportVariable = {
-      telemetryId,
-      sourceId: String(ref.sourceId ?? definition.sourceId ?? ''),
-      packetId: String(ref.packetId ?? definition.packetId ?? ''),
-      name: String(definition.name || telemetryId),
-      unit: String(definition.unit ?? ''),
-    };
-    variables.set(identity(variable), variable);
+    const variable = reportVariable(definition);
+    if (variable) variables.set(reportVariableKey(variable), variable);
   }
   return [...variables.values()];
 }
@@ -62,16 +66,18 @@ export function ReportSettings({ value, onChange, browse, children, scope }: Pro
     </label>;
   return <details style={{ marginTop: 7, minWidth: 0, borderTop: '1px solid var(--vt-test-line,var(--sm-border))' }}>
     <summary style={{ cursor: 'pointer', paddingBlock: 6, fontWeight: 600 }}>报告设置
-      <small style={{ marginInlineStart: 8, fontWeight: 400 }}>{included ? modes[plot] : '不纳入报告'}</small>
+      <small style={{ marginInlineStart: 8, fontWeight: 400 }}>{!included ? '仅计入汇总' : plot === 'never' ? modes.never : '写入明细表 · ' + modes[plot]}</small>
     </summary>
     {children}
     <div key={scope} style={{ display: 'grid', gap: 8, paddingBlock: 5 }}>
       <div style={row}>
-        {checked('纳入报告', 'include')}
+        {checked('写入判读明细表', 'include')}
         {included && <select aria-label="自动出图" value={plot}
           onChange={event => update({ plot: event.target.value as ReportOptions['plot'] })}>
           {Object.entries(modes).map(([mode, text]) => <option key={mode} value={mode}>{text}</option>)}
         </select>}
+        {!included ? <small>仍计入报告汇总，不写入明细表。</small> :
+          plot === 'never' && <small>保留判读项、判读要求、实测结果和结论。</small>}
       </div>
       {included && plot !== 'never' && <>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,130px),1fr))', maxWidth: 680, gap: 8 }}>
@@ -86,13 +92,15 @@ export function ReportSettings({ value, onChange, browse, children, scope }: Pro
         <div style={row}>
           {browse && <button type="button" onClick={() => browse(selection => {
             if (selection.length) update({ variables: addReportVariables(variables, selection) });
-          })}>叠加对比曲线…</button>}
-          {browse && <small>只用于同图对比，不参与判读。</small>}
+          })}>浏览选取对比曲线…</button>}
+          {browse && <small>对比曲线不参与判读。</small>}
+        </div>
+        <div style={{ ...row, gap: 6 }}>
           {variables.map((variable, index) => {
             const name = variable.name && variable.name !== variable.telemetryId
               ? variable.name + ' · ' + variable.telemetryId : variable.telemetryId;
-            return <span key={identity(variable)} style={{ overflowWrap: 'anywhere' }}>{name}{' '}
-              <button type="button" aria-label={'移除对比曲线 ' + name} onClick={() =>
+            return <span key={reportVariableKey(variable)} style={{ ...row, gap: 5, background: 'color-mix(in srgb, currentColor 6%, transparent)', borderRadius: 5, padding: '2px 6px', overflowWrap: 'anywhere' }}>{name}{' '}
+              <button type="button" style={{ padding: '0 3px', border: 0, minHeight: 'auto', background: 'transparent' }} aria-label={'移除对比曲线 ' + name} onClick={() =>
                 update({ variables: variables.filter((_, n) => n !== index) })}>×</button>
             </span>;
           })}

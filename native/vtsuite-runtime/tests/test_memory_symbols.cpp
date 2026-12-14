@@ -623,6 +623,11 @@ private slots:
                 return symbol.qualifiedName == QStringLiteral("fortranmatrix");
             });
         QVERIFY(reopenedFortran != reopened.symbols().cend());
+        const auto multiWord = reopened.searchSymbols(QStringLiteral("  MATRIX　\tfortran  "));
+        QVERIFY(std::any_of(multiWord.cbegin(), multiWord.cend(), [](const SymbolDescriptor &symbol) {
+            return symbol.qualifiedName == QStringLiteral("fortranmatrix");
+        }));
+        QVERIFY(reopened.searchSymbols(QStringLiteral("matrix no_such_symbol")).isEmpty());
         QCOMPARE(reopenedFortran->arrayDimensions.size(), 2);
         QCOMPARE(reopenedFortran->arrayDimensions.at(0).lowerBound, qint64(-2));
         QCOMPARE(reopenedFortran->arrayDimensions.at(1).byteStride, qint64(24));

@@ -1,0 +1,57 @@
+.vt-test-inspector-body .vt-test-block.vt-test-action { --vt-block-color: #3579e6; }
+.vt-test-inspector-body .vt-test-block.vt-test-trigger { --vt-block-color: #e8a338; }
+.vt-test-inspector-body .vt-test-block.vt-test-verdict { --vt-block-color: #159d80; }
+.vt-test-inspector-body .vt-test-block:is(.vt-test-action,.vt-test-trigger,.vt-test-verdict) {
+  background: color-mix(in srgb, var(--vt-block-color) 7%, var(--vt-test-bg));
+  box-shadow: inset 3px 0 color-mix(in srgb, var(--vt-block-color) 65%, var(--vt-test-bg));
+}
+.vt-test-inspector-body .vt-criterion-source {
+  display: flex; min-width: 0; align-items: center; gap: 3px;
+}
+.vt-criterion-source .vt-test-field { flex: 1; min-width: 0; }
+.vt-test-inspector-body .vt-criterion-source > button {
+  flex: none; min-height: 26px; padding: 2px 4px; border: 0; color: var(--vt-test-accent); background: none;
+}
+.vh-dialog.vt-telemetry-browser {
+  --vh-bg: var(--vt-test-bg, var(--dsw-alias-bg-base, white));
+  --vh-text: var(--vt-test-text, var(--dsw-alias-label-primary, #293648));
+  --vh-muted: var(--vt-test-muted, var(--dsw-alias-label-secondary, #657185));
+  --vh-line: var(--vt-test-line, var(--dsw-alias-border-l2, #dce1e7));
+  --vh-accent: var(--vt-test-accent, var(--dsw-alias-state-business-primary, #2563eb));
+  --vh-panel: var(--vh-bg);
+  color: var(--vh-text); background: var(--vh-bg); width: min(1080px,96vw); max-height: 88vh;
+  border: 1px solid var(--vh-line); border-radius: 8px; box-shadow: 0 14px 50px #16203622; padding: 0;
+}
+.vh-dialog.vt-telemetry-browser[open] { display: flex; flex-direction: column; }
+.vh-dialog.vt-telemetry-browser::backdrop { background: #16203644; }
+.vt-telemetry-browser > :is(header, footer) { display: flex; align-items: center; flex: none; gap: 8px; padding: 9px 13px; }
+.vt-telemetry-browser > header { border-bottom: 1px solid var(--vh-line); cursor: move; }
+.vt-telemetry-browser > footer { border-top: 1px solid var(--vh-line); }
+.vt-telemetry-browser > header strong, .vt-telemetry-browser .vh-flex { flex: 1; font-size: 14px; }
+.vt-telemetry-browser .vh-dialog-body { min-height: 0; overflow: auto; padding: 12px 14px; }
+.vt-telemetry-browser .vh-variable-search { display: flex; align-items: center; gap: 5px; margin: 6px 0; }
+.vt-telemetry-browser .vh-variable-search > input { flex: 1; min-width: 0; height: 30px; padding: 4px 8px; }
+.vt-telemetry-browser .vh-muted, .vt-telemetry-browser .vh-empty { color: var(--vh-muted); }
+.vt-telemetry-browser .vh-empty { padding: 16px; }
+.vt-telemetry-browser .vh-variables {
+  height: min(46vh,480px); max-height: 46vh; overflow: auto; border: 1px solid var(--vh-line); border-radius: 4px;
+}
+.vt-telemetry-browser .vh-variable-row {
+  display: grid; grid-template-columns: 16px minmax(0,1fr); align-items: start; gap: 5px;
+  padding: 5px 6px; border-bottom: 1px solid var(--vh-line); cursor: pointer; user-select: none;
+}
+.vt-telemetry-browser .vh-variable-row input { min-height: 0; width: 14px; height: 14px; margin: 2px 0 0; }
+.vt-telemetry-browser .vh-variable-main { display: flex; min-width: 0; flex-direction: column; line-height: 1.25; }
+.vt-telemetry-browser .vh-variable-main > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vt-telemetry-browser .vh-variable-main strong { font-size: 13pt; font-weight: 400; color: var(--vh-text); }
+.vt-telemetry-browser .vh-variable-main small { font: 10pt/1.3 ui-monospace,Consolas,monospace; color: var(--vh-muted); }
+.vt-telemetry-browser .vh-variable-row:is(:hover,[aria-selected=true]) {
+  background: color-mix(in srgb,var(--vh-accent) 8%,var(--vh-bg));
+}
+.vt-telemetry-browser .vh-variable-row[aria-disabled=true] { opacity: .6; }
+.vt-telemetry-browser .vh-btn, .vt-telemetry-browser .vh-variable-search > input {
+  border: 1px solid var(--vh-line); color: var(--vh-text); border-radius: 5px; background: var(--vh-bg);
+}
+.vt-telemetry-browser .vh-btn { min-height: 30px; padding: 4px 10px; cursor: pointer; }
+.vt-telemetry-browser button.vtm-confirm-action { background: var(--vh-accent); color: white; border-color: var(--vh-accent); }
+.vt-telemetry-browser .vh-btn:disabled { opacity: .5; cursor: default; }

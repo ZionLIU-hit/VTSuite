@@ -1,3 +1,4 @@
+#include "core/SearchMatcher.h"
 #include "RpcPageBudget.h"
 #include "TcService.h"
 #include "RuntimeError.h"
@@ -253,11 +254,15 @@ QJsonObject TcService::command(const QString& method, const QJsonObject& p, cons
     return {{"status", "OK"}, {"protocolResourceId", doc.resourceId}, {"commandId", commandId}, {"values", values}, {"bindings", valueBindings(values)}};
   }
   if (method == "tc.command.list" || method == "tc.command.search") {
-    const auto query = p.value("query").toString(); const auto category = p.value("category").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100);
+    const SearchMatcher matches(p.value("query").toString()); const auto category = p.value("category").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100);
     require(offset >= 0 && limit >= 1 && limit <= 200, "INVALID_ARGUMENT", "指令分页参数无效。");
     QJsonArray items; int total = 0;
     const auto generator = p.value("generatorType").toString();
-    for (const auto& c : doc.commands) if ((query.isEmpty() || (c.commandId + c.name + c.description).contains(query, Qt::CaseInsensitive)) && (category.isEmpty() || category == c.category) && (generator.isEmpty() || generator == c.generatorType)) { if (total >= offset && items.size() < limit) items.append(vtc::ProtocolService::summary(c)); ++total; }
+    for (const auto& c : doc.commands) {
+      if ((!category.isEmpty() && category != c.category) || (!generator.isEmpty() && generator != c.generatorType)) continue;
+      if (!matches({c.commandId, c.name, c.description, c.category.isEmpty() ? QStringLiteral("未分类") : c.category})) continue;
+      if (total++ >= offset && items.size() < limit) items.append(vtc::ProtocolService::summary(c));
+    }
     return {{"status", "OK"}, {"commands", items}, {"total", total}, {"nextOffset", offset + limit < total ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"protocolVersion", doc.version}};
   }
   if (method == "tc.command.describe") {
@@ -268,10 +273,11 @@ QJsonObject TcService::command(const QString& method, const QJsonObject& p, cons
     QJsonObject result{{"status","OK"},{"definition",definition},{"fieldIndices",QJsonArray{}},{"initialValues",QJsonObject{}},
       {"fieldOffset",offset},{"fieldCount",fields.size()},{"protocolVersion",doc.version},{"protocolResourceId",doc.resourceId}};
     RpcPageBudget budget(result);QJsonArray page,indices,counted;QJsonObject initialValues;
-    int matched=0;bool full=false;const auto query=p.value("fieldQuery").toString();
+    int matched=0;bool full=false;const SearchMatcher matches(p.value("fieldQuery").toString());
     for(int i=0;i<fields.size();++i){
       const auto field=fields[i].toObject();
-      if(!query.isEmpty()&&!(field.value("name").toString()+field.value("remark").toString()+field.value("unit").toString()+QString::number(i+1)).contains(query,Qt::CaseInsensitive))continue;
+      if (!matches.empty() && !matches({field.value("name").toString(), field.value("remark").toString(),
+                                        field.value("unit").toString(), QString::number(i + 1)})) continue;
       if(matched++<offset||full||page.size()>=limit)continue;
       const auto value=vtc::resolvedInputValue(c->fields[i]);
       QJsonObject row{{"field",field},{"index",i}};

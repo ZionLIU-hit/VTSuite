@@ -1,3 +1,4 @@
+#include "core/SearchMatcher.h"
 #include "memory/MemorySymbols.h"
 #include "memory/DwarfParser.h"
 #include "core/OperationControl.h"
@@ -1253,7 +1254,18 @@ void MemorySymbolService::adoptAddressOperations(QList<MemoryOperation> operatio
     for (auto &operation : operations_) { operation.firmwareSha256.clear(); operation.symbolId = 0; }
 }
 
-QList<SymbolDescriptor> MemorySymbolService::searchSymbols(const QString &query, bool fuzzy) const { const QString needle = query.trimmed().toCaseFolded(); QList<SymbolDescriptor> result; if (needle.isEmpty()) return result; for (const auto &symbol : symbols_) { const QString haystack = (symbol.name + " " + symbol.qualifiedName + " " + symbol.typeName + " " + symbol.sourceFile).toCaseFolded(); if (fuzzy ? haystack.contains(needle) : haystack == needle) result.append(symbol); } return result; }
+QList<SymbolDescriptor> MemorySymbolService::searchSymbols(const QString &query, bool fuzzy) const {
+    const vtsuite::SearchMatcher matches(query);
+    QList<SymbolDescriptor> result;
+    if (matches.empty()) return result;
+    const auto exact = fuzzy ? QString() : query.trimmed().toCaseFolded();
+    for (const auto &symbol : symbols_) {
+        if (fuzzy ? matches({symbol.name, symbol.qualifiedName, symbol.typeName, symbol.sourceFile})
+                  : (symbol.name + " " + symbol.qualifiedName + " " + symbol.typeName + " " + symbol.sourceFile).toCaseFolded() == exact)
+            result.append(symbol);
+    }
+    return result;
+}
 
 bool MemorySymbolService::addWriteOperation(qint64 symbolId, QString *error) {
     if (!hasFirmware()) { if (error) *error = "固件未加载"; return false; }

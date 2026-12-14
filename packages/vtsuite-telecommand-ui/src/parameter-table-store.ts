@@ -1,3 +1,4 @@
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -100,11 +101,10 @@ export class ParameterTableStore {
     if (args.action === 'search') {
       const table = await this.reader.load(modelId, file);
       if (!table) return { status: 'OK', info: null, rows: [], total: 0 };
-      const terms = String(args.query ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
-      const matches = terms.length ? table.rows.filter(row => {
-        const text = [row.name, row.symbol, row.variable, row.group, '0x' + row.code].join(' ').toLowerCase();
-        return terms.every(term => text.includes(term));
-      }) : table.rows;
+      const query = String(args.query ?? '').trim();
+      const matchesRow = createSearchMatcher(query);
+      const matches = query ? table.rows.filter(row => matchesRow(
+        [row.name, row.symbol, row.variable, row.group, '0x' + row.code])) : table.rows;
       const start = Math.max(0, Math.floor(Number(args.offset) || 0));
       return { status: 'OK', info: summarize(table), rows: matches.slice(start, start + 60), total: matches.length };
     }

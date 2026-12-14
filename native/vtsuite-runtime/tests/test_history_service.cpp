@@ -83,7 +83,8 @@ private slots:
     HistoryCallContext context;
     context.modelId = QStringLiteral("model");
     TelemetryDefinition variable;
-    variable.id = variable.name = variable.sourceSymbol = QStringLiteral("V");
+    variable.id = variable.sourceSymbol = QStringLiteral("V");
+    variable.name = QStringLiteral("母线电压");
     variable.dataType = TelemetryDataType::UInt64;
     variable.declaredLength = 8;
     variable.bitWidth = 64;
@@ -101,6 +102,11 @@ private slots:
     QCOMPARE(both.last().toObject().value("id").toString(), sessions.first());
     args["recordingId"] = sessions.first();
     QCOMPARE(service.call("tm.history.variables", args, {}, context).value("variables").toArray().size(), 1);
+    args["keyword"] = QStringLiteral("  电压  v  ");
+    QCOMPARE(service.call("tm.history.variables", args, {}, context).value("variables").toArray().size(), 1);
+    args["keyword"] = QStringLiteral("电压 电流");
+    QCOMPARE(service.call("tm.history.variables", args, {}, context).value("variables").toArray().size(), 0);
+    args.remove("keyword");
     const auto oldName = sessions.first() + QStringLiteral(".sqlite");
     QVERIFY(QFile::copy(QDir(data).filePath(oldName), QDir(database).filePath(oldName)));
     QCOMPARE(list().size(), 2);

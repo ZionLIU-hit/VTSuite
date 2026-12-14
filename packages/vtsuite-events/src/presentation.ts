@@ -58,36 +58,73 @@ export function businessValue(value: unknown): string {
   return String(value);
 }
 
-// The archive includes preparation, authorization and write events. Present
-// just the newest phase of each request, not three apparent sends.
-export function latestSendEvents(events: VTSuiteEvent[]) {
-  const seen = new Set<string>(), rows: VTSuiteEvent[] = [];
-  for (let i = events.length - 1; i >= 0; i--) {
-    const event = events[i];
-    if (event.requestId && seen.has(event.requestId)) continue;
-    if (event.requestId) seen.add(event.requestId);
-    rows.push(event);
+export function mergeEventPage(current: VTSuiteEvent[], page: VTSuiteEvent[], boundary: number) {
+  if (!page.length && (!current.length || current[0].seq > boundary)) return current;
+  const rows = new Map<string, VTSuiteEvent>();
+  for (const event of [...current, ...page]) {
+    if (event.seq > boundary) rows.set(event.eventId, event);
   }
-  return rows;
+  return [...rows.values()].sort((a, b) => a.seq - b.seq);
 }
 
-const sendTime = new Intl.DateTimeFormat('zh-CN', {
+export function isSend(event: VTSuiteEvent) {
+  return event.type.startsWith('tc.send.');
+}
+
+// Group only send phases. Other events (especially alarms) may carry the same
+// correlation id. Retain the original ordered phases for inspection and export.
+export function eventGroups(events: VTSuiteEvent[]) {
+  const groups = new Map<string, VTSuiteEvent[]>();
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
+    const id = event.requestId || event.details?.requestId;
+    const key = isSend(event) && id ? JSON.stringify([event.modelId, id]) : event.eventId;
+    const phases = groups.get(key);
+    if (phases) phases.push(event);
+    else groups.set(key, [event]);
+  }
+  return [...groups.values()].map(phases => {
+    const latest = phases[0];
+    if (phases.length === 1) return { latest, phases };
+    // Recovery records may carry only the request id. Recover identity from
+    // that request's own archive, never its status, timestamps or wire result.
+    const details = { ...latest.details };
+    for (const key of ['commandId', 'commandName', 'target', 'targetType', 'commandHexPreview', 'commandHexTruncated']) {
+      if (details[key] == null) details[key] = phases.find(item => item.details?.[key] != null)?.details?.[key];
+    }
+    return { latest: { ...latest, details }, phases };
+  });
+}
+
+export function latestSendEvents(events: VTSuiteEvent[]) {
+  return eventGroups(events).map(group => group.latest).filter(isSend);
+}
+
+const localDate = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' });
+const localTime = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23',
 });
+export function rowTimestamp(event: VTSuiteEvent) {
+  const ns = String(event.details?.sentAtNs ?? '');
+  const timestamp = new Date(isSend(event) && /^\d{16,19}$/.test(ns) ? Number(ns.slice(0, -6)) : event.timestampUtc);
+  return Number.isFinite(timestamp.getTime())
+    ? { date: localDate.format(timestamp), time: localTime.format(timestamp), utc: timestamp.toISOString() }
+    : { date: '时间无效', time: '—', utc: undefined };
+}
+
 export function sendEventRow(event: VTSuiteEvent) {
   const d = event.details ?? {};
   const target = (d.target ?? event.target ?? {}) as Record<string, unknown>;
-  const fallback = d.targetType === 'standard' ? '标准' : d.targetType === 'dynamics' ? '动力学' : '—';
-  const time = new Date(d.sentAtNs && /^\d{16,19}$/.test(String(d.sentAtNs))
-    ? Number(String(d.sentAtNs).slice(0, -6)) : event.timestampUtc);
+  const type = d.targetType ?? target.targetType;
+  const fallback = type === 'standard' ? '标准' : type === 'dynamics' ? '动力学' : '—';
   const written = event.status === 'LOCAL_UDP_WRITTEN';
   return {
-    time: Number.isFinite(time.getTime()) ? sendTime.format(time) : '—',
+    ...rowTimestamp(event),
     code: String(d.commandId || '—'), name: String(d.commandName || (d.commandId ? '—' : event.summary)),
     endpoint: String(target.interfaceName || fallback),
     address: target.host && target.port ? target.host + ':' + target.port : '',
     hex: String(d.commandHexPreview || d.commandHex || '—') + (d.commandHexTruncated ? ' …' : ''),
     status: written ? '本机已写入' : eventStatus(event.status),
-    reason: String(d.error || eventStatus(event.status)),
+    reason: String(d.error || d.reason || eventStatus(event.status)),
   };
 }

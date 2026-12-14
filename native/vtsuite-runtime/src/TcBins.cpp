@@ -1,3 +1,4 @@
+#include "core/SearchMatcher.h"
 #include "RpcPageBudget.h"
 #include "TcService.h"
 #include "RuntimeError.h"
@@ -33,11 +34,11 @@ BinIndex binIndex(QSqlDatabase db, const QString& modelId) {
   return index;
 }
 
-bool matchesBin(const QString& path, const QJsonObject& meta, const QString& query) {
-  if (query.isEmpty() || path.contains(query, Qt::CaseInsensitive)) return true;
-  for (const auto key : {"commandCode", "commandName", "category", "sourceCommandId"})
-    if (meta.value(key).toString().contains(query, Qt::CaseInsensitive)) return true;
-  return false;
+bool matchesBin(const QString& name, const QJsonObject& meta, const SearchMatcher& matches) {
+  if (matches.empty()) return true;
+  const auto category = meta.value("category").toString();
+  return matches({name, meta.value("commandCode").toString(), meta.value("commandName").toString(),
+                  category.isEmpty() ? QStringLiteral("未分类") : category, meta.value("sourceCommandId").toString()});
 }
 
 // Workset ids are persisted across restarts. They are not proof of a current
@@ -108,7 +109,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     const auto all = openedOnly
         ? scope.registeredFiles(items, {"bin"}, sourceId, deadline, "command_library")
         : scope.enumerate({"bin"}, sourceId, deadline, {}, "command_library");
-    const auto query = p.value("query").toString().trimmed();
+    const SearchMatcher query(p.value("query").toString());
     const auto category = p.value("category").toString();
     const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100);
     require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。");
@@ -283,18 +284,20 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     state["items"] = retained; putState(m.id, "bin-workset", state); return {{"status", "OK"}, {"sourceFilesDeleted", false}};
   }
   if (method == "tc.bin.workset.list" || method == "tc.bin.workset.refresh") {
-    const auto query = p.value("query").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。");
+    const SearchMatcher query(p.value("query").toString()); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。");
     QJsonArray result; int total = 0;
-    QSet<QString> seen;
-    for (const auto& value : items) {
-      const auto file = openedBin(scope, value.toString());
-      if (file.isEmpty() || seen.contains(file.toCaseFolded())) continue;
-      seen.insert(file.toCaseFolded());
-      const auto info = getState(m.id, "bin-meta:" + value.toString());
-      if (!matchesBin(file, info, query)) continue;
-      if (total++ >= offset && result.size() < limit)
-        result.append(QJsonObject{{"resourceId", value}, {"state", "OPENED"},
-                                  {"file", fileMetadata(file)}, {"metadata", info}});
+    const auto files = scope.registeredFiles(items, {"bin"}, p.value("sourceId").toString(),
+        qint64(p.value("deadlineUtcMs").toDouble()), "command_library");
+    for (const auto& value : files) {
+      auto row = value.toObject();
+      const auto id = row.take("resourceId").toString();
+      const auto info = getState(m.id, "bin-meta:" + id);
+      if (!matchesBin(row.value("name").toString(), info, query)) continue;
+      if (total++ < offset || result.size() >= limit) continue;
+      row.remove("sourceId");
+      row.remove("resourceKind");
+      row.remove("state");
+      result.append(QJsonObject{{"resourceId", id}, {"state", "OPENED"}, {"file", row}, {"metadata", info}});
     }
     return {{"status", "OK"}, {"items", result}, {"total", total}, {"payloadsRead", 0}, {"nextOffset", offset + limit < total ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}};
   }

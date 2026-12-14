@@ -537,6 +537,8 @@ private slots:
         const auto nameSearch = filterProtocolIssues(
             issues, QStringLiteral("all"), QStringLiteral("LATE_ERROR"));
         QCOMPARE(nameSearch.size(), 1);
+        QCOMPARE(filterProtocolIssues(issues, QStringLiteral("all"), QStringLiteral("  late_error  tm10 ")), nameSearch);
+        QVERIFY(filterProtocolIssues(issues, QStringLiteral("all"), QStringLiteral("late_error absent")).isEmpty());
     }
 
     void oneOversizeIssueStillHonorsResponseByteLimit()

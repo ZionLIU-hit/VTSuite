@@ -4,7 +4,7 @@ import {
   CommandBytes, Dialog, downloadRecord, Empty, evidenceRows, reasonText, Status, TextField, timestampFromNs,
 } from './components.js';
 import {
-  asJson, evidenceIdentity, isLive, localTime, normalizeHistoryEvidence, statusLabels, statusTone, summarizeExpectation, textOf,
+  asJson, evidenceIdentity, isLive, localTime, normalizeHistoryEvidence, statusLabels, statusTone, stepKinds, summarizeExpectation, textOf,
   type Abnormal, type Atom, type Call, type Json, type Publication, type QueueItem, type Run, type RunStep,
 } from './model.js';
 import { formatDuration, formatRelativeTime } from './duration.js';
@@ -213,8 +213,8 @@ export function Running({
       recordingContext: displayed.recordingContext ?? displayed.recording_context,
     });
   };
-  const toggleStepCollapsed = (stepId: string) => {
-    setCollapsedSteps(prev => ({ ...prev, [stepId]: !prev[stepId] }));
+  const toggleStepCollapsed = (stepId: string, collapsed: boolean) => {
+    setCollapsedSteps(prev => ({ ...prev, [stepId]: !collapsed }));
   };
   const launchRegression = (onlyFailed: boolean) => {
     if (!showTriage || !displayed?.specificationId || displayed.publicationRevision == null || !onLaunchPublication) return;
@@ -262,6 +262,8 @@ export function Running({
     onChange={event => onReportPolicy(event.currentTarget.value as ReportPolicy)}>
     <option value="manual">仅归档</option><option value="preview">结束后可预览</option><option value="auto">自动导出 Word</option>
   </select>;
+  const split = displayed?.steps?.some(step => runLane(step) === 'command') &&
+    displayed.steps.some(step => runLane(step) === 'verdict');
   const locateStep = (index: number) => {
     const row = stepsArea.current?.querySelector<HTMLElement>(`[data-run-step="${index}"]`);
     const step = displayed?.steps?.[index];
@@ -365,29 +367,45 @@ export function Running({
             {displayedMeta?.attribution && <span className="vt-triage-note" title={displayedMeta.attribution.reason}>{displayedMeta.attribution.reason}</span>}
           </div>}
 
-          <div ref={stepsArea} className="vt-monitor-layered">
+          <div ref={stepsArea} className="vt-monitor-layered vt-run-timeline" data-split={!!split}>
+            {split && <div className="vt-run-columns" aria-hidden="true">
+              <span>{displayed.steps.some(step => runLane(step) === 'other') ? '发令与流程' : '发令'}</span><span>步骤 · 时间 ↓</span><span>纯判读</span>
+            </div>}
             {(displayed.steps ?? []).map((step, index) => {
-              const collapsed = Boolean(collapsedSteps[step.stepId]);
-              const status = stepState(displayed, step);
-              const tone = statusTone(status);
-              const stamp = step.finishedAtUtc ?? step.startedAtUtc;
-              const isCurrent = isLive(displayed.status) && displayed.stepId === step.stepId;
-              const hasDetail = Boolean(step.message || evidenceRows(step.diagnostics).length);
-              return <section key={step.stepId} tabIndex={-1} data-run-step={index} className={'vt-step-group' + (isCurrent ? ' is-current' : '')} data-tone={tone}>
-                <header className="vt-step-group-head">
-                  <button type="button" className="vt-run-toggle" aria-expanded={hasDetail ? !collapsed : undefined}
-                    disabled={!hasDetail} onClick={() => toggleStepCollapsed(step.stepId)}>
-                    <span className="vt-step-chevron" aria-hidden="true">{hasDetail && (collapsed ? '▸' : '▾')}</span>
-                    <span className="vt-step-code">第 {index + 1} 步</span>
-                    <strong className="vt-step-name">{readable(step.name) || '未命名步骤'}</strong>
-                    <span className="vt-step-dot" data-tone={tone}/>
-                    <span className="vt-step-verdict" data-tone={tone}>{stepLabel(displayed, step)}</span>
-                    {stamp && <span className="vt-step-time">{localTime(stamp)}</span>}
-                  </button>
-                  {onHistory && step.startedAtUtc && <button type="button" className="vt-step-history-btn" title="查看历史曲线"
-                    onClick={() => history(step)}>曲线</button>}
-                </header>
-                {hasDetail && !collapsed && <div className="vt-step-group-body"><RunEvidence run={displayed} step={step}/></div>}
+              const tone = statusTone(stepState(displayed, step));
+              const lane = runLane(step);
+              const kind = step.kind === 'BRANCH' ? '分支发令'
+                : typeof step.kind === 'string' && Object.hasOwn(stepKinds, step.kind) ? stepKinds[step.kind as keyof typeof stepKinds] : '';
+              const isCurrent = isLive(displayed.status) && focused === step;
+              const rows = evidenceRows(step.diagnostics);
+              const hasDetail = Boolean(step.message || rows.length);
+              const collapsed = collapsedSteps[step.stepId] ?? (displayed.steps.length > 1 && step.status === 'PASS' && !step.message);
+              const brief = collapsed && rows.length ? readingSummary(step, rows) : '';
+              const stamp = step.finishedAtUtc || step.startedAtUtc;
+              const start = step.startedAtUtc && localTime(step.startedAtUtc);
+              const end = step.finishedAtUtc && localTime(step.finishedAtUtc);
+              const times = [start && '开始 ' + start, end && '结束 ' + end].filter(Boolean).join('　');
+              return <section key={step.stepId} tabIndex={-1} data-run-step={index} data-lane={lane}
+                className={'vt-run-row' + (isCurrent ? ' is-current' : '')} data-tone={tone} aria-label={`第 ${index + 1} 步 ${kind}`}>
+                <div className="vt-run-axis" title={times}>
+                  <span className="vt-step-code">{index + 1}</span>
+                  {stamp && <time className="vt-step-time" dateTime={stamp} aria-label={times}>{end || start}</time>}
+                </div>
+                <div className="vt-step-group">
+                  <header className="vt-step-group-head">
+                    <button type="button" className="vt-run-toggle" aria-expanded={hasDetail ? !collapsed : undefined}
+                      disabled={!hasDetail} onClick={() => toggleStepCollapsed(step.stepId, collapsed)}>
+                      <span className="vt-step-chevron" aria-hidden="true">{hasDetail && (collapsed ? '▸' : '▾')}</span>
+                      {kind && <span className="vt-run-kind">{kind}</span>}
+                      <strong className="vt-step-name" title={step.name}>{readable(step.name) || '未命名步骤'}</strong>
+                      {brief && <span className="vt-run-brief" title={brief}>{brief}</span>}
+                      <span className="vt-step-verdict" data-tone={tone}>{stepLabel(displayed, step)}</span>
+                    </button>
+                    {onHistory && step.startedAtUtc && <button type="button" className="vt-step-history-btn" title="查看历史曲线"
+                      onClick={() => history(step)}>曲线</button>}
+                  </header>
+                  {hasDetail && !collapsed && <div className="vt-step-group-body"><RunEvidence run={displayed} step={step} rows={rows}/></div>}
+                </div>
               </section>;
             })}
             {record?.nextOffset != null && section === 'record' && <div className="vt-monitor-load-more">
@@ -500,27 +518,45 @@ function stepLabel(run: Run, step: RunStep) {
   return statusLabels[status] ?? status;
 }
 
-function RunEvidence({ run, step }: { run: Run; step: RunStep }) {
-  const rows = evidenceRows(step.diagnostics);
+function runLane(step: RunStep) {
+  if (step.kind === 'VERDICT') return 'verdict';
+  if (step.kind === 'COMMAND' || step.kind === 'CONDITIONAL_SINGLE' || step.kind === 'BRANCH') return 'command';
+  return 'other';
+}
+
+function reading(step: RunStep, entry: Json) {
+  const criteria = asJson(asJson(step.judgement).criteria).atoms;
+  const sample = asJson(entry.referenced_sample ?? entry.sample ?? entry.frame);
+  const fallback = Array.isArray(criteria) && typeof entry.criterionIndex === 'number' ? criteria[entry.criterionIndex] : undefined;
+  const criterion = asJson(entry.criterion ?? fallback);
+  const name = shortReference(entry.name) || shortReference(entry.reference) || shortReference(evidenceIdentity(entry).telemetryId)
+    || shortReference(entry.telemetry_ref);
+  const raw = textOf(sample.raw ?? entry.raw);
+  const engineering = textOf(sample.value ?? entry.value ?? entry.actual ?? entry.currentValue);
+  const useRaw = criterion.value_source === 'RAW';
+  const value = useRaw ? raw : engineering;
+  return { sample, criterion, name, raw, value, useRaw };
+}
+
+function readingSummary(step: RunStep, rows: Json[]) {
+  const { name, value, useRaw } = reading(step, rows[0]);
+  if (!value || rows[0].reason === 'NOT_RECEIVED') return `${rows.length} 条记录`;
+  return `${name || '当前值'} ${useRaw ? '原码 ' : ''}${value}${rows.length > 1 ? '　+' + (rows.length - 1) : ''}`;
+}
+
+function RunEvidence({ run, step, rows }: { run: Run; step: RunStep; rows: Json[] }) {
+  const phase = ['DISPATCH', 'WAITING_TRIGGER', 'TRIGGER'].includes(step.phase ?? '') ? '触发'
+    : ['EXPECTATION', 'WAITING_EXPECTATION', 'EXPECT'].includes(step.phase ?? '') ? '判读' : '判据';
   const ended = !isLive(run.status) || !!step.finishedAtUtc;
   const message = readable(step.message);
-  const criteria = asJson(asJson(step.judgement).criteria).atoms;
   return <>
     {message && <div className="vt-run-message">{message}</div>}
     {rows.map((entry, index) => {
-      const sample = asJson(entry.referenced_sample ?? entry.sample ?? entry.frame);
+      const { sample, criterion, name, raw, value, useRaw } = reading(step, entry);
       const missing = entry.reason === 'NOT_RECEIVED';
       const stamp = entry.timestampUtc ?? entry.receiveTimeUtc ?? sample.timestampUtc ?? timestampFromNs(sample.receive_time_ns ?? entry.receive_time_ns);
       const seq = readable(sample.frame_sequence ?? entry.frameSequence ?? entry.frame_sequence ?? entry.frameSeq ?? entry.sequence ?? entry.seq ?? sample.sequence ?? sample.seq);
       const age = sample.age_ms ?? entry.ageMs ?? entry.age_ms ?? sample.ageMs;
-      const fallback = Array.isArray(criteria) && typeof entry.criterionIndex === 'number' ? criteria[entry.criterionIndex] : undefined;
-      const criterion = asJson(entry.criterion ?? fallback);
-      const name = shortReference(entry.name) || shortReference(entry.reference) || shortReference(evidenceIdentity(entry).telemetryId)
-        || shortReference(entry.telemetry_ref);
-      const raw = textOf(sample.raw ?? entry.raw);
-      const engineering = textOf(sample.value ?? entry.value ?? entry.actual ?? entry.currentValue);
-      const useRaw = criterion.value_source === 'RAW';
-      const value = useRaw ? raw : engineering;
       const expression = readable(criterion.expression ?? entry.expression);
       const target = readable(entry.target ?? entry.expected ?? entry.targetValue);
       const rule = criterion.op ? readable(summarizeExpectation({ atoms: [{ ...criterion, telemetry_ref: name || criterion.telemetry_ref } as Atom] }))
@@ -533,6 +569,7 @@ function RunEvidence({ run, step }: { run: Run; step: RunStep }) {
         typeof age === 'number' && '样本时龄 ' + formatDuration(age), !useRaw && raw && '原码 ' + raw,
       ].filter(Boolean).join('　');
       return <div key={index} className="vt-run-evidence">
+        {rule && <span className="vt-run-criterion">{phase} {typeof entry.criterionIndex === 'number' ? entry.criterionIndex + 1 : index + 1}</span>}
         {rule && <strong>{rule}</strong>}
         {!missing && value && <span>{expression && name ? name : useRaw ? '当前原码' : '当前值'} <b>{value}</b></span>}
         {reason && reason !== '—' && <span className="vt-run-result" data-match={entry.criterionState === 'TRUE'}>{expression && missing && name ? name + ' ' : ''}{reason}</span>}

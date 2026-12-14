@@ -1,3 +1,4 @@
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import specialStyles from '../../vtsuite-telecommand-ui/src/parameter-injection.css';
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
@@ -20,7 +21,7 @@ import { bindTestingAgent } from './agent-context.js';
 import { TestingController, isPublished, explorerVersion, type CommandDestination, type CommandTransfer } from './controller.js';
 import { ImportDialog } from './imports.js';
 import { LaunchDialog, startQueuedItem, type LaunchMeta } from './launch.js';
-import { asJson, isLive, type Json, type Phase, type Publication, type QueueItem, type Run } from './model.js';
+import { asJson, statusLabels, isLive, type Json, type Phase, type Publication, type QueueItem, type Run } from './model.js';
 import { Review, type LaunchMode } from './review.js';
 import { RunExplorer } from './run-explorer.js';
 import { saveRunMeta, type RunPurpose } from './run-meta.js';
@@ -31,9 +32,12 @@ import { Running } from './running.js';
 import styles from './styles.css';
 import editorStyles from './focus-editor.css';
 import resourceStyles from './resource-focus.css';
+import browserStyles from './telemetry-browser.css';
+import { TelemetryBrowser } from './telemetry-browser.js';
 import launchStyles from './launch.css';
 import runningStyles from './running.css';
 import reviewStyles from './review.css';
+import reviewCompact from './review-compact.css';
 import { activeCommandSource, currentProtocols } from './command-options.js';
 import { useCommandFiles } from './command-shelf.js';
 
@@ -115,7 +119,7 @@ function mount(ctx: Context) {
   };
   const getMonitorModal = () => monitorModalState;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + resourceStyles;
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + resourceStyles + '\n' + browserStyles;
     document.head.append(style);
     const sync = () => {
       const modelId = library.getSnapshot().selectedId;
@@ -150,14 +154,23 @@ function mount(ctx: Context) {
 
   function Explorer() {
     const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
+    const [query, setQuery] = useState('');
+    useEffect(() => setQuery(''), [state.modelId]);
+    const matches = createSearchMatcher(query);
+    const drafts = state.listed.map(item => ({
+      item, ...explorerVersion(item, state.catalogPublications, state.draft?.specification_id === item.specification_id && state.dirty),
+    })).filter(({item, revision, status}) => matches([item.name || '未命名细则', item.specification_id,
+      revision ? '第' + revision + '版' : '', status, statusLabels[status]]));
     const released = Array.from(new Map(state.catalogPublications.slice().sort((a, b) => a.publication_revision - b.publication_revision)
-      .filter(item => !state.listed.some(draft => draft.specification_id === item.specification_id)).map(item => [item.specification_id, item])).values());
+      .filter(item => !state.listed.some(draft => draft.specification_id === item.specification_id)).map(item => [item.specification_id, item])).values())
+      .filter(item => matches([item.name || '未命名细则', item.specification_id, '第' + item.publication_revision + '版', 'APPROVED', statusLabels.APPROVED]));
     return <nav className="vt-test-explorer" aria-label="测试细则资源">
       <div className="vt-test-explorer-head"><strong>测试细则</strong><button className="vt-test-icon" title="新建细则" aria-label="新建细则" disabled={!state.modelId || state.busy}
         onClick={() => { c.newDraft(); select(); }}>＋</button></div>
-      {state.listed.map(item => {
+      <input className="vt-test-spec-search" type="search" aria-label="搜索测试细则" placeholder="搜索名称、版本或状态" title="多个关键词用空格分隔"
+        value={query} onChange={e => setQuery(e.target.value)}/>
+      {drafts.map(({item, revision, status}) => {
         const current = state.draft?.specification_id === item.specification_id;
-        const { revision, status } = explorerVersion(item, state.catalogPublications, current && state.dirty);
         return <button key={item.specification_id} className="vt-test-explorer-item" aria-current={current ? 'true' : undefined}
           disabled={state.busy} onClick={() => { c.open(item.specification_id); select(); }}>
           <Mark/><span><strong>{item.name || '未命名细则'}</strong>
@@ -168,7 +181,7 @@ function mount(ctx: Context) {
         disabled={state.busy} onClick={() => { c.openReleased(item.specification_id); select(); }}>
         <Mark/><span><strong>{String(item.name || '未命名细则')}</strong><small>第 {item.publication_revision} 版 <Status value="APPROVED"/></small></span>
       </button>)}
-      {!state.listed.length && !released.length && <small className="vt-test-explorer-empty">{state.modelId ? '暂无已保存的细则' : '请先选择型号'}</small>}
+      {!drafts.length && !released.length && <small className="vt-test-explorer-empty">{query.trim() ? '没有匹配的细则' : state.modelId ? '暂无已保存的细则' : '请先选择型号'}</small>}
     </nav>;
   }
 
@@ -231,12 +244,9 @@ function mount(ctx: Context) {
     const directories = sources.filter(item => item.type === 'directory').map(item => ({ id: item.sourceId, label: item.displayName }));
     const telemetry = workbench.telemetrySelection;
     const definitions = useSyncExternalStore(telemetry?.subscribe ?? noSelection, () => telemetry?.definitions(modelId)) ?? [];
-    const browse = workbench.telemetrySelection ? (complete: (definitions: Json[]) => void) => {
-      workbench.telemetrySelection?.browse({
-        max: 30, ids: [], completed: picked => { if (c.getSnapshot().modelId === modelId) { complete(picked); select(); } },
-        cancelled: () => { if (c.getSnapshot().modelId === modelId) select(); },
-      });
-    } : undefined;
+    const [picker, setPicker] = useState<{ complete(rows: Json[]): void; limit: number }>();
+    useEffect(() => setPicker(undefined), [modelId, state.phase, state.draft]);
+    const browse = (complete: (rows: Json[]) => void, limit = 30) => setPicker({ complete, limit });
     const close = () => setModal(undefined);
     const showImport = () => c.beforeImport(() => {
       if (state.dirty) setImportGuard(true); else setModal({ kind: 'import' });
@@ -316,6 +326,12 @@ function mount(ctx: Context) {
         {state.publications.length > 0 && <p>该细则的已发布版本仍可从资源管理器查看。</p>}
         {state.error && <p role="alert" className="vt-test-inline-alert">{state.error}</p>}
       </Dialog>}
+      {picker && <TelemetryBrowser definitions={definitions} limit={picker.limit} onClose={() => setPicker(undefined)}
+        onSelect={rows => {
+          setPicker(undefined);
+          const live = c.getSnapshot();
+          if (live.modelId === modelId && live.draft === state.draft && live.phase === state.phase) picker.complete(rows);
+        }}/>}
       {modal?.kind === 'import' && <ImportDialog call={call} close={close} spreadsheets={spreadsheets} directories={directories} definitions={definitions}
         resources={resources} imported={specification => { if (c.getSnapshot().modelId === modelId) close(); void c.acceptImport(specification, modelId); }}/>}
       {modal?.kind === 'launch' && <LaunchDialog key={modelId} mode={modal.mode} publication={modal.publication} item={modal.item}
@@ -368,6 +384,9 @@ function mount(ctx: Context) {
     const shared = useSyncExternalStore(library.subscribe, library.getSnapshot);
     const modal = useSyncExternalStore(subscribeMonitorModal, getMonitorModal);
     const report = useSyncExternalStore(reports.subscribe,reports.get);
+    const reportTelemetry = report.runs ? workbench.telemetrySelection : undefined;
+    const definitions = useSyncExternalStore(reportTelemetry?.subscribe ?? noSelection,
+      () => reportTelemetry?.definitions(state.modelId)) ?? [];
     const [agentOpen, setAgentOpen] = useState(false);
     const [eventsCollapsed, setEventsCollapsed] = useState(true);
     const modelId = state.modelId;
@@ -412,7 +431,7 @@ function mount(ctx: Context) {
             } : undefined}/>}
         {modelId && <EventLog modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
       </main>
-      {report.runs && <ReportPreview key={report.serial} runs={report.runs} locations={report.locations}
+      {report.runs && <ReportPreview key={report.serial} definitions={definitions} runs={report.runs} locations={report.locations}
         renderPlot={reports.renderPlot} onExport={reports.save} onClose={reports.close}
         onOpen={report.locations?.sources.length ? (target, folder) => {
           const normalized = target.replaceAll('\\','/');

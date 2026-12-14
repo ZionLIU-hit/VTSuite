@@ -1,3 +1,4 @@
+import { createSearchMatcher } from './matcher.js';
 import path from 'node:path';
 import { lstat, realpath, opendir } from 'node:fs/promises';
 import { type Source, type Resource, fail, checkSignal, errorResult, integer } from '../types.js';
@@ -79,10 +80,10 @@ export class ResourceSearchService {
       if (results.length >= limit) reasons.add('MAX_RESULTS');
       return reasons.has('MAX_ENTRIES') || reasons.has('TIMEOUT') || reasons.has('MAX_RESULTS');
     };
-    const query = args.query.toLocaleLowerCase();
+    const matchesQuery = createSearchMatcher(args.query);
     const add = async (s: Source, rel: string) => {
-      const haystack = [s.displayName, s.category, ...s.tags, rel, path.basename(s.absolutePath)].join('\n').toLocaleLowerCase();
-      if (haystack.includes(query) && matches++ >= offset) results.push(await validateResource(s, rel, signal));
+      if (!matchesQuery([s.displayName, s.category, ...s.tags, rel, path.basename(s.absolutePath)])) return;
+      if (matches++ >= offset) results.push(await validateResource(s, rel, signal));
     };
     const report = (s: Source, error: unknown) => {
       checkSignal(signal); const e = errorResult(error); reasons.add('UNAVAILABLE_ENTRY');

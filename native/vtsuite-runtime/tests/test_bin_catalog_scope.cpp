@@ -118,6 +118,40 @@ private slots:
     QVERIFY(QFileInfo::exists(root + "/a/one.bin"));
   }
 
+  void multiWordSearchCountsRowsBeforePaging() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("library");
+    const auto library = source("library", root);
+    EventStore events(temp.filePath("state"));
+    TcService service(temp.filePath("state"), events, "test");
+    for (int i = 0; i < 3; ++i) {
+      const auto name = QStringLiteral("demo%1.bin").arg(i);
+      QVERIFY(writeBin(root + "/" + name));
+      const auto id = ResourceScope::id("library", name);
+      const auto hash = query(service, {library}, "verify", {{"resourceId", id}}).value("payloadHash");
+      const QJsonObject metadata{{"commandCode", QStringLiteral("TC%1").arg(i)}, {"category", "A组"},
+                                 {"commandName", i == 1 ? "状态" : "温度"}, {"reviewedHash", hash}};
+      query(service, {library}, "metadata.update", {{"resourceId", id}, {"metadata", metadata}});
+      query(service, {library}, "workset.openFile", {{"resourceId", id}});
+    }
+    for (const auto& method : {"list", "workset.list", "workset.refresh"}) {
+      QJsonObject args{{"openedOnly", true}, {"limit", 1}, {"query", "  温度　tc   a组\tBIN "}};
+      const auto first = query(service, {library}, method, args);
+      QCOMPARE(first.value("total").toInt(), 2);
+      QCOMPARE(first.value("items").toArray().size(), 1);
+      QCOMPARE(first.value("nextOffset").toInt(), 1);
+      args["offset"] = 1;
+      const auto last = query(service, {library}, method, args);
+      QCOMPARE(last.value("total").toInt(), 2);
+      QVERIFY(last.value("nextOffset").isNull());
+      QCOMPARE(last.value("items").toArray().size(), 1);
+      QVERIFY(last.value("items") != first.value("items"));
+      args["query"] = "温度 TC1";
+      QCOMPARE(query(service, {library}, method, args).value("total").toInt(-1), 0);
+    }
+  }
+
   void directorySummariesHaveIndependentPages() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

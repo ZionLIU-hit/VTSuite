@@ -12,6 +12,7 @@ import {MonitorController,type MonitorState} from './controller.js';
 import {copy,independent,modes,criteriaSummary,intervalSummary,truthText,type Json} from './model.js';
 import {Modal,Choice,ProfileEditor,DialogErrorContext,type Picker} from './editor.js';
 import styles from './styles.css';
+import browserStyles from '../../vtsuite-testing-ui/src/telemetry-browser.css';
 import {eventStatus} from '../../vtsuite-events/src/presentation.js';
 const PANEL='vtsuite-monitoring' as MainPanelId;
 export const inject=['slots','layout','remote','vtsuiteWorkbench'];
@@ -36,7 +37,7 @@ function mount(ctx:Context){
    });
  };
  const picker:Picker={definitions:()=>w.telemetrySelection?.definitions()??[],browse:(max,ids,done)=>{if(!w.telemetrySelection){c.patch({browsing:false,error:'请启用遥测插件后使用浏览选取。'});return;}const modelId=library.getSnapshot().selectedId;w.telemetrySelection.browse({max,ids,completed:defs=>{done(defs);if(library.getSnapshot().selectedId===modelId)ctx.layout.selectPanel(PANEL);},cancelled:()=>{done(null);if(library.getSnapshot().selectedId===modelId)ctx.layout.selectPanel(PANEL);}});}};
- ctx.effect(()=>{const style=document.createElement('style');style.textContent=styles;document.head.append(style);const sync=()=>c.selectModel(library.getSnapshot().selectedId);const off=library.subscribe(sync);sync();const timer=setInterval(()=>void c.poll(),600);
+ ctx.effect(()=>{const style=document.createElement('style');style.textContent=styles+'\n'+browserStyles;document.head.append(style);const sync=()=>c.selectModel(library.getSnapshot().selectedId);const off=library.subscribe(sync);sync();const timer=setInterval(()=>void c.poll(),600);
   const background=setInterval(()=>void completions.checkBackground(c),3000);w.monitoring={add:definitions=>{c.compose(definitions,'遥测显示');ctx.layout.selectPanel(PANEL);}};
   const unload=(event:BeforeUnloadEvent)=>{if(c.getSnapshot().editor?.dirty){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',unload);
   return()=>{clearInterval(timer);clearInterval(background);off();style.remove();delete w.monitoring;window.removeEventListener('beforeunload',unload);};});

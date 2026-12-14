@@ -8,6 +8,7 @@ type SymbolRecord = Record<string, any>;
 type Operation = MemoryOperationDraft;
 type MemoryDraft = {
   query: string;
+  searchedQuery?: string;
   symbols: SymbolRecord[];
   total: number;
   nextOffset?: number;
@@ -75,12 +76,12 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
   const search = async (offset = 0) => {
     if (!state.firmwareId) { controller.patch({ error: '请选择当前型号已登记的固件，再搜索变量。' }); return; }
     let result: TcResult | undefined;
-    await controller.work('检索固件符号', async id => { result = await controller.api('tc.symbol.search', { firmwareResourceId: state.firmwareId, query: draft.query, offset, limit: 100 }, id); });
+    await controller.work('检索固件符号', async id => { result = await controller.api('tc.symbol.search', { firmwareResourceId: state.firmwareId, query: offset ? draft.searchedQuery ?? draft.query : draft.query, offset, limit: 100 }, id); });
     if (!result) return;
     if (offset && draft.firmwareVersion && result.firmwareVersion !== draft.firmwareVersion) {
       update({ firmwareResourceId: result.firmwareResourceId ?? state.firmwareId, firmwareVersion: result.firmwareVersion, symbols: result.symbols ?? [], total: result.total ?? 0, nextOffset: result.nextOffset ?? undefined, selected: [], operations: [], result: undefined, notice: '搜索期间固件版本变化；已清除旧符号，请重新检查操作列表。' }); return;
     }
-    update({ symbols: offset ? [...draft.symbols, ...(result.symbols ?? [])] : result.symbols ?? [], total: result.total ?? 0, nextOffset: result.nextOffset ?? undefined, firmwareResourceId: result.firmwareResourceId ?? state.firmwareId, firmwareVersion: result.firmwareVersion, notice: `${result.total ?? 0} 个匹配符号` });
+    update({ searchedQuery: offset ? draft.searchedQuery : draft.query, selected: offset ? draft.selected : [], symbols: offset ? [...draft.symbols, ...(result.symbols ?? [])] : result.symbols ?? [], total: result.total ?? 0, nextOffset: result.nextOffset ?? undefined, firmwareResourceId: result.firmwareResourceId ?? state.firmwareId, firmwareVersion: result.firmwareVersion, notice: `${result.total ?? 0} 个匹配符号` });
   };
   const toggle = (id: number, event?: React.MouseEvent) => {
     if (event?.shiftKey && draft.selected.length) {
@@ -215,7 +216,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     <header className="vtc-memory-heading"><div><h2>{mode === 'write' ? '内存修改' : '内存下卸'}</h2></div></header>
     <div className="vtc-memory-firmware"><div className="vtc-memory-firmware-info"><label className="vtc-memory-firmware-name"><span>当前固件：</span><input aria-label="当前固件名称" readOnly value={String(firmwareName ?? '尚未选择')} title={String(firmwareName ?? '尚未选择')}/></label>{state.firmwareId && <><span className="vtc-memory-firmware-meta">{firmwareArchitecture} · {firmwareEndianness} · {firmwareParseLabel[firmwareParseState] ?? firmwareParseState} · {firmwareSymbolCount} 符号</span>{firmwareSha256 && <button className="vtc-memory-firmware-sha" title={`复制完整 SHA-256：${firmwareSha256}`} disabled={!!state.busy} onClick={() => void controller.copy(firmwareSha256)}>SHA-256 {firmwareSha256.slice(0, 12)}…</button>}</>}</div><div className="vtc-memory-firmware-actions"><button disabled={!state.firmwareId || !!state.busy} onClick={() => void controller.selectFirmware(state.firmwareId, true, null, state.modelId)}>重新解析</button><ResourceButton controller={controller} resourceType="firmware" action="open">选择固件…</ResourceButton></div></div>
     <div className="vtc-memory-panes" style={{ '--tc-memory-split': `${draft.splitRatio}%` } as React.CSSProperties}>
-      <section className="vtc-memory-symbols"><header><h3>变量／符号</h3><div className="vtc-memory-search"><input aria-label="内存变量搜索" placeholder="变量名或限定名称" value={draft.query} onChange={event => update({ query: event.target.value })} onKeyDown={event => { if (event.key === 'Enter') void search(); }}/><button disabled={!state.firmwareId || !!state.busy} onClick={() => void search()}>搜索</button></div></header>
+      <section className="vtc-memory-symbols"><header><h3>变量／符号</h3><div className="vtc-memory-search"><input aria-label="内存变量搜索" title="多个关键词用空格分隔" placeholder="变量名或限定名称" value={draft.query} onChange={event => update({ query: event.target.value })} onKeyDown={event => { if (event.key === 'Enter') void search(); }}/><button disabled={!state.firmwareId || !!state.busy} onClick={() => void search()}>搜索</button></div></header>
         <div className="vtc-memory-symbol-scroll" tabIndex={0} onCopyCapture={copySelectedCell} aria-label="固件符号表；单击单元格后按 Ctrl+C 复制该单元格"><table><thead><tr><th>变量</th><th>地址</th><th>数据类型</th><th>长度（字节）</th><th>权限</th><th>状态</th></tr></thead><tbody>{draft.symbols.map(symbol => {
           const id = symbolId(symbol), permission = symbol.writable ? (symbol.readable ? '读写' : '可写') : (symbol.readable ? '只读' : '不可访问');
           const cell = (key: string, value: string, title?: string) => <td key={key} tabIndex={0} title={title} className={(key.includes('-address') || key.includes('-length') ? 'vtc-mono ' : '') + (draft.selectedCellKey === key ? 'is-cell-selected' : '')} onClick={event => selectCell(key, value, event.currentTarget)}>{value}</td>;
@@ -223,7 +224,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
             {cell(`symbol-${id}-name`, symbolName(symbol), symbolName(symbol))}{cell(`symbol-${id}-address`, addressText(symbol))}{cell(`symbol-${id}-type`, symbolType(symbol))}{cell(`symbol-${id}-length`, String(symbol.size ?? symbol.length ?? '—'))}{cell(`symbol-${id}-permission`, permission)}{cell(`symbol-${id}-status`, String(symbol.status ?? '已解析'))}
           </tr>;
         })}</tbody></table>{!draft.symbols.length && <p className="vtc-empty-note">{state.firmwareId ? '没有匹配的固件符号。' : '请选择已登记固件。'}</p>}</div>
-        <footer><span>{draft.total} 个匹配{draft.nextOffset !== undefined ? ` · 已载入 ${draft.symbols.length}` : ''}</span><div><button disabled={!draft.selected.length} onClick={appendSelected}>加入所选</button>{draft.nextOffset !== undefined && <button onClick={() => void search(draft.nextOffset)}>下一页</button>}</div></footer>
+        <footer><span>{draft.total} 个匹配{draft.nextOffset !== undefined ? ` · 已载入 ${draft.symbols.length}` : ''}</span><div><button disabled={!draft.selected.length} onClick={appendSelected}>加入所选</button>{draft.nextOffset !== undefined && draft.query === draft.searchedQuery && <button disabled={!!state.busy} onClick={() => void search(draft.nextOffset)}>下一页</button>}</div></footer>
       </section>
       <div className="vtc-memory-splitter" role="separator" aria-orientation="horizontal" aria-label="调整符号表与操作表的高度" aria-valuenow={draft.splitRatio} tabIndex={0} onPointerDown={startSplit} onPointerMove={moveSplit} onPointerUp={stopSplit} onPointerCancel={stopSplit} onKeyDown={event => { if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return; event.preventDefault(); update({ splitRatio: Math.max(25, Math.min(75, draft.splitRatio + (event.key === 'ArrowDown' ? 5 : -5))) }); }}><span/></div>
       <section className="vtc-memory-operations"><header><div><h3>{mode === 'write' ? '修改操作' : '下卸操作'}（{count}）</h3></div><div><button disabled={!draft.selectedOperations.length} onClick={removeSelectedOperations}>移除所选</button><button disabled={!count} onClick={() => update({ operations: [], selectedOperations: [], result: undefined })}>清空</button></div></header>

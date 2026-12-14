@@ -1,3 +1,4 @@
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
 import type { TcCall, TcResult } from './remote.js';
 import { addCategory, addCommand, chunkCommandChanges, cloneCommand, commandChanges, createProtocolDraft, discardProtocolDraft, draftSummary, mergeProtocolImport, moveCommands, protocolImportConflicts, removeCategory, removeCommand, renameCategory, replaceCommand, undoLastProtocolImport, type CommandDefinition, type ProtocolDraft } from './protocol-draft.js';
@@ -547,15 +548,16 @@ export class TelecommandController {
     try {
       const local = state.protocolDraft?.commands.find(c => c.command_id === state.commandId);
       if (local) {
-        const all = state.commandPatch.parameters ?? local.parameters ?? [], query = state.fieldQuery.trim().toLocaleLowerCase();
-        const matches = all.map((field: any, index: number) => ({ field, index })).filter(({ field, index }: any) => !query || [field.name, field.remark, field.unit, String(index + 1)].some(value => String(value ?? '').toLocaleLowerCase().includes(query)));
+        const all = state.commandPatch.parameters ?? local.parameters ?? [], matchesField = createSearchMatcher(state.fieldQuery);
+        const matches = all.map((field: any, index: number) => ({ field, index })).filter(({ field, index }: any) => matchesField([field.name, field.remark, field.unit, index + 1]));
         const offset = state.nextFieldOffset, page = matches.slice(offset, offset + 200);
         const fieldIds = this.ensureFieldIds(id, state.commandId, all.length);
         this.patch({ fields: [...state.fields, ...page.map(({ field, index }: { field: Record<string, any>; index: number }) => ({ index, fieldId: fieldIds[index], field }))], nextFieldOffset: offset + 200 < matches.length ? offset + 200 : undefined }, id);
         return;
       }
       const offset = state.nextFieldOffset, result = await this.api('tc.command.describe', { protocolResourceId: state.protocol.resourceId, commandId: state.commandId, fieldOffset: offset, fieldLimit: 200, fieldQuery: state.fieldQuery }, id), current = this.states.get(id)!;
-      if (current.commandId !== state.commandId || current.protocol?.resourceId !== state.protocol.resourceId) return;
+      if (current.commandId !== state.commandId || current.protocol?.resourceId !== state.protocol.resourceId ||
+          current.fieldQuery !== state.fieldQuery || current.nextFieldOffset !== offset) return;
       const fieldIds = this.ensureFieldIds(id, state.commandId, current.fieldCount);
       this.patch({ fields: [...current.fields, ...result.definition.parameters.map((field: any, i: number) => { const fieldIndex = result.fieldIndices?.[i] ?? offset + i; return { index: fieldIndex, fieldId: fieldIds[fieldIndex], field }; })], originalFields: { ...current.originalFields, ...Object.fromEntries(result.definition.parameters.map((field: any, i: number) => [result.fieldIndices?.[i] ?? offset + i, field])) }, nextFieldOffset: result.nextFieldOffset ?? undefined, values: { ...result.initialValues, ...current.values } }, id);
     } catch (error) { this.patch({ error: String(error) }, id); }
@@ -564,15 +566,15 @@ export class TelecommandController {
     const state = this.getSnapshot(), id = state.modelId; if (!state.protocol || !state.commandId) return;
     const local = state.protocolDraft?.commands.find(c => c.command_id === state.commandId);
     if (local) {
-      const all = state.commandPatch.parameters ?? local.parameters ?? [], query = state.fieldQuery.trim().toLocaleLowerCase();
-      const matches = all.map((field: any, index: number) => ({ field, index })).filter(({ field, index }: any) => !query || [field.name, field.remark, field.unit, String(index + 1)].some(value => String(value ?? '').toLocaleLowerCase().includes(query)));
+      const all = state.commandPatch.parameters ?? local.parameters ?? [], matchesField = createSearchMatcher(state.fieldQuery);
+      const matches = all.map((field: any, index: number) => ({ field, index })).filter(({ field, index }: any) => matchesField([field.name, field.remark, field.unit, index + 1]));
       const fieldIds = this.ensureFieldIds(id, state.commandId, all.length);
       this.patch({ fields: matches.slice(0, 200).map(({ field, index }: any) => ({ index, fieldId: fieldIds[index], field })), originalFields: Object.fromEntries(all.map((field: any, index: number) => [index, field])), fieldMatchedCount: matches.length, fieldCount: all.length, nextFieldOffset: matches.length > 200 ? 200 : undefined }, id);
       return;
     }
     try {
       const result = await this.api('tc.command.describe', { protocolResourceId: state.protocol.resourceId, commandId: state.commandId, fieldQuery: state.fieldQuery, fieldLimit: 200 }, id), current = this.states.get(id)!;
-      if (current.commandId !== state.commandId || current.fieldQuery !== state.fieldQuery) return;
+      if (current.commandId !== state.commandId || current.protocol?.resourceId !== state.protocol.resourceId || current.fieldQuery !== state.fieldQuery) return;
       const fieldIds = this.ensureFieldIds(id, state.commandId, current.fieldCount);
       const rows = result.definition.parameters.map((field: any, i: number) => { const index = result.fieldIndices[i]; return { index, fieldId: fieldIds[index], field }; });
       this.patch({ fields: rows, originalFields: { ...current.originalFields, ...Object.fromEntries(rows.map((row: FieldRow) => [row.index, row.field])) }, fieldMatchedCount: result.matchedFieldCount, nextFieldOffset: result.nextFieldOffset ?? undefined, values: { ...result.initialValues, ...current.values } }, id);

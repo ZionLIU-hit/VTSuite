@@ -1,5 +1,6 @@
+import { reviewFieldLoader, reviewParameters, type ReviewLoader } from './review-fields.js';
 import { specialDetails } from './special-commands.js';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Empty, Status } from './components.js';
 import { formatDuration } from './duration.js';
 import {
@@ -69,7 +70,9 @@ function commandName(payload: Payload, resources?: EditorResources) {
       const command = resources?.catalog?.rows.find(row =>
         row.protocolResourceId === payload.protocol_resource_id && row.id === payload.command_id);
       const label = command?.label || payload.command_id;
-      return [specialDetails(payload)?.label, label].filter(Boolean).join(' · ') || '未选指令';
+      const kind = payload.special_command?.kind;
+      const special = kind === 'parameter_injection' ? '参数注入' : kind === 'telemetry_replacement' ? '遥测替换' : '';
+      return [special, label].filter(Boolean).join(' · ') || '未选指令';
     }
   }
 }
@@ -128,107 +131,147 @@ function Criteria({ value, result, fallback }: { value?: Expectation | null; res
   </>;
 }
 
-function Parameters({ payload, resources }: { payload: Payload; resources?: EditorResources }) {
-  const binary = ['bin', 'bin_artifact'].includes(payload.command_source ?? '');
-  const protocol = !binary && resourceName(resources?.protocols, payload.protocol_resource_id);
-  const memory = ['memory_write', 'firmware_memory'].includes(payload.command_source ?? '');
-  const special = specialDetails(payload);
-  const parameters = binary ? [] : Object.entries(asJson(memory ? payload.header_parameters : payload.parameters))
-    .filter(([key]) => key !== special?.key)
-    .map(([name, value]) => ({ name, value: textOf(value) || '未填写' }));
-  if (special) parameters.push(...special.rows);
-  return <>
-    <span>{commandName(payload, resources)}{protocol && <small>　{protocol}</small>}</span>
-    {parameters.length > 0 && <dl className="vt-review-parameters">{parameters.map(({ name, value }, index) =>
-      <div key={index}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>}
-    {memory && payload.memory_writes?.map((write, index) => <div key={index}>{textOf(write.qualifiedName)}　{textOf(write.value)}</div>)}
-  </>;
+function Parameters({ payload, commands, loader }: { payload: Payload; commands: FrozenCommand[]; loader?: ReviewLoader }) {
+  const protocol = payload.protocol_resource_id, id = payload.command_id;
+  const version = textOf(asJson(commands[0]?.dependency).protocol_sha256);
+  const [description, setDescription] = useState<{ fields: Json[]; message?: string }>();
+  useEffect(() => {
+    setDescription(undefined);
+    if (!loader || !id || !protocol || ['bin', 'bin_artifact'].includes(payload.command_source ?? '')) return;
+    let current = true;
+    loader.load(protocol, id, version).then(fields => {
+      if (current) setDescription({ fields });
+    }, error => {
+      if (current) setDescription({ fields: [], message: error instanceof Error && error.message.startsWith('协议版本')
+        ? error.message : '未读取到协议含义，仅显示原参数值' });
+    });
+    return () => { current = false; };
+  }, [id, protocol, version, loader, payload.command_source]);
+  const special = useMemo(() => specialDetails(payload), [payload]);
+  const { rows, notes } = reviewParameters(payload, commands, description?.fields ?? [], special?.key);
+  if (special) rows.push(...special.rows);
+  if (!rows.length && !notes.length && !description?.message) return null;
+  return <section className="vt-review-parameter-block">
+    <h4>指令参数{notes.length > 0 && <small>{notes.join(' · ')}</small>}</h4>
+    {rows.length > 0 && <dl className="vt-review-parameters">{rows.map(({ name, value, hex }, index) =>
+      <div key={index}><dt>{name}</dt><dd>{value}{hex && <> (<code>{hex}</code>)</>}</dd></div>)}</dl>}
+    {description?.message && <small>{description.message}</small>}
+  </section>;
 }
 
 function reviewHex(hex?: string) {
   return hex?.replace(/\s/g, '').replace(/(..)(?=.)/g, '$1 ');
 }
 
-function EncodedCommands({ commands, showTargets }: { commands: FrozenCommand[]; showTargets: boolean }) {
-  if (!commands.length) return null;
+export function ReviewBytes({ commands, multipleTargets }: { commands: FrozenCommand[]; multipleTargets: boolean }) {
+  return <>{commands.map((command, index) => {
+    const wire = reviewHex(command.wire_hex), payload = reviewHex(command.command_payload_hex);
+    return <div key={index}>
+      {commands.length > 1 && <b>{command.command_id || '指令 ' + (index + 1)}</b>}
+      {multipleTargets && <small>{targetLabel(command)}</small>}
+      <code>{wire || payload || '暂无字节'}</code>
+      {wire && payload && wire.toLowerCase() !== payload.toLowerCase() && <small>载荷 <code>{payload}</code></small>}
+    </div>;
+  })}</>;
+}
+
+function Metadata({ payload, resources, commands, showTargets }: {
+  payload?: Payload; resources?: EditorResources; commands: FrozenCommand[]; showTargets: boolean;
+}) {
+  const [bytes, setBytes] = useState(false);
+  const protocol = resourceName(resources?.protocols, payload?.protocol_resource_id);
   const targets = showTargets ? [...new Set(commands.map(targetLabel).filter(Boolean))] : [];
-  return <>
-    {targets.length > 0 && <small>发送至 {targets.join('、')}</small>}
-    <details className="vt-review-encoded">
-      <summary>查看指令字节（HEX）{commands.length > 1 && ' · ' + commands.length + ' 条'}</summary>
-      {commands.map((command, index) => {
-        const wire = reviewHex(command.wire_hex), payload = reviewHex(command.command_payload_hex);
-        return <div key={index}>
-          {commands.length > 1 && <b>{command.command_id || '指令 ' + (index + 1)}</b>}
-          {targets.length > 1 && <small>{targetLabel(command)}</small>}
-          <code>{wire || payload || '暂无字节'}</code>
-          {wire && payload && wire.toLowerCase() !== payload.toLowerCase() && <small>载荷 <code>{payload}</code></small>}
-        </div>;
-      })}
-    </details>
-  </>;
+  if (!commands.length && !protocol) return null;
+  return <footer className="vt-review-metadata">
+    {protocol && <span>{protocol}</span>}
+    {targets.length > 0 && <span>发送至 {targets.map((target, i) => {
+      const separator = target.lastIndexOf(' · ');
+      const name = separator < 0 ? target : target.slice(0, separator);
+      const address = separator < 0 ? '' : target.slice(separator + 3);
+      return <React.Fragment key={target}>{i > 0 && '、'}{name}{address && <> · <code>{address}</code></>}</React.Fragment>;
+    })}</span>}
+    {commands.length > 0 && <button type="button" aria-expanded={bytes} onClick={() => setBytes(open => !open)}>
+      {bytes ? '收起' : '查看'}指令字节（HEX）{commands.length > 1 && ' · ' + commands.length + ' 条'}
+    </button>}
+    {bytes && <div className="vt-review-encoded"><ReviewBytes commands={commands} multipleTargets={targets.length > 1}/></div>}
+  </footer>;
+}
+
+function CriterionSummary({ group, fallback }: { group?: Expectation | null; fallback?: string }) {
+  const count = group?.atoms?.length || (Array.isArray(group?.criteria) ? group.criteria.length : 0);
+  if (count > 1) return <span className="vt-review-logic">{group?.logic === 'OR' ? '任一满足' : '全部满足'} · {count} 条判据</span>;
+  return summarizeExpectation(group) || fallback || <span className="vt-review-na">—</span>;
+}
+
+function ActionLabel({ name, payload }: { name: string; payload?: Payload }) {
+  const id = payload?.command_id;
+  if (!id || !name.includes(id)) return <>{name}</>;
+  const index = name.indexOf(id);
+  return <>{name.slice(0,index)}<code>{id}</code>{name.slice(index + id.length)}</>;
 }
 
 type RowProps = {
-  step: Step; index: number; name: string; frozen?: Json; resources?: EditorResources;
+  step: Step; index: number; name: string; frozen?: Json; resources?: EditorResources; loader?: ReviewLoader;
   issues: Issue[]; checked: boolean; showTargets: boolean; onLocate?: ReviewProps['onLocate']; busy?: boolean;
 };
 
-export function ReviewDetails({ step, name, frozen, resources, showTargets }: RowProps) {
+export function ReviewDetails({ step, name, frozen, resources, showTargets, loader }: RowProps) {
   const dispatch = step.dispatch;
   const branches = branchesOf(step);
   const command = step.step_kind === 'COMMAND' && !branches.length;
-  const conditional = dispatch?.mode === 'CONDITION' || !!dispatch?.criteria_group;
+  const conditional = dispatch?.mode === 'CONDITION' || !!summarizeExpectation(dispatch?.criteria_group);
+  const timed = dispatch?.delay_ms || dispatch?.after_condition_delay_ms || dispatch?.anchor?.startsWith('ANCHOR_');
+  const commands = !branches.length && frozen ? publicationCommands([frozen]) : [];
   return <div className="vt-review-detail">
-    {step.description && <p>{step.description}</p>}
+    {step.description && step.description !== name && <p>{step.description}</p>}
     <div className="vt-review-rows">
-      <section><h4>步骤触发</h4>
-        {(!conditional || dispatch?.delay_ms || dispatch?.after_condition_delay_ms || dispatch?.anchor?.startsWith('ANCHOR_'))
-          ? <div>{summarizeDispatch(dispatch)}</div> : null}
+      {(conditional || timed) && <section><h4>步骤触发</h4>
+        {timed ? <div>{summarizeDispatch(dispatch)}</div> : null}
         {conditional && <>
           <Criteria value={dispatch?.criteria_group} fallback="未设置触发条件"/>
           {dispatch?.timeout_ms != null && <small>等待上限 {formatDuration(dispatch.timeout_ms)}</small>}
         </>}
-        {step.require_manual_confirm && <small>执行前需人工确认</small>}
-        {step.establishes_anchor && <small>建立 {step.establishes_anchor}</small>}
-      </section>
-      <section><h4>{command ? '指令内容' : '步骤动作'}</h4>
-        {command ? <div className="vt-review-command"><Parameters payload={step.payload ?? {}} resources={resources}/></div> : <div>{name}</div>}
-        {!branches.length && frozen && <EncodedCommands commands={publicationCommands([frozen])} showTargets={showTargets}/>}
-      </section>
-      {(!branches.length || step.expectation) && <section><h4>结果判读</h4>
-        <Criteria result value={step.expectation} fallback="未设置"/>
+      </section>}
+      {command && <Parameters payload={step.payload ?? {}} commands={commands} loader={loader}/>}
+      {summarizeExpectation(step.expectation) && <section><h4>结果判读</h4>
+        <Criteria result value={step.expectation}/>
       </section>}
     </div>
+    {!branches.length && <Metadata payload={step.payload} resources={resources} commands={commands} showTargets={showTargets}/>}
     {branches.map((branch, index) => {
       const compiled = (frozen?.compiled_branches as Json[] | undefined)?.find(row => row.branch_id === branch.branch_id);
-      return <div className="vt-review-rows vt-review-branch" key={branch.branch_id || index}>
-        <strong>{branch.name || '分支 ' + (index + 1)}</strong>
-        <section><h4>分支触发</h4><Criteria value={branch.criteria_group ?? branch.dispatch?.criteria_group} fallback="未设置触发条件"/></section>
-        <section><h4>分支指令</h4><div className="vt-review-command"><Parameters payload={branch.payload ?? branch} resources={resources}/></div>
-          {compiled && <EncodedCommands commands={publicationCommands([compiled])} showTargets={showTargets}/>}</section>
-        <section><h4>结果判读</h4><Criteria result value={branch.expectation} fallback="未设置"/></section>
+      const physical = compiled ? publicationCommands([compiled]) : [];
+      const payload = branch.payload ?? branch;
+      return <div className="vt-review-branch" key={branch.branch_id || index}>
+        <strong>{branch.name || '分支 ' + (index + 1)}　<ActionLabel name={commandName(payload, resources)} payload={payload}/></strong>
+        <div className="vt-review-rows">
+          <section><h4>分支触发</h4><Criteria value={branch.criteria_group ?? branch.dispatch?.criteria_group} fallback="未设置触发条件"/></section>
+          <Parameters payload={payload} commands={physical} loader={loader}/>
+          {summarizeExpectation(branch.expectation) && <section><h4>结果判读</h4><Criteria result value={branch.expectation}/></section>}
+        </div>
+        <Metadata payload={payload} resources={resources} commands={physical} showTargets={showTargets}/>
       </div>;
     })}
   </div>;
 }
 
-function ReviewRow(props: RowProps) {
-  const { step, index, name, issues, checked } = props;
-  const [expanded, setExpanded] = useState(false);
-  const toggle = () => setExpanded(value => !value);
+function ReviewRow(props: RowProps & { expanded: boolean; toggle(): void }) {
+  const { step, index, name, issues, checked, expanded, toggle } = props;
   const first = issues[0];
-  const kind = step.expanded_call ? stepKinds.CALL : stepKinds[step.step_kind];
+  const kind = step.expanded_call ? 'CALL' : step.step_kind;
   return <>
     <tr className="vt-review-summary" onClick={toggle} data-open={expanded}>
       <td><button type="button" aria-expanded={expanded} aria-label={(expanded ? '收起' : '展开') + '第 ' + (index + 1) + ' 步'}>
         <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>{index + 1}</button></td>
       <td><strong>{step.step_name || '未命名步骤'}</strong>
-        <small>{kind}{step.require_manual_confirm && ' · 需人工确认'}{step.establishes_anchor && ' · 建立 ' + step.establishes_anchor}</small>
+        <span className="vt-review-kind" data-kind={kind}>{stepKinds[kind]}</span>
+        {(step.require_manual_confirm || step.establishes_anchor) && <small>
+          {[step.require_manual_confirm && '需人工确认', step.establishes_anchor && '建立 ' + step.establishes_anchor].filter(Boolean).join(' · ')}
+        </small>}
       </td>
-      <td>{step.dispatch?.criteria_group && summarizeExpectation(step.dispatch.criteria_group) || summarizeDispatch(step.dispatch)}</td>
-      <td>{name}</td>
-      <td>{summarizeExpectation(step.expectation) || '—'}</td>
+      <td><CriterionSummary group={step.dispatch?.criteria_group} fallback={summarizeDispatch(step.dispatch)}/></td>
+      <td><ActionLabel name={name} payload={step.payload}/></td>
+      <td><CriterionSummary group={step.expectation}/></td>
       {checked && <td>{first ? <span data-tone={first.tone}>
         <b>{issues.length} 项问题</b>
       </span> : <span data-tone="good">通过</span>}</td>}
@@ -288,6 +331,12 @@ function VersionReview({
   const errors = check?.errors ?? [], warnings = check?.warnings ?? [];
   const steps = Array.isArray(check?.expanded_steps) && check.expanded_steps.length
     ? check.expanded_steps as Step[] : document.steps ?? [];
+  const loader = useMemo(() => resources?.readCommand && reviewFieldLoader(resources.readCommand),
+    [resources?.readCommand, resources?.fileRevision, check, release]);
+  useEffect(() => () => loader?.dispose(), [loader]);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const allExpanded = steps.length > 0 && steps.every(step => expanded.has(step.step_id));
+  useEffect(() => { setExpanded(new Set()); }, [release?.publication_revision]);
   const frozen = release?.frozen_steps ?? check?.frozen_steps ?? [];
   const byStep = new Map(frozen.map(entry => [entry.step_id, entry]));
   const commands = publicationCommands(frozen);
@@ -352,6 +401,10 @@ function VersionReview({
             </>}
             <span><b>{steps.length}</b> 步</span>
             {!!commands.length && <span><b>{commands.length}</b> 条指令</span>}
+            {steps.length > 0 && <button type="button" className="vt-review-toggle-all"
+              onClick={() => setExpanded(allExpanded ? new Set() : new Set(steps.map(step => step.step_id)))}>
+              {allExpanded ? '全部收起' : '全部展开'}
+            </button>}
           </div>
         </div>
         {!release && !check && <p className="vt-test-muted">{dirty ? '草稿有未保存修改，请返回编制页保存后再预检。' : '请重新预检以核对步骤与指令。'}</p>}
@@ -361,7 +414,12 @@ function VersionReview({
             <thead><tr><th>步骤</th><th>名称</th><th>触发时机</th><th>动作 / 指令</th><th>预期判据</th>{check && <th>预检</th>}</tr></thead>
             <tbody key={release?.publication_revision ?? 'draft'}>{steps.map((step, index) =>
               <ReviewRow key={step.step_id || index} step={step} index={index} name={action(step, steps, resources)}
-                resources={resources} frozen={byStep.get(step.step_id)} issues={issues.get(index) ?? []}
+                expanded={expanded.has(step.step_id)} toggle={() => setExpanded(previous => {
+                  const next = new Set(previous);
+                  if (next.has(step.step_id)) next.delete(step.step_id); else next.add(step.step_id);
+                  return next;
+                })}
+                resources={resources} loader={loader} frozen={byStep.get(step.step_id)} issues={issues.get(index) ?? []}
                 checked={!!check} showTargets={true} onLocate={onLocate} busy={busy}/>
             )}</tbody>
           </table></div>}

@@ -28,12 +28,12 @@ test('dropped resources resolve against the active catalog and never guess the f
   assert.throws(() => commandStep({ ...command, resourceId: 'gone' }, files, commands), /当前型号中找不到/);
 });
 
-test('step editor separates trigger, command and verdict, preserving internal telemetry references', () => {
+test('step editor orders command, trigger and verdict, preserving internal telemetry references', () => {
   const telemetry_ref = { sourceId: 'uuid-private', packetId: 'internal-packet', telemetryId: 'test1' };
   const step = { ...commandStep(command, files, commands), expectation: { timeout_ms: 10000,
     atoms: [{ kind: 'STRUCTURED' as const, telemetry_ref, op: 'equal', value: 0 }] } };
   const html = renderToStaticMarkup(React.createElement(StepEditor, { step, resources: files, definitions: [], update() {} }));
-  assert.match(html, /vt-test-block vt-test-trigger.*vt-test-block vt-test-action.*vt-test-block vt-test-verdict/s);
+  assert.match(html, /vt-test-block vt-test-action.*vt-test-block vt-test-trigger.*vt-test-block vt-test-verdict/s);
   assert.match(html, /value="10"/);
   assert.match(html, /test1/);
   assert.doesNotMatch(html, /uuid-private|internal-packet|来源标识|报文标识|添加字段/);

@@ -1,3 +1,4 @@
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useEffect, useId, useState } from 'react';
 import { resolvedEditorType, resolvedWireType } from './field-rules.js';
 
@@ -15,6 +16,11 @@ export function automaticFieldText(field: Record<string, any>, preview: Record<s
 }
 
 export function valueText(value: any): string { return value === undefined || value === null ? '' : typeof value === 'string' ? value : JSON.stringify(value); }
+export function matchingLookupOptions<T extends { label?: string; value: unknown }>(options: T[], query: string) {
+  const matches = createSearchMatcher(query);
+  return options.filter(option => matches([option.label, valueText(option.value)]));
+}
+
 export function ValueEditor({ field, value, preview, index = -1, onChange, onBits, onBlur, onLookupValidity }: { field: Record<string, any>; preview?: Record<string, any>; index?: number; value: any; onChange(value: any): void; onBits(): void; onBlur?(): void; onLookupValidity?(valid: boolean): void }) {
   const lookupId = useId();
   const lookupOptions = field.input_options ?? [];
@@ -25,7 +31,27 @@ export function ValueEditor({ field, value, preview, index = -1, onChange, onBit
   if (automatic) return <output className="vtc-muted" title="自动计算">{automaticFieldText(field, preview, index)}</output>;
   if (fixed) return <span className="vtc-fixed-value">{valueText(field.fixed_value)}</span>;
   if (field.bit_items?.length) return <button className="vtc-bit-value" onBlur={onBlur} onClick={onBits}>{value ? valueText(value) : '编辑位域…'}</button>;
-  if (lookupOptions.length) return <><input aria-label={`参数 ${field.name}`} list={`vtc-lookup-${lookupId}`} value={lookupQuery} aria-invalid={lookupQuery !== String(selectedOption?.label ?? '')} placeholder="搜索或选择含义" onBlur={onBlur} onChange={event => { const text = event.target.value; setLookupQuery(text); const match = lookupOptions.find((option: any) => String(option.label ?? valueText(option.value)) === text); const valid = !!match; onLookupValidity?.(valid); if (match) onChange(match.value); }}/><datalist id={`vtc-lookup-${lookupId}`}>{lookupOptions.map((option: any, i: number) => <option key={i} value={String(option.label ?? valueText(option.value))}>{valueText(option.value)}</option>)}</datalist></>;
+  if (lookupOptions.length) {
+    const typed = lookupQuery !== String(selectedOption?.label ?? '');
+    const words = typed && /\S\s+\S/u.test(lookupQuery);
+    const choices = words ? matchingLookupOptions(lookupOptions, lookupQuery) : lookupOptions;
+    return <><input aria-label={`参数 ${field.name}`} list={`vtc-lookup-${lookupId}`} value={lookupQuery}
+      aria-invalid={typed} placeholder="搜索或选择含义" title="多个关键词用空格分隔" onBlur={onBlur}
+      onChange={event => {
+        const text = event.target.value;
+        setLookupQuery(text);
+        const match = lookupOptions.find((option: any) => String(option.label ?? valueText(option.value)) === text);
+        onLookupValidity?.(!!match);
+        if (match) onChange(match.value);
+      }}/>
+      <datalist id={`vtc-lookup-${lookupId}`}>{choices.map((option: any, i: number) => {
+        // Chromium filters the list again against the literal input. Keep
+        // its search text in the label without changing the selected value.
+        const detail = valueText(option.value);
+        return <option key={i} value={String(option.label ?? detail)}
+          label={words ? detail + ' · ' + lookupQuery : undefined}>{detail}</option>;
+      })}</datalist></>;
+  }
   const numeric = /^(u|s|float)/i.test(resolvedEditorType(field));
   return <input type="text" inputMode={numeric ? 'decimal' : undefined} required={field.required !== false} aria-label={`参数 ${field.name}`} value={valueText(value)} onBlur={onBlur} onChange={event => onChange(event.target.value)}/>;
 }
