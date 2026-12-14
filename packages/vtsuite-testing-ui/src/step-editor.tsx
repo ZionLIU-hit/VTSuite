@@ -1,9 +1,10 @@
+import { emptySpecial, specialPatch } from './special-commands.js';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { EditorCard, GroupOptions, Timing } from './editor-card.js';
 import { formatSeconds } from './duration.js';
 import { useResourceFocus, telemetryDragType, readTelemetryDrop, telemetryCatalog } from './resource-focus.js';
 import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js';
-import { commandKey, type CommandCatalog } from './command-shelf.js';
+import { CommandPicker, commandKey, type CommandCatalog } from './command-shelf.js';
 import { SecondsField } from './seconds-field.js';
 import { Dialog, NumberField, SelectField, TextField } from './components.js';
 import { CommandFields, type TcRead } from './command-fields.js';
@@ -173,11 +174,11 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
   const protocol = payload.protocol_resource_id ?? '';
   const commands = resources.catalog;
   const currentKey = payload.command_id ? commandKey(protocol, payload.command_id) : '';
-  const options = (commands?.rows ?? []).map(row => [commandKey(row.protocolResourceId, row.id), row.label] as [string, string]);
-  if (currentKey && !options.some(([key]) => key === currentKey)) {
-    const sourceName = resources.protocols.find(row => row.id === protocol)?.label.replace(/\.json$/i, '');
-    options.unshift([currentKey, [payload.command_id, sourceName, !commands?.loading && '已引用'].filter(Boolean).join(' · ')]);
-  }
+  const specialKind = source === 'protocol_command' ? payload.special_command?.kind ??
+    commands?.rows.find(row => commandKey(row.protocolResourceId, row.id) === currentKey)?.specialKind : undefined;
+  const filteredCommands = (commands?.rows ?? []).filter(row => row.specialKind === specialKind);
+  const sourceName = resources.protocols.find(row => row.id === protocol)?.label.replace(/\.json$/i, '');
+  const fallback = currentKey ? [payload.command_id, sourceName, !commands?.loading && '已引用'].filter(Boolean).join(' · ') : '';
   const [next, setNext] = useState<Payload>();
   const replace = (value: Payload) => {
     if (Object.keys(asJson(payload.parameters)).length || Object.keys(asJson(payload.header_parameters)).length
@@ -185,11 +186,12 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
     else update(value);
   };
   const chooseCommand = (key: string) => {
-    const row = commands?.rows.find(entry => commandKey(entry.protocolResourceId, entry.id) === key);
+    const row = filteredCommands.find(entry => commandKey(entry.protocolResourceId, entry.id) === key);
     if (!row || key === currentKey) return;
     const binding = { protocol_resource_id: row.protocolResourceId, command_id: row.id, target_type: row.targetType || 'standard' };
     replace(memory ? { ...payload, ...binding, interface_id: undefined, interface_name: undefined, header_parameters: {} }
-      : { dispatch_mode: 'FIXED', command_source: 'protocol_command', ...binding, parameters: {} });
+      : { dispatch_mode: 'FIXED', command_source: 'protocol_command', ...binding, parameters: {},
+          ...(row.specialKind ? { special_command: emptySpecial(row.specialKind) } : {}) });
   };
   const parameters = asJson(memory ? payload.header_parameters : payload.parameters);
   const assignParameters = (values: Json) => patch(memory ? { header_parameters: values } : { parameters: values });
@@ -223,8 +225,11 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
     channels.push([payload.interface_id, (payload.interface_name || payload.interface_id) + '（不可用）']);
   return <EditorCard title={branch ? '分支指令' : '指令'} className="vt-test-action" resourceKey="command"
     note={payload.command_id} tools={<>
-    <SelectField label="指令来源" value={source} options={ [['protocol_command', '协议指令'], ['bin', 'BIN 指令文件'], ['memory_write', '固件内存写']] }
-      onChange={command_source => replace({ command_source, dispatch_mode: 'FIXED' })}/>
+    <SelectField label="指令来源" value={specialKind ?? source} options={ [['protocol_command', '协议指令'],
+      ['parameter_injection', '参数注入'], ['telemetry_replacement', '遥测替换'], ['bin', 'BIN 指令文件'], ['memory_write', '固件内存写']] }
+      onChange={command_source => replace(command_source === 'parameter_injection' || command_source === 'telemetry_replacement'
+        ? { command_source: 'protocol_command', special_command: emptySpecial(command_source), dispatch_mode: 'FIXED' }
+        : { command_source, dispatch_mode: 'FIXED' })}/>
     <SelectField label="目标通道" value={payload.interface_id ?? payload.target_type ?? 'standard'} options={channels}
       onChange={key => {
         const route = routes.find(row => row.interfaceId === key);
@@ -238,18 +243,20 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
       <button className="vt-test-primary" onClick={() => { update(next); setNext(undefined); }}>切换指令</button>
     </>}><p>切换后将清空本步已有的指令参数。触发条件和结果判读会保留。</p></Dialog>}
     {(source === 'protocol_command' || memory) && <>
-      <SelectField label={memory ? '封装指令' : '协议指令'} value={currentKey} disabled={!commands?.rows.length}
-        options={ [['', commands?.loading ? '正在读取…' : commands?.error ? '指令读取失败' : commands?.rows.length ? '选择已加载指令' : '请在遥控中加载协议'], ...options] }
-        onChange={chooseCommand}/>
+      <CommandPicker label={memory ? '封装指令' : '协议指令'} value={currentKey} fallback={fallback}
+        rows={filteredCommands} resources={resources} onChange={chooseCommand}/>
+      {specialKind && !filteredCommands.length && !commands?.loading && !commands?.error && !currentKey &&
+        <p className="vt-test-full vt-test-inline-alert">请在遥控中加载包含{specialKind === 'parameter_injection' ? '参数注入' : '遥测替换'}指令的协议。</p>}
       {(resources.fileError || commands?.error) && <p className="vt-test-full vt-test-inline-alert">{commands?.error || resources.fileError} {resources.refreshFiles && <button onClick={resources.refreshFiles}>重试</button>}</p>}
     </>}
     {(source === 'protocol_command' || memory) && <div className="vt-test-full">
       {source === 'protocol_command' && resources.readCommand ? <CommandFields key={String(payload.protocol_resource_id) + ':' + String(payload.command_id)}
         read={resources.readCommand} protocolResourceId={payload.protocol_resource_id ?? ''} commandId={payload.command_id ?? ''}
         parameters={parameters} onChange={assignParameters}
+        special={payload.special_command} onSpecial={data => patch(specialPatch(parameters, data))}
         fallback={Object.keys(parameters).length ? <details><summary>已保存的本步参数</summary>{manualFields}</details> : null}/> : manualFields}
     </div>}
-    {source === 'bin' && <ResourceField label="BIN 指令文件" value={payload.bin_resource_id ?? ''} options={resources.bins} onChange={bin_resource_id => patch({ bin_resource_id })}/>}
+    {source === 'bin' && <CommandPicker label="BIN 指令文件" bin resources={resources} value={payload.bin_resource_id ?? ''} onChange={bin_resource_id => patch({ bin_resource_id })}/>}
     {['firmware_memory', 'memory_write'].includes(source) && <>
       <ResourceField label="固件" value={payload.firmware_resource_id ?? ''} options={resources.firmware} onChange={firmware_resource_id => patch({ firmware_resource_id })}/>
       <div className="vt-test-full vt-test-nested">
@@ -285,11 +292,11 @@ export function RuleSummary({ atom }: { atom: Atom }) {
       ? '[' + displayValue(raw ? atom.raw_lower ?? atom.lower : atom.lower) + ', ' + displayValue(raw ? atom.raw_upper ?? atom.upper : atom.upper) + ']'
       : displayValue(raw ? atom.raw_target ?? atom.value : atom.value);
   return <>
-    <span className="vt-rule-name">{telemetryIdentity(atom).telemetryId || '待选遥测'}
+    <span className="vt-rule-name" title={[telemetryIdentity(atom).telemetryId, detail].filter(Boolean).join(" · ")}>{telemetryIdentity(atom).telemetryId || '待选遥测'}
       {detail && <small className="vt-rule-source">{detail}</small>}</span>
     <small>{op === 'enum_equal' ? '枚举' : raw || op === 'counter_increment' ? '原码' : '工程值'}</small>
     <span className="vt-rule-op" title={opHints[op]}>{op === 'enum_equal' ? '=' : ops.find(([key]) => key === op)?.[1] || op}</span>
-    <span>{value}{op === 'approximately_equal' && ' ± ' + tolerance}</span>
+    <span title={op === 'approximately_equal' ? value + ' ± ' + tolerance : String(value)}>{value}{op === 'approximately_equal' && ' ± ' + tolerance}</span>
   </>;
 }
 
@@ -298,7 +305,7 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
 }) {
   const { editing, edit } = React.useContext(RowEditor);
   const current = editing?.group === groupKey ? editing.index : -1;
-  const focus = useResourceFocus();
+  const modelId = useResourceFocus();
   const root = useRef<HTMLDivElement>(null);
   const targetField = useRef(false);
   const atoms = expectation.atoms ?? [];
@@ -323,9 +330,6 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
     targetField.current = true;
     open(first);
   };
-  const receive = useRef(insert);
-  receive.current = insert;
-  useEffect(() => focus?.register(groupKey, picked => receive.current(picked)), [focus?.register, groupKey]);
   useEffect(() => {
     if (current < 0 || !root.current) return;
     const row = root.current.querySelector<HTMLElement>('[data-editing]');
@@ -339,17 +343,17 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
   };
   return <div className="vt-test-expectation" ref={root}
     onDragOver={event => {
-      if (focus && event.dataTransfer.types.includes(telemetryDragType)) {
+      if (modelId && event.dataTransfer.types.includes(telemetryDragType)) {
         event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
       }
     }}
     onDrop={event => {
-      if (!focus || !event.dataTransfer.types.includes(telemetryDragType)) return;
+      if (!modelId || !event.dataTransfer.types.includes(telemetryDragType)) return;
       event.preventDefault(); event.stopPropagation();
-      const def = readTelemetryDrop(event.dataTransfer, definitions, focus.modelId);
-      if (def) { focus.activate(groupKey, 'telemetry'); insert([def]); }
+      const def = readTelemetryDrop(event.dataTransfer, definitions, modelId);
+      if (def) insert([def]);
     }}>
-    {atoms.map((atom, index) => <div className="vt-test-criterion" data-criterion-index={index} key={index} role="group"
+    {atoms.map((atom, index) => <div className="vt-test-criterion" data-criterion-index={index} data-kind={atom.kind} data-op={atom.op} key={index} role="group"
       data-editing={current === index || undefined} onKeyDown={event => {
         if (current !== index || event.nativeEvent.isComposing) return;
         if (event.key === 'Escape' || (event.key === 'Enter' && event.target instanceof HTMLInputElement)) {
@@ -419,7 +423,7 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
     <div className="vt-test-actions vt-rule-add">
       <button onClick={() => add(telemetryAtom({}))}>＋ 单参</button>
       <button onClick={() => add({ kind: 'FORMULA', expression: '', partial_logic: true })}>＋ 公式</button>
-      {!focus && browse && <button onClick={() => browse(insert)}>选取遥测…</button>}
+      {browse && <button onClick={() => browse(insert)}>浏览遥测…</button>}
     </div>
     {!criteriaOnly && atoms.length > 0 && <ReportSettings value={expectation.report} browse={browse}
       onChange={report => update({ ...expectation, report })}/>}

@@ -55,7 +55,8 @@ export function pendingStep(row: PendingItem) {
     ...(row.interfaceId ? { interface_id: row.interfaceId, interface_name: row.interfaceName } : {}) };
   return src.kind === 'bin' ? { ...common, command_source: 'bin', bin_resource_id: src.resourceId } :
     { ...common, command_source: 'protocol_command', protocol_resource_id: src.protocolResourceId,
-      command_id: src.commandId, parameters: structuredClone(src.parameters) };
+      command_id: src.commandId, parameters: structuredClone(src.parameters),
+      ...(row.specialSnapshot ? { special_snapshot: structuredClone(row.specialSnapshot) } : {}) };
 }
 export async function validatePending(row: PendingItem, model: string,
     api: (method: string, args: Record<string, unknown>, id: string) => Promise<TcResult>) {

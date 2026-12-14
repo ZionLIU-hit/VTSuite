@@ -3,12 +3,13 @@ import type { Json } from './model.js';
 
 const lists = {
   'tc.protocol.list': { rows: 'protocols', limit: 500 },
-  'tc.bin.workset.list': { rows: 'items', limit: 500 },
+  'tc.bin.list': { rows: 'items', limit: 500 },
   'tc.command.list': { rows: 'commands', limit: 200 },
 } as const;
 type ListMethod = keyof typeof lists;
 export type CommandRead = (method: ListMethod, args: Json, signal?: AbortSignal) => Promise<Json>;
-export type CommandOption = { id: string; label: string; targetType?: string; path?: string };
+export type CommandOption = { id: string; label: string; targetType?: string; path?: string;
+  category?: string; specialKind?: 'parameter_injection' | 'telemetry_replacement' };
 
 // Only request summaries. In particular, do not open a BIN or load the fields of
 // every command in a protocol just to populate the authoring picker.
@@ -30,9 +31,9 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
     for (const item of items) {
       if (!item || typeof item !== 'object') continue;
       const source = item as Json;
-      if (method === 'tc.bin.workset.list' && source.status && source.status !== 'OK') continue;
-      const row: Json = method === 'tc.bin.workset.list'
-        ? { ...(source.file as Json), ...(source.metadata as Json), resourceId: source.resourceId }
+      if (method === 'tc.bin.list' && source.status && source.status !== 'OK') continue;
+      const row: Json = method === 'tc.bin.list'
+        ? { ...source, ...(source.metadata as Json), resourceId: source.resourceId }
         : source;
       // The runtime resolves overlapping registrations to the most specific
       // owner. Reconstructing IDs from sourceId would lose directory members.
@@ -40,11 +41,17 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
       if (row.exists === false || row.enabled === false || typeof id !== 'string' || !id || result.has(id)) continue;
       const name = typeof row.name === 'string' ? row.name.trim() : '';
       const path = !commands && typeof row.path === 'string' ? row.path : undefined;
+      const bin = method === 'tc.bin.list';
+      const code = bin && typeof row.commandCode === 'string' ? row.commandCode.trim() : '';
+      const title = bin && typeof row.commandName === 'string' ? row.commandName.trim() : '';
+      const category = typeof row.category === 'string' ? row.category.trim() : '';
       const label = commands ? (name && name !== id ? id + ' ' + name : id)
-        : name || path?.split(/[\\/]/).at(-1);
+        : [code, title || name || path?.split(/[\\/]/).at(-1)].filter(Boolean).join(' ');
       if (!label) continue;
       const target = row.target_type ?? row.targetType;
       result.set(id, { id, label, ...(path ? { path } : {}),
+        ...(category ? { category } : {}),
+        ...(row.specialKind === 'parameter_injection' || row.specialKind === 'telemetry_replacement' ? { specialKind: row.specialKind } : {}),
         ...(typeof target === 'string' && target ? { targetType: target } : {}) });
     }
     const next = page.nextOffset;
@@ -62,7 +69,7 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
       names.add(label);
     }
     for (const item of options) {
-      if (item.path && duplicates.has(item.label)) item.label = item.path;
+      if (item.path && duplicates.has(item.label)) item.label = item.path.endsWith(item.label) ? item.path : item.label + ' · ' + item.path;
     }
   }
   return options;
@@ -71,7 +78,7 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
 export async function loadCommandFiles(read: CommandRead, signal?: AbortSignal) {
   const [protocols, bins] = await Promise.all([
     readList(read, 'tc.protocol.list', {}, signal),
-    readList(read, 'tc.bin.workset.list', {}, signal),
+    readList(read, 'tc.bin.list', {}, signal),
   ]);
   return { protocols, bins };
 }

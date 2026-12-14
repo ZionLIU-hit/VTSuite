@@ -1,3 +1,4 @@
+import { specialDetails } from './special-commands.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { Empty, Status } from './components.js';
 import { formatDuration } from './duration.js';
@@ -64,7 +65,12 @@ function commandName(payload: Payload, resources?: EditorResources) {
   switch (payload.command_source) {
     case 'bin': case 'bin_artifact': return resourceName(resources?.bins, payload.bin_resource_id) || 'BIN 指令文件';
     case 'memory_write': case 'firmware_memory': return '内存修改' + (payload.command_id ? ' · ' + payload.command_id : '');
-    default: return payload.command_id || '未选指令';
+    default: {
+      const command = resources?.catalog?.rows.find(row =>
+        row.protocolResourceId === payload.protocol_resource_id && row.id === payload.command_id);
+      const label = command?.label || payload.command_id;
+      return [specialDetails(payload)?.label, label].filter(Boolean).join(' · ') || '未选指令';
+    }
   }
 }
 
@@ -94,8 +100,7 @@ function targetLabel(command: FrozenCommand) {
   const channel = typeof endpoint?.interfaceName === 'string' ? endpoint.interfaceName :
       command.target_type === 'standard' ? '标准通道' : command.target_type === 'dynamics' ? '动力学通道' : command.target_type;
   const address = endpoint?.host && endpoint.port ? endpoint.host + ':' + endpoint.port : endpoint?.host;
-  const mode = endpoint?.mode === 'simulation' ? '仿真' : endpoint?.mode === 'physical' ? '实物' : endpoint?.mode;
-  return [channel, address, mode].filter(Boolean).join(' · ');
+  return [channel, address].filter(Boolean).join(' · ');
 }
 
 function IssueList({ items, onLocate, busy }: { items: Issue[]; onLocate?: ReviewProps['onLocate']; busy?: boolean }) {
@@ -127,13 +132,21 @@ function Parameters({ payload, resources }: { payload: Payload; resources?: Edit
   const binary = ['bin', 'bin_artifact'].includes(payload.command_source ?? '');
   const protocol = !binary && resourceName(resources?.protocols, payload.protocol_resource_id);
   const memory = ['memory_write', 'firmware_memory'].includes(payload.command_source ?? '');
-  const parameters = binary ? [] : Object.entries(asJson(memory ? payload.header_parameters : payload.parameters));
+  const special = specialDetails(payload);
+  const parameters = binary ? [] : Object.entries(asJson(memory ? payload.header_parameters : payload.parameters))
+    .filter(([key]) => key !== special?.key)
+    .map(([name, value]) => ({ name, value: textOf(value) || '未填写' }));
+  if (special) parameters.push(...special.rows);
   return <>
     <span>{commandName(payload, resources)}{protocol && <small>　{protocol}</small>}</span>
-    {parameters.length > 0 && <dl className="vt-review-parameters">{parameters.map(([key, value]) =>
-      <div key={key}><dt>{key}</dt><dd>{textOf(value) || '未填写'}</dd></div>)}</dl>}
+    {parameters.length > 0 && <dl className="vt-review-parameters">{parameters.map(({ name, value }, index) =>
+      <div key={index}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>}
     {memory && payload.memory_writes?.map((write, index) => <div key={index}>{textOf(write.qualifiedName)}　{textOf(write.value)}</div>)}
   </>;
+}
+
+function reviewHex(hex?: string) {
+  return hex?.replace(/\s/g, '').replace(/(..)(?=.)/g, '$1 ');
 }
 
 function EncodedCommands({ commands, showTargets }: { commands: FrozenCommand[]; showTargets: boolean }) {
@@ -144,9 +157,9 @@ function EncodedCommands({ commands, showTargets }: { commands: FrozenCommand[];
     <details className="vt-review-encoded">
       <summary>查看指令字节（HEX）{commands.length > 1 && ' · ' + commands.length + ' 条'}</summary>
       {commands.map((command, index) => {
-        const wire = command.wire_hex, payload = command.command_payload_hex;
+        const wire = reviewHex(command.wire_hex), payload = reviewHex(command.command_payload_hex);
         return <div key={index}>
-          <b>{command.command_id || '指令 ' + (index + 1)}</b>
+          {commands.length > 1 && <b>{command.command_id || '指令 ' + (index + 1)}</b>}
           {targets.length > 1 && <small>{targetLabel(command)}</small>}
           <code>{wire || payload || '暂无字节'}</code>
           {wire && payload && wire.toLowerCase() !== payload.toLowerCase() && <small>载荷 <code>{payload}</code></small>}
@@ -213,7 +226,7 @@ function ReviewRow(props: RowProps) {
       <td><strong>{step.step_name || '未命名步骤'}</strong>
         <small>{kind}{step.require_manual_confirm && ' · 需人工确认'}{step.establishes_anchor && ' · 建立 ' + step.establishes_anchor}</small>
       </td>
-      <td>{summarizeDispatch(step.dispatch)}</td>
+      <td>{step.dispatch?.criteria_group && summarizeExpectation(step.dispatch.criteria_group) || summarizeDispatch(step.dispatch)}</td>
       <td>{name}</td>
       <td>{summarizeExpectation(step.expectation) || '—'}</td>
       {checked && <td>{first ? <span data-tone={first.tone}>

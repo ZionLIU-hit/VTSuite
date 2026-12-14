@@ -680,6 +680,24 @@ QJsonArray TestSpecifications::commands(const QJsonObject& payload, const QJsonO
     return frozen;
   }
   auto request = payloadRequest(p, payload);
+  if (payload.contains("special_command")) {
+    const auto special = payload.value("special_command").toObject();
+    const auto kind = special.value("kind").toString();
+    const bool injection = kind == "parameter_injection";
+    require(payload.value("command_source") == "protocol_command" && (injection || kind == "telemetry_replacement"),
+            "TEST_COMMAND_SOURCE_INVALID", "专用指令来源无效，请重新选择。");
+    auto probe = request;
+    probe["fieldLimit"] = 1;
+    const auto metadata = tc_.call("tc.command.describe", probe).value("definition").toObject().value("metadata").toObject();
+    require(metadata.value(kind).toBool(), "TEST_COMMAND_SOURCE_INVALID", "指令类型与协议不一致，请重新选择。");
+    const auto entries = special.value(injection ? "items" : "rows").toArray();
+    const auto data = request.value("parameters").toObject().value(injection ? "参数注入数据" : "遥测替换数据").toString();
+    require(!entries.isEmpty() && !data.isEmpty(), "TEST_SPECIAL_COMMAND_INCOMPLETE",
+            injection ? "请选择注入参数并填写有效的值。" : "请填写有效的遥测替换条目。");
+    if (!injection)
+      require(entries.size() <= 255 && data.size() == 4 + entries.size() * 24 && data.startsWith("E3")
+              && data.mid(2, 2).toInt(nullptr, 16) == entries.size(), "TEST_SPECIAL_COMMAND_INCOMPLETE", "遥测替换条数与数据不一致。");
+  }
   if (request.contains("operations") || request.contains("addresses")) {
     require(!request.contains("operations") || !request.contains("addresses"), "TEST_MEMORY_WRITE_INVALID",
       "请选择符号写入或地址写入，不能在同一条指令中混用。");

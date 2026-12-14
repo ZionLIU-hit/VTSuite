@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { rebindTelemetry, telemetryIdentity } from '../packages/vtsuite-testing-ui/src/model.js';
-import { catalogRows, commandKey, commandStep } from '../packages/vtsuite-testing-ui/src/command-shelf.js';
+import { CommandBrowser, catalogRows, commandKey, commandStep } from '../packages/vtsuite-testing-ui/src/command-shelf.js';
 import { StepEditor } from '../packages/vtsuite-testing-ui/src/step-editor.js';
 
 const files = { protocols: [{ id: 'protocol-a', label: '示例协议' }],
@@ -49,8 +49,13 @@ test('command choices bind both protocol and command, without a separate JSON se
   const step = commandStep(command, files, commands);
   const html = renderToStaticMarkup(React.createElement(StepEditor, { step, definitions: [], update() {},
     resources: { ...files, loadedProtocols: [other], catalog: { rows: rows.slice(1) } } }));
-  assert.match(html, /selected=""[^>]*>TC1 · 示例协议 · 已引用/);
-  assert.match(html, /采样 · 备用协议/);
+  assert.match(html, /浏览协议指令，TC1 · 示例协议 · 已引用/);
+  assert.doesNotMatch(html, /采样 · 备用协议/);
+  const opened = renderToStaticMarkup(React.createElement(CommandBrowser, {
+    mode: 'command', resources: { ...files, catalog: { rows: rows.slice(1) } }, insert() {}, close() {},
+  }));
+  assert.match(opened, /采样 · 备用协议/);
+  assert.doesNotMatch(opened, /采样 · 示例协议|draggable="true"/);
   assert.doesNotMatch(html, /遥控协议|备用协议\.json/);
   assert.equal(step.payload?.protocol_resource_id, 'protocol-a');
 });

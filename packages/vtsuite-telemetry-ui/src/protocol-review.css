@@ -67,3 +67,15 @@
 .vtm-packet-import { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 16px 0; }
 .vtm-packet-import label { display:flex; gap:8px; align-items:center; }
 .vtm-packet-import select,.vtm-packet-import input { max-width:230px; }
+
+.vtm-import-summary { display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex:none; padding:4px 16px 8px; border-bottom:1px solid var(--tm-border); }
+.vtm-import-summary > label { display:flex; align-items:center; gap:8px; white-space:nowrap; margin-right:8px; }
+.vtm-import-summary > label input,.vtm-import-summary > label select { min-width:0; width:clamp(135px,16vw,224px); text-overflow:ellipsis; }
+.vtm-import-base { color:var(--tm-muted); }
+.vtm-import-summary button[aria-expanded=true] { color:var(--tm-accent); border-color:var(--tm-accent); }
+.vtm-import-summary button.has-errors { color:var(--tm-error); }
+.vtm-import-summary button.has-warnings { color:var(--dsw-alias-label-warning,#a4680e); }
+.vtm-import-dialog:has(.vtm-import-summary button[aria-expanded=true]) { height:min(90vh,780px)!important; }
+.vtm-import-dialog .vtm-protocol-review > .vtm-editor-header { flex:0 1 auto; max-height:38%; margin:6px 4px; min-height:0; }
+.vtm-import-dialog .vtm-editor-header > fieldset:only-child { grid-column:1/-1; }
+.vtm-import-dialog .vtm-review-issues,.vtm-import-dialog .vtm-review-mapping { flex:0 1 42%; border-bottom:1px solid var(--tm-border); }

@@ -1,3 +1,4 @@
+import { needsReception, startError, TelemetryStartAlert } from './start-alert.js';
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { RecordExplorer } from './record-explorer.js';
 import type { MonitorTarget } from './controller.js';
@@ -53,7 +54,7 @@ export function RunExplorer({
   const menuId = useId();
   const menuRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => { if (!active || showingRecords) setMenu(undefined); }, [active, showingRecords]);
+  useEffect(() => { if (!active || showingRecords) { setMenu(undefined); setError(''); } }, [active, showingRecords]);
   useEffect(() => {
     if (!menu) return;
     const menuElement = menuRef.current;
@@ -112,7 +113,7 @@ export function RunExplorer({
       await onStartQueueItem(item, pending.signal);
     } catch (reason) {
       if (!pending.signal.aborted) {
-        setError(reason instanceof Error ? reason.message : String(reason));
+        setError(startError(reason));
         onRefresh();
       }
     } finally {
@@ -187,7 +188,9 @@ export function RunExplorer({
           </button>
         </div>
         <div className="vt-run-explorer-list" data-list="queue">
-          {error && <p className="vt-run-explorer-hint" role="alert">{error}</p>}
+          {error && (needsReception(error)
+            ? active && <TelemetryStartAlert dismiss={() => setError('')}/>
+            : <p className="vt-run-explorer-hint" role="alert">{error}</p>)}
           {!filteredQueue.length ? <p className="vt-run-explorer-hint">{queue.length ? '没有匹配的队列项' : '暂无排队项'}</p> :
             filteredQueue.map(({ item, index }) => {
               const name = readableRunText(item.name) || '未命名细则';

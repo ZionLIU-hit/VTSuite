@@ -1,3 +1,7 @@
+import { SpecialEditor } from './special-command-editor.js';
+import { specialKey, type SpecialCommand, type SpecialKind } from './special-commands.js';
+import { isParameterInjection } from '../../vtsuite-telecommand-ui/src/parameter-table.js';
+import { isTelemetryReplacement } from '../../vtsuite-telecommand-ui/src/telemetry-replacement.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ValueEditor, valueText } from '../../vtsuite-telecommand-ui/src/command-value-editor.js';
 import { generationValuesWithExplicitPacketInitials, packetRoleLabel, validateGenerationValues } from '../../vtsuite-telecommand-ui/src/workspace-actions.js';
@@ -5,13 +9,13 @@ import { Dialog, SelectField, TextField } from './components.js';
 import type { CommandRead } from './command-options.js';
 import { asJson, textOf, type Json } from './model.js';
 
-export type TcRead = (method: 'tc.interface.list' | 'tc.command.describe' | 'tc.bin.describe' | Parameters<CommandRead>[0], args: Json, signal?: AbortSignal) => Promise<Json>;
-type Definition = { fields: Json[]; initialValues: Json; name?: string; targetType?: string };
+export type TcRead = (method: 'parameter_table' | 'tc.interface.list' | 'tc.command.describe' | 'tc.bin.describe' | Parameters<CommandRead>[0], args: Json, signal?: AbortSignal) => Promise<Json>;
+type Definition = { kind?: SpecialKind; fields: Json[]; initialValues: Json; name?: string; targetType?: string };
 function failure(error: unknown) { return error instanceof Error ? error.message : String(error); }
 
-export function CommandFields({ read, protocolResourceId, commandId, parameters, onChange, fallback }: {
+export function CommandFields({ read, protocolResourceId, commandId, parameters, onChange, fallback, special, onSpecial }: {
   read: TcRead; protocolResourceId: string; commandId: string; parameters: Json; onChange(values: Json): void;
-  fallback?: React.ReactNode;
+  fallback?: React.ReactNode; special?: SpecialCommand; onSpecial?(value: SpecialCommand): void;
 }) {
   const identity = JSON.stringify([protocolResourceId, commandId]);
   const [definition, setDefinition] = useState<Definition>();
@@ -23,7 +27,9 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
   const values = useMemo(() => definition
     ? generationValuesWithExplicitPacketInitials(definition.fields, { ...definition.initialValues, ...parameters })
     : parameters, [definition, parameters]);
-  const issue = definition ? validateGenerationValues(definition.fields, values, invalid) : '';
+  const key = definition?.kind && onSpecial ? specialKey(definition.kind) : undefined;
+  const visibleFields = definition?.fields.filter(field => !key || field.name !== key) ?? [];
+  const issue = definition ? validateGenerationValues(visibleFields, values, invalid) : '';
   const describe = async () => {
     describeRequest.current?.abort();
     const request = new AbortController();
@@ -33,12 +39,14 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
       const fields: Json[] = [];
       let initialValues: Json = {};
       let fieldOffset = 0;
+      let kind: SpecialKind | undefined;
       let name: string | undefined;
       let target: string | undefined;
       for (;;) {
         const response = await read('tc.command.describe', { protocolResourceId, commandId, fieldOffset, fieldLimit: 160 }, request.signal);
         if (request.signal.aborted) return;
         const description = asJson(response.definition);
+        kind = isParameterInjection(description) ? 'parameter_injection' : isTelemetryReplacement(description) ? 'telemetry_replacement' : undefined;
         fields.push(...(Array.isArray(description.parameters) ? description.parameters as Json[] : []));
         initialValues = { ...initialValues, ...asJson(response.initialValues) };
         if (typeof description.name === 'string') name = description.name;
@@ -47,7 +55,7 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
         if (typeof next !== 'number' || next <= fieldOffset) break;
         fieldOffset = next;
       }
-      setDefinition({ fields, initialValues, name, targetType: target });
+      setDefinition({ fields, kind, initialValues, name, targetType: target });
 
     } catch (reason) { if (!request.signal.aborted) setError(failure(reason)); }
     finally { if (!request.signal.aborted) setLoading(false); }
@@ -63,8 +71,10 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
     {loading ? <small>正在读取指令参数…</small> : error && <div><button onClick={() => void describe()}>重新读取</button></div>}
     {error && <p role="alert" className="vt-test-inline-alert">{error}</p>}
     {definition ? <>
-      {definition.fields.length ? <div className="vt-test-command-value-list">
-        {definition.fields.map((field, index) => {
+      {definition.kind && onSpecial && <SpecialEditor read={read} kind={definition.kind} data={special}
+        parameters={parameters} change={onSpecial}/>}
+      {visibleFields.length ? <div className="vt-test-command-value-list">
+        {visibleFields.map((field, index) => {
           const key = String(field.name ?? '');
           const automatic = field.input_type === '校验和' ? '校验自动计算' : field.input_type === '自动长度' ? '长度自动计算' : '';
           return <div key={index}><span title={packetRoleLabel(field)}>{packetRoleLabel(field)}</span>
@@ -72,7 +82,7 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
               onLookupValidity={valid => setInvalid(current => valid ? current.filter(item => item !== key) : Array.from(new Set([...current, key])))}
               onBits={() => setBits({ field, values: { ...asJson(values[key]) } })}/>}</div>;
         })}
-      </div> : <p className="vt-test-muted">此指令无参数。</p>}
+      </div> : key ? null : <p className="vt-test-muted">此指令无参数。</p>}
       {!!unmatched?.length && <div className="vt-test-inline-alert">协议中不存在的已存参数
         {unmatched.map(key => <button key={key} onClick={() => onChange(Object.fromEntries(Object.entries(parameters).filter(([field]) => field !== key)))}>移除 {key}</button>)}
       </div>}

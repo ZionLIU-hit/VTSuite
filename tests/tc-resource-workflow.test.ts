@@ -30,7 +30,7 @@ test('protocol menus are file-agnostic and cover category and command editing', 
 
 test('BIN menus never show protocol library or command-definition operations', () => {
   assert.deepEqual(resourceMenuItems('bin-empty').map(item => item.id), ['bin-open-file', 'bin-open-directory', 'bin-refresh', 'bin-clear']);
-  assert.deepEqual(resourceMenuItems('bin-files').map(item => item.id), ['bin-enqueue', 'bin-remove-batch']);
+  assert.deepEqual(resourceMenuItems('bin-files').map(item => item.id), ['bin-enqueue', 'bin-load', 'bin-remove-batch']);
   assert.equal(resourceMenuItems('bin-file')[0].id, 'bin-enqueue');
   assert.equal(resourceMenuItems('bin-file')[0].label, '加入待发区');
   for (const context of ['bin-empty', 'bin-file', 'bin-files', 'bin-directory'] as const) {

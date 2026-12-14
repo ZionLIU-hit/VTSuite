@@ -49,9 +49,11 @@ test('catalogue and pending BIN share the inspector, with a transient copy and n
   const { c, calls, render } = fixture(); t.after(() => c.dispose());
   await c.previewBin('bin');
   assert.match(render(), /指令库 · 原始.bin/);
+  assert.match(render(), /data-origin="catalog"/);
   await c.enqueueBins(['bin']);
   await c.previewPending(c.getSnapshot().currentPending);
   assert.match(render(), /待发区 · 原始.bin/);
+  assert.match(render(), /data-origin="pending"/);
   assert.match(render(), /重新编辑/);
   await c.reeditDecoded();
   assert.equal(c.getSnapshot().page, 'generate', c.getSnapshot().error);

@@ -24,6 +24,11 @@ test('staging and immediate send have distinct controls and transfer identifies 
   const state = { page: 'catalog', modelId:'m', pending: [row], currentPending: row.key, binSettings: {} };
   const base = render(state);
   assert.match(base,/加入待发区/);
+  assert.match(base,/双击发送本行/);
+  const empty = render({ ...state, pending: [], catalogFilter: { openedOnly: true } });
+  assert.match(empty,/工作集/);
+  assert.match(empty,/点击 ＋ 或拖入指令/);
+  assert.doesNotMatch(empty,/已打开|双击或拖入/);
   assert.match(base,/立即发送第 1 条/);
   assert.match(base,/C1/);
   assert.match(base,/全部转入测试细则/);

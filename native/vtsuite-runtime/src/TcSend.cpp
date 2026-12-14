@@ -186,7 +186,9 @@ QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, c
     QHostAddress address(config.value("host").toString()); require(!address.isNull(), "INVALID_TARGET", "发送目标必须是明确的 IP 地址。");
     const auto mode = config.value("mode").toString(); require(mode == "simulation" || mode == "real", "INVALID_INTERFACE_MODE", "接口必须区分 simulation 与 real。");
     require(mode != "simulation" || address.isLoopback(), "SIMULATION_TARGET_REQUIRED", "仿真接口只允许 loopback 地址。");
-    require(mode != "real" || allowReal_, "REAL_SENDING_DISABLED", "当前 Profile 未由操作者启用真实发送能力。");
+    // Model settings may be prepared offline. This never grants permission to send.
+    require(mode != "real" || allowReal_ || p.value("externalStorage").toBool(),
+            "REAL_SENDING_DISABLED", "当前 Profile 未由操作者启用真实发送能力。");
     const int port = config.value("port").toInt(); require(port > 0 && port <= 65535, "INVALID_INTERFACE", "UDP 端口必须为 1–65535。");
     const auto expectedRevision = p.value("expectedRevision").toString();
     const auto binding = compact({{"operation", "tc.interface.update"}, {"modelId", m.id}, {"targetType", target}, {"expectedRevision", expectedRevision}, {"configuration", config}});

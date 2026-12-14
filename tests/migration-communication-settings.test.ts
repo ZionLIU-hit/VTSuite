@@ -237,3 +237,11 @@ test('pending actions retain a named interface and refuse stale, disabled or mis
     await assert.rejects(check(patch), /接口已变化/);
   }
 });
+
+test('the communication form derives the legacy mode directly from the target', async () => {
+  const { modeForTarget } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
+  for (const address of ['127.0.0.1', '127.0.1.9', '::1', '0:0:0:0:0:0:0:1'])
+    assert.equal(modeForTarget(address), 'simulation');
+  for (const address of ['192.0.2.1', '10.0.0.1', '2001:db8::7', '127.0.0.1.example', '127.0.0.999'])
+    assert.equal(modeForTarget(address), 'real');
+});

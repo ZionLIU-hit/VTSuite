@@ -1,18 +1,40 @@
-.vt-test-shelf > header > div[role=group] button {
-  padding-inline: 7px;
-  border-radius: 0;
+.vt-test-dialog.vt-command-browser {
+  width: min(750px, calc(100vw - 32px)); height: min(550px, 80vh);
 }
-.vt-test-shelf > header > div[role=group] button:first-child { border-radius: 4px 0 0 4px; }
-.vt-test-shelf > header > div[role=group] button:last-child { border-radius: 0 4px 4px 0; }
-.vt-test-shelf .vt-test-actions input { min-width: 0; width: 0; }
-.vt-test-shelf .vt-test-shelf-items { scrollbar-gutter: stable; }
-.vt-test-shelf .vt-test-shelf-items > button {
-  border: 0;
-  padding: 7px 10px;
-  text-align: start;
-  white-space: normal;
+.vt-test-dialog.vt-command-browser:not(:modal) {
+  position: absolute; inset: 4px 8px auto auto; margin: 0; z-index: 10;
+  width: min(750px, calc(100% - 16px)); max-height: calc(100% - 8px);
 }
-.vt-test-tm-items button span + span { margin-inline-start: 7px; }
-.vt-test-tm-items button small { display: block; margin-top: 2px; color: var(--vt-test-muted); }
-.vt-test-tm-items button[draggable=true] { cursor: grab; }
-.vt-test-tm-items button[draggable=true]:active { cursor: grabbing; }
+.vt-command-browser .vt-test-dialog-body {
+  display: flex; flex-direction: column; flex: 1; gap: 10px;
+}
+.vt-command-browser .vt-test-actions input { min-width: 110px; flex: 1; }
+.vt-command-browser button:is([aria-pressed=true], [aria-current=true]) {
+  color: var(--vt-test-accent); border-color: var(--vt-test-accent); background: var(--vt-test-selection);
+}
+.vt-command-browser footer > span { margin-right: auto; color: var(--vt-test-muted); }
+.vt-command-groups {
+  display: grid; grid-template-columns: minmax(105px, 29%) minmax(0, 1fr); flex: 1; min-height: 0;
+  border: 1px solid var(--vt-test-line); border-radius: 6px; overflow: hidden;
+}
+.vt-command-groups nav, .vt-command-results { overflow: auto; }
+.vt-command-groups nav { border-right: 1px solid var(--vt-test-line); background: var(--vt-test-panel); }
+.vt-command-groups button, .vt-test-payload .vt-command-picker button {
+  display: flex; align-items: center; width: 100%; justify-content: space-between; gap: 8px;
+  text-align: left; min-width: 0;
+}
+.vt-command-groups button {
+  padding: 9px 11px; border: 0; border-radius: 0; border-bottom: 1px solid var(--vt-test-line);
+}
+.vt-command-groups span, .vt-command-picker button > span, .vt-command-results small {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.vt-command-groups nav span, .vt-command-results small { direction: rtl; unicode-bidi: plaintext; }
+.vt-command-groups small { color: var(--vt-test-muted); }
+.vt-command-results small { margin-left: auto; max-width: 34%; }
+.vt-command-results p { padding-inline: 12px; color: var(--vt-test-muted); }
+.vt-command-results button[draggable=true] { cursor: grab; }
+.vt-command-results b, .vt-command-picker b { flex: none; color: var(--vt-test-accent); font-weight: 500; }
+.vt-test-payload > .vt-command-picker {
+  display: grid; grid-column: 1 / -1; align-items: center; grid-template-columns: auto minmax(0, 1fr); gap: 10px;
+}

@@ -14,7 +14,7 @@ export function EventPanel(props: EventPanelProps) {
   const [events, setEvents] = useState<VTSuiteEvent[]>([]), [selected, setSelected] = useState<VTSuiteEvent | null>(null), [error, setError] = useState(''), [exported, setExported] = useState('');
   const [exportOpen, setExportOpen] = useState(false), [clearEpoch, setClearEpoch] = useState(0), [clearing, setClearing] = useState(false);
   const querySignal = useRef<AbortSignal>();
-  const clearDisplay = async () => { setClearing(true); try { const result = await request('clear', { modelId }); if (result.status !== 'OK') throw new Error(result.message ?? result.status); setEvents([]); setSelected(null); setClearEpoch(v => v + 1); } catch(e) { setError(String(e)); } finally { setClearing(false); } };
+  const clearDisplay = async () => { setClearing(true); try { const result = await request('clear', { modelId, sendOnly: !!props.sendOnly }); if (result.status !== 'OK') throw new Error(result.message ?? result.status); setEvents([]); setSelected(null); setClearEpoch(v => v + 1); } catch(e) { setError(String(e)); } finally { setClearing(false); } };
   const drag = useRef<{ y: number; height: number } | null>(null);
   useEffect(() => {
     if (!modelId || collapsed) return;
@@ -23,7 +23,7 @@ export function EventPanel(props: EventPanelProps) {
     setEvents([]); setSelected(null); setError(''); setExported('');
     const receive = async (initial: boolean) => {
       try {
-        const result = await request(initial ? 'query' : 'subscribe', { modelId, category, limit: 100, ...(initial ? { latest: true } : { after: cursor }) }, stop.signal);
+        const result = await request(initial ? 'query' : 'subscribe', { modelId, sendOnly: !!props.sendOnly, category, limit: 100, ...(initial ? { latest: true } : { after: cursor }) }, stop.signal);
         if (stop.signal.aborted) return;
         if (result.status !== 'OK') throw new Error(result.message ?? result.status);
         cursor = result.cursor ?? cursor;
@@ -33,7 +33,7 @@ export function EventPanel(props: EventPanelProps) {
     };
     void receive(true);
     return () => { stop.abort(); if (timer) clearTimeout(timer); };
-  }, [modelId, category, collapsed, request, clearEpoch]);
+  }, [modelId, category, collapsed, request, clearEpoch, props.sendOnly]);
   useEffect(() => {
     if (!selected?.detailsDeferred || !modelId || collapsed) return;
     const stop = new AbortController(), eventId = selected.eventId;
@@ -50,7 +50,7 @@ export function EventPanel(props: EventPanelProps) {
     const signal = querySignal.current;
     if (!signal || signal.aborted) return;
     try {
-      const result = await request('query', { modelId, category, latest: true, before: events[0]?.seq, limit: 100 }, signal);
+      const result = await request('query', { modelId, sendOnly: !!props.sendOnly, category, latest: true, before: events[0]?.seq, limit: 100 }, signal);
       if (signal.aborted) return;
       if (result.status !== 'OK') throw new Error(result.message ?? result.status);
       setEvents(old => { const ids = new Set(old.map(e => e.eventId)); return [...(result.events ?? []).filter(e => !ids.has(e.eventId)), ...old]; });
@@ -67,13 +67,13 @@ export function EventPanel(props: EventPanelProps) {
       (selected.requestId && selected.requestId === event.requestId));
     if (latest?.eventId !== selected.eventId) setSelected(latest ?? null);
   }, [sends, selected, props.sendOnly]);
-  return <section className={'vte-panel ' + (collapsed ? 'is-collapsed' : '')} aria-label="VTSuite 事件记录" style={{ height: collapsed ? 36 : height }}>
+  return <section className={'vte-panel ' + (collapsed ? 'is-collapsed' : '')} aria-label={props.sendOnly ? '发令记录' : 'VTSuite 事件记录'} style={{ height: collapsed ? 36 : height }}>
     <style>{styles}</style>
-    <div className="vte-resize" role="separator" aria-label="调整事件记录高度" aria-orientation="horizontal" tabIndex={0}
+    <div className="vte-resize" role="separator" aria-label={props.sendOnly ? '调整发令记录高度' : '调整事件记录高度'} aria-orientation="horizontal" tabIndex={0}
       onPointerDown={e => { drag.current = { y: e.clientY, height }; e.currentTarget.setPointerCapture(e.pointerId); }}
       onPointerMove={e => { if (drag.current) setHeight(Math.max(120, Math.min(420, drag.current.height + drag.current.y - e.clientY))); }} onPointerUp={() => { drag.current = null; }}
       onKeyDown={e => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); setHeight(Math.max(120, Math.min(420, height + (e.key === 'ArrowUp' ? 20 : -20)))); } }} onPointerCancel={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}/>
-    <header><button className="vte-title" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '▸' : '▾'} {props.sendOnly ? '发令记录' : '事件记录'}</button>{!props.sendOnly && <div className="vte-filters" role="group" aria-label="事件分类">{[['business', '全部'], ['send', '发令'], ['verdict', '判读'], ['alert', '告警'], ['diagnostic', '系统诊断']].map(([value, label]) => <button key={value} aria-pressed={category === value} onClick={() => setCategory(value)}>{label}</button>)}</div>}<button disabled={!modelId || clearing} title="清空当前型号的事件显示；历史归档仍可导出，新事件继续显示" onClick={() => void clearDisplay()}>清空显示</button><button disabled={!modelId} onClick={beginExport}>导出 JSONL</button></header>
+    <header><button className="vte-title" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '▸' : '▾'} {props.sendOnly ? '发令记录' : '事件记录'}</button>{!props.sendOnly && <div className="vte-filters" role="group" aria-label="事件分类">{[['business', '全部'], ['send', '发令'], ['verdict', '判读'], ['alert', '告警'], ['diagnostic', '系统诊断']].map(([value, label]) => <button key={value} aria-pressed={category === value} onClick={() => setCategory(value)}>{label}</button>)}</div>}<button disabled={!modelId || clearing} title={props.sendOnly ? '仅清空发令记录显示，保留历史归档' : '清空本型号事件显示，保留历史归档'} onClick={() => void clearDisplay()}>清空显示</button><button disabled={!modelId} onClick={beginExport}>导出 JSONL</button></header>
     {!collapsed && <><div className={props.sendOnly ? 'vte-body vte-sends' + (selected ? ' has-detail' : '') : 'vte-body'}>
       {props.sendOnly ? <div className="vte-timeline">
         {error && <p role="alert">{error}</p>}
@@ -102,15 +102,15 @@ export function EventPanel(props: EventPanelProps) {
     })}{olderButton}</div>}
     {(!props.sendOnly || selected) && <div className="vte-detail" aria-label="事件详情">{selected ? <>
       {props.sendOnly && <button className="vte-close-send" aria-label="关闭发令详情" onClick={() => setSelected(null)}>×</button>}
-      <EventDetails event={selected} showCode={props.sendOnly}/>{selected.requestId && onReviewRequest && (!props.sendOnly || selected.status === 'PENDING_AUTH') && <button onClick={() => onReviewRequest(selected.requestId!)}>查看发送请求</button>}{selected.detailsDeferred && <p>正在按需读取完整事件…</p>}<details className="vte-technical"><summary>技术详情</summary><pre>{JSON.stringify(selected, null, 2)}</pre></details></> : <p className="vte-empty">选择事件查看详情</p>}</div>}</div>{exported && <div className="vte-exported" role="status">已导出至 {exported}</div>}</>}
+      <EventDetails event={selected} showCode={props.sendOnly}/>{selected.requestId && onReviewRequest && (!props.sendOnly || selected.status === 'PENDING_AUTH') && <button onClick={() => onReviewRequest(selected.requestId!)}>查看发送请求</button>}{selected.detailsDeferred && <p>正在按需读取完整事件…</p>}{!props.sendOnly && <details className="vte-technical"><summary>技术详情</summary><pre>{JSON.stringify(selected, null, 2)}</pre></details>}</> : <p className="vte-empty">选择事件查看详情</p>}</div>}</div>{exported && <div className="vte-exported" role="status">已导出至 {exported}</div>}</>}
     {exportOpen && <EventExportDialog modelId={modelId} modelCode={props.modelCode} category={category} request={request} onPickDirectory={props.onPickDirectory} onClose={() => setExportOpen(false)} onComplete={setExported}/>}
   </section>;
 }
 function EventDetails({ event, showCode }: { event: VTSuiteEvent; showCode?: boolean }) {
   const view = presentEvent(event);
   return <><strong>{view.name}</strong><dl>{showCode && <><dt>编号</dt><dd>{sendEventRow(event).code}</dd></>}<dt>时间</dt><dd>{view.time}</dd><dt>目标</dt><dd>{view.target}</dd><dt>状态</dt><dd>{view.status}</dd></dl>
-    {showCode && view.commandHex && <pre aria-label="指令码字">{view.commandHex}</pre>}
+    {showCode && (view.commandHex || view.wireHex) && <pre aria-label="指令码字">{view.commandHex || view.wireHex}</pre>}
     {!!view.parameters.length && <table className="vte-parameters"><thead><tr><th>参数</th><th>实际值</th></tr></thead><tbody>{view.parameters.map(([name, value]) => <tr key={name}><td>{name}</td><td>{businessValue(value)}</td></tr>)}</tbody></table>}
-    {view.reason && <p role="status">{view.reason}</p>}{!showCode && view.commandHex && <details><summary>指令 HEX</summary><pre>{view.commandHex}</pre></details>}{view.wireHex && <details><summary>{view.wireLabel}</summary><pre>{view.wireHex}</pre></details>}</>;
+    {view.reason && <p role="status">{view.reason}</p>}{!showCode && view.commandHex && <details><summary>指令 HEX</summary><pre>{view.commandHex}</pre></details>}{!showCode && view.wireHex && view.wireHex.replace(/\s/g, '').toLowerCase() !== view.commandHex?.replace(/\s/g, '').toLowerCase() && <details><summary>{view.wireLabel}</summary><pre>{view.wireHex}</pre></details>}</>;
 }
 export type { VTSuiteEvent, EventRequest, EventResult, EventExportDestination } from './types.js';

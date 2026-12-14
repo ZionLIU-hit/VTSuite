@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { decodeResourceId } from '../packages/vtsuite-library/src/search/resources.js';
+import { decodeResourceId, resourceId } from '../packages/vtsuite-library/src/search/resources.js';
 import { storeSplitRange } from '../packages/vtsuite-telecommand-ui/src/zlq-split-store.js';
 import { transferSplitRange, maxSplitBatch } from '../packages/vtsuite-telecommand-ui/src/zlq-split-transfer.js';
 import { fileChunkBytes, planSplit, splitPage } from '../packages/vtsuite-telecommand-ui/src/zlq-split.js';
@@ -70,6 +70,29 @@ test('selected split range persists exact preview bytes, preserves queue order a
   assert.equal(controller.getSnapshot().pending.length, 4);
 });
 
+test('folder export matches VTC file names and bytes without queueing or overwriting a previous run', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'vt-split-export-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const scope = scopeFor(root), folder = path.join(scope.sources[0].absolutePath, '分类');
+  await mkdir(folder, { recursive: true });
+  const plan = sample(3);
+  const run = (parentId = resourceId('commands', '分类')) => transferSplitRange({
+    getSnapshot: () => ({ modelId: 'm' } as TcState),
+    request: async (_, args) => storeSplitRange(scope, { ...args, modelId: 'm' }, signal),
+    enqueueBins: async () => assert.fail('export must not change queue'),
+  }, 'm', '试验.dat', plan, 2, 3, signal, undefined, { parentId });
+  const first = await run();
+  assert.ok(first);
+  assert.equal(first.count, 2);
+  assert.equal(path.relative(folder, first.directory), '试验-拆包');
+  assert.deepEqual((await readdir(first.directory)).sort(), ['0002.bin', '0003.bin']);
+  for (const packet of await splitPage(plan, 2, 3))
+    assert.deepEqual(new Uint8Array(await readFile(path.join(first.directory, packet.name))), packet.bytes);
+  assert.equal(path.basename((await run())!.directory), '试验-拆包-2');
+  await assert.rejects(run(resourceId('other', '')), /已登记的指令目录/);
+  await assert.rejects(run(resourceId('commands', '../other')));
+});
+
 test('split store rejects paths, out-of-scope model, unregistered folders, malformed or oversized input and address overflow', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'vt-split-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -119,5 +142,11 @@ test('split page keeps file controls in the workspace when the host sidebar is a
   assert.match(html, /选择源文件…/);
   assert.match(html, /开始切包/);
   assert.match(html, /起始地址/);
+  assert.match(html, /飞控（0404）/);
+  assert.match(html, /综2（0418）/);
+  assert.match(html, /图导（0420）/);
+  assert.match(html, /自定义 HEX/);
+  assert.match(html, /BIN 输出目录/);
+  assert.match(html, /value="00000001"/);
   assert.doesNotMatch(html, /role="dialog"|确认发送|申请发送审核/);
 });

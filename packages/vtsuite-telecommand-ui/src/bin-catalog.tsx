@@ -1,5 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import type { TcState, TelecommandController } from './controller.js';
+import type { useSendRoutes } from './pending-panel.js';
+import type { PendingRoute } from './pending.js';
 import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
 import { useTc } from './components.js';
 import { Frame } from './modal-frame.js';
@@ -9,9 +11,19 @@ import { suggestBinIdentity } from './bin-identity.js';
 type Row = { state?: string; name: string; path: string; resourceId: string; size: number; sameContentCount: number; metadata: Record<string, string> };
 const semantics: Record<string, string> = { command_payload: '源包', full_datagram: '完整报文', unknown: '未确认' };
 
-export function BinCatalog({ controller, state, onImport }: { controller: TelecommandController; state: TcState; onImport(): void }) {
+function routeKey(route: PendingRoute) {
+  return JSON.stringify([route.targetType, route.interfaceId, route.revision, route.host, route.port, route.mode]);
+}
+function routeLabel(route: PendingRoute) {
+  return (route.enabled ? (route.mode === 'real' ? '真实 · ' : '') : '停用 · ') +
+    (route.interfaceName || (route.targetType === 'standard' ? '标准' : '动力学')) + ' · ' + route.port;
+}
+export function BinCatalog({ controller, state, onImport, interfaces }: {
+  controller: TelecommandController; state: TcState; onImport(): void; interfaces?: ReturnType<typeof useSendRoutes>;
+}) {
+  const firstClick = useRef<{ row: Row; route: string }>();
   const filter = state.catalogFilter;
-  const scope = filter?.openedOnly ? '已打开' : filter?.folder?.split('/').at(-1);
+  const scope = filter?.openedOnly ? '工作集' : filter?.folder?.split('/').at(-1);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('*');
   const [duplicates, setDuplicates] = useState(false);
@@ -25,7 +37,10 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
   const id = state.modelId;
   const [picks, setPicks] = useState<string[]>([]);
   const tap = useRef<ReturnType<typeof setTimeout>>();
-  useEffect(() => () => clearTimeout(tap.current), [id, state.page, query, category, duplicates, offset, state.inspectedPending, filter]);
+  useEffect(() => () => {
+    clearTimeout(tap.current);
+    firstClick.current = undefined;
+  }, [id, state.page, query, category, duplicates, offset, state.inspectedPending, filter, reload, page, state.modal]);
   useEffect(() => setPicks([]), [query, category, duplicates]);
   const stage = async (ids: string[]) => {
     clearTimeout(tap.current);
@@ -66,7 +81,7 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
     }, 160);
     return () => { live = false; clearTimeout(timer); };
   }, [controller, id, state.page, state.catalogRevision, filter, query, offset, category, duplicates, reload]);
-  const blocked = !!state.busy || pending || !!issue;
+  const blocked = !!state.busy || !!state.modal || pending || !!issue;
   const preview = (row: Row) => controller.previewBin(row.resourceId);
   const scanPage = async () => {
     await controller.work('核对本页 BIN', async modelId => {
@@ -89,9 +104,10 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
     await preview(selected);
     if (current()) setReload(value => value + 1);
   };
-  return <section className="vtc-catalog" aria-label="成品指令库">
+  return <section className="vtc-catalog" aria-label="成品指令库" onClickCapture={() => clearTimeout(tap.current)}>
     <header>
       <strong title={filter?.folder}>指令库{scope && ' / ' + scope}</strong>
+      <small>单击预览 · 双击发送本行</small>
       <button disabled={!!state.busy} onClick={onImport}>导入 BIN</button>
     </header>
     <header>
@@ -103,12 +119,22 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
       </select>
       <label title="仅比较最近校验过的 BIN 的 SHA-256"><input type="checkbox" checked={duplicates} onChange={e => { setDuplicates(e.target.checked); resetPage(); }}/>仅重复</label>
       <button disabled={blocked || !page.rows.length} onClick={() => void scanPage()} title="逐一读取本页不超过 1 MiB 的 BIN，按 SHA-256 与库内已校验文件比对">本页查重</button>
-      <button disabled={pending || !!state.busy} onClick={() => setReload(value => value + 1)}>刷新</button>
+      <button disabled={pending || !!state.busy} onClick={() => { interfaces?.refresh(); setReload(value => value + 1); }}>刷新</button>
     </header>
     <div className="vtc-catalog-list">
-      <table><thead><tr><th><input type="checkbox" aria-label="选择本页指令" checked={!!page.rows.length && page.rows.every(r => picks.includes(r.resourceId))} disabled={blocked || !page.rows.length} onChange={e => setPicks(e.target.checked ? [...new Set([...picks, ...page.rows.map(r => r.resourceId)])] : picks.filter(k => !page.rows.some(r => r.resourceId === k)))}/></th><th>编号</th><th>指令名称 / 文件</th><th>分类</th><th>内容</th><th aria-label="加入待发区"/></tr></thead>
+      <table><thead><tr><th><input type="checkbox" aria-label="选择本页指令" checked={!!page.rows.length && page.rows.every(r => picks.includes(r.resourceId))} disabled={blocked || !page.rows.length} onChange={e => setPicks(e.target.checked ? [...new Set([...picks, ...page.rows.map(r => r.resourceId)])] : picks.filter(k => !page.rows.some(r => r.resourceId === k)))}/></th><th>编号</th><th>指令名称 / 文件</th><th>分类</th><th>发送接口</th><th>操作</th></tr></thead>
         <tbody>{!issue && page.rows.map(row => {
-          const meta = row.metadata;
+          const meta = row.metadata, label = meta.commandName || row.name;
+          const options = (interfaces?.routes ?? []).filter(r => r.targetType === (meta.targetType || 'standard'));
+          const choice = interfaces?.choice(row.resourceId);
+          const route = options.find(r => choice ? routeKey(r) === choice : !r.interfaceId);
+          const destination = route ? routeLabel(route) + ' · ' + route.host : choice ? '接口已变化，请重选' : '无可用接口';
+          const disabled = blocked || state.binSettingsDirty || !route?.enabled || !route.revision ||
+            meta.payloadSemantics === 'unknown' || (row === selected && changed);
+          const sendOne = () => {
+            clearTimeout(tap.current);
+            if (!disabled && route) void controller.sendCatalogBin(id, row, route);
+          };
           return <tr key={row.resourceId}
             onContextMenu={event => {
               event.preventDefault();
@@ -122,13 +148,22 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
             {...commandDragProps(!blocked && !(state.binSettingsDirty && row.resourceId === state.binId)
               ? { kind: 'bin', modelId: id, resourceId: row.resourceId, name: meta.commandName || row.name } : undefined)}
             onClick={event => {
-              if (blocked) return;
-              clearTimeout(tap.current);
+              if (blocked || event.detail > 1 || event.button !== 0 || event.altKey) return;
+              firstClick.current = undefined;
               if (event.ctrlKey || event.metaKey || event.shiftKey) {
                 setPicks(selectionFromTree(page.rows.map(item => item.resourceId), picks, row.resourceId, event));
-              } else tap.current = setTimeout(() => { if (current() && !controller.getSnapshot().modal) void preview(row); }, 250);
+              } else {
+                if (route && !disabled) firstClick.current = { row, route: routeKey(route) };
+                tap.current = setTimeout(() => { if (current() && !controller.getSnapshot().modal) void preview(row); }, 500);
+              }
             }}
-            onDoubleClick={e => { if (!blocked && !e.shiftKey && !e.metaKey && !e.ctrlKey) void stage([row.resourceId]); }}
+            onDoubleClick={e => {
+              clearTimeout(tap.current);
+              const first = firstClick.current;
+              firstClick.current = undefined;
+              if (e.detail === 2 && e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
+                  first?.row === row && route && first.route === routeKey(route)) sendOne();
+            }}
             onKeyDown={e => {
               if (blocked || (e.target as HTMLElement).closest('input')) return;
               if (e.key === 'Enter') {
@@ -147,12 +182,21 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
               <input type="checkbox" aria-label={'选择 ' + (meta.commandName || row.name)} disabled={blocked}
                 checked={picks.includes(row.resourceId)} onChange={e => setPicks(e.target.checked ? [...picks, row.resourceId] : picks.filter(k => k !== row.resourceId))}/>
             </td>
-            <td>{meta.commandCode || '—'}</td>
+            <td>{meta.commandCode || meta.sourceCommandId || '—'}</td>
             <td><button className="vtc-bin-link" disabled={blocked} title={row.path + ' · ' + row.size + ' 字节'}>{meta.commandName || row.name}</button>
               {row.sameContentCount > 1 && <small title={'最近校验内容相同，共 ' + row.sameContentCount + ' 条'}>同内容 ×{row.sameContentCount}</small>}</td>
-            <td>{meta.category || '未分类'}</td>
-            <td title={meta.payloadSemantics ? undefined : '未设置，默认按接口封装'}>{semantics[meta.payloadSemantics] || '源包（默认）'}</td>
-            <td onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
+            <td>{meta.category || '未分类'}<small>{semantics[meta.payloadSemantics] || '源包（默认）'}</small></td>
+            <td className="vtc-route" title={destination} onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
+              {options.length === 1 && route && !choice ? routeLabel(route) :
+                <select aria-label={'发送接口 ' + label} value={route ? routeKey(route) : ''} disabled={blocked || !options.length}
+                  onChange={e => interfaces?.choose(row.resourceId, e.target.value)}>
+                  {!route && <option disabled value="">{choice ? '需重选' : options.length ? '选择接口' : '无接口'}</option>}
+                  {options.map(r => <option key={routeKey(r)} value={routeKey(r)} title={r.host} disabled={!r.enabled}>{routeLabel(r)}</option>)}
+                </select>}
+            </td>
+            <td className="vtc-bin-actions" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onKeyDown={e => { e.stopPropagation(); if (e.repeat) e.preventDefault(); }}>
+              <button className="vtc-send-one" aria-label={'立即发送 ' + label} title={'立即发送 · ' + destination} disabled={disabled}
+                onClick={e => { if (e.detail <= 1) sendOne(); }}>发送</button>
               <button className="vtc-add-one" aria-label={'加入待发区 ' + (meta.commandName || row.name)} title={'加入待发区 · ' + row.size + ' 字节'}
                 disabled={blocked || state.binSettingsDirty} onClick={() => void stage([row.resourceId])}>＋</button></td>
           </tr>;
@@ -160,7 +204,7 @@ export function BinCatalog({ controller, state, onImport }: { controller: Teleco
       </table>
       {issue ? <p role="alert" className="vtc-form-error">{issue}</p> : !page.rows.length &&
         <p>{pending ? '正在读取…' : !id ? '请先选择型号。' : duplicates ? '没有相同的已校验内容。可先取消筛选，点击“本页查重”。' :
-          query || category !== '*' || filter?.folder ? '没有匹配的指令。' : filter?.openedOnly ? '尚未打开指令。' : '请在当前型号登记 BIN 文件或指令目录。'}</p>}
+          query || category !== '*' || filter?.folder ? '没有匹配的指令。' : filter?.openedOnly ? '工作集为空，可从型号指令库右键添加。' : '请在当前型号登记 BIN 文件或指令目录。'}</p>}
     </div>
     <footer>
       <span>{page.total ? (offset + 1) + '–' + (offset + page.rows.length) + ' / ' : ''}{page.total} 条</span>

@@ -1,3 +1,4 @@
+import { needsReception, startError, TelemetryStartAlert } from './start-alert.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import { PresetSecondsField } from './seconds-field.js';
 import { CommandBytes, Dialog, NumberField, SelectField, TextField } from './components.js';
@@ -176,7 +177,7 @@ function LaunchSetup({
         }
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(startError(reason));
       if (grant) preview.retry();
     }
     finally { setBusy(false); }
@@ -192,7 +193,9 @@ function LaunchSetup({
     <button className="vt-test-primary" disabled={busy || !canSubmit} onClick={() => void submit()}>
       {busy ? '处理中…' : mode === 'judge' ? '启动判读' : mode === 'queue' ? (item ? '保存设置' : '加入队列') : '授权并启动'}</button>
   </>}>
-    {error && <p className="vt-test-inline-alert" role="alert">{error}</p>}
+    {error && (needsReception(error)
+      ? <TelemetryStartAlert dismiss={() => setError('')}/>
+      : <p className="vt-test-inline-alert" role="alert">{error}</p>)}
     <div className="vt-launch-heading">
       <strong>{publication.specification.name || '测试细则'}</strong><span>第 {publication.publication_revision} 版</span>
       {mode !== 'judge' && <span>已选 {selected.size} / {steps.length} 步</span>}

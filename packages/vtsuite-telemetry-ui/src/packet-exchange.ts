@@ -8,7 +8,7 @@ export interface PacketImportOptions {
   replace?: boolean;
 }
 
-function expandCondition(object: Definition, definitions: Definition | undefined, key: 'condition' | 'decodeCondition') {
+export function expandCondition(object: Definition, definitions: Definition | undefined, key: 'condition' | 'decodeCondition') {
   if (object.conditionRef == null) return;
   const condition = definitions?.[object.conditionRef];
   if (!condition || typeof condition !== 'object' || object[key] != null)
@@ -22,14 +22,14 @@ function canonical(value: unknown): string {
     ? Object.fromEntries(Object.keys(item).sort().map(k => [k, item[k]])) : item);
 }
 
-function sharedDefinition(row: Definition) {
+export function sharedDefinition(row: Definition) {
   const copy = { ...row };
   for (const key of ['index', 'identity', 'packetBindings', 'subsystem', 'sourceTableIndex',
     'sourceRowIndex', 'sourceOrder', 'sourceDocument']) delete copy[key];
   return canonical(copy);
 }
 
-function addPacket(target: Definition, incoming: Definition, name: string) {
+export function addPacket(target: Definition, incoming: Definition, name: string) {
   const model = target.telemetryModel;
   const packets: Definition[] = model.packets;
   const rows: Definition[] = target.telemetry;

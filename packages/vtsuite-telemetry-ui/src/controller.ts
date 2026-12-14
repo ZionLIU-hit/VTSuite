@@ -1,3 +1,4 @@
+import { appendProtocol } from './batch-exchange.js';
 import { mergePacket } from './packet-exchange.js';
 import { offsetDefinitions } from './eds-offset.js';
 import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
@@ -136,6 +137,7 @@ export interface TmState {
   dirty: boolean; editorIssues: EditorIssue[]; externalChange: boolean; busy: string; error: string; notice: string; status?: TmResult; pages: Page[]; workspaceDock?: WorkspaceDockPreference; workspaceDockLoaded: boolean; plotStreams: Record<string, { samples: PlotSample[]; originNs?: string; cursor?: string; gap?: boolean; streamEpoch?: string }>; plotReferences: Reference[]; plotSamples: PlotSample[]; plotType: 'time' | 'step' | 'xy' | 'xyz'; plotTemplates: any[]; tableDisplay: Definition; agentExpanded: boolean; modal: { kind: string; [key: string]: any } | null;
 }
 type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'metadata' | 'originalMetadata' | 'dirty' | 'editorIssues'> & { importDraft?: TmResult; sourceName?: string; isNew?: boolean; offsetError?: string; offsetText?: string;
+  importTarget?: { resourceId: string; base: ProtocolDraft; previousOffset: number };
   packetImport?: { parent: ProtocolDraft; packetId: string; name: string; replace: boolean } };
 const initial = (modelId: string): TmState => ({ modelId, resources: [], libraryCategories: [], saveLocations: {}, definitions: [], originals: [], page: 'live', packet: '', query: '', selected: [], values: {}, historyReplay: false, paused: false, twoColumns: true, autoUpdateFollowing: false, dirty: false, editorIssues: [], externalChange: false, busy: '', error: '', notice: '', pages: [], workspaceDockLoaded: false, plotStreams: {}, plotReferences: [], plotSamples: [], plotType: 'time', plotTemplates: [], tableDisplay: {}, agentExpanded: false, modal: null });
 export class TelemetryController {
@@ -863,7 +865,8 @@ export class TelemetryController {
     const current = this.getSnapshot();
     if (current.editor?.dirty || current.dirty) { this.patch({ error: '请先保存或放弃当前协议草稿。' }); return; }
     await this.run('导入遥测协议', async () => {
-      const draft = await this.call('pick_import_protocol', { modelId: this.selectedId });
+      const draft = await this.call('pick_import_protocol', { modelId: current.modelId });
+      if (current.modelId !== this.selectedId || current.editor !== this.getSnapshot().editor) return;
       if (draft.status !== 'OK') throw new Error(draft.message ?? draft.status);
       if (draft.draftId) await this.loadImportDraft(draft, draft.sourceName);
     });
@@ -929,13 +932,14 @@ export class TelemetryController {
   }
   async confirmImport() {
     await this.run('校验导入协议', async () => {
-      const before = this.getSnapshot().editor, draft = before?.importDraft;
+      const modelId = this.selectedId, before = this.getSnapshot().editor, draft = before?.importDraft;
       if (!draft) return;
+      const protocol = this.importProtocol();
       let result = await this.request('tm.protocol.importValidate', { draftId: draft.draftId,
-        protocol: this.importProtocol(), issueSeverity: 'error', issueQuery: '', issueOffset: 0, issueLimit: 50 });
+        protocol, issueSeverity: 'error', issueQuery: '', issueOffset: 0, issueLimit: 50 }, modelId);
       if (!Number(result.errorTotal) && Number(result.warningTotal) > 0) {
         result = await this.request('tm.protocol.importValidate', { draftId: draft.draftId,
-          protocol: this.importProtocol(), issueSeverity: 'warning', issueQuery: '', issueOffset: 0, issueLimit: 50 });
+          protocol, issueSeverity: 'warning', issueQuery: '', issueOffset: 0, issueLimit: 50 }, modelId);
       }
       const issueSeverity: IssueSeverity = Number(result.errorTotal) > 0 ? 'error'
         : Number(result.warningTotal) > 0 ? 'warning' : 'all';
@@ -945,9 +949,20 @@ export class TelemetryController {
         warningReviewRequired, warningReviewAccepted, definitions: undefined };
       const current = this.getSnapshot().editor;
       if (current?.importDraft?.draftId !== draft.draftId || before?.definitions !== current?.definitions
-          || before?.metadata !== current?.metadata || before?.packetImport !== current?.packetImport)
+          || before?.metadata !== current?.metadata || before?.packetImport !== current?.packetImport
+          || before?.importTarget !== current?.importTarget || before?.offsetError !== current?.offsetError
+          || modelId !== this.selectedId)
         throw Error('导入草稿已改变，请重新确认。');
       this.patchEditor({ importDraft: displayedDraft });
+      if (current?.importTarget) {
+        if (!result.valid || Number(result.errorTotal) || (warningReviewRequired && !warningReviewAccepted)) return;
+        const { base } = current.importTarget;
+        const { telemetry, ...metadata } = appendProtocol(
+          { ...base.metadata, telemetry: base.definitions.map(storedDefinition) }, protocol, current.sourceName || '导入分包');
+        this.patch({ editor: { ...base, definitions: telemetry, metadata, dirty: true }, modal: null,
+          notice: '已合并至目标协议草稿，保存后生效。' }, modelId);
+        return;
+      }
       if (current?.packetImport) {
         this.patch({ modal: null });
         if (result.valid && !Number(result.errorTotal) && (!warningReviewRequired || warningReviewAccepted))
@@ -1196,15 +1211,35 @@ export class TelemetryController {
       return;
     }
     await this.run('读取协议编辑草稿', async () => {
-      const info = await this.request('tm.protocol.snapshot', { resourceId, protocolSourceId, saved:true, limit:1000 }, state.modelId);
-      const definitions = [...(info.definitions ?? [])];
-      for (let offset=definitions.length; offset<info.total;) {
-        const page = await this.request('tm.protocol.snapshot', {resourceId,protocolSourceId,saved:true,offset,limit:1000}, state.modelId);
-        if (!page.definitions?.length || page.version !== info.version) throw new Error('协议在分页读取期间改变，请重新打开。');
-        definitions.push(...page.definitions);offset=definitions.length;
-      }
-      const metadata=info.protocol??info.metadata;
-      this.patch({editor:{protocol:info,definitions,originals:definitions,metadata,originalMetadata:metadata,editorIssues:[],dirty:false},modal:null},state.modelId);
+      const editor = await this.readSavedDraft(state.modelId, resourceId, protocolSourceId);
+      this.patch({ editor, modal: null }, state.modelId);
+    });
+  }
+  private async readSavedDraft(modelId: string, resourceId: string, protocolSourceId?: string): Promise<ProtocolDraft> {
+    const info = await this.request('tm.protocol.snapshot', { resourceId, protocolSourceId, saved:true, limit:1000 }, modelId);
+    const definitions = [...(info.definitions ?? [])];
+    for (let offset=definitions.length; offset<info.total;) {
+      const page = await this.request('tm.protocol.snapshot', {resourceId,protocolSourceId,saved:true,offset,limit:1000}, modelId);
+      if (!page.definitions?.length || page.version !== info.version) throw new Error('协议在分页读取期间改变，请重新打开。');
+      definitions.push(...page.definitions);offset=definitions.length;
+    }
+    const metadata=info.protocol??info.metadata;
+    return { protocol: { ...info, resourceId, protocolSourceId }, definitions, originals: definitions,
+      metadata, originalMetadata: metadata, editorIssues: [], dirty: false };
+  }
+  async selectImportTarget(resourceId: string) {
+    const state = this.getSnapshot(), editor = state.editor;
+    if (state.busy || !editor?.importDraft || editor.packetImport || editor.importDraft.protocolSetResourceId) return;
+    const previousOffset = editor.importTarget?.previousOffset ?? Number(editor.metadata?.edsByteOffset ?? 0);
+    await this.run('读取目标协议', async () => {
+      const base = resourceId ? await this.readSavedDraft(state.modelId, resourceId) : undefined;
+      if (base && (!base.metadata || base.metadata.documentType === 'vtm.protocol-set' || !base.protocol?.version))
+        throw Error('请选择已登记的单个遥测协议 JSON。');
+      if (state.modelId !== this.selectedId || this.getSnapshot().editor !== editor) return;
+      const offset = base ? Number(base.metadata?.edsByteOffset ?? 0) : previousOffset;
+      const definitions = offsetDefinitions(editor.definitions, Number(editor.metadata?.edsByteOffset ?? 0), offset);
+      this.patchEditor({ importTarget: base ? { resourceId, base, previousOffset } : undefined,
+        definitions, metadata: { ...editor.metadata, edsByteOffset: offset }, offsetText: undefined, offsetError: undefined });
     });
   }
   async editSource(protocolSourceId: string) { const state = this.getSnapshot(); if (!state.protocol) return; if (state.editor?.dirty) { this.patch({ error: '请先保存或放弃当前草稿，再切换来源。' }); return; } await this.run('打开来源协议编辑器', async () => {
@@ -1277,7 +1312,7 @@ export class TelemetryController {
     await this.run('保存遥测协议', async () => {
       const state = this.editorState();
       if (state.editor?.offsetError) throw Error(state.editor.offsetError);
-      if (state.editor?.packetImport) throw Error('请先将分包加入编辑草稿。');
+      if (state.editor?.packetImport || state.editor?.importTarget) throw Error('请先将分包加入编辑草稿。');
       if (saveTo && !/\.json$/i.test(String(saveTo.relativePath ?? ''))) throw new Error('请先将协议保存为 .json，再通过“导出”选择 XLSX 或 XML。');
       if (state.editor?.isNew) {
         if (!saveTo) throw new Error('请选择遥测协议保存目录和文件名。');

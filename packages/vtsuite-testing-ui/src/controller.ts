@@ -1,4 +1,5 @@
 import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type Json, type Payload, type Phase, type Preflight, type Publication, type QueueItem, type Run, type Specification, type Step } from './model.js';
+import { checkSpecialCommands, fromSpecialSnapshot } from './special-commands.js';
 import type { Diff, ReviewTarget } from './review.js';
 
 export type MonitorTarget = { kind: 'live'; runId: string } | { kind: 'record'; runId: string; previousRunId?: string };
@@ -38,6 +39,7 @@ function pendingStep(row: Json, modelId: string): Step {
     const values = row.parameters;
     if (values !== undefined && (!values || typeof values !== 'object' || Array.isArray(values))) throw new Error('指令参数格式无效。');
     payload.parameters = structuredClone((values ?? {}) as Json);
+    if (row.special_snapshot) payload.special_command = fromSpecialSnapshot(row.special_snapshot, payload.parameters);
   } else throw new Error('指令来源无效。');
   return { ...makeStep('COMMAND'), step_name: id(row.display_name) || payload.command_id || payload.bin_resource_id!, payload };
 }
@@ -198,6 +200,7 @@ export class TestingController {
   }
   private async checkFor(id: string, call: Call, specification: Specification) {
     this.patch({ preflight: undefined, diff: undefined }, id);
+    checkSpecialCommands(specification.steps);
     const { preflight } = await call<{ preflight: Preflight }>('test.spec.preflight', this.idArgs(specification));
     this.patch({ preflight }, id);
     const diff = await call<Diff>('test.spec.diff', this.idArgs(specification));

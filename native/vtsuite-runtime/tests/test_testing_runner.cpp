@@ -429,6 +429,69 @@ private slots:
     QCOMPARE(call("test.spec.list", {}).value("specifications").toArray().size(), 1);
     QVERIFY(!QFileInfo::exists(drafts.filePath(name)));
   }
+  void specialCommandDraftPreflight() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const QStringList kinds{"parameter_injection", "telemetry_replacement"};
+    const QStringList keys{"参数注入数据", "遥测替换数据"};
+    const QStringList encoded{"0012FEFF", "E3010000AB12000000040000000C"};
+    const auto protocolId = ResourceScope::id("tc-source", "");
+    QJsonArray definitions, steps;
+    for (int i = 0; i < 2; ++i) {
+      const auto id = QString("TC-S%1").arg(i);
+      const QJsonObject field{{"name", keys[i]}, {"type", "raw"}, {"input_type", "原码"},
+        {"output_type", "值"}, {"input_mode", "raw"}, {"required", true}, {"byte_order", "big"}};
+      definitions.append(QJsonObject{{"command_id", id}, {"name", id}, {"target_type", "standard"},
+        {"format", QJsonObject{{"packet_id", "16 01"}, {"packet_control", "C0 00"}, {"packet_type", "20"}}},
+        {"metadata", QJsonObject{{kinds[i], true}}}, {"parameters", QJsonArray{field}}});
+      const QJsonObject entry = i == 0
+        ? QJsonObject{{"field", QJsonObject{{"code", "0012"}, {"type", "int16"}, {"little", true}}}, {"value", "-2"}}
+        : QJsonObject{{"address", "AB12"}, {"length", "4"}, {"offset", "12"}};
+      const QJsonObject special{{"kind", kinds[i]}, {i == 0 ? "items" : "rows", QJsonArray{entry}}};
+      const QJsonObject payload{{"command_source", "protocol_command"}, {"protocol_resource_id", protocolId},
+        {"command_id", id}, {"parameters", QJsonObject{{keys[i], encoded[i]}}}, {"special_command", special}};
+      steps.append(QJsonObject{{"step_id", id}, {"step_kind", "COMMAND"}, {"step_name", id}, {"payload", payload}});
+    }
+    QFile file(fixture.directory.filePath("special.json"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write(QJsonDocument(QJsonObject{{"commands", definitions}}).toJson()) > 0);
+    file.close();
+    auto sources = fixture.scope.value("sources").toArray();
+    sources.append(QJsonObject{{"id", "tc-source"}, {"modelId", "test-model"}, {"resourceKind", "tc_protocol"},
+      {"type", "file"}, {"absolutePath", file.fileName()}});
+    fixture.scope["sources"] = sources;
+    const auto request = fixture.arguments({{"protocolResourceId", protocolId}});
+    fixture.tc.call("tc.protocol.open", request);
+    const auto list = fixture.tc.call("tc.command.list", request).value("commands").toArray();
+    QCOMPARE(list.size(), 2);
+    TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+    const auto call = [&](const QString& method, QJsonObject args) {
+      const auto params = fixture.arguments(args);
+      return specs.call(method, params, ResourceScope(params));
+    };
+    const QJsonObject spec{{"specification_id", "special-spec"}, {"name", "Special"}, {"steps", steps}};
+    const auto draft = call("test.spec.saveDraft", {{"specification", spec}}).value("specification").toObject();
+    QJsonObject args{{"specificationId", "special-spec"}, {"expectedRevision", draft.value("revision")}};
+    const auto check = call("test.spec.preflight", args).value("preflight").toObject();
+    QVERIFY2(check.value("errors").toArray().isEmpty(), QJsonDocument(check).toJson().constData());
+    const auto frozen = check.value("frozen_steps").toArray();
+    QCOMPARE(frozen.size(), 2);
+    for (int i = 0; i < 2; ++i) {
+      QCOMPARE(list[i].toObject().value("specialKind").toString(), kinds[i]);
+      const auto payload = steps[i].toObject().value("payload").toObject();
+      QCOMPARE(draft.value("steps").toArray()[i].toObject().value("payload").toObject().value("special_command"), payload.value("special_command"));
+      auto query = request;
+      query["commandId"] = payload.value("command_id");
+      query["parameters"] = payload.value("parameters");
+      auto expected = fixture.tc.call("tc.command.preview", query).value("hex").toString().remove(' ').toUpper();
+      QVERIFY(expected.contains(encoded[i]));
+      const auto compiled = frozen[i].toObject().value("compiled_commands").toArray();
+      QCOMPARE(compiled.size(), 1);
+      QCOMPARE(compiled.first().toObject().value("command_payload_hex").toString().toUpper(), expected);
+    }
+    QCOMPARE(fixture.sentCount, 0);
+  }
+
   void namedRouteSurvivesDraftAndPreflight() {
     Fixture fixture;
     QVERIFY(fixture.setup());

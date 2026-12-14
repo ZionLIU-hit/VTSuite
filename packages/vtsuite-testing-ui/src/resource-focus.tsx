@@ -1,45 +1,9 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import { createContext, useContext } from 'react';
 import { definitionReferences, refKey } from '../../vtsuite-telemetry-ui/src/controller.js';
 import { asJson, telemetryAtom, telemetryIdentity, type Json, type TelemetryIdentity } from './model.js';
 
-type Insert = (definitions: Json[]) => void;
-type Kind = 'command' | 'telemetry';
-interface Focus {
-  modelId: string;
-  activeKey?: string;
-  activate(key: string, kind: Kind): void;
-  register(key: string, insert: Insert): () => void;
-}
-
-export const ResourceFocus = createContext<Focus | null>(null);
+export const ResourceFocus = createContext<string>('');
 export const useResourceFocus = () => useContext(ResourceFocus);
-
-export function useResourceLibrary(modelId: string, scope: string) {
-  const receivers = useRef(new Map<string, Insert>());
-  const [target, setTarget] = useState<{ scope: string; key: string; kind: Kind; ready: boolean }>();
-  const activate = useCallback((key: string, kind: Kind) => {
-    setTarget(old => old?.key === key && old.scope === scope && old.kind === kind ? old
-      : { key, kind, scope, ready: receivers.current.has(key) });
-  }, [scope]);
-  const register = useCallback((key: string, insert: Insert) => {
-    const map = receivers.current;
-    map.set(key, insert);
-    // An editor can replace its callback on each keystroke. Only publish a
-    // readiness change when the registration has actually appeared or gone.
-    const sync = () => setTarget(old => old?.key === key && old.ready !== map.has(key)
-      ? { ...old, ready: map.has(key) } : old);
-    sync();
-    return () => {
-      if (map.get(key) === insert) map.delete(key);
-      queueMicrotask(sync);
-    };
-  }, []);
-  const current = target?.scope === scope ? target : undefined;
-  const activeKey = current?.key;
-  const focus = useMemo(() => ({ modelId, activeKey, activate, register }), [modelId, activeKey, activate, register]);
-  const chooseLibrary = (kind: Kind) => activate(activeKey || 'command', kind);
-  return { focus, telemetry: current?.kind === 'telemetry', ready: !!current?.ready, receivers, chooseLibrary };
-}
 
 export const telemetryDragType = 'application/x-vtsuite-test-telemetry';
 type ShelfItem = { definition: Json; key: string; id: string; name: string; detail: string; search: string };

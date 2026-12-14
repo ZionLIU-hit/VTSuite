@@ -81,12 +81,15 @@ QString ProtocolService::normalizeId(const QString &value) {
 }
 
 QJsonObject ProtocolService::summary(const CommandDefinition &command) {
-    return {{"command_id", command.commandId}, {"name", command.name},
+    QJsonObject result{{"command_id", command.commandId}, {"name", command.name},
             {"description", command.description}, {"category", command.category},
             {"risk_level", command.riskLevel}, {"target_type", command.targetType},
             {"generator_type", command.generatorType}, {"enabled", command.enabled},
             {"packet_type", QString("0x%1").arg(command.packetType, 2, 16, QLatin1Char('0')).toUpper()},
             {"effective_length", commandLayout(command)}};
+    if (command.metadata.value("parameter_injection").toBool()) result["specialKind"] = "parameter_injection";
+    else if (command.metadata.value("telemetry_replacement").toBool()) result["specialKind"] = "telemetry_replacement";
+    return result;
 }
 
 bool ProtocolService::parse(const QJsonObject &input, QList<CommandDefinition> *commands,

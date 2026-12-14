@@ -1,3 +1,4 @@
+import specialStyles from '../../vtsuite-telecommand-ui/src/parameter-injection.css';
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
@@ -114,7 +115,7 @@ function mount(ctx: Context) {
   };
   const getMonitorModal = () => monitorModalState;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = styles + '\n' + reviewStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + resourceStyles;
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + resourceStyles;
     document.head.append(style);
     const sync = () => {
       const modelId = library.getSnapshot().selectedId;
@@ -192,6 +193,7 @@ function mount(ctx: Context) {
     const readCommand = useMemo<TcRead>(() => async (method, args, signal) => {
       const tc = ctx.get('remote.vtsuiteTc') as { request(operation: string, args: Json, signal?: AbortSignal): Promise<unknown> } | undefined;
       if (!tc) throw new Error('遥控界面服务未启用。');
+      if (method === 'parameter_table') return getResult(await tc.request('parameter_table', rpcArgs({ ...args, modelId, action: 'search' }), signal));
       return getResult(await tc.request('api', rpcArgs({ ...args, modelId, method }), signal));
     }, [modelId]);
     useEffect(() => { setModal(undefined); setImportGuard(false); }, [modelId]);

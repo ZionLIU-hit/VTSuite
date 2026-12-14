@@ -26,6 +26,7 @@
 }
 .vtc-split-config > * { flex: none; }
 .vtc-split-config > label { display: grid; grid-template-columns: 4.4em minmax(0, 1fr); align-items: center; gap: 5px; }
+.vtc-split-config :is(input, select) { min-width: 0; width: 100%; box-sizing: border-box; }
 .vtc-split-config small, .vtc-split-file span, .vtc-split-config output, .vtc-split-content [role=status] {
   color: var(--tc-muted);
   font-size: var(--vtsuite-font-detail, 13px);
@@ -41,12 +42,12 @@
 .vtc-split-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .vtc-split-bar strong { margin-right: auto; font-weight: 600; }
 .vtc-split-content { padding: 0 16px; overflow: auto; }
-.vtc-split-content > [role=status] { padding-top: 8px; }
+.vtc-split-content > [role=status] { padding-top: 8px; overflow-wrap: anywhere; }
 .vtc-split-empty { margin: auto; padding: 20px; text-align: center; color: var(--tc-muted); }
 .vtc-split-results { min-height: 335px; }
 .vtc-split-results > .vtc-split-bar { flex: none; padding: 10px 0; }
 .vtc-split-table { flex: 1 1 auto; min-height: 90px; overflow: auto; }
-.vtc-split-table .vtc-form-table { margin: 0; min-width: 400px; border-collapse: separate; border-spacing: 0; }
+.vtc-split-table .vtc-form-table { margin: 0; min-width: 530px; border-collapse: separate; border-spacing: 0; }
 .vtc-split-table th { position: sticky; top: 0; z-index: 1; }
 .vtc-split-table tbody tr { cursor: pointer; }
 .vtc-split-table tbody tr:hover { background: var(--tc-layer); }
