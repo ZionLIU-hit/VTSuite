@@ -50,6 +50,22 @@ test('report upload rejects traversal, wrong model, corrupt evidence and missing
   assert.equal(f.receipts.length, 0);
 });
 
+test('Word and Excel list unstarted reasons separately, outside the pass-rate denominator', {
+  skip: !existsSync(path.join(path.dirname(exe), 'python/python.exe')),
+}, async t => {
+  const f = await fixture(t);
+  const extras = (['NOT_RUN', 'SKIPPED_BY_SELECTION', 'SKIPPED'] as const)
+    .map((verdict, i) => ({ ...run.items[1], id: 'extra-' + i, selected: true, verdict }));
+  const result = await f.render({ xlsx: true, runs: [{ ...run, items: [...run.items, ...extras] }] });
+  const word = unzipSync(await readFile(result.path));
+  const excel = unzipSync(await readFile(result.xlsxPath!));
+  for (const xml of [word['word/document.xml'], excel['xl/worksheets/sheet1.xml'], excel['xl/worksheets/sheet2.xml']]) {
+    const body = strFromU8(xml);
+    assert.match(body, /未执行.*未选择.*已跳过/s);
+    if (xml !== excel['xl/worksheets/sheet2.xml']) assert.match(body, /50.00%/);
+  }
+});
+
 test('combined report, sidecars, append, refusal and rollback with private Python', {
   skip: !existsSync(path.join(path.dirname(exe), 'python/python.exe')),
 }, async t => {

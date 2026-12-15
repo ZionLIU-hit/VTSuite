@@ -397,7 +397,7 @@ export function Running({
               const hasDetail = Boolean(rows.length || from || to || count || judgement.startNs || judgement.endNs);
               const collapsed = collapsedSteps[step.stepId] ?? (displayed.steps.length > 1 && tone !== 'bad' && !isCurrent);
               const brief = readingSummary(step, rows, !isLive(displayed.status) || !!to);
-              const unstarted = !from && ['NOT_RUN', 'SKIPPED_BY_SELECTION', 'SKIPPED_BY_FLOW'].includes(step.status);
+              const unstarted = !from && ['NOT_RUN', 'SKIPPED_BY_SELECTION', 'SKIPPED_BY_FLOW', 'SKIPPED'].includes(step.status);
               const duration = from && to && to.ms >= from.ms ? to.ms - from.ms : undefined;
               const offset = start && from && from.ms >= start.ms && (!end || from.ms <= end.ms)
                 && (!to || to.ms >= from.ms) ? (from.ms - start.ms) / 1000 : undefined;

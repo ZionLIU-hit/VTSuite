@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { reportVerdictLabels as verdictLabels } from '../../vtsuite-library-ui/src/report-types.js';
 import type { ExportReport, RenderReportPlot, ReportExport, ReportItem, ReportRun, ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
 
 import { addReportVariables, reportVariable, reportVariableKey as identity } from '../../vtsuite-library-ui/src/judgement-output.js';
@@ -20,7 +21,6 @@ type PreviewProps = {
 type Figure = {item: ReportItem; indices: number[]};
 type PlotResult = Awaited<ReturnType<RenderReportPlot>>;
 
-const verdictLabels = {PASS: '通过', FAIL: '失败', INCOMPLETE: '未完成', SKIPPED: '跳过', INFO: '记录'};
 const unique = (variables: ReportVariable[]) => [...new Map(variables.map(v => [identity(v), v])).values()];
 const plotVariables = (item: ReportItem) => unique([...item.variables, ...item.options?.variables ?? []]);
 const uuid = /[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}/i;
@@ -143,10 +143,13 @@ function fileStem(run: ReportRun, title: string) {
 
 function Counts({items}: {items: ReportItem[]}) {
   const count = (key: ReportItem['verdict']) => items.filter(item => item.verdict === key).length;
-  const pass = count('PASS'), fail = count('FAIL'), pending = count('INCOMPLETE'), skipped = count('SKIPPED');
+  const pass = count('PASS'), fail = count('FAIL');
   return <div className="vtr-counts">
     {pass > 0 && <span data-verdict="PASS">通过 {pass}</span>}{fail > 0 && <span data-verdict="FAIL">失败 {fail}</span>}
-    {pending > 0 && <span>未完成 {pending}</span>}{skipped > 0 && <span>跳过 {skipped}</span>}
+    {(['INCOMPLETE', 'NOT_RUN', 'SKIPPED_BY_SELECTION', 'SKIPPED'] as const).map(key => {
+      const total = count(key);
+      return total ? <span key={key} data-verdict={key}>{verdictLabels[key]} {total}</span> : null;
+    })}
     {pass + fail > 0 && <span>通过率 {+(pass * 100 / (pass + fail)).toFixed(2)}%</span>}
   </div>;
 }
@@ -335,7 +338,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
             <h3><span data-verdict={item.verdict}>{verdictLabels[item.verdict]}</span>
               {displayName(item.name, '第 ' + (index+1) + ' 项')}</h3>
             <dl>
-              <dt>{item.verdict === 'INCOMPLETE' ? '执行情况' : '实测结果'}</dt>
+              <dt>{['INCOMPLETE', 'NOT_RUN', 'SKIPPED_BY_SELECTION', 'SKIPPED'].includes(item.verdict) ? '执行情况' : '实测结果'}</dt>
               <dd>{telemetryLabel(item.actual) || '暂无实测记录'}</dd>
               {item.requirement && <><dt>判读要求</dt><dd>{telemetryLabel(item.requirement)}</dd></>}
               {interval && <><dt>{stepTime ? '步骤时段' : '判读时段'}</dt><dd>{interval}</dd></>}

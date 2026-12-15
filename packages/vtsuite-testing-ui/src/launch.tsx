@@ -1,6 +1,7 @@
 import { needsReception, startError, TelemetryStartAlert } from './start-alert.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import { PresetSecondsField } from './seconds-field.js';
+import { selectionIssue } from './launch-selection.js';
 import { CommandBytes, Dialog, NumberField, SelectField, TextField } from './components.js';
 import { publicRef, stepKinds, type Call, type FrozenCommand, type Json, type Publication, type QueueItem, type Run } from './model.js';
 import type { LaunchMode } from './review.js';
@@ -144,9 +145,12 @@ function LaunchSetup({
   const [port, setPort] = useState<number>();
   const [interfaceAddress, setInterface] = useState('');
   const selectedSteps = useMemo(() => steps.filter(step => selected.has(step.step_id)).map(step => step.step_id), [steps, selected]);
-  const preview = useLaunchPreview(call, useMemo(() => mode === 'direct' && selectedSteps.length ? {
+  const issue = useMemo(() => mode === 'judge' ? undefined : selectionIssue(publication, selected, t0PresetSeconds),
+    [mode, publication, selected, t0PresetSeconds]);
+  const marked = React.useRef<HTMLInputElement>(null);
+  const preview = useLaunchPreview(call, useMemo(() => mode === 'direct' && !issue && selectedSteps.length ? {
     ...publicRef(publication), selectedSteps, t0PresetSeconds, f0OffsetSeconds,
-  } : undefined, [mode, publication, selectedSteps, t0PresetSeconds, f0OffsetSeconds]));
+  } : undefined, [mode, issue, publication, selectedSteps, t0PresetSeconds, f0OffsetSeconds]));
   const { grant } = preview;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -187,7 +191,7 @@ function LaunchSetup({
     : mode === 'queue' ? (item ? '编辑测试序列项' : '加入测试序列')
     : purposeLabel || '启动执行';
   const canSubmit = mode === 'judge' ? (!judgeSubset || selected.size > 0) && (!mirror || !!address.trim() && !!port && port <= 65535)
-    : mode === 'queue' ? selected.size > 0 : !!grant;
+    : !issue && (mode === 'queue' ? selected.size > 0 : !!grant);
   return <Dialog className="vt-launch" title={title} close={safeClose} actions={<>
     <button disabled={busy} onClick={safeClose}>取消</button><span className="vt-test-spacer"/>
     <button className="vt-test-primary" disabled={busy || !canSubmit} onClick={() => void submit()}>
@@ -219,10 +223,16 @@ function LaunchSetup({
           <TextField label="组播接收网卡地址（可选）" value={interfaceAddress} onChange={setInterface}/>
         </>}
       </div> : <>
-        <div className="vt-test-step-checks">{steps.map(step => <label key={step.step_id} className="vt-test-check">
-          <input type="checkbox" checked={selected.has(step.step_id)} onChange={event => {
+        {issue && <div className="vt-test-inline-alert vt-launch-issue" role="alert">
+          <span>{issue.message}</span>
+          {issue.index != null && <button type="button" onClick={() => marked.current?.focus()}>定位</button>}
+        </div>}
+        <div className="vt-test-step-checks">{steps.map((step, index) => <label key={step.step_id} className="vt-test-check">
+          <input type="checkbox" ref={issue?.index === index ? marked : undefined}
+            aria-invalid={issue?.index === index || undefined} checked={selected.has(step.step_id)} onChange={event => {
             const next = new Set(selected);
             if (event.target.checked) next.add(step.step_id); else next.delete(step.step_id);
+            setError('');
             setSelected(next);
           }}/><span className="vt-test-step-index">{step.sequence}</span><span>{step.step_name || stepKinds[step.step_kind]}</span>
           {step.establishes_anchor === 'T0' && <span className="vt-test-flag">T0</span>}
@@ -232,7 +242,7 @@ function LaunchSetup({
       <details className="vt-launch-timing" open={item?.t0PresetSeconds != null || item?.f0OffsetSeconds != null}>
         <summary>时间预置{t0PresetSeconds != null && <span>T0 {t0PresetSeconds} s</span>}{f0OffsetSeconds != null && <span>F0 {f0OffsetSeconds} s</span>}</summary>
         <div className="vt-test-form-grid">
-          <PresetSecondsField label="T0 预置偏移" value={t0PresetSeconds} onChange={setT0}/>
+          <PresetSecondsField label="T0 预置偏移" value={t0PresetSeconds} onChange={value => { setError(''); setT0(value); }}/>
           <PresetSecondsField label="F0 预置偏移" value={f0OffsetSeconds} onChange={setF0}/>
         </div>
       </details>

@@ -461,7 +461,9 @@ struct TestingRunner::Impl {
     const auto id = params.value("queueItemId").toString();
     if (method == "test.queue.add") {
       require(queue.size() < MaximumQueued, "TEST_QUEUE_FULL", "测试运行队列已满。");
-      auto item = makeItem(selectedPublication(scope, params), params);
+      const auto publication = selectedPublication(scope, params);
+      auto item = makeItem(publication, params);
+      validateSelection(publication, item);
       item["queueItemId"] = newId();
       item["queuedAtUtc"] = utcNow();
       queue.append(item);
@@ -487,6 +489,7 @@ struct TestingRunner::Impl {
       auto item = withTiming(queue.at(index).toObject(), params);
       const auto publication = selectedPublication(scope, item);
       if (params.contains("selectedSteps")) item["selectedSteps"] = selection(publication.value("specification").toObject().value("steps").toArray(), params);
+      validateSelection(publication, item);
       queue.replace(index, item);
       writeQueue(scope, queue);
       return ok({{"item", item}, {"queue", queue}});
@@ -497,18 +500,44 @@ struct TestingRunner::Impl {
     const auto selected = strings(item.value("selectedSteps").toArray(), "INVALID_STEP_SELECTION");
     const auto specification = publication.value("specification").toObject();
     const auto steps = specification.value("steps").toArray();
-    bool hasT0 = item.contains("t0PresetSeconds");
     QHash<QString, int> stepIndices;
     QList<int> selectedPrefix{0};
     for (const auto& entry : steps) {
       const auto step = entry.toObject();
       stepIndices.insert(stepId(step), selectedPrefix.size() - 1);
       selectedPrefix.append(selectedPrefix.last() + (selected.contains(stepId(step)) ? 1 : 0));
-      if (!selected.contains(stepId(step))) continue;
-      const auto anchor = step.value("dispatch").toObject().value("anchor").toString();
-      require(anchor != "ANCHOR_T0" || hasT0, "T0_NOT_AVAILABLE", "所选步骤依赖 T0，请选择建立 T0 的前置步骤或设置 T0 预置。");
-      if (step.value("establishes_anchor") == "T0") hasT0 = true;
-      if (stepKind(step) == "JUMP") require(selected.contains(jumpTarget(step)), "INVALID_STEP_SELECTION", "复测选择包含跳转步骤，必须同时选择其目标步骤。");
+    }
+    require(!selected.isEmpty() && selectedPrefix.last() == selected.size(),
+      "INVALID_STEP_SELECTION", "请至少选择一个步骤，且所选步骤须属于当前固化版本。");
+    // All selected jumps need a target. Only jumps on the actual forward path
+    // can bypass a T0 source, and only reachable steps can use or establish T0.
+    bool hasT0 = item.contains("t0PresetSeconds");
+    int t0Source = -1;
+    int nextReachable = 0;
+    for (int i = 0; i < steps.size(); ++i) {
+      const auto step = steps.at(i).toObject();
+      const bool establishesT0 = step.value("establishes_anchor") == "T0";
+      const bool reachable = i >= nextReachable && selected.contains(stepId(step));
+      if (stepKind(step) == "JUMP" && selected.contains(stepId(step))) {
+        const auto target = stepIndices.value(jumpTarget(step), -1);
+        require(target > i, "PUBLICATION_INVALID", "固化版本的跳转目标无效。");
+        if (!selected.contains(jumpTarget(step)))
+          throw RuntimeError("INVALID_STEP_SELECTION",
+            QStringLiteral("第 %1 步跳转至第 %2 步，请同时勾选目标步骤。").arg(i + 1).arg(target + 1));
+        if (reachable) nextReachable = target;
+      }
+      if (reachable && !hasT0 && step.value("dispatch").toObject().value("anchor") == "ANCHOR_T0") {
+        const auto reason = t0Source < 0 ? QStringLiteral("之前没有建立 T0 的步骤")
+          : selected.contains(stepId(steps.at(t0Source).toObject()))
+            ? QStringLiteral("跳转越过了建立 T0 的第 %1 步").arg(t0Source + 1)
+            : QStringLiteral("未勾选建立 T0 的第 %1 步").arg(t0Source + 1);
+        throw RuntimeError("T0_NOT_AVAILABLE",
+          QStringLiteral("第 %1 步依赖 T0，%2。请调整勾选或设置 T0 预置。").arg(i + 1).arg(reason));
+      }
+      if (establishesT0) {
+        t0Source = i;
+        if (reachable) hasT0 = true;
+      }
     }
     const auto guards = monitorSnapshot(publication).value("step_scoped_guards").toArray();
     for (const auto& entry : guards) {
@@ -517,9 +546,13 @@ struct TestingRunner::Impl {
       const auto end = stepIndices.value(guard.value("end_step_id").toString(), -1);
       require(start >= 0 && end >= start, "PUBLICATION_INVALID", "过程准则区间的已发布起止步骤无效。");
       const bool selectedInside = selectedPrefix.at(end + 1) > selectedPrefix.at(start);
-      require(!selectedInside || (selected.contains(guard.value("start_step_id").toString())
-        && selected.contains(guard.value("end_step_id").toString())),
-        "INVALID_GUARD_SELECTION", "选择过程准则区间中的步骤时，必须同时包含该区间的起止步骤。");
+      if (!selectedInside) continue;
+      QStringList missing;
+      if (!selected.contains(guard.value("start_step_id").toString())) missing.append(QStringLiteral("起始步骤 %1").arg(start + 1));
+      if (!selected.contains(guard.value("end_step_id").toString())) missing.append(QStringLiteral("结束步骤 %1").arg(end + 1));
+      if (!missing.isEmpty())
+        throw RuntimeError("INVALID_GUARD_SELECTION",
+          QStringLiteral("已选择过程准则区间内的步骤，请同时勾选%1。").arg(missing.join(QStringLiteral("、"))));
     }
   }
   QJsonObject review(const ResourceScope& scope, const QJsonObject& params) {

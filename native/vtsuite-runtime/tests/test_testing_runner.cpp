@@ -268,7 +268,9 @@ private slots:
     QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("PASS"), 3000);
     for (const auto& id : judges) QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("PASS"), 3000);
     QCOMPARE(fixture.sentCount, 1);
-    QCOMPARE(fixture.lastWrite.toHex(), QByteArray("010203"));
+    const auto reviewed = review.value("commands").toArray().first().toObject();
+    QCOMPARE(reviewed.value("command_payload_hex").toString(), QStringLiteral("010203"));
+    QCOMPARE(fixture.lastWrite, QByteArray::fromHex(reviewed.value("wire_hex").toString().toLatin1()));
     QCOMPARE(fixture.archives.size(), 4);
     QCOMPARE(fixture.failure("test.execute.start", fixture.signedArgs(start)), QStringLiteral("APPROVAL_EXPIRED"));
     QCOMPARE(fixture.failure("test.execute.confirmStep", fixture.signedArgs(confirmation)), QStringLiteral("APPROVAL_EXPIRED"));
@@ -368,6 +370,68 @@ private slots:
     QCOMPARE(fixture.state(runId).value("status").toString(), QStringLiteral("RUNNING"));
     QCOMPARE(fixture.sentCount, 0);
   }
+  void archiveDistinguishesUnselectedJumpedAndUnreachedSteps() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const QJsonArray steps{
+      QJsonObject{{"step_id", "jump"}, {"step_kind", "JUMP"}, {"target_step_id", "wait"}},
+      QJsonObject{{"step_id", "excluded"}, {"step_kind", "TEXT"}},
+      QJsonObject{{"step_id", "bypassed"}, {"step_kind", "TEXT"}},
+      QJsonObject{{"step_id", "wait"}, {"step_kind", "TEXT"},
+        {"dispatch", QJsonObject{{"mode", "DELAY"}, {"anchor", "PREVIOUS_STEP"}, {"delay_ms", 60000}}}},
+      QJsonObject{{"step_id", "later"}, {"step_kind", "TEXT"}}};
+    fixture.publication["specification"] = QJsonObject{{"name", "Selection"}, {"steps", steps}};
+    fixture.publication["frozen_steps"] = QJsonArray{};
+    const auto args = fixture.pubArgs({{"selectedSteps", QJsonArray{"jump", "bypassed", "wait", "later"}}});
+    const auto id = fixture.call("test.judge.start", args).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("stepId").toString(), QStringLiteral("wait"), 3000);
+    fixture.call("test.judge.stop", {{"runId", id}});
+    QCOMPARE(fixture.archives.size(), 1);
+    const auto rows = fixture.archives.first().toObject().value("steps").toArray();
+    QCOMPARE(rows, fixture.state(id).value("steps").toArray());
+    QCOMPARE(rows.at(1).toObject().value("status").toString(), QStringLiteral("SKIPPED_BY_SELECTION"));
+    QCOMPARE(rows.at(2).toObject().value("status").toString(), QStringLiteral("SKIPPED_BY_FLOW"));
+    QCOMPARE(rows.at(4).toObject().value("status").toString(), QStringLiteral("NOT_RUN"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void queueValidatesT0BeforeWritingAndPreservesTheOriginalItemOnError() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    auto request = fixture.pubArgs({{"selectedSteps", QJsonArray{"tail"}}});
+    QCOMPARE(fixture.failure("test.queue.add", request), QStringLiteral("T0_NOT_AVAILABLE"));
+    QVERIFY(fixture.call("test.queue.list").value("queue").toArray().isEmpty());
+    request["t0PresetSeconds"] = 0;
+    const auto queued = fixture.call("test.queue.add", request);
+    const auto id = queued.value("item").toObject().value("queueItemId");
+    QCOMPARE(fixture.failure("test.queue.updateSelection", {{"queueItemId", id}, {"t0PresetSeconds", QJsonValue::Null}}),
+      QStringLiteral("T0_NOT_AVAILABLE"));
+    QCOMPARE(fixture.call("test.queue.list").value("queue"), queued.value("queue"));
+    const auto updated = fixture.call("test.queue.updateSelection", {{"queueItemId", id}, {"t0PresetSeconds", QJsonValue::Null},
+      {"selectedSteps", QJsonArray{"dispatch", "tail"}}});
+    QVERIFY(!updated.value("item").toObject().contains("t0PresetSeconds"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void queueAndReviewCheckTheReachableAnchorPath() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    auto specification = fixture.publication.value("specification").toObject();
+    auto steps = specification.value("steps").toArray();
+    steps.prepend(QJsonObject{{"step_id", "jump"}, {"step_kind", "JUMP"}, {"target_step_id", "tail"}});
+    specification["steps"] = steps;
+    fixture.publication["specification"] = specification;
+    const auto all = fixture.pubArgs();
+    QCOMPARE(fixture.failure("test.queue.add", all), QStringLiteral("T0_NOT_AVAILABLE"));
+    QCOMPARE(fixture.failure("test.execute.reviewGrant", all), QStringLiteral("T0_NOT_AVAILABLE"));
+    const auto queued = fixture.call("test.queue.add", fixture.pubArgs({{"selectedSteps", QJsonArray{"dispatch", "tail"}}}));
+    const auto id = queued.value("item").toObject().value("queueItemId");
+    QCOMPARE(fixture.failure("test.queue.updateSelection", {{"queueItemId", id}, {"selectedSteps", QJsonArray{"jump"}}}),
+      QStringLiteral("INVALID_STEP_SELECTION"));
+    QCOMPARE(fixture.call("test.queue.list").value("queue"), queued.value("queue"));
+    const auto updated = fixture.call("test.queue.updateSelection", {{"queueItemId", id}, {"selectedSteps", QJsonArray{"jump", "tail"}},
+      {"t0PresetSeconds", 0}});
+    QCOMPARE(updated.value("item").toObject().value("selectedSteps").toArray().size(), 2);
+    QCOMPARE(fixture.sentCount, 0);
+  }
   void subsetCannotBypassAnActiveProcessGuard() {
     Fixture fixture;
     QVERIFY(fixture.setup(false));
@@ -379,6 +443,12 @@ private slots:
     fixture.publication["monitoring_snapshot"] = QJsonObject{{"step_scoped_guards", QJsonArray{QJsonObject{
       {"rule_id", "guard"}, {"start_step_id", "dispatch"}, {"end_step_id", "guard-end"}, {"violation_action", "ABORT_TEST"}}}}};
     const auto request = fixture.pubArgs({{"selectedSteps", QJsonArray{"tail"}}, {"t0PresetSeconds", 0}});
+    QCOMPARE(fixture.failure("test.queue.add", request), QStringLiteral("INVALID_GUARD_SELECTION"));
+    const auto queued = fixture.call("test.queue.add", fixture.pubArgs());
+    const auto id = queued.value("item").toObject().value("queueItemId");
+    QCOMPARE(fixture.failure("test.queue.updateSelection", {{"queueItemId", id}, {"selectedSteps", QJsonArray{"dispatch", "tail"}}}),
+      QStringLiteral("INVALID_GUARD_SELECTION"));
+    QCOMPARE(fixture.call("test.queue.list").value("queue"), queued.value("queue"));
     QCOMPARE(fixture.failure("test.execute.reviewGrant", request), QStringLiteral("INVALID_GUARD_SELECTION"));
     QCOMPARE(fixture.sentCount, 0);
   }
