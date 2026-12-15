@@ -26,6 +26,9 @@ import sceneStyles from './scene-page.css';
 import splitStyles from './zlq-split-page.css';
 import explorerStyles from './explorer-page.css';
 import generationStyles from './generation.css';
+import { PresetCatalog } from './preset-catalog.js';
+import { presetCommands } from './protocol-structures.js';
+import presetStyles from './preset-catalog.css';
 import sendStyles from './send.css';
 import { InspectionDialog } from './decode-view.js';
 import { VtcCatalog } from './vtc-catalog.js';
@@ -102,11 +105,16 @@ function mount(root: Context) {
     return () => { off(); clearInterval(timer); };
   });
   const pickDirectory = () => { const desktop = (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: { pick(): Promise<string | null> } }).__DSH_DIRECTORY_PICKER__; return desktop ? desktop.pick() : ctx.uiWorkspace.pickDirectory(); };
-  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telecommand-ui'; style.textContent = styles + professionalStyles + resourceStyles + splitStyles + explorerStyles + generationStyles + sendStyles + sceneStyles; document.head.append(style); const before = (event: BeforeUnloadEvent) => { if (controller.hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; } }; const keys = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && controller.getSnapshot().protocol) { event.preventDefault(); void controller.saveProtocol(); } }; const pageHide = () => { void controller.flushPendingValues(); }; window.addEventListener('pagehide', pageHide); window.addEventListener('blur', pageHide); window.addEventListener('beforeunload', before); window.addEventListener('keydown', keys); return () => { style.remove(); window.removeEventListener('pagehide', pageHide); window.removeEventListener('blur', pageHide); window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', keys); void controller.dispose(); }; });
+  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telecommand-ui'; style.textContent = styles + professionalStyles + resourceStyles + splitStyles + explorerStyles + generationStyles + sendStyles + presetStyles + sceneStyles; document.head.append(style); const before = (event: BeforeUnloadEvent) => { if (controller.hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; } }; const keys = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && controller.getSnapshot().protocol) { event.preventDefault(); void controller.saveProtocol(); } }; const pageHide = () => { void controller.flushPendingValues(); }; window.addEventListener('pagehide', pageHide); window.addEventListener('blur', pageHide); window.addEventListener('beforeunload', before); window.addEventListener('keydown', keys); return () => { style.remove(); window.removeEventListener('pagehide', pageHide); window.removeEventListener('blur', pageHide); window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', keys); void controller.dispose(); }; });
   function Agent(props: PropsRuntime<'vtsuite.tc-agent'> & PropsRenderFactories) { return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>; }
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.tc-agent'> & PropsRenderFactories) {
     const state = useTc(controller), shared = useSyncExternalStore(library.subscribe, library.getSnapshot), model = shared.models.find(m => m.id === state.modelId);
     const sendRoutes = useSendRoutes(controller, state);
+    const presets = React.useMemo(() => presetCommands(state.protocolDraft?.commands ?? []), [state.protocolDraft?.commands]);
+    const visiblePresets = React.useMemo(() => {
+      const folder = state.presetFolder;
+      return folder ? presets.filter(c => (c.category || '未分类') === folder || c.category?.startsWith(folder + '/')) : presets;
+    }, [presets, state.presetFolder]);
     const [interfacesOpen, setInterfacesOpen] = useState(false);
     const [vtcOpen, setVtcOpen] = useState(false);
     const readyForVtc = controller.runtime.status === 'OK' && shared.sources.some(s => s.modelId === state.modelId && s.type === 'directory' && s.resourceKind === 'command_library');
@@ -172,7 +180,9 @@ function mount(root: Context) {
       </FloatingMessages>
       <div className="vtc-editor-area">{!model ? <div className="vtc-central-empty"><TcMark size={42}/><h2>选择型号开始遥控工作</h2><p>协议、BIN 和固件继续由综合库统一登记。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>到型号库创建或选择型号</button></div> : <React.Fragment key={state.modelId}>
         <div className="vtc-send-page" hidden={state.page !== 'catalog'}>
-          <BinCatalog onVtc={() => setVtcOpen(true)} interfaces={sendRoutes} controller={controller} state={state} onImport={() => setBinSourceOpen(true)}/>
+          {state.presetFolder !== undefined && presets.length
+            ? <PresetCatalog key={JSON.stringify([state.modelId, state.protocol?.resourceId, state.presetFolder])} controller={controller} state={state} commands={visiblePresets}/>
+            : <BinCatalog onVtc={() => setVtcOpen(true)} interfaces={sendRoutes} controller={controller} state={state} onImport={() => setBinSourceOpen(true)}/>}
           <PendingPanel interfaces={sendRoutes} controller={controller} state={state} testing={ctx.vtsuiteWorkbench.testing}/>
         </div>
         {state.page === 'scenes' && <ScenePage model={state.modelId} controller={controller} testing={ctx.vtsuiteWorkbench.testing}/>}

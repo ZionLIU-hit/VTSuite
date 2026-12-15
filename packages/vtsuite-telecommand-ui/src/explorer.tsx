@@ -1,3 +1,5 @@
+import { presetCommands, protocolStructures } from './protocol-structures.js';
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { displayCommandCode } from './bin-identity.js';
 import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -19,10 +21,33 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   const protocolPage = state.page === 'edit' || state.page === 'generate';
   const catalog = state.page === 'catalog';
   const [folderCollapsed, setFolderCollapsed] = useState<Record<string, boolean>>({});
-  const folderKey = (key: string) => `${state.modelId}:bin-folder:${key}`;
+  const folderKey = (key: string) => `${state.modelId}:${state.presetFolder === undefined ? "bin" : "preset"}-folder:${key}`;
   const isCollapsed = (key: string) => folderCollapsed[folderKey(key)] ?? controller.scrollPositions.get(folderKey(key)) === 1;
   const index = state.catalogIndex;
   const filter = state.catalogFilter;
+  const definitions = state.protocolDraft?.commands;
+  const presets = React.useMemo(() => presetCommands(definitions ?? []), [definitions]);
+  const [originalTree, setOriginalTree] = useState(false);
+  const grouped = !!presets.length && !originalTree;
+  const presetView = !!presets.length && state.presetFolder !== undefined;
+  const selectedFolder = presetView ? state.presetFolder : filter?.folder;
+  const structures = React.useMemo(() => {
+    if (!grouped || !definitions) return [];
+    const matches = createSearchMatcher(state.commandQuery);
+    return protocolStructures(definitions).flatMap(group => {
+      const choices = group.members.filter(c => matches([group.name, c.name, c.command_id, c.category, c.description,
+        displayCommandCode(c.command_id, c.metadata?.sunwise_control)]));
+      return choices.length ? [{ ...group, choices }] : [];
+    });
+  }, [grouped, definitions, state.commandQuery]);
+  const presetFolders = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of presets) {
+      const path = row.category || '未分类';
+      counts.set(path, (counts.get(path) ?? 0) + 1);
+    }
+    return catalogTree([...counts].map(([path, count]) => ({ path, count })), [...counts.keys()].map(path => path.split('/')[0]));
+  }, [presets]);
   const sources = library.getSnapshot().sources;
   const folders = React.useMemo(() => {
     const roots = sources.filter(row => row.modelId === state.modelId &&
@@ -35,6 +60,12 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     if (!index.folders.some(({ path }) => path.toLowerCase() === selected || path.toLowerCase().startsWith(selected + '/')))
       controller.patch({ catalogFilter: undefined });
   }, [controller, catalog, filter, index]);
+  useEffect(() => {
+    const folder = state.presetFolder;
+    if (folder !== undefined && (!presets.length || folder && !presets.some(row =>
+      (row.category || '未分类') === folder || row.category?.startsWith(folder + '/'))))
+      controller.patch({ presetFolder: presets.length ? '' : undefined });
+  }, [controller, presets, state.presetFolder]);
   const actions = useRef(Promise.resolve());
   const viewRevision = useRef(0);
   useEffect(() => () => { viewRevision.current++; }, [active, state.modelId, state.page, state.binQuery]);
@@ -205,11 +236,11 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       controller.scrollPositions.set(key, collapsed ? 0 : 1);
     };
     return <div key={node.path} className="vtc-filter-branch">
-      <div className="vtc-filter-row" data-active={filter?.folder === node.path}>
+      <div className="vtc-filter-row" data-active={selectedFolder === node.path}>
         {node.children.size > 0 ? <button className="vtc-filter-toggle" aria-expanded={!collapsed}
           aria-label={(collapsed ? '展开' : '收起') + node.name} onClick={toggle}>{collapsed ? '▸' : '▾'}</button> : <i/>}
-        <button title={node.path} aria-pressed={filter?.folder === node.path}
-          onClick={() => controller.patch({ catalogFilter: { folder: node.path, openedOnly: true } })}>
+        <button title={node.path} aria-pressed={selectedFolder === node.path}
+          onClick={() => controller.patch(presetView ? { presetFolder: node.path } : { catalogFilter: { folder: node.path, openedOnly: true } })}>
           {FolderIcon}<span>{node.name}</span><small>{node.count}</small>
         </button>
       </div>
@@ -217,7 +248,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     </div>;
   };
   const onTreeKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
-    if (!protocolPage) return;
+    if (!protocolPage || grouped) return;
     const target = event.target as HTMLElement;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.closest('[data-resource-context-menu]')) return;
     const commandRow = target.closest<HTMLElement>('.vtc-command-row'), category = target.closest<HTMLButtonElement>('.vtc-category');
@@ -254,31 +285,68 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     {active && state.page === 'scenes' && <SceneSidebar controller={controller} model={state.modelId}/>}
     {active && state.page === 'split' && <ZlqSplitSidebar controller={controller}/>}
     <div className="vtc-explorer-mode" hidden={!protocolPage}>
-      <div className="vtc-tree-heading"><strong>遥控协议</strong><span>{state.commandTotal}</span></div>
+      <div className="vtc-tree-heading"><strong>{grouped ? '协议结构' : '遥控协议'} · {grouped ? structures.length : state.commandTotal}</strong>
+        {!!presets.length && <button className="vtc-clear-open" onClick={() => setOriginalTree(!originalTree)}>
+          {grouped ? '原目录' : '按结构'}</button>}
+      </div>
       <input aria-label="遥控指令搜索" title="多个关键词用空格分隔" placeholder="搜索编号、名称、分类或说明" value={state.commandQuery} onChange={event => controller.patch({ commandQuery: event.target.value })}/>
-      <div className="vtc-command-tree" role="tree" aria-label="协议指令" aria-multiselectable="true" ref={protocolList} onContextMenu={event => openMenu(event, 'protocol-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:protocol', event.currentTarget.scrollTop)}>
+      {grouped ? <div className="vtc-command-tree" aria-label="协议结构" onContextMenu={e => openMenu(e,'protocol-empty')}
+          onKeyDown={e => {
+            if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+            const row = e.target as HTMLElement;
+            const next = e.key === 'ArrowUp' ? row.previousElementSibling : row.nextElementSibling;
+            if (next instanceof HTMLButtonElement) { e.preventDefault(); next.focus(); }
+          }}>
+        {structures.map(group => {
+          const selected = group.members.some(row => row.command_id === state.commandId);
+          const row = group.choices.find(c => c.command_id === state.commandId) ?? group.choices[0];
+          const code = displayCommandCode(row.command_id, row.metadata?.sunwise_control);
+          return <button key={group.key} className="vtc-structure-row" aria-pressed={selected} disabled={!!state.busy}
+            title={group.name + ' · ' + row.name + ' · ' + code}
+            onClick={() => {
+              if (state.commandId === row.command_id && state.definition && !state.reedit) return;
+              if (group.preset && state.page === 'generate') controller.openPreset(row.command_id);
+              else {
+                controller.patch({ selectedCommandIds: [row.command_id] });
+                void controller.selectCommand(row.command_id, true);
+              }
+            }}>
+            <span>{group.name}</span><small>{group.preset ? group.members.length + ' 预设' : code}</small>
+          </button>;
+        })}
+        {!structures.length && <p className="vtc-empty-note">没有匹配的协议结构。</p>}
+      </div> : <div className="vtc-command-tree" role="tree" aria-label="协议指令" aria-multiselectable="true" ref={protocolList} onContextMenu={event => openMenu(event, 'protocol-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:protocol', event.currentTarget.scrollTop)}>
         {[...categoryPaths.filter(path => !path.includes('/'))].map(renderCategory)}
         {!state.commands.length && <p className="vtc-empty-note">{state.commandQuery ? '没有匹配的指令。' : state.protocol ? '当前协议库没有指令。' : '请先打开遥控协议库。'}</p>}
         {state.commandOffset !== undefined && <button className="vtc-load-more" onClick={() => void controller.refreshCommands(state.commandOffset)}>继续加载指令（{state.commands.length}/{state.commandTotal}）</button>}
-      </div>
+      </div>}
     </div>
     <div className="vtc-explorer-mode" hidden={!catalog}>
       <div className="vtc-tree-heading">
         <strong>指令工作集</strong>
-        <button className="vtc-clear-open" disabled={!!state.busy || !index?.opened}
-          onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空工作集</button>
+        {!presetView && <button className="vtc-clear-open" disabled={!!state.busy || !index?.opened}
+          onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空工作集</button>}
       </div>
-      <div className="vtc-explorer-actions">
+      {!!presets.length && <div className="vtc-library-switch">
+        <button aria-pressed={!presetView} onClick={() => controller.patch({ presetFolder: undefined })}>BIN{index ? ' · ' + index.opened : ''}</button>
+        <button aria-pressed={presetView} onClick={() => controller.patch({ presetFolder: '' })}>预设指令 · {presets.length}</button>
+      </div>}
+      {!presetView && <div className="vtc-explorer-actions">
         <button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-file' } })}>加载文件</button>
         <button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-directory' } })}>加载目录</button>
-      </div>
-      <div className="vtc-catalog-filters" ref={binList} onContextMenu={event => openMenu(event, 'bin-empty')}
+      </div>}
+      {presetView ? <div className="vtc-catalog-filters">
+        <button aria-pressed={!state.presetFolder} onClick={() => controller.patch({ presetFolder: '' })}>
+          全部预设<small>{presets.length}</small></button>
+        <div className="vtc-filter-divider"/>
+        {[...presetFolders.values()].map(renderFolder)}
+      </div> : <div className="vtc-catalog-filters" ref={binList} onContextMenu={event => openMenu(event, 'bin-empty')}
         onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:bin', event.currentTarget.scrollTop)}>
         <button title="仅显示已加载的指令，重启保留。移除不影响原文件" aria-pressed={!filter?.folder}
           onClick={() => controller.patch({ catalogFilter: undefined })}>全部已加载<small>{index?.opened}</small></button>
         {!!folders.size && <div className="vtc-filter-divider"/>}
         {[...folders.values()].map(renderFolder)}
-      </div>
+      </div>}
     </div>
     {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).filter(item => !menu.vtcNode || item.id !== 'bin-settings').map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}
   </section>;
