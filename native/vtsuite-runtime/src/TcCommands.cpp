@@ -1,6 +1,7 @@
 #include "core/SearchMatcher.h"
 #include "RpcPageBudget.h"
 #include "TcService.h"
+#include "VtcBinPolicy.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
 #include "presentation/CommandParameterPresentation.h"
@@ -303,10 +304,12 @@ QJsonObject TcService::command(const QString& method, const QJsonObject& p, cons
     const auto generator = p.value("generatorType").toString();
     for (const auto& c : doc.commands) {
       if ((!category.isEmpty() && category != c.category) || (!generator.isEmpty() && generator != c.generatorType)) continue;
-      if (!matches({c.commandId, c.name, c.description, c.category.isEmpty() ? QStringLiteral("未分类") : c.category})) continue;
+      const auto node = c.metadata.value("sunwise_control").toObject().value("node");
+      if (!matches({c.commandId, c.name, c.description, c.category.isEmpty() ? QStringLiteral("未分类") : c.category,
+                    node.isString() ? vtcSearchAlias(c.commandId, true) : QString(),
+                    node.isString() ? vtcSearchAlias(c.commandId) : QString()})) continue;
       if (total++ >= offset && items.size() < limit) {
         auto summary = vtc::ProtocolService::summary(c);
-        const auto node = c.metadata.value("sunwise_control").toObject().value("node");
         if (node.isString()) summary["vtcNode"] = node;
         items.append(summary);
       }

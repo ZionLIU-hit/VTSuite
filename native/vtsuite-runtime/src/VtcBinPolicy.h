@@ -4,6 +4,12 @@
 #include <QRegularExpression>
 
 namespace vtsuite {
+// Search aliases only. Keep canonical VTC ids in the index, RPCs and review bindings.
+inline QString vtcSearchAlias(const QString& code, bool compact = false) {
+  if (!code.startsWith("SW_") || code.startsWith("SW_XLSX_MENU_")) return {};
+  return QStringLiteral("ZLQ_") + (compact && code.size() > 17 ? code.right(8) : code.mid(3));
+}
+
 // The canonical path remains authoritative even if an operator opens a single
 // file or registers a nested folder after a model import.
 inline bool isVtcControlBinPath(const QString& file) {

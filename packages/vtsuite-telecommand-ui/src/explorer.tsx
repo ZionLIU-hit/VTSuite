@@ -1,3 +1,4 @@
+import { displayCommandCode } from './bin-identity.js';
 import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
@@ -190,7 +191,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
               }
             }}>
             <span className="vtc-command-name">{command.name}</span>
-            <span className="vtc-command-id">{command.command_id}</span>
+            <span className="vtc-command-id">{displayCommandCode(command.command_id, command.vtcNode)}</span>
           </button>;
         })}
         {children.map(renderCategory)}

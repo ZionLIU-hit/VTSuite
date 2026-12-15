@@ -273,30 +273,43 @@ test('a deleted default stays disabled after reload until an explicit restore an
   assert.equal(restored.settings!.dynamics.deleted,true);
 });
 
-test('VX templates bind a dedicated controller node and persist it across review and reload', async t => {
-  const { routeTemplates, newInterface } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
-  const f = await fixture(t), model = await f.model('主控模板');
+test('single save preserves the explicit endpoint state and node without granting external send permission', async t => {
+  const { newInterface, saveInterface } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
+  const f = await fixture(t), model = await f.model('自定义接口');
   let settings = (await f.service.get(model.id, signal())).settings!;
-  const testNodes = ['VXWORKBB','VXWORK','VXWORKB','VXWORKC'];
-  assert.deepEqual(routeTemplates.map(r=>r.id),['custom','standard','dynamics','main_control',...testNodes]);
-  for (const template of routeTemplates) {
-    const draft = newInterface(template.id, randomUUID());
-    assert.equal(draft.enabled, false);
-    if (!['standard','dynamics'].includes(template.id)) assert.equal(draft.port,0);
-    if (!testNodes.includes(template.id)) continue;
-    assert.equal(draft.controlNode, template.id);
-    assert.equal(draft.standardEnvelope, 'sunwise_control');
-    assert.equal(draft.wrapStandard, true);
-    const input = { ...draft, host:'192.0.2.1', mode:'real', port:54500 };
-    const reviewed = await f.service.review(model.id,'standard',input,settings.revision,signal());
-    assert.equal(reviewed.status,'REVIEW_REQUIRED');
-    assert.equal(reviewed.configuration?.controlNode,template.id);
-    const wrong = { ...input, controlNode:template.id === 'VXWORK' ? 'VXWORKC' : 'VXWORK' };
-    const stale = await f.service.update(model.id,'standard',wrong,settings.revision,reviewed.bindingMessage,signal());
-    assert.equal(stale.status,'HUMAN_APPROVAL_REQUIRED');
-    const saved = await f.service.update(model.id,'standard',input,settings.revision,reviewed.bindingMessage,signal());
+  const testNodes = ['VXWORKBB','VXWORK','VXWORKB','VXWORKC'] as const;
+  for (const node of testNodes) {
+    const draft = newInterface(randomUUID());
+    assert.equal(draft.enabled, true);
+    assert.equal(draft.port, 0);
+    assert.equal(draft.host, '');
+    assert.equal(draft.interfaceName, '');
+    assert.equal(draft.controlNode, undefined);
+    const input = { ...draft, interfaceName:'测试 '+node, host:'192.0.2.1', port:54500, enabled:node!=='VXWORKB',
+      controlNode:node, standardEnvelope:'sunwise_control' as const, wrapStandard:true };
+    const calls:string[] = [];
+    const saved = await saveInterface(async (operation,args) => {
+      calls.push(operation);
+      assert.equal(args.modelId,model.id);
+      assert.equal(args.expectedRevision,settings.revision);
+      assert.equal(args.targetType,'standard');
+      assert.deepEqual(args.configuration,{...input,mode:'real'});
+      if (operation === 'communication.review') {
+        const reviewed = await f.service.review(model.id,'standard',args.configuration,settings.revision,signal());
+        assert.equal(reviewed.status,'REVIEW_REQUIRED');
+        assert.equal(reviewed.configuration?.controlNode,node);
+        const wrong = { ...input, mode:'real', controlNode:node === 'VXWORK' ? 'VXWORKC' : 'VXWORK' };
+        const stale = await f.service.update(model.id,'standard',wrong,settings.revision,reviewed.bindingMessage,signal());
+        assert.equal(stale.status,'HUMAN_APPROVAL_REQUIRED');
+        return reviewed;
+      }
+      return f.service.update(model.id,'standard',args.configuration,settings.revision,args.bindingMessage,signal());
+    }, model.id, input, settings.revision, false);
+    assert.deepEqual(calls,['communication.review','communication.update']);
     assert.equal(saved.status,'OK');
-    settings = saved.settings!;
+    assert.equal(saved.realSendingAllowed,false);
+    settings = (await f.service.get(model.id,signal())).settings!;
+    assert.equal(settings.routes!.at(-1)!.enabled,input.enabled);
   }
   const snapshot = await f.service.snapshot(model.id,signal());
   assert.deepEqual(snapshot!.routes!.map(r=>r.controlNode),testNodes);
@@ -341,4 +354,17 @@ test('manual framing keeps unindexed BIN defaults on the selected VX interface o
   const normal = (await f.service.update(model.id,'standard',raw,cleared.revision,undefined,signal())).settings!;
   assert.equal(normal.routes![0].controlNode,undefined);
   assert.equal(normal.routes![0].wrapStandard,false);
+});
+
+test('a failed settings validation cannot submit the configuration or change the active revision', async () => {
+  const { newInterface, saveInterface } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
+  const input = {...newInterface(randomUUID()), interfaceName:'通道', host:'192.0.2.3', port:31000};
+  for (const result of [{status:'VERSION_CONFLICT'}, {status:'REVIEW_REQUIRED',bindingMessage:''}]) {
+    const calls:string[] = [];
+    await assert.rejects(saveInterface(async operation => {
+      calls.push(operation);
+      return result;
+    },'m',input,'r1',false));
+    assert.deepEqual(calls,['communication.review']);
+  }
 });

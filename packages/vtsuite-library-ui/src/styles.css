@@ -1183,22 +1183,19 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-shell-overlay
 /* Model-owned communication settings use the same shared model-workbench modal. */
 .vt-dialog.vt-communication-dialog{width:min(760px,100%);box-sizing:border-box}
 .vt-communication-dialog>header>div{min-width:0}
+.vt-dialog.vt-communication-dialog>header{padding:10px 16px}
 .vt-communication-dialog>header p{margin:3px 0 0;color:var(--vt-muted);font-size:var(--vtsuite-font-detail,13px);overflow-wrap:anywhere}
-.vt-communication-dialog .vt-communication-body{padding:16px 22px;max-height:min(66vh,680px);overflow:auto}
+.vt-communication-dialog .vt-communication-body{padding:14px 16px;max-height:min(68vh,620px);overflow:auto}
 .vt-communication-dialog .vt-form-help{margin:0 0 14px;color:var(--vt-muted);font-size:var(--vtsuite-font-detail,13px)}
-.vt-comm-endpoint{min-width:0}
-.vt-comm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:0 14px}
-.vt-comm-grid label{min-width:0}
-.vt-comm-save{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.vt-comm-save label.vt-checkbox{margin:0}
-.vt-comm-review code{white-space:pre-wrap;overflow-wrap:anywhere}
-.vt-communication-dialog .vt-comm-endpoint:disabled{opacity:.62}
+.vt-comm-grid{display:grid;gap:10px 12px}
+.vt-communication-dialog .vt-comm-grid label{min-width:0;gap:4px;margin:0}
+.vt-communication-dialog .vt-comm-grid label.vt-checkbox{gap:7px;min-height:28px;font-weight:400}
+.vt-comm-grid :is(input:not([type=checkbox]),select){min-width:0;min-height:32px;padding:5px 8px;box-sizing:border-box}
 .vt-comm-review{margin:14px 0;padding:14px;border:1px solid var(--vt-warning);border-radius:7px;background:var(--vt-warning-bg)}
-.vt-comm-review h3{margin:0 0 8px;font-size:var(--vtsuite-font-ui,14px)}
 .vt-comm-review p{margin:0 0 10px;font-size:var(--vtsuite-font-detail,13px)}
-.vt-comm-review pre{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 Consolas,'Cascadia Mono',monospace}
 .vt-comm-actions,.vt-comm-footer{display:flex;justify-content:flex-end;align-items:center;gap:8px}
-.vt-comm-footer{justify-content:space-between;padding:12px 22px;border-top:1px solid var(--vt-border);color:var(--vt-muted);font-size:var(--vtsuite-font-detail,13px)}
+.vt-comm-footer{padding:10px 16px;flex-wrap:wrap;border-top:1px solid var(--vt-border);color:var(--vt-muted);font-size:var(--vtsuite-font-detail,13px)}
+.vt-comm-footer [role=status]{margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:200px}
 .vt-communication-dialog .vt-form-error{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:10px;border-radius:6px;background:var(--vt-danger-bg);overflow-wrap:anywhere}
 @media(max-width:620px){.vt-modal-backdrop:has(.vt-communication-dialog){padding:8px}.vt-communication-dialog .vt-communication-body{padding:12px;max-height:72vh}.vt-comm-footer{padding:10px 12px}}
 
@@ -1234,9 +1231,9 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-shell-overlay
 .vt-route-editor nav{display:flex;flex-direction:column;gap:4px;max-height:min(48vh,425px);padding-right:10px;border-right:1px solid var(--vt-border)}
 .vt-route-editor .vt-route-list{display:flex;flex-direction:column;gap:4px;overflow:auto}
 .vt-route-editor nav button{display:grid;text-align:left;gap:4px;min-height:fit-content;border:0;background:transparent}
-.vt-route-editor nav .vt-route-add{flex:none;margin-bottom:6px;color:var(--vt-accent);border:1px solid var(--vt-border);font-weight:600;min-width:0;width:100%}
-.vt-route-editor .vt-remove-route{color:var(--vt-danger,#b92323)}
-.vt-route-editor .vt-comm-save{justify-content:flex-start;gap:8px;margin:6px 0 12px}
+.vt-route-editor nav .vt-route-add{display:block;text-align:center;flex:none;margin-bottom:4px;color:var(--vt-accent);border:1px solid var(--vt-border);font-weight:600;min-width:0;width:100%}
+.vt-communication-dialog .vt-remove-route{color:var(--vt-danger,#b92323)}
+.vt-comm-footer .vt-remove-route{border-color:transparent;background:none}
 .vt-route-editor nav button[aria-pressed=true]{color:var(--vt-accent);background:color-mix(in srgb,var(--vt-accent,#1567cf) 9%,transparent)}
 .vt-route-editor nav button span,.vt-route-editor nav button small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vt-route-editor nav button small{font-size:12px;opacity:.78}

@@ -1,10 +1,11 @@
+import { displayCommandCode } from './bin-identity.js';
 import React, {useEffect, useRef, useState} from 'react';
 import type { TelecommandController } from './controller.js';
 import { Frame } from './modal-frame.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 
 type Info = { id: string; bCount:number; bWorkbook:boolean; count: number; bins: number; fields: number; special: boolean };
-type Row = { code: string; name: string; group: string; node: string; count: number };
+type Row = { code: string; control?: boolean; name: string; group: string; node: string; count: number };
 type Parameter = { name: string; type: string; order?: string; value: string; unit: string; note: string };
 export function VtcCatalog({controller, model, close}: { controller: TelecommandController; model: string; close(): void }) {
   const [ids, setIds] = useState<string[]>([]);
@@ -91,7 +92,7 @@ export function VtcCatalog({controller, model, close}: { controller: Telecommand
     });
   }
   const matcher = createSearchMatcher(query);
-  const visible = items.filter(r => (!group || r.group === group) && matcher([r.code, r.name, r.node, r.group]));
+  const visible = items.filter(r => (!group || r.group === group) && matcher([r.code, r.name, r.node, r.group, displayCommandCode(r.code, r.control), displayCommandCode(r.code, r.control, false)]));
   const selected = preview ?? info;
   const pick=(action:'pick'|'pick_b'|'pick_protocol')=>void run('选择文件…',async()=>{
     const result=await request(action);
@@ -141,7 +142,7 @@ export function VtcCatalog({controller, model, close}: { controller: Telecommand
         <div>{visible.map(r => <button key={r.code} title={r.group + ' · ' + r.code} aria-pressed={r.code===current?.code}
           onClick={() => void detail(r)}><span>{r.name}</span><small>{r.node}</small></button>)}</div>
         <div>{current && visible.includes(current) ? <><strong>{current.name}</strong>
-          <p>{current.group} · {current.count} 个参数</p><code>{current.code}</code>
+          <p>{current.group} · {current.count} 个参数</p><code title={current.code}>{displayCommandCode(current.code, current.control)}</code>
           <table><thead><tr><th>参数</th><th>类型</th><th>初值 / 固定值</th><th>单位</th><th>备注</th></tr></thead>
           <tbody>{fields.map((f,i)=><tr key={i}><td>{f.name}</td><td title={f.order === 'little' ? '小端' : f.order === 'big' ? '大端' : f.order}>{f.type}</td><td>{f.value}</td><td>{f.unit}</td><td>{f.note}</td></tr>)}</tbody></table>
         </> : visible.length ? null : <p>没有匹配的协议</p>}</div>

@@ -1,6 +1,7 @@
-import { displayBinName } from './bin-identity.js';
+import { displayBinName, displayCommandCode } from './bin-identity.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { hasCommandDrag, readCommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
+import { applyInitialRoute, type RoutePreferences } from './route-defaults.js';
 import { Frame } from './modal-frame.js';
 import type { TcState, TelecommandController } from './controller.js';
 import { acceptsContent, canSendPending, routeKey, routeLabel, routeOptions, type TestBridge, type PendingItem, type PendingRoute } from './pending.js';
@@ -11,7 +12,8 @@ const statuses: Record<string, string> = {
   LOCAL_SEND_FAILED: '写入失败', AUTH_REJECTED: '已拒绝', EXPIRED: '已过期'
 };
 export function useSendRoutes(c: TelecommandController, s: TcState) {
-  const [loaded, setLoaded] = useState<{ model: string; revision?: string; routes: PendingRoute[] }>();
+  const [loaded, setLoaded] = useState<{ model: string; revision?: string; interfaceRevision: string; preferences: RoutePreferences; routes: PendingRoute[] }>();
+  const [loadError, setLoadError] = useState('');
   const [refreshId, setRefreshId] = useState(0);
   // Keep explicit choices when folder navigation remounts the catalog.
   const [choices, setChoices] = useState<Record<string, string>>({});
@@ -21,19 +23,45 @@ export function useSendRoutes(c: TelecommandController, s: TcState) {
     let serial = 0;
     const refresh = () => {
       const request = ++serial;
-      void c.api('tc.interface.list', {}, s.modelId).then(result => {
-        if (request === serial) setLoaded({ model: s.modelId, revision: s.communicationRevision,
+      void Promise.all([c.api('tc.interface.list', {}, s.modelId),
+        c.library.call('communication.routeDefaults.get', {modelId:s.modelId})]).then(([result, prefs]) => {
+        if (request !== serial) return;
+        setLoadError('');
+        setLoaded({ model: s.modelId, revision: s.communicationRevision, interfaceRevision:result.revision,
+          preferences: { revision: String(prefs.revision ?? ''), rules: prefs.rules as RoutePreferences['rules'] },
           routes: result.interfaces.map((item: { configuration: PendingRoute }) => item.configuration).filter(Boolean)
-            .map((route: PendingRoute) => result.realSendingAllowed === false && route.mode === 'real'
-              ? { ...route, enabled: false } : route) });
-      }).catch(() => { if (request === serial) setLoaded(undefined); });
+            .map((route: PendingRoute) => ({ ...route, externalBlocked: route.mode === 'real' && result.realSendingAllowed !== true })) });
+      }).catch(error => {
+        if (request !== serial) return;
+        setLoaded(undefined); setLoadError(String(error));
+      });
     };
     refresh();
     window.addEventListener('focus', refresh);
     return () => { ++serial; window.removeEventListener('focus', refresh); };
   }, [c, s.modelId, s.page, s.communicationRevision, refreshId]);
+  const active = loaded?.model === s.modelId && loaded.revision === s.communicationRevision ? loaded : undefined;
+  // Only resolve a new item once. Changing a group preference must not reroute a staged command.
+  const seen = useRef(new WeakSet<PendingItem>());
+  useEffect(() => {
+    if (!active || s.page !== 'catalog' || s.busy || s.modal || c.getSnapshot().pending !== s.pending) return;
+    let changed = false;
+    const pending = s.pending.map(row => {
+      if (seen.current.has(row)) return row;
+      const next = applyInitialRoute(row, active.routes, active.preferences.rules,
+        row.source.kind === 'bin' ? choices[key(row.source.resourceId)] : undefined);
+      seen.current.add(next);
+      if (next !== row) changed = true;
+      return next;
+    });
+    if (changed) c.patch({pending}, s.modelId);
+  }, [active,s.pending,s.busy,s.modal,s.page,s.modelId,c,choices]);
   return {
-    routes: loaded?.model === s.modelId && loaded.revision === s.communicationRevision ? loaded.routes : [],
+    routes: active?.routes ?? [], preferences: active?.preferences, interfaceRevision: active?.interfaceRevision, loadError,
+    applyPreferences: (preferences: RoutePreferences) => {
+      setLoaded(old => old?.model === s.modelId ? { ...old, preferences } : old);
+      setRefreshId(id => id + 1);
+    },
     choice: (resourceId: string) => choices[key(resourceId)],
     choose: (resourceId: string, value: string) => setChoices(old => ({ ...old, [key(resourceId)]: value })),
     refresh: () => setRefreshId(id => id + 1),
@@ -50,11 +78,11 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
   const all = useRef<HTMLInputElement>(null);
   const blocked = !!s.busy || !!s.modal;
   const routes = interfaces?.routes ?? [];
-  const endpoint = current && (!current.controlNode || current.interfaceRevision)
+  const endpoint = current && !current.needsInterface && (!current.controlNode || current.interfaceRevision)
     ? routes.find(route => route.targetType === current.target && route.interfaceId === current.interfaceId) : undefined;
   const routeEditor = (row: PendingItem, index: number) => {
     const options = routeOptions(routes, row.target);
-    const active = row.controlNode && !row.interfaceRevision ? undefined : options.find(item => item.interfaceId === row.interfaceId);
+    const active = row.needsInterface || row.controlNode && !row.interfaceRevision ? undefined : options.find(item => item.interfaceId === row.interfaceId);
     const stale = !active || (!!row.selectedRouteKey && row.selectedRouteKey !== routeKey(active)) ||
       (!!row.interfaceRevision && active.revision !== row.interfaceRevision);
     const builtin = row.target === 'standard' ? '标准' : '动力学';
@@ -68,7 +96,7 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
         const choice = options.find(item => (item.interfaceId ?? '') === e.target.value);
         if (choice) c.setPendingInterface(row.key, choice);
       }}>
-      {stale && <option disabled value="stale">{row.controlNode && !row.interfaceRevision ? '选择接口' : (row.interfaceName || builtin) + ' · 需重选'}</option>}
+      {stale && <option disabled value="stale">{row.needsInterface || row.controlNode && !row.interfaceRevision ? '选择接口' : (row.interfaceName || builtin) + ' · 需重选'}</option>}
       {options.map(item => <option key={item.interfaceId ?? 'default'} value={item.interfaceId ?? ''} disabled={!item.enabled || !acceptsContent(item, row.semantics, row.controlNode, row.source.kind === 'bin')}>
         {routeLabel(item, row.semantics)} · {item.port}{row.controlNode && item.controlNode === row.controlNode ? ' · 推荐' : ''}
         {!acceptsContent(item, row.semantics, row.controlNode, row.source.kind === 'bin') &&
@@ -129,7 +157,7 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
         <td><span className="vtc-drag-grip" title="拖动排序" draggable={!blocked} onDragEnd={() => setOver(false)}
           onDragStart={e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData(dragType, row.key); }}>⠿</span>{i + 1}</td>
         <td title={row.name + ' · ' + row.size + ' 字节'}><button className="vtc-bin-link" disabled={blocked}>{row.source.kind === 'bin' ? displayBinName(row.name) : row.name}</button>
-          {row.code && row.code !== row.name && <small>{row.code}</small>}</td>
+          {row.code && row.code !== row.name && <small title={row.code}>{displayCommandCode(row.code, row.controlNode)}</small>}</td>
         <td onClick={e => { if ((e.target as HTMLElement).closest('select')) e.stopPropagation(); }}>{routeEditor(row, i)}</td>
         <td>{row.result ? statuses[row.result] ?? row.result : '待发'}</td>
       </tr>)}</tbody></table>
@@ -138,8 +166,8 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
     <footer>
       <button disabled={blocked || !rows.length} onClick={openTransfer}>{selected.length ? '选中 ' + selected.length + ' 条' : '全部'}转入测试细则…</button>
       <button disabled={blocked || !current || s.binSettingsDirty} onClick={() => void c.inspectCommand({ pendingKey: key })}>反解指令</button>
-      <button className="vtc-primary" title={endpoint ? endpoint.host + ':' + endpoint.port : undefined} disabled={blocked || !current || (current.source.kind === 'bin' && s.binSettingsDirty) ||
-        !canSendPending(current) || !endpoint?.enabled || !acceptsContent(endpoint, current.semantics, current.controlNode, current.source.kind === 'bin') || !endpoint.revision ||
+      <button className="vtc-primary" title={endpoint?.externalBlocked ? '当前环境未启用对外发送' : endpoint ? endpoint.host + ':' + endpoint.port : undefined} disabled={blocked || !current || (current.source.kind === 'bin' && s.binSettingsDirty) ||
+        !canSendPending(current) || !endpoint?.enabled || endpoint.externalBlocked || !acceptsContent(endpoint, current.semantics, current.controlNode, current.source.kind === 'bin') || !endpoint.revision ||
         (!!current.selectedRouteKey && current.selectedRouteKey !== routeKey(endpoint)) ||
         (!!current.interfaceRevision && endpoint.revision !== current.interfaceRevision)}
         onClick={event => { if (event.detail <= 1) void c.sendPending(key, endpoint?.revision); }}>{current ? '立即发送第 ' + (index + 1) + ' 条' : '立即发送'}</button>

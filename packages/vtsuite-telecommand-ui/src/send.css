@@ -27,6 +27,7 @@
 .vtc-send-page .vtc-route select{padding:2px 4px;min-height:26px;width:188px;max-width:100%;text-overflow:ellipsis}
 .vtc-send-page .vtc-bin-actions{width:76px}
 .vtc-send-page .vtc-bin-code .vtc-code-long{white-space:normal;overflow-wrap:anywhere}
+.vtc-send-page [data-zlq-code] .vtc-code-long{font-family:Consolas,'Cascadia Mono',monospace;font-size:13px}
 .vtc-send-page .vtc-send-one{padding:2px 6px;min-height:24px;background:transparent;color:var(--tc-accent);border:0}
 .vtc-send-page .vtc-send-one:not(:disabled):hover{background:color-mix(in srgb,var(--tc-accent) 12%,transparent)}
 .vtc-inspection header{display:flex;align-items:center;flex-wrap:wrap;padding:10px 0;color:var(--tc-muted);font-size:var(--vtsuite-font-detail,13px);gap:8px}
@@ -80,6 +81,8 @@
   .vtc-send-page .vtc-catalog-list small{margin-left:0}
   .vtc-send-page .vtc-catalog table{min-width:410px}
   .vtc-send-page .vtc-catalog th:nth-child(2){width:84px}
+  .vtc-send-page .vtc-catalog table:has([data-zlq-code]){min-width:450px}
+  .vtc-send-page .vtc-catalog table:has([data-zlq-code]) th:nth-child(2){width:120px}
   .vtc-send-page .vtc-catalog th:nth-child(4){width:64px}
   .vtc-send-page .vtc-catalog th:nth-child(5){width:clamp(118px,12cqw,132px)}
   .vtc-send-page .vtc-catalog th:last-child{width:65px}
@@ -113,3 +116,11 @@
 .vtc-vtc-dialog .vtc-b-table th:last-child{width:32%}
 .vtc-vtc-dialog .vtc-b-table tbody tr:hover{background:var(--tc-layer2,#f4f6fa)}
 .vtc-vtc-dialog .vtc-b-table code{font-size:14px;font-variant-numeric:tabular-nums}
+
+.vtc-modal.vtc-route-defaults{width:min(630px,96vw)}
+.vtc-route-defaults footer span{margin-right:auto;color:var(--tc-muted)}
+.vtc-route-rules{display:grid;grid-template-columns:minmax(96px,1fr) 58px minmax(158px,2.55fr);column-gap:12px;align-items:center;row-gap:9px}
+.vtc-route-rules b{color:var(--tc-muted);font-weight:500;padding-bottom:3px}
+.vtc-route-rules strong{font:500 14px/1.4 Consolas,'Microsoft YaHei',monospace;overflow-wrap:anywhere}
+.vtc-route-rules span{font-variant-numeric:tabular-nums}
+.vtc-route-rules select{min-width:0;width:100%;text-overflow:ellipsis}

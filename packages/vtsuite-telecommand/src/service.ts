@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { lstat, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
+import { protocolDestination } from './protocol-folder.js';
 import { DecodeSnapshots } from './decode-snapshots.js';
 import { VtPolicy } from './vt-policy.js';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
@@ -171,18 +172,10 @@ export class TelecommandService {
     this.pickedProtocolImports.delete(token);
     return { status: 'OK', cancelled: true };
   }
-  async commitPickedProtocolImport(token: string, destinationSourceId: string, relativePath: string, scope: NativeModelScope, signal: AbortSignal) {
+  async commitPickedProtocolImport(token: string, destinationSourceId: string, relativePath: string, scope: NativeModelScope, signal: AbortSignal, folder = '') {
     const picked = this.pickedProtocolImports.get(token);
     if (!picked || picked.modelId !== scope.modelId) throw new RuntimeFailure('IMPORT_TOKEN_EXPIRED', '导入预览已取消或失效，请重新选择源文件。');
     if (picked.committing) throw new RuntimeFailure('IMPORT_IN_PROGRESS', '此导入预览正在提交，请稍候。');
-    const destination = scope.sources.find(source => source.id === destinationSourceId);
-    if (!destination || !isProtocolDirectory(destination, 'tc_protocol')) {
-      throw new RuntimeFailure('RESOURCE_NOT_REGISTERED', '请选择型号库中已登记的遥控协议目录。');
-    }
-    if (!relativePath || path.basename(relativePath) !== relativePath || /[\\/]/.test(relativePath) ||
-      relativePath === '.' || relativePath === '..' || path.extname(relativePath).toLowerCase() !== '.json') {
-      throw new RuntimeFailure('INVALID_ARGUMENT', '新遥控协议库必须使用当前目录中的单个 .json 文件名。');
-    }
     let imported = false;
     let completed = false;
     picked.committing = true;
@@ -195,10 +188,11 @@ export class TelecommandService {
         this.pickedProtocolImports.delete(token);
         throw new RuntimeFailure('PROTOCOL_CHANGED', '源协议在预览后发生变化，请重新选择并解析。');
       }
+      const target = await protocolDestination(importScope, destinationSourceId, folder, relativePath, signal);
       const result = await this.request('tc.protocol.saveAs', {
         protocolResourceId: picked.sourceResourceId, expectedVersion: picked.sourceVersion,
-        sourceId: destinationSourceId, relativePath, overwrite: false,
-      }, importScope, signal);
+        ...target.destination, overwrite: false,
+      }, target.scope, signal, target.registration);
       if (result.status !== 'OK') throw new RuntimeFailure(String(result.status ?? 'IMPORT_FAILED'), String(result.message ?? '导入并保存遥控协议失败。'));
       completed = true;
       return result;

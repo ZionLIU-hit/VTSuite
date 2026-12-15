@@ -20,9 +20,11 @@
 #include <QSqlError>
 #include <algorithm>
 #include <utility>
+#include <tuple>
 namespace vtsuite {
 namespace {
 using BinIndex = QHash<QString, QJsonObject>;
+const QSet<QString> controlNodes{"VXWORK", "VXWORKBB", "VXWORKB", "VXWORKC"};
 
 // Legacy VTC libraries used numbered folders and a shortened resource id.
 // Project both versions into the same folder without moving existing BINs.
@@ -59,7 +61,6 @@ BinIndex binIndex(QSqlDatabase db, const QString& modelId) {
 QJsonObject vtcBinding(const QString& key, const QJsonObject& entry, QSet<QString>& seen, bool workbook) {
   static const QRegularExpression sha256(QStringLiteral("^[a-fA-F0-9]{64}$"));
   static const QRegularExpression identifier(QStringLiteral("^[A-Za-z0-9_-]{1,160}$"));
-  static const QSet<QString> nodes{"VXWORK", "VXWORKBB", "VXWORKB", "VXWORKC"};
   const auto binding = entry.value("main_control_binding").toObject();
   const auto control = binding.value("sunwise_control").toObject();
   const auto node = control.value("node").toString();
@@ -68,7 +69,7 @@ QJsonObject vtcBinding(const QString& key, const QJsonObject& entry, QSet<QStrin
   const auto name = binding.value("name").toString().trimmed();
   require(entry.value("target_type") == "standard" && entry.value("binary_payload_semantics") == "command_payload"
           && identifier.match(id).hasMatch() && !seen.contains(id) && !name.isEmpty() && name.size() <= 160
-          && sha256.match(hash).hasMatch() && nodes.contains(node)
+          && sha256.match(hash).hasMatch() && controlNodes.contains(node)
           && control.value("function_id").toInt(-1) >= 0 && control.value("interface_id").toInt(-1) >= 0
           && control.value("unit_id").toInt(-1) >= 0,
           "VTC_INDEX_INVALID", "请核对 VTC 主控索引、源编号及绑定信息：" + key);
@@ -221,9 +222,13 @@ QJsonObject withVtcPolicy(const QString& path, QJsonObject metadata) {
 bool matchesBin(const QString& name, const QJsonObject& meta, const SearchMatcher& matches) {
   if (matches.empty()) return true;
   const auto category = meta.value("category").toString();
-  return matches({name, meta.value("commandCode").toString(), meta.value("commandName").toString(),
-                  category.isEmpty() ? QStringLiteral("未分类") : category, meta.value("sourceCommandId").toString(),
-                  meta.value("bDescription").toString()});
+  const auto code = meta.value("commandCode").toString();
+  const auto source = meta.value("sourceCommandId").toString();
+  const bool indexed = meta.contains("vtcNode");
+  return matches({name, code, meta.value("commandName").toString(),
+                  category.isEmpty() ? QStringLiteral("未分类") : category, source,
+                  meta.value("bDescription").toString(), indexed ? vtcSearchAlias(code, true) : QString(),
+                  indexed ? vtcSearchAlias(source) : QString()});
 }
 
 // Workset ids are persisted across restarts. They are not proof of a current
@@ -304,6 +309,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     QHash<QString, int> hashes;
     QSet<QString> groups;
     QMap<QString, int> folders;
+    QMap<std::tuple<QString, QString, QString>, int> routeCounts;
     QSet<QString> opened, unmatched;
     if (!openedOnly) for (const auto& item : items) unmatched.insert(item.toString());
     for (const auto& value : all) {
@@ -315,6 +321,17 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       const auto hash = meta.value("lastVerifiedHash").toString(meta.value("catalogHash").toString());
       if (!hash.isEmpty()) ++hashes[hash];
       groups.insert(meta.value("category").toString());
+      // Count available route groups across the entire workset, before applying
+      // the folder, page and search filters. Never read payloads for this.
+      if (openedOnly && !meta.value("vtcUnindexed").toBool()) {
+        const auto target = meta.value("targetType").toString("standard");
+        const auto semantics = meta.value("payloadSemantics").toString("command_payload");
+        const auto node = meta.value("vtcNode").toString();
+        if ((target == "standard" || target == "dynamics")
+            && (semantics == "command_payload" || semantics == "full_datagram")
+            && (controlNodes.contains(node) || (!meta.contains("vtcNode") && !isVtcControlBinPath(row.value("path").toString()))))
+          ++routeCounts[{target, semantics, node}];
+      }
     }
     // A later, more specific registration can change the id of an opened
     // file. Match its resolved path only against the authorized enumeration.
@@ -334,6 +351,15 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     QJsonObject response{{"status", "OK"}, {"payloadsRead", 0}, {"categories", QJsonArray::fromStringList(categories)}};
     response["openedTotal"] = opened.size();
     response["catalogTotal"] = all.size();
+    if (openedOnly) {
+      QJsonArray routeGroups;
+      for (auto it = routeCounts.cbegin(); it != routeCounts.cend(); ++it) {
+        const auto& [target, semantics, node] = it.key();
+        routeGroups.append(QJsonObject{{"targetType", target}, {"payloadSemantics", semantics},
+                                      {"node", node}, {"count", it.value()}});
+      }
+      response["routeGroups"] = routeGroups;
+    }
     QJsonArray folderPage;
     RpcPageBudget folderBudget({}, 160 * 1024);
     int folderIndex = 0;

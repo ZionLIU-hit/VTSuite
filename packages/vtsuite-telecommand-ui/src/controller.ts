@@ -895,7 +895,7 @@ export class TelecommandController {
     else if (next.type === 'close') await this.closeProtocol(true);
     else { await this.refreshCommands(); }
   }
-  async createProtocolLibrary(sourceId: string, relativePath: string) {
+  async createProtocolLibrary(sourceId: string, relativePath: string, folder = '') {
     const state = this.getSnapshot(), modelId = state.modelId;
     if (!modelId || !sourceId || !relativePath) { this.patch({ error: '请选择协议目录并填写 JSON 文件名。' }); return false; }
     if (state.dirty || state.binSettingsDirty || this.hasEditorChanges(state) || state.protocolDraft?.dirty) {
@@ -903,15 +903,15 @@ export class TelecommandController {
     }
     let resourceId = '';
     await this.work('新建遥控协议库', async id => {
-      const created = await this.api('tc.protocol.create', {
-        sourceId, relativePath, commands: [], categories: [],
-      }, id);
+      const created = await this.request('create_model_protocol', { sourceId, relativePath, folder }, id);
       resourceId = String(created.resourceId ?? '');
       if (created.status !== 'OK' || !resourceId) throw new Error(created.message ?? '新建协议库失败。');
     });
-    if (!resourceId) return false;
+    if (!resourceId || modelId !== this.activeId) return false;
     await this.library.refresh();
+    if (modelId !== this.activeId) return false;
     await this.openProtocol(resourceId, true, 'protocol');
+    if (this.getSnapshot().protocol?.resourceId !== resourceId) return false;
     this.patch({ mode: 'protocol', page: 'edit', protocolTab: 'edit', notice: '遥控协议库已创建并登记。' }, modelId);
     return true;
   }
@@ -929,7 +929,7 @@ export class TelecommandController {
     try { await this.request('cancel_picked_protocol_import', { token }, modelId); }
     catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId); }
   }
-  async importUnregisteredProtocol(token: string, destinationId: string, relativePath: string) {
+  async importUnregisteredProtocol(token: string, destinationId: string, relativePath: string, folder = '') {
     const state = this.getSnapshot(), modelId = state.modelId;
     if (!modelId || !token || !destinationId || !relativePath) { this.patch({ error: '先选择并解析源协议，再选择协议目录并填写 JSON 文件名。' }); return false; }
     if (state.dirty || state.binSettingsDirty || this.hasEditorChanges(state) || state.protocolDraft?.dirty) {
@@ -938,15 +938,17 @@ export class TelecommandController {
     let resourceId = '';
     await this.work('导入遥控协议库', async id => {
       const imported = await this.request('commit_picked_protocol_import', {
-        token, destinationSourceId: destinationId, relativePath,
+        token, destinationSourceId: destinationId, relativePath, folder,
       }, id);
       if (imported.cancelled) return;
       resourceId = String(imported.resourceId ?? '');
       if (imported.status !== 'OK' || !resourceId) throw new Error(imported.message ?? '保存导入的遥控协议库失败。');
     });
-    if (!resourceId) return false;
+    if (!resourceId || modelId !== this.activeId) return false;
     await this.library.refresh();
+    if (modelId !== this.activeId) return false;
     await this.openProtocol(resourceId, true, 'protocol');
+    if (this.getSnapshot().protocol?.resourceId !== resourceId) return false;
     this.patch({ mode: 'protocol', page: 'edit', protocolTab: 'edit',
       notice: '遥控协议已转换为 JSON 协议库并登记。原始文件保持不变。' }, modelId);
     return true;
@@ -1304,7 +1306,7 @@ export class TelecommandController {
     if (!item || s.busy || s.modal || item.model !== s.modelId || !route.enabled || !route.revision || !acceptsContent(route, item.semantics, item.controlNode, item.source.kind === 'bin') || item.target !== route.targetType ||
         !canSendPending(item)) return;
     this.patch({ currentPending: key, error: '', pending: s.pending.map(row => row !== item ? row : {
-      ...row, interfaceId: route.interfaceId, interfaceName: route.interfaceName, interfaceRevision: route.revision, selectedRouteKey: routeKey(route),
+      ...row, needsInterface: false, interfaceId: route.interfaceId, interfaceName: route.interfaceName, interfaceRevision: route.revision, selectedRouteKey: routeKey(route),
       requestId: undefined, result: undefined,
     }) });
   }
