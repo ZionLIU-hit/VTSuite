@@ -8,7 +8,7 @@ const lists = {
 } as const;
 type ListMethod = keyof typeof lists;
 export type CommandRead = (method: ListMethod, args: Json, signal?: AbortSignal) => Promise<Json>;
-export type CommandOption = { id: string; label: string; targetType?: string; path?: string;
+export type CommandOption = { id: string; label: string; vtcNode?: string; targetType?: string; path?: string;
   category?: string; specialKind?: 'parameter_injection' | 'telemetry_replacement' };
 
 // Only request summaries. In particular, do not open a BIN or load the fields of
@@ -51,6 +51,7 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
       const target = row.target_type ?? row.targetType;
       result.set(id, { id, label, ...(path ? { path } : {}),
         ...(category ? { category } : {}),
+        ...(typeof row.vtcNode === 'string' && row.vtcNode ? { vtcNode: row.vtcNode } : {}),
         ...(row.specialKind === 'parameter_injection' || row.specialKind === 'telemetry_replacement' ? { specialKind: row.specialKind } : {}),
         ...(typeof target === 'string' && target ? { targetType: target } : {}) });
     }

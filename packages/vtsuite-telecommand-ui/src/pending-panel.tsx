@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { hasCommandDrag, readCommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
 import { Frame } from './modal-frame.js';
 import type { TcState, TelecommandController } from './controller.js';
-import { acceptsContent, canSendPending, type TestBridge, type PendingItem, type PendingRoute } from './pending.js';
+import { acceptsContent, canSendPending, routeKey, routeLabel, routeOptions, type TestBridge, type PendingItem, type PendingRoute } from './pending.js';
 
 const dragType = 'application/x-vtsuite-pending-item';
 const statuses: Record<string, string> = {
@@ -50,26 +50,29 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
   const all = useRef<HTMLInputElement>(null);
   const blocked = !!s.busy || !!s.modal;
   const routes = interfaces?.routes ?? [];
-  const endpoint = current && routes.find(route => route.targetType === current.target && route.interfaceId === current.interfaceId);
+  const endpoint = current && (!current.controlNode || current.interfaceRevision)
+    ? routes.find(route => route.targetType === current.target && route.interfaceId === current.interfaceId) : undefined;
   const routeEditor = (row: PendingItem, index: number) => {
-    const options = routes.filter(item => item.targetType === row.target);
-    const active = options.find(item => item.interfaceId === row.interfaceId);
-    const stale = !active || (!!row.interfaceId && active.revision !== row.interfaceRevision);
+    const options = routeOptions(routes, row.target);
+    const active = row.controlNode && !row.interfaceRevision ? undefined : options.find(item => item.interfaceId === row.interfaceId);
+    const stale = !active || (!!row.selectedRouteKey && row.selectedRouteKey !== routeKey(active)) ||
+      (!!row.interfaceRevision && active.revision !== row.interfaceRevision);
     const builtin = row.target === 'standard' ? '标准' : '动力学';
-    if (!options.length) return '无接口';
-    if (options.length === 1 && active && !row.interfaceId)
-      return (active.interfaceName || builtin) + (active.enabled ? '' : ' · 停用');
+    if (!options.length) return row.controlNode ? row.controlNode + ' · 无接口' : '无接口';
+    if (options.length === 1 && active && !row.interfaceId && !stale) return routeLabel(active, row.semantics);
     return <select aria-label={'第 ' + (index + 1) + ' 条接口'} value={stale ? 'stale' : row.interfaceId ?? ''}
-      style={{ maxWidth: '135px', width: 'auto', padding: '2px 4px' }}
-      title={active ? (active.interfaceName ?? builtin) + ' · ' + active.host + ' · ' + active.port : row.interfaceName}
+      style={{ width: '100%', padding: '2px 4px', textOverflow: 'ellipsis' }}
+      title={active ? routeLabel(active, row.semantics) + ' · ' + active.host + ':' + active.port : row.interfaceName}
       disabled={blocked || !canSendPending(row)}
       onChange={e => {
         const choice = options.find(item => (item.interfaceId ?? '') === e.target.value);
         if (choice) c.setPendingInterface(row.key, choice);
       }}>
-      {stale && <option disabled value="stale">{row.interfaceName || builtin} · 需重选</option>}
-      {options.map(item => <option key={item.interfaceId ?? 'default'} value={item.interfaceId ?? ''} disabled={!item.enabled || !acceptsContent(item, row.semantics)}>
-        {item.interfaceName ?? builtin} · {item.port}{item.completeDatagramOnly ? ' · 仅完整报文' : ''}{item.enabled ? '' : ' · 停用'}
+      {stale && <option disabled value="stale">{row.controlNode && !row.interfaceRevision ? '选择接口' : (row.interfaceName || builtin) + ' · 需重选'}</option>}
+      {options.map(item => <option key={item.interfaceId ?? 'default'} value={item.interfaceId ?? ''} disabled={!item.enabled || !acceptsContent(item, row.semantics, row.controlNode, row.source.kind === 'bin')}>
+        {routeLabel(item, row.semantics)} · {item.port}{row.controlNode && item.controlNode === row.controlNode ? ' · 推荐' : ''}
+        {!acceptsContent(item, row.semantics, row.controlNode, row.source.kind === 'bin') &&
+          (item.completeDatagramOnly ? ' · 仅完整报文' : row.semantics === 'full_datagram' ? ' · 不重复封装' : ' · 缺主控参数')}
       </option>)}
     </select>;
   };
@@ -89,7 +92,12 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
     const data = event.dataTransfer, sourceKey = data.getData(dragType);
     if (sourceKey && list.some(r => r.key === sourceKey)) return c.editQueue(sourceKey, position);
     const ref = readCommandDrag(data, s.modelId);
-    if (ref?.kind === 'bin') void c.enqueueBins([ref.resourceId], s.modelId);
+    if (ref?.kind === 'bin') {
+      const choice = interfaces?.choice(ref.resourceId);
+      const route = choice && routes.find(r => routeKey(r) === choice);
+      if (choice && !route) return c.patch({ error: '接口已变化，请重新选择后加入待发区。' });
+      void c.enqueueBins([ref.resourceId], s.modelId, undefined, route ? new Map([[ref.resourceId, route]]) : undefined);
+    }
     else c.patch({ error: '请拖入当前型号的成品指令。' });
   };
   const transfer = s.modal?.kind === 'pending-transfer' ? s.modal : null;
@@ -131,8 +139,9 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
       <button disabled={blocked || !rows.length} onClick={openTransfer}>{selected.length ? '选中 ' + selected.length + ' 条' : '全部'}转入测试细则…</button>
       <button disabled={blocked || !current || s.binSettingsDirty} onClick={() => void c.inspectCommand({ pendingKey: key })}>反解指令</button>
       <button className="vtc-primary" title={endpoint ? endpoint.host + ':' + endpoint.port : undefined} disabled={blocked || !current || (current.source.kind === 'bin' && s.binSettingsDirty) ||
-        !canSendPending(current) || !endpoint?.enabled || !acceptsContent(endpoint, current.semantics) || !endpoint.revision ||
-        (!!current.interfaceId && endpoint.revision !== current.interfaceRevision)}
+        !canSendPending(current) || !endpoint?.enabled || !acceptsContent(endpoint, current.semantics, current.controlNode, current.source.kind === 'bin') || !endpoint.revision ||
+        (!!current.selectedRouteKey && current.selectedRouteKey !== routeKey(endpoint)) ||
+        (!!current.interfaceRevision && endpoint.revision !== current.interfaceRevision)}
         onClick={event => { if (event.detail <= 1) void c.sendPending(key, endpoint?.revision); }}>{current ? '立即发送第 ' + (index + 1) + ' 条' : '立即发送'}</button>
     </footer>
     {transfer && testing && <Frame controller={c} title="转入测试细则" footer={<>

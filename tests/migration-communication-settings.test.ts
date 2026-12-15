@@ -273,27 +273,72 @@ test('a deleted default stays disabled after reload until an explicit restore an
   assert.equal(restored.settings!.dynamics.deleted,true);
 });
 
-test('VTC interface presets require explicit activation, and legacy control templates retain complete-only restrictions', async t => {
+test('VX templates bind a dedicated controller node and persist it across review and reload', async t => {
   const { routeTemplates, newInterface } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
   const f = await fixture(t), model = await f.model('主控模板');
   let settings = (await f.service.get(model.id, signal())).settings!;
-  assert.deepEqual(routeTemplates.map(r=>r.id),['custom','standard','dynamics','main_control','VXWORKBB','VXWORK','VXWORKB','VXWORKC']);
+  const testNodes = ['VXWORKBB','VXWORK','VXWORKB','VXWORKC'];
+  assert.deepEqual(routeTemplates.map(r=>r.id),['custom','standard','dynamics','main_control',...testNodes]);
   for (const template of routeTemplates) {
     const draft = newInterface(template.id, randomUUID());
     assert.equal(draft.enabled, false);
     if (!['standard','dynamics'].includes(template.id)) assert.equal(draft.port,0);
-    if (!template.id.startsWith('VXWORK')) continue;
-    assert.equal(draft.completeDatagramOnly, true);
-    assert.equal(draft.wrapStandard, false);
-    const saved = await f.service.update(model.id,'standard',{...draft,port:54500},settings.revision, undefined,signal());
+    if (!testNodes.includes(template.id)) continue;
+    assert.equal(draft.controlNode, template.id);
+    assert.equal(draft.standardEnvelope, 'sunwise_control');
+    assert.equal(draft.wrapStandard, true);
+    const input = { ...draft, host:'192.0.2.1', mode:'real', port:54500 };
+    const reviewed = await f.service.review(model.id,'standard',input,settings.revision,signal());
+    assert.equal(reviewed.status,'REVIEW_REQUIRED');
+    assert.equal(reviewed.configuration?.controlNode,template.id);
+    const wrong = { ...input, controlNode:template.id === 'VXWORK' ? 'VXWORKC' : 'VXWORK' };
+    const stale = await f.service.update(model.id,'standard',wrong,settings.revision,reviewed.bindingMessage,signal());
+    assert.equal(stale.status,'HUMAN_APPROVAL_REQUIRED');
+    const saved = await f.service.update(model.id,'standard',input,settings.revision,reviewed.bindingMessage,signal());
+    assert.equal(saved.status,'OK');
     settings = saved.settings!;
-    const altered = { ...draft, interfaceName: draft.interfaceName + ' A', port:54500 };
-    await assert.rejects(f.service.check(model.id, 'standard', { ...altered,wrapStandard:true }, signal()), (e:any)=>e.status==='INVALID_ENVELOPE');
-    await assert.rejects(f.service.check(model.id, 'standard', { ...altered,completeDatagramOnly:false }, signal()), (e:any)=>e.status==='INVALID_ENVELOPE');
-    const { completeDatagramOnly: _, ...withoutFlag } = altered;
-    settings = (await f.service.update(model.id,'standard',withoutFlag,settings.revision,undefined,signal())).settings!;
   }
   const snapshot = await f.service.snapshot(model.id,signal());
-  assert.equal(snapshot!.routes!.length,4);
-  assert.ok(snapshot!.routes!.every(route => route.completeDatagramOnly && !route.enabled));
+  assert.deepEqual(snapshot!.routes!.map(r=>r.controlNode),testNodes);
+  for (const update of [{controlNode:'unknown'},{wrapStandard:false},{completeDatagramOnly:true}])
+    await assert.rejects(f.service.check(model.id,'standard',{...settings.routes![0],...update},signal()),
+      (e:any)=>e.status==='INVALID_ENVELOPE');
+});
+
+test('legacy complete-only routes accept an explicit VX node and envelope selection', async t => {
+  const f = await fixture(t), model = await f.model('旧版');
+  const base = (await f.service.get(model.id,signal())).settings!;
+  const old = {...standard, interfaceId:randomUUID(), interfaceName:'原前置站',completeDatagramOnly:true};
+  const prev = (await f.service.update(model.id,'standard',old,base.revision,undefined,signal())).settings!;
+  assert.equal(prev.routes![0].completeDatagramOnly,true);
+  const {completeDatagramOnly: _, ...fields} = old;
+  const changed = {...fields,standardEnvelope:'sunwise_control',wrapStandard:true};
+  await assert.rejects(f.service.check(model.id,'standard',changed,signal()),(e:any)=>e.status==='INVALID_ENVELOPE');
+  const next = (await f.service.update(model.id,'standard',{...changed,controlNode:'VXWORK'},prev.revision,undefined,signal())).settings!;
+  assert.equal(next.routes![0].completeDatagramOnly,undefined);
+  assert.equal(next.routes![0].controlNode,'VXWORK');
+  assert.equal(next.routes![0].interfaceId,old.interfaceId);
+});
+
+test('manual framing keeps unindexed BIN defaults on the selected VX interface only', async t => {
+  const f = await fixture(t), model = await f.model('手动封装');
+  const base = (await f.service.get(model.id,signal())).settings!;
+  const route = {...standard, interfaceId:randomUUID(), interfaceName:'通道 A', completeDatagramOnly:true};
+  const prev = (await f.service.update(model.id,'standard',route,base.revision,undefined,signal())).settings!;
+  const {completeDatagramOnly: _, ...fields} = route;
+  const raw = {...fields,standardEnvelope:'eb65'};
+  const direct = (await f.service.update(model.id,'standard',raw,prev.revision,undefined,signal())).settings!;
+  assert.equal(direct.routes![0].completeDatagramOnly,undefined);
+  const controlDefaults = { function_id:0, interface_id:65535, unit_id:255, split_994:false };
+  const vx = {...fields,standardEnvelope:'sunwise_control',controlNode:'VXWORK',wrapStandard:true};
+  for (const invalid of [{function_id:null},{interface_id:65536},{unit_id:-1},{unit_id:1.5},{split_994:1}])
+    await assert.rejects(f.service.check(model.id,'standard',{...vx,controlDefaults:{...controlDefaults,...invalid}},signal()),
+      (e:any)=>e.status==='INVALID_ENVELOPE');
+  const withDefaults = (await f.service.update(model.id,'standard',{...vx,controlDefaults},direct.revision,undefined,signal())).settings!;
+  assert.deepEqual((await f.service.snapshot(model.id,signal()))?.routes![0].controlDefaults,controlDefaults);
+  const cleared = (await f.service.update(model.id,'standard',vx,withDefaults.revision,undefined,signal())).settings!;
+  assert.equal(cleared.routes![0].controlDefaults,undefined);
+  const normal = (await f.service.update(model.id,'standard',raw,cleared.revision,undefined,signal())).settings!;
+  assert.equal(normal.routes![0].controlNode,undefined);
+  assert.equal(normal.routes![0].wrapStandard,false);
 });

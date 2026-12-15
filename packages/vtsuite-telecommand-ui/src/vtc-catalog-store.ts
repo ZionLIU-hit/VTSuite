@@ -71,7 +71,7 @@ function batchId(catalog: Buffer, settings?: Buffer) {
   const hex = createHash('sha256').update(catalog).update(settings ?? '').digest('hex');
   return (settings ? 'VTC-SW-' : 'VTC-') + hex.slice(0, 12).toUpperCase();
 }
-async function inspect(file: string, signal: AbortSignal, managed = false) {
+async function inspect(file: string, signal: AbortSignal, managed = false, protocolOnly = false) {
   if (!managed && path.extname(file).toLowerCase()==='.xlsx') {
     const {settings,payloads}=await readBWorkbook(await regular(file,signal),signal);
     const catalog=Buffer.from('{"commands":[]}');
@@ -81,7 +81,7 @@ async function inspect(file: string, signal: AbortSignal, managed = false) {
   const base = path.dirname(file);
   const bins = managed ? base : path.join(base, 'commands');
   let settings: Buffer | undefined;
-  if (managed ? path.basename(base).startsWith('VTC-SW-') : path.basename(file).toLowerCase() === catalogName) {
+  if (!protocolOnly && (managed ? path.basename(base).startsWith('VTC-SW-') : path.basename(file).toLowerCase() === catalogName)) {
     const found = managed || await lstat(bins).then(() => true, e => { if (missing(e)) return false; throw e; });
     if (found) {
       await directory(bins, signal);
@@ -133,9 +133,9 @@ async function verifyBins(bundle: Bundle, signal: AbortSignal, stage?: string) {
   for (const result of done) if (result.status === 'rejected') throw result.reason;
 }
 
-export async function installCatalog(scope: NativeModelScope, file: string, signal: AbortSignal, expected?: string) {
+export async function installCatalog(scope: NativeModelScope, file: string, signal: AbortSignal, expected?: string, protocolOnly = false) {
   const { root } = await destination(scope, signal);
-  const b = await inspect(file, signal);
+  const b = await inspect(file, signal, false, protocolOnly);
   if (expected && b.id !== expected) invalid('预览后 VTC 资料已变化，请重新选择。');
   const target = path.join(root, b.id);
   const exists = await lstat(target).then(() => true, e => { if (missing(e)) return false; throw e; });
@@ -173,21 +173,22 @@ export class VtcCatalogStore {
   // always revalidates its manifest against the current registered directory.
   private viewed?: { file: string; model: string; definitions: Json[] };
   private workbookPage?: { file: string; model: string; info: ReturnType<typeof describe>; rows: Bundle['rows'] };
-  private picked = new Map<string, {file: string; id: string}>();
+  private picked = new Map<string, {file: string; id: string; protocolOnly: boolean}>();
   async request(scope: NativeModelScope, args: Json, signal: AbortSignal, pick: () => Promise<string | null>,
       open: (id: string) => Promise<Json>, register: (file: string) => Promise<string>) {
     if (args.action === 'startup' && (!scope.rootPath || !scope.sources.some(s => s.type === 'directory' && s.resourceKind === 'command_library' &&
         !path.relative(s.absolutePath, path.join(scope.rootPath!, '指令'))))) return {status:'OK'};
     const { root, source } = await destination(scope, signal);
     const model = scope.modelId;
-    if (args.action === 'pick' || args.action==='pick_b') {
+    if (args.action === 'pick' || args.action === 'pick_protocol' || args.action==='pick_b') {
+      const protocolOnly = args.action === 'pick_protocol';
       const file = await pick();
       if (!file) return {status: 'OK', cancelled: true};
       if(args.action==='pick_b'){
         if(path.extname(file).toLowerCase()!=='.xlsx')invalid('请选择主控的发送指令集.xlsx。');
       } else if (path.extname(file).toLowerCase() !== '.json') invalid('请选择 VTC 的 command_catalog.json。');
-      const b = await inspect(file, signal);
-      this.picked.set(model, {file, id: b.id});
+      const b = await inspect(file, signal, false, protocolOnly);
+      this.picked.set(model, {file, id: b.id, protocolOnly});
       return {status: 'OK', preview: describe(b)};
     }
     if (args.action === 'list') {
@@ -216,7 +217,7 @@ export class VtcCatalogStore {
     if (args.action === 'install') {
       const picked = this.picked.get(model);
       if (!picked || picked.id !== id) return invalid('请重新选择 VTC 文件。');
-      await installCatalog(scope, picked.file, signal, id);
+      await installCatalog(scope, picked.file, signal, id, picked.protocolOnly);
       this.picked.delete(model);
     }
     const home = path.join(root, id);
@@ -248,16 +249,18 @@ export class VtcCatalogStore {
       await writeFile(target,data,{flag:'wx',signal});
       return {status:'OK',path:target,count:info.bCount};
     }
-    if (['install','load','startup'].includes(args.action)) {
+    if (['install','load','startup','load_protocol','load_bins'].includes(args.action)) {
+      if (args.action === 'load_protocol' && !info.count) invalid('当前库没有可加载的遥控协议。');
+      if (args.action === 'load_bins' && !info.bins) invalid('当前库没有可加载的 BIN。');
       let skippedB=0;
-      if (b.rows.length) {
+      if (b.rows.length && args.action !== 'load_protocol') {
         const response = await open(resourceId(source.id, id));
         if (response.status !== 'OK') return response;
         skippedB=response.skippedB??0;
         if (response.openedCount + skippedB !== b.rows.length) invalid('工作集与 VTC 索引数量不一致。');
       }
       let protocolId: string | undefined;
-      if (!info.special && info.count) {
+      if (info.count && args.action !== 'load_bins') {
         // Keep the imported snapshot immutable. The editor owns a separate copy.
         const editable = path.join(home, 'protocol.json');
         try { await writeFile(editable, b.catalog, {flag:'wx',signal}); }

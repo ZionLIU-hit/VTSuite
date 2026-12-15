@@ -61,7 +61,7 @@ test('send explorer only shows loaded folders and keeps explicit load actions', 
 });
 
 import { TelecommandController } from '../packages/vtsuite-telecommand-ui/src/controller.js';
-import { displayBinName } from '../packages/vtsuite-telecommand-ui/src/bin-identity.js';
+import { binCodeSource, displayBinName } from '../packages/vtsuite-telecommand-ui/src/bin-identity.js';
 import { pendingBin } from '../packages/vtsuite-telecommand-ui/src/pending.js';
 
 test('visible page and shared BIN selection reuse one workset request with model and revision boundaries', async t => {
@@ -102,7 +102,7 @@ test('visible page and shared BIN selection reuse one workset request with model
   assert.equal(calls.length, 6);
 });
 
-test('BIN label shortens generated hashes only for display and controller excludes dedicated source packets', async t => {
+test('BIN label shortens generated hashes only for display and unbound node commands are rejected', async t => {
   const name = 'artifact_04c3af813eff88a90633618f_standard.bin';
   assert.equal(displayBinName(name), 'artifact_04c3af81…_standard.bin');
   assert.equal(displayBinName('TC001_通道1_1234.BIN'), 'TC001_通道1_1234.BIN');
@@ -111,7 +111,7 @@ test('BIN label shortens generated hashes only for display and controller exclud
   const info = { resourceId: 'file', file: { name, size: 4 }, payloadHash: 'sha', metadata };
   assert.equal(pendingBin('m', 'file', info as any).name, name);
   const special = { ...metadata, vtcNode: 'VXWORKC' };
-  assert.throws(() => pendingBin('m', 'file', { ...info, metadata: special } as any), /专用封装未支持/);
+  assert.throws(() => pendingBin('m', 'file', { ...info, metadata: special } as any), /主控索引绑定无效/);
   let requested = false;
   const library = { getSnapshot: () => ({ selectedId: 'm' }), subscribe: () => () => {} };
   const c = new TelecommandController(library as any, async () => { requested = true; throw Error('unexpected request'); });
@@ -119,5 +119,40 @@ test('BIN label shortens generated hashes only for display and controller exclud
   await c.sendCatalogBin('m', { ...info.file, resourceId: 'file', metadata: special },
     { targetType: 'standard', enabled: true, host: '127.0.0.1', port: 50006, revision: '1' });
   assert.equal(requested, false);
-  assert.match(c.getSnapshot().error, /专用封装未支持/);
+  assert.match(c.getSnapshot().error, /主控索引绑定无效/);
+});
+
+test('workset caches separate resolved and in-flight folder requests without leaking failures or stale revisions', async t => {
+  const library = { getSnapshot: () => ({ selectedId: 'm' }), subscribe: () => () => {} };
+  let calls = 0;
+  const c = new TelecommandController(library as any, async (_op, args) => {
+    calls++;
+    if (args.folder === 'D:/bad') throw Error('read failed');
+    return { status: 'OK', total: 1, items: [{resourceId: args.folder}] };
+  });
+  t.after(() => c.dispose());
+  const page = (folder: string) => c.catalogPage('m', '', 0, '*', false, 'D:/' + folder);
+  const a = page('A');
+  const b = page('B');
+  assert.equal(page('A'), a);
+  await Promise.all([a, b]);
+  assert.equal(page('B'), b);
+  assert.equal(calls, 2);
+  await assert.rejects(page('bad'));
+  await assert.rejects(page('bad'));
+  assert.equal(calls, 4);
+  c.catalogChanged();
+  assert.notEqual(page('A'), a);
+  assert.notEqual(page('B'), b);
+  const first = page('0');
+  for (let i = 1; i <= 12; i++) await page(String(i));
+  assert.notEqual(page('0'), first);
+});
+
+test('number labels distinguish B workbook codes, shortened VTC IDs and stored metadata', () => {
+  assert.match(binCodeSource({vtcNode:'VXWORK', sourceCommandId:'SW_XLSX_MENU_0013', bNumber:'13', commandCode:'13'}), /B 令表编号 · 13/);
+  assert.match(binCodeSource({vtcNode:'VXWORK', sourceCommandId:'SW_RESOURCE_AABBCCDD', commandCode:'SW_AABBCCDD'}), /SW_RESOURCE_AABBCCDD.*缩写/);
+  assert.match(binCodeSource({commandCode:'YKE01'}), /指令属性.*YKE01/);
+  assert.match(binCodeSource({sourceCommandId:'TC01'}), /源指令 ID.*TC01/);
+  assert.match(binCodeSource({}), /未设置/);
 });

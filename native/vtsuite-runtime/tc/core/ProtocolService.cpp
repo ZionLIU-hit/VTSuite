@@ -557,7 +557,8 @@ QByteArray ProtocolService::canonicalXml(const QList<CommandDefinition> &command
         xml.writeTextElement(QStringLiteral("IncludeHeader"), command.includeHeader ? QStringLiteral("true") : QStringLiteral("false"));
         xml.writeTextElement(QStringLiteral("AutoReserve"), command.autoReserve ? QStringLiteral("true") : QStringLiteral("false"));
         const bool zlq = command.packetFormat == QLatin1String(CcsdsPusPacketFormat);
-        if (zlq) xml.writeTextElement(QStringLiteral("PacketFormat"), command.packetFormat);
+        const bool sunwise = command.packetFormat == QStringLiteral("sunwise_control");
+        if (zlq || sunwise) xml.writeTextElement(QStringLiteral("PacketFormat"), command.packetFormat);
         if (!command.metadata.isEmpty())
             xml.writeTextElement(QStringLiteral("Metadata"), QString::fromUtf8(QJsonDocument(command.metadata).toJson(QJsonDocument::Compact)));
         xml.writeTextElement(QStringLiteral("LengthMode"), command.generatorType == QStringLiteral("memory_write")
@@ -577,7 +578,7 @@ QByteArray ProtocolService::canonicalXml(const QList<CommandDefinition> &command
             xml.writeAttribute(QStringLiteral("input_mode"), field.inputMode);
             xml.writeAttribute(QStringLiteral("input_type"), resolvedInputDataType(field));
             xml.writeAttribute(QStringLiteral("output_type"), resolvedOutputDataType(field));
-            if (zlq) {
+            if (zlq || sunwise) {
                 xml.writeAttribute(QStringLiteral("required"), field.required ? QStringLiteral("true") : QStringLiteral("false"));
                 if (!field.packetRole.isEmpty()) {
                     xml.writeAttribute(QStringLiteral("packet_role"), field.packetRole);

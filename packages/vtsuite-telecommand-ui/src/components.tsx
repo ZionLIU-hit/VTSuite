@@ -8,6 +8,7 @@ import { TelemetryReplacement } from './telemetry-replacement-editor.js';
 import { isTelemetryReplacement } from './telemetry-replacement.js';
 import { ParameterInjection } from './parameter-injection.js';
 import { isParameterInjection } from './parameter-table.js';
+import { controlParameterRows, controlSceneGroups, isControlProtocol } from './control-parameters.js';
 import { ValueEditor } from './command-value-editor.js';
 import { ResourceButton } from './shared-controls.js';
 import { fieldHexFromPreview, generationValuesWithExplicitPacketInitials, nativePreviewSendability, packetRoleLabel, validateGenerationValues } from './workspace-actions.js';
@@ -81,7 +82,18 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
   const [invalidLookupFields, setInvalidLookupFields] = useState<string[]>([]);
   useLayoutEffect(() => { if (table.current) table.current.scrollTop = controller.scrollPositions.get(key) ?? 0; }, [key]);
   useEffect(() => { setInvalidLookupFields([]); }, [state.modelId, state.commandId]);
-  const fields = state.fields.filter(row => !state.removed.includes(row.index)).map(row => ({ ...row, field: controller.currentField(row) }));
+  const control = isControlProtocol(state.definition);
+  const [resetKey, setResetKey] = useState(0);
+  const [groupIndex, setGroupIndex] = useState(0);
+  const [query, setQuery] = useState('');
+  const parameters: Record<string, any>[] | undefined = state.definition?.parameters;
+  // A loaded protocol holds every field even when its editor is paged. Filtering
+  // affects the displayed rows only, never validation or the packet field indices.
+  const complete = control && parameters?.length === state.fieldCount;
+  const sourceRows = complete ? parameters.map((field, index) => ({
+    field, index, fieldId: state.fieldIdsByCommand[state.commandId]?.[index] ?? String(index),
+  })) : state.fields;
+  const fields = sourceRows.filter(row => !state.removed.includes(row.index)).map(row => ({ ...row, field: controller.currentField(row) }));
   const injection = isParameterInjection(state.definition);
   const replacement = isTelemetryReplacement(state.definition);
   const [details, setDetails] = useState(false);
@@ -91,9 +103,13 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
   const memory: Record<string, any>[] = memoryKey ? state.values[memoryKey] : [];
   const columnNames = Object.keys(memory[0] ?? {});
   const editable = memoryKey ? fields.filter(({ field }) => field.packet_role || (field.name in state.values && !columnNames.includes(field.name))) : fields;
-  const visibleRows = editable.filter(({ field }) => field.packet_role
+  const formRows = editable.filter(({ field }) => field.packet_role || control
     ? field.input_mode !== 'fixed' || details
     : !injection && !replacement);
+  const groups = control ? controlSceneGroups(formRows) : [];
+  const source = control ? String(state.definition?.metadata?.sunwise_source ?? '') : '';
+  const showFilter = control && (formRows.length > 12 || /\.xlsx?\b/i.test(source) || groups.length > 0);
+  const visibleRows = showFilter ? controlParameterRows(formRows, groups[groupIndex], query) : formRows;
   const generationValues = generationValuesWithExplicitPacketInitials(fields.map(row => row.field), state.values);
   const validation = validateGenerationValues(editable.map(row => row.field), state.values, invalidLookupFields);
   const input = inputKey(state);
@@ -116,18 +132,32 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
   const sendability = nativePreviewSendability(state.definition?.packet_format ?? state.definition?.format?.packet_format, preview);
   const disabled = !!state.busy || !preview || sendability.blocked || !!(preview.checksumKnown && !preview.checksumValid);
   const target = String(state.definition?.target_type ?? 'standard');
+  const node = preview?.vtcNode ?? state.definition?.metadata?.sunwise_control?.node;
   return <div className="vtc-command-view vtc-generation-view">
-    <div className="vtc-command-heading"><div><strong>{state.definition?.name}</strong><small>{state.commandId} · {target === 'dynamics' ? '动力学接口' : '标准接口'}{details && ` · ${state.definition?.category || '未分类'} · 版本 ${state.definition?.version ?? '1.0'}`}</small></div>
+    <div className="vtc-command-heading"><div><strong>{state.definition?.name}</strong><small>{state.commandId} · {node ? '主控 · ' + node : target === 'dynamics' ? '动力学接口' : '标准接口'}{details && ` · ${state.definition?.category || '未分类'} · 版本 ${state.definition?.version ?? '1.0'}`}</small></div>
       {state.reedit && <small>编辑副本 · {state.reedit.name}</small>}
       <button aria-expanded={details} onClick={() => setDetails(value => !value)}>{details ? '收起详情' : '显示详情'}</button>
     </div>
+    {showFilter && <div className="vtc-field-search vtc-control-parameters">
+      {groups.length > 0 && <select aria-label="场景分组" value={groupIndex} onChange={event => {
+        setGroupIndex(Number(event.target.value));
+        if (table.current) table.current.scrollTop = 0;
+      }}>
+        <option value={-1}>全部场景</option>
+        {groups.map(({ start, label }, i) => <option key={start} value={i}>{label}</option>)}
+      </select>}
+      <input type="search" aria-label="搜索主控参数" placeholder="搜索参数、单位或说明" value={query}
+        onChange={event => { setQuery(event.target.value); if (table.current) table.current.scrollTop = 0; }}/>
+      <span>{visibleRows.length} / {formRows.length} 项</span>
+      {source && <span title={source} className="vtc-control-source">{source.split(/[\\/]/).pop()}</span>}
+    </div>}
     <div className="vtc-field-scroll vtc-generation-scroll" ref={table} onScroll={event => controller.scrollPositions.set(key, event.currentTarget.scrollTop)}>
       {!!visibleRows.length && <table className="vtc-field-table vtc-generation-table"><thead><tr><th>参数</th><th>输入值</th><th>单位</th><th>说明</th>{details && <><th>数据类型</th><th>编码 HEX</th></>}</tr></thead><tbody>{visibleRows.map(row => {
         const field = row.field, index = row.index, meanings = [field.remark || field.description, field.min !== undefined || field.max !== undefined ? `${field.min ?? '不限'} ～ ${field.max ?? '不限'}` : ''].filter(Boolean).join(' · ');
         const invalid = !!state.error && (state.error.includes(String(field.name ?? '')) || state.error.includes(String(index)));
         return <tr key={row.fieldId} className={(state.highlightedField === index ? 'is-highlighted ' : '') + (invalid ? 'is-invalid' : '')} onClick={() => controller.patch({ highlightedField: index })}>
           <td><strong>{packetRoleLabel(field)}</strong></td>
-          <td><ValueEditor field={field} preview={preview} index={index} value={generationValues[field.name]} onChange={value => controller.setValue(field.name, value)} onBlur={() => void controller.flushValues()} onLookupValidity={valid => setInvalidLookupFields(current => valid ? current.filter(name => name !== field.name) : current.includes(field.name) ? current : [...current, field.name])} onBits={() => controller.patch({ modal: { kind: 'bits', field, values: typeof generationValues[field.name] === 'object' ? { ...generationValues[field.name] } : {} } })}/></td>
+          <td><ValueEditor key={resetKey} field={field} preview={preview} index={index} value={generationValues[field.name]} onChange={value => controller.setValue(field.name, value)} onBlur={() => void controller.flushValues()} onLookupValidity={valid => setInvalidLookupFields(current => valid ? current.filter(name => name !== field.name) : current.includes(field.name) ? current : [...current, field.name])} onBits={() => controller.patch({ modal: { kind: 'bits', field, values: typeof generationValues[field.name] === 'object' ? { ...generationValues[field.name] } : {} } })}/></td>
           <td>{field.unit || '—'}</td>
           <td><span className="vtc-field-output" title={meanings}>{meanings || '—'}</span></td>
           {details && <><td>{resolvedEditorType(field)}</td><td><code className="vtc-parameter-hex">{fieldHexFromPreview(preview, index)}</code></td></>}
@@ -143,7 +173,8 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
       {replacement && <TelemetryReplacement key={formKey} controller={controller} state={state}/>}
       {injection && <ParameterInjection key={formKey} controller={controller} state={state}/>}
       {!fields.length && !memoryKey && !injection && !replacement && <p className="vtc-empty-note">当前指令没有参数。</p>}
-      {state.nextFieldOffset !== undefined && <button className="vtc-load-more" onClick={() => void controller.loadFields()}>继续加载参数</button>}
+      {showFilter && !visibleRows.length && <p className="vtc-empty-note">没有匹配的参数。</p>}
+      {!complete && state.nextFieldOffset !== undefined && <button className="vtc-load-more" onClick={() => void controller.loadFields()}>继续加载参数</button>}
     </div>
     <HexView onCopy={hex => void controller.copy(hex)} result={preview} highlightedField={state.highlightedField}
       onFirst={() => setSegment({ input, offset: 0 })} onNext={() => setSegment({ input, offset: preview?.nextOffset ?? 0 })}/>
@@ -152,7 +183,13 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
         {blocked || error || sendability.message || (!preview && '正在更新预览…')}
       </span>
       {error && <button disabled={!!state.busy} onClick={() => setAttempt(value => value + 1)}>重试预览</button>}
-      <button disabled={!!state.busy} onClick={() => void controller.clearValues()}>{state.reedit ? '退出副本' : '清空输入'}</button>
+      <button disabled={!!state.busy} onClick={async () => {
+        await controller.clearValues();
+        if (!controller.getSnapshot().error) {
+          setInvalidLookupFields([]);
+          setResetKey(value => value + 1);
+        }
+      }}>{state.reedit ? '退出副本' : control ? '恢复协议初值' : '清空输入'}</button>
       <button disabled={disabled} onClick={() => void controller.generate()}>保存 BIN</button>
       <button className="vtc-primary" disabled={disabled} onClick={() => void controller.enqueueGenerated()}>加入待发区</button>
     </footer>

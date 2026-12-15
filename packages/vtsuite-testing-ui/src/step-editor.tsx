@@ -12,7 +12,7 @@ import { asJson, bindPickedTelemetry, rebindTelemetry, changeStepKind, newId, st
 
 export type CriterionValidator = (criterion: Atom) => Promise<{ valid: boolean; error?: string; references?: string[] }>;
 export type TelemetryPicker = (complete: (definitions: Json[]) => void, limit?: number, title?: string) => void;
-export type ResourceChoice = { id: string; label: string };
+export type ResourceChoice = { id: string; label: string; vtcNode?: string };
 export type EditorResources = { interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
 const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
 const ops: [string, string][] = [
@@ -217,16 +217,26 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
       assignParameters({ ...parameters, ['字段' + index]: '' });
     }}>添加指令头参数</button>}
   </div>;
+  const node = source === 'bin' ? resources.bins.find(row => row.id === payload.bin_resource_id)?.vtcNode
+    : commands?.rows.find(row => commandKey(row.protocolResourceId, row.id) === currentKey)?.vtcNode;
   const routes = (resources.interfaces ?? []).filter(row => row.interfaceId && row.enabled !== false &&
+    (row.standardEnvelope !== 'sunwise_control' || !!node || (source === 'bin' && !!row.controlDefaults)) &&
+    (!node || row.targetType === 'standard') &&
     (!row.completeDatagramOnly || source === 'bin') &&
     (row.targetType === 'standard' || row.targetType === 'dynamics'));
   const channels: [string, string][] = [];
   for (const [key, label] of [['standard', '标准通道'], ['dynamics', '动力学通道']]) {
+    if (node && key === 'dynamics') continue;
     const builtin = resources.interfaces?.find(row => !row.interfaceId && row.targetType === key);
     if (!resources.interfaces || (builtin && builtin.enabled !== false)) channels.push([key, String(builtin?.interfaceName || label)]);
     else if (!payload.interface_id && (payload.target_type ?? 'standard') === key) channels.push([key, label + '（不可用）']);
   }
-  for (const route of routes) channels.push([String(route.interfaceId), String(route.interfaceName) + (route.completeDatagramOnly ? ' · 仅完整报文' : '')]);
+  for (const route of routes) {
+    const hint = route.standardEnvelope === 'sunwise_control'
+      ? ' · ' + route.controlNode + (route.controlNode === node ? '（推荐）' : '')
+      : route.completeDatagramOnly ? ' · 仅完整报文' : '';
+    channels.push([String(route.interfaceId), String(route.interfaceName) + hint]);
+  }
   if (payload.interface_id && !routes.some(row => row.interfaceId === payload.interface_id))
     channels.push([payload.interface_id, (payload.interface_name || payload.interface_id) + '（不可用）']);
   return <EditorCard title={branch ? '分支指令' : '指令'} className="vt-test-action" resourceKey="command"

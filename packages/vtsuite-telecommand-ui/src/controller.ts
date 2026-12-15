@@ -1,3 +1,4 @@
+import { controlInitial, isControlProtocol } from './control-parameters.js';
 import { SceneWorkspace } from './scene-workspace.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
@@ -11,7 +12,7 @@ export function reconcileFieldIds(fieldIds: string[], removedIndices: number[], 
   addedIds.forEach((id, index) => ids.splice(insertionIndex + index, 0, id));
   return ids;
 }
-import { acceptsContent, canSendPending, editPending, pendingBin, pendingInput, pendingStep, sceneItems, type ScenePart, validatePending, type PendingItem, type PendingRoute, type QueueEdit, type TestBridge } from './pending.js';
+import { acceptsContent, routeKey, controlSignature, previewControlSignature, canSendPending, editPending, pendingBin, pendingInput, pendingStep, sceneItems, type ScenePart, validatePending, type PendingItem, type PendingRoute, type QueueEdit, type TestBridge } from './pending.js';
 import { hasUniqueDecodedMatch } from './workspace-actions.js';
 import { compileInjection, injectionName, isParameterInjection, type ParameterItem } from './parameter-table.js';
 import { compileReplacement, replacementName, isTelemetryReplacement, type ReplacementRow } from './telemetry-replacement.js';
@@ -54,7 +55,7 @@ export class TelecommandController {
   private communicationRevisions = new Map<string, string>();
   private syncFlights = new Set<string>();
   private resourceRevisions = new Map<string, string>();
-  private catalogPages = new Map<string, { key: string; result: Promise<TcResult>; expires: number }>();
+  private catalogPages = new Map<string, { modelId: string; result: Promise<TcResult>; expires: number }>();
   private statusFlight?: { id: string; promise: Promise<void> };
   runtime: TcResult = { status: 'STARTING' };
   constructor(readonly library: LibraryController, readonly call: TcCall) {
@@ -158,7 +159,10 @@ export class TelecommandController {
   private valueKey(modelId: string, protocolResourceId: string, commandId: string) { return JSON.stringify([modelId, protocolResourceId, commandId]); }
   private definitionForValues(state: TcState) {
     if (state.protocolDraft && state.commandId) {
-      try { return this.draftWithEditor(state).commands.find(command => command.command_id === state.commandId) ?? state.definition; }
+      try {
+        const draft = this.hasEditorChanges(state) ? this.draftWithEditor(state) : state.protocolDraft;
+        return draft.commands.find(command => command.command_id === state.commandId) ?? state.definition;
+      }
       catch { return state.definition; }
     }
     return state.definition;
@@ -172,6 +176,10 @@ export class TelecommandController {
       const name = String(field.name ?? ''); if (!name || counts.get(name) !== 1) continue;
       if ((field.input_mode ?? field.inputMode) === 'fixed') { values[name] = field.fixed_value ?? field.fixedValue ?? 0; continue; }
       if (Object.prototype.hasOwnProperty.call(raw, name) && sameInputIdentity(identities[name], fieldInputIdentity(field))) values[name] = raw[name];
+      else if (isControlProtocol(definition)) {
+        const initial = controlInitial(field);
+        if (initial != null) values[name] = initial;
+      }
     }
     return values;
   }
@@ -256,7 +264,7 @@ export class TelecommandController {
       await this.api('tc.command.inputs.clear', { protocolResourceId: state.protocol!.resourceId, commandId: state.commandId }, id);
       this.dirtyValueKeys.delete(key); this.persistedValueBodies.delete(key);
       const current = this.states.get(id)!;
-      this.patch({ valuesByCommand: { ...current.valuesByCommand, [current.commandId]: {} }, valueBindingsByCommand: { ...current.valueBindingsByCommand, [current.commandId]: {} }, values: this.visibleCommandValues({ ...current, valuesByCommand: { ...current.valuesByCommand, [current.commandId]: {} }, valueBindingsByCommand: { ...current.valueBindingsByCommand, [current.commandId]: {} } }), valuesRevision: current.valuesRevision + 1, preview: undefined, previewStale: false, notice: '已清空本指令最近输入。' }, id);
+      this.patch({ valuesByCommand: { ...current.valuesByCommand, [current.commandId]: {} }, valueBindingsByCommand: { ...current.valueBindingsByCommand, [current.commandId]: {} }, values: this.visibleCommandValues({ ...current, valuesByCommand: { ...current.valuesByCommand, [current.commandId]: {} }, valueBindingsByCommand: { ...current.valueBindingsByCommand, [current.commandId]: {} } }), valuesRevision: current.valuesRevision + 1, preview: undefined, previewStale: false, notice: isControlProtocol(current.definition) ? '已恢复协议初值。' : '已清空本指令最近输入。' }, id);
     });
   }
   async discardDefinitionChanges(silent = false) {
@@ -1038,24 +1046,31 @@ export class TelecommandController {
     return injection || replacement ? { specialSnapshot: structuredClone(snapshot) } : {};
   }
   async generate() { const state = this.getSnapshot(); this.requestBinSave('tc.command.generate', { ...this.snapshotArgs(state), protocolResourceId: state.protocol?.resourceId, commandId: state.commandId, parameters: state.values, targetType: state.definition?.target_type }); }
-  // The shared selection and visible unfiltered first page used to enumerate
-  // the same workset independently. Keep only one display page per model.
-  // All actions still resolve/verify the file in the current scope.
+  // Keep only recent display pages. Keys include the workset revision, every
+  // filter and the model. File operations still verify against the live scope.
   catalogPage(id: string, query = '', offset = 0, category = '*', duplicates = false, folder = '') {
-    const key = JSON.stringify([this.states.get(id)?.catalogRevision, query, offset, category, duplicates, folder]);
-    const current = this.catalogPages.get(id);
-    if (current?.key === key && current.expires > Date.now()) return current.result;
+    const key = JSON.stringify([id, this.states.get(id)?.catalogRevision, query, offset, category, duplicates, folder]);
+    const current = this.catalogPages.get(key);
+    if (current) {
+      this.catalogPages.delete(key);
+      if (current.expires > Date.now()) {
+        this.catalogPages.set(key, current);
+        return current.result;
+      }
+    }
     const result = this.api('tc.bin.list', { openedOnly: true, limit: 100, offset, query,
       duplicatesOnly: duplicates, ...(category === '*' ? {} : { category }), ...(folder ? { folder } : {}) }, id);
-    const page = { key, result, expires: Infinity };
-    this.catalogPages.set(id, page);
+    const page = { modelId: id, result, expires: Infinity };
+    this.catalogPages.set(key, page);
+    if (this.catalogPages.size > 12) this.catalogPages.delete(this.catalogPages.keys().next().value!);
     void result.then(() => { page.expires = Date.now() + 5000; }, () => {
-      if (this.catalogPages.get(id) === page) this.catalogPages.delete(id);
+      if (this.catalogPages.get(key) === page) this.catalogPages.delete(key);
     });
     return result;
   }
   catalogChanged(modelId = this.activeId) {
-    this.catalogPages.delete(modelId);
+    for (const [key, page] of this.catalogPages)
+      if (page.modelId === modelId) this.catalogPages.delete(key);
     const s = this.states.get(modelId);
     if (s) this.patch({ catalogRevision: s.catalogRevision + 1 }, modelId);
   }
@@ -1248,14 +1263,15 @@ export class TelecommandController {
         const entry = pendingBin(id, resourceId, result);
         const route = routes?.get(resourceId);
         if (route) {
-          if (!route.enabled || !route.revision || route.targetType !== entry.target || !acceptsContent(route, entry.semantics))
+          if (!route.enabled || !route.revision || route.targetType !== entry.target || !acceptsContent(route, entry.semantics, entry.controlNode))
             throw Error('所选接口不可用或与指令内容不匹配，请重新选择。');
           entry.interfaceId = route.interfaceId;
           entry.interfaceName = route.interfaceName;
-          entry.interfaceRevision = route.interfaceId ? route.revision : undefined;
+          entry.interfaceRevision = route.revision;
+          entry.selectedRouteKey = routeKey(route);
         }
         if (expectedVersion && entry.hash !== expectedVersion) throw Error('指令内容已改变，请重新核对。');
-        if (splitHashes && (entry.target !== 'standard' || entry.semantics !== 'command_payload')) throw Error('切包接口或报文类型不匹配。');
+        if (splitHashes && (entry.controlNode || entry.target !== 'standard' || entry.semantics !== 'command_payload')) throw Error('切包接口或报文类型不匹配。');
         rows.push(entry);
       }
       this.appendPending(rows, id);
@@ -1270,17 +1286,25 @@ export class TelecommandController {
         p.protocolResourceId !== s.protocol?.resourceId || p.protocolVersion !== s.protocol?.version || p.commandId !== s.commandId ||
         (p.sendabilityKnown && !p.sendable) || (p.checksumKnown && !p.checksumValid) || !['standard', 'dynamics'].includes(p.targetType))
       return this.patch({ error: '请等待当前指令通过预览校验后再加入。' });
-    this.appendPending([{ ...this.snapshotArgs(s), key: crypto.randomUUID(), model: s.modelId, name: s.definition?.name || s.commandId, code: s.commandId,
+    const signature = previewControlSignature(p);
+    const control = s.definition?.metadata?.sunwise_control;
+    if (control || s.definition?.packet_format === 'sunwise_control' || 'vtcNode' in p || 'vtcControl' in p) {
+      if (!signature || (control && signature !== previewControlSignature({ ...p, vtcNode: control.node, vtcControl: control })))
+        return this.patch({ error: '主控指令缺少有效的节点绑定，请重新加载协议。' });
+    }
+    this.appendPending([{ ...this.snapshotArgs(s),
+      ...(signature && { controlNode: p.vtcNode, controlSignature: signature }),
+      key: crypto.randomUUID(), model: s.modelId, name: s.definition?.name || s.commandId, code: s.commandId,
       hash: p.payloadHash, target: p.targetType, size: p.totalBytes, semantics: 'command_payload', source: {
         kind: 'command', protocolResourceId: p.protocolResourceId, protocolVersion: p.protocolVersion,
         commandId: s.commandId, parameters: structuredClone(s.values) } }], s.modelId);
   }
   setPendingInterface(key: string, route: import('./pending.js').PendingRoute) {
     const s = this.getSnapshot(), item = s.pending.find(row => row.key === key);
-    if (!item || s.busy || s.modal || item.model !== s.modelId || !route.enabled || !acceptsContent(route, item.semantics) || item.target !== route.targetType ||
+    if (!item || s.busy || s.modal || item.model !== s.modelId || !route.enabled || !route.revision || !acceptsContent(route, item.semantics, item.controlNode, item.source.kind === 'bin') || item.target !== route.targetType ||
         !canSendPending(item)) return;
     this.patch({ currentPending: key, error: '', pending: s.pending.map(row => row !== item ? row : {
-      ...row, interfaceId: route.interfaceId, interfaceName: route.interfaceName, interfaceRevision: route.interfaceId ? route.revision : undefined,
+      ...row, interfaceId: route.interfaceId, interfaceName: route.interfaceName, interfaceRevision: route.revision, selectedRouteKey: routeKey(route),
       requestId: undefined, result: undefined,
     }) });
   }
@@ -1320,12 +1344,14 @@ export class TelecommandController {
 
   // A catalog gesture is bound to the displayed file and route, independent of
   // both the preview selection and every checked or staged command.
-  async sendCatalogBin(model: string, file: { resourceId: string; name: string; size: number; metadata: Record<string, string> }, route: PendingRoute) {
+  async sendCatalogBin(model: string, file: { resourceId: string; name: string; size: number; metadata: Record<string, string> }, route: PendingRoute, manuallySelected = false) {
     const s = this.getSnapshot();
     if (!model || model !== s.modelId || s.page !== 'catalog' || s.busy || s.modal || s.binSettingsDirty) return;
     const meta = file.metadata;
-    if (meta.vtcNode) return this.patch({ error: '主控源包 · 专用封装未支持' });
-    if (!route.enabled || !acceptsContent(route, meta.payloadSemantics) || !route.revision || route.targetType !== (meta.targetType || 'standard'))
+    const signature = controlSignature(meta);
+    if (('vtcNode' in meta || 'vtcControl' in meta) && !signature)
+      return this.patch({ error: '主控索引绑定无效，请重新加载指令库。' });
+    if (!route.enabled || !acceptsContent(route, meta.payloadSemantics, meta.vtcNode) || !route.revision || route.targetType !== (meta.targetType || 'standard'))
       return this.patch({ error: '请先选择已启用的匹配接口。' });
     const expected = (file.resourceId === s.binId && s.binVerifiedHash) || meta.catalogHash || meta.lastVerifiedHash;
     await this.work('发送指令', async id => {
@@ -1337,11 +1363,12 @@ export class TelecommandController {
       };
       const result = await this.api('tc.bin.verify', { resourceId: file.resourceId, ...(expected ? { expectedVersion: expected } : {}) }, id);
       const row = pendingBin(id, file.resourceId, result);
-      if ((expected && expected !== row.hash) || row.target !== route.targetType || row.size !== file.size ||
+      if (row.controlSignature !== signature || (expected && expected !== row.hash) || row.target !== route.targetType || row.size !== file.size ||
           row.semantics !== (meta.payloadSemantics || 'command_payload') || row.name !== (meta.commandName || file.name) ||
           row.code !== (meta.commandCode || meta.sourceCommandId || ''))
         throw Error('指令内容或设置已变化，请刷新指令库后核对。');
-      await this.dispatchOne({ ...row, interfaceId: route.interfaceId, interfaceRevision: route.revision }, id, current, route.revision, route);
+      await this.dispatchOne({ ...row, interfaceId: route.interfaceId, interfaceRevision: route.revision,
+        selectedRouteKey: manuallySelected ? routeKey(route) : undefined }, id, current, route.revision, route);
     });
   }
 
@@ -1353,11 +1380,13 @@ export class TelecommandController {
     const req = result.request;
     if (!current() || result.status !== 'PENDING_AUTH' || req?.state !== 'PENDING_AUTH' ||
         req.requestId !== requestId || req.modelId !== id || !req.bindingMessage ||
+        ((row.selectedRouteKey || row.controlNode || req.target?.standardEnvelope === 'sunwise_control') &&
+          (!req.target?.enabled || !acceptsContent(req.target, row.semantics, row.controlNode, row.source.kind === 'bin') ||
+            (row.selectedRouteKey && routeKey(req.target) !== row.selectedRouteKey))) ||
         req.targetType !== row.target || req.logicalPayloadHash !== row.hash || req.semantics !== row.semantics ||
         (row.source.kind === 'bin' && ((req.commandId || '') !== row.code || (req.commandName && req.commandName !== row.name))) ||
-        (direct && (!req.target?.enabled || req.target.interfaceId !== direct.interfaceId ||
-          (direct.interfaceId && req.target.interfaceName !== direct.interfaceName) ||
-          req.target.host !== direct.host || req.target.port !== direct.port || req.target.mode !== direct.mode)) ||
+        (direct && (!req.target?.enabled || routeKey(req.target) !== routeKey(direct) ||
+          (direct.interfaceId && req.target.interfaceName !== direct.interfaceName))) ||
         (expectedRevision && req.target?.revision !== expectedRevision) ||
         (row.interfaceId && (req.target?.interfaceId !== row.interfaceId || req.target?.revision !== row.interfaceRevision)) ||
         (row.source.kind === 'command' && (req.protocolResourceVersion !== row.source.protocolVersion ||
@@ -1365,6 +1394,13 @@ export class TelecommandController {
       if (result.status === 'PENDING_AUTH' && req?.requestId === requestId && req?.modelId === id)
         await this.api('tc.command.abort', { requestId }, id);
       throw Error('发送内容、接口或所选指令已变化，未发送。');
+    }
+    // The imported command stays intact. Review the actual bytes and destination
+    // returned by prepare for a manual route or a control command.
+    if (row.selectedRouteKey || row.controlNode || req.target?.standardEnvelope === 'sunwise_control') {
+      this.patch({ modal: { kind: 'send', request: req, checked: false, routeReview: true,
+        pendingKey: direct ? undefined : row.key, communicationRevision: this.getSnapshot().communicationRevision } }, id);
+      return;
     }
     const finish = (receipt: TcResult['request']) => {
       const state = receipt?.requestId === requestId && receipt.modelId === id &&
@@ -1413,6 +1449,50 @@ export class TelecommandController {
     await this.work('准备发送审核', async id => { const input = source === 'bin' ? { resourceId: s.binId, ...(s.binVerifiedHash ? { expectedVersion: s.binVerifiedHash } : {}) } : { protocolResourceId: s.protocol?.resourceId, commandId: s.commandId, parameters: s.values, targetType: s.definition?.target_type, ...(s.preview && !s.previewStale ? { expectedPayloadHash: s.preview.payloadHash } : {}) }; const result = await this.api('tc.send.prepare', { ...input, requestId: crypto.randomUUID() }, id); this.patch({ modal: { kind: 'send', request: result.request, checked: false } }, id); });
   }
   async reviewRequest(requestId: string) { await this.work('读取发送请求', async id => { const result = await this.api('tc.command.status', { requestId }, id); this.patch({ modal: { kind: 'send', request: result.request, checked: false } }, id); }); }
-  async cancelSend() { const request = this.getSnapshot().modal?.request; if (!request) return; await this.work('取消发送请求', async id => { const result = await this.api('tc.command.abort', { requestId: request.requestId }, id); this.patch({ modal: { kind: 'send-result', request: result.request, result: result.status }, notice: result.request?.state === 'CANCELLED' ? '发送请求已取消。' : `请求当前状态：${result.request?.state}；已写入的 UDP 无法撤回。`, eventsCollapsed: false }, id); }); }
-  async confirmSend(decision: 'approve' | 'deny') { const s = this.getSnapshot(), request = s.modal?.request; if (!request) return; await this.work('提交审核结果', async id => { try { const result = await this.request('confirm_send', { requestId: request.requestId, bindingMessage: request.bindingMessage, decision }, id); this.patch({ modal: { kind: 'send-result', request: result.request, result: result.status }, eventsCollapsed: false, notice: result.status === 'LOCAL_UDP_WRITTEN' ? '本机 UDP 已写入；设备执行结果未知。' : `请求状态：${result.request?.state ?? result.status}` }, id); } catch (error) { try { const current = await this.api('tc.command.status', { requestId: request.requestId }, id); this.patch({ modal: { kind: 'send-result', request: current.request, result: current.status } }, id); } catch {} throw error; } }); }
+  private reviewedResult(id: string, modal: NonNullable<TcState['modal']>, result: TcResult) {
+    const req = modal.request, receipt = result.request;
+    const matched = receipt?.requestId === req.requestId && receipt?.modelId === id &&
+      receipt?.logicalPayloadHash === req.logicalPayloadHash;
+    const state = matched ? receipt.state : 'STATE_UNCERTAIN';
+    const pending = this.states.get(id)!.pending.map(item => item.key === modal.pendingKey
+      ? { ...item, requestId: req.requestId, result: state } : item);
+    this.patch({ pending, eventsCollapsed: false,
+      modal: modal.routeReview && state === 'CANCELLED' ? null :
+        { kind: 'send-result', request: receipt ?? { ...req, state }, result: result.status },
+      notice: state === 'CANCELLED' ? '已取消，可重新选择接口。' :
+        result.status === 'LOCAL_UDP_WRITTEN' ? '本机 UDP 已写入；设备执行结果未知。' : '请求状态：' + (receipt?.state ?? result.status) }, id);
+  }
+  async cancelSend() {
+    const modal = this.getSnapshot().modal;
+    if (!modal?.request) return;
+    await this.work('取消发送请求', async id => {
+      const result = await this.api('tc.command.abort', { requestId: modal.request.requestId }, id);
+      this.reviewedResult(id, modal, result);
+    });
+  }
+  async confirmSend(decision: 'approve' | 'deny') {
+    const s = this.getSnapshot(), modal = s.modal, request = modal?.request;
+    if (!modal || !request) return;
+    await this.work('提交审核结果', async id => {
+      if (modal.routeReview && decision === 'approve') {
+        if (!modal.checked) throw Error('请先核对本次报文与目标。');
+        if (request.modelId !== id || modal.communicationRevision !== s.communicationRevision ||
+            (modal.pendingKey && (s.currentPending !== modal.pendingKey || !s.pending.some(row =>
+              row.key === modal.pendingKey && row.hash === request.logicalPayloadHash && canSendPending(row)))))
+          throw Error('指令或接口已改变，请取消后重新核对。');
+      }
+      try {
+        const result = await this.request('confirm_send', { requestId: request.requestId, bindingMessage: request.bindingMessage, decision }, id);
+        this.reviewedResult(id, modal, result);
+      } catch (error) {
+        try {
+          const current = await this.api('tc.command.status', { requestId: request.requestId }, id);
+          this.reviewedResult(id, modal, current);
+        } catch {
+          this.reviewedResult(id, modal, { status: 'STATE_UNCERTAIN' });
+        }
+        throw error;
+      }
+    });
+  }
 }

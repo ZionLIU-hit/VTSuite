@@ -106,10 +106,17 @@ function mount(root: Context) {
     useEffect(() => {
       if (!state.modelId || !readyForVtc) return;
       const id = state.modelId;
-      void controller.request('vtc_catalog', { action: 'startup' }, id).then(result => {
-        if (!result.loaded) return;
+      void controller.request('vtc_catalog', { action: 'startup' }, id).then(async result => {
+        if (!result.loaded || controller.getSnapshot().modelId !== id) return;
         controller.catalogChanged(id);
-        controller.patch({ notice: '已加载 VTC 主控库 · ' + result.loaded.bins + ' 个 BIN · ' + result.loaded.count + ' 条协议' }, id);
+        if (result.protocolId) {
+          await library.refresh();
+          const current = controller.getSnapshot();
+          if (current.modelId !== id) return;
+          if (!current.protocol && !current.dirty && !current.modal && !current.busy)
+            await controller.openProtocol(result.protocolId, false, 'protocol', 'open', 'generate');
+        }
+        controller.patch({ notice: 'VTC 主控库 · ' + result.loaded.bins + ' 个 BIN · ' + result.loaded.count + ' 条协议' }, id);
       }).catch(error => controller.patch({error: String(error.message || error)}, id));
     }, [state.modelId, readyForVtc]);
     const [binSourceOpen, setBinSourceOpen] = useState(false);
@@ -127,7 +134,7 @@ function mount(root: Context) {
         : undefined)}>{state.protocol ? <>{state.protocol.file?.name}{state.dirty && <span className="vtc-library-dirty">未保存</span>}</> : '未加载协议库'}</span>
           <span className={'vtc-runtime-status ' + (active ? 'is-ready' : '')}>{active ? controller.runtime.health?.state === 'BUSY' ? '服务忙' : '运行服务就绪' : controller.runtime.status === 'STARTING' ? '服务启动中' : '遥控服务不可用'}</span>
         </>}>
-        <button disabled={!model || !!state.modal || !!state.busy} onClick={() => setInterfacesOpen(true)}>通信接口</button><FileMenu controller={controller} state={state} model={model} active={active} onOpenInterface={() => setInterfacesOpen(true)} onVtc={() => setVtcOpen(true)}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button>
+        <FileMenu controller={controller} state={state} model={model} active={active} onOpenInterface={() => setInterfacesOpen(true)} onVtc={() => setVtcOpen(true)}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button>
       </WorkbenchHeader>
       <div className="vtc-work-tabs" role="tablist" aria-label="遥控工作页面">
         {([['catalog', '发送管理'], ['generate', '指令生成'], ['edit', '协议编辑'], ['split', '文件切包'], ['scenes', '动力学场景']] as const).map(([page, label]) =>
@@ -157,7 +164,7 @@ function mount(root: Context) {
       </FloatingMessages>
       <div className="vtc-editor-area">{!model ? <div className="vtc-central-empty"><TcMark size={42}/><h2>选择型号开始遥控工作</h2><p>协议、BIN 和固件继续由综合库统一登记。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>到型号库创建或选择型号</button></div> : <React.Fragment key={state.modelId}>
         <div className="vtc-send-page" hidden={state.page !== 'catalog'}>
-          <BinCatalog onVtc={() => setVtcOpen(true)} interfaces={sendRoutes} key={JSON.stringify([state.modelId, state.catalogFilter])} controller={controller} state={state} onImport={() => setBinSourceOpen(true)}/>
+          <BinCatalog onVtc={() => setVtcOpen(true)} interfaces={sendRoutes} controller={controller} state={state} onImport={() => setBinSourceOpen(true)}/>
           <PendingPanel interfaces={sendRoutes} controller={controller} state={state} testing={ctx.vtsuiteWorkbench.testing}/>
         </div>
         {state.page === 'scenes' && <ScenePage model={state.modelId} controller={controller} testing={ctx.vtsuiteWorkbench.testing}/>}

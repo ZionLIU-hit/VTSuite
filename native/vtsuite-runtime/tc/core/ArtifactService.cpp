@@ -279,10 +279,12 @@ bool ArtifactService::createBinaryBatch(const QList<BinaryInput> &inputs, QJsonA
                                                        const QString &specificationId,
                                                        const QString &targetType,
                                                        const QString &payloadSemantics,
+                                                       const QJsonValue &control,
                                                        const QString &verifiedResourceId,
                                                        const QString &outputPath) -> CommandDefinition {
         for (const auto &candidate : catalog_->generatedArtifacts()) {
-            if (candidate.targetType.compare(targetType, Qt::CaseInsensitive) != 0
+            if (candidate.metadata.value("sunwise_control") != control
+                || candidate.targetType.compare(targetType, Qt::CaseInsensitive) != 0
                 || effectiveBinaryPayloadSemantics(candidate).compare(
                     payloadSemantics, Qt::CaseInsensitive) != 0) continue;
             const QString metadataSha = candidate.resourceSha256.trimmed().toLower();
@@ -392,6 +394,8 @@ bool ArtifactService::createBinaryBatch(const QList<BinaryInput> &inputs, QJsonA
             return false;
         }
         QJsonObject identityMetadata = artifactIdentityMetadata(input.metadata);
+        const auto control = source->metadata.value("sunwise_control");
+        identityMetadata.insert("sunwise_control", control);
         const QString sourceSemantics = source->binaryPassthrough
             ? effectiveBinaryPayloadSemantics(*source)
             : QStringLiteral("command_payload");
@@ -520,7 +524,8 @@ bool ArtifactService::createBinaryBatch(const QList<BinaryInput> &inputs, QJsonA
                 + normalizedPathKey(archiveDirectory)
             : customPath ? normalizedPathKey(input.outputPath) : QStringLiteral("unscoped");
         const QString hashKey = scopeKey + QLatin1Char('|') + contentSha.toCaseFolded()
-            + QLatin1Char('|') + sourceTargetType + QLatin1Char('|') + sourceSemantics;
+            + QLatin1Char('|') + sourceTargetType + QLatin1Char('|') + sourceSemantics
+            + QLatin1Char('|') + QString::fromUtf8(QJsonDocument(control.toObject()).toJson(QJsonDocument::Compact));
         if (byHash.contains(hashKey)) {
             inputMapping.append(byHash.value(hashKey));
             inputReused.append(true);
@@ -529,7 +534,7 @@ bool ArtifactService::createBinaryBatch(const QList<BinaryInput> &inputs, QJsonA
 
         const CommandDefinition existing = findExisting(contentSha,
             scopedArchive ? archiveDirectory : QString{}, specificationId,
-            sourceTargetType, sourceSemantics, input.verifiedResourceId,
+            sourceTargetType, sourceSemantics, control, input.verifiedResourceId,
             customPath ? input.outputPath : QString{});
         if (!existing.commandId.trimmed().isEmpty()) {
             Prepared item;

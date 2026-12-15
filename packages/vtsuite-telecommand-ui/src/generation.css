@@ -19,3 +19,7 @@
 .vtc-generation-view .vtc-operation-bar { padding-block: 8px; margin-top: 8px; }
 .vtc-generation-view .vtc-operation-bar > span { overflow-wrap: anywhere; }
 .vtc-memory-workspace > .vtc-memory-preview { max-height: min(180px, 26vh); }
+
+.vtc-control-parameters { flex-wrap: wrap; }
+.vtc-control-parameters input { min-width: 10em; }
+.vtc-control-source { max-width: 35%; overflow: hidden; text-overflow: ellipsis; }

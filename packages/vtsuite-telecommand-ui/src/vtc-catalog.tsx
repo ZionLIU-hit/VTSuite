@@ -46,12 +46,13 @@ export function VtcCatalog({controller, model, close}: { controller: Telecommand
     }
     setInfo(result.info); setItems(result.items); select(undefined); setFields([]);
     search(''); filter('');
+    if (!result.info.bWorkbook && result.items.length) await detail(result.items[0], id);
   }
-  async function detail(row: Row) {
+  async function detail(row: Row, id = info?.id) {
     const n = ++ticket.current;
     message(''); select(row); setFields([]);
     try {
-      const result = await request('browse', info?.id, row.code);
+      const result = await request('browse', id, row.code);
       if (ticket.current === n) setFields(result.fields);
     } catch (e) { if (ticket.current === n) message((e as Error).message); }
   }
@@ -63,18 +64,18 @@ export function VtcCatalog({controller, model, close}: { controller: Telecommand
     });
     return () => { ++ticket.current; };
   }, [model]);
-  function load(b: Info, install: boolean) {
-    void run(install ? '校验并导入…' : '加载工作集…', async () => {
-      const result = await request(install ? 'install' : 'load', b.id);
+  function load(b: Info, install: boolean, part: 'load_protocol' | 'load_bins' = 'load_bins') {
+    void run(install ? '校验并导入…' : part === 'load_protocol' ? '加载协议库…' : '加载工作集…', async () => {
+      const result = await request(install ? 'install' : part, b.id);
       if (controller.getSnapshot().modelId !== model) return;
-      if (b.bins) {
+      if (b.bins && (install || part === 'load_bins')) {
         controller.catalogChanged(model);
         controller.patch({page:'catalog', mode:'bin', catalogFilter:{folder: result.folder, openedOnly:true}}, model);
       }
       if (result.protocolId) {
         close();
         await controller.library.refresh();
-        if (controller.getSnapshot().modelId === model) await controller.openProtocol(result.protocolId, false, 'protocol', 'open', 'edit');
+        if (controller.getSnapshot().modelId === model) await controller.openProtocol(result.protocolId, false, 'protocol', 'open', 'generate');
       } else {
         setIds(old => [b.id, ...old.filter(i => i !== b.id)]);
         setPreview(undefined);
@@ -92,7 +93,7 @@ export function VtcCatalog({controller, model, close}: { controller: Telecommand
   const matcher = createSearchMatcher(query);
   const visible = items.filter(r => (!group || r.group === group) && matcher([r.code, r.name, r.node, r.group]));
   const selected = preview ?? info;
-  const pick=(action:'pick'|'pick_b')=>void run('选择文件…',async()=>{
+  const pick=(action:'pick'|'pick_b'|'pick_protocol')=>void run('选择文件…',async()=>{
     const result=await request(action);
     if(!result.cancelled){setPreview(result.preview);setExported('');}
   });
@@ -100,14 +101,20 @@ export function VtcCatalog({controller, model, close}: { controller: Telecommand
     onClose={() => { if (!busy) close(); }} footer={<>
       <span role="status" style={{marginRight:'auto'}}>{busy || (selected && (selected.bWorkbook?selected.bCount+' 条 B 令':selected.count+' 条协议 · '+selected.fields+' 个参数 · '+selected.bins+' 个 BIN'))}</span>
       <button disabled={!!busy} onClick={() => preview ? setPreview(undefined) : close()}>{preview ? '返回' : '关闭'}</button>
-      {selected && <button className="primary" disabled={!!busy || (!preview && !selected.bins && selected.special)}
-        onClick={() => load(selected, !!preview)}>{preview ? '确认导入' : selected.bins ? '加载到工作集' : '打开协议'}</button>}
+      {preview ? <button className="primary" disabled={!!busy} onClick={() => load(preview, true)}>确认导入</button>
+        : info && <>
+          {info.bins > 0 && <button className={info.count ? '' : 'primary'} disabled={!!busy}
+            onClick={() => load(info, false, 'load_bins')}>加载 BIN 到工作集</button>}
+          {info.count > 0 && <button className="primary" disabled={!!busy}
+            onClick={() => load(info, false, 'load_protocol')}>打开协议库</button>}
+        </>}
     </>}>
     <div className="vtc-bundle-bar">
       {ids.length > 0 && !preview && <select aria-label="已导入的 VTC 库" value={info?.id || ''} disabled={!!busy}
         onChange={e => {const id=e.currentTarget.value; void run('读取协议…', () => browse(id));}}>
         {ids.map(id => <option key={id} value={id}>{batchLabel(id)}</option>)}</select>}
-      <button disabled={!!busy} onClick={()=>pick('pick')} title="选择 command_catalog.json">导入 VTC 库…</button>
+      <button disabled={!!busy} onClick={()=>pick('pick')} title="选择 command_catalog.json，同时导入相邻的 commands">导入 VTC 整库…</button>
+      <button disabled={!!busy} onClick={()=>pick('pick_protocol')} title="选择 command_catalog.json">仅导入协议…</button>
       <button disabled={!!busy} onClick={()=>pick('pick_b')}>导入 B 令 XLSX…</button>
       {!!info?.bCount&&!preview&&<button disabled={!!busy} onClick={()=>void run('导出 B 令…',async()=>{
         const result=await request('export_b',info.id);
@@ -116,11 +123,7 @@ export function VtcCatalog({controller, model, close}: { controller: Telecommand
     </div>
     {error && <p className="vtc-form-error" role="alert">{error}</p>}
     {exported&&<p role="status" style={{overflowWrap:'anywhere'}}>已导出至 {exported}</p>}
-    {!preview&&<p className="vtc-bundle-note">修改 B 令请导出 Excel，编辑后整表导入。新增行用新序号，改名保留原序号。
-      {!!info?.bCount&&!info.bWorkbook&&' VTC 合并的别名可能缺少编号，导出仅含有编号的 '+info.bCount+' 条。'}</p>}
-    {selected && (selected.special || selected.bins > 0) && <p className="vtc-bundle-note">
-      主控源包只读，不能直接发送。</p>}
-    {preview ? <p>{preview.bWorkbook?'确认后，整表替换工作集里的 B 令，保留其他指令和历史文件。':'将按原目录保存至 指令 / '+preview.id+'，同版本复用已校验的文件。'}</p> :
+    {preview ? <p>{preview.bWorkbook?'确认后，整表替换工作集里的 B 令，保留其他指令和历史文件。':'导入至 指令 / '+preview.id}</p> :
       info?.bWorkbook ? <>
         <div className="vtc-bundle-bar"><input type="search" placeholder="搜编号、名称或备注" value={query} onChange={e=>search(e.target.value)}/><span>{visible.length} 条</span></div>
         <div className="vtc-b-table">
@@ -141,7 +144,7 @@ export function VtcCatalog({controller, model, close}: { controller: Telecommand
           <p>{current.group} · {current.count} 个参数</p><code>{current.code}</code>
           <table><thead><tr><th>参数</th><th>类型</th><th>初值 / 固定值</th><th>单位</th><th>备注</th></tr></thead>
           <tbody>{fields.map((f,i)=><tr key={i}><td>{f.name}</td><td title={f.order === 'little' ? '小端' : f.order === 'big' ? '大端' : f.order}>{f.type}</td><td>{f.value}</td><td>{f.unit}</td><td>{f.note}</td></tr>)}</tbody></table>
-        </> : <p>{visible.length ? '选择协议查看参数' : '没有匹配的协议'}</p>}</div>
+        </> : visible.length ? null : <p>没有匹配的协议</p>}</div>
       </div>
     </>}
   </Frame>;

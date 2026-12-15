@@ -44,7 +44,17 @@ test('VTC catalog preserves both bindings for identical BINs, reopens by model a
   await assert.rejects(f.make()('install',id));
   await f.req('install',id);
   assert.deepEqual(decodeResourceId(f.opened[0]),['source',id]);
-  assert.deepEqual(f.registered,[]);
+  const editable = path.join(f.dir,id,'protocol.json');
+  assert.deepEqual(f.registered,[editable]);
+  assert.equal(await readFile(editable,'utf8'), f.json);
+  const edited = f.json.replace('样例','修改');
+  await writeFile(editable, edited);
+  assert.equal((await f.make()('load_protocol',id)).protocolId,'p');
+  assert.equal(f.opened.length,1);
+  assert.equal(await readFile(editable,'utf8'), edited);
+  const binOnly = await f.make()('load_bins',id);
+  assert.equal(binOnly.protocolId,undefined);
+  assert.equal(f.registered.length,2);
   const view=await f.make()('browse',id,'SW_A');
   assert.equal(view.fields[0].name,'温度'); assert.equal(view.fields[0].value,'低温 (0)');
   assert.equal(await readFile(path.join(f.dir,id,'command_catalog.json'),'utf8'),f.json);
@@ -53,7 +63,22 @@ test('VTC catalog preserves both bindings for identical BINs, reopens by model a
   await writeFile(path.join(f.dir,'.vtc-load-once'),id);
   assert.equal((await f.make()('startup')).loaded.id,id);
   assert.equal((await f.make()('startup')).loaded,undefined);
-  assert.equal(f.opened.length,3);
+  assert.equal(f.opened.length,4);
+  assert.equal(await readFile(editable,'utf8'), edited);
+});
+
+test('catalog alone can be imported without touching adjacent commands or losing Excel initial values', async t => {
+  const f = await fixture(t); await f.prepare();
+  await writeFile(f.settings,'invalid');
+  const {preview} = await f.req('pick_protocol');
+  assert.equal(preview.count,1);
+  assert.equal(preview.bins,0);
+  const loaded = await f.req('install',preview.id);
+  assert.equal(loaded.protocolId,'p');
+  assert.equal(f.opened.length,0);
+  const json = JSON.parse(await readFile(f.registered[0],'utf8'));
+  assert.equal(json.commands[0].packet_format,'sunwise_control');
+  assert.equal(json.commands[0].parameters[0].metadata.xlsx_initial_value,'0');
 });
 test('VTC import prevents path escapes, detects changes after preview and publishes no partial batch',async t=>{
   const f=await fixture(t);await f.prepare();
