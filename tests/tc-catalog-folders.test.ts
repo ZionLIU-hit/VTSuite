@@ -50,3 +50,65 @@ test('send explorer only shows loaded folders and keeps explicit load actions', 
   assert.doesNotMatch(base, /型号指令库|unloaded|<small>11/);
   assert.match(render('D:/commands/loaded'), /title="D:\/commands\/loaded" aria-pressed="true"/);
 });
+
+import { TelecommandController } from '../packages/vtsuite-telecommand-ui/src/controller.js';
+import { displayBinName } from '../packages/vtsuite-telecommand-ui/src/bin-identity.js';
+import { pendingBin } from '../packages/vtsuite-telecommand-ui/src/pending.js';
+
+test('visible page and shared BIN selection reuse one workset request with model and revision boundaries', async t => {
+  let id = 'first', notify = () => {};
+  const library = { getSnapshot: () => ({ selectedId: id }), refresh: async () => {},
+    subscribe: (fn: () => void) => { notify = fn; return () => {}; } };
+  const calls: any[] = [];
+  let revision = 0;
+  const c = new TelecommandController(library as any, async (op, args) => {
+    if (op === 'synchronize') return { status: 'OK', revision, sourceRevision: 's' };
+    assert.equal(args.method, 'tc.bin.list');
+    assert.equal(args.openedOnly, true);
+    calls.push(args);
+    return { status: 'OK', total: 1, items: [{ name: 'a.bin', size: 10, resourceId: id, metadata: {}, state: 'OPENED' }] };
+  });
+  t.after(() => c.dispose());
+  const page = c.catalogPage(id);
+  assert.equal(c.catalogPage(id), page);
+  await Promise.all([page, c.synchronizeResources()]);
+  assert.equal(calls.length, 1);
+  assert.equal(c.getSnapshot().bins[0].file.name, 'a.bin');
+  assert.equal(c.getSnapshot().binTotal, 1);
+  await c.catalogPage(id);
+  assert.equal(calls.length, 1);
+  revision++;
+  await c.synchronizeResources();
+  assert.equal(calls.length, 2);
+  await c.catalogPage(id, 'a', 0, 'YKE', true, 'D:/commands');
+  assert.equal(calls[2].folder, 'D:/commands');
+  c.catalogChanged();
+  await c.catalogPage(id, 'a', 0, 'YKE', true, 'D:/commands');
+  assert.equal(calls.length, 4);
+  id = 'second'; notify();
+  await c.catalogPage(id);
+  assert.equal(calls.at(-1).modelId, 'second');
+  id = 'first'; notify();
+  await c.catalogPage(id);
+  assert.equal(calls.length, 6);
+});
+
+test('BIN label shortens generated hashes only for display and controller excludes dedicated source packets', async t => {
+  const name = 'artifact_04c3af813eff88a90633618f_standard.bin';
+  assert.equal(displayBinName(name), 'artifact_04c3af81…_standard.bin');
+  assert.equal(displayBinName('TC001_通道1_1234.BIN'), 'TC001_通道1_1234.BIN');
+  assert.equal(displayBinName('artifact_04c3af813eff88a90633618f'), 'artifact_04c3af813eff88a90633618f');
+  const metadata = { payloadSemantics: 'command_payload', targetType: 'standard' };
+  const info = { resourceId: 'file', file: { name, size: 4 }, payloadHash: 'sha', metadata };
+  assert.equal(pendingBin('m', 'file', info as any).name, name);
+  const special = { ...metadata, vtcNode: 'VXWORKC' };
+  assert.throws(() => pendingBin('m', 'file', { ...info, metadata: special } as any), /专用封装未支持/);
+  let requested = false;
+  const library = { getSnapshot: () => ({ selectedId: 'm' }), subscribe: () => () => {} };
+  const c = new TelecommandController(library as any, async () => { requested = true; throw Error('unexpected request'); });
+  t.after(() => c.dispose());
+  await c.sendCatalogBin('m', { ...info.file, resourceId: 'file', metadata: special },
+    { targetType: 'standard', enabled: true, host: '127.0.0.1', port: 50006, revision: '1' });
+  assert.equal(requested, false);
+  assert.match(c.getSnapshot().error, /专用封装未支持/);
+});

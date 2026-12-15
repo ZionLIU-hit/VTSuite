@@ -12,10 +12,12 @@ import type { TelecommandService } from '../../vtsuite-telecommand/src/service.j
 import { telecommandRemote } from './remote.js';
 import { storeSplitRange } from './zlq-split-store.js';
 import { prepareBinDirectory } from './bin-directory.js';
+import { VtcCatalogStore } from './vtc-catalog-store.js';
 import { ParameterTableStore } from './parameter-table-store.js';
 export const name = 'vtsuite-telecommand-ui';
 export const inject = ['typert', 'vtsuiteLibrary'];
 export class TelecommandGateway extends TypertRemoteService {
+  private readonly catalogs = new VtcCatalogStore();
   private readonly parameterTables = new ParameterTableStore();
   static inject = inject;
   constructor(ctx: Context) { super(ctx, 'vtsuiteTelecommandUi', { namespace: 'vtsuiteTc' }); (ctx.typert as TypertRegistry).register({ package: telecommandRemote.package, face: 'host', schemas: [], model: { services: [], events: [], objects: [] }, invocations: telecommandRemote.descriptors }); }
@@ -33,6 +35,20 @@ export class TelecommandGateway extends TypertRemoteService {
       if (operation === 'status') return JSON.parse(JSON.stringify(service ? await service.status() : { status: 'CAPABILITY_UNAVAILABLE', message: '遥控服务未启用或缺少依赖，请检查插件设置。' }));
       if (operation === 'restart') { if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用或缺少依赖。'); return JSON.parse(JSON.stringify(await service.restartForOperator())); }
       const access = new LibraryScopeResolver(library), scope = await access.forModel(args.modelId, signal);
+      if (operation === 'vtc_catalog') {
+        if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
+        return await this.catalogs.request(scope, args, signal, async () => {
+          const picker = this.ctx.get('vtsuiteLibraryUi') as { request(op: string, args: {}, signal: AbortSignal): Promise<any> } | undefined;
+          const result = await picker?.request('pick_file', {}, signal);
+          if (result?.status !== 'OK') throw new RuntimeFailure('FILE_PICK_FAILED', '无法选择 VTC 协议文件。');
+          return result.path || null;
+        }, id => service.forModel('tc.bin.workset.openDirectory', { modelId: scope.modelId, resourceId: id }, signal),
+        async file => {
+          const source = await library.catalog.register({modelId: scope.modelId, path: file, displayName: 'VTC · ' + path.basename(path.dirname(file)),
+            category: '协议与配置', resourceKind: 'tc_protocol'}, signal);
+          return resourceId(source.id, '');
+        });
+      }
       if (operation === 'split_store') return await storeSplitRange(scope, args, signal);
       if (operation === 'parameter_table') {
         return await this.parameterTables.request(scope, args, signal, async () => {

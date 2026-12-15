@@ -1,0 +1,236 @@
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile, lstat, unlink } from 'node:fs/promises';
+import { resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
+import type { NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
+import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
+
+const batchPattern = /^VTC-(?:SW-)?[0-9A-F]{12}$/;
+const catalogName = 'command_catalog.json', settingsName = 'bin-settings.json';
+const invalid = (message: string): never => { throw new RuntimeFailure('INVALID_VTC_CATALOG', message); };
+const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT';
+type Json = Record<string, any>;
+function parse(bytes: Buffer, name: string): Json {
+  try { return JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, '')); }
+  catch { return invalid(name + ' 不是有效的 UTF-8 JSON。'); }
+}
+async function regular(file: string, signal: AbortSignal, max = 32 * 1024 * 1024) {
+  signal.throwIfAborted();
+  const info = await lstat(file);
+  if (!info.isFile() || info.isSymbolicLink() || info.size > max) invalid('文件类型或大小异常 ' + path.basename(file));
+  return readFile(file, { signal });
+}
+async function directory(dir: string, signal: AbortSignal) {
+  return sourceRoot({ type: 'directory', absolutePath: dir }, signal);
+}
+async function destination(scope: NativeModelScope, signal: AbortSignal) {
+  const source = scope.sources.find(s => s.modelId === scope.modelId && s.resourceKind === 'command_library'
+    && s.type === 'directory' && scope.rootPath && !path.relative(path.join(scope.rootPath, '指令'), s.absolutePath));
+  if (!source) throw new RuntimeFailure('RESOURCE_NOT_REGISTERED', '请在型号库登记当前型号的「指令」目录。');
+  return { root: await sourceRoot(source, signal), source };
+}
+function commands(data: Buffer) {
+  const all = parse(data, catalogName)?.commands;
+  if (!Array.isArray(all) || all.length > 10000) invalid('VTC 协议缺少 commands 数组或超过 10000 项。');
+  const seen = new Set<string>();
+  for (const row of all) {
+    if (!row || typeof row.command_id !== 'string' || !row.command_id.trim() || seen.has(row.command_id) ||
+        typeof row.name !== 'string' || !row.name.trim() || !Array.isArray(row.parameters ?? []))
+      invalid('协议编号、名称或参数列表无效，或编号重复。');
+    seen.add(row.command_id);
+  }
+  return all as Json[];
+}
+function indexRows(data: Buffer) {
+  const obj = parse(data, settingsName);
+  if (obj?.schema_version !== '1.0' || !obj.bins || typeof obj.bins !== 'object' || Array.isArray(obj.bins))
+    invalid('bin-settings.json 版本或索引格式无效。');
+  const rows = Object.entries(obj.bins as Record<string, Json>);
+  if (rows.length > 10000) invalid('一次最多导入 10000 条 BIN。');
+  const paths = new Set<string>(), ids = new Set<string>();
+  for (const [key, item] of rows) {
+    const binding = item?.main_control_binding;
+    if (!/\.bin$/i.test(key) || paths.has(key.toLowerCase()) || key.split('/').some(part =>
+      !part || /[\\:*?"<>|\x00-\x1f]|[. ]$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) invalid('无效或重复的 BIN 路径 ' + key);
+    const control = binding?.sunwise_control;
+    if (!/^[A-Za-z0-9_-]{1,160}$/.test(item?.resource_id || '') ||
+      typeof binding?.name !== 'string' || !binding.name.trim() || binding.name.trim().length > 160 ||
+      !['VXWORK','VXWORKBB','VXWORKB','VXWORKC'].includes(control?.node) ||
+      !['function_id','interface_id','unit_id'].every(k => Number.isSafeInteger(control?.[k]) && control[k] >= 0))
+      invalid('主控 BIN 标识或绑定无效 ' + key);
+    if (typeof item?.resource_id !== 'string' || !item.resource_id.trim() || ids.has(item.resource_id)
+      || !/^[a-f0-9]{64}$/i.test(binding?.sha256 ?? '') || !binding?.sunwise_control?.node || !binding?.name
+      || item.target_type !== 'standard' || item.binary_payload_semantics !== 'command_payload')
+      invalid('主控 BIN 绑定缺失、重复或不受支持 ' + key);
+    paths.add(key.toLowerCase()); ids.add(item.resource_id);
+  }
+  return rows;
+}
+function batchId(catalog: Buffer, settings?: Buffer) {
+  const hex = createHash('sha256').update(catalog).update(settings ?? '').digest('hex');
+  return (settings ? 'VTC-SW-' : 'VTC-') + hex.slice(0, 12).toUpperCase();
+}
+async function inspect(file: string, signal: AbortSignal, managed = false) {
+  const catalog = await regular(file, signal), definitions = commands(catalog);
+  const base = path.dirname(file);
+  const bins = managed ? base : path.join(base, 'commands');
+  let settings: Buffer | undefined;
+  if (managed ? path.basename(base).startsWith('VTC-SW-') : path.basename(file).toLowerCase() === catalogName) {
+    const found = managed || await lstat(bins).then(() => true, e => { if (missing(e)) return false; throw e; });
+    if (found) {
+      await directory(bins, signal);
+      settings = await regular(path.join(bins, settingsName), signal).catch(e => {
+        if (missing(e)) invalid('commands 目录缺少 bin-settings.json，无法核对 BIN 绑定。'); throw e;
+      });
+    }
+  }
+  const rows = settings ? indexRows(settings) : [];
+  if (!rows.length && !definitions.length) invalid('所选 VTC 目录为空，请检查是否选择了实际使用版本的 config 目录。');
+  const id = batchId(catalog, settings);
+  if (managed && path.basename(base) !== id) invalid('本地目录的协议或索引已改变，请从 VTC 重新导入。');
+  return { id, definitions, catalog, rows, bins, settings };
+}
+type Bundle = Awaited<ReturnType<typeof inspect>>;
+function describe(b: Bundle) {
+  return { id: b.id, count: b.definitions.length, bins: b.rows.length,
+    special: b.definitions.some(r => r.packet_format === 'sunwise_control' || r.metadata?.sunwise_control),
+    fields: b.definitions.reduce((n, r) => n + (r.parameters?.length ?? 0), 0) };
+}
+async function verifyBins(bundle: Bundle, signal: AbortSignal, stage?: string) {
+  const parents = new Map<string, Promise<void>>();
+  let cursor = 0, total = 0;
+  async function run() {
+    for (;;) {
+      const i = cursor++;
+      if (i >= bundle.rows.length) return;
+      signal.throwIfAborted();
+      const [key, binding] = bundle.rows[i], parent = path.dirname(key);
+      if (!parents.has(parent)) parents.set(parent, (async () => {
+        let start = bundle.bins;
+        if (parent !== '.') for (const part of parent.split('/')) {
+          start = path.join(start, part);
+          await directory(start, signal);
+        }
+        if (stage && parent !== '.') await mkdir(path.join(stage, parent), { recursive: true });
+      })());
+      await parents.get(parent);
+      const bytes = await regular(path.join(bundle.bins, key), signal, 16 * 1024 * 1024);
+      total += bytes.length;
+      if (total > 256 * 1024 * 1024) invalid('本批 BIN 超过 256 MiB。');
+      if (createHash('sha256').update(bytes).digest('hex') !== binding.main_control_binding.sha256.toLowerCase())
+        invalid('BIN 校验不一致 ' + key);
+      if (stage) await writeFile(path.join(stage, key), bytes, { flag: 'wx', signal });
+    }
+  }
+  const done = await Promise.allSettled(Array.from({ length: 8 }, run));
+  for (const result of done) if (result.status === 'rejected') throw result.reason;
+}
+
+export async function installCatalog(scope: NativeModelScope, file: string, signal: AbortSignal, expected?: string) {
+  const { root } = await destination(scope, signal);
+  const b = await inspect(file, signal);
+  if (expected && b.id !== expected) invalid('预览后 VTC 资料已变化，请重新选择。');
+  const target = path.join(root, b.id);
+  const exists = await lstat(target).then(() => true, e => { if (missing(e)) return false; throw e; });
+  if (exists) {
+    await directory(target, signal);
+    await verifyBins(await inspect(path.join(target, catalogName), signal, true), signal);
+  } else {
+    // Stage outside the registered BIN tree so a scan cannot open a partial batch.
+    const model = path.dirname(root);
+    const stage = await mkdtemp(path.join(model, '.vtc-stage-'));
+    try {
+      await writeFile(path.join(stage, catalogName), b.catalog, { flag: 'wx', signal });
+      if (b.settings) await writeFile(path.join(stage, settingsName), b.settings, { flag: 'wx', signal });
+      await verifyBins(b, signal, stage);
+      signal.throwIfAborted();
+      if (await directory(root, signal) !== root) invalid('指令目录已更改。');
+      await rename(stage, target);
+    } finally { await rm(stage, { force: true, recursive: true }); }
+  }
+  return { ...describe(b), existing: exists };
+}
+
+export class VtcCatalogStore {
+  // Retain only the last immutable protocol for row selection. Loading a batch
+  // always revalidates its manifest against the current registered directory.
+  private viewed?: { file: string; model: string; definitions: Json[] };
+  private picked = new Map<string, {file: string; id: string}>();
+  async request(scope: NativeModelScope, args: Json, signal: AbortSignal, pick: () => Promise<string | null>,
+      open: (id: string) => Promise<Json>, register: (file: string) => Promise<string>) {
+    if (args.action === 'startup' && (!scope.rootPath || !scope.sources.some(s => s.type === 'directory' && s.resourceKind === 'command_library' &&
+        !path.relative(s.absolutePath, path.join(scope.rootPath!, '指令'))))) return {status:'OK'};
+    const { root, source } = await destination(scope, signal);
+    const model = scope.modelId;
+    if (args.action === 'pick') {
+      const file = await pick();
+      if (!file) return {status: 'OK', cancelled: true};
+      if (path.extname(file).toLowerCase() !== '.json') invalid('请选择 VTC 的 command_catalog.json。');
+      const b = await inspect(file, signal);
+      this.picked.set(model, {file, id: b.id});
+      return {status: 'OK', preview: describe(b)};
+    }
+    if (args.action === 'list') {
+      const ids = (await readdir(root, {withFileTypes: true})).filter(e => e.isDirectory() && batchPattern.test(e.name)).map(e => e.name);
+      return {status: 'OK', ids: ids.sort()};
+    }
+    const marker = path.join(root, '.vtc-load-once');
+    if (args.action === 'startup') {
+      const queued = await regular(marker, signal, 32).catch(e => {if (missing(e)) return; throw e;});
+      if (!queued) return {status: 'OK'};
+      args = {...args, id: queued.toString('utf8').trim()};
+    }
+    const id = String(args.id ?? '');
+    if (!batchPattern.test(id)) invalid('无效的 VTC 资料编号。');
+    if (args.action === 'install') {
+      const picked = this.picked.get(model);
+      if (!picked || picked.id !== id) return invalid('请重新选择 VTC 文件。');
+      await installCatalog(scope, picked.file, signal, id);
+      this.picked.delete(model);
+    }
+    const home = path.join(root, id);
+    await directory(home, signal);
+    const file = path.join(home, catalogName);
+    if (args.action === 'browse' && args.code && this.viewed?.file === file && this.viewed.model === model)
+      return {status: 'OK', fields: parameterRows(this.viewed.definitions, args.code)};
+    const b = await inspect(file, signal, true);
+    const info = describe(b);
+    if (['install','load','startup'].includes(args.action)) {
+      if (b.rows.length) {
+        const response = await open(resourceId(source.id, id));
+        if (response.status !== 'OK') return response;
+        if (response.openedCount !== b.rows.length) invalid('工作集与 VTC 索引数量不一致。');
+      }
+      let protocolId: string | undefined;
+      if (!info.special && info.count) {
+        // Keep the imported snapshot immutable. The editor owns a separate copy.
+        const editable = path.join(home, 'protocol.json');
+        try { await writeFile(editable, b.catalog, {flag:'wx',signal}); }
+        catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; await regular(editable, signal); }
+        protocolId = await register(editable);
+      }
+      if (args.action === 'startup') await unlink(marker).catch(e => { if (!missing(e)) throw e; });
+      return {status:'OK', loaded: info, folder: home, ...(protocolId && {protocolId})};
+    }
+    if (args.action !== 'browse') invalid('未知 VTC 资料操作。');
+    const items = b.definitions.map(c => ({ code: String(c.command_id), name: String(c.name),
+      group: String(c.category ?? ''), count: c.parameters?.length ?? 0, node: String(c.metadata?.sunwise_control?.node ?? c.packet_format ?? '') }));
+    this.viewed = {model, file, definitions: b.definitions};
+    const fields = parameterRows(b.definitions, args.code);
+    if (JSON.stringify([items, fields]).length > 270000) invalid('单次预览过大，请按库拆分后再打开。');
+    return {status:'OK', info, items, fields};
+  }
+}
+
+function parameterRows(definitions: Json[], code?: string) {
+  const active = definitions.find(c => c.command_id === code);
+  const fields = (active?.parameters ?? []).map((p: Json) => {
+      const raw = String(p?.fixed_value ?? p?.metadata?.xlsx_initial_value ?? p?.default_value ?? p?.value ?? '');
+      const options = Array.isArray(p?.input_options) ? p.input_options : [];
+      const label = options.find((o: Json) => String(o?.value) === raw)?.label;
+      return { name: String(p?.name ?? ''), type: String(p?.input_type ?? ''), order: String(p?.byte_order ?? ''),
+        value: label ? label + ' (' + raw + ')' : raw, unit: String(p?.unit ?? ''), note: String(p?.remark ?? '') };
+    });
+  if (JSON.stringify(fields).length > 270000) invalid('该指令的参数超过单次预览限制。');
+  return fields;
+}

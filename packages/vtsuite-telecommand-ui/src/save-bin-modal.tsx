@@ -13,7 +13,7 @@ export function SaveBinModal({ controller, library, pickDirectory }: ModalProps)
     if (destination.status === 'REGISTRATION_REQUIRED') throw new Error('请先在型号库登记保存目录。');
     if (destination.type !== 'directory') throw new Error('保存位置必须是当前型号已登记的目录。');
     const result = await controller.api(modal.method, { ...modal.args, saveTo: { sourceId: destination.sourceId, relativePath: [destination.relativePath, filename].filter(Boolean).join('/'), protocolVersion: modal.protocolVersion } }, modelId);
-    await library.refresh(); await controller.refreshBins();
+    await library.refresh(); controller.catalogChanged(modelId); if (controller.getSnapshot().modelId === modelId) await controller.refreshBins();
     modal.onSaved?.(result);
     controller.patch({ modal: null, error: result.snapshotWarning ?? '', notice: result.artifacts?.length === 1 ? `已保存：${result.artifacts[0].name}` : `已保存 ${result.artifacts?.length ?? 0} 个 BIN` }, modelId);
   });

@@ -2,6 +2,7 @@
 #include "TcService.h"
 #include <QDir>
 #include <QFile>
+#include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -28,6 +29,69 @@ bool writeBin(const QString& path) {
 class BinCatalogScopeTest : public QObject {
   Q_OBJECT
 private slots:
+  void vtcIndexedSourcesStayReadOnlyAcrossRegistrations() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("library");
+    const QString folder = "VTC-SW-0123456789AB";
+    const QString child = "组/测试.bin";
+    const auto path = root + "/" + folder + "/" + child;
+    QVERIFY(writeBin(path));
+    EventStore events(temp.filePath("state"));
+    TcService service(temp.filePath("state"), events, "test", false,
+      [](const QByteArray&, const QString&, quint16, QString*) -> qint64 {
+        qFatal("No datagram writer should be reached");
+      });
+    const auto library = source("library", root);
+    const auto folderId = ResourceScope::id("library", folder);
+    const auto fileId = ResourceScope::id("library", folder + "/" + child);
+    const QJsonObject control{{"function_id", 1}, {"unit_id", 0}, {"interface_id", 2}, {"node", "VXWORK"}};
+    const QJsonObject binding{{"name", "示例"}, {"sha256", fileVersion(path)}, {"sunwise_control", control}};
+    const QJsonObject entry{{"resource_id", "SW_123456789ABCDEF0"}, {"target_type", "standard"},
+      {"binary_payload_semantics", "command_payload"}, {"main_control_binding", binding}};
+    QFile settings(root + "/" + folder + "/bin-settings.json");
+    const auto save = [&](const QString& relative) {
+      const auto data = QJsonDocument(QJsonObject{{"schema_version", "1.0"},
+        {"bins", QJsonObject{{relative, entry}}}}).toJson();
+      QVERIFY(settings.open(QIODevice::WriteOnly));
+      QCOMPARE(settings.write(data), data.size());
+      settings.close();
+    };
+    const auto blocked = [&](const QJsonObject& registration, const QString& id) {
+      const QJsonObject args{{"resourceId", id}, {"metadata", QJsonObject{{"payloadSemantics", "full_datagram"}}}};
+      for (const auto* method : {"metadata.update", "export", "import"}) {
+        try { query(service, {registration}, method, args); QFAIL("Protected VTC BIN was writable"); }
+        catch (const RuntimeError& e) { QCOMPARE(e.code, "VTC_CONTROL_UNSUPPORTED"); }
+      }
+      const QJsonObject scope{{"modelId", "demo"}, {"sources", QJsonArray{registration}}};
+      try {
+        service.previewForTesting({{"modelId", "demo"}, {"scope", scope}, {"resourceId", id}});
+        QFAIL("VTC source package accepted as normal BIN");
+      } catch (const RuntimeError& e) { QCOMPARE(e.code, "VTC_CONTROL_UNSUPPORTED"); }
+    };
+    blocked(library, fileId);
+    save("missing.bin");
+    try {
+      query(service, {library}, "workset.openDirectory", {{"resourceId", folderId}});
+      QFAIL("Broken sidecar accepted");
+    } catch (const RuntimeError& e) { QCOMPARE(e.code, "VTC_INDEX_INVALID"); }
+    QCOMPARE(query(service, {library}, "workset.list").value("total").toInt(), 0);
+    save(child);
+    const auto result = query(service, {library}, "workset.openDirectory", {{"resourceId", folderId}});
+    QCOMPARE(result.value("openedCount").toInt(), 1);
+    QCOMPARE(result.value("payloadsRead").toInt(), 0);
+    const auto meta = query(service, {library}, "verify", {{"resourceId", fileId}}).value("metadata").toObject();
+    QCOMPARE(meta.value("commandName").toString(), "示例");
+    QCOMPARE(meta.value("category").toString(), "组");
+    QCOMPARE(meta.value("sourceCommandId"), entry.value("resource_id"));
+    QCOMPARE(meta.value("catalogHash"), binding.value("sha256"));
+    QCOMPARE(meta.value("vtcNode").toString(), "VXWORK");
+    QCOMPARE(meta.value("vtcControl").toObject(), control);
+    QCOMPARE(meta.value("commandCode").toString(), "SW_9ABCDEF0");
+    blocked(library, fileId);
+    blocked(source("nested", path, "file"), ResourceScope::id("nested", ""));
+  }
+
   void staleIdsAreNotActionable() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
@@ -150,6 +214,40 @@ private slots:
       args["query"] = "温度 TC1";
       QCOMPARE(query(service, {library}, method, args).value("total").toInt(-1), 0);
     }
+  }
+
+  void listedMetadataMatchesCurrentFilesAndHonorsChangedRegistrations() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("library");
+    const auto path = root + "/分组/一号.BIN";
+    QVERIFY(writeBin(path));
+    QVERIFY(writeBin(root + "/分组/二号.bin"));
+    EventStore events(temp.filePath("state"));
+    TcService service(temp.filePath("state"), events, "test");
+    const auto library = source("library", root);
+    const auto rootId = ResourceScope::id("library", "");
+    const auto fileId = ResourceScope::id("library", "分组/一号.BIN");
+    query(service, {library}, "workset.openDirectory", {{"resourceId",rootId}});
+    auto check = [&]() {
+      const auto listed = query(service, {library}, "list", {{"openedOnly",true},{"query","一号"}});
+      QCOMPARE(listed.value("total").toInt(),1);
+      const auto row = listed.value("items").toArray().first().toObject();
+      QCOMPARE(row.value("resourceId").toString(),fileId);
+      const auto actual = fileMetadata(QFileInfo(path).canonicalFilePath());
+      for (const auto& key : actual.keys()) QCOMPARE(row.value(key),actual.value(key));
+    };
+    check();
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::Append));
+    QCOMPARE(file.write("changed"),7);
+    file.close();
+    check();
+    auto other = source("other",root + "/分组");
+    other["resourceKind"] = "tm_protocol";
+    QCOMPARE(query(service,{library,other},"list",{{"openedOnly",true}}).value("total").toInt(),0);
+    QVERIFY(file.remove());
+    QCOMPARE(query(service,{library},"workset.list").value("total").toInt(),1);
   }
 
   void directorySummariesHaveIndependentPages() {

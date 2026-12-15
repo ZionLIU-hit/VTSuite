@@ -10,6 +10,13 @@ export const protocolFormats = [
 ] as const;
 export type ProtocolFormat = typeof protocolFormats[number][0];
 
+export function workbookBatchName(sha: string, now = new Date()) {
+  const pad = (v: number) => String(v).padStart(2, '0');
+  const stamp = String(now.getFullYear()) + pad(now.getMonth() + 1) + pad(now.getDate()) + '-' +
+    pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
+  return stamp + '_' + (/^[0-9a-f]{64}$/i.test(sha) ? sha.slice(0, 8).toUpperCase() : '短校验');
+}
+
 export function formatFromFilename(path: string, current: ProtocolFormat): ProtocolFormat {
   const suffix = path.match(/\.([a-z\d]+)$/i)?.[1].toLowerCase();
   if (suffix === 'xml' && current === 'telemetryProtocol') return current;

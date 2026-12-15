@@ -21,7 +21,7 @@ public:
   static QString id(const QString& sourceId, const QString& relativePath);
   static QPair<QString, QString> decode(const QString& resourceId);
 private:
-  QJsonObject registeredMetadata(const QString& actual, const QString& kind) const;
+  QJsonObject registeredMetadata(const QString& actual, const QString& kind, QJsonObject metadata = {}) const;
   QString checkedSourceRoot(const QJsonObject& source) const;
   QJsonObject effectiveSource(const QString& canonicalPath) const;
   mutable QHash<QString, QString> roots_;
