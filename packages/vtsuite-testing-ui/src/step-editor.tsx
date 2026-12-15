@@ -262,7 +262,11 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
         special={payload.special_command} onSpecial={data => patch(specialPatch(parameters, data))}
         fallback={Object.keys(parameters).length ? <details><summary>已保存的本步参数</summary>{manualFields}</details> : null}/> : manualFields}
     </div>}
-    {source === 'bin' && <CommandPicker label="BIN 指令文件" bin resources={resources} value={payload.bin_resource_id ?? ''} onChange={bin_resource_id => patch({ bin_resource_id })}/>}
+    {source === 'bin' && <>
+      <CommandPicker label="BIN 指令文件" bin resources={resources} value={payload.bin_resource_id ?? ''}
+        onChange={bin_resource_id => { if (bin_resource_id !== payload.bin_resource_id) patch({ bin_resource_id, scene_frame: undefined }); }}/>
+      {payload.scene_frame && <span title={payload.scene_frame.sha256}>场景帧 {payload.scene_frame.number}/{payload.scene_frame.total} · 完整报文 · <code>{payload.scene_frame.sha256.slice(0, 8)}</code></span>}
+    </>}
     {['firmware_memory', 'memory_write'].includes(source) && <>
       <ResourceField label="固件" value={payload.firmware_resource_id ?? ''} options={resources.firmware} onChange={firmware_resource_id => patch({ firmware_resource_id })}/>
       <div className="vt-test-full vt-test-nested">

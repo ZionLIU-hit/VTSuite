@@ -82,7 +82,7 @@ private slots:
         QCOMPARE(service.call("tm.protocol.describe",args).value("total").toInt(),3);
     }
 
-    void exportOffsetUsesOriginalEdsOriginAndLeavesSourceIntact()
+    void exportRelativeToSavedJsonAndLegacyEdsOffsetsLeaveSourceIntact()
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -120,6 +120,36 @@ private slots:
             QCOMPARE(pos.value("byteOffset").toInt(),12 + offset);
             QCOMPARE(pos.value("bit").toInt(),5);
         }
+        args["saveTo"] = saveTo("invalid.json");
+        args["exportByteDelta"] = 5;
+        QVERIFY_EXCEPTION_THROWN(service.call("tm.protocol.export",args), RuntimeError);
+        args.remove("exportEdsByteOffset");
+        for (const int delta : {-10, 0, 10, -10}) {
+            const QString name = QString("shift%1.json").arg(delta);
+            args["saveTo"] = saveTo(name);
+            args["overwrite"] = true;
+            args["exportByteDelta"] = delta;
+            QCOMPARE(service.call("tm.protocol.export",args).value("status").toString(),QString("OK"));
+            QFile result(directory.filePath(name));
+            QVERIFY(result.open(QIODevice::ReadOnly));
+            const auto root = QJsonDocument::fromJson(result.readAll()).object();
+            QCOMPARE(root.value("edsByteOffset").toInt(-999),10 + delta);
+            const auto row = root.value("telemetry").toArray().first().toObject();
+            QCOMPARE(row.value("streamPosition").toInt(),22 + delta);
+            const auto pos = row.value("positions").toArray().first().toObject();
+            QCOMPARE(pos.value("byteOffset").toInt(),22 + delta);
+            QCOMPARE(pos.value("bit").toInt(),5);
+        }
+        args["saveTo"] = saveTo("invalid.json");
+        for (const auto invalid : {-23., 0.125, 65535., 65536.}) {
+            args["exportByteDelta"] = invalid;
+            QVERIFY_EXCEPTION_THROWN(service.call("tm.protocol.export",args), RuntimeError);
+            QVERIFY(!QFile::exists(directory.filePath("invalid.json")));
+        }
+        args["exportByteDelta"] = 0;
+        args["saveTo"] = saveTo("source.json");
+        QVERIFY_EXCEPTION_THROWN(service.call("tm.protocol.export",args), RuntimeError);
+        args.remove("exportByteDelta");
         args["saveTo"] = saveTo("invalid.json");
         for (const auto invalid : {-13., 0.125, 65535.}) {
             args["exportEdsByteOffset"] = invalid;

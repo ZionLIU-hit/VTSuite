@@ -492,6 +492,52 @@ private slots:
     QCOMPARE(fixture.sentCount, 0);
   }
 
+  void sceneFramePreflightChecksImportedHashAndSemantics() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const auto rid = ResourceScope::id("bin", "");
+    const auto setMetadata = [&](const QString& target, const QString& semantics) {
+      const QJsonObject meta{{"targetType", target}, {"payloadSemantics", semantics}};
+      fixture.tc.call("tc.bin.metadata.update", fixture.arguments({{"resourceId", rid}, {"metadata", meta}}));
+    };
+    setMetadata("dynamics", "full_datagram");
+    const auto hash = fixture.tc.call("tc.bin.verify", fixture.arguments({{"resourceId", rid}})).value("payloadHash");
+    TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+    const auto call = [&](const QString& method, QJsonObject args) {
+      const auto params = fixture.arguments(args);
+      return specs.call(method, params, ResourceScope(params));
+    };
+    const QJsonObject frame{{"number", 2}, {"total", 2}, {"sha256", hash}};
+    const QJsonObject payload{{"command_source", "bin"}, {"bin_resource_id", rid},
+                              {"target_type", "dynamics"}, {"scene_frame", frame}};
+    const QJsonObject dispatch{{"mode", "DELAY"}, {"anchor", "PREVIOUS_STEP"}, {"delay_ms", 5}};
+    const QJsonObject step{{"step_id", "scene"}, {"step_kind", "COMMAND"}, {"step_name", "Scenario 2/2"},
+                           {"payload", payload}, {"dispatch", dispatch}};
+    const QJsonObject spec{{"specification_id", "scene-spec"}, {"name", "Scene"}, {"steps", QJsonArray{step}}};
+    const auto draft = call("test.spec.saveDraft", {{"specification", spec}}).value("specification").toObject();
+    const auto preflight = [&]() {
+      return call("test.spec.preflight", {{"specificationId", "scene-spec"}, {"expectedRevision", draft.value("revision")}})
+        .value("preflight").toObject();
+    };
+    const auto check = preflight();
+    QVERIFY2(check.value("errors").toArray().isEmpty(), QJsonDocument(check).toJson().constData());
+    const auto commands = check.value("frozen_steps").toArray().first().toObject().value("compiled_commands").toArray();
+    QCOMPARE(commands.size(), 1);
+    QCOMPARE(commands.first().toObject().value("wire_sha256"), hash);
+    QCOMPARE(commands.first().toObject().value("semantics").toString(), QString("full_datagram"));
+    setMetadata("dynamics", "command_payload");
+    QVERIFY(!preflight().value("errors").toArray().isEmpty());
+    setMetadata("standard", "full_datagram");
+    QVERIFY(!preflight().value("errors").toArray().isEmpty());
+    setMetadata("dynamics", "full_datagram");
+    QFile binary(fixture.directory.filePath("payload.bin"));
+    QVERIFY(binary.open(QIODevice::WriteOnly));
+    QCOMPARE(binary.write("abc"), qint64(3));
+    binary.close();
+    QVERIFY(!preflight().value("errors").toArray().isEmpty());
+    QCOMPARE(fixture.sentCount, 0);
+  }
+
   void namedRouteSurvivesDraftAndPreflight() {
     Fixture fixture;
     QVERIFY(fixture.setup());

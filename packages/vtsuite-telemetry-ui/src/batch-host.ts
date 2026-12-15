@@ -111,6 +111,7 @@ export async function exportPacketWorkbooks(service: Service, scope: NativeModel
       signal.throwIfAborted();
       const relativePath = path.posix.join(relative, path.basename(stage), filename);
       const result = await service.request('tm.protocol.export', { ...input, version, packetId,
+        ...(args.exportByteDelta != null ? { exportByteDelta: args.exportByteDelta } : {}),
         ...(args.exportEdsByteOffset != null ? { exportEdsByteOffset: args.exportEdsByteOffset } : {}),
         saveTo: { sourceId: source.id, relativePath }, overwrite: false }, scope, signal);
       if (result.status !== 'OK') throw new RuntimeFailure(result.status, filename + ' · ' + result.message);

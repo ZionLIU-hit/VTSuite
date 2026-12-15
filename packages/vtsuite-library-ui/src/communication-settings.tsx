@@ -1,4 +1,3 @@
-import type { VtcInterfacePreview } from './vtc-interface-preview.js';
 import React, { useEffect, useState } from 'react';
 import type { UiModel, UiResult } from './remote.js';
 import type { CommunicationEndpoint, CommunicationTarget, ModelCommunicationSettings, CommunicationRoute } from '../../vtsuite-library/src/catalog/communication-settings.js';
@@ -34,7 +33,7 @@ const envelopeFor = (endpoint: CommunicationEndpoint) =>
   endpoint.completeDatagramOnly ? 'complete' : endpoint.targetType === 'standard' && endpoint.wrapStandard ? endpoint.standardEnvelope ?? 'eb65' : 'raw';
 function EnvelopeSummary({ endpoint }: { endpoint: CommunicationEndpoint }) {
   const format = envelopeFor(endpoint);
-  return <>{endpoint.targetType === 'dynamics' ? '直发（无主控动力学封装）' : envelopeNames[format]}{format === 'eb65' && <> · {endpoint.standardPrefixEncoding?.toUpperCase()} <code>{endpoint.standardPrefix}</code></>}</>;
+  return <>{endpoint.targetType === 'dynamics' ? '直发（场景已预封装）' : envelopeNames[format]}{format === 'eb65' && <> · {endpoint.standardPrefixEncoding?.toUpperCase()} <code>{endpoint.standardPrefix}</code></>}</>;
 }
 const resultMessage = (result: UiResult) => String(result.message ?? result.status ?? '接口操作失败。');
 
@@ -75,31 +74,6 @@ const activeRoutes = (settings: ModelCommunicationSettings): Draft[] =>
   [settings.standard, settings.dynamics, ...settings.routes ?? []].filter(r => !r.deleted);
 const identifier = (value: Draft) => value.interfaceId || value.targetType;
 
-export function VtcComparison({ endpoints, routes }: { endpoints: VtcInterfacePreview[]; routes: Draft[] }) {
-  const formats = { ...envelopeNames, sunwise_control: '旧主控专用', sunwise_dynamics: '动力学专用' };
-  return <div className="vt-vtc-compare">
-    <table><thead><tr><th>环境</th><th>VTC 接口</th><th>目标 IP · 端口</th><th>VTC 封装</th><th>本型号已保存配置</th></tr></thead>
-      <tbody>{endpoints.map(row => {
-        const name = routeTemplates.find(t => t.id === row.id)?.name;
-        const ready = !!row.host && !!row.port;
-        const target = row.id === 'dynamics' ? 'dynamics' : 'standard';
-        const matches = routes.filter(r => r.targetType === target && r.host === row.host && r.port === row.port);
-        const equal = (r: Draft) => row.format === envelopeFor(r) &&
-          (row.format !== 'eb65' || row.prefix === r.standardPrefix && row.encoding === r.standardPrefixEncoding);
-        const match = matches.find(r => equal(r) && r.enabled) ?? matches.find(equal) ?? matches[0];
-        return <tr key={row.platform + row.id}>
-          <td>{row.platform}</td><td>{name}</td>
-          <td>{ready ? row.host + ' · ' + row.port : '未设置'}</td>
-          <td>{formats[row.format]}{row.prefix && <small>{row.encoding} · {row.prefix}</small>}</td>
-          <td>{row.format === 'sunwise_control' ? '仅完整报文' : row.format === 'sunwise_dynamics' ? '不支持此封装'
-            : !ready ? '—' : !match ? '无同址接口' : equal(match) ? '地址与封装一致' : '封装不同'}
-            {match && <small>{label(match)} · <EnvelopeSummary endpoint={match}/>{!match.enabled && ' · 停用'}</small>}</td>
-        </tr>;
-      })}</tbody>
-    </table>
-  </div>;
-}
-
 export function CommunicationSettingsDialog(props: CommunicationSettingsDialogProps) {
   return <InterfaceEditor key={props.model.id} {...props}/>;
 }
@@ -112,16 +86,6 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [comparison, setComparison] = useState<VtcInterfacePreview[]>();
-  const compare = async () => {
-    setBusy(true); setError('');
-    try {
-      const result = await call('pick_file', { purpose: 'vtc-compare' });
-      if (result.status !== 'OK') throw result;
-      if (Array.isArray(result.endpoints)) setComparison(result.endpoints as VtcInterfacePreview[]);
-    } catch (reason) { setError(resultMessage(reason as UiResult)); }
-    finally { setBusy(false); }
-  };
   const [review, setReview] = useState<Review>();
   const [confirmed, setConfirmed] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -201,14 +165,14 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
     finally { setBusy(false); }
   };
   const envelope = envelopeFor(draft);
-  const close = () => { if (comparison) setComparison(undefined); else if (!busy && discard()) onClose(); };
+  const close = () => { if (!busy && discard()) onClose(); };
   return <div className="vt-modal-backdrop" onKeyDown={e => { if (e.key === 'Escape') close(); }}>
     <section className="vt-dialog vt-communication-dialog" style={{ width: 'min(820px,100%)' }} role="dialog" aria-modal="true" aria-labelledby="vt-communication-title">
-      <header><div><h2 id="vt-communication-title">{comparison ? '对照 VTC' : '通信接口'} · {model.name}</h2></div>
+      <header><div><h2 id="vt-communication-title">通信接口 · {model.name}</h2></div>
         <button type="button" aria-label="关闭通信设置" disabled={busy} onClick={close}>×</button>
       </header>
       <div className="vt-communication-body">
-        {comparison ? <VtcComparison endpoints={comparison} routes={routes}/> : <div className="vt-route-editor">
+        <div className="vt-route-editor">
           <nav aria-label="型号接口">
             <select aria-label="新增接口" className="vt-route-add" disabled={editing} value="" onChange={e => add(e.currentTarget.value)}>
               <option value="" disabled>＋ 新增接口</option>
@@ -242,7 +206,7 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
                   if (layout === 'complete') return;
                   patch(layout === 'raw' ? { wrapStandard: false } : { wrapStandard: true, standardEnvelope: layout });
                 }}>{Object.entries(envelopeNames).filter(([id]) => draft.completeDatagramOnly
-                  ? id === 'complete' : draft.targetType === 'dynamics' ? id === 'raw' : id !== 'complete').map(([key, name]) => <option key={key} value={key}>{draft.targetType === 'dynamics' ? '直发（无主控动力学封装）' : name}</option>)}</select></label>
+                  ? id === 'complete' : draft.targetType === 'dynamics' ? id === 'raw' : id !== 'complete').map(([key, name]) => <option key={key} value={key}>{draft.targetType === 'dynamics' ? '直发（场景已预封装）' : name}</option>)}</select></label>
                 <label className="vt-checkbox"><input type="checkbox" checked={draft.enabled} onChange={e => patch({ enabled: e.target.checked })}/>启用接口</label>
                 {envelope === 'eb65' && <>
                   <label>前缀编码<select value={draft.standardPrefixEncoding} onChange={e => patch({ standardPrefixEncoding: e.target.value as 'hex' | 'ascii' })}><option value="hex">HEX</option><option value="ascii">ASCII</option></select></label>
@@ -269,21 +233,19 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
               <label className="vt-checkbox"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>已核对目标、端口及封装</label>
             </section>}
           </div>
-        </div>}
+        </div>
         {!model.rootPath ? <p className="vt-form-error">请先设置型号主目录。</p> :
           !busy && !available && !error && <p className="vt-form-error">遥控运行服务未就绪，暂时无法保存。</p>}
         {error && <p className="vt-form-error" role="alert">{error}</p>}
       </div>
       <footer className="vt-comm-footer">
-        {comparison ? <><span>按指令类型、地址和端口对照，未修改配置。</span><button onClick={close}>返回</button></> :
-        <><button type="button" disabled={busy || !!review || removing} onClick={() => void compare()}>对照 VTC…</button>
         <span role="status">{busy ? '正在处理…' : notice || (mode === 'real' && !real ? '当前环境可保存配置，未启用对外发送' : '')}</span>
         <div className="vt-comm-actions">
           <button type="button" disabled={busy} onClick={review ? () => setReview(undefined) : close}>{review ? '返回' : '关闭'}</button>
           <button type="button" className="vt-primary" disabled={disabled || removing || !dirty || !!review && !confirmed} onClick={() => void save()}>
             {review ? '确认保存' : mode === 'real' ? '核对并保存…' : '保存'}
           </button>
-        </div></>}
+        </div>
       </footer>
     </section>
   </div>;

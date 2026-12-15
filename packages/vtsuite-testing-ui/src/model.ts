@@ -27,6 +27,7 @@ export type Payload = Json & {
   command_id?: string;
   protocol_resource_id?: string;
   bin_resource_id?: string;
+  scene_frame?: { number: number; total: number; sha256: string };
   firmware_resource_id?: string;
   parameters?: Json;
   memory_writes?: Json[];

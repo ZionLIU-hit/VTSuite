@@ -46,9 +46,9 @@ test('selected JSON export is independent of the active set and packet exports p
   assert.equal(controller.getSnapshot().modal?.version,'v2');
   assert.match(markup(),/状态\.xlsx/);
   assert.match(markup(),/导出 XLSX/);
-  assert.match(markup(),/实际解码位置（\+10 字节）/);
-  assert.match(markup(),/原始 EDS 位置（0 字节）/);
-  assert.match(markup(),/自定义 EDS 偏置/);
+  assert.match(markup(),/位置偏移（字节）"[^>]*value="0"/);
+  assert.match(markup(),/相对 JSON/);
+  assert.doesNotMatch(markup(),/原始 EDS|实际解码位置|自定义 EDS|偏置预览/);
   assert.match(markup(),/来源/);
   assert.match(markup(),/>XML</);
   assert.match(markup(),/>JSON</);
@@ -103,14 +103,12 @@ test('non-XLSX does not replace the current editor', async t => {
   assert.equal(controller.getSnapshot().editor,previous);
 });
 
-test('export origin distinguishes unchanged decoded, original EDS and signed absolute byte offsets', () => {
-  assert.deepEqual(exportOffset('decoded', '-10'), {});
-  assert.deepEqual(exportOffset('eds', '-10'), {exportEdsByteOffset:0});
-  for (const text of ['+10', '-10', '0', ' 10 ']) {
-    assert.deepEqual(exportOffset('custom', text), {exportEdsByteOffset:Number(text)});
+test('export uses a signed byte delta relative to the current JSON', () => {
+  for (const text of ['+10', '-10', '0', ' 10 ', '65535', '-65535']) {
+    assert.deepEqual(exportOffset(text), {exportByteDelta:Number(text)});
   }
   for (const text of ['', '+', '-65536', '65536', '0.125', '1e2']) {
-    assert.match(exportOffset('custom', text).error!, /整数/);
+    assert.match(exportOffset(text).error!, /整数/);
   }
 });
 

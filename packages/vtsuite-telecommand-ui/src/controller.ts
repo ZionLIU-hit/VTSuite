@@ -1,3 +1,4 @@
+import { SceneWorkspace } from './scene-workspace.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
 import type { TcCall, TcResult } from './remote.js';
@@ -10,7 +11,7 @@ export function reconcileFieldIds(fieldIds: string[], removedIndices: number[], 
   addedIds.forEach((id, index) => ids.splice(insertionIndex + index, 0, id));
   return ids;
 }
-import { acceptsContent, canSendPending, editPending, pendingBin, pendingInput, pendingStep, validatePending, type PendingItem, type PendingRoute, type QueueEdit, type TestBridge } from './pending.js';
+import { acceptsContent, canSendPending, editPending, pendingBin, pendingInput, pendingStep, sceneItems, type ScenePart, validatePending, type PendingItem, type PendingRoute, type QueueEdit, type TestBridge } from './pending.js';
 import { hasUniqueDecodedMatch } from './workspace-actions.js';
 import { compileInjection, injectionName, isParameterInjection, type ParameterItem } from './parameter-table.js';
 import { compileReplacement, replacementName, isTelemetryReplacement, type ReplacementRow } from './telemetry-replacement.js';
@@ -24,7 +25,7 @@ export interface TcState {
   reedit?: { hash: string; name: string };
 
   pending: PendingItem[]; currentPending: string; catalogRevision: number;
-  modelId: string; mode: 'protocol' | 'bin'; page: 'edit' | 'generate' | 'split' | 'catalog'; protocolTab: 'generate' | 'edit'; binTab: 'info' | 'decode'; selectedCommandIds: string[];
+  modelId: string; mode: 'protocol' | 'bin'; page: 'edit' | 'generate' | 'split' | 'scenes' | 'catalog'; protocolTab: 'generate' | 'edit'; binTab: 'info' | 'decode'; selectedCommandIds: string[];
   protocol?: TcResult; protocolDraft?: ProtocolDraft; commands: Record<string, any>[]; commandTotal: number; commandOffset?: number; commandQuery: string; collapsedCategories: string[];
   commandId: string; definition?: Record<string, any>; fields: FieldRow[]; fieldIdsByCommand: Record<string, string[]>; originalFields: Record<number, Record<string, any>>; fieldCount: number; fieldMatchedCount: number; nextFieldOffset?: number; fieldQuery: string;
   values: Record<string, any>; valuesByCommand: Record<string, Record<string, any>>; valueBindingsByCommand: Record<string, Record<string, Record<string, string>>>; valuesRevision: number; edits: Record<number, Record<string, any>>; removed: number[]; added: Record<string, any>[]; addedFieldIds: string[]; commandPatch: Record<string, any>; dirty: boolean;
@@ -39,6 +40,7 @@ const fieldInputIdentity = (field: Record<string, any>) => ({ input_type: String
 const sameInputIdentity = (left?: Record<string, string>, right?: Record<string, string>) => !!left && !!right && left.input_type === right.input_type && left.data_type === right.data_type && left.input_mode === right.input_mode;
 const allowed = new Set(['OK', 'PENDING_AUTH', 'EXISTING_REQUEST', 'IMPORT_REVIEW_REQUIRED', 'REVIEW_REQUIRED', 'AUTH_REJECTED', 'LOCAL_UDP_WRITTEN', 'LOCAL_SEND_FAILED', 'REGISTRATION_REQUIRED', 'OPEN_REQUEST_ACCEPTED']);
 export class TelecommandController {
+  readonly scenes=new SceneWorkspace(this);
   readonly scrollPositions = new Map<string, number>();
   private states = new Map<string, TcState>();
   private listeners = new Set<() => void>();
@@ -95,7 +97,7 @@ export class TelecommandController {
     await Promise.allSettled([...this.dirtyValueKeys].map(key => this.flushValueKey(key)));
     this.off();
   }
-  hasUnsavedChanges() { return [this.empty, ...this.states.values()].some(s => s.dirty || s.binSettingsDirty); }
+  hasUnsavedChanges() { return this.scenes.hasChanges() || [this.empty, ...this.states.values()].some(s => s.dirty || s.binSettingsDirty); }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.states.get(this.activeId) ?? this.empty;
   errorField() {
@@ -450,7 +452,7 @@ export class TelecommandController {
       if (restoreCommand) {
         const page = beforeOpen.page;
         await this.selectCommand(restoreCommand, true, page === 'edit' || page === 'generate' ? page : undefined);
-        if (page === 'catalog' || page === 'split') this.patch({ page, mode: 'bin' }, id);
+        if (page === 'catalog' || page === 'split' || page === 'scenes') this.patch({ page, mode: 'bin' }, id);
       }
     });
   }
@@ -1210,6 +1212,25 @@ export class TelecommandController {
     const s = this.getSnapshot();
     if (!rows.length || s.modelId !== model || rows.some(r => r.model !== model)) throw Error('型号已切换，未加入待发区。');
     this.patch({ page: 'catalog', mode: 'bin', pending: [...s.pending, ...rows], currentPending: rows[0].key }, model);
+  }
+  async enqueueScene(parts: readonly ScenePart[], modelId: string, target: 'standard' | 'dynamics', toTesting?: TestBridge) {
+    if (!modelId || this.activeId !== modelId) return false;
+    let done = false;
+    await this.work(toTesting ? '场景转入细则' : '场景加入待发区', async id => {
+      if (this.activeId !== id) throw Error('型号已切换，请返回原型号。');
+      const rows = sceneItems(id, parts, target);
+      this.catalogChanged(id);
+      if (toTesting) {
+        if (toTesting.commandDestination().modelId !== id) throw Error('测试细则型号不一致。');
+        const result = toTesting.addCommands(rows.map(pendingStep));
+        if (!result.ok) throw Error(result.error);
+        this.patch({ notice: '已转入 ' + result.count + ' 个场景步骤。' }, id);
+      } else {
+        this.appendPending(rows, id);
+      }
+      done = true;
+    }, true, modelId);
+    return done;
   }
   async enqueueBins(resourceIds: string[], expectedModelId = this.activeId, splitHashes?: readonly string[],
       routes?: ReadonlyMap<string, import('./pending.js').PendingRoute>) {

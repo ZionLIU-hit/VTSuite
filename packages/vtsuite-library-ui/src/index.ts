@@ -11,7 +11,6 @@ import type {} from '@deepseek-ai/dsh-workspace';
 import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools';
 import { projectFolders, type createServices } from '../../vtsuite-library/src/index.js';
 import { libraryRemote, type UiSource } from './remote.js';
-import { readVtcPreview } from './vtc-interface-preview.js';
 import { TelemetryFileKinds } from './telemetry-file-kind.js';
 import path from 'node:path';
 import { copyFile, realpath } from 'node:fs/promises';
@@ -294,11 +293,10 @@ export class LibraryUiHost extends TypertRemoteService {
       }
       if (operation === 'pick_file') {
         if (process.platform !== 'win32') return { status: 'UNSUPPORTED_PLATFORM', message: '文件选择需要 Windows Desktop；也可手动填写 Host 绝对路径。' };
-        const script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); Add-Type -AssemblyName System.Windows.Forms; $picker=New-Object System.Windows.Forms.OpenFileDialog; $picker.Title='选择登记到 VTSuite 的文件'; if($env:VTSUITE_PICK_TM -in '1','3'){$picker.Multiselect=($env:VTSUITE_PICK_TM -eq '3'); $picker.Title=if($picker.Multiselect){'导入遥测协议（可多选 XLSX、XML）'}else{'导入遥测协议'}; $picker.Filter='遥测协议 (*.json;*.xlsx;*.xml;*.xls;*.lzp;*.docx)|*.json;*.xlsx;*.xml;*.xls;*.lzp;*.docx|Excel 工作簿 (*.xlsx)|*.xlsx|XML (*.xml)|*.xml|JSON (*.json)|*.json|所有文件 (*.*)|*.*'}; if($env:VTSUITE_PICK_TM -eq '2'){$picker.Title='导入分包 XLSX'; $picker.Filter='Excel 工作簿 (*.xlsx)|*.xlsx'}; if($env:VTSUITE_PICK_TM -eq '4'){$picker.Title='对照 VTC 通信接口'; $picker.Filter='VTC 配置 (app_config.json)|app_config.json'}; $picker.CheckFileExists=$true; $owner=New-Object System.Windows.Forms.Form; $owner.TopMost=$true; $owner.ShowInTaskbar=$false; $owner.Opacity=0; $owner.Show(); try{if($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){if($picker.Multiselect){[Console]::Write((ConvertTo-Json -InputObject @($picker.FileNames) -Compress))}else{[Console]::Write($picker.FileName)}}}finally{$picker.Dispose();$owner.Dispose()}";
+        const script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); Add-Type -AssemblyName System.Windows.Forms; $picker=New-Object System.Windows.Forms.OpenFileDialog; $picker.Title='选择登记到 VTSuite 的文件'; if($env:VTSUITE_PICK_TM -in '1','3'){$picker.Multiselect=($env:VTSUITE_PICK_TM -eq '3'); $picker.Title=if($picker.Multiselect){'导入遥测协议（可多选 XLSX、XML）'}else{'导入遥测协议'}; $picker.Filter='遥测协议 (*.json;*.xlsx;*.xml;*.xls;*.lzp;*.docx)|*.json;*.xlsx;*.xml;*.xls;*.lzp;*.docx|Excel 工作簿 (*.xlsx)|*.xlsx|XML (*.xml)|*.xml|JSON (*.json)|*.json|所有文件 (*.*)|*.*'}; if($env:VTSUITE_PICK_TM -eq '2'){$picker.Title='导入分包 XLSX'; $picker.Filter='Excel 工作簿 (*.xlsx)|*.xlsx'}; if($env:VTSUITE_PICK_TM -in '5','6'){$picker.Multiselect=($env:VTSUITE_PICK_TM -eq '6'); $picker.Title='选择动力学工作簿'; $picker.Filter='Excel 工作簿 (*.xlsx)|*.xlsx'}; $picker.CheckFileExists=$true; $owner=New-Object System.Windows.Forms.Form; $owner.TopMost=$true; $owner.ShowInTaskbar=$false; $owner.Opacity=0; $owner.Show(); try{if($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){if($picker.Multiselect){[Console]::Write((ConvertTo-Json -InputObject @($picker.FileNames) -Compress))}else{[Console]::Write($picker.FileName)}}}finally{$picker.Dispose();$owner.Dispose()}";
         const result = await promisify(execFile)('powershell.exe', ['-NoProfile', '-STA', '-Command', script], { windowsHide: true, signal, encoding: 'utf8',
-          env: { ...process.env, VTSUITE_PICK_TM: args.purpose === 'vtc-compare' ? '4' : args.purpose === 'tm-import-batch' ? '3' : args.purpose === 'tm-packet' ? '2' : args.purpose === 'tm-import' ? '1' : '0' } });
-        if (args.purpose === 'vtc-compare') return readVtcPreview(result.stdout.trim());
-        if (args.purpose === 'tm-import-batch') {
+          env: { ...process.env, VTSUITE_PICK_TM: args.purpose === 'scene-batch' ? '6' : args.purpose === 'scene' ? '5' : args.purpose === 'tm-import-batch' ? '3' : args.purpose === 'tm-packet' ? '2' : args.purpose === 'tm-import' ? '1' : '0' } });
+        if (args.purpose === 'tm-import-batch' || args.purpose === 'scene-batch') {
           const paths: string[] = JSON.parse(result.stdout.trim() || '[]');
           return { status: 'OK', path: paths[0] ?? null, paths };
         }
