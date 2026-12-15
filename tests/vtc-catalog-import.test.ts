@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import ExcelJS from 'exceljs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
@@ -73,4 +74,46 @@ test('Standalone ordinary VTC JSON uses the existing protocol editor without ope
   const result=await f.req('install',id);
   assert.equal(result.protocolId,'p');assert.equal(f.registered.length,1);
   assert.equal(f.opened.length,0);
+});
+
+test('B command workbook preserves distinct codes with equal bytes and replaces names by snapshot',async t=>{
+  const f=await fixture(t), file=path.join(f.root,'发送指令集.xlsx');
+  const book=new ExcelJS.Workbook(),sheet=book.addWorksheet('sheet1');
+  sheet.addRow(['序号','名称','功能ID（十进制）','功能子ID（十进制）','内容（十六进制）','发送方向','备注']);
+  sheet.addRow(['00007','样例',1,2,'0001','系统管理单元','BZ3001']);
+  sheet.addRow([21,{richText:[{text:'合'},{text:'并'}]},1,2,'0001','系统管理单元','BZ3002']);
+  sheet.getCell('A3').numFmt='0000';
+  await book.xlsx.writeFile(file);
+  const store=new VtcCatalogStore();
+  let selected=file;
+  const run=async(action:string,id?:string):Promise<any>=>store.request(
+    {actor:{kind:'ui'},modelId:'m',rootPath:f.root,sources:[{id:'source',resourceKind:'command_library',
+    type:'directory',displayName:'指令',absolutePath:f.dir,modelId:'m',category:'指令'}]},
+    {action,id},new AbortController().signal,async()=>selected,
+    async()=>({status:'OK',openedCount:2}),async()=>{throw Error('unexpected protocol');});
+  const {preview}=await run('pick_b');
+  assert.equal(preview.bCount,2);
+  assert.equal(preview.bWorkbook,true);
+  await run('install',preview.id);
+  const {items}=await run('browse',preview.id);
+  assert.deepEqual(items.map((x:any)=>[x.code,x.name]),[['00007','样例'],['0021','合并']]);
+  const home=path.join(f.dir,preview.id,'B令');
+  for(const code of ['00007','0021'])assert.deepEqual(await readFile(path.join(home,code+'.bin')),Buffer.from([0,17,1,0,1]));
+  selected=(await run('export_b',preview.id)).path;
+  assert.equal((await run('pick_b')).preview.id,preview.id);
+  selected=file;
+  await run('pick_b');
+  sheet.getCell('B2').value='改名';
+  await book.xlsx.writeFile(file);
+  await assert.rejects(run('install',preview.id),/变化/);
+  const next=(await run('pick_b')).preview;
+  await run('install',next.id);
+  assert.equal((await run('browse',next.id)).items[0].name,'改名');
+  assert.equal((await run('browse',preview.id)).items[0].name,'样例');
+  sheet.getCell('A3').value=7;
+  await book.xlsx.writeFile(file);
+  await assert.rejects(run('pick_b'),/重复/);
+  sheet.getCell('A3').value=30;sheet.getCell('E3').value=1;
+  await book.xlsx.writeFile(file);
+  await assert.rejects(run('pick_b'),/HEX/);
 });

@@ -352,12 +352,13 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   useLayoutEffect(() => {
     const element = svg.current;
     if (!element) return;
-    const observer = new ResizeObserver(([entry]) => {
-      const { width, height } = entry.contentRect;
+    const measure = ({width,height}: DOMRectReadOnly) => {
       if (width > 0 && height > 0) {
         setCanvas(previous => previous.width === width && previous.height === height ? previous : { width, height });
       }
-    });
+    };
+    measure(element.getBoundingClientRect());
+    const observer = new ResizeObserver(([entry]) => measure(entry.contentRect));
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
@@ -477,14 +478,14 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   const showRightAxis = settings.series.some(series => series.axis === 'right');
   const ticksY = niceTicks(leftRange);
   const ticksRight = showRightAxis ? niceTicks(rightRange) : [];
-  const tickGutter = (ticks: number[]) => Math.max(58, 29 + 8 * Math.max(0, ...ticks.map(tick => numberText(tick).length)));
+  const tickGutter = (ticks: number[]) => Math.max(62, 32 + 9 * Math.max(0, ...ticks.map(tick => numberText(tick).length)));
   const leftGutter = type === 'xyz' ? 24 : tickGutter(ticksY);
   const rightGutter = type === 'xyz' ? 24 : showRightAxis ? tickGutter(ticksRight) : 18;
   const gutterScale = Math.min(1, Math.max(0, canvas.width - 55) / (leftGutter + rightGutter));
   const SVG = {
-    ...canvas, x: leftGutter * gutterScale, y: 18,
+    ...canvas, x: leftGutter * gutterScale, y: 24,
     widthPlot: Math.max(1, canvas.width - (leftGutter + rightGutter) * gutterScale),
-    heightPlot: Math.max(1, canvas.height - 62),
+    heightPlot: Math.max(1, canvas.height - 74),
   };
   const valueRange = leftRange;
   const plotEndX = SVG.x + SVG.widthPlot, plotEndY = SVG.y + SVG.heightPlot;
@@ -540,9 +541,14 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   const isTimePlot = type === 'time' || type === 'step';
   const tickMilliseconds = isTimePlot && !page && xRange[1] - xRange[0] < 10000;
   const tickLabelX = (tick: number) => isTimePlot ? timeText(tick, !!page, tickMilliseconds) : numberText(tick);
-  const tickSpacingX = Math.max(46, 10 + 8 * Math.max(tickLabelX(xRange[0]).length, tickLabelX(xRange[1]).length));
+  const tickSpacingX = Math.max(52, 14 + 9 * Math.max(tickLabelX(xRange[0]).length, tickLabelX(xRange[1]).length));
   const xTickCandidates = niceTicks(xRange, Math.max(2, Math.min(6, Math.floor(SVG.widthPlot / tickSpacingX) + 1)));
-  const ticksX = xTickCandidates.length > 1 ? xTickCandidates : xRange;
+  // End labels point inwards; reserve room for them on narrow split panes.
+  const tickSet = xTickCandidates.length > 1 ? xTickCandidates : xRange;
+  const firstX = screenX(tickSet[0]), lastX = screenX(tickSet[tickSet.length-1]);
+  const ticksX = lastX-firstX < tickSpacingX*2 ? [tickSet[0]]
+    : tickSet.filter((tick,i) => !i || i===tickSet.length-1 ||
+      (screenX(tick)-firstX >= tickSpacingX*1.45 && lastX-screenX(tick) >= tickSpacingX*1.45));
   const matchesManualSearch = telemetrySearch(manualQuery);
   const manualOptions = definitions.filter(item => matchesManualSearch(item.definition));
   const sources = state.protocol?.setMetadata?.sources ?? state.protocol?.protocol?.sources ?? [];
@@ -908,7 +914,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   const visibleLegendSeries = settings.series.filter(series =>
     type !== 'xy' || plotReferenceKey(series.reference) !== plotReferenceKey(references[0]!));
   const { x, y, width, height } = settings.legend;
-  const legendStyle:React.CSSProperties = { ...(settings.legend.positionMode==='right'?{left:'auto',right:'4%'}:{left:`${x}%`,right:'auto'}),top:`${y}%`,resize:'none',...(settings.legend.sizeMode==='manual'?{width:`${width}%`,height:`${height}%`}:{maxWidth:`${width}%`,maxHeight:`${height}%`}) };
+  const legendStyle:React.CSSProperties = { ...(settings.legend.positionMode==='right'?{left:'auto',right:'4%'}:{left:`${x}%`,right:'auto'}),top:`${y}%`,resize:'none',...(settings.legend.sizeMode==='manual'?{width:`${width}%`,height:`${height}%`}:{maxWidth:settings.legend.positionMode==='right'?`min(86%, max(240px, ${width}%))`:`min(${100-x}%, max(240px, ${width}%))`,maxHeight:`${height}%`}) };
   const curveControls = type==='xyz' ? <section className="vtm-plot-xyz-controls" aria-label="三维轨迹设置">
     <label><input type="checkbox" aria-label="三维轨迹启用" checked={settings.series.every(series=>series.visible)} onChange={event=>updateSettings(current=>{current.series.forEach(series=>{series.visible=event.target.checked;});return current;})}/>启用三维轨迹</label>
     <label>轨迹颜色{colorControl('三维轨迹',settings.series[0]?.color??PLOT_COLORS[0],color=>{const first=settings.series[0];if(first)patchSeries(plotReferenceKey(first.reference),{color});})}</label>
@@ -1020,6 +1026,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
       {!settingsOpen && <FloatingMessage text={error} tone="error" dismiss={() => setError('')}/>}
       {!settingsOpen && <FloatingMessage text={notice} timeout={5000} dismiss={() => setNotice('')}/>}
     </FloatingMessages>
+    <div className="vtm-plot-stage">
     <svg ref={svg} viewBox={`0 0 ${SVG.width} ${SVG.height}`} role="img" aria-label={`实时 ${type === 'step' ? '阶梯' : type.toUpperCase()} 图`} className="vtm-plot-canvas"
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { pointerDownHit.current = undefined; drag.current = undefined; }} onPointerLeave={() => { if (!drag.current) { setHover(undefined); setHoverHit(undefined); } }} onWheel={onWheel} onContextMenu={event => event.preventDefault()}>
       {type === 'xyz' ? <>
@@ -1033,11 +1040,11 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
         {selectedHit && <circle className="vtm-plot-selected-point" cx={selectedHit.x} cy={selectedHit.y} r="4.5" fill={selectedHit.color} stroke="var(--vtm-plot-bg)" strokeWidth="1.5" pointerEvents="none"/>}
         {(hoverHit ?? selectedHit) && (() => {
           const active = (hoverHit ?? selectedHit)!;
-          const bx = Math.min(active.x + 6, plotEndX - 186);
-          const by = Math.max(SVG.y + 3, active.y - 44);
-          return <g className="vtm-plot-callout" pointerEvents="none"><rect x={bx} y={by} width="180" height="40" rx="5" fill="var(--vtm-plot-card)" stroke="var(--tm-border, #d0d7e2)"/><text x={bx + 6} y={by + 13} >{active.seriesLabel}: {active.valueText}</text><text x={bx + 6} y={by + 28} fill="#9fb0c3" fontSize="10">{active.timeText}</text></g>;
+          const bx = Math.max(0,Math.min(active.x + 6, plotEndX - 250));
+          const by = Math.max(SVG.y + 3, active.y - 54);
+          return <g className="vtm-plot-callout" pointerEvents="none"><rect x={bx} y={by} width="246" height="48" rx="5" fill="var(--vtm-plot-card)" stroke="var(--tm-border, #d0d7e2)"/><text x={bx + 6} y={by + 18} >{active.seriesLabel}: {active.valueText}</text><text x={bx + 6} y={by + 38}>{active.timeText}</text></g>;
         })()}
-        <text x={plotEndX - 28} y={plotEndY - 8}>{settings.axes.x.label||definitionName(definitionByKey.get(refKey(references[0]!)), references[0])}</text>
+        <text x={plotEndX - 4} textAnchor="end" y={plotEndY - 8}>{settings.axes.x.label||definitionName(definitionByKey.get(refKey(references[0]!)), references[0])}</text>
         <text x={SVG.x + 8} y={SVG.y + 16}>{settings.axes.y.label||definitionName(definitionByKey.get(refKey(references[1]!)), references[1])}</text>
         <text x={SVG.x + 10} y={SVG.y + 35}>{settings.axes.z.label||definitionName(definitionByKey.get(refKey(references[2]!)), references[2])}</text>
         <text x={SVG.x} y={SVG.height - 12}>拖动旋转 · 滚轮缩放</text>
@@ -1063,13 +1070,13 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
         {(() => {
           const active = hoverHit ?? selectedHit;
           if (active && active.x >= SVG.x && active.x <= plotEndX && active.y >= SVG.y && active.y <= plotEndY) {
-            const boxWidth = 172;
-            const bx = Math.min(active.x + 6, plotEndX - boxWidth - 4);
-            const by = Math.max(SVG.y + 3, active.y - 44);
-            return <g className="vtm-crosshair" pointerEvents="none"><path d={`M${active.x} ${SVG.y}V${plotEndY}M${SVG.x} ${active.y}H${plotEndX}`} stroke="var(--vtm-plot-axis)" strokeOpacity=".55" strokeDasharray="3 3"/><rect x={bx} y={by} width={boxWidth} height="40" rx="5" fill="var(--vtm-plot-card)" stroke="var(--tm-border, #d0d7e2)"/><text x={bx + 5} y={by + 13} >{active.timeText}</text><text x={bx + 5} y={by + 29} >{active.seriesLabel}: {active.valueText}</text></g>;
+            const boxWidth = Math.min(246, SVG.width - 8);
+            const bx = Math.max(0, Math.min(active.x + 6, SVG.width - boxWidth - 4));
+            const by = Math.max(SVG.y + 3, active.y - 54);
+            return <g className="vtm-crosshair" pointerEvents="none"><path d={`M${active.x} ${SVG.y}V${plotEndY}M${SVG.x} ${active.y}H${plotEndX}`} stroke="var(--vtm-plot-axis)" strokeOpacity=".55" strokeDasharray="3 3"/><rect x={bx} y={by} width={boxWidth} height="48" rx="5" fill="var(--vtm-plot-card)" stroke="var(--tm-border, #d0d7e2)"/><text x={bx + 5} y={by + 18} >{active.timeText}</text><text x={bx + 5} y={by + 38} >{active.seriesLabel}: {active.valueText}</text></g>;
           }
           if (hover && hover.x >= SVG.x && hover.x <= plotEndX && hover.y >= SVG.y && hover.y <= plotEndY) {
-            return <g className="vtm-crosshair" pointerEvents="none"><path d={`M${hover.x} ${SVG.y}V${plotEndY}M${SVG.x} ${hover.y}H${plotEndX}`} stroke="var(--vtm-plot-axis)" strokeOpacity=".55" strokeDasharray="3 3"/><rect x={Math.min(hover.x + 6, plotEndX - 145)} y={Math.max(SVG.y + 3, hover.y - 35)} width="138" height="30" rx="5" fill="var(--vtm-plot-card)" stroke="var(--tm-border, #d0d7e2)"/><text x={Math.min(hover.x + 11, plotEndX - 140)} y={Math.max(SVG.y + 16, hover.y - 22)} >{type === 'time' || type === 'step' ? fullTimeText(hover.dataX,!!page) : `X ${numberText(hover.dataX)}`}</text><text x={Math.min(hover.x + 11, plotEndX - 140)} y={Math.max(SVG.y + 29, hover.y - 9)} >{yLabel}: {numberText(hover.dataY)}</text></g>;
+            return <g className="vtm-crosshair" pointerEvents="none"><path d={`M${hover.x} ${SVG.y}V${plotEndY}M${SVG.x} ${hover.y}H${plotEndX}`} stroke="var(--vtm-plot-axis)" strokeOpacity=".55" strokeDasharray="3 3"/><rect x={Math.min(hover.x + 6, plotEndX - 189)} y={Math.max(SVG.y + 3, hover.y - 53)} width="182" height="48" rx="5" fill="var(--vtm-plot-card)" stroke="var(--tm-border, #d0d7e2)"/><text x={Math.min(hover.x + 11, plotEndX - 184)} y={Math.max(SVG.y + 21, hover.y - 35)} >{type === 'time' || type === 'step' ? fullTimeText(hover.dataX,!!page) : `X ${numberText(hover.dataX)}`}</text><text x={Math.min(hover.x + 11, plotEndX - 184)} y={Math.max(SVG.y + 41, hover.y - 15)} >{yLabel}: {numberText(hover.dataY)}</text></g>;
           }
           return null;
         })()}
@@ -1100,5 +1107,6 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     </div>}
     {settings.showLegend && type === 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle} {...legendGestures}><button className="vtm-legend-entry vtm-legend-entry-xyz" aria-pressed={settings.series[0]?.visible ?? true} onClick={() => { const first = settings.series[0]; if (first) toggleSeries(plotReferenceKey(first.reference)); }}><LivePlotSwatch color={settings.series[0]?.color ?? PLOT_COLORS[0]} width={settings.series[0]?.lineWidth ?? 1.8} pattern={settings.series[0]?.linePattern}/><span>三维轨迹 {settings.view3d.azimuth.toFixed(0)}° / {settings.view3d.elevation.toFixed(0)}° · 缩放 {settings.view3d.zoom.toFixed(2)}x</span></button><button type="button" className="vtm-legend-resizer" aria-label="调整图例大小" title="拖动调整图例大小" onPointerDown={beginLegendResize} onPointerMove={moveLegendResize} onPointerUp={()=>{legendResize.current=undefined;}} onPointerCancel={()=>{legendResize.current=undefined;}}/></div>}
     {!samples.length && <span className="vtm-plot-empty">等待实时样本</span>}
+    </div>
   </section>;
 }

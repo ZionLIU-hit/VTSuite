@@ -58,6 +58,51 @@ private slots:
     QCOMPARE(meta.value("targetType").toString(),QString("dynamics"));
     QCOMPARE(meta.value("payloadSemantics").toString(),QString("full_datagram"));
   }
+  void bWorkbookPreservesCodesAndReplacesOnlyBReferences() {
+    QTemporaryDir temp;
+    const auto root=temp.filePath("library"), dir=temp.filePath("state");
+    EventStore events(dir);
+    TcService service(dir,events,"test",false,
+      [](const QByteArray&,const QString&,quint16,QString*) -> qint64 { qFatal("Unexpected datagram"); });
+    const QJsonArray sources{source("library",root)};
+    const QString a="VTC-SW-0123456789AB",b="VTC-SW-0123456789CD";
+    const QString original="组/下拉框指令/0001–0100/Z.bin";
+    auto prepare=[&](const QString& batch,bool workbook){
+      QJsonObject bins;
+      auto add=[&](const QString& file,const QString& id){
+        const auto path=root+"/"+batch+"/"+file;
+        QVERIFY(writeBin(path));
+        const QJsonObject control{{"function_id",1},{"interface_id",2},{"unit_id",0},{"node","VXWORKBB"}};
+        QJsonObject binding{{"name","示例"},{"sha256",fileVersion(path)},{"sunwise_control",control}};
+        if(workbook)binding["b_number"]="002";
+        bins[file]=QJsonObject{{"resource_id",id},{"target_type","standard"},{"binary_payload_semantics","command_payload"},{"main_control_binding",binding}};
+      };
+      if(workbook)add("B令/0002.bin","SW_XLSX_MENU_0002");
+      else{
+        add(original,"SW_XLSX_MENU_0001");
+        add("组/下拉框指令/0101–0200/A.bin","SW_XLSX_MENU_0102");
+        add("普通.bin","SW_XLSX_2");
+      }
+      QFile f(root+"/"+batch+"/bin-settings.json");QVERIFY(f.open(QIODevice::WriteOnly));
+      f.write(QJsonDocument(QJsonObject{{"bins",bins},{"schema_version","1.0"},{"b_commands",workbook}}).toJson());
+    };
+    prepare(a,false);prepare(b,true);
+    auto open=[&](const QString& batch){return query(service,sources,"workset.openDirectory",{{"resourceId",ResourceScope::id("library",batch)}});};
+    auto list=[&](const QString& folder){return query(service,sources,"list",{{"folder",folder},{"openedOnly",true}});};
+    QCOMPARE(open(a).value("openedCount").toInt(),3);
+    const auto page=list(root+"/"+a+"/组/B令");
+    QCOMPARE(page.value("total").toInt(),2);
+    QCOMPARE(page.value("folders").toArray().size(),2);
+    auto code=[](const QJsonObject& page){return page.value("items").toArray().first().toObject().value("metadata").toObject().value("commandCode").toString();};
+    QCOMPARE(code(page),"0001");
+    QCOMPARE(open(b).value("openedCount").toInt(),1);
+    QCOMPARE(list("").value("total").toInt(),2);
+    QCOMPARE(code(list(root+"/"+b+"/B令")),"002");
+    QCOMPARE(open(a).value("skippedB").toInt(),2);
+    QCOMPARE(list("").value("total").toInt(),2);
+    QVERIFY(QFileInfo::exists(root+"/"+a+"/"+original));
+  }
+
   void vtcIndexedSourcesStayReadOnlyAcrossRegistrations() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

@@ -1203,6 +1203,25 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
   </HistoryDialog>;
 }
 
+// Never send a speculative query for a hidden panel. A resize may generate
+// dozens of readings; the canvas scales immediately, but fetch only the last.
+export function historyViewportSizing(apply: (width: number) => void) {
+  let current = 0, target = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    measure(width: number) {
+      const next = width > 0 ? Math.max(240, Math.round(width)) : 0;
+      if (target === next) return;
+      target = next;
+      clearTimeout(timer);
+      if (current === target) return;
+      if (!current || !target) { current = target; apply(current); return; }
+      timer = setTimeout(() => { current = target; apply(current); }, 100);
+    },
+    dispose() { clearTimeout(timer); },
+  };
+}
+
 function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axisOptions, settings,
   onSettingsChange, onAxesChange, boxZoom, onBoxZoomEnd, referenceLinked, referenceTimeNs, onReferenceTimeChange,
   linkedReferencePreview, onReferencePreview, cameraPan, onCameraPanChange, showStart, showEnd,
@@ -1282,17 +1301,16 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   const fullWindow = fromNs === tab.fromNs && toNs === tab.toNs;
   useLayoutEffect(() => {
     if (!element.current) return;
-    const updateWidth = (width: number) => {
-      const next = Math.max(240, Math.round(width || 760));
-      setWidth(current => current === next ? current : next);
-    };
-    updateWidth(element.current.getBoundingClientRect().width);
-    if (typeof ResizeObserver === 'undefined') return;
+    const sizing = historyViewportSizing(setWidth);
+    if (typeof ResizeObserver === 'undefined') {
+      sizing.measure(element.current.getBoundingClientRect().width || 760);
+      return;
+    }
     const observer = new ResizeObserver(entries => {
-      updateWidth(entries[0]?.contentRect.width ?? element.current?.getBoundingClientRect().width ?? 760);
+      if (entries[0]) sizing.measure(entries[0].contentRect.width);
     });
     observer.observe(element.current);
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); sizing.dispose(); };
   }, []);
   useEffect(() => {
     if (!plotIds.length || width < 240) { setLoading(false); return; }

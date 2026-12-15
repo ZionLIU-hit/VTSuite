@@ -24,6 +24,7 @@ import type { ModelCommunicationSettings } from '../../vtsuite-library/src/catal
 import type { DirectoryBrowseChild as BrowseChild } from './directory-browser.js';
 import styles from './styles.css';
 import typography from './typography.css';
+import workbenchHeader from './workbench-header.css';
 import { registerSharedSidebar } from './shared-sidebar.js';
 import { SatelliteMark } from './icons.js';
 import { NativeAgentPane } from './agent.js';
@@ -193,7 +194,7 @@ function mountUi(root: Context) {
   };
   const EventLog: VTSuiteWorkbench['EventLog'] = props => <EventPanel {...props} request={requestEvents} onPickDirectory={pickEventDirectory}/>;
   ctx.provide('vtsuiteWorkbench', { library: controller, EventLog });
-  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/library-ui'; style.textContent = typography + styles; document.head.append(style); return () => style.remove(); });
+  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/library-ui'; style.textContent = typography + styles + workbenchHeader; document.head.append(style); return () => style.remove(); });
 
   function EmbeddedAgent(props: PropsRuntime<'vtsuite.agent'> & PropsRenderFactories) {
 
@@ -884,7 +885,7 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
     if (child.directory) {
       const childExpanded = expandedPaths.has(child.browseId);
       return <div className="vt-browse-directory" key={child.browseId}>
-      <div className={'vt-browse-directory-row' + (striped ? ' vt-resource-striped' : '')} style={{ paddingInlineStart: Math.min(depth * 16, 320) }} onContextMenu={event => void showFileMenu(event, child)}>
+      <div className={'vt-browse-directory-row' + (striped ? ' vt-resource-striped' : '')} style={{ paddingInlineStart: Math.min(depth * 12, 240) }} onContextMenu={event => void showFileMenu(event, child)}>
         <button type="button" className="vt-directory-toggle" title={childTitle(child)} aria-expanded={childExpanded}
           onClick={() => setExpandedPaths(previous => {
             const next = new Set(previous);
@@ -903,7 +904,7 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
       </div>
     </div>;
     }
-    return <div className={'vt-browse-file' + (striped ? ' vt-resource-striped' : '')} key={child.browseId} style={{ paddingInlineStart: Math.min(depth * 16, 320) }} onContextMenu={event => void showFileMenu(event, child)}>
+    return <div className={'vt-browse-file' + (striped ? ' vt-resource-striped' : '')} key={child.browseId} style={{ paddingInlineStart: Math.min(depth * 12, 240) }} onContextMenu={event => void showFileMenu(event, child)}>
       <Glyph kind="file"/>
       <span title={childTitle(child)}
         {...commandDragProps(libraryCommandDrag(rootSource, child.resourceId, child.name))}>{child.name}</span>

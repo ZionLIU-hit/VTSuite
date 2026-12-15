@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { TelemetryController, packetKeyFromPageId, packetPageId, packetPageTitles } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
-import { defaultHiddenColumns, definitionClipboard, displayCell, displayColumns, fitColumnWidths, liveRowStripe, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths } from '../packages/vtsuite-telemetry-ui/src/table.js';
+import { liveTableColumns, combinedCell, defaultHiddenColumns, definitionClipboard, displayCell, displayColumns, fitColumnWidths, liveRowStripe, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths } from '../packages/vtsuite-telemetry-ui/src/table.js';
 import { createSearchMatcher, telemetrySearch } from '../packages/vtsuite-telemetry-ui/src/telemetry-search.js';
 
 const definition = { id: 'TM001', name: '温度', sourceSymbol: 'Temperature', unit: '℃', enumMapping: { '0': '关闭', '1': '开启' } };
@@ -150,4 +150,26 @@ test('clicking packets opens distinct packet tabs with source disambiguation and
   } finally {
     controller.dispose();
   }
+});
+
+test('combined live readings keep exact values and byte order, including invalid data', () => {
+  const v = {hasData:true,quality:'VALID',rawValue:'18446744073709551615',engineeringValue:3,displayValue:'开启 (3)',rawHex:'0102',sourceRawHex:'0201'};
+  const reading = combinedCell(definition,v,'reading',0);
+  assert.equal(reading.text,'开启 (3)（原始 18446744073709551615）');
+  assert.equal(reading.title,'原始值  18446744073709551615\n工程值  3\n状态 / 对查  开启 (3)');
+  assert.equal(displayCell(definition,v,'codes',0),'0102 / 0201');
+  assert.equal(displayCell(definition,{...v,rawHex:'0201'},'codes',0),'0201');
+  assert.equal(displayCell(definition,{...v,rawValue:0,engineeringValue:0,displayValue:'0'},'reading',0),'0');
+  assert.equal(displayCell(definition,{...v,quality:'INVALID'},'reading',0),'');
+  assert.equal(displayCell(definition,{...v,quality:'PARSE_ERROR',rawHex:''},'codes',0),'字节 0201');
+});
+test('combined columns retain custom partial visibility, full data copy and split mode', () => {
+  const grouped=liveTableColumns(defaultHiddenColumns);
+  assert.deepEqual(grouped.visible.map(c=>c.key),['index','id','name','variable','reading','quality']);
+  assert.equal(grouped.choices.some(c=>c.key==='codes'),true);
+  const custom=liveTableColumns(['engineeringValue','sourceRawHex']);
+  assert.equal(custom.reading,false);
+  assert.equal(custom.code,false);
+  assert.deepEqual(custom.visible,displayColumns.filter(c=>c.key!=='engineeringValue'&&c.key!=='sourceRawHex'));
+  assert.deepEqual(liveTableColumns([],false,false).visible,displayColumns);
 });

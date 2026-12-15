@@ -6,10 +6,11 @@ export interface SelectionBasketProps {
   items: BasketItem[]; limit: number; onRemove(keys: string[]): void; onClear(): void;
   onCancel(): void; onComplete(): void; title?: string; message?: string; allowEmpty?: boolean;
   initialPosition?: Position;
+  className?: string; cancelLabel?: string; completeLabel?: string; children?: React.ReactNode;
 }
 
 export function SelectionBasket({ items, limit, onRemove, onClear, onCancel, onComplete, message, title, allowEmpty,
-  initialPosition }: SelectionBasketProps) {
+  initialPosition, className, cancelLabel = '取消', completeLabel = '完成并返回', children }: SelectionBasketProps) {
   const root = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const previousCount = useRef(items.length);
@@ -54,14 +55,29 @@ export function SelectionBasket({ items, limit, onRemove, onClear, onCancel, onC
     }
   };
   const label = title || '正在选择遥测';
-  return <aside className="vtm-selection-basket" role="dialog" aria-label={label} ref={root}
+  const focusChip = (index: number) => list.current?.querySelectorAll<HTMLButtonElement>('.vtm-basket-chip button:first-child')[index]?.focus();
+  return <aside className={'vtm-selection-basket' + (className ? ' ' + className : '')} role="dialog" aria-label={label} ref={root}
     style={position && { ...position, right: 'auto' }}
     onKeyDown={event => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onCancel(); return; }
+      if ((event.target as Element).closest('input,select,textarea')) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
         event.preventDefault(); event.stopPropagation(); setMarked([...keys]);
       }
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onCancel(); }
-      if (event.key === 'Delete' && active.size) { event.preventDefault(); event.stopPropagation(); remove([...active]); }
+      const chipIndex = (event.target as Element).closest<HTMLElement>('[data-chip-index]')?.dataset.chipIndex;
+      if ((event.key === 'Delete' || event.key === 'Backspace') && (active.size || chipIndex !== undefined)) {
+        event.preventDefault(); event.stopPropagation();
+        const indices = items.flatMap((item, i) => active.has(item.key) ? [i] : []);
+        if (!indices.length) indices.push(Number(chipIndex));
+        const next = Math.min(indices[0], items.length - indices.length - 1);
+        remove(indices.map(i => items[i].key));
+        if (next >= 0) requestAnimationFrame(() => focusChip(next));
+      }
+      if (chipIndex !== undefined && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) {
+        event.preventDefault(); event.stopPropagation();
+        const index = Number(chipIndex) + (event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1);
+        if (items[index]) { anchor.current = items[index].key; setMarked([items[index].key]); focusChip(index); }
+      }
     }}>
     <div className="vtm-basket-title"
       onPointerDown={e => {
@@ -80,7 +96,7 @@ export function SelectionBasket({ items, limit, onRemove, onClear, onCancel, onC
     </div>
     <div className="vtm-basket-list" ref={list}>
       {!items.length && <div className="vtm-basket-empty">尚未添加遥测</div>}
-      {items.map((item, index) => <div className="vtm-basket-chip" key={item.key} data-active={active.has(item.key)}
+      {items.map((item, index) => <div className="vtm-basket-chip" key={item.key} data-chip-index={index} data-active={active.has(item.key)}
         title={[item.name, item.id, item.detail].filter(Boolean).join(' · ')}>
         <button type="button" aria-pressed={active.has(item.key)} onClick={e => mark(e, item.key, index)}>
           {item.name && item.name !== item.id && <span>{item.name}</span>}<code>{item.id}</code>
@@ -88,13 +104,14 @@ export function SelectionBasket({ items, limit, onRemove, onClear, onCancel, onC
         <button type="button" aria-label={'移除 ' + item.id} onClick={() => remove([item.key])}>×</button>
       </div>)}
     </div>
+    {children}
     {message && <div role="status" className="vtm-basket-status">{message}</div>}
     <div className="vtm-basket-controls">
       <button type="button" disabled={!active.size} onClick={() => remove([...active])}>移除</button>
       <button type="button" disabled={!items.length} onClick={() => { setMarked([]); anchor.current = undefined; onClear(); }}>清空</button>
-      <button type="button" onClick={onCancel}>取消</button>
+      <button type="button" onClick={onCancel}>{cancelLabel}</button>
       <button type="button" disabled={(!items.length && !allowEmpty) || (limit > 0 && items.length > limit)}
-        onClick={onComplete}>完成并返回</button>
+        onClick={onComplete}>{completeLabel}</button>
     </div>
   </aside>;
 }

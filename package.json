@@ -49,6 +49,7 @@
     "proper-lockfile": "4.1.2",
     "react": "18.3.1",
     "react-dom": "18.3.1",
+    "saxes": "5.0.1",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",
     "zod": "4.4.3"

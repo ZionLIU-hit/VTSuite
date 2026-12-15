@@ -57,7 +57,7 @@ export class TelecommandGateway extends TypertRemoteService {
         if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
         return await this.catalogs.request(scope, args, signal, async () => {
           const picker = this.ctx.get('vtsuiteLibraryUi') as { request(op: string, args: {}, signal: AbortSignal): Promise<any> } | undefined;
-          const result = await picker?.request('pick_file', {}, signal);
+          const result = await picker?.request('pick_file', args.action==='pick_b'?{purpose:'b-workbook'}:{}, signal);
           if (result?.status !== 'OK') throw new RuntimeFailure('FILE_PICK_FAILED', '无法选择 VTC 协议文件。');
           return result.path || null;
         }, id => service.forModel('tc.bin.workset.openDirectory', { modelId: scope.modelId, resourceId: id }, signal),

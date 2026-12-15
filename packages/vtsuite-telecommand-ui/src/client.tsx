@@ -11,6 +11,7 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type {} from '../../vtsuite-library-ui/src/workbench.js';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
+import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
 import { CommunicationSettingsDialog } from '../../vtsuite-library-ui/src/communication-settings.js';
 import { BinImportDialog, BinImportSourceDialog } from '../../vtsuite-library-ui/src/resource-import-dialogs.js';
@@ -117,12 +118,19 @@ function mount(root: Context) {
     useEffect(() => { void controller.refreshStatus(); }, []);
     useEffect(() => () => controller.dismissNotice(state.modelId), [controller, state.modelId]);
     const active = controller.runtime.status === 'OK';
-    return <div className="vt-workbench vtc-workbench" data-agent-expanded={state.agentExpanded} data-testid="telecommand-workbench"><main className="vtc-main vt-message-anchor" aria-label="遥控工作区"><header className="vtc-page-header"><div><strong>遥控</strong><span className="vtc-library-indicator" title={state.protocol?.file?.path}
+    return <div className="vt-workbench vtc-workbench" data-agent-expanded={state.agentExpanded} data-testid="telecommand-workbench"><main className="vtc-main vt-message-anchor" aria-label="遥控工作区"><WorkbenchHeader kind="telecommand"
+        model={model ? model.name + (model.code ? ' · ' + model.code : '') : undefined}
+        actionsClassName="vtc-page-actions" context={<>
+          <span className="vtc-library-indicator" title={state.protocol?.file?.path}
       {...commandDragProps(state.protocol?.resourceId && !state.dirty && !state.protocolDraft?.dirty && !state.externalChange
         ? { kind: 'protocol', modelId: state.modelId, resourceId: state.protocol.resourceId, name: state.protocol.file?.name || '遥控协议' }
-        : undefined)}>{state.protocol ? <>{state.protocol.file?.name}{state.dirty && <span className="vtc-library-dirty">未保存</span>}</> : '未加载协议库'}</span><span>{model?.name ?? '尚未选择型号'}{model?.code ? ` · ${model.code}` : ''}</span><span className={'vtc-runtime-status ' + (active ? 'is-ready' : '')}>{active ? controller.runtime.health?.state === 'BUSY' ? '服务忙' : '运行服务就绪' : controller.runtime.status === 'STARTING' ? '服务启动中' : '遥控服务不可用'}</span></div><div className="vtc-page-actions"><button disabled={!model || !!state.modal || !!state.busy} onClick={() => setInterfacesOpen(true)}>通信接口</button><FileMenu controller={controller} state={state} model={model} active={active} onOpenInterface={() => setInterfacesOpen(true)} onVtc={() => setVtcOpen(true)}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></div></header>
+        : undefined)}>{state.protocol ? <>{state.protocol.file?.name}{state.dirty && <span className="vtc-library-dirty">未保存</span>}</> : '未加载协议库'}</span>
+          <span className={'vtc-runtime-status ' + (active ? 'is-ready' : '')}>{active ? controller.runtime.health?.state === 'BUSY' ? '服务忙' : '运行服务就绪' : controller.runtime.status === 'STARTING' ? '服务启动中' : '遥控服务不可用'}</span>
+        </>}>
+        <button disabled={!model || !!state.modal || !!state.busy} onClick={() => setInterfacesOpen(true)}>通信接口</button><FileMenu controller={controller} state={state} model={model} active={active} onOpenInterface={() => setInterfacesOpen(true)} onVtc={() => setVtcOpen(true)}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button>
+      </WorkbenchHeader>
       <div className="vtc-work-tabs" role="tablist" aria-label="遥控工作页面">
-        {([['catalog', '发送管理'], ['generate', '指令生成'], ['edit', '指令编辑'], ['split', '文件切包'], ['scenes', '动力学场景']] as const).map(([page, label]) =>
+        {([['catalog', '发送管理'], ['generate', '指令生成'], ['edit', '协议编辑'], ['split', '文件切包'], ['scenes', '动力学场景']] as const).map(([page, label]) =>
           <button key={page} role="tab" aria-selected={state.page === page} disabled={!!state.modal}
             onClick={() => controller.patch(page === 'edit' || page === 'generate' ? { page, mode: 'protocol', protocolTab: page } : { page, mode: 'bin' })}>
             {label}{page === 'edit' && state.dirty ? ' *' : page === 'catalog' && state.pending.length ? ' (' + state.pending.length + ')' : ''}

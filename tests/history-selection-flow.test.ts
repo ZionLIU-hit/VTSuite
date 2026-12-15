@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { HistoryController, MAX_HISTORY_VARIABLES, type HistoryVariable } from '../packages/vtsuite-history/src/controller.js';
+import { HistoryController, historyGroupName, historyVariableKey, MAX_HISTORY_VARIABLES, type HistoryVariable } from '../packages/vtsuite-history/src/controller.js';
 import type { HistoryCall } from '../packages/vtsuite-history/src/remote.js';
 
 function recordingVariable(recordingId: string, telemetryId: string, packetId = 'packet-1', sourceId = 'source-A'): HistoryVariable {
@@ -310,5 +310,51 @@ test('history loads active-protocol variables and queries across recordings matc
     assert.equal(queryId, 'q-cross-1');
     const openCall = calls.find(entry => entry.operation === 'query.open');
     assert.deepEqual(openCall?.args.sourceIds, ['rec-1300', 'rec-1405']);
+  } finally { controller.dispose(); }
+});
+
+test('bulk removal keeps other packet bindings and clears the event context with the last chip', () => {
+  const controller = new HistoryController(async () => ({ status: 'OK' }));
+  try {
+    const items = ['first', 'second', 'third'].map(packet => liveVariable('TM001', packet));
+    controller.appendPending(items, { sourceIds: ['recording-1'] });
+    controller.removePendingKeys([historyVariableKey(items[0]), historyVariableKey(items[2])]);
+    assert.deepEqual(controller.getSnapshot().pendingVariables, [items[1]]);
+    assert.deepEqual(controller.getSnapshot().pendingContext?.sourceIds, ['recording-1']);
+    controller.removePendingKeys([historyVariableKey(items[1])]);
+    assert.equal(controller.getSnapshot().pendingContext, undefined);
+  } finally { controller.dispose(); }
+});
+
+test('live history browser resolves full identities and appends without consuming pending event choices', () => {
+  const controller = new HistoryController(async () => ({status:'OK'}));
+  try {
+    const pending = liveVariable('other');
+    controller.appendPending([pending], { fromNs: '999999' });
+    const first = { ...recordingVariable('rec','A','packet_123'), packetName:'平台状态', group:'平台' };
+    const second = { ...recordingVariable('rec','A','packet_456'), packetName:'环境数据', group:'平台' };
+    controller.patch({selectedSourceIds:['rec'], variables:[first,second], selectedVariables:[first]});
+    const selection = { identity:{telemetryId:'A',sourceId:'source-A',packetId:'packet_456'}, name:'温度' };
+    controller.appendBrowsed([selection, selection]);
+    const state = controller.getSnapshot();
+    assert.deepEqual(state.selectedVariables.map(historyGroupName),['平台状态','环境数据']);
+    assert.equal(state.selectedVariables[1]?.recordingId,'rec');
+    assert.deepEqual(state.pendingVariables,[pending]);
+    assert.equal(state.pendingContext?.fromNs,'999999');
+    controller.appendBrowsed([{telemetryId:'A'}]);
+    assert.match(controller.getSnapshot().error,/多个匹配项/);
+    assert.equal(controller.getSnapshot().selectedVariables.length,2);
+  } finally { controller.dispose(); }
+});
+
+test('live packet labels survive without a loaded recording catalog', () => {
+  const controller = new HistoryController(async () => ({status:'OK'}));
+  try {
+    controller.appendBrowsed([{name:'电压', packetName:'电源包',identity:{telemetryId:'A',sourceId:'s',packetId:'packet_123'}}]);
+    const [row] = controller.getSnapshot().selectedVariables;
+    assert.equal(historyGroupName(row!), '电源包');
+    assert.equal(row!.packetId,'packet_123');
+    assert.equal(historyGroupName({...row!,packetName:'',group:'平台'}), '平台');
+    assert.equal(historyGroupName({...row!,packetName:'',group:''}), '未命名分包');
   } finally { controller.dispose(); }
 });

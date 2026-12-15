@@ -50,12 +50,9 @@
 .vt-test-shell code { font: .9em/1.45 var(--vt-test-code); overflow-wrap: anywhere; }
 .vt-test-shell small, .vt-test-explorer small { color: var(--vt-test-muted); font-size: .88em; font-weight: 400; }
 .vt-test-shell fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-.vt-test-heading, .vt-test-document-bar, .vt-test-toolbar, .vt-test-actions, .vt-test-summary-line { display: flex; align-items: center; gap: 7px 10px; }
-.vt-test-heading, .vt-test-document-bar, .vt-test-toolbar { flex: none; flex-wrap: wrap; padding: 7px 14px; border-bottom: 1px solid var(--vt-test-line); }
-.vt-test-heading { justify-content: space-between; min-height: 47px; }
-.vt-test-heading > div:first-child { display: flex; align-items: center; min-width: 0; gap: 9px; }
-.vt-test-heading > div:first-child > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vt-test-muted); }
-.vt-test-heading svg, .vt-test-explorer-item svg { color: var(--vt-test-accent); flex: none; }
+.vt-test-document-bar, .vt-test-toolbar, .vt-test-actions, .vt-test-summary-line { display: flex; align-items: center; gap: 7px 10px; }
+.vt-test-document-bar, .vt-test-toolbar { flex: none; flex-wrap: wrap; padding: 7px 14px; border-bottom: 1px solid var(--vt-test-line); }
+.vt-test-explorer-item svg { color: var(--vt-test-accent); flex: none; }
 .vt-test-actions { flex-wrap: wrap; }
 .vt-test-spacer { flex: 1; }
 .vt-test-summary-line { flex-wrap: wrap; margin-bottom: 10px; }
@@ -568,7 +565,7 @@
   .vt-test-runtime .vt-test-table th, .vt-test-runtime .vt-test-table td { padding-inline: 5px; }
 }
 @container (max-width: 385px) {
-  .vt-test-heading, .vt-test-toolbar, .vt-test-document-bar, .vt-test-run-section, .vt-test-review-section { padding-inline: 7px; }
+  .vt-test-toolbar, .vt-test-document-bar, .vt-test-run-section, .vt-test-review-section { padding-inline: 7px; }
   .vt-test-phases { padding-inline: 3px; gap: 1px; }
   .vt-test-main .vt-test-phases button { padding-inline: 5px; }
   .vt-test-main .vt-test-phases button > span { display: none; }
@@ -628,3 +625,11 @@
 }
 
 .vt-test-explorer input.vt-test-spec-search{display:block;width:calc(100% - 16px);min-width:0;box-sizing:border-box;margin:4px 8px 8px;padding:5px 8px;border-radius:5px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:inherit;font:inherit}
+
+.vt-test-sequence-note { margin:8px 0; color:var(--vt-test-muted); }
+.vt-test-master.vt-test-preview-layout { height:auto; max-height:min(56vh,560px); min-height:0; }
+.vt-test-master .vt-test-table-scroll { max-height:inherit; }
+.vt-test-master .vt-test-table { min-width:600px; }
+.vt-test-master td:is(:first-child,:nth-child(3),:nth-child(4)) { white-space:nowrap; width:1%; }
+.vt-test-master td:last-child { width:28%; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.vt-test-master td:last-child small { color:var(--vt-test-muted); font-family:Consolas,monospace; }

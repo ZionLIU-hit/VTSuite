@@ -1,3 +1,4 @@
+import { isDecodedViewport } from './history-viewport.js';
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 const useIsomorphicLayoutEffect = typeof document === 'undefined' ? useEffect : useLayoutEffect;
 import { isolatedHistoryImage, nearestIsolatedIndex, type IsolatedHistoryPoints } from './history-isolated.js';
@@ -1241,7 +1242,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   const baseInnerWidth = Math.max(mode === 'xy' ? 60 : 120, plotWidth - baseInsets.left - baseInsets.right);
   const innerHeight = Math.max(100, plotHeight - baseInsets.top - baseInsets.bottom);
   const series = useMemo<NormalizedHistoricalPlotSeries[]>(() =>
-    data.series.map(item => ({ ...item, points: item.points.map(normalizePlotPoint) })), [data.series]);
+    data.series.map(item => ({ ...item, points: isDecodedViewport(item.points) ? item.points : item.points.map(normalizePlotPoint) })), [data.series]);
   const availableAxesKey = JSON.stringify(availableAxes.map(axis => [axis.variableId, axis.reference?.sourceId ?? '',
     axis.reference?.packetId ?? '', axis.reference?.telemetryId ?? '', axis.isState === true]));
   const seriesSettingsById = useMemo(() => new Map(availableAxes.map(axis => {
@@ -1517,42 +1518,39 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     const explicitRange = windowStart !== undefined && windowEnd !== undefined && windowEnd > windowStart;
     let origin = explicitRange ? windowStart : 0n;
     let maxTime = origin;
-    for (const item of series) for (const point of item.points) {
-      try {
-        const ns = BigInt(point.receiveNs);
-        if (!explicitRange && (origin === 0n || ns < origin)) origin = ns;
-      } catch {
-        // Invalid timestamps are represented as gaps.
+    // A frozen time range already supplies both bounds. For auto-ranging, gather
+    // timestamps and axis extrema in the same pass, without per-point arrays.
+    const allNumeric: number[] = [], leftNumeric: number[] = [], rightNumeric: number[] = [];
+    const activityExtrema: number[] = [];
+    const activitySeries = new Set<NormalizedHistoricalPlotSeries>();
+    let hasTime = false;
+    for (const item of series) {
+      const visible = isSeriesVisible(item.variableId);
+      const axis = seriesAxisById.get(item.variableId) === 'right' ? rightNumeric : leftNumeric;
+      const valueMode = valueModeBySeriesId.get(item.variableId) ?? activeValueMode;
+      for (const point of item.points) {
+        if (!explicitRange) {
+          const ns = readNs(point.receiveNs);
+          if (ns !== undefined) {
+            if (!hasTime || ns < origin) origin = ns;
+            if (!hasTime || ns > maxTime) maxTime = ns;
+            hasTime = true;
+          }
+        }
+        if (visible && validPoint(point)) {
+          const value = plotPointNumber(point, valueMode, item.isState);
+          if (value !== undefined) { axis.push(value); allNumeric.push(value); }
+        }
+        if (!point.denseStateActivity) continue;
+        activitySeries.add(item);
+        const minimum = numberValue(String(point.stateActivityMinimum ?? point.stateActivityMinimumExactText ?? ''));
+        const maximum = numberValue(String(point.stateActivityMaximum ?? point.stateActivityMaximumExactText ?? ''));
+        if (minimum !== undefined) activityExtrema.push(minimum);
+        if (maximum !== undefined) activityExtrema.push(maximum);
       }
     }
-    maxTime = origin;
-    for (const item of series) for (const point of item.points) {
-      try { const ns = BigInt(point.receiveNs); if (ns > maxTime) maxTime = ns; } catch { /* An invalid timestamp stays a gap. */ }
-    }
-    const allNumeric = series.filter(item => isSeriesVisible(item.variableId)).flatMap(item => item.points.flatMap(point => {
-      if (!validPoint(point)) return [];
-      const value = plotPointNumber(point, valueModeBySeriesId.get(item.variableId) ?? activeValueMode, item.isState);
-      return value === undefined ? [] : [value];
-    }));
-    const leftNumeric = series.filter(item => isSeriesVisible(item.variableId) && seriesAxisById.get(item.variableId) !== 'right').flatMap(item => item.points.flatMap(point => {
-      if (!validPoint(point)) return [];
-      const value = plotPointNumber(point, valueModeBySeriesId.get(item.variableId) ?? activeValueMode, item.isState);
-      return value === undefined ? [] : [value];
-    }));
-    const rightNumeric = series.filter(item => isSeriesVisible(item.variableId) && seriesAxisById.get(item.variableId) === 'right').flatMap(item => item.points.flatMap(point => {
-      if (!validPoint(point)) return [];
-      const value = plotPointNumber(point, valueModeBySeriesId.get(item.variableId) ?? activeValueMode, item.isState);
-      return value === undefined ? [] : [value];
-    }));
-    const activityExtrema = series.flatMap(item => item.points.flatMap(point => {
-      if (!point.denseStateActivity) return [];
-      const minimum = numberValue(String(point.stateActivityMinimum ?? point.stateActivityMinimumExactText ?? ''));
-      const maximum = numberValue(String(point.stateActivityMaximum ?? point.stateActivityMaximumExactText ?? ''));
-      return [minimum, maximum].filter((value): value is number => value !== undefined);
-    }));
     const endSeconds = explicitRange ? Math.max(1e-9, Number(windowEnd - windowStart) / 1e9)
       : origin === 0n ? 1 : Math.max(1e-9, Number(maxTime - origin) / 1e9);
-    const hasTime = series.some(item => item.points.some(point => /^-?\d+$/.test(point.receiveNs)));
     const timeBounds: [number, number] = hasTime || explicitRange
       ? [0, endSeconds] : [0, 1];
     if (timeBounds[0] === timeBounds[1]) timeBounds[1] = 1;
@@ -1571,22 +1569,15 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           y: scale(value.y, yRange, insets.top, insets.top + innerHeight, true),
           source: value.point, breakBefore: points.at(-1) === null });
       }
-      const isolatedPoints: XYPoint[] = [];
-      let segment: XYPoint[] = [];
-      const finishSegment = () => {
-        if (segment.length === 1) isolatedPoints.push(segment[0]!);
-        segment = [];
-      };
-      for (const value of values) {
-        if (!value || value.breakBefore) finishSegment();
-        if (value) segment.push({
-          x: scale(value.x, xRange, insets.left, graphRight),
-          y: scale(value.y, yRange, insets.top, insets.top + innerHeight, true), source: value.point,
-        });
+      const plotted: XYPoint[] = [], isolatedPoints: XYPoint[] = [];
+      let monotonicX = true;
+      for (let i = 0; i < points.length; i++) {
+        const point = points[i];
+        if (!point) continue;
+        if (!points[i - 1] && !points[i + 1]) isolatedPoints.push(point);
+        if (plotted.length && plotted[plotted.length - 1]!.x > point.x) monotonicX = false;
+        plotted.push(point);
       }
-      finishSegment();
-      const plotted = points.filter((point): point is XYPoint => !!point);
-      const monotonicX = plotted.every((point, pointIndex) => pointIndex === 0 || point.x >= plotted[pointIndex - 1]!.x);
       const style = seriesSettings(series.variableId);
       return { id: series.variableId, name: style?.label || series.name, unit: series.unit ?? '',
         color: style?.color ?? COLORS[index % COLORS.length], lineWidth: style?.lineWidth ?? 1.8,
@@ -1600,19 +1591,21 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     if (mode === 'time' || mode === 'step') {
       const xRange = configuredBounds(plotSettings?.axes.x, [], timeBounds);
       const paths = series.map((item, index) => {
-        let priorSegment: string | undefined;
+        let prior: HistoricalPlotPoint | undefined;
+        const valueMode = valueModeBySeriesId.get(item.variableId) ?? activeValueMode;
         const values = item.points.map(point => {
-          const segment = JSON.stringify([point.session ?? '', point.source ?? '', point.channel ?? '', point.timeSegment ?? '']);
-          const breakBefore = point.breakBefore || (priorSegment !== undefined && segment !== priorSegment);
-          priorSegment = segment;
-          if (point.denseStateActivity) return undefined;
-          if (!validPoint(point)) return undefined;
+          const breakBefore = point.breakBefore || (prior !== undefined &&
+            (prior.session !== point.session || prior.source !== point.source || prior.channel !== point.channel ||
+             (prior.timeSegment ?? '') !== (point.timeSegment ?? '')));
+          prior = point;
+          if (point.denseStateActivity || !validPoint(point)) return undefined;
           const x = relativeTime(point.receiveNs, origin);
-      const y = plotPointNumber(point, valueModeBySeriesId.get(item.variableId) ?? activeValueMode, item.isState);
+          const y = plotPointNumber(point, valueMode, item.isState);
           return x === undefined || y === undefined ? undefined : { point, x, y, breakBefore };
         });
         const path = makeSeries(item, values, index, xRange,
           seriesAxisById.get(item.variableId) === 'right' ? rightBounds : yBounds);
+        if (!activitySeries.has(item)) return path;
         path.activityBands = item.points.flatMap(point => {
           if (!point.denseStateActivity || !/^\d+$/.test(point.stateActivityFromNs ?? '')
               || !/^\d+$/.test(point.stateActivityToNs ?? '')) return [];

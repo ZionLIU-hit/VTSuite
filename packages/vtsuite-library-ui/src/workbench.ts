@@ -16,7 +16,7 @@ export interface VTSuiteWorkbench {
   renderReportPlot?: import('./report-types.js').RenderReportPlot;
   monitoring?: { add(definitions: Record<string, any>[]): void };
   history?: {
-    append(references: { telemetryId: string; sourceId: string; packetId: string; name?: string; variableName?: string; unit?: string }[]): void;
+    append(references: { telemetryId: string; sourceId: string; packetId: string; sourceName?: string; packetName?: string; name?: string; variableName?: string; unit?: string }[]): void;
     fromEvent(event: Record<string, unknown>): void;
   };
   telemetrySelection?: {

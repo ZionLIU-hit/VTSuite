@@ -88,6 +88,10 @@ private slots:
     variable.dataType = TelemetryDataType::UInt64;
     variable.declaredLength = 8;
     variable.bitWidth = 64;
+    auto packet = std::make_shared<TelemetryPacketRoute>();
+    packet->id = QStringLiteral("packet_ab12");
+    packet->name = QStringLiteral("平台状态");
+    variable.packetBindings.append(TelemetryPacketBinding{packet->id, {}, packet});
     context.currentProtocol = std::make_shared<HistoryCurrentProtocol>();
     context.currentProtocol->setCurrent({variable}, {});
     context.protocolGeneration = context.currentProtocol->generation();
@@ -102,6 +106,11 @@ private slots:
     QCOMPARE(both.last().toObject().value("id").toString(), sessions.first());
     args["recordingId"] = sessions.first();
     QCOMPARE(service.call("tm.history.variables", args, {}, context).value("variables").toArray().size(), 1);
+    args["keyword"] = QStringLiteral("  平台状态 电压  v  ");
+    const auto match = service.call("tm.history.variables", args, {}, context).value("variables").toArray();
+    QCOMPARE(match.size(), 1);
+    QCOMPARE(match.first().toObject().value("packetId").toString(), packet->id);
+    QCOMPARE(match.first().toObject().value("packetName").toString(), packet->name);
     args["keyword"] = QStringLiteral("  电压  v  ");
     QCOMPARE(service.call("tm.history.variables", args, {}, context).value("variables").toArray().size(), 1);
     args["keyword"] = QStringLiteral("电压 电流");

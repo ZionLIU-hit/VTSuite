@@ -89,3 +89,29 @@ test('empty, single and overflowing selections keep one scrollable list before t
     assert.equal(html.match(/class="vtm-basket-chip"/g)?.length ?? 0, count);
   }
 });
+
+test('the same telemetry ID resolves the selected source and packet titles during browse and completion', t => {
+  const { c, request, results } = setup(); t.after(() => c.dispose());
+  c.patch({ protocol: { status: 'OK', resourceId: 'p', version: 'v1', setMetadata: { sources: [
+    { sourceId: 's', groupName: '主机', protocol: { telemetryModel: { packets: [
+      { id: 'p1', name: '快包' }, { id: 'p2', name: '慢包' },
+    ] } } },
+    { sourceId: 'other', groupName: '备机', protocol: { telemetryModel: { packets: [{ id: 'p1', name: '其他包' }] } } },
+  ] } } });
+  c.beginSelection(request);
+  c.addSelection([key('p1'), key('p2')]);
+  c.finishSelection();
+  assert.deepEqual(results[0].map(d => [d.sourceName, d.packetName, d.identity.packetId]), [
+    ['主机', '快包', 'p1'], ['主机', '慢包', 'p2'],
+  ]);
+});
+
+test('history pending uses the shared basket without losing its source picker and excess items', () => {
+  const html = renderToStaticMarkup(createElement(SelectionBasket, {
+    title: '待加入历史查询', className: 'vh-pending', completeLabel: '确认', cancelLabel: '关闭', limit: 0,
+    items: Array.from({ length: 105 }, (_, i) => ({ key: String(i), name: '温度', id: 'TM' + i, detail: '快包' })),
+    message: '超过上限', onClear() {}, onRemove() {}, onCancel() {}, onComplete() {},
+  }, createElement('select', { 'aria-label': '事件录制' })));
+  assert.match(html,/vtm-selection-basket vh-pending.*待加入历史查询 · 105 项.*温度 · TM0 · 快包.*事件录制.*超过上限.*关闭.*<button type="button">确认/s);
+  assert.equal(html.match(/class="vtm-basket-chip"/g)?.length, 105);
+});

@@ -37,6 +37,26 @@ export const packetKeyFromPageId = (pageId: string): string | undefined =>
 export function packetKey(ref: { sourceId: string; packetId: string }, definition: Definition) {
   return JSON.stringify([ref.sourceId, ref.packetId, ref.packetId ? '' : definition.subsystem ?? '']);
 }
+// The same definition can belong to different packets. Resolve the display
+// labels from the selected binding, never by telemetry ID alone.
+export function selectionLabels(state: Pick<TmState, 'protocol'>) {
+  const active = state.protocol?.setMetadata ?? state.protocol?.protocol;
+  const sources = new Map<string, string>();
+  const packets = new Map<string, Map<string, string>>();
+  const add = (id: string, protocol?: Definition) => packets.set(id, new Map(
+    (protocol?.telemetryModel?.packets ?? []).map((packet: Definition) => [String(packet.id), String(packet.name || '')])));
+  add('', active);
+  for (const source of active?.sources ?? []) {
+    sources.set(source.sourceId, source.groupName || source.protocol?.protocolName || '');
+    add(source.sourceId, source.protocol);
+  }
+  return (definition: Definition, ref = identity(definition)) => {
+    const names = packets.get(ref.sourceId) ?? (!sources.size ? packets.get('') : undefined);
+    const packetName = names?.get(ref.packetId) || definition.packetName || definition.subsystem;
+    const sourceName = sources.get(ref.sourceId) || definition.sourceName;
+    return { ...(packetName ? { packetName } : {}), ...(sourceName ? { sourceName } : {}) };
+  };
+}
 export function collectPacketGroups(state: Pick<TmState, 'protocol' | 'definitions'>) {
   const active = state.protocol?.setMetadata ?? state.protocol?.protocol;
   const groups = new Map<string, Map<string, { name: string; count: number }>>();
@@ -1350,13 +1370,14 @@ export class TelemetryController {
       request.cancelled();
       return false;
     }
+    const labels = selectionLabels(state);
     const catalog = new Map<string, Definition>();
     const byId = new Map<string, string[]>();
     for (const definition of state.definitions) {
       for (const ref of definitionReferences(definition)) {
         const key = refKey(ref);
         if (catalog.has(key)) continue;
-        catalog.set(key, { ...definition, identity: ref });
+        catalog.set(key, { ...definition, ...labels(definition, ref), identity: ref });
         const matches = byId.get(ref.telemetryId) ?? [];
         matches.push(key);
         byId.set(ref.telemetryId, matches);

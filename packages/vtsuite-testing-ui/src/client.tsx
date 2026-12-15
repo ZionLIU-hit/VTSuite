@@ -9,13 +9,14 @@ import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client';
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
 import type { PropsRenderFactories, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
+import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 import { testingRemote } from '../../vtsuite-testing/src/remote.js';
 import { Authoring } from './authoring.js';
-import { Dialog, Empty, Mark, MonitorMark, Status } from './components.js';
+import { Dialog, Empty, Mark, Status } from './components.js';
 import type { TcRead } from './command-fields.js';
 import type { CriterionValidator } from './step-editor.js';
 import { bindTestingAgent } from './agent-context.js';
@@ -271,9 +272,8 @@ function mount(ctx: Context) {
     const startExecution = async (args: Json) => c.ui(modelId, 'startExecution', args) as Promise<{ run: Run }>;
     return <div className="vt-test-shell" data-testid="testing-workbench">
       <main className="vt-test-main vt-message-anchor">
-        <header className="vt-test-heading"><div><Mark/><h1>测试细则</h1><span>{model?.name || '未选择型号'}</span></div>
-          <div className="vt-test-actions"><button disabled={!modelId || state.busy} onClick={() => void c.act(async id => c.list(id))}>刷新细则</button>
-            <button disabled={!modelId} aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button></div></header>
+        <WorkbenchHeader kind="testing" model={model?.name}><button disabled={!modelId || state.busy} onClick={() => void c.act(async id => c.list(id))}>刷新细则</button>
+            <button disabled={!modelId} aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button></WorkbenchHeader>
         <div className="vt-test-phases" aria-label="测试细则工作步骤">
           {phases.map(([key, title], index) => <button key={key} aria-current={state.phase === key ? 'step' : undefined}
             disabled={!modelId || state.busy} onClick={() => setPhase(key)}><span>{index + 1}</span>{title}</button>)}
@@ -323,7 +323,7 @@ function mount(ctx: Context) {
         <button className="vt-test-primary" disabled={state.busy || !state.draft?.name.trim()} onClick={async () => {
           await c.save();
           if (!c.getSnapshot().dirty && c.getSnapshot().modelId === modelId) { setImportGuard(false); setModal({ kind: 'import' }); }
-        }}>保存草稿并导入</button></>}><p>导入 Excel 会打开一份新草稿。请先保存当前编辑。</p>
+        }}>保存草稿并导入</button></>}><p>导入会打开一份新草稿。请先保存当前编辑。</p>
         {state.error && <p role="alert" className="vt-test-inline-alert">{state.error}</p>}
       </Dialog>}
       {modal?.kind === 'remove' && state.draft && <Dialog title="删除草稿" close={close} actions={<>
@@ -333,7 +333,7 @@ function mount(ctx: Context) {
         {state.publications.length > 0 && <p>该细则的已发布版本仍可从资源管理器查看。</p>}
         {state.error && <p role="alert" className="vt-test-inline-alert">{state.error}</p>}
       </Dialog>}
-      {modal?.kind === 'import' && <ImportDialog call={call} close={close} spreadsheets={spreadsheets} directories={directories} definitions={definitions}
+      {modal?.kind === 'import' && <ImportDialog key={modelId} modelId={modelId} call={call} close={close} spreadsheets={spreadsheets} directories={directories} definitions={definitions}
         resources={resources} imported={specification => { if (c.getSnapshot().modelId === modelId) close(); void c.acceptImport(specification, modelId); }}/>}
       {modal?.kind === 'launch' && <LaunchDialog key={modelId} mode={modal.mode} publication={modal.publication} item={modal.item}
         initialSelectedSteps={modal.selectedSteps} parentRunId={modal.parentRunId} runPurpose={modal.runPurpose}
@@ -405,12 +405,8 @@ function mount(ctx: Context) {
       void c.reviseRun(specificationId, publicationRevision, select);
     return <div className="vt-test-shell" data-testid="testing-monitor-workbench">
       <main className="vt-test-main vt-message-anchor">
-        <header className="vt-test-heading">
-          <div><MonitorMark/><h1>运行监视</h1><span>{model?.name || '未选择型号'}</span></div>
-          <div className="vt-test-actions">
-            <button disabled={!modelId} aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
-          </div>
-        </header>
+        <WorkbenchHeader kind="running" model={model?.name}>
+            <button disabled={!modelId} aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button></WorkbenchHeader>
         <FloatingMessages>
           {!modal && <FloatingMessage text={state.error} tone="error" dismiss={() => c.patch({ error: '' })}/>}
           <FloatingMessage text={state.notice} timeout={3500} dismiss={() => c.patch({ notice: '' })}/>

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { HistoryFigures, fitHistoryPanel, historyPanelRange, historyWindowChange, linkHistoryReferences,
+import { HistoryFigures, historyViewportSizing, fitHistoryPanel, historyPanelRange, historyWindowChange, linkHistoryReferences,
   type HistoryFigure } from '../packages/vtsuite-history/src/history-figures.js';
 import type { HistoryController, HistoryQueryTab } from '../packages/vtsuite-history/src/controller.js';
 import { defaultPlotSettings, type PlotReferenceLine } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
@@ -114,4 +114,20 @@ test('fit restores linked time axes together, preserving local value scales and 
   assert.deepEqual([xyz.panX, xyz.panY], [0, 0]);
   assert.deepEqual(xyz.settings!.view3d, defaultPlotSettings('xyz', []).view3d);
   assert.equal(xyz.settings!.axes.z.automatic, true);
+});
+
+test('plot requests skip hidden widths, load the first visible width immediately and coalesce drags', async () => {
+  const seen: number[] = [];
+  const sizing = historyViewportSizing(width => seen.push(width));
+  sizing.measure(0);
+  sizing.measure(1260);
+  sizing.measure(1260.2);
+  for (let w = 1259; w >= 1040; --w) sizing.measure(w);
+  assert.deepEqual(seen, [1260]);
+  await new Promise(resolve => setTimeout(resolve, 135));
+  assert.deepEqual(seen, [1260, 1040]);
+  sizing.measure(900);
+  sizing.dispose();
+  await new Promise(resolve => setTimeout(resolve, 135));
+  assert.deepEqual(seen, [1260, 1040]);
 });
