@@ -106,6 +106,13 @@ function mount(root: Context) {
   const remote = ctx.remote as unknown as { vtsuiteTm: { request(operation: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; value?: any; error?: { message: string } }> } };
   const call: TmCall = async (operation, args, signal) => { const result = await remote.vtsuiteTm.request(operation, args, signal); if (!result.ok) throw new Error(result.error?.message ?? '遥测 Host 连接失败。'); return result.value; };
   const { library, EventLog } = ctx.vtsuiteWorkbench, controller = new TelemetryController(library, call);
+  function ProtocolImportButton({ fromLibrary = false, disabled = false }) {
+    return <button type="button" role={fromLibrary ? 'menuitem' : undefined} disabled={disabled}
+      onClick={() => {
+        controller.patch({ modal: { kind: 'open', importResource: true } });
+        if (fromLibrary) ctx.layout.selectPanel(PANEL);
+      }}>导入遥测协议／协议集…</button>;
+  }
   const monitoring = ctx.vtsuiteWorkbench.monitoring;
   controller.addToMonitoring = monitoring ? definitions => monitoring.add(definitions) : undefined;
   controller.testingSelection = () => ctx.vtsuiteWorkbench.testing;
@@ -149,7 +156,7 @@ function mount(root: Context) {
       style={state.historyReplay ? { paddingBottom: 118, boxSizing: 'border-box' } : undefined}><WorkbenchHeader kind="telemetry" model={model?.name} actionsClassName="vtm-menubar"
         context={<span className={'vtm-live-badge ' + (state.historyReplay || state.status?.running ? 'active' : '')}>{state.historyReplay ? '历史回放' : state.paused ? '显示暂停' : 'LIVE'}</span>}><details><summary>文件</summary><div className="vtm-dropdown" onClick={event => {
       if (event.target instanceof Element && event.target.closest('button')) event.currentTarget.closest('details')?.removeAttribute('open');
-    }}><button onClick={() => controller.patch({ modal: { kind: 'open' } })}>加载协议集…</button><button disabled={!model} onClick={() => void createModelProtocol('tm_protocol')}>新建遥测协议…</button><button disabled={!model} onClick={() => void createModelProtocol('tm_protocol_set')}>新建遥测协议集…</button><button disabled={!model} onClick={() => void controller.pickImportProtocol()}>导入遥测协议／协议集…</button><hr/><button disabled={!state.protocol} onClick={() => controller.openEditor()}>编辑协议…</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'library-copy' } })}>复制协议文件…</button><button disabled={!state.protocol} onClick={() => void controller.unloadProtocol()}>取消加载协议</button><button disabled={!model} onClick={() => void controller.openExport(undefined, undefined, undefined, true)}>导出协议…</button><hr/><button disabled={state.metadata?.documentType !== 'vtm.protocol-set'} onClick={() => state.protocol && openProtocolSetSources(state.protocol.resourceId, state.metadata?.protocolSetName)}>协议集来源管理…</button><button disabled={!state.protocol} onClick={() => void controller.run('打开所在目录', async () => { await call('locate', { modelId: state.modelId, resourceId: state.protocol!.resourceId }); })}>打开所在目录</button></div></details><button className="vtm-toggle-action" aria-pressed={state.page === 'source'} onClick={() => controller.patch({ page: 'source' })}>接收与记录</button><button className="vtm-toggle-action" aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></WorkbenchHeader>
+    }}><button onClick={() => controller.patch({ modal: { kind: 'open' } })}>加载协议集…</button><button disabled={!model} onClick={() => void createModelProtocol('tm_protocol')}>新建遥测协议…</button><button disabled={!model} onClick={() => void createModelProtocol('tm_protocol_set')}>新建遥测协议集…</button><ProtocolImportButton disabled={!model}/><hr/><button disabled={!state.protocol} onClick={() => controller.openEditor()}>编辑协议…</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'library-copy' } })}>复制协议文件…</button><button disabled={!state.protocol} onClick={() => void controller.unloadProtocol()}>取消加载协议</button><button disabled={!model} onClick={() => void controller.openExport(undefined, undefined, undefined, true)}>导出协议…</button><hr/><button disabled={state.metadata?.documentType !== 'vtm.protocol-set'} onClick={() => state.protocol && openProtocolSetSources(state.protocol.resourceId, state.metadata?.protocolSetName)}>协议集来源管理…</button><button disabled={!state.protocol} onClick={() => void controller.run('打开所在目录', async () => { await call('locate', { modelId: state.modelId, resourceId: state.protocol!.resourceId }); })}>打开所在目录</button></div></details><button className="vtm-toggle-action" aria-pressed={state.page === 'source'} onClick={() => controller.patch({ page: 'source' })}>接收与记录</button><button className="vtm-toggle-action" aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></WorkbenchHeader>
       <FloatingMessages key={state.modelId}>
         {!state.modal && !state.editor && <FloatingMessage text={state.error} tone="error" dismiss={() => controller.patch({ error: '' })}/>}
         <FloatingMessage text={state.notice} dismiss={() => controller.patch({ notice: '' })} timeout={5000}/>
@@ -276,7 +283,7 @@ function mount(root: Context) {
     <button role="menuitem" onClick={() => void createModelProtocol('tm_protocol_set')}>新建遥测协议集…</button>
   </>));
   ctx.slots.inject('vtsuite.model-file-import', () => ctx.slots.register({ name: 'vtsuite.model-file-import', id: PANEL, order: 20 }, () =>
-    <button role="menuitem" onClick={() => { controller.patch({ modal: { kind: 'open', importResource: true } }); ctx.layout.selectPanel(PANEL); }}>导入遥测协议／协议集…</button>));
+    <ProtocolImportButton fromLibrary/>));
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -89, label: '遥测' }, ({ size }) => <FeatureMark kind="telemetry" size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, () => <Explorer controller={controller}/>));
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tm-agent': { kind: 'single', scope: 'session' } } }, Workspace));
@@ -813,7 +820,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
         {indices.map(index => <tr key={index}>{renderRow(rows[index], index)}{paired && <><td className="vtm-gutter"/>{renderRow(rows[index + logicalCount], index + logicalCount)}</>}</tr>)}
         {end < logicalCount && <tr aria-hidden="true" style={{ height: (logicalCount - end) * rowHeight }}><td colSpan={columns.length * (paired ? 2 : 1) + (paired ? 1 : 0)}/></tr>}
       </tbody>
-    </table>{!rows.length && <div className="vtm-empty">{state.protocol ? '当前页面没有匹配的遥测。' : '点击「加载协议集」选择型号库中的协议集。新建和导入请到型号库。'}</div>}</div>
+    </table>{!rows.length && <div className="vtm-empty">{state.protocol ? '当前页面没有匹配的遥测。' : '从「文件」菜单加载协议集，或新建、导入遥测协议。'}</div>}</div>
     {menu && <div className="vtm-context vtm-table-menu" role="menu"
       style={{ left: menu.x, top: menu.y, maxHeight: `calc(100vh - ${menu.y + 4}px)` }}
       onPointerDown={event => event.stopPropagation()}>
