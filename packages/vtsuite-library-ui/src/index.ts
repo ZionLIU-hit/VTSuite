@@ -118,6 +118,7 @@ export class LibraryUiHost extends TypertRemoteService {
     if (operation === 'communication.check') return this.communicationSettings.check(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, signal);
     if (operation === 'communication.review') return this.communicationSettings.review(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), signal);
     if (operation === 'communication.remove') return this.communicationSettings.removeRoute(String(args.modelId ?? ''), String(args.interfaceId ?? ''), String(args.expectedRevision ?? ''), signal);
+    if (operation === 'communication.importControlRoutes') return this.communicationSettings.importControlRoutes(String(args.modelId ?? ''), args.entries, String(args.expectedRevision ?? ''), signal);
     if (operation === 'communication.update') return this.communicationSettings.update(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), args.bindingMessage, signal);
     const protocolResource = async (value: unknown, modelId: string, format: 'source' | 'target') => {
       if (typeof value !== 'string') throw Object.assign(new Error('请选择当前型号已登记的协议文件。'), { status: 'INVALID_ARGUMENT' });

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Frame, type ModalProps } from './modal-frame.js';
 import { useTc } from './components.js';
+import { protocolFilename, invalidProtocolName, ProtocolFilenameInput } from './protocol-filename.js';
 import type { TcResult } from './remote.js';
 
 type Location = { id: string; folder: string };
@@ -47,6 +48,10 @@ export function ProtocolFileModal({ controller }: ModalProps) {
     if (token) void controller.cancelPickedProtocolImport(token, modelId);
     controller.patch({ modal: null, error: '' }, modelId);
   };
+  const clearError = () => {
+    setError('');
+    if (state.error) controller.patch({error:''}, modelId);
+  };
   const chooseSource = async () => {
     setError('');
     const result = await controller.preparePickedProtocolImport();
@@ -59,8 +64,8 @@ export function ProtocolFileModal({ controller }: ModalProps) {
   const valid = !busy && !listing && destination && filename.trim() && (newFolder === undefined || newFolder.trim()) && (!importing || token);
   const submit = async () => {
     if (!valid || !destination) return;
-    const value = filename.trim();
-    if (!/^[^\\/:*?"<>|]+\.json$/i.test(value)) { setError('请输入以 .json 结尾的文件名。'); return; }
+    const value = protocolFilename(filename);
+    if (!value) { setError(invalidProtocolName); return; }
     if (newFolder && /[\\/:*?"<>|]|\.$/.test(newFolder.trim())) { setError('请输入单个文件夹名称。'); return; }
     const folder = [destination.folder, newFolder?.trim()].filter(Boolean).join('/');
     setError('');
@@ -90,18 +95,18 @@ export function ProtocolFileModal({ controller }: ModalProps) {
         <select id="vtc-protocol-folder" aria-label="遥控协议库保存目录" disabled={busy || listing} title={destination?.path}
           value={Math.max(0, selected)} onChange={event => {
             const { id, folder } = folders[Number(event.target.value)];
-            setLocation({ id, folder }); setListing(true); setError('');
+            setLocation({ id, folder }); setListing(true); clearError();
           }}>
           {!folders.length && <option value={0}>{listing ? '读取中…' : '没有可用的协议目录'}</option>}
           {folders.map((row,i) => <option key={i} value={i} title={row.path}>{row.label}</option>)}
         </select>
-        <button type="button" disabled={busy || !destination} onClick={() => { setNewFolder(newFolder === undefined ? '' : undefined); setError(''); }}>
+        <button type="button" disabled={busy || !destination} onClick={() => { setNewFolder(newFolder === undefined ? '' : undefined); clearError(); }}>
           {newFolder === undefined ? '新建文件夹' : '取消新建'}</button>
       </div>
       {newFolder !== undefined && <><label htmlFor="vtc-protocol-child">子目录</label>
-        <input id="vtc-protocol-child" autoFocus disabled={busy} value={newFolder} placeholder="文件夹名称" onChange={e => setNewFolder(e.target.value)}/></>}
+        <input id="vtc-protocol-child" autoFocus disabled={busy} value={newFolder} placeholder="文件夹名称" onChange={e => { setNewFolder(e.target.value); clearError(); }}/></>}
       <label htmlFor="vtc-protocol-name">文件名</label>
-      <input id="vtc-protocol-name" aria-label="遥控协议库文件名" disabled={busy} value={filename} onChange={e => setFilename(e.target.value)}/>
+      <ProtocolFilenameInput id="vtc-protocol-name" aria-label="遥控协议库文件名" disabled={busy} value={filename} onChange={e => { setFilename(e.target.value); clearError(); }}/>
     </div>
     {error && <p className="vtc-form-error" role="alert">{error}</p>}
   </Frame>;

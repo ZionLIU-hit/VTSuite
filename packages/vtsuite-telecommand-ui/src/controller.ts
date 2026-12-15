@@ -81,13 +81,19 @@ export class TelecommandController {
     const previewRevision = (state.preview?.transport as Record<string, unknown> | undefined)?.revision;
     const requestRevision = (state.modal?.request?.target as Record<string, unknown> | undefined)?.revision
       ?? (state.modal?.request?.binding as { target?: Record<string, unknown> } | undefined)?.target?.revision;
-    const stalePreview = Boolean(state.preview && !state.previewStale && (force || !previewRevision || previewRevision !== revision));
-    const staleRequest = Boolean(reviewedRequest && (force || !requestRevision || requestRevision !== revision));
     const revisionChanged = state.communicationRevision !== revision;
+    // Native control previews carry a source payload and node, never the standard
+    // transport. The first interface poll establishes their model's baseline.
+    const controlSource = state.preview?.vtcControl && !state.preview.transport;
+    const changed = force && revisionChanged;
+    const previewMismatch = controlSource
+      ? state.communicationRevision !== undefined && revisionChanged
+      : !previewRevision || previewRevision !== revision;
+    const stalePreview = Boolean(state.preview && !state.previewStale && (changed || previewMismatch));
+    const staleRequest = Boolean(reviewedRequest && (changed || !requestRevision || requestRevision !== revision));
     if (!stalePreview && !staleRequest && !revisionChanged) return;
-    this.states.set(modelId, { ...state, communicationRevision: revision, previewStale: stalePreview || state.previewStale, modal: staleRequest ? null : state.modal,
-      ...((stalePreview || staleRequest) ? { notice: staleRequest ? '当前型号通信接口已变化；旧发送审核已失效，请重新校验。' : '当前型号通信接口已变化；旧指令预览已失效，请重新校验。' } : {}) });
-    if (modelId === this.activeId) this.emit();
+    this.patch({ communicationRevision: revision, previewStale: stalePreview || state.previewStale, ...(staleRequest ? { modal: null } : {}),
+      ...((stalePreview || staleRequest) ? { notice: staleRequest ? '当前型号通信接口已变化；旧发送审核已失效，请重新校验。' : '当前型号通信接口已变化；旧指令预览已失效，请重新校验。' } : {}) }, modelId);
   }
   async dispose() {
     for (const timer of this.valueTimers.values()) clearTimeout(timer);
@@ -362,6 +368,8 @@ export class TelecommandController {
       const targetType = state.modal?.request?.targetType ?? state.preview?.targetType ?? state.definition?.target_type ?? 'standard';
       const endpoint = result.interfaces.find((item: Record<string, any>) => item.targetType === targetType)?.configuration;
       const revision = result.revision ?? endpoint?.revision;
+      // A settings update may have overtaken this poll.
+      if (this.states.get(modelId)?.communicationRevision !== state.communicationRevision) return;
       if (typeof revision === 'string' && revision) this.invalidateCommunicationPreview(modelId, false, revision);
     } catch { /* A failed check does not change the saved preview; the final Native send gate remains authoritative. */ }
   }

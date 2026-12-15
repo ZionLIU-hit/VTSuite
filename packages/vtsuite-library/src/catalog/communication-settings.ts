@@ -429,27 +429,53 @@ export class ModelCommunicationSettingsService {
   }
 
   async update(modelId: string, targetType: CommunicationTarget, raw: unknown, expectedRevision: string, bindingMessage: unknown, signal: AbortSignal): Promise<SettingsResult> {
+    return this.saveEntries(modelId, [{ targetType, configuration: raw, bindingMessage }], expectedRevision, signal, false);
+  }
+
+  async importControlRoutes(modelId: string, entries: unknown, expectedRevision: string, signal: AbortSignal): Promise<SettingsResult> {
+    if (!Array.isArray(entries) || !entries.length || entries.length > controlNodes.length ||
+        entries.some(entry => !entry || entry.targetType !== 'standard' || !entry.configuration?.interfaceId))
+      return fail('INVALID_ARGUMENT', '请选择需要新增的主控接口。');
+    return this.saveEntries(modelId, entries, expectedRevision, signal, true);
+  }
+
+  // Native validation uses external storage. Publish one new model revision only after all entries pass.
+  private async saveEntries(modelId: string, entries: { targetType: CommunicationTarget; configuration: unknown; bindingMessage?: unknown }[],
+      expectedRevision: string, signal: AbortSignal, addOnly: boolean): Promise<SettingsResult> {
     const location = await this.storage(modelId, signal);
     return this.exclusive(location.file, async () => {
       if (!await pathExists(location.file)) return { status: 'VERSION_CONFLICT', message: '型号通信配置不存在或尚未读取。' };
       const current = assertSettings(JSON.parse(await readFile(location.file, 'utf8')));
       if (!expectedRevision || current.revision !== expectedRevision) return { status: 'VERSION_CONFLICT', message: '型号接口配置已变化；请重新加载，旧审核不会被使用。' };
-      const candidate = this.validateConfiguration(targetType, current, raw), configuration = candidate.configuration, runtime = this.runtimeForModel(modelId);
-      if (!runtime) return { status: 'TC_UNAVAILABLE', message: '保存通信设置需要 VTSuite Runtime，以执行 Native 校验与人工审核。' };
-      const review = await this.invokeRuntime(runtime, 'tc.interface.review', { modelId, targetType, configuration, expectedRevision, externalStorage: true }, signal);
-      if (review.status !== 'REVIEW_REQUIRED') return { status: String(review.status ?? 'CONFIGURATION_REJECTED'), message: String(review.message ?? 'Native Runtime 拒绝此接口配置。') };
-      const isReal = configuration.mode === 'real';
-      if (isReal && (typeof bindingMessage !== 'string' || review.bindingMessage !== bindingMessage)) return { status: 'HUMAN_APPROVAL_REQUIRED', message: '请先在当前型号的配置窗口重新检查并确认这一份具体接口配置。' };
-      const latestInterface = await this.invokeRuntime(runtime, 'tc.interface.list', { modelId }, signal);
-      if (latestInterface.status !== 'OK') return { status: String(latestInterface.status ?? 'TC_UNAVAILABLE'), message: String(latestInterface.message ?? '读取 Runtime 发送许可失败。') };
-      const savedNative = isReal
-        ? await this.invokeRuntime(runtime, 'tc.interface.update', { modelId, targetType, configuration, expectedRevision, externalStorage: true, bindingMessage }, signal, true)
-        : await this.invokeRuntime(runtime, 'tc.interface.update', { modelId, targetType, configuration, expectedRevision, externalStorage: true }, signal);
-      if (savedNative.status !== 'OK') return { status: String(savedNative.status ?? 'CONFIGURATION_REJECTED'), message: String(savedNative.message ?? 'Native Runtime 拒绝保存接口配置。') };
+      let next = current, realSendingAllowed = false;
+      let saved: CommunicationEndpoint | undefined;
+      const runtime = this.runtimeForModel(modelId);
+      if (!runtime) return { status: 'TC_UNAVAILABLE', message: '保存通信设置需要 VTSuite Runtime。' };
+      for (const { targetType, configuration: raw, bindingMessage } of entries) {
+        const { configuration, settings } = this.validateConfiguration(targetType, next, raw);
+        if (addOnly && (configuration.standardEnvelope !== 'sunwise_control' || !configuration.controlNode ||
+            !configuration.wrapStandard || !configuration.enabled || configuration.controlDefaults ||
+            (settings.routes?.length ?? 0) !== (next.routes?.length ?? 0) + 1 ||
+            next.routes?.some(r => r.controlNode === configuration.controlNode)))
+          return fail('INVALID_INTERFACE', '主控终端已存在或接口无效，未导入任何接口。');
+        const review = await this.invokeRuntime(runtime, 'tc.interface.review', { modelId, targetType, configuration, expectedRevision, externalStorage: true }, signal);
+        if (review.status !== 'REVIEW_REQUIRED') return { status: String(review.status ?? 'CONFIGURATION_REJECTED'), message: String(review.message ?? 'Native Runtime 拒绝此接口配置。') };
+        const isReal = configuration.mode === 'real';
+        if (isReal && (typeof bindingMessage !== 'string' || review.bindingMessage !== bindingMessage)) return { status: 'HUMAN_APPROVAL_REQUIRED', message: '请先在当前型号的配置窗口重新检查并确认这一份具体接口配置。' };
+        const latestInterface = await this.invokeRuntime(runtime, 'tc.interface.list', { modelId }, signal);
+        if (latestInterface.status !== 'OK') return { status: String(latestInterface.status ?? 'TC_UNAVAILABLE'), message: String(latestInterface.message ?? '读取 Runtime 发送许可失败。') };
+        const savedNative = isReal
+          ? await this.invokeRuntime(runtime, 'tc.interface.update', { modelId, targetType, configuration, expectedRevision, externalStorage: true, bindingMessage }, signal, true)
+          : await this.invokeRuntime(runtime, 'tc.interface.update', { modelId, targetType, configuration, expectedRevision, externalStorage: true }, signal);
+        if (savedNative.status !== 'OK') return { status: String(savedNative.status ?? 'CONFIGURATION_REJECTED'), message: String(savedNative.message ?? 'Native Runtime 拒绝保存接口配置。') };
+        next = settings;
+        realSendingAllowed = latestInterface.realSendingAllowed === true;
+        saved = configuration;
+      }
       const revision = randomUUID();
-      const settings: ModelCommunicationSettings = { ...candidate.settings, revision };
+      const settings: ModelCommunicationSettings = { ...next, revision };
       await this.save(location.file, settings, current.revision);
-      return { status: 'OK', settings, configuration: { ...configuration, revision }, persisted: true, realSendingAllowed: latestInterface.realSendingAllowed === true, runtimeAvailable: true };
+      return { status: 'OK', settings, ...(!addOnly && saved && { configuration: { ...saved, revision } }), persisted: true, realSendingAllowed, runtimeAvailable: true };
     });
   }
 

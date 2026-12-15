@@ -42,7 +42,9 @@ export function CommandView({ controller, state }: { controller: TelecommandCont
 
 function inputKey(s: TcState) {
   return JSON.stringify([s.modelId, s.protocol?.resourceId, s.protocol?.version, s.commandId, s.definition?.target_type,
-    s.valuesRevision, s.communicationRevision]);
+    // A control payload has no transport. Discovering its initial interface
+    // revision must not clear the reviewed bytes or reset the HEX page.
+    s.valuesRevision, isControlProtocol(s.definition) ? undefined : s.communicationRevision]);
 }
 
 // Abort on navigation or edit. The runtime may finish an already dispatched RPC despite cancellation.
@@ -53,7 +55,7 @@ export function scheduleGenerationPreview(controller: TelecommandController, sta
   const current = () => {
     const live = controller.getSnapshot();
     return !abort.signal.aborted && live.page === 'generate' && !live.dirty && !live.protocolDraft?.dirty
-      && !live.externalChange && key === inputKey(live);
+      && !live.externalChange && live.communicationRevision === state.communicationRevision && key === inputKey(live);
   };
   const timer = setTimeout(async () => {
     if (!current()) return;
@@ -117,19 +119,19 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
   const [segment, setSegment] = useState({ input, offset: 0 });
   const offset = segment.input === input ? segment.offset : 0;
   const [attempt, setAttempt] = useState(0);
-  const [review, setReview] = useState<{ id: string; result?: TcResult; error?: string }>();
+  const [review, setReview] = useState<{ id: string; result?: TcResult; error?: string; revision?: string }>();
   const id = JSON.stringify([input, offset, attempt]);
   const blocked = state.externalChange ? '协议已更新，请重新加载。'
     : state.dirty || state.protocolDraft?.dirty ? '请先保存协议修改。'
     : !state.protocol?.resourceId ? '请选择协议库。' : validation;
   const preview = !blocked && !state.previewStale && review?.id === id && review.result === state.preview
     ? review.result : undefined;
-  const error = !blocked && review?.id === id ? review.error : undefined;
+  const error = !blocked && review?.id === id && review.revision === state.communicationRevision ? review.error : undefined;
   useEffect(() => {
     if (blocked) { setReview(undefined); return; }
     if (preview || error || state.busy) return;
-    return scheduleGenerationPreview(controller, state, offset, (result, error) => setReview({ id, result, error }));
-  }, [controller, id, blocked, preview, error, state.busy]);
+    return scheduleGenerationPreview(controller, state, offset, (result, error) => setReview({ id, result, error, revision: state.communicationRevision }));
+  }, [controller, id, blocked, preview, error, state.busy, state.communicationRevision]);
   const sendability = nativePreviewSendability(state.definition?.packet_format ?? state.definition?.format?.packet_format, preview);
   const disabled = !!state.busy || !preview || sendability.blocked || !!(preview.checksumKnown && !preview.checksumValid);
   const target = String(state.definition?.target_type ?? 'standard');
