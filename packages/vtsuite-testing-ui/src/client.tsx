@@ -229,7 +229,7 @@ function mount(ctx: Context) {
         setInterfaces({ read: readCommand, rows });
       }).catch(() => { if (!request.signal.aborted) setInterfaces(undefined); });
       return () => request.abort();
-    }, [modelId, readCommand, options.files]);
+    }, [modelId, readCommand, options.files, shared.communicationRevisionByModel?.[modelId]]);
     const resources = {
       interfaces: interfaces?.read === readCommand ? interfaces.rows : undefined,
       readCommand, validateCriterion, refreshFiles: options.refreshFiles, fileRevision: options.files,

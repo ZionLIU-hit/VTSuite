@@ -231,3 +231,20 @@ test('direct send recovers only the matching receipt and never retries a lost wr
     assert.equal(!!c.getSnapshot().error, lost === 'unknown');
   }
 });
+
+test('catalog retains the chosen interface on enqueue and refuses stale or incompatible routes', async t => {
+  const { c, bin, calls } = fixture(); t.after(() => c.dispose());
+  const route = { interfaceId: 'a', interfaceName: '专用', revision: '2', targetType: 'standard' as const,
+    enabled: true, host: '127.0.0.1', port: 50000, completeDatagramOnly: true, deleted: false };
+  const add = () => c.enqueueBins(['B'], 'A', undefined, new Map([['B', route]]));
+  assert.equal(await add(), false);
+  bin.semantic = 'full_datagram';
+  route.deleted = true;
+  assert.equal(await add(), false);
+  assert.equal(c.getSnapshot().pending.length, 0);
+  route.deleted = false;
+  assert.equal(await add(), true);
+  const [row] = c.getSnapshot().pending;
+  assert.deepEqual([row.interfaceId, row.interfaceName, row.interfaceRevision], ['a', '专用', '2']);
+  assert.equal(calls.some(x => x.method === 'tc.send.prepare'), false);
+});

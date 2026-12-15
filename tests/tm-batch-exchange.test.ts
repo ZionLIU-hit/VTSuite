@@ -86,7 +86,7 @@ test('picker drains each page before the next source replaces the draft and vali
 
 test('export preflights all filenames, pins source version and stages every workbook before publishing', async () => {
   const { directory, scope, signal, cleanup } = await fixture();
-  const args = { sourceId: 'dir', resourceId: 'protocol', version: 'v1', protocolSourceId: 's' };
+  const args = { sourceId: 'dir', resourceId: 'protocol', version: 'v1', protocolSourceId: 's', exportEdsByteOffset: -10 };
   let fail = true;
   const service = {
     async request(method: string, request: any) {
@@ -98,6 +98,7 @@ test('export preflights all filenames, pins source version and stages every work
       assert.equal(method, 'tm.protocol.export');
       assert.equal(request.version, 'v1');
       assert.equal(request.overwrite, false);
+      assert.equal(request.exportEdsByteOffset, -10);
       if (fail && request.packetId === '2') throw Error('依赖其他包');
       await writeFile(path.join(directory, request.saveTo.relativePath), request.packetId);
       return { status: 'OK' };
@@ -139,7 +140,7 @@ test('native offline XLSX + XML import, JSON save, per-packet XLSX export and re
     const files = ['input-a.xlsx', 'input-b.xml'];
     for (const [i, name] of files.entries()) {
       const protocol = { schemaVersion: '2.0', protocolId: 'id' + i, protocolName: 'source-' + i,
-        telemetry: [{ ...row('t' + i), subsystem: '包' + i }] };
+        telemetry: [{ ...row('t' + i, 12), subsystem: '包' + i }] };
       const original = await call('create', { protocol, saveTo: dest('source-' + i + '.json') });
       await call('export', { resourceId: original.resourceId, saveTo: dest(name) });
     }
@@ -149,11 +150,13 @@ test('native offline XLSX + XML import, JSON save, per-packet XLSX export and re
     assert.equal(draft.total, 2);
     assert.equal(draft.protocol.telemetryModel.packets.length, 2);
     const saved = await call('importConfirm', { draftId: draft.draftId, confirmWarnings: true, saveTo: dest('combined.json') });
-    const exported = await exportPacketWorkbooks(service, scope, { resourceId: saved.resourceId, sourceId: source.id }, signal);
+    const exported = await exportPacketWorkbooks(service, scope, { resourceId: saved.resourceId, sourceId: source.id, exportEdsByteOffset: -10 }, signal);
     assert.equal(exported.files.length, 2);
     const imported: Record<string, any> = await merge(exported.files);
     assert.equal(imported.valid, true, JSON.stringify(imported.issues));
     assert.deepEqual(imported.definitions.map((r: any) => r.id), ['t0', 't1']);
+    assert.equal(imported.protocol.edsByteOffset, -10);
+    assert.deepEqual(imported.definitions.map((r: any) => r.streamPosition), [2, 2]);
     assert.deepEqual(imported.protocol.telemetryModel.packets.map((p: any) => p.name),
       draft.protocol.telemetryModel.packets.map((p: any) => p.name));
   } finally {

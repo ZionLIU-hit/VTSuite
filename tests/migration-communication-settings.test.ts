@@ -213,7 +213,7 @@ test('named interfaces retain the two built-ins, validate the selected family an
   const updated = await f.service.update(model.id, 'dynamics', extra, revision, undefined, signal());
   assert.deepEqual(updated.settings!.routes, [route, extra]);
   await assert.rejects(f.service.removeRoute(model.id, route.interfaceId, revision, signal()), (err: any) => err.status === 'VERSION_CONFLICT');
-  await assert.rejects(f.service.removeRoute(model.id, 'standard', updated.settings!.revision, signal()), (err: any) => err.status === 'INVALID_INTERFACE');
+  await assert.rejects(f.service.removeRoute(model.id, 'missing', updated.settings!.revision, signal()), (err: any) => err.status === 'INVALID_INTERFACE');
   const after = await f.service.removeRoute(model.id, route.interfaceId, updated.settings!.revision, signal());
   assert.deepEqual(after.settings!.routes, [extra]);
   assert.deepEqual(after.settings!.standard, initial.standard);
@@ -244,4 +244,56 @@ test('the communication form derives the legacy mode directly from the target', 
     assert.equal(modeForTarget(address), 'simulation');
   for (const address of ['192.0.2.1', '10.0.0.1', '2001:db8::7', '127.0.0.1.example', '127.0.0.999'])
     assert.equal(modeForTarget(address), 'real');
+});
+
+test('a deleted default stays disabled after reload until an explicit restore and cannot redirect to a named target', async t => {
+  const f = await fixture(t), model = await f.model('默认接口');
+  const base = (await f.service.get(model.id, signal())).settings!;
+  const custom = { ...base.standard, interfaceId: randomUUID(), interfaceName: '独立线路', port: 54701 };
+  const named = (await f.service.update(model.id, 'standard', custom, base.revision, undefined, signal())).settings!;
+  const edited = (await f.service.update(model.id, 'standard', { ...base.standard, port: 51421, interfaceName: '旧标准' },
+    named.revision, undefined, signal())).settings!;
+  assert.equal((await f.service.snapshot(model.id,signal()))!.standard.interfaceName, '旧标准');
+  await assert.rejects(f.service.check(model.id, 'dynamics', { ...edited.dynamics, interfaceName: '独立线路' }, signal()),
+    (e: any) => e.status === 'INVALID_INTERFACE');
+  const first = (await f.service.removeRoute(model.id,'standard',edited.revision,signal())).settings!;
+  const both = (await f.service.removeRoute(model.id,'dynamics',first.revision,signal())).settings!;
+  const read = (await f.service.get(model.id, signal())).settings!;
+  assert.deepEqual(read, both);
+  assert.deepEqual(read.routes, [custom]);
+  for (const endpoint of [read.standard,read.dynamics]) {
+    assert.equal(endpoint.deleted,true);
+    assert.equal(endpoint.enabled,false);
+  }
+  assert.equal(JSON.stringify(read).includes('51421'), false);
+  await assert.rejects(f.service.update(model.id, 'standard', base.standard, both.revision, undefined, signal()),
+    (e: any) => e.status === 'INVALID_INTERFACE');
+  const restored = await f.service.update(model.id,'standard',{...base.standard, restoreDefault:true},both.revision,undefined,signal());
+  assert.deepEqual(restored.settings!.standard,base.standard);
+  assert.equal(restored.settings!.dynamics.deleted,true);
+});
+
+test('VTC interface presets require explicit activation, and legacy control templates retain complete-only restrictions', async t => {
+  const { routeTemplates, newInterface } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
+  const f = await fixture(t), model = await f.model('主控模板');
+  let settings = (await f.service.get(model.id, signal())).settings!;
+  assert.deepEqual(routeTemplates.map(r=>r.id),['custom','standard','dynamics','main_control','VXWORKBB','VXWORK','VXWORKB','VXWORKC']);
+  for (const template of routeTemplates) {
+    const draft = newInterface(template.id, randomUUID());
+    assert.equal(draft.enabled, false);
+    if (!['standard','dynamics'].includes(template.id)) assert.equal(draft.port,0);
+    if (!template.id.startsWith('VXWORK')) continue;
+    assert.equal(draft.completeDatagramOnly, true);
+    assert.equal(draft.wrapStandard, false);
+    const saved = await f.service.update(model.id,'standard',{...draft,port:54500},settings.revision, undefined,signal());
+    settings = saved.settings!;
+    const altered = { ...draft, interfaceName: draft.interfaceName + ' A', port:54500 };
+    await assert.rejects(f.service.check(model.id, 'standard', { ...altered,wrapStandard:true }, signal()), (e:any)=>e.status==='INVALID_ENVELOPE');
+    await assert.rejects(f.service.check(model.id, 'standard', { ...altered,completeDatagramOnly:false }, signal()), (e:any)=>e.status==='INVALID_ENVELOPE');
+    const { completeDatagramOnly: _, ...withoutFlag } = altered;
+    settings = (await f.service.update(model.id,'standard',withoutFlag,settings.revision,undefined,signal())).settings!;
+  }
+  const snapshot = await f.service.snapshot(model.id,signal());
+  assert.equal(snapshot!.routes!.length,4);
+  assert.ok(snapshot!.routes!.every(route => route.completeDatagramOnly && !route.enabled));
 });

@@ -37,6 +37,7 @@
 #include <QScopeGuard>
 #include <QNetworkInterface>
 #include <QProcess>
+#include <QTimer>
 #include <QTemporaryDir>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -326,6 +327,52 @@ void parseProtocol(const QJsonObject& protocol, QVector<TelemetryDefinition>* de
   FormulaEngine formulas;QStringList errors;require(formulas.configure(*definitions,&errors),"FORMULA_INVALID",errors.join('\n'));
   QStringList structural;for(const auto& value:protocolIssues(protocol)){const auto issue=value.toObject();if(issue.value("severity")=="error")structural.append(issue.value("telemetry_id").toString()+": "+issue.value("message").toString());}require(structural.isEmpty(),"PROTOCOL_INVALID",structural.mid(0,20).join('\n')+(structural.size()>20?QString("\n另有 %1 个错误，请分页读取校验诊断。").arg(structural.size()-20):QString()));
 }
+// Like the import editor, use an absolute EDS origin; only the export copy
+// changes. Packet routing, frame headers and bit numbers keep their origins.
+static void applyExportOffset(QJsonObject& protocol, int requested) {
+  if (protocol.value("documentType") == "vtm.protocol-set") {
+    auto sources = protocol.value("sources").toArray();
+    for (auto it = sources.begin(); it != sources.end(); ++it) {
+      auto source = it->toObject();
+      auto child = source.value("protocol").toObject();
+      applyExportOffset(child, requested);
+      source["protocol"] = child;
+      *it = source;
+    }
+    protocol["sources"] = sources;
+    return;
+  }
+  const int delta = requested - protocol.value("edsByteOffset").toInt();
+  if (!delta) return;
+  auto fields = protocol.value("telemetry").toArray();
+  for (auto it = fields.begin(); it != fields.end(); ++it) {
+    auto field = it->toObject();
+    if (field.value("isDerived").toBool()) continue;
+    const auto shift = [&](const QJsonValue& address, qint64 span = 1) {
+      const qint64 byte = address.toInteger(-1);
+      if (byte < 0 || byte > 65535 || byte + delta < 0 || byte + delta > 65535 - span)
+        throw RuntimeError("INVALID_EXPORT_OFFSET", QStringLiteral("遥测 %1 应用 %2 字节偏置后超出报文范围。")
+          .arg(field.value("id").toString()).arg(requested));
+      return byte + delta;
+    };
+    const auto start = field.value("streamPosition");
+    if (!start.isNull() && !start.isUndefined() && start.toInteger(-2) != -1)
+      field["streamPosition"] = shift(start, qMax<qint64>(1, field.value("declaredLength").toInteger(1)));
+    auto positions = field.value("positions").toArray();
+    if (!positions.isEmpty()) {
+      for (auto pos = positions.begin(); pos != positions.end(); ++pos) {
+        auto position = pos->toObject();
+        position["byteOffset"] = shift(position.value("byteOffset"));
+        *pos = position;
+      }
+      field["positions"] = positions;
+    }
+    *it = field;
+  }
+  protocol["telemetry"] = fields;
+  protocol["edsByteOffset"] = requested;
+}
+
 void validateProtocolSetForSourceMutation(const QJsonObject& protocol) {
   const QString setName=protocol.value("protocolSetName").toString().trimmed();
   const QString setId=protocol.value("protocolSetId").toString().trimmed();
@@ -426,7 +473,70 @@ QJsonObject bridgeImport(const QString& path,const QString& stateDirectory) {
   waitForBridge(process);
   require(process.exitStatus()==QProcess::NormalExit&&process.exitCode()==0,"PROTOCOL_IMPORT_FAILED",QString::fromUtf8(process.readAllStandardError()));QJsonParseError error;const auto doc=QJsonDocument::fromJson(readBounded(output,64*1024*1024),&error);require(error.error==QJsonParseError::NoError&&doc.isObject(),"PROTOCOL_IMPORT_FAILED",error.errorString());return doc.object();
 }
-void bridgeExport(const QJsonObject& protocol,const QVector<TelemetryDefinition>& definitions,const QString& target,const QString& stateDirectory) {
+// Packet workbooks are requested sequentially, once per packet. Keep the
+// interpreter warm only for that burst. It only sees temporary bridge files.
+class PacketWorkbookExporter final {
+  QProcess process;
+  QTimer idle;
+  std::optional<Document> snapshot;
+  bool busy = false;
+  void stop() {
+    idle.stop();
+    snapshot.reset();
+    if (process.state() != QProcess::NotRunning) {
+      process.closeWriteChannel();
+      if (!process.waitForFinished(300)) {process.kill(); process.waitForFinished(1000);}
+    }
+    process.readAllStandardOutput();
+    process.readAllStandardError();
+  }
+public:
+  PacketWorkbookExporter() {
+    idle.setSingleShot(true);
+    QObject::connect(&idle, &QTimer::timeout, &idle, [this]{stop();});
+  }
+  ~PacketWorkbookExporter() {stop();}
+  Document saved(const ResourceScope& scope, const QString& rid) {
+    // Resolve authorisation on each call, and never reuse a live decoder's
+    // snapshot. Hashing is cheaper than parsing every field for every packet.
+    const auto path = scope.resolveKind(rid,"tm_protocol");
+    if (!snapshot || snapshot->resourceId != rid || snapshot->path != path ||
+        snapshot->version != fileVersion(path)) snapshot = readDocument(scope,rid);
+    if (!busy) idle.start(15000);
+    return *snapshot;
+  }
+  void write(const QString& python, const QString& bridge, const QString& input, const QString& output) {
+    require(!busy,"EXPORT_BUSY","请等待当前工作簿完成导出。");
+    busy = true;
+    idle.stop();
+    try {
+      if (process.state() == QProcess::NotRunning) {
+        process.start(python,QStringList{bridge,"protocol-xlsx-worker"});
+        require(process.waitForStarted(3000),"DOCUMENT_RUNTIME_FAILED",process.errorString());
+      }
+      auto command = QJsonDocument(QJsonObject{{"input",input},{"output",output}}).toJson(QJsonDocument::Compact);
+      command += '\n';
+      require(process.write(command)==command.size(),"EXPORT_FAILED",process.errorString());
+      QElapsedTimer timer;timer.start();
+      while (!process.canReadLine()) {
+        process.waitForReadyRead(50);
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents,10);
+        RequestGuard::checkpoint();
+        require(process.state()!=QProcess::NotRunning,"EXPORT_FAILED",QString::fromUtf8(process.readAllStandardError()));
+        require(timer.elapsed()<120000,"DOCUMENT_TIMEOUT","协议文档处理超过 120 秒。");
+      }
+      const auto reply = QJsonDocument::fromJson(process.readLine()).object();
+      require(reply.value("ok").toBool(),"EXPORT_FAILED",reply.value("message").toString("工作簿导出失败。"));
+      busy = false;
+      idle.start(15000);
+    } catch (...) {
+      stop();
+      busy = false;
+      throw;
+    }
+  }
+};
+void bridgeExport(const QJsonObject& protocol,const QVector<TelemetryDefinition>& definitions,const QString& target,const QString& stateDirectory,PacketWorkbookExporter* exporter) {
   const auto app=QCoreApplication::applicationDirPath(),python=QDir(app).filePath("python/python.exe"),bridge=QDir(app).filePath("tools/word_bridge/main.py");require(QFileInfo::exists(python)&&QFileInfo::exists(bridge),"DOCUMENT_RUNTIME_MISSING","离线协议文档导出运行依赖不完整。");
   QDir().mkpath(QDir(stateDirectory).filePath("tm-exports"));QTemporaryDir temporary(QDir(stateDirectory).filePath("tm-exports/export-XXXXXX"));require(temporary.isValid(),"EXPORT_FAILED","无法创建协议导出工作目录。");const auto input=temporary.filePath("protocol.json");auto bridgeProtocol=protocol;
   // XLSX carries canonical definitions. Only the older adapters need the
@@ -448,7 +558,26 @@ void bridgeExport(const QJsonObject& protocol,const QVector<TelemetryDefinition>
     }
     bridgeProtocol["telemetry"]=bridgeFields;
   }
-  writeJson(input,bridgeProtocol,false);const auto output=temporary.filePath(QFileInfo(target).fileName());QProcess process;process.setProgram(python);process.setArguments({bridge,QFileInfo(target).suffix().compare("docx",Qt::CaseInsensitive)==0?"protocol-export":"protocol-xls-export","--input",input,"--output",output});process.start();require(process.waitForStarted(3000),"DOCUMENT_RUNTIME_FAILED",process.errorString());waitForBridge(process);require(process.exitStatus()==QProcess::NormalExit&&process.exitCode()==0,"EXPORT_FAILED",QString::fromUtf8(process.readAllStandardError()));const auto bytes=readBounded(output,64*1024*1024);QSaveFile file(target);require(file.open(QIODevice::WriteOnly),"EXPORT_FAILED",file.errorString());require(file.write(bytes)==bytes.size(),"EXPORT_FAILED",file.errorString());RequestGuard::checkpoint();require(file.commit(),"EXPORT_FAILED",file.errorString());
+  const auto output=temporary.filePath(QFileInfo(target).fileName());
+  const auto ext=QFileInfo(target).suffix().toLower();
+  if(ext=="xlsx"){
+    // The private bridge transport does not need human-readable indentation.
+    QFile file(input);
+    require(file.open(QIODevice::WriteOnly|QIODevice::NewOnly),"EXPORT_FAILED",file.errorString());
+    const auto payload=QJsonDocument(bridgeProtocol).toJson(QJsonDocument::Compact);
+    require(file.write(payload)==payload.size() && file.flush(),"EXPORT_FAILED",file.errorString());
+    file.close();
+    RequestGuard::checkpoint();
+  } else writeJson(input,bridgeProtocol,false);
+  if(exporter && ext=="xlsx")exporter->write(python,bridge,input,output);
+  else {
+    QProcess process;process.setProgram(python);
+    process.setArguments({bridge,ext=="docx"?"protocol-export":"protocol-xls-export","--input",input,"--output",output});
+    process.start();require(process.waitForStarted(3000),"DOCUMENT_RUNTIME_FAILED",process.errorString());
+    waitForBridge(process);
+    require(process.exitStatus()==QProcess::NormalExit&&process.exitCode()==0,"EXPORT_FAILED",QString::fromUtf8(process.readAllStandardError()));
+  }
+  const auto bytes=readBounded(output,64*1024*1024);QSaveFile file(target);require(file.open(QIODevice::WriteOnly),"EXPORT_FAILED",file.errorString());require(file.write(bytes)==bytes.size(),"EXPORT_FAILED",file.errorString());RequestGuard::checkpoint();require(file.commit(),"EXPORT_FAILED",file.errorString());
 }
 QJsonObject importArguments(QJsonObject p) {
   ResourceScope scope(p);
@@ -725,6 +854,7 @@ public:
   }
   ImportSnapshot importSnapshot(const QJsonObject& p){ResourceScope scope(p);auto& m=model(scope);require(!m.activeImportDraft.isEmpty()&&p.value("draftId").toString()==m.importDraftId,"IMPORT_DRAFT_REPLACED","导入草稿已被新导入替换，请重新读取。");return {m.importDraftId,m.activeImportDraft,m.preparedImport};}
   QJsonObject acceptImportReview(const ImportSnapshot&,std::shared_ptr<const PreparedImport>,const QJsonObject&,bool confirm);
+  std::unique_ptr<PacketWorkbookExporter> packetExporter;
   QString stateDirectory;std::map<QString,std::unique_ptr<Model>> models;
   HistoryCallContext historyContext(const QString& modelId) const {
     HistoryCallContext context;context.modelId=modelId;
@@ -1367,15 +1497,23 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     // not replace a live decoder's older snapshot during an active recording.
     const auto rid=p.value("resourceId").toString(m.active);
     std::optional<Document> saved;
-    if(p.value("saved").toBool())saved=readDocument(scope,rid);
+    const bool packetWorkbook=!p.value("packetId").toString().isEmpty()
+      && p.value("saveTo").toObject().value("relativePath").toString().endsWith(".xlsx",Qt::CaseInsensitive);
+    if(packetWorkbook && !packetExporter)packetExporter=std::make_unique<PacketWorkbookExporter>();
+    if(p.value("saved").toBool())saved=packetWorkbook ? packetExporter->saved(scope,rid) : readDocument(scope,rid);
     const auto& d=saved ? *saved : document(m,scope,rid);
     if(p.contains("version"))
       require(p.value("version")==d.version,"VERSION_CONFLICT","协议已改变，请重新选择导出内容。");
     const auto dest=p.value("saveTo").toObject();
     const auto target=scope.destination(dest.value("sourceId").toString(),dest.value("relativePath").toString());
-    if(!p.value("protocolSourceId").toString().isEmpty()||!p.value("packetId").toString().isEmpty())
+    const bool offsetRequested = p.contains("exportEdsByteOffset");
+    const int requested = p.value("exportEdsByteOffset").toInt(65536);
+    if (offsetRequested)
+      require(requested >= -65535 && requested <= 65535, "INVALID_EXPORT_OFFSET",
+              QStringLiteral("导出偏置须为 −65535 至 65535 之间的整数字节数。"));
+    if(offsetRequested||!p.value("protocolSourceId").toString().isEmpty()||!p.value("packetId").toString().isEmpty())
       require(!QFileInfo::exists(target)||QFileInfo(target)!=QFileInfo(d.path),
-              "INVALID_DESTINATION","单独导出来源或分包时不能覆盖原协议。");
+              "INVALID_DESTINATION","调整导出偏置或单独导出来源、分包时不能覆盖原协议。");
     require(p.value("overwrite").toBool()||!QFileInfo::exists(target),"FILE_EXISTS","导出目标已存在，需要确认覆盖。");
     QString error;
     auto protocol=d.protocol;auto definitions=d.definitions;auto metadata=d.metadata;const auto sid=p.value("protocolSourceId").toString();if(!sid.isEmpty()){bool found=false;for(const auto& s:protocol.value("sources").toArray())if(s.toObject().value("sourceId")==sid){protocol=s.toObject().value("protocol").toObject();found=true;break;}require(found,"SOURCE_NOT_FOUND","协议集中未找到该来源。");parseProtocol(protocol,&definitions,&metadata,true);}
@@ -1429,7 +1567,12 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
       for(const auto& field:telemetry)keepCondition(field.toObject());
       if(conditions.isEmpty())protocol.remove("conditionDefinitions");
       else protocol["conditionDefinitions"]=conditions;
-      parseProtocol(protocol,&definitions,&metadata,true);
+    }
+    // Apply after extraction so unrelated packet fields cannot block a
+    // single-packet export. Reparse before opening any output file.
+    if (offsetRequested) applyExportOffset(protocol, requested);
+    if (offsetRequested || !packetId.isEmpty()) parseProtocol(protocol,&definitions,&metadata,true);
+    if (!packetId.isEmpty()) {
       FormulaEngine formulas;QStringList errors;
       require(formulas.configure(definitions,&errors),"PACKET_DEPENDENCY_REQUIRED",errors.join('\n'));
       for(const auto& value:protocolIssues(protocol))
@@ -1443,7 +1586,7 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
       const auto save = format=="telemetryProtocol" ? XmlProtocolCodec::saveToFile : XmlProtocolCodec::saveSatelliteToFile;
       require(save(target,definitions,metadata.value("protocolId").toString(),metadata.value("protocolName").toString(),&error,metadata),"EXPORT_FAILED",error);
     }
-    else if(extension=="docx"||extension=="xls"||extension=="xlsx"){require(protocol.value("documentType")!="vtm.protocol-set","FORMAT_UNSUPPORTED","完整协议集请导出 JSON；文档格式请单独导出来源。");bridgeExport(ProtocolJsonCodec::storageObject(protocol),definitions,target,stateDirectory);}
+    else if(extension=="docx"||extension=="xls"||extension=="xlsx"){require(protocol.value("documentType")!="vtm.protocol-set","FORMAT_UNSUPPORTED","完整协议集请导出 JSON；文档格式请单独导出来源。");bridgeExport(ProtocolJsonCodec::storageObject(protocol),definitions,target,stateDirectory,packetWorkbook ? packetExporter.get() : nullptr);}
     else {require(extension=="json","FORMAT_UNSUPPORTED","遥测协议导出支持 JSON、XML、XLSX、DOCX 和 XLS。");writeJson(target,ProtocolJsonCodec::storageObject(protocol),p.value("overwrite").toBool());}
     return {{"status","OK"},{"file",fileMetadata(target)},{"resourceId",ResourceScope::id(dest.value("sourceId").toString(),dest.value("relativePath").toString())}};
   }

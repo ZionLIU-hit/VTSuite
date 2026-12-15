@@ -6,6 +6,7 @@ import json
 import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from itertools import chain
 from pathlib import Path
 
 from .legacy_xls_exporter import _conversion, _input_type
@@ -124,7 +125,7 @@ def _metadata_rows(protocol, items):
     # Bind the metadata to stable IDs rather than row numbers, so sorting and
     # deleting visible rows also works. Chunk long JSON below Excel's cell limit.
     yield [_FORMAT]
-    for record in (protocol, *items):
+    for record in chain((protocol,), items):
         data = json.dumps(record, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         for index in range(0, len(data), 15000):
             yield ["+" if index else "=", "[" + data[index:index + 15000] + "]"]
@@ -137,7 +138,7 @@ def export_xlsx(input_json, output):
         raise ValueError("没有可导出的遥测定义。")
     widths = (22, 35, 14, 12, 18, 28, 22, 14, 24, 19, 55)
     write_workbook(output, [
-        ("遥测协议", widths, [HEADERS, *map(_visible, items)], False),
+        ("遥测协议", widths, chain((HEADERS,), map(_visible, items)), False),
         (_META, (8, 60), _metadata_rows(protocol, items), True),
     ], filter_headers=True)
 

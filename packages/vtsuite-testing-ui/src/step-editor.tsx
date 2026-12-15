@@ -218,9 +218,15 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
     }}>添加指令头参数</button>}
   </div>;
   const routes = (resources.interfaces ?? []).filter(row => row.interfaceId && row.enabled !== false &&
+    (!row.completeDatagramOnly || source === 'bin') &&
     (row.targetType === 'standard' || row.targetType === 'dynamics'));
-  const channels: [string, string][] = [['standard', '标准通道'], ['dynamics', '动力学通道']];
-  for (const route of routes) channels.push([String(route.interfaceId), String(route.interfaceName)]);
+  const channels: [string, string][] = [];
+  for (const [key, label] of [['standard', '标准通道'], ['dynamics', '动力学通道']]) {
+    const builtin = resources.interfaces?.find(row => !row.interfaceId && row.targetType === key);
+    if (!resources.interfaces || (builtin && builtin.enabled !== false)) channels.push([key, String(builtin?.interfaceName || label)]);
+    else if (!payload.interface_id && (payload.target_type ?? 'standard') === key) channels.push([key, label + '（不可用）']);
+  }
+  for (const route of routes) channels.push([String(route.interfaceId), String(route.interfaceName) + (route.completeDatagramOnly ? ' · 仅完整报文' : '')]);
   if (payload.interface_id && !routes.some(row => row.interfaceId === payload.interface_id))
     channels.push([payload.interface_id, (payload.interface_name || payload.interface_id) + '（不可用）']);
   return <EditorCard title={branch ? '分支指令' : '指令'} className="vt-test-action" resourceKey="command"

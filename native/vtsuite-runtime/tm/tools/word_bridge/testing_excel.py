@@ -153,6 +153,49 @@ def export_xlsx(path, rows):
     write_workbook(path, [("测试细则", (16, 54, 25, 54, 12, 21, 17), [HEADERS, *rows], False)])
 
 
+_INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _cell_xml(value, address, title):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"{title} {address} 不是有限数值")
+        return f'<c r="{address}" t="n"><v>{value}</v></c>'
+    text = str(value)
+    if len(text) > 16383 and len(text.encode("utf-16-le")) > 65534:
+        raise ValueError(f"{title} {address} 超出 Excel 单元格长度限制")
+    if _INVALID_XML.search(text):
+        raise ValueError(f"{title} {address} 包含无效 XML 字符")
+    # Always use inlineStr, even for formula-like labels or leading zero IDs.
+    escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#13;")
+    return f'<c r="{address}" t="inlineStr"><is><t xml:space="preserve">{escaped}</t></is></c>'
+
+
+def _write_sheet(archive, target, data, title, widths, rows, filtered):
+    """Stream rows into the ZIP member, keeping only the tiny sheet header as DOM."""
+    subelement(data, MAIN, "sheetData")
+    header = etree.tostring(data, encoding="utf-8", xml_declaration=True)
+    prefix, marker, suffix = header.partition(b"<sheetData/>")
+    if not marker:
+        raise ValueError("无法生成工作表头")
+    with archive.open("xl/" + target, "w") as member:
+        member.write(prefix + b"<sheetData>")
+        lines = []
+        index = 0
+        for index, values in enumerate(rows, 1):
+            cells = "".join(_cell_xml(value, f"{chr(65 + column)}{index}", title)
+                            for column, value in enumerate(values) if value is not None and value != "")
+            lines.append(f'<row r="{index}">{cells}</row>')
+            if len(lines) >= 128:
+                member.write("".join(lines).encode("utf-8"))
+                lines.clear()
+        member.write("".join(lines).encode("utf-8"))
+        member.write(b"</sheetData>")
+        if filtered and index and 0 < len(widths) <= 26:
+            member.write(f'<autoFilter ref="A1:{chr(64 + len(widths))}{index}"/>'.encode("ascii"))
+        member.write(suffix)
+
+
 def write_workbook(path, sheets, *, filter_headers=False):
     """Write text safely, including strings beginning with Excel operators."""
     types = element(TYPES, "Types")
@@ -164,7 +207,7 @@ def write_workbook(path, sheets, *, filter_headers=False):
     workbook = element(MAIN, "workbook", {"r": OFFICE_REL})
     sheet_list = subelement(workbook, MAIN, "sheets")
     links = element(PACKAGE_REL, "Relationships")
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as archive:
         for number, (title, widths, rows, hidden) in enumerate(sheets, 1):
             target = f"worksheets/sheet{number}.xml"
             subelement(types, TYPES, "Override", PartName="/xl/" + target, ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")
@@ -182,25 +225,7 @@ def write_workbook(path, sheets, *, filter_headers=False):
             columns = subelement(data, MAIN, "cols")
             for index, width in enumerate(widths, 1):
                 subelement(columns, MAIN, "col", min=str(index), max=str(index), width=str(width), customWidth="1")
-            sheet_data = subelement(data, MAIN, "sheetData")
-            index = 0
-            for index, values in enumerate(rows, 1):
-                row = subelement(sheet_data, MAIN, "row", r=str(index))
-                for column, value in enumerate(values):
-                    if value is None or value == "":
-                        continue
-                    address = f"{chr(ord('A') + column)}{index}"
-                    if isinstance(value, (int, float)):
-                        cell = subelement(row, MAIN, "c", r=address, t="n")
-                        subelement(cell, MAIN, "v").text = str(value)
-                    else:
-                        if len(str(value).encode("utf-16-le")) > 65534:
-                            raise ValueError(f"{title} {address} 超出 Excel 单元格长度限制")
-                        cell = subelement(row, MAIN, "c", r=address, t="inlineStr")
-                        subelement(subelement(cell, MAIN, "is"), MAIN, "t").text = str(value)
-            if filter_headers and not hidden and index and 0 < len(widths) <= 26:
-                subelement(data, MAIN, "autoFilter", ref=f"A1:{chr(64 + len(widths))}{index}")
-            archive.writestr("xl/" + target, etree.tostring(data, encoding="utf-8", xml_declaration=True))
+            _write_sheet(archive, target, data, title, widths, rows, filter_headers and not hidden)
         for name, node in (
             ("[Content_Types].xml", types), ("_rels/.rels", root_links), ("xl/workbook.xml", workbook),
             ("xl/_rels/workbook.xml.rels", links),

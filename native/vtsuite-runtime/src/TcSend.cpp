@@ -33,6 +33,12 @@ static QString standardEnvelope(const QJsonObject& config) {
   return layout;
 }
 static void validateEnvelope(const QJsonObject& config, const QString& target) {
+  if (config.contains("completeDatagramOnly")) {
+    require(config.value("completeDatagramOnly").isBool() &&
+            (!config.value("completeDatagramOnly").toBool() ||
+             (target == "standard" && !config.value("interfaceId").toString().isEmpty() && !config.value("wrapStandard").toBool())),
+            "INVALID_INTERFACE", "专用接口仅接受完整报文，不能重复封装。");
+  }
   require(config.value("wrapStandard").isBool(), "INVALID_INTERFACE", "外层封装开关无效。");
   if (target != "standard") {
     require(!config.contains("standardEnvelope"), "INVALID_ENVELOPE", "动力学接口不支持标准接口外层封装。");
@@ -68,6 +74,7 @@ static QJsonObject endpoint(const QJsonObject& settings, const QString& target, 
   // Older Profile settings are read-only migration input. The model-owned
   // record controls the interface; maxDatagramBytes is never user authority.
   config.remove("maxDatagramBytes");
+  if (config.value("deleted").toBool()) config["enabled"] = false;
   if (target == "standard") {
     if (!config.contains("standardPrefixEncoding")) config["standardPrefixEncoding"] = "hex";
     if (!config.contains("standardPrefix")) config["standardPrefix"] = "EB65EB65";
@@ -147,6 +154,9 @@ static QByteArray wrapEb90(const QByteArray& payload, const QString& layout) {
 }
 static QByteArray wireBytes(const QByteArray& payload, const QString& target, const QString& semantics, const QJsonObject& config, QString* error = nullptr) {
   require(semantics == "command_payload" || semantics == "full_datagram", "PAYLOAD_SEMANTICS_REQUIRED", "发送前必须明确 BIN 内容语义。");
+  require(!config.value("deleted").toBool(), "INTERFACE_CHANGED", "所选接口已删除，请重新选择。");
+  require(!config.value("completeDatagramOnly").toBool() || semantics == "full_datagram",
+          "FULL_DATAGRAM_REQUIRED", "此接口只接收已封装的完整报文，请重新选择接口或核对 BIN 内容类型。");
   if (target != "standard" || semantics == "full_datagram" || !config.value("wrapStandard").toBool()) return payload;
   const auto layout = standardEnvelope(config);
   QByteArray prefix;
@@ -179,6 +189,12 @@ QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, c
         "INVALID_INTERFACE", "自定义接口必须属于当前型号且有标识与名称。");
       config = {{"targetType", target}, {"interfaceId", patch.value("interfaceId")}, {"interfaceName", patch.value("interfaceName")}};
     }
+    if (p.value("externalStorage").toBool() && !patch.contains("interfaceId")) {
+      config.remove("deleted");
+      config.remove("interfaceName");
+      if (!patch.value("interfaceName").toString().trimmed().isEmpty()) config["interfaceName"] = patch.value("interfaceName");
+    }
+    if (patch.contains("completeDatagramOnly")) config["completeDatagramOnly"] = patch["completeDatagramOnly"];
     for (const auto& key : {"host", "port", "mode", "enabled", "wrapStandard"}) if (patch.contains(key)) config[key] = patch[key];
     if (patch.contains("standardEnvelope")) config["standardEnvelope"] = patch["standardEnvelope"];
     if (target == "standard") for (const auto& key : {"standardPrefix", "standardPrefixEncoding"}) if (patch.contains(key)) config[key] = patch[key];
