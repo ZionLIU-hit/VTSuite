@@ -18,4 +18,14 @@ export function displayBinName(name: string) {
   return name.replace(/(^|[_\s-])([0-9a-f]{16,64})(?=[_\s.-])/gi,
     (_, separator, hash) => separator + hash.slice(0, 8) + '…');
 }
-export const unsupportedNode = '主控源包 · 专用封装未支持';
+
+/** Short labels are for display only. Resource selection always uses resourceId. */
+export function binCodeSource(meta: Record<string, string>) {
+  const source = meta.sourceCommandId;
+  if (meta.vtcNode && source) {
+    if (/^SW_XLSX_MENU_\d+$/.test(source))
+      return (meta.bNumber ? 'B 令表编号' : 'B 令索引编号') + ' · ' + meta.commandCode + '（' + source + '）';
+    return 'VTC 资源 ID · ' + source + (meta.commandCode && meta.commandCode !== source ? '（列表显示缩写）' : '');
+  }
+  return meta.commandCode ? '指令属性中的编号 · ' + meta.commandCode : source ? '源指令 ID · ' + source : '未设置指令编号';
+}

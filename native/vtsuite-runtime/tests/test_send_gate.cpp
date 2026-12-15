@@ -39,6 +39,188 @@ private slots:
     QCOMPARE(writes, 0);
   }
 
+  void mainControlRouteAndMultiFrameReview() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString folder = "VTC-SW-ABCDEF123456";
+    const auto root = temp.filePath("library");
+    const auto file = root + "/" + folder + "/control.bin";
+    QVERIFY(QDir().mkpath(QFileInfo(file).absolutePath()));
+    QVERIFY(QDir().mkpath(temp.filePath(".vtsuite")));
+    const auto save = [](const QString& path, const QByteArray& bytes) {
+      QFile output(path);
+      QVERIFY(output.open(QIODevice::WriteOnly));
+      QCOMPARE(output.write(bytes), bytes.size());
+    };
+    const QString secret(64, 'a');
+    EventStore events(temp.filePath("state"));
+    QByteArrayList writes;
+    TcService tc(temp.filePath("state"), events, secret, false,
+      [&](const QByteArray& bytes, const QString&, quint16, QString*) {
+        writes.append(bytes);
+        return qint64(bytes.size());
+      });
+    const QJsonObject source{{"id","src"},{"modelId","m"},{"type","directory"},
+                             {"resourceKind","command_library"},{"absolutePath",root}};
+    const QString routeId = "35fd4d03-0de9-4be6-85a0-d63f03baedaa";
+    QJsonObject route{{"targetType","standard"},{"interfaceId",routeId},{"interfaceName","VX"},
+                      {"host","127.0.0.1"},{"mode","simulation"},{"port",51001},{"enabled",true},
+                      {"wrapStandard",true},{"standardEnvelope","sunwise_control"},{"controlNode","VXWORK"}};
+    auto direct = route;
+    direct["interfaceId"] = "247b5c89-1a8d-43b0-be9f-391a967414a6";
+    direct["interfaceName"] = "Direct";
+    direct["wrapStandard"] = false;
+    direct.remove("standardEnvelope");
+    direct.remove("controlNode");
+    const QJsonObject defaults{{"function_id",4660},{"interface_id",22136},{"unit_id",254},{"split_994",true}};
+    auto manual = route;
+    manual["interfaceId"] = "c63b0800-963d-45f5-a13f-07c1fdc425ee";
+    manual["interfaceName"] = "Manual";
+    manual["controlDefaults"] = defaults;
+    const QJsonObject settings{{"schemaVersion",1},{"revision","v1"},{"standard",QJsonObject{}},
+                               {"routes",QJsonArray{route, direct, manual}}};
+    save(temp.filePath(".vtsuite/communications.json"), QJsonDocument(settings).toJson());
+    const QJsonObject scope{{"modelId","m"},{"rootPath",temp.path()},{"sources",QJsonArray{source}},
+                            {"interfaceConfigurations",settings}};
+    QJsonObject args{{"scope",scope},{"modelId","m"},{"interfaceId",routeId},
+                     {"resourceId",ResourceScope::id("src",folder + "/control.bin")}};
+    const auto approvedRoute = tc.call("tc.interface.review", {{"scope",scope},{"modelId","m"},
+      {"configuration",route},{"externalStorage",true},{"targetType","standard"}});
+    QCOMPARE(approvedRoute.value("configuration").toObject().value("controlNode"), "VXWORK");
+    auto index = [&](const QString& node, int unit = 254) {
+      const QJsonObject binding{{"node",node},{"function_id",0x1234},{"interface_id",0x5678},
+                                {"unit_id",unit},{"split_994",true}};
+      const QJsonObject control{{"name","example"},{"sha256",fileVersion(file)},{"sunwise_control",binding}};
+      const QJsonObject entry{{"resource_id","SW_SAMPLE"},{"target_type","standard"},
+                              {"binary_payload_semantics","command_payload"},{"main_control_binding",control}};
+      const QJsonObject data{{"schema_version","1.0"},{"bins",QJsonObject{{"control.bin",entry}}}};
+      save(root + "/" + folder + "/bin-settings.json", QJsonDocument(data).toJson());
+      tc.call("tc.bin.workset.openDirectory", {{"modelId","m"},{"scope",scope},
+              {"resourceId",ResourceScope::id("src",folder)}});
+    };
+    const auto prepare = [&](const QString& requestId) {
+      args["requestId"] = requestId;
+      return tc.call("tc.send.prepare", args).value("request").toObject();
+    };
+    const auto confirm = [&](const QJsonObject& request) {
+      auto params = args;
+      params["requestId"] = request.value("requestId");
+      const auto text = request.value("bindingMessage").toString();
+      params["bindingMessage"] = text;
+      params["decision"] = "approve";
+      params["operatorProof"] = QString::fromLatin1(QMessageAuthenticationCode::hash(
+        text.toUtf8(), secret.toUtf8(), QCryptographicHash::Sha256).toHex());
+      return tc.call("tc.send.confirm", params);
+    };
+    save(file, QByteArray::fromHex("A5FF20"));
+    index("VXWORKC");
+    const auto rerouted = prepare("different-node");
+    QCOMPARE(rerouted.value("target").toObject().value("controlNode"), "VXWORK");
+    QCOMPARE(rerouted.value("vtcControl").toObject().value("node"), "VXWORK");
+    QCOMPARE(tc.previewForTesting(args).value("dependency").toObject().value("bin_metadata").toObject().value("vtcNode"), "VXWORKC");
+    args["interfaceId"] = direct.value("interfaceId");
+    QCOMPARE(prepare("direct").value("hex"), rerouted.value("commandHex"));
+    args.remove("interfaceId");
+    const auto standard = prepare("standard");
+    QCOMPARE(standard.value("target").toObject().value("standardEnvelope"), "zlq_eb90");
+    QVERIFY(standard.value("hex") != rerouted.value("hex"));
+    args["interfaceId"] = routeId;
+    index("VXWORK");
+    const auto single = prepare("single");
+    const auto wire = QByteArray::fromHex("eb90eb901800000000000000010000000100000034127856fea5ff20e6060000");
+    QCOMPARE(QByteArray::fromHex(single.value("hex").toString().toLatin1()), wire);
+    QCOMPARE(single.value("hex"), rerouted.value("hex"));
+    index("VXWORK", 0);
+    try { confirm(single); QFAIL("stale control binding accepted"); }
+    catch (const RuntimeError& error) { QCOMPARE(error.code, "BIN_METADATA_CHANGED"); }
+    save(file, wire);
+    index("VXWORK");
+    try { prepare("double-wrap"); QFAIL("already framed payload accepted"); }
+    catch (const RuntimeError& error) { QCOMPARE(error.code, "ALREADY_WRAPPED"); }
+    QVERIFY(writes.isEmpty());
+    const auto payload = QByteArray(994, char(0xaa)) + char(0xa5);
+    save(file, payload);
+    index("VXWORK");
+    const auto multi = prepare("multi");
+    QCOMPARE(multi.value("datagramCount").toInt(), 2);
+    QCOMPARE(confirm(multi).value("status"), "LOCAL_UDP_WRITTEN");
+    QCOMPARE(writes.size(), 2);
+    QCOMPARE(writes.first().size(), 1023);
+    QCOMPARE(QCryptographicHash::hash(writes.first(), QCryptographicHash::Sha256).toHex(),
+             QByteArray("f4a3bc3d3755180145922e388e734c93e02692464370bbc7dc4233d58a0cbb1b"));
+    QCOMPARE(writes.last(), QByteArray::fromHex("eb90eb901600000000000000020000000200000034127856fea5c7050000"));
+    QCOMPARE(writes.join(), QByteArray::fromHex(multi.value("hex").toString().toLatin1()));
+    auto frozen = tc.previewForTesting(args);
+    frozen["physical_step_id"] = "single-step";
+    QCOMPARE(frozen.value("datagram_count").toInt(), 2);
+    tc.sendFrozenForTesting(ResourceScope(args), frozen, "run", "step");
+    QCOMPARE(writes.size(), 4);
+    QCOMPARE(writes.at(0), writes.at(2));
+    QCOMPARE(writes.at(1), writes.at(3));
+
+    // A parameterized protocol and the BIN it generates must take the same
+    // route and encode identically to the matching imported BIN above.
+    const auto protocol = temp.filePath("example.json");
+    save(protocol, R"({"commands":[{
+      "command_id":"SAMPLE","name":"Example","target_type":"standard","generator_type":"normal",
+      "packet_format":"sunwise_control","format":{"packet_id":"0000","packet_control":"0000","include_header":false},
+      "metadata":{"sunwise_control":{"node":"VXWORK","function_id":4660,"interface_id":22136,"unit_id":254,"split_994":true}},
+      "parameters":[{"name":"value","input_type":"uint8","required":true},
+                    {"name":"tail","input_type":"hex","input_mode":"fixed","fixed_value":"FF20","required":true}]
+    }]})");
+    const QJsonObject protocolSource{{"id","proto"},{"modelId","m"},{"type","file"},
+                                     {"resourceKind","tc_protocol"},{"absolutePath",protocol}};
+    auto commandScope = scope;
+    commandScope["sources"] = QJsonArray{source, protocolSource};
+    args.remove("resourceId");
+    args["scope"] = commandScope;
+    args["protocolResourceId"] = ResourceScope::id("proto", "");
+    args["commandId"] = "SAMPLE";
+    args["parameters"] = QJsonObject{{"value",165}};
+    tc.call("tc.protocol.open", args);
+    const auto logical = prepare("logical");
+    QCOMPARE(logical.value("hex"), single.value("hex"));
+    QCOMPARE(confirm(logical).value("status"), "LOCAL_UDP_WRITTEN");
+    const auto outputs = tc.call("tc.command.generate", args).value("artifacts").toArray();
+    QCOMPARE(outputs.size(), 1);
+    args.remove("protocolResourceId");
+    args.remove("parameters");
+    args.remove("commandId");
+    args["artifactId"] = outputs.first().toObject().value("artifact_id");
+    const auto generated = prepare("generated");
+    QCOMPARE(generated.value("hex"), single.value("hex"));
+    QCOMPARE(confirm(generated).value("status"), "LOCAL_UDP_WRITTEN");
+    QCOMPARE(writes.size(), 6);
+    QCOMPARE(writes.at(4), wire);
+    QCOMPARE(writes.at(5), wire);
+
+    // A plain BIN has no indexed IDs. Only an explicitly configured set of
+    // defaults can supply them, and a missing flag must not become false.
+    args.remove("artifactId");
+    save(root + "/plain.bin", QByteArray::fromHex("A5FF20"));
+    args["resourceId"] = ResourceScope::id("src", "plain.bin");
+    try { prepare("no-defaults"); QFAIL("missing defaults accepted"); }
+    catch (const RuntimeError& error) { QCOMPARE(error.code, "VTC_CONTROL_REQUIRED"); }
+    args["interfaceId"] = manual.value("interfaceId");
+    const auto plain = prepare("plain");
+    QCOMPARE(plain.value("target").toObject().value("controlDefaults"), defaults);
+    QCOMPARE(plain.value("vtcControl"), rerouted.value("vtcControl"));
+    QCOMPARE(plain.value("hex"), single.value("hex"));
+    QCOMPARE(confirm(plain).value("status"), "LOCAL_UDP_WRITTEN");
+    QCOMPARE(writes.size(), 7);
+    QCOMPARE(writes.last(), wire);
+    for (const auto& key : defaults.keys()) {
+      auto partial = defaults;
+      partial.remove(key);
+      auto invalid = manual;
+      invalid["controlDefaults"] = partial;
+      try {
+        tc.call("tc.interface.review", {{"scope",scope},{"modelId","m"},
+          {"configuration",invalid},{"externalStorage",true},{"targetType","standard"}});
+        QFAIL("incomplete defaults accepted");
+      } catch (const RuntimeError& error) { QCOMPARE(error.code, "INVALID_ENVELOPE"); }
+    }
+  }
   void namedRoutesStayBoundToFamilyAndRevision() {
     QTemporaryDir temp; QVERIFY(temp.isValid());
     const auto file = temp.filePath("route.bin");

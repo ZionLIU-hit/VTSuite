@@ -1,7 +1,7 @@
 #include "TcService.h"
-#include "VtcBinPolicy.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
+#include <QByteArrayList>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -29,9 +29,20 @@ static bool encodeStandardPrefix(const QJsonObject& config, QByteArray* bytes, Q
 static QString standardEnvelope(const QJsonObject& config) {
   if (!config.contains("standardEnvelope")) return QStringLiteral("eb65");
   const auto layout = config.value("standardEnvelope").toString();
-  require(layout == "eb65" || layout == "zlq_eb90" || layout == "dms_eb90",
+  require(layout == "eb65" || layout == "zlq_eb90" || layout == "dms_eb90" || layout == "sunwise_control",
     "INVALID_ENVELOPE", "标准接口外层封装无效，请重新选择封装格式。");
   return layout;
+}
+static bool validControlNode(const QString& node) {
+  return node == "VXWORK" || node == "VXWORKB" || node == "VXWORKC" || node == "VXWORKBB";
+}
+static bool validControlFields(const QJsonObject& fields, bool requireSplit) {
+  const auto inRange = [&](const char* key, int maximum) {
+    const auto value = fields.value(key).toInt(-1);
+    return value >= 0 && value <= maximum;
+  };
+  return inRange("function_id", 65535) && inRange("interface_id", 65535) && inRange("unit_id", 255)
+      && ((!requireSplit && !fields.contains("split_994")) || fields.value("split_994").isBool());
 }
 static void validateEnvelope(const QJsonObject& config, const QString& target) {
   if (config.contains("completeDatagramOnly")) {
@@ -41,6 +52,19 @@ static void validateEnvelope(const QJsonObject& config, const QString& target) {
             "INVALID_INTERFACE", "专用接口仅接受完整报文，不能重复封装。");
   }
   require(config.value("wrapStandard").isBool(), "INVALID_INTERFACE", "外层封装开关无效。");
+  if (config.value("standardEnvelope") == "sunwise_control") {
+    const auto node = config.value("controlNode").toString();
+    require(target == "standard" && config.value("wrapStandard").toBool()
+            && !config.value("interfaceId").toString().isEmpty()
+            && validControlNode(node),
+            "INVALID_ENVELOPE", "请选择有效的主控节点及其封装。");
+    if (config.contains("controlDefaults")) {
+      const auto fields = config.value("controlDefaults").toObject();
+      require(fields.size() == 4 && validControlFields(fields, true), "INVALID_ENVELOPE",
+              "普通 BIN 的主控封装需填写有效的功能号、接口号、部件号和分帧开关。");
+    }
+  } else require(!config.contains("controlNode") && !config.contains("controlDefaults"),
+                 "INVALID_ENVELOPE", "仅主控专用封装可指定主控节点和默认参数。");
   if (target != "standard") {
     require(!config.contains("standardEnvelope"), "INVALID_ENVELOPE", "动力学接口不支持标准接口外层封装。");
     return;
@@ -153,20 +177,100 @@ static QByteArray wrapEb90(const QByteArray& payload, const QString& layout) {
   frame.append(reinterpret_cast<const char*>(&checksum), sizeof(checksum));
   return frame;
 }
-static QByteArray wireBytes(const QByteArray& payload, const QString& target, const QString& semantics, const QJsonObject& config, QString* error = nullptr) {
+static bool usesControlEnvelope(const QJsonObject& config) {
+  return config.value("standardEnvelope") == "sunwise_control";
+}
+
+static int payloadReadLimit(const QJsonObject& config) {
+  if (usesControlEnvelope(config)) return 65535; // Split payloads can span multiple datagrams.
+  return QHostAddress(config.value("host").toString()).protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
+}
+// Control bindings are indexed by resource. Two commands with identical
+// payloads can have different control IDs.
+static QJsonObject effectiveControl(const QJsonObject& metadata, const QJsonObject& config) {
+  // The catalog supplies the field IDs. The selected interface determines
+  // the destination, even when it differs from the catalog recommendation.
+  const bool indexed = metadata.contains("vtcNode");
+  const auto binding = indexed ? metadata.value("vtcControl").toObject()
+                               : config.value("controlDefaults").toObject();
+  require(indexed || (metadata.value("payloadSemantics") == "command_payload" && validControlFields(binding, true)),
+          "VTC_CONTROL_REQUIRED", "普通 BIN 使用主控封装时，请在接口中配置功能号、接口号、部件号和分帧开关。");
+  return {{"node", config.value("controlNode")}, {"function_id", binding.value("function_id")},
+          {"interface_id", binding.value("interface_id")}, {"unit_id", binding.value("unit_id")},
+          {"split_994", binding.value("split_994").toBool()}};
+}
+static QByteArrayList controlDatagrams(const QByteArray& payload, const QJsonObject& binding) {
+  const int function = binding.value("function_id").toInt();
+  const int port = binding.value("interface_id").toInt();
+  const int unit = binding.value("unit_id").toInt();
+  require(!payload.isEmpty() && payload.size() <= 65535, "VTC_PAYLOAD_INVALID", "主控数据区长度应为 1–65535 字节。");
+  const qsizetype width = binding.value("split_994").toBool() ? 994 : payload.size();
+  const qsizetype count = (payload.size() + width - 1) / width;
+  QByteArrayList frames;
+  frames.reserve(count);
+  for (qsizetype i = 0; i < count; ++i) {
+    const auto length = qMin(width, payload.size() - i * width);
+    QByteArray frame(25, char(0));
+    frame.reserve(length + 29);
+    frame.replace(0, 4, QByteArray::fromHex("EB90EB90"));
+    qToLittleEndian<quint32>(quint32(length + 21), frame.data() + 4);
+    qToLittleEndian<quint32>(quint32(count), frame.data() + 12);
+    qToLittleEndian<quint32>(quint32(i + 1), frame.data() + 16);
+    qToLittleEndian<quint16>(quint16(function), frame.data() + 20);
+    qToLittleEndian<quint16>(quint16(port), frame.data() + 22);
+    frame[24] = char(unit);
+    frame.append(payload.constData() + i * width, length);
+    quint32 sum = 0;
+    for (const char byte : std::as_const(frame)) sum += quint8(byte);
+    const auto checksum = qToLittleEndian(sum);
+    frame.append(reinterpret_cast<const char*>(&checksum), sizeof(checksum));
+    frames.append(std::move(frame));
+  }
+  return frames;
+}
+
+// Joining is only for display and hashing. Each approved frame is written
+// separately. A partial batch stops on its first failure and is never replayed.
+static qint64 writeFrames(const TcService::DatagramWriter& writer, const QByteArrayList& frames,
+                          const QJsonObject& config, QString* error) {
+  qint64 total = 0;
+  for (qsizetype i = 0; i < frames.size(); ++i) {
+    const auto& bytes = frames.at(i);
+    const auto written = writer(bytes, config.value("host").toString(), quint16(config.value("port").toInt()), error);
+    total += qMax<qint64>(written, 0);
+    if (written != bytes.size()) {
+      if (frames.size() > 1) *error = QStringLiteral("第 %1/%2 帧写入失败：%3").arg(i + 1).arg(frames.size()).arg(*error);
+      break;
+    }
+  }
+  return total;
+}
+static QByteArrayList wireDatagrams(const QByteArray& payload, const QString& target, const QString& semantics,
+                                   const QJsonObject& config, const QJsonObject& metadata) {
+  const bool control = usesControlEnvelope(config);
+  if (metadata.contains("vtcNode")) {
+    const auto binding = metadata.value("vtcControl").toObject();
+    require(validControlNode(binding.value("node").toString())
+            && metadata.value("vtcNode") == binding.value("node") && validControlFields(binding, false),
+            "VTC_CONTROL_UNSUPPORTED", "主控源包缺少有效索引，请重新登记指令目录。");
+    require(metadata.value("catalogHash") == sha(payload), "RESOURCE_CHANGED", "主控源包与已登记的索引摘要不符。");
+  }
   require(semantics == "command_payload" || semantics == "full_datagram", "PAYLOAD_SEMANTICS_REQUIRED", "发送前必须明确 BIN 内容语义。");
+  require(!control || semantics == "command_payload", "ALREADY_WRAPPED", "主控封装只接受指令内容，请勿重复封装完整报文。");
   require(!config.value("deleted").toBool(), "INTERFACE_CHANGED", "所选接口已删除，请重新选择。");
   require(!config.value("completeDatagramOnly").toBool() || semantics == "full_datagram",
           "FULL_DATAGRAM_REQUIRED", "此接口只接收已封装的完整报文，请重新选择接口或核对 BIN 内容类型。");
-  if (target != "standard" || semantics == "full_datagram" || !config.value("wrapStandard").toBool()) return payload;
+  if (target != "standard" || semantics == "full_datagram" || !config.value("wrapStandard").toBool()) return {payload};
   const auto layout = standardEnvelope(config);
   QByteArray prefix;
-  if (!encodeStandardPrefix(config, &prefix, error) && layout == "eb65")
-    throw RuntimeError("STANDARD_PREFIX_INVALID", error ? *error : QStringLiteral("标准接口前缀无效。"));
+  QString error;
+  if (!encodeStandardPrefix(config, &prefix, &error) && layout == "eb65")
+    throw RuntimeError("STANDARD_PREFIX_INVALID", error);
   require(!completeEb90(payload) && !completeStandardFrame(payload, QByteArray::fromHex("EB65EB65"))
       && !completeStandardFrame(payload, prefix), "ALREADY_WRAPPED",
     "检测到长度和校验均正确的完整外层报文，已阻止重复封装。请将 BIN 内容设为“完整报文”或改用未封装的源包。");
-  if (layout == "zlq_eb90" || layout == "dms_eb90") return wrapEb90(payload, layout);
+  if (control) return controlDatagrams(payload, effectiveControl(metadata, config));
+  if (layout == "zlq_eb90" || layout == "dms_eb90") return {wrapEb90(payload, layout)};
   QByteArray wrapped = prefix; wrapped.append(QByteArray(4, char(0))); wrapped.append(QByteArray::fromHex("0101")); wrapped.append(payload);
   // Match the VTC wire rule. The checksum covers the zero-length placeholder;
   // the computed legacy length starts immediately after the full replacement
@@ -174,7 +278,7 @@ static QByteArray wireBytes(const QByteArray& payload, const QString& target, co
   quint16 sum = 0; for (const char byte : wrapped) sum = quint16(sum + quint8(byte));
   const quint32 length = quint32(payload.size() + 8); const auto offset = prefix.size();
   wrapped[offset] = char(length >> 24); wrapped[offset + 1] = char(length >> 16); wrapped[offset + 2] = char(length >> 8); wrapped[offset + 3] = char(length);
-  wrapped.append(char(sum >> 8)); wrapped.append(char(sum)); return wrapped;
+  wrapped.append(char(sum >> 8)); wrapped.append(char(sum)); return {wrapped};
 }
 QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   const auto target = p.value("targetType").toString("standard"); require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "目标必须是 standard 或 dynamics。");
@@ -197,6 +301,8 @@ QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, c
     }
     if (patch.contains("completeDatagramOnly")) config["completeDatagramOnly"] = patch["completeDatagramOnly"];
     for (const auto& key : {"host", "port", "mode", "enabled", "wrapStandard"}) if (patch.contains(key)) config[key] = patch[key];
+    if (patch.contains("controlNode")) config["controlNode"] = patch["controlNode"];
+    if (patch.contains("controlDefaults")) config["controlDefaults"] = patch["controlDefaults"];
     if (patch.contains("standardEnvelope")) config["standardEnvelope"] = patch["standardEnvelope"];
     if (target == "standard") for (const auto& key : {"standardPrefix", "standardPrefixEncoding"}) if (patch.contains(key)) config[key] = patch[key];
     validateEnvelope(config, target);
@@ -237,26 +343,38 @@ QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, c
 // Verifying the same file again updates timestamps without invalidating a review.
 static QJsonObject reviewedBinMetadata(const QJsonObject& metadata) {
   QJsonObject snapshot;
-  for (const auto key : {"targetType", "payloadSemantics", "commandCode", "commandName", "category", "catalogHash"})
+  for (const auto key : {"targetType", "payloadSemantics", "commandCode", "commandName", "category", "catalogHash", "vtcNode", "vtcControl"})
     if (metadata.contains(key)) snapshot[key] = metadata.value(key);
   return snapshot;
 }
+// Only take a control binding from an activated protocol or verified artifact.
+// Never use a client-supplied node or field identifier for a logical command.
+static QJsonObject controlMetadata(const vtc::CommandDefinition* definition, const QString& hash) {
+  if (!definition || !definition->metadata.contains("sunwise_control")) return {};
+  const auto binding = definition->metadata.value("sunwise_control").toObject();
+  return {{"vtcNode", binding.value("node").toString()}, {"vtcControl", binding}, {"catalogHash", hash}};
+}
 TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
+  require(int(p.contains("resourceId")) + int(p.contains("artifactId")) + int(p.contains("protocolResourceId")) == 1,
+          "INVALID_ARGUMENT", "请指定唯一的指令、产物或 BIN 来源。");
   const auto interfaceId = p.value("interfaceId").toString();
   require(!p.contains("interfaceId") || !interfaceId.isEmpty(), "INVALID_INTERFACE", "未指定有效的接口。");
   PreparedDatagram prepared;
   auto& [payload, bytes, target, semantics, sourcePath, sourceVersion, protocolVersion,
-    commandName, commandId, input, parameters, configuration] = prepared;
+    commandName, commandId, input, parameters, configuration, datagramCount] = prepared;
   if (p.contains("artifactId")) {
     const auto* artifact = m.catalog.findBinaryByResourceId(p.value("artifactId").toString()); require(artifact != nullptr, "ARTIFACT_NOT_FOUND", "工程产物不属于当前型号。");
-    target = artifact->targetType; const auto sendEndpoint = endpoint(getState(m.id, "interfaces"), target, interfaceId); const int readLimit = QHostAddress(sendEndpoint.value("host").toString()).protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
+    target = artifact->targetType;
+    const int readLimit = payloadReadLimit(endpoint(getState(m.id, "interfaces"), target, interfaceId));
     require(artifact->resourceSize <= quint64(readLimit), "DATAGRAM_TOO_LARGE", "工程产物超过 UDP 数据报协议上限。");
     vtc::ArtifactService service(&m.catalog, m.catalogPath); QJsonObject meta; QString error; require(service.read(artifact->commandId, &meta, &payload, &error, false), "ARTIFACT_VERIFY_FAILED", error); semantics = vtc::effectiveBinaryPayloadSemantics(*artifact); sourceVersion = sha(payload); input = {{"artifactId", artifact->commandId}};
+    input["binMetadata"] = controlMetadata(artifact, sourceVersion);
     commandName = artifact->name; commandId = artifact->metadata.value("source_command_id").toString(); parameters = artifact->metadata.value("parameters").toObject();
   } else if (p.contains("resourceId")) {
     sourcePath = scope.resolveKind(p.value("resourceId").toString(), "command_library"); const auto info = bin("tc.bin.metadata.get", p, scope, m).value("metadata").toObject();
-    requireOrdinaryBin(sourcePath, info);
-    target = info.value("targetType").toString(); const auto sendEndpoint = endpoint(getState(m.id, "interfaces"), target, interfaceId); const int readLimit = QHostAddress(sendEndpoint.value("host").toString()).protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
+
+    target = info.value("targetType").toString();
+    const int readLimit = payloadReadLimit(endpoint(getState(m.id, "interfaces"), target, interfaceId));
     require(QFileInfo(sourcePath).size() <= readLimit, "DATAGRAM_TOO_LARGE", "BIN 超过 UDP 数据报协议上限，不会读取后截断发送。"); payload = readBounded(sourcePath, readLimit); require(!payload.startsWith("VTCBIN01"), "BIN_CONTAINER_NOT_PHYSICAL", "BIN 容器不能作为一个物理报文发送，请选择其中的独立指令。"); sourceVersion = sha(payload);
     if (p.contains("expectedVersion")) require(p.value("expectedVersion").toString() == sourceVersion, "RESOURCE_CHANGED", "BIN 已变化，旧预览失效。");
     require(!info.contains("catalogHash") || info.value("catalogHash").toString() == sourceVersion,
@@ -272,6 +390,7 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
     require(!r.sendabilityKnown || r.sendable, "COMMAND_NOT_SENDABLE", r.sendabilityMessage.isEmpty() ? QStringLiteral("Native Core 将此指令标为不可发送。") : r.sendabilityMessage);
     payload = r.encoded; target = r.targetType; semantics = "command_payload"; auto& doc = document(m, scope, p.value("protocolResourceId").toString()); protocolVersion = doc.version; input = p; input.remove("scope"); input.remove("protocolVersion"); input.remove("deadlineUtcMs");
     commandId = p.value("commandId").toString(); const auto* definition = m.catalog.findLogical(commandId); if (definition) commandName = definition->name; parameters = r.parameters;
+    input["binMetadata"] = controlMetadata(definition, sha(payload));
     if (definition) for (const auto& field : definition->fields) {
       const auto value = vtc::resolvedInputValue(field);
       if (field.inputMode.compare("fixed", Qt::CaseInsensitive) == 0 || !parameters.contains(field.name)) if (!value.isUndefined() && !value.isNull()) parameters[field.name] = value;
@@ -286,9 +405,11 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
   const QHostAddress address(configuration.value("host").toString());
   const auto logicalHash = sha(payload);
   if (p.contains("expectedPayloadHash")) require(p.value("expectedPayloadHash").toString() == logicalHash, "PREVIEW_CHANGED", "报文或参数已经变化，旧预览不可用于发送。");
-  bytes = wireBytes(payload, target, semantics, configuration);
+  const auto frames = wireDatagrams(payload, target, semantics, configuration, input.value("binMetadata").toObject());
+  bytes = frames.join();
+  datagramCount = frames.size();
   const int udpLimit = address.protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
-  require(bytes.size() <= udpLimit, "DATAGRAM_TOO_LARGE", "实际封装报文超过 UDP 数据报协议上限，不会截断或发送。");
+  for (const auto& frame : frames) require(frame.size() <= udpLimit, "DATAGRAM_TOO_LARGE", "实际封装报文超过 UDP 数据报协议上限，不会截断或发送。");
   return prepared;
 }
 QJsonObject TcService::send(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
@@ -300,7 +421,7 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
   auto sendEvent = [&](const QString& type, const QString& status, const QString& summary, QJsonObject details) {
     auto auditScope = scope; const auto saved = record.value("correlation").toObject(); if (!saved.isEmpty()) auditScope.correlation = saved;
     // Event details are the immutable send-time snapshot, never a reread of a BIN.
-    for (const auto& key : {"commandName", "commandId", "parameters", "commandHex", "hex", "target", "targetType", "semantics", "deviceResult", "error", "errorCode", "sentAtNs", "sentMonotonicNs"}) if (record.contains(key) && !details.contains(key)) details[key] = record[key];
+    for (const auto& key : {"commandName", "commandId", "parameters", "datagramCount", "vtcControl", "commandHex", "hex", "target", "targetType", "semantics", "deviceResult", "error", "errorCode", "sentAtNs", "sentMonotonicNs"}) if (record.contains(key) && !details.contains(key)) details[key] = record[key];
     event(auditScope, type, status, summary, details);
   };
   if (method == "tc.command.status" || method == "tc.send.review") { require(!record.isEmpty(), "REQUEST_NOT_FOUND", "发送请求不存在。"); return {{"status", "OK"}, {"request", visible(record)}}; }
@@ -315,7 +436,7 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     if (!record.isEmpty()) { require(record.value("intent").toString() == compact(intent), "REQUEST_ID_CONFLICT", "requestId 已绑定其他报文或参数，不能重复用于新发送。"); return {{"status", "EXISTING_REQUEST"}, {"request", visible(record)}}; }
     const auto prepared = prepareDatagram(p, scope, m);
     const auto& [payload, bytes, target, semantics, sourcePath, sourceVersion, protocolVersion,
-      commandName, commandId, input, parameters, config] = prepared;
+      commandName, commandId, input, parameters, config, datagramCount] = prepared;
     require(config.value("enabled").toBool(), "INTERFACE_DISABLED", "发送接口已禁用。");
     require(config.value("mode") != "real" || allowReal_, "REAL_SENDING_DISABLED", "真实发送已禁用。");
     const auto logicalHash = sha(payload);
@@ -323,6 +444,8 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     const auto expires = double(QDateTime::currentMSecsSinceEpoch() + validity);
     QJsonObject binding{{"modelId", m.id}, {"requestId", requestId}, {"payloadHash", sha(bytes)}, {"targetType", target}, {"target", config}, {"action", "udp.writeDatagram"}, {"expiresUtcMs", expires}, {"correlation", scope.correlation}, {"nonce", QUuid::createUuid().toString(QUuid::WithoutBraces)}};
     record = {{"correlation", scope.correlation}, {"requestId", requestId}, {"modelId", m.id}, {"state", "PENDING_AUTH"}, {"intent", compact(intent)}, {"bindingMessage", compact(binding)}, {"binding", binding}, {"payloadHash", sha(bytes)}, {"logicalPayloadHash", logicalHash}, {"payloadBase64", QString::fromLatin1(bytes.toBase64())}, {"hex", vtc::CommandEncoder::hex(bytes)}, {"totalBytes", bytes.size()}, {"input", input}, {"sourcePath", sourcePath}, {"sourceVersion", sourceVersion}, {"protocolResourceVersion", protocolVersion}, {"targetType", target}, {"target", config}, {"semantics", semantics}, {"deviceResult", "UNKNOWN"}};
+    record["datagramCount"] = datagramCount;
+    if (usesControlEnvelope(config)) record["vtcControl"] = effectiveControl(input.value("binMetadata").toObject(), config);
     record["commandName"] = commandName; record["commandId"] = commandId; record["parameters"] = parameters; record["commandHex"] = vtc::CommandEncoder::hex(payload);
     save(record); sendEvent("tc.send.requested", "PENDING_AUTH", "发送请求已创建，等待人工授权。", {{"requestId", requestId}, {"payloadHash", sha(bytes)}, {"target", config}, {"bytes", bytes.size()}});
     return {{"status", "PENDING_AUTH"}, {"request", visible(record)}};
@@ -343,29 +466,31 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     const auto input = record.value("input").toObject();
     if (input.contains("resourceId")) {
       const auto file = scope.resolveKind(input.value("resourceId").toString(), "command_library");
-      requireOrdinaryBin(file);
-      require(fileVersion(file, 65527) == record.value("sourceVersion").toString(), "RESOURCE_CHANGED", "发送前 BIN 文件已变化。");
+      require(fileVersion(file, payloadReadLimit(config)) == record.value("sourceVersion").toString(), "RESOURCE_CHANGED", "发送前 BIN 文件已变化。");
       auto q = p; q["resourceId"] = input.value("resourceId"); const auto meta = bin("tc.bin.metadata.get", q, scope, m).value("metadata").toObject(); require(reviewedBinMetadata(meta) == input.value("binMetadata").toObject(), "BIN_METADATA_CHANGED", "成品指令、BIN 目标或内容语义已变化，旧授权失效。");
     } else if (input.contains("artifactId")) {
       const auto* artifact = m.catalog.findBinaryByResourceId(input.value("artifactId").toString()); require(artifact && artifact->targetType == record.value("targetType").toString() && vtc::effectiveBinaryPayloadSemantics(*artifact) == record.value("semantics").toString(), "BIN_METADATA_CHANGED", "产物发送目标或内容语义已变化。");
       vtc::ArtifactService service(&m.catalog, m.catalogPath); QJsonObject metadata; QByteArray actual; QString error;
       require(service.read(input.value("artifactId").toString(), &metadata, &actual, &error, false), "ARTIFACT_VERIFY_FAILED", error); require(sha(actual) == record.value("sourceVersion").toString(), "RESOURCE_CHANGED", "产物已变化。");
+      require(controlMetadata(artifact, sha(actual)) == input.value("binMetadata").toObject(), "BIN_METADATA_CHANGED", "产物的主控绑定已变化。");
     } else {
       auto& doc = document(m, scope, input.value("protocolResourceId").toString()); require(doc.version == record.value("protocolResourceVersion").toString(), "PROTOCOL_CHANGED", "协议已变化。"); const auto current = preview(m, scope, input); require(sha(current.encoded) == record.value("logicalPayloadHash").toString(), "PREVIEW_CHANGED", "参数或编码结果已变化。");
+      require(controlMetadata(m.catalog.findLogical(input.value("commandId").toString()), sha(current.encoded))
+              == input.value("binMetadata").toObject(), "PREVIEW_CHANGED", "主控指令的目标或绑定已变化。");
     }
     const auto bytes = QByteArray::fromBase64(record.value("payloadBase64").toString().toLatin1()); require(sha(bytes) == record.value("payloadHash").toString(), "REQUEST_CORRUPT", "持久化发送报文校验失败。");
     const auto logical = QByteArray::fromHex(record.value("commandHex").toString().toLatin1());
-    require(sha(logical) == record.value("logicalPayloadHash").toString()
-        && wireBytes(logical, target, record.value("semantics").toString(), config) == bytes,
+    const auto frames = wireDatagrams(logical, target, record.value("semantics").toString(), config, input.value("binMetadata").toObject());
+    require(sha(logical) == record.value("logicalPayloadHash").toString() && frames.join() == bytes,
       "REQUEST_CORRUPT", "已审核报文与指令内容或封装配置不符，请重新预览。");
     QHostAddress destination(config.value("host").toString()); const int udpLimit = destination.protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
-    require(bytes.size() <= udpLimit, "DATAGRAM_TOO_LARGE", "报文超过 UDP 数据报协议上限。");
+    for (const auto& frame : frames) require(frame.size() <= udpLimit, "DATAGRAM_TOO_LARGE", "报文超过 UDP 数据报协议上限。");
     RequestGuard::checkpoint(); sendEvent("tc.send.authorization", "AUTH_CONFIRMED", "人工授权已确认。", {{"requestId", requestId}, {"payloadHash", record.value("payloadHash")}, {"target", config}});
     record["state"] = "LOCAL_SENDING"; save(record);
     RequestGuard::checkpoint(); attempted = true; QString transportError;
     record["sentAtNs"] = QString::number(QDateTime::currentMSecsSinceEpoch() * qint64(1000000));
     record["sentMonotonicNs"] = QString::number(steadyNowNs());
-    const auto written = datagramWriter_(bytes, config.value("host").toString(), quint16(config.value("port").toInt()), &transportError);
+    const auto written = writeFrames(datagramWriter_, frames, config, &transportError);
     record["state"] = written == bytes.size() ? "LOCAL_UDP_WRITTEN" : "LOCAL_SEND_FAILED"; record["bytesWritten"] = double(qMax<qint64>(written, 0)); record["deviceResult"] = "UNKNOWN";
     if (written != bytes.size()) record["error"] = transportError;
     require(events_.database().transaction(), "STATE_STORE_ERROR", "无法持久化发送结果。");
@@ -388,7 +513,6 @@ QJsonObject TcService::previewForTesting(const QJsonObject& p) {
   if (p.contains("resourceId")) {
     dependency["bin_resource_id"] = p.value("resourceId");
     dependency["bin_sha256"] = prepared.sourceVersion;
-    dependency["bin_metadata"] = prepared.input.value("binMetadata");
   } else if (p.contains("artifactId")) {
     dependency["artifact_id"] = p.value("artifactId");
     dependency["artifact_catalog_id"] = prepared.input.value("artifactId");
@@ -397,10 +521,12 @@ QJsonObject TcService::previewForTesting(const QJsonObject& p) {
     dependency["protocol_resource_id"] = p.value("protocolResourceId");
     dependency["protocol_sha256"] = prepared.protocolVersion;
   }
+  if (!prepared.input.value("binMetadata").toObject().isEmpty())
+    dependency["bin_metadata"] = prepared.input.value("binMetadata");
   return {{"command_id", prepared.commandId}, {"command_name", prepared.commandName},
     {"target_type", prepared.target}, {"semantics", prepared.semantics},
     {"command_payload_hex", QString::fromLatin1(prepared.payload.toHex().toUpper())},
-    {"wire_hex", QString::fromLatin1(prepared.bytes.toHex().toUpper())},
+    {"wire_hex", QString::fromLatin1(prepared.bytes.toHex().toUpper())}, {"datagram_count", prepared.datagramCount},
     {"payload_sha256", sha(prepared.payload)}, {"wire_sha256", sha(prepared.bytes)},
     {"interface_snapshot", prepared.configuration}, {"parameters", prepared.parameters},
     {"dependency", dependency}};
@@ -442,13 +568,20 @@ void TcService::checkFrozenForTesting(const ResourceScope& scope, const QJsonObj
   const auto firmware = dep.value("firmware_resource_id").toString();
   auto& m = model(scope);
   if (!protocol.isEmpty()) require(fileVersion(scope.resolveKind(protocol, "tc_protocol")) == dep.value("protocol_sha256").toString(), "PROTOCOL_CHANGED", "已审核的遥控协议已改变。");
+  if (!protocol.isEmpty() && (usesControlEnvelope(configuration) || dep.contains("bin_metadata"))) {
+    const auto& doc = document(m, scope, protocol);
+    const auto cmd = frozen.value("command_id").toString();
+    const vtc::CommandDefinition* definition = nullptr;
+    for (const auto& item : doc.commands) if (item.commandId == cmd) { definition = &item; break; }
+    require(definition && controlMetadata(definition, frozen.value("payload_sha256").toString()) == dep.value("bin_metadata").toObject(),
+            "PROTOCOL_CHANGED", "已审核指令的主控绑定已变化。");
+  }
   if (!firmware.isEmpty()) require(fileVersion(scope.resolve(firmware), 512LL * 1024 * 1024) == dep.value("firmware_sha256").toString(), "FIRMWARE_CHANGED", "已审核的固件已改变。");
   if (!binId.isEmpty()) {
     const auto binFile = scope.resolveKind(binId, "command_library");
-    requireOrdinaryBin(binFile);
-    require(fileVersion(binFile, 65527) == dep.value("bin_sha256").toString(), "RESOURCE_CHANGED", "已审核的 BIN 已改变。");
+    require(fileVersion(binFile, payloadReadLimit(configuration)) == dep.value("bin_sha256").toString(), "RESOURCE_CHANGED", "已审核的 BIN 已改变。");
     const auto metadata = bin("tc.bin.metadata.get", {{"resourceId", binId}}, scope, m).value("metadata").toObject();
-    require((!dep.contains("bin_metadata") || reviewedBinMetadata(metadata) == dep.value("bin_metadata").toObject())
+    require(((!dep.contains("bin_metadata") && !metadata.contains("vtcNode")) || reviewedBinMetadata(metadata) == dep.value("bin_metadata").toObject())
         && metadata.value("targetType") == target && metadata.value("payloadSemantics") == frozen.value("semantics"),
       "BIN_METADATA_CHANGED", "已审核 BIN 的目标或内容语义已改变。");
   }
@@ -456,6 +589,8 @@ void TcService::checkFrozenForTesting(const ResourceScope& scope, const QJsonObj
     const auto* artifact = m.catalog.findBinaryByResourceId(artifactId);
     require(artifact && artifact->targetType == target && vtc::effectiveBinaryPayloadSemantics(*artifact) == frozen.value("semantics").toString(),
       "BIN_METADATA_CHANGED", "已审核产物的目标或内容语义已改变。");
+    require(controlMetadata(artifact, dep.value("bin_sha256").toString()) == dep.value("bin_metadata").toObject(),
+            "BIN_METADATA_CHANGED", "已审核产物的主控绑定已变化。");
     vtc::ArtifactService reader(&m.catalog, m.catalogPath);
     QJsonObject metadata; QByteArray bytes; QString error;
     require(reader.read(dep.value("artifact_catalog_id").toString(), &metadata, &bytes, &error, false) && sha(bytes) == dep.value("bin_sha256").toString(),
@@ -478,15 +613,20 @@ QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJ
   const auto target = frozen.value("target_type").toString();
   const auto config = currentTestingInterface(scope, target, frozen.value("interface_snapshot").toObject().value("interfaceId").toString());
   require(config == frozen.value("interface_snapshot").toObject(), "INTERFACE_CHANGED", "接口配置在发送前已改变。");
-  require(bytes == wireBytes(payload, target, frozen.value("semantics").toString(), config),
+  const auto frames = wireDatagrams(payload, target, frozen.value("semantics").toString(), config,
+                                    frozen.value("dependency").toObject().value("bin_metadata").toObject());
+  require(bytes == frames.join(),
     "PUBLICATION_INVALID", "已固化线路报文与指令内容和接口封装不一致。");
   const auto destination = QHostAddress(config.value("host").toString());
   const int limit = destination.protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
-  require(bytes.size() <= limit, "DATAGRAM_TOO_LARGE", "固化报文超过 UDP 协议上限。");
+  for (const auto& frame : frames) require(frame.size() <= limit, "DATAGRAM_TOO_LARGE", "固化报文超过 UDP 协议上限。");
   const auto requestId = QStringLiteral("test-") + sha((runId + '/' + stepId + '/' + physicalId).toUtf8());
   QJsonObject details{{"requestId", requestId}, {"runId", runId}, {"stepId", stepId}, {"target", config},
     {"targetType", target}, {"payloadHash", frozen.value("wire_sha256")}, {"commandId", frozen.value("command_id")},
     {"hex", frozen.value("wire_hex")}, {"commandHex", frozen.value("command_payload_hex")}, {"deviceResult", "UNKNOWN"}};
+  details["datagramCount"] = frames.size();
+  if (usesControlEnvelope(config))
+    details["vtcControl"] = effectiveControl(frozen.value("dependency").toObject().value("bin_metadata").toObject(), config);
   QSqlQuery journal(events_.database());
   journal.prepare("INSERT INTO send_requests(requestId,modelId,state,body) VALUES(?,?,'LOCAL_SENDING',?)");
   journal.addBindValue(requestId); journal.addBindValue(scope.modelId); journal.addBindValue(compact(details));
@@ -495,7 +635,7 @@ QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJ
   QString error;
   const auto sentAtNs = QDateTime::currentMSecsSinceEpoch() * qint64(1000000);
   const auto sentMonotonicNs = steadyNowNs();
-  const auto written = datagramWriter_(bytes, config.value("host").toString(), quint16(config.value("port").toInt()), &error);
+  const auto written = writeFrames(datagramWriter_, frames, config, &error);
   const bool sent = written == bytes.size();
   const auto state = sent ? QStringLiteral("LOCAL_UDP_WRITTEN") : QStringLiteral("LOCAL_SEND_FAILED");
   details["bytesWritten"] = double(qMax<qint64>(written, 0));

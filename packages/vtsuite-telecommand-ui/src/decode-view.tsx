@@ -1,4 +1,4 @@
-import { displayBinName, unsupportedNode } from './bin-identity.js';
+import { displayBinName } from './bin-identity.js';
 import React from 'react';
 import type { TcResult } from './remote.js';
 import { hasUniqueDecodedMatch } from './workspace-actions.js';
@@ -86,16 +86,16 @@ export function InspectionPanel({ controller, state }: { controller: Telecommand
   const invalid = state.dirty || state.externalChange || state.protocol?.version !== state.decoded?.protocolVersion ||
     state.protocol?.resourceId !== state.decoded?.protocolResourceId;
   const hex = data?.hex ?? state.decoded?.hex;
-  const node = !generated && state.binSettings.vtcNode;
+  const node = row?.controlNode ?? (!generated && state.binSettings.vtcNode);
   const title = [name, !generated && state.binInfo?.file?.path, hash && 'SHA-256 ' + hash].filter(Boolean).join(' · ');
   const heading = <>
       <strong title={title}>{row ? '待发区' : '指令工作集'} · {generated ? name : displayBinName(name)}</strong>
-      <span>{node ? node + ' · ' + unsupportedNode : row?.interfaceName || ((row?.target ?? state.binSettings.targetType) === 'dynamics' ? '动力学指令' : '标准指令')} · {row?.size ?? data?.totalBytes ?? state.binInfo?.file?.size} 字节</span>
+      <span>{node ? node + ' · ' + (row?.interfaceName || '主控源包') : row?.interfaceName || ((row?.target ?? state.binSettings.targetType) === 'dynamics' ? '动力学指令' : '标准指令')} · {row?.size ?? data?.totalBytes ?? state.binInfo?.file?.size} 字节</span>
   </>;
   const ready = !!state.decoded && !invalid && !stale;
   return <section className="vtc-inspection" data-origin={row ? 'pending' : 'catalog'} aria-label="指令解析" key={state.inspectedPending ?? state.binId}>
     {(!ready || state.decoded?.records || !state.decoded?.decoded) && <header>{heading}</header>}
-    {changed && <p className="vtc-form-error">文件内容与登记时不一致，请核对后重新编辑保存。</p>}
+    {changed && <p className="vtc-form-error">{node ? '文件内容与主控索引不一致，请核对来源后重新加载。' : '文件内容与登记时不一致，请核对后重新编辑保存。'}</p>}
     {stale ? <span>文件已变化，请重新预览。</span> : <>
       {ready ? <DecodeView value={state.decoded} heading={heading} hideHex onCopy={value => void controller.copy(value)}
         onEdit={node || blocked || changed || !hash ? undefined : () => void controller.reeditDecoded()}/> :

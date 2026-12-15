@@ -14,6 +14,6 @@ inline bool isVtcControlBinPath(const QString& file) {
 
 inline void requireOrdinaryBin(const QString& file, const QJsonObject& metadata = {}) {
   require(!isVtcControlBinPath(file) && !metadata.contains("vtcNode"), "VTC_CONTROL_UNSUPPORTED",
-          "VTC 主控源包的专用封装尚未适配。仅可浏览，不能发送、重新标记或复制为普通指令。");
+          "已登记的主控源包为只读，请保留原文件和索引。");
 }
 }

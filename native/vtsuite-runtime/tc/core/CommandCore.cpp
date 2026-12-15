@@ -26,6 +26,17 @@ namespace vtc {
 
 namespace {
 
+bool validSunwiseControl(const QJsonObject &control) {
+    static const QSet<QString> nodes{"VXWORK", "VXWORKBB", "VXWORKB", "VXWORKC"};
+    const auto fits = [&control](const QString &key, int limit) {
+        const int number = control.value(key).toInt(-1);
+        return number >= 0 && number <= limit;
+    };
+    return nodes.contains(control.value("node").toString())
+        && fits("function_id", 65535) && fits("interface_id", 65535) && fits("unit_id", 255)
+        && (!control.contains("split_994") || control.value("split_994").isBool());
+}
+
 QString canonicalPacketFormat(QString value) {
     value = value.trimmed().toLower();
     if (value == QStringLiteral("legacy_vtc")) return QString::fromLatin1(LegacyVtcPacketFormat);
@@ -1611,9 +1622,16 @@ bool CommandCatalog::fromJson(const QJsonObject &json, CommandDefinition *comman
         : !compiledPacketFormat.isEmpty() ? compiledPacketFormat
         : !formatPacketFormat.isEmpty() ? formatPacketFormat
         : QString::fromLatin1(LegacyVtcPacketFormat);
+    const bool controlFormat = out.packetFormat == QStringLiteral("sunwise_control");
     if (out.packetFormat != QLatin1String(LegacyVtcPacketFormat)
-        && out.packetFormat != QLatin1String(CcsdsPusPacketFormat)) {
-        if (error) *error = QStringLiteral("packet_format 只支持 tw2 或 zlq");
+        && out.packetFormat != QLatin1String(CcsdsPusPacketFormat) && !controlFormat) {
+        if (error) *error = QStringLiteral("packet_format 只支持 tw2、zlq 或 sunwise_control");
+        return false;
+    }
+    if (!out.binaryPassthrough && (controlFormat || out.metadata.contains("sunwise_control"))
+        && (!controlFormat || out.targetType != "standard" || out.generatorType != "normal"
+            || !validSunwiseControl(out.metadata.value("sunwise_control").toObject()))) {
+        if (error) *error = QStringLiteral("主控协议的目标、生成器或封装绑定无效。");
         return false;
     }
     ok = false;
@@ -3395,7 +3413,8 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
     }
 
     const bool ccsdsPus = command.packetFormat == QLatin1String(CcsdsPusPacketFormat);
-    if (command.packetFormat != QLatin1String(LegacyVtcPacketFormat) && !ccsdsPus) {
+    const bool sunwise = command.packetFormat == QStringLiteral("sunwise_control");
+    if (command.packetFormat != QLatin1String(LegacyVtcPacketFormat) && !ccsdsPus && !sunwise) {
         result.errorCode = QStringLiteral("PACKET_FORMAT_UNSUPPORTED");
         result.errorMessage = QStringLiteral("不支持的 packet_format：%1").arg(command.packetFormat);
         return result;
@@ -3632,6 +3651,44 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
     for (int i = 0; i < fieldChunks.size(); ++i) {
         bodySegments[segmentByChunk.at(i)].offset = body.size();
         body.append(fieldChunks.at(i));
+    }
+    if (sunwise) {
+        // VTC stores the inner data only. The selected node frames it at send time.
+        if (body.isEmpty() || command.targetType != "standard" ||
+            !validSunwiseControl(command.metadata.value("sunwise_control").toObject())) {
+            result.errorCode = "LEGACY_MAIN_CONTROL_INVALID";
+            result.errorMessage = QStringLiteral("主控数据区为空或接口绑定无效。");
+            return result;
+        }
+        if (command.metadata.contains("sunwise_payload_size")) {
+            const int size = command.metadata.value("sunwise_payload_size").toInt(-1);
+            if (size < 1 || size > 65535) {
+                result.errorCode = "LEGACY_MAIN_CONTROL_INVALID";
+                result.errorMessage = QStringLiteral("主控数据区长度无效。");
+                return result;
+            }
+            // As in ZlqCodec::placeMainControlFields, later fields may intentionally
+            // overwrite part of a preceding value. Keep definition order.
+            body = QByteArray(size, char(0));
+            for (qsizetype i = 0; i < fieldChunks.size(); ++i) {
+                const auto &field = command.fields.at(chunkFieldIndices.at(i));
+                const int offset = field.metadata.value("sunwise_byte_offset").toInt(-1);
+                const auto &bytes = fieldChunks.at(i);
+                if (offset < 0 || offset > size || bytes.size() > size - offset) {
+                    result.errorCode = "LEGACY_MAIN_CONTROL_INVALID";
+                    result.errorMessage = QStringLiteral("字段“%1”超出主控数据区。").arg(field.name);
+                    return result;
+                }
+                body.replace(offset, bytes.size(), bytes);
+                bodySegments[segmentByChunk.at(i)].offset = offset;
+            }
+        }
+        result.encoded = body;
+        result.segments = bodySegments;
+        result.sendabilityKnown = true;
+        result.sendable = true;
+        result.ok = true;
+        return result;
     }
     if (command.usesZlqMemoryLayout()) {
         if (command.generatorType == "memory_write") {

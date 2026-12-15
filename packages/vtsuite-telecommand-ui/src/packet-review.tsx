@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 
 type Request = {
-  target?: { standardEnvelope?: string; wrapStandard?: boolean; standardPrefix?: string; standardPrefixEncoding?: string };
+  datagramCount?: number;
+  vtcControl?: { node: string; function_id: number; interface_id: number; unit_id: number; split_994?: boolean };
+  target?: { controlNode?: string; standardEnvelope?: string; wrapStandard?: boolean; standardPrefix?: string; standardPrefixEncoding?: string };
   targetType?: string; semantics?: string; hex?: string; commandHex?: string;
   commandId?: string; commandName?: string; requestId?: string; payloadHash?: string; logicalPayloadHash?: string;
 };
@@ -11,6 +13,8 @@ export function packetReviewInfo(request: Request) {
   const complete = request.semantics === 'full_datagram';
   const wrapped = !complete && request.targetType === 'standard' && target.wrapStandard;
   const format = !wrapped ? (complete ? '完整报文直发' : '直发')
+    : target.standardEnvelope === 'sunwise_control' ? '主控封装 · ' + target.controlNode +
+      ((request.datagramCount ?? 1) > 1 ? ' · ' + request.datagramCount + ' 帧' : '')
     : target.standardEnvelope === 'zlq_eb90' ? 'ZLQ 主控 · EB90'
     : target.standardEnvelope === 'dms_eb90' ? 'DMS 注入 · EB90'
     : target.standardPrefixEncoding !== 'ascii' && (!target.standardPrefix || target.standardPrefix.replace(/[\s:_-]/g, '').toUpperCase() === 'EB65EB65') ? '标准 · EB65' : '标准 · 自定义前缀';
@@ -31,6 +35,12 @@ export function PacketReview({ request, onCopy }: { request: Request; onCopy(hex
       <span>{info.format}</span>
       <small>{info.dual ? `源包 ${info.inner} + 外层 ${info.total - info.inner} = ` : ''}{info.total} 字节</small>
     </div>
+    {request.vtcControl?.node && <div className="vtc-packet-caption">
+      <span>功能号 {request.vtcControl.function_id}</span>
+      <span>接口号 {request.vtcControl.interface_id}</span>
+      <span>部件号 {request.vtcControl.unit_id}</span>
+      <span>{request.vtcControl.split_994 ? '每帧最多 994 字节' : '不分帧'}</span>
+    </div>}
     <div className="vtc-packet-actions">
       {info.dual ? <>
         <button aria-pressed={!showSource} onClick={() => setLayer('wire')}>最终 UDP 报文</button>

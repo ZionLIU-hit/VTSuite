@@ -1,0 +1,186 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { packetReviewInfo } from '../packages/vtsuite-telecommand-ui/src/packet-review.js';
+import { TelecommandController } from '../packages/vtsuite-telecommand-ui/src/controller.js';
+import { acceptsContent, catalogRoute, pendingBin, pendingInput, pendingStep, routeKey, routeOptions,
+  validatePending, type PendingRoute } from '../packages/vtsuite-telecommand-ui/src/pending.js';
+
+const node = 'VXWORK', hash = 'a'.repeat(64), semantics = 'command_payload';
+const binding = { node, function_id: 3, interface_id: 2, unit_id: 1, split_994: false };
+const metadata = { vtcControl: binding, vtcNode: node, targetType: 'standard', commandCode: 'C1',
+  catalogHash: hash, sourceCommandId: 'source_1', payloadSemantics: semantics };
+const file = { resourceId: 'b', name: 'b.bin', size: 8 };
+const verified = { status: 'OK', resourceId: 'b', file, payloadHash: hash, metadata };
+const ordinary: PendingRoute = { enabled: true, targetType: 'standard', revision: '1', host: 'test.invalid', port: 1234 };
+const route: PendingRoute = { ...ordinary, interfaceId: 'r1', interfaceName: 'node1', controlNode: node,
+  standardEnvelope: 'sunwise_control', wrapStandard: true };
+const other = { ...route, interfaceId: 'r2', controlNode: 'VXWORKB' };
+
+test('source node recommends a route while explicit choices can use direct, ordinary or another control envelope', () => {
+  for (const n of ['VXWORK', 'VXWORKB', 'VXWORKBB', 'VXWORKC']) {
+    const r = { ...route, controlNode: n };
+    assert.ok(acceptsContent(r, semantics, n));
+    assert.equal(acceptsContent(r, 'full_datagram', n), false);
+    assert.equal(acceptsContent(r, semantics), false);
+    assert.equal(acceptsContent(ordinary, semantics, n), true);
+    assert.ok(acceptsContent(other, semantics, n));
+    assert.ok(acceptsContent({ ...r, controlDefaults: binding }, semantics));
+    assert.ok(!acceptsContent({ ...r, controlDefaults: { ...binding, unit_id: 256 } }, semantics));
+  }
+  const routes = [ordinary, other, route, { ...route, deleted: true }, { ...ordinary, targetType: 'dynamics' as const }];
+  const options = routeOptions(routes, 'standard');
+  assert.deepEqual(options, [ordinary, other, route]);
+  assert.equal(catalogRoute(options, routeKey(other), node), other);
+  assert.equal(catalogRoute(options, routeKey(ordinary), node), ordinary);
+  assert.equal(catalogRoute(options, undefined, node), route);
+  const second = { ...route, interfaceId: 'r3' };
+  assert.equal(catalogRoute([...options, second], undefined, node), undefined);
+  assert.equal(catalogRoute([...options, second], routeKey(second), node), second);
+  assert.equal(catalogRoute(options, routeKey(second), node), undefined);
+});
+
+test('registered file, control metadata and route revision are rechecked before transfer', async () => {
+  for (const patch of [{ vtcControl: undefined }, { vtcNode: 'VXWORKC' }, { sourceCommandId: '' }, { catalogHash: '' },
+    { vtcControl: { ...binding, unit_id: -1 } }, { vtcControl: { ...binding, split_994: 'false' } }])
+    assert.throws(() => pendingBin('m', 'b', { ...verified, metadata: { ...metadata, ...patch } }), /索引/);
+  const row = pendingBin('m', 'b', verified);
+  await assert.rejects(validatePending(row, 'm', async () => verified), /请选择/);
+  const staged = { ...row, selectedRouteKey: routeKey(route), interfaceId: route.interfaceId, interfaceName: route.interfaceName, interfaceRevision: route.revision };
+  assert.equal(pendingStep(staged).interface_id, route.interfaceId);
+  assert.equal(pendingInput(staged).interfaceRevision, route.revision);
+  const check = (configuration: PendingRoute, receipt = verified) => validatePending(staged, 'm',
+    async method => method === 'tc.interface.describe' ? { status: 'OK', configuration } : receipt);
+  await check(route);
+  await assert.rejects(check({ ...route, revision: '2' }), /接口/);
+  await assert.rejects(check({ ...route, controlNode: 'VXWORKBB' }), /接口/);
+  await assert.rejects(check(route, { ...verified, payloadHash: 'b'.repeat(64) }), /文件内容/);
+  await assert.rejects(check(route, { ...verified, metadata: { ...metadata, vtcControl: { ...binding, function_id: 9 } } }), /已改变/);
+});
+
+test('parameterized node previews preserve the binding and abort if prepare returns another node', async t => {
+  const preview = { status: 'OK', protocolResourceId: 'p', protocolVersion: 'v', commandId: 'C1', targetType: 'standard',
+    payloadHash: hash, totalBytes: 8, vtcNode: node, vtcControl: binding };
+  const calls: string[] = [];
+  const library = { getSnapshot: () => ({ selectedId: 'm' }), subscribe: () => () => {} };
+  const c = new TelecommandController(library as any, async (op, args: any) => {
+    calls.push(op === 'api' ? args.method : op);
+    if (args.method === 'tc.interface.describe') return { status: 'OK', configuration: route };
+    if (args.method === 'tc.command.preview') return preview;
+    if (args.method === 'tc.send.prepare') return { status: 'PENDING_AUTH', request: {
+      modelId: 'm', requestId: args.requestId, state: 'PENDING_AUTH', targetType: 'standard', semantics,
+      logicalPayloadHash: hash, bindingMessage: 'mock', protocolResourceVersion: 'v', commandId: 'C1',
+      target: { ...route, controlNode: 'VXWORKB' } } };
+    if (args.method === 'tc.command.abort') return { status: 'OK' };
+    throw Error('unexpected operation');
+  });
+  t.after(() => c.dispose());
+  c.patch({ page: 'generate', commandId: 'C1', protocol: { status: 'OK', resourceId: 'p', version: 'v' },
+    definition: { packet_format: 'sunwise_control', metadata: { sunwise_control: binding } }, values: { x: 2 },
+    preview: { ...preview, vtcControl: { ...binding, interface_id: 6 } } });
+  c.enqueueGenerated();
+  assert.equal(c.getSnapshot().pending.length, 0);
+  c.patch({ preview });
+  c.enqueueGenerated();
+  const [item] = c.getSnapshot().pending;
+  assert.equal(item.controlNode, node);
+  for (const choice of [ordinary, other]) {
+    c.setPendingInterface(item.key, choice);
+    assert.equal(c.getSnapshot().pending[0].selectedRouteKey, routeKey(choice));
+    assert.equal(c.getSnapshot().pending[0].controlNode, node);
+  }
+  c.setPendingInterface(item.key, route);
+  assert.equal(pendingStep(c.getSnapshot().pending[0]).interface_id, route.interfaceId);
+  await c.sendPending(item.key, route.revision);
+  assert.deepEqual(calls, ['tc.interface.describe', 'tc.command.preview', 'tc.send.prepare', 'tc.command.abort']);
+});
+
+test('review distinguishes a multi-frame control envelope from the source', () => {
+  const review = packetReviewInfo({ target: route, targetType: 'standard', semantics, datagramCount: 2,
+    commandHex: '1234', hex: '00120034' });
+  assert.equal(review.format, '主控封装 · VXWORK · 2 帧');
+  assert.equal(review.dual, true);
+  assert.equal(review.inner, 2);
+  assert.equal(review.total, 4);
+});
+
+test('catalog direct action binds the displayed control interface without accepting a replaced source', async t => {
+  const calls: string[] = [];
+  const library = { getSnapshot: () => ({ selectedId: 'm' }), subscribe: () => () => {} };
+  let result = verified;
+  let prepared: Record<string, unknown> = {};
+  const c = new TelecommandController(library as any, async (op, args: any) => {
+    calls.push(op === 'api' ? args.method : op);
+    if (args.method === 'tc.bin.verify') return result;
+    if (args.method === 'tc.send.prepare') {
+      prepared = args;
+      return { status: 'PENDING_AUTH', request: {
+        modelId: 'm', requestId: args.requestId, state: 'PENDING_AUTH', targetType: 'standard', semantics,
+        logicalPayloadHash: hash, bindingMessage: 'mock', commandId: 'C1', commandName: file.name, target: route } };
+    }
+    if (op === 'confirm_send') return { status: 'OK', request: { modelId: 'm', requestId: args.requestId,
+      logicalPayloadHash: hash, state: 'CANCELLED' } };
+    throw Error('unexpected operation');
+  });
+  t.after(() => c.dispose());
+  const displayed = { ...file, metadata: metadata as unknown as Record<string, string> };
+  await c.sendCatalogBin('m', displayed, { ...ordinary, enabled: false });
+  await c.sendCatalogBin('m', displayed, { ...other, completeDatagramOnly: true });
+  assert.deepEqual(calls, []);
+  result = { ...verified, metadata: { ...metadata, vtcControl: { ...binding, split_994: true } } };
+  await c.sendCatalogBin('m', displayed, route);
+  assert.deepEqual(calls, ['tc.bin.verify']);
+  result = verified;
+  await c.sendCatalogBin('m', displayed, route);
+  assert.equal(c.getSnapshot().modal?.kind, 'send');
+  assert.equal(c.getSnapshot().modal?.checked, false);
+  await c.confirmSend('approve');
+  assert.deepEqual(calls, ['tc.bin.verify', 'tc.bin.verify', 'tc.send.prepare']);
+  c.modal({ checked: true });
+  await c.confirmSend('approve');
+  assert.deepEqual(calls, ['tc.bin.verify', 'tc.bin.verify', 'tc.send.prepare', 'confirm_send']);
+  assert.equal(prepared.interfaceId, route.interfaceId);
+  assert.equal(prepared.interfaceRevision, route.revision);
+  assert.equal(prepared.expectedVersion, hash);
+  assert.equal(prepared.vtcControl, undefined);
+});
+
+test('pending route switch keeps the source, cancels the old review and prepares the chosen envelope afresh', async t => {
+  const library = { getSnapshot: () => ({ selectedId: 'm' }), subscribe: () => () => {} };
+  let selected = ordinary;
+  const prepared: string[] = [];
+  const c = new TelecommandController(library as any, async (op, args: any) => {
+    if (args.method === 'tc.bin.verify') return verified;
+    if (args.method === 'tc.interface.describe') return { status: 'OK', configuration: selected };
+    if (args.method === 'tc.send.prepare') {
+      assert.equal(args.expectedVersion, hash);
+      assert.equal(args.interfaceId, selected.interfaceId);
+      assert.equal(args.interfaceRevision, selected.revision);
+      prepared.push(args.requestId);
+      return { status: 'PENDING_AUTH', request: { modelId: 'm', requestId: args.requestId, state: 'PENDING_AUTH',
+        targetType: 'standard', semantics, logicalPayloadHash: hash, bindingMessage: 'mock', commandId: 'C1',
+        commandName: file.name, target: selected } };
+    }
+    if (args.method === 'tc.command.abort' || op === 'confirm_send') return { status: 'OK', request: {
+      requestId: args.requestId, modelId: 'm', logicalPayloadHash: hash,
+      state: op === 'confirm_send' ? 'AUTH_REJECTED' : 'CANCELLED' } };
+    throw Error('unexpected operation');
+  });
+  t.after(() => c.dispose());
+  await c.enqueueBins(['b']);
+  const [original] = c.getSnapshot().pending;
+  for (const candidate of [ordinary, { ...ordinary, standardEnvelope: 'zlq_eb90', wrapStandard: true }, other]) {
+    selected = candidate;
+    c.setPendingInterface(original.key, candidate);
+    await c.sendPending(original.key, candidate.revision);
+    assert.equal(c.getSnapshot().modal?.request.target, candidate);
+    assert.equal(c.getSnapshot().modal?.checked, false);
+    c.modal({ checked: true });
+    if (candidate === other) await c.confirmSend('deny');
+    else await c.cancelSend();
+    const [row] = c.getSnapshot().pending;
+    assert.equal(row.controlSignature, original.controlSignature);
+    assert.equal(row.result, candidate === other ? 'AUTH_REJECTED' : 'CANCELLED');
+    assert.equal(row.requestId, prepared.at(-1));
+  }
+  assert.equal(new Set(prepared).size, 3);
+});

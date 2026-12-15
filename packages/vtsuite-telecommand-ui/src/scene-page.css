@@ -59,3 +59,4 @@
   .vt-scenes fieldset {padding:0 7px}.vt-scenes .vs-bar {gap:5px}.vt-scenes .vs-bar button {padding-inline:7px}
   .vt-scenes .vs-filter input[type=search]{flex-basis:180px}
 }
+.vt-scenes .vs-top select {min-width:0;max-width:min(20em,100%)}

@@ -6,6 +6,7 @@ import type { CatalogService } from './catalog.js';
 import { LibraryError } from '../types.js';
 
 export type CommunicationTarget = 'standard' | 'dynamics';
+export type ControlNode = 'VXWORKBB' | 'VXWORK' | 'VXWORKB' | 'VXWORKC';
 export interface CommunicationEndpoint {
   targetType: CommunicationTarget;
   host: string;
@@ -18,7 +19,9 @@ export interface CommunicationEndpoint {
   deleted?: true;
   completeDatagramOnly?: true;
   /** Absence preserves the original EB65/custom-prefix layout. */
-  standardEnvelope?: 'eb65' | 'zlq_eb90' | 'dms_eb90';
+  standardEnvelope?: 'eb65' | 'zlq_eb90' | 'dms_eb90' | 'sunwise_control';
+  controlNode?: ControlNode;
+  controlDefaults?: { function_id: number; interface_id: number; unit_id: number; split_994: boolean };
   standardPrefixEncoding?: 'hex' | 'ascii';
   standardPrefix?: string;
 }
@@ -47,7 +50,7 @@ const defaultEndpoint = (targetType: CommunicationTarget, fresh = true): Communi
   ...(fresh && targetType === 'standard' ? { standardEnvelope: 'zlq_eb90' as const } : {}),
   ...(targetType === 'standard' ? { standardPrefixEncoding: 'hex' as const, standardPrefix: 'EB65EB65' } : {}),
 });
-const endpointKeys = ['interfaceName', 'completeDatagramOnly', 'targetType', 'host', 'port', 'mode', 'enabled', 'wrapStandard', 'standardEnvelope', 'standardPrefixEncoding', 'standardPrefix'] as const;
+const endpointKeys = ['interfaceName', 'controlNode', 'controlDefaults', 'completeDatagramOnly', 'targetType', 'host', 'port', 'mode', 'enabled', 'wrapStandard', 'standardEnvelope', 'standardPrefixEncoding', 'standardPrefix'] as const;
 const fail = (status: string, message: string): never => { throw Object.assign(new Error(message), { status }); };
 const isNotFound = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 function prefixProblem(config: CommunicationEndpoint): [string, string] | undefined {
@@ -66,8 +69,25 @@ const cleanEndpoint = (value: unknown, targetType: CommunicationTarget): Communi
   const defaults = defaultEndpoint(targetType, value === undefined), result: Record<string, unknown> = { ...defaults };
   for (const key of endpointKeys) if (key in source && key !== 'targetType') result[key] = source[key];
   if ('standardEnvelope' in result && (targetType !== 'standard'
-      || !['eb65', 'zlq_eb90', 'dms_eb90'].some(layout => result.standardEnvelope === layout))) {
+      || !['eb65', 'zlq_eb90', 'dms_eb90', 'sunwise_control'].some(layout => result.standardEnvelope === layout))) {
     fail('INVALID_ENVELOPE', '标准接口的外层封装格式无效。');
+  }
+  if (result.standardEnvelope === 'sunwise_control') {
+    if (typeof source.interfaceId !== 'string' || !routeId.test(source.interfaceId) ||
+        result.wrapStandard !== true || typeof result.controlNode !== 'string' ||
+        !['VXWORKBB', 'VXWORK', 'VXWORKB', 'VXWORKC'].includes(result.controlNode))
+      fail('INVALID_ENVELOPE', '主控专用封装需要独立的标准接口和有效的终端节点。');
+    if ('controlDefaults' in result) {
+      const defaults = result.controlDefaults as CommunicationEndpoint['controlDefaults'];
+      const validId = (id: number, max = 65535) => Number.isInteger(id) && id >= 0 && id <= max;
+      if (!defaults || !validId(defaults.function_id) || !validId(defaults.interface_id)
+          || !validId(defaults.unit_id, 255) || typeof defaults.split_994 !== 'boolean')
+        return fail('INVALID_ENVELOPE', '请填写普通 BIN 的功能号、接口号（0–65535）和部件号（0–255），或取消该选项。');
+      const { function_id, interface_id, unit_id, split_994 } = defaults;
+      result.controlDefaults = { function_id, interface_id, unit_id, split_994 };
+    }
+  } else if ('controlNode' in result || 'controlDefaults' in result) {
+    fail('INVALID_ENVELOPE', '只有主控专用封装可以指定终端节点。');
   }
   if ('completeDatagramOnly' in result && (result.completeDatagramOnly !== true || targetType !== 'standard' || result.wrapStandard !== false))
     fail('INVALID_ENVELOPE', '原主控接口只接受完整报文，不能追加外层封装。');
@@ -265,10 +285,17 @@ export class ModelCommunicationSettingsService {
     if (prior?.deleted && fields.restoreDefault !== true)
       return fail('INVALID_INTERFACE', '该默认接口已删除，请在通信设置中显式恢复。');
     const base = prior && !prior.deleted ? prior : defaultEndpoint(targetType);
-    const config = cleanEndpoint({ ...base, ...raw }, targetType);
+    const merged: Record<string, unknown> = { ...base, ...raw };
+    // A complete layout selection replaces legacy flags. Editing IP alone never changes framing.
+    const selectedLayout = !!identity && typeof fields.standardEnvelope === 'string' && typeof fields.wrapStandard === 'boolean';
+    if (selectedLayout && !('completeDatagramOnly' in fields)) delete merged.completeDatagramOnly;
+    if (selectedLayout && !('controlDefaults' in fields)) delete merged.controlDefaults;
+    if (selectedLayout && fields.standardEnvelope !== 'sunwise_control' && !('controlNode' in fields))
+      delete merged.controlNode;
+    const config = cleanEndpoint(merged, targetType);
     if (fields.targetType !== undefined && fields.targetType !== targetType)
       return fail('INVALID_TARGET_TYPE', '接口所属目标不一致。');
-    if (prior && !prior.deleted && prior.completeDatagramOnly !== config.completeDatagramOnly)
+    if (prior && !prior.deleted && prior.completeDatagramOnly !== config.completeDatagramOnly && !(selectedLayout && prior.completeDatagramOnly))
       return fail('INVALID_ENVELOPE', '不能更改已有接口的完整报文限制。');
     if (isIP(config.host) === 0) fail('INVALID_TARGET', '目标 IP 格式无效。');
     if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) fail('INVALID_INTERFACE', 'UDP 端口需为 1–65535。');

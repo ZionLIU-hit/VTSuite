@@ -1,5 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {createSearchMatcher} from '../../vtsuite-library/src/search/matcher.js';
+import {controlSceneProtocols} from './control-parameters.js';
 import type {TelecommandController} from './controller.js';
 import type {SceneDraft, SceneRow} from './scene-workspace.js';
 import type {TestBridge} from './pending.js';
@@ -40,6 +41,8 @@ const display=(r:SceneRow,value:string)=>{
 const PAGE=80;
 export function ScenePage(props:Props & { testing?:TestBridge }) {
   const {controller,model,testing}=props, workspace=controller.scenes, d=useDraft(props);
+  const tc=useSyncExternalStore(controller.subscribe,controller.getSnapshot,controller.getSnapshot);
+  const protocols=useMemo(()=>controlSceneProtocols(tc.protocolDraft?.commands??[]),[tc.protocolDraft?.commands]);
   const [saving,setSaving]=useState(false);
   const [title,rename]=useState('');
   const table=useRef<HTMLDivElement>(null);
@@ -71,6 +74,16 @@ export function ScenePage(props:Props & { testing?:TestBridge }) {
       <div className="vs-bar vs-top">
         <div className="vs-tabs">{([['dynamics','神州动力学'],['obd','模拟源']] as const).map(([kind,text])=>
           <button key={kind} aria-pressed={d.kind===kind} onClick={()=>workspace.choose(model,kind)}>{text}</button>)}</div>
+        {protocols.length>0&&<select aria-label="打开主控场景协议" value="" disabled={!!tc.busy||!!d.preview}
+          onChange={event=>{
+            const id=event.target.value;
+            if(!id)return;
+            controller.patch({mode:'protocol',page:'generate',protocolTab:'generate'});
+            void controller.selectCommand(id,true,'generate');
+          }}>
+          <option value="" disabled>主控场景协议…</option>
+          {protocols.map(p=><option key={p.command_id} value={p.command_id}>{p.category? p.category+' / ':''}{p.name}</option>)}
+        </select>}
         {hasRows&&<><span className="vs-source" title={d.baseName}>{d.baseName}</span>
           {!d.preview&&<button className="vs-link" onClick={()=>{if(discard())run('base');}}>更换底表</button>}</>}
       </div>

@@ -23,8 +23,8 @@
 .vtc-send-page input[type=checkbox]{min-height:0;width:14px;height:14px;accent-color:var(--tc-accent);vertical-align:middle}
 .vtc-send-page>.vtc-catalog>header small{color:var(--tc-muted);font-size:13px}
 .vtc-send-page>.vtc-catalog .vtc-bin-content{color:var(--tc-muted);font-size:var(--vtsuite-font-detail,13px)}
-.vtc-send-page .vtc-catalog-list .vtc-route{max-width:135px;text-align:left}
-.vtc-send-page .vtc-route select{padding:2px 4px;min-height:26px;width:128px;max-width:100%;text-overflow:ellipsis}
+.vtc-send-page .vtc-catalog-list .vtc-route{max-width:204px;text-align:left}
+.vtc-send-page .vtc-route select{padding:2px 4px;min-height:26px;width:188px;max-width:100%;text-overflow:ellipsis}
 .vtc-send-page .vtc-bin-actions{width:76px}
 .vtc-send-page .vtc-bin-code .vtc-code-long{white-space:normal;overflow-wrap:anywhere}
 .vtc-send-page .vtc-send-one{padding:2px 6px;min-height:24px;background:transparent;color:var(--tc-accent);border:0}
