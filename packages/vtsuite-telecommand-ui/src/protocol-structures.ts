@@ -1,0 +1,106 @@
+import { controlInitial, isControlProtocol } from './control-parameters.js';
+
+type Command = Record<string, any>;
+
+export interface ProtocolStructure<T extends Command = Command> {
+  key: string;
+  name: string;
+  members: T[];
+  preset: boolean;
+}
+
+function hasInitialValue(field: Command) {
+  return field && (field.input_mode ?? field.inputMode) !== 'fixed' && controlInitial(field) != null;
+}
+
+function isPreset(command: Command) {
+  return isControlProtocol(command) &&
+    Array.isArray(command.parameters) && command.parameters.some(hasInitialValue);
+}
+
+// Compare the entire JSON structure, not a hash or the generated payload.
+// Native snapshots can reorder object keys. Array order (including overlapping
+// fields), fixed bytes, control routing and unknown encoding metadata matter.
+function canonical(_key: string, value: any) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const keys = Object.keys(value);
+  if (!keys.some((k, i) => i > 0 && keys[i - 1] > k)) return value;
+  return Object.fromEntries(keys.sort().map(k => [k, value[k]]));
+}
+
+function signature(command: Command) {
+  const { command_id, category, name, description, parameters, metadata, ...structure } = command;
+  const { sunwise_source, sunwise_aliases, ...control } = metadata;
+  const fields = parameters.map((field: Command) => {
+    if (!hasInitialValue(field)) return field;
+    const { default_value, output_value, metadata, ...spec } = field;
+    const { xlsx_initial_value, ...layout } = metadata ?? {};
+    return [spec, layout];
+  });
+  return JSON.stringify([structure, control, fields], canonical);
+}
+
+function title(members: Command[]) {
+  const names = members.map(row => String(row.name || row.command_id).trim());
+  if (names.length === 1 || names.every(name => name === names[0])) return names[0];
+  const fields = members[0].parameters.filter(hasInitialValue);
+  // Use the common part of the shortest title, without a specific preset suffix.
+  const shortest = names.reduce((a, b) => a.length <= b.length ? a : b);
+  let stem = shortest.split(/[-_（(=]/, 1)[0].trim();
+  while (stem.length >= 3 && !names.every(name => name.includes(stem))) stem = stem.slice(0, -1);
+  if (stem.length >= 3) return stem;
+  return fields.length === 1 && fields[0].name ? fields[0].name : shortest;
+}
+
+// Draft operations replace the commands array. During search, polling and value
+// edits the same immutable snapshot can be reused without re-reading every field.
+const cache = new WeakMap<readonly Command[], { structures: ProtocolStructure[]; presets: Command[] }>();
+
+function index(commands: readonly Command[]) {
+  const cached = cache.get(commands);
+  if (cached) return cached;
+  const structures: ProtocolStructure[] = [], presets: Command[] = [];
+  const groups = new Map<string, ProtocolStructure>();
+  for (const command of commands) {
+    if (!isPreset(command)) {
+      structures.push({ key: 'command:' + command.command_id, name: command.name || command.command_id, members: [command], preset: false });
+      continue;
+    }
+    presets.push(command);
+    const shape = signature(command);
+    let group = groups.get(shape);
+    const key = 'preset:' + command.command_id;
+    if (!group) {
+      group = { key, name: '', members: [], preset: true };
+      groups.set(shape, group);
+      structures.push(group);
+    }
+    if (key < group.key) group.key = key;
+    group.members.push(command);
+  }
+  const counts = new Map<string, number>();
+  for (const group of groups.values()) {
+    group.name = title(group.members);
+    counts.set(group.name, (counts.get(group.name) ?? 0) + 1);
+  }
+  const names = new Set<string>();
+  for (const group of groups.values()) {
+    let name = group.name;
+    if (counts.get(name)! > 1) name += ' · ' + group.members[0].parameters.filter(hasInitialValue).length + ' 参数';
+    const qualified = name;
+    for (let n = 2; names.has(name); n++) name = qualified + ' (' + n + ')';
+    names.add(name);
+    group.name = name;
+  }
+  const result = { structures, presets };
+  cache.set(commands, result);
+  return result;
+}
+
+export function protocolStructures<T extends Command>(commands: readonly T[]): ProtocolStructure<T>[] {
+  return index(commands).structures as ProtocolStructure<T>[];
+}
+
+export function presetCommands<T extends Command>(commands: readonly T[]): T[] {
+  return index(commands).presets as T[];
+}

@@ -1,3 +1,4 @@
+import { PresetChoice, selectedStructure } from './preset-choice.js';
 import React, { useEffect, useRef, useState } from 'react';
 import type { TelecommandController, TcState } from './controller.js';
 import editorCss from './professional-editor.css';
@@ -67,6 +68,14 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   const payloadCount = packetFormatParameters.filter((field, index) => !field.packet_role && !state.removed.includes(index)).length + state.added.length;
   const sources = state.protocolDraft?.commands.filter(command => command.command_id !== state.commandId && (!dedicated || command.packet_format === 'zlq')) ?? [];
   const selectedProtected = templateFields || !!selected && packetFormat === 'zlq' && !!controller.currentField(selected).packet_role;
+  const control = metadata.sunwise_control;
+  const groupSize = selectedStructure(state)?.members.length ?? 0;
+  const canSync = groupSize > 1 && !state.added.length && !state.removed.length && Object.entries(state.edits).some(([i, field]) => {
+    const original = definition.parameters?.[Number(i)];
+    if (!original?.metadata || !Object.hasOwn(original.metadata, 'xlsx_initial_value')) return true;
+    return JSON.stringify({ ...field, metadata: { ...field.metadata,
+      xlsx_initial_value: original.metadata.xlsx_initial_value } }) !== JSON.stringify(original);
+  });
   const hasDraft = state.dirty || state.protocolDraft?.dirty || Object.keys(state.edits).length > 0 || state.removed.length > 0 || state.added.length > 0 || Object.keys(state.commandPatch).length > 0;
   const commonPatch = (patch: Record<string, any>, stale = false) => controller.patch({ commandPatch: { ...controller.getSnapshot().commandPatch, ...patch }, dirty: true, ...(stale ? { previewStale: true } : {}) });
   const setFormat = (patch: Record<string, any>) => commonPatch({ format: { ...format, ...patch } }, true);
@@ -219,19 +228,19 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
       fixed_length_bytes: kind === 'fixed' ? Math.max(18, format.fixed_length_bytes || 0) : 0, fixed_count: 0 }
   }, true);
   return <div className="vtc-original-editor" data-testid="protocol-editor">
-    <header className="vtc-original-editor-heading"><div><strong>{commandPatch.name ?? definition.name ?? '指令'}</strong></div><button type="button" aria-expanded={metaOpen} onClick={() => setMetaOpen(open => !open)}>{metaOpen ? '收起指令设置' : '展开指令设置'}</button></header>
+    <header className="vtc-original-editor-heading"><div><PresetChoice state={state} controller={controller} name={commandPatch.name ?? definition.name ?? '指令'}/></div><button type="button" aria-expanded={metaOpen} onClick={() => setMetaOpen(open => !open)}>{metaOpen ? '收起指令设置' : '展开指令设置'}</button></header>
     <section ref={meta} className="vtc-original-editor-meta" style={{ height: metaHeight, display: metaOpen ? undefined : 'none' }}>
       <div className="vtc-original-editor-panels">
         <fieldset className="vtc-original-editor-panel vtc-editor-identity"><legend>基本信息</legend><div className="vtc-original-editor-basic">
           <label>指令 ID<input aria-label="指令 ID" value={commandPatch.command_id ?? state.commandId} onChange={event => basicChanged('command_id', event.target.value)}/></label>
           <label>指令名称<input aria-label="指令名称" value={commandPatch.name ?? definition.name ?? ''} onChange={event => basicChanged('name', event.target.value)}/></label>
           <label>目录分类<div className="vtc-original-editor-inline"><input list="vtc-editor-categories" aria-label="目录分类" value={commandPatch.category ?? definition.category ?? ''} onChange={event => basicChanged('category', event.target.value)}/><datalist id="vtc-editor-categories">{state.protocol?.categories?.map((category: string) => <option key={category}>{category}</option>)}</datalist><button type="button" onClick={() => controller.patch({ modal: { kind: 'category', category: definition.category ?? '', newCategory: '' } })}>管理</button></div></label>
-          <label>发送目标<select aria-label="发送目标" value={commandPatch.target_type ?? definition.target_type ?? 'standard'} onChange={event => commonPatch({ target_type: event.target.value, send_interface_profile: { ...definition.send_interface_profile, target_type: event.target.value, profile_id: event.target.value } }, true)}><option value="standard">星上标准接口</option><option value="dynamics">动力学接口</option></select></label>
+          {control ? <label>推荐终端<output>{control.node}</output></label> : <label>发送目标<select aria-label="发送目标" value={commandPatch.target_type ?? definition.target_type ?? 'standard'} onChange={event => commonPatch({ target_type: event.target.value, send_interface_profile: { ...definition.send_interface_profile, target_type: event.target.value, profile_id: event.target.value } }, true)}><option value="standard">星上标准接口</option><option value="dynamics">动力学接口</option></select></label>}
           <label>版本<input aria-label="指令版本" value={commandPatch.version ?? definition.version ?? ''} onChange={event => basicChanged('version', event.target.value)}/></label>
         </div></fieldset>
         <fieldset className="vtc-original-editor-panel vtc-editor-settings"><legend>生成设置</legend><div className="vtc-original-editor-basic">
-          <label>生成器类型<select aria-label="生成器类型" value={generator} disabled={!!state.busy} onChange={event => changeGenerator(event.target.value)}><option value="normal">普通指令</option><option value="parameter_injection">参数注入</option><option value="telemetry_replacement">遥测替换</option><option value="memory_write">内存修改</option><option value="memory_dump">内存下卸</option></select></label>
-          {sources.length > 0 && <label>复用头尾<div className="vtc-original-editor-inline">
+          {control ? <label>生成器类型<output>参数预设</output></label> : <label>生成器类型<select aria-label="生成器类型" value={generator} disabled={!!state.busy} onChange={event => changeGenerator(event.target.value)}><option value="normal">普通指令</option><option value="parameter_injection">参数注入</option><option value="telemetry_replacement">遥测替换</option><option value="memory_write">内存修改</option><option value="memory_dump">内存下卸</option></select></label>}
+          {!control && sources.length > 0 && <label>复用头尾<div className="vtc-original-editor-inline">
             <select aria-label="复用头尾来源指令" disabled={!!state.busy} value={copySource} onChange={event => setCopySource(event.target.value)}>
               <option value="">选择库内指令</option>
               {sources.map(source => <option key={source.command_id} value={source.command_id}>{source.name} · {source.command_id} · {String(source.packet_format ?? 'tw2').toUpperCase()}</option>)}
@@ -250,6 +259,13 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
           <label className="vtc-original-editor-description">说明<textarea aria-label="指令说明" rows={2} value={commandPatch.description ?? definition.description ?? ''} onChange={event => basicChanged('description', event.target.value)}/></label>
         </div></fieldset>
         <fieldset className="vtc-original-editor-panel vtc-editor-packet"><legend>报文设置</legend><section className="vtc-original-editor-format">
+          {control ? <div className="vtc-original-editor-basic">
+            <label>包格式<output>主控源包</output></label>
+            <label>功能号<output>{control.function_id}</output></label>
+            <label>接口号<output>{control.interface_id}</output></label>
+            <label>部件号<output>{control.unit_id}</output></label>
+            <label>分帧<output>{control.split_994 ? '按需分帧' : '单帧'}</output></label>
+          </div> : <>
           <label className="vtc-packet-format-picker">包格式<select aria-label="包格式" value={packetFormat === 'zlq' ? 'zlq' : 'tw2'} disabled={!!state.busy || dedicated} onChange={event => applyPacketAction({ kind: 'format', value: event.target.value })}><option value="tw2">TW2 标准格式</option><option value="zlq">ZLQ · CCSDS/PUS</option></select></label>
           {packetFormat === 'zlq' ? (
             <div className="vtc-zlq-format-summary">
@@ -285,6 +301,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
             </div>
           ) : <><fieldset><label title="2 字节 HEX">包识别<input aria-label="包识别" value={format.packet_id ?? ''} onChange={event => setFormat({ packet_id: event.target.value })}/></label><label title="2 字节 HEX">包序列控制<input aria-label="包序列控制" value={format.packet_control ?? ''} onChange={event => setFormat({ packet_control: event.target.value })}/></label><label title="1 字节 HEX">块类型<input aria-label="块类型" value={format.packet_type ?? ''} onChange={event => setFormat({ packet_type: event.target.value })}/></label><label className="vtc-checkbox"><span/><span><input type="checkbox" checked={format.include_header ?? true} onChange={event => setFormat({ include_header: event.target.checked, checksum_bytes: event.target.checked ? 1 : 4 })}/>生成标准指令头</span></label></fieldset>
           <div className="vtc-original-editor-advanced"><button type="button" onClick={() => controller.patch({ modal: { kind: 'format', format: structuredClone(format), packetFormat: 'tw2', target: commandPatch.target_type ?? definition.target_type ?? 'standard', generatorType: commandPatch.generator_type ?? definition.generator_type ?? 'normal' } })}>高级设置…</button></div></>}
+          </>}
         </section></fieldset>
       </div>
       {packetFormat === 'zlq' && <details key={state.commandId} className="vtc-zlq-advanced">
@@ -337,15 +354,18 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
         if (!value) return;
         event.preventDefault(); event.clipboardData.setData('text/plain', value);
       }} onScroll={event => { const element = event.currentTarget; controller.scrollPositions.set(`${state.modelId}:${state.commandId}:edit`, element.scrollTop); if (element.scrollHeight - element.scrollTop - element.clientHeight < 120 && state.nextFieldOffset !== undefined) void controller.loadFields(); }}>
-        <table className="vtc-original-editor-table"><colgroup>{widths.map((width, index) => <col key={index} style={{ width }}/>)}</colgroup><thead><tr>{['参数名称 *', '数据类型', '输入数据', '字节序', '输出值／工程值', '单位', '必填', '备注'].map((title, index) => <th key={title}>{title}<span role="separator" aria-orientation="vertical" aria-label={`调整${title}列宽`} onPointerDown={event => startResize(event, index)} onPointerMove={moveResize} onPointerUp={() => { resize.current = null; }}/></th>)}</tr></thead>
+        <table className="vtc-original-editor-table"><colgroup>{widths.map((width, index) => <col key={index} style={{ width }}/>)}</colgroup><thead><tr>{['参数名称 *', '数据类型', control ? '预设初值' : '输入数据', '字节序', '输出值／工程值', '单位', '必填', '备注'].map((title, index) => <th key={title}>{title}<span role="separator" aria-orientation="vertical" aria-label={`调整${title}列宽`} onPointerDown={event => startResize(event, index)} onPointerMove={moveResize} onPointerUp={() => { resize.current = null; }}/></th>)}</tr></thead>
           <tbody>{rows.map(row => { const field = controller.currentField(row), fieldType = resolvedEditorType(field), editor = specialKind(fieldType), fixed = String(field.input_mode ?? field.inputMode ?? 'parameter').toLowerCase() === 'fixed', memoryTemplate = templateFields, index = row.index, packetRole = String(field.packet_role ?? ''), reservedPacketField = packetFormat === 'zlq' && !!packetRole;
             const automaticPacketField = reservedPacketField && field.packet_field_automatic === true;
             return <tr key={row.fieldId} data-field-index={index} className={state.highlightedField === index ? 'is-selected' : ''} onClick={() => controller.patch({ highlightedField: index })} onContextMenu={event => { event.preventDefault(); controller.patch({ highlightedField: index }); setRowMenu({ index, x: event.clientX, y: event.clientY }); }} onKeyDown={event => { if (event.ctrlKey && event.key === 'ArrowUp') { event.preventDefault(); swapRows(rows.findIndex(item => item.index === index), rows.findIndex(item => item.index === index) - 1); } if (event.ctrlKey && event.key === 'ArrowDown') { event.preventDefault(); swapRows(rows.findIndex(item => item.index === index), rows.findIndex(item => item.index === index) + 1); } }}>
               <td className="vtc-payload-name">{packetPosition(field) && <span title="复用头尾时一并复制">{packetPosition(field) === 'prefix' ? '前缀' : '后缀'}</span>}{reservedPacketField ? <span className="vtc-packet-role-label" title={`Native role: ${packetRole}`}>{packetRoleLabel(field)}</span> : <input aria-label={`参数名称 ${index + 1}`} value={field.name ?? ''} disabled={!!state.busy || memoryTemplate} onChange={event => changeRow(row, { name: event.target.value })}/>}</td>
               <td><select aria-label={`数据类型 ${index + 1}`} value={fieldType} disabled={!!state.busy || memoryTemplate || reservedPacketField} onChange={event => selectFieldType(row, event.target.value)}>{!inputTypes.includes(fieldType) && <option value={fieldType}>{fieldType}</option>}{inputTypes.map(type => <option value={type} key={type}>{type}</option>)}</select></td>
-              <td>{automaticPacketField ? <span className="vtc-original-editor-input-placeholder">自动计算</span> : editor ? <button type="button" disabled={!!state.busy || memoryTemplate || reservedPacketField} onClick={() => openFieldEditor(row, editor)}>{{ lookup: '编辑对查值…', combination: '编辑指令组合…', bits: '编辑位定义…', checksum: '配置校验和…', length: '配置自动长度…' }[editor]}</button> : fixed ? <input aria-label={`固定值 ${index + 1}`} value={displayValue(fixedValue(field))} disabled={!!state.busy || memoryTemplate} onChange={event => event.target.value === '' ? controller.editField(index, {}, ['fixed_value', 'fixedValue']) : changeRow(row, { fixed_value: event.target.value })}/> : <span className="vtc-original-editor-input-placeholder" title="本次输入在指令生成页填写">—</span>}</td>
+              <td>{automaticPacketField ? <span className="vtc-original-editor-input-placeholder">自动计算</span> : editor ? <button type="button" disabled={!!state.busy || memoryTemplate || reservedPacketField} onClick={() => openFieldEditor(row, editor)}>{{ lookup: '编辑对查值…', combination: '编辑指令组合…', bits: '编辑位定义…', checksum: '配置校验和…', length: '配置自动长度…' }[editor]}</button> : fixed ? <input aria-label={`固定值 ${index + 1}`} value={displayValue(fixedValue(field))} disabled={!!state.busy || memoryTemplate} onChange={event => event.target.value === '' ? controller.editField(index, {}, ['fixed_value', 'fixedValue']) : changeRow(row, { fixed_value: event.target.value })}/> : control && field.metadata?.xlsx_initial_value != null && field.default_value == null ?
+                <input aria-label={`预设初值 ${index + 1}`} value={field.metadata.xlsx_initial_value} disabled={!!state.busy}
+                  onChange={event => changeRow(row, { metadata: { ...field.metadata, xlsx_initial_value: event.target.value } })}/>
+                : <span className="vtc-original-editor-input-placeholder" title="本次输入在指令生成页填写">—</span>}</td>
               <td>{editor === 'checksum' || editor === 'length' || reservedPacketField ? <span>{fieldEndian(field) === 'little' ? '小端' : '大端'}</span> : <select aria-label={`字节序 ${index + 1}`} value={fieldEndian(field)} disabled={!!state.busy || memoryTemplate} onChange={event => changeRow(row, { byte_order: event.target.value })}><option value="big">大端</option><option value="little">小端</option></select>}</td>
-              <td title={`比例：${field.scale ?? 1}；偏移：${field.offset ?? 0}`}>{automaticPacketField ? <span>自动计算</span> : (editor === 'lookup' || editor === 'bits') && !reservedPacketField ? <select aria-label={`输出类型 ${index + 1}`} value={resolvedWireType(field)} disabled={!!state.busy || memoryTemplate} onChange={event => changeWireType(row, event.target.value)}>{numericTypes.filter(type => editor !== 'bits' || type.startsWith('uint') || type === resolvedWireType(field)).map(type => <option key={type}>{type}</option>)}</select> : fixed ? displayValue(field.output_value ?? fixedValue(field)) : resolvedWireType(field)}</td>
+              <td title={`比例：${field.scale ?? 1}；偏移：${field.offset ?? 0}`}>{automaticPacketField ? <span>自动计算</span> : (editor === 'lookup' || editor === 'bits') && !reservedPacketField ? <select aria-label={`输出类型 ${index + 1}`} value={resolvedWireType(field)} disabled={!!state.busy || memoryTemplate} onChange={event => changeWireType(row, event.target.value)}>{numericTypes.filter(type => editor !== 'bits' || type.startsWith('uint') || type === resolvedWireType(field)).map(type => <option key={type}>{type}</option>)}</select> : fixed ? <span className="vtc-fixed-output" title={displayValue(field.output_value ?? fixedValue(field))}>{displayValue(field.output_value ?? fixedValue(field))}</span> : resolvedWireType(field)}</td>
               <td><input aria-label={`单位 ${index + 1}`} value={field.unit ?? ''} disabled={!!state.busy || memoryTemplate || reservedPacketField} onChange={event => changeRow(row, { unit: event.target.value })}/></td>
               <td><input type="checkbox" aria-label={`必填 ${index + 1}`} checked={field.required !== false} disabled={!!state.busy || memoryTemplate || reservedPacketField} onChange={event => changeRow(row, { required: event.target.checked })}/></td>
               <td><div className="vtc-original-editor-remark"><input aria-label={`备注 ${index + 1}`} value={field.remark ?? field.description ?? ''} disabled={!!state.busy || memoryTemplate || reservedPacketField} onChange={event => changeRow(row, { remark: event.target.value })}/><button aria-label={`更多字段设置 ${index + 1}`} disabled={!!state.busy || memoryTemplate || reservedPacketField} onClick={() => openFieldEditor(row, 'advanced')}>⋯</button></div></td>
@@ -362,7 +382,12 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
       </div>
     </div>}
     {state.error && <div className="vtc-original-editor-error" role="alert">{validationError}</div>}
-    <footer className="vtc-original-editor-footer"><span>{hasDraft ? '未保存修改' : ''}</span><div><button disabled={!hasDraft || !!state.busy} onClick={() => setConfirmDiscard(true)}>放弃修改</button><button className="vtc-primary" disabled={!hasDraft || !!state.busy} onClick={() => void controller.saveProtocol()}>保存协议库</button></div></footer>
+    <footer className="vtc-original-editor-footer"><span>{canSync ?
+      <label className="vtc-field-sync" title="只同步已有字段的定义，保留各预设的初值、编号和名称">
+        <input type="checkbox" checked={!!state.syncPresetFields} disabled={!!state.busy}
+          onChange={event => controller.patch({ syncPresetFields: event.target.checked })}/>
+        同步字段到同结构的 {groupSize - 1} 条预设
+      </label> : hasDraft ? '未保存修改' : ''}</span><div><button disabled={!hasDraft || !!state.busy} onClick={() => setConfirmDiscard(true)}>放弃修改</button><button className="vtc-primary" disabled={!hasDraft || !!state.busy} onClick={() => void controller.saveProtocol()}>保存协议库</button></div></footer>
     {confirmGenerator && <div className="vtc-original-editor-confirm-backdrop" role="presentation">
       <section className="vtc-original-editor-confirm" role="alertdialog" aria-modal="true" aria-labelledby="vtc-generator-heading">
         <h2 id="vtc-generator-heading">切换生成器？</h2>

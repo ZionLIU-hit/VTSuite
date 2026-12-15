@@ -1,3 +1,4 @@
+import { PresetChoice } from './preset-choice.js';
 import { displayCommandCode } from './bin-identity.js';
 export { DecodeView } from './decode-view.js';
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -137,7 +138,7 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
   const target = String(state.definition?.target_type ?? 'standard');
   const node = preview?.vtcNode ?? state.definition?.metadata?.sunwise_control?.node;
   return <div className="vtc-command-view vtc-generation-view">
-    <div className="vtc-command-heading"><div><strong>{state.definition?.name}</strong><small title={state.commandId}>{displayCommandCode(state.commandId, node)} · {node ? '主控 · ' + node : target === 'dynamics' ? '动力学接口' : '标准接口'}{details && ` · ${state.definition?.category || '未分类'} · 版本 ${state.definition?.version ?? '1.0'}`}</small></div>
+    <div className="vtc-command-heading"><div><PresetChoice controller={controller} state={state} name={state.definition?.name}/><small title={state.commandId}>{displayCommandCode(state.commandId, node)} · {node ? '主控 · ' + node : target === 'dynamics' ? '动力学接口' : '标准接口'}{details && ` · ${state.definition?.category || '未分类'} · 版本 ${state.definition?.version ?? '1.0'}`}</small></div>
       {state.reedit && <small>编辑副本 · {state.reedit.name}</small>}
       <button aria-expanded={details} onClick={() => setDetails(value => !value)}>{details ? '收起详情' : '显示详情'}</button>
     </div>

@@ -1,3 +1,5 @@
+import { validateGenerationValues } from './workspace-actions.js';
+import { presetCommands, protocolStructures } from './protocol-structures.js';
 import { controlInitial, isControlProtocol } from './control-parameters.js';
 import { SceneWorkspace } from './scene-workspace.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
@@ -18,7 +20,17 @@ import { compileInjection, injectionName, isParameterInjection, type ParameterIt
 import { compileReplacement, replacementName, isTelemetryReplacement, type ReplacementRow } from './telemetry-replacement.js';
 
 export interface SpecialSnapshot { items?: ParameterItem[]; rows?: ReplacementRow[]; revision: string; restoreHash?: string }
+function validateInitial(owner: string, field: Record<string, any>) {
+  if (field.input_mode === 'fixed' || !Object.hasOwn(field.metadata ?? {}, 'xlsx_initial_value')) return;
+  const raw = field.metadata.xlsx_initial_value;
+  const reason = validateGenerationValues([field], { [field.name]: typeof raw === 'string' ? raw.trim() : raw });
+  if (reason) throw Error(owner + ' · 预设初值：' + reason);
+}
+
 export interface TcState {
+  presetFolder?: string;
+  presetSession?: boolean;
+  syncPresetFields?: boolean;
   catalogFilter?: import('./catalog-folders.js').CatalogFilter;
   catalogIndex?: import('./catalog-folders.js').CatalogIndex;
   inspectedPending?: string;
@@ -147,6 +159,14 @@ export class TelecommandController {
         next.binHex = undefined;
       }
     }
+    if (next.protocol?.resourceId !== prior.protocol?.resourceId || !next.protocolDraft || patch.catalogFilter !== undefined)
+      next.presetFolder = undefined;
+    if (next.commandId !== prior.commandId || next.protocolDraft !== prior.protocolDraft || next.reedit) {
+      next.presetSession = patch.presetSession ?? false;
+    }
+    if (next.commandId !== prior.commandId || next.protocolDraft !== prior.protocolDraft || !next.dirty ||
+        next.added.length || next.removed.length || !Object.keys(next.edits).length)
+      next.syncPresetFields = false;
     const request = patch.modal?.request;
     if (request?.requestId && request.state && next.pending.some(row => row.requestId === request.requestId))
       next.pending = next.pending.map(row => row.requestId === request.requestId ? { ...row, result: request.state } : row);
@@ -262,6 +282,7 @@ export class TelecommandController {
       valuesRevision: state.valuesRevision + 1, preview: undefined, previewStale: false });
   }
   async clearValues() {
+    if (this.getSnapshot().presetSession) return this.openPreset(this.getSnapshot().commandId);
     if (this.getSnapshot().reedit) return this.endReedit();
     const state = this.getSnapshot(); if (!state.protocol || !state.commandId) return;
     const key = this.valueKey(state.modelId, state.protocol.resourceId, state.commandId), timer = this.valueTimers.get(key); if (timer) clearTimeout(timer); this.valueTimers.delete(key);
@@ -533,6 +554,26 @@ export class TelecommandController {
     await this.flushValues();
     await this.work('关闭协议', async id => { const state = this.states.get(id)!; if (state.protocol) await this.api('tc.protocol.close', { protocolResourceId: state.protocol.resourceId }, id); this.patch({ protocol: undefined, protocolDraft: undefined, fieldIdsByCommand: {}, valuesByCommand: {}, valueBindingsByCommand: {}, commandId: '', fields: [], definition: undefined, commands: [], commandTotal: 0, dirty: false, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, preview: undefined, modal: null }, id); });
   }
+  // Presets use the definition's values, independent of recent inputs and queued copies.
+  openPreset(commandId: string) {
+    const state = this.getSnapshot(), draft = state.protocolDraft;
+    if (!draft || !state.protocol || state.externalChange) return this.patch({ error: '请重新加载协议库。' });
+    if (this.hasEditorChanges(state)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'preset', commandId } } });
+    if (draft.dirty) return this.patch({ error: '请先保存协议库，再打开预设。' });
+    const definition = presetCommands(draft.commands).find(c => c.command_id === commandId);
+    if (!definition) return this.patch({ error: '预设已移除，请重新选择。' });
+    const fields = definition.parameters as Record<string, any>[];
+    const fieldIds = this.ensureFieldIds(state.modelId, commandId, fields.length);
+    const values = this.visibleCommandValues({ ...state, commandId, definition, valuesByCommand: {}, valueBindingsByCommand: {} });
+    this.patch({
+      commandId, definition: structuredClone(definition), selectedCommandIds: [commandId], fieldQuery: '', highlightedField: undefined,
+      fields: fields.slice(0, 200).map((field, index) => ({ index, fieldId: fieldIds[index], field })),
+      originalFields: Object.fromEntries(fields.slice(0, 200).map((field, i) => [i, field])),
+      fieldCount: fields.length, fieldMatchedCount: fields.length, nextFieldOffset: fields.length > 200 ? 200 : undefined,
+      mode: 'protocol', page: 'generate', protocolTab: 'generate', reedit: undefined, specialSnapshot: undefined,
+      preview: undefined, previewStale: false, error: '', values, valuesRevision: state.valuesRevision + 1, presetSession: true,
+    });
+  }
   async selectCommand(commandId: string, reset = true, navigate?: 'edit' | 'generate') {
     const state = this.getSnapshot(), id = state.modelId; if (!state.protocol) return;
     if (reset && state.commandId === commandId && state.definition) {
@@ -559,7 +600,7 @@ export class TelecommandController {
             persisted = result.values ?? {}; bindings = result.bindings ?? {};
           } catch (error) { this.patch({ error: `最近输入读取失败：${error instanceof Error ? error.message : String(error)}` }, id); }
         }
-        const current = this.states.get(id); if (!current || current.commandId !== commandId || current.protocol?.resourceId !== state.protocol.resourceId) return;
+        const current = this.states.get(id); if (!current || current.presetSession || current.commandId !== commandId || current.protocol?.resourceId !== state.protocol.resourceId) return;
         const valuesByCommand = { ...current.valuesByCommand, [commandId]: { ...current.valuesByCommand[commandId], ...persisted } };
         const valueBindingsByCommand = { ...current.valueBindingsByCommand, [commandId]: { ...current.valueBindingsByCommand[commandId], ...bindings } };
         const nextState = { ...current, definition: structuredClone(local), valuesByCommand, valueBindingsByCommand };
@@ -764,7 +805,7 @@ export class TelecommandController {
   setValue(name: string, value: any) {
     const editing = this.getSnapshot();
     // Re-edit is a transient copy. Keep both the queue and recent inputs intact.
-    if (editing.reedit) {
+    if (editing.reedit || editing.presetSession) {
       this.patch({ values: { ...editing.values, [name]: value }, valuesRevision: editing.valuesRevision + 1, previewStale: !!editing.preview });
       return;
     }
@@ -818,12 +859,38 @@ export class TelecommandController {
       const field = { ...(parameters[change.index] ?? {}) };
       for (const key of Object.keys(state.originalFields[change.index] ?? {})) if (!(key in change.patch)) { delete field[key]; if (key === 'definition_default' && field.metadata) { field.metadata = { ...field.metadata }; delete field.metadata.definition_default; } }
       Object.assign(field, change.patch);
+      if (isControlProtocol(source)) validateInitial(definition.name, field);
       parameters[change.index] = field;
     }
     for (const index of [...state.removed].sort((a, b) => b - a)) parameters.splice(index, 1);
     const insertions = state.added.map((field, index) => ({ index: state.fieldCount - state.removed.length + index, field }));
     for (const item of insertions) parameters.splice(item.index, 0, structuredClone(item.field));
     definition.parameters = parameters;
+    if (state.syncPresetFields && !state.added.length && !state.removed.length && updates.length) {
+      const group = protocolStructures(state.protocolDraft!.commands)
+        .find(g => g.preset && g.members.some(row => row.command_id === selectedId));
+      if (!group || group.members.length < 2) throw Error('协议结构已变化，请重新选择预设。');
+      const targets = new Set(group.members.map(row => row.command_id));
+      for (const member of draft.commands) {
+        if (member.command_id === selectedId || !targets.has(member.command_id)) continue;
+        for (const { index } of updates) {
+          const prior = member.parameters[index];
+          const replacement = structuredClone(parameters[index]);
+          if ((prior.input_mode === 'fixed') !== (replacement.input_mode === 'fixed'))
+            throw Error('固定与可编辑字段之间的转换请单独保存。');
+          if (prior.metadata && Object.hasOwn(prior.metadata, 'xlsx_initial_value')) {
+            replacement.metadata = { ...replacement.metadata, xlsx_initial_value: prior.metadata.xlsx_initial_value };
+            for (const key of ['default_value', 'output_value']) {
+              if (Object.hasOwn(prior, key)) replacement[key] = prior[key];
+              else delete replacement[key];
+            }
+          }
+          validateInitial(member.name, replacement);
+          member.parameters[index] = replacement;
+        }
+        draft.changed.add(member.command_id);
+      }
+    }
     if (nextId === selectedId) return replaceCommand(draft, selectedId, definition);
     const index = draft.commands.findIndex(command => command.command_id === selectedId);
     const existedOnDisk = draft.originalCommands.some(command => command.command_id === selectedId);
@@ -889,6 +956,7 @@ export class TelecommandController {
     const protocolDraft = changesFile && state.protocolDraft ? discardProtocolDraft(state.protocolDraft) : state.protocolDraft;
     this.patch({ modal: null, ...(protocolDraft ? { protocolDraft, protocol: { ...state.protocol!, status: state.protocol?.status ?? 'OK', version: protocolDraft.baseVersion, categories: protocolDraft.categories, commandCount: protocolDraft.commands.length } } : {}), dirty: protocolDraft?.dirty ?? false, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {} });
     if (next.type === 'open') await this.openProtocol(next.resourceId, true, next.returnMode, next.action, next.page);
+    else if (next.type === 'preset') this.openPreset(next.commandId);
     else if (next.type === 'command') await this.selectCommand(next.commandId, true, next.page);
     else if (next.type === 'remove-command') this.deleteCommand(next.commandId, true);
     else if (next.type === 'remove-commands') this.deleteCommands(next.commandIds, true);
