@@ -1,4 +1,5 @@
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
+import { PacketPlan } from './import-plan.js';
 import { SelectionBasket } from './selection-basket.js';
 import basketStyles from './selection-basket.css';
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -173,6 +174,7 @@ function mount(root: Context) {
     </main>{state.agentExpanded && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tm-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}{state.editor && <div className="vtm-modal-backdrop vtm-editor-backdrop"><section className={'vtm-modal vtm-editor-dialog' + (state.editor.importDraft ? ' vtm-import-dialog' : '')} style={state.editor.importDraft ? { height: 'min(90vh, ' + Math.max(478, Math.min(780, 256 + 30 * state.editor.definitions.length)) + 'px)' } : undefined} role="dialog" aria-modal="true" aria-label="遥测协议编辑器"><header><strong>{state.editor.packetImport ? '导入分包 XLSX' : state.editor.importDraft ? '导入遥测协议' : '编辑遥测协议' + (state.editor.protocol?.file?.name ? ' · ' + state.editor.protocol.file.name : '')}</strong><button aria-label="关闭协议编辑器" onClick={() => controller.closeEditor()}>×</button></header>{state.error && <div role="alert" className="vtm-error">{state.error}</div>}<Editor key={String(state.editor.importDraft?.draftId ?? '') + '/' + String(state.editor.importDraft?.protocolSetSourceId ?? '')} controller={controller} state={{ ...state, ...state.editor }}/><footer>{state.editor.importDraft ? <>
         <span className="vtm-import-source" title={state.editor.importDraft.sourceNames?.join('、') ?? state.editor.sourceName}>
           {state.editor.importDraft.sourceNames?.length > 1 ? state.editor.importDraft.sourceNames.length + ' 个文件' : state.editor.sourceName}
+          {(state.editor.metadata?.telemetryModel?.packets?.length ?? 0) > 1 && ' · ' + state.editor.metadata?.telemetryModel.packets.length + ' 个分包'}
           {' · '}{state.editor.definitions.length} 项遥测
         </span>
         <span className="vtm-flex"/>
@@ -920,19 +922,38 @@ const editorColumns: { key: string; label: string; width: number; optional?: boo
     return String(byte) + ' 字节 D' + bit + ' ～ ' + Math.floor(end / 8) + ' 字节 D' + (7 - end % 8);
   } },
 ];
-function reviewColumns(offset: number): typeof editorColumns {
+function reviewColumns(offset: number, metadata?: Definition): typeof editorColumns {
+  const packetMap = new Map<string, Definition>((metadata?.telemetryModel?.packets ?? []).map((p: Definition) => [p.id, p]));
   const byKey = (key: string) => editorColumns.find(column => column.key === key)!;
   const primary = [
-    { ...byKey('id'), label: '编号', width: 108 },
-    { ...byKey('name'), label: '遥测名称', width: 156 },
+    { ...byKey('id'), label: '参数代号', width: 86 },
+    { ...byKey('name'), label: '参数名称', width: 100 },
+    { ...byKey('variable'), label: '符号', width: 60 },
+    { ...byKey('packet'), width: 78, optional: true, read: (d: Definition) =>
+      d.packetBindings?.map((b: Definition) => packetMap.get(b.packetId)?.name || b.packetId).join('、') || d.subsystem },
     { ...byKey('type'), width: 88 },
-    { key: 'eds', label: 'EDS 位置', width: 86, read: (d: Definition) => edsAddress(d, offset) },
-    { ...byKey('position'), label: '解码位置', width: 92, read: (d: Definition) => edsAddress(d) },
-    { ...byKey('length'), label: '长度 (B)', width: 76, read: (d: Definition) => d.isDerived ? '—' : telemetryOccupiedBits(d) / 8 },
-    { ...byKey('formula'), label: '公式', width: 130 },
-    { ...byKey('sourceCoefficient'), label: '系数', width: 92 },
-    { ...byKey('unit'), width: 60 },
-    { ...byKey('enum'), label: '物理意义', width: 166, read: (d: Definition) => byKey('enum').read(d) || d.description },
+    { key: 'eds', label: 'EDS 位置', width: 78, read: (d: Definition) => edsAddress(d, offset) },
+    { ...byKey('position'), label: '解码位置', width: 80, read: (d: Definition) => edsAddress(d) },
+    { ...byKey('length'), label: '长度 (B)', width: 72, read: (d: Definition) => d.isDerived ? '—' : telemetryOccupiedBits(d) / 8 },
+    { ...byKey('formula'), label: '公式', width: 80 },
+    { ...byKey('sourceCoefficient'), label: '系数', width: 60 },
+    { ...byKey('unit'), width: 52 },
+    { key: 'condition', label: '条件', width: 106, optional: true, read: (d: Definition) => {
+      const condition = d.decodeCondition ?? metadata?.conditionDefinitions?.[d.conditionRef] ?? d.conditionRef;
+      if (condition?.telemetryId && condition.value != null)
+        return [condition.telemetryId, condition.operator ?? condition.operation ?? '=', condition.value].join(' ');
+      return typeof condition === 'object' && condition ? JSON.stringify(condition) : condition;
+    } },
+    { ...byKey('endianness'), label: '字节顺序', width: 78, optional: true, read: (d: Definition) => {
+      const fallback = d.endianness || metadata?.defaultEndianness || 'BigEndian';
+      const orders = (d.packetBindings?.length ? d.packetBindings : [{}]).map((b: Definition) => {
+        const packetOrder = packetMap.get(b.packetId)?.byte_order;
+        const order = d.payloadByteOrderOverride || (['big', 'little'].includes(packetOrder) ? packetOrder : fallback);
+        return /^little/i.test(order) ? '小端' : '大端';
+      });
+      return [...new Set(orders)].join(' / ');
+    } },
+    { ...byKey('enum'), label: '物理意义', width: 122, read: (d: Definition) => byKey('enum').read(d) || d.description },
   ];
   const keys = new Set(primary.map(c => c.key));
   return [...primary, ...editorColumns.filter(c => !keys.has(c.key)).map(c => ({ ...c, optional: true }))];
@@ -961,6 +982,7 @@ function packetNameMissing(editor: TmState['editor']) {
 
 function importActionLabel(editor: TmState['editor']) {
   const packet = packetDestination(editor);
+  if (editor?.importTarget?.replaceFlat) return '替换未分包遥测草稿';
   if (!packet) return editor?.importTarget ? '合并至草稿' : '确认导入…';
   return !packet.packetId ? '新建分包并加入草稿' : packet.replace ? '替换分包草稿' : '追加至分包草稿';
 }
@@ -973,10 +995,10 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
   const packetTarget = packetDestination(state.editor);
   const parent = destination?.base ?? target?.parent;
   const conflicts = useMemo(() => {
-    if (!packetTarget || !parent || packetTarget.replace) return [];
+    if (!packetTarget || !parent || packetTarget.replace || destination?.replaceFlat) return [];
     const existing = new Set(parent.definitions.map(d => d.id));
     return state.definitions.filter(d => existing.has(String(d.id).trim())).map(d => d.id);
-  }, [!!packetTarget, packetTarget?.replace, parent?.definitions, state.definitions]);
+  }, [!!packetTarget, packetTarget?.replace, destination?.replaceFlat, parent?.definitions, state.definitions]);
   const chooseTarget = draft && !target && !draft.protocolSetResourceId;
   const jsonFiles = chooseTarget ? state.resources.filter(item => /\.json$/i.test(item.name ?? item.path ?? '')
     && item.telemetryKind !== 'external' && item.documentType !== 'vtm.protocol-set') : [];
@@ -991,10 +1013,11 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
   }, [problems, draft?.warningReviewRequired]);
   const columnKey = draft ? 'importHiddenColumns' : 'editorHiddenColumns';
   const hiddenColumns: string[] = state.tableDisplay[columnKey] ?? (draft
-    ? ['variable', 'description', 'normalRange', 'displayType', 'positions', 'endianness', 'rawFloat', 'source', 'preview', ...((state.metadata?.telemetryModel?.packets?.length ?? 0) <= 1 ? ['packet'] : [])]
+    ? ['description', 'normalRange', 'displayType', 'positions', 'rawFloat', 'source', 'preview', ...((state.metadata?.telemetryModel?.packets?.length ?? 0) <= 1 ? ['packet'] : [])]
     : ['sourceCoefficient', 'normalRange', 'displayType', 'positions', 'enum', 'endianness', 'rawFloat', 'source']);
   const columnWidths: Record<string, number> = state.tableDisplay.editorColumnWidths ?? {};
-  const columns = draft ? reviewColumns(offset) : editorColumns;
+  const columns = useMemo(() => draft ? reviewColumns(offset, state.metadata) : editorColumns,
+    [!!draft, offset, state.metadata]);
   const visibleEditorColumns = columns.filter(column => !column.optional || !hiddenColumns.includes(column.key));
   const editorTableWidth = 40 + visibleEditorColumns.reduce((total, column) => total + (columnWidths[column.key] ?? column.width), 0);
   const table = useRef<HTMLDivElement>(null);
@@ -1153,7 +1176,7 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
         <select aria-label="导入目标 JSON" value={destination?.resourceId ?? ''} disabled={!!state.busy}
           onChange={event => void controller.selectImportTarget(event.target.value)}>
           <option value="">新建 JSON</option>
-          {jsonFiles.length > 0 && <optgroup label="追加到已有 JSON">
+          {jsonFiles.length > 0 && <optgroup label="已有 JSON · 追加或替换分包">
             {jsonFiles.map(item => <option key={item.resourceId} value={item.resourceId} title={item.path}>
               {item.relativePath || item.name || item.displayName}
             </option>)}
@@ -1164,6 +1187,12 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
         <input aria-label="协议名称" value={String(state.metadata?.protocolName ?? '')}
           onChange={e => controller.metadata({ ...state.metadata, protocolName: e.target.value })}/>
       </label>}
+      {destination && !!parent?.definitions.length && !parent.metadata?.telemetryModel?.packets?.length &&
+        <label>原有遥测<select className="vtm-packet-choice" value={destination.replaceFlat ? 'replace' : 'keep'}
+          disabled={!!state.busy} onChange={e => controller.setReplaceFlat(e.target.value === 'replace')}>
+          <option value="keep">保留 {parent.definitions.length} 项</option>
+          <option value="replace">替换全部 {parent.definitions.length} 项</option>
+        </select></label>}
       {packetTarget && parent && <>
         <label>目标分包<select className="vtm-packet-choice" value={packetTarget.packetId} disabled={!!state.busy}
           onChange={e => controller.updatePacketDestination({ packetId: e.target.value, replace: false })}>
@@ -1197,6 +1226,7 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
       <span className="vtm-flex"/>
       {!isSetRoot && <EdsOffset controller={controller} state={state}/>}
     </nav>}
+    {destination && !packetTarget && <PacketPlan controller={controller} state={state}/>}
     {conflicts.length > 0 && <div role="alert" className="vtm-offset-error">
       {conflicts.slice(0, 3).join('、')}{conflicts.length > 3 ? ' 等 ' + conflicts.length + ' 项' : ''} 与原协议编号重复
       <button disabled={!!state.busy || isSetRoot} onClick={() => controller.renumberImportConflicts()}>仅重编冲突项</button>
@@ -1388,7 +1418,6 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
       controller.patch({ error: error instanceof Error ? error.message : String(error) });
     }
   };
-  const pickProtocolFile = () => controller.pickImportProtocol();
   const pickRegisteredProtocol = () => controller.run('选择已登记文件', async () => {
     const result = await controller.call('pick_path', { modelId: state.modelId });
     if (result.status !== 'OK') throw new Error(result.message ?? result.status);
@@ -1451,7 +1480,26 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
       <option value="">{listingSets ? '正在读取…' : '选择已登记的协议集'}</option>
       {protocolSets.map(resource=><option key={resource.resourceId} value={resource.resourceId}>{resource.displayName ?? resource.name}</option>)}
     </select></label>}
-    {modal.kind === 'open' && modal.importResource && <form className="vtm-open-file" onSubmit={event=>{event.preventDefault();if(path.trim())void controller.openFile(path.trim(), undefined, !!modal.importResource);}}><label>协议文件<input value={path} onChange={event=>setPath(event.target.value)} placeholder="JSON / XLSX / XML / LZP / DOCX / XLS"/></label><button type="button" onClick={()=>void pickProtocolFile()}>选择协议文件…</button><button type="button" onClick={()=>void pickRegisteredProtocol()}>浏览已登记文件…</button><button disabled={!path.trim() || !!state.busy}>打开</button></form>}
+    {modal.kind === 'open' && modal.importResource && <div className="vtm-import-picker">
+      <div className="vtm-import-sources">
+        <button type="button" disabled={!!state.busy} onClick={() => void controller.pickImportProtocol()}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8M8 17h6"/></svg>
+          <b>选择协议文件…</b><span>单个文件，或多选 XLSX / XML</span>
+        </button>
+        <button type="button" disabled={!!state.busy} onClick={() => void controller.pickImportProtocol(true)}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h7l2 2h9v12H3zM3 10h18"/></svg>
+          <b>选择 XLSX 文件夹…</b><span>合并为一个 JSON，保留分包</span>
+        </button>
+      </div>
+      <form className="vtm-open-file" onSubmit={event => {
+        event.preventDefault();
+        if (path.trim()) void controller.openFile(path.trim(), undefined, true);
+      }}>
+        <input aria-label="协议文件" value={path} onChange={event => setPath(event.target.value)} placeholder="已登记的协议文件路径"/>
+        <button type="button" disabled={!!state.busy} onClick={() => void pickRegisteredProtocol()}>浏览已登记文件…</button>
+        <button disabled={!path.trim() || !!state.busy}>打开</button>
+      </form>
+    </div>}
     {modal.kind === 'formula-preview' && <>
       <label>表达式<input value={formula} onChange={event => setFormula(event.target.value)}/></label>
       <label>变量 JSON<textarea rows={3} value={variables} onChange={event => setVariables(event.target.value)}/></label>

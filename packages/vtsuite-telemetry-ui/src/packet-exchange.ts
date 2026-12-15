@@ -34,7 +34,7 @@ export interface PacketImportOptions {
 
 export function expandCondition(object: Definition, definitions: Definition | undefined, key: 'condition' | 'decodeCondition') {
   if (object.conditionRef == null) return;
-  const condition = definitions?.[object.conditionRef];
+  const condition = definitions && Object.hasOwn(definitions, object.conditionRef) && definitions[object.conditionRef];
   if (!condition || typeof condition !== 'object' || object[key] != null)
     throw Error('分包中的解码条件引用无效，请检查源文件。');
   object[key] = structuredClone(condition);
@@ -72,6 +72,7 @@ export function addPacket(target: Definition, incoming: Definition, name: string
   packet.name = name;
   if (!packet.id || packets.some(p => p.id === packet.id)) packet.id = 'packet_' + crypto.randomUUID();
   if (packet.templateId) {
+    model.templates ??= [];
     const template = incoming.telemetryModel.templates?.find((t: Definition) => t.id === packet.templateId);
     if (!template) throw Error('工作簿缺少分包引用的报文模板。');
     const existing = model.templates.find((t: Definition) => t.id === packet.templateId);
@@ -106,10 +107,12 @@ export function mergePacket(target: Definition, incoming: Definition, options: P
     offsetBase: previous.length ? 'packet_start' : incoming.telemetryModel?.offsetBase ?? 'packet_start',
   };
   const packets: Definition[] = model.packets ??= [];
-  model.templates ??= [];
   const packet = options.packetId ? packets.find(p => p.id === options.packetId)
     : addPacket(next, incoming, options.name?.trim() ?? '');
   if (!packet) throw Error('目标分包不存在，请重新选择。');
+  if (options.packetId && incoming.telemetryModel?.offsetBase != null &&
+      incoming.telemetryModel.offsetBase !== (model.offsetBase ?? 'packet_start'))
+    throw Error('工作簿与目标协议的位置参考不一致，请先统一报文起始或有效载荷起始。');
   if (!options.packetId) {
     const originalName = incoming.telemetryModel?.packets?.[0]?.name;
     for (const key of ['telemetryIdPacketSequences', 'telemetryIdPacketSuffixes']) {
@@ -143,36 +146,68 @@ export function mergePacket(target: Definition, incoming: Definition, options: P
     entries.set(id, row);
   }
 
-  const retained: Definition[] = [];
-  let insertion = -1;
-  for (const old of previous) {
+  mergePacketRows(next, entries, new Set(options.replace ? [packet.id] : []));
+  return next;
+}
+
+/** Apply every replacement together. A common definition can change only when
+ * every packet using it is replaced. Existing route bindings win on a match. */
+export function mergePacketRows(next: Definition, entries: Map<string, Definition>, replaced: Set<string>) {
+  const packets: Definition[] = next.telemetryModel.packets;
+  const names = new Map(packets.map(p => [p.id, p.name || p.id]));
+  const replacedNames = new Map(packets.filter(p => replaced.has(p.id) && p.name).map(p => [p.name, p.id]));
+  // Reserve each packet's original position even if the folder order differs.
+  const blocks: Array<Definition | Definition[]> = [];
+  const insertions = new Map<string, Definition[]>();
+  for (const old of next.telemetry) {
     const bindings: Definition[] = old.packetBindings ?? [];
-    const others = bindings.filter(b => b.packetId !== packet.id);
-    const selected = bindings.length ? bindings.length !== others.length : !!packet.name && old.subsystem === packet.name;
+    const others = bindings.filter(b => !replaced.has(b.packetId));
+    const selected = bindings.length ? bindings.filter(b => replaced.has(b.packetId)).map(b => b.packetId)
+      : replacedNames.has(old.subsystem) ? [replacedNames.get(old.subsystem)] : [];
     const replacement = entries.get(old.id);
-    if (selected && options.replace) {
-      if (insertion < 0) insertion = retained.length;
-      if (!others.length) {
-        if (replacement && bindings.length) replacement.packetBindings = bindings;
-        continue;
+    if (selected.length) {
+      for (const id of selected) if (!insertions.has(id)) {
+        const block: Definition[] = [];
+        insertions.set(id, block);
+        blocks.push(block);
       }
+      if (replacement) {
+        const incoming: Definition[] = replacement.packetBindings;
+        const incomingIds = new Set(incoming.map(b => b.packetId));
+        if (!selected.some(id => incomingIds.has(id)))
+          throw Error('遥测编号 ' + old.id + ' 属于其他分包，请先修改本次导入的编号。');
+        const existingIds = new Set(bindings.map(b => b.packetId));
+        // Keep original route details and binding order for common packets.
+        replacement.packetBindings = [
+          ...bindings.filter(b => incomingIds.has(b.packetId) || !replaced.has(b.packetId)),
+          ...incoming.filter(b => !existingIds.has(b.packetId)),
+        ];
+      }
+      if (!others.length) continue;
       // Never overwrite another packet's copy of a shared definition.
       if (replacement) {
-        if (sharedDefinition(old) !== sharedDefinition(replacement))
+        const resolved = { ...old };
+        expandCondition(resolved, next.conditionDefinitions, 'decodeCondition');
+        if (sharedDefinition(resolved) !== sharedDefinition(replacement))
           throw Error('遥测 ' + old.id + ' 被其他分包共用，不能单独覆盖，请修改编号。');
+        old.packetBindings = replacement.packetBindings;
         entries.delete(old.id);
       } else {
         old.packetBindings = others;
-        if (old.identity) old.identity.packetId = others[0].packetId;
-        if (old.subsystem === packet.name)
-          old.subsystem = packets.find(p => p.id === others[0].packetId)?.name ?? others[0].packetId;
       }
+      if (old.identity && !old.packetBindings.some((b: Definition) => b.packetId === old.identity.packetId))
+        old.identity.packetId = others[0].packetId;
+      if (replacedNames.has(old.subsystem) && !old.packetBindings.some((b: Definition) => names.get(b.packetId) === old.subsystem))
+        old.subsystem = names.get(others[0].packetId) ?? others[0].packetId;
     } else if (replacement) {
       throw Error('遥测编号 ' + old.id + ' 已在目标协议中使用，请先修改本次导入的编号。');
     }
-    retained.push(old);
+    blocks.push(old);
   }
-  if (insertion < 0) insertion = retained.length;
-  next.telemetry = [...retained.slice(0, insertion), ...entries.values(), ...retained.slice(insertion)];
-  return next;
+  const appended: Definition[] = [];
+  for (const row of entries.values()) {
+    const owner = row.packetBindings.find((b: Definition) => insertions.has(b.packetId));
+    (owner ? insertions.get(owner.packetId)! : appended).push(row);
+  }
+  next.telemetry = blocks.flat().concat(appended);
 }

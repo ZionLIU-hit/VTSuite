@@ -1,6 +1,8 @@
 #include "protocol/ProtocolIssueQuery.h"
 #include "protocol/XmlProtocolCodec.h"
 #include "protocol/ProtocolImportDraft.h"
+#include "protocol/ProtocolJsonCodec.h"
+#include "protocol/LegacyFrameDecoder.h"
 #include "ResourceScope.h"
 #include "TmService.h"
 #include "RuntimeError.h"
@@ -21,6 +23,49 @@ class ProtocolIssueQueryTest final : public QObject
     Q_OBJECT
 
 private slots:
+    void workbookFieldsSurviveDraftSaveAndDriveDecoding()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        // Same row shape as the XLSX bridge, including a symbol distinct from its ID.
+        const auto document = QJsonDocument::fromJson(R"({
+            "schema_version":"1.0","draft_id":"eds","source_document":"eds.xlsx",
+            "issues":[],"statistics":{},
+            "protocol":{"schemaVersion":"2.0","protocolId":"EDS","protocolName":"EDS",
+                "telemetry":[
+                    {"id":"TM001","name":"Mode","sourceSymbol":"mode","dataType":"UInt8",
+                     "streamPosition":0,"declaredLength":1},
+                    {"id":"TM002","name":"Value","sourceSymbol":"channel_1","dataType":"UInt16",
+                     "streamPosition":1,"declaredLength":2,"endianness":"LittleEndian",
+                     "payloadByteOrderOverride":"little",
+                     "decodeCondition":{"kind":"criterion","telemetryId":"TM001","operator":"=","value":"1"}}
+                ]}
+        })").object();
+        QString error;
+        ProtocolImportDraft draft;
+        QVERIFY2(draft.loadFromJson(document, &error), qPrintable(error));
+        QVERIFY2(draft.replaceProtocol(draft.protocol(), &error), qPrintable(error));
+        QVERIFY2(draft.confirm(&error), qPrintable(error));
+        const auto path = directory.filePath("eds.json");
+        QVERIFY2(draft.writeProtocolFile(path, &error), qPrintable(error));
+        QVector<TelemetryDefinition> fields;
+        QVERIFY2(ProtocolJsonCodec::loadFromFile(path, &fields, &error), qPrintable(error));
+        QCOMPARE(fields.size(), 2);
+        QCOMPARE(fields[1].sourceSymbol, QString("channel_1"));
+        QCOMPARE(fields[1].decodeCondition.value("telemetryId").toString(), QString("TM001"));
+        QVERIFY(fields[1].payloadByteOrderOverride == Endianness::LittleEndian);
+
+        LegacyFrameDecoder decoder;
+        QVERIFY2(decoder.configure(fields, &error), qPrintable(error));
+        TelemetryBatch enabled, disabled;
+        QVERIFY2(decoder.decodePacket(QByteArray::fromHex("013412"), 1, &enabled, &error), qPrintable(error));
+        QCOMPARE(enabled.updates.size(), 2);
+        QCOMPARE(enabled.updates.last().rawInteger, QString("4660"));
+        QVERIFY2(decoder.decodePacket(QByteArray::fromHex("003412"), 2, &disabled, &error), qPrintable(error));
+        QCOMPARE(disabled.updates.size(), 1);
+        QCOMPARE(disabled.updates.first().telemetryIndex, 0);
+    }
+
     void singlePacketExportUsesSavedVersionAndRestrictsBindings()
     {
         QTemporaryDir directory;

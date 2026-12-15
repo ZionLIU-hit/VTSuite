@@ -13,7 +13,23 @@ import type { Definition } from './controller.js';
 
 type Service = Pick<TelemetryService, 'request' | 'importPickedProtocol'>;
 
-export async function importProtocolBatch(service: Service, scope: NativeModelScope, paths: string[], signal: AbortSignal) {
+export async function importWorkbookFolder(service: Service, scope: NativeModelScope, directory: string, signal: AbortSignal) {
+  const source = await inspectSourcePath(directory, signal);
+  if (source.type !== 'directory') throw new RuntimeFailure('INVALID_ARGUMENT', '请选择包含 XLSX 分包的文件夹。');
+  const entries = await readdir(source.absolutePath, { withFileTypes: true });
+  signal.throwIfAborted();
+  const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
+  const paths = entries
+    .filter(entry => entry.isFile() && !entry.name.startsWith('~$') && /\.xlsx$/i.test(entry.name))
+    .map(entry => entry.name)
+    .sort((a, b) => collator.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0))
+    .map(name => path.join(source.absolutePath, name));
+  if (!paths.length)
+    throw new RuntimeFailure('NO_WORKBOOKS', '所选文件夹中没有可导入的 XLSX 文件。请直接选择存放分包的文件夹。');
+  return importProtocolBatch(service, scope, paths, signal, path.basename(source.absolutePath) || '合并协议');
+}
+
+export async function importProtocolBatch(service: Service, scope: NativeModelScope, paths: string[], signal: AbortSignal, batchName = '合并协议') {
   if (paths.some(file => !/\.(xlsx|xml)$/i.test(file)))
     throw new RuntimeFailure('FORMAT_UNSUPPORTED', '多选合并仅支持 XLSX、XML。其他格式请单独导入。');
   const inputs = [];
@@ -27,26 +43,31 @@ export async function importProtocolBatch(service: Service, scope: NativeModelSc
       const source = await inspectSourcePath(file, signal);
       if (source.type !== 'file') throw Error('请选择普通文件。');
       const draft = await service.importPickedProtocol(scope, source.absolutePath, signal);
-      if (!draft.draftId || draft.errorTotal > 0)
+      if ((draft.status && draft.status !== 'OK') || !draft.draftId || draft.errorTotal > 0)
         throw Error(draft.issues?.find((i: Definition) => i.severity === 'error')?.message ?? draft.message ?? '请单独导入此文件并修正错误。');
       draftId = draft.draftId;
       const protocol = draft.protocol ?? draft.draft?.protocol ?? {};
       const telemetry = [...(draft.definitions ?? protocol.telemetry ?? [])];
       while (telemetry.length < draft.total) {
         const page = await service.request('tm.protocol.importPage', { draftId, offset: telemetry.length, limit: 500 }, scope, signal);
+        if (page.status && page.status !== 'OK') throw Error(page.message || '导入草稿分页读取失败。');
         const rows = page.definitions ?? page.protocol?.telemetry;
         if (!rows?.length) throw Error('导入草稿分页不完整。');
         telemetry.push(...rows);
       }
+      if (!telemetry.length) throw Error('没有可导入的遥测。');
+      if (draft.total != null && telemetry.length !== Number(draft.total)) throw Error('导入草稿行数不一致。');
       inputs.push({ sourceName, protocol: { ...protocol, telemetry } });
     } catch (e) {
       signal.throwIfAborted();
       throw new RuntimeFailure('PROTOCOL_IMPORT_FAILED', sourceName + ' · ' + (e as Error).message);
     }
   }
+  signal.throwIfAborted();
   const protocol = combineProtocols(inputs);
+  protocol.protocolName = batchName;
   const result = await service.request('tm.protocol.importValidate', { draftId, protocol, offset: 0, limit: 200 }, scope, signal);
-  return { ...result, tableCount: 0, sourceNames: inputs.map(i => i.sourceName), sourceName: '合并协议' };
+  return { ...result, tableCount: 0, sourceNames: inputs.map(i => i.sourceName), sourceName: batchName };
 }
 
 function workbookNames(packets: Definition[]) {

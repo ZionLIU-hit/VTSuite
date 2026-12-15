@@ -13,8 +13,15 @@ from .legacy_xls_exporter import _conversion, _input_type
 from .legacy_xls_importer import _issue, _integer_type
 from .testing_excel import read_xlsx, write_workbook
 
-HEADERS = ("编号", "遥测名称", "起始位", "长度", "公式", "公式系数", "数据类型",
-           "单位", "正常值范围", "缺省显示类型", "物理意义")
+LEGACY_HEADERS = ("编号", "遥测名称", "起始位", "长度", "公式", "公式系数", "数据类型",
+                  "单位", "正常值范围", "缺省显示类型", "物理意义")
+HEADERS = ("符号", "参数代号", "参数名称", "参数", "设备代号", "设备名称", "起始位", "长度",
+           "公式", "公式系数", "数据类型", "单位", "精度", "正常值范围", "缺省显示类型",
+           "物理意义", "条件", "字节顺序")
+_OPTIONAL_COLUMNS = ("参数", "设备代号", "设备名称", "精度")
+_CORE = ("参数代号", "参数名称", *LEGACY_HEADERS[2:])
+_ALIASES = {"编号": "参数代号", "遥测编号": "参数代号", "遥测代号": "参数代号", "遥测ID": "参数代号",
+            "遥测名称": "参数名称", "名称": "参数名称", "字节序": "字节顺序"}
 _META = "_VTSuite"
 _FORMAT = "VTSuite.Telemetry.1"
 _MISSING = {"", "/", "／"}
@@ -91,7 +98,7 @@ def _mapping(text):
     return result
 
 
-def _visible(item):
+def _core_cells(item):
     start = item.get("streamPosition", -1)
     offset = start * 8 + 7 - item.get("streamBit", 7) if start >= 0 else None
     bits = item.get("bitWidth") or max(0, item.get("declaredLength", 0)) * 8
@@ -121,6 +128,125 @@ def _visible(item):
             meaning or item.get("description") or "/"]
 
 
+_OPERATORS = {"==": "=", "等于": "=", "不等于": "!=", "不等": "!=", "<>": "!=",
+              "大于等于": ">=", "小于等于": "<=", "大于": ">", "小于": "<"}
+_CRITERION = re.compile(
+    r"([^\s<>=!&|]+?)\s*(>=|<=|!=|==|<>|=|>|<|不等于|不等|大于等于|小于等于|等于|大于|小于)\s*([^\s<>=!&|]+)"
+)
+
+
+def _condition_text(item, protocol):
+    condition = item.get("decodeCondition")
+    ref = item.get("conditionRef")
+    if ref and not condition:
+        condition = protocol.get("conditionDefinitions", {}).get(ref)
+        if not condition:
+            raise ValueError(f"{item['id']} 引用了不存在的解码条件 {ref}。")
+    if not condition:
+        return ""
+    if condition.get("kind", "criterion") == "criterion":
+        op = condition.get("operator", condition.get("operation", "="))
+        text = f"{condition['telemetryId']} {op} {condition['value']}"
+        if _CRITERION.fullmatch(text):
+            return text
+    return json.dumps(condition, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def _condition(text):
+    if text.startswith("{"):
+        try:
+            node = json.loads(text)
+        except ValueError as error:
+            raise ValueError("条件 JSON 格式错误。") from error
+        if node.get("kind") not in ("all", "any", "criterion") and not node.get("telemetryId"):
+            raise ValueError("条件需要 criterion、all 或 any 对象。")
+        return node  # The native ProtocolCondition validator handles nested trees.
+    match = _CRITERION.fullmatch(text)
+    if not match:
+        raise ValueError("条件应为单个比较（如 TM001 = 1）或解码条件 JSON。")
+    target, op, value = match.groups()
+    return {"kind": "criterion", "telemetryId": target, "operator": _OPERATORS.get(op, op),
+            "value": value}
+
+
+def _byte_order(text):
+    key = re.sub(r"[\s_-]", "", text).lower()
+    if key in ("big", "bigendian", "be", "motorola", "大端", "大端序", "高字节在前"):
+        return "big"
+    if key in ("little", "littleendian", "le", "intel", "小端", "小端序", "低字节在前"):
+        return "little"
+    raise ValueError(f"无法识别字节顺序“{text}”，请填写大端、小端或留空。")
+
+
+def _packet_orders(protocol):
+    packets = (protocol.get("telemetryModel") or {}).get("packets") or []
+    return {p["id"]: p["byte_order"] for p in packets
+            if p.get("id") and p.get("byte_order") in ("little", "big")}
+
+
+def _order_text(item, protocol, packet_orders):
+    order = item.get("payloadByteOrderOverride")
+    if not order:
+        fallback = _byte_order(item.get("endianness") or protocol.get("defaultEndianness") or "BigEndian")
+        orders = {packet_orders.get(binding.get("packetId"), fallback)
+                  for binding in item.get("packetBindings") or []}
+        # A shared field may have different orders in different packets.
+        if len(orders) > 1:
+            return ""
+        order = next(iter(orders), fallback)
+    return "小端" if order == "little" else "大端"
+
+
+def _visible(item, protocol, packet_orders):
+    fields = dict(zip(_CORE, _core_cells(item)))
+    extra = (item.get("satelliteAttributes") or {}).get("xlsx", {})
+    fields.update({name: extra.get(name, "") for name in _OPTIONAL_COLUMNS})
+    fields["符号"] = item.get("sourceSymbol") or item["id"]
+    fields["条件"] = _condition_text(item, protocol)
+    fields["字节顺序"] = _order_text(item, protocol, packet_orders)
+    return [fields[name] for name in HEADERS]
+
+
+def _parse_extra(fields, item, previous, protocol, packet_orders):
+    if "符号" in fields:
+        symbol = _optional(fields["符号"])
+        if symbol and (not previous or symbol != (previous.get("sourceSymbol") or item["id"])):
+            item["sourceSymbol"] = symbol
+        elif not symbol:
+            item.pop("sourceSymbol", None)
+    if "条件" in fields:
+        condition = _optional(fields["条件"])
+        if not previous or condition != _condition_text(previous, protocol):
+            item.pop("conditionRef", None)
+            item.pop("decodeCondition", None)
+            if condition:
+                item["decodeCondition"] = _condition(condition)
+    if "字节顺序" in fields:
+        order = _optional(fields["字节顺序"])
+        if not previous or order != _order_text(previous, protocol, packet_orders):
+            if order:
+                value = _byte_order(order)
+                item["endianness"] = "LittleEndian" if value == "little" else "BigEndian"
+                item["payloadByteOrderOverride"] = value
+            else:
+                item.pop("payloadByteOrderOverride", None)
+                item.pop("endianness", None)
+    attrs = dict(item.get("satelliteAttributes") or {})
+    extra = dict(attrs.pop("xlsx", {}))
+    for key in _OPTIONAL_COLUMNS:
+        if key in fields:
+            if fields[key]:
+                extra[key] = fields[key]
+            else:
+                extra.pop(key, None)
+    if extra:
+        attrs["xlsx"] = extra
+    if attrs:
+        item["satelliteAttributes"] = attrs
+    else:
+        item.pop("satelliteAttributes", None)
+
+
 def _metadata_rows(protocol, items):
     # Bind the metadata to stable IDs rather than row numbers, so sorting and
     # deleting visible rows also works. Chunk long JSON below Excel's cell limit.
@@ -136,9 +262,11 @@ def export_xlsx(input_json, output):
     items = protocol.pop("telemetry")
     if not isinstance(items, list) or not items:
         raise ValueError("没有可导出的遥测定义。")
-    widths = (22, 35, 14, 12, 18, 28, 22, 14, 24, 19, 55)
+    widths = (18, 22, 35, 14, 18, 22, 14, 12, 18, 28, 22, 14, 10, 24, 19, 55, 35, 14)
+    packet_orders = _packet_orders(protocol)
+    rows = (_visible(item, protocol, packet_orders) for item in items)
     write_workbook(output, [
-        ("遥测协议", widths, chain((HEADERS,), map(_visible, items)), False),
+        ("遥测协议", widths, chain((HEADERS,), rows), False),
         (_META, (8, 60), _metadata_rows(protocol, items), True),
     ], filter_headers=True)
 
@@ -168,7 +296,7 @@ def _parse(values, previous, warn):
     if not code or not name:
         raise ValueError("编号和遥测名称不能为空。")
     item = dict(previous or {})
-    old = [str(x).strip() for x in _visible(item)] if previous else [""] * len(HEADERS)
+    old = [str(x).strip() for x in _core_cells(item)] if previous else [""] * len(_CORE)
     item.update(id=code, name=name)
     for key, value in (("unit", unit), ("normalRange", normal), ("displayType", display)):
         if _optional(value):
@@ -232,6 +360,45 @@ def _parse(values, previous, warn):
     return item
 
 
+def _headers(rows):
+    for index, row in enumerate(rows[:20]):
+        names = [_ALIASES.get(cell, cell) for cell in row["cells"]]
+        if "参数代号" not in names or "参数名称" not in names:
+            continue
+        if names[:2] == list(_CORE[:2]) and len(names) <= len(_CORE) and not (set(names) & {"符号", "条件", "字节顺序"}):
+            # Legacy worksheets also used variant labels for columns C–K.
+            return index, LEGACY_HEADERS, _CORE
+        if not set(("起始位", "长度", "数据类型")).issubset(names):
+            raise ValueError("遥测表头缺少起始位、长度或数据类型。")
+        if len(set(names)) != len(names) or set(names) - set(HEADERS):
+            raise ValueError("遥测表头包含重复或无法识别的列，请使用 18 列或旧版 11 列模板。")
+        return index, row["cells"], names
+    # Headerless imports existed before the new template.
+    if any(len(row["cells"]) > len(LEGACY_HEADERS) for row in rows):
+        return -1, HEADERS, HEADERS
+    return -1, LEGACY_HEADERS, _CORE
+
+
+def _resolve_symbols(definitions, ids):
+    # Resolve after all sheets are read so a criterion may refer to a later row.
+    symbols = {}
+    for item in definitions:
+        symbol = item.get("sourceSymbol")
+        if symbol and symbol not in ids:
+            symbols[symbol] = item["id"] if symbol not in symbols else None
+    for item in definitions:
+        pending = [item["decodeCondition"]] if item.get("decodeCondition") else []
+        while pending:
+            node = pending.pop()
+            if not isinstance(node, dict):
+                continue
+            if isinstance(node.get("children"), list):
+                pending.extend(node["children"])
+            target = node.get("telemetryId")
+            if isinstance(target, str) and symbols.get(target):
+                node["telemetryId"] = symbols[target]
+
+
 def import_xlsx(path):
     source = Path(path).resolve()
     protocol, previous, tables, issues = None, {}, [], []
@@ -244,28 +411,30 @@ def import_xlsx(path):
     if protocol is None:
         protocol = {"schemaVersion": "2.0", "protocolName": source.stem,
                     "protocolVersion": now[:10], "sourceDocument": source.name}
+    packet_orders = _packet_orders(protocol)
     definitions, raw, seen = [], [], set()
     for sheet, (name, rows) in enumerate(tables):
+        header, headers, columns = _headers(rows)
         table = {"table_index": sheet, "sheet_name": name, "subsystem": source.stem,
-                 "source_format": _FORMAT, "headers": HEADERS, "rows": [],
-                 "header_mapping": {h: i for i, h in enumerate(HEADERS)}}
-        header = next((i for i, row in enumerate(rows[:20]) if len(row["cells"]) >= 3
-                       and row["cells"][0] in ("编号", "遥测编号", "遥测代号", "遥测ID")
-                       and row["cells"][1] in ("遥测名称", "名称")), -1)
+                 "source_format": _FORMAT, "headers": headers, "rows": [],
+                 "header_mapping": {h: i for i, h in enumerate(headers)}}
         for row in rows[header + 1:]:
             number = row["number"] - 1
             cells = row["cells"]
-            values = (cells + [""] * len(HEADERS))[:len(HEADERS)]
+            values = cells + [""] * (len(columns) - len(cells))
 
             def warn(field, message):
                 issues.append(_issue("warning", "XLSX_FIELD_WARNING", sheet, number, field, message))
 
             try:
-                if any(i < len(HEADERS) for i in row["invalid_columns"]):
+                if any(i < len(columns) and columns[i] not in _OPTIONAL_COLUMNS for i in row["invalid_columns"]):
                     raise ValueError("Excel 公式或错误单元格不能作为协议字段，请改用文本或数值。")
-                if len(cells) > len(HEADERS):
-                    raise ValueError("遥测工作表应为 11 列，物理意义之后存在额外数据。")
-                item = _parse(values, previous.get(values[0]), warn)
+                if len(cells) > len(columns):
+                    raise ValueError(f"遥测工作表在第 {len(columns)} 列之后存在额外数据。")
+                fields = dict(zip(columns, values))
+                original = previous.get(fields["参数代号"])
+                item = _parse([fields.get(key, "") for key in _CORE], original, warn)
+                _parse_extra(fields, item, original, protocol, packet_orders)
                 if item["id"] in seen:
                     raise ValueError(f"遥测编号 {item['id']} 重复。")
                 seen.add(item["id"])
@@ -284,6 +453,7 @@ def import_xlsx(path):
         raw.append(table)
     if not definitions:
         issues.append(_issue("error", "PROTOCOL_TABLE_NOT_FOUND", -1, -1, "", "未找到可导入的遥测定义。"))
+    _resolve_symbols(definitions, seen)
     protocol["telemetry"] = definitions
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     return {
