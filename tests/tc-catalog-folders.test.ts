@@ -27,6 +27,10 @@ test('send explorer only shows loaded folders and keeps explicit load actions', 
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { Explorer } from './packages/vtsuite-telecommand-ui/src/explorer';
+      import { BinCatalog } from './packages/vtsuite-telecommand-ui/src/bin-catalog';
+      export function list() {
+        return renderToStaticMarkup(<BinCatalog controller={{}} state={{modelId:'m',page:'catalog'}} onImport={()=>{}}/>);
+      }
       export function render(folder) {
         const state = { modelId: 'm', page: 'catalog', commands: [], catalogFilter: { folder },
           catalogIndex: { total: 11, opened: 8, folders: [{ path: 'D:/commands/loaded', count: 8 }] } };
@@ -41,7 +45,12 @@ test('send explorer only shows loaded folders and keeps explicit load actions', 
     define: { 'process.env.NODE_ENV': '"production"' },
     banner: { js: `import { createRequire } from 'node:module'; const require = createRequire(${JSON.stringify(import.meta.url)});` },
   });
-  const { render } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
+  const { render, list } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
+  const table = list();
+  assert.match(table, /搜索编号、名称或标签/);
+  assert.match(table, /指令属性/);
+  assert.match(table, /<th>内容<\/th>/);
+  assert.doesNotMatch(table, /全部分类|筛选成品分类|<th>分类/);
   const base = render();
   assert.match(base, /指令工作集/);
   assert.match(base, /加载文件/);

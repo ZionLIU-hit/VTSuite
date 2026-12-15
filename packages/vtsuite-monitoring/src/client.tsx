@@ -1,5 +1,6 @@
 import selectionStyles from '../../vtsuite-telemetry-ui/src/selection-basket.css';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
+import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
 import {TemplateInsert} from './template-insert.js';
 import React,{useEffect,useRef,useState,useSyncExternalStore} from 'react';
@@ -65,7 +66,7 @@ function mount(ctx:Context){
   useEffect(()=>{void c.refresh();},[s.modelId]);
   useEffect(()=>{setSelectedEvent(undefined);setRuleId('');},[s.selected,s.modelId]);
   const running=s.runtime.state==='RUNNING',paused=s.runtime.state==='PAUSED';
-  return <DialogErrorContext.Provider value={s.error}><div className="vtsm-shell vt-message-anchor"><header className="vtsm-heading"><Mark/><strong>状态监视</strong><span>{model?.name??'未选择型号'}</span><span className="vtsm-flex"/><button disabled={!s.modelId} onClick={()=>c.open()}>新建准则</button><button onClick={()=>c.patch({dialog:{kind:'import'}})}>打开准则文件…</button><button onClick={()=>void c.refresh()}>刷新</button></header>
+  return <DialogErrorContext.Provider value={s.error}><div className="vtsm-shell vt-message-anchor"><WorkbenchHeader kind="monitoring" model={model?.name}><button disabled={!s.modelId} onClick={()=>c.open()}>新建准则</button><button onClick={()=>c.patch({dialog:{kind:'import'}})}>打开准则文件…</button><button onClick={()=>void c.refresh()}>刷新</button></WorkbenchHeader>
    <FloatingMessages>{!s.dialog && <FloatingMessage text={s.error} tone="error" dismiss={()=>c.patch({error:''})}/>}</FloatingMessages>
    <div className="vtsm-toolbar"><Choice label="当前准则" value={s.selected} items={s.profiles.map(p=>[p.profile_id,p.name])} onChange={id=>c.select(id)}/><button disabled={!profile||running||paused} onClick={()=>c.open(profile)}>编辑准则</button><button disabled={!profile||running||paused} onClick={()=>c.patch({dialog:{kind:'remove'}})}>删除</button><button disabled={!profile} onClick={()=>c.patch({dialog:{kind:'export',filename:(profile?.name??'monitor')+'.json'}})}>导出…</button><span className="vtsm-flex"/>{w.report && !running && !paused && <Choice label="结束后" value={w.report.policy()} items={[["manual","仅归档"],["preview","提示查看报告"],["auto","自动导出 Word"]]} onChange={value=>{w.report?.setPolicy(value as 'manual'|'preview'|'auto');c.patch({});}}/>}
    {running||paused?<><button onClick={()=>void c.control(paused?'resume':'pause')}>{paused?'继续监视':'暂停'}</button><button onClick={()=>c.patch({dialog:{kind:'confirm',title:'停止状态监视',message:'停止当前准则的监视？未结束的区间按主动停止记录，不视为判据失败。',action:()=>void c.control('stop')}})}>停止</button></>:<button disabled={!profile} className="primary" onClick={()=>void c.control('start')}>开始监视</button>}</div>

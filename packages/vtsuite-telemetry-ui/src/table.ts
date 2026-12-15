@@ -19,6 +19,41 @@ export const displayColumns: DisplayColumn[] = [
   { key: 'sourceRawHex', label: '物理字节', width: 170, minimumWidth: 90 },
 ];
 export const defaultHiddenColumns = ['unit', 'time', 'formula', 'dataDescription', 'rawHex', 'sourceRawHex'];
+const readings = ['rawValue','engineeringValue','displayValue'];
+const codes = ['rawHex','sourceRawHex'];
+const readingColumn = {key:'reading',label:'读数 / 对查',width:210,minimumWidth:122};
+const codeColumn = {key:'codes',label:'原码 / 字节',width:218,minimumWidth:122};
+
+export function columnFields(key: string): string[] {
+  return key === 'reading' ? readings : key === 'codes' ? codes : [key];
+}
+// A partially visible group is a customized legacy layout. Leave that group
+// untouched until the user explicitly switches its display mode.
+export function liveTableColumns(hidden: string[], mergeReadings?: boolean, mergeCodes?: boolean) {
+  const whole = (fields: string[]) => fields.every(k => hidden.includes(k)) || fields.every(k => !hidden.includes(k));
+  const reading = mergeReadings ?? whole(readings), code = mergeCodes ?? whole(codes);
+  const choices = displayColumns.flatMap(column => {
+    if (reading && readings.includes(column.key)) return column.key === readings[0] ? [readingColumn] : [];
+    if (code && codes.includes(column.key)) return column.key === codes[0] ? [codeColumn] : [];
+    return [column];
+  });
+  return { reading, code, choices, visible: choices.filter(c => columnFields(c.key).some(k=>!hidden.includes(k))) };
+}
+export function combinedCell(definition: Definition, value: Definition | undefined, column: string, index: number) {
+  const fields = columnFields(column);
+  const parts = fields.map(key=>displayCell(definition,value,key,index));
+  const title = fields.map((key,i)=>(displayColumns.find(c=>c.key===key)?.label ?? key)+'  '+(parts[i]||'—')).join('\n');
+  const [first,second,third] = parts;
+  if (column === 'codes') {
+    const text = first === second ? first : first && second ? first+' / '+second : first ? '原码 '+first : second ? '字节 '+second : '';
+    return {text,title};
+  }
+  const raw = first, engineering = second, status = third;
+  const label = status && status !== engineering && status !== raw ? status : '';
+  const number = engineering || raw;
+  const detail = label && number && !label.endsWith('('+number+')') && !label.endsWith('（'+number+'）') ? label+' · '+number : label || number;
+  return {text:detail+(raw && engineering && raw !== engineering ? '（原始 '+raw+'）' : ''),title};
+}
 const qualityLabels: Record<string, string> = {
   VALID: '有效',
   INVALID: '无效',
@@ -41,6 +76,7 @@ function descriptionIncludesMapping(description: string, value: string, label: s
   return expression.test(compact(description));
 }
 export function displayCell(definition: Definition, value: Definition | undefined, column: string, index: number): string {
+  if (column === 'reading' || column === 'codes') return combinedCell(definition,value,column,index).text;
   const text = displayText;
   if (column === 'index') return String(index + 1);
   if (column === 'id') return identity(definition).telemetryId;
@@ -136,7 +172,7 @@ export function fitColumnWidths(
   }
   const spare = Math.max(0, target - sizes.reduce((sum, size) => sum + size, 0));
   const flexible = columns.map((column, index) =>
-    ['name', 'variable', 'engineeringValue', 'displayValue'].includes(column.key) ? index : -1
+    ['name', 'variable', 'engineeringValue', 'displayValue','reading','codes'].includes(column.key) ? index : -1
   ).filter(index => index >= 0);
   if (flexible.length && spare > 0) {
     const share = Math.floor(spare / flexible.length), remainder = spare % flexible.length;

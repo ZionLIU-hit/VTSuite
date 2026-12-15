@@ -1,0 +1,115 @@
+/* All workbenches share title, model, optional status and right-aligned actions. */
+header.vt-workspace-header {
+  --heading-accent:var(--dsw-alias-state-business-primary,#2968ce);
+  --heading-line:var(--dsw-alias-border-l2,#dbe2ec);
+  --heading-secondary:var(--dsw-alias-label-secondary,#647289);
+  display:flex;
+  flex:none;
+  align-items:center;
+  flex-wrap:wrap;
+  justify-content:space-between;
+  gap:6px 12px;
+  box-sizing:border-box;
+  min-height:47px;
+  padding:8px 14px;
+  border-bottom:1px solid var(--heading-line);
+  color:var(--dsw-alias-label-primary,inherit);
+  background:var(--dsw-alias-bg-base,transparent);
+  font:14px/20px var(--dsw-font-sans,"Segoe UI","Microsoft YaHei UI",sans-serif);
+}
+.vt-workspace-header > .vt-workspace-identity {
+  min-width:0;
+  flex:1 1 180px;
+  display:flex;
+  align-items:center;
+  gap:8px;
+}
+.vt-workspace-header[data-feature="telecommand"] > .vt-workspace-identity {flex-basis:340px}
+.vt-workspace-identity > svg {flex:none;color:var(--heading-accent)}
+.vt-workspace-header .vt-workspace-identity > h1 {
+  flex:none;
+  font:600 17px/24px var(--dsw-font-sans,"Segoe UI","Microsoft YaHei UI",sans-serif);
+  margin:0 3px 0 0;
+  white-space:nowrap;
+}
+.vt-workspace-model,.vt-workspace-identity .vtc-library-indicator {
+  color:var(--heading-secondary);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.vt-workspace-identity :is(.vtc-runtime-status,.vtm-live-badge) {
+  flex:none;
+  color:var(--heading-secondary);
+  background:var(--dsw-alias-bg-layer-1,#f2f5fa);
+  font-size:13px;
+  letter-spacing:normal;
+  line-height:20px;
+  border-radius:4px;
+  padding:1px 6px;
+  white-space:nowrap;
+}
+.vt-workspace-header > .vt-workspace-actions {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:flex-end;
+  gap:6px;
+  margin-inline-start:auto;
+}
+.vt-workspace-header .vt-workspace-actions > button,
+.vt-workspace-header .vt-workspace-actions > details > summary {
+  display:flex;
+  align-items:center;
+  flex:none;
+  padding:4px 10px;
+  box-sizing:border-box;
+  height:30px;
+  min-height:30px;
+  font:inherit;
+  color:inherit;
+  white-space:nowrap;
+  background:var(--dsw-alias-bg-base,transparent);
+  border:1px solid var(--heading-line);
+  border-radius:5px;
+  cursor:pointer;
+}
+.vt-workspace-header .vt-workspace-actions > button:hover:not(:disabled),
+.vt-workspace-header .vt-workspace-actions > details > summary:hover,
+.vt-workspace-header .vt-workspace-actions > button[aria-pressed=true]:not(:disabled),
+.vt-workspace-header .vt-workspace-actions > details[open] > summary {
+  color:var(--heading-accent);
+  background:color-mix(in srgb,var(--heading-accent) 8%,transparent);
+  border-color:color-mix(in srgb,var(--heading-accent) 38%,var(--heading-line));
+}
+.vt-workspace-header .vt-workspace-actions > button:disabled {cursor:default;opacity:.48}
+.vt-workspace-actions.vtm-menubar {position:relative}
+.vt-workspace-actions.vtm-menubar > details {position:static}
+.vt-workspace-actions.vtm-menubar .vtm-dropdown {inset-inline:auto 0;top:calc(100% + 4px)}
+.vh-shell > .vh-workspace {display:flex;min-width:0;min-height:0;flex:1;flex-direction:column}
+
+/* The rail already separates the explorer. Keep just one inside gutter. */
+.vt-sidebar > .vt-explorer {padding:10px 0 5px}
+.vt-sidebar > .vt-explorer > header {padding-inline:8px;margin-bottom:5px}
+.vt-sidebar > .vt-explorer > .vt-model-pane,
+.vt-sidebar > .vt-explorer > .vt-native-workspaces {padding-inline:6px}
+.vt-feature-pane .vtm-explorer,
+.vt-feature-pane .vtc-explorer .vtc-catalog-filters,
+.vt-feature-pane .vt-scenes-side,
+.vt-feature-pane .vtsm-explorer .vtsm-sidebar {padding-inline:5px}
+.vt-feature-pane .vtc-explorer .vtc-tree-heading {padding:6px}
+.vt-feature-pane .vtm-explorer > details details {margin-inline-start:10px}
+.vt-feature-pane .vtm-explorer .vtm-protocol-category > button,
+.vt-feature-pane .vtm-loaded-tree > button {padding-inline-start:14px}
+.vt-feature-pane .vtm-loaded-tree > button.vtm-packet-node,
+.vt-feature-pane .vtm-source-node > button,
+.vt-feature-pane .vtm-loaded-tree details > button.vtm-packet-node {padding-inline-start:20px}
+.vt-feature-pane .vtsm-sidebar > strong:first-child {margin-block-start:0}
+.vt-feature-pane .vtc-catalog-filters .vtc-filter-branch .vtc-filter-branch {margin-left:10px}
+/* Nested groups already indent the descendants. Do not add a second depth-based offset. */
+.vt-feature-pane .vtc-explorer .vtc-category {padding-inline-start:5px}
+.vt-feature-pane .vtc-category-node > [role=group] .vtc-command-name {padding-inline-start:22px}
+.vt-feature-pane :is(.vtc-bin-directory,.vtc-category-node) > [role=group] {
+  margin-inline-start:7px;
+  padding-inline-start:3px;
+}

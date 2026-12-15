@@ -5,6 +5,10 @@ export type Json = Record<string, any>;
 export type HistoryValueMode = 'raw' | 'engineering' | 'both';
 export type HistorySampling = 'raw' | 'second';
 export const MAX_HISTORY_VARIABLES = 100;
+function pendingLimitMessage(count: number) {
+  return count > MAX_HISTORY_VARIABLES
+    ? `待加入变量共 ${count} 项，查询上限为 ${MAX_HISTORY_VARIABLES} 项。未处理项会保留在待确认列表。` : '';
+}
 export interface HistoryTemplateReference { id: string; name?: string; unit?: string }
 export function queryTemplateDocument(variables: HistoryVariable[], valueMode: HistoryValueMode, sampling: HistorySampling): Json {
   return {
@@ -15,8 +19,8 @@ export function queryTemplateDocument(variables: HistoryVariable[], valueMode: H
     sampling,
     // VTM ignores this optional extension. It preserves VTSuite's full
     // identities when equal telemetry IDs come from different sources.
-    vtsuite_variables: variables.map(({ id, telemetryId, recordingId, name, unit, group, sourceId, referenceSourceId, packetId }) =>
-      ({ id, telemetryId, recordingId, name, unit, group, sourceId, referenceSourceId, packetId })),
+    vtsuite_variables: variables.map(({ id, telemetryId, recordingId, name, unit, group, sourceId, referenceSourceId, packetId, packetName, sourceName }) =>
+      ({ id, telemetryId, recordingId, name, unit, group, sourceId, referenceSourceId, packetId, packetName, sourceName })),
   };
 }
 export function monitoringTemplateReferences(template: Json): HistoryTemplateReference[] {
@@ -50,6 +54,8 @@ export interface HistoryVariable {
   sourceId: string;
   referenceSourceId?: string;
   packetId?: string;
+  packetName?: string;
+  sourceName?: string;
   [key: string]: any;
 }
 
@@ -270,6 +276,22 @@ export function borrowedFigureVariableIds(request: Json) {
 export function historyVariableKey(variable: HistoryVariable) {
   return JSON.stringify([variable.recordingId ?? '', variable.sourceId, variable.id,
     variable.referenceSourceId ?? '', variable.packetId ?? '']);
+}
+
+export function liveHistoryVariable(definition: Json): HistoryVariable {
+  const reference = definition.identity ?? definition;
+  const telemetryId = String(reference.telemetryId ?? reference.id ?? '');
+  return { id: telemetryId, telemetryId, recordingId: '', sourceId: '',
+    name: String(definition.name || definition.variableName || telemetryId), unit: definition.unit || undefined,
+    referenceSourceId: String(reference.sourceId ?? reference.source_id ?? ''),
+    packetId: String(reference.packetId ?? reference.packet_id ?? ''),
+    packetName: definition.packetName, sourceName: definition.sourceName, group: definition.subsystem };
+}
+
+export function historyGroupName(variable: HistoryVariable) {
+  const packet = variable.packetName?.trim();
+  if (packet && packet !== variable.packetId) return packet;
+  return variable.group && variable.group !== variable.packetId ? variable.group : variable.packetId ? '未命名分包' : '未分类';
 }
 
 const variableKey = historyVariableKey;
@@ -513,6 +535,31 @@ export class HistoryController {
       if (this.active.get('variables') === controller) this.active.delete('variables');
       if (this.state.loading === '参数目录') this.patch({ loading: '' });
     }
+  }
+  // Live browsing adds to the draft without touching a pending event or its time range.
+  appendBrowsed(definitions: Json[]) {
+    const rows = definitions.map(liveHistoryVariable).filter(item => item.id);
+    const { selectedVariables, selectedSourceIds, variables } = this.state;
+    const selected = new Map(selectedVariables.map(item => [variableKey(item), item]));
+    const candidates = [...selectedVariables, ...rows];
+    const scoped = selectedSourceIds.length > 0;
+    const resolved = scoped || variables.length ? resolveVariables(candidates, variables) : [];
+    for (const [i, row] of rows.entries()) {
+      const target = resolved[selectedVariables.length + i];
+      if (scoped && !target?.value) {
+        this.patch({ error: target?.issue || '请等待录制参数目录加载后再选取。' });
+        return;
+      }
+      const variable = target?.value ?? row;
+      const key = variableKey(variable);
+      if (!selected.has(key)) selected.set(key, { ...variable, packetName: variable.packetName || row.packetName,
+        sourceName: variable.sourceName || row.sourceName });
+    }
+    if (selected.size > MAX_HISTORY_VARIABLES) {
+      this.patch({ error: `一次查询最多选择 ${MAX_HISTORY_VARIABLES} 个参数。` });
+      return;
+    }
+    this.patch({ selectedVariables: [...selected.values()], variableQuery: '', error: '' });
   }
   toggleVariable(variable: HistoryVariable) {
     const key = variableKey(variable);
@@ -807,13 +854,16 @@ export class HistoryController {
       sourceIds: [...new Set([...(this.state.pendingContext?.sourceIds ?? []), ...(context.sourceIds ?? [])])],
     } : this.state.pendingContext;
     this.patch({ pendingVariables: [...map.values()], pendingContext,
-      pendingError: map.size > MAX_HISTORY_VARIABLES
-        ? `待加入变量共 ${map.size} 项，查询上限为 ${MAX_HISTORY_VARIABLES} 项。未处理项会保留在待确认列表。` : '' });
+      pendingError: pendingLimitMessage(map.size) });
   }
   removePending(variable: HistoryVariable) {
-    const key = variableKey(variable);
-    const pendingVariables = this.state.pendingVariables.filter(item => variableKey(item) !== key);
-    this.patch({ pendingVariables, pendingError: pendingVariables.length > MAX_HISTORY_VARIABLES ? this.state.pendingError : '' });
+    this.removePendingKeys([variableKey(variable)]);
+  }
+  removePendingKeys(keys: string[]) {
+    const remove = new Set(keys);
+    const pendingVariables = this.state.pendingVariables.filter(item => !remove.has(variableKey(item)));
+    this.patch({ pendingVariables, pendingContext: pendingVariables.length ? this.state.pendingContext : undefined,
+      pendingError: pendingLimitMessage(pendingVariables.length) });
   }
   async confirmPending(selectedRecordingId?: string) {
     const pending = this.state.pendingVariables;

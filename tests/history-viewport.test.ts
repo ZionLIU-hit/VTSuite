@@ -41,6 +41,11 @@ test('delta viewport carries exact nanoseconds, integer text, stream identity an
   assert.equal(b.sampleIdentity,null);assert.equal(b.receiveNs,String(time));assert.equal(b.sequence,'11');
   assert.equal(b.raw,'3');assert.equal(b.display,'ON');assert.equal(b.breakBefore,true);
   assert.equal(b.stateTransitionCount,'8');assert.equal(b.stateActivityMaximum,'3');
+  const render = (points: NonNullable<typeof series>['points']) => renderToStaticMarkup(createElement(HistoryPlot, {
+    data:{fromNs:String(time),toNs:String(time+10000n),series:[{...series!,points}]},
+    mode:'time',width:950,height:400,showControls:false,
+  }));
+  assert.equal(render(series!.points),render(series!.points.slice()),'fast path renders exactly the legacy SVG');
 });
 
 test('disconnected observations retain every plotted coordinate and exact sample identity', async () => {

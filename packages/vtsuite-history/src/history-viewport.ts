@@ -139,6 +139,13 @@ function isolatedSeries(series: ViewportSeries, data: ViewportData, bytes: DataV
     points:representatives.map(pointAt)} as HistoricalPlotSeries;
 }
 
+// Only mark point arrays created by this decoder. Legacy/mixed RPC objects
+// still go through the normalizer, including numeric and snake_case fields.
+const decodedPoints = new WeakSet<HistoricalPlotSeries['points']>();
+export function isDecodedViewport(points: HistoricalPlotSeries['points']): points is HistoricalPlotPoint[] {
+  return decodedPoints.has(points);
+}
+
 async function unpackSeries(series: ViewportSeries): Promise<HistoricalPlotSeries> {
   const data = series.viewport;
   if (!data) return series;
@@ -197,6 +204,7 @@ async function unpackSeries(series: ViewportSeries): Promise<HistoricalPlotSerie
       point.stateActivityMinimumExactText = minimum; point.stateActivityMaximumExactText = maximum;
     }
   }
+  decodedPoints.add(points);
   return { variableId: series.variableId, name: series.name, unit: series.unit, isState: !!series.state, points } as HistoricalPlotSeries;
 }
 

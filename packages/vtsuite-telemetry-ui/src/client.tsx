@@ -13,13 +13,14 @@ import type {} from '../../vtsuite-library-ui/src/workbench.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import { experimentDataSource, isProtocolDirectory, RECORDING_SUBDIRECTORY, recordingSubdirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
+import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark, TelemetryMark } from '../../vtsuite-library-ui/src/icons.js';
 import { watchRecordingRecovery } from './recording-recovery.js';
 import { telemetryRemote, type TmCall } from './remote.js';
-import { TelemetryController, packetDestination, collectPacketGroups, identity, definitionReferences, indexDefinitions, packetKey, packetKeyFromPageId, refKey, type TmState, type Definition, type Page } from './controller.js';
+import { TelemetryController, selectionLabels, packetDestination, collectPacketGroups, identity, definitionReferences, indexDefinitions, packetKey, packetKeyFromPageId, refKey, type TmState, type Definition, type Page } from './controller.js';
 import { ProtocolExport } from './protocol-export.js';
 import { sourceFormula } from './protocol-exchange.js';
-import { definitionClipboard, displayCell, displayColumns, defaultHiddenColumns, fitColumnWidths, liveRowStripe, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
+import { definitionClipboard, displayCell, liveTableColumns, columnFields, combinedCell, defaultHiddenColumns, fitColumnWidths, liveRowStripe, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
 import { nextTelemetryId, renumberTelemetryIds, telemetryInsertionStart, telemetryOccupiedBits } from '../../vtsuite-telemetry/src/editor-operations.js';
 import { initialSaveLocation, saveLocationGroup } from './save-locations.js';
 import { TelemetryDock } from './workspace-tabs.js';
@@ -144,9 +145,10 @@ function mount(root: Context) {
     }, [state.editor, state.modal]);
     return <div className={'vtm-shell ' + (state.agentExpanded ? 'with-agent' : '')}><main className="vtm-workspace vt-message-anchor"
       data-testid="telemetry-live-workspace" data-history-replay={state.historyReplay ? 'true' : 'false'}
-      style={state.historyReplay ? { paddingBottom: 118, boxSizing: 'border-box' } : undefined}><header className="vtm-heading"><div className="vtm-heading-brand"><TelemetryMark/><strong>遥测</strong><span>{model?.name ?? '未选择型号'}</span><span className={'vtm-live-badge ' + (state.historyReplay || state.status?.running ? 'active' : '')}>{state.historyReplay ? '历史回放' : state.paused ? '显示暂停' : 'LIVE'}</span></div><div className="vtm-menubar"><details><summary>文件</summary><div className="vtm-dropdown" onClick={event => {
+      style={state.historyReplay ? { paddingBottom: 118, boxSizing: 'border-box' } : undefined}><WorkbenchHeader kind="telemetry" model={model?.name} actionsClassName="vtm-menubar"
+        context={<span className={'vtm-live-badge ' + (state.historyReplay || state.status?.running ? 'active' : '')}>{state.historyReplay ? '历史回放' : state.paused ? '显示暂停' : 'LIVE'}</span>}><details><summary>文件</summary><div className="vtm-dropdown" onClick={event => {
       if (event.target instanceof Element && event.target.closest('button')) event.currentTarget.closest('details')?.removeAttribute('open');
-    }}><button onClick={() => controller.patch({ modal: { kind: 'open' } })}>加载协议集…</button><button disabled={!model} onClick={() => void createModelProtocol('tm_protocol')}>新建遥测协议…</button><button disabled={!model} onClick={() => void createModelProtocol('tm_protocol_set')}>新建遥测协议集…</button><button disabled={!model} onClick={() => void controller.pickImportProtocol()}>导入遥测协议／协议集…</button><hr/><button disabled={!state.protocol} onClick={() => controller.openEditor()}>编辑协议…</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'library-copy' } })}>复制协议文件…</button><button disabled={!state.protocol} onClick={() => void controller.unloadProtocol()}>取消加载协议</button><button disabled={!model} onClick={() => void controller.openExport(undefined, undefined, undefined, true)}>导出协议…</button><hr/><button disabled={state.metadata?.documentType !== 'vtm.protocol-set'} onClick={() => state.protocol && openProtocolSetSources(state.protocol.resourceId, state.metadata?.protocolSetName)}>协议集来源管理…</button><button disabled={!state.protocol} onClick={() => void controller.run('打开所在目录', async () => { await call('locate', { modelId: state.modelId, resourceId: state.protocol!.resourceId }); })}>打开所在目录</button></div></details><button className="vtm-toggle-action" aria-pressed={state.page === 'source'} onClick={() => controller.patch({ page: 'source' })}>接收与记录</button><button className="vtm-toggle-action" aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></div></header>
+    }}><button onClick={() => controller.patch({ modal: { kind: 'open' } })}>加载协议集…</button><button disabled={!model} onClick={() => void createModelProtocol('tm_protocol')}>新建遥测协议…</button><button disabled={!model} onClick={() => void createModelProtocol('tm_protocol_set')}>新建遥测协议集…</button><button disabled={!model} onClick={() => void controller.pickImportProtocol()}>导入遥测协议／协议集…</button><hr/><button disabled={!state.protocol} onClick={() => controller.openEditor()}>编辑协议…</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'library-copy' } })}>复制协议文件…</button><button disabled={!state.protocol} onClick={() => void controller.unloadProtocol()}>取消加载协议</button><button disabled={!model} onClick={() => void controller.openExport(undefined, undefined, undefined, true)}>导出协议…</button><hr/><button disabled={state.metadata?.documentType !== 'vtm.protocol-set'} onClick={() => state.protocol && openProtocolSetSources(state.protocol.resourceId, state.metadata?.protocolSetName)}>协议集来源管理…</button><button disabled={!state.protocol} onClick={() => void controller.run('打开所在目录', async () => { await call('locate', { modelId: state.modelId, resourceId: state.protocol!.resourceId }); })}>打开所在目录</button></div></details><button className="vtm-toggle-action" aria-pressed={state.page === 'source'} onClick={() => controller.patch({ page: 'source' })}>接收与记录</button><button className="vtm-toggle-action" aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></WorkbenchHeader>
       <FloatingMessages key={state.modelId}>
         {!state.modal && !state.editor && <FloatingMessage text={state.error} tone="error" dismiss={() => controller.patch({ error: '' })}/>}
         <FloatingMessage text={state.notice} dismiss={() => controller.patch({ notice: '' })} timeout={5000}/>
@@ -165,7 +167,7 @@ function mount(root: Context) {
         })}
         onRemove={keys => controller.removeSelection(keys)} onClear={() => controller.removeSelection()}
         onCancel={() => controller.cancelSelection()} onComplete={() => controller.finishSelection()}/>}
-      <TelemetryDock controller={controller} state={state} renderPage={pageState => { const plotPage=pageState.pages.find(page=>page.id===pageState.page&&page.layout?.kind==='plot'); const packetForPage=packetKeyFromPageId(pageState.page); return !model ? <div className="vtm-empty"><TelemetryMark size={48}/><h2>选择型号开始遥测工作</h2><p>协议、页面和接收设置由当前型号统一管理。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button></div> : pageState.page === 'source' ? <Sources controller={controller} state={pageState}/> : pageState.page === 'plot' || plotPage ? <LivePlot controller={controller} state={pageState} page={plotPage} templates={pageState.plotTemplates} onSaveTemplates={async templates => { await controller.request('tm.preferences.update', { preferences: { plotTemplates: templates } }); controller.patch({ plotTemplates: templates }); }} onClose={() => controller.patch({ page: 'live' })}/> : pageState.page === 'live' ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: '' }}/> : packetForPage !== undefined ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: packetForPage }}/> : <TelemetryTable controller={controller} state={pageState}/>}}/>
+      <TelemetryDock controller={controller} state={state} renderPage={(pageState,closeView) => { const plotPage=pageState.pages.find(page=>page.id===pageState.page&&page.layout?.kind==='plot'); const packetForPage=packetKeyFromPageId(pageState.page); return !model ? <div className="vtm-empty"><TelemetryMark size={48}/><h2>选择型号开始遥测工作</h2><p>协议、页面和接收设置由当前型号统一管理。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button></div> : pageState.page === 'source' ? <Sources controller={controller} state={pageState}/> : pageState.page === 'plot' || plotPage ? <LivePlot controller={controller} state={pageState} page={plotPage} templates={pageState.plotTemplates} onSaveTemplates={async templates => { await controller.request('tm.preferences.update', { preferences: { plotTemplates: templates } }); controller.patch({ plotTemplates: templates }); }} onClose={closeView}/> : pageState.page === 'live' ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: '' }}/> : packetForPage !== undefined ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: packetForPage }}/> : <TelemetryTable controller={controller} state={pageState}/>}}/>
       <EventLog modelId={state.modelId} modelCode={model?.code}/>
       <footer className="vtm-status"><span>{state.definitions.length} 项遥测</span><span>{state.selected.length} 项已选</span>{state.status?.pendingApply && <span className="vtm-pending-badge" title="下次启动接收时生效">协议待应用</span>}<span>{state.status ? `接收 ${state.status.receivedDatagrams ?? 0} · 解码 ${state.status.decodedPackets ?? 0} · 拒绝 ${state.status.rejectedPackets ?? 0} · ${state.status.state ?? 'READY'}` : '连接 TM Core…'}</span></footer>
     </main>{state.agentExpanded && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tm-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}{state.editor && <div className="vtm-modal-backdrop vtm-editor-backdrop"><section className={'vtm-modal vtm-editor-dialog' + (state.editor.importDraft ? ' vtm-import-dialog' : '')} style={state.editor.importDraft ? { height: 'min(90vh, ' + Math.max(478, Math.min(780, 256 + 30 * state.editor.definitions.length)) + 'px)' } : undefined} role="dialog" aria-modal="true" aria-label="遥测协议编辑器"><header><strong>{state.editor.packetImport ? '导入分包 XLSX' : state.editor.importDraft ? '导入遥测协议' : '编辑遥测协议' + (state.editor.protocol?.file?.name ? ' · ' + state.editor.protocol.file.name : '')}</strong><button aria-label="关闭协议编辑器" onClick={() => controller.closeEditor()}>×</button></header>{state.error && <div role="alert" className="vtm-error">{state.error}</div>}<Editor key={String(state.editor.importDraft?.draftId ?? '') + '/' + String(state.editor.importDraft?.protocolSetSourceId ?? '')} controller={controller} state={{ ...state, ...state.editor }}/><footer>{state.editor.importDraft ? <>
@@ -522,7 +524,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   }) : state.definitions.flatMap(definition => definitionReferences(definition)
     .filter(ref => crossPacketSearch || !state.packet || packetKey(ref, definition) === state.packet)
     .map(reference => ({ ...definition, identity: reference }))), [currentPage, crossPacketSearch, definitionIndex, state.definitions, state.packet]);
-  const sortedValues = sort && ['rawValue', 'engineeringValue', 'displayValue', 'quality', 'time', 'unit', 'rawHex', 'sourceRawHex'].includes(sort.key) ? state.values : undefined;
+  const sortedValues = sort && ['rawValue', 'engineeringValue', 'displayValue', 'quality', 'time', 'unit', 'rawHex', 'sourceRawHex', 'reading', 'codes'].includes(sort.key) ? state.values : undefined;
   const rows = useMemo(() => {
     const data = candidates.filter(telemetrySearch(state.query));
     if (sort) data.sort((a,b) => displayCell(a, sortedValues?.[refKey(identity(a))], sort.key, 0).localeCompare(displayCell(b, sortedValues?.[refKey(identity(b))], sort.key, 0), 'zh-CN', { numeric: true }) * (sort.descending ? -1 : 1));
@@ -535,7 +537,10 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     setHidden(state.tableDisplay.hiddenColumns ?? defaultHiddenColumns);
     setDragWidths(undefined);
   }, [state.modelId, JSON.stringify(state.tableDisplay.widths), JSON.stringify(state.tableDisplay.hiddenColumns)]);
-  const columns = displayColumns.filter(c => !hidden.includes(c.key));
+  const {reading,code,choices,visible:columns} = useMemo(() =>
+    liveTableColumns(hidden,state.tableDisplay.mergeReadings,state.tableDisplay.mergeCodes),
+    [hidden,state.tableDisplay.mergeReadings,state.tableDisplay.mergeCodes]);
+  useEffect(() => { if (sort && !columns.some(c=>c.key===sort.key)) setSort(undefined); },[columns,sort]);
   const paired = pairedDisplayEnabled(true, viewportWidth, columns, singleColumn);
   const fittedWidths = useMemo(() => fitColumnWidths(columns, widths, viewportWidth, paired),
     [columns, widths, viewportWidth, paired]);
@@ -557,12 +562,17 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     controller.visible(visibleRows.map(identity), consumerId, hint, state.modelId);
     return () => controller.visible([], consumerId, {}, state.modelId);
   }, [controller, consumerId, state.modelId, state.page, state.packet, state.query, paired, start, end, logicalCount, visibleKey, prefetchKey]);
-  useEffect(() => {
-    const observer = new ResizeObserver(([entry]) => {
-      setHeight(entry.contentRect.height);
-      setViewportWidth(entry.contentRect.width);
-    });
-    if (root.current) observer.observe(root.current);
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    const measure = () => {
+      if (!el.clientWidth || !el.clientHeight) return;
+      setHeight(el.clientHeight);
+      setViewportWidth(el.clientWidth);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
     return () => observer.disconnect();
   }, []);
   useEffect(() => { setScroll(0); previousScroll.current = 0; scrollDirection.current = 1; if (root.current) root.current.scrollTop = 0; }, [state.page, state.packet, state.query]);
@@ -579,16 +589,19 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   const clipboard = (headers: boolean, cell = false) => void copy(controller, cell && cellSelection ? cellSelectionClipboard(rows, columns, state.values, cellSelection, paired, headers) : tableClipboard(rows, state.selected, columns, state.values, headers, cell ? state.activeCell : undefined));
   const commitSelection = (selection: CellSelection) => {
     const chosen = [...selectedCellMap(rows.length, columns.length, selection, paired).keys()].sort((a,b)=>a-b);
-    controller.patch({ selected: chosen.map(index => refKey(identity(rows[index]))), activeCell: undefined });
+    const selected = chosen.map(index => refKey(identity(rows[index])));
+    controller.patch({ selected, activeCell: undefined });
+    if (controller.getSnapshot().selectionRequest) controller.addSelection(selected);
   };
   useEffect(() => {
-    const stop = () => {
+    const stop = (event: PointerEvent) => {
       dragging.current = false;
       if (dragFrame.current !== undefined) cancelAnimationFrame(dragFrame.current);
       dragFrame.current = undefined;
       if (!dragSelection.current) return;
       const selection = dragSelection.current;
       dragSelection.current = undefined;
+      if (event.type === 'pointercancel') return;
       setCellSelection(selection);
       commitSelection(selection);
     };
@@ -675,14 +688,17 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
         : ['INVALID', 'PARSE_ERROR'].includes(String(value.quality)) ? 'vtm-cell-quality-invalid'
         : value.quality === 'STALE' ? 'vtm-cell-quality-warning' : '';
       const stripeClass=liveRowStripe(paired ? logicalIndex % logicalCount : logicalIndex);
+      const merged = column.key==='reading'||column.key==='codes' ? combinedCell(definition,value,column.key,logicalIndex) : undefined;
+      const cellText = merged?.text ?? displayCell(definition,value,column.key,logicalIndex);
       return <td key={rowKey + column.key} className={[stripeClass, rowSelected ? 'vtm-row-selected' : '', selected ? 'selected' : '', qualityClass].filter(Boolean).join(' ')}
         data-telemetry-id={identity(definition).telemetryId} data-telemetry-column={column.key}
-        data-telemetry-value={displayCell(definition, value, column.key, logicalIndex)}
+        data-telemetry-value={cellText}
         data-telemetry-quality={String(value?.quality ?? '')}
-        title={displayCell(definition, value, column.key, logicalIndex)}
+        title={merged?.title ?? cellText}
         onClick={event => {
-          if (state.selectionRequest && event.button === 0 && event.detail <= 1 &&
-              !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) controller.addSelection([rowKey]);
+          if (!state.selectionRequest || event.button !== 0 || event.detail > 1 || event.altKey || event.shiftKey) return;
+          if ((event.ctrlKey || event.metaKey) && state.selectionRequest.keys.includes(rowKey)) controller.removeSelection([rowKey]);
+          else controller.addSelection([rowKey]);
         }}
         onDoubleClick={event => {
           if (!state.selectionRequest || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -719,7 +735,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
           event.stopPropagation();
           openTableMenu(event.clientX, event.clientY, true);
         }}>
-        {displayCell(definition, value, column.key, logicalIndex)}
+        {cellText}
       </td>;
     });
   };
@@ -734,14 +750,18 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
           {state.paused ? <path d="M5 2.5 13 8l-8 5.5z"/> : <path d="M4 3h3v10H4zm5 0h3v10H9z"/>}
         </svg>
       </button>
-      <details><summary>显示设置</summary><div className="vtm-dropdown">
+      <details><summary>显示设置</summary><div className="vtm-dropdown vtm-live-columns">
         <label>字体<input type="number" min={10} max={24} value={fontSize} onChange={e => controller.display({ fontSize: Number(e.target.value) })}/></label>
         <label>行高<input type="number" min={22} max={48} value={rowHeight} onChange={e => controller.display({ rowHeight: Number(e.target.value) })}/></label>
-        {displayColumns.map(column => <label key={column.key}><input type="checkbox" checked={!hidden.includes(column.key)} onChange={event => {
-          const next = event.target.checked ? hidden.filter(key => key !== column.key) : [...hidden, column.key];
+        <label><input type="checkbox" checked={reading} onChange={e=>controller.display({ mergeReadings:e.target.checked })}/>合并原始值、工程值和对查</label>
+        <label><input type="checkbox" checked={code} onChange={e=>controller.display({ mergeCodes:e.target.checked })}/>合并逻辑原码和物理字节</label>
+        <div className="vtm-visible-columns">{choices.map(column => <label key={column.key}><input type="checkbox" checked={columns.includes(column)} onChange={event => {
+          const fields = columnFields(column.key);
+          const rest = hidden.filter(key=>!fields.includes(key));
+          const next = event.target.checked ? rest : [...rest,...fields];
           setHidden(next);
-          controller.display({ hiddenColumns: next });
-        }}/>{column.label}</label>)}
+          controller.display({ hiddenColumns: next, mergeReadings:reading, mergeCodes:code });
+        }}/>{column.label}</label>)}</div>
       </div></details>
       <span className="vtm-flex"/><span>{rows.length} 项</span>
     </div>
@@ -760,7 +780,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
           const anchor = e.currentTarget.getBoundingClientRect();
           openTableMenu(anchor.left + 16, anchor.top + 30, !!selectedRow);
         }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); clipboard(false, true); } if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); setCellSelection(undefined); controller.patch({ selected: rows.map(d => refKey(identity(d))), activeCell: undefined }); } }}><table style={{ width: columns.reduce((sum, column) => sum + visibleWidths[column.key], 0) * (paired ? 2 : 1) + (paired ? 16 : 0), minWidth: 0, tableLayout: 'fixed' }}>
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); clipboard(false, true); } if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); setCellSelection(undefined); controller.patch({ selected: rows.map(d => refKey(identity(d))), activeCell: undefined }); } }}><table style={{ width: columns.reduce((sum, column) => sum + visibleWidths[column.key], 0) * (paired ? 2 : 1) + (paired ? 16 : 0), minWidth: '100%', tableLayout: 'fixed' }}>
       <colgroup>{[0, ...(paired ? [1] : [])].flatMap(side => [
         ...(side ? [<col key="gutter" style={{ width: 16 }}/>] : []),
         ...columns.map(column => <col key={side + column.key} style={{ width: visibleWidths[column.key] }}/>)
@@ -844,8 +864,9 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
         {controller.historySelection?.() && <>
           <hr/>
           <button role="menuitem" disabled={!state.selected.length} onClick={() => {
+            const labels = selectionLabels(state);
             controller.historySelection?.()?.append(controller.selectedDefinitions().map(definition => ({
-              ...identity(definition),
+              ...identity(definition), ...labels(definition),
               name: String(definition.name ?? ''),
               variableName: String(definition.sourceSymbol ?? definition.variableName ?? ''),
               unit: String(definition.unit ?? ''),

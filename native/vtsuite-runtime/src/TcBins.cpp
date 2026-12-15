@@ -23,6 +23,24 @@ namespace vtsuite {
 namespace {
 using BinIndex = QHash<QString, QJsonObject>;
 
+// Legacy VTC libraries used numbered folders and a shortened resource id.
+// Project both versions into the same folder without moving existing BINs.
+QString bFolder(QString path) {
+  static const QRegularExpression old(QStringLiteral("/下拉框指令(?:/[0-9]+[-–—][0-9]+)?$"));
+  if (isVtcControlBinPath(path)) path.replace(old, QStringLiteral("/B令"));
+  return path;
+}
+QJsonObject bMetadata(QJsonObject meta) {
+  if (!meta.contains("vtcNode")) return meta;
+  static const QRegularExpression pattern(QStringLiteral("^SW_XLSX_MENU_([0-9]+)$"));
+  const auto match = pattern.match(meta.value("sourceCommandId").toString());
+  if (match.hasMatch()) {
+    meta["category"] = "B令";
+    meta["commandCode"] = meta.value("bNumber").toString(match.captured(1));
+  }
+  return meta;
+}
+
 // Metadata is scoped to the model. Only rows resolved against the current
 // resource scope may be exposed to the client.
 BinIndex binIndex(QSqlDatabase db, const QString& modelId) {
@@ -32,7 +50,7 @@ BinIndex binIndex(QSqlDatabase db, const QString& modelId) {
   require(records.exec(), "STATE_STORE_ERROR", records.lastError().text());
   BinIndex index;
   while (records.next()) index.insert(records.value(0).toString().mid(9),
-      QJsonDocument::fromJson(records.value(1).toByteArray()).object());
+      bMetadata(QJsonDocument::fromJson(records.value(1).toByteArray()).object()));
   return index;
 }
 
@@ -76,10 +94,22 @@ BinIndex vtcControlMetadata(const ResourceScope& scope, const QString& directory
     auto category = QFileInfo(key).path();
     if (category == ".") category.clear();
     const auto code = id.size() > 17 ? "SW_" + id.right(8) : id;
-    index.insert(row.value("resourceId").toString(), QJsonObject{
+    QJsonObject meta{
       {"commandName", name}, {"commandCode", code}, {"sourceCommandId", id},
       {"category", category}, {"catalogHash", hash}, {"targetType", "standard"},
-      {"payloadSemantics", "command_payload"}, {"vtcNode", node}, {"vtcControl", control}});
+      {"payloadSemantics", "command_payload"}, {"vtcNode", node}, {"vtcControl", control}};
+    if (id.startsWith("SW_XLSX_MENU_")) {
+      const auto number = binding.value("b_number").toString();
+      if (!number.isEmpty()) {
+        static const QRegularExpression digits(QStringLiteral("^[0-9]{1,12}$"));
+        require(digits.match(number).hasMatch() && id == "SW_XLSX_MENU_" + number.rightJustified(4, '0'),
+                "VTC_INDEX_INVALID", "B 令编号与索引不一致。");
+        meta["bNumber"] = number;
+      }
+      meta["bDescription"] = binding.value("description").toString().left(256);
+      if (manifest.value("b_commands").toBool()) meta["bWorkbook"] = true;
+    }
+    index.insert(row.value("resourceId").toString(), bMetadata(meta));
   }
   return index;
 }
@@ -90,14 +120,15 @@ QJsonObject withVtcPolicy(const QString& path, QJsonObject metadata) {
     metadata.insert("targetType", "standard");
     metadata.insert("payloadSemantics", "command_payload");
   }
-  return metadata;
+  return bMetadata(metadata);
 }
 
 bool matchesBin(const QString& name, const QJsonObject& meta, const SearchMatcher& matches) {
   if (matches.empty()) return true;
   const auto category = meta.value("category").toString();
   return matches({name, meta.value("commandCode").toString(), meta.value("commandName").toString(),
-                  category.isEmpty() ? QStringLiteral("未分类") : category, meta.value("sourceCommandId").toString()});
+                  category.isEmpty() ? QStringLiteral("未分类") : category, meta.value("sourceCommandId").toString(),
+                  meta.value("bDescription").toString()});
 }
 
 // Workset ids are persisted across restarts. They are not proof of a current
@@ -165,7 +196,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     const bool openedOnly = p.value("openedOnly").toBool();
     const auto sourceId = p.value("sourceId").toString();
     const auto deadline = qint64(p.value("deadlineUtcMs").toDouble());
-    const auto all = openedOnly
+    auto all = openedOnly
         ? scope.registeredFiles(items, {"bin"}, sourceId, deadline, "command_library")
         : scope.enumerate({"bin"}, sourceId, deadline, {}, "command_library");
     const SearchMatcher query(p.value("query").toString());
@@ -182,7 +213,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       const auto row = value.toObject();
       const auto id = row.value("resourceId").toString();
       if (openedOnly || unmatched.remove(id)) opened.insert(id);
-      ++folders[QFileInfo(row.value("path").toString()).path()];
+      ++folders[bFolder(QFileInfo(row.value("path").toString()).path())];
       const auto meta = index.value(id);
       const auto hash = meta.value("lastVerifiedHash").toString(meta.value("catalogHash").toString());
       if (!hash.isEmpty()) ++hashes[hash];
@@ -221,10 +252,21 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     QJsonArray result;
     int total = 0;
     bool full = false;
+    if (folder.endsWith("/B令/") && isVtcControlBinPath(folder)) {
+      QMultiMap<qulonglong,QJsonValue> ordered;
+      for (const auto& v : std::as_const(all)) {
+        const auto row = v.toObject();
+        if (bFolder(QFileInfo(row.value("path").toString()).path()).compare(folder.chopped(1),Qt::CaseInsensitive)==0)
+          ordered.insert(index.value(row.value("resourceId").toString()).value("commandCode").toString().toULongLong(), v);
+      }
+      all = {};
+      for (const auto& v : std::as_const(ordered)) all.append(v);
+    }
     for (const auto& value : all) {
       auto row = value.toObject();
       const auto id = row.value("resourceId").toString();
-      if (!folder.isEmpty() && !row.value("path").toString().startsWith(folder, Qt::CaseInsensitive)) continue;
+      if (!folder.isEmpty() && !row.value("path").toString().startsWith(folder, Qt::CaseInsensitive)
+          && !(bFolder(QFileInfo(row.value("path").toString()).path()) + "/").startsWith(folder, Qt::CaseInsensitive)) continue;
       const auto meta = index.value(id);
       if (!matchesBin(row.value("name").toString(), meta, query)) continue;
       if (p.contains("category") && category != meta.value("category").toString()) continue;
@@ -355,7 +397,33 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     if (index.isEmpty()) {
       putState(m.id, "bin-workset", state);
     } else {
+      // A complete B workbook replaces only B references. Reopening a full VTC
+      // catalog must not bring back rows removed in the selected workbook.
+      bool incomingWorkbook = true, hasB = false;
+      for (auto it = index.cbegin(); it != index.cend(); ++it) {
+        incomingWorkbook &= it.value().value("bWorkbook").toBool();
+        hasB |= it.value().value("category") == "B令";
+      }
       auto db = events_.database();
+      if (hasB) {
+        const auto previous = binIndex(db, m.id);
+        bool activeWorkbook = false;
+        for (const auto& v : std::as_const(items))
+          if (previous.value(v.toString()).value("bWorkbook").toBool()) { activeWorkbook = true; break; }
+        QJsonArray retained;
+        for (const auto& v : std::as_const(items)) {
+          const auto key = v.toString();
+          const auto old = previous.value(key);
+          if (incomingWorkbook && !index.contains(key) && old.contains("vtcNode")
+              && old.value("sourceCommandId").toString().startsWith("SW_XLSX_MENU_")) continue;
+          if (!incomingWorkbook && activeWorkbook && index.value(key).value("sourceCommandId").toString().startsWith("SW_XLSX_MENU_")) {
+            --count;
+            continue;
+          }
+          retained.append(v);
+        }
+        state["items"] = retained;
+      }
       require(db.transaction(), "STATE_STORE_ERROR", "无法开始 VTC 工作集登记。");
       try {
         for (auto it = index.cbegin(); it != index.cend(); ++it) {
@@ -367,7 +435,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       } catch (...) { db.rollback(); throw; }
     }
     event(scope, "tc.bin.directoryOpened", "OPENED", "目录已建立轻量 BIN 工作集。", {{"count", count}, {"resourceRef", rid}});
-    return {{"status", "OK"}, {"openedCount", count}, {"payloadsRead", 0}};
+    return {{"status", "OK"}, {"openedCount", count}, {"skippedB", files.size() - count}, {"payloadsRead", 0}};
   }
   if (method == "tc.bin.workset.remove" || method == "tc.bin.workset.clear") {
     QJsonArray retained;

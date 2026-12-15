@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { bNumber, readBWorkbook, writeBWorkbook } from './b-workbook.js';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile, lstat, unlink } from 'node:fs/promises';
 import { resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
@@ -71,6 +72,11 @@ function batchId(catalog: Buffer, settings?: Buffer) {
   return (settings ? 'VTC-SW-' : 'VTC-') + hex.slice(0, 12).toUpperCase();
 }
 async function inspect(file: string, signal: AbortSignal, managed = false) {
+  if (!managed && path.extname(file).toLowerCase()==='.xlsx') {
+    const {settings,payloads}=await readBWorkbook(await regular(file,signal),signal);
+    const catalog=Buffer.from('{"commands":[]}');
+    return {id:batchId(catalog,settings),definitions:[] as Json[],catalog,rows:indexRows(settings),bins:'',settings,payloads};
+  }
   const catalog = await regular(file, signal), definitions = commands(catalog);
   const base = path.dirname(file);
   const bins = managed ? base : path.join(base, 'commands');
@@ -88,11 +94,12 @@ async function inspect(file: string, signal: AbortSignal, managed = false) {
   if (!rows.length && !definitions.length) invalid('所选 VTC 目录为空，请检查是否选择了实际使用版本的 config 目录。');
   const id = batchId(catalog, settings);
   if (managed && path.basename(base) !== id) invalid('本地目录的协议或索引已改变，请从 VTC 重新导入。');
-  return { id, definitions, catalog, rows, bins, settings };
+  return { id, definitions, catalog, rows, bins, settings, payloads:undefined };
 }
 type Bundle = Awaited<ReturnType<typeof inspect>>;
 function describe(b: Bundle) {
-  return { id: b.id, count: b.definitions.length, bins: b.rows.length,
+  const bCount=b.rows.filter(([,v])=>bNumber(v.resource_id)).length;
+  return { id: b.id,bCount,bWorkbook:!!bCount && bCount===b.rows.length && !b.definitions.length, count: b.definitions.length, bins: b.rows.length,
     special: b.definitions.some(r => r.packet_format === 'sunwise_control' || r.metadata?.sunwise_control),
     fields: b.definitions.reduce((n, r) => n + (r.parameters?.length ?? 0), 0) };
 }
@@ -107,14 +114,14 @@ async function verifyBins(bundle: Bundle, signal: AbortSignal, stage?: string) {
       const [key, binding] = bundle.rows[i], parent = path.dirname(key);
       if (!parents.has(parent)) parents.set(parent, (async () => {
         let start = bundle.bins;
-        if (parent !== '.') for (const part of parent.split('/')) {
+        if (!bundle.payloads && parent !== '.') for (const part of parent.split('/')) {
           start = path.join(start, part);
           await directory(start, signal);
         }
         if (stage && parent !== '.') await mkdir(path.join(stage, parent), { recursive: true });
       })());
       await parents.get(parent);
-      const bytes = await regular(path.join(bundle.bins, key), signal, 16 * 1024 * 1024);
+      const bytes = bundle.payloads?.get(key) ?? await regular(path.join(bundle.bins, key), signal, 16 * 1024 * 1024);
       total += bytes.length;
       if (total > 256 * 1024 * 1024) invalid('本批 BIN 超过 256 MiB。');
       if (createHash('sha256').update(bytes).digest('hex') !== binding.main_control_binding.sha256.toLowerCase())
@@ -151,10 +158,21 @@ export async function installCatalog(scope: NativeModelScope, file: string, sign
   return { ...describe(b), existing: exists };
 }
 
+function workbookRows(rows: Bundle['rows'], info: ReturnType<typeof describe>, cursor: unknown) {
+  const start = Number(cursor ?? 0);
+  if (!Number.isSafeInteger(start) || start < 0 || start > rows.length) invalid('无效的 B 令列表位置。');
+  const items = rows.slice(start,start+240).map(([,item]) => ({
+    code:item.main_control_binding.b_number ?? bNumber(item.resource_id), name:item.main_control_binding.name,
+    group:'B令', count:0, node:String(item.main_control_binding.description ?? '').slice(0,120)
+  }));
+  return {status:'OK',info,items,fields:[],next:start+items.length<rows.length ? start+items.length : null};
+}
+
 export class VtcCatalogStore {
   // Retain only the last immutable protocol for row selection. Loading a batch
   // always revalidates its manifest against the current registered directory.
   private viewed?: { file: string; model: string; definitions: Json[] };
+  private workbookPage?: { file: string; model: string; info: ReturnType<typeof describe>; rows: Bundle['rows'] };
   private picked = new Map<string, {file: string; id: string}>();
   async request(scope: NativeModelScope, args: Json, signal: AbortSignal, pick: () => Promise<string | null>,
       open: (id: string) => Promise<Json>, register: (file: string) => Promise<string>) {
@@ -162,17 +180,30 @@ export class VtcCatalogStore {
         !path.relative(s.absolutePath, path.join(scope.rootPath!, '指令'))))) return {status:'OK'};
     const { root, source } = await destination(scope, signal);
     const model = scope.modelId;
-    if (args.action === 'pick') {
+    if (args.action === 'pick' || args.action==='pick_b') {
       const file = await pick();
       if (!file) return {status: 'OK', cancelled: true};
-      if (path.extname(file).toLowerCase() !== '.json') invalid('请选择 VTC 的 command_catalog.json。');
+      if(args.action==='pick_b'){
+        if(path.extname(file).toLowerCase()!=='.xlsx')invalid('请选择主控的发送指令集.xlsx。');
+      } else if (path.extname(file).toLowerCase() !== '.json') invalid('请选择 VTC 的 command_catalog.json。');
       const b = await inspect(file, signal);
       this.picked.set(model, {file, id: b.id});
       return {status: 'OK', preview: describe(b)};
     }
     if (args.action === 'list') {
       const ids = (await readdir(root, {withFileTypes: true})).filter(e => e.isDirectory() && batchPattern.test(e.name)).map(e => e.name);
-      return {status: 'OK', ids: ids.sort()};
+      const imported: Record<string, number> = {};
+      const workbooks = await Promise.all(ids.map(async id => {
+        const dir = await directory(path.join(root,id), signal);
+        const data = await lstat(dir);
+        imported[id] = data.birthtimeMs || data.mtimeMs;
+        return lstat(path.join(dir, 'B令')).then(s => s.isDirectory() ? id : null, e => {
+          if (missing(e)) return null;
+          throw e;
+        });
+      }));
+      ids.sort((a,b) => imported[b] - imported[a] || a.localeCompare(b));
+      return {status:'OK', ids, imported, workbooks: workbooks.filter(Boolean)};
     }
     const marker = path.join(root, '.vtc-load-once');
     if (args.action === 'startup') {
@@ -193,13 +224,37 @@ export class VtcCatalogStore {
     const file = path.join(home, catalogName);
     if (args.action === 'browse' && args.code && this.viewed?.file === file && this.viewed.model === model)
       return {status: 'OK', fields: parameterRows(this.viewed.definitions, args.code)};
+    // Subsequent pages are read from one verified snapshot. Loading and
+    // exporting still reopen the files and verify the selected batch.
+    if (args.action === 'browse' && args.start && this.workbookPage?.file === file && this.workbookPage.model === model)
+      return workbookRows(this.workbookPage.rows, this.workbookPage.info, args.start);
     const b = await inspect(file, signal, true);
     const info = describe(b);
+    if(args.action==='export_b'){
+      let total=0;
+      const data=await writeBWorkbook(b.rows,async (key,expected)=>{
+        let parent=home;
+        for(const segment of key.split('/').slice(0,-1)) {
+          parent=path.join(parent,segment); await directory(parent,signal);
+        }
+        const bytes=await regular(path.join(home,key),signal,16386);
+        total+=bytes.length;
+        if(total>32*1024*1024||createHash('sha256').update(bytes).digest('hex')!==expected)
+          invalid('B 令总大小超过 32 MiB 或校验失败 '+key);
+        return bytes;
+      });
+      await directory(root,signal);
+      const target=path.join(root,'发送指令集-'+new Date().toISOString().replace(/\D/g,'')+'.xlsx');
+      await writeFile(target,data,{flag:'wx',signal});
+      return {status:'OK',path:target,count:info.bCount};
+    }
     if (['install','load','startup'].includes(args.action)) {
+      let skippedB=0;
       if (b.rows.length) {
         const response = await open(resourceId(source.id, id));
         if (response.status !== 'OK') return response;
-        if (response.openedCount !== b.rows.length) invalid('工作集与 VTC 索引数量不一致。');
+        skippedB=response.skippedB??0;
+        if (response.openedCount + skippedB !== b.rows.length) invalid('工作集与 VTC 索引数量不一致。');
       }
       let protocolId: string | undefined;
       if (!info.special && info.count) {
@@ -210,9 +265,13 @@ export class VtcCatalogStore {
         protocolId = await register(editable);
       }
       if (args.action === 'startup') await unlink(marker).catch(e => { if (!missing(e)) throw e; });
-      return {status:'OK', loaded: info, folder: home, ...(protocolId && {protocolId})};
+      return {status:'OK', loaded: info, skippedB, folder: home, ...(protocolId && {protocolId})};
     }
     if (args.action !== 'browse') invalid('未知 VTC 资料操作。');
+    if (info.bWorkbook) {
+      this.workbookPage = {file, model, info, rows:b.rows};
+      return workbookRows(b.rows, info, args.start);
+    }
     const items = b.definitions.map(c => ({ code: String(c.command_id), name: String(c.name),
       group: String(c.category ?? ''), count: c.parameters?.length ?? 0, node: String(c.metadata?.sunwise_control?.node ?? c.packet_format ?? '') }));
     this.viewed = {model, file, definitions: b.definitions};

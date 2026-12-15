@@ -87,7 +87,7 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
     return () => { active = false; };
   }, [loadMonitor, showMonitor, loadMonitoringProfiles]);
   if (!specification) return <Empty title="开始编制测试细则" actions={<>
-    <button className="vt-test-primary" onClick={onNew}>新建细则</button><button onClick={onImport}>导入 Excel…</button>
+    <button className="vt-test-primary" onClick={onNew}>新建细则</button><button onClick={onImport}>导入细则…</button>
   </>}>从资源管理器打开已有细则，或编制一份新细则。</Empty>;
   const spec = specification;
   const steps = spec.steps ?? [];
@@ -203,7 +203,7 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
           <summary>文件</summary>
           <div>
             <label>自定义版本<input aria-label="细则版本" value={spec.version} disabled={busy} onChange={event => patch({ version: event.target.value })}/></label>
-            <button disabled={busy} onClick={event => { event.currentTarget.closest('details')!.open = false; onImport(); }}>导入 Excel…</button>
+            <button disabled={busy} onClick={event => { event.currentTarget.closest('details')!.open = false; onImport(); }}>导入细则…</button>
             <button disabled={busy} onClick={event => { event.currentTarget.closest('details')!.open = false; onRemove(); }}>删除草稿…</button>
           </div>
         </details>

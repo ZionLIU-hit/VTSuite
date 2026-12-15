@@ -30,7 +30,8 @@ export function pickerPlacement(rect: Pick<DOMRect, 'left' | 'width' | 'top' | '
     ...(up ? { bottom: viewportHeight - rect.top + 2 } : { top: rect.bottom + 2 }) };
 }
 
-export function HistoryVariablePicker({ state, controller }: {
+export function HistoryVariablePicker({ state, controller, onBrowse }: {
+  onBrowse(): void;
   state: Pick<HistoryState, 'variables' | 'variableQuery' | 'selectedVariables' | 'sources' | 'selectedSourceIds' | 'loading'>;
   controller: Pick<HistoryController, 'loadVariables' | 'patch' | 'toggleVariable'>;
 }) {
@@ -122,12 +123,7 @@ export function HistoryVariablePicker({ state, controller }: {
     }
   }}>
     <div className="vh-section-title"><span>查询变量 · {selected.size} / {MAX_HISTORY_VARIABLES}</span><span className="vh-flex"/>
-      <button type="button" className="vh-btn small" aria-haspopup="listbox" aria-expanded={open}
-        onMouseDown={event => event.preventDefault()} onClick={() => {
-          if (document.activeElement === input.current) show();
-          else input.current?.focus();
-          input.current?.select();
-        }}>浏览选取…</button>
+      <button type="button" className="vh-btn small" onClick={() => { setOpen(false); onBrowse(); }}>浏览选取…</button>
     </div>
     <div className="vh-input-row vh-variable-search" ref={anchor}>
       <input ref={input} role="combobox" aria-label="搜索遥测变量" aria-autocomplete="list" aria-expanded={open}

@@ -29,6 +29,9 @@
 #include <QJsonParseError>
 #include <QMutexLocker>
 #include <QTemporaryFile>
+#include <QThreadPool>
+#include <future>
+#include <vector>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
@@ -250,8 +253,10 @@ Recording readRecording(const RecordingRoots& roots, const QString& id, bool req
 
 QJsonObject definitionIdentity(const TelemetryDefinition& definition, const QString& recordingId) {
   QString referenceSourceId;
-  QString packetId;
+  QString packetId, packetName;
   if (!definition.packetBindings.isEmpty()) {
+    const auto& packet = definition.packetBindings.first().resolvedPacket;
+    if (packet) packetName = packet->name;
     referenceSourceId = definition.packetBindings.first().sourceId;
     packetId = definition.packetBindings.first().packetId;
   }
@@ -260,7 +265,7 @@ QJsonObject definitionIdentity(const TelemetryDefinition& definition, const QStr
   const QString telemetryId = definition.originalId.isEmpty() ? definition.id : definition.originalId;
   return {{"id", definition.id}, {"telemetryId", telemetryId}, {"recordingId", recordingId},
           {"sourceId", recordingId}, {"referenceSourceId", referenceSourceId},
-          {"packetId", packetId}, {"name", definition.name}, {"variableName", definition.sourceSymbol},
+          {"packetId", packetId}, {"packetName", packetName}, {"name", definition.name}, {"variableName", definition.sourceSymbol},
           {"unit", definition.unit}, {"group", definition.subsystem}, {"type", int(definition.dataType)},
           {"bitWidth", definition.bitWidth}, {"isState", definition.semanticType != TelemetrySemanticType::Numeric}};
 }
@@ -579,6 +584,51 @@ QJsonObject HistoryService::plot(const QueryHandle& query, const QJsonObject& pa
   window.preserveContinuity = parameters.value("preserveContinuity").toBool(true);
   window.preserveTransitions = parameters.value("preserveTransitions").toBool(false);
   if (plotType == QStringLiteral("step")) window.plotType = VtmPlot::Type::State;
+  // Compact stores reduce each curve independently. Each worker opens its own
+  // read connection against the same immutable descriptor and upper sequences.
+  // Keep raw fallbacks, paired plots and exact/statistical reads on their own paths.
+  const auto sources = query.manifest.value("sources").toArray();
+  const int workers = std::min({4, QThread::idealThreadCount() - 1, int(ids.size() / 2)});
+  if (compactViewport && !summaryOnly && workers >= 2 &&
+      toExclusiveNs - static_cast<long double>(fromNs) >= 1800.0e9L &&
+      !sources.isEmpty() && std::all_of(sources.cbegin(), sources.cend(), [](const QJsonValue& entry) {
+        const auto source = entry.toObject();
+        return source.value("compact_observations").toBool() && !source.value("raw_candidate").toBool()
+          && source.contains("upper_sequence");
+      })) {
+    const auto deadline = RequestGuard::deadline();
+    std::vector<std::future<QJsonObject>> parts;
+    QThreadPool pool; // joins outstanding reads even when a future throws
+    pool.setMaxThreadCount(workers);
+    for (int i = 0; i < workers; ++i) {
+      checkpoint(token);
+      const auto start = ids.size() * i / workers;
+      auto part = window;
+      part.ids = ids.mid(start, ids.size() * (i + 1) / workers - start);
+      auto task = std::make_shared<std::packaged_task<QJsonObject()>>(
+        [handle, part, token, deadline, columns = query.columns, fromNs, toExclusiveNs, pixelWidth] {
+          RequestGuard guard(token, deadline);
+          checkpoint(token);
+          const auto data = HistoryPlotDataReader::readWindow(handle, part, *token);
+          checkpoint(token);
+          return historyPlotJson(*data, columns, part.ids, fromNs, toExclusiveNs, pixelWidth, true);
+        });
+      parts.push_back(task->get_future());
+      pool.start([task] { (*task)(); });
+    }
+    // Keep request order, even when a later curve completes first. Each part
+    // includes the same global gap count. Cache only the complete response.
+    QJsonObject result;
+    QJsonArray series;
+    for (auto& part : parts) {
+      auto chunk = part.get();
+      checkpoint(token);
+      for (const auto& item : chunk.value("series").toArray()) series.append(item);
+      if (result.isEmpty()) result = std::move(chunk);
+    }
+    result.insert("series", series);
+    return finish(result);
+  }
   HistoryPlotReadTimings timings;
   const auto data = HistoryPlotDataReader::readWindow(handle, window, *token, summaryOnly ? &timings : nullptr);
   checkpoint(token);
@@ -716,7 +766,7 @@ QJsonObject HistoryService::call(const QString& method, const QJsonObject& param
           checkpoint(token);
           auto variable=definitionIdentity(definitions.at(index),recordingId);
           const auto fields=matchingKeywordFields(variable,keyword,
-            {"id", "telemetryId", "name", "variableName", "unit", "group", "referenceSourceId", "packetId"});
+            {"id", "telemetryId", "name", "variableName", "unit", "group", "referenceSourceId", "packetId", "packetName"});
           if (fields.isEmpty()) continue;
           if (total++ < offset || variables.size()>=limit) continue;
           variable.insert("matchFields",QJsonArray::fromStringList(fields));
