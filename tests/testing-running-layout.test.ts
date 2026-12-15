@@ -69,16 +69,17 @@ test('mixed timelines keep source order, command evidence, trigger indices, time
   const html = renderToStaticMarkup(React.createElement(Running, { initialRun, modelId: 'demo', onHistory() {},
     call: async () => { throw Error('unexpected call'); }, confirmStep: async () => { throw Error('unexpected confirmation'); },
   }));
-  assert.match(html, /步骤<.*判读 \/ 结果摘要.*耗时 \/ 时序.*状态/s);
+  assert.match(html, /步骤<.*判读 \/ 结果摘要.*>耗时<.*状态/s);
   assert.match(html, /执行失败 · 第 2 步「状态检查」等待触发判据超时/);
-  assert.doesNotMatch(html, /data-split|data-lane|步骤 · 时间/);
+  assert.doesNotMatch(html, /data-split|data-lane|步骤 · 时间|vt-run-scale|耗时 \/ 时序/);
   const rows = html.split('data-run-step=').slice(1);
   assert.equal(rows.length, 4);
   assert.match(rows[0], /"0".*aria-expanded="false".*发令.*切换模式.*test1 = 0.*2.3 s/s);
-  assert.doesNotMatch(rows[0], /<time |vt-run-times/);
+  assert.doesNotMatch(rows[0], /<time |vt-run-times|T\+/);
   assert.match(rows[1], /"1".*aria-expanded="true".*纯判读.*等待触发判据超时.*触发 1.*test1.*触发 2.*test1/s);
   assert.match(rows[2], /"2".*单选分支.*选择通道/s);
   assert.match(rows[3], /"3".*说明/s);
+  assert.doesNotMatch(rows[2] + rows[3], /T\+|>0 ms</);
   assert.equal(html.match(/>查历史</g)?.length, 2);
 });
 
@@ -102,6 +103,38 @@ function timeline(step: Run['steps'][number], overrides: Partial<Run> = {}) {
   }));
 }
 
+function visibleText(fragment: string) {
+  return fragment.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+test('duration and relative start use the run start, independently of the T0 anchor', () => {
+  const runStart = '2026-12-13T15:21:00.000Z';
+  const step = { stepId: 's', status: 'FAIL', kind: 'VERDICT', name: '通道自检', phase: 'DISPATCH',
+    startedAtUtc: '2026-12-13T15:21:06.450Z', finishedAtUtc: '2026-12-13T15:21:06.820Z',
+    diagnostics: [{ ...missing, criterionIndex: 0 }, { ...missing, criterionIndex: 1 }] };
+  const html = timeline(step, { status: 'FAIL', startedAtUtc: runStart, elapsedMs: 7880, t0ElapsedMs: 1800 });
+  const [summary, details] = html.split('data-run-step=')[1].split('</header>');
+  assert.match(visibleText(summary), /370 ms\s+T\+6\.45s/);
+  assert.doesNotMatch(visibleText(summary), /\d\d:\d\d:\d\d|步骤起止|本机发令|判读起止/);
+  assert.doesNotMatch(html, /vt-run-scale/);
+  const [business, timing] = details.split('vt-run-times');
+  assert.match(visibleText(business), /触发 1.*test1 等于 1.*结束前未收到遥测.*触发 2.*test1 等于 1.*结束前未收到遥测/);
+  assert.doesNotMatch(business, /步骤起止|本机发令|判读起止/);
+  assert.match(visibleText(timing), /步骤起止.*本机发令 — 判读起止 —/);
+  assert.equal(timing.match(/<time /g)?.length, 2);
+});
+
+test('missing or inconsistent run starts never invent a relative time', () => {
+  const step = { stepId: 's', status: 'PASS', startedAtUtc: '2026-12-13T15:21:06.450Z',
+    finishedAtUtc: '2026-12-13T15:21:06.820Z' };
+  for (const startedAtUtc of [undefined, 'bad', '2026-12-13T15:21:06.451Z']) {
+    const html = timeline(step, { startedAtUtc });
+    const summary = html.split('data-run-step=')[1].split('</header>')[0];
+    assert.match(visibleText(summary), /370 ms/);
+    assert.doesNotMatch(visibleText(summary), /T[+−-]|NaN/);
+  }
+});
+
 test('execution times distinguish step, physical writes and judgement across midnight', () => {
   const start = new Date(2026, 11, 13, 23, 59, 59, 790).getTime();
   const at = (ms: number) => new Date(start + ms).toISOString();
@@ -110,10 +143,13 @@ test('execution times distinguish step, physical writes and judgement across mid
     judgement: { startNs: ns(at(40)), endNs: ns(at(540)) },
   }, { startedAtUtc: at(-10), finishedAtUtc: at(800) });
   const row = html.split('data-run-step=')[1];
-  assert.match(row, /2 条发令.*600 ms.*vt-run-scale.*步骤起止.*23:59:59.790.*2026-12-14.*00:00:00.390/s);
-  assert.doesNotMatch(row.split('</header>')[0], /<time |vt-run-clock/);
-  assert.match(row, /本机发令.*2 条.*23:59:59.800.*23:59:59.825/s);
-  assert.match(row, /判读起止.*23:59:59.830.*00:00:00.330/s);
+  const [summary, details] = row.split('</header>');
+  assert.match(visibleText(summary), /2 条发令.*600 ms\s+T\+0\.01s/);
+  assert.doesNotMatch(summary, /<time |vt-run-clock|vt-run-scale/);
+  const timing = visibleText(details.split('vt-run-times')[1]);
+  assert.match(timing, /步骤起止.*23:59:59\.790.*2026-12-14.*00:00:00\.390/);
+  assert.match(timing, /本机发令.*2 条.*23:59:59\.800.*23:59:59\.825/);
+  assert.match(timing, /判读起止.*23:59:59\.830.*00:00:00\.330/);
 });
 
 test('companion mode uses observed receipts and preserves same-millisecond boundaries', () => {
@@ -122,7 +158,7 @@ test('companion mode uses observed receipts and preserves same-millisecond bound
     observedCommands: [{ receiveTimeNs: ns(stamp) }], sentCommands: [{ sentAtNs: ns('2026-12-13T13:08:10.012Z') }],
     judgement: { startNs: ns(stamp), endNs: ns(stamp) },
   }, { mode: 'JUDGE', startedAtUtc: stamp, finishedAtUtc: stamp });
-  assert.match(html, />0 ms</);
+  assert.match(visibleText(html), /\b0 ms\s+T\+0s/);
   assert.match(html, /指令观测.*13:08:13.045Z/s);
   assert.equal(html.match(/同毫秒/g)?.length, 2);
   assert.doesNotMatch(html, /本机发令|13:08:10.012Z|vt-run-scale|NaN/);
@@ -132,11 +168,13 @@ test('running and legacy steps do not invent judgement or send times', () => {
   const stamp = '2026-12-13T13:08:13.045Z';
   const html = timeline({ stepId: 's', status: 'WAITING', kind: 'VERDICT', phase: 'EXPECTATION', startedAtUtc: stamp },
     { status: 'RUNNING', stepId: 's', startedAtUtc: stamp });
-  assert.match(html, /进行中.*正在判读.*判读结束后记录区间/s);
+  assert.match(visibleText(html), /进行中.*T\+0s.*正在判读/);
+  assert.match(visibleText(html.split('vt-run-times')[1]), /步骤起止.*本机发令 — 判读起止 —/);
   assert.equal(html.match(/<time /g)?.length, 1);
   assert.doesNotMatch(html, /vt-run-scale|NaN|同毫秒/);
   const legacy = timeline({ stepId: 'old', status: 'PASS', startedAtUtc: 'bad', sentCommands: [{}], judgement: { startNs: '0' } });
   assert.doesNotMatch(legacy, /<time |NaN|Invalid Date|同毫秒/);
+  assert.doesNotMatch(visibleText(legacy), /T\+/);
 });
 
 test('result column excludes stale values and shows actual raw zero, never the target', () => {
@@ -157,4 +195,15 @@ test('a step with no useful telemetry has no history link or fabricated negative
     call:async()=>{throw Error('unexpected call');}, confirmStep:async()=>{throw Error('unexpected confirmation');} }));
   assert.match(html, /执行失败 · 监视中断/);
   assert.doesNotMatch(html, /查历史|vt-run-scale|-2 s/);
+});
+
+test('command identity stays with business detail and sample timestamps stay with timing', () => {
+  const at = '2026-12-13T13:08:13.045Z';
+  const html = timeline({ stepId: 's', kind: 'COMMAND', phase: 'EXPECTATION', status: 'PASS',
+    startedAtUtc: at, sentCommands: [{commandId:'TC_004',sentAtNs:ns(at)}],
+    diagnostics: [{ ...missing, criterionIndex:0, reason:'READY', value:1, timestampUtc:at, ageMs:24, frame_sequence:'103' }] });
+  const [business, timing] = html.split('</header>')[1].split('vt-run-times');
+  assert.match(visibleText(business), /发令 1 TC_004 本机已写入.*判读 1.*当前值 1/);
+  assert.doesNotMatch(business, /<time |第 103 帧|时龄/);
+  assert.match(visibleText(timing), /步骤起止.*本机发令 1 条.*判读起止 — 样本 1.*第 103 帧 时龄 24 ms/);
 });
