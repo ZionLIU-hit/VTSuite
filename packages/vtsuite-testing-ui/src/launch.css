@@ -12,6 +12,11 @@
 .vt-launch .vt-test-step-checks { padding: 2px 0; max-height: min(38vh, 300px); border-block: 1px solid var(--vt-test-line); }
 .vt-launch .vt-test-step-checks .vt-test-check { padding: 5px 3px; cursor: pointer; overflow-wrap: anywhere; }
 .vt-launch .vt-test-step-checks .vt-test-check:hover { background: var(--vt-test-selection); }
+.vt-launch-issue { display: flex; align-items: center; justify-content: space-between; }
+.vt-launch-issue button { flex: none; }
+.vt-launch .vt-test-check:has(input[aria-invalid="true"]) {
+  color: var(--vt-test-bad); background: color-mix(in srgb, var(--vt-test-bad) 6%, transparent);
+}
 .vt-launch .vt-test-step-index { min-width: 1.2em; text-align: right; color: var(--vt-test-muted); }
 .vt-launch .vt-test-form-grid { align-items: center; padding-block: 3px 9px; }
 .vt-launch-timing { padding-block: 7px; }

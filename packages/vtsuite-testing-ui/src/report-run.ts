@@ -66,8 +66,12 @@ export function stepReportItem(step: Row, index: number, stopped = false): Repor
     : group.telemetry_ref || group.expression ? [group] : [];
   const options: ReportOptions = group.report ?? {};
   const {variables, values} = samples(atoms, step.diagnostics);
-  const verdict: ReportItem['verdict'] = j?.verdict ?? (!atoms.length ? 'INFO'
-    : step.status === 'PASS' ? 'PASS' : String(step.status).startsWith('SKIPPED') ? 'SKIPPED' : 'INCOMPLETE');
+  // A stopped step can carry NOT_RUN even after it began. Preserve its partial evidence.
+  const unstarted = step.status === 'SKIPPED_BY_SELECTION' ? 'SKIPPED_BY_SELECTION'
+    : step.status === 'SKIPPED_BY_FLOW' || step.status === 'SKIPPED' ? 'SKIPPED'
+    : step.status === 'NOT_RUN' && !step.startedAtUtc ? 'NOT_RUN' : undefined;
+  const verdict: ReportItem['verdict'] = unstarted ?? j?.verdict ?? (!atoms.length ? 'INFO'
+    : step.status === 'PASS' ? 'PASS' : 'INCOMPLETE');
   const raw = atoms.some((a:Row) => a.value_source === 'RAW');
   const actual = array(j?.extrema).map(row => row.telemetryId + ' ' +
     (row.min === row.max ? row.min : row.min + ' ～ ' + row.max));
@@ -82,7 +86,12 @@ export function stepReportItem(step: Row, index: number, stopped = false): Repor
   if (group.timeout_ms > 0) requirement.push('限时 ' + seconds(group.timeout_ms));
   if (j?.reason === 'EXPECTATION_TIMEOUT') actual.push('判读超时');
   else if (j?.reason) actual.push(j.reason === 'OPERATOR_STOPPED' ? '人工停止' : String(j.reason));
-  if (!j || !actual.length) actual.push(stepOutcome(step, stopped));
+  if (unstarted) {
+    actual.length = 0;
+    actual.push(unstarted === 'SKIPPED_BY_SELECTION' ? '本次未勾选该步骤'
+      : unstarted === 'NOT_RUN' ? '运行结束前未进入该步骤'
+      : step.status === 'SKIPPED_BY_FLOW' ? '流程跳转越过该步骤' : '已跳过');
+  } else if (!j || !actual.length) actual.push(stepOutcome(step, stopped));
   const selected = options.include !== false;
   return {id:'step-' + index, name:step.name || step.stepName || '步骤 ' + (index + 1),
     verdict, requirement:requirement.join('，') || (variables.length ? '原档案未保存判据' : '步骤记录'),
@@ -90,7 +99,7 @@ export function stepReportItem(step: Row, index: number, stopped = false): Repor
     ...(raw ? {warning:'原码判据，曲线显示工程值。'} : {}),
     ...(stepTime ? {stepTime:true} : {}),
     startNs:j?.startNs ?? ns(step.startedAtUtc),endNs:j?.endNs ?? ns(step.finishedAtUtc),
-    violationNs:j?.firstViolationNs, plot:selected && !!j && (options.plot === 'always' ||
+    violationNs:j?.firstViolationNs, plot:selected && !unstarted && !!j && (options.plot === 'always' ||
       ((options.plot ?? 'failure') === 'failure' && verdict === 'FAIL')) };
 }
 
@@ -118,7 +127,7 @@ export async function readReportRun(call: Call, modelId: string, runId: string):
   const steps = await pages('steps', first.stepTotal);
   const events = await pages('monitorEvents', first.monitorEventTotal);
   const abnormalities = await pages('abnormalities', first.abnormalTotal);
-  const items = steps.map((step,i) => stepReportItem(step,i,summary.status === 'STOPPED'));
+  const items = steps.map((step,i) => stepReportItem(step,i,['STOPPED', 'ABORTED'].includes(summary.status)));
   items.push(...monitorReportItems(events.map(e => ({...e,report:first.reportByRule?.[e.rule_id] ?? e.report}))));
   const commands = steps.flatMap(step => [...array(step.sentCommands),...array(step.observedCommands)]
     .map(c => ({timeNs:String(c.sentAtNs ?? c.receiveTimeNs ?? ''), name:String(c.commandId ?? c.command_id ?? step.name ?? step.stepId)}))

@@ -6,8 +6,12 @@ export interface ReportOptions {
   title?: string; group?: string; variables?: ReportVariable[];
   showThresholds?: boolean; showWindow?: boolean; showCommands?: boolean;
 }
+export const reportVerdictLabels = {
+  PASS: '通过', FAIL: '失败', INCOMPLETE: '未完成', NOT_RUN: '未执行',
+  SKIPPED_BY_SELECTION: '未选择', SKIPPED: '已跳过', INFO: '记录',
+} as const;
 export interface ReportItem {
-  id: string; name: string; verdict: 'PASS'|'FAIL'|'INCOMPLETE'|'SKIPPED'|'INFO';
+  id: string; name: string; verdict: keyof typeof reportVerdictLabels;
   requirement: string; actual: string; startNs?: string; endNs?: string;
   variables: ReportVariable[]; thresholds?: number[]; violationNs?: string;
   options?: ReportOptions; selected: boolean; plot: boolean;

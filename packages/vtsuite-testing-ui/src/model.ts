@@ -109,7 +109,7 @@ export const stepKinds: Record<StepKind, string> = {
 export const statusLabels: Record<string, string> = {
   DRAFT: '草稿', PENDING_REVIEW: '待审核', APPROVED: '已发布', RUNNING: '运行中', WAITING_CONFIRMATION: '等待人工确认',
   WAITING: '等待中', PENDING: '待执行', PAUSED: '已暂停', PASS: '通过', FAIL: '失败', STOPPED: '已停止', NOT_RUN: '未执行',
-  ABORTED: '已中止', SKIPPED: '已跳过', SKIPPED_BY_SELECTION: '复测未选', TIMEOUT: '超时', COMPLETED: '已完成',
+  ABORTED: '已中止', SKIPPED: '已跳过', SKIPPED_BY_SELECTION: '未选择', SKIPPED_BY_FLOW: '已跳过', TIMEOUT: '超时', COMPLETED: '已完成',
   VALID: '可导入', OK: '可导入', WARNING: '待核对', ERROR: '阻断', TEXT: '已转说明', MATCHED: '可导入',
 };
 export const statusTone = (status: string) => {

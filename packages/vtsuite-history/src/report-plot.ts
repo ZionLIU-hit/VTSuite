@@ -1,3 +1,4 @@
+import { reportVerdictLabels } from '../../vtsuite-library-ui/src/report-types.js';
 import type { RenderReportPlot, ReportItem, ReportRun, ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
 import type { HistoryCall, HistoryResult } from './remote.js';
 import { decodeHistoryViewport } from './history-viewport.js';
@@ -119,7 +120,7 @@ export function createReportPlot(call: HistoryCall): RenderReportPlot {
   return async (run, item) => {
     const data = await readReportPlot(call, run, item);
     const png = paintReportPng(data, run, item);
-    const conclusion = {PASS:'通过',FAIL:'失败',INCOMPLETE:'未完成',SKIPPED:'跳过',INFO:'记录'}[item.verdict];
+    const conclusion = reportVerdictLabels[item.verdict];
     const caption = conclusion + ' · 接收时间（北京） ' + reportDate(data.window.from) + ' 至 ' + reportDate(data.window.to - 1n);
     return { png, caption, warning: [...data.warnings].join('，') || undefined };
   };

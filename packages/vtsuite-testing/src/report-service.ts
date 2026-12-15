@@ -4,6 +4,7 @@ import { constants, createReadStream } from 'node:fs';
 import { appendFile, copyFile, link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { reportVerdictLabels } from '../../vtsuite-library-ui/src/report-types.js';
 import type { ReportExport, ReportRun } from '../../vtsuite-library-ui/src/report-types.js';
 import type { NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/failure.js';
@@ -74,9 +75,13 @@ async function publishNew(from: string, to: string) {
   try { await link(from, to); }
   catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') throw new Error('目标已存在，请更改报告名称或选择追加。');
-    if (!['EPERM', 'ENOTSUP', 'EXDEV', 'EINVAL', 'EOPNOTSUPP'].includes(String(code))) throw e;
-    await copyFile(from, to, constants.COPYFILE_EXCL);
+    if (['EPERM', 'ENOTSUP', 'EXDEV', 'EINVAL', 'EOPNOTSUPP'].includes(String(code))) {
+      try { return await copyFile(from, to, constants.COPYFILE_EXCL); }
+      catch (copyError) {
+        if ((copyError as NodeJS.ErrnoException).code !== 'EEXIST') throw copyError;
+      }
+    } else if (code !== 'EEXIST') throw e;
+    throw new Error('目标已存在，请更改报告名称或选择追加。');
   }
 }
 
@@ -159,7 +164,7 @@ export class ReportService {
         run.evidenceSha256 = archive.evidenceSha256;
       }
       for (const item of run.items) {
-        check(['PASS', 'FAIL', 'SKIPPED', 'INCOMPLETE', 'INFO'].includes(item.verdict), '判读状态无效。');
+        check(typeof item.verdict === 'string' && Object.hasOwn(reportVerdictLabels, item.verdict), '判读状态无效。');
         if (item.png !== undefined) check(item.png === ++images && item.selected && item.plot, '图像与报告条目不匹配。');
         if (item.selected && item.plot && !item.png && !item.warning) item.warning = '未获取曲线，仅导出判读结果。';
       }

@@ -24,6 +24,10 @@ MODEL_FIELDS = (
     ("步骤数", "stepCount"),
     ("异常数", "abnormalCount"),
 )
+REPORT_VERDICTS = {
+    "PASS": "通过", "FAIL": "失败", "INCOMPLETE": "未完成", "NOT_RUN": "未执行",
+    "SKIPPED_BY_SELECTION": "未选择", "SKIPPED": "已跳过", "INFO": "信息",
+}
 STEP_HEADERS = ("序号", "步骤编号", "步骤", "状态", "开始时间（UTC）", "结束时间（UTC）", "诊断 / 实测值")
 ABNORMAL_HEADERS = ("异常编号", "步骤编号", "异常类型", "发生时间（UTC）", "异常说明", "解除状态")
 ACK_HEADERS = ("异常编号", "操作人", "解除时间（UTC）", "解除原因")
@@ -107,9 +111,17 @@ def sections(snapshot):
     step_rows = []
     for index, row in enumerate(records(run, "steps"), start=1):
         step_id = pick(row, "stepId", "step_id", "id")
+        status = pick(row, "status", "state", "verdict")
+        started = pick(row, "startedAtUtc", "startedUtc", "startedAt")
+        if status == "NOT_RUN" and started and summary.get("status") in ("STOPPED", "ABORTED"):
+            status = "已停止" if summary["status"] == "STOPPED" else "已中止"
+        elif status == "SKIPPED_BY_FLOW":
+            status = "已跳过"
+        elif status in ("NOT_RUN", "SKIPPED_BY_SELECTION", "SKIPPED"):
+            status = REPORT_VERDICTS[status]
         step_rows.append((pick(row, "sequence", "index", "position") or index, step_id,
                           pick(row, "name", "stepName", "step_name", "title") or names.get(step_id, ""),
-                          pick(row, "status", "state", "verdict"), pick(row, "startedAtUtc", "startedUtc", "startedAt"),
+                          status, started,
                           pick(row, "finishedAtUtc", "finishedUtc", "finishedAt"),
                           pick(row, "diagnostics", "blocking", "evidence", "reason", "message", "value")))
     details.append(("步骤明细", STEP_HEADERS, step_rows))
@@ -350,24 +362,24 @@ def result_counts(items):
     from collections import Counter
     values = Counter(row["verdict"] for row in items)
     total = values["PASS"] + values["FAIL"]
-    return (values["PASS"], values["FAIL"], values["INCOMPLETE"], values["SKIPPED"], values["INFO"],
+    return (*(values[key] for key in REPORT_VERDICTS),
             f'{values["PASS"] / total:.2%}' if total else "—")
 
 
 def report_xlsx(runs, path):
     summary = [(r["name"], r["runId"], r["status"], *result_counts(r["items"]),
                 r.get("startedAtUtc"), r.get("finishedAtUtc"), r.get("databasePath"), r.get("evidenceSha256")) for r in runs]
-    details = ((r["name"], r["runId"], i["id"], i["name"], i["requirement"], i["actual"], i["verdict"],
+    details = ((r["name"], r["runId"], i["id"], i["name"], i["requirement"], i["actual"], REPORT_VERDICTS[i["verdict"]],
                 i.get("startNs"), i.get("endNs"), i.get("warning"), "是" if i["selected"] else "否")
                for r in runs for i in r["items"])
     anomalies = ((r["name"], r["runId"], note) for r in runs for note in r.get("anomalies", []))
     write_workbook([
-        ("运行汇总", ("名称", "运行编号", "状态", "通过", "失败", "未完成", "跳过", "信息", "通过率",
+        ("运行汇总", ("名称", "运行编号", "状态", *REPORT_VERDICTS.values(), "通过率",
                     "开始时间 UTC", "结束时间 UTC", "数据库", "证据 SHA-256"), summary),
         ("判读明细", ("名称", "运行编号", "判读编号", "判读项", "要求", "实测", "结论",
                     "起始时间 ns", "结束时间 ns", "数据提示", "纳入报告"), details),
         ("异常记录", ("名称", "运行编号", "异常内容"), anomalies)
-    ], ((28, 36, 16, 10, 10, 10, 10, 10, 12, 28, 28, 60, 68),
+    ], ((28, 36, 16, 10, 10, 10, 10, 10, 10, 10, 12, 28, 28, 60, 68),
         (26, 36, 26, 30, 52, 52, 17, 25, 25, 45, 12), (26, 36, 72)), path)
 
 
@@ -408,7 +420,7 @@ def render_report(report, inputs, destination):
     section = doc.sections[-1]
     title = report.get("title") or (runs[0]["name"] if len(runs) == 1 else "多工况测试报告")
     navy, blue, gray = "193652", "1F5F82", "4B6275"
-    labels = {"PASS": "通过", "FAIL": "失败", "SKIPPED": "跳过", "INCOMPLETE": "未完成", "INFO": "信息"}
+    labels = REPORT_VERDICTS
     colors = {"通过": "116950", "失败": "AE2828", "未完成": "915F0B"}
     if not appending:
         doc.core_properties.title = plain_xml(title)[:255]
@@ -487,7 +499,7 @@ def render_report(report, inputs, destination):
     summary = [(r["name"], *result_counts(r["items"])) for r in runs]
     if len(runs) > 1:
         summary.append(("合计", *result_counts([i for r in runs for i in r["items"]])))
-    table(("运行", "通过", "失败", "未完成", "跳过", "信息", "通过率"), summary, [32, 10, 10, 12, 10, 10, 16])
+    table(("运行", *REPORT_VERDICTS.values(), "通过率"), summary, [20, 8, 8, 10, 10, 10, 10, 8, 16])
     line("汇总统计全部条目。通过率仅计入已有通过或失败结论的判读项。", 9, gray)
     for chapter, run in enumerate(runs, 1):
         title = f'{chapter}    {run["name"]}' if len(runs) > 1 else "运行信息"
