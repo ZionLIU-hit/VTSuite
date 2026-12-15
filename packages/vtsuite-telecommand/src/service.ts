@@ -225,7 +225,9 @@ export class TelecommandService {
       if (args.interfaceId !== undefined && (!route || (args.targetType !== undefined && target !== route.targetType)))
         throw new RuntimeFailure('INVALID_INTERFACE', '未找到该目标下的指定接口。');
       const endpoint = { ...(route ?? settings[target]), revision: settings.revision };
-      if (method === 'tc.interface.list') return { status: 'OK', interfaces: [settings.standard, settings.dynamics, ...(settings.routes ?? [])].map(configuration => ({ targetType: configuration.targetType, configuration: { ...configuration, revision: settings.revision } })), realSendingAllowed: state.realSendingAllowed, persisted: state.persisted, revision: settings.revision };
+      if (method === 'tc.interface.list') return { status: 'OK', interfaces: [settings.standard, settings.dynamics, ...(settings.routes ?? [])].filter(configuration => !configuration.deleted).map(configuration => ({ targetType: configuration.targetType, configuration: { ...configuration, revision: settings.revision } })), realSendingAllowed: state.realSendingAllowed, persisted: state.persisted, revision: settings.revision };
+      if (method === 'tc.interface.describe' && endpoint.deleted)
+        throw new RuntimeFailure('INTERFACE_CHANGED', '默认接口已移除，请重新选择通信接口。');
       if (method === 'tc.interface.describe') return { status: 'OK', targetType: endpoint.targetType, configuration: endpoint, realSendingAllowed: state.realSendingAllowed, deviceConnectionVerified: false, persisted: state.persisted };
       if (route && method !== 'tc.interface.check') throw new RuntimeFailure('INVALID_INTERFACE', '请从型号通信接口设置修改命名接口。');
       if (method === 'tc.interface.check') return this.communications.check(scope.modelId, endpoint.targetType, route ? { ...endpoint, ...(args.configuration ?? {}), interfaceId: route.interfaceId } : args.configuration ?? endpoint, signal);

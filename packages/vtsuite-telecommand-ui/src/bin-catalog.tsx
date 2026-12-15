@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import type { TcState, TelecommandController } from './controller.js';
 import type { useSendRoutes } from './pending-panel.js';
-import type { PendingRoute } from './pending.js';
+import { acceptsContent, type PendingRoute } from './pending.js';
 import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
 import { useTc } from './components.js';
 import { Frame } from './modal-frame.js';
@@ -42,7 +42,15 @@ export function BinCatalog({ controller, state, onImport, interfaces }: {
   }, [id, state.page, query, category, duplicates, offset, filter, reload, page, state.modal]);
   useEffect(() => setPicks([]), [query, category, duplicates, state.catalogRevision]);
   const stage = async (ids: string[]) => {
-    if (await controller.enqueueBins(ids, id)) setPicks(old => old.filter(key => !ids.includes(key)));
+    const selectedRoutes = new Map<string, PendingRoute>();
+    for (const key of ids) {
+      const choice = interfaces?.choice(key);
+      if (!choice) continue;
+      const route = interfaces?.routes.find(r => routeKey(r) === choice);
+      if (!route) { setIssue('接口已变化，请重新选择后加入待发区。'); return; }
+      selectedRoutes.set(key, route);
+    }
+    if (await controller.enqueueBins(ids, id, undefined, selectedRoutes)) setPicks(old => old.filter(key => !ids.includes(key)));
   };
   const current = () => controller.getSnapshot().modelId === id;
   const selected = page.rows.find(row => row.resourceId === selection);
@@ -127,7 +135,7 @@ export function BinCatalog({ controller, state, onImport, interfaces }: {
           const choice = interfaces?.choice(row.resourceId);
           const route = options.find(r => choice ? routeKey(r) === choice : !r.interfaceId);
           const destination = route ? routeLabel(route) + ' · ' + route.host : choice ? '接口已变化，请重选' : '无可用接口';
-          const disabled = blocked || state.binSettingsDirty || !route?.enabled || !route.revision ||
+          const disabled = blocked || state.binSettingsDirty || !route?.enabled || !acceptsContent(route, meta.payloadSemantics) || !route.revision ||
             meta.payloadSemantics === 'unknown' || (row === selected && changed);
           const sendOne = () => {
             if (!disabled && route) void controller.sendCatalogBin(id, row, route);
@@ -189,7 +197,9 @@ export function BinCatalog({ controller, state, onImport, interfaces }: {
                 <select aria-label={'发送接口 ' + label} value={route ? routeKey(route) : ''} disabled={blocked || !options.length}
                   onChange={e => interfaces?.choose(row.resourceId, e.target.value)}>
                   {!route && <option disabled value="">{choice ? '需重选' : options.length ? '选择接口' : '无接口'}</option>}
-                  {options.map(r => <option key={routeKey(r)} value={routeKey(r)} title={r.host} disabled={!r.enabled}>{routeLabel(r)}</option>)}
+                  {options.map(r => <option key={routeKey(r)} value={routeKey(r)} title={r.host} disabled={!r.enabled || !acceptsContent(r, meta.payloadSemantics)}>
+                    {routeLabel(r)}{r.completeDatagramOnly ? ' · 仅完整报文' : ''}
+                  </option>)}
                 </select>}
             </td>
             <td className="vtc-bin-actions" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onKeyDown={e => { e.stopPropagation(); if (e.repeat) e.preventDefault(); }}>

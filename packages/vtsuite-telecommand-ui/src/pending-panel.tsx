@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { hasCommandDrag, readCommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
 import { Frame } from './modal-frame.js';
 import type { TcState, TelecommandController } from './controller.js';
-import { canSendPending, type TestBridge, type PendingItem, type PendingRoute } from './pending.js';
+import { acceptsContent, canSendPending, type TestBridge, type PendingItem, type PendingRoute } from './pending.js';
 
 const dragType = 'application/x-vtsuite-pending-item';
 const statuses: Record<string, string> = {
@@ -53,9 +53,11 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
   const routeEditor = (row: PendingItem, index: number) => {
     const options = routes.filter(item => item.targetType === row.target);
     const active = options.find(item => item.interfaceId === row.interfaceId);
-    const stale = row.interfaceId && (!active || active.revision !== row.interfaceRevision);
+    const stale = !active || (!!row.interfaceId && active.revision !== row.interfaceRevision);
     const builtin = row.target === 'standard' ? '标准' : '动力学';
-    if (options.length <= 1 && !row.interfaceId) return builtin;
+    if (!options.length) return '无接口';
+    if (options.length === 1 && active && !row.interfaceId)
+      return (active.interfaceName || builtin) + (active.enabled ? '' : ' · 停用');
     return <select aria-label={'第 ' + (index + 1) + ' 条接口'} value={stale ? 'stale' : row.interfaceId ?? ''}
       style={{ maxWidth: '135px', width: 'auto', padding: '2px 4px' }}
       title={active ? (active.interfaceName ?? builtin) + ' · ' + active.host + ' · ' + active.port : row.interfaceName}
@@ -64,9 +66,9 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
         const choice = options.find(item => (item.interfaceId ?? '') === e.target.value);
         if (choice) c.setPendingInterface(row.key, choice);
       }}>
-      {stale && <option disabled value="stale">{row.interfaceName} · 需重选</option>}
-      {options.map(item => <option key={item.interfaceId ?? 'default'} value={item.interfaceId ?? ''} disabled={!item.enabled}>
-        {item.interfaceName ?? builtin} · {item.port}{item.enabled ? '' : ' · 停用'}
+      {stale && <option disabled value="stale">{row.interfaceName || builtin} · 需重选</option>}
+      {options.map(item => <option key={item.interfaceId ?? 'default'} value={item.interfaceId ?? ''} disabled={!item.enabled || !acceptsContent(item, row.semantics)}>
+        {item.interfaceName ?? builtin} · {item.port}{item.completeDatagramOnly ? ' · 仅完整报文' : ''}{item.enabled ? '' : ' · 停用'}
       </option>)}
     </select>;
   };
@@ -128,7 +130,7 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
       <button disabled={blocked || !rows.length} onClick={openTransfer}>{selected.length ? '选中 ' + selected.length + ' 条' : '全部'}转入测试细则…</button>
       <button disabled={blocked || !current || s.binSettingsDirty} onClick={() => void c.inspectCommand({ pendingKey: key })}>反解指令</button>
       <button className="vtc-primary" title={endpoint ? endpoint.host + ':' + endpoint.port : undefined} disabled={blocked || !current || (current.source.kind === 'bin' && s.binSettingsDirty) ||
-        !canSendPending(current) || !endpoint?.enabled || !endpoint.revision ||
+        !canSendPending(current) || !endpoint?.enabled || !acceptsContent(endpoint, current.semantics) || !endpoint.revision ||
         (!!current.interfaceId && endpoint.revision !== current.interfaceRevision)}
         onClick={event => { if (event.detail <= 1) void c.sendPending(key, endpoint?.revision); }}>{current ? '立即发送第 ' + (index + 1) + ' 条' : '立即发送'}</button>
     </footer>

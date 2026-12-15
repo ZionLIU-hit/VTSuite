@@ -9,6 +9,17 @@ const nameOf = (item: Definition) => item.groupName || item.protocol?.protocolNa
 const filename = (value: string) => value.split(/[\\/]/).pop()!.replace(/\.(json|xml|xls|xlsx|docx)$/i, '')
   .replace(/[<>:"/\\|?*]/g, '_').trim() || 'telemetry';
 
+type ExportOrigin = 'decoded' | 'eds' | 'custom';
+const signed = (offset: number) => (offset > 0 ? '+' : '') + offset;
+
+export function exportOffset(origin: ExportOrigin, text: string) {
+  if (origin === 'decoded') return {};
+  const offset = origin === 'eds' ? 0 : /^[+-]?\d+$/.test(text.trim()) ? Number(text) : NaN;
+  if (!Number.isSafeInteger(offset) || Math.abs(offset) > 65535)
+    return { error: '偏置须为 −65535 至 65535 之间的整数字节数' };
+  return { exportEdsByteOffset: offset };
+}
+
 export function ProtocolExport({ controller, state, modal }: {
   controller: TelemetryController; state: TmState; modal: NonNullable<TmState['modal']>;
 }) {
@@ -21,7 +32,7 @@ export function ProtocolExport({ controller, state, modal }: {
   const directories = library.sources.filter(s => s.modelId === state.modelId && s.exists && s.type === 'directory');
   const rootName = filename(modal.name || protocol.protocolSetName || protocol.protocolName || 'telemetry');
   const [format, setFormat] = useState<ProtocolFormat>(modal.packetId ? 'xlsx' : 'json');
-  const [sid, setSid] = useState<string>(modal.protocolSourceId);
+  const [sid, setSid] = useState<string>(modal.protocolSourceId ?? '');
   const [packetId, setPacket] = useState<string>(modal.packetId ?? '');
   const [singleFile, setSingleFile] = useState(false);
   const source = sources.find(item => item.sourceId === sid);
@@ -38,9 +49,17 @@ export function ProtocolExport({ controller, state, modal }: {
   const [overwrite, setOverwrite] = useState(false);
   const [exists, setExists] = useState(false);
   const fullSet = isSet && !sid;
+  const [origin, setOrigin] = useState<ExportOrigin>('decoded');
+  const [offsetText, setOffsetText] = useState('');
+  const decodedOffset = Number((isSet ? source?.protocol : protocol)?.edsByteOffset ?? 0);
+  const offset = exportOffset(origin, offsetText);
   const fileBase = packet ? filename(packet.name || packet.id) : source ? filename(nameOf(source)) : rootName;
   const file = custom ?? (modal.resourceId ? protocolFilename(initial.relativePath + fileBase + (format === 'json' ? '-导出' : ''), format) : '');
-  const reset = () => { setOverwrite(false); setExists(false); };
+  const reset = () => {
+    setOverwrite(false);
+    setExists(false);
+    if (state.error) controller.patch({ error: '' }, state.modelId);
+  };
   const changeFormat = (next: ProtocolFormat) => {
     if (next !== 'json' && fullSet && sources.length === 1) setSid(sources[0].sourceId);
     setFormat(next);
@@ -51,11 +70,12 @@ export function ProtocolExport({ controller, state, modal }: {
   const invalid = !modal.resourceId || (isSet && !source && (sid || format !== 'json')) || (packetId && !packet);
   const close = () => controller.patch({ modal: null, error: '' }, state.modelId);
   const submit = () => controller.run('导出协议', async () => {
+    if (offset.error) throw Error(offset.error);
     if (split) {
       const relativeDirectory = subdirectory.trim().replace(/[\\/]+$/, '');
       const response = await controller.call('export_packet_workbooks', {
         modelId: state.modelId, resourceId: modal.resourceId, version: modal.version, sourceId: selectedDirectory,
-        ...(sid ? { protocolSourceId: sid } : {}), relativeDirectory,
+        ...(sid ? { protocolSourceId: sid } : {}), relativeDirectory, ...offset,
       });
       if (response.status !== 'OK') throw Error(response.message || response.status);
       const first = (relativeDirectory ? relativeDirectory + '/' : '') + response.files[0].split(/[\\/]/).pop();
@@ -67,7 +87,7 @@ export function ProtocolExport({ controller, state, modal }: {
     try {
       const response = await controller.request('tm.protocol.export', {
         resourceId: modal.resourceId, saved: true, version: modal.version, protocolSourceId: sid || undefined,
-        packetId: packetId || undefined, saveTo, overwrite, ...(format === 'telemetryProtocol' ? { xmlFormat: format } : {}),
+        packetId: packetId || undefined, saveTo, overwrite, ...offset, ...(format === 'telemetryProtocol' ? { xmlFormat: format } : {}),
       }, state.modelId);
       await controller.rememberSaveLocation('export', selectedDirectory, saveTo.relativePath, state.modelId);
       controller.patch({ notice: '已导出 ' + (response.file?.path ?? saveTo.relativePath), modal: null }, state.modelId);
@@ -98,7 +118,7 @@ export function ProtocolExport({ controller, state, modal }: {
           </select>
         </div>
         {isSet && <label>协议来源<select disabled={busy} value={sid} onChange={event => {
-          setSid(event.target.value); setPacket(''); setSingleFile(false); setCustom(undefined); reset();
+          setSid(event.target.value); setOrigin('decoded'); setPacket(''); setSingleFile(false); setCustom(undefined); reset();
         }}>
           <option value="" disabled={format !== 'json'}>{format === 'json' ? '完整协议集' : '选择协议来源'}</option>
           {sources.map(item => <option key={item.sourceId} value={item.sourceId}>{nameOf(item)}</option>)}
@@ -112,6 +132,24 @@ export function ProtocolExport({ controller, state, modal }: {
           <option value="">{canSplit ? '全部分包合为一个文件' : '全部分包'}</option>
           {packets.map(item => <option key={item.id} value={'packet:' + item.id}>{item.name || item.id}</option>)}
         </select></label>}
+        <div className="vtm-export-origin">
+          <span>导出偏置</span>
+          <select aria-label="导出位置" value={origin} disabled={busy} onChange={event => {
+            const next = event.target.value as ExportOrigin;
+            if (next === 'custom') setOffsetText(signed(origin === 'decoded' ? decodedOffset : 0));
+            setOrigin(next); reset();
+          }}>
+            <option value="decoded">实际解码位置{fullSet ? '（各来源原偏置）' : '（' + signed(decodedOffset) + ' 字节）'}</option>
+            <option value="eds">原始 EDS 位置（0 字节）</option>
+            <option value="custom">自定义 EDS 偏置</option>
+          </select>
+          {origin === 'custom' && <label>
+            <input aria-label="导出偏置（字节）" title="相对原始 EDS 的偏置。正数向后移，负数向前移。"
+              aria-invalid={!!offset.error} value={offsetText} disabled={busy} placeholder="±10" spellCheck={false}
+              onFocus={event => event.currentTarget.select()} onChange={event => { setOffsetText(event.target.value); reset(); }}/>
+            字节
+          </label>}
+        </div>
         <label>保存目录<select disabled={busy} value={selectedDirectory} onChange={e => { setDirectory(e.target.value); reset(); }}>
           {!destinations.length && <option value="">请先登记协议目录</option>}
           {destinations.map(s => <option key={s.id} value={s.id} title={s.absolutePath}>{s.displayName || s.absolutePath}</option>)}
@@ -124,9 +162,13 @@ export function ProtocolExport({ controller, state, modal }: {
         {!split && exists && <label className="vtm-inline-check"><input type="checkbox" checked={overwrite} disabled={busy}
           onChange={e => setOverwrite(e.target.checked)}/>覆盖同名文件</label>}
       </div>}
-      {state.error && <div role="alert" className="vtm-error">{state.error}</div>}
-      <footer><button disabled={busy} onClick={close}>取消</button>
-        {modal.resourceId && <button className="vtm-confirm-action" disabled={busy || !!invalid || !selectedDirectory || (!split && (!file.trim() || (exists && !overwrite)))}
+      {(offset.error || state.error) && <div role="alert" className="vtm-error">{offset.error || state.error}</div>}
+      <footer>
+        {offset.exportEdsByteOffset != null && <output aria-label="偏置预览" className="vtm-export-preview">
+          {fullSet ? '各来源' : '解码 ' + signed(decodedOffset)} → 导出 {signed(offset.exportEdsByteOffset)} 字节
+        </output>}
+        <button disabled={busy} onClick={close}>取消</button>
+        {modal.resourceId && <button className="vtm-confirm-action" disabled={busy || !!invalid || !!offset.error || !selectedDirectory || (!split && (!file.trim() || (exists && !overwrite)))}
           onClick={() => void submit()}>导出 {split ? packets.length + ' 个 XLSX' : format === 'telemetryProtocol' ? 'XML' : format.toUpperCase()}</button>}</footer>
     </section>
   </div>;

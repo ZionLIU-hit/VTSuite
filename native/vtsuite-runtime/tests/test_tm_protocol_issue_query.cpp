@@ -82,6 +82,58 @@ private slots:
         QCOMPARE(service.call("tm.protocol.describe",args).value("total").toInt(),3);
     }
 
+    void exportOffsetUsesOriginalEdsOriginAndLeavesSourceIntact()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        TmService service(directory.filePath("runtime"));
+        const QJsonObject source{{"id","folder"},{"modelId","model"},{"type","directory"},
+                                 {"absolutePath",directory.path()},{"resourceKind","tm_protocol"}};
+        const QJsonObject scope{{"modelId","model"},{"rootPath",directory.path()},
+                                {"sources",QJsonArray{source}}};
+        const auto saveTo = [](const QString& name) {
+            return QJsonObject{{"sourceId","folder"},{"relativePath",name}};
+        };
+        const auto original = QByteArray(R"({
+            "schemaVersion":"2.0","protocolId":"T","protocolName":"Offset","edsByteOffset":10,
+            "telemetry":[{"id":"A","name":"Status","dataType":"UInt8","streamPosition":22,
+              "streamBit":5,"bitWidth":1,"declaredLength":1,"positions":[{"byteOffset":22,"bit":5}]}]
+        })");
+        QFile input(directory.filePath("source.json"));
+        QVERIFY(input.open(QIODevice::WriteOnly));
+        QCOMPARE(input.write(original), original.size());
+        input.close();
+        QJsonObject args{{"modelId","model"},{"scope",scope},{"saved",true},
+            {"resourceId",ResourceScope::id("folder","source.json")}};
+        for (const int offset : {-10, 0, 10}) {
+            const QString name = QString("result%1.json").arg(offset);
+            args["saveTo"] = saveTo(name);
+            args["exportEdsByteOffset"] = offset;
+            QCOMPARE(service.call("tm.protocol.export",args).value("status").toString(),QString("OK"));
+            QFile result(directory.filePath(name));
+            QVERIFY(result.open(QIODevice::ReadOnly));
+            const auto root = QJsonDocument::fromJson(result.readAll()).object();
+            QCOMPARE(root.value("edsByteOffset").toInt(-999),offset);
+            const auto row = root.value("telemetry").toArray().first().toObject();
+            QCOMPARE(row.value("streamPosition").toInt(),12 + offset);
+            const auto pos = row.value("positions").toArray().first().toObject();
+            QCOMPARE(pos.value("byteOffset").toInt(),12 + offset);
+            QCOMPARE(pos.value("bit").toInt(),5);
+        }
+        args["saveTo"] = saveTo("invalid.json");
+        for (const auto invalid : {-13., 0.125, 65535.}) {
+            args["exportEdsByteOffset"] = invalid;
+            QVERIFY_EXCEPTION_THROWN(service.call("tm.protocol.export",args), RuntimeError);
+            QVERIFY(!QFile::exists(directory.filePath("invalid.json")));
+        }
+        args["exportEdsByteOffset"] = 0;
+        args["overwrite"] = true;
+        args["saveTo"] = saveTo("source.json");
+        QVERIFY_EXCEPTION_THROWN(service.call("tm.protocol.export",args), RuntimeError);
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        QCOMPARE(input.readAll(), original);
+    }
+
     void satelliteXmlHonorsVisibleEditsAndWorksWithoutExtension()
     {
         QTemporaryDir directory;

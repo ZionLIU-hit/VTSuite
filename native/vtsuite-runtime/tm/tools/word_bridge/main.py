@@ -6,7 +6,23 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+def _export_workbooks() -> int:
+    """One temporary workbook per line, served by the native packet exporter."""
+    from word_bridge.telemetry_xlsx import export_xlsx
+    for line in sys.stdin.buffer:
+        try:
+            request = json.loads(line)
+            export_xlsx(request["input"], request["output"])
+            print('{"ok":true}', flush=True)
+        except Exception as error:
+            print(json.dumps({"ok": False, "message": str(error)}), flush=True)
+    return 0
+
+
 def main() -> int:
+    if sys.argv[1:] == ["protocol-xlsx-worker"]:
+        return _export_workbooks()
+
     parser = argparse.ArgumentParser(description="VTSuite telemetry protocol bridge")
     parser.add_argument("command", choices=["protocol-import", "protocol-xls-import", "protocol-export", "protocol-xls-export",
                                             "protocol-xlsx-import", "protocol-xlsx-export"])

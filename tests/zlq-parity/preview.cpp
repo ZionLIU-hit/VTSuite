@@ -44,6 +44,49 @@ int main(int argc, char** argv) {
                             {"interfaceConfigurations",settings}};
     QJsonObject input{{"modelId","m"}, {"scope",scope}, {"resourceId",ResourceScope::id("file","")},
                       {"metadata",QJsonObject{{"targetType","standard"},{"payloadSemantics","command_payload"}}}};
+    // Verify the route policies on the same service used for production previews.
+    {
+      auto exclusive = dms;
+      exclusive.remove("standardEnvelope");
+      exclusive["wrapStandard"] = false;
+      exclusive["completeDatagramOnly"] = true;
+      auto policy = settings;
+      policy["routes"] = QJsonArray{exclusive};
+      auto params = input;
+      params["interfaceId"] = exclusive.value("interfaceId");
+      params["interfaceRevision"] = "v1";
+      auto install = [&]() {
+        auto updated = scope;
+        updated["interfaceConfigurations"] = policy;
+        params["scope"] = updated;
+        writeFile(temp.filePath(".vtsuite/communications.json"), QJsonDocument(policy).toJson());
+      };
+      auto reject = [&](const QString& code) {
+        try { tc.previewForTesting(params); }
+        catch (const RuntimeError& error) { if (error.code == code) return; throw; }
+        throw std::runtime_error("Unusable interface accepted");
+      };
+      install();
+      writeFile(path, QByteArray::fromHex("1234"));
+      tc.call("tc.bin.metadata.update", params);
+      reject("FULL_DATAGRAM_REQUIRED");
+      params["metadata"] = QJsonObject{{"targetType","standard"},{"payloadSemantics","full_datagram"}};
+      tc.call("tc.bin.metadata.update", params);
+      if (tc.previewForTesting(params).value("wire_hex").toString() != "1234")
+        throw std::runtime_error("Complete datagram was wrapped twice");
+      policy["routes"] = QJsonArray{};
+      install();
+      reject("INTERFACE_CHANGED");
+      params.remove("interfaceId");
+      auto removed = zlq;
+      removed["deleted"] = true;
+      removed["enabled"] = false;
+      policy["standard"] = removed;
+      install();
+      reject("INTERFACE_CHANGED");
+      policy = settings;
+      install();
+    }
     std::string line;
     while (std::getline(std::cin, line)) {
       ++index;

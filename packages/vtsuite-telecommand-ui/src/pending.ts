@@ -5,6 +5,7 @@ export type TestBridge = NonNullable<VTSuiteWorkbench['testing']>;
 type Source = { kind: 'bin'; resourceId: string } |
   { kind: 'command'; protocolResourceId: string; protocolVersion: string; commandId: string; parameters: Record<string, unknown> };
 export interface PendingRoute {
+  completeDatagramOnly?: boolean; deleted?: boolean;
   interfaceId?: string; interfaceName?: string; revision: string; mode?: string;
   targetType: 'standard' | 'dynamics'; enabled: boolean; host: string; port: number;
 }
@@ -14,6 +15,9 @@ export interface PendingItem {
   key: string; model: string; name: string; code: string; target: 'standard' | 'dynamics';
   semantics: 'command_payload' | 'full_datagram'; hash: string; size: number; source: Source;
   requestId?: string; result?: string;
+}
+export function acceptsContent(route: PendingRoute, semantics: unknown) {
+  return !route.deleted && (!route.completeDatagramOnly || semantics === 'full_datagram');
 }
 export function canSendPending(row: PendingItem) {
   return !row.result || ['LOCAL_SEND_FAILED', 'CANCELLED', 'AUTH_REJECTED', 'EXPIRED'].includes(row.result);
@@ -63,7 +67,7 @@ export async function validatePending(row: PendingItem, model: string,
   if (row.model !== model) throw Error('型号已切换，请返回原型号。');
   if (row.interfaceId) {
     const route = (await api('tc.interface.describe', { interfaceId: row.interfaceId, targetType: row.target }, model)).configuration;
-    if (!route?.enabled || route.interfaceId !== row.interfaceId || route.targetType !== row.target ||
+    if (!route?.enabled || !acceptsContent(route, row.semantics) || route.interfaceId !== row.interfaceId || route.targetType !== row.target ||
         !row.interfaceRevision || route.revision !== row.interfaceRevision || route.interfaceName !== row.interfaceName)
       throw Error('接口已变化或停用，请重新选择。');
   }

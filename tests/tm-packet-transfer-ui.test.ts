@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
 import { TelemetryController, type Definition } from '../packages/vtsuite-telemetry-ui/src/controller.js';
-import { ProtocolExport } from '../packages/vtsuite-telemetry-ui/src/protocol-export.js';
+import { exportOffset, ProtocolExport } from '../packages/vtsuite-telemetry-ui/src/protocol-export.js';
 
 const field = { id:'T1', name:'状态位', streamPosition:2, streamBit:7, declaredLength:1 };
 const model = { packets:[{id:'A',name:'状态'}] };
@@ -21,7 +21,7 @@ function fixture(draft: Definition = {}) {
     if (args.method === 'tm.protocol.importPage') return { status:'OK', definitions:[{...field, id:'T2'}] };
     if (args.method === 'tm.protocol.describe') return { status:'OK', version:'v2', file:{name:'平台.json'},
       protocol:args.resourceId === 'set' ? {documentType:'vtm.protocol-set', sources:[
-        { sourceId:'origin', groupName:'来源', protocol:{telemetryModel:model} },
+        { sourceId:'origin', groupName:'来源', protocol:{telemetryModel:model,edsByteOffset:10} },
       ]} : {telemetryModel:model} };
     return { status:'OK', valid:true, errorTotal:0, warningTotal:0 };
   });
@@ -45,6 +45,9 @@ test('selected JSON export is independent of the active set and packet exports p
   assert.equal(controller.getSnapshot().modal?.version,'v2');
   assert.match(markup(),/状态\.xlsx/);
   assert.match(markup(),/导出 XLSX/);
+  assert.match(markup(),/实际解码位置（\+10 字节）/);
+  assert.match(markup(),/原始 EDS 位置（0 字节）/);
+  assert.match(markup(),/自定义 EDS 偏置/);
   assert.match(markup(),/来源/);
   assert.match(markup(),/>XML</);
   assert.match(markup(),/>JSON</);
@@ -97,4 +100,15 @@ test('non-XLSX does not replace the current editor', async t => {
   await controller.pickPacketWorkbook();
   assert.match(controller.getSnapshot().error,/xlsx/);
   assert.equal(controller.getSnapshot().editor,previous);
+});
+
+test('export origin distinguishes unchanged decoded, original EDS and signed absolute byte offsets', () => {
+  assert.deepEqual(exportOffset('decoded', '-10'), {});
+  assert.deepEqual(exportOffset('eds', '-10'), {exportEdsByteOffset:0});
+  for (const text of ['+10', '-10', '0', ' 10 ']) {
+    assert.deepEqual(exportOffset('custom', text), {exportEdsByteOffset:Number(text)});
+  }
+  for (const text of ['', '+', '-65536', '65536', '0.125', '1e2']) {
+    assert.match(exportOffset('custom', text).error!, /整数/);
+  }
 });

@@ -13,6 +13,10 @@ export interface CommunicationEndpoint {
   mode: 'simulation' | 'real';
   enabled: boolean;
   wrapStandard: boolean;
+  interfaceName?: string;
+  /** Disabled placeholder keeps old unqualified references from falling back. */
+  deleted?: true;
+  completeDatagramOnly?: true;
   /** Absence preserves the original EB65/custom-prefix layout. */
   standardEnvelope?: 'eb65' | 'zlq_eb90' | 'dms_eb90';
   standardPrefixEncoding?: 'hex' | 'ascii';
@@ -43,7 +47,7 @@ const defaultEndpoint = (targetType: CommunicationTarget, fresh = true): Communi
   ...(fresh && targetType === 'standard' ? { standardEnvelope: 'zlq_eb90' as const } : {}),
   ...(targetType === 'standard' ? { standardPrefixEncoding: 'hex' as const, standardPrefix: 'EB65EB65' } : {}),
 });
-const endpointKeys = ['targetType', 'host', 'port', 'mode', 'enabled', 'wrapStandard', 'standardEnvelope', 'standardPrefixEncoding', 'standardPrefix'] as const;
+const endpointKeys = ['interfaceName', 'completeDatagramOnly', 'targetType', 'host', 'port', 'mode', 'enabled', 'wrapStandard', 'standardEnvelope', 'standardPrefixEncoding', 'standardPrefix'] as const;
 const fail = (status: string, message: string): never => { throw Object.assign(new Error(message), { status }); };
 const isNotFound = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 function prefixProblem(config: CommunicationEndpoint): [string, string] | undefined {
@@ -65,12 +69,32 @@ const cleanEndpoint = (value: unknown, targetType: CommunicationTarget): Communi
       || !['eb65', 'zlq_eb90', 'dms_eb90'].some(layout => result.standardEnvelope === layout))) {
     fail('INVALID_ENVELOPE', '标准接口的外层封装格式无效。');
   }
+  if ('completeDatagramOnly' in result && (result.completeDatagramOnly !== true || targetType !== 'standard' || result.wrapStandard !== false))
+    fail('INVALID_ENVELOPE', '原主控接口只接受完整报文，不能追加外层封装。');
+  if (result.interfaceName !== undefined) {
+    const name = typeof result.interfaceName === 'string' ? result.interfaceName.trim() : '';
+    if (!name || name.length > 48 || /[\x00-\x1f\x7f]/.test(name)) fail('INVALID_INTERFACE', '请输入 1 至 48 个字符的接口名称。');
+    result.interfaceName = name;
+  }
   // Retired profile data is deliberately discarded. Unknown keys are not
   // copied into the model-owned, newly written schema.
   delete result.maxDatagramBytes;
   result.targetType = targetType;
   return result as unknown as CommunicationEndpoint;
 };
+const disabledDefault = (target: CommunicationTarget): CommunicationEndpoint => ({
+  ...defaultEndpoint(target), enabled: false, deleted: true,
+});
+function assertDistinctNames(settings: ModelCommunicationSettings) {
+  const names = new Set<string>();
+  for (const item of [settings.standard, settings.dynamics, ...settings.routes ?? []]) {
+    if (item.deleted) continue;
+    const name = (item.interfaceName || (item.targetType === 'standard' ? '标准接口' : '动力学接口')).toLowerCase();
+    if (names.has(name)) fail('INVALID_INTERFACE', '型号中已有同名接口，请使用其他名称。');
+    names.add(name);
+  }
+  return settings;
+}
 function routeIdentity(source: Record<string, unknown>, routes: CommunicationRoute[], target: CommunicationTarget) {
   const interfaceId = source.interfaceId;
   const interfaceName = typeof source.interfaceName === 'string' ? source.interfaceName.trim() : '';
@@ -92,6 +116,11 @@ const assertSettings = (raw: unknown): ModelCommunicationSettings => {
   const endpoint = (rawEndpoint: unknown, targetType: CommunicationTarget) => {
     if (!rawEndpoint || typeof rawEndpoint !== 'object' || Array.isArray(rawEndpoint)) return fail('CONFIGURATION_INVALID', '型号通信配置缺少 ' + targetType + ' 接口；原文件已保留。');
     const source = rawEndpoint as Record<string, unknown>;
+    if ('deleted' in source) {
+      if (source.deleted !== true || source.enabled !== false || 'interfaceId' in source || source.targetType !== targetType)
+        return fail('CONFIGURATION_INVALID', '已删除接口的配置标记无效。');
+      return disabledDefault(targetType);
+    }
     const isLoopback = source.host === '::1' || source.host === '0:0:0:0:0:0:0:1'
       || (typeof source.host === 'string' && isIP(source.host) === 4 && source.host.startsWith('127.'));
     if ((source.targetType !== undefined && source.targetType !== targetType)
@@ -118,7 +147,8 @@ const assertSettings = (raw: unknown): ModelCommunicationSettings => {
       routes.push({ ...endpoint(item, item.targetType), ...identity });
     }
   }
-  return { schemaVersion: 1, revision, standard: endpoint(value.standard, 'standard'), dynamics: endpoint(value.dynamics, 'dynamics'), ...(routes.length ? { routes } : {}) };
+  return assertDistinctNames({ schemaVersion: 1, revision, standard: endpoint(value.standard, 'standard'),
+    dynamics: endpoint(value.dynamics, 'dynamics'), ...(routes.length ? { routes } : {}) });
 };
 const pathExists = async (value: string) => { try { await lstat(value); return true; } catch (error) { if (isNotFound(error)) return false; throw error; } };
 
@@ -227,12 +257,19 @@ export class ModelCommunicationSettingsService {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fail('INVALID_ARGUMENT', '需要完整接口配置对象。');
     if (targetType !== 'standard' && targetType !== 'dynamics') return fail('INVALID_TARGET_TYPE', '接口目标无效。');
     const fields = raw as Record<string, unknown>;
-    const named = 'interfaceId' in fields || 'interfaceName' in fields;
+    const named = 'interfaceId' in fields;
+    if ('deleted' in fields) return fail('INVALID_INTERFACE', '已删除的接口不能直接修改。');
     const prior = named ? current.routes?.find(r => r.interfaceId === fields.interfaceId) : current[targetType];
     const identity = named ? routeIdentity(fields, (current.routes ?? []).filter(r => r !== prior), targetType) : undefined;
     if (prior && prior.targetType !== targetType) return fail('INVALID_TARGET_TYPE', '已保存的接口不可变更所属目标。');
-    const base = prior ?? defaultEndpoint(targetType);
+    if (prior?.deleted && fields.restoreDefault !== true)
+      return fail('INVALID_INTERFACE', '该默认接口已删除，请在通信设置中显式恢复。');
+    const base = prior && !prior.deleted ? prior : defaultEndpoint(targetType);
     const config = cleanEndpoint({ ...base, ...raw }, targetType);
+    if (fields.targetType !== undefined && fields.targetType !== targetType)
+      return fail('INVALID_TARGET_TYPE', '接口所属目标不一致。');
+    if (prior && !prior.deleted && prior.completeDatagramOnly !== config.completeDatagramOnly)
+      return fail('INVALID_ENVELOPE', '不能更改已有接口的完整报文限制。');
     if (isIP(config.host) === 0) fail('INVALID_TARGET', '目标 IP 格式无效。');
     if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) fail('INVALID_INTERFACE', 'UDP 端口需为 1–65535。');
     if (config.mode !== 'simulation' && config.mode !== 'real') fail('INVALID_INTERFACE_MODE', '接口必须为仿真或真实设备。');
@@ -251,10 +288,10 @@ export class ModelCommunicationSettingsService {
     const simulationLoopback = config.host === '::1' || config.host === '0:0:0:0:0:0:0:1'
       || (isIP(config.host) === 4 && config.host.startsWith('127.'));
     if (config.mode === 'simulation' && !simulationLoopback) fail('SIMULATION_TARGET_REQUIRED', '仿真接口仅允许 loopback 目标。');
-    if (!identity) return { settings: { ...current, [targetType]: config }, configuration: config };
+    if (!identity) return { settings: assertDistinctNames({ ...current, [targetType]: config }), configuration: config };
     const route = { ...config, ...identity };
     const routes = prior ? current.routes!.map(r => r === prior ? route : r) : [...current.routes ?? [], route];
-    return { settings: { ...current, routes }, configuration: route };
+    return { settings: assertDistinctNames({ ...current, routes }), configuration: route };
   }
 
   async check(modelId: string, targetType: CommunicationTarget, raw: unknown, signal: AbortSignal): Promise<SettingsResult> {
@@ -307,8 +344,14 @@ export class ModelCommunicationSettingsService {
       if (!await pathExists(file)) return fail('VERSION_CONFLICT', '接口配置文件已移除。');
       const current = assertSettings(JSON.parse(await readFile(file, 'utf8')));
       if (current.revision !== expectedRevision) return fail('VERSION_CONFLICT', '接口配置已变化，请重新打开。');
-      if (!current.routes?.some(r => r.interfaceId === interfaceId)) return fail('INVALID_INTERFACE', '无法删除内置接口或不存在的接口。');
-      const settings = { ...current, routes: current.routes.filter(r => r.interfaceId !== interfaceId), revision: randomUUID() };
+      const settings = { ...current, revision: randomUUID() };
+      if (interfaceId === 'standard' || interfaceId === 'dynamics') {
+        if (current[interfaceId].deleted) return fail('INVALID_INTERFACE', '接口已删除。');
+        settings[interfaceId] = disabledDefault(interfaceId);
+      } else {
+        if (!current.routes?.some(r => r.interfaceId === interfaceId)) return fail('INVALID_INTERFACE', '接口不存在。');
+        settings.routes = current.routes.filter(r => r.interfaceId !== interfaceId);
+      }
       signal.throwIfAborted();
       await this.save(file, settings, current.revision);
       return { status: 'OK', settings, persisted: true };

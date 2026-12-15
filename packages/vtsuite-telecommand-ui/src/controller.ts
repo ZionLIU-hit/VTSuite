@@ -10,7 +10,7 @@ export function reconcileFieldIds(fieldIds: string[], removedIndices: number[], 
   addedIds.forEach((id, index) => ids.splice(insertionIndex + index, 0, id));
   return ids;
 }
-import { canSendPending, editPending, pendingBin, pendingInput, pendingStep, validatePending, type PendingItem, type PendingRoute, type QueueEdit, type TestBridge } from './pending.js';
+import { acceptsContent, canSendPending, editPending, pendingBin, pendingInput, pendingStep, validatePending, type PendingItem, type PendingRoute, type QueueEdit, type TestBridge } from './pending.js';
 import { hasUniqueDecodedMatch } from './workspace-actions.js';
 import { compileInjection, injectionName, isParameterInjection, type ParameterItem } from './parameter-table.js';
 import { compileReplacement, replacementName, isTelemetryReplacement, type ReplacementRow } from './telemetry-replacement.js';
@@ -339,7 +339,8 @@ export class TelecommandController {
       if (result.status !== 'OK' || !Array.isArray(result.interfaces)) return;
       const targetType = state.modal?.request?.targetType ?? state.preview?.targetType ?? state.definition?.target_type ?? 'standard';
       const endpoint = result.interfaces.find((item: Record<string, any>) => item.targetType === targetType)?.configuration;
-      if (typeof endpoint?.revision === 'string' && endpoint.revision) this.invalidateCommunicationPreview(modelId, false, endpoint.revision);
+      const revision = result.revision ?? endpoint?.revision;
+      if (typeof revision === 'string' && revision) this.invalidateCommunicationPreview(modelId, false, revision);
     } catch { /* A failed check does not change the saved preview; the final Native send gate remains authoritative. */ }
   }
   async refreshFirmwareStatus(modelId = this.activeId) {
@@ -1169,7 +1170,8 @@ export class TelecommandController {
     if (!rows.length || s.modelId !== model || rows.some(r => r.model !== model)) throw Error('型号已切换，未加入待发区。');
     this.patch({ page: 'catalog', mode: 'bin', pending: [...s.pending, ...rows], currentPending: rows[0].key }, model);
   }
-  async enqueueBins(resourceIds: string[], expectedModelId = this.activeId, splitHashes?: readonly string[]) {
+  async enqueueBins(resourceIds: string[], expectedModelId = this.activeId, splitHashes?: readonly string[],
+      routes?: ReadonlyMap<string, import('./pending.js').PendingRoute>) {
     const start = this.getSnapshot();
     if (!resourceIds.length || start.modelId !== expectedModelId || !expectedModelId) return false;
     let done = false;
@@ -1182,6 +1184,14 @@ export class TelecommandController {
         if (splitHashes && !expectedVersion) throw Error('缺少切包校验信息。');
         const result = await this.api('tc.bin.verify', { resourceId, ...(expectedVersion ? { expectedVersion } : {}) }, id);
         const entry = pendingBin(id, resourceId, result);
+        const route = routes?.get(resourceId);
+        if (route) {
+          if (!route.enabled || !route.revision || route.targetType !== entry.target || !acceptsContent(route, entry.semantics))
+            throw Error('所选接口不可用或与指令内容不匹配，请重新选择。');
+          entry.interfaceId = route.interfaceId;
+          entry.interfaceName = route.interfaceName;
+          entry.interfaceRevision = route.interfaceId ? route.revision : undefined;
+        }
         if (expectedVersion && entry.hash !== expectedVersion) throw Error('指令内容已改变，请重新核对。');
         if (splitHashes && (entry.target !== 'standard' || entry.semantics !== 'command_payload')) throw Error('切包接口或报文类型不匹配。');
         rows.push(entry);
@@ -1205,7 +1215,7 @@ export class TelecommandController {
   }
   setPendingInterface(key: string, route: import('./pending.js').PendingRoute) {
     const s = this.getSnapshot(), item = s.pending.find(row => row.key === key);
-    if (!item || s.busy || s.modal || item.model !== s.modelId || !route.enabled || item.target !== route.targetType ||
+    if (!item || s.busy || s.modal || item.model !== s.modelId || !route.enabled || !acceptsContent(route, item.semantics) || item.target !== route.targetType ||
         !canSendPending(item)) return;
     this.patch({ currentPending: key, error: '', pending: s.pending.map(row => row !== item ? row : {
       ...row, interfaceId: route.interfaceId, interfaceName: route.interfaceName, interfaceRevision: route.interfaceId ? route.revision : undefined,
@@ -1252,7 +1262,7 @@ export class TelecommandController {
     const s = this.getSnapshot();
     if (!model || model !== s.modelId || s.page !== 'catalog' || s.busy || s.modal || s.binSettingsDirty) return;
     const meta = file.metadata;
-    if (!route.enabled || !route.revision || route.targetType !== (meta.targetType || 'standard'))
+    if (!route.enabled || !acceptsContent(route, meta.payloadSemantics) || !route.revision || route.targetType !== (meta.targetType || 'standard'))
       return this.patch({ error: '请先选择已启用的匹配接口。' });
     const expected = (file.resourceId === s.binId && s.binVerifiedHash) || meta.catalogHash || meta.lastVerifiedHash;
     await this.work('发送指令', async id => {

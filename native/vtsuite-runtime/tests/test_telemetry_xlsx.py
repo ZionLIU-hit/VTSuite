@@ -1,6 +1,7 @@
 """Offline bridge checks. Run with the packaged python.exe -B or Python + lxml."""
 import json
 import sys
+import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
@@ -79,6 +80,38 @@ def run(root):
                  ["C", "重复", 16, 1, "", "", "无符号整数"]])
     draft = tm.import_xlsx(book)
     assert draft["statistics"]["error_count"] == 3 and draft["statistics"]["telemetry_count"] == 1
+    # Text escaping and Unicode must survive the streaming worksheet boundary.
+    names = ["A&B <采样>", "字段\r\n名称", "  保留空白  ", "=2+2", "😀字节"]
+    write(book, [[f"TM{i}", names[i % len(names)], i * 8, 1] for i in range(260)])
+    with zipfile.ZipFile(book) as archive:
+        assert archive.testzip() is None
+    (_, visible), = excel.read_xlsx(book, "")
+    assert len(visible) == 261
+    assert all(visible[i+1]["cells"][1] == names[i % len(names)].strip() for i in range(260))
+    for invalid in ("bad\x00text", "😀" * 16384):
+        try:
+            write(book, [["T", invalid]])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid XML / oversized cell accepted")
+
+    # Exactly one response per input, even for a failed export. EOF closes the worker.
+    copies = [root / "分包一.xlsx", root / "分包二.xlsx"]
+    requests = [{"input": str(doc), "output": str(copy)} for copy in copies]
+    requests.insert(1, {"input": str(root / "missing.json"), "output": str(book)})
+    worker = subprocess.run(
+        [sys.executable, "-B", str(Path(tm.__file__).with_name("main.py")), "protocol-xlsx-worker"],
+        input="".join(json.dumps(r) + "\n" for r in requests).encode(), capture_output=True,
+        check=True, timeout=30,
+    )
+    assert [json.loads(line)["ok"] for line in worker.stdout.splitlines()] == [True, False, True]
+    for copy in copies:
+        assert tm.import_xlsx(copy)["protocol"]["notes"] == metadata["notes"]
+        with zipfile.ZipFile(copy) as archive:
+            assert b'autoFilter ref="A1:K3"' in archive.read("xl/worksheets/sheet1.xml")
+            assert b'state="hidden"' in archive.read("xl/workbook.xml")
+
     # The shared reader/writer must keep the existing testing workbook intact.
     excel.export_xlsx(book, [["=1+1", "内容", "0"]])
     (sheet, content), = excel.read_xlsx(book, "")
