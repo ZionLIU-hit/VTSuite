@@ -1,4 +1,4 @@
-import { appendProtocol } from './batch-exchange.js';
+import { appendProtocol, combineProtocols, type PacketConflictAction } from './batch-exchange.js';
 import { mergePacket, renumberPacketConflicts } from './packet-exchange.js';
 import { offsetDefinitions } from './eds-offset.js';
 import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
@@ -166,7 +166,7 @@ export interface TmState {
 }
 export type PacketDestination = { packetId: string; name: string; replace: boolean };
 type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'metadata' | 'originalMetadata' | 'dirty' | 'editorIssues'> & { importDraft?: TmResult; sourceName?: string; isNew?: boolean; offsetError?: string; offsetText?: string;
-  importTarget?: { resourceId: string; base: ProtocolDraft; previousOffset: number; packet?: PacketDestination };
+  importTarget?: { resourceId: string; base: ProtocolDraft; previousOffset: number; packet?: PacketDestination; actions?: Record<string, PacketConflictAction>; replaceFlat?: boolean };
   packetImport?: PacketDestination & { parent: ProtocolDraft } };
 
 export function packetDestination(editor?: ProtocolDraft) {
@@ -174,12 +174,14 @@ export function packetDestination(editor?: ProtocolDraft) {
 }
 
 // A multi-packet workbook and a multi-file batch retain their individual packet routes.
-function workbookDestination(editor: ProtocolDraft): PacketDestination | undefined {
+function workbookDestination(editor: ProtocolDraft, base: ProtocolDraft): PacketDestination | undefined {
   if (!editor.sourceName || !/\.xlsx$/i.test(editor.sourceName) || editor.importDraft?.sourceNames?.length > 1) return;
   const packets: Definition[] = editor.metadata?.telemetryModel?.packets ?? [];
   if (packets.length > 1 || (!packets.length && new Set(editor.definitions.map(d => d.subsystem).filter(Boolean)).size > 1)) return;
   const name = packets[0]?.name?.trim() || editor.sourceName.replace(/\.xlsx$/i, '');
-  return { packetId: '', name, replace: false };
+  const existing: Definition[] = base.metadata?.telemetryModel?.packets ?? [];
+  const matches = existing.filter(p => (packets[0]?.id && packets[0].id === p.id) || (p.name || p.id) === name);
+  return { packetId: matches.length === 1 ? matches[0].id : '', name, replace: false };
 }
 
 const initial = (modelId: string): TmState => ({ modelId, resources: [], libraryCategories: [], saveLocations: {}, definitions: [], originals: [], page: 'live', packet: '', query: '', selected: [], values: {}, historyReplay: false, paused: false, twoColumns: true, autoUpdateFollowing: false, dirty: false, editorIssues: [], externalChange: false, busy: '', error: '', notice: '', pages: [], workspaceDockLoaded: false, plotStreams: {}, plotReferences: [], plotSamples: [], plotType: 'time', plotTemplates: [], tableDisplay: {}, agentExpanded: false, modal: null });
@@ -908,7 +910,7 @@ export class TelemetryController {
       const incoming = await this.readImportDraft(draft, state.modelId);
       if (this.getSnapshot().modelId !== state.modelId || this.getSnapshot().editor !== parent)
         throw Error('编辑中的协议已改变，请重新选择。');
-      const name = draft.sourceName.replace(/\.xlsx$/i, '');
+      const name = incoming.telemetryModel?.packets?.[0]?.name?.trim() || draft.sourceName.replace(/\.xlsx$/i, '');
       this.setImportDraft(draft, incoming, draft.sourceName, { parent, packetId, name, replace: false });
       if (incoming.edsByteOffset == null && parent.metadata?.edsByteOffset)
         this.setEdsOffset(String(parent.metadata.edsByteOffset));
@@ -946,11 +948,22 @@ export class TelemetryController {
     this.patch({ editor: { ...parent, definitions, metadata, dirty: true, editorIssues: [] },
       modal: null, error: '', notice: '分包已加入编辑草稿。' });
   }
-  async pickImportProtocol() {
+  setReplaceFlat(replaceFlat: boolean) {
+    const { busy, editor } = this.getSnapshot();
+    const target = editor?.importTarget;
+    if (busy || !target || target.base.metadata?.telemetryModel?.packets?.length) return;
+    this.patchEditor({ importTarget: { ...target, replaceFlat } });
+  }
+  setMergeActions(actions: Record<string, PacketConflictAction>) {
+    const { busy, editor } = this.getSnapshot();
+    const target = editor?.importTarget;
+    if (!busy && target && !target.packet) this.patchEditor({ importTarget: { ...target, actions } });
+  }
+  async pickImportProtocol(folder = false) {
     const current = this.getSnapshot();
     if (current.editor?.dirty || current.dirty) { this.patch({ error: '请先保存或放弃当前协议草稿。' }); return; }
-    await this.run('导入遥测协议', async () => {
-      const draft = await this.call('pick_import_protocol', { modelId: current.modelId });
+    await this.run(folder ? '合并文件夹中的 XLSX' : '导入遥测协议', async () => {
+      const draft = await this.call('pick_import_protocol', { modelId: current.modelId, ...(folder ? { folder } : {}) });
       if (current.modelId !== this.selectedId || current.editor !== this.getSnapshot().editor) return;
       if (draft.status !== 'OK') throw new Error(draft.message ?? draft.status);
       if (draft.draftId) await this.loadImportDraft(draft, draft.sourceName);
@@ -971,7 +984,17 @@ export class TelemetryController {
   }
   private async loadImportDraft(draft: TmResult, sourceName?: string) {
     const modelId = this.selectedId, incoming = await this.readImportDraft(draft, modelId);
-    if (modelId === this.selectedId) this.setImportDraft(draft, incoming, sourceName);
+    if (modelId !== this.selectedId) return;
+    // Only promote the implicit filename group of a plain sheet. Preserve
+    // intentionally ungrouped definitions from a saved workbook as-is.
+    const stem = sourceName?.replace(/\.xlsx$/i, '');
+    if (sourceName && /\.xlsx$/i.test(sourceName) && !draft.sourceNames && !draft.errorTotal
+        && incoming.telemetry.length && !incoming.telemetryModel?.packets?.length
+        && incoming.telemetry.every((row: Definition) => row.subsystem === stem && !row.packetBindings?.length)) {
+      const grouped = combineProtocols([{ sourceName, protocol: incoming }]);
+      grouped.protocolName = incoming.protocolName || stem;
+      this.setImportDraft(draft, grouped, sourceName);
+    } else this.setImportDraft(draft, incoming, sourceName);
   }
   private async readImportDraft(draft: TmResult, modelId: string): Promise<Definition> {
       const protocol = draft.protocol ?? draft.draft?.protocol ?? {};
@@ -1041,17 +1064,20 @@ export class TelemetryController {
           || modelId !== this.selectedId)
         throw Error('导入草稿已改变，请重新确认。');
       this.patchEditor({ importDraft: displayedDraft });
+      const target = current?.importTarget;
+      // Keep the version and original snapshot for the normal patch/save checks.
+      const base = target?.replaceFlat && !target.base.metadata?.telemetryModel?.packets?.length
+        ? { ...target.base, definitions: [] } : target?.base;
       if (packet) {
-        const parent = current?.importTarget?.base ?? current?.packetImport?.parent;
+        const parent = base ?? current?.packetImport?.parent;
         if (parent && result.valid && !Number(result.errorTotal) && (!warningReviewRequired || warningReviewAccepted))
           this.applyPacketImport(parent, packet, protocol);
         return;
       }
-      if (current?.importTarget) {
+      if (target && base) {
         if (!result.valid || Number(result.errorTotal) || (warningReviewRequired && !warningReviewAccepted)) return;
-        const { base } = current.importTarget;
         const { telemetry, ...metadata } = appendProtocol(
-          { ...base.metadata, telemetry: base.definitions.map(storedDefinition) }, protocol, current.sourceName || '导入分包');
+          { ...base.metadata, telemetry: base.definitions.map(storedDefinition) }, protocol, current.sourceName || '导入分包', target.actions ?? {});
         this.patch({ editor: { ...base, definitions: telemetry, metadata, dirty: true }, modal: null,
           notice: '已合并至目标协议草稿，保存后生效。' }, modelId);
         return;
@@ -1325,7 +1351,7 @@ export class TelemetryController {
       if (state.modelId !== this.selectedId || this.getSnapshot().editor !== editor) return;
       const offset = base ? Number(base.metadata?.edsByteOffset ?? 0) : previousOffset;
       const definitions = offsetDefinitions(editor.definitions, Number(editor.metadata?.edsByteOffset ?? 0), offset);
-      this.patchEditor({ importTarget: base ? { resourceId, base, previousOffset, packet: workbookDestination(editor) } : undefined,
+      this.patchEditor({ importTarget: base ? { resourceId, base, previousOffset, packet: workbookDestination(editor, base) } : undefined,
         definitions, metadata: { ...editor.metadata, edsByteOffset: offset }, offsetText: undefined, offsetError: undefined });
     });
   }

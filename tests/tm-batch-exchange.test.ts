@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import type { NativeModelScope } from '../packages/vtsuite-runtime-host/src/access.js';
 import type { TelemetryService } from '../packages/vtsuite-telemetry/src/service.js';
 import { appendProtocol, combineProtocols } from '../packages/vtsuite-telemetry-ui/src/batch-exchange.js';
-import { exportPacketWorkbooks, importProtocolBatch } from '../packages/vtsuite-telemetry-ui/src/batch-host.js';
+import { exportPacketWorkbooks, importProtocolBatch, importWorkbookFolder } from '../packages/vtsuite-telemetry-ui/src/batch-host.js';
 
 const row = (id: string, streamPosition = 0) => ({ id, name: id, dataType: 'UInt8', streamPosition, declaredLength: 1 });
 const input = (name: string, id: string) => ({
@@ -56,6 +56,66 @@ async function fixture() {
   const signal = new AbortController().signal;
   return { directory, scope, signal, cleanup: () => rm(directory, { recursive: true, force: true }) };
 }
+
+test('folder import uses immediate XLSX files in natural order, skipping temp files and subfolders', async () => {
+  const { directory, scope, signal, cleanup } = await fixture();
+  const files: string[] = [];
+  const service = {
+    async importPickedProtocol(_: unknown, file: string) {
+      files.push(path.basename(file));
+      return { status: 'OK', draftId: 'd', definitions: [row('tm' + files.length)], total: 1 };
+    },
+    async request(method: string, args: any) {
+      assert.equal(method, 'tm.protocol.importValidate');
+      assert.equal(args.protocol.protocolName, path.basename(directory));
+      assert.deepEqual(args.protocol.packetOrder, files.map(file => file.split('.')[0]));
+      return { status: 'OK', draftId: args.draftId };
+    },
+  } as unknown as TelemetryService;
+  try {
+    await mkdir(path.join(directory, '子目录.xlsx'));
+    for (const file of ['子目录.xlsx/忽略.xlsx', '~$包.xlsx', '其他.xml', '旧版.xls'])
+      await writeFile(path.join(directory, file), '');
+    const run = () => importWorkbookFolder(service, scope, directory, signal);
+    await assert.rejects(run(), /没有可导入的 XLSX/);
+    await writeFile(path.join(directory, '包10.XLSX'), '');
+    const single = await run();
+    assert.equal(single.sourceName, path.basename(directory));
+    assert.deepEqual(single.sourceNames, ['包10.XLSX']);
+    files.length = 0;
+    for (const file of ['包2.xlsx', '包1.xlsx', '包02.xlsx']) await writeFile(path.join(directory, file), '');
+    const batch = await run();
+    assert.deepEqual(batch.sourceNames, ['包1.xlsx', '包02.xlsx', '包2.xlsx', '包10.XLSX']);
+    assert.deepEqual(files, batch.sourceNames);
+    await assert.rejects(importWorkbookFolder(service, scope, directory, AbortSignal.abort()), { status: 'CANCELLED' });
+  } finally { await cleanup(); }
+});
+
+test('folder import reports a failed workbook by name and never validates a partial draft', async () => {
+  const { directory, scope, signal, cleanup } = await fixture();
+  try {
+    for (const file of ['甲.xlsx', '乙.xlsx']) await writeFile(path.join(directory, file), '');
+    for (const failure of [
+      { status: 'PARSE_ERROR', message: '格式错误' },
+      { errorTotal: 1, issues: [{ severity: 'error', message: '列缺失' }] },
+      { definitions: [], total: 0 },
+      { total: 2 },
+    ]) {
+      let validated = false;
+      const service = {
+        async importPickedProtocol(_: unknown, file: string) {
+          return { draftId: 'd', definitions: [row('a')], ...(file.endsWith('乙.xlsx') ? failure : {}) };
+        },
+        async request(method: string) {
+          if (method === 'tm.protocol.importValidate') validated = true;
+          return { status: 'FAILED', message: '分页读取失败' };
+        },
+      } as unknown as TelemetryService;
+      await assert.rejects(importWorkbookFolder(service, scope, directory, signal), /乙\.xlsx.*(格式错误|列缺失|没有可导入|分页读取失败)/);
+      assert.equal(validated, false);
+    }
+  } finally { await cleanup(); }
+});
 
 test('picker drains each page before the next source replaces the draft and validates once', async () => {
   const { directory, scope, signal, cleanup } = await fixture();
@@ -199,13 +259,15 @@ test('native offline XLSX + XML import, JSON save, per-packet XLSX export and re
     assert.equal(exported.files.length, 2);
     assert.match(exported.relativeDirectory, /^\d{8}-\d{6}_[0-9A-F]{8}$/);
     assert.equal(exported.relativeDirectory.slice(-8), saved.version.slice(0, 8).toUpperCase());
-    const imported: Record<string, any> = await merge(exported.files);
+    const imported: Record<string, any> = await importWorkbookFolder(service, scope, path.join(directory, exported.relativeDirectory), signal);
+    assert.equal(imported.sourceName, exported.relativeDirectory);
+    assert.equal(imported.protocol.protocolName, exported.relativeDirectory);
     assert.equal(imported.valid, true, JSON.stringify(imported.issues));
     assert.deepEqual(imported.definitions.map((r: any) => r.id), ['t0', 't1']);
     assert.equal(imported.protocol.edsByteOffset, -10);
     assert.deepEqual(imported.definitions.map((r: any) => r.streamPosition), [2, 2]);
-    assert.deepEqual(imported.protocol.telemetryModel.packets.map((p: any) => p.name),
-      draft.protocol.telemetryModel.packets.map((p: any) => p.name));
+    assert.deepEqual(imported.protocol.telemetryModel.packets.map((p: any) => [p.id, p.name]),
+      draft.protocol.telemetryModel.packets.map((p: any) => [p.id, p.name]));
   } finally {
     await service.dispose();
     await manager.stop();

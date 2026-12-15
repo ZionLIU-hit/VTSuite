@@ -82,3 +82,23 @@
 .vtm-import-dialog .vtm-protocol-review > .vtm-editor-header { flex:0 1 auto; max-height:38%; margin:6px 4px; min-height:0; }
 .vtm-import-dialog .vtm-editor-header > fieldset:only-child { grid-column:1/-1; }
 .vtm-import-dialog .vtm-review-issues,.vtm-import-dialog .vtm-review-mapping { flex:0 1 42%; border-bottom:1px solid var(--tm-border); }
+
+.vtm-import-sources { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); gap:12px; margin-bottom:18px; }
+.vtm-import-sources > button { display:grid; justify-items:start; gap:7px; text-align:left; padding:16px; border-radius:8px; white-space:normal; }
+.vtm-import-sources > button:is(:hover,:focus-visible) { border-color:var(--tm-accent); background:color-mix(in srgb,var(--tm-accent) 5%,var(--tm-bg)); }
+.vtm-import-sources svg { width:25px; height:25px; fill:none; stroke:var(--tm-accent); stroke-width:1.6; stroke-linejoin:round; }
+.vtm-import-sources span,.vtm-plan-row span,.vtm-plan-all { color:var(--tm-muted); font-size:13px; }
+.vtm-import-picker .vtm-open-file { border-top:1px solid var(--tm-border); padding-top:14px; flex-wrap:wrap; }
+.vtm-import-picker input { min-width:120px; }
+.vtm-import-dialog:has(.vtm-packet-plan[open]) { height:min(90vh,740px)!important; }
+.vtm-packet-plan { flex:none; margin:0 16px; border-bottom:1px solid var(--tm-border); }
+.vtm-packet-plan summary { padding:8px 0; font-weight:600; cursor:pointer; }
+.vtm-packet-plan summary span,.vtm-packet-plan summary strong { font-weight:400; margin-left:16px; font-size:13px; color:var(--tm-muted); }
+.vtm-packet-plan strong,.vtm-packet-plan summary strong { color:var(--dsw-alias-label-warning,#a4680e); }
+.vtm-plan-list { max-height:min(21vh,172px); overflow:auto; margin-bottom:6px; }
+.vtm-plan-row { display:grid; align-items:center; grid-template-columns:minmax(0,1fr) 68px minmax(0,1fr) 150px; gap:12px; padding:4px 10px; min-height:34px; }
+.vtm-plan-row:nth-child(odd) { background:var(--dsw-alias-bg-layer-1,#f6f8fa); }
+.vtm-plan-row :is(span,b) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.vtm-plan-row strong { font-size:13px; }
+.vtm-plan-all { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px; }
+.vtm-plan-all button { padding:2px 8px; }

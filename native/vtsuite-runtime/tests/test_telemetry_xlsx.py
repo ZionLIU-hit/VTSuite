@@ -11,11 +11,84 @@ from word_bridge import telemetry_xlsx as tm
 from word_bridge import testing_excel as excel
 
 
-def write(path, rows):
-    excel.write_workbook(path, [("测试", [18] * 11, [tm.HEADERS, *rows], False)])
+def write(path, rows, headers=tm.LEGACY_HEADERS):
+    excel.write_workbook(path, [("测试", [18] * len(headers), [headers, *rows], False)])
+
+
+def check_extended_template(root):
+    book = root / "新版.xlsx"
+    doc = root / "新版.json"
+    headers = ("符号", "参数代号", "参数名称", "参数", "设备代号", "设备名称", "起始位", "长度",
+               "公式", "公式系数", "数据类型", "单位", "精度", "正常值范围", "缺省显示类型",
+               "物理意义", "条件", "字节顺序")
+    data = [
+        ["a", "TM001", "供电状态", "sc", "1_SC", "单元", 0, 0.125, "Func001", "/", "无符号整数",
+         "/", "", "/", "显示物理意义", "0:未加电；1:已加电"],
+        ["b", "TM002", "温度", "sc", "1_SC", "", 8, 2, "Func007", "0.1", "补码整数_2字节",
+         "℃", 3, "[-40,85]", "十进制", "/", "a == 1", "Intel"],
+        ["c", "TM003", "采样", "", "", "", 24, 3, "Func002", "/", "补码整数_3字节",
+         "/", "", "/", "十进制", "/", "TM002 >= -30", "大端序"],
+    ]
+    write(book, data, headers)
+    draft = tm.import_xlsx(book)
+    assert not draft["issues"], draft["issues"]
+    assert tuple(draft["tables"][0]["headers"]) == headers
+    protocol = draft["protocol"]
+    a, b, c = protocol["telemetry"]
+    assert a["id"] == "TM001" and a["sourceSymbol"] == "a" and a["bitWidth"] == 1
+    assert "decodeCondition" not in a and "payloadByteOrderOverride" not in a
+    assert a["enumMapping"] == {"0": "未加电", "1": "已加电"}
+    assert b["satelliteAttributes"]["xlsx"] == {"参数": "sc", "设备代号": "1_SC", "精度": "3"}
+    assert b["decodeCondition"] == {"kind": "criterion", "telemetryId": "TM001", "operator": "=", "value": "1"}
+    assert b["endianness"] == "LittleEndian" and b["payloadByteOrderOverride"] == "little"
+    assert c["endianness"] == "BigEndian" and c["payloadByteOrderOverride"] == "big"
+    assert c["decodeCondition"]["value"] == "-30" and c["decodeCondition"]["operator"] == ">="
+    # A reference must still be readable outside VTSuite without its hidden metadata.
+    compound = {"kind": "all", "children": [b["decodeCondition"], c.pop("decodeCondition")]}
+    protocol["conditionDefinitions"] = {"ref1": compound}
+    protocol["telemetryModel"] = {"packets": [{"id": "P1", "byte_order": "little"}]}
+    a["packetBindings"] = c["packetBindings"] = [{"packetId": "P1"}]
+    c["conditionRef"] = "ref1"
+    doc.write_text(json.dumps(protocol), encoding="utf8")
+    tm.export_xlsx(doc, book)
+    assert tm.import_xlsx(book)["protocol"] == protocol
+    (_, visible), (_, hidden) = excel.read_xlsx(book, "")
+    cells = [row["cells"] for row in visible]
+    assert tuple(cells[0]) == headers
+    assert cells[1][-1] == "小端"  # Inherited from packet, c overrides it.
+    assert cells[2][-2:] == ["TM001 = 1", "小端"] and cells[3][-1] == "大端"
+    assert json.loads(cells[3][-2]) == compound
+    write(book, cells[1:], headers)
+    _, reread_b, reread_c = tm.import_xlsx(book)["protocol"]["telemetry"]
+    assert reread_b["decodeCondition"] == b["decodeCondition"] and reread_c["decodeCondition"] == compound
+    assert reread_b["sourceSymbol"] == "b" and reread_b["payloadByteOrderOverride"] == "little"
+    cells[2][0], cells[2][-2], cells[2][-1] = "sensor", "", "Motorola"
+    cells[3][-2], cells[3][-1] = "sensor != 2", ""
+    excel.write_workbook(book, [
+        ("测试", [18] * len(headers), cells, False),
+        (tm._META, [18, 18], [row["cells"] for row in hidden], True),
+    ])
+    _, updated_b, updated_c = tm.import_xlsx(book)["protocol"]["telemetry"]
+    assert "decodeCondition" not in updated_b and updated_b["payloadByteOrderOverride"] == "big"
+    assert updated_b["sourceSymbol"] == "sensor" and updated_b["endianness"] == "BigEndian"
+    assert updated_c["decodeCondition"] == {"kind": "criterion", "telemetryId": "TM002", "operator": "!=", "value": "2"}
+    assert "conditionRef" not in updated_c and "payloadByteOrderOverride" not in updated_c
+    # Recognize columns by name if optional metadata is absent or fields were moved.
+    subset = [1, 2, 0, 6, 7, 8, 9, 10, 11, 13, 14, 15, 17, 16]
+    write(book, [[r[i] for i in subset] for r in cells[1:]], [headers[i] for i in subset])
+    compact = tm.import_xlsx(book)
+    assert not compact["issues"], compact["issues"]
+    assert compact["protocol"]["telemetry"][2]["decodeCondition"] == updated_c["decodeCondition"]
+    data[1][-1] = "unknown"
+    data[2][-2] = "broken condition"
+    write(book, data, headers)
+    draft = tm.import_xlsx(book)
+    assert draft["statistics"]["error_count"] == 2
+    assert [r["id"] for r in draft["protocol"]["telemetry"]] == ["TM001"]
 
 
 def run(root):
+    check_extended_template(root)
     book = root / "重读.xlsx"
     write(book, [
         ["0001", "开关", 0, 0.125, "Func001", "/", "无符号整数", "/", "/", "对查值", "0:未加电 1：加电"],
@@ -52,19 +125,26 @@ def run(root):
         assert b'state="hidden"' in archive.read("xl/workbook.xml")
     (_, visible), (_, hidden) = excel.read_xlsx(book, "")
     assert visible[0]["cells"] == list(tm.HEADERS)
-    assert visible[1]["cells"][4:9] == ["Func0010", "2,-1", "补码整数_3字节", "/", "/"]
-    assert visible[2]["cells"][2:6] == ["27", "0.25", "func15", "K1"]
+    assert visible[1]["cells"][8:14] == ["Func0010", "2,-1", "补码整数_3字节", "/", "", "/"]
+    assert visible[2]["cells"][6:10] == ["27", "0.25", "func15", "K1"]
     original = tm.import_xlsx(book)["protocol"]
     assert original["notes"] == metadata["notes"]
     for item, restored in zip(fields, original["telemetry"]):
         for key, value in item.items():
             assert restored[key] == value, key
 
-    visible[2]["cells"][4:6] = ["Func007", "2"]
-    visible[1]["cells"][1] = "新名称"
-    visible[1]["cells"][7:9] = ["kPa", "0~100"]
+    # Previously exported 11-column sheets still carry settings via hidden metadata.
     excel.write_workbook(book, [
-        ("测试", [18] * 11, [visible[i]["cells"] for i in (0, 2, 1)], False),
+        ("旧版", [18] * 11, [tm.LEGACY_HEADERS, *(tm._core_cells(field) for field in fields)], False),
+        (tm._META, [18, 18], [row["cells"] for row in hidden], True),
+    ])
+    assert tm.import_xlsx(book)["protocol"] == original
+
+    visible[2]["cells"][8:10] = ["Func007", "2"]
+    visible[1]["cells"][2] = "新名称"
+    visible[1]["cells"][11:14] = ["kPa", "", "0~100"]
+    excel.write_workbook(book, [
+        ("测试", [18] * len(tm.HEADERS), [visible[i]["cells"] for i in (0, 2, 1)], False),
         (tm._META, [18, 18], [row["cells"] for row in hidden], True),
     ])
     rows = tm.import_xlsx(book)["protocol"]["telemetry"]
@@ -109,7 +189,7 @@ def run(root):
     for copy in copies:
         assert tm.import_xlsx(copy)["protocol"]["notes"] == metadata["notes"]
         with zipfile.ZipFile(copy) as archive:
-            assert b'autoFilter ref="A1:K3"' in archive.read("xl/worksheets/sheet1.xml")
+            assert b'autoFilter ref="A1:R3"' in archive.read("xl/worksheets/sheet1.xml")
             assert b'state="hidden"' in archive.read("xl/workbook.xml")
 
     # The shared reader/writer must keep the existing testing workbook intact.

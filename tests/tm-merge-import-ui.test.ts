@@ -147,3 +147,52 @@ test('explicit import renumber keeps originals and unconflicted IDs, remapping w
   assert.deepEqual(editor().definitions.map(d=>d.id),['X0','X1','X3','X2']);
   assert.equal(editor().definitions[0].name,'旧值');
 });
+
+test('folder selection and per-packet replacement only change the target draft', async t => {
+  const {controller, calls} = fixture();
+  t.after(() => controller.dispose());
+  await controller.pickImportProtocol(true);
+  assert.equal(calls[0].folder, true);
+  const preview = () => controller.getSnapshot().editor!;
+  controller.patchEditor({ metadata: { ...preview().metadata,
+    telemetryModel: { packets: [{id:'B', name:'电源'}, {id:'C', name:'温度'}] } } });
+  await controller.selectImportTarget('base');
+  controller.setMergeActions({ B:'replace' });
+  assert.equal(preview().importTarget?.base.definitions.length, 2);
+  await controller.confirmImport();
+  assert.equal(controller.getSnapshot().error, '');
+  assert.deepEqual(preview().metadata?.telemetryModel.packets.map((p: Definition) => p.name), ['电源','温度']);
+  assert.deepEqual(preview().definitions.map(d => d.id), ['T0', 'T1']);
+  assert.equal(preview().definitions[0].packetBindings[0].packetId, 'A');
+  assert.equal(preview().originals[0].id, 'X0');
+  assert.equal(preview().dirty, true);
+  assert.ok(calls.every(c => ['pick_import_protocol','tm.protocol.snapshot','tm.protocol.importValidate'].includes(c.method ?? c.op)));
+});
+
+test('one template sheet becomes a named packet and can replace a legacy unbound JSON explicitly', async t => {
+  const library = { getSnapshot: () => ({selectedId:'demo'}), subscribe: () => () => {} } as unknown as LibraryController;
+  const controller = new TelemetryController(library, async (op,args) => {
+    const row = { id:'TM01', name:'新温度', subsystem:'热控', streamPosition:0, streamBit:7, declaredLength:1, sourceSymbol:'temp' };
+    if (op === 'pick_import_protocol') return {status:'OK',draftId:'d',sourceName:'热控.xlsx',
+      protocol:{protocolName:'热控'},definitions:[row]};
+    if (args.method === 'tm.protocol.snapshot') return {status:'OK',version:'v1',
+      protocol:{protocolName:'旧表'}, total:1, definitions:[{ ...row, name:'旧温度', subsystem:'热控' }]};
+    return {status:'OK',valid:true,errorTotal:0,warningTotal:0};
+  });
+  t.after(() => controller.dispose());
+  const editor = () => controller.getSnapshot().editor!;
+  await controller.pickImportProtocol();
+  assert.equal(editor().metadata?.telemetryModel.packets[0].name, '热控');
+  assert.equal(editor().definitions[0].packetBindings[0].packetId, editor().metadata?.telemetryModel.packets[0].id);
+  await controller.selectImportTarget('old');
+  assert.ok(!editor().importTarget?.replaceFlat);
+  controller.setReplaceFlat(true);
+  await controller.confirmImport();
+  assert.equal(controller.getSnapshot().error, '');
+  assert.equal(editor().originals[0].name, '旧温度');
+  assert.equal(editor().definitions.length, 1);
+  assert.equal(editor().definitions[0].name, '新温度');
+  assert.equal(editor().metadata?.protocolName, '旧表');
+  assert.equal(editor().metadata?.telemetryModel.packets.length, 1);
+  assert.equal(editor().protocol?.version, 'v1');
+});
