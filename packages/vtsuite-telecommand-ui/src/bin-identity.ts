@@ -19,6 +19,14 @@ export function displayBinName(name: string) {
     (_, separator, hash) => separator + hash.slice(0, 8) + '…');
 }
 
+/** Preserve the original command and BIN metadata; the alias is never sent to the runtime. */
+export function displayCommandCode(code: string, control: unknown, compact = true): string {
+  if (!control || !code.startsWith('SW_')) return code;
+  const menu = /^SW_XLSX_MENU_(\d+)$/.exec(code);
+  if (menu) return menu[1];
+  return 'ZLQ_' + (compact && code.length > 17 ? code.slice(-8) : code.slice(3));
+}
+
 /** Short labels are for display only. Resource selection always uses resourceId. */
 export function binCodeSource(meta: Record<string, string>) {
   const source = meta.sourceCommandId;

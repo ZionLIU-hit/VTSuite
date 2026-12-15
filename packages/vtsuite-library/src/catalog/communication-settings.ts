@@ -6,7 +6,17 @@ import type { CatalogService } from './catalog.js';
 import { LibraryError } from '../types.js';
 
 export type CommunicationTarget = 'standard' | 'dynamics';
-export type ControlNode = 'VXWORKBB' | 'VXWORK' | 'VXWORKB' | 'VXWORKC';
+const controlNodes = ['VXWORKBB', 'VXWORK', 'VXWORKB', 'VXWORKC'] as const;
+export type ControlNode = typeof controlNodes[number];
+const isControlNode = (value: unknown): value is ControlNode => controlNodes.some(node => node === value);
+
+interface BinRouteRule {
+  targetType: CommunicationTarget;
+  payloadSemantics: 'command_payload' | 'full_datagram';
+  node: '' | ControlNode;
+  interfaceId: string;
+}
+interface BinRouteDefaults { schemaVersion: 1; revision: string; rules: BinRouteRule[] }
 export interface CommunicationEndpoint {
   targetType: CommunicationTarget;
   host: string;
@@ -75,7 +85,7 @@ const cleanEndpoint = (value: unknown, targetType: CommunicationTarget): Communi
   if (result.standardEnvelope === 'sunwise_control') {
     if (typeof source.interfaceId !== 'string' || !routeId.test(source.interfaceId) ||
         result.wrapStandard !== true || typeof result.controlNode !== 'string' ||
-        !['VXWORKBB', 'VXWORK', 'VXWORKB', 'VXWORKC'].includes(result.controlNode))
+        !isControlNode(result.controlNode))
       fail('INVALID_ENVELOPE', '主控专用封装需要独立的标准接口和有效的终端节点。');
     if ('controlDefaults' in result) {
       const defaults = result.controlDefaults as CommunicationEndpoint['controlDefaults'];
@@ -172,6 +182,40 @@ const assertSettings = (raw: unknown): ModelCommunicationSettings => {
 };
 const pathExists = async (value: string) => { try { await lstat(value); return true; } catch (error) { if (isNotFound(error)) return false; throw error; } };
 
+const groupKey = (r: BinRouteRule) => [r.targetType, r.payloadSemantics, r.node].join('/');
+
+function parseBinRouteRules(raw: unknown): BinRouteRule[] {
+  if (!Array.isArray(raw)) return fail('INVALID_ARGUMENT', '接口偏好必须是规则列表。');
+  const groups = new Set<string>();
+  return raw.map((item): BinRouteRule => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return fail('INVALID_ARGUMENT', '接口偏好规则格式错误。');
+    const { targetType, payloadSemantics, node, interfaceId } = item;
+    if ((targetType !== 'standard' && targetType !== 'dynamics')
+        || (payloadSemantics !== 'command_payload' && payloadSemantics !== 'full_datagram')
+        || (node !== '' && (!isControlNode(node) || targetType !== 'standard' || payloadSemantics !== 'command_payload'))
+        || typeof interfaceId !== 'string' || (interfaceId !== targetType && !routeId.test(interfaceId)))
+      return fail('INVALID_ARGUMENT', '无效的指令分组或接口标识。');
+    const rule = { targetType, payloadSemantics, node, interfaceId };
+    const key = groupKey(rule);
+    if (groups.has(key)) return fail('INVALID_ARGUMENT', '每个指令分组只能设置一个默认接口。');
+    groups.add(key);
+    return rule;
+  });
+}
+
+async function readBinRouteDefaults(file: string): Promise<BinRouteDefaults> {
+  const stat = await lstat(file).catch(error => { if (!isNotFound(error)) throw error; });
+  if (!stat) return { schemaVersion: 1, revision: '', rules: [] };
+  if (!stat.isFile() || stat.isSymbolicLink()) return fail('CONFIGURATION_PATH_INVALID', '接口偏好必须是普通文件。');
+  const content = await readFile(file, 'utf8');
+  try {
+    const data = JSON.parse(content);
+    if (data?.schemaVersion === 1 && typeof data.revision === 'string' && data.revision)
+      return { schemaVersion: 1, revision: data.revision, rules: parseBinRouteRules(data.rules) };
+  } catch { /* Do not replace malformed preference files with empty defaults. */ }
+  return fail('CONFIGURATION_INVALID', '接口偏好文件格式无效，已保留原文件。');
+}
+
 /** Per-model communication configuration stored with the model root. */
 export class ModelCommunicationSettingsService {
   private readonly writes = new Map<string, Promise<unknown>>();
@@ -219,6 +263,10 @@ export class ModelCommunicationSettingsService {
       const latest = assertSettings(JSON.parse(await readFile(file, 'utf8')));
       if (latest.revision !== expectedRevision) fail('VERSION_CONFLICT', '型号通信配置已变化；请重新读取后再保存。');
     }
+    await this.writeJson(file, value, exists);
+  }
+
+  private async writeJson(file: string, value: ModelCommunicationSettings | BinRouteDefaults, exists: boolean) {
     const temporary = file + '.' + randomUUID() + '.tmp';
     try {
       const handle = await open(temporary, 'wx');
@@ -227,6 +275,46 @@ export class ModelCommunicationSettingsService {
       if (exists) await rename(temporary, file);
       else { await copyFile(temporary, file, 1); await rm(temporary, { force: true }); }
     } finally { await rm(temporary, { force: true }); }
+  }
+
+  async getRouteDefaults(modelId: string, signal: AbortSignal) {
+    const { models } = await this.catalog.load(signal);
+    if (models.some(model => model.id === modelId && !model.rootPath)) return { status: 'OK', revision: '', rules: [] };
+    const { directory } = await this.storage(modelId, signal);
+    const { revision, rules } = await readBinRouteDefaults(path.join(directory, 'bin-route-preferences.json'));
+    return { status: 'OK', revision, rules };
+  }
+
+  async saveRouteDefaults(modelId: string, expectedRevision: unknown, interfaceRevision: unknown, raw: unknown, signal: AbortSignal) {
+    const location = await this.storage(modelId, signal);
+    // Serialize with interface edits, without migrating or writing the interface file.
+    return this.exclusive(location.file, async () => {
+      const { directory, file } = await this.storage(modelId, signal);
+      if (file !== location.file || !await pathExists(file)) return fail('VERSION_CONFLICT', '型号目录或接口配置已变化，请刷新。');
+      const settings = assertSettings(JSON.parse(await readFile(file, 'utf8')));
+      if (settings.revision !== interfaceRevision) return fail('VERSION_CONFLICT', '接口配置已变化，请刷新后再选择。');
+      const preferences = path.join(directory, 'bin-route-preferences.json');
+      const current = await readBinRouteDefaults(preferences);
+      if (current.revision !== expectedRevision) return fail('VERSION_CONFLICT', '接口偏好已变化，请刷新后再保存。');
+      const rules = parseBinRouteRules(raw);
+      const prior = new Map(current.rules.map(r => [groupKey(r), r.interfaceId]));
+      for (const rule of rules) {
+        // Stale choices stay visible until the user explicitly removes or replaces them.
+        if (prior.get(groupKey(rule)) === rule.interfaceId) continue;
+        const route = rule.interfaceId === rule.targetType ? settings[rule.targetType]
+          : settings.routes?.find(item => item.interfaceId === rule.interfaceId);
+        if (!route?.enabled || route.deleted || route.targetType !== rule.targetType)
+          return fail('INVALID_INTERFACE', '请选择当前型号已启用的同类型接口。');
+        if ((route.completeDatagramOnly && rule.payloadSemantics !== 'full_datagram') ||
+            (route.standardEnvelope === 'sunwise_control' &&
+              (rule.payloadSemantics !== 'command_payload' || (!rule.node && !route.controlDefaults))))
+          return fail('INVALID_ENVELOPE', '该指令分组与所选接口的封装不匹配。');
+      }
+      signal.throwIfAborted();
+      const revision = randomUUID();
+      await this.writeJson(preferences, { schemaVersion: 1, revision, rules }, !!current.revision);
+      return { status: 'OK', revision, rules };
+    });
   }
 
   private async legacy(modelId: string, signal: AbortSignal) {

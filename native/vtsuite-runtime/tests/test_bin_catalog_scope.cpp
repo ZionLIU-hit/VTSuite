@@ -55,7 +55,7 @@ private slots:
     QJsonArray commands;
     for (const QString node : {"VXWORK", "VXWORKC"}) {
       auto binding = control; binding["node"] = node;
-      commands.append(QJsonObject{{"command_id", node}, {"name", "sample"}, {"packet_format", "sunwise_control"},
+      commands.append(QJsonObject{{"command_id", node == "VXWORKC" ? "SW_123456789ABCDEF0" : node}, {"name", "sample"}, {"packet_format", "sunwise_control"},
         {"target_type", "standard"}, {"generator_type", "normal"}, {"format", QJsonObject{{"packet_id", "0000"}, {"packet_control", "0000"}, {"include_header", false}}},
         {"metadata", QJsonObject{{"sunwise_control", binding}, {"sunwise_payload_size", 5}}},
         {"parameters", QJsonArray{field, fixed}}});
@@ -72,6 +72,9 @@ private slots:
     call("tc.protocol.open");
     const auto summary = call("tc.command.list").value("commands").toArray();
     QCOMPARE(summary.first().toObject().value("vtcNode").toString(), "VXWORK");
+    const auto byAlias = call("tc.command.list", {{"query", "zlq_9abcdef0 sample"}}).value("commands").toArray();
+    QCOMPARE(byAlias.size(), 1);
+    QCOMPARE(byAlias.first().toObject().value("command_id").toString(), "SW_123456789ABCDEF0");
     const auto page = call("tc.protocol.snapshot", {{"limit", 1}});
     QCOMPARE(page.value("nextOffset").toInt(), 1);
     const auto first = page.value("commands").toArray().first().toObject();
@@ -94,7 +97,7 @@ private slots:
     request.remove("saveTo");
     auto generate = [&] { return call("tc.command.generate", request).value("artifacts").toArray().first().toObject(); };
     auto a = generate();
-    request["commandId"] = "VXWORKC";
+    request["commandId"] = "SW_123456789ABCDEF0";
     auto b = generate();
     QVERIFY(a.value("artifact_id") != b.value("artifact_id"));
     QVERIFY(a.value("path") != b.value("path"));
@@ -125,6 +128,11 @@ private slots:
     QCOMPARE(submit(rows).value("count").toInt(),52);
     QCOMPARE(query(service,sources,"workset.list").value("total").toInt(),52);
     const auto meta=query(service,sources,"metadata.get",{{"resourceId",ResourceScope::id("library","52.bin")}}).value("metadata").toObject();
+    const auto filtered = query(service,sources,"list",{{"openedOnly", true}, {"query", "none"}, {"limit", 1}});
+    QCOMPARE(filtered.value("total").toInt(), 0);
+    const QJsonArray expectedGroups{QJsonObject{{"targetType","dynamics"},{"payloadSemantics","full_datagram"},
+                                                {"node",""},{"count",52}}};
+    QCOMPARE(filtered.value("routeGroups").toArray(), expectedGroups);
     QCOMPARE(meta.value("sceneFrame").toObject().value("number").toInt(),52);
     QCOMPARE(meta.value("targetType").toString(),QString("dynamics"));
     QCOMPARE(meta.value("payloadSemantics").toString(),QString("full_datagram"));
@@ -164,8 +172,13 @@ private slots:
     const auto page=list(root+"/"+a+"/组/B令");
     QCOMPARE(page.value("total").toInt(),2);
     QCOMPARE(page.value("folders").toArray().size(),2);
+    const QJsonArray expectedGroups{QJsonObject{{"targetType","standard"},{"payloadSemantics","command_payload"},
+                                                {"node","VXWORKBB"},{"count",3}}};
+    QCOMPARE(page.value("routeGroups").toArray(), expectedGroups);
+    QVERIFY(!query(service, sources, "list").contains("routeGroups"));
     auto code=[](const QJsonObject& page){return page.value("items").toArray().first().toObject().value("metadata").toObject().value("commandCode").toString();};
     QCOMPARE(code(page),"0001");
+    QCOMPARE(query(service,sources,"list",{{"openedOnly",true},{"query","ZLQ_XLSX_MENU"}}).value("total").toInt(),0);
     QCOMPARE(open(b).value("openedCount").toInt(),1);
     QCOMPARE(list("").value("total").toInt(),2);
     QCOMPARE(code(list(root+"/"+b+"/B令")),"002");
@@ -297,6 +310,11 @@ private slots:
     QCOMPARE(meta.value("vtcNode").toString(), "VXWORK");
     QCOMPARE(meta.value("vtcControl").toObject(), control);
     QCOMPARE(meta.value("commandCode").toString(), "SW_9ABCDEF0");
+    for (const auto* term : {"ZLQ_9ABCDEF0", "zlq_123456789abcdef0", "SW_9ABCDEF0", "SW_123456789ABCDEF0"}) {
+      const auto matches = query(service, {library}, "list", {{"openedOnly", true}, {"query", term}});
+      QCOMPARE(matches.value("total").toInt(), 1);
+      QCOMPARE(matches.value("items").toArray().first().toObject().value("resourceId").toString(), fileId);
+    }
     readOnly(library, fileId, true);
     readOnly(source("nested", path, "file"), ResourceScope::id("nested", ""), false);
   }

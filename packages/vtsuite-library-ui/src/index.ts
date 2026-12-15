@@ -111,6 +111,9 @@ export class LibraryUiHost extends TypertRemoteService {
       });
       return { status: 'OK' };
     }
+    if (operation === 'communication.routeDefaults.get') return this.communicationSettings.getRouteDefaults(String(args.modelId ?? ''), signal);
+    if (operation === 'communication.routeDefaults.save') return this.communicationSettings.saveRouteDefaults(
+      String(args.modelId ?? ''), args.expectedRevision, args.interfaceRevision, args.rules, signal);
     if (operation === 'communication.get') return this.communicationSettings.get(String(args.modelId ?? ''), signal);
     if (operation === 'communication.check') return this.communicationSettings.check(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, signal);
     if (operation === 'communication.review') return this.communicationSettings.review(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), signal);

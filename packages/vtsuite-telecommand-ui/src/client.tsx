@@ -50,8 +50,16 @@ function mount(root: Context) {
   const { library, EventLog } = ctx.vtsuiteWorkbench, controller = new TelecommandController(library, call);
   const openModelFileDialog = (action: 'create' | 'import') => {
     if (!library.getSnapshot().selectedId) return;
-    controller.patch({ modal: { kind: 'protocol-file', action } });
     ctx.layout.selectPanel(PANEL);
+    if (action === 'create') controller.patch({ modal: { kind: 'protocol-file', action } });
+    else {
+      const { modelId } = controller.getSnapshot();
+      void controller.preparePickedProtocolImport().then(preview => {
+        if (!preview) return;
+        if (controller.getSnapshot().modelId !== modelId) return controller.cancelPickedProtocolImport(preview.token, modelId);
+        controller.patch({ modal: { kind: 'protocol-file', action, preview } });
+      });
+    }
   };
   const telecommandResource = (action: 'edit' | 'copy', resourceId: string, name = '') => {
     ctx.layout.selectPanel(PANEL);

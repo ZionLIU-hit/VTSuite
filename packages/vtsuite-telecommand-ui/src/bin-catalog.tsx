@@ -1,12 +1,13 @@
 import React, { useEffect, useState, useRef } from 'react';
 import type { TcState, TelecommandController } from './controller.js';
 import type { useSendRoutes } from './pending-panel.js';
-import { acceptsContent, catalogRoute, controlSignature, routeKey, routeLabel, routeOptions, type PendingRoute } from './pending.js';
+import { binRoute, type RouteGroup } from './route-defaults.js';
+import { acceptsContent, controlSignature, routeKey, routeLabel, routeOptions, type PendingRoute } from './pending.js';
 import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
 import { useTc } from './components.js';
 import { Frame } from './modal-frame.js';
 import { selectionFromTree } from './resource-tree.js';
-import { suggestBinIdentity, displayBinName, binCodeSource } from './bin-identity.js';
+import { suggestBinIdentity, displayBinName, displayCommandCode, binCodeSource } from './bin-identity.js';
 
 type Row = { state?: string; name: string; path: string; resourceId: string; size: number; sameContentCount: number; metadata: Record<string, string> };
 const semantics: Record<string, string> = { command_payload: '源包', full_datagram: '完整报文', unknown: '未确认' };
@@ -29,7 +30,7 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
   const [pages, setPages] = useState([0]);
   const offset = pages.at(-1)!;
   const resetPage = () => setPages([0]);
-  const [page, setPage] = useState<{ folder?: string; rows: Row[]; total: number; next?: number; groups: string[] }>({ rows: [], total: 0, groups: [] });
+  const [page, setPage] = useState<{ folder?: string; rows: Row[]; total: number; next?: number; groups: string[]; routeGroups?: RouteGroup[] }>({ rows: [], total: 0, groups: [] });
   const [pending, setPending] = useState(true);
   const [issue, setIssue] = useState('');
   const id = state.modelId;
@@ -67,11 +68,12 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
     for (const key of ids) {
       const choice = interfaces?.choice(key);
       const meta = page.rows.find(r => r.resourceId === key)?.metadata;
-      if (!choice && !meta?.vtcNode) continue;
+      if (!choice && !meta) continue;
       const routes = interfaces?.routes ?? [];
-      const route = catalogRoute(meta ? routeOptions(routes, meta.targetType || 'standard') : routes,
-        choice, meta?.vtcNode);
-      if (choice && !route) { controller.patch({ error: '接口已变化，请重新选择后加入待发区。' }); return; }
+      const {route, rule} = binRoute(meta ? routeOptions(routes, meta.targetType || 'standard') : routes,
+        interfaces?.preferences?.rules ?? [], meta ?? {}, choice);
+      if (!choice && !rule && !meta?.vtcNode) continue;
+      if ((choice || rule) && !route?.enabled) { controller.patch({ error: '接口已变化，请重新选择后加入待发区。' }); return; }
       if (route && (choice || route.enabled)) selectedRoutes.set(key, route);
     }
     if (await controller.enqueueBins(ids, id, undefined, selectedRoutes)) setPicks(old => old.filter(key => !ids.includes(key)));
@@ -92,7 +94,7 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
         // Make commands actionable as soon as this page is known. Large
         // worksets can require additional independent folder-summary pages.
         setIssue('');
-        setPage({ folder, rows: result.items ?? [], total: result.total, next: result.nextOffset ?? undefined, groups: result.categories ?? [] });
+        setPage({ folder, rows: result.items ?? [], total: result.total, next: result.nextOffset ?? undefined, groups: result.categories ?? [], routeGroups: result.routeGroups ?? [] });
         setPending(false);
         // The folder summary spans the whole workset, independent of the
         // selected folder. Avoid re-reading its extra pages and rebuilding the tree.
@@ -143,6 +145,14 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
   return <section className="vtc-catalog" aria-label="指令工作集">
     <header>
       <strong title={shownFolder}>{scope || '指令列表'}</strong>
+      {interfaces?.routes.some(r => r.externalBlocked && r.enabled) &&
+        <small title="可分配接口、加入待发区和编制细则">当前环境未启用外发</small>}
+      {interfaces && <button disabled={blocked || !interfaces.preferences || !interfaces.interfaceRevision ||
+          !(page.routeGroups?.length || interfaces.preferences.rules.length)}
+        onClick={() => controller.patch({error:'', modal:{ kind:'route-defaults', assignment:{
+          modelId:id, groups:page.routeGroups ?? [], routes:interfaces.routes, preferences:interfaces.preferences,
+          interfaceRevision:interfaces.interfaceRevision, applyPreferences:interfaces.applyPreferences,
+        }}})}>分配接口</button>}
       {onVtc ? <button disabled={!!state.busy} onClick={onVtc} title="导入 VTC 协议、主控指令库，或导入导出 B 令 Excel">VTC 指令库</button> : <small>双击发送本行</small>}
       <button disabled={!!state.busy} onClick={onImport}>导入 BIN</button>
     </header>
@@ -156,17 +166,17 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
       <table><thead><tr><th><input type="checkbox" aria-label="选择本页指令" checked={!!stageable.length && stageable.every(key => picks.includes(key))} disabled={blocked || !stageable.length} onChange={e => setPicks(e.target.checked ? [...new Set([...picks, ...stageable])] : picks.filter(k => !page.rows.some(r => r.resourceId === k)))}/></th><th>编号</th><th>指令名称 / 文件</th><th>内容</th><th>发送接口</th><th>操作</th></tr></thead>
         <tbody>{!issue && page.rows.map(row => {
           const meta = row.metadata, label = meta.commandName || row.name;
-          const code = meta.commandCode || meta.sourceCommandId || '—';
+          const code = displayCommandCode(meta.commandCode || meta.sourceCommandId || '—', meta.vtcNode);
           const node = meta.vtcNode, invalid = invalidBinding(meta);
           const options = routeOptions(interfaces?.routes ?? [], meta.targetType || 'standard');
           const choice = interfaces?.choice(row.resourceId);
-          const route = catalogRoute(options, choice, node);
+          const { route, rule } = binRoute(options, interfaces?.preferences?.rules ?? [], meta, choice);
           const destination = invalid ? '主控索引绑定无效，请重新加载指令库' : route ? routeLabel(route, meta.payloadSemantics) + ' · ' + route.host + ':' + route.port :
-            choice ? '接口已变化，请重选' : options.length ? '请选择发送接口' : '无可用接口';
-          const disabled = blocked || invalid || state.binSettingsDirty || !route?.enabled || !acceptsContent(route, meta.payloadSemantics, node) || !route.revision ||
+            choice || rule ? '接口已变化，请重选' : options.length ? '请选择发送接口' : '无可用接口';
+          const disabled = blocked || invalid || state.binSettingsDirty || !route?.enabled || route.externalBlocked || !acceptsContent(route, meta.payloadSemantics, node) || !route.revision ||
             meta.payloadSemantics === 'unknown' || (row === selected && changed);
           const sendOne = () => {
-            if (!disabled && route) void controller.sendCatalogBin(id, row, route, !!choice);
+            if (!disabled && route) void controller.sendCatalogBin(id, row, route, !!choice || !!rule);
           };
           return <tr key={row.resourceId} data-resource-id={row.resourceId}
             onContextMenu={event => {
@@ -213,7 +223,7 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
               <input type="checkbox" aria-label={'选择 ' + (meta.commandName || row.name)} disabled={blocked || invalid}
                 checked={picks.includes(row.resourceId)} onChange={e => setPicks(e.target.checked ? [...picks, row.resourceId] : picks.filter(k => k !== row.resourceId))}/>
             </td>
-            <td className="vtc-bin-code" title={binCodeSource(meta)}>{!invalid && <span className="vtc-drag-grip" title="拖到待发区" aria-label="拖动指令"
+            <td className="vtc-bin-code" data-zlq-code={node && code.startsWith('ZLQ_') ? '' : undefined} title={binCodeSource(meta)}>{!invalid && <span className="vtc-drag-grip" title="拖到待发区" aria-label="拖动指令"
               {...commandDragProps(!blocked && !state.binSettingsDirty
                 ? { kind: 'bin', modelId: id, resourceId: row.resourceId, name: label } : undefined)}
               onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>⠿</span>}<span className={code.length>8?'vtc-code-long':undefined}>{code}</span></td>
@@ -223,8 +233,9 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
             <td className="vtc-route" title={destination} onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
               {invalid ? <small>索引无效</small> : options.length === 1 && route && !choice ? routeLabel(route, meta.payloadSemantics) :
                 <select aria-label={'发送接口 ' + label} value={route ? routeKey(route) : ''} disabled={blocked || !options.length}
-                  onChange={e => interfaces?.choose(row.resourceId, e.target.value)}>
-                  {!route && <option disabled value="">{choice ? '需重选' : options.length ? '选择接口' : '无接口'}</option>}
+                  onChange={e => interfaces?.choose(row.resourceId, e.target.value === 'reset' ? '' : e.target.value)}>
+                  {!route && <option disabled value="">{choice || rule ? '需重选' : options.length ? '选择接口' : '无接口'}</option>}
+                  {choice && <option value="reset">恢复默认分配</option>}
                   {options.map(r => <option key={routeKey(r)} value={routeKey(r)} title={r.host} disabled={!r.enabled || !acceptsContent(r, meta.payloadSemantics, node)}>
                     {routeLabel(r, meta.payloadSemantics)} · {r.port}{node && r.controlNode === node ? ' · 推荐' : ''}
                     {!acceptsContent(r, meta.payloadSemantics, node) && (r.completeDatagramOnly ? ' · 仅完整报文' :
@@ -233,13 +244,14 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
                 </select>}
             </td>
             <td className="vtc-bin-actions" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onKeyDown={e => { e.stopPropagation(); if (e.repeat) e.preventDefault(); }}>
-              <button className="vtc-send-one" aria-label={'立即发送 ' + label} title={node ? destination : '立即发送 · ' + destination} disabled={disabled}
+              <button className="vtc-send-one" aria-label={'立即发送 ' + label} title={route?.externalBlocked ? '当前环境未启用对外发送 · ' + destination : destination} disabled={disabled}
                 onClick={e => { if (e.detail <= 1) sendOne(); }}>发送</button>
               <button className="vtc-add-one" aria-label={'加入待发区 ' + (meta.commandName || row.name)} title={node ? destination : '加入待发区 · ' + row.size + ' 字节' + (meta.category ? ' · ' + meta.category : '')}
                 disabled={blocked || invalid || state.binSettingsDirty} onClick={() => void stage([row.resourceId])}>＋</button></td>
           </tr>;
         })}</tbody>
       </table>
+      {interfaces?.loadError && <p className="vtc-form-error" role="alert">读取接口失败 · {interfaces.loadError}</p>}
       {issue ? <p role="alert" className="vtc-form-error">{issue}</p> : !page.rows.length && (!pending || !id) &&
         <p>{!id ? '请先选择型号。' : duplicates ? '没有相同的已校验内容。可先取消筛选，点击“本页查重”。' :
           query || filter?.folder ? '没有匹配的指令。' : '工作集为空，请加载文件或目录。'}</p>}

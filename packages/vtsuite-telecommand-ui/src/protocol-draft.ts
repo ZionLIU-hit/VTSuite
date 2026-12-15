@@ -1,3 +1,4 @@
+import { displayCommandCode } from './bin-identity.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 export type CommandDefinition = Record<string, any> & { command_id: string; name: string; category?: string };
 
@@ -35,8 +36,13 @@ export function discardProtocolDraft(draft: ProtocolDraft): ProtocolDraft {
 
 export function draftSummary(commands: CommandDefinition[], query = '') {
   const matches = createSearchMatcher(query);
-  return commands.filter(c => matches([c.command_id, c.name, c.description, c.category || '未分类']))
-    .map(c => ({ command_id: c.command_id, name: c.name, description: c.description ?? '', category: c.category || '未分类', generator_type: c.generator_type, target_type: c.target_type }));
+  return commands.flatMap(c => {
+    const node = c.metadata?.sunwise_control?.node;
+    if (!matches([c.command_id, c.name, c.description, c.category || '未分类',
+      displayCommandCode(c.command_id, node), displayCommandCode(c.command_id, node, false)])) return [];
+    return [{ command_id: c.command_id, name: c.name, description: c.description ?? '', category: c.category || '未分类',
+      generator_type: c.generator_type, target_type: c.target_type, ...(node && { vtcNode: node }) }];
+  });
 }
 
 export function addCommand(draft: ProtocolDraft, definition: CommandDefinition): ProtocolDraft {

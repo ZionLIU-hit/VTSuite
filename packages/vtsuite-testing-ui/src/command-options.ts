@@ -1,3 +1,4 @@
+import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 import type { Json } from './model.js';
 
@@ -45,8 +46,9 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
       const code = bin && typeof row.commandCode === 'string' ? row.commandCode.trim() : '';
       const title = bin && typeof row.commandName === 'string' ? row.commandName.trim() : '';
       const category = typeof row.category === 'string' ? row.category.trim() : '';
-      const label = commands ? (name && name !== id ? id + ' ' + name : id)
-        : [code, title || name || path?.split(/[\\/]/).at(-1)].filter(Boolean).join(' ');
+      const displayCode = displayCommandCode(commands ? id : code, row.vtcNode);
+      const label = commands ? (name && name !== id ? displayCode + ' ' + name : displayCode)
+        : [displayCode, title || name || path?.split(/[\\/]/).at(-1)].filter(Boolean).join(' ');
       if (!label) continue;
       const target = row.target_type ?? row.targetType;
       result.set(id, { id, label, ...(path ? { path } : {}),

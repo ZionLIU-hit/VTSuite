@@ -9,6 +9,7 @@ import { sourceRoot, resourceId } from '../../vtsuite-library/src/search/resourc
 import { LibraryScopeResolver, runtimeErrorResult } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 import type { TelecommandService } from '../../vtsuite-telecommand/src/service.js';
+import { listProtocolFolders, protocolDestination } from '../../vtsuite-telecommand/src/protocol-folder.js';
 import { telecommandRemote } from './remote.js';
 import { storeSplitRange } from './zlq-split-store.js';
 import { prepareBinDirectory } from './bin-directory.js';
@@ -93,6 +94,13 @@ export class TelecommandGateway extends TypertRemoteService {
         if (!picker) throw new RuntimeFailure('PICKER_UNAVAILABLE', '请手动填写路径，或启用型号工作台的原生路径选择能力。');
         return await picker.request('pick_file', {}, signal);
       }
+      if (operation === 'protocol_folders')
+        return await listProtocolFolders(scope, String(args.sourceId ?? ''), String(args.folder ?? ''), signal);
+      if (operation === 'create_model_protocol') {
+        if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
+        const target = await protocolDestination(scope, String(args.sourceId ?? ''), String(args.folder ?? ''), String(args.relativePath ?? ''), signal);
+        return await service.createPickedProtocol(target.destination, target.registration, target.scope, signal);
+      }
       if (operation === 'prepare_picked_protocol_import') {
         if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
         const picker = this.ctx.get('vtsuiteLibraryUi') as { request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> } | undefined;
@@ -111,7 +119,7 @@ export class TelecommandGateway extends TypertRemoteService {
       if (operation === 'commit_picked_protocol_import') {
         if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
         return JSON.parse(JSON.stringify(await service.commitPickedProtocolImport(String(args.token ?? ''),
-          String(args.destinationSourceId ?? ''), String(args.relativePath ?? ''), scope, signal)));
+          String(args.destinationSourceId ?? ''), String(args.relativePath ?? ''), scope, signal, String(args.folder ?? ''))));
       }
       if (operation === 'cancel_picked_protocol_import') {
         if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');

@@ -1,4 +1,4 @@
-import { displayBinName } from './bin-identity.js';
+import { displayBinName, displayCommandCode } from './bin-identity.js';
 import React from 'react';
 import type { TcResult } from './remote.js';
 import { hasUniqueDecodedMatch } from './workspace-actions.js';
@@ -39,11 +39,12 @@ function detailFor(match: Record<string, any>): Detail {
     rows: (match.businessRows ?? []).map((row: any) => [row.name, textOf(row.value), row.remark || '—']) };
 }
 
-export function DecodeView({ value, rawHex, onCopy, onEdit, hideHex, heading }: {
+export function DecodeView({ value, rawHex, onCopy, onEdit, hideHex, heading, commandCode }: {
+  commandCode?(id: string): string;
   value?: TcResult; rawHex?: string; onCopy?(value: string): void; onEdit?(): void; hideHex?: boolean; heading?: React.ReactNode;
 }) {
   if (!value) return <div className="vtc-empty-note">尚未解析。</div>;
-  if (value.records?.length) return <div className="vtc-decoded">{value.records.map((record: any, i: number) => <section className="vtc-decode-record" key={i}><header><strong>{record.name}</strong></header><DecodeView value={{ status: 'OK', decoded: record.decoded }} rawHex={record.decoded?.hex} onCopy={onCopy}/></section>)}</div>;
+  if (value.records?.length) return <div className="vtc-decoded">{value.records.map((record: any, i: number) => <section className="vtc-decode-record" key={i}><header><strong>{record.name}</strong></header><DecodeView value={{ status: 'OK', decoded: record.decoded }} rawHex={record.decoded?.hex} onCopy={onCopy} commandCode={commandCode}/></section>)}</div>;
   const decoded = value.decoded;
   if (!decoded) return <div className="vtc-empty-note">{value.message ?? '尚未解析此 BIN。'}</div>;
   const matches: Record<string, any>[] = decoded.matches ?? [];
@@ -60,7 +61,7 @@ export function DecodeView({ value, rawHex, onCopy, onEdit, hideHex, heading }: 
     {matches.map((match, i) => <section className="vtc-decode-match" key={i}>
       <h3>{!heading && <span className="vtc-decode-protocol">遥控协议：{decoded.protocolName || '—'}</span>}
         <strong>{match.name ?? match.command_name ?? '候选 ' + (i + 1)}</strong>
-        {match.command_id && <code>{match.command_id}</code>}{tables[i].title && <span>{tables[i].title}</span>}
+        {match.command_id && <code title={match.command_id}>{commandCode?.(match.command_id) ?? match.command_id}</code>}{tables[i].title && <span>{tables[i].title}</span>}
         {match.special?.source === 'snapshot' && <small>生成快照</small>}
       </h3>
       {match.special?.issue && <p role="alert">{match.special.issue}</p>}
@@ -98,6 +99,8 @@ export function InspectionPanel({ controller, state }: { controller: Telecommand
     {changed && <p className="vtc-form-error">{node ? '文件内容与主控索引不一致，请核对来源后重新加载。' : '文件内容与登记时不一致，请核对后重新编辑保存。'}</p>}
     {stale ? <span>文件已变化，请重新预览。</span> : <>
       {ready ? <DecodeView value={state.decoded} heading={heading} hideHex onCopy={value => void controller.copy(value)}
+        commandCode={id => displayCommandCode(id,
+          state.protocolDraft?.commands.find(c => c.command_id === id)?.metadata?.sunwise_control?.node)}
         onEdit={node || blocked || changed || !hash ? undefined : () => void controller.reeditDecoded()}/> :
         !blocked && !state.error && !!state.protocol && <p>请确认协议已保存，重新反解指令。</p>}
       {hex && <details className="vtc-raw-hex" open={!state.decoded || invalid}><summary>原始 HEX</summary>

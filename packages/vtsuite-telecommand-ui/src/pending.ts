@@ -5,6 +5,7 @@ export type TestBridge = NonNullable<VTSuiteWorkbench['testing']>;
 type Source = { kind: 'bin'; resourceId: string } |
   { kind: 'command'; protocolResourceId: string; protocolVersion: string; commandId: string; parameters: Record<string, unknown> };
 export interface PendingRoute {
+  externalBlocked?: boolean;
   controlDefaults?: { function_id: number; interface_id: number; unit_id: number; split_994: boolean };
   standardPrefix?: string; standardPrefixEncoding?: string;
   controlNode?: string; standardEnvelope?: string; wrapStandard?: boolean;
@@ -14,6 +15,7 @@ export interface PendingRoute {
 }
 export type ScenePart = import('./scene-store.js').ScenePart;
 export interface PendingItem {
+  needsInterface?: boolean;
   controlNode?: string; controlSignature?: string; selectedRouteKey?: string;
   sceneFrame?: { number: number; total: number };
   interfaceId?: string; interfaceName?: string; interfaceRevision?: string;
@@ -80,7 +82,7 @@ export function routeKey(route: PendingRoute) {
 export function catalogRoute(options: PendingRoute[], choice?: string, node?: string) {
   if (choice) return options.find(r => routeKey(r) === choice);
   if (node) {
-    const matching = options.filter(r => r.controlNode === node && r.standardEnvelope === 'sunwise_control' &&
+    const matching = options.filter(r => r.enabled && r.controlNode === node && r.standardEnvelope === 'sunwise_control' &&
       acceptsContent(r, 'command_payload', node));
     return matching.length === 1 ? matching[0] : undefined;
   }
@@ -157,7 +159,7 @@ export function pendingStep(row: PendingItem) {
 export async function validatePending(row: PendingItem, model: string,
     api: (method: string, args: Record<string, unknown>, id: string) => Promise<TcResult>) {
   if (row.model !== model) throw Error('型号已切换，请返回原型号。');
-  if (row.controlNode && !row.interfaceRevision) throw Error('请选择发送接口。');
+  if (row.needsInterface || row.controlNode && !row.interfaceRevision) throw Error('请选择发送接口。');
   if (row.interfaceId || row.interfaceRevision) {
     const route = (await api('tc.interface.describe', { ...(row.interfaceId && { interfaceId: row.interfaceId }), targetType: row.target }, model)).configuration;
     if (!route?.enabled || !acceptsContent(route, row.semantics, row.controlNode, row.source.kind === 'bin') ||

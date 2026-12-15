@@ -276,7 +276,8 @@ export class VtcCatalogStore {
       return workbookRows(b.rows, info, args.start);
     }
     const items = b.definitions.map(c => ({ code: String(c.command_id), name: String(c.name),
-      group: String(c.category ?? ''), count: c.parameters?.length ?? 0, node: String(c.metadata?.sunwise_control?.node ?? c.packet_format ?? '') }));
+      group: String(c.category ?? ''), count: c.parameters?.length ?? 0, control: !!c.metadata?.sunwise_control,
+      node: String(c.metadata?.sunwise_control?.node ?? c.packet_format ?? '') }));
     this.viewed = {model, file, definitions: b.definitions};
     const fields = parameterRows(b.definitions, args.code);
     if (JSON.stringify([items, fields]).length > 270000) invalid('单次预览过大，请按库拆分后再打开。');
