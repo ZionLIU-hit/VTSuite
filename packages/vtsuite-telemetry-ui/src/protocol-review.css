@@ -83,13 +83,10 @@
 .vtm-import-dialog .vtm-editor-header > fieldset:only-child { grid-column:1/-1; }
 .vtm-import-dialog .vtm-review-issues,.vtm-import-dialog .vtm-review-mapping { flex:0 1 42%; border-bottom:1px solid var(--tm-border); }
 
-.vtm-import-sources { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); gap:12px; margin-bottom:18px; }
-.vtm-import-sources > button { display:grid; justify-items:start; gap:7px; text-align:left; padding:16px; border-radius:8px; white-space:normal; }
-.vtm-import-sources > button:is(:hover,:focus-visible) { border-color:var(--tm-accent); background:color-mix(in srgb,var(--tm-accent) 5%,var(--tm-bg)); }
-.vtm-import-sources svg { width:25px; height:25px; fill:none; stroke:var(--tm-accent); stroke-width:1.6; stroke-linejoin:round; }
-.vtm-import-sources span,.vtm-plan-row span,.vtm-plan-all { color:var(--tm-muted); font-size:13px; }
-.vtm-import-picker .vtm-open-file { border-top:1px solid var(--tm-border); padding-top:14px; flex-wrap:wrap; }
-.vtm-import-picker input { min-width:120px; }
+.vtm-modal.vtm-import-picker { width:min(360px,95vw); }
+.vtm-import-sources { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr)); gap:10px; }
+.vtm-import-sources > button { min-height:34px; }
+.vtm-plan-row span,.vtm-plan-all { color:var(--tm-muted); font-size:13px; }
 .vtm-import-dialog:has(.vtm-packet-plan[open]) { height:min(90vh,740px)!important; }
 .vtm-packet-plan { flex:none; margin:0 16px; border-bottom:1px solid var(--tm-border); }
 .vtm-packet-plan summary { padding:8px 0; font-weight:600; cursor:pointer; }

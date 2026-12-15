@@ -1418,11 +1418,6 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
       controller.patch({ error: error instanceof Error ? error.message : String(error) });
     }
   };
-  const pickRegisteredProtocol = () => controller.run('选择已登记文件', async () => {
-    const result = await controller.call('pick_path', { modelId: state.modelId });
-    if (result.status !== 'OK') throw new Error(result.message ?? result.status);
-    if (result.path) setPath(result.path);
-  });
   const pickAddSetSource = () => controller.run('浏览普通遥测协议', async () => {
     const picked = await controller.call('pick_protocol_source', { modelId: state.modelId });
     if (picked.status !== 'OK') throw new Error(picked.message ?? picked.status);
@@ -1466,7 +1461,8 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
   const activeSet = state.protocol?.setMetadata ?? state.protocol?.protocol;
   const packetSources = modal.protocol?.sources ?? activeSet?.sources ?? state.metadata?.sources ?? [];
   const ordinaryProtocols = state.resources.filter((resource: Definition) => resource.telemetryKind === 'protocol');
-  return <div className="vtm-modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) close(); }}><section className={'vtm-modal ' + (['field', 'metadata', 'paste', 'replace-set-source', 'page-refs'].includes(modal.kind) ? 'wide' : modal.kind === 'open' && !modal.importResource ? 'vtm-compact-dialog' : '') + (modal.kind === 'field' ? ' vtm-field-dialog' : '')} role="dialog" aria-modal="true" aria-label={title[modal.kind] ?? modal.kind}><header><strong>{title[modal.kind] ?? modal.kind}</strong><button aria-label="关闭对话框" onClick={close}>×</button></header><div className="vtm-modal-body">{state.error && <div role="alert" className="vtm-error">{state.error}</div>}
+  const choosingImport = modal.kind === 'open' && modal.importResource;
+  return <div className="vtm-modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) close(); }}><section className={'vtm-modal ' + (['field', 'metadata', 'paste', 'replace-set-source', 'page-refs'].includes(modal.kind) ? 'wide' : choosingImport ? 'vtm-import-picker' : modal.kind === 'open' ? 'vtm-compact-dialog' : '') + (modal.kind === 'field' ? ' vtm-field-dialog' : '')} role="dialog" aria-modal="true" aria-label={title[modal.kind] ?? modal.kind}><header><strong>{title[modal.kind] ?? modal.kind}</strong><button aria-label="关闭对话框" onClick={close}>×</button></header><div className="vtm-modal-body">{state.error && <div role="alert" className="vtm-error">{state.error}</div>}
     {modal.kind === 'add-set-source' && <>
       <p>目标协议集　<strong>{modal.name || modal.resourceId}</strong></p>
       <label>遥测协议<select value={path} onChange={event => { setPath(event.target.value); setSourceFileToken(''); setSelectedSourceName(''); }}>
@@ -1480,25 +1476,9 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
       <option value="">{listingSets ? '正在读取…' : '选择已登记的协议集'}</option>
       {protocolSets.map(resource=><option key={resource.resourceId} value={resource.resourceId}>{resource.displayName ?? resource.name}</option>)}
     </select></label>}
-    {modal.kind === 'open' && modal.importResource && <div className="vtm-import-picker">
-      <div className="vtm-import-sources">
-        <button type="button" disabled={!!state.busy} onClick={() => void controller.pickImportProtocol()}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8M8 17h6"/></svg>
-          <b>选择协议文件…</b><span>单个文件，或多选 XLSX / XML</span>
-        </button>
-        <button type="button" disabled={!!state.busy} onClick={() => void controller.pickImportProtocol(true)}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h7l2 2h9v12H3zM3 10h18"/></svg>
-          <b>选择 XLSX 文件夹…</b><span>合并为一个 JSON，保留分包</span>
-        </button>
-      </div>
-      <form className="vtm-open-file" onSubmit={event => {
-        event.preventDefault();
-        if (path.trim()) void controller.openFile(path.trim(), undefined, true);
-      }}>
-        <input aria-label="协议文件" value={path} onChange={event => setPath(event.target.value)} placeholder="已登记的协议文件路径"/>
-        <button type="button" disabled={!!state.busy} onClick={() => void pickRegisteredProtocol()}>浏览已登记文件…</button>
-        <button disabled={!path.trim() || !!state.busy}>打开</button>
-      </form>
+    {choosingImport && <div className="vtm-import-sources">
+      <button type="button" disabled={!!state.busy} onClick={() => void controller.pickImportProtocol()}>选择协议文件</button>
+      <button type="button" disabled={!!state.busy} onClick={() => void controller.pickImportProtocol(true)}>选择协议文件夹</button>
     </div>}
     {modal.kind === 'formula-preview' && <>
       <label>表达式<input value={formula} onChange={event => setFormula(event.target.value)}/></label>
@@ -1571,7 +1551,7 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
     {modal.kind === 'unsaved' && <p>当前协议草稿尚未保存。请保存或放弃后继续打开其他协议。</p>}
     {modal.kind === 'close-page' && <p>页面“{modal.page.name}”尚未保存。保存到当前型号后可从侧栏重新打开。</p>}
     {modal.kind === 'raw' && <><p>{modal.captureKind === 'rejected' ? '保存完整 UDP 数据报，失败切片和原因见通道诊断。' : '下一帧导出保存成功解码的内部报文。'}</p><button onClick={() => void controller.run('读取原始报文', async () => setResult(await controller.request('tm.source.raw')))}>查看最近 UDP 原始报文</button>{result && <pre className="vtm-diagnostics">{JSON.stringify(result, null, 2)}</pre>}</>}
-  </div><footer><button onClick={close}>{['issues', 'set-source', 'raw'].includes(modal.kind) ? '关闭' : '取消'}</button>
+  </div>{!choosingImport && <footer><button onClick={close}>{['issues', 'set-source', 'raw'].includes(modal.kind) ? '关闭' : '取消'}</button>
     {modal.kind === 'save-as' && <button className="vtm-confirm-action" disabled={!sourceId || !relativePath || state.busy !== ''} onClick={() => void saveProtocol()}>{state.editor?.isNew ? '创建并登记' : '保存'}</button>}
     {copyFile && <button className="vtm-confirm-action" disabled={!sourceId || !relativePath || !!state.busy} onClick={() => void copyProtocol()}>复制</button>}
     {['rename-page','page-category','page-refs'].includes(modal.kind) && <button className="vtm-confirm-action" disabled={modal.kind==='rename-page'&&!name.trim()} onClick={()=>void controller.updatePage(modal.page,modal.kind==='rename-page'?{name}:modal.kind==='page-category'?{layout:{...(modal.page.layout??{}),category:pageCategory.trim()||undefined}}:{references:pageReferences}).then(()=>{if(!controller.getSnapshot().error)controller.patch({modal:null});})}>应用页面修改</button>}
@@ -1612,7 +1592,7 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
     {modal.kind === 'record' && <button disabled={!sourceId} onClick={() => void controller.run('开始记录', async () => { const started=await controller.request('tm.recording.start', { saveTo }); await remember(); controller.patch({ notice: '数据记录已启动：'+String(started.recording?.path??started.recording?.raw?.path??''), modal: null }); })}>开始记录</button>}
     {modal.kind === 'raw' && modal.captureKind && <button onClick={() => void controller.run(modal.captureKind === 'rejected' ? '捕获下一条失败数据报' : '捕获下一帧解码报文', async () => { const rejected = modal.captureKind === 'rejected'; const result = await controller.request(rejected ? 'tm.source.captureNextRejected' : 'tm.source.captureNext', { configurationId: modal.configurationId, saveTo, overwrite }); await remember(); controller.patch({ status: { ...(state.status ?? {status:'OK'}), capture: { ...result, captureKind: modal.captureKind, configurationId: modal.configurationId } }, notice: rejected ? '已开始等待指定通道的下一条失败数据报。' : '已开始等待指定通道的下一帧解码报文。', modal: null }); })}>{modal.captureKind === 'rejected' ? '开始失败报文捕获' : '导出下一帧内部报文'}</button>}
     {modal.kind === 'raw' && !modal.captureKind && <button onClick={() => void controller.run('设置下一帧导出', async () => { await controller.request('tm.source.captureNext', { saveTo, overwrite }); await remember(); controller.patch({ notice: '等待下一帧成功解码的内部报文写入指定文件。', modal: null }); })}>导出下一帧内部报文</button>}
-  </footer></section></div>;
+  </footer>}</section></div>;
 }
 function Destination({ sources, sourceId, setSourceId, relativePath, setRelativePath, directoryOnly = false, compact = false }: { sources: any[]; sourceId: string; setSourceId(value: string): void; relativePath: string; setRelativePath(value: string): void; directoryOnly?: boolean; compact?: boolean }) { return <div className="vtm-form-grid"><label>当前型号资料目录<select value={sourceId} onChange={e => setSourceId(e.target.value)}><option value="">{compact && !sources.some(s=>s.type==='directory') ? '请先在型号库登记遥测协议目录' : '请选择已登记目录'}</option>{sources.filter(s => s.type === 'directory').map(s => <option key={s.id} value={s.id}>{s.displayName ?? s.name ?? s.absolutePath ?? s.path}</option>)}</select></label><label>{directoryOnly?'记录子目录（可空）':'文件名 / 相对路径'}<input value={relativePath} onChange={e => setRelativePath(e.target.value)}/></label>{!compact && <p className="vtm-muted">{directoryOnly?'试验数据的默认录波子目录为 database。文件按记录会话自动命名。':'保存到所选资料目录下。原文件保持原位。'}</p>}</div>; }
 

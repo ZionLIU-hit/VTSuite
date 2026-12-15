@@ -24,9 +24,6 @@
 .vtm-editor-header>.vtm-protocol-meta{display:grid;grid-template-columns:1fr;align-content:start}
 .vtm-editor-header>.vtm-protocol-meta label{display:grid;grid-template-columns:64px minmax(0,1fr);font-size:14px}
 .vtm-editor-header>.vtm-protocol-meta input{width:100%;box-sizing:border-box}
- .vtm-open-file{display:flex;gap:8px;align-items:center}
-.vtm-open-file label{flex:1;min-width:0}
-.vtm-open-file input{flex:1}
 .vtm-import-source{font-size:14px;color:var(--tm-muted);max-width:35%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;align-self:center}
 
 .vtm-editor-dialog .vtm-table-scroll{flex:1 0 132px;min-height:132px;margin:0 12px 10px;border:1px solid var(--tm-border);border-radius:4px;background:var(--tm-bg)}
