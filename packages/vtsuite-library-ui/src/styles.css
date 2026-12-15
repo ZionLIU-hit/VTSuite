@@ -1242,3 +1242,13 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-shell-overlay
 @media(max-width:650px){.vt-route-editor,.vt-route-editor .vt-comm-grid{grid-template-columns:1fr}.vt-route-editor nav{max-height:130px}}
 
 .vt-comm-grid.vt-comm-defaults { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--dsw-alias-border-l2); }
+
+.vt-route-editor input[hidden]{display:none}
+.vt-route-import{display:grid;gap:4px}
+.vt-route-import strong{padding:6px 0}
+.vt-route-import label{display:grid;grid-template-columns:auto minmax(90px,1fr) auto 4em;gap:10px;align-items:center;border-top:1px solid var(--vt-border);padding:8px 0}
+.vt-route-import label span,.vt-route-import code{overflow-wrap:anywhere}
+.vt-route-import small{display:block;opacity:.72;font-size:12px}
+.vt-route-import label>small{text-align:right}
+.vt-route-import input[type=checkbox]{width:16px;height:16px;margin:0}
+@media(max-width:480px){.vt-route-import label{grid-template-columns:auto 1fr auto}.vt-route-import code{grid-column:2}.vt-route-import label>small{grid-area:1/3}}

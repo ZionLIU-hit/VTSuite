@@ -110,6 +110,9 @@
 .vtc-import-preview strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vtc-import-preview span{white-space:nowrap;color:var(--tc-muted)}
 .vtc-import-preview button,.vtc-protocol-folder button{margin-left:auto;flex:none}
+.vtc-protocol-filename{position:relative;display:block;min-width:0}
+.vtc-modal .vtc-protocol-filename input{width:100%;box-sizing:border-box;padding-right:4.2em}
+.vtc-protocol-filename>span{position:absolute;top:50%;right:.75em;transform:translateY(-50%);pointer-events:none;color:var(--tc-muted);font-weight:400}
 .vtc-protocol-fields{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:12px;align-items:center}
 .vtc-protocol-fields input,.vtc-protocol-folder select{min-width:0;width:100%;box-sizing:border-box}
 .vtc-protocol-file .vtc-form-error{margin:10px 0 0}

@@ -1,14 +1,17 @@
+import { protocolFilename, invalidProtocolName, ProtocolFilenameInput } from './protocol-filename.js';
 import { PacketReview } from './packet-review.js';
 import React, { useState } from 'react';
 import { Frame, Cancel, type ModalProps } from './modal-frame.js';
 import { useTc, valueText } from './components.js';
 import { ExportCopyModal } from './export-copy-modal.js';
 import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
-function SaveAsModal({ controller, library, pickDirectory, modal }: ModalProps & { modal: Record<string, any> }) {
+function SaveAsModal({ controller, library, pickDirectory, modal }: ModalProps & { modal: Record<string, any> & { kind: string } }) {
   const state = useTc(controller), overwriting = modal.kind === 'save-as-overwrite';
   const submit = async (overwrite = false) => {
     controller.patch({ busy: '检查另存位置', error: '' });
     try {
+      const filename = protocolFilename(modal.filename ?? '');
+      if (!filename) throw new Error(invalidProtocolName);
       let sourceId = modal.sourceId, base = modal.baseRelativePath ?? '';
       if (!sourceId) {
         let resolution = await controller.request('resolve_path', { path: modal.directory });
@@ -16,8 +19,6 @@ function SaveAsModal({ controller, library, pickDirectory, modal }: ModalProps &
         if (resolution.type !== 'directory') throw new Error('另存目标必须是已登记文件夹。');
         sourceId = resolution.sourceId; base = resolution.relativePath ?? '';
       }
-      const filename = String(modal.filename ?? '').trim();
-      if (!/\.json$/i.test(filename) || /[\\/]/.test(filename) || filename.includes('..')) throw new Error('协议库另存为必须使用当前目录中的单个 .json 文件名。');
       const relativePath = [base, filename].filter(Boolean).join('/');
       if (!overwrite) {
         const target = await controller.api('tc.protocol.destination', { sourceId, relativePath });
@@ -32,7 +33,7 @@ function SaveAsModal({ controller, library, pickDirectory, modal }: ModalProps &
     finally { controller.patch({ busy: '' }); }
   };
   if (overwriting) return <Frame title="确认覆盖协议库" controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-danger" disabled={!!state.busy} onClick={() => void submit(true)}>确认覆盖并切换当前文件</button></>}><p>目标位置已存在协议库文件：</p><code>{modal.targetFile?.path ?? modal.relativePath}</code><p>覆盖时会保留当前整库草稿，并在写入前再次核对目标版本。</p></Frame>;
-  return <Frame title="协议库另存为" controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-primary" disabled={!modal.directory || !modal.filename || !!state.busy} onClick={() => void submit()}>另存为</button></>}><p className="vtc-help">当前整份协议库将另存到指定目录，并绑定到新文件。原文件保持不变。</p><label>目标文件夹<div className="vtc-path-input"><input aria-label="协议库另存目标目录" value={modal.directory ?? ''} onChange={e => controller.modal({ directory: e.target.value, registerDirectory: false })}/><button onClick={() => void pickDirectory().then(directory => { if (directory) controller.modal({ directory, registerDirectory: false }); }).catch(error => controller.patch({ error: String(error) }))}>选择目录…</button></div></label><label>新文件名<input aria-label="协议库另存文件名" value={modal.filename ?? ''} onChange={e => controller.modal({ filename: e.target.value })}/></label></Frame>;
+  return <Frame title="协议库另存为" controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-primary" disabled={!modal.directory || !modal.filename || !!state.busy} onClick={() => void submit()}>另存为</button></>}><p className="vtc-help">当前整份协议库将另存到指定目录，并绑定到新文件。原文件保持不变。</p><label>目标文件夹<div className="vtc-path-input"><input aria-label="协议库另存目标目录" value={modal.directory ?? ''} onChange={e => controller.modal({ directory: e.target.value, registerDirectory: false })}/><button onClick={() => void pickDirectory().then(directory => { if (directory) controller.modal({ directory, registerDirectory: false }); }).catch(error => controller.patch({ error: String(error) }))}>选择目录…</button></div></label><label>新文件名<ProtocolFilenameInput aria-label="协议库另存文件名" disabled={!!state.busy} value={modal.filename ?? ''} onChange={e => controller.patch({ error: '', modal: { ...modal, filename: e.target.value } })}/></label></Frame>;
 }
 function CopyProtocolModal({ controller, library }: ModalProps) {
   const state = useTc(controller), modal = state.modal!;
@@ -40,10 +41,15 @@ function CopyProtocolModal({ controller, library }: ModalProps) {
     source.exists && isProtocolDirectory(source, 'tc_protocol'));
   const [destinationId, setDestinationId] = useState(() => directories[0]?.id ?? '');
   const [filename, setFilename] = useState(String(modal.filename ?? '遥控协议库 副本.json'));
-  return <Frame title="复制遥控协议库" controller={controller} wide footer={<><Cancel controller={controller}/><button className="vtc-primary" disabled={!destinationId || !filename.trim() || !!state.busy} onClick={() => void controller.copyProtocolLibrary(String(modal.sourceResourceId ?? ''), destinationId, filename.trim())}>复制并保留当前协议</button></>}>
+  const copy = () => {
+    const name = protocolFilename(filename);
+    if (!name) return controller.patch({error: invalidProtocolName});
+    void controller.copyProtocolLibrary(String(modal.sourceResourceId ?? ''), destinationId, name);
+  };
+  return <Frame title="复制遥控协议库" controller={controller} wide footer={<><Cancel controller={controller}/><button className="vtc-primary" disabled={!destinationId || !filename.trim() || !!state.busy} onClick={copy}>复制并保留当前协议</button></>}>
     <p className="vtc-help">来源：{modal.sourceName || state.protocol?.file?.name || '遥控协议库'}。创建一个独立 JSON 副本，不切换当前打开的协议库；源文件保持不变。</p>
-    <label>目标协议目录<select aria-label="复制协议库目标目录" value={destinationId} onChange={event => setDestinationId(event.target.value)}><option value="">选择已登记的遥控协议目录</option>{directories.map(source => <option key={source.id} value={source.id}>{source.displayName || source.absolutePath}</option>)}</select></label>
-    <label>副本文件名<input aria-label="复制遥控协议库文件名" value={filename} onChange={event => setFilename(event.target.value)}/></label>
+    <label>目标协议目录<select aria-label="复制协议库目标目录" value={destinationId} onChange={event => { setDestinationId(event.target.value); if (state.error) controller.patch({ error: '' }); }}><option value="">选择已登记的遥控协议目录</option>{directories.map(source => <option key={source.id} value={source.id}>{source.displayName || source.absolutePath}</option>)}</select></label>
+    <label>副本文件名<ProtocolFilenameInput aria-label="复制遥控协议库文件名" value={filename} disabled={!!state.busy} onChange={event => { setFilename(event.target.value); if (state.error) controller.patch({ error:'' }); }}/></label>
   </Frame>;
 }
 export function SimpleModal({ controller, library, pickDirectory }: ModalProps) {
@@ -53,7 +59,7 @@ export function SimpleModal({ controller, library, pickDirectory }: ModalProps) 
   if (modal.kind === 'reload-changed') return <Frame title="重新加载协议文件" controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-danger" onClick={() => void controller.reloadProtocol(true)}>放弃本地修改并重载</button></>}><p>文件有更新，本地仍有未保存修改。取消可保留本地草稿。</p></Frame>;
   if (modal.kind === 'create-category') return <Frame title="新建分类" controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-primary" disabled={!modal.name?.trim()} onClick={() => { controller.stageNewCategory(modal.name); if (controller.getSnapshot().modal?.kind !== 'unsaved') controller.patch({ modal: null }); }}>创建分类</button></>}><label>分类名称<input autoFocus value={modal.name ?? ''} onChange={e => controller.modal({ name: e.target.value })}/></label><p className="vtc-help">只修改当前协议库草稿；保存协议库后写入 JSON。</p></Frame>;
   if (modal.kind === 'move-category') return <Frame title="移动指令分类" controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-primary" disabled={!modal.category?.trim()} onClick={() => { controller.stageMoveCommands(modal.commandIds ?? [], modal.category); if (controller.getSnapshot().modal?.kind !== 'unsaved') controller.patch({ modal: null }); }}>移动到分类</button></>}><label>目标分类<select value={modal.category ?? ''} onChange={e => controller.modal({ category: e.target.value })}><option value="">选择分类</option>{state.protocolDraft?.categories.map(category => <option key={category}>{category}</option>)}</select></label><label>或新建分类<input value={modal.newCategory ?? ''} onChange={e => controller.modal({ newCategory: e.target.value, category: e.target.value })}/></label></Frame>;
-  if (modal.kind === 'save-as' || modal.kind === 'save-as-overwrite') return <SaveAsModal {...{ controller, library, pickDirectory }} modal={modal as Record<string, any>}/>;
+  if (modal.kind === 'save-as' || modal.kind === 'save-as-overwrite') return <SaveAsModal {...{ controller, library, pickDirectory }} modal={modal}/>;
   if (modal.kind === 'format') {
     const format = modal.format ?? {}, set = (patch: Record<string, unknown>) => controller.modal({ format: { ...format, ...patch } });
     const apply = () => { const template = state.commandPatch.command_packet_template ?? state.definition?.command_packet_template; controller.patch({ commandPatch: { ...state.commandPatch, target_type: modal.target, send_interface_profile: { ...(state.definition?.send_interface_profile ?? {}), target_type: modal.target, profile_id: modal.target }, generator_type: modal.generatorType, format, ...(template ? { command_packet_template: { ...template, compiled_format: format } } : {}) }, dirty: true, previewStale: true, modal: null }); };

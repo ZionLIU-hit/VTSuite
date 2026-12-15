@@ -60,16 +60,61 @@ export function newInterface(interfaceId: string, targetType: CommunicationTarge
 
 // One explicit save submits exactly the settings in the form. Native validation and
 // revision binding are part of that save, separate from authorizing any later send.
-export async function saveInterface(call: CommunicationSettingsCall, modelId: string,
+async function prepareInterface(call: CommunicationSettingsCall, modelId: string,
     draft: Draft, expectedRevision: string, restoring: boolean) {
   const mode = modeForTarget(draft.host);
   const args = { modelId, targetType: draft.targetType, expectedRevision,
     configuration: { ...draft, mode, ...(restoring ? { restoreDefault: true } : {}) } };
-  if (mode !== 'real') return call('communication.update', args);
+  if (mode !== 'real') return { ...args, bindingMessage: undefined };
   const checked = await call('communication.review', args);
   if (checked.status !== 'REVIEW_REQUIRED' || typeof checked.bindingMessage !== 'string' || !checked.bindingMessage)
     throw Error(resultMessage(checked));
-  return call('communication.update', { ...args, bindingMessage: checked.bindingMessage });
+  return { ...args, bindingMessage: checked.bindingMessage };
+}
+
+export async function saveInterface(call: CommunicationSettingsCall, modelId: string,
+    draft: Draft, expectedRevision: string, restoring: boolean) {
+  return call('communication.update', await prepareInterface(call, modelId, draft, expectedRevision, restoring));
+}
+
+type ControlImport = { route: CommunicationRoute; status: string; selected: boolean };
+export function planControlImport(text: string, settings: ModelCommunicationSettings): ControlImport[] {
+  let document;
+  try { document = JSON.parse(text.replace(/^\uFEFF/, '')); }
+  catch { throw Error('接口文件不是有效的 JSON。'); }
+  const endpoints = document?.legacy_main_control_endpoints;
+  if (!endpoints || typeof endpoints !== 'object' || Array.isArray(endpoints) || !Object.keys(endpoints).length)
+    throw Error('未找到主控接口，请选择接口配置文件。');
+  const names = new Set(activeRoutes(settings).map(r => label(r).trim().toLowerCase()));
+  return Object.entries(endpoints).map(([node, value]) => {
+    if (!nodes.includes(node as ControlNode) || !value || typeof value !== 'object') throw Error('未知主控终端：' + node);
+    const { name, host, port } = value as Record<string, unknown>;
+    if (typeof host !== 'string' || !host.trim() || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535)
+      throw Error(node + ' 的 IP 或端口无效。');
+    const base = (typeof name === 'string' && name.trim() || node).slice(0, 44);
+    let interfaceName = base;
+    for (let n = 2; names.has(interfaceName.toLowerCase()); n++) interfaceName = base + ' ' + n;
+    names.add(interfaceName.toLowerCase());
+    const prior = settings.routes?.find(r => r.controlNode === node);
+    const status = !prior ? '新增' : !prior.enabled ? '已停用' :
+      prior.host === host.trim() && prior.port === port ? '已存在' : '地址冲突';
+    return { status, selected: !prior, route: {
+      interfaceId: newId(), interfaceName: prior?.interfaceName ?? interfaceName, targetType: 'standard',
+      host: host.trim(), port, mode: modeForTarget(host.trim()), enabled: true,
+      standardEnvelope: 'sunwise_control', controlNode: node as ControlNode, wrapStandard: true,
+    } };
+  });
+}
+
+export async function importControlRoutes(call: CommunicationSettingsCall, modelId: string,
+    rows: ControlImport[], expectedRevision: string) {
+  const entries = [];
+  for (const { route, selected } of rows) {
+    if (!selected) continue;
+    const { targetType, configuration, bindingMessage } = await prepareInterface(call, modelId, route, expectedRevision, false);
+    entries.push({ targetType, configuration, bindingMessage });
+  }
+  return call('communication.importControlRoutes', { modelId, entries, expectedRevision });
 }
 const activeRoutes = (settings: ModelCommunicationSettings): Draft[] =>
   [settings.standard, settings.dynamics, ...settings.routes ?? []].filter(r => !r.deleted);
@@ -88,6 +133,10 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [removing, setRemoving] = useState(false);
+  const fileInput = React.useRef<HTMLInputElement>(null);
+  const [imports, setImports] = useState<ControlImport[]>([]);
+  const importing = imports.length > 0;
+  const additions = imports.filter(row => row.selected);
   const routes = activeRoutes(settings);
   const restoring = !draft.deleted && !draft.interfaceId && settings[draft.targetType].deleted;
   const empty = !!draft.deleted;
@@ -96,7 +145,7 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
   useEffect(() => { selectedButton.current?.scrollIntoView?.({ block: 'nearest' }); }, [saved]);
   const dirty = !empty && saved !== draft;
   const disabled = busy || !available || !model.rootPath || !settings.revision;
-  const editing = disabled || removing;
+  const editing = disabled || removing || importing;
   const accept = (result: UiResult, selected?: string) => {
     if (result.status !== 'OK' || !result.settings) throw Error(resultMessage(result));
     const next = result.settings as unknown as ModelCommunicationSettings;
@@ -119,6 +168,27 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
   const select = (value: Draft) => {
     if (!discard()) return;
     setError(''); setNotice(''); setDraft(value);
+  };
+  const loadFile = async (file: File) => {
+    if (editing || !discard()) return;
+    setError(''); setNotice(''); setBusy(true);
+    try {
+      if (file.size > 1024 * 1024) throw Error('接口文件大小不能超过 1 MB。');
+      const rows = planControlImport(await file.text(), settings);
+      setDraft(saved ?? routes[0] ?? settings.standard);
+      setImports(rows);
+    } catch (e) { setError(resultMessage(e as UiResult)); }
+    finally { setBusy(false); }
+  };
+  const applyImport = async () => {
+    if (disabled || !additions.length) return;
+    setBusy(true); setError('');
+    try {
+      accept(await importControlRoutes(call, model.id, imports, settings.revision), additions[0].route.interfaceId);
+      setNotice('已导入 ' + additions.length + ' 个主控接口');
+      setImports([]);
+    } catch (e) { setError(resultMessage(e as UiResult)); }
+    finally { setBusy(false); }
   };
   const patch = (update: Partial<Draft>) => {
     setNotice(''); setError(''); setDraft(prev => ({ ...prev, ...update }));
@@ -170,6 +240,12 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
         <div className="vt-route-editor">
           <nav aria-label="型号接口">
             <button type="button" className="vt-route-add" disabled={editing} onClick={() => select(newInterface(newId()))}>＋ 新增接口</button>
+            <input type="file" ref={fileInput} accept=".json" hidden onChange={event => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (file) void loadFile(file);
+            }}/>
+            <button type="button" className="vt-route-add" disabled={editing} onClick={() => fileInput.current?.click()}>导入主控接口…</button>
             <div className="vt-route-list">
             {routes.map(value => <button type="button" key={identifier(value)} disabled={editing} onClick={() => select(value)}
               ref={saved === value ? selectedButton : undefined} aria-pressed={saved === value} title={label(value) + ' · ' + value.host + ' · ' + value.port}>
@@ -178,7 +254,17 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
             </div>
           </nav>
           <div>
-            {empty ? <p className="vt-form-help">暂无接口，请从左侧新增。</p> :
+            {importing ? <div className="vt-route-import">
+              <strong>主控专用封装 · VX</strong>
+              {imports.map(({ route, selected, status }, i) => <label key={route.interfaceId}>
+                <input type="checkbox" checked={selected} disabled={busy || status !== '新增'}
+                  onChange={() => setImports(rows => rows.map((row, j) => i === j ? { ...row, selected: !row.selected } : row))}/>
+                <span>{route.interfaceName}<small>{route.controlNode}</small></span>
+                <code>{route.host}:{route.port}</code>
+                <small>{status}</small>
+              </label>)}
+              {imports.some(row => row.status !== '新增') && <p className="vt-form-help">保留已有终端的设置，仅新增勾选项。</p>}
+            </div> : empty ? <p className="vt-form-help">暂无接口，请从左侧新增。</p> :
             !removing && <fieldset className="vt-route-fields" disabled={editing}>
               <div className="vt-comm-grid">
                 <label>接口名称<input value={draft.interfaceName ?? label(draft)} maxLength={48} placeholder="输入接口名称"
@@ -252,14 +338,19 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
         {error && <p className="vt-form-error" role="alert">{error}</p>}
       </div>
       <footer className="vt-comm-footer">
-        {saved && !removing && <button type="button" className="vt-remove-route" disabled={disabled}
+        {saved && !removing && !importing && <button type="button" className="vt-remove-route" disabled={disabled}
           onClick={() => setRemoving(true)}>删除接口</button>}
         <span role="status">{busy ? '正在处理…' : notice}</span>
-        {draft.host && mode === 'real' && !real && <span>当前环境未开放对外发送</span>}
+        {(importing || draft.host && mode === 'real') && !real && <span>当前环境未开放对外发送</span>}
         <div className="vt-comm-actions">
+          {importing ? <>
+            <button type="button" disabled={busy} onClick={() => { setImports([]); setError(''); }}>返回</button>
+            <button type="button" className="vt-primary" disabled={disabled || !additions.length}
+              onClick={() => void applyImport()}>导入 {additions.length} 个接口</button>
+          </> : <>
           <button type="button" disabled={busy} onClick={close}>关闭</button>
           <button type="button" className="vt-primary" disabled={disabled || removing || !dirty || envelope === 'sunwise_control' && !draft.controlNode}
-            onClick={() => void save()}>保存</button>
+            onClick={() => void save()}>保存</button></>}
         </div>
       </footer>
     </section>

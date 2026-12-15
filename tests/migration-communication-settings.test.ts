@@ -368,3 +368,49 @@ test('a failed settings validation cannot submit the configuration or change the
     assert.deepEqual(calls,['communication.review']);
   }
 });
+
+test('control endpoint import is additive, idempotent on re-selection, and publishes one revision or none', async t => {
+  const { planControlImport, importControlRoutes } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
+  const f = await fixture(t), model = await f.model('换机导入');
+  const initial = (await f.service.get(model.id, signal())).settings!;
+  const nodes = ['VXWORK','VXWORKBB','VXWORKB','VXWORKC'];
+  const text = '\uFEFF' + JSON.stringify({
+    legacy_main_control_endpoints: Object.fromEntries(nodes.map((node, i) => [node, {
+      name: '标准接口', host: '192.0.2.' + (i + 1), port: 45000, enabled: false, interfaceId: 'ignore',
+    }])), realSendingAllowed: true,
+  });
+  for (const bad of ['{}','{','[]',text.replace('VXWORK','OTHER'),text.replace('45000','70000')])
+    assert.throws(() => planControlImport(bad, initial));
+  const plan = planControlImport(text, initial);
+  assert.equal(plan.length, 4);
+  assert.equal(new Set(plan.map(r => r.route.interfaceName)).size, 4);
+  const result = await importControlRoutes(async (operation, args) => {
+    assert.equal(args.expectedRevision, initial.revision);
+    if (operation === 'communication.review')
+      return f.service.review(model.id,'standard',args.configuration,initial.revision,signal());
+    assert.equal(operation, 'communication.importControlRoutes');
+    const changed = structuredClone(args.entries) as any[];
+    changed[3].configuration.port++;
+    const rejected = await f.service.importControlRoutes(model.id,changed,initial.revision,signal());
+    assert.equal(rejected.status, 'HUMAN_APPROVAL_REQUIRED');
+    assert.deepEqual(await f.service.snapshot(model.id,signal()), initial);
+    const saved = await f.service.importControlRoutes(model.id,args.entries,initial.revision,signal());
+    const stale = await f.service.importControlRoutes(model.id,args.entries,initial.revision,signal());
+    assert.equal(stale.status,'VERSION_CONFLICT');
+    await assert.rejects(f.service.importControlRoutes(model.id,args.entries,saved.settings!.revision,signal()),
+      (e: any) => e.status === 'INVALID_INTERFACE');
+    return saved;
+  },model.id,plan,initial.revision);
+  const after = (await f.service.snapshot(model.id,signal()))!;
+  assert.equal(result.status,'OK');
+  assert.equal(result.realSendingAllowed,false);
+  assert.notEqual(after.revision,initial.revision);
+  assert.deepEqual(after.standard,initial.standard);
+  assert.deepEqual(after.dynamics,initial.dynamics);
+  assert.deepEqual(after.routes?.map(r => r.controlNode), nodes);
+  assert.ok(after.routes?.every(r => r.enabled && r.mode === 'real' && r.standardEnvelope === 'sunwise_control'));
+  assert.ok(planControlImport(text, after).every(r => !r.selected && r.status === '已存在'));
+  assert.equal(planControlImport(text.replace('45000','46000'),after)[0].status,'地址冲突');
+  after.routes![1].enabled = false;
+  assert.equal(planControlImport(text,after)[1].status,'已停用');
+});
