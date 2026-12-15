@@ -11,6 +11,12 @@ export interface SelectionBasketProps {
 export function SelectionBasket({ items, limit, onRemove, onClear, onCancel, onComplete, message, title, allowEmpty,
   initialPosition }: SelectionBasketProps) {
   const root = useRef<HTMLElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const previousCount = useRef(items.length);
+  useEffect(() => {
+    if (items.length > previousCount.current && list.current) list.current.scrollTop = list.current.scrollHeight;
+    previousCount.current = items.length;
+  }, [items.length]);
   const drag = useRef<Position>();
   const [marked, setMarked] = useState<string[]>([]);
   const anchor = useRef<string>();
@@ -72,7 +78,8 @@ export function SelectionBasket({ items, limit, onRemove, onClear, onCancel, onC
       <strong>{label} · {items.length} 项</strong>
       <button type="button" aria-label="取消选取" onClick={onCancel}>×</button>
     </div>
-    {items.length ? <div className="vtm-basket-list">
+    <div className="vtm-basket-list" ref={list}>
+      {!items.length && <div className="vtm-basket-empty">尚未添加遥测</div>}
       {items.map((item, index) => <div className="vtm-basket-chip" key={item.key} data-active={active.has(item.key)}
         title={[item.name, item.id, item.detail].filter(Boolean).join(' · ')}>
         <button type="button" aria-pressed={active.has(item.key)} onClick={e => mark(e, item.key, index)}>
@@ -80,7 +87,7 @@ export function SelectionBasket({ items, limit, onRemove, onClear, onCancel, onC
         </button>
         <button type="button" aria-label={'移除 ' + item.id} onClick={() => remove([item.key])}>×</button>
       </div>)}
-    </div> : <div className="vtm-basket-empty">尚未添加遥测</div>}
+    </div>
     {message && <div role="status" className="vtm-basket-status">{message}</div>}
     <div className="vtm-basket-controls">
       <button type="button" disabled={!active.size} onClick={() => remove([...active])}>移除</button>

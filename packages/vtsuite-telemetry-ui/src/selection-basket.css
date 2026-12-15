@@ -19,11 +19,16 @@
 .vtm-basket-title{cursor:move;touch-action:none}
 .vtm-basket-title strong{flex:1;font-weight:600}
 .vtm-basket-title button{font-size:18px}
-.vtm-basket-empty{text-align:center;line-height:36px;color:var(--dsw-alias-label-secondary,#738091)}
-.vtm-basket-list{display:flex;flex-wrap:wrap;gap:6px;max-height:180px;overflow:auto;padding:2px 0}
-.vtm-basket-chip{display:flex;min-width:0;max-width:100%;background:color-mix(in srgb,var(--basket-accent) 6%,var(--basket-bg));border:1px solid var(--basket-line);border-radius:5px}
+.vtm-basket-list{
+  --chip-h:30px;--chip-gap:6px;
+  box-sizing:border-box;height:calc(3 * var(--chip-h) + 2 * var(--chip-gap) + 4px);min-height:calc(var(--chip-h) + 4px);
+  display:flex;flex-wrap:wrap;align-content:flex-start;gap:var(--chip-gap);padding:2px 0;
+  overflow:auto;overscroll-behavior:contain;
+}
+.vtm-basket-empty{width:100%;height:100%;display:grid;place-items:center;color:var(--dsw-alias-label-secondary,#738091)}
+.vtm-basket-chip{box-sizing:border-box;height:var(--chip-h);display:flex;min-width:0;max-width:100%;background:color-mix(in srgb,var(--basket-accent) 6%,var(--basket-bg));border:1px solid var(--basket-line);border-radius:5px}
 .vtm-basket-chip[data-active=true]{border-color:var(--basket-accent);background:color-mix(in srgb,var(--basket-accent) 16%,var(--basket-bg))}
-.vtm-basket-chip button:first-child{display:flex;gap:6px;align-items:center;height:28px}
+.vtm-basket-chip button:first-child{display:flex;gap:6px;align-items:center;height:100%}
 .vtm-basket-chip button:last-child{flex:none}
 .vtm-basket-chip span,.vtm-basket-chip code{overflow:hidden;text-overflow:ellipsis}
 .vtm-basket-chip code{padding:0;font:12px Consolas,monospace;color:var(--basket-accent);background:none}
@@ -31,3 +36,12 @@
 .vtm-basket-controls button{border:1px solid var(--basket-line);padding:0 11px;height:32px}
 .vtm-basket-controls button:nth-child(3){margin-left:auto}
 .vtm-basket-controls button:last-child,.vtm-basket-controls button:last-child:hover:not(:disabled){background:var(--basket-accent);color:#fff;border-color:var(--basket-accent)}
+@media (max-height:145px){
+  .vtm-selection-basket{gap:2px;padding-block:2px}
+  .vtm-basket-controls button{height:24px}
+  .vtm-basket-title button{line-height:1}
+}
+@media (max-width:340px){
+  .vtm-selection-basket{padding-inline:6px}
+  .vtm-basket-controls button{padding-inline:4px}
+}
