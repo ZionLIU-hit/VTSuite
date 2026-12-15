@@ -25,6 +25,7 @@ import explorerStyles from './explorer-page.css';
 import generationStyles from './generation.css';
 import sendStyles from './send.css';
 import { InspectionDialog } from './decode-view.js';
+import { VtcCatalog } from './vtc-catalog.js';
 import { BinCatalog } from './bin-catalog.js';
 import { CommandView, TcMark, useTc } from './components.js';
 import { Explorer } from './explorer.js';
@@ -96,6 +97,18 @@ function mount(root: Context) {
     const state = useTc(controller), shared = useSyncExternalStore(library.subscribe, library.getSnapshot), model = shared.models.find(m => m.id === state.modelId);
     const sendRoutes = useSendRoutes(controller, state);
     const [interfacesOpen, setInterfacesOpen] = useState(false);
+    const [vtcOpen, setVtcOpen] = useState(false);
+    const readyForVtc = controller.runtime.status === 'OK' && shared.sources.some(s => s.modelId === state.modelId && s.type === 'directory' && s.resourceKind === 'command_library');
+    useEffect(() => setVtcOpen(false), [state.modelId]);
+    useEffect(() => {
+      if (!state.modelId || !readyForVtc) return;
+      const id = state.modelId;
+      void controller.request('vtc_catalog', { action: 'startup' }, id).then(result => {
+        if (!result.loaded) return;
+        controller.catalogChanged(id);
+        controller.patch({ notice: '已加载 VTC 主控库 · ' + result.loaded.bins + ' 个 BIN · ' + result.loaded.count + ' 条协议' }, id);
+      }).catch(error => controller.patch({error: String(error.message || error)}, id));
+    }, [state.modelId, readyForVtc]);
     const [binSourceOpen, setBinSourceOpen] = useState(false);
     const [binImport, setBinImport] = useState<{ resourceId: string; name: string }>();
     useEffect(() => { setInterfacesOpen(false); setBinSourceOpen(false); setBinImport(undefined); }, [state.modelId]);
@@ -105,7 +118,7 @@ function mount(root: Context) {
     return <div className="vt-workbench vtc-workbench" data-agent-expanded={state.agentExpanded} data-testid="telecommand-workbench"><main className="vtc-main vt-message-anchor" aria-label="遥控工作区"><header className="vtc-page-header"><div><strong>遥控</strong><span className="vtc-library-indicator" title={state.protocol?.file?.path}
       {...commandDragProps(state.protocol?.resourceId && !state.dirty && !state.protocolDraft?.dirty && !state.externalChange
         ? { kind: 'protocol', modelId: state.modelId, resourceId: state.protocol.resourceId, name: state.protocol.file?.name || '遥控协议' }
-        : undefined)}>{state.protocol ? <>{state.protocol.file?.name}{state.dirty && <span className="vtc-library-dirty">未保存</span>}</> : '未加载协议库'}</span><span>{model?.name ?? '尚未选择型号'}{model?.code ? ` · ${model.code}` : ''}</span><span className={'vtc-runtime-status ' + (active ? 'is-ready' : '')}>{active ? controller.runtime.health?.state === 'BUSY' ? '服务忙' : '运行服务就绪' : controller.runtime.status === 'STARTING' ? '服务启动中' : '遥控服务不可用'}</span></div><div className="vtc-page-actions"><button disabled={!model || !!state.modal || !!state.busy} onClick={() => setInterfacesOpen(true)}>通信接口</button><FileMenu controller={controller} state={state} model={model} active={active} onOpenInterface={() => setInterfacesOpen(true)}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></div></header>
+        : undefined)}>{state.protocol ? <>{state.protocol.file?.name}{state.dirty && <span className="vtc-library-dirty">未保存</span>}</> : '未加载协议库'}</span><span>{model?.name ?? '尚未选择型号'}{model?.code ? ` · ${model.code}` : ''}</span><span className={'vtc-runtime-status ' + (active ? 'is-ready' : '')}>{active ? controller.runtime.health?.state === 'BUSY' ? '服务忙' : '运行服务就绪' : controller.runtime.status === 'STARTING' ? '服务启动中' : '遥控服务不可用'}</span></div><div className="vtc-page-actions"><button disabled={!model || !!state.modal || !!state.busy} onClick={() => setInterfacesOpen(true)}>通信接口</button><FileMenu controller={controller} state={state} model={model} active={active} onOpenInterface={() => setInterfacesOpen(true)} onVtc={() => setVtcOpen(true)}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></div></header>
       <div className="vtc-work-tabs" role="tablist" aria-label="遥控工作页面">
         {([['catalog', '发送管理'], ['generate', '指令生成'], ['edit', '指令编辑'], ['split', '文件切包']] as const).map(([page, label]) =>
           <button key={page} role="tab" aria-selected={state.page === page} disabled={!!state.modal}
@@ -134,7 +147,7 @@ function mount(root: Context) {
       </FloatingMessages>
       <div className="vtc-editor-area">{!model ? <div className="vtc-central-empty"><TcMark size={42}/><h2>选择型号开始遥控工作</h2><p>协议、BIN 和固件继续由综合库统一登记。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>到型号库创建或选择型号</button></div> : <React.Fragment key={state.modelId}>
         <div className="vtc-send-page" hidden={state.page !== 'catalog'}>
-          <BinCatalog interfaces={sendRoutes} key={JSON.stringify([state.modelId, state.catalogFilter])} controller={controller} state={state} onImport={() => setBinSourceOpen(true)}/>
+          <BinCatalog onVtc={() => setVtcOpen(true)} interfaces={sendRoutes} key={JSON.stringify([state.modelId, state.catalogFilter])} controller={controller} state={state} onImport={() => setBinSourceOpen(true)}/>
           <PendingPanel interfaces={sendRoutes} controller={controller} state={state} testing={ctx.vtsuiteWorkbench.testing}/>
         </div>
         <div className="vtc-cut-workspace" hidden={state.page !== 'split'}><ZlqSplitPage controller={controller} state={state}/></div>
@@ -143,6 +156,7 @@ function mount(root: Context) {
       {state.page === 'catalog' && <EventLog modelId={state.modelId} modelCode={model?.code} onReviewRequest={requestId => void controller.reviewRequest(requestId)} collapsed={state.eventsCollapsed} height={state.eventHeight} onCollapsedChange={eventsCollapsed => controller.patch({ eventsCollapsed })} onHeightChange={eventHeight => controller.patch({ eventHeight })}/>}
     </main><NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tc-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>
     {state.modal?.kind === 'inspection' ? <InspectionDialog controller={controller} state={state}/> : <Modals controller={controller} library={library} pickDirectory={pickDirectory}/>}
+      {model && vtcOpen && <VtcCatalog key={state.modelId} controller={controller} model={state.modelId} close={() => setVtcOpen(false)}/>}
       {model && interfacesOpen && <CommunicationSettingsDialog model={model} call={library.call}
         onClose={() => setInterfacesOpen(false)} onChanged={settings => library.publishCommunicationRevision(model.id, settings)}/>}
       {model && binSourceOpen && <BinImportSourceDialog sources={shared.sources.filter(source => source.modelId === model.id)}
@@ -165,7 +179,7 @@ function mount(root: Context) {
   ctx.slots.inject('vtsuite.tc-agent', () => ctx.slots.register({ name: 'vtsuite.tc-agent' }, Agent));
 }
 
-function FileMenu({ controller, state, model, active, onOpenInterface }: { controller: TelecommandController; state: TcState; model?: { name: string; code?: string }; active: boolean; onOpenInterface(): void; }) {
+function FileMenu({ controller, state, model, active, onOpenInterface, onVtc }: { controller: TelecommandController; state: TcState; model?: { name: string; code?: string }; active: boolean; onOpenInterface(): void; onVtc(): void; }) {
   const [menuOpen, setMenuOpen] = useState(false), rootMenu = useRef<HTMLDetailsElement>(null);
   const [submenu, setSubmenu] = useState<'export' | null>(null);
   useEffect(() => {
@@ -186,6 +200,7 @@ function FileMenu({ controller, state, model, active, onOpenInterface }: { contr
   const saveAs = () => { const directory = controller.library.getSnapshot().sources.find(source => source.modelId === state.modelId && isProtocolDirectory(source, 'tc_protocol')); controller.patch({ modal: { kind: 'save-as', directory: directory?.absolutePath ?? '', filename: basename + ' 副本.json' } }); };
   const protocolExport = (extension: 'json' | 'xml' | 'docx') => controller.patch({ modal: { kind: 'export', exportType: 'protocol', directory: '', filename: basename + '.' + extension } });
   return <div className="vtc-heading-file"><details ref={rootMenu} open={menuOpen} onToggle={event => setMenuOpen(event.currentTarget.open)} className="vtc-file-menu"><summary>文件</summary><div className="vtc-file-dropdown" role="menu">
+    <button role="menuitem" disabled={!model || !!state.busy} onClick={() => run(onVtc)}>VTC 指令库…</button>
     <button role="menuitem" onClick={() => run(createNew)}>新建协议库…</button>
     <button role="menuitem" disabled={!model} onClick={() => run(importIntoCurrent)}>合并导入协议…</button>
     <button role="menuitem" onClick={() => run(openLibrary)}>打开已登记协议库…</button>

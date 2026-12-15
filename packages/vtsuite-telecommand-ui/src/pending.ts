@@ -41,6 +41,7 @@ export function editPending(items: PendingItem[], key: string, action: QueueEdit
 export function pendingBin(model: string, resourceId: string, result: TcResult): PendingItem {
   const { metadata: meta, file, payloadHash: hash } = result;
   if (result.resourceId !== resourceId || !hash || !meta || !file) throw Error('无法确认 BIN 来源。');
+  if (meta.vtcNode) throw Error('主控源包 · 专用封装未支持');
   if (meta.catalogHash && meta.catalogHash !== hash) throw Error('文件内容与登记时不一致，请重新核对。');
   if (!['command_payload', 'full_datagram'].includes(meta.payloadSemantics)) throw Error('请先在指令设置中确认报文类型。');
   if (!['standard', 'dynamics'].includes(meta.targetType)) throw Error('请确认指令目标接口。');

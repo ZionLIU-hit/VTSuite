@@ -10,3 +10,12 @@ export function suggestBinIdentity(filename: string) {
     category: match[1].toUpperCase(),
   };
 }
+
+// Only shorten delimited hex tokens in BIN filenames. Full names remain
+// available to search, review and send verification.
+export function displayBinName(name: string) {
+  if (!/\.bin$/i.test(name)) return name;
+  return name.replace(/(^|[_\s-])([0-9a-f]{16,64})(?=[_\s.-])/gi,
+    (_, separator, hash) => separator + hash.slice(0, 8) + '…');
+}
+export const unsupportedNode = '主控源包 · 专用封装未支持';

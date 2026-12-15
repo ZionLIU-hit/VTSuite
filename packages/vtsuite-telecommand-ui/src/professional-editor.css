@@ -47,7 +47,7 @@
 .vtc-zlq-grid label{display:grid;grid-template-columns:85px minmax(0,1fr);align-items:center;gap:5px;min-width:0}
 .vtc-zlq-grid :is(input,select){width:100%}
 .vtc-original-editor .vtc-payload-name{position:relative}
-.vtc-payload-name>span{position:absolute;left:11px;top:50%;transform:translateY(-50%);font-size:12px;color:var(--tc-accent)}
+.vtc-payload-name>span{position:absolute;left:11px;top:50%;transform:translateY(-50%);font-size:13px;color:var(--tc-accent)}
 .vtc-original-editor .vtc-payload-name>span+input{padding-left:36px}
 .vtc-packet-role-label{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--tc-text)}
 .vtc-original-editor-table-shell{display:flex;flex:1;min-width:0;min-height:0;flex-direction:column;padding:0 18px}

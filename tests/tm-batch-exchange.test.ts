@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import type { NativeModelScope } from '../packages/vtsuite-runtime-host/src/access.js';
@@ -84,7 +84,7 @@ test('picker drains each page before the next source replaces the draft and vali
   } finally { await cleanup(); }
 });
 
-test('export preflights all filenames, pins source version and stages every workbook before publishing', async () => {
+test('batch export pins the source, publishes one dated folder atomically and keeps repeat exports separate', async () => {
   const { directory, scope, signal, cleanup } = await fixture();
   const args = { sourceId: 'dir', resourceId: 'protocol', version: 'v1', protocolSourceId: 's', exportEdsByteOffset: -10 };
   let fail = true;
@@ -112,10 +112,55 @@ test('export preflights all filenames, pins source version and stages every work
     assert.deepEqual(await readdir(directory), []);
     fail = false;
     const result = await run();
-    assert.deepEqual(result.files, ['A_B.xlsx', 'A_B-2.xlsx', '_NUL.xlsx']);
+    assert.match(result.relativeDirectory, /^\d{8}-\d{6}_[0-9A-F]{8}$/);
+    assert.deepEqual(result.files, ['A_B.xlsx', 'A_B-2.xlsx', '_NUL.xlsx'].map(f => result.relativeDirectory + '/' + f));
     assert.equal(await readFile(path.join(directory, result.files[1]), 'utf8'), '2');
-    await assert.rejects(run({ overwrite: true }), /已存在/);
-    assert.equal((await readdir(directory)).length, 3);
+    const again = await run({ overwrite: true });
+    assert.notEqual(result.relativeDirectory, again.relativeDirectory);
+    assert.deepEqual((await readdir(directory)).sort(), [result.relativeDirectory, again.relativeDirectory].sort());
+    assert.equal(await readFile(path.join(directory, result.files[1]), 'utf8'), '2');
+  } finally { await cleanup(); }
+});
+
+test('dialog reuses its saved packet selection without another full read, checks versions and cleans failed exports', async () => {
+  const { directory, scope, signal, cleanup } = await fixture();
+  const version = 'abcdef89'.repeat(8);
+  const packetSelection = [{id:'a', name:'供电'}, {id:'b', name:'热控'}];
+  const calls: string[] = [];
+  let incomplete = false;
+  const service = {
+    async request(method: string, request: any) {
+      assert.equal(method, 'tm.protocol.export');
+      calls.push(request.packetId);
+      assert.equal(request.exportEdsByteOffset, 10);
+      if (request.version !== version) throw Error('VERSION_CONFLICT');
+      if (!incomplete) await writeFile(path.join(directory, request.saveTo.relativePath), request.packetId);
+      return {status:'OK'};
+    },
+  } as unknown as TelemetryService;
+  const run = (changes = {}) => exportPacketWorkbooks(service, scope, {
+    sourceId:'dir', resourceId:'protocol', version, packetSelection, relativeDirectory:'子目录',
+    exportEdsByteOffset:10, ...changes,
+  }, signal);
+  try {
+    const parent = path.join(directory, '子目录');
+    await mkdir(parent);
+    await assert.rejects(run({version:''}), /版本/);
+    await assert.rejects(run({packetSelection:[packetSelection[0],packetSelection[0]]}), /重复/);
+    await assert.rejects(run({version:'stale'}), /VERSION_CONFLICT/);
+    incomplete = true;
+    await assert.rejects(run(), /不完整/);
+    assert.deepEqual(await readdir(parent), []);
+    incomplete = false;
+    calls.length = 0;
+    const [one, two] = await Promise.all([run(), run()]);
+    assert.deepEqual(calls.sort(), ['a','a','b','b']);
+    assert.notEqual(one.relativeDirectory, two.relativeDirectory);
+    for (const batch of [one, two]) {
+      assert.match(batch.relativeDirectory, /^子目录\/\d{8}-\d{6}_ABCDEF89(?:-2)?$/);
+      assert.deepEqual(batch.files, ['供电','热控'].map(name => batch.relativeDirectory + '/' + name + '.xlsx'));
+      assert.equal(await readFile(path.join(directory, batch.files[1]), 'utf8'), 'b');
+    }
   } finally { await cleanup(); }
 });
 
@@ -152,6 +197,8 @@ test('native offline XLSX + XML import, JSON save, per-packet XLSX export and re
     const saved = await call('importConfirm', { draftId: draft.draftId, confirmWarnings: true, saveTo: dest('combined.json') });
     const exported = await exportPacketWorkbooks(service, scope, { resourceId: saved.resourceId, sourceId: source.id, exportEdsByteOffset: -10 }, signal);
     assert.equal(exported.files.length, 2);
+    assert.match(exported.relativeDirectory, /^\d{8}-\d{6}_[0-9A-F]{8}$/);
+    assert.equal(exported.relativeDirectory.slice(-8), saved.version.slice(0, 8).toUpperCase());
     const imported: Record<string, any> = await merge(exported.files);
     assert.equal(imported.valid, true, JSON.stringify(imported.issues));
     assert.deepEqual(imported.definitions.map((r: any) => r.id), ['t0', 't1']);

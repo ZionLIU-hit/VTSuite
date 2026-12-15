@@ -1,10 +1,10 @@
 /* Keep long definitions virtualized at the same 30px row height as Editor. */
 .vtm-modal.vtm-editor-dialog { width:min(1360px,96vw); height:min(880px,92vh); max-width:96vw; max-height:92vh; }
 .vtm-editor-dialog.vtm-import-dialog { width:min(1240px,96vw); height:min(780px,90vh); }
-.vtm-editor-dialog > .vtm-protocol-review { overflow:hidden; min-height:0; font-size:13px; }
-.vtm-editor-dialog > header { padding:12px 18px 7px; border-bottom:0; font-size:15px; }
+.vtm-editor-dialog > .vtm-protocol-review { overflow:hidden; min-height:0; font-size:14px; }
+.vtm-editor-dialog > header { padding:12px 18px 7px; border-bottom:0; font-size:16px; }
 .vtm-editor-dialog > footer { align-items:center; padding:10px 16px; }
-.vtm-editor-dialog > footer .vtm-import-source { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--tm-muted); }
+.vtm-editor-dialog > footer .vtm-import-source { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; color:var(--tm-muted); }
 .vtm-editor-dialog > footer button.vtm-review-primary { color:white; background:var(--tm-accent); border-color:transparent; padding:5px 16px; }
 .vtm-editor-dialog > footer button.vtm-review-primary:hover { filter:brightness(.95); }
 .vtm-review-tabs,.vtm-review-tools,.vtm-eds-offset,.vtm-eds-offset label { display:flex; align-items:center; gap:8px; }
@@ -12,7 +12,7 @@
 .vtm-review-tabs { border-bottom:1px solid var(--tm-border); column-gap:18px; }
 .vtm-protocol-review .vtm-review-tabs > button { border:0; border-radius:0; padding:9px 1px; background:transparent; color:var(--tm-muted); line-height:19px; }
 .vtm-protocol-review .vtm-review-tabs > button[aria-pressed=true] { color:var(--tm-accent); box-shadow:inset 0 -2px var(--tm-accent); font-weight:600; }
-.vtm-review-tabs button span { font-size:12px; font-variant-numeric:tabular-nums; margin-left:3px; }
+.vtm-review-tabs button span { font-size:13px; font-variant-numeric:tabular-nums; margin-left:3px; }
 .vtm-review-tabs .has-errors span { color:var(--tm-error); }
 .vtm-review-tabs .has-warnings span { color:var(--dsw-alias-label-warning,#a4680e); }
 .vtm-eds-offset { padding:4px 0; white-space:nowrap; font-weight:500; }
@@ -24,16 +24,16 @@
 .vtm-review-tools { padding:10px 16px; gap:6px; }
 .vtm-review-tools input[type=search] { width:clamp(150px,22vw,280px); }
 .vtm-review-tools select { max-width:200px; }
-.vtm-review-tools .vtm-editor-column-menu > summary { box-sizing:border-box; padding:4px 9px; cursor:pointer; font-size:12px; line-height:18px; background:var(--tm-bg); }
+.vtm-review-tools .vtm-editor-column-menu > summary { box-sizing:border-box; padding:4px 9px; cursor:pointer; font-size:13px; line-height:18px; background:var(--tm-bg); }
 .vtm-review-tools .vtm-dropdown { left:auto; right:0; max-height:min(45vh,430px); z-index:12; }
 .vtm-review-tools .vtm-dropdown button { background:transparent; text-align:left; }
 .vtm-review-tools .vtm-dropdown button:hover { background:var(--tm-layer2); }
 .vtm-review-tools .vtm-linked { white-space:nowrap; }
 .vtm-editor-dialog .vtm-protocol-review > .vtm-table-scroll { flex:1 1 0; margin:0 16px 12px; border:1px solid var(--tm-border); }
 .vtm-protocol-review .vtm-editor-table th:last-child .vtm-column-resizer { right:0; }
-.vtm-protocol-review .vtm-editor-table thead th { background:var(--tm-layer); font-weight:500; font-size:12px; color:var(--tm-muted); text-align:left; height:32px; padding:0 7px; }
+.vtm-protocol-review .vtm-editor-table thead th { background:var(--tm-layer); font-weight:500; font-size:13px; color:var(--tm-muted); text-align:left; height:32px; padding:0 7px; }
 .vtm-protocol-review .vtm-editor-table tbody tr:nth-child(even) { background:transparent; }
-.vtm-protocol-review .vtm-editor-table tbody td { font-size:13px; font-variant-numeric:tabular-nums; border-right-color:transparent; }
+.vtm-protocol-review .vtm-editor-table tbody td { font-size:14px; font-variant-numeric:tabular-nums; border-right-color:transparent; }
 .vtm-protocol-review .vtm-editor-table tbody td[data-column=eds] { color:var(--tm-muted); }
 .vtm-import-dialog .vtm-editor-table tbody td[data-column=position] { font-weight:500; }
 .vtm-protocol-review .vtm-editor-table tbody tr:hover > td { background:var(--tm-layer); }
@@ -53,10 +53,10 @@
   .vtm-review-tabs { column-gap:10px; }
 }
 
-.vtm-modal.vtm-export { width:min(470px,94vw); font-size:13px; }
+.vtm-modal.vtm-export { width:min(470px,94vw); font-size:14px; }
 .vtm-export > header { gap:12px; padding:12px 16px; }
 .vtm-export > header select { flex:1; max-width:65%; font-weight:400; }
-.vtm-export > header span { min-width:0; flex:1; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; color:var(--tm-muted); font-size:13px; }
+.vtm-export > header span { min-width:0; flex:1; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; color:var(--tm-muted); font-size:14px; }
 .vtm-export .vtm-modal-body { display:flex; flex-direction:column; gap:12px; padding:16px; }
 .vtm-export .vtm-modal-body > label:not(.vtm-inline-check) { display:grid; grid-template-columns:64px minmax(0,1fr); align-items:center; gap:6px; }
 .vtm-export-formats { display:grid; grid-template-columns:repeat(3,minmax(50px,1fr)) minmax(90px,1.4fr); gap:6px; }
@@ -68,7 +68,7 @@
 .vtm-export .vtm-export-origin input { width:82px; font-variant-numeric:tabular-nums; text-align:right; }
 .vtm-export .vtm-export-origin input[aria-invalid=true] { border-color:var(--dsw-alias-state-error-primary,#bd3030); }
 .vtm-export > footer { padding:10px 16px; flex-wrap:wrap; }
-.vtm-export .vtm-export-preview { margin-right:auto; font-size:12px; color:var(--tm-muted); font-variant-numeric:tabular-nums; }
+.vtm-export .vtm-export-preview { margin-right:auto; font-size:13px; color:var(--tm-muted); font-variant-numeric:tabular-nums; }
 .vtm-export > footer .vtm-confirm-action { color:white; background:var(--tm-accent); border-color:transparent; padding:5px 14px; }
 .vtm-import-summary { display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex:none; padding:4px 16px 8px; border-bottom:1px solid var(--tm-border); }
 .vtm-import-summary > label { display:flex; align-items:center; gap:8px; white-space:nowrap; margin-right:8px; }

@@ -1,3 +1,4 @@
+import { displayBinName } from './bin-identity.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { hasCommandDrag, readCommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
 import { Frame } from './modal-frame.js';
@@ -119,7 +120,7 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
           onChange={e => setChecked(e.target.checked ? [...checked, row.key] : checked.filter(k => k !== row.key))}/></td>
         <td><span className="vtc-drag-grip" title="拖动排序" draggable={!blocked} onDragEnd={() => setOver(false)}
           onDragStart={e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData(dragType, row.key); }}>⠿</span>{i + 1}</td>
-        <td title={row.name + ' · ' + row.size + ' 字节'}><button className="vtc-bin-link" disabled={blocked}>{row.name}</button>
+        <td title={row.name + ' · ' + row.size + ' 字节'}><button className="vtc-bin-link" disabled={blocked}>{row.source.kind === 'bin' ? displayBinName(row.name) : row.name}</button>
           {row.code && row.code !== row.name && <small>{row.code}</small>}</td>
         <td onClick={e => { if ((e.target as HTMLElement).closest('select')) e.stopPropagation(); }}>{routeEditor(row, i)}</td>
         <td>{row.result ? statuses[row.result] ?? row.result : '待发'}</td>

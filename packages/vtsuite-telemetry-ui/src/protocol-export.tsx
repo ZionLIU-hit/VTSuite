@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { Definition, TelemetryController, TmState } from './controller.js';
-import { formatFromFilename, protocolFilename, protocolFormats, type ProtocolFormat } from './protocol-exchange.js';
+import { formatFromFilename, protocolFilename, protocolFormats, workbookBatchName, type ProtocolFormat } from './protocol-exchange.js';
 import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { initialSaveLocation } from './save-locations.js';
 
@@ -72,15 +72,21 @@ export function ProtocolExport({ controller, state, modal }: {
   const submit = () => controller.run('导出协议', async () => {
     if (offset.error) throw Error(offset.error);
     if (split) {
-      const relativeDirectory = subdirectory.trim().replace(/[\\/]+$/, '');
+      const relativeDirectory = subdirectory.trim().replaceAll('\\', '/').replace(/\/+$/, '');
       const response = await controller.call('export_packet_workbooks', {
         modelId: state.modelId, resourceId: modal.resourceId, version: modal.version, sourceId: selectedDirectory,
         ...(sid ? { protocolSourceId: sid } : {}), relativeDirectory, ...offset,
+        ...(modal.version ? { packetSelection: packets.map(({ id, name }) => ({ id, name })) } : {}),
       });
       if (response.status !== 'OK') throw Error(response.message || response.status);
-      const first = (relativeDirectory ? relativeDirectory + '/' : '') + response.files[0].split(/[\\/]/).pop();
-      await controller.rememberSaveLocation('export', selectedDirectory, first, state.modelId);
-      controller.patch({ notice: '已按分包导出 ' + response.files.length + ' 个 XLSX 文件。', modal: null }, state.modelId);
+      // Save only the parent, otherwise the next batch is nested in this batch.
+      const previous = state.saveLocations.export;
+      if (previous?.sourceId !== selectedDirectory || previous.relativeDirectory !== relativeDirectory) {
+        await controller.rememberSaveLocation('export', selectedDirectory, response.relativeDirectory, state.modelId);
+      }
+      const root = destinations.find(item => item.id === selectedDirectory);
+      const location = [root?.displayName || root?.absolutePath, response.relativeDirectory].filter(Boolean).join('/');
+      controller.patch({ notice: '已导出 ' + response.files.length + ' 个 XLSX · ' + location, modal: null }, state.modelId);
       return;
     }
     const saveTo = { sourceId: selectedDirectory, relativePath: protocolFilename(file.trim(), format) };
@@ -154,10 +160,13 @@ export function ProtocolExport({ controller, state, modal }: {
           {!destinations.length && <option value="">请先登记协议目录</option>}
           {destinations.map(s => <option key={s.id} value={s.id} title={s.absolutePath}>{s.displayName || s.absolutePath}</option>)}
         </select></label>
-        {split ? <label>子目录<input value={subdirectory} disabled={busy} placeholder="已有子目录（可选）"
-          onChange={event => setSubdirectory(event.target.value)}/></label> : <label>文件名<input value={file} disabled={busy} onChange={event => {
+        {split ? <><label>子目录<input value={subdirectory} disabled={busy} placeholder="已有子目录（可选）"
+          onChange={event => { setSubdirectory(event.target.value); reset(); }}/></label>
+          <label>批次目录<output className="vtm-export-preview" title="自动新建目录，短校验为源协议 SHA-256 前 8 位">
+            自动新建，例 {workbookBatchName(modal.version)}
+          </output></label></> : <label>文件名<input value={file} disabled={busy} onChange={event => {
           const next = event.target.value;
-          setCustom(next); setFormat(formatFromFilename(next, format)); reset();
+          setCustom(next); setSingleFile(true); setFormat(formatFromFilename(next, format)); reset();
         }} onBlur={() => { if (custom?.trim()) setCustom(protocolFilename(custom.trim(), format)); }}/></label>}
         {!split && exists && <label className="vtm-inline-check"><input type="checkbox" checked={overwrite} disabled={busy}
           onChange={e => setOverwrite(e.target.checked)}/>覆盖同名文件</label>}
@@ -169,7 +178,8 @@ export function ProtocolExport({ controller, state, modal }: {
         </output>}
         <button disabled={busy} onClick={close}>取消</button>
         {modal.resourceId && <button className="vtm-confirm-action" disabled={busy || !!invalid || !!offset.error || !selectedDirectory || (!split && (!file.trim() || (exists && !overwrite)))}
-          onClick={() => void submit()}>导出 {split ? packets.length + ' 个 XLSX' : format === 'telemetryProtocol' ? 'XML' : format.toUpperCase()}</button>}</footer>
+          onClick={() => void submit()}>{busy ? '导出中…' : '导出 ' +
+            (split ? packets.length + ' 个 XLSX' : format === 'telemetryProtocol' ? 'XML' : format.toUpperCase())}</button>}</footer>
     </section>
   </div>;
 }

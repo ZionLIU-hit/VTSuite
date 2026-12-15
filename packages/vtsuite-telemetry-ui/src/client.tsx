@@ -529,6 +529,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     return data;
   }, [candidates, state.query, sort, sortedValues]);
   const rowHeight = Number(state.tableDisplay.rowHeight ?? 27);
+  const fontSize = Number(state.tableDisplay.fontSize ?? 15);
   useEffect(() => {
     setWidths(state.tableDisplay.widths ?? {});
     setHidden(state.tableDisplay.hiddenColumns ?? defaultHiddenColumns);
@@ -734,7 +735,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
         </svg>
       </button>
       <details><summary>显示设置</summary><div className="vtm-dropdown">
-        <label>字体<input type="number" min={10} max={24} value={state.tableDisplay.fontSize ?? 14} onChange={e => controller.display({ fontSize: Number(e.target.value) })}/></label>
+        <label>字体<input type="number" min={10} max={24} value={fontSize} onChange={e => controller.display({ fontSize: Number(e.target.value) })}/></label>
         <label>行高<input type="number" min={22} max={48} value={rowHeight} onChange={e => controller.display({ rowHeight: Number(e.target.value) })}/></label>
         {displayColumns.map(column => <label key={column.key}><input type="checkbox" checked={!hidden.includes(column.key)} onChange={event => {
           const next = event.target.checked ? hidden.filter(key => key !== column.key) : [...hidden, column.key];
@@ -745,7 +746,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
       <span className="vtm-flex"/><span>{rows.length} 项</span>
     </div>
     {missing.length > 0 && <div className="vtm-error">页面有 {missing.length} 项失效引用：{missing.map(r => r.telemetryId).join('、')}</div>}
-    <div className="vtm-table-scroll" style={{ fontSize: Number(state.tableDisplay.fontSize ?? 14), ['--vtm-row-height' as any]: rowHeight + 'px' }} ref={root} tabIndex={0}
+    <div className="vtm-table-scroll" style={{ fontSize, ['--vtm-row-height' as any]: rowHeight + 'px' }} ref={root} tabIndex={0}
       onContextMenu={event => { event.preventDefault(); openTableMenu(event.clientX, event.clientY, false); }}
       onScroll={e => {
         const nextScroll = e.currentTarget.scrollTop;

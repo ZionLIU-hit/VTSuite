@@ -1,5 +1,5 @@
-import { constants } from 'node:fs';
-import { copyFile, lstat, mkdtemp, rmdir, unlink } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { lstat, mkdtemp, readdir, rename, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { inspectSourcePath } from '../../vtsuite-library/src/catalog/catalog.js';
 import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
@@ -8,6 +8,7 @@ import type { NativeModelScope } from '../../vtsuite-runtime-host/src/access.js'
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 import type { TelemetryService } from '../../vtsuite-telemetry/src/service.js';
 import { combineProtocols } from './batch-exchange.js';
+import { workbookBatchName } from './protocol-exchange.js';
 import type { Definition } from './controller.js';
 
 type Service = Pick<TelemetryService, 'request' | 'importPickedProtocol'>;
@@ -49,9 +50,11 @@ export async function importProtocolBatch(service: Service, scope: NativeModelSc
 }
 
 function workbookNames(packets: Definition[]) {
-  const used = new Set<string>();
+  const used = new Set<string>(), ids = new Set<string>();
   return packets.map(packet => {
-    if (!packet.id) throw new RuntimeFailure('PACKET_NOT_FOUND', '分包缺少 ID。');
+    if (typeof packet?.id !== 'string' || !packet.id || ids.has(packet.id))
+      throw new RuntimeFailure('PACKET_NOT_FOUND', '分包 ID 缺失或重复。');
+    ids.add(packet.id);
     let stem = String(packet.name || packet.id).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().slice(0, 100).replace(/[. ]+$/, '') || '分包';
     if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(stem)) stem = '_' + stem;
     let filename = stem + '.xlsx';
@@ -61,16 +64,30 @@ function workbookNames(packets: Definition[]) {
   });
 }
 
+async function exists(file: string) {
+  try { await lstat(file); return true; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+}
+
 export async function exportPacketWorkbooks(service: Service, scope: NativeModelScope, args: Record<string, unknown>, signal: AbortSignal) {
   const source = scope.sources.find(s => s.id === args.sourceId && isProtocolDirectory(s, 'tm_protocol'));
   if (!source) throw new RuntimeFailure('MODEL_LIBRARY_REQUIRED', '请选择当前型号已登记的遥测协议目录。');
   if (!args.resourceId) throw new RuntimeFailure('SOURCE_REQUIRED', '请选择已保存的遥测协议。');
   const input = { resourceId: args.resourceId, saved: true, ...(args.protocolSourceId ? { protocolSourceId: args.protocolSourceId } : {}) };
-  const saved = await service.request('tm.protocol.describe', { ...input, limit: 1 }, scope, signal);
-  if (!saved.version || (args.version && args.version !== saved.version))
-    throw new RuntimeFailure('VERSION_CONFLICT', '协议已改变，请重新选择导出内容。');
-  const packets = saved.protocol?.telemetryModel?.packets;
-  if (!packets?.length) throw new RuntimeFailure('PACKET_NOT_FOUND', '当前协议来源没有已定义的分包。');
+  // The dialog already read the saved packet list. Keep that exact selection and
+  // let native validate its version, source and packet ID on each write.
+  let version = args.version, packets = args.packetSelection;
+  if (packets == null) {
+    const saved = await service.request('tm.protocol.describe', { ...input, limit: 1 }, scope, signal);
+    if (version && version !== saved.version)
+      throw new RuntimeFailure('VERSION_CONFLICT', '协议已改变，请重新选择导出内容。');
+    version = saved.version;
+    packets = saved.protocol?.telemetryModel?.packets;
+  }
+  if (typeof version !== 'string' || !version)
+    throw new RuntimeFailure('VERSION_CONFLICT', '请重新选择要导出的协议版本。');
+  if (!Array.isArray(packets) || !packets.length)
+    throw new RuntimeFailure('PACKET_NOT_FOUND', '当前协议来源没有已定义的分包。');
   const plan = workbookNames(packets);
   const relative = String(args.relativeDirectory ?? '').replaceAll('\\', '/');
   const segments = relative ? relative.split('/') : [];
@@ -83,33 +100,45 @@ export async function exportPacketWorkbooks(service: Service, scope: NativeModel
     if (info.isSymbolicLink() || !info.isDirectory())
       throw new RuntimeFailure('INVALID_DESTINATION', '导出目录不能是链接。');
   }
-  for (const { filename } of plan) {
-    try { await lstat(path.join(directory, filename)); }
-    catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue; throw e; }
-    throw new RuntimeFailure('FILE_EXISTS', filename + ' 已存在，请选择其他目录。');
-  }
-  // Prepare all packets before publishing any workbook. A formula dependency
-  // or version conflict in a later packet must leave the destination untouched.
+  // A same-parent rename publishes all workbooks together. Avoid per-file
+  // copies, and never let an incomplete export appear as a finished batch.
+  const sha = /^[0-9a-f]{64}$/i.test(version) ? version : createHash('sha256').update(version).digest('hex');
+  const batch = workbookBatchName(sha);
   const stage = await mkdtemp(path.join(directory, 'tm-export-'));
-  const files: string[] = [];
+  let published = false;
   try {
     for (const { filename, packetId } of plan) {
       signal.throwIfAborted();
       const relativePath = path.posix.join(relative, path.basename(stage), filename);
-      const result = await service.request('tm.protocol.export', { ...input, version: saved.version, packetId,
+      const result = await service.request('tm.protocol.export', { ...input, version, packetId,
         ...(args.exportEdsByteOffset != null ? { exportEdsByteOffset: args.exportEdsByteOffset } : {}),
         saveTo: { sourceId: source.id, relativePath }, overwrite: false }, scope, signal);
       if (result.status !== 'OK') throw new RuntimeFailure(result.status, filename + ' · ' + result.message);
     }
-    signal.throwIfAborted();
-    for (const { filename } of plan) {
-      try { await copyFile(path.join(stage, filename), path.join(directory, filename), constants.COPYFILE_EXCL); }
-      catch (e) { throw new RuntimeFailure('EXPORT_FAILED', '已导出 ' + files.length + ' 个文件，写入 ' + filename + ' 失败。' + (e as Error).message); }
-      files.push(path.posix.join(relative, filename));
+    const expected = new Set(plan.map(item => item.filename));
+    const output = await readdir(stage, { withFileTypes: true });
+    if (output.length !== expected.size || output.some(file => !file.isFile() || !expected.has(file.name)))
+      throw new RuntimeFailure('EXPORT_FAILED', '导出的分包文件不完整。');
+    for (let seq = 1; ; seq++) {
+      signal.throwIfAborted();
+      const folder = seq === 1 ? batch : batch + '-' + seq;
+      const target = path.join(directory, folder);
+      if (await exists(target)) continue;
+      signal.throwIfAborted();
+      try { await rename(stage, target); }
+      catch (error) {
+        if (await exists(target)) continue; // simultaneous export in the same second
+        throw error;
+      }
+      published = true;
+      const relativeDirectory = path.posix.join(relative, folder);
+      const files = plan.map(({ filename }) => path.posix.join(relativeDirectory, filename));
+      return { status: 'OK', relativeDirectory, files };
     }
-    return { status: 'OK', files };
   } finally {
-    await Promise.all(plan.map(({ filename }) => unlink(path.join(stage, filename)).catch(() => {})));
-    await rmdir(stage).catch(() => {});
+    if (!published) {
+      await Promise.all(plan.map(({ filename }) => unlink(path.join(stage, filename)).catch(() => {})));
+      await rmdir(stage).catch(() => {});
+    }
   }
 }

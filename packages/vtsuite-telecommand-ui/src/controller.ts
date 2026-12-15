@@ -52,6 +52,8 @@ export class TelecommandController {
   private communicationRevisions = new Map<string, string>();
   private syncFlights = new Set<string>();
   private resourceRevisions = new Map<string, string>();
+  private catalogPages = new Map<string, { key: string; result: Promise<TcResult>; expires: number }>();
+  private statusFlight?: { id: string; promise: Promise<void> };
   runtime: TcResult = { status: 'STARTING' };
   constructor(readonly library: LibraryController, readonly call: TcCall) {
     const initialSnapshot = library.getSnapshot() as typeof library extends { getSnapshot: (...args: any[]) => infer Snapshot } ? Snapshot & { communicationRevisionByModel?: Record<string, string> } : never;
@@ -66,7 +68,7 @@ export class TelecommandController {
         if (prior !== undefined && prior !== revision) this.invalidateCommunicationPreview(modelId, true, revision);
         else if (prior === undefined) this.invalidateCommunicationPreview(modelId, false, revision);
       }
-      if (id !== this.activeId) { this.activeId = id; if (id && !this.states.has(id)) this.states.set(id, { ...initial(id), communicationRevision: this.communicationRevisions.get(id) }); this.emit(); }
+      if (id !== this.activeId) { this.catalogPages.clear(); this.activeId = id; if (id && !this.states.has(id)) this.states.set(id, { ...initial(id), communicationRevision: this.communicationRevisions.get(id) }); this.emit(); }
     });
     if (this.activeId && !this.states.has(this.activeId)) this.states.set(this.activeId, { ...initial(this.activeId), communicationRevision: this.communicationRevisions.get(this.activeId) });
   }
@@ -87,6 +89,7 @@ export class TelecommandController {
   async dispose() {
     for (const timer of this.valueTimers.values()) clearTimeout(timer);
     for (const timer of this.noticeTimers.values()) clearTimeout(timer);
+    this.catalogPages.clear();
     this.valueTimers.clear();
     this.noticeTimers.clear();
     await Promise.allSettled([...this.dirtyValueKeys].map(key => this.flushValueKey(key)));
@@ -319,7 +322,16 @@ export class TelecommandController {
     try { await action(id); } catch (error) { const message = error instanceof Error ? error.message : String(error); const stale = ['PROTOCOL_CHANGED', 'RESOURCE_CHANGED', 'FIRMWARE_CHANGED', 'VERSION_CONFLICT', 'INTERFACE_CHANGED', 'MODEL_SCOPE_DENIED', 'OUTSIDE_REGISTERED_SCOPE'].some(code => message.includes(code)); this.patch({ error: message, ...(stale ? { previewStale: true, binHexStale: true, binVerifiedHash: undefined, decoded: undefined } : {}) }, id); }
     finally { this.patch({ busy: '' }, id); }
   }
-  async refreshStatus() {
+  refreshStatus() {
+    const id = this.activeId;
+    if (this.statusFlight?.id === id) return this.statusFlight.promise;
+    const promise = this.updateStatus().finally(() => {
+      if (this.statusFlight?.promise === promise) this.statusFlight = undefined;
+    });
+    this.statusFlight = { id, promise };
+    return promise;
+  }
+  private async updateStatus() {
     try { this.runtime = await this.call('status', {}); } catch (error) { this.runtime = { status: 'RUNTIME_UNAVAILABLE', message: String(error) }; }
     this.patch({});
     const id = this.activeId;
@@ -375,7 +387,14 @@ export class TelecommandController {
       const result = await this.request('synchronize', before.protocol ? { protocolResourceId: before.protocol.resourceId } : {}, id);
       let current = this.getSnapshot(); if (current.modelId !== id || current.busy) return;
       const revision = result.revision + ':' + result.sourceRevision;
-      if (this.resourceRevisions.get(id) !== revision) { await this.library.refresh(); await this.refreshBins(0, true); this.resourceRevisions.set(id, revision); this.catalogChanged(id); }
+      const prior = this.resourceRevisions.get(id);
+      if (prior !== revision) {
+        await this.library.refresh();
+        if (this.activeId !== id) return;
+        if (prior !== undefined) this.catalogChanged(id);
+        this.resourceRevisions.set(id, revision);
+        await this.refreshBins(0, true);
+      }
       current = this.getSnapshot(); if (current.modelId !== id || current.busy) return;
       const expected = current.protocol?.file ? `${current.protocol.file.size}:${Date.parse(current.protocol.file.modifiedAt)}` : undefined;
       if (current.protocol && before.protocol?.resourceId === current.protocol.resourceId && result.protocolStamp && result.protocolStamp !== expected) {
@@ -1017,21 +1036,43 @@ export class TelecommandController {
     return injection || replacement ? { specialSnapshot: structuredClone(snapshot) } : {};
   }
   async generate() { const state = this.getSnapshot(); this.requestBinSave('tc.command.generate', { ...this.snapshotArgs(state), protocolResourceId: state.protocol?.resourceId, commandId: state.commandId, parameters: state.values, targetType: state.definition?.target_type }); }
+  // The shared selection and visible unfiltered first page used to enumerate
+  // the same workset independently. Keep only one display page per model.
+  // All actions still resolve/verify the file in the current scope.
+  catalogPage(id: string, query = '', offset = 0, category = '*', duplicates = false, folder = '') {
+    const key = JSON.stringify([this.states.get(id)?.catalogRevision, query, offset, category, duplicates, folder]);
+    const current = this.catalogPages.get(id);
+    if (current?.key === key && current.expires > Date.now()) return current.result;
+    const result = this.api('tc.bin.list', { openedOnly: true, limit: 100, offset, query,
+      duplicatesOnly: duplicates, ...(category === '*' ? {} : { category }), ...(folder ? { folder } : {}) }, id);
+    const page = { key, result, expires: Infinity };
+    this.catalogPages.set(id, page);
+    void result.then(() => { page.expires = Date.now() + 5000; }, () => {
+      if (this.catalogPages.get(id) === page) this.catalogPages.delete(id);
+    });
+    return result;
+  }
   catalogChanged(modelId = this.activeId) {
+    this.catalogPages.delete(modelId);
     const s = this.states.get(modelId);
     if (s) this.patch({ catalogRevision: s.catalogRevision + 1 }, modelId);
   }
   async refreshBins(offset = 0, preserveLoaded = false) {
     const state = this.getSnapshot(), id = state.modelId; if (!id) return;
     try {
-      let result = await this.api('tc.bin.workset.list', { query: state.binQuery, offset, limit: 100 }, id);
+      const fetchRows = async (pageOffset: number) => {
+        const page = await this.catalogPage(id, state.binQuery, pageOffset);
+        return { ...page, items: (page.items ?? []).map(({ resourceId, metadata, state, sourceId, resourceKind, sameContentCount, ...file }: any) =>
+          ({ resourceId, metadata, state, file })) };
+      };
+      let result: TcResult = await fetchRows(offset);
       const rows = [...(result.items ?? [])], targetCount = preserveLoaded ? Math.max(100, state.bins.length) : 100;
       while (preserveLoaded && rows.length < targetCount && result.nextOffset != null) {
         const cursor = result.nextOffset;
-        result = await this.api('tc.bin.workset.list', { query: state.binQuery, offset: cursor, limit: 100 }, id);
+        result = await fetchRows(cursor);
         rows.push(...(result.items ?? [])); if (result.nextOffset != null && result.nextOffset <= cursor) throw new Error('BIN 分页没有前进。');
       }
-      const current = this.states.get(id)!; if (current.binQuery !== state.binQuery) return;
+      const current = this.states.get(id)!; if (current.binQuery !== state.binQuery || current.catalogRevision !== state.catalogRevision) return;
       const selected = rows.find((row: any) => row.resourceId === current.binId);
       const changed = selected?.file && current.binInfo?.file && (selected.file.modifiedAt !== current.binInfo.file.modifiedAt || selected.file.size !== current.binInfo.file.size);
       this.patch({ bins: offset ? [...current.bins, ...rows] : rows, binTotal: result.total, binOffset: result.nextOffset ?? undefined, ...(changed ? { binVerifiedHash: undefined, binHexStale: !!current.binHex, notice: '当前 BIN 已被外部程序修改，请重新读取或校验。', binInfo: { ...current.binInfo, status: 'OK', file: selected.file } } : {}) }, id);
@@ -1039,7 +1080,7 @@ export class TelecommandController {
     catch (error) { this.patch({ error: String(error) }, id); }
   }
   async selectBin(resourceId: string, discard = false) { const state = this.getSnapshot(); if (state.binSettingsDirty && resourceId !== state.binId && !discard) return this.patch({ modal: { kind: 'unsaved-bin', nextId: resourceId } }); await this.work('读取 BIN 信息', async id => { const result = await this.api('tc.bin.describe', { resourceId }, id); this.patch({ binId: resourceId, binInfo: result, binSettings: result.metadata, binSettingsDirty: false, binHex: undefined, binVerifiedHash: undefined, decoded: undefined, binHexStale: false, modal: null }, id); }); }
-  async saveBinSettings() { const s = this.getSnapshot(); await this.work('保存 BIN 设置', async id => { const result = await this.api('tc.bin.metadata.update', { resourceId: s.binId, metadata: s.binSettings }, id); this.patch({ binInfo: result, binSettings: result.metadata, binSettingsDirty: false, modal: null, notice: '成品指令设置已保存。' }, id); if (this.getSnapshot().modelId === id) await this.refreshBins(0, true); }); }
+  async saveBinSettings() { const s = this.getSnapshot(); await this.work('保存 BIN 设置', async id => { const result = await this.api('tc.bin.metadata.update', { resourceId: s.binId, metadata: s.binSettings }, id); this.patch({ binInfo: result, binSettings: result.metadata, binSettingsDirty: false, modal: null, notice: '成品指令设置已保存。' }, id); this.catalogChanged(id); if (this.getSnapshot().modelId === id) await this.refreshBins(0, true); }); }
   async readBin(offset = 0) { const s = this.getSnapshot(); await this.work('读取 BIN', async id => { const result = await this.api('tc.bin.read', { resourceId: s.binId, offset, length: 4096, ...(s.binVerifiedHash ? { expectedVersion: s.binVerifiedHash } : {}) }, id); this.patch({ binHex: result, binHexStale: false }, id); }); }
   async verifyBin() { const s = this.getSnapshot(); await this.work('校验 BIN', async id => { const result = await this.api('tc.bin.verify', { resourceId: s.binId }, id); this.patch({ binVerifiedHash: result.payloadHash, binInfo: { ...s.binInfo, file: result.file, metadata: result.metadata, status: 'OK' }, notice: '实际文件内容已校验；设备执行状态未知。' }, id); }); }
   async decodeBin() { const s = this.getSnapshot(); if (s.dirty) return this.patch({ error: '当前协议库有未保存修改。请先保存协议库，再使用新定义解析 BIN。' }); if (!s.protocol) return this.patch({ error: '请先打开用于解析的协议库。' }); if (!s.binId) return this.patch({ error: '请先从 BIN 页选择要解析的文件。' }); await this.work('解析 BIN', async id => { const args = { resourceId: s.binId, protocolResourceId: s.protocol?.resourceId }; const result = { protocolVersion: s.protocol?.version, protocolResourceId: s.protocol?.resourceId,
@@ -1262,6 +1303,7 @@ export class TelecommandController {
     const s = this.getSnapshot();
     if (!model || model !== s.modelId || s.page !== 'catalog' || s.busy || s.modal || s.binSettingsDirty) return;
     const meta = file.metadata;
+    if (meta.vtcNode) return this.patch({ error: '主控源包 · 专用封装未支持' });
     if (!route.enabled || !acceptsContent(route, meta.payloadSemantics) || !route.revision || route.targetType !== (meta.targetType || 'standard'))
       return this.patch({ error: '请先选择已启用的匹配接口。' });
     const expected = (file.resourceId === s.binId && s.binVerifiedHash) || meta.catalogHash || meta.lastVerifiedHash;

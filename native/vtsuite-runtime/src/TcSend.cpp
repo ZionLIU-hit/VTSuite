@@ -1,4 +1,5 @@
 #include "TcService.h"
+#include "VtcBinPolicy.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
 #include <QCryptographicHash>
@@ -253,7 +254,9 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
     vtc::ArtifactService service(&m.catalog, m.catalogPath); QJsonObject meta; QString error; require(service.read(artifact->commandId, &meta, &payload, &error, false), "ARTIFACT_VERIFY_FAILED", error); semantics = vtc::effectiveBinaryPayloadSemantics(*artifact); sourceVersion = sha(payload); input = {{"artifactId", artifact->commandId}};
     commandName = artifact->name; commandId = artifact->metadata.value("source_command_id").toString(); parameters = artifact->metadata.value("parameters").toObject();
   } else if (p.contains("resourceId")) {
-    sourcePath = scope.resolveKind(p.value("resourceId").toString(), "command_library"); const auto info = bin("tc.bin.metadata.get", p, scope, m).value("metadata").toObject(); target = info.value("targetType").toString(); const auto sendEndpoint = endpoint(getState(m.id, "interfaces"), target, interfaceId); const int readLimit = QHostAddress(sendEndpoint.value("host").toString()).protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
+    sourcePath = scope.resolveKind(p.value("resourceId").toString(), "command_library"); const auto info = bin("tc.bin.metadata.get", p, scope, m).value("metadata").toObject();
+    requireOrdinaryBin(sourcePath, info);
+    target = info.value("targetType").toString(); const auto sendEndpoint = endpoint(getState(m.id, "interfaces"), target, interfaceId); const int readLimit = QHostAddress(sendEndpoint.value("host").toString()).protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
     require(QFileInfo(sourcePath).size() <= readLimit, "DATAGRAM_TOO_LARGE", "BIN 超过 UDP 数据报协议上限，不会读取后截断发送。"); payload = readBounded(sourcePath, readLimit); require(!payload.startsWith("VTCBIN01"), "BIN_CONTAINER_NOT_PHYSICAL", "BIN 容器不能作为一个物理报文发送，请选择其中的独立指令。"); sourceVersion = sha(payload);
     if (p.contains("expectedVersion")) require(p.value("expectedVersion").toString() == sourceVersion, "RESOURCE_CHANGED", "BIN 已变化，旧预览失效。");
     require(!info.contains("catalogHash") || info.value("catalogHash").toString() == sourceVersion,
@@ -339,7 +342,9 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     require(config.value("enabled").toBool(), "INTERFACE_DISABLED", "接口已禁用。");
     const auto input = record.value("input").toObject();
     if (input.contains("resourceId")) {
-      const auto file = scope.resolveKind(input.value("resourceId").toString(), "command_library"); require(fileVersion(file, 65527) == record.value("sourceVersion").toString(), "RESOURCE_CHANGED", "发送前 BIN 文件已变化。");
+      const auto file = scope.resolveKind(input.value("resourceId").toString(), "command_library");
+      requireOrdinaryBin(file);
+      require(fileVersion(file, 65527) == record.value("sourceVersion").toString(), "RESOURCE_CHANGED", "发送前 BIN 文件已变化。");
       auto q = p; q["resourceId"] = input.value("resourceId"); const auto meta = bin("tc.bin.metadata.get", q, scope, m).value("metadata").toObject(); require(reviewedBinMetadata(meta) == input.value("binMetadata").toObject(), "BIN_METADATA_CHANGED", "成品指令、BIN 目标或内容语义已变化，旧授权失效。");
     } else if (input.contains("artifactId")) {
       const auto* artifact = m.catalog.findBinaryByResourceId(input.value("artifactId").toString()); require(artifact && artifact->targetType == record.value("targetType").toString() && vtc::effectiveBinaryPayloadSemantics(*artifact) == record.value("semantics").toString(), "BIN_METADATA_CHANGED", "产物发送目标或内容语义已变化。");
@@ -439,7 +444,9 @@ void TcService::checkFrozenForTesting(const ResourceScope& scope, const QJsonObj
   if (!protocol.isEmpty()) require(fileVersion(scope.resolveKind(protocol, "tc_protocol")) == dep.value("protocol_sha256").toString(), "PROTOCOL_CHANGED", "已审核的遥控协议已改变。");
   if (!firmware.isEmpty()) require(fileVersion(scope.resolve(firmware), 512LL * 1024 * 1024) == dep.value("firmware_sha256").toString(), "FIRMWARE_CHANGED", "已审核的固件已改变。");
   if (!binId.isEmpty()) {
-    require(fileVersion(scope.resolveKind(binId, "command_library"), 65527) == dep.value("bin_sha256").toString(), "RESOURCE_CHANGED", "已审核的 BIN 已改变。");
+    const auto binFile = scope.resolveKind(binId, "command_library");
+    requireOrdinaryBin(binFile);
+    require(fileVersion(binFile, 65527) == dep.value("bin_sha256").toString(), "RESOURCE_CHANGED", "已审核的 BIN 已改变。");
     const auto metadata = bin("tc.bin.metadata.get", {{"resourceId", binId}}, scope, m).value("metadata").toObject();
     require((!dep.contains("bin_metadata") || reviewedBinMetadata(metadata) == dep.value("bin_metadata").toObject())
         && metadata.value("targetType") == target && metadata.value("payloadSemantics") == frozen.value("semantics"),

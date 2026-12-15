@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
 import { TelemetryController, type Definition } from '../packages/vtsuite-telemetry-ui/src/controller.js';
+import { workbookBatchName } from '../packages/vtsuite-telemetry-ui/src/protocol-exchange.js';
 import { exportOffset, ProtocolExport } from '../packages/vtsuite-telemetry-ui/src/protocol-export.js';
 
 const field = { id:'T1', name:'状态位', streamPosition:2, streamBit:7, declaredLength:1 };
@@ -111,4 +112,9 @@ test('export origin distinguishes unchanged decoded, original EDS and signed abs
   for (const text of ['', '+', '-65536', '65536', '0.125', '1e2']) {
     assert.match(exportOffset('custom', text).error!, /整数/);
   }
+});
+
+test('XLSX batch name uses local time and the saved protocol short checksum', () => {
+  const local = new Date(2026, 0, 2, 3, 4, 5);
+  assert.equal(workbookBatchName('aBcD0123'.repeat(8), local), '20260102-030405_ABCD0123');
 });
