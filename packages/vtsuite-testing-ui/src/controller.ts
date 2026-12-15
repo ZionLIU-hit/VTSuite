@@ -31,6 +31,13 @@ function pendingStep(row: Json, modelId: string): Step {
     payload.command_source = 'bin';
     payload.bin_resource_id = id(row.bin_resource_id);
     if (!payload.bin_resource_id) throw new Error('缺少 BIN 资源。');
+    if (row.scene_frame !== undefined) {
+      const frame = row.scene_frame as Payload['scene_frame'];
+      if (!target || !frame || !Number.isSafeInteger(frame.number) || !Number.isSafeInteger(frame.total)
+          || frame.number <= 0 || frame.number > frame.total || !/^[a-f0-9]{64}$/.test(frame.sha256))
+        throw new Error('场景帧标识或校验值无效。');
+      payload.scene_frame = { number: frame.number, total: frame.total, sha256: frame.sha256 };
+    }
   } else if (row.command_source === 'protocol_command') {
     payload.command_source = 'protocol_command';
     payload.protocol_resource_id = id(row.protocol_resource_id);
@@ -41,7 +48,10 @@ function pendingStep(row: Json, modelId: string): Step {
     payload.parameters = structuredClone((values ?? {}) as Json);
     if (row.special_snapshot) payload.special_command = fromSpecialSnapshot(row.special_snapshot, payload.parameters);
   } else throw new Error('指令来源无效。');
-  return { ...makeStep('COMMAND'), step_name: id(row.display_name) || payload.command_id || payload.bin_resource_id!, payload };
+  const step = makeStep('COMMAND');
+  if (target === 'dynamics' && payload.scene_frame && payload.scene_frame.number > 1)
+    step.dispatch = { mode: 'DELAY', anchor: 'PREVIOUS_STEP', delay_ms: 5 };
+  return { ...step, step_name: id(row.display_name) || payload.command_id || payload.bin_resource_id!, payload };
 }
 const initial = (modelId: string): TestingState => ({
   modelId, phase: 'author', authorStepId: '', dirty: false, busy: false, listed: [], publications: [], catalogPublications: [],

@@ -9,7 +9,9 @@ export interface PendingRoute {
   interfaceId?: string; interfaceName?: string; revision: string; mode?: string;
   targetType: 'standard' | 'dynamics'; enabled: boolean; host: string; port: number;
 }
+export type ScenePart = import('./scene-store.js').ScenePart;
 export interface PendingItem {
+  sceneFrame?: { number: number; total: number };
   interfaceId?: string; interfaceName?: string; interfaceRevision?: string;
   specialSnapshot?: import('./controller.js').SpecialSnapshot;
   key: string; model: string; name: string; code: string; target: 'standard' | 'dynamics';
@@ -45,8 +47,28 @@ export function pendingBin(model: string, resourceId: string, result: TcResult):
   if (meta.catalogHash && meta.catalogHash !== hash) throw Error('文件内容与登记时不一致，请重新核对。');
   if (!['command_payload', 'full_datagram'].includes(meta.payloadSemantics)) throw Error('请先在指令设置中确认报文类型。');
   if (!['standard', 'dynamics'].includes(meta.targetType)) throw Error('请确认指令目标接口。');
+  const frame = meta.sceneFrame;
+  if (frame && (meta.payloadSemantics !== 'full_datagram' || meta.catalogHash !== hash ||
+      !Number.isSafeInteger(frame.number) || !Number.isSafeInteger(frame.total) || frame.number < 1 || frame.number > frame.total))
+    throw Error('场景帧的登记信息已变化，请重新生成。');
   return { key: crypto.randomUUID(), model, name: meta.commandName || file.name, code: meta.commandCode || meta.sourceCommandId || '',
+    ...(frame && { sceneFrame: {number: frame.number, total: frame.total} }),
     target: meta.targetType, semantics: meta.payloadSemantics, hash, size: file.size, source: { kind: 'bin', resourceId } };
+}
+// openBatch verifies the files and their bindings in the host. Consume its
+// complete receipt in order, without 52 more verification round trips.
+export function sceneItems(model: string, parts: readonly ScenePart[], target: PendingItem['target']): PendingItem[] {
+  if (!model || !parts.length || !['standard', 'dynamics'].includes(target)) throw Error('场景为空或目标通道无效。');
+  const seen = new Set<string>();
+  return parts.map((part, index) => {
+    if (!part?.resourceId?.trim() || seen.has(part.resourceId) || !part.name?.trim() ||
+        !/^[a-f0-9]{64}$/.test(part.hash) || !Number.isSafeInteger(part.size) || part.size <= 0)
+      throw Error('场景第 ' + (index + 1) + ' 帧的保存记录缺失、重复或无效。');
+    seen.add(part.resourceId);
+    return { key: crypto.randomUUID(), model, target, name: part.name, code: '',
+      hash: part.hash, size: part.size, source: { kind: 'bin', resourceId: part.resourceId },
+      semantics: 'full_datagram', sceneFrame: { number: index + 1, total: parts.length } };
+  });
 }
 export function pendingInput(row: PendingItem) {
   const src = row.source;
@@ -58,7 +80,8 @@ export function pendingInput(row: PendingItem) {
 export function pendingStep(row: PendingItem) {
   const src = row.source, common = { model_id: row.model, display_name: row.name, target_type: row.target,
     ...(row.interfaceId ? { interface_id: row.interfaceId, interface_name: row.interfaceName } : {}) };
-  return src.kind === 'bin' ? { ...common, command_source: 'bin', bin_resource_id: src.resourceId } :
+  return src.kind === 'bin' ? { ...common, command_source: 'bin', bin_resource_id: src.resourceId,
+    ...(row.sceneFrame ? { scene_frame: { ...row.sceneFrame, sha256: row.hash } } : {}) } :
     { ...common, command_source: 'protocol_command', protocol_resource_id: src.protocolResourceId,
       command_id: src.commandId, parameters: structuredClone(src.parameters),
       ...(row.specialSnapshot ? { special_snapshot: structuredClone(row.specialSnapshot) } : {}) };
@@ -75,7 +98,8 @@ export async function validatePending(row: PendingItem, model: string,
   const src = row.source;
   if (src.kind === 'bin') {
     const now = pendingBin(model, src.resourceId, await api('tc.bin.verify', { resourceId: src.resourceId, expectedVersion: row.hash }, model));
-    if (now.hash !== row.hash || now.target !== row.target || now.semantics !== row.semantics || now.name !== row.name || now.code !== row.code)
+    if (now.hash !== row.hash || now.target !== row.target || now.semantics !== row.semantics || now.name !== row.name || now.code !== row.code ||
+        now.sceneFrame?.number !== row.sceneFrame?.number || now.sceneFrame?.total !== row.sceneFrame?.total)
       throw Error('指令内容或设置已改变，请重新加入。');
   } else {
     const now = await api('tc.command.preview', { protocolResourceId: src.protocolResourceId, commandId: src.commandId,

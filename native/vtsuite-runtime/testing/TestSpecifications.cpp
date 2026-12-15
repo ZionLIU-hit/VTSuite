@@ -302,6 +302,13 @@ QJsonObject payloadRequest(const QJsonObject& p, const QJsonObject& payload) {
     result.remove("artifactId");
   } else if (bin) {
     require(!result.value("resourceId").toString().isEmpty(), "TEST_COMMAND_SOURCE_INVALID", "请选择 BIN 文件。");
+    if (payload.contains("scene_frame")) {
+      const auto frame = payload.value("scene_frame").toObject();
+      const int number = frame.value("number").toInt();
+      require(number > 0 && number <= frame.value("total").toInt() && frame.value("sha256").toString().size() == 64,
+              "TEST_SCENE_FRAME_INVALID", "场景帧标识或校验值无效，请重新转入。");
+      result["expectedVersion"] = frame.value("sha256");
+    }
     result.remove("artifactId");
   } else if (artifact) {
     require(!result.value("artifactId").toString().isEmpty(), "TEST_COMMAND_SOURCE_INVALID", "请选择指令制品。");
@@ -736,6 +743,10 @@ QJsonArray TestSpecifications::commands(const QJsonObject& payload, const QJsonO
         "FIRMWARE_CHANGED", "内存修改预编码期间固件已改变。");
   } else {
     auto command = tc_.previewForTesting(request);
+    if (payload.contains("scene_frame"))
+      require(command.value("semantics") == "full_datagram" && command.value("target_type") == request.value("targetType")
+              && command.value("wire_sha256") == payload.value("scene_frame").toObject().value("sha256"),
+              "TEST_SCENE_FRAME_CHANGED", "场景帧的报文内容或接口已变化，请重新转入。");
     command["physical_step_id"] = physicalPrefix + "#cmd-0";
     frozen.append(command);
   }

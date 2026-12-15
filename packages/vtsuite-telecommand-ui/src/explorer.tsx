@@ -6,6 +6,7 @@ import { useTc } from './components.js';
 import { resourceMenuItems, type ResourceContext } from './resource-menus.js';
 import { catalogTree, type CatalogBranch } from './catalog-folders.js';
 import { dispatchBinMenuAction, selectionFromTree } from './resource-tree.js';
+import { SceneSidebar } from './scene-page.js';
 import { ZlqSplitSidebar } from './zlq-split-modal.js';
 
 interface MenuState { kind: 'resource-menu'; vtcNode?: string; context: ResourceContext; x: number; y: number; commandId?: string; commandIds?: string[]; category?: string; resourceId?: string; resourceIds?: string[]; name?: string }
@@ -245,6 +246,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     }
   };
   return <section className="vtc-explorer" aria-label="遥控资源管理器" onKeyDown={onTreeKeyDown}>
+    {active && state.page === 'scenes' && <SceneSidebar controller={controller} model={state.modelId}/>}
     {active && state.page === 'split' && <ZlqSplitSidebar controller={controller}/>}
     <div className="vtc-explorer-mode" hidden={!protocolPage}>
       <div className="vtc-tree-heading"><strong>遥控协议</strong><span>{state.commandTotal}</span></div>

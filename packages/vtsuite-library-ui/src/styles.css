@@ -1244,9 +1244,3 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-rail-only]) > [data-shell-overlay
 .vt-route-fields{border:0;margin:0;padding:0;min-width:0}
 .vt-route-editor .vt-comm-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 @media(max-width:650px){.vt-route-editor,.vt-route-editor .vt-comm-grid{grid-template-columns:1fr}.vt-route-editor nav{max-height:130px}}
-
-.vt-vtc-compare{overflow:auto}
-.vt-vtc-compare table{border-collapse:collapse;width:100%;min-width:650px;font-size:var(--vtsuite-font-detail,13px)}
-.vt-vtc-compare :is(th,td){text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid var(--vt-border)}
-.vt-vtc-compare td:nth-child(3){font-variant-numeric:tabular-nums;max-width:180px;overflow-wrap:anywhere}
-.vt-vtc-compare small{display:block;max-width:186px;overflow-wrap:anywhere;color:var(--vt-muted)}

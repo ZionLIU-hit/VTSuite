@@ -12,11 +12,13 @@ import type { TelecommandService } from '../../vtsuite-telecommand/src/service.j
 import { telecommandRemote } from './remote.js';
 import { storeSplitRange } from './zlq-split-store.js';
 import { prepareBinDirectory } from './bin-directory.js';
+import { SceneStore } from './scene-store.js';
 import { VtcCatalogStore } from './vtc-catalog-store.js';
 import { ParameterTableStore } from './parameter-table-store.js';
 export const name = 'vtsuite-telecommand-ui';
 export const inject = ['typert', 'vtsuiteLibrary'];
 export class TelecommandGateway extends TypertRemoteService {
+  private readonly scenes = new SceneStore();
   private readonly catalogs = new VtcCatalogStore();
   private readonly parameterTables = new ParameterTableStore();
   static inject = inject;
@@ -35,6 +37,22 @@ export class TelecommandGateway extends TypertRemoteService {
       if (operation === 'status') return JSON.parse(JSON.stringify(service ? await service.status() : { status: 'CAPABILITY_UNAVAILABLE', message: '遥控服务未启用或缺少依赖，请检查插件设置。' }));
       if (operation === 'restart') { if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用或缺少依赖。'); return JSON.parse(JSON.stringify(await service.restartForOperator())); }
       const access = new LibraryScopeResolver(library), scope = await access.forModel(args.modelId, signal);
+      if (operation === 'scene') {
+        if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
+        return await this.scenes.request(scope, args, signal, async multiple => {
+          const picker = this.ctx.get('vtsuiteLibraryUi') as { request(op: string, args: Record<string, string>, signal: AbortSignal): Promise<any> } | undefined;
+          const result = await picker?.request('pick_file', {purpose: multiple ? 'scene-batch' : 'scene'}, signal);
+          if (result?.status !== 'OK') throw new RuntimeFailure('FILE_PICK_FAILED', '请选择 XLSX 工作簿。');
+          return result.paths ?? (result.path ? [result.path] : []);
+        }, async (parts, targetType) => {
+          const fresh = await access.forModel(scope.modelId, signal);
+          const rows = parts.map(part => ({ ...part, targetType, payloadSemantics:'full_datagram' }));
+          const result = await service.runtime.call('tc.bin.workset.openBatch',
+            access.nativeArguments(fresh, {modelId:scope.modelId, scene:true, rows}), signal);
+          if (result.status !== 'OK' || result.count !== rows.length)
+            throw new RuntimeFailure('SCENE_BATCH_FAILED','场景帧未完整登记，请检查工作集。');
+        });
+      }
       if (operation === 'vtc_catalog') {
         if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
         return await this.catalogs.request(scope, args, signal, async () => {

@@ -287,7 +287,9 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   }
   if(method=="tc.bin.workset.openBatch"){
     const auto rows=p.value("rows").toArray();
-    require(!rows.isEmpty()&&rows.size()<=100,"INVALID_ARGUMENT","批量加入工作集需要 1–100 个 BIN。");
+    const bool scene=p.value("scene").toBool();
+    require(!rows.isEmpty() && rows.size() <= (scene ? 1000 : 100),"INVALID_ARGUMENT","批量加入工作集数量无效。");
+    if(scene)require(scope.actor.value("kind")=="ui","MODEL_SCOPE_DENIED","请从动力学场景页面登记完整帧。");
     QList<QPair<QString,QJsonObject>> metadata;
     for(const auto& value:rows){
       const auto row=value.toObject();
@@ -302,6 +304,22 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       if(!items.contains(id))items.append(id);
       const auto key="bin-meta:"+id;
       auto meta=getState(m.id,key);
+      if(scene){
+        const auto name=row.value("name").toString();
+        require(semantics=="full_datagram" && !target.isEmpty() && !name.trimmed().isEmpty() && name.size()<=160,
+                "INVALID_SCENE","场景帧缺少指令名称或接口。");
+        const auto hash=fileVersion(file,65507);
+        require(hash==row.value("hash").toString() && QFileInfo(file).size()==row.value("size").toInt(),
+                "RESOURCE_CHANGED","场景帧已变化，请重新生成。");
+        require(meta.isEmpty() || (meta.value("catalogHash")==hash && meta.value("targetType")==target &&
+                meta.value("payloadSemantics")==semantics && meta.value("commandName")==name &&
+                meta.value("commandCode").toString().isEmpty() && meta.value("sourceCommandId").toString().isEmpty()),
+                "RESOURCE_CHANGED","已有场景帧的接口或元数据已变化，请另存场景。");
+        meta["sceneFrame"]=QJsonObject{{"number",int(metadata.size()+1)},{"total",int(rows.size())}};
+        meta["commandName"]=name;
+        meta["catalogHash"]=hash;
+        meta["category"]=target=="dynamics"?"动力学场景":"模拟源场景";
+      }
       if(!meta.contains("targetType")&&!target.isEmpty())meta["targetType"]=target;
       if(!row.value("sourceCommandId").toString().isEmpty())meta["sourceCommandId"]=row.value("sourceCommandId").toString().left(160);
       if(!meta.contains("payloadSemantics"))meta["payloadSemantics"]=semantics;

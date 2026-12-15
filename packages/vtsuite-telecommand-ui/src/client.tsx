@@ -20,6 +20,8 @@ import { telecommandRemote, type TcCall } from './remote.js';
 import { TelecommandController, type TcState } from './controller.js';
 import { PendingPanel, useSendRoutes } from './pending-panel.js';
 import { ZlqSplitPage } from './zlq-split-modal.js';
+import { ScenePage } from './scene-page.js';
+import sceneStyles from './scene-page.css';
 import splitStyles from './zlq-split-page.css';
 import explorerStyles from './explorer-page.css';
 import generationStyles from './generation.css';
@@ -91,7 +93,7 @@ function mount(root: Context) {
     return () => { off(); clearInterval(timer); };
   });
   const pickDirectory = () => { const desktop = (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: { pick(): Promise<string | null> } }).__DSH_DIRECTORY_PICKER__; return desktop ? desktop.pick() : ctx.uiWorkspace.pickDirectory(); };
-  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telecommand-ui'; style.textContent = styles + professionalStyles + resourceStyles + splitStyles + explorerStyles + generationStyles + sendStyles; document.head.append(style); const before = (event: BeforeUnloadEvent) => { if (controller.hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; } }; const keys = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && controller.getSnapshot().protocol) { event.preventDefault(); void controller.saveProtocol(); } }; const pageHide = () => { void controller.flushPendingValues(); }; window.addEventListener('pagehide', pageHide); window.addEventListener('blur', pageHide); window.addEventListener('beforeunload', before); window.addEventListener('keydown', keys); return () => { style.remove(); window.removeEventListener('pagehide', pageHide); window.removeEventListener('blur', pageHide); window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', keys); void controller.dispose(); }; });
+  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telecommand-ui'; style.textContent = styles + professionalStyles + resourceStyles + splitStyles + explorerStyles + generationStyles + sendStyles + sceneStyles; document.head.append(style); const before = (event: BeforeUnloadEvent) => { if (controller.hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; } }; const keys = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && controller.getSnapshot().protocol) { event.preventDefault(); void controller.saveProtocol(); } }; const pageHide = () => { void controller.flushPendingValues(); }; window.addEventListener('pagehide', pageHide); window.addEventListener('blur', pageHide); window.addEventListener('beforeunload', before); window.addEventListener('keydown', keys); return () => { style.remove(); window.removeEventListener('pagehide', pageHide); window.removeEventListener('blur', pageHide); window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', keys); void controller.dispose(); }; });
   function Agent(props: PropsRuntime<'vtsuite.tc-agent'> & PropsRenderFactories) { return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>; }
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.tc-agent'> & PropsRenderFactories) {
     const state = useTc(controller), shared = useSyncExternalStore(library.subscribe, library.getSnapshot), model = shared.models.find(m => m.id === state.modelId);
@@ -120,7 +122,7 @@ function mount(root: Context) {
         ? { kind: 'protocol', modelId: state.modelId, resourceId: state.protocol.resourceId, name: state.protocol.file?.name || '遥控协议' }
         : undefined)}>{state.protocol ? <>{state.protocol.file?.name}{state.dirty && <span className="vtc-library-dirty">未保存</span>}</> : '未加载协议库'}</span><span>{model?.name ?? '尚未选择型号'}{model?.code ? ` · ${model.code}` : ''}</span><span className={'vtc-runtime-status ' + (active ? 'is-ready' : '')}>{active ? controller.runtime.health?.state === 'BUSY' ? '服务忙' : '运行服务就绪' : controller.runtime.status === 'STARTING' ? '服务启动中' : '遥控服务不可用'}</span></div><div className="vtc-page-actions"><button disabled={!model || !!state.modal || !!state.busy} onClick={() => setInterfacesOpen(true)}>通信接口</button><FileMenu controller={controller} state={state} model={model} active={active} onOpenInterface={() => setInterfacesOpen(true)} onVtc={() => setVtcOpen(true)}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></div></header>
       <div className="vtc-work-tabs" role="tablist" aria-label="遥控工作页面">
-        {([['catalog', '发送管理'], ['generate', '指令生成'], ['edit', '指令编辑'], ['split', '文件切包']] as const).map(([page, label]) =>
+        {([['catalog', '发送管理'], ['generate', '指令生成'], ['edit', '指令编辑'], ['split', '文件切包'], ['scenes', '动力学场景']] as const).map(([page, label]) =>
           <button key={page} role="tab" aria-selected={state.page === page} disabled={!!state.modal}
             onClick={() => controller.patch(page === 'edit' || page === 'generate' ? { page, mode: 'protocol', protocolTab: page } : { page, mode: 'bin' })}>
             {label}{page === 'edit' && state.dirty ? ' *' : page === 'catalog' && state.pending.length ? ' (' + state.pending.length + ')' : ''}
@@ -150,6 +152,7 @@ function mount(root: Context) {
           <BinCatalog onVtc={() => setVtcOpen(true)} interfaces={sendRoutes} key={JSON.stringify([state.modelId, state.catalogFilter])} controller={controller} state={state} onImport={() => setBinSourceOpen(true)}/>
           <PendingPanel interfaces={sendRoutes} controller={controller} state={state} testing={ctx.vtsuiteWorkbench.testing}/>
         </div>
+        {state.page === 'scenes' && <ScenePage model={state.modelId} controller={controller} testing={ctx.vtsuiteWorkbench.testing}/>}
         <div className="vtc-cut-workspace" hidden={state.page !== 'split'}><ZlqSplitPage controller={controller} state={state}/></div>
         {(state.page === 'edit' || state.page === 'generate') && <CommandView controller={controller} state={state}/>}
       </React.Fragment>}</div>

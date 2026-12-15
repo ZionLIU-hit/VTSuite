@@ -327,22 +327,25 @@ void parseProtocol(const QJsonObject& protocol, QVector<TelemetryDefinition>* de
   FormulaEngine formulas;QStringList errors;require(formulas.configure(*definitions,&errors),"FORMULA_INVALID",errors.join('\n'));
   QStringList structural;for(const auto& value:protocolIssues(protocol)){const auto issue=value.toObject();if(issue.value("severity")=="error")structural.append(issue.value("telemetry_id").toString()+": "+issue.value("message").toString());}require(structural.isEmpty(),"PROTOCOL_INVALID",structural.mid(0,20).join('\n')+(structural.size()>20?QString("\n另有 %1 个错误，请分页读取校验诊断。").arg(structural.size()-20):QString()));
 }
-// Like the import editor, use an absolute EDS origin; only the export copy
-// changes. Packet routing, frame headers and bit numbers keep their origins.
-static void applyExportOffset(QJsonObject& protocol, int requested) {
+// The export dialog shifts each saved source independently. Only the legacy
+// exportEdsByteOffset API is absolute. Routing, headers and bit numbers stay put.
+static void applyExportOffset(QJsonObject& protocol, int requested, bool relative) {
   if (protocol.value("documentType") == "vtm.protocol-set") {
     auto sources = protocol.value("sources").toArray();
     for (auto it = sources.begin(); it != sources.end(); ++it) {
       auto source = it->toObject();
       auto child = source.value("protocol").toObject();
-      applyExportOffset(child, requested);
+      applyExportOffset(child, requested, relative);
       source["protocol"] = child;
       *it = source;
     }
     protocol["sources"] = sources;
     return;
   }
-  const int delta = requested - protocol.value("edsByteOffset").toInt();
+  const int baseline = protocol.value("edsByteOffset").toInt();
+  const int delta = relative ? requested : requested - baseline;
+  require(baseline + delta >= -65535 && baseline + delta <= 65535, "INVALID_EXPORT_OFFSET",
+          QStringLiteral("偏移后的协议位置超出范围。"));
   if (!delta) return;
   auto fields = protocol.value("telemetry").toArray();
   for (auto it = fields.begin(); it != fields.end(); ++it) {
@@ -351,8 +354,8 @@ static void applyExportOffset(QJsonObject& protocol, int requested) {
     const auto shift = [&](const QJsonValue& address, qint64 span = 1) {
       const qint64 byte = address.toInteger(-1);
       if (byte < 0 || byte > 65535 || byte + delta < 0 || byte + delta > 65535 - span)
-        throw RuntimeError("INVALID_EXPORT_OFFSET", QStringLiteral("遥测 %1 应用 %2 字节偏置后超出报文范围。")
-          .arg(field.value("id").toString()).arg(requested));
+        throw RuntimeError("INVALID_EXPORT_OFFSET", QStringLiteral("遥测 %1 偏移 %2 字节后超出报文范围。")
+          .arg(field.value("id").toString()).arg(delta));
       return byte + delta;
     };
     const auto start = field.value("streamPosition");
@@ -370,7 +373,7 @@ static void applyExportOffset(QJsonObject& protocol, int requested) {
     *it = field;
   }
   protocol["telemetry"] = fields;
-  protocol["edsByteOffset"] = requested;
+  protocol["edsByteOffset"] = baseline + delta;
 }
 
 void validateProtocolSetForSourceMutation(const QJsonObject& protocol) {
@@ -1506,14 +1509,17 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
       require(p.value("version")==d.version,"VERSION_CONFLICT","协议已改变，请重新选择导出内容。");
     const auto dest=p.value("saveTo").toObject();
     const auto target=scope.destination(dest.value("sourceId").toString(),dest.value("relativePath").toString());
-    const bool offsetRequested = p.contains("exportEdsByteOffset");
-    const int requested = p.value("exportEdsByteOffset").toInt(65536);
+    const bool relative = p.contains("exportByteDelta");
+    const bool absolute = p.contains("exportEdsByteOffset");
+    require(!(relative && absolute), "INVALID_EXPORT_OFFSET", "请只指定一种导出偏移。");
+    const bool offsetRequested = relative || absolute;
+    const int requested = p.value(relative ? "exportByteDelta" : "exportEdsByteOffset").toInt(65536);
     if (offsetRequested)
       require(requested >= -65535 && requested <= 65535, "INVALID_EXPORT_OFFSET",
-              QStringLiteral("导出偏置须为 −65535 至 65535 之间的整数字节数。"));
+              QStringLiteral("位置偏移须为 −65535 至 65535 之间的整数字节数。"));
     if(offsetRequested||!p.value("protocolSourceId").toString().isEmpty()||!p.value("packetId").toString().isEmpty())
       require(!QFileInfo::exists(target)||QFileInfo(target)!=QFileInfo(d.path),
-              "INVALID_DESTINATION","调整导出偏置或单独导出来源、分包时不能覆盖原协议。");
+              "INVALID_DESTINATION","请另选文件名，导出不能覆盖原协议。");
     require(p.value("overwrite").toBool()||!QFileInfo::exists(target),"FILE_EXISTS","导出目标已存在，需要确认覆盖。");
     QString error;
     auto protocol=d.protocol;auto definitions=d.definitions;auto metadata=d.metadata;const auto sid=p.value("protocolSourceId").toString();if(!sid.isEmpty()){bool found=false;for(const auto& s:protocol.value("sources").toArray())if(s.toObject().value("sourceId")==sid){protocol=s.toObject().value("protocol").toObject();found=true;break;}require(found,"SOURCE_NOT_FOUND","协议集中未找到该来源。");parseProtocol(protocol,&definitions,&metadata,true);}
@@ -1570,8 +1576,9 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     }
     // Apply after extraction so unrelated packet fields cannot block a
     // single-packet export. Reparse before opening any output file.
-    if (offsetRequested) applyExportOffset(protocol, requested);
-    if (offsetRequested || !packetId.isEmpty()) parseProtocol(protocol,&definitions,&metadata,true);
+    const bool shift = absolute || (relative && requested != 0);
+    if (shift) applyExportOffset(protocol, requested, relative);
+    if (shift || !packetId.isEmpty()) parseProtocol(protocol,&definitions,&metadata,true);
     if (!packetId.isEmpty()) {
       FormulaEngine formulas;QStringList errors;
       require(formulas.configure(definitions,&errors),"PACKET_DEPENDENCY_REQUIRED",errors.join('\n'));

@@ -29,6 +29,35 @@ bool writeBin(const QString& path) {
 class BinCatalogScopeTest : public QObject {
   Q_OBJECT
 private slots:
+  void sceneFramesAreVerifiedBeforeWorksetRegistration() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root=temp.filePath("library"), dir=temp.filePath("state");
+    EventStore events(dir);
+    TcService service(dir,events,"test",false,
+      [](const QByteArray&,const QString&,quint16,QString*) -> qint64 { qFatal("Unexpected datagram"); });
+    const QJsonArray sources{source("library",root)};
+    const QJsonObject scope{{"modelId","demo"},{"sources",sources},{"actor",QJsonObject{{"kind","ui"}}}};
+    QJsonArray rows;
+    for(int i=1;i<=52;++i){
+      const auto leaf=QString::number(i)+".bin";
+      QVERIFY(writeBin(root+"/"+leaf));
+      rows.append(QJsonObject{{"resourceId",ResourceScope::id("library",leaf)},{"hash",fileVersion(root+"/"+leaf)},
+          {"targetType","dynamics"},{"payloadSemantics","full_datagram"},{"size",4},{"name","场景 "+leaf}});
+    }
+    auto submit=[&](QJsonArray files){return service.call("tc.bin.workset.openBatch",QJsonObject{
+          {"modelId","demo"},{"scope",scope},{"scene",true},{"rows",files}});};
+    auto bad=rows; auto last=bad.last().toObject(); last["hash"]="wrong"; bad[51]=last;
+    QVERIFY_EXCEPTION_THROWN(submit(bad),RuntimeError);
+    QCOMPARE(query(service,sources,"workset.list").value("total").toInt(),0);
+    QCOMPARE(submit(rows).value("count").toInt(),52);
+    QCOMPARE(submit(rows).value("count").toInt(),52);
+    QCOMPARE(query(service,sources,"workset.list").value("total").toInt(),52);
+    const auto meta=query(service,sources,"metadata.get",{{"resourceId",ResourceScope::id("library","52.bin")}}).value("metadata").toObject();
+    QCOMPARE(meta.value("sceneFrame").toObject().value("number").toInt(),52);
+    QCOMPARE(meta.value("targetType").toString(),QString("dynamics"));
+    QCOMPARE(meta.value("payloadSemantics").toString(),QString("full_datagram"));
+  }
   void vtcIndexedSourcesStayReadOnlyAcrossRegistrations() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

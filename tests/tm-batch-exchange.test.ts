@@ -132,7 +132,7 @@ test('dialog reuses its saved packet selection without another full read, checks
     async request(method: string, request: any) {
       assert.equal(method, 'tm.protocol.export');
       calls.push(request.packetId);
-      assert.equal(request.exportEdsByteOffset, 10);
+      assert.equal(request.exportByteDelta, 10);
       if (request.version !== version) throw Error('VERSION_CONFLICT');
       if (!incomplete) await writeFile(path.join(directory, request.saveTo.relativePath), request.packetId);
       return {status:'OK'};
@@ -140,7 +140,7 @@ test('dialog reuses its saved packet selection without another full read, checks
   } as unknown as TelemetryService;
   const run = (changes = {}) => exportPacketWorkbooks(service, scope, {
     sourceId:'dir', resourceId:'protocol', version, packetSelection, relativeDirectory:'子目录',
-    exportEdsByteOffset:10, ...changes,
+    exportByteDelta:10, ...changes,
   }, signal);
   try {
     const parent = path.join(directory, '子目录');
@@ -195,7 +195,7 @@ test('native offline XLSX + XML import, JSON save, per-packet XLSX export and re
     assert.equal(draft.total, 2);
     assert.equal(draft.protocol.telemetryModel.packets.length, 2);
     const saved = await call('importConfirm', { draftId: draft.draftId, confirmWarnings: true, saveTo: dest('combined.json') });
-    const exported = await exportPacketWorkbooks(service, scope, { resourceId: saved.resourceId, sourceId: source.id, exportEdsByteOffset: -10 }, signal);
+    const exported = await exportPacketWorkbooks(service, scope, { resourceId: saved.resourceId, sourceId: source.id, exportByteDelta: -10 }, signal);
     assert.equal(exported.files.length, 2);
     assert.match(exported.relativeDirectory, /^\d{8}-\d{6}_[0-9A-F]{8}$/);
     assert.equal(exported.relativeDirectory.slice(-8), saved.version.slice(0, 8).toUpperCase());
