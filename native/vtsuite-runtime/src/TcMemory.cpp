@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QFileInfo>
 #include <limits>
+#include <QRegularExpression>
 namespace vtsuite {
 vtc::SymbolDescriptor uniqueFirmwareSymbol(const QList<vtc::SymbolDescriptor>& symbols, const QJsonObject& selector) {
   QList<vtc::SymbolDescriptor> matches;
@@ -22,6 +23,41 @@ static quint64 dataUnitsForBytes(quint64 lengthBytes) { return lengthBytes / 4 +
 static QJsonObject memoryOperationSummary(qint64 symbolId, const QString& qualifiedName, quint64 address, quint64 lengthBytes, const QString& status, int elementCount = 1) {
   return {{"symbolId", double(symbolId)}, {"qualifiedName", qualifiedName}, {"address", QString("0x%1").arg(address, 8, 16, QLatin1Char('0')).toUpper()}, {"lengthBytes", double(lengthBytes)}, {"dataUnits", double(dataUnitsForBytes(lengthBytes))}, {"status", status}, {"elementCount", elementCount}};
 }
+// Use the same protocol field encoder as the VTC variable-block editor.
+static QJsonObject encodeManualBlock(const QJsonObject& block, int index) {
+  const auto prefix = QStringLiteral("第 %1 块：").arg(index + 1);
+  static const QRegularExpression addressPattern("^(?:0[xX])?[0-9a-fA-F]{1,8}$");
+  const auto address = block.value("address").toString().trimmed();
+  require(addressPattern.match(address).hasMatch(), "INVALID_ADDRESS", prefix + "起始地址须为 1–8 位 HEX。");
+  const auto value = block.value("value").toString().trimmed();
+  const auto type = block.value("dataType").toString();
+  QByteArray payload;
+  if (type == "raw") {
+    bool ok = false;
+    payload = vtc::CommandEncoder::parseHex(value, &ok);
+    require(ok && !payload.isEmpty(), "INVALID_VALUE", prefix + "原始 HEX 需要完整字节。");
+  } else {
+    static const QRegularExpression numeric("^(?:[us]int(?:08|16|24|32|48|64)|float(?:32|64))$");
+    vtc::FieldDefinition field;
+    field.name = "数据";
+    field.inputType = type;
+    field.byteOrder = block.value("byteOrder").toString();
+    require(numeric.match(type).hasMatch() && (field.byteOrder == "big" || field.byteOrder == "little"),
+            "INVALID_VALUE", prefix + "请选择有效的编码方式。");
+    for (const auto& part : value.split(QRegularExpression("[,，]"))) {
+      QByteArray bytes;
+      QString error;
+      require(!part.trimmed().isEmpty(), "INVALID_VALUE", prefix + "数值数组不能包含空元素。");
+      const auto ok = vtc::CommandEncoder::encodeField(field, part.trimmed(), &bytes, &error);
+      require(ok && !bytes.isEmpty(), "INVALID_VALUE", prefix + error);
+      payload.append(bytes);
+    }
+  }
+  require(address.toULongLong(nullptr, 16) + quint64(payload.size()) <= 0x100000000ULL,
+          "INVALID_ADDRESS", prefix + "写入范围超过 32 位地址空间。");
+  return {{"address", address}, {"data", QString::fromLatin1(payload.toHex())}};
+}
+
 QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   if (method == "tc.firmware.status") {
     const auto saved = getState(m.id, "firmware"); const auto rid = saved.value("resourceId").toString();
@@ -43,9 +79,13 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
     auto result = selection; result["status"] = "OK"; result["parseState"] = "PARSED"; result["selected"] = true; return result;
   }
   const bool addresses = method.startsWith("tc.memory.") && p.contains("addresses");
+  const auto rows = p.value("operations").toArray();
+  const auto isManual = [](const QJsonValue& row) { return row.toObject().contains("manualBlock"); };
+  const bool blocks = method.startsWith("tc.memory.") && std::any_of(rows.begin(), rows.end(), isManual);
+  const bool manualOnly = blocks && std::all_of(rows.begin(), rows.end(), isManual);
   vtc::MemorySymbolService queriedFirmware;
   const vtc::MemorySymbolService* firmware = &m.memory;
-  if (!addresses) {
+  if (!addresses && !manualOnly) {
     const auto saved = getState(m.id, "firmware"); const auto rid = p.value("firmwareResourceId").toString(saved.value("resourceId").toString()); require(!rid.isEmpty(), "FIRMWARE_REQUIRED", "请选择当前型号登记的 ELF/OUT 固件。");
     const auto actualVersion = fileVersion(scope.resolve(rid), 512LL * 1024 * 1024);
     if (rid == saved.value("resourceId").toString()) require(actualVersion == saved.value("version").toString(), "FIRMWARE_CHANGED", "固件已变化，必须明确重新解析后才能使用符号。");
@@ -72,6 +112,14 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
   require(method == "tc.memory.write.preview" || method == "tc.memory.write.generate" || method == "tc.memory.dump.preview" || method == "tc.memory.dump.generate", "METHOD_NOT_FOUND", "未知内存 API。");
   const auto type = method.contains(".write.") ? vtc::MemoryOperationType::Write : vtc::MemoryOperationType::Dump;
   auto& doc = document(m, scope, p.value("protocolResourceId").toString()); activate(m, doc);
+  const auto commandId = p.value("commandId").toString();
+  if (blocks) {
+    const auto* definition = m.catalog.find(commandId);
+    require(!addresses && type == vtc::MemoryOperationType::Write && definition
+            && definition->generatorType == "memory_write" && definition->usesZlqMemoryLayout(),
+            "INVALID_ARGUMENT", "仅 ZLQ 变长内存修改协议支持手工块。");
+    require(rows.size() <= 255, "MEMORY_PACKET_LIMIT", "单包最多支持 255 个内存块。");
+  }
   vtc::MemorySymbolService local; QString error;
   QList<vtc::MemoryWriteOperationRequest> batchRequests;
   QJsonArray batchOperationSummaries;
@@ -92,12 +140,13 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
       operations.append(operation);
     }
     local.adoptAddressOperations(operations, byteOrder);
-  } else {
+  } else if (!manualOnly) {
     local.adoptFirmware(firmware->firmware(), firmware->symbols());
     auto operations = p.value("operations").toArray(); if (operations.isEmpty()) operations.append(p);
     require(operations.size() <= 1000, "INVALID_ARGUMENT", "内存操作数量超过限制。");
     const bool batch = type == vtc::MemoryOperationType::Write && std::any_of(operations.begin(), operations.end(), [](const auto& value) { const auto row = value.toObject(); return row.contains("values") || row.contains("elementCount"); });
     for (const auto& input : operations) {
+      if (isManual(input)) continue;
       const auto row = input.toObject(); const auto matched = uniqueFirmwareSymbol(local.symbols(), row);
       if (batch) {
         vtc::MemoryWriteOperationRequest request; request.firmwareSha256 = local.firmware().sha256; request.symbolId = matched.id; request.qualifiedName = matched.qualifiedName;
@@ -121,7 +170,38 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
       else if (row.contains("length")) { bool ok; const auto length = scalarText(row.value("length")).toULongLong(&ok, 0); require(ok && local.updateDumpLength(index, length, &error), "INVALID_LENGTH", error); }
     }
   }
-  QJsonObject resolution; auto generated = batchRequests.isEmpty() ? local.generateCommandsForType(m.catalog, type, p.value("commandId").toString(), &error, &resolution) : local.generateBatchWriteCommands(m.catalog, batchRequests, p.value("commandId").toString(), nullptr, &resolution, nullptr, &error); require(!generated.isEmpty(), "MEMORY_GENERATE_FAILED", error);
+  QJsonObject resolution;
+  QList<vtc::GeneratedMemoryCommand> generated;
+  if (manualOnly) {
+    QJsonObject parameters;
+    for (const auto& field : m.catalog.find(commandId)->fields)
+      parameters.insert(field.name, vtc::resolvedInputValue(field));
+    generated.append(vtc::GeneratedMemoryCommand{commandId, parameters, "变长内存修改"});
+  } else {
+    generated = batchRequests.isEmpty() ? local.generateCommandsForType(m.catalog, type, commandId, &error, &resolution)
+        : local.generateBatchWriteCommands(m.catalog, batchRequests, commandId, nullptr, &resolution, nullptr, &error);
+    require(!generated.isEmpty(), "MEMORY_GENERATE_FAILED", error);
+  }
+  if (blocks) {
+    // Firmware operations remain validated against the current symbol table.
+    // Splice the hand-entered blocks back into their original positions.
+    require(generated.size() == 1, "MEMORY_GENERATE_FAILED", "变长写入应生成一个物理包。");
+    const auto symbols = generated.first().parameters.value("__vtc_memory_blocks").toArray();
+    QJsonArray ordered;
+    int cursor = 0, symbolIndex = 0;
+    for (int i = 0; i < rows.size(); ++i) {
+      const auto row = rows.at(i).toObject();
+      if (isManual(row)) {
+        require(row.size() == 1, "INVALID_ARGUMENT", "手工块不能同时绑定固件变量。");
+        ordered.append(encodeManualBlock(row.value("manualBlock").toObject(), i));
+      } else {
+        const int count = batchRequests.isEmpty() ? 1 : batchRequests.at(symbolIndex++).elementCount;
+        for (int j = 0; j < count; ++j) ordered.append(symbols.at(cursor++));
+      }
+    }
+    require(cursor == symbols.size(), "MEMORY_GENERATE_FAILED", "固件变量与生成块数量不符。");
+    generated.first().parameters["__vtc_memory_blocks"] = ordered;
+  }
   require(generated.size() <= 1000, "MEMORY_PACKET_LIMIT", "生成结果超过 1000 条物理指令，请缩小范围。");
   if (p.contains("headerParameters"))
     require(p.value("headerParameters").isObject(), "INVALID_ARGUMENT", "headerParameters 必须是以协议参数字段名为键的对象。");

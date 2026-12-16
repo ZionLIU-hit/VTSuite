@@ -107,3 +107,15 @@ test('telemetry replacement, parameter injection and standard payloads are mutua
   assert.notEqual(command.parameters.at(-1)?.name, switched.payload[0].name);
   assert.deepEqual(generatorPayload(template, 'normal', switched.metadata).metadata, { keep: 'metadata', pad_payload_to_even: true });
 });
+
+test('新建 ZLQ 内存指令区分数据单元、变长块与 E1 下卸', () => {
+  const base = { parameters: template, format: { checksum_bytes: 1 } };
+  const cells = newZlqCommand(base, 'memory_write');
+  const blocks = newZlqCommand(base, 'memory_write', true);
+  const dump = newZlqCommand(base, 'memory_dump');
+  assert.ok(!cells.metadata.zlq_memory_layout);
+  assert.equal(blocks.metadata.zlq_memory_layout, true);
+  assert.equal(dump.metadata.zlq_memory_layout, true);
+  assert.equal(blocks.parameters.find(f => f.packet_role === 'service_subtype')?.initial_value, 4);
+  assert.equal(dump.parameters.find(f => f.packet_role === 'service_subtype')?.initial_value, 3);
+});

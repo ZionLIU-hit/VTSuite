@@ -21,6 +21,7 @@
 #include <functional>
 #include <limits>
 #include <array>
+#include <utility>
 
 namespace vtc {
 
@@ -1487,6 +1488,55 @@ QJsonObject CommandCatalog::toJson(const CommandDefinition &command) {
     return result;
 }
 
+// VTC owns the generated payload outside the field list. VTSuite uses one
+// raw payload field for these editors and a header-only block writer. Normalize
+// at the input boundary so a later save/reopen uses the regular VTSuite schema.
+static bool migrateVtcGenerator(CommandDefinition &command, const QJsonObject &json, QString *error) {
+    const auto generator = command.generatorType;
+    const bool blocks = generator == "memory_write"
+        && command.metadata.value("memory_layout") == QStringLiteral("address_length_data");
+    if (!blocks && generator != "parameter_injection" && generator != "telemetry_replacement") return true;
+    auto fail = [error](const QString &message) { if (error) *error = message; return false; };
+    if (command.packetFormat != QLatin1String(CcsdsPusPacketFormat) || command.binaryPassthrough
+        || !json.value("plugin_config").toObject().isEmpty())
+        return fail(QStringLiteral("专用生成器需要 ZLQ 包头，不能与 BIN 或其他插件配置混用。"));
+    if ((generator != "parameter_injection" && command.metadata.value("parameter_injection").toBool())
+        || (generator != "telemetry_replacement" && command.metadata.value("telemetry_replacement").toBool()))
+        return fail(QStringLiteral("专用生成器与协议元数据冲突。"));
+    const auto carrierName = command.metadata.value("memory_block_field").toString();
+    int payloadCount = 0;
+    for (const auto &field : std::as_const(command.fields)) {
+        if (!field.packetRole.isEmpty()) continue;
+        ++payloadCount;
+        if (!blocks || field.name != carrierName || field.inputMode == "fixed"
+            || resolvedInputDataType(field) != QStringLiteral("原码"))
+            return fail(QStringLiteral("专用生成器中存在意外的业务字段：%1").arg(field.name));
+    }
+    if (blocks) {
+        if (payloadCount != 1 || (command.metadata.contains("zlq_memory_layout")
+                                  && !command.metadata.value("zlq_memory_layout").toBool()))
+            return fail(QStringLiteral("可变长度内存块需要一个原码承载字段和块式布局。"));
+        command.metadata.remove("memory_layout");
+        command.metadata.remove("memory_block_field");
+        command.metadata["zlq_memory_layout"] = true;
+        // MemoryProtocolTemplate::normalize removes the validated carrier.
+        return true;
+    }
+    FieldDefinition payload;
+    payload.name = generator == "parameter_injection" ? QStringLiteral("参数注入数据")
+                                                      : QStringLiteral("遥测替换数据");
+    for (const auto &field : std::as_const(command.fields))
+        if (field.name == payload.name)
+            return fail(QStringLiteral("包头字段与专用数据字段重名：%1").arg(field.name));
+    payload.type = payload.inputMode = QStringLiteral("raw");
+    payload.inputType = QStringLiteral("原码");
+    payload.outputType = QStringLiteral("值");
+    command.fields.append(payload);
+    command.metadata[generator] = true;
+    command.generatorType = QStringLiteral("normal");
+    return true;
+}
+
 bool CommandCatalog::fromJson(const QJsonObject &json, CommandDefinition *command, QString *error) {
     if (error) error->clear();
     if (!command) return false;
@@ -1544,7 +1594,7 @@ bool CommandCatalog::fromJson(const QJsonObject &json, CommandDefinition *comman
     const bool hasGeneratorType = json.contains("generator_type");
     out.generatorType = json.value("generator_type").toString(QStringLiteral("normal")).trimmed().toLower();
     if (out.generatorType.isEmpty()) out.generatorType = QStringLiteral("normal");
-    if (!QSet<QString>{"normal", "memory_write", "memory_dump"}.contains(out.generatorType)) {
+    if (!QSet<QString>{"normal", "memory_write", "memory_dump", "parameter_injection", "telemetry_replacement"}.contains(out.generatorType)) {
         if (error) *error = QString("generator_type invalid: %1").arg(out.generatorType);
         return false;
     }
@@ -1717,6 +1767,7 @@ bool CommandCatalog::fromJson(const QJsonObject &json, CommandDefinition *comman
         }
         out.fields.append(field);
     }
+    if (!migrateVtcGenerator(out, json, error)) return false;
     if (!migrateLegacyAuxChecksum(&out, error)) return false;
     if (out.generatorType == QStringLiteral("normal"))
         for (auto &field : out.fields) field.memoryRole = QStringLiteral("none");

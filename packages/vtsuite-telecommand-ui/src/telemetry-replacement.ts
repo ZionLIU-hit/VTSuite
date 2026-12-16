@@ -6,7 +6,7 @@ export function isTelemetryReplacement(definition?: Record<string, any>) {
   return definition?.metadata?.telemetry_replacement === true;
 }
 
-export interface ReplacementRow { address: string; length: string; offset: string }
+export interface ReplacementRow { address: string; length: string; offset: string; variable?: string; dataType?: string }
 interface CheckedRow { hex: string; error: string; offset?: number; automatic: boolean }
 function int32(input: string, signed: boolean) {
   const text = input.trim();

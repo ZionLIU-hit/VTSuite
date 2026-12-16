@@ -5,6 +5,7 @@ import { useTc } from './components.js';
 export function NewDefinition({ controller }: Props) {
   const state = useTc(controller), modal = state.modal!, clone = modal.kind === 'command-clone';
   const generator = modal.generatorType ?? 'normal';
+  const variableBlocks = generator === 'memory_write' && modal.variableBlocks === true;
   const dedicated = isZlqGenerator(generator);
   const packetFormat = dedicated ? 'zlq' : modal.packetFormat ?? 'tw2';
   useEffect(() => {
@@ -12,11 +13,11 @@ export function NewDefinition({ controller }: Props) {
     let active = true;
     void controller.api('tc.protocol.template', { generatorType: dedicated ? 'normal' : generator, packetFormat }, state.modelId).then(result => {
       if (!active) return;
-      const template = packetFormat === 'zlq' ? newZlqCommand(result.definition, generator) : result.definition;
+      const template = packetFormat === 'zlq' ? newZlqCommand(result.definition, generator, variableBlocks) : result.definition;
       controller.modal({ template });
     }).catch(error => { if (active) controller.patch({ error: String(error) }); });
     return () => { active = false; };
-  }, [controller, state.modelId, modal.kind, generator, packetFormat]);
+  }, [controller, state.modelId, modal.kind, generator, packetFormat, variableBlocks]);
   const submit = async () => {
     if (clone) {
       await controller.cloneCommand(modal.sourceCommandId, modal.commandId, modal.name);
@@ -26,13 +27,17 @@ export function NewDefinition({ controller }: Props) {
     await controller.createCommand(definition);
   };
   return <Frame title={clone ? '复制指令' : '新建指令'} controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-primary" disabled={!!state.busy || !modal.commandId || !modal.name || (!clone && !modal.template)} onClick={() => void submit()}>加入当前协议库</button></>}>
-    <><label>指令 ID<input aria-label="新指令 ID" value={modal.commandId} onChange={e => controller.modal({ commandId: e.target.value })}/></label><label>指令名称<input aria-label="新指令名称" value={modal.name ?? ''} onChange={e => controller.modal({ name: e.target.value })}/></label>{!clone && <><label>生成方式<select aria-label="新指令生成方式" value={generator} onChange={e => controller.modal({ generatorType: e.target.value, template: undefined })}>
+    <><label>指令 ID<input aria-label="新指令 ID" value={modal.commandId} onChange={e => controller.modal({ commandId: e.target.value })}/></label><label>指令名称<input aria-label="新指令名称" value={modal.name ?? ''} onChange={e => controller.modal({ name: e.target.value })}/></label>{!clone && <><label>生成方式<select aria-label="新指令生成方式" value={generator} onChange={e => controller.modal({ generatorType: e.target.value, variableBlocks: false, template: undefined })}>
       <option value="normal">普通指令</option><option value="parameter_injection">参数注入</option><option value="telemetry_replacement">遥测替换</option>
       <option value="memory_write">内存修改指令</option><option value="memory_dump">内存下卸指令</option>
     </select></label>
     <label>包格式<select aria-label="新指令包格式" value={packetFormat} disabled={dedicated} onChange={e => controller.modal({ packetFormat: e.target.value, template: undefined })}>
       <option value="tw2">TW2 标准格式</option><option value="zlq">ZLQ · CCSDS/PUS</option>
     </select></label>
+    {generator === 'memory_write' && packetFormat === 'zlq' && <label>内存布局<select aria-label="内存修改布局" value={variableBlocks ? 'blocks' : 'cells'}
+      onChange={e => controller.modal({ variableBlocks: e.target.value === 'blocks', template: undefined })}>
+      <option value="cells">数据单元</option><option value="blocks">可变长度块</option>
+    </select></label>}
     <label>分类<input list="vtc-category-options" value={modal.category ?? '未分类'} onChange={e => controller.modal({ category: e.target.value })}/><datalist id="vtc-category-options">{state.protocolDraft?.categories.map(category => <option key={category}>{category}</option>)}</datalist></label><p className="vtc-help">{packetFormat === 'zlq' ? '使用 VTC 默认包头和 CK1/CK2，加入后可在报文设置中修改。' : '保存协议库后写入文件。'}</p></>}</>
   </Frame>;
 }
