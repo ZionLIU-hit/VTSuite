@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
+import { CatalogHead } from './catalog-head.js';
 import type { TcState, TelecommandController } from './controller.js';
 import type { useSendRoutes } from './pending-panel.js';
 import { binRoute, type RouteGroup } from './route-defaults.js';
@@ -9,14 +10,14 @@ import { Frame } from './modal-frame.js';
 import { selectionFromTree } from './resource-tree.js';
 import { suggestBinIdentity, displayBinName, displayCommandCode, binCodeSource } from './bin-identity.js';
 
-type Row = { state?: string; name: string; path: string; resourceId: string; size: number; sameContentCount: number; metadata: Record<string, string> };
+type Row = { state?: string; name: string; path: string; resourceId: string; size: number; metadata: Record<string, string> };
 const semantics: Record<string, string> = { command_payload: '源包', full_datagram: '完整报文', unknown: '未确认' };
 
 function invalidBinding(meta: Row['metadata']) {
   return ('vtcNode' in meta || 'vtcControl' in meta) && !controlSignature(meta);
 }
-export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
-  controller: TelecommandController; state: TcState; onImport(): void; onVtc?(): void; interfaces?: ReturnType<typeof useSendRoutes>;
+export function BinCatalog({ controller, state, interfaces }: {
+  controller: TelecommandController; state: TcState; interfaces?: ReturnType<typeof useSendRoutes>;
 }) {
   const firstClick = useRef<{ row: Row; route: string }>();
   const filter = state.catalogFilter;
@@ -25,7 +26,6 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
   const indexed = useRef<{ revision: number; opened: number }>();
   const [selection, select] = useState('');
   const [query, setQuery] = useState('');
-  const [duplicates, setDuplicates] = useState(false);
   const lastQuery = useRef(query);
   const [pages, setPages] = useState([0]);
   const offset = pages.at(-1)!;
@@ -44,7 +44,6 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
     setPending(true);
     setIssue('');
     setQuery('');
-    setDuplicates(false);
     setPicks([]);
     select('');
     resetPage();
@@ -61,8 +60,8 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
   }, [page.folder]);
   useEffect(() => () => {
     firstClick.current = undefined;
-  }, [id, state.page, query, duplicates, offset, filter, page, state.modal]);
-  useEffect(() => setPicks([]), [query, duplicates, state.catalogRevision]);
+  }, [id, state.page, query, offset, filter, page, state.modal]);
+  useEffect(() => setPicks([]), [query, state.catalogRevision]);
   const stage = async (ids: string[]) => {
     const selectedRoutes = new Map<string, PendingRoute>();
     for (const key of ids) {
@@ -88,7 +87,7 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
     const typing = lastQuery.current !== query;
     lastQuery.current = query;
     const load = () => {
-      void controller.catalogPage(id, query.trim(), offset, '*', duplicates, folder).then(async result => {
+      void controller.catalogPage(id, query.trim(), offset, '*', false, folder).then(async result => {
         if (!live) return;
         if (offset && offset >= result.total) { resetPage(); return; }
         // Make commands actionable as soon as this page is known. Large
@@ -118,21 +117,8 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
     if (typing && query.trim()) timer = setTimeout(load, 160);
     else load();
     return () => { live = false; clearTimeout(timer); };
-  }, [controller, id, state.page, state.catalogRevision, folder, query, offset, duplicates]);
+  }, [controller, id, state.page, state.catalogRevision, folder, query, offset]);
   const blocked = !!state.busy || !!state.modal || pending || page.folder !== folder || !!issue;
-  const scanPage = async () => {
-    await controller.work('核对本页 BIN', async modelId => {
-      let count = 0;
-      for (const row of page.rows) {
-        if (!current()) return;
-        if (row.size > 1024 * 1024) continue;
-        await controller.api('tc.bin.verify', { resourceId: row.resourceId }, modelId);
-        count++;
-      }
-      controller.patch({ notice: '已核对 ' + count + ' 个 BIN，跳过 ' + (page.rows.length - count) + ' 个超过 1 MiB 的文件。' }, modelId);
-    });
-    if (current()) controller.catalogChanged(id);
-  };
   const hash = state.binVerifiedHash;
   const changed = selection === state.binId && !!hash && !!state.binSettings.catalogHash && state.binSettings.catalogHash !== hash;
   const edit = async () => {
@@ -144,26 +130,19 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
   };
   return <section className="vtc-catalog" aria-label="指令工作集">
     <header>
-      <strong title={shownFolder}>{scope || '指令列表'}</strong>
-      {interfaces?.routes.some(r => r.externalBlocked && r.enabled) &&
-        <small title="可分配接口、加入待发区和编制细则">当前环境未启用外发</small>}
+      <strong title={[shownFolder, '双击发送本行'].filter(Boolean).join(' · ')}>{scope || '指令列表'}</strong>
+      <input type="search" value={query} placeholder="搜索编号、名称或标签" aria-label="搜索成品指令" title="搜索编号、名称、标签或源指令，多个关键词用空格分隔" onChange={e => { setQuery(e.target.value); resetPage(); }}/>
       {interfaces && <button disabled={blocked || !interfaces.preferences || !interfaces.interfaceRevision ||
           !(page.routeGroups?.length || interfaces.preferences.rules.length)}
         onClick={() => controller.patch({error:'', modal:{ kind:'route-defaults', assignment:{
           modelId:id, groups:page.routeGroups ?? [], routes:interfaces.routes, preferences:interfaces.preferences,
           interfaceRevision:interfaces.interfaceRevision, applyPreferences:interfaces.applyPreferences,
         }}})}>分配接口</button>}
-      {onVtc ? <button disabled={!!state.busy} onClick={onVtc} title="导入 VTC 协议、主控指令库，或导入导出 B 令 Excel">VTC 指令库</button> : <small>双击发送本行</small>}
-      <button disabled={!!state.busy} onClick={onImport}>导入 BIN</button>
-    </header>
-    <header>
-      <input type="search" value={query} placeholder="搜索编号、名称或标签" aria-label="搜索成品指令" title="搜索编号、名称、标签或源指令，多个关键词用空格分隔" onChange={e => { setQuery(e.target.value); resetPage(); }}/>
-      <label title="按已加载工作集中 BIN 的最近校验值或导入摘要（SHA-256）判断，名称和目标接口不参与比较"><input type="checkbox" checked={duplicates} onChange={e => { setDuplicates(e.target.checked); resetPage(); }}/>仅重复</label>
-      <button disabled={blocked || !page.rows.length} onClick={() => void scanPage()} title="逐一读取本页不超过 1 MiB 的 BIN，按 SHA-256 与库内已校验文件比对">本页查重</button>
       <button disabled={pending || !!state.busy} onClick={() => { interfaces?.refresh(); controller.catalogChanged(id); }}>刷新</button>
     </header>
     <div className="vtc-catalog-list" ref={list} aria-busy={pending}>
-      <table><thead><tr><th><input type="checkbox" aria-label="选择本页指令" checked={!!stageable.length && stageable.every(key => picks.includes(key))} disabled={blocked || !stageable.length} onChange={e => setPicks(e.target.checked ? [...new Set([...picks, ...stageable])] : picks.filter(k => !page.rows.some(r => r.resourceId === k)))}/></th><th>编号</th><th>指令名称 / 文件</th><th>内容</th><th>发送接口</th><th>操作</th></tr></thead>
+      <table className="vtc-sized-table" aria-label="指令列表">
+        <CatalogHead kind="bin" onResizeStart={() => { firstClick.current = undefined; }} selection={<input type="checkbox" aria-label="选择本页指令" checked={!!stageable.length && stageable.every(key => picks.includes(key))} disabled={blocked || !stageable.length} onChange={e => setPicks(e.target.checked ? [...new Set([...picks, ...stageable])] : picks.filter(k => !page.rows.some(r => r.resourceId === k)))}/>}/>
         <tbody>{!issue && page.rows.map(row => {
           const meta = row.metadata, label = meta.commandName || row.name;
           const code = displayCommandCode(meta.commandCode || meta.sourceCommandId || '—', meta.vtcNode);
@@ -223,12 +202,11 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
               <input type="checkbox" aria-label={'选择 ' + (meta.commandName || row.name)} disabled={blocked || invalid}
                 checked={picks.includes(row.resourceId)} onChange={e => setPicks(e.target.checked ? [...picks, row.resourceId] : picks.filter(k => k !== row.resourceId))}/>
             </td>
-            <td className="vtc-bin-code" data-zlq-code={node && code.startsWith('ZLQ_') ? '' : undefined} title={binCodeSource(meta)}>{!invalid && <span className="vtc-drag-grip" title="拖到待发区" aria-label="拖动指令"
+            <td className="vtc-bin-code" data-zlq-code={node && code.startsWith('ZLQ_') ? '' : undefined} title={code + ' · ' + binCodeSource(meta)}>{!invalid && <span className="vtc-drag-grip" title="拖到待发区" aria-label="拖动指令"
               {...commandDragProps(!blocked && !state.binSettingsDirty
                 ? { kind: 'bin', modelId: id, resourceId: row.resourceId, name: label } : undefined)}
               onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>⠿</span>}<span className={code.length>8?'vtc-code-long':undefined}>{code}</span></td>
-            <td><button className="vtc-bin-link" disabled={blocked} title={row.path + ' · ' + row.size + ' 字节' + (meta.category ? ' · ' + meta.category : '')}>{displayBinName(label)}</button>
-              {duplicates && row.sameContentCount > 1 && <small title="工作集中 BIN 摘要相同的总数，含本条。目标接口、名称可不同。">相同 BIN ×{row.sameContentCount}</small>}</td>
+            <td><button className="vtc-bin-link" disabled={blocked} title={row.path + ' · ' + row.size + ' 字节' + (meta.category ? ' · ' + meta.category : '')}>{displayBinName(label)}</button></td>
             <td className="vtc-bin-content" title={node ? '原始节点 ' + node + '，实际路径以所选接口为准' : meta.category || undefined}>{semantics[meta.payloadSemantics] || '源包'}</td>
             <td className="vtc-route" title={destination} onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
               {invalid ? <small>索引无效</small> : options.length === 1 && route && !choice ? routeLabel(route, meta.payloadSemantics) :
@@ -244,7 +222,7 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
                 </select>}
             </td>
             <td className="vtc-bin-actions" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onKeyDown={e => { e.stopPropagation(); if (e.repeat) e.preventDefault(); }}>
-              <button className="vtc-send-one" aria-label={'立即发送 ' + label} title={route?.externalBlocked ? '当前环境未启用对外发送 · ' + destination : destination} disabled={disabled}
+              <button className="vtc-send-one" aria-label={'立即发送 ' + label} title={route?.externalBlocked ? '当前环境仅允许本机回环发送，无法发送至 ' + destination : destination} disabled={disabled}
                 onClick={e => { if (e.detail <= 1) sendOne(); }}>发送</button>
               <button className="vtc-add-one" aria-label={'加入待发区 ' + (meta.commandName || row.name)} title={node ? destination : '加入待发区 · ' + row.size + ' 字节' + (meta.category ? ' · ' + meta.category : '')}
                 disabled={blocked || invalid || state.binSettingsDirty} onClick={() => void stage([row.resourceId])}>＋</button></td>
@@ -253,7 +231,7 @@ export function BinCatalog({ controller, state, onImport, onVtc, interfaces }: {
       </table>
       {interfaces?.loadError && <p className="vtc-form-error" role="alert">读取接口失败 · {interfaces.loadError}</p>}
       {issue ? <p role="alert" className="vtc-form-error">{issue}</p> : !page.rows.length && (!pending || !id) &&
-        <p>{!id ? '请先选择型号。' : duplicates ? '没有相同的已校验内容。可先取消筛选，点击“本页查重”。' :
+        <p>{!id ? '请先选择型号。' :
           query || filter?.folder ? '没有匹配的指令。' : '工作集为空，请加载文件或目录。'}</p>}
     </div>
     <footer>

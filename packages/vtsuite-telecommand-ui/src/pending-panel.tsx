@@ -166,7 +166,7 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
     <footer>
       <button disabled={blocked || !rows.length} onClick={openTransfer}>{selected.length ? '选中 ' + selected.length + ' 条' : '全部'}转入测试细则…</button>
       <button disabled={blocked || !current || s.binSettingsDirty} onClick={() => void c.inspectCommand({ pendingKey: key })}>反解指令</button>
-      <button className="vtc-primary" title={endpoint?.externalBlocked ? '当前环境未启用对外发送' : endpoint ? endpoint.host + ':' + endpoint.port : undefined} disabled={blocked || !current || (current.source.kind === 'bin' && s.binSettingsDirty) ||
+      <button className="vtc-primary" title={endpoint?.externalBlocked ? '当前环境仅允许本机回环发送，无法发送至 ' + endpoint.host + ':' + endpoint.port : endpoint ? endpoint.host + ':' + endpoint.port : undefined} disabled={blocked || !current || (current.source.kind === 'bin' && s.binSettingsDirty) ||
         !canSendPending(current) || !endpoint?.enabled || endpoint.externalBlocked || !acceptsContent(endpoint, current.semantics, current.controlNode, current.source.kind === 'bin') || !endpoint.revision ||
         (!!current.selectedRouteKey && current.selectedRouteKey !== routeKey(endpoint)) ||
         (!!current.interfaceRevision && endpoint.revision !== current.interfaceRevision)}

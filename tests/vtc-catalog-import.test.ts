@@ -2,14 +2,14 @@ import {test} from 'node:test';
 import ExcelJS from 'exceljs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
+import {cp, mkdir, realpath, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {VtcCatalogStore} from '../packages/vtsuite-telecommand-ui/src/vtc-catalog-store.js';
 import {decodeResourceId} from '../packages/vtsuite-library/src/search/resources.js';
 
 async function fixture(t: {after(fn:()=>Promise<void>):void}) {
-  const root=await mkdtemp(path.join(os.tmpdir(),'vtc-catalog-'));
+  const root=await realpath(await mkdtemp(path.join(os.tmpdir(),'vtc-catalog-')));
   t.after(()=>rm(root,{force:true,recursive:true}));
   const dir=path.join(root,'指令'), file=path.join(root,'command_catalog.json');
   await mkdir(dir);
@@ -21,8 +21,9 @@ async function fixture(t: {after(fn:()=>Promise<void>):void}) {
   const opened:string[]=[], registered:string[]=[];
   const make=()=>{
     const store=new VtcCatalogStore();
-    return async (action:string,id?:string,code?:string):Promise<any>=>store.request(scope,{action,id,code},new AbortController().signal,
-      async()=>file,async rid=>{opened.push(rid);return {status:'OK',openedCount:2};},async filename=>{registered.push(filename);return 'p';});
+    return async (action:string,id?:string,code?:string):Promise<any>=>store.request(scope,
+      {action,id,code,...(action === 'pick_commands' && {path:path.dirname(settings)})},new AbortController().signal,
+      async()=>{assert.notEqual(action, 'pick_commands'); return file;},async rid=>{opened.push(rid);return {status:'OK',openedCount:2};},async filename=>{registered.push(filename);return 'p';});
   };
   const settings=path.join(root,'commands','bin-settings.json');
   const entry=(id:string)=>({resource_id:id,target_type:'standard',binary_payload_semantics:'command_payload',
@@ -36,13 +37,41 @@ async function fixture(t: {after(fn:()=>Promise<void>):void}) {
   return {root,dir,file,settings,prepare,entry,opened,registered,make,req:make(),json};
 }
 
-test('VTC catalog preserves both bindings for identical BINs, reopens by model and activates once',async t=>{
+test('command directories preserve BIN bindings without importing protocols or requiring a catalog',async t=>{
   const f=await fixture(t); await f.prepare();
-  const {id,bins,fields}=(await f.req('pick')).preview;
-  assert.deepEqual([bins,fields],[2,1]);
+  await rm(f.file);
+  const {id,bins,fields,count}=(await f.req('pick_commands')).preview;
+  assert.deepEqual([bins,fields,count],[2,0,0]);
   assert.deepEqual(await readdir(f.dir),[]);
   await assert.rejects(f.make()('install',id));
+  const loaded=await f.req('install',id);
+  assert.equal(loaded.protocolId,undefined);
+  assert.deepEqual(decodeResourceId(f.opened[0]),['source',id]);
+  assert.deepEqual(f.registered,[]);
+  const home=path.join(f.dir,id);
+  assert.deepEqual((await readdir(home)).sort(),['bin-settings.json','甲']);
+  assert.deepEqual(await readFile(path.join(home,'bin-settings.json')),await readFile(f.settings));
+  const view=await f.make()('browse',id);
+  assert.deepEqual(view.items.map((row:any)=>[row.code,row.group]),[['SW_1','甲'],['SW_2','甲']]);
+  assert.deepEqual((await f.req('list')).directories,[id]);
+  await assert.rejects(f.req('load_protocol',id),/没有可加载/);
+  await writeFile(f.file,'invalid catalog');
+  assert.equal((await f.req('pick_commands')).preview.id,id);
   await f.req('install',id);
+  await f.make()('load_bins',id);
+  assert.deepEqual(await readdir(f.dir),[id]);
+  assert.equal(f.opened.length,3);
+  assert.equal(f.registered.length,0);
+});
+test('legacy mixed batches reopen by model and activate once without repacking',async t=>{
+  const f=await fixture(t); await f.prepare();
+  const hash=createHash('sha256').update(f.json).update(await readFile(f.settings)).digest('hex');
+  const id='VTC-SW-'+hash.slice(0,12).toUpperCase();
+  const home=path.join(f.dir,id);
+  await cp(path.dirname(f.settings),home,{recursive:true});
+  await writeFile(path.join(home,'command_catalog.json'),f.json);
+  assert.deepEqual((await f.req('list')).directories,[]);
+  await f.req('load',id);
   assert.deepEqual(decodeResourceId(f.opened[0]),['source',id]);
   const editable = path.join(f.dir,id,'protocol.json');
   assert.deepEqual(f.registered,[editable]);
@@ -58,19 +87,21 @@ test('VTC catalog preserves both bindings for identical BINs, reopens by model a
   const view=await f.make()('browse',id,'SW_A');
   assert.equal(view.fields[0].name,'温度'); assert.equal(view.fields[0].value,'低温 (0)');
   assert.equal(await readFile(path.join(f.dir,id,'command_catalog.json'),'utf8'),f.json);
-  await f.req('pick');await f.req('install',id);
   assert.deepEqual(await readdir(f.dir),[id]);
   await writeFile(path.join(f.dir,'.vtc-load-once'),id);
   assert.equal((await f.make()('startup')).loaded.id,id);
   assert.equal((await f.make()('startup')).loaded,undefined);
-  assert.equal(f.opened.length,4);
+  assert.equal(f.opened.length,3);
   assert.equal(await readFile(editable,'utf8'), edited);
 });
 
 test('catalog alone can be imported without touching adjacent commands or losing Excel initial values', async t => {
   const f = await fixture(t); await f.prepare();
+  const legacy=(await f.req('pick')).preview;
+  assert.deepEqual([legacy.count,legacy.bins],[1,0]);
   await writeFile(f.settings,'invalid');
   const {preview} = await f.req('pick_protocol');
+  assert.equal(preview.id,legacy.id);
   assert.equal(preview.count,1);
   assert.equal(preview.bins,0);
   const loaded = await f.req('install',preview.id);
@@ -82,13 +113,15 @@ test('catalog alone can be imported without touching adjacent commands or losing
 });
 test('VTC import prevents path escapes, detects changes after preview and publishes no partial batch',async t=>{
   const f=await fixture(t);await f.prepare();
-  const {id}=(await f.req('pick')).preview;
+  const {id}=(await f.req('pick_commands')).preview;
   await writeFile(path.join(f.root,'commands','甲','b.bin'),'changed');
   await assert.rejects(f.req('install',id),/校验/);
-  await writeFile(f.file,f.json+' ');
+  await writeFile(f.settings, (await readFile(f.settings,'utf8'))+' ');
   await assert.rejects(f.req('install',id),/变化/);
   await writeFile(f.settings,JSON.stringify({schema_version:'1.0',bins:{'../escape.bin':f.entry('a')}}));
-  await assert.rejects(f.req('pick'),/路径/);
+  await assert.rejects(f.req('pick_commands'),/路径/);
+  await rm(f.settings);
+  await assert.rejects(f.req('pick_commands'),/bin-settings.json/);
   await assert.rejects(f.req('browse','../other'));
   assert.deepEqual(await readdir(f.dir),[]);assert.equal(f.opened.length,0);
 });

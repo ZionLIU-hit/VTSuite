@@ -11,22 +11,28 @@
 .vtc-send-page header:first-child{min-height:42px}
 .vtc-send-page header strong{margin-inline-end:auto;min-width:0}
 .vtc-send-page header strong span{color:var(--tc-accent);margin-left:4px;font-variant-numeric:tabular-nums}
-.vtc-send-page .vtc-catalog header+header{padding-top:0}
-.vtc-send-page .vtc-catalog>header input[type=search]{flex:1 1 160px;min-width:95px;text-overflow:ellipsis}
-.vtc-send-page .vtc-catalog>header select{max-width:115px;text-overflow:ellipsis}
-.vtc-send-page .vtc-catalog>header>label{display:inline-flex;align-items:center;gap:3px;flex:none;width:auto;min-width:max-content;white-space:nowrap}
-.vtc-send-page .vtc-catalog>header>label input[type=checkbox]{flex:none;width:14px;margin:0}
+.vtc-send-page .vtc-catalog>header{flex-wrap:nowrap;gap:8px;white-space:nowrap}
+.vtc-send-page .vtc-catalog>header strong{max-width:28%;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vtc-send-page .vtc-catalog>header input[type=search]{flex:1 1 180px;min-width:80px;text-overflow:ellipsis}
+.vtc-send-page .vtc-catalog>header :is(button,small){flex:none}
 .vtc-send-page .vtc-catalog-list{min-height:112px}
 .vtc-send-page .vtc-catalog-list :is(td,th){padding:6px;max-width:220px;text-align:left}
-.vtc-send-page .vtc-catalog-list :is(td,th):first-child{width:25px;text-align:center}
+.vtc-send-page .vtc-pending .vtc-catalog-list :is(td,th):first-child{width:25px;text-align:center}
+.vtc-send-page .vtc-sized-table{table-layout:fixed;border-spacing:0;border-collapse:separate}
+.vtc-send-page .vtc-catalog-list .vtc-sized-table :is(th,td){max-width:none;box-sizing:border-box}
+.vtc-send-page .vtc-sized-table th{user-select:none;padding-right:10px}
+.vtc-send-page .vtc-sized-table th:has(input),.vtc-send-page .vtc-sized-table td:has(>input[type=checkbox]){text-align:center;padding-inline:1px}
+.vtc-send-page .vtc-sized-table input[type=checkbox]{margin-inline:0}
+.vtc-send-page .vtc-catalog>.vtc-catalog-list::after{content:"";display:block;width:var(--vtc-drag-extent,0);height:0}
+.vtc-width-handle{position:absolute;right:0;inset-block:0;width:9px;touch-action:none;cursor:col-resize;outline:none}
+.vtc-width-handle::after{content:"";position:absolute;right:1px;inset-block:23%;width:1px;background:var(--tc-border)}
+.vtc-width-handle:is(:hover,:focus-visible,[data-dragging])::after{inset-block:0;width:2px;background:var(--tc-accent)}
 .vtc-send-page .vtc-catalog-list button{max-width:100%;text-overflow:ellipsis;overflow:hidden}
 .vtc-send-page input[type=checkbox]{min-height:0;width:14px;height:14px;accent-color:var(--tc-accent);vertical-align:middle}
 .vtc-send-page>.vtc-catalog>header small{color:var(--tc-muted);font-size:13px}
 .vtc-send-page>.vtc-catalog .vtc-bin-content{color:var(--tc-muted);font-size:var(--vtsuite-font-detail,13px)}
-.vtc-send-page .vtc-catalog-list .vtc-route{max-width:204px;text-align:left}
-.vtc-send-page .vtc-route select{padding:2px 4px;min-height:26px;width:188px;max-width:100%;text-overflow:ellipsis}
-.vtc-send-page .vtc-bin-actions{width:76px}
-.vtc-send-page .vtc-bin-code .vtc-code-long{white-space:normal;overflow-wrap:anywhere}
+.vtc-send-page .vtc-sized-table .vtc-route select{padding:2px 4px;min-height:26px;width:100%;max-width:100%;text-overflow:ellipsis}
+.vtc-send-page .vtc-sized-table .vtc-bin-code{white-space:nowrap}
 .vtc-send-page [data-zlq-code] .vtc-code-long{font-family:Consolas,'Cascadia Mono',monospace;font-size:13px}
 .vtc-send-page .vtc-send-one{padding:2px 6px;min-height:24px;background:transparent;color:var(--tc-accent);border:0}
 .vtc-send-page .vtc-send-one:not(:disabled):hover{background:color-mix(in srgb,var(--tc-accent) 12%,transparent)}
@@ -79,13 +85,6 @@
   .vtc-send-page .vtc-catalog-list .vtc-bin-link{display:block;text-align:left}
   .vtc-send-page .vtc-catalog-list .vtc-bin-code{font-size:var(--vtsuite-font-detail,13px);font-variant-numeric:tabular-nums}
   .vtc-send-page .vtc-catalog-list small{margin-left:0}
-  .vtc-send-page .vtc-catalog table{min-width:410px}
-  .vtc-send-page .vtc-catalog th:nth-child(2){width:84px}
-  .vtc-send-page .vtc-catalog table:has([data-zlq-code]){min-width:450px}
-  .vtc-send-page .vtc-catalog table:has([data-zlq-code]) th:nth-child(2){width:120px}
-  .vtc-send-page .vtc-catalog th:nth-child(4){width:64px}
-  .vtc-send-page .vtc-catalog th:nth-child(5){width:clamp(118px,12cqw,132px)}
-  .vtc-send-page .vtc-catalog th:last-child{width:65px}
   .vtc-send-page .vtc-catalog-list .vtc-send-one{padding-inline:3px}
   .vtc-send-page .vtc-pending table{min-width:300px}
   .vtc-send-page .vtc-pending th:nth-child(2){width:44px}

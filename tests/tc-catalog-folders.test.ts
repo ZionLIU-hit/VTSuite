@@ -29,7 +29,7 @@ test('send explorer only shows loaded folders and keeps explicit load actions', 
       import { Explorer } from './packages/vtsuite-telecommand-ui/src/explorer';
       import { BinCatalog } from './packages/vtsuite-telecommand-ui/src/bin-catalog';
       export function list() {
-        return renderToStaticMarkup(<BinCatalog controller={{}} state={{modelId:'m',page:'catalog'}} onImport={()=>{}}/>);
+        return renderToStaticMarkup(<BinCatalog controller={{}} state={{modelId:'m',page:'catalog'}}/>);
       }
       export function render(folder) {
         const state = { modelId: 'm', page: 'catalog', commands: [], catalogFilter: { folder },
@@ -49,7 +49,10 @@ test('send explorer only shows loaded folders and keeps explicit load actions', 
   const table = list();
   assert.match(table, /搜索编号、名称或标签/);
   assert.match(table, /指令属性/);
-  assert.match(table, /<th>内容<\/th>/);
+  assert.match(table, /调整内容列宽/);
+  assert.equal(table.match(/<header>/g)?.length, 1);
+  assert.doesNotMatch(table, /仅重复|本页查重|VTC 指令库|导入 BIN/);
+  assert.equal(table.match(/role="separator"/g)?.length, 5);
   assert.doesNotMatch(table, /全部分类|筛选成品分类|<th>分类/);
   const base = render();
   assert.match(base, /指令工作集/);
