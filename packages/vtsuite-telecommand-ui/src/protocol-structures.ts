@@ -30,7 +30,8 @@ function canonical(_key: string, value: any) {
 
 function signature(command: Command) {
   const { command_id, category, name, description, parameters, metadata, ...structure } = command;
-  const { sunwise_source, sunwise_aliases, ...control } = metadata;
+  // A local endpoint preference does not change the preset's layout.
+  const { sunwise_source, sunwise_aliases, default_interface_id, ...control } = metadata;
   const fields = parameters.map((field: Command) => {
     if (!hasInitialValue(field)) return field;
     const { default_value, output_value, metadata, ...spec } = field;

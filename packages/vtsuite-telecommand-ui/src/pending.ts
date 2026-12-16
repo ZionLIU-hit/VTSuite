@@ -15,6 +15,8 @@ export interface PendingRoute {
 export type ScenePart = import('./scene-store.js').ScenePart;
 export interface PendingItem {
   needsInterface?: boolean;
+  // Saved preference, distinct from the currently verified transport binding.
+  defaultInterfaceId?: string;
   controlNode?: string; controlSignature?: string; selectedRouteKey?: string;
   sceneFrame?: { number: number; total: number };
   interfaceId?: string; interfaceName?: string; interfaceRevision?: string;
@@ -87,6 +89,9 @@ export function catalogRoute(options: PendingRoute[], choice?: string, node?: st
   }
   return options.find(r => !r.interfaceId);
 }
+export function requiresRoute(row: PendingItem) {
+  return !!row.needsInterface || !!(row.controlNode || row.defaultInterfaceId) && !row.interfaceRevision;
+}
 export function canSendPending(row: PendingItem) {
   return !row.result || ['LOCAL_SEND_FAILED', 'CANCELLED', 'AUTH_REJECTED', 'EXPIRED'].includes(row.result);
 }
@@ -120,6 +125,7 @@ export function pendingBin(model: string, resourceId: string, result: TcResult):
     throw Error('场景帧的登记信息已变化，请重新生成。');
   return { key: crypto.randomUUID(), model, name: meta.commandName || file.name, code: meta.commandCode || meta.sourceCommandId || '',
     ...(signature && { controlNode: meta.vtcNode, controlSignature: signature }),
+    ...(meta.defaultInterfaceId && {defaultInterfaceId: meta.defaultInterfaceId}),
     ...(frame && { sceneFrame: {number: frame.number, total: frame.total} }),
     target: meta.targetType, semantics: meta.payloadSemantics, hash, size: file.size, source: { kind: 'bin', resourceId } };
 }
@@ -158,7 +164,7 @@ export function pendingStep(row: PendingItem) {
 export async function validatePending(row: PendingItem, model: string,
     api: (method: string, args: Record<string, unknown>, id: string) => Promise<TcResult>) {
   if (row.model !== model) throw Error('型号已切换，请返回原型号。');
-  if (row.needsInterface || row.controlNode && !row.interfaceRevision) throw Error('请选择发送接口。');
+  if (requiresRoute(row)) throw Error('请选择发送接口。');
   if (row.interfaceId || row.interfaceRevision) {
     const route = (await api('tc.interface.describe', { ...(row.interfaceId && { interfaceId: row.interfaceId }), targetType: row.target }, model)).configuration;
     if (!route?.enabled || !acceptsContent(route, row.semantics, row.controlNode, row.source.kind === 'bin') ||
@@ -169,7 +175,7 @@ export async function validatePending(row: PendingItem, model: string,
   const src = row.source;
   if (src.kind === 'bin') {
     const now = pendingBin(model, src.resourceId, await api('tc.bin.verify', { resourceId: src.resourceId, expectedVersion: row.hash }, model));
-    if (now.controlNode !== row.controlNode || now.controlSignature !== row.controlSignature ||
+    if (now.controlNode !== row.controlNode || now.controlSignature !== row.controlSignature || now.defaultInterfaceId !== row.defaultInterfaceId ||
         now.hash !== row.hash || now.target !== row.target || now.semantics !== row.semantics || now.name !== row.name || now.code !== row.code ||
         now.sceneFrame?.number !== row.sceneFrame?.number || now.sceneFrame?.total !== row.sceneFrame?.total)
       throw Error('指令内容或设置已改变，请重新加入。');

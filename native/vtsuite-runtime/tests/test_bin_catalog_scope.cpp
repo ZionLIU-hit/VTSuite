@@ -57,7 +57,7 @@ private slots:
       auto binding = control; binding["node"] = node;
       commands.append(QJsonObject{{"command_id", node == "VXWORKC" ? "SW_123456789ABCDEF0" : node}, {"name", "sample"}, {"packet_format", "sunwise_control"},
         {"target_type", "standard"}, {"generator_type", "normal"}, {"format", QJsonObject{{"packet_id", "0000"}, {"packet_control", "0000"}, {"include_header", false}}},
-        {"metadata", QJsonObject{{"sunwise_control", binding}, {"sunwise_payload_size", 5}}},
+        {"metadata", QJsonObject{{"sunwise_control", binding}, {"sunwise_payload_size", 5}, {"default_interface_id", "demo-route"}}},
         {"parameters", QJsonArray{field, fixed}}});
     }
     QFile file(root + "/input.json");
@@ -72,6 +72,7 @@ private slots:
     call("tc.protocol.open");
     const auto summary = call("tc.command.list").value("commands").toArray();
     QCOMPARE(summary.first().toObject().value("vtcNode").toString(), "VXWORK");
+    QCOMPARE(summary.first().toObject().value("defaultInterfaceId").toString(), "demo-route");
     const auto byAlias = call("tc.command.list", {{"query", "zlq_9abcdef0 sample"}}).value("commands").toArray();
     QCOMPARE(byAlias.size(), 1);
     QCOMPARE(byAlias.first().toObject().value("command_id").toString(), "SW_123456789ABCDEF0");
@@ -92,16 +93,77 @@ private slots:
     const auto verified = call("tc.bin.verify", {{"resourceId", ResourceScope::id("library", "result.bin")}});
     const auto meta = verified.value("metadata").toObject();
     QCOMPARE(meta.value("vtcControl").toObject(), control);
+    QCOMPARE(meta.value("defaultInterfaceId").toString(), "demo-route");
+    const auto entries = call("tc.bin.list").value("items").toArray();
+    QCOMPARE(entries.size(), 1);
+    QCOMPARE(entries.first().toObject().value("metadata").toObject().value("defaultInterfaceId").toString(), "demo-route");
     QCOMPARE(meta.value("catalogHash"), preview.value("payloadHash"));
     QCOMPARE(meta.value("sourceCommandId").toString(), "VXWORK");
     request.remove("saveTo");
     auto generate = [&] { return call("tc.command.generate", request).value("artifacts").toArray().first().toObject(); };
     auto a = generate();
+    QCOMPARE(a.value("default_interface_id").toString(), "demo-route");
     request["commandId"] = "SW_123456789ABCDEF0";
     auto b = generate();
     QVERIFY(a.value("artifact_id") != b.value("artifact_id"));
     QVERIFY(a.value("path") != b.value("path"));
   }
+
+  void sameBytesDifferentDefaultInterfaces() { try {
+    QTemporaryDir temp;
+    const auto dir = temp.filePath("state"), root = temp.filePath("library");
+    QVERIFY(QDir().mkpath(root));
+    EventStore events(dir);
+    const auto protocolPath=temp.filePath("input.json");
+    auto protocols = source("protocols", protocolPath, "file");
+    protocols["resourceKind"] = "tc_protocol";
+    const QJsonArray sources{protocols, source("library", root)};
+    const QJsonObject scope{{"modelId", "demo"}, {"sources", sources}, {"actor", QJsonObject{{"kind","ui"}}}};
+    QJsonArray commands;
+    for (const QString id : {"A","B","C"}) {
+      QJsonObject metadata;
+      if (id != "C") metadata["default_interface_id"] = id;
+      commands.append(QJsonObject{{"command_id",id},{"name","same"},{"target_type","standard"},
+          {"format",QJsonObject{{"packet_id","1601"},{"packet_control","C000"},{"packet_type","20"}}},
+          {"parameters",QJsonArray{QJsonObject{{"name","Value"},{"input_type","uint8"},{"output_type","uint8"}}}},
+          {"metadata",metadata}});
+    }
+    QFile file(protocolPath);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write(QJsonDocument(QJsonObject{{"commands",commands}}).toJson())>0);
+    file.close();
+    auto noWrite=[](const QByteArray&,const QString&,quint16,QString*)->qint64 { qFatal("Unexpected datagram"); };
+    {
+      TcService tc(dir,events,"test",noWrite);
+      QJsonObject args{{"modelId","demo"},{"scope",scope},{"protocolResourceId",ResourceScope::id("protocols","")}};
+      const auto version=tc.call("tc.protocol.open",args).value("version");
+      args["parameters"]=QJsonObject{{"Value",42}};
+      QSet<QString> paths, hashes;
+      for(const QString id : {"A","B","C"}) {
+        args["commandId"]=id;
+        const auto row=tc.call("tc.command.generate",args).value("artifacts").toArray().first().toObject();
+        QCOMPARE(row.value("default_interface_id").toString(),id=="C"?QString():id);
+        paths.insert(row.value("path").toString());
+        hashes.insert(fileVersion(row.value("path").toString()));
+      }
+      QCOMPARE(paths.size(),3);
+      QCOMPARE(hashes.size(),1);
+      args["commandId"]="B";
+      args["saveTo"]=QJsonObject{{"sourceId","library"},{"relativePath","out.bin"},{"protocolVersion",version}};
+      const auto saved=tc.call("tc.command.generate",args).value("artifacts").toArray().first().toObject();
+      QCOMPARE(saved.value("default_interface_id").toString(),"B");
+      QVERIFY(hashes.contains(fileVersion(root+"/out.bin")));
+    }
+    TcService again(dir,events,"test",noWrite);
+    const QJsonObject bin{{"resourceId",ResourceScope::id("library","out.bin")}};
+    for (const QString op: {"verify","describe"}) {
+      const auto metadata=query(again,sources,op,bin).value("metadata").toObject();
+      QCOMPARE(metadata.value("defaultInterfaceId").toString(),"B");
+      QVERIFY(!metadata.contains("vtcNode"));
+    }
+    QVERIFY(writeBin(root+"/out.bin"));
+    QVERIFY_EXCEPTION_THROWN(query(again,sources,"verify",bin), RuntimeError);
+  } catch(const RuntimeError& e) { QFAIL(qPrintable(e.code + ": " + e.message)); } }
 
   void sceneFramesAreVerifiedBeforeWorksetRegistration() {
     QTemporaryDir temp;

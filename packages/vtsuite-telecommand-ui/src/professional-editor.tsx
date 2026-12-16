@@ -1,4 +1,5 @@
 import { PresetChoice, selectedStructure } from './preset-choice.js';
+import { ProtocolInterface } from './protocol-interface.js';
 import React, { useEffect, useRef, useState } from 'react';
 import type { TelecommandController, TcState } from './controller.js';
 import editorCss from './professional-editor.css';
@@ -237,6 +238,13 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
           <label>指令名称<input aria-label="指令名称" value={commandPatch.name ?? definition.name ?? ''} onChange={event => basicChanged('name', event.target.value)}/></label>
           <label>目录分类<div className="vtc-original-editor-inline"><input list="vtc-editor-categories" aria-label="目录分类" value={commandPatch.category ?? definition.category ?? ''} onChange={event => basicChanged('category', event.target.value)}/><datalist id="vtc-editor-categories">{state.protocol?.categories?.map((category: string) => <option key={category}>{category}</option>)}</datalist><button type="button" onClick={() => controller.patch({ modal: { kind: 'category', category: definition.category ?? '', newCategory: '' } })}>管理</button></div></label>
           {control ? <label>推荐终端<output>{control.node}</output></label> : <label>发送目标<select aria-label="发送目标" value={commandPatch.target_type ?? definition.target_type ?? 'standard'} onChange={event => commonPatch({ target_type: event.target.value, send_interface_profile: { ...definition.send_interface_profile, target_type: event.target.value, profile_id: event.target.value } }, true)}><option value="standard">星上标准接口</option><option value="dynamics">动力学接口</option></select></label>}
+          <ProtocolInterface metadata={metadata} target={commandPatch.target_type ?? definition.target_type}
+            disabled={!!state.busy} onChange={id=>{
+              const next = { ...metadata };
+              if (id) next.default_interface_id = id;
+              else delete next.default_interface_id;
+              commonPatch({metadata:next},true);
+            }}/>
           <label>版本<input aria-label="指令版本" value={commandPatch.version ?? definition.version ?? ''} onChange={event => basicChanged('version', event.target.value)}/></label>
         </div></fieldset>
         <fieldset className="vtc-original-editor-panel vtc-editor-settings"><legend>生成设置</legend><div className="vtc-original-editor-basic">

@@ -632,6 +632,8 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   }
   if (method == "tc.bin.verify") {
     const auto hash = fileVersion(file, 512LL * 1024 * 1024); const auto expected = p.value("expectedVersion").toString(); require(expected.isEmpty() || expected == hash, "RESOURCE_CHANGED", "BIN 字节已变化，旧预览或授权不可继续使用。");
+    if (meta.contains("defaultInterfaceId") && meta.contains("catalogHash"))
+      require(meta.value("catalogHash") == hash, "RESOURCE_CHANGED", "BIN 内容已变化，请重新生成或另存后再指定接口。");
     if (meta.contains("vtcNode") && meta.contains("catalogHash"))
       require(meta.value("catalogHash") == hash, "RESOURCE_CHANGED", "VTC 主控源包与导入时的索引不一致，请重新核对。");
     meta["lastVerifiedHash"] = hash; meta["lastVerifiedAt"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs); putState(m.id, "bin-meta:" + rid, meta);

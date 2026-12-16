@@ -4,7 +4,7 @@ import { hasCommandDrag, readCommandDrag } from '../../vtsuite-library-ui/src/co
 import { applyInitialRoute, type RoutePreferences } from './route-defaults.js';
 import { Frame } from './modal-frame.js';
 import type { TcState, TelecommandController } from './controller.js';
-import { acceptsContent, canSendPending, routeKey, routeLabel, routeOptions, type TestBridge, type PendingItem, type PendingRoute } from './pending.js';
+import { acceptsContent, canSendPending, requiresRoute, routeKey, routeLabel, routeOptions, type TestBridge, type PendingItem, type PendingRoute } from './pending.js';
 
 const dragType = 'application/x-vtsuite-pending-item';
 const statuses: Record<string, string> = {
@@ -19,7 +19,7 @@ export function useSendRoutes(c: TelecommandController, s: TcState) {
   const [choices, setChoices] = useState<Record<string, string>>({});
   const key = (resourceId: string) => JSON.stringify([s.modelId, resourceId]);
   useEffect(() => {
-    if (!s.modelId || s.page !== 'catalog') return;
+    if (!s.modelId || !['catalog', 'edit', 'generate'].includes(s.page)) return;
     let serial = 0;
     const refresh = () => {
       const request = ++serial;
@@ -79,7 +79,7 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
   const routes = interfaces?.routes ?? [];
   const sendRoute = (row: PendingItem) => {
     if (blocked || !canSendPending(row) || (row.source.kind === 'bin' && s.binSettingsDirty) ||
-      row.needsInterface || (row.controlNode && !row.interfaceRevision)) return;
+      requiresRoute(row)) return;
     const route = routes.find(item => item.targetType === row.target && item.interfaceId === row.interfaceId);
     if (!route?.enabled || !route.revision || !acceptsContent(route, row.semantics, row.controlNode, row.source.kind === 'bin') ||
       (row.selectedRouteKey && row.selectedRouteKey !== routeKey(route)) ||
@@ -109,7 +109,7 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
   };
   const routeEditor = (row: PendingItem, index: number) => {
     const options = routeOptions(routes, row.target);
-    const active = row.needsInterface || row.controlNode && !row.interfaceRevision ? undefined : options.find(item => item.interfaceId === row.interfaceId);
+    const active = requiresRoute(row) ? undefined : options.find(item => item.interfaceId === row.interfaceId);
     const stale = !active || (!!row.selectedRouteKey && row.selectedRouteKey !== routeKey(active)) ||
       (!!row.interfaceRevision && active.revision !== row.interfaceRevision);
     const builtin = row.target === 'standard' ? '标准' : '动力学';
@@ -123,7 +123,7 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
         const choice = options.find(item => (item.interfaceId ?? '') === e.target.value);
         if (choice) c.setPendingInterface(row.key, choice);
       }}>
-      {stale && <option disabled value="stale">{row.needsInterface || row.controlNode && !row.interfaceRevision ? '选择接口' : (row.interfaceName || builtin) + ' · 需重选'}</option>}
+      {stale && <option disabled value="stale">{row.defaultInterfaceId ? '默认接口需重选' : requiresRoute(row) ? '选择接口' : (row.interfaceName || builtin) + ' · 需重选'}</option>}
       {options.map(item => <option key={item.interfaceId ?? 'default'} value={item.interfaceId ?? ''} disabled={!item.enabled || !acceptsContent(item, row.semantics, row.controlNode, row.source.kind === 'bin')}>
         {routeLabel(item, row.semantics)} · {item.port}{row.controlNode && item.controlNode === row.controlNode ? ' · 推荐' : ''}
         {!acceptsContent(item, row.semantics, row.controlNode, row.source.kind === 'bin') &&

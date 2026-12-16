@@ -41,7 +41,8 @@ export function draftSummary(commands: CommandDefinition[], query = '') {
     if (!matches([c.command_id, c.name, c.description, c.category || '未分类',
       displayCommandCode(c.command_id, node), displayCommandCode(c.command_id, node, false)])) return [];
     return [{ command_id: c.command_id, name: c.name, description: c.description ?? '', category: c.category || '未分类',
-      generator_type: c.generator_type, target_type: c.target_type, ...(node && { vtcNode: node }) }];
+      generator_type: c.generator_type, target_type: c.target_type, ...(node && { vtcNode: node }),
+      ...(c.metadata?.default_interface_id && { defaultInterfaceId:c.metadata.default_interface_id }) }];
   });
 }
 

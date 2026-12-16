@@ -19,6 +19,7 @@ import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import { FileMenu } from './file-menu.js';
 import { telecommandRemote, type TcCall } from './remote.js';
 import { TelecommandController } from './controller.js';
+import { ProtocolRoutes } from './protocol-interface.js';
 import { PendingPanel, useSendRoutes } from './pending-panel.js';
 import { ZlqSplitPage } from './zlq-split-modal.js';
 import { ScenePage } from './scene-page.js';
@@ -144,7 +145,7 @@ function mount(root: Context) {
     useEffect(() => { void controller.refreshStatus(); }, []);
     useEffect(() => () => controller.dismissNotice(state.modelId), [controller, state.modelId]);
     const active = controller.runtime.status === 'OK';
-    return <div className="vt-workbench vtc-workbench" data-agent-expanded={state.agentExpanded} data-testid="telecommand-workbench"><main className="vtc-main vt-message-anchor" aria-label="遥控工作区"><WorkbenchHeader kind="telecommand"
+    return <ProtocolRoutes.Provider value={sendRoutes}><div className="vt-workbench vtc-workbench" data-agent-expanded={state.agentExpanded} data-testid="telecommand-workbench"><main className="vtc-main vt-message-anchor" aria-label="遥控工作区"><WorkbenchHeader kind="telecommand"
         model={model ? model.name + (model.code ? ' · ' + model.code : '') : undefined}
         actionsClassName="vtc-page-actions" context={<>
           <span className="vtc-library-indicator" title={state.protocol?.file?.path}
@@ -213,7 +214,7 @@ function mount(root: Context) {
           controller.catalogChanged(model.id);
           controller.patch({ notice }, model.id);
         }}/>}
-    </div>;
+    </div></ProtocolRoutes.Provider>;
   }
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -90, label: '遥控' }, ({ size }) => <FeatureMark kind="telecommand" size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, (props: PropsRuntime<'vtsuite.explorer'> & { active: boolean }) => <Explorer controller={controller} library={library} active={props.active}/>));

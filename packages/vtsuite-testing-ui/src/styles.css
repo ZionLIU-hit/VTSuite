@@ -165,6 +165,28 @@
 .vt-test-command-value-list > div > span { min-width: 0; overflow-wrap: anywhere; }
 .vt-test-command-value-list :is(input, button) { width: 100%; }
 .vt-test-command-value-list button { white-space: normal; overflow-wrap: anywhere; }
+.vt-field-pages, .vt-field-pages > span {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; min-width: 0;
+}
+.vt-field-pages { max-width: 1350px; margin-top: 3px; }
+.vt-test-inspector-body .vt-test-block .vt-field-pages input[type=search] { flex: 1 1 155px; max-width: min(360px, 100%); }
+.vt-field-pages select { max-width: 100%; }
+.vt-field-pages > span { margin-inline-start: auto; gap: 3px; }
+.vt-field-pages > span button { padding: 0; font: 18px/1 var(--vt-test-code); width: 28px; }
+.vt-test-command-value-list > div > span:first-child,
+.vt-test-command-value-list button.vtc-bit-value, .vt-test-action > header > small {
+  white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+}
+.vt-test-command-value-list button.vt-fixed-summary {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  border-color: transparent; padding: 2px 6px; white-space: nowrap;
+}
+.vt-fixed-summary code { text-overflow: ellipsis; overflow: hidden; color: var(--vt-test-muted); }
+.vt-fixed-summary b { color: var(--vt-test-accent); margin-left: auto; font-size: .9em; font-weight: 500; }
+.vt-fixed-summary small, .vt-fixed-summary b { flex: none; }
+.vt-test-shell .vt-fixed-detail textarea { width: 100%; font: 14px/1.5 var(--vt-test-code); }
+.vt-test-command-value-list .vt-fixed-detail button { width: auto; }
+.vt-test-shell .vt-fixed-detail h2 { overflow-wrap: anywhere; }
 .vt-test-command-value-list input[aria-invalid="true"] { border-color: var(--vt-test-bad); }
 .vt-test-atom { margin: 0 0 5px; padding: 5px 7px; border: 1px solid var(--vt-test-line); border-radius: 4px; }
 .vt-test-atom > summary { cursor: pointer; overflow-wrap: anywhere; }

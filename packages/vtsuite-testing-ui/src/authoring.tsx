@@ -4,7 +4,7 @@ import { hasCommandDrag, readCommandDrag, type CommandDrag } from '../../vtsuite
 import type { ReviewTarget } from './review.js';
 import { CommandBrowser, commandStep, useCommandCatalog } from './command-shelf.js';
 import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
-import { loadCommands } from './command-options.js';
+import { initialCommandRoute, loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
 import { companionMonitoring, GlobalMonitoring, StageMonitoring } from './companion-monitoring.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
@@ -117,8 +117,12 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
       const step = commandStep(item, { ...resources, protocols }, commands);
       if (item.kind === 'bin') {
         const result = await read('tc.bin.describe', { resourceId: item.resourceId }, request.signal);
-        const type = asJson(result.metadata).targetType;
-        if (type === 'standard' || type === 'dynamics') step.payload!.target_type = type;
+        const { targetType, defaultInterfaceId } = asJson(result.metadata);
+        if (typeof defaultInterfaceId === 'string' && defaultInterfaceId) {
+          step.payload = { ...step.payload, interface_id: undefined, interface_name: undefined,
+            ...initialCommandRoute({ defaultInterfaceId, targetType: targetType === 'dynamics' || targetType === 'standard'
+              ? targetType : step.payload?.target_type }, resources.interfaces) };
+        } else if (targetType === 'standard' || targetType === 'dynamics') step.payload!.target_type = targetType;
       }
       if (request.signal.aborted) return;
       if (latest.current !== spec) throw new Error('细则已变化，请重新选择插入位置。');
