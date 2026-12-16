@@ -196,6 +196,8 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
     require(!r.sendabilityKnown || r.sendable, "COMMAND_NOT_SENDABLE",
         r.sendabilityMessage.isEmpty() ? QStringLiteral("Native 校验未证明此包可发送。") : r.sendabilityMessage);
     vtc::ArtifactService::BinaryInput input; input.bytes = r.encoded; input.sourceType = sourceType; input.sourceCommandId = c->commandId; input.name = c->name; input.category = c->category; input.checksumKnown = r.checksumKnown; input.checksumValid = r.checksumValid; input.sourceProtocolVersion = doc.version; input.physicalIndex = inputs.size(); input.createdBy = scope.actor.value("kind").toString("api");
+    // Bind an interface by model-local ID, never by address or by packet bytes.
+    const auto defaultId = c->metadata.value("default_interface_id").toString().trimmed();
     if (!namedSave) {
       input.verifiedContentSha256 = QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex());
       const QDir directory(c->targetType == "dynamics" ? outputDirectory.filePath("动力学") : outputDirectory.absolutePath());
@@ -207,29 +209,40 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
         const auto key = QJsonDocument(c->metadata.value("sunwise_control").toObject()).toJson(QJsonDocument::Compact);
         bindingTag = "_" + QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex().left(10));
       }
+      // Equal bytes generated for two interfaces must remain separate workset entries.
+      if (!defaultId.isEmpty())
+        bindingTag += "_i" + QString::fromLatin1(QCryptographicHash::hash(defaultId.toUtf8(), QCryptographicHash::Sha256).toHex().left(12));
       input.outputPath = generatedPath(directory, c->name, input.verifiedContentSha256, r.encoded, planned, bindingTag);
       input.saveInModelCommands = modelOutput;
     }
     input.metadata = {{"target_type", c->targetType}, {"binary_payload_semantics", "command_payload"}, {"protocol_resource_id", doc.resourceId}, {"protocol_version", doc.version}, {"parameters", g.parameters}, {"model_id", scope.modelId}};
     if (c->metadata.contains("sunwise_control"))
       input.metadata["sunwise_control"] = c->metadata.value("sunwise_control");
+    if (!defaultId.isEmpty()) input.metadata["default_interface_id"] = defaultId;
     inputs.append(input);
   }
   require(!inputs.isEmpty(), "NOTHING_TO_GENERATE", "没有可生成的物理指令。");
   vtc::ArtifactService artifacts(&m.catalog, m.catalogPath); QJsonArray result; QString error;
-  auto bindControl = [&](const vtc::ArtifactService::BinaryInput& input) {
+  auto bindGeneratedBin = [&](const vtc::ArtifactService::BinaryInput& input) {
     const auto control = input.metadata.value("sunwise_control").toObject();
-    if (control.isEmpty()) return;
+    const auto defaultId = input.metadata.value("default_interface_id").toString();
+    if (control.isEmpty() && defaultId.isEmpty()) return;
     const QString hash = QString::fromLatin1(QCryptographicHash::hash(input.bytes, QCryptographicHash::Sha256).toHex());
-    const QJsonObject metadata{{"targetType", "standard"}, {"payloadSemantics", "command_payload"},
-        {"vtcControl", control}, {"vtcNode", control.value("node")}, {"catalogHash", hash},
+    QJsonObject metadata{{"targetType", input.metadata.value("target_type")}, {"payloadSemantics", "command_payload"},
+        {"catalogHash", hash},
         {"sourceCommandId", input.sourceCommandId}, {"commandCode", input.sourceCommandId},
         {"commandName", input.name}, {"category", input.category}};
+    if (!control.isEmpty()) {
+      metadata["vtcControl"] = control;
+      metadata["vtcNode"] = control.value("node");
+    }
+    if (!defaultId.isEmpty()) metadata["defaultInterfaceId"] = defaultId;
     // Workset IDs are relative to a source. Index all registered aliases for
     // this output so the generated data cannot lose its binding on reopen.
     for (const auto& value : scope.sources) {
       const auto source = value.toObject();
-      if (source.value("type") != "directory" || source.value("resourceKind") != "command_library") continue;
+      if (source.value("type") != "directory" || (source.value("resourceKind") != "command_library"
+          && (!namedSave || source.value("id") != outputSource))) continue;
       const auto path = QDir(source.value("absolutePath").toString()).relativeFilePath(input.outputPath);
       if (path == ".." || path.startsWith("../") || QDir::isAbsolutePath(path)) continue;
       const auto rid = ResourceScope::id(source.value("id").toString(), path);
@@ -244,13 +257,29 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
       require(!QFileInfo::exists(inputs[i].outputPath), "RESOURCE_EXISTS", "同名 BIN 已存在，请修改文件名；不会覆盖原文件。");
     }
     RequestGuard::checkpoint(); require(artifacts.exportBinaryCopies(inputs, &error), "BIN_SAVE_FAILED", error);
-    for (const auto& input : inputs) bindControl(input);
-    for (const auto& input : inputs) result.append(QJsonObject{{"name", QFileInfo(input.outputPath).fileName()}, {"path", input.outputPath}, {"source_command_id", input.sourceCommandId}, {"source_protocol_version", doc.version}, {"physical_index", input.physicalIndex}, {"target_type", input.metadata.value("target_type")}, {"binary_payload_semantics", "command_payload"}, {"size", input.bytes.size()}, {"sha256", QString::fromLatin1(QCryptographicHash::hash(input.bytes, QCryptographicHash::Sha256).toHex())}, {"saved", true}});
+    for (const auto& input : inputs) bindGeneratedBin(input);
+    for (const auto& input : inputs) {
+      QJsonObject row{{"name", QFileInfo(input.outputPath).fileName()}, {"path", input.outputPath},
+          {"source_command_id", input.sourceCommandId}, {"source_protocol_version", doc.version},
+          {"physical_index", input.physicalIndex}, {"target_type", input.metadata.value("target_type")},
+          {"binary_payload_semantics", "command_payload"}, {"size", input.bytes.size()},
+          {"sha256", QString::fromLatin1(QCryptographicHash::hash(input.bytes, QCryptographicHash::Sha256).toHex())}, {"saved", true}};
+      if (input.metadata.contains("default_interface_id")) row["default_interface_id"] = input.metadata.value("default_interface_id");
+      result.append(row);
+    }
     event(scope, "tc.bin.saved", "OK", "BIN 已按指定名称保存，尚未发送。", {{"count", result.size()}, {"resourceRef", doc.resourceId}});
     return result;
   }
   RequestGuard::checkpoint(); require(artifacts.createBinaryBatch(inputs, &result, &error), "ARTIFACT_CREATE_FAILED", error);
-  for (const auto& input : inputs) bindControl(input);
+  for (const auto& input : inputs) bindGeneratedBin(input);
+  for (int i = 0; i < result.size(); ++i) {
+    auto row = result.at(i).toObject();
+    const auto metadata = row.value("metadata").toObject();
+    if (metadata.contains("default_interface_id")) {
+      row["default_interface_id"] = metadata.value("default_interface_id");
+      result[i] = row;
+    }
+  }
   event(scope, "tc.command.generated", "OK", "已生成独立 BIN 产物，尚未发送。", {{"count", result.size()}, {"resourceRef", doc.resourceId}});
   return result;
 }
@@ -311,6 +340,8 @@ QJsonObject TcService::command(const QString& method, const QJsonObject& p, cons
       if (total++ >= offset && items.size() < limit) {
         auto summary = vtc::ProtocolService::summary(c);
         if (node.isString()) summary["vtcNode"] = node;
+        const auto defaultId = c.metadata.value("default_interface_id").toString().trimmed();
+        if (!defaultId.isEmpty()) summary["defaultInterfaceId"] = defaultId;
         items.append(summary);
       }
     }

@@ -10,10 +10,10 @@ const result = await build({
     import { renderToStaticMarkup } from 'react-dom/server';
     import { PendingPanel } from './packages/vtsuite-telecommand-ui/src/pending-panel';
     import { BinCatalog } from './packages/vtsuite-telecommand-ui/src/bin-catalog';
-    export function render(state) {
+    export function render(state, routes = []) {
       const controller = {getSnapshot: () => state, subscribe: () => () => {}};
       return renderToStaticMarkup(<><BinCatalog state={state} controller={controller}/>
-        <PendingPanel state={state} controller={controller} testing={{}}/></>);
+        <PendingPanel state={state} controller={controller} testing={{}} interfaces={{routes}}/></>);
     }`, resolveDir: process.cwd(), loader: 'tsx' },
   platform: 'node', format: 'esm', banner: { js: `import { createRequire } from 'node:module'; const require = createRequire(${JSON.stringify(import.meta.url)});` }, write: false, bundle: true,
   loader: { '.css': 'text' }, define: { 'process.env.NODE_ENV': '"production"' },
@@ -44,4 +44,24 @@ test('staging and immediate send have distinct controls and transfer identifies 
   assert.match(dialog,/追加到「离线草稿」/);
   assert.match(dialog,/从第 3 步开始/);
   assert.match(dialog,/转入 1 步/);
+});
+
+test('each pending icon follows its own route and result, independent of the current row', () => {
+  const row = pendingBin('m', 'asset', { status: 'OK', file: { name: 'demo', size: 12 },
+    metadata: { targetType: 'standard', payloadSemantics: 'command_payload', sourceCommandId: 'A1' },
+    payloadHash: 'hash', resourceId: 'asset' });
+  const route = { targetType: 'standard', revision: '2', enabled: true, host: 'localhost', port: 1 };
+  const rows = [row, { ...row, key: 'other', interfaceRevision: '1' }, { ...row, key: 'done', result: 'LOCAL_UDP_WRITTEN' }];
+  const state = { page: 'catalog', modelId: 'm', pending: rows, currentPending: 'other', binSettings: {} };
+  const icons = (html: string) => html.match(/<button[^>]+vtc-pending-send[^>]*>/g) ?? [];
+  const list = icons(render(state, [route]));
+  assert.equal(list.length, 2);
+  assert.match(list[0], /立即发送第 1 条 · demo/);
+  assert.doesNotMatch(list[0], /disabled/);
+  assert.match(list[1], /disabled/);
+  assert.match(list[1], /立即发送第 2 条 · demo/);
+  for (const disabled of [render(state), render(state, [{ ...route, enabled: false }]),
+    render({ ...state, busy: 'busy' }, [route]), render({ ...state, binSettingsDirty: true }, [route])]) {
+    assert.ok(icons(disabled).every(button => button.includes('disabled')));
+  }
 });

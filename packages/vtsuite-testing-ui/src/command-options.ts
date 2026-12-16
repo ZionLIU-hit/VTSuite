@@ -1,6 +1,6 @@
 import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
-import type { Json } from './model.js';
+import type { Json, Payload } from './model.js';
 
 const lists = {
   'tc.protocol.list': { rows: 'protocols', limit: 500 },
@@ -9,8 +9,20 @@ const lists = {
 } as const;
 type ListMethod = keyof typeof lists;
 export type CommandRead = (method: ListMethod, args: Json, signal?: AbortSignal) => Promise<Json>;
-export type CommandOption = { id: string; label: string; vtcNode?: string; targetType?: string; path?: string;
+export type CommandOption = { defaultInterfaceId?: string; id: string; label: string; vtcNode?: string; targetType?: string; path?: string;
   category?: string; specialKind?: 'parameter_injection' | 'telemetry_replacement' };
+
+// Apply once, on explicit insertion. A missing named endpoint stays selected
+// as unavailable instead of silently falling back to a built-in channel.
+export function initialCommandRoute(source: Pick<CommandOption, 'defaultInterfaceId' | 'targetType'>,
+    interfaces?: Json[]): Pick<Payload, 'target_type' | 'interface_id' | 'interface_name'> {
+  const id = source.defaultInterfaceId;
+  const builtin = id === 'standard' || id === 'dynamics';
+  const route = id && !builtin ? interfaces?.find(item => item.interfaceId === id) : undefined;
+  const target = builtin ? id : source.targetType || (route?.targetType === 'dynamics' ? 'dynamics' : 'standard');
+  return { target_type: target, ...(id && !builtin ? { interface_id: id,
+    ...(typeof route?.interfaceName === 'string' && { interface_name: route.interfaceName }) } : {}) };
+}
 
 // Only request summaries. In particular, do not open a BIN or load the fields of
 // every command in a protocol just to populate the authoring picker.
@@ -52,6 +64,8 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
       if (!label) continue;
       const target = row.target_type ?? row.targetType;
       result.set(id, { id, label, ...(path ? { path } : {}),
+        ...(typeof row.defaultInterfaceId === 'string' && row.defaultInterfaceId.trim()
+          ? { defaultInterfaceId: row.defaultInterfaceId.trim() } : {}),
         ...(category ? { category } : {}),
         ...(typeof row.vtcNode === 'string' && row.vtcNode ? { vtcNode: row.vtcNode } : {}),
         ...(row.specialKind === 'parameter_injection' || row.specialKind === 'telemetry_replacement' ? { specialKind: row.specialKind } : {}),

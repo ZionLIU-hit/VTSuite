@@ -38,8 +38,8 @@ export class SceneWorkspace {
     this.patch(model,{edits,preview:undefined,dirty:true,error:'',notice:''});
   }
   async run(model:string, action:'get'|'base'|'save'|'merge'|'restore'|'export'|'preview'|'generate',
-      options:{name?:string;group?:string;dest?:'bin'|'pending'|'testing';testing?:TestBridge}={}){
-    const d=this.get(model);
+      options:{name?:string;group?:string;dest?:'bin'|'pending'|'testing';testing?:TestBridge}={}, kind=this.get(model).kind){
+    const d=this.get(model,kind);
     if(!model || d.busy || (action==='get' && d.ready))return;
     const set=(p:Partial<SceneDraft>)=>this.patch(model,p,d.kind);
     const name=(options.name??d.name).trim();
@@ -80,6 +80,7 @@ export class SceneWorkspace {
           }
         }
       }
+      return true;
     } catch(e) {set({error:e instanceof Error?e.message:String(e)});}
     finally{set({busy:''});}
   }

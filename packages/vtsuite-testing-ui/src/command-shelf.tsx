@@ -1,7 +1,8 @@
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import { commandDragProps, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
-import { loadCommandFiles, loadCommands, type CommandOption, type CommandRead } from './command-options.js';
+import { displayBinName } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
+import { initialCommandRoute, loadCommandFiles, loadCommands, type CommandOption, type CommandRead } from './command-options.js';
 import { Dialog } from './components.js';
 import { emptySpecial } from './special-commands.js';
 import type { EditorResources, ResourceChoice } from './step-editor.js';
@@ -72,13 +73,13 @@ export function useCommandCatalog(resources: EditorResources, active: boolean): 
 }
 
 // Only take the reference from the drag. Resolve names and targets from this model.
-export function commandStep(item: CommandDrag, files: Pick<EditorResources, 'protocols' | 'bins'>,
+export function commandStep(item: CommandDrag, files: Pick<EditorResources, 'protocols' | 'bins' | 'interfaces'>,
     commands: CommandChoice[]): Step {
   const file = (item.kind === 'bin' ? files.bins : files.protocols).find(option => option.id === item.resourceId);
   if (!file) throw new Error('当前型号中找不到该文件，请刷新遥控资源。');
   const command = item.kind === 'command' ? commands.find(row => row.id === item.commandId) : undefined;
   if (item.kind === 'command' && !command) throw new Error('该协议中找不到所拖入的指令，请重新选择。');
-  const payload: Payload = { dispatch_mode: 'FIXED', target_type: command?.targetType || 'standard' };
+  const payload: Payload = { dispatch_mode: 'FIXED', ...initialCommandRoute(command ?? file, files.interfaces) };
   if (item.kind === 'bin') {
     payload.command_source = 'bin';
     payload.bin_resource_id = file.id;
@@ -172,18 +173,21 @@ export function CommandBrowser({ resources, modelId = '', insert, busy, close, m
   </Dialog>;
 }
 
-export function CommandPicker({ label, resources, rows, bin, value, fallback, onChange }: {
+export function CommandPicker({ label, resources, rows, bin, value, fallback, reference, onChange }: {
   label: string; resources: EditorResources; rows?: CatalogCommand[]; bin?: boolean; value: string;
-  fallback?: string; onChange(value: string): void;
+  fallback?: string; reference?: string; onChange(value: string): void;
 }) {
   const [open, show] = useState(false);
   const current = bin ? resources.bins.find(row => row.id === value)
     : rows?.find(row => commandKey(row.protocolResourceId, row.id) === value);
-  const selected = current?.label || fallback || (value ? '已引用的文件' : '请选择');
+  const full = current?.label || fallback || (value ? '已引用的文件' : '请选择');
+  const short = bin ? displayBinName(full) : full;
+  const selected = short.replace(/\bSW_([0-9a-f]{16,64})\b/gi, (_, hash: string) => 'SW_' + hash.slice(0, 4) + '…' + hash.slice(-4));
+  const title = reference && !full.includes(reference) ? full + ' · ' + reference : full;
   return <>
     <div className="vt-test-field vt-command-picker">
       <span>{label}</span>
-      <button type="button" aria-haspopup="dialog" aria-label={'浏览' + label + '，' + selected} title={selected}
+      <button type="button" aria-haspopup="dialog" aria-label={'浏览' + label + '，' + selected} title={title}
         onClick={() => show(true)}><span>{selected}</span><b>浏览…</b></button>
     </div>
     {open && <CommandBrowser mode={bin ? 'bin' : 'command'} resources={resources} rows={rows} value={value}

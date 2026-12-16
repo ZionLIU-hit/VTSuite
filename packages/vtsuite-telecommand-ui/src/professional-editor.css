@@ -40,12 +40,6 @@
 .vtc-zlq-format-summary label{grid-template-columns:100px minmax(0,1fr);gap:6px}
 .vtc-original-editor-inline select{flex:1;width:0;min-width:0}
 .vtc-zlq-common-inputs{display:grid;gap:6px;min-width:0}
-.vtc-zlq-advanced{margin-top:6px;font-size:var(--vtsuite-font-ui,14px)}
-.vtc-zlq-advanced summary{cursor:pointer;padding:4px 0;color:var(--tc-text)}
-.vtc-zlq-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr));gap:6px 16px;min-width:0;border:none;margin:0;padding:8px 0}
-.vtc-zlq-grid+.vtc-zlq-grid{border-top:1px solid var(--tc-border)}
-.vtc-zlq-grid label{display:grid;grid-template-columns:85px minmax(0,1fr);align-items:center;gap:5px;min-width:0}
-.vtc-zlq-grid :is(input,select){width:100%}
 .vtc-original-editor .vtc-payload-name{position:relative}
 .vtc-payload-name>span{position:absolute;left:11px;top:50%;transform:translateY(-50%);font-size:13px;color:var(--tc-accent)}
 .vtc-original-editor .vtc-payload-name>span+input{padding-left:36px}
@@ -124,20 +118,18 @@
 .vtc-header-choice { grid-template-columns:5em minmax(0,1fr) auto }
 .vtc-header-choice > .vtc-zlq-combo { min-width:0; width:100% }
 .vtc-header-choice > button { padding-inline:8px }
-.vtc-header-fixed {
-  display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px 14px;
+.vtc-zlq-advanced {
+  grid-column:1/-1; min-width:0; border-top:1px solid var(--tc-border);
+  font-size:var(--vtsuite-font-ui,14px);
+}
+.vtc-zlq-advanced summary { cursor:pointer; padding-top:6px; color:var(--tc-text) }
+.vtc-zlq-advanced fieldset {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,14em),1fr)); gap:6px 14px;
   margin:8px 0 0; min-width:0; border:0; padding:0;
 }
-.vtc-header-fixed label {
-  display:flex; gap:6px; align-items:center; white-space:nowrap;
-  min-width:0; font-size:var(--vtsuite-font-ui,15px);
-}
-.vtc-header-fixed input { width:100%; font:15px/20px Consolas,monospace }
+.vtc-zlq-advanced .vtc-zlq-grid { border-top:1px solid var(--tc-border); padding-top:8px }
+.vtc-header-fixed input { font:15px/20px Consolas,monospace }
 .vtc-header-fixed output { color:var(--tc-muted) }
-@container vtc-protocol-editor (max-width:1000px) {
-  .vtc-header-fixed { grid-template-columns:repeat(auto-fit, minmax(min(100%,176px),1fr)) }
-  .vtc-header-fixed label { display:grid; grid-template-columns:5em minmax(0,1fr) }
-}
 @container vtc-protocol-editor (max-width:905px) {
   .vtc-original-editor-panels[data-zlq] { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .vtc-original-editor-panels[data-zlq] .vtc-editor-packet { grid-column:1/-1 }

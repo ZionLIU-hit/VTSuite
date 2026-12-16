@@ -6,9 +6,10 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
 import { TelecommandController } from './controller.js';
 import { useTc } from './components.js';
-import { resourceMenuItems, type ResourceContext } from './resource-menus.js';
+import { newProtocolModal, resourceMenuItems, type ResourceContext } from './resource-menus.js';
 import { catalogTree, type CatalogBranch } from './catalog-folders.js';
 import { dispatchBinMenuAction, selectionFromTree } from './resource-tree.js';
+import { SceneProtocols } from './scene-protocol-entry.js';
 import { SceneSidebar } from './scene-page.js';
 import { ZlqSplitSidebar } from './zlq-split-modal.js';
 
@@ -147,7 +148,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       const value = menu.category ?? '';
       toggleCategory(value); return;
     }
-    if (id === 'command-new') { controller.patch({ modal: { kind: 'command-new', name: '新指令', commandId: suggestedCommandId(state.commands), category: menu.category ?? '未分类' } }); return; }
+    if (id === 'command-new') { controller.patch({ modal: newProtocolModal(state.protocolDraft?.commands ?? state.commands, menu.category) }); return; }
     if (id === 'category-new') { controller.patch({ modal: { kind: 'create-category', name: '' } }); return; }
     if (id === 'category-rename') { controller.patch({ modal: { kind: 'category', category: menu.category ?? '', newCategory: menu.category ?? '', operation: 'rename' } }); return; }
     if (id === 'category-remove') { controller.patch({ modal: { kind: 'category', category: menu.category ?? '', newCategory: '', operation: 'remove' } }); return; }
@@ -321,6 +322,8 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
         {state.commandOffset !== undefined && <button className="vtc-load-more" onClick={() => void controller.refreshCommands(state.commandOffset)}>继续加载指令（{state.commands.length}/{state.commandTotal}）</button>}
       </div>}
     </div>
+    {active && state.modelId && (state.page === 'generate' || state.page === 'scenes') &&
+      <SceneProtocols controller={controller} model={state.modelId} current={state.page === 'scenes'} query={state.page === 'generate' ? state.commandQuery : ''}/>}
     <div className="vtc-explorer-mode" hidden={!catalog}>
       <div className="vtc-tree-heading">
         <strong>指令工作集</strong>
@@ -352,12 +355,6 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   </section>;
 }
 
-function suggestedCommandId(commands: Record<string, any>[]) {
-  const used = new Set(commands.map(command => command.command_id));
-  let index = 1;
-  while (used.has('TC_' + String(index).padStart(3, '0'))) index++;
-  return 'TC_' + String(index).padStart(3, '0');
-}
 function suggestCloneId(commandId: string, commands: Record<string, any>[]) {
   const used = new Set(commands.map(command => command.command_id));
   let suffix = 1, candidate = commandId + '_COPY';

@@ -1,10 +1,3 @@
-.vt-test-inspector-body .vt-test-block.vt-test-action { --vt-block-color: #3579e6; }
-.vt-test-inspector-body .vt-test-block.vt-test-trigger { --vt-block-color: #e8a338; }
-.vt-test-inspector-body .vt-test-block.vt-test-verdict { --vt-block-color: #159d80; }
-.vt-test-inspector-body .vt-test-block:is(.vt-test-action,.vt-test-trigger,.vt-test-verdict) {
-  background: color-mix(in srgb, var(--vt-block-color) 7%, var(--vt-test-bg));
-  box-shadow: inset 3px 0 color-mix(in srgb, var(--vt-block-color) 65%, var(--vt-test-bg));
-}
 .vt-test-inspector-body .vt-criterion-source {
   display: flex; min-width: 0; align-items: center; gap: 3px;
 }

@@ -19,6 +19,7 @@ export function SceneSidebar(props:Props){
   const groups=useMemo(()=>groupsOf(d.rows),[d.rows]);
   const match=createSearchMatcher(query);
   return <section className="vt-scenes-side">
+    <button className="vs-all-protocols" onClick={()=>props.controller.patch({page:'generate',mode:'protocol',protocolTab:'generate'})}>‹ 全部遥控协议</button>
     <header>参数分组 <small>{groups.length}</small></header>
     {d.rows.length>0 && <input type="search" aria-label="搜索分组" placeholder="搜索分组" value={query} onChange={e=>search(e.target.value)}/>}
     <div>{d.rows.length===0?<p>加载底表后显示分组</p>:[['',d.rows.length] as const,...groups].map(([name,count])=>
@@ -49,6 +50,7 @@ export function ScenePage(props:Props & { testing?:TestBridge }) {
   const run=(action:Parameters<typeof workspace.run>[1],options?:Parameters<typeof workspace.run>[2])=>void workspace.run(model,action,options);
   const set=(patch:Partial<SceneDraft>)=>workspace.patch(model,patch);
   useEffect(()=>{run('get');setSaving(false);},[model,d.kind]);
+  useEffect(()=>{setSaving(false);},[d.key]);
   const groups=useMemo(()=>groupsOf(d.rows),[d.rows]);
   const {visible,changed}=useMemo(()=>{
     const match=createSearchMatcher(d.query);
@@ -72,8 +74,7 @@ export function ScenePage(props:Props & { testing?:TestBridge }) {
   return <section className="vt-scenes" aria-label="动力学场景">
     <fieldset disabled={!!d.busy} aria-busy={!!d.busy}>
       <div className="vs-bar vs-top">
-        <div className="vs-tabs">{([['dynamics','神州动力学'],['obd','模拟源']] as const).map(([kind,text])=>
-          <button key={kind} aria-pressed={d.kind===kind} onClick={()=>workspace.choose(model,kind)}>{text}</button>)}</div>
+        <strong>{d.kind==='dynamics'?'动力学':'模拟源'}场景协议</strong>
         {protocols.length>0&&<select aria-label="打开主控场景协议" value="" disabled={!!tc.busy||!!d.preview}
           onChange={event=>{
             const id=event.target.value;
@@ -85,14 +86,14 @@ export function ScenePage(props:Props & { testing?:TestBridge }) {
           {protocols.map(p=><option key={p.command_id} value={p.command_id}>{p.category? p.category+' / ':''}{p.name}</option>)}
         </select>}
         {hasRows&&<><span className="vs-source" title={d.baseName}>{d.baseName}</span>
-          {!d.preview&&<button className="vs-link" onClick={()=>{if(discard())run('base');}}>更换底表</button>}</>}
+          {!d.preview&&<button className="vs-link" onClick={()=>{if(discard())run('base');}}>更换协议（XLSX）</button>}</>}
       </div>
       {d.error&&<div role="alert" className="vs-error">{d.error}<button aria-label="关闭提示" onClick={()=>set({error:''})}>×</button></div>}
       {d.notice&&<div role="status" className="vs-note">{d.notice}<button aria-label="关闭提示" onClick={()=>set({notice:''})}>×</button></div>}
       {!hasRows?<div className="vs-empty">
         <strong>{d.kind==='dynamics'?'神州动力学初始化':'模拟源场景初始化'}</strong>
         <p>{d.kind==='dynamics'?'从完整工作簿加载底表，按分组编辑或导入场景。':'加载 GNSS 模拟源配置工作簿，编辑场景参数。'}</p>
-        <button className="vs-primary" onClick={()=>run('base')}>{d.busy?d.busy+'…':'加载底表 XLSX'}</button>
+        <button className="vs-primary" onClick={()=>run('base')}>{d.busy?d.busy+'…':'导入场景协议（XLSX）'}</button>
       </div>:<>
         {d.preview?<div className="vs-bar vs-summary">
           <button onClick={()=>set({preview:undefined,cursor:0,notice:''})}>‹ 返回编辑</button>

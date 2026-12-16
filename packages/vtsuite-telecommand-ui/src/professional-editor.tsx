@@ -1,4 +1,5 @@
 import { PresetChoice, selectedStructure } from './preset-choice.js';
+import { ProtocolInterface } from './protocol-interface.js';
 import React, { useEffect, useRef, useState } from 'react';
 import type { TelecommandController, TcState } from './controller.js';
 import editorCss from './professional-editor.css';
@@ -237,6 +238,13 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
           <label>指令名称<input aria-label="指令名称" value={commandPatch.name ?? definition.name ?? ''} onChange={event => basicChanged('name', event.target.value)}/></label>
           <label>目录分类<div className="vtc-original-editor-inline"><input list="vtc-editor-categories" aria-label="目录分类" value={commandPatch.category ?? definition.category ?? ''} onChange={event => basicChanged('category', event.target.value)}/><datalist id="vtc-editor-categories">{state.protocol?.categories?.map((category: string) => <option key={category}>{category}</option>)}</datalist><button type="button" onClick={() => controller.patch({ modal: { kind: 'category', category: definition.category ?? '', newCategory: '' } })}>管理</button></div></label>
           {control ? <label>推荐终端<output>{control.node}</output></label> : <label>发送目标<select aria-label="发送目标" value={commandPatch.target_type ?? definition.target_type ?? 'standard'} onChange={event => commonPatch({ target_type: event.target.value, send_interface_profile: { ...definition.send_interface_profile, target_type: event.target.value, profile_id: event.target.value } }, true)}><option value="standard">星上标准接口</option><option value="dynamics">动力学接口</option></select></label>}
+          <ProtocolInterface metadata={metadata} target={commandPatch.target_type ?? definition.target_type}
+            disabled={!!state.busy} onChange={id=>{
+              const next = { ...metadata };
+              if (id) next.default_interface_id = id;
+              else delete next.default_interface_id;
+              commonPatch({metadata:next},true);
+            }}/>
           <label>版本<input aria-label="指令版本" value={commandPatch.version ?? definition.version ?? ''} onChange={event => basicChanged('version', event.target.value)}/></label>
         </div></fieldset>
         <fieldset className="vtc-original-editor-panel vtc-editor-settings"><legend>生成设置</legend><div className="vtc-original-editor-basic">
@@ -269,8 +277,8 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
           </div> : <>
           <label className="vtc-packet-format-picker">包格式<select aria-label="包格式" value={packetFormat === 'zlq' ? 'zlq' : 'tw2'} disabled={!!state.busy || dedicated} onChange={event => applyPacketAction({ kind: 'format', value: event.target.value })}><option value="tw2">TW2 标准格式</option><option value="zlq">ZLQ · CCSDS/PUS</option></select></label>
           {packetFormat === 'zlq' ? (
-            <div className="vtc-zlq-format-summary">
-              <ZlqCommonInputs key={state.commandId} rows={zlqCommonRows} state={state} controller={controller}/>
+            <div key={state.commandId} className="vtc-zlq-format-summary">
+              <ZlqCommonInputs rows={zlqCommonRows} state={state} controller={controller}/>
               {zlqChecksumRow && <label>包尾校验<select aria-label="zlq校验算法" value={zlqChecksum.algorithm ?? 'unconfigured'} disabled={!!state.busy} onChange={event => updateZlqChecksum({ algorithm: event.target.value, ...(event.target.value === 'ck1_ck2' ? { byte_order: 'big' } : {}) })}>
                 <option value="unconfigured">未配置（不可发送）</option>
                 <option value="sum">16 位字节和</option>
@@ -280,29 +288,29 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
                 <span>{missingHeader > 0 ? '待填 ' + missingHeader + ' 项' : '头 16 B · 尾 2 B'}</span>
                 <button type="button" title="替换 ZLQ 头、填充字节和校验设置，保留业务字段" disabled={!!state.busy} onClick={() => applyPacketAction({ kind: 'defaults' })}>恢复默认包头</button>
               </div>
+              <details className="vtc-zlq-advanced">
+                <summary>固定包头、填充与校验范围</summary>
+                <ZlqFixedInputs rows={zlqFixedRows} controller={controller} state={state}/>
+                <fieldset className="vtc-zlq-grid" disabled={!!state.busy}>
+                  <label>校验起点<select aria-label="zlq校验起点" value={zlqChecksum.start_field ?? 'packet[0]'} disabled={zlqChecksum.algorithm === 'unconfigured'} onChange={event => updateZlqChecksum({ start_field: event.target.value })}>
+                    <option value="packet[0]">包首 · 0</option><option value="packet[6]">副导头 · 6</option>
+                  </select></label>
+                  {zlqChecksum.algorithm === 'sum' && <label>结果端序<select aria-label="zlq校验端序" value={zlqChecksum.byte_order ?? 'big'} onChange={event => updateZlqChecksum({ byte_order: event.target.value })}><option value="big">大端</option><option value="little">小端</option></select></label>}
+                  {(generator !== 'memory_write' || metadata.zlq_memory_layout) && <label>填充规则<select aria-label="ZLQ 填充规则" value={padding} onChange={event => setPadding(event.target.value)}>
+                    <option value="none">不填充</option><option value="even">奇数补偶</option>{!metadata.zlq_memory_layout && <option value="fixed">固定总长</option>}
+                    {format.auto_reserve && <option value="reserve">偶数补 AA（旧）</option>}
+                  </select></label>}
+                  {generator === 'memory_write' && !metadata.zlq_memory_layout ? <label>固定单元数<input type="number" min="0" value={format.fixed_count ?? 0} onChange={event => setFormat({ fixed_count: Number(event.target.value), fixed_length: Number(event.target.value) > 0 })}/></label>
+                    : padding === 'fixed' && <label>总长（B）<input type="number" min="18" max="65542" value={format.fixed_length_bytes ?? 18} onChange={event => setFormat({ fixed_length_bytes: Number(event.target.value) })}/></label>}
+                  {(padding === 'fixed' || padding === 'even') && <label>填充 HEX<input maxLength={2} value={format.fill_byte ?? '00'} onChange={event => setFormat({ fill_byte: event.target.value.toUpperCase() })}/></label>}
+                </fieldset>
+              </details>
             </div>
           ) : <><fieldset><label title="2 字节 HEX">包识别<input aria-label="包识别" value={format.packet_id ?? ''} onChange={event => setFormat({ packet_id: event.target.value })}/></label><label title="2 字节 HEX">包序列控制<input aria-label="包序列控制" value={format.packet_control ?? ''} onChange={event => setFormat({ packet_control: event.target.value })}/></label><label title="1 字节 HEX">块类型<input aria-label="块类型" value={format.packet_type ?? ''} onChange={event => setFormat({ packet_type: event.target.value })}/></label><label className="vtc-checkbox"><span/><span><input type="checkbox" checked={format.include_header ?? true} onChange={event => setFormat({ include_header: event.target.checked, checksum_bytes: event.target.checked ? 1 : 4 })}/>生成标准指令头</span></label></fieldset>
           <div className="vtc-original-editor-advanced"><button type="button" onClick={() => controller.patch({ modal: { kind: 'format', format: structuredClone(format), packetFormat: 'tw2', target: commandPatch.target_type ?? definition.target_type ?? 'standard', generatorType: commandPatch.generator_type ?? definition.generator_type ?? 'normal' } })}>高级设置…</button></div></>}
           </>}
         </section></fieldset>
       </div>
-      {packetFormat === 'zlq' && !control && <ZlqFixedInputs key={state.commandId} rows={zlqFixedRows} controller={controller} state={state}/>}
-      {packetFormat === 'zlq' && <details key={state.commandId} className="vtc-zlq-advanced">
-        <summary>填充与校验范围</summary>
-        <fieldset className="vtc-zlq-grid" disabled={!!state.busy}>
-          <label>校验起点<select aria-label="zlq校验起点" value={zlqChecksum.start_field ?? 'packet[0]'} disabled={zlqChecksum.algorithm === 'unconfigured'} onChange={event => updateZlqChecksum({ start_field: event.target.value })}>
-            <option value="packet[0]">包首 · 0</option><option value="packet[6]">副导头 · 6</option>
-          </select></label>
-          {zlqChecksum.algorithm === 'sum' && <label>结果端序<select aria-label="zlq校验端序" value={zlqChecksum.byte_order ?? 'big'} onChange={event => updateZlqChecksum({ byte_order: event.target.value })}><option value="big">大端</option><option value="little">小端</option></select></label>}
-          {(generator !== 'memory_write' || metadata.zlq_memory_layout) && <label>填充规则<select aria-label="ZLQ 填充规则" value={padding} onChange={event => setPadding(event.target.value)}>
-            <option value="none">不填充</option><option value="even">奇数补偶</option>{!metadata.zlq_memory_layout && <option value="fixed">固定总长</option>}
-            {format.auto_reserve && <option value="reserve">偶数补 AA（旧）</option>}
-          </select></label>}
-          {generator === 'memory_write' && !metadata.zlq_memory_layout ? <label>固定单元数<input type="number" min="0" value={format.fixed_count ?? 0} onChange={event => setFormat({ fixed_count: Number(event.target.value), fixed_length: Number(event.target.value) > 0 })}/></label>
-            : padding === 'fixed' && <label>总长（B）<input type="number" min="18" max="65542" value={format.fixed_length_bytes ?? 18} onChange={event => setFormat({ fixed_length_bytes: Number(event.target.value) })}/></label>}
-          {(padding === 'fixed' || padding === 'even') && <label>填充 HEX<input maxLength={2} value={format.fill_byte ?? '00'} onChange={event => setFormat({ fill_byte: event.target.value.toUpperCase() })}/></label>}
-        </fieldset>
-      </details>}
     </section>
     <div className="vtc-original-editor-splitter" style={{display: metaOpen ? undefined : 'none'}} role="separator" aria-orientation="horizontal" aria-label="调整上部信息与参数表比例" tabIndex={0} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }} onKeyDown={event => { if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return; event.preventDefault(); const height = Math.max(90, Math.min(465, (meta.current?.getBoundingClientRect().height ?? metaHeight ?? 272) + (event.key === 'ArrowDown' ? 12 : -12))); setMetaHeight(height); controller.scrollPositions.set(`${state.modelId}:${state.commandId}:meta-height`, height); }}><span/></div>
     {blockLayout || dedicated ? <div className="vtc-original-editor-table-shell">

@@ -17,19 +17,26 @@ export function groupRule(g: Source, id: string): RouteRule {
 // Match the source description, independent of the filename, command ID, list page and display language.
 export function binRoute(options: PendingRoute[], rules: RouteRule[], meta: Record<string, any>, choice?: string) {
   const node = meta.vtcNode || '';
-  const rule = rules.find(r => r.targetType === (meta.targetType || 'standard') &&
-    r.payloadSemantics === (meta.payloadSemantics || 'command_payload') && r.node === node);
-  // An explicit assignment that was removed or disabled must never fall back to another destination.
-  const route = !choice && rule ? options.find(r => endpointId(r) === rule.interfaceId) : catalogRoute(options, choice, node);
+  const targetType = meta.targetType || 'standard';
+  const payloadSemantics = meta.payloadSemantics || 'command_payload';
+  const rule = meta.defaultInterfaceId
+    ? groupRule({ targetType, payloadSemantics, node }, meta.defaultInterfaceId)
+    : rules.find(r => r.targetType === targetType && r.payloadSemantics === payloadSemantics && r.node === node);
+  // Manual override > protocol preference > group > automatic. Never fall back
+  // to another destination when the explicitly assigned route is unavailable.
+  const assigned = !choice && rule;
+  const route = assigned ? options.find(r => endpointId(r) === assigned.interfaceId &&
+    r.enabled && r.revision && r.targetType === targetType && acceptsContent(r, payloadSemantics, node || undefined))
+    : catalogRoute(options, choice, node);
   return { route, rule };
 }
 
 export function applyInitialRoute(row: PendingItem, routes: PendingRoute[], rules: RouteRule[], choice?: string): PendingItem {
   if (row.needsInterface || row.result || row.requestId || row.interfaceRevision || row.interfaceId || row.sceneFrame || row.selectedRouteKey) return row;
   const bin = row.source.kind === 'bin';
-  if (!bin && !row.controlNode) return row;
+  if (!bin && !row.controlNode && !row.defaultInterfaceId) return row;
   const { route, rule } = binRoute(routeOptions(routes, row.target), rules,
-    { targetType: row.target, payloadSemantics: row.semantics, vtcNode: row.controlNode }, choice);
+    { targetType: row.target, payloadSemantics: row.semantics, vtcNode: row.controlNode, defaultInterfaceId: row.defaultInterfaceId }, choice);
   if (!rule && !choice && !row.controlNode) return row;
   if (!route?.enabled || !route.revision || !acceptsContent(route, row.semantics, row.controlNode, bin))
     return { ...row, needsInterface: true };

@@ -1,3 +1,5 @@
+import { FixedValue, ParameterPages } from './parameter-pages.js';
+import { isControlProtocol } from '../../vtsuite-telecommand-ui/src/control-parameters.js';
 import { SpecialEditor } from './special-command-editor.js';
 import { specialKey, type SpecialCommand, type SpecialKind } from './special-commands.js';
 import { isParameterInjection } from '../../vtsuite-telecommand-ui/src/parameter-table.js';
@@ -10,12 +12,12 @@ import type { CommandRead } from './command-options.js';
 import { asJson, textOf, type Json } from './model.js';
 
 export type TcRead = (method: 'parameter_table' | 'tc.interface.list' | 'tc.command.describe' | 'tc.bin.describe' | Parameters<CommandRead>[0], args: Json, signal?: AbortSignal) => Promise<Json>;
-type Definition = { kind?: SpecialKind; fields: Json[]; initialValues: Json; name?: string; targetType?: string };
+type Definition = { control: boolean; kind?: SpecialKind; fields: Json[]; initialValues: Json; name?: string; targetType?: string };
 function failure(error: unknown) { return error instanceof Error ? error.message : String(error); }
 
-export function CommandFields({ read, protocolResourceId, commandId, parameters, onChange, fallback, special, onSpecial }: {
+export function CommandFields({ read, protocolResourceId, commandId, parameters, onChange, fallback, onDescribe, special, onSpecial }: {
   read: TcRead; protocolResourceId: string; commandId: string; parameters: Json; onChange(values: Json): void;
-  fallback?: React.ReactNode; special?: SpecialCommand; onSpecial?(value: SpecialCommand): void;
+  fallback?: React.ReactNode; onDescribe?(name: string, node?: string): void; special?: SpecialCommand; onSpecial?(value: SpecialCommand): void;
 }) {
   const identity = JSON.stringify([protocolResourceId, commandId]);
   const [definition, setDefinition] = useState<Definition>();
@@ -28,7 +30,7 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
     ? generationValuesWithExplicitPacketInitials(definition.fields, { ...definition.initialValues, ...parameters })
     : parameters, [definition, parameters]);
   const key = definition?.kind && onSpecial ? specialKey(definition.kind) : undefined;
-  const visibleFields = definition?.fields.filter(field => !key || field.name !== key) ?? [];
+  const visibleFields = useMemo(() => definition?.fields.filter(field => !key || field.name !== key) ?? [], [definition, key]);
   const issue = definition ? validateGenerationValues(visibleFields, values, invalid) : '';
   const describe = async () => {
     describeRequest.current?.abort();
@@ -39,13 +41,21 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
       const fields: Json[] = [];
       let initialValues: Json = {};
       let fieldOffset = 0;
+      let control = false;
+      let node: string | undefined;
+      let version: unknown;
       let kind: SpecialKind | undefined;
       let name: string | undefined;
       let target: string | undefined;
       for (;;) {
         const response = await read('tc.command.describe', { protocolResourceId, commandId, fieldOffset, fieldLimit: 160 }, request.signal);
         if (request.signal.aborted) return;
+        if (fieldOffset && response.protocolVersion !== version) throw Error('读取期间协议已变化，请重新读取。');
+        version = response.protocolVersion;
         const description = asJson(response.definition);
+        const controlNode = asJson(asJson(description.metadata).sunwise_control).node;
+        if (typeof controlNode === 'string') node = controlNode;
+        control ||= isControlProtocol(description) || description.packet_format === 'sunwise_control';
         kind = isParameterInjection(description) ? 'parameter_injection' : isTelemetryReplacement(description) ? 'telemetry_replacement' : undefined;
         fields.push(...(Array.isArray(description.parameters) ? description.parameters as Json[] : []));
         initialValues = { ...initialValues, ...asJson(response.initialValues) };
@@ -55,7 +65,8 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
         if (typeof next !== 'number' || next <= fieldOffset) break;
         fieldOffset = next;
       }
-      setDefinition({ fields, kind, initialValues, name, targetType: target });
+      setDefinition({ fields, kind, control, initialValues, name, targetType: target });
+      onDescribe?.(name ?? '', node);
 
     } catch (reason) { if (!request.signal.aborted) setError(failure(reason)); }
     finally { if (!request.signal.aborted) setLoading(false); }
@@ -66,23 +77,27 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
     return () => describeRequest.current?.abort();
   }, [identity, read]);
   if (!protocolResourceId || !commandId) return fallback ?? null;
-  const unmatched = definition && Object.keys(parameters).filter(key => !definition.fields.some(field => field.name === key));
+  const names = new Set(definition?.fields.map(field => field.name));
+  const unmatched = definition && Object.keys(parameters).filter(key => !names.has(key));
   return <section className="vt-test-command-fields" aria-label="本步指令参数">
     {loading ? <small>正在读取指令参数…</small> : error && <div><button onClick={() => void describe()}>重新读取</button></div>}
     {error && <p role="alert" className="vt-test-inline-alert">{error}</p>}
     {definition ? <>
       {definition.kind && onSpecial && <SpecialEditor read={read} kind={definition.kind} data={special}
         parameters={parameters} change={onSpecial}/>}
-      {visibleFields.length ? <div className="vt-test-command-value-list">
-        {visibleFields.map((field, index) => {
+      {visibleFields.length ? <ParameterPages className="vt-test-command-value-list"
+        fields={visibleFields} control={definition.control} onNavigate={() => setInvalid([])}>
+        {(field, index) => {
           const key = String(field.name ?? '');
           const automatic = field.input_type === '校验和' ? '校验自动计算' : field.input_type === '自动长度' ? '长度自动计算' : '';
-          return <div key={index}><span title={packetRoleLabel(field)}>{packetRoleLabel(field)}</span>
-            {automatic ? <output>{automatic}</output> : <ValueEditor field={field} value={values[key]} onChange={value => onChange({ ...parameters, [key]: value })}
+          const label = packetRoleLabel(field) || '字段 ' + (index + 1);
+          return <div key={index}><span title={label}>{label}</span>
+            {automatic ? <output>{automatic}</output> : field.input_mode === 'fixed' && !field.packet_field_automatic
+              ? <FixedValue field={field} label={label}/> : <ValueEditor field={field} value={values[key]} onChange={value => onChange({ ...parameters, [key]: value })}
               onLookupValidity={valid => setInvalid(current => valid ? current.filter(item => item !== key) : Array.from(new Set([...current, key])))}
               onBits={() => setBits({ field, values: { ...asJson(values[key]) } })}/>}</div>;
-        })}
-      </div> : key ? null : <p className="vt-test-muted">此指令无参数。</p>}
+        }}
+      </ParameterPages> : key ? null : <p className="vt-test-muted">此指令无参数。</p>}
       {!!unmatched?.length && <div className="vt-test-inline-alert">协议中不存在的已存参数
         {unmatched.map(key => <button key={key} onClick={() => onChange(Object.fromEntries(Object.entries(parameters).filter(([field]) => field !== key)))}>移除 {key}</button>)}
       </div>}

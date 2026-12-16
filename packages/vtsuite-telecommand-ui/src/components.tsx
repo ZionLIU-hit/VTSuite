@@ -1,6 +1,7 @@
 import { PresetChoice } from './preset-choice.js';
 import { displayCommandCode } from './bin-identity.js';
 export { DecodeView } from './decode-view.js';
+import { ProtocolInterface } from './protocol-interface.js';
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { TcResult } from './remote.js';
 import { TelecommandController, type TcState } from './controller.js';
@@ -154,7 +155,9 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
     return <ValueEditor key={resetKey} field={field} preview={preview} index={index} value={value} onChange={value => controller.setValue(field.name, value)} onBlur={() => void controller.flushValues()} onLookupValidity={valid => setInvalidLookupFields(current => valid ? current.filter(name => name !== field.name) : current.includes(field.name) ? current : [...current, field.name])} onBits={() => controller.patch({ modal: { kind: 'bits', field, values: typeof generationValues[field.name] === 'object' ? { ...generationValues[field.name] } : {} } })}/>;
   };
   return <div className="vtc-command-view vtc-generation-view" data-special={special || undefined}>
-    <div className="vtc-command-heading"><div title={state.definition?.name}><PresetChoice controller={controller} state={state} name={state.definition?.name}/><small title={state.commandId}>{displayCommandCode(state.commandId, node)} · {node ? '主控 · ' + node : target === 'dynamics' ? '动力学接口' : '标准接口'}{details && ` · ${state.definition?.category || '未分类'} · 版本 ${state.definition?.version ?? '1.0'}`}</small></div>
+    <div className="vtc-command-heading"><div title={state.definition?.name}><PresetChoice controller={controller} state={state} name={state.definition?.name}/><small title={state.commandId}>{displayCommandCode(state.commandId, node)} · {state.definition?.metadata?.default_interface_id
+        ? <ProtocolInterface metadata={state.definition.metadata} target={target}/>
+        : node ? '主控 · ' + node : target === 'dynamics' ? '动力学接口' : '标准接口'}{details && ` · ${state.definition?.category || '未分类'} · 版本 ${state.definition?.version ?? '1.0'}`}</small></div>
       {headerInputs.length > 0 && <fieldset className="vtc-packet-inputs" disabled={!!state.busy}>
         {headerInputs.map(row => <label key={row.fieldId}>{packetRoleLabel(row.field)}{editValue(row)}</label>)}
       </fieldset>}

@@ -13,6 +13,7 @@ import { listProtocolFolders, protocolDestination } from '../../vtsuite-telecomm
 import { telecommandRemote } from './remote.js';
 import { storeSplitRange } from './zlq-split-store.js';
 import { prepareBinDirectory } from './bin-directory.js';
+import { injectionFormats } from './injection-format-store.js';
 import { SceneStore } from './scene-store.js';
 import { VtcCatalogStore } from './vtc-catalog-store.js';
 import { ParameterTableStore } from './parameter-table-store.js';
@@ -38,6 +39,7 @@ export class TelecommandGateway extends TypertRemoteService {
       if (operation === 'status') return JSON.parse(JSON.stringify(service ? await service.status() : { status: 'CAPABILITY_UNAVAILABLE', message: '遥控服务未启用或缺少依赖，请检查插件设置。' }));
       if (operation === 'restart') { if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用或缺少依赖。'); return JSON.parse(JSON.stringify(await service.restartForOperator())); }
       const access = new LibraryScopeResolver(library), scope = await access.forModel(args.modelId, signal);
+      if (operation === 'injection_formats') return await injectionFormats(scope, args, signal);
       if (operation === 'scene') {
         if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
         return await this.scenes.request(scope, args, signal, async multiple => {

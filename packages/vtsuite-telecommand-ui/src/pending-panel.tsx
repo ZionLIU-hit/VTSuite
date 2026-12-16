@@ -4,7 +4,7 @@ import { hasCommandDrag, readCommandDrag } from '../../vtsuite-library-ui/src/co
 import { applyInitialRoute, type RoutePreferences } from './route-defaults.js';
 import { Frame } from './modal-frame.js';
 import type { TcState, TelecommandController } from './controller.js';
-import { acceptsContent, canSendPending, routeKey, routeLabel, routeOptions, type TestBridge, type PendingItem, type PendingRoute } from './pending.js';
+import { acceptsContent, canSendPending, requiresRoute, routeKey, routeLabel, routeOptions, type TestBridge, type PendingItem, type PendingRoute } from './pending.js';
 
 const dragType = 'application/x-vtsuite-pending-item';
 const statuses: Record<string, string> = {
@@ -19,7 +19,7 @@ export function useSendRoutes(c: TelecommandController, s: TcState) {
   const [choices, setChoices] = useState<Record<string, string>>({});
   const key = (resourceId: string) => JSON.stringify([s.modelId, resourceId]);
   useEffect(() => {
-    if (!s.modelId || s.page !== 'catalog') return;
+    if (!s.modelId || !['catalog', 'edit', 'generate'].includes(s.page)) return;
     let serial = 0;
     const refresh = () => {
       const request = ++serial;
@@ -77,11 +77,39 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
   const all = useRef<HTMLInputElement>(null);
   const blocked = !!s.busy || !!s.modal;
   const routes = interfaces?.routes ?? [];
-  const endpoint = current && !current.needsInterface && (!current.controlNode || current.interfaceRevision)
-    ? routes.find(route => route.targetType === current.target && route.interfaceId === current.interfaceId) : undefined;
+  const sendRoute = (row: PendingItem) => {
+    if (blocked || !canSendPending(row) || (row.source.kind === 'bin' && s.binSettingsDirty) ||
+      requiresRoute(row)) return;
+    const route = routes.find(item => item.targetType === row.target && item.interfaceId === row.interfaceId);
+    if (!route?.enabled || !route.revision || !acceptsContent(route, row.semantics, row.controlNode, row.source.kind === 'bin') ||
+      (row.selectedRouteKey && row.selectedRouteKey !== routeKey(route)) ||
+      (row.interfaceRevision && route.revision !== row.interfaceRevision)) return;
+    return route;
+  };
+  const endpoint = current && sendRoute(current);
+  const sendIcon = (row: PendingItem, i: number) => {
+    const route = sendRoute(row);
+    const label = '立即发送第 ' + (i + 1) + ' 条 · ' + row.name;
+    return <button type="button" className="vtc-send-one vtc-pending-send" disabled={!route} aria-label={label}
+      title={route ? label + ' · ' + route.host + ':' + route.port : '暂不可发送，请检查接口及指令设置'}
+      onKeyDown={e => { if (e.repeat) e.preventDefault(); e.stopPropagation(); }}
+      onClick={e => {
+        e.stopPropagation();
+        if (e.detail > 1 || !route) return;
+        const live = c.getSnapshot();
+        if (live.busy || live.modal || live.page !== 'catalog' || live.modelId !== row.model ||
+          live.pending[i] !== row || live.communicationRevision !== s.communicationRevision ||
+          (row.source.kind === 'bin' && live.binSettingsDirty)) return;
+        if (live.currentPending !== row.key) c.patch({ currentPending: row.key });
+        void c.sendPending(row.key, route.revision);
+      }}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M22 2 2 10l8 4 4 8 8-20Zm0 0L10 14"/></svg>
+    </button>;
+  };
   const routeEditor = (row: PendingItem, index: number) => {
     const options = routeOptions(routes, row.target);
-    const active = row.needsInterface || row.controlNode && !row.interfaceRevision ? undefined : options.find(item => item.interfaceId === row.interfaceId);
+    const active = requiresRoute(row) ? undefined : options.find(item => item.interfaceId === row.interfaceId);
     const stale = !active || (!!row.selectedRouteKey && row.selectedRouteKey !== routeKey(active)) ||
       (!!row.interfaceRevision && active.revision !== row.interfaceRevision);
     const builtin = row.target === 'standard' ? '标准' : '动力学';
@@ -95,7 +123,7 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
         const choice = options.find(item => (item.interfaceId ?? '') === e.target.value);
         if (choice) c.setPendingInterface(row.key, choice);
       }}>
-      {stale && <option disabled value="stale">{row.needsInterface || row.controlNode && !row.interfaceRevision ? '选择接口' : (row.interfaceName || builtin) + ' · 需重选'}</option>}
+      {stale && <option disabled value="stale">{row.defaultInterfaceId ? '默认接口需重选' : requiresRoute(row) ? '选择接口' : (row.interfaceName || builtin) + ' · 需重选'}</option>}
       {options.map(item => <option key={item.interfaceId ?? 'default'} value={item.interfaceId ?? ''} disabled={!item.enabled || !acceptsContent(item, row.semantics, row.controlNode, row.source.kind === 'bin')}>
         {routeLabel(item, row.semantics)} · {item.port}{row.controlNode && item.controlNode === row.controlNode ? ' · 推荐' : ''}
         {!acceptsContent(item, row.semantics, row.controlNode, row.source.kind === 'bin') &&
@@ -144,32 +172,29 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
     </header>
     <div className="vtc-catalog-list">
       <table><thead><tr>
-        <th><input ref={all} type="checkbox" aria-label="全选转入测试细则" disabled={!list.length || blocked} checked={!!list.length && selected.length === list.length}
+        <th><input ref={all} type="checkbox" title="勾选仅用于转入测试细则" aria-label="全选转入测试细则" disabled={!list.length || blocked} checked={!!list.length && selected.length === list.length}
           onChange={e => setChecked(e.target.checked ? list.map(r => r.key) : [])}/></th>
-        <th>序号</th><th>指令</th><th>接口</th><th>状态</th>
+        <th>序号</th><th>指令</th><th>接口</th><th>发送 / 状态</th>
       </tr></thead>
       <tbody>{list.map((row, i) => <tr key={row.key} ref={row.key === key ? focusRow : undefined}
         aria-selected={row.key === key} onDrop={e => drop(e, i)}
         onClick={() => { if (!blocked && key !== row.key) c.patch({ currentPending: row.key }); }}>
-        <td onClick={e => e.stopPropagation()}><input type="checkbox" aria-label={'选择第 ' + (i + 1) + ' 条转入测试细则'} checked={checked.includes(row.key)} disabled={blocked}
+        <td onClick={e => e.stopPropagation()}><input type="checkbox" title="勾选仅用于转入测试细则" aria-label={'选择第 ' + (i + 1) + ' 条转入测试细则'} checked={checked.includes(row.key)} disabled={blocked}
           onChange={e => setChecked(e.target.checked ? [...checked, row.key] : checked.filter(k => k !== row.key))}/></td>
         <td><span className="vtc-drag-grip" title="拖动排序" draggable={!blocked} onDragEnd={() => setOver(false)}
           onDragStart={e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData(dragType, row.key); }}>⠿</span>{i + 1}</td>
-        <td title={row.name + ' · ' + row.size + ' 字节'}><button className="vtc-bin-link" disabled={blocked}>{row.source.kind === 'bin' ? displayBinName(row.name) : row.name}</button>
-          {row.code && row.code !== row.name && <small title={row.code}>{displayCommandCode(row.code, row.controlNode)}</small>}</td>
+        <td title={row.name + ' · ' + row.size + ' 字节'}><div className="vtc-pending-name"><button className="vtc-bin-link" disabled={blocked}>{row.source.kind === 'bin' ? displayBinName(row.name) : row.name}</button>
+          {row.code && row.code !== row.name && <small title={row.code}>{displayCommandCode(row.code, row.controlNode)}</small>}</div></td>
         <td onClick={e => { if ((e.target as HTMLElement).closest('select')) e.stopPropagation(); }}>{routeEditor(row, i)}</td>
-        <td>{row.result ? statuses[row.result] ?? row.result : '待发'}</td>
+        <td>{row.result ? statuses[row.result] ?? row.result : sendIcon(row, i)}</td>
       </tr>)}</tbody></table>
       {!list.length && <div className="vtc-drop-hint">点击 ＋ 或拖入指令，也可勾选后批量加入</div>}
     </div>
     <footer>
       <button disabled={blocked || !rows.length} onClick={openTransfer}>{selected.length ? '选中 ' + selected.length + ' 条' : '全部'}转入测试细则…</button>
       <button disabled={blocked || !current || s.binSettingsDirty} onClick={() => void c.inspectCommand({ pendingKey: key })}>反解指令</button>
-      <button className="vtc-primary" title={endpoint ? endpoint.host + ':' + endpoint.port : undefined} disabled={blocked || !current || (current.source.kind === 'bin' && s.binSettingsDirty) ||
-        !canSendPending(current) || !endpoint?.enabled || !acceptsContent(endpoint, current.semantics, current.controlNode, current.source.kind === 'bin') || !endpoint.revision ||
-        (!!current.selectedRouteKey && current.selectedRouteKey !== routeKey(endpoint)) ||
-        (!!current.interfaceRevision && endpoint.revision !== current.interfaceRevision)}
-        onClick={event => { if (event.detail <= 1) void c.sendPending(key, endpoint?.revision); }}>{current ? '立即发送第 ' + (index + 1) + ' 条' : '立即发送'}</button>
+      <button className="vtc-primary" title={endpoint ? endpoint.host + ':' + endpoint.port : undefined} disabled={!endpoint}
+        onClick={event => { if (event.detail <= 1 && endpoint) void c.sendPending(key, endpoint.revision); }}>{current ? '立即发送第 ' + (index + 1) + ' 条' : '立即发送'}</button>
     </footer>
     {transfer && testing && <Frame controller={c} title="转入测试细则" footer={<>
       <button disabled={!!s.busy} onClick={() => c.patch({ modal: null, error: '' })}>取消</button>

@@ -1,0 +1,22 @@
+.vtc-injection .vtc-modal-content {padding:0}
+.vtc-injection-body {display:grid;grid-template-columns:minmax(160px,30%) minmax(0,1fr);height:min(435px,58vh)}
+.vtc-injection-body nav,.vtc-injection-body section {min-width:0;overflow:auto;padding:12px 18px}
+.vtc-injection-body nav {border-inline-end:1px solid var(--tc-border);padding:10px}
+.vtc-injection-body nav button {width:100%;display:block;background:transparent;border:0;text-align:left;overflow:hidden;text-overflow:ellipsis;min-height:34px}
+.vtc-injection-body nav button:is([aria-pressed=true],:hover) {background:color-mix(in srgb,var(--tc-accent) 9%,transparent);color:var(--tc-accent)}
+.vtc-injection-body nav input {width:100%;margin-block:3px}
+.vtc-injection-body small,.vtc-injection-body dt,.vtc-injection>footer span {color:var(--tc-muted)}
+.vtc-injection-body nav small {display:block;padding:10px 10px 5px;font-size:inherit}
+.vtc-injection-body header,.vtc-injection-actions {display:flex;align-items:center;gap:8px;padding-block:5px;flex-wrap:wrap}
+.vtc-injection-body header strong {font-size:var(--vtsuite-font-ui,14px);overflow-wrap:anywhere}
+.vtc-injection-body dl {display:grid;grid-template-columns:minmax(88px,38%) minmax(0,1fr);margin:6px 0}
+.vtc-injection-body :is(dt,dd) {padding:6px 0;margin:0;border-block-end:1px solid color-mix(in srgb,var(--tc-border) 72%,transparent);overflow-wrap:anywhere}
+.vtc-injection-body dd {font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vtc-injection>footer span {flex:1;overflow-wrap:anywhere;min-width:0}
+.vtc-injection>footer input {flex:2 1 200px}
+.vtc-injection>footer span:empty {display:none}
+@media(max-width:600px) {
+ .vtc-injection-body {height:auto;grid-template-columns:minmax(0,1fr)}
+ .vtc-injection-body nav {max-height:145px;border-inline-end:none;border-bottom:1px solid var(--tc-border)}
+ .vtc-injection>footer span {flex:1 0 100%}
+}

@@ -704,7 +704,7 @@ export class TelecommandController {
       }
       const next = addCommand(draft, definition);
       const fieldIds = this.ensureFieldIds(state.modelId, definition.command_id, definition.parameters?.length ?? 0);
-      this.patch({ protocolDraft: next, dirty: true, protocol: { ...state.protocol!, status: state.protocol?.status ?? 'OK', commandCount: next.commands.length, categories: next.categories }, commandId: definition.command_id, definition: structuredClone(definition), fields: (definition.parameters ?? []).slice(0, 200).map((field: any, index: number) => ({ index, fieldId: fieldIds[index], field })), originalFields: Object.fromEntries((definition.parameters ?? []).slice(0, 200).map((field: any, index: number) => [index, field])), fieldCount: definition.parameters?.length ?? 0, fieldMatchedCount: definition.parameters?.length ?? 0, nextFieldOffset: (definition.parameters?.length ?? 0) > 200 ? 200 : undefined, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, page: 'edit', protocolTab: 'edit', modal: null, notice: '指令已加入当前协议库草稿，保存协议库后写入文件。' });
+      this.patch({ protocolDraft: next, dirty: true, protocol: { ...state.protocol!, status: state.protocol?.status ?? 'OK', commandCount: next.commands.length, categories: next.categories }, commandId: definition.command_id, definition: structuredClone(definition), fields: (definition.parameters ?? []).slice(0, 200).map((field: any, index: number) => ({ index, fieldId: fieldIds[index], field })), originalFields: Object.fromEntries((definition.parameters ?? []).slice(0, 200).map((field: any, index: number) => [index, field])), fieldCount: definition.parameters?.length ?? 0, fieldMatchedCount: definition.parameters?.length ?? 0, nextFieldOffset: (definition.parameters?.length ?? 0) > 200 ? 200 : undefined, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, page: 'edit', mode: 'protocol', protocolTab: 'edit', modal: null, notice: '协议已加入当前协议库草稿。' });
       await this.refreshCommands();
     } catch (error) { this.patch({ error: String(error) }); }
   }
@@ -1411,7 +1411,9 @@ export class TelecommandController {
       if (!signature || (control && signature !== previewControlSignature({ ...p, vtcNode: control.node, vtcControl: control })))
         return this.patch({ error: '主控指令缺少有效的节点绑定，请重新加载协议。' });
     }
+    const defaultInterfaceId = s.definition?.metadata?.default_interface_id;
     this.appendPending([{ ...this.snapshotArgs(s),
+      ...(defaultInterfaceId && {defaultInterfaceId}),
       ...(signature && { controlNode: p.vtcNode, controlSignature: signature }),
       key: crypto.randomUUID(), model: s.modelId, name: s.definition?.name || s.commandId, code: s.commandId,
       hash: p.payloadHash, target: p.targetType, size: p.totalBytes, semantics: 'command_payload', source: {
@@ -1482,7 +1484,7 @@ export class TelecommandController {
       };
       const result = await this.api('tc.bin.verify', { resourceId: file.resourceId, ...(expected ? { expectedVersion: expected } : {}) }, id);
       const row = pendingBin(id, file.resourceId, result);
-      if (row.controlSignature !== signature || (expected && expected !== row.hash) || row.target !== route.targetType || row.size !== file.size ||
+      if (row.defaultInterfaceId !== meta.defaultInterfaceId || row.controlSignature !== signature || (expected && expected !== row.hash) || row.target !== route.targetType || row.size !== file.size ||
           row.semantics !== (meta.payloadSemantics || 'command_payload') || row.name !== (meta.commandName || file.name) ||
           row.code !== (meta.commandCode || meta.sourceCommandId || ''))
         throw Error('指令内容或设置已变化，请刷新指令库后核对。');
