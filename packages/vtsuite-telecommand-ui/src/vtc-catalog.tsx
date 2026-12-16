@@ -7,19 +7,44 @@ import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js
 type Info = { id: string; bCount:number; bWorkbook:boolean; count: number; bins: number; fields: number; special: boolean };
 type Row = { code: string; control?: boolean; name: string; group: string; node: string; count: number };
 type Parameter = { name: string; type: string; order?: string; value: string; unit: string; note: string };
-export function VtcCatalog({controller, model, close}: { controller: TelecommandController; model: string; close(): void }) {
+export type DirectoryPreview = { path: string; info: Info };
+
+export async function pickCommandDirectory(controller: TelecommandController, pickDirectory: () => Promise<string | null>,
+    show: (preview: DirectoryPreview) => void) {
+  await controller.work('选择指令库', async model => {
+    const path = await pickDirectory();
+    if (!path || controller.getSnapshot().modelId !== model) return;
+    const result = await controller.request('vtc_catalog', {action: 'pick_commands', path}, model);
+    if (!result.cancelled && controller.getSnapshot().modelId === model) {
+      if (!result.preview?.bins || result.preview.count) throw Error('请选择有效的指令库文件夹。');
+      show({ path, info: result.preview });
+    }
+  });
+}
+
+function summary(info: Info) {
+  if (info.bWorkbook) return info.bCount + ' 条 B 令';
+  return [info.count ? info.count + ' 条协议' : '', info.fields ? info.fields + ' 个参数' : '',
+    info.bins ? info.bins + ' 个 BIN' : ''].filter(Boolean).join(' · ');
+}
+
+export function VtcCatalog({controller, model, directory, close}: {
+  controller: TelecommandController; model: string; directory?: DirectoryPreview; close(): void;
+}) {
   const [ids, setIds] = useState<string[]>([]);
+  const [directories, setDirectories] = useState<string[]>([]);
   const [workbooks,setWorkbooks]=useState<string[]>([]);
   const [exported,setExported]=useState('');
   const [imported,setImported]=useState<Record<string,number>>({});
   function batchLabel(id: string) {
-    if (!workbooks.includes(id)) return id;
+    const type = directories.includes(id) ? '指令库' : workbooks.includes(id) ? 'B 令'
+      : id.startsWith('VTC-SW-') ? '协议及指令库' : '遥控协议';
     const stamp = imported[id];
     const date = stamp ? new Date(stamp).toLocaleString('sv-SE', {dateStyle:'short', timeStyle:'short'}) : '';
-    return ['B 令', date, id.slice(-8)].filter(Boolean).join(' · ');
+    return [type, date, id.slice(-8)].filter(Boolean).join(' · ');
   }
   const [info, setInfo] = useState<Info>();
-  const [preview, setPreview] = useState<Info>();
+  const [preview, setPreview] = useState<Info | undefined>(directory?.info);
   const [items, setItems] = useState<Row[]>([]);
   const [current, select] = useState<Row>();
   const [fields, setFields] = useState<Parameter[]>([]);
@@ -41,13 +66,13 @@ export function VtcCatalog({controller, model, close}: { controller: Telecommand
     const result = await request('browse', id);
     while(result.next!=null){
       const more=await controller.request('vtc_catalog',{action:'browse',id,start:result.next},model);
-      if (more.next != null && more.next <= result.next) throw Error('B 令列表分页没有前进。');
+      if (more.next != null && more.next <= result.next) throw Error('指令列表分页没有前进。');
       result.items.push(...more.items);
       result.next=more.next;
     }
     setInfo(result.info); setItems(result.items); select(undefined); setFields([]);
     search(''); filter('');
-    if (!result.info.bWorkbook && result.items.length) await detail(result.items[0], id);
+    if (result.info.count && result.items.length) await detail(result.items[0], id);
   }
   async function detail(row: Row, id = info?.id) {
     const n = ++ticket.current;
@@ -58,13 +83,14 @@ export function VtcCatalog({controller, model, close}: { controller: Telecommand
     } catch (e) { if (ticket.current === n) message((e as Error).message); }
   }
   useEffect(() => {
+    if (directory) return;
     void run('读取目录…', async () => {
       const list = await request('list');
-      setIds(list.ids); setWorkbooks(list.workbooks ?? []); setImported(list.imported ?? {});
+      setIds(list.ids); setDirectories(list.directories ?? []); setWorkbooks(list.workbooks ?? []); setImported(list.imported ?? {});
       if (list.ids.length) await browse(list.ids[0]);
     });
     return () => { ++ticket.current; };
-  }, [model]);
+  }, [model, directory]);
   function load(b: Info, install: boolean, part: 'load_protocol' | 'load_bins' = 'load_bins') {
     void run(install ? '校验并导入…' : part === 'load_protocol' ? '加载协议库…' : '加载工作集…', async () => {
       const result = await request(install ? 'install' : part, b.id);
@@ -78,6 +104,9 @@ export function VtcCatalog({controller, model, close}: { controller: Telecommand
         await controller.library.refresh();
         if (controller.getSnapshot().modelId === model) await controller.openProtocol(result.protocolId, false, 'protocol', 'open', 'generate');
       } else {
+        controller.patch({ notice: b.bWorkbook ? '工作集已更新 ' + b.bCount + ' 条 B 令。' :
+          '已加载 ' + (b.bins - (result.skippedB ?? 0)) + ' 个 BIN。' + (result.skippedB ? '已保留单独导入的 B 令。' : '') }, model);
+        if (directory || !install) return close();
         setIds(old => [b.id, ...old.filter(i => i !== b.id)]);
         setPreview(undefined);
         if (b.bWorkbook) {
@@ -85,55 +114,51 @@ export function VtcCatalog({controller, model, close}: { controller: Telecommand
           if (install) setImported(old => ({...old, [b.id]:old[b.id] ?? Date.now()}));
         }
         await browse(b.id);
-        controller.patch({notice: b.bWorkbook?'工作集已更新 '+b.bCount+' 条 B 令。':
-          '已加载 '+(b.bins-(result.skippedB??0))+' 条主控源包。'+(result.skippedB?'已保留单独导入的 B 令。':'')}, model);
-        if (!install) close();
       }
     });
   }
   const matcher = createSearchMatcher(query);
   const visible = items.filter(r => (!group || r.group === group) && matcher([r.code, r.name, r.node, r.group, displayCommandCode(r.code, r.control), displayCommandCode(r.code, r.control, false)]));
   const selected = preview ?? info;
-  const pick=(action:'pick'|'pick_b'|'pick_protocol')=>void run('选择文件…',async()=>{
-    const result=await request(action);
-    if(!result.cancelled){setPreview(result.preview);setExported('');}
+  const pickWorkbook = () => void run('选择文件…', async () => {
+    const result = await request('pick_b');
+    if (!result.cancelled) { setPreview(result.preview); setExported(''); }
   });
-  return <Frame title="VTC 指令库" wide controller={controller} className="vtc-vtc-dialog"
+  return <Frame title={directory ? '导入指令库' : '导入记录与 B 令'} wide={!directory} controller={controller} className="vtc-vtc-dialog"
     onClose={() => { if (!busy) close(); }} footer={<>
-      <span role="status" style={{marginRight:'auto'}}>{busy || (selected && (selected.bWorkbook?selected.bCount+' 条 B 令':selected.count+' 条协议 · '+selected.fields+' 个参数 · '+selected.bins+' 个 BIN'))}</span>
-      <button disabled={!!busy} onClick={() => preview ? setPreview(undefined) : close()}>{preview ? '返回' : '关闭'}</button>
-      {preview ? <button className="primary" disabled={!!busy} onClick={() => load(preview, true)}>确认导入</button>
+      <span role="status" style={{marginRight:'auto'}}>{busy || (selected && summary(selected))}</span>
+      <button disabled={!!busy} onClick={() => preview && !directory ? setPreview(undefined) : close()}>{directory ? '取消' : preview ? '返回' : '关闭'}</button>
+      {preview ? <button className="vtc-primary" disabled={!!busy} onClick={() => load(preview, true)}>{directory ? '导入并加载' : '确认导入'}</button>
         : info && <>
-          {info.bins > 0 && <button className={info.count ? '' : 'primary'} disabled={!!busy}
+          {info.bins > 0 && <button className={info.count ? '' : 'vtc-primary'} disabled={!!busy}
             onClick={() => load(info, false, 'load_bins')}>加载 BIN 到工作集</button>}
-          {info.count > 0 && <button className="primary" disabled={!!busy}
+          {info.count > 0 && <button className="vtc-primary" disabled={!!busy}
             onClick={() => load(info, false, 'load_protocol')}>打开协议库</button>}
         </>}
     </>}>
-    <div className="vtc-bundle-bar">
-      {ids.length > 0 && !preview && <select aria-label="已导入的 VTC 库" value={info?.id || ''} disabled={!!busy}
-        onChange={e => {const id=e.currentTarget.value; void run('读取协议…', () => browse(id));}}>
+    {!preview && <div className="vtc-bundle-bar">
+      {ids.length > 0 && <select aria-label="已导入的批次" value={info?.id || ''} disabled={!!busy}
+        onChange={e => {const id=e.currentTarget.value; void run('读取批次…', () => browse(id));}}>
         {ids.map(id => <option key={id} value={id}>{batchLabel(id)}</option>)}</select>}
-      <button disabled={!!busy} onClick={()=>pick('pick')} title="选择 command_catalog.json，同时导入相邻的 commands">导入 VTC 整库…</button>
-      <button disabled={!!busy} onClick={()=>pick('pick_protocol')} title="选择 command_catalog.json">仅导入协议…</button>
-      <button disabled={!!busy} onClick={()=>pick('pick_b')}>导入 B 令 XLSX…</button>
-      {!!info?.bCount&&!preview&&<button disabled={!!busy} onClick={()=>void run('导出 B 令…',async()=>{
+      <button disabled={!!busy} onClick={pickWorkbook}>导入 B 令 XLSX…</button>
+      {!!info?.bCount && <button disabled={!!busy} onClick={()=>void run('导出 B 令…',async()=>{
         const result=await request('export_b',info.id);
         setExported(result.path);
       })}>导出 B 令 XLSX</button>}
-    </div>
+    </div>}
     {error && <p className="vtc-form-error" role="alert">{error}</p>}
     {exported&&<p role="status" style={{overflowWrap:'anywhere'}}>已导出至 {exported}</p>}
-    {preview ? <p>{preview.bWorkbook?'确认后，整表替换工作集里的 B 令，保留其他指令和历史文件。':'导入至 指令 / '+preview.id}</p> :
-      info?.bWorkbook ? <>
-        <div className="vtc-bundle-bar"><input type="search" placeholder="搜编号、名称或备注" value={query} onChange={e=>search(e.target.value)}/><span>{visible.length} 条</span></div>
+    {directory ? <strong style={{overflowWrap:'anywhere'}}>{directory.path}</strong>
+      : preview ? <p>整表替换工作集里的 B 令，保留其他指令和历史文件。</p>
+      : info && !info.count ? <>
+        <div className="vtc-bundle-bar"><input type="search" placeholder={info.bWorkbook ? '搜编号、名称或备注' : '搜编号、名称或文件夹'} value={query} onChange={e=>search(e.target.value)}/><span>{visible.length} 条</span></div>
         <div className="vtc-b-table">
           <table><thead>
-            <tr><th>编号</th><th>名称</th><th>备注</th></tr></thead>
-            <tbody>{visible.map(r=><tr key={r.code}><td><code>{r.code}</code></td><td>{r.name}</td><td>{r.node}</td></tr>)}</tbody>
+            <tr><th>编号</th><th>名称</th><th>{info.bWorkbook ? '备注' : '文件夹'}</th></tr></thead>
+            <tbody>{visible.map(r=><tr key={r.code}><td><code>{displayCommandCode(r.code,r.control)}</code></td><td>{r.name}</td><td>{info.bWorkbook ? r.node : r.group}</td></tr>)}</tbody>
           </table>
         </div>
-      </> : info && <>
+      </> : info ? <>
       <div className="vtc-bundle-bar"><input type="search" placeholder="搜名称、代号、分类、节点" value={query} onChange={e => search(e.target.value)}/>
         <select aria-label="协议分类" value={group} onChange={e => filter(e.target.value)}><option value="">全部分类</option>
           {[...new Set(items.map(i=>i.group).filter(Boolean))].sort().map(s => <option key={s}>{s}</option>)}</select>
@@ -147,6 +172,6 @@ export function VtcCatalog({controller, model, close}: { controller: Telecommand
           <tbody>{fields.map((f,i)=><tr key={i}><td>{f.name}</td><td title={f.order === 'little' ? '小端' : f.order === 'big' ? '大端' : f.order}>{f.type}</td><td>{f.value}</td><td>{f.unit}</td><td>{f.note}</td></tr>)}</tbody></table>
         </> : visible.length ? null : <p>没有匹配的协议</p>}</div>
       </div>
-    </>}
+    </> : !busy && !error && <p>暂无导入记录</p>}
   </Frame>;
 }

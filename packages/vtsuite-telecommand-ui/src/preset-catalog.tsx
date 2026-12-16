@@ -1,3 +1,4 @@
+import { CatalogHead } from './catalog-head.js';
 import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
 import React, { useMemo, useState } from 'react';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
@@ -48,9 +49,8 @@ export function PresetCatalog({ controller, state, commands }: {
       <small role="status">{query.trim() ? visible.length + ' / ' : ''}{rows.length} 条</small>
     </header>
     <div className="vtc-catalog-list">
-      <table aria-label="预设指令列表">
-        <thead><tr><th>指令名称</th><th className="vtc-preset-id">编号</th><th>参数 / 初值</th>
-          <th className="vtc-preset-node">终端</th><th>操作</th></tr></thead>
+      <table className="vtc-sized-table" aria-label="预设指令列表">
+        <CatalogHead kind="preset"/>
         <tbody>{visible.map(row => <tr key={row.id} tabIndex={row === active ? 0 : -1}
           aria-selected={row.id === selected} onFocus={() => select(row.id)}
           onClick={event => event.currentTarget.focus({ preventScroll: true })}
