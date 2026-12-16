@@ -15,7 +15,7 @@
 }
 .vtc-memory-editor .vtc-mem-toolbar {
   flex: none;
-  padding: 8px 0;
+  padding: 6px 0;
   flex-wrap: wrap;
   white-space: nowrap;
 }
@@ -36,10 +36,10 @@
   min-width: 110px;
   width: 0;
 }
-.vtc-memory-editor .vtc-mem-toolbar label input {
-  width:82px;
-  min-width:0;
-  font-family:Consolas,monospace;
+.vtc-memory-editor .vtc-mem-toolbar .vtc-packet-inputs { gap:4px 10px; }
+.vtc-memory-editor .vtc-mem-toolbar .vtc-packet-inputs label { gap:4px; }
+@container (max-width:1080px) {
+  .vtc-memory-editor .vtc-mem-toolbar .vtc-packet-inputs { width:100%; }
 }
 .vtc-memory-editor .vtc-mem-details {
   flex:none;
@@ -118,5 +118,5 @@
 .vtc-memory-editor .vtc-memory-operation-bar button { flex:none; }
 @container (max-width: 680px) {
   .vtc-memory-editor .vtc-mem-source { flex:1 1 135px; }
-  .vtc-memory-editor .vtc-mem-toolbar input[type=search] { order:1; flex-basis:100%; }
+  .vtc-memory-editor .vtc-mem-toolbar input[type=search] { flex-basis:135px; }
 }

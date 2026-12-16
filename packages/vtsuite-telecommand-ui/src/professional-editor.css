@@ -111,3 +111,64 @@
 .vtc-bit-definitions :is(th,td):nth-child(-n+2){width:16%}
 .vtc-bit-definitions :is(th,td):last-child{width:26%}
 .vtc-field-table-actions{display:flex;gap:6px;margin-top:8px}
+
+/* ZLQ packet header and per-field lookup editor */
+.vtc-original-editor-panels[data-zlq] {
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(335px,1.2fr);
+}
+.vtc-original-editor-panels[data-zlq] .vtc-original-editor-format label,
+.vtc-header-choice {
+  display:grid; grid-template-columns:5em minmax(0,1fr); align-items:center; gap:6px;
+  font-size:var(--vtsuite-font-ui,15px); color:var(--tc-text);
+}
+.vtc-header-choice { grid-template-columns:5em minmax(0,1fr) auto }
+.vtc-header-choice > .vtc-zlq-combo { min-width:0; width:100% }
+.vtc-header-choice > button { padding-inline:8px }
+.vtc-header-fixed {
+  display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px 14px;
+  margin:8px 0 0; min-width:0; border:0; padding:0;
+}
+.vtc-header-fixed label {
+  display:flex; gap:6px; align-items:center; white-space:nowrap;
+  min-width:0; font-size:var(--vtsuite-font-ui,15px);
+}
+.vtc-header-fixed input { width:100%; font:15px/20px Consolas,monospace }
+.vtc-header-fixed output { color:var(--tc-muted) }
+@container vtc-protocol-editor (max-width:1000px) {
+  .vtc-header-fixed { grid-template-columns:repeat(auto-fit, minmax(min(100%,176px),1fr)) }
+  .vtc-header-fixed label { display:grid; grid-template-columns:5em minmax(0,1fr) }
+}
+@container vtc-protocol-editor (max-width:905px) {
+  .vtc-original-editor-panels[data-zlq] { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .vtc-original-editor-panels[data-zlq] .vtc-editor-packet { grid-column:1/-1 }
+  .vtc-original-editor-panels[data-zlq] .vtc-original-editor-format { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 14px }
+  .vtc-original-editor-panels[data-zlq] :is(.vtc-zlq-format-summary,.vtc-zlq-common-inputs) { display:contents }
+}
+@container vtc-protocol-editor (max-width:649px) {
+  .vtc-original-editor-panels[data-zlq],
+  .vtc-original-editor-panels[data-zlq] .vtc-original-editor-format { grid-template-columns:minmax(0,1fr) }
+}
+.vtc-header-options {
+  width:min(530px,calc(100vw - 32px)); padding:0; margin:auto;
+  background:var(--tc-bg); color:var(--tc-text); font-size:var(--vtsuite-font-ui,15px);
+  border:1px solid var(--tc-border); border-radius:10px; box-shadow:0 10px 32px #0002;
+}
+.vtc-header-options::backdrop { background:rgb(10 22 38 / 32%) }
+.vtc-header-options form { display:flex; flex-direction:column; max-height:80vh; padding:12px 16px 16px; gap:12px }
+.vtc-header-options header,.vtc-header-options footer { display:flex; flex-wrap:wrap; align-items:center; gap:8px }
+.vtc-header-options header span,.vtc-header-options footer span { flex:1; color:var(--tc-muted); font-size:var(--vtsuite-font-detail,14px) }
+.vtc-header-options header strong { font-size:var(--vtsuite-font-form,16px) }
+.vtc-header-options header button { border:0; font-size:20px }
+.vtc-header-options-table { height:218px; overflow:auto; border:1px solid var(--tc-border); border-radius:5px }
+.vtc-header-options-table table { width:100%; text-align:left; border-collapse:separate; border-spacing:0; table-layout:fixed }
+.vtc-header-options-table th { position:sticky; z-index:1; top:0; background:var(--tc-layer); color:var(--tc-muted); padding:7px 12px; font-weight:500 }
+.vtc-header-options-table th:first-child { width:36% }
+.vtc-header-options-table :is(th,td) { border-bottom:1px solid var(--tc-border) }
+.vtc-header-options-table :is(th,td) + :is(th,td) { border-left:1px solid var(--tc-border) }
+.vtc-header-options-table td { padding:3px }
+.vtc-header-options-table td input { width:100%; border-color:transparent; background:transparent; font:inherit; padding:3px 8px }
+.vtc-header-options-table td:first-child input { font:15px/20px Consolas,monospace }
+.vtc-header-options-table input:focus { background:var(--tc-bg) }
+.vtc-header-options-table tr[aria-selected=true] { background:color-mix(in srgb,var(--tc-accent) 10%,var(--tc-bg)) }
+.vtc-header-options-table tr[data-invalid] { background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,var(--tc-bg)) }
+.vtc-header-options-table p { text-align:center; color:var(--tc-muted) }

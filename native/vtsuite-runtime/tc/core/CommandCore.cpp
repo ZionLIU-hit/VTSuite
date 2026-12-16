@@ -579,6 +579,12 @@ PlatformEndpoint endpointFromJson(const QJsonObject &json, const PlatformEndpoin
     return out;
 }
 
+bool isEditablePacketHeader(const FieldDefinition &field) {
+    return field.packetRole == QLatin1String(CcsdsPusPacketRole::ServiceType)
+        || field.packetRole == QLatin1String(CcsdsPusPacketRole::ServiceSubtype)
+        || field.packetRole == QLatin1String(CcsdsPusPacketRole::DestinationAddress);
+}
+
 QJsonObject fieldJson(const FieldDefinition &field) {
     const QString inputType = resolvedInputDataType(field);
     const QString derivedOutputType = resolvedOutputDataType(field);
@@ -662,11 +668,7 @@ QJsonObject fieldJson(const FieldDefinition &field) {
             {QStringLiteral("byte_order"), field.checksum.byteOrder.isEmpty() ? QStringLiteral("big") : field.checksum.byteOrder}
         };
     }
-    const bool ccsdsCommon = field.packetInitialValueConfigured
-        && (field.packetRole == QLatin1String(CcsdsPusPacketRole::ServiceType)
-        || field.packetRole == QLatin1String(CcsdsPusPacketRole::ServiceSubtype)
-        || field.packetRole == QLatin1String(CcsdsPusPacketRole::DestinationAddress));
-    if (ccsdsCommon) {
+    if (field.packetInitialValueConfigured && isEditablePacketHeader(field)) {
         const auto initial = !field.inputValue.isUndefined() ? field.inputValue : field.defaultValue;
         if (!initial.isUndefined() && !initial.isNull()) out[QStringLiteral("initial_value")] = initial;
     }
@@ -747,7 +749,14 @@ FieldDefinition fieldFromJson(const QJsonObject &json) {
     field.outputValue = firstValue({QStringLiteral("output_value"), QStringLiteral("outputValue")});
     const QJsonValue inputOptionsValue = json.value("input_options");
     field.inputOptions = inputOptionsValue.toArray();
-    if (field.inputOptions.isEmpty()) {
+    // The editor can intentionally clear a header list. Do not revive stale
+    // compatibility aliases from an older snapshot when the list was edited.
+    const bool explicitOptions = isEditablePacketHeader(field) && inputOptionsValue.isArray()
+        && (field.metadata.value("header_options_configured").toBool()
+            || (field.packetRole == QLatin1String(CcsdsPusPacketRole::DestinationAddress)
+                && field.metadata.value("destination_options_configured").toBool()));
+    if (explicitOptions) field.enumValues = {};
+    else if (field.inputOptions.isEmpty()) {
         const QJsonValue enumEntriesValue = json.value("enum_entries");
         field.inputOptions = enumEntriesValue.toArray();
         if (field.inputOptions.isEmpty() && inputOptionsValue.isObject() && field.enumValues.isEmpty())
@@ -3188,6 +3197,12 @@ bool CommandEncoder::encodeField(const FieldDefinition &field, const QJsonValue 
         if (ok) { *result = real; return true; }
         return false;
     };
+
+    // The UI resolves HEX text and list labels to numbers before encoding.
+    // Numeric API inputs still use decimal or 0x notation even when a
+    // suggestion has a numeric label such as "84" with the value 0x84.
+    if (value.isString() && isEditablePacketHeader(field))
+        value = normalizedEnumScalar(value);
 
     // Enum/lookup metadata may accompany a numeric input_type in newer
     // catalogs. Resolve a displayed label before numeric encoding, while

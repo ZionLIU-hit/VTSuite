@@ -1,6 +1,7 @@
 import type ExcelJS from 'exceljs';
 import { numericTypes, wireTypeName } from './field-rules.js';
-import { reusePacketLayout, vtcPacketDefaults, type PacketParameter } from './packet-format.js';
+import { headerNumber, headerOptions, isHeaderRole } from './zlq-header.js';
+import { packetPosition, reusePacketLayout, vtcPacketDefaults, type PacketParameter } from './packet-format.js';
 import { normalizeType, parseOptions } from './parameter-table.js';
 import { chunkCommandChanges, type CommandDefinition } from './protocol-draft.js';
 
@@ -53,7 +54,13 @@ export function inspectHeader(sheet: ExcelJS.Worksheet, requestedRow?: number) {
   const header = requestedRow ?? (detected || rows[0]);
   if (!header || !rows.includes(header)) throw new Error('工作表为空或表头行不存在。');
   const row = sheet.getRow(header);
-  return { header, mapping: detect(row), columns: [...columns].sort((a,b) => a-b).map(index => ({
+  const headers = rows.slice(0, 80);
+  if (!headers.includes(header)) headers.push(header);
+  return { header, moreHeaders: rows.length > headers.length, headers: headers.map(index => {
+    const labels: string[] = [];
+    sheet.getRow(index).eachCell(cell => { if (labels.length < 6 && cell.text) labels.push(cell.text.trim()); });
+    return { index, caption: labels.join(' · ').slice(0, 70) };
+  }), mapping: detect(row), columns: [...columns].sort((a,b) => a-b).map(index => ({
     index, title: row.getCell(index).text.trim() || '未命名列',
   })) };
 }
@@ -162,19 +169,94 @@ export function mapProtocolSheet(sheet: ExcelJS.Worksheet, filename: string, hea
   return { fields, issues };
 }
 
+export type HeaderOverrides = Record<string, number | ''>;
+
+export function headerInitial(field: PacketParameter) {
+  const value = field.input_mode === 'fixed' ? field.fixed_value : field.initial_value;
+  return isHeaderRole(field.packet_role) ? headerNumber(field, value) : value;
+}
+
+// Keep protocol settings separate from per-generation edits and transport bindings.
+// A retained reference contains no ordinary payload parameters or command presets.
+function packetReference(command: CommandDefinition) {
+  const format = command.command_packet_template?.compiled_format ?? command.format ?? {};
+  const kind = command.packet_format ?? format.packet_format;
+  if (!['zlq', 'tw2'].includes(kind) || command.enabled === false || command.binary_passthrough ||
+    command.metadata?.xlsx_packet_pending || command.metadata?.telemetry_replacement ||
+    Object.keys(command.plugin_config ?? {}).length ||
+    !['normal', ...(kind === 'zlq' ? ['parameter_injection'] : [])].includes(command.generator_type ?? 'normal')) return;
+  if (kind === 'tw2' && format.include_header !== false &&
+    ![format.packet_id, format.packet_control].every(hex => /^[a-f\d]{4}$/i.test(String(hex ?? '').replace(/\s/g, '')))) return;
+  const parameters: PacketParameter[] = (command.parameters ?? []).filter((field: PacketParameter) =>
+    (kind === 'zlq' && field.packet_role) || packetPosition(field));
+  for (const field of parameters) {
+    if (field.packet_role === 'packet_checksum') {
+      if (!['sum', 'ck1_ck2'].includes(field.checksum?.algorithm)) return;
+    } else if (field.packet_role !== 'packet_data_length') {
+      const value = headerInitial(field);
+      if (value == null || value === '') return;
+      if (field.packet_role && (!Number.isSafeInteger(Number(value)) || Number(value) < 0 ||
+        Number(value) >= 2 ** field.packet_bit_width)) return;
+    }
+  }
+  const source = {
+    command_id: command.command_id, name: command.name, packet_format: kind, format, parameters,
+    command_packet_template: command.command_packet_template,
+    metadata: { pad_payload_to_even: command.metadata?.pad_payload_to_even === true },
+  };
+  try {
+    const layout = reusePacketLayout({ parameters: [] }, source);
+    return { source, key: JSON.stringify(layout) };
+  } catch { return; } // Incomplete headers and duplicate field names cannot be inherited.
+}
+
+export function xlsxPacketChoices(commands: CommandDefinition[], current: string, recent = '') {
+  const references = new Map<string, CommandDefinition>();
+  const rank = (id: string) => id === current ? 2 : id === recent ? 1 : 0;
+  for (const command of commands) {
+    const ref = packetReference(command);
+    if (!ref) continue;
+    const prior = references.get(ref.key);
+    if (!prior || rank(prior.command_id) < rank(command.command_id)) references.set(ref.key, ref.source);
+  }
+  const choices = [...references.values()];
+  const preferred = choices.find(c => c.command_id === current) ?? choices.find(c => c.command_id === recent)
+    ?? (choices.length === 1 ? choices[0] : undefined);
+  return { choices, selected: preferred?.command_id ?? '' };
+}
+
+export function xlsxPacketSource(template: CommandDefinition, source?: CommandDefinition) {
+  return source ?? {
+    packet_format: 'zlq', parameters: vtcPacketDefaults(template.parameters, 'normal'),
+    format: { ...template.format, packet_format: 'zlq', fixed_length: false, auto_reserve: false, fill_byte: 'AA' },
+    metadata: { pad_payload_to_even: true },
+  };
+}
+
 export function importProtocolDraft(template: CommandDefinition, fields: PacketParameter[], commandId: string,
-  name: string, category: string, source?: CommandDefinition): CommandDefinition {
+  name: string, category: string, source?: CommandDefinition, overrides: HeaderOverrides = {}, commands: CommandDefinition[] = []): CommandDefinition {
   if (!commandId.trim() || !name.trim()) throw new Error('请填写指令 ID 和名称。');
   const candidate = { ...structuredClone(template), generator_type: 'normal', parameters: fields,
     command_id: commandId.trim(), name: name.trim(), category: category.trim() || '未分类' };
-  if (source && source.packet_format !== 'zlq') throw new Error('请选择 ZLQ 报文配置。');
-  const layout = reusePacketLayout(candidate, source ?? {
-    packet_format: 'zlq', parameters: vtcPacketDefaults(template.parameters, 'normal'),
-    format: { ...template.format, fixed_length: false, auto_reserve: false, fill_byte: 'AA' },
-    metadata: { pad_payload_to_even: true },
-  });
+  const layout = reusePacketLayout(candidate, xlsxPacketSource(template, source));
+  for (const field of layout.parameters) {
+    if (!isHeaderRole(field.packet_role)) continue;
+    const role = field.packet_role;
+    const value = Object.hasOwn(overrides, role) ? overrides[role] : headerInitial(field);
+    if (value !== undefined) {
+      if (value === '' || !Number.isInteger(value) || value < 0 || value > (role === 'destination_address' ? 65535 : 255))
+        throw new Error('请填写有效的十六进制包头字段。');
+      if (field.input_mode === 'fixed') {
+        field.fixed_value = value;
+        field.packet_fixed_value_configured = true;
+      } else field.initial_value = value;
+    }
+    field.input_options = headerOptions(field, commands);
+  }
+  const packet = source?.command_packet_template ?? template.command_packet_template;
   const definition = { ...candidate, ...layout,
-    command_packet_template: { ...template.command_packet_template, compiled_format: structuredClone(layout.format) } };
+    metadata: { ...layout.metadata, ...(source ? { xlsx_packet_reference: source.command_id } : {}) },
+    command_packet_template: { ...structuredClone(packet), compiled_format: structuredClone(layout.format) } };
   chunkCommandChanges([{ commandId: candidate.command_id, definition }]);
   return definition;
 }

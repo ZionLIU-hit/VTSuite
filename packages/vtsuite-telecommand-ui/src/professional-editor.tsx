@@ -3,15 +3,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { TelecommandController, TcState } from './controller.js';
 import editorCss from './professional-editor.css';
 import { generatorPayload, isZlqGenerator, mergeNativePacketHeaders, packetPosition, reusePacketLayout, vtcPacketDefaults, type PacketParameter } from './packet-format.js';
+import { ZlqCommonInputs, ZlqFixedInputs } from './zlq-header-editor.js';
 import { packetRoleLabel } from './workspace-actions.js';
 
 import type { FieldDialogState } from './field-dialogs.js';
 import { bitDefinitionsIssue, changeFieldType, fieldEndian, fixedValue, inputTypes, numericTypes, resolvedEditorType, resolvedWireType, specialKind } from './field-rules.js';
 export { resolvedEditorType } from './field-rules.js';
 
-export const headerValue = (value: unknown, width: number) => typeof value === 'number' && width >= 8
-  ? '0x' + value.toString(16).toUpperCase().padStart(Math.ceil(width / 4), '0')
-  : String(value ?? '');
 const displayValue = (value: any) => value === undefined || value === null ? '' : typeof value === 'string' ? value : typeof value === 'object' ? JSON.stringify(value) : String(value);
 
 export function ProfessionalEditor({ controller, state }: { controller: TelecommandController; state: TcState }) {
@@ -72,6 +70,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   const groupSize = selectedStructure(state)?.members.length ?? 0;
   const canSync = groupSize > 1 && !state.added.length && !state.removed.length && Object.entries(state.edits).some(([i, field]) => {
     const original = definition.parameters?.[Number(i)];
+    if (field.packet_role || original?.packet_role) return false;
     if (!original?.metadata || !Object.hasOwn(original.metadata, 'xlsx_initial_value')) return true;
     return JSON.stringify({ ...field, metadata: { ...field.metadata,
       xlsx_initial_value: original.metadata.xlsx_initial_value } }) !== JSON.stringify(original);
@@ -232,7 +231,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   return <div className="vtc-original-editor" data-testid="protocol-editor">
     <header className="vtc-original-editor-heading"><div><PresetChoice state={state} controller={controller} name={commandPatch.name ?? definition.name ?? '指令'}/></div><button type="button" aria-expanded={metaOpen} onClick={() => setMetaOpen(open => !open)}>{metaOpen ? '收起指令设置' : '展开指令设置'}</button></header>
     <section ref={meta} className="vtc-original-editor-meta" style={{ height: metaHeight, display: metaOpen ? undefined : 'none' }}>
-      <div className="vtc-original-editor-panels">
+      <div className="vtc-original-editor-panels" data-zlq={packetFormat === 'zlq' && !control ? true : undefined}>
         <fieldset className="vtc-original-editor-panel vtc-editor-identity"><legend>基本信息</legend><div className="vtc-original-editor-basic">
           <label>指令 ID<input aria-label="指令 ID" value={commandPatch.command_id ?? state.commandId} onChange={event => basicChanged('command_id', event.target.value)}/></label>
           <label>指令名称<input aria-label="指令名称" value={commandPatch.name ?? definition.name ?? ''} onChange={event => basicChanged('name', event.target.value)}/></label>
@@ -271,26 +270,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
           <label className="vtc-packet-format-picker">包格式<select aria-label="包格式" value={packetFormat === 'zlq' ? 'zlq' : 'tw2'} disabled={!!state.busy || dedicated} onChange={event => applyPacketAction({ kind: 'format', value: event.target.value })}><option value="tw2">TW2 标准格式</option><option value="zlq">ZLQ · CCSDS/PUS</option></select></label>
           {packetFormat === 'zlq' ? (
             <div className="vtc-zlq-format-summary">
-              <div className="vtc-zlq-common-inputs" aria-label="CCSDS/PUS 常用参数">
-                {zlqCommonRows.map(row => {
-                  const field = controller.currentField(row), options = field.input_options ?? [], fixed = field.input_mode === 'fixed';
-                  const value = fixed ? field.fixed_value : field.initial_value;
-                  const assign = (next: unknown) => {
-                    if (fixed) controller.editField(row.index, { fixed_value: next, packet_fixed_value_configured: true });
-                    else if (next === '') controller.editField(row.index, {}, ['initial_value', 'input_value', 'inputValue']);
-                    else controller.editField(row.index, { initial_value: next });
-                  };
-                  return <label key={field.packet_role}><span>{packetRoleLabel(field)}</span>
-                    {options.length ? <select aria-label={packetRoleLabel(field)} value={value === undefined || value === null ? '' : JSON.stringify(value)} disabled={!!state.busy} onChange={event => {
-                      let next: any = event.target.value; try { next = JSON.parse(next); } catch {}
-                      assign(next);
-                    }}>
-                      {!options.some((option: any) => JSON.stringify(option.value) === JSON.stringify(value)) && <option value="">未设置初始值</option>}
-                      {options.map((option: any, index: number) => <option key={index} value={JSON.stringify(option.value)}>{option.label ?? option.value}</option>)}
-                    </select> : <input aria-label={packetRoleLabel(field)} value={headerValue(value, field.packet_bit_width)} placeholder={`0 – ${(2 ** Number(field.packet_bit_width ?? 8)) - 1}`} disabled={!!state.busy} onChange={event => assign(event.target.value)}/>}
-                  </label>;
-                })}
-              </div>
+              <ZlqCommonInputs key={state.commandId} rows={zlqCommonRows} state={state} controller={controller}/>
               {zlqChecksumRow && <label>包尾校验<select aria-label="zlq校验算法" value={zlqChecksum.algorithm ?? 'unconfigured'} disabled={!!state.busy} onChange={event => updateZlqChecksum({ algorithm: event.target.value, ...(event.target.value === 'ck1_ck2' ? { byte_order: 'big' } : {}) })}>
                 <option value="unconfigured">未配置（不可发送）</option>
                 <option value="sum">16 位字节和</option>
@@ -298,7 +278,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
               </select></label>}
               <div className="vtc-original-editor-advanced">
                 <span>{missingHeader > 0 ? '待填 ' + missingHeader + ' 项' : '头 16 B · 尾 2 B'}</span>
-                <button type="button" title="替换 ZLQ 头、填充字节和校验设置，保留业务字段" disabled={!!state.busy} onClick={() => applyPacketAction({ kind: 'defaults' })}>套用 VTC 默认值</button>
+                <button type="button" title="替换 ZLQ 头、填充字节和校验设置，保留业务字段" disabled={!!state.busy} onClick={() => applyPacketAction({ kind: 'defaults' })}>恢复默认包头</button>
               </div>
             </div>
           ) : <><fieldset><label title="2 字节 HEX">包识别<input aria-label="包识别" value={format.packet_id ?? ''} onChange={event => setFormat({ packet_id: event.target.value })}/></label><label title="2 字节 HEX">包序列控制<input aria-label="包序列控制" value={format.packet_control ?? ''} onChange={event => setFormat({ packet_control: event.target.value })}/></label><label title="1 字节 HEX">块类型<input aria-label="块类型" value={format.packet_type ?? ''} onChange={event => setFormat({ packet_type: event.target.value })}/></label><label className="vtc-checkbox"><span/><span><input type="checkbox" checked={format.include_header ?? true} onChange={event => setFormat({ include_header: event.target.checked, checksum_bytes: event.target.checked ? 1 : 4 })}/>生成标准指令头</span></label></fieldset>
@@ -306,22 +286,9 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
           </>}
         </section></fieldset>
       </div>
+      {packetFormat === 'zlq' && !control && <ZlqFixedInputs key={state.commandId} rows={zlqFixedRows} controller={controller} state={state}/>}
       {packetFormat === 'zlq' && <details key={state.commandId} className="vtc-zlq-advanced">
-        <summary>高级设置 · 包头、填充与校验范围</summary>
-        <fieldset className="vtc-zlq-grid" disabled={!!state.busy}>
-          {zlqFixedRows.filter(row => !row.field.packet_field_automatic).map(row => {
-            const field = controller.currentField(row), width = Number(field.packet_bit_width);
-            return <label key={field.packet_role} title={width + ' 位 · 0 – ' + ((2 ** width) - 1)}>
-              <span>{packetRoleLabel(field)}</span>
-              <input aria-label={packetRoleLabel(field) + ' 固定值'} value={field.packet_fixed_value_configured ? headerValue(field.fixed_value, width) : ''}
-                placeholder={'0 – ' + ((2 ** width) - 1)} onChange={event => {
-                  const raw = event.target.value;
-                  if (raw.trim()) controller.editField(row.index, { fixed_value: raw, packet_fixed_value_configured: true });
-                  else controller.editField(row.index, { packet_fixed_value_configured: false }, ['fixed_value']);
-                }}/>
-            </label>;
-          })}
-        </fieldset>
+        <summary>填充与校验范围</summary>
         <fieldset className="vtc-zlq-grid" disabled={!!state.busy}>
           <label>校验起点<select aria-label="zlq校验起点" value={zlqChecksum.start_field ?? 'packet[0]'} disabled={zlqChecksum.algorithm === 'unconfigured'} onChange={event => updateZlqChecksum({ start_field: event.target.value })}>
             <option value="packet[0]">包首 · 0</option><option value="packet[6]">副导头 · 6</option>

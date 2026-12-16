@@ -1,3 +1,5 @@
+import { headerOptions, isZlqCommand, serviceRoles } from './zlq-header.js';
+import { lookupPatch } from './zlq-header-editor-model.js';
 import { validateGenerationValues } from './workspace-actions.js';
 import { presetCommands, protocolStructures } from './protocol-structures.js';
 import { controlInitial, isControlProtocol } from './control-parameters.js';
@@ -6,6 +8,30 @@ import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js
 import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
 import type { TcCall, TcResult } from './remote.js';
 import { addCategory, addCommand, chunkCommandChanges, cloneCommand, commandChanges, createProtocolDraft, discardProtocolDraft, draftSummary, mergeProtocolImport, moveCommands, protocolImportConflicts, removeCategory, removeCommand, renameCategory, replaceCommand, undoLastProtocolImport, type CommandDefinition, type ProtocolDraft } from './protocol-draft.js';
+// Called on a detached draft. Only explicit business lookup edits are shared.
+// Destination choices, the selected values and the wire layout stay local.
+function applySharedHeaderEdits(draft: ProtocolDraft, before: CommandDefinition, after: CommandDefinition) {
+  if (!isZlqCommand(after)) return;
+  for (const role of serviceRoles) {
+    const match = (field: Record<string, any>) => field.packet_role === role;
+    const updated = after.parameters?.find(match);
+    if (!updated?.metadata?.header_options_configured) continue;
+    const previous = before.parameters?.find(match);
+    if (previous?.metadata?.header_options_configured &&
+        JSON.stringify(updated.input_options) === JSON.stringify(previous.input_options)) continue;
+    const options = headerOptions(updated);
+    for (const command of draft.commands) {
+      if (command === before || !isZlqCommand(command)) continue;
+      const field = command.parameters?.find(match);
+      if (!field) continue;
+      if (field.metadata?.header_options_configured &&
+          JSON.stringify(field.input_options) === JSON.stringify(options)) continue;
+      Object.assign(field, lookupPatch(field, options));
+      draft.changed.add(command.command_id);
+    }
+  }
+}
+
 export interface FieldRow { index: number; fieldId: string; field: Record<string, any> }
 export function reconcileFieldIds(fieldIds: string[], removedIndices: number[], addedIds: string[]) {
   const ids = [...fieldIds], removed = [...new Set(removedIndices)].sort((a, b) => b - a);
@@ -664,6 +690,18 @@ export class TelecommandController {
     if (!draft) return this.patch({ error: '请先打开一个协议库。' });
     if (this.hasEditorChanges(state)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'create-command', definition } } });
     try {
+      if (isZlqCommand(definition)) {
+        definition = structuredClone(definition);
+        for (const role of serviceRoles) {
+          const field = definition.parameters?.find((entry: Record<string, any>) => entry.packet_role === role);
+          if (!field || field.metadata?.header_options_configured) continue;
+          const configured = draft.commands.filter(isZlqCommand)
+            .map(command => command.parameters?.find((entry: Record<string, any>) => entry.packet_role === role))
+            .find(entry => entry?.metadata?.header_options_configured);
+          if (configured) Object.assign(field, lookupPatch(field, headerOptions(configured)));
+          else field.input_options = headerOptions(field, draft.commands);
+        }
+      }
       const next = addCommand(draft, definition);
       const fieldIds = this.ensureFieldIds(state.modelId, definition.command_id, definition.parameters?.length ?? 0);
       this.patch({ protocolDraft: next, dirty: true, protocol: { ...state.protocol!, status: state.protocol?.status ?? 'OK', commandCount: next.commands.length, categories: next.categories }, commandId: definition.command_id, definition: structuredClone(definition), fields: (definition.parameters ?? []).slice(0, 200).map((field: any, index: number) => ({ index, fieldId: fieldIds[index], field })), originalFields: Object.fromEntries((definition.parameters ?? []).slice(0, 200).map((field: any, index: number) => [index, field])), fieldCount: definition.parameters?.length ?? 0, fieldMatchedCount: definition.parameters?.length ?? 0, nextFieldOffset: (definition.parameters?.length ?? 0) > 200 ? 200 : undefined, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, page: 'edit', protocolTab: 'edit', modal: null, notice: '指令已加入当前协议库草稿，保存协议库后写入文件。' });
@@ -866,15 +904,17 @@ export class TelecommandController {
     const insertions = state.added.map((field, index) => ({ index: state.fieldCount - state.removed.length + index, field }));
     for (const item of insertions) parameters.splice(item.index, 0, structuredClone(item.field));
     definition.parameters = parameters;
-    if (state.syncPresetFields && !state.added.length && !state.removed.length && updates.length) {
+    const payloadUpdates = state.syncPresetFields ? updates.filter(({ index }) => !parameters[index]?.packet_role) : [];
+    if (!state.added.length && !state.removed.length && payloadUpdates.length) {
       const group = protocolStructures(state.protocolDraft!.commands)
         .find(g => g.preset && g.members.some(row => row.command_id === selectedId));
       if (!group || group.members.length < 2) throw Error('协议结构已变化，请重新选择预设。');
       const targets = new Set(group.members.map(row => row.command_id));
       for (const member of draft.commands) {
         if (member.command_id === selectedId || !targets.has(member.command_id)) continue;
-        for (const { index } of updates) {
+        for (const { index } of payloadUpdates) {
           const prior = member.parameters[index];
+          if (prior?.packet_role) continue;
           const replacement = structuredClone(parameters[index]);
           if ((prior.input_mode === 'fixed') !== (replacement.input_mode === 'fixed'))
             throw Error('固定与可编辑字段之间的转换请单独保存。');
@@ -891,6 +931,7 @@ export class TelecommandController {
         draft.changed.add(member.command_id);
       }
     }
+    applySharedHeaderEdits(draft, source, definition);
     if (nextId === selectedId) return replaceCommand(draft, selectedId, definition);
     const index = draft.commands.findIndex(command => command.command_id === selectedId);
     const existedOnDisk = draft.originalCommands.some(command => command.command_id === selectedId);

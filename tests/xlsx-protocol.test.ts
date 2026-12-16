@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import { addCommand, createProtocolDraft } from '../packages/vtsuite-telecommand-ui/src/protocol-draft.js';
-import { importProtocolDraft, inspectHeader, mapProtocolSheet, openProtocolWorkbook } from '../packages/vtsuite-telecommand-ui/src/xlsx-protocol.js';
+import { importProtocolDraft, inspectHeader, mapProtocolSheet, openProtocolWorkbook, xlsxPacketChoices } from '../packages/vtsuite-telecommand-ui/src/xlsx-protocol.js';
 
 const roles = ['packet_version','packet_type','secondary_header_flag','primary_apid','sequence_flags','sequence_count',
   'packet_data_length','pus_version','pus_flags','service_type','service_subtype','packet_counter','spare','secondary_apid','source_address','destination_address','packet_checksum'];
@@ -88,4 +88,80 @@ test('enum defaults retain numeric zero and raw choices preserve leading zero by
   assert.equal(fields[0].input_options[0].value, 0);
   assert.equal(fields[1].input_type, '指令组合');
   assert.equal(fields[1].definition_default, '0001');
+});
+
+
+function reference(id: string, address = 0x0418) {
+  const command = importProtocolDraft(template, [{ name: id + '参数' }], id, id, '', undefined, { destination_address: address });
+  for (const field of command.parameters) {
+    if (field.packet_role) field.input_mode = field.initial_value == null ? 'fixed' : 'parameter';
+  }
+  return command;
+}
+
+test('XLSX prefers current, recent, then only applicable layout, ignoring duplicate payloads and invalid references', () => {
+  const current = reference('current'), same = reference('same'), recent = reference('recent', 0x0420);
+  const commands = [same, recent, current];
+  const result = xlsxPacketChoices(commands, 'current', 'recent');
+  assert.deepEqual(result.choices.map(c => c.command_id), ['current', 'recent']);
+  assert.equal(result.selected, 'current');
+  assert.equal(xlsxPacketChoices(commands, '', 'recent').selected, 'recent');
+  assert.equal(xlsxPacketChoices(commands, '').selected, '');
+  const broken = reference('broken');
+  broken.parameters.shift();
+  const ineligible = [broken, { ...recent, enabled: false }, { ...recent, binary_passthrough: true },
+    { ...recent, generator_type: 'memory_write' }, { ...recent, metadata: { telemetry_replacement: true } }];
+  assert.equal(xlsxPacketChoices([...ineligible, current], 'broken', 'recent').selected, 'current');
+  assert.deepEqual(xlsxPacketChoices(ineligible, 'recent').choices, []);
+});
+
+test('XLSX inherits ZLQ initial values, explicit empty choices and checksum, applying only validated HEX edits', () => {
+  const command = reference('source');
+  const field = (cmd: typeof command, role: string) => cmd.parameters.find((p: any) => p.packet_role === role);
+  const address = field(command, 'destination_address');
+  assert.deepEqual(address.input_options.map((o: any) => o.value), [0x0404, 0x0418, 0x0420]);
+  address.input_options = [];
+  address.metadata = { destination_options_configured: true };
+  command.interface_id = 'original-interface';
+  command.metadata.parameter_injection = true;
+  field(command, 'packet_checksum').checksum.algorithm = 'sum';
+  const [source] = xlsxPacketChoices([command], 'source').choices;
+  const apply = (overrides = {}) => importProtocolDraft(template, [{ name: '新字段' }], 'new', '新指令', '', source, overrides);
+  assert.equal(field(apply(), 'destination_address').initial_value, 0x0418);
+  const edited = apply({ destination_address: 0x0420, service_type: 0 });
+  assert.equal(field(edited, 'destination_address').initial_value, 0x0420);
+  assert.deepEqual(field(edited, 'destination_address').input_options, []);
+  assert.equal(field(edited, 'service_type').initial_value, 0);
+  assert.deepEqual(field(edited, 'service_subtype').input_options.map((o: any) => o.value), [3,4]);
+  assert.equal(field(edited, 'packet_checksum').checksum.algorithm, 'sum');
+  assert.equal(edited.metadata.xlsx_packet_reference, 'source');
+  assert.equal(edited.metadata.parameter_injection, undefined);
+  assert.equal(edited.interface_id, undefined);
+  assert.deepEqual(edited.parameters.filter((p: any) => !p.packet_role).map((p: any) => p.name), ['新字段']);
+  assert.equal(address.initial_value, 0x0418);
+  assert.throws(() => apply({ destination_address: 65536 }), /十六进制/);
+  assert.throws(() => apply({ service_type: '' }), /十六进制/);
+});
+
+test('XLSX reuses TW2 headers and shared prefix without copying the source payload or ZLQ fields', () => {
+  const standard = { command_id: 'STD', name: '标准', packet_format: 'tw2',
+    format: { include_header: true, packet_id: 'AA BB', packet_control: '00 12', packet_type: '0A' },
+    parameters: [{ name: '常量', input_mode: 'fixed', fixed_value: 'AA', metadata: { shared_packet_field: true } }, { name: '原数据' }] };
+  const [source] = xlsxPacketChoices([standard], 'STD').choices;
+  const result = importProtocolDraft(template, [{ name: '新数据' }], 'new', '导入', '', source);
+  assert.equal(result.packet_format, 'tw2');
+  assert.equal(result.command_packet_template.compiled_format.packet_id, 'AA BB');
+  assert.deepEqual(result.parameters.map((p: any) => p.name), ['常量', '新数据']);
+  assert.equal(result.metadata.pad_payload_to_even, false);
+});
+
+test('XLSX retains a legacy named destination as a numeric initial without changing its source', () => {
+  const source = reference('legacy');
+  const address = source.parameters.find((field: any) => field.packet_role === 'destination_address');
+  address.initial_value = '综2';
+  const choices = xlsxPacketChoices([source], 'legacy');
+  assert.equal(choices.selected, 'legacy');
+  const copy = importProtocolDraft(template, [{ name: 'value' }], 'copy', 'copy', '', choices.choices[0]);
+  assert.equal(copy.parameters.find((field: any) => field.packet_role === 'destination_address').initial_value, 0x0418);
+  assert.equal(address.initial_value, '综2');
 });

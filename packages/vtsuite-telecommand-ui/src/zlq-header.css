@@ -1,0 +1,26 @@
+.vtc-zlq-combo { display:inline-flex; position:relative; width:82px; flex:none; min-width:0; max-width:100%; align-items:center; }
+.vtc-zlq-combo[data-role=destination_address] { width:154px; }
+.vtc-zlq-combo.vtc-zlq-combo > input[role=combobox] {
+  width:100%; min-width:0; min-height:29px; height:30px; box-sizing:border-box; text-align:left;
+  padding:3px 7px; font:inherit; font-variant-numeric:tabular-nums; color:var(--tc-text);
+  background:var(--tc-bg); border:1px solid var(--tc-border); border-radius:5px; text-overflow:ellipsis;
+}
+.vtc-zlq-combo.vtc-zlq-combo > input[role=combobox]:has(+button) { padding-right:24px }
+.vtc-zlq-combo.vtc-zlq-combo > input[role=combobox]:focus { outline:1px solid var(--tc-accent); outline-offset:0; border-color:var(--tc-accent) }
+.vtc-zlq-combo.vtc-zlq-combo > input[aria-invalid=true] { outline:1px solid var(--dsw-alias-state-error-primary,#c52e39) }
+.vtc-zlq-combo.vtc-zlq-combo > button[type=button] {
+  position:absolute; inset:1px 1px 1px auto; display:grid; place-items:center;
+  padding:0; width:23px; min-width:0; min-height:0; height:auto; color:var(--tc-text);
+  background:transparent; border:0; border-radius:3px; box-shadow:none;
+}
+.vtc-zlq-combo.vtc-zlq-combo > button[type=button]:hover { background:var(--tc-layer2) }
+.vtc-zlq-menu {
+  position:fixed; z-index:2147483600; width:max-content; max-width:min(420px,95vw); box-sizing:border-box;
+  border:1px solid var(--dsw-alias-border-l2,#ccd4df); padding:3px; border-radius:6px;
+  background:var(--dsw-alias-bg-base,#fff); color:var(--dsw-alias-label-primary,#172239);
+  box-shadow:0 4px 16px #152d4a22; overflow:auto; overscroll-behavior:contain;
+  font-size:14px; line-height:22px; font-variant-numeric:tabular-nums; text-align:left;
+}
+.vtc-zlq-menu > [role=option] { border-radius:3px; padding:4px 9px; cursor:pointer; overflow-wrap:anywhere }
+.vtc-zlq-menu > [aria-selected=true] { color:var(--dsw-alias-state-business-primary,#1663c0); font-weight:600 }
+.vtc-zlq-menu > :is([data-active=true],:hover) { background:var(--dsw-alias-bg-layer-2,#ebf2fd) }
