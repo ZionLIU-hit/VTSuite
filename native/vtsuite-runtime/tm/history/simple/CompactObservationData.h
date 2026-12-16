@@ -9,7 +9,7 @@ class HistorySqliteCancellation;
 
 namespace VtmHistory {
 
-// Immutable payload tables inside the observation database. The caller owns
+// Sample identities and values are immutable. Block IDs are snapshot-local. The caller owns
 // WAL transactions, raw commit checks, coverage and the shared dictionaries.
 namespace CompactObservationData {
 
@@ -29,6 +29,15 @@ struct Block {
 
 QVector<Block> pack(std::span<const Observation> rows,const QSet<qint64>& stateVariables);
 void write(QSqlDatabase& db, const QVector<Block>& blocks, qint64& inserted, qint64& bytes);
+// Only includes freshly appended, contiguous blocks owned by this writer.
+struct RecentBlocks {
+    qint64 firstId=0, lastId=0, samples=0, bytes=0, batches=0;
+    bool due() const;
+    void record(qint64 last,qint64 count,qint64 rows,qint64 storageBytes);
+    QVector<Block> repack(QSqlDatabase& db,const QSet<qint64>& states) const;
+    void replace(QSqlDatabase& db,const QVector<Block>& blocks) const;
+};
+
 QVector<Observation> removeCommittedDuplicates(QSqlDatabase& db,
     std::span<const Observation> rows, qint64 durableSequence);
 
@@ -40,6 +49,7 @@ bool visitPlot(QSqlDatabase& db,const ReadRequest&,const SimplePlot::Window&,
 // One SQLite cursor obtains the compressed blocks for all selected axes.
 bool visitPairedBlocks(QSqlDatabase& db,const HistorySqliteCancellation& driver,const ReadRequest& request,bool scanWholeRecording,
     const std::atomic_bool& cancel,const PairedBlockVisitor& visitor);
+std::optional<Observation> readExact(QSqlDatabase& db,const ReadRequest&,const ObservationPageKey&);
 bool hasSamples(QSqlDatabase& db, const ReadRequest& request, const std::atomic_bool& cancel);
 qint64 count(QSqlDatabase& db, const ReadRequest& request, const std::atomic_bool& cancel);
 std::pair<qint64,qint64> sampleAndFrameCounts(QSqlDatabase& db,

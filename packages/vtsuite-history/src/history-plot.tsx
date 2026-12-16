@@ -281,6 +281,10 @@ const BASE_SVG = { left: 58, top: 18, right: 18, bottom: 28 };
 // QFontMetricsF height on the pinned Windows Qt reference for 11pt Microsoft YaHei UI.
 const VTM_XYZ_LINE_HEIGHT = 19.046875;
 
+function tickWidth(range: NumericRange) {
+  return Math.max(0, ...niceTicks(range, 5).map(value => tickTextWidth(labelTick(value))));
+}
+
 export function historyPlotInsets(mode: HistoryPlotType, plotWidth: number, _plotHeight?: number,
   xy?: { leftRange: NumericRange; rightRange?: NumericRange; rightTitle?: boolean }) {
   if (mode === 'xyz') {
@@ -289,7 +293,6 @@ export function historyPlotInsets(mode: HistoryPlotType, plotWidth: number, _plo
     return { left: side, top: side, right: side, bottom: side };
   }
   if (mode !== 'xy') return BASE_SVG;
-  const tickWidth = (range: NumericRange) => Math.max(0, ...niceTicks(range, 5).map(value => tickTextWidth(labelTick(value))));
   const left = Math.max(50, Math.ceil(tickWidth(xy?.leftRange ?? [0, 1]) + 37));
   const right = xy?.rightRange ? Math.max(30, Math.ceil(tickWidth(xy.rightRange) + (xy.rightTitle ? 34 : 13))) : 18;
   const fit = Math.min(1, Math.max(0, plotWidth - 60) / (left + right));
@@ -403,14 +406,14 @@ let xyzAxisMeasureContext: CanvasRenderingContext2D | null | undefined;
 function historyXYZTextMetrics() {
   if (xyzAxisMeasureContext === undefined && typeof document !== 'undefined') {
     xyzAxisMeasureContext = document.createElement('canvas').getContext('2d');
-    if (xyzAxisMeasureContext) xyzAxisMeasureContext.font = '13px "Microsoft YaHei UI", "Segoe UI", sans-serif';
+    if (xyzAxisMeasureContext) xyzAxisMeasureContext.font = '15px "Microsoft YaHei UI", "Segoe UI", sans-serif';
   }
   const context = xyzAxisMeasureContext;
   const fallback = (text: string) => Array.from(text).length * 8;
   const font = context?.measureText('Mg');
   return {
     measureText: context ? (text: string) => Math.round(context.measureText(text).width) : fallback,
-    lineHeight: Math.round((font?.fontBoundingBoxAscent ?? 12) + (font?.fontBoundingBoxDescent ?? 4)),
+    lineHeight: Math.round((font?.fontBoundingBoxAscent ?? 14) + (font?.fontBoundingBoxDescent ?? 4)),
   };
 }
 
@@ -853,9 +856,9 @@ function referenceHeading(name: string, id: string | undefined, width: number) {
   const fit = (text: string, available: number) => {
     let used = 0, prefix = '';
     for (const character of text) {
-      used += character.codePointAt(0)! > 255 ? 12 : 7;
+      used += character.codePointAt(0)! > 255 ? 14 : 8;
       if (used > available) return prefix + '…';
-      if (used <= available - 12) prefix += character;
+      if (used <= available - 14) prefix += character;
     }
     return text;
   };
@@ -1026,11 +1029,23 @@ let tickMeasure: CanvasRenderingContext2D | null | undefined;
 function tickTextWidth(text: string) {
   if (tickMeasure === undefined && typeof document !== 'undefined') {
     tickMeasure = document.createElement('canvas').getContext('2d');
-    if (tickMeasure) tickMeasure.font = '11pt "Microsoft YaHei UI", "Segoe UI", sans-serif';
+    if (tickMeasure) tickMeasure.font = '16px "Microsoft YaHei UI", "Segoe UI", sans-serif';
   }
   return tickMeasure?.measureText(text).width
-    ?? Array.from(text).reduce((width, character) => width + ((character.codePointAt(0) ?? 0) > 255 ? 15 : 8), 0);
+    ?? Array.from(text).reduce((width, character) => width + ((character.codePointAt(0) ?? 0) > 255 ? 16 : 8), 0);
 }
+function fitPlotText(text: string, width: number) {
+  if (tickTextWidth(text) <= width) return text;
+  const chars = Array.from(text);
+  let end = 0, upper = chars.length;
+  while (end + 1 < upper) {
+    const middle = Math.floor((end + upper) / 2);
+    if (tickTextWidth(chars.slice(0, middle).join('') + '…') <= width) end = middle;
+    else upper = middle;
+  }
+  return chars.slice(0, end).join('') + '…';
+}
+
 function horizontalTicks(range: [number, number], width: number, label: (value: number) => string) {
   for (let count = 5; count >= 2; count--) {
     const ticks = Array.from({ length: count }, (_, i) => {
@@ -1041,7 +1056,8 @@ function horizontalTicks(range: [number, number], width: number, label: (value: 
       const left = ratio * width - (i === 0 ? 0 : i === count - 1 ? labelWidth : labelWidth / 2);
       return { value, text, left, right: left + labelWidth };
     });
-    if (count === 2 || ticks.every((tick, index) => !index || ticks[index - 1]!.right + 6 <= tick.left)) return ticks;
+    if (ticks.every((tick, index) => !index || ticks[index - 1]!.right + 8 <= tick.left)) return ticks;
+    if (count === 2) return [{ ...ticks[0]!, text: fitPlotText(ticks[0]!.text, width) }];
   }
   return [];
 }
@@ -1051,7 +1067,7 @@ type LegendPosition = { left: number; top: number };
 type LegendSize = { width: number; height: number };
 type ReferenceLabelDragPosition = { lineId: string; seriesId: string; position: PlotReferenceLabelPosition };
 const PLOT_ITEM_DRAG_THRESHOLD = 4;
-const REFERENCE_LABEL_HEIGHT = 46;
+const REFERENCE_LABEL_HEIGHT = 56;
 const REFERENCE_LABEL_STEP = REFERENCE_LABEL_HEIGHT + 3;
 
 function fitLegendPosition(position: LegendPosition, box: LegendSize, surface: LegendSize): LegendPosition {
@@ -1242,7 +1258,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   }, [plotSettings?.showLegend]);
   const plotWidth = Math.max(240, surfaceSize.width || width || 760);
   const plotHeight = Math.max(220, surfaceSize.height || height);
-  const baseInsets = historyPlotInsets(mode, plotWidth, plotHeight);
+  const baseInsets = (mode === 'time' || mode === 'step') && plotSettings?.axes.x.label
+    ? { ...BASE_SVG, bottom: 56 } : historyPlotInsets(mode, plotWidth, plotHeight);
   const baseInnerWidth = Math.max(mode === 'xy' ? 60 : 120, plotWidth - baseInsets.left - baseInsets.right);
   const innerHeight = Math.max(100, plotHeight - baseInsets.top - baseInsets.bottom);
   const series = useMemo<NormalizedHistoricalPlotSeries[]>(() =>
@@ -1595,6 +1612,13 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
 
     if (mode === 'time' || mode === 'step') {
       const xRange = configuredBounds(plotSettings?.axes.x, [], timeBounds);
+      // Reserve room for large values and optional axis titles without shifting ordinary single-axis plots.
+      const showRightAxis = rightNumeric.length > 0 || series.some(item => seriesAxisById.get(item.variableId) === 'right');
+      const left = Math.max(SVG.left, Math.ceil(tickWidth(yBounds)) + (yAxis?.label ? 37 : 13));
+      const right = showRightAxis ? Math.ceil(tickWidth(rightBounds)) + (plotSettings?.axes.right.label ? 34 : 13) : SVG.right;
+      const fit = Math.min(1, (plotWidth - 120) / (left + right));
+      const insets = { ...SVG, left: left * fit, right: right * fit };
+      const plotRight = plotWidth - insets.right;
       const paths = series.map((item, index) => {
         let prior: HistoricalPlotPoint | undefined;
         const valueMode = valueModeBySeriesId.get(item.variableId) ?? activeValueMode;
@@ -1609,7 +1633,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           return x === undefined || y === undefined ? undefined : { point, x, y, breakBefore };
         });
         const path = makeSeries(item, values, index, xRange,
-          seriesAxisById.get(item.variableId) === 'right' ? rightBounds : yBounds);
+          seriesAxisById.get(item.variableId) === 'right' ? rightBounds : yBounds, insets);
         if (!activitySeries.has(item)) return path;
         path.activityBands = item.points.flatMap(point => {
           if (!point.denseStateActivity || !/^\d+$/.test(point.stateActivityFromNs ?? '')
@@ -1619,8 +1643,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           const maximum = numberValue(String(point.stateActivityMaximum ?? point.stateActivityMaximumExactText ?? ''));
           if (from === undefined || to === undefined || minimum === undefined || maximum === undefined) return [];
           const axisRange = seriesAxisById.get(item.variableId) === 'right' ? rightBounds : yBounds;
-          const x1 = scale(from, xRange, SVG.left, SVG.left + innerWidth);
-          const x2 = scale(to, xRange, SVG.left, SVG.left + innerWidth);
+          const x1 = scale(from, xRange, insets.left, plotRight);
+          const x2 = scale(to, xRange, insets.left, plotRight);
           const y1 = scale(maximum, axisRange, SVG.top, SVG.top + innerHeight, true);
           const y2 = scale(minimum, axisRange, SVG.top, SVG.top + innerHeight, true);
           const bandWidth = Math.max(1.5, Math.abs(x2 - x1));
@@ -1634,7 +1658,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         return path;
       });
       return { paths, axes: [], referencePaths: [], xBounds: xRange, yBounds, rightBounds,
-        showRightAxis: rightNumeric.length > 0 || series.some(item => seriesAxisById.get(item.variableId) === 'right'),
+        showRightAxis, insets,
         xLabel: plotSettings?.axes.x.label || '接收时间（起始后秒）',
         yLabel: yAxis?.label || (activeValueMode === 'raw' ? '源码值' : '工程值'), timeAxis: true, timeOrigin: origin };
     }
@@ -2142,7 +2166,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   const automaticXYZLegend = trajectoryLegend && !legendSize && (!useSavedLegend
     || (savedLegend.positionMode === 'right' && savedLegend.sizeMode !== 'manual' && savedLegend.y === 4));
   const manualLegendSize = savedLegend?.sizeMode === 'manual' || Boolean(legendSize);
-  const legendColumnsMode: '1' | '2' | 'manual' = manualLegendSize ? 'manual' : built.paths.length <= 4 ? '1' : '2';
+  const legendWidth = useSavedLegend ? plotWidth * savedLegend.width / 100 : plotWidth - 24;
+  const legendColumnsMode: '1' | '2' | 'manual' = manualLegendSize ? 'manual'
+    : built.paths.length <= 4 || plotWidth < 540 || legendWidth < 360 || trajectoryLegend ? '1' : '2';
   const previewPosition = legendPosition ? fitLegendPosition(legendPosition,
     legendSize ?? legendMeasuredSize ?? { width: 0, height: 0 },
     { width: surfaceSize.width || plotWidth, height: surfaceSize.height || plotHeight }) : undefined;
@@ -2434,7 +2460,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     setReferencePreview(undefined);
     setDragVisual('idle');
   };
-  const referenceLabelWidth = Math.min(212, innerWidth);
+  const referenceLabelWidth = Math.min(230, innerWidth);
   const referenceLabelSize = { width: referenceLabelWidth, height: REFERENCE_LABEL_HEIGHT };
   const referencePlotSize = { width: innerWidth, height: innerHeight };
   const referenceLabelPoint = (event: React.PointerEvent<SVGGElement>) => {
@@ -3123,11 +3149,11 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       {(mode === 'time' || mode === 'step') && plotSettings?.axes.left.label && <text x="14"
         y={SVG.top + innerHeight / 2} textAnchor="middle" transform={`rotate(-90 14 ${SVG.top + innerHeight / 2})`}>{plotSettings.axes.left.label}</text>}
       {(mode === 'time' || mode === 'step') && built.showRightAxis && plotSettings?.axes.right.label && <text
-        x={plotWidth - 12} y={SVG.top + innerHeight / 2} textAnchor="middle"
-        transform={`rotate(90 ${plotWidth - 12} ${SVG.top + innerHeight / 2})`}>{plotSettings.axes.right.label}</text>}
+        x={plotWidth - 15} y={SVG.top + innerHeight / 2} textAnchor="middle"
+        transform={`rotate(90 ${plotWidth - 15} ${SVG.top + innerHeight / 2})`}>{plotSettings.axes.right.label}</text>}
       {mode === 'xy' && built.showRightAxis && plotSettings?.axes.right.label && <text
-        x={plotWidth - 12} y={SVG.top + innerHeight / 2} textAnchor="middle"
-        transform={`rotate(90 ${plotWidth - 12} ${SVG.top + innerHeight / 2})`}>{plotSettings.axes.right.label}</text>}
+        x={plotWidth - 15} y={SVG.top + innerHeight / 2} textAnchor="middle"
+        transform={`rotate(90 ${plotWidth - 15} ${SVG.top + innerHeight / 2})`}>{plotSettings.axes.right.label}</text>}
       {(mode === 'time' || mode === 'step' || mode === 'xy') && plotSettings?.referenceLines.map(saved => {
         const preview = referencePreview ?? linkedReferencePreview;
         const line = preview?.id === saved.id ? { ...preview, labelPositions: saved.labelPositions } : saved;
@@ -3135,8 +3161,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         const coordinate = referenceCoordinate(line);
         if (coordinate === undefined) return null;
         const right = SVG.left + innerWidth;
-        const closeToRight = coordinate > right - 100;
         const labelText = line.label || (line.axis === 'right' ? '右轴' : isX ? 'X' : 'Y') + ' = ' + labelTick(line.value);
+        const closeToRight = coordinate > right - tickTextWidth(labelText) - 8 && coordinate > SVG.left + innerWidth / 2;
         const readouts = isX ? referenceCurveReadouts(coordinate, line) : [];
         const cardWidth = referenceLabelWidth;
         const cardLeft = coordinate + cardWidth + 8 <= right ? coordinate + 8
@@ -3164,8 +3190,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           return { entry, visible: true, x: SVG.left + fitted.left, y: SVG.top + fitted.top };
         });
         const hiddenReadouts = positioned.filter(item => !item.visible);
-        const volume = Math.max(8, Math.floor((cardWidth - 16) / 7));
-        const shorten = (value: string) => value.length > volume ? value.slice(0, volume - 1) + '…' : value;
+        const shorten = (value: string) => fitPlotText(value, cardWidth - 16);
         return <g key={line.id} data-reference-line-id={line.id} data-reference-axis={line.axis}>
           <line x1={isX ? coordinate : SVG.left} y1={isX ? SVG.top : coordinate}
             x2={isX ? coordinate : right} y2={isX ? SVG.top + innerHeight : coordinate}
@@ -3187,9 +3212,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
             <title>{`${entry.name}\n${entry.timeText}\n${entry.exactValue}`}</title>
             <rect width={cardWidth} height={REFERENCE_LABEL_HEIGHT} rx="3" className="vh-reference-readout-bg"/>
             <path d="M 1 4 V 41" stroke={entry.color} strokeWidth="2"/>
-            <text x="7" y="11" className="vh-reference-series-name">{entry.heading}</text>
-            <text x="7" y="23" className="vh-reference-time">{shorten(entry.timeText)}</text>
-            <text x="7" y="39" className="vh-reference-value">{shorten(entry.value)}</text>
+            <text x="7" y="14" className="vh-reference-series-name">{entry.heading}</text>
+            <text x="7" y="30" className="vh-reference-time">{shorten(entry.timeText)}</text>
+            <text x="7" y="49" className="vh-reference-value">{shorten(entry.value)}</text>
           </g>)}
           {hiddenReadouts.length > 0 && <text className="vh-reference-coordinate" x={cardLeft + 4} y={SVG.top + innerHeight - 2}>
             <title>{hiddenReadouts.map(({ entry }) => `${entry.name}  ${entry.timeText}  ${entry.exactValue}`).join('\n')}</title>
@@ -3233,7 +3258,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           ? '概览显示 ' + displayed + ' / ' + original + ' 点，放大可查看局部细节。\n' : '';
         return <button key={series.id} data-legend-series-id={series.id} data-curve-transfer={!!onLegendCurveDrag}
       data-curve-dragging={legendCurveDragging === series.id || undefined}
-      title={overview + (onLegendCurveDrag ? '点击显隐曲线，拖到兼容子图可移动曲线，按 Alt 拖动图例框' : '点击显隐曲线，按 Alt 拖动图例框')}
+      title={(trajectory ? [trajectory.label || '三维轨迹', trajectory.xId, trajectory.yId, trajectory.zId].join(' · ')
+        : [series.name, series.unit].filter(Boolean).join(' ')) + '\n' + overview + (onLegendCurveDrag ? '点击显隐曲线，拖到兼容子图可移动曲线，按 Alt 拖动图例框' : '点击显隐曲线，按 Alt 拖动图例框')}
       aria-pressed={isSeriesVisible(series.id)} onClick={() => { if (!suppressLegendClick.current) toggleSeries(series.id); }}
       onPointerDown={event => startLegendCurve(event, series)} onPointerMove={moveLegendCurve}
       onPointerUp={event => endLegendCurve(event)} onPointerCancel={event => endLegendCurve(event, true)}
@@ -3446,7 +3472,10 @@ export async function captureHistoryPlotCanvas(svg: SVGSVGElement, pixelRatio = 
   const background = legend ? getComputedStyle(legend).backgroundColor : '#ffffff';
   const first = entries[0]?.getBoundingClientRect();
   const lineHeight = Math.ceil(first?.height ?? 22);
-  const columns = first ? Math.max(1, Math.floor(rect.width / Math.max(90,first.width+5))) : 1;
+  // Full export needs enough space for the longest name, including labels truncated in the viewport.
+  const entryWidth = fullLegend ? entries.reduce((widest, node) =>
+    Math.max(widest, node.scrollWidth + 10, tickTextWidth(node.textContent ?? '') + 40), 90) : 0;
+  const columns = entryWidth ? Math.max(1, Math.floor(rect.width / entryWidth)) : 1;
   const extra = fullLegend && entries.length ? Math.ceil(entries.length / columns)*lineHeight+8 : 0;
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(rect.width*scale); canvas.height = Math.ceil((rect.height+extra)*scale);
@@ -3484,7 +3513,9 @@ export async function captureHistoryPlotCanvas(svg: SVGSVGElement, pixelRatio = 
         ctx.fillRect(left+2,mid-1,16,2);
         ctx.font=style.font || `${style.fontSize} ${style.fontFamily}`;
         ctx.fillStyle=style.color;ctx.textBaseline='middle';
-        ctx.fillText((entry.textContent??'').trim(),left+21,mid,Math.max(1,(fullLegend?width/columns:item.width)-22));
+        const label = (entry.textContent ?? '').trim();
+        const space = Math.max(1, (fullLegend ? width / columns : item.width) - 30);
+        ctx.fillText(label, left + 23, mid, space);
       });
       ctx.restore();
     }

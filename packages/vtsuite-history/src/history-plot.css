@@ -49,7 +49,7 @@
   min-height: 220px;
   flex: 1;
   color: var(--tm-muted, #667085);
-  font: 11pt "Microsoft YaHei UI", var(--dsw-font-sans, "Segoe UI", sans-serif);
+  font: 16px "Microsoft YaHei UI", var(--dsw-font-sans, "Segoe UI", sans-serif);
   touch-action: none;
   user-select: none;
 }
@@ -76,7 +76,7 @@
 
 .vh-reference-coordinate,
 .vh-reference-readout {
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .vh-reference-readout {
@@ -95,7 +95,7 @@
 }
 
 .vh-reference-value {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
 }
 
@@ -110,7 +110,7 @@
 
 .vh-xyz-axis-title,
 .vh-xyz-axis-tick-label {
-  font-size: 13px;
+  font-size: 15px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -152,7 +152,7 @@
   right: 10px;
   display: flex;
   width: max-content;
-  max-width: min(440px, calc(100% - 24px));
+  max-width: min(520px, calc(100% - 24px));
   max-height: min(260px, calc(100% - 24px));
   flex-direction: column;
   overflow: hidden;
@@ -161,7 +161,7 @@
   border-radius: 5px;
   background: color-mix(in srgb, var(--tm-bg, #fff) 95%, transparent);
   box-shadow: var(--dsw-elevation-subtle, 0 3px 10px #00000018);
-  font-size: 13px;
+  font-size: 16px;
   cursor: grab;
   touch-action: none;
   user-select: none;
@@ -196,7 +196,7 @@
 
 .vh-plot-legend-items {
   display: grid;
-  grid-template-columns: max-content;
+  grid-template-columns: minmax(0, max-content);
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
@@ -205,7 +205,7 @@
 }
 
 .vh-plot-legend-items[data-columns='1'] {
-  grid-template-columns: max-content;
+  grid-template-columns: minmax(0, max-content);
 }
 
 .vh-plot-legend-items[data-columns='2'] {
@@ -213,7 +213,7 @@
 }
 
 .vh-plot-legend-items[data-columns='manual'] {
-  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
 }
 
 .vh-plot-legend button {
@@ -223,7 +223,7 @@
   max-width: 100%;
   align-items: center;
   gap: 7px;
-  min-height: 22px;
+  min-height: 25px;
   padding: 1px 4px;
   border: 0;
   border-radius: 3px;
@@ -231,7 +231,7 @@
   color: inherit;
   text-align: left;
   cursor: pointer;
-  font: 13px/1.3 "Microsoft YaHei UI", var(--dsw-font-sans, "Segoe UI", sans-serif);
+  font: 16px/1.3 "Microsoft YaHei UI", var(--dsw-font-sans, "Segoe UI", sans-serif);
 }
 
 .vh-plot-legend button:hover {
@@ -265,7 +265,11 @@
 
 .vh-plot-legend small {
   color: var(--tm-muted, #667085);
-  font-size: 12px;
+  font-size: 14px;
+  max-width: 45%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   flex-shrink: 0;
 }
 
@@ -281,16 +285,13 @@
 }
 .vh-trajectory-legend button {
   width: auto;
-  height: 22px;
+  height: 25px;
   padding: 0 4px;
-  font-size: 13px;
   white-space: nowrap;
 }
 .vh-trajectory-legend i { width: 17px; flex-shrink: 0; }
 .vh-trajectory-legend small {
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  max-width: 60%;
 }
 
 .vh-plot-legend-resize {
@@ -354,14 +355,14 @@
   width: max-content;
   z-index: 7;
   min-width: 156px;
-  max-width: 280px;
+  max-width: min(320px, calc(100% - 16px));
   padding: 6px 9px;
   border: 1px solid var(--tm-border, #c8d2e0);
   border-radius: 6px;
   background: color-mix(in srgb, var(--tm-bg, #ffffff) 96%, transparent);
   color: var(--tm-text, #1f2937);
   box-shadow: 0 4px 12px #0000001c;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.35;
 }
 
@@ -410,7 +411,7 @@
   white-space: nowrap;
   color: var(--tm-muted, #667085);
   font-family: ui-monospace, Consolas, monospace;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: inherit;
   flex-shrink: 0;
 }
@@ -420,7 +421,7 @@
   margin-top: 2px;
   color: var(--tm-muted, #667085);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .vh-callout-value {
@@ -429,7 +430,7 @@
   gap: 5px;
   margin-top: 3px;
   font-weight: 600;
-  font-size: 13px;
+  font-size: 15px;
   font-variant-numeric: tabular-nums;
   word-break: break-word;
 }
@@ -437,7 +438,7 @@
 .vh-callout-value small {
   color: var(--tm-muted, #667085);
   font-weight: 400;
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .vh-callout-value .vh-callout-unit {
@@ -472,7 +473,7 @@
   border-radius: 4px;
   background: #fffbeb;
   color: #92400e;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
   white-space: nowrap;
   box-shadow: 0 2px 6px #0001;
@@ -520,8 +521,7 @@
   }
 
   .vh-plot-callout {
-    max-width: 185px;
-    font-size: 11px;
+    max-width: min(245px, calc(100% - 16px));
   }
 }
 

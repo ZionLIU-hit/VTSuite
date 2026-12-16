@@ -179,7 +179,7 @@ dialog.vh-floating-tool{position:fixed;inset:auto;z-index:1850;margin:0}
 .vh-curve-drag-preview[data-compatible='true']{border-color:var(--vh-accent)}
 .vh-plot-legend button[data-curve-transfer='true']{cursor:grab;touch-action:none}
 .vh-figure-panel:focus-visible{outline:2px solid var(--vh-accent);outline-offset:-2px}
-.vh-figure-title{flex:none;padding:2px 8px;text-align:center;color:var(--vh-text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vh-figure-title{flex:none;font-size:16px;padding:2px 8px;text-align:center;color:var(--vh-text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .vh-figure-options{display:flex;gap:6px 12px;flex-wrap:wrap;padding:9px;border-bottom:1px solid var(--vh-line);max-height:160px;overflow:auto}
 .vh-figure-options label{display:flex;gap:4px;align-items:center}
 .vh-figure-trajectories{display:grid;flex:1 1 100%;min-width:0;gap:6px}

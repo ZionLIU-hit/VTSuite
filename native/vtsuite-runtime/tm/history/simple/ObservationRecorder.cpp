@@ -1805,6 +1805,7 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
             }
         }
 
+        store->sealOpenBlocks();
         checkpointWorker.stop(true);
         const auto totals=store->statistics();
         const auto walTotals=checkpointWorker.statistics();
