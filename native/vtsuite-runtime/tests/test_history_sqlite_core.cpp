@@ -18,6 +18,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -118,6 +119,160 @@ class HistorySqliteCoreTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void compactSmallAppendsKeepExactSamplesAndFrozenReads()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString file=temp.filePath("recording.sqlite");
+        auto writer=createCompactObservationStore(file);
+        Variable scalar{1,"v","v"}, state{2,"s","s"};
+        scalar.type=TelemetryDataType::UInt64;
+        scalar.bitWidth=64;
+        state.type=TelemetryDataType::UInt8;
+        state.bitWidth=8;
+        state.state=true;
+        writer->initialize("session","fp",{scalar,state},
+                           {{1,"source","main","clock",1},{2,"source","main","clock",2}});
+        auto live=openExistingRowSQLite(file,"session","fp");
+        QVERIFY(live);
+        constexpr int n=128;
+        constexpr qint64 step=500000000, base=60000000000LL;
+        const ReadRequest all{{1,2},base,base+n*step,n};
+        QVector<Observation> expected;
+        for (int i=0;i<n;++i) {
+            Observation point;
+            point.variable=1;
+            point.sequence=i+1;
+            point.logical=1;
+            point.domain=(i>=36 && i<64) ? 2 : 1;
+            // Two equal timestamps, a clock reversal and a minute boundary.
+            point.timeNs=base+step*(i==17 ? 16 : i==42 ? 39 : i);
+            point.receiveNs=point.timeNs+7;
+            if (i%4) point.productionNs=point.timeNs-11;
+            point.raw=Value::unsignedInteger((quint64(1)<<63)+i);
+            point.engineering=Value::real(i==17 ? -0.0 : i*0.125);
+            point.quality=i==12 ? DataQuality::Stale : DataQuality::Valid;
+            point.applicability=TelemetryApplicability::Applicable;
+            auto code=point;
+            code.variable=2;
+            code.raw=code.engineering=Value::unsignedInteger(i>=22 && i<26);
+            QVector<Observation> batch{point,code};
+            if (i==16) {
+                point.ordinal=1;
+                point.raw=Value::signedInteger(-7);
+                batch.append(point);
+            }
+            writer->append(batch,i+1);
+            expected+=batch;
+            if (i==0 || i==63 || i==n-1) QCOMPARE(live->count(all),expected.size());
+        }
+        writer->markAllCoverage({1,n},n);
+        writer->sealOpenBlocks();
+        writer->sealOpenBlocks();
+        QCOMPARE(writer->statistics().observations,expected.size());
+        QCOMPARE(live->count(all),expected.size());
+        live.reset();
+        writer.reset();
+
+        // Replaying a previously committed batch on restart must be idempotent.
+        writer=createCompactObservationStore(file);
+        writer->initialize("session","fp",{},{});
+        writer->append(expected,n);
+        QCOMPARE(writer->statistics().observations,0);
+        writer.reset();
+        HistorySql::Connection db(file,true);
+        auto blocks=HistorySql::sql(db.db,QStringLiteral(
+            "SELECT COUNT(*),SUM(samples),COUNT(DISTINCT time_cell) FROM compact_block"));
+        QVERIFY(blocks.next());
+        QVERIFY(blocks.value(0).toInt()<n);
+        QCOMPARE(blocks.value(1).toLongLong(),expected.size());
+        QCOMPARE(blocks.value(2).toInt(),2);
+        auto reader=openExistingRowSQLite(file,"session","fp");
+        QVERIFY(reader);
+        const auto coverage=reader->globalCoverage(n);
+        QCOMPARE(coverage.size(),1);
+        QCOMPARE(coverage.first().first,1);
+        QCOMPARE(coverage.first().last,n);
+        std::stable_sort(expected.begin(),expected.end(),[](const auto& a,const auto& b) {
+            return a.timeNs<b.timeNs;
+        });
+        for (int key : {1,2}) {
+            auto request=all;
+            request.variables={key};
+            QVector<Observation> series;
+            for (const auto& sample:expected) if (sample.variable==key) series.append(sample);
+            QVERIFY(reader->readPage(request,{},n+1)==series);
+            std::reverse(series.begin(),series.end());
+            QVERIFY(reader->readDirectedPage(request,{},n+1,PageDirection::Reverse)==series);
+        }
+        auto frozen=all;
+        frozen.variables={1};
+        frozen.fromNs=frozen.toNs=base+16*step;
+        frozen.upperSequence=17;
+        QCOMPARE(reader->count(frozen),2);
+        const auto exact=reader->readExact(frozen,{frozen.fromNs,17,1,1});
+        QVERIFY(exact && exact->raw==Value::signedInteger(-7));
+        frozen.upperSequence=18;
+        frozen.lowerSequenceExclusive=17;
+        QCOMPARE(reader->count(frozen),1);
+        frozen.productionTime=true;
+        frozen.fromNs=frozen.toNs=base+16*step-11;
+        QCOMPARE(reader->count(frozen),1);
+        const auto prod=reader->readExact(frozen,{frozen.fromNs,18,1,0});
+        QVERIFY(prod && prod->sequence==18);
+        frozen.domains={2};
+        QVERIFY(!reader->readExact(frozen,{frozen.fromNs,18,1,0}));
+    }
+
+    void compactMaintenanceDoesNotBlockOrInvalidateReaders()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString file=temp.filePath("live.sqlite");
+        auto writer=createCompactObservationStore(file);
+        writer->initialize("live","fp",{{1,"v","v"}},{{1,"source","c","clock",1}});
+        auto reader=openExistingRowSQLite(file,"live","fp");
+        HistorySql::Connection other(file,false);
+        const ReadRequest all{{1},0,100,48};
+        QVector<Observation> expected;
+        const auto append=[&](int first,int last) {
+            for (int i=first;i<=last;++i) {
+                Observation p;
+                p.variable=p.domain=1;
+                p.timeNs=p.receiveNs=p.sequence=i;
+                p.raw=p.engineering=Value::unsignedInteger(i);
+                p.quality=DataQuality::Valid;
+                writer->append(std::span(&p,1),i);
+                expected.append(p);
+            }
+        };
+        append(1,16);
+        HistorySql::sql(other.db,QStringLiteral("BEGIN IMMEDIATE"));
+        QElapsedTimer timer;
+        timer.start();
+        writer->sealOpenBlocks();
+        QVERIFY(timer.elapsed()<1500);
+        HistorySql::sql(other.db,QStringLiteral("ROLLBACK"));
+        QVERIFY(reader->readPage(all,{},48)==expected);
+
+        append(17,32);
+        auto pinned=reader->cursor(all);
+        auto visible=pinned->next(1);
+        writer->sealOpenBlocks();
+        visible+=pinned->next(48);
+        QVERIFY(visible==expected);
+        pinned.reset();
+        append(33,48);
+        // Simulate failure between retiring small blocks and writing replacements.
+        HistorySql::sql(other.db,QStringLiteral(
+            "CREATE TRIGGER abort_repack BEFORE INSERT ON compact_block "
+            "WHEN NEW.samples>1 BEGIN SELECT RAISE(IGNORE); END"));
+        QVERIFY_EXCEPTION_THROWN(writer->sealOpenBlocks(),std::exception);
+        QVERIFY(reader->readPage(all,{},48)==expected);
+        QCOMPARE(reader->count(all),48);
+        QCOMPARE(writer->statistics().observations,48);
+    }
+
     void compactCountHonorsPartialBlocksAndFrozenSequences()
     {
         QTemporaryDir temp;

@@ -17,6 +17,7 @@
 #include <QLibrary>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QScopeGuard>
 #include <QSqlDriver>
 #include <QSqlQuery>
 #include <QVariant>
@@ -969,6 +970,37 @@ public:
         return mergeRanges(std::move(result), upperSequence);
     }
 
+    void sealOpenBlocks() override
+    {
+        if (!compact_ || !writable_ || !recent_.batches) return;
+        const auto run=std::exchange(recent_,{});
+        // The append has already committed. A skipped merge (e.g. a busy
+        // database) leaves fully readable small blocks, never pending data.
+        auto& db=connection_->db;
+        try {
+            const auto blocks=run.repack(db,compactStateVariables_);
+            if (blocks.isEmpty()) return;
+            const auto turn=writerPriority_.acquire();
+            // Do not spend the live recorder's lock-recovery budget on an
+            // optional repack. Restore its busy handler even on cancellation.
+            auto timeout=HistorySql::sql(db,QStringLiteral("PRAGMA busy_timeout"));
+            if (!timeout.next()) return;
+            const int previous=timeout.value(0).toInt();
+            timeout.finish();
+            HistorySql::sql(db,QStringLiteral("PRAGMA busy_timeout=0"));
+            const auto restore=qScopeGuard([&] {
+                QSqlQuery reset(db);
+                if (!reset.exec(QStringLiteral("PRAGMA busy_timeout=%1").arg(previous)))
+                    qWarning()<<"Could not restore SQLite busy timeout:"<<reset.lastError();
+            });
+            executeTransaction([&] { run.replace(db,blocks); },0);
+        } catch (const HistorySql::TransientLockError&) {
+            // BEGIN failed or executeTransaction already rolled back. A
+            // failed rollback is a distinct exception and must propagate.
+            return;
+        }
+    }
+
     bool usesCompactBlocks() const override { return compact_; }
     bool supportsSequenceRead() const override { return !compact_; }
 
@@ -1410,20 +1442,7 @@ public:
         if (request.variables.size() != 1 || request.fromNs > request.toNs
             || request.upperSequence < 1 || identity.sequence < 1
             || identity.sequence > request.upperSequence) return {};
-        if (compact_) {
-            if (identity.timeNs < request.fromNs || identity.timeNs > request.toNs) return {};
-            auto scoped=request;
-            scoped.fromNs=scoped.toNs=identity.timeNs;
-            auto stream=CompactObservationData::cursor(connection_->db,scoped,PageDirection::Forward,
-                identity,PageBoundary::IncludeEqualFrame);
-            for (auto rows=stream->next(32);!rows.isEmpty();rows=stream->next(32)) {
-                for (const auto& row:rows) {
-                    if (row.sequence!=identity.sequence || row.logical!=identity.logical) return {};
-                    if (!identity.ordinal || row.ordinal==*identity.ordinal) return row;
-                }
-            }
-            return {};
-        }
+        if (compact_) return CompactObservationData::readExact(connection_->db,request,identity);
         RequestFilter filter = requestFilter(request);
         filter.sql += QStringLiteral(" AND sequence=? AND logical_frame=? AND %1=?")
             .arg(request.productionTime ? QStringLiteral("production_ns")
@@ -1859,16 +1878,23 @@ private:
         packing.start();
         const auto blocks=CompactObservationData::pack(rows,compactStateVariables_);
         const auto packingNs=packing.nsecsElapsed();
-        qint64 inserted=0,bytes=0;
-        QElapsedTimer priorityWait;
-        priorityWait.start();
-        const auto turn=writerPriority_.acquire();
-        recordWriterWait(priorityWait.nsecsElapsed());
-        executeTransaction([&] {
-            inserted=bytes=0;
-            CompactObservationData::write(connection_->db,blocks,inserted,bytes);
-        });
+        qint64 inserted=0,bytes=0,lastId=0;
+        {
+            QElapsedTimer priorityWait;
+            priorityWait.start();
+            const auto turn=writerPriority_.acquire();
+            recordWriterWait(priorityWait.nsecsElapsed());
+            executeTransaction([&] {
+                inserted=bytes=0;
+                CompactObservationData::write(connection_->db,blocks,inserted,bytes);
+                auto id=HistorySql::sql(connection_->db,QStringLiteral("SELECT last_insert_rowid()"));
+                if (!id.next()) storeFail(QStringLiteral("Missing compact observation row id"));
+                lastId=id.value(0).toLongLong();
+            });
+        }
         for (const auto& block:blocks) compactUpper_=qMax(compactUpper_,block.lastSequence);
+        recent_.record(lastId,blocks.size(),inserted,bytes);
+        if (recent_.due()) sealOpenBlocks();
         QMutexLocker lock(&statsMutex_);
         stats_.observations+=inserted;
         stats_.bytes+=bytes;
@@ -1909,7 +1935,7 @@ private:
     }
 
     template<class Operation>
-    void executeTransaction(Operation&& operation)
+    void executeTransaction(Operation&& operation,int retries=2)
     {
         QSqlDatabase& db = connection_->db;
         HistorySql::retryTransientLocks([&] {
@@ -1939,7 +1965,7 @@ private:
         }, [this] {
             QMutexLocker lock(&statsMutex_);
             ++stats_.busyRetryCount;
-        });
+        },retries);
     }
 
     void writeMetadata(QSqlDatabase& db, const QString& key, const QString& value)
@@ -2169,6 +2195,7 @@ private:
     mutable QMutex statsMutex_;
     bool compact_=false;
     qint64 compactUpper_=0;
+    CompactObservationData::RecentBlocks recent_;
     QSet<qint64> compactStateVariables_;
     WriteStats stats_;
     ObservationReadStats readStats_;

@@ -16,7 +16,7 @@ const identity = (telemetryId: string, sequence: number, timeNs: string) => ({
   observationOrdinal: 0, timeNs, segment: '0', clockDomain: 'clock-1',
 });
 
-test('XYZ default camera and tick/title font match the VTM plot defaults', async () => {
+test('XYZ preserves the VTM camera and history tick, title and legend fonts are enlarged', async () => {
   const settings = defaultPlotSettings('xyz', []);
   settings.view3d = { azimuth: 37, elevation: 28, zoom: 1.35 };
   assert.deepEqual(initialHistoryPlotCamera(settings), {
@@ -24,8 +24,36 @@ test('XYZ default camera and tick/title font match the VTM plot defaults', async
   });
   assert.deepEqual(initialHistoryPlotCamera(), { yaw: Math.PI / 4, pitch: 28 * Math.PI / 180, zoom: 1 });
   const styles = await readFile(new URL('../packages/vtsuite-history/src/history-plot.css', import.meta.url), 'utf8');
-  assert.match(styles, /font:\s*11pt\s+"Microsoft YaHei UI"/);
-  assert.match(styles, /\.vh-xyz-axis-title,\s*\.vh-xyz-axis-tick-label\s*\{\s*font-size:\s*13px;/);
+  assert.match(styles, /\.vh-plot-svg\s*\{[^}]*font:\s*16px\s+"Microsoft YaHei UI"/);
+  assert.match(styles, /\.vh-plot-legend button\s*\{[^}]*font:\s*16px\//);
+  assert.match(styles, /\.vh-plot-legend small\s*\{[^}]*font-size:\s*14px;/);
+  assert.match(styles, /\.vh-xyz-axis-title,\s*\.vh-xyz-axis-tick-label\s*\{\s*font-size:\s*15px;/);
+});
+
+test('history time charts reserve room for axis titles and collapse the legend in narrow panels', () => {
+  const refs = Array.from({ length: 6 }, (_, i) => ({ sourceId: 'S', packetId: 'P', telemetryId: 'T' + i }));
+  const settings = defaultPlotSettings('time', refs);
+  settings.axes.x.label = '接收时间';
+  settings.axes.left.label = '温度';
+  settings.axes.right.label = '电压';
+  settings.series[1]!.axis = 'right';
+  const start = BigInt(new Date(2025, 11, 30, 12, 0).getTime()) * 1_000_000n;
+  const render = (width: number) => renderToStaticMarkup(createElement(HistoryPlot, {
+    data: { fromNs: String(start), toNs: String(start + 48n * 3_600_000_000_000n),
+      series: refs.map(({ telemetryId }, index) => ({ variableId: telemetryId,
+        name: '通道' + index, unit: '℃', points: [{ receiveNs: String(start), engineering: '25' }] })) },
+    width, height: 360, mode: 'time', showControls: false, plotSettings: settings,
+  }));
+  const wide = render(1100), compact = render(490);
+  assert.match(wide, /data-columns="2"/);
+  assert.match(compact, /data-columns="1"/);
+  const ticks = (html: string) => html.match(/class="vh-plot-tick-x"/g)?.length ?? 0;
+  assert.ok(ticks(wide) > ticks(compact) && ticks(compact) >= 2);
+  const tickY = Number(compact.match(/class="vh-plot-tick-x"[^>]* y="([^"]+)"/)?.[1]);
+  const titleY = Number(compact.match(/ y="([^"]+)" text-anchor="middle">接收时间/)?.[1]);
+  assert.ok(titleY - tickY >= 30);
+  const rightX = Number(compact.match(/class="vh-plot-tick-right" x="([^"]+)"/)?.[1]);
+  assert.ok(rightX < 490 - 40);
 });
 
 test('XYZ orthographic framing fits all eight corners at default and rotated cameras with Z upward', () => {
