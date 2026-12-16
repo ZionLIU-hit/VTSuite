@@ -9,7 +9,7 @@ import type { FieldDialogState } from './field-dialogs.js';
 import { bitDefinitionsIssue, changeFieldType, fieldEndian, fixedValue, inputTypes, numericTypes, resolvedEditorType, resolvedWireType, specialKind } from './field-rules.js';
 export { resolvedEditorType } from './field-rules.js';
 
-const headerValue = (value: unknown, width: number) => typeof value === 'number' && width >= 8
+export const headerValue = (value: unknown, width: number) => typeof value === 'number' && width >= 8
   ? '0x' + value.toString(16).toUpperCase().padStart(Math.ceil(width / 4), '0')
   : String(value ?? '');
 const displayValue = (value: any) => value === undefined || value === null ? '' : typeof value === 'string' ? value : typeof value === 'object' ? JSON.stringify(value) : String(value);
@@ -130,6 +130,8 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
         }
       }
       if (action.kind === 'generator' || formatPatch.packet_format !== 'zlq') delete metadataPatch.zlq_memory_layout;
+      if (generatorType === 'memory_dump' && formatPatch.packet_format === 'zlq' &&
+          (action.kind === 'generator' || (packetFormat !== 'zlq' && action.kind === 'format'))) metadataPatch.zlq_memory_layout = true;
       if (metadataPatch.zlq_memory_layout) {
         formatPatch = { ...formatPatch, fixed_count: 0, fixed_length: false, fixed_length_bytes: 0, auto_reserve: false };
       }

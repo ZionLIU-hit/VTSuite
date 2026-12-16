@@ -99,6 +99,7 @@ bool ProtocolService::parse(const QJsonObject &input, QList<CommandDefinition> *
     if (warnings) warnings->clear();
 
     QJsonArray definitions;
+    bool vtcCatalog = false;
     if (input.value(QStringLiteral("definition")).isObject()) definitions.append(input.value(QStringLiteral("definition")));
     else if (input.value(QStringLiteral("commands")).isArray()) definitions = input.value(QStringLiteral("commands")).toArray();
     else if (input.value(QStringLiteral("command")).isObject()) definitions.append(input.value(QStringLiteral("command")));
@@ -139,6 +140,10 @@ bool ProtocolService::parse(const QJsonObject &input, QList<CommandDefinition> *
             return false;
         }
         const auto root = document.object();
+        // VTC 2.1 catalogs emit E1 on all ZLQ dumps. The standalone
+        // VTSuite protocol schema is 1.1 and keeps the explicit layout flag.
+        vtcCatalog = root.value("schema_version") == "2.1" && root.value("logical_commands").isArray()
+            && root.value("resources").isArray();
         definitions = root.value(QStringLiteral("commands")).isArray()
             ? root.value(QStringLiteral("commands")).toArray() : QJsonArray{root};
     } else {
@@ -155,6 +160,9 @@ bool ProtocolService::parse(const QJsonObject &input, QList<CommandDefinition> *
             if (error) *error = QStringLiteral("协议[%1] 无效：%2").arg(i).arg(itemError);
             return false;
         }
+        if (vtcCatalog && command.packetFormat == QLatin1String(CcsdsPusPacketFormat)
+            && command.generatorType == "memory_dump" && !command.metadata.contains("zlq_memory_layout"))
+            command.metadata["zlq_memory_layout"] = true;
         commands->append(command);
     }
     return true;

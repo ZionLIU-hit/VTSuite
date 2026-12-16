@@ -115,7 +115,7 @@ export function reusePacketLayout(target: PacketParameter, source: PacketParamet
 
 /** Build a fresh ZLQ command from the native role schema. Existing commands
  * only acquire this preset from the editor's explicit apply action. */
-export function newZlqCommand(template: PacketParameter, generator: string) {
+export function newZlqCommand(template: PacketParameter, generator: string, variableBlocks = false) {
   const generatorType = isZlqGenerator(generator) ? 'normal' : generator;
   const fields: PacketParameter[] = template.parameters ?? [];
   const { metadata, payload } = generatorPayload(fields, generator, template.metadata);
@@ -124,7 +124,9 @@ export function newZlqCommand(template: PacketParameter, generator: string) {
     ...template,
     generator_type: generatorType, packet_format: 'zlq', format,
     command_packet_template: { ...template.command_packet_template, compiled_format: structuredClone(format) },
-    metadata: { ...metadata, pad_payload_to_even: true } as PacketParameter,
+    metadata: { ...metadata, pad_payload_to_even: true,
+      ...(generator === 'memory_dump' || (generator === 'memory_write' && variableBlocks) ? { zlq_memory_layout: true } : {}),
+    } as PacketParameter,
     parameters: [...vtcPacketDefaults(fields, generatorType), ...payload],
   };
 }

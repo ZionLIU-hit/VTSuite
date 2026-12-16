@@ -23,3 +23,39 @@
 .vtc-control-parameters { flex-wrap: wrap; }
 .vtc-control-parameters input { min-width: 10em; }
 .vtc-control-source { max-width: 35%; overflow: hidden; text-overflow: ellipsis; }
+
+.vtc-generation-body, .vtc-generation-parameters { display:contents }
+.vtc-generation-view[data-special] { container-type:inline-size }
+.vtc-generation-view[data-special] .vtc-command-heading { flex-wrap:wrap; padding:6px 14px; gap:6px 14px }
+.vtc-generation-view[data-special] .vtc-command-heading > div { flex:1 1 154px; flex-wrap:nowrap; align-items:center; overflow:hidden }
+.vtc-generation-view[data-special] .vtc-command-heading :is(strong,small) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.vtc-generation-view[data-special] .vtc-command-heading strong { flex:none; max-width:100% }
+.vtc-generation-view[data-special] .vtc-command-heading small { min-width:0; flex:1 }
+.vtc-packet-inputs { display:flex; gap:6px 12px; flex-wrap:wrap; min-width:0; border:0; margin:0; padding:0 }
+.vtc-packet-inputs label { display:flex; gap:6px; align-items:center; color:var(--tc-muted); font-size:var(--vtsuite-font-detail,14px) }
+.vtc-packet-inputs label > input { width:6.2em; min-height:28px; padding:3px 6px; font:14px/20px Consolas,monospace }
+.vtc-generation-view[data-special] .vtc-generation-body { display:grid; grid-template-columns:minmax(0,1fr); flex:1; min-height:0; overflow:hidden }
+.vtc-generation-view[data-special] .vtc-generation-scroll { display:flex; flex-direction:column; margin:0; border:none; min-height:0 }
+.vtc-generation-view[data-special] .vtc-generation-parameters { display:block; overflow:auto; margin:0 12px 4px; max-height:175px; flex:none; border:1px solid var(--tc-border) }
+.vtc-generation-view[data-special] .vtc-generation-table tr { height:30px }
+.vtc-generation-view[data-special] .vtc-generation-scroll > :is(.vtc-pt-injection,.vtc-replace) { min-height:260px }
+.vtc-generation-view[data-special] .vtc-hex { margin:0 12px; min-height:0; max-height:none }
+.vtc-generation-view[data-special] .vtc-hex > header { min-height:36px; padding:3px 10px }
+.vtc-generation-view[data-special] .vtc-hex > header button { min-height:26px; padding:2px 8px }
+.vtc-generation-view[data-special] .vtc-operation-bar { min-height:44px; padding:6px 12px; margin-top:6px }
+.vtc-generation-view[data-special] .vtc-operation-bar > span { max-height:42px; overflow:auto }
+.vtc-generation-body > [role=separator]:is(:hover,:focus-visible) > span { background:var(--tc-accent) !important }
+@container (max-width:890px) {
+  .vtc-generation-view[data-special] .vtc-command-heading { gap:4px 8px; padding-inline:12px }
+  .vtc-generation-view[data-special] .vtc-command-heading > div { flex-basis:80px }
+  .vtc-generation-view[data-special] .vtc-packet-inputs { gap:4px 10px }
+  .vtc-generation-view[data-special] .vtc-packet-inputs label { gap:4px }
+  .vtc-generation-view[data-special] .vtc-packet-inputs input { width:5em }
+}
+@container (min-width:655px) and (max-width:775px) {
+  .vtc-generation-view[data-special] .vtc-command-heading > div > small { display:none }
+}
+@container (max-width:654px) {
+  .vtc-generation-view[data-special] .vtc-packet-inputs { order:3; width:100%; gap:4px 10px }
+  .vtc-generation-view[data-special] .vtc-packet-inputs input { width:5em }
+}

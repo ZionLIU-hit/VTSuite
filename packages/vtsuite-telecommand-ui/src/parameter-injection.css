@@ -15,3 +15,44 @@
 .vtc-pt .vtc-pt-scroll tr:hover {background:var(--tc-layer)}
 .vtc-pt .vtc-pt-scroll button {min-height:24px; padding:2px 6px; border-color:transparent; background:transparent; color:var(--tc-accent)}
 .vtc-pt .vtc-pt-scroll button:hover:enabled {background:var(--tc-layer2)}
+
+.vtc-pt-source {display:flex; align-items:center; gap:8px; margin-right:auto}
+.vtc-pt.vtc-pt-injection {display:flex; flex:1 0 254px; min-width:0; min-height:0; flex-direction:column; padding:4px 12px; font-size:var(--vtsuite-font-ui,15px)}
+.vtc-pt-injection p {margin:4px 0}
+.vtc-pt-panes {display:grid; flex:1; min-height:0; grid-template-columns:minmax(0,1fr); container-type:inline-size}
+.vtc-pt-pane {display:flex; flex-direction:column; min-height:0; min-width:0; overflow:auto}
+.vtc-pt-tools {display:flex; align-items:center; gap:8px; min-height:40px; padding-bottom:4px; overflow-x:auto; white-space:nowrap}
+.vtc-pt-tools strong {font-size:var(--vtsuite-font-ui,15px); font-weight:600; margin-right:auto}
+.vtc-pt-tools span, .vtc-pt-value span {font-size:var(--vtsuite-font-detail,14px); font-weight:400; color:var(--tc-muted)}
+.vtc-pt-tools .vtc-pt-file {overflow:hidden; text-overflow:ellipsis; min-width:0; text-align:right; flex:1 2 100px}
+.vtc-pt-tools > input[type=search] {font:inherit; flex:1 1 340px; width:0; max-width:480px; min-width:120px; min-height:29px; padding:3px 8px; margin-right:auto}
+.vtc-pt-tools > button {padding:3px 9px; min-height:29px; font-size:inherit}
+.vtc-pt-tools .vtc-pt-add:enabled {color:var(--tc-accent); border-color:color-mix(in srgb,var(--tc-accent) 45%,var(--tc-border)); background:color-mix(in srgb,var(--tc-accent) 6%,var(--tc-bg))}
+.vtc-pt-grid {flex:1; overflow:auto; border:1px solid var(--tc-border); border-radius:4px; min-height:66px; scroll-padding-block-start:32px}
+.vtc-pt-grid > p {padding:8px; text-align:center; color:var(--tc-muted)}
+.vtc-pt-grid .vtc-mem-grid {border-collapse:separate; border-spacing:0; font:inherit; text-align:left}
+.vtc-pt-grid .vtc-mem-grid :is(th,td) {height:32px; padding:0 7px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; border-bottom:1px solid var(--tc-border)}
+.vtc-pt-grid .vtc-mem-grid th {background:var(--tc-layer2); color:var(--tc-muted); z-index:1; font-weight:500; user-select:none}
+.vtc-pt-grid .vtc-mem-grid code {font:inherit; font-family:Consolas,monospace}
+.vtc-pt-grid .vtc-mem-grid tr:nth-child(even) {background:color-mix(in srgb,var(--tc-layer) 68%,var(--tc-bg))}
+.vtc-pt-grid .vtc-mem-grid tbody tr:hover {background:var(--tc-layer2)}
+.vtc-pt-grid .vtc-mem-grid tbody tr[aria-selected=true] {background:color-mix(in srgb,var(--tc-accent) 14%,var(--tc-bg))}
+.vtc-pt-grid .vtc-mem-grid tbody tr[aria-selected=true] td:first-child {box-shadow:inset 3px 0 var(--tc-accent)}
+.vtc-pt-library tbody tr {cursor:pointer; user-select:none}
+.vtc-pt-library tbody tr[aria-disabled=true] {color:var(--tc-muted); cursor:default}
+.vtc-pt-library .vtc-pt-added {color:var(--tc-accent); margin-right:5px}
+.vtc-pt-value {display:flex; align-items:center; gap:5px}
+.vtc-pt-value > :is(input,select) {min-width:0; width:100%; min-height:28px; font:inherit; padding:2px 5px; border-radius:4px; border-color:transparent; background:transparent; font-variant-numeric:tabular-nums}
+.vtc-pt-value > :is(input,select):hover {border-color:var(--tc-border)}
+.vtc-pt-value > :is(input,select):focus {outline:none; border-color:var(--tc-accent); background:var(--tc-bg)}
+.vtc-pt-grid th .vtc-mem-grip:hover {background:color-mix(in srgb,var(--tc-accent) 20%,transparent)}
+.vtc-pt-value > :is(input,select)[aria-invalid=true] {border-color:var(--dsw-alias-state-error-label,#c33535)}
+@container (max-width:700px) {
+  .vtc-pt-file {display:none}
+  .vtc-pt-tools {gap:4px}
+  .vtc-pt-tools > button {padding-inline:6px}
+}
+@container (max-width:470px) {
+  .vtc-pt-tools strong {font-size:inherit}
+  .vtc-pt-tools strong span,.vtc-pt-tools .vtc-pt-total {display:none}
+}

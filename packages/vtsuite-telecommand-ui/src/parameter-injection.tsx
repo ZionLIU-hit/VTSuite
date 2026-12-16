@@ -1,4 +1,5 @@
-import { InjectionRows, ParameterList, useTable } from './special-tables.js';
+import { ParameterInjectionGrid } from './parameter-injection-grid.js';
+import { ParameterList, useTable } from './special-tables.js';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TcState, TelecommandController } from './controller.js';
 import { Frame } from './modal-frame.js';
@@ -15,23 +16,30 @@ export function ParameterTableManager({ controller, modelId, onClose }: TablePro
     if (review) void controller.request('parameter_table', { action: 'cancel', token: review.token }, modelId).catch(() => {});
     onClose();
   };
-  const run = async (action: 'pick' | 'review' | 'commit', sheet = review?.sheet) => {
+  const run = async (action: 'pick' | 'refresh' | 'open_source' | 'review' | 'commit', sheet = review?.sheet) => {
     setBusy(true); setError('');
     try {
       const result = await controller.request('parameter_table', { action, sheet: sheet ?? '', token: review?.token ?? '', revision: table.info?.revision ?? '' }, modelId);
-      if (result.cancelled) return;
+      if (result.cancelled || result.opened) return;
       if (result.review) setReview(result.review);
       else {
         window.dispatchEvent(new CustomEvent(replaced, { detail: modelId }));
-        if (controller.getSnapshot().modelId === modelId) onClose();
+        if (controller.getSnapshot().modelId === modelId) {
+          onClose();
+          if (result.linked === false) controller.patch({ error: '已加载总表，但未能记住文件位置。下次更新请重新选择 XLSX。' });
+        }
       }
     } catch (reason) { setError((reason as Error).message); }
     finally { setBusy(false); }
   };
   return <Frame title="参数总表" wide controller={controller} onClose={close} footer={<>
+    {!review && table.info && <div className="vtc-pt-source">
+      <button disabled={busy || table.pending} onClick={() => void run('open_source')}>打开原文件</button>
+      <button disabled={busy || table.pending} onClick={() => void run('refresh')}>从原文件更新</button>
+    </div>}
     <button disabled={busy} onClick={close}>{review ? '取消' : '关闭'}</button>
     <button disabled={busy || table.pending || !!table.error} className={review ? '' : 'vtc-primary'} onClick={() => void run('pick')}>
-      {busy ? '处理中…' : review ? '重新选择' : table.info ? '加载新版 XLSX' : '选择 XLSX'}
+      {busy ? '处理中…' : review ? '重新选择' : table.info ? '重新选择 XLSX' : '选择 XLSX'}
     </button>
     {review && <button className="vtc-primary" disabled={busy || !!review.issue || !review.count} onClick={() => void run('commit')}>
       {table.info ? '确认替换' : '确认导入'}
@@ -44,6 +52,7 @@ export function ParameterTableManager({ controller, modelId, onClose }: TablePro
       {review ? <>
         <div className="vtc-pt-bar"><strong>{review.filename}</strong>
           <select aria-label="工作表" disabled={busy} value={review.sheet} onChange={e => void run('review', e.target.value)}>
+            {!review.sheet && <option value="" disabled>选择工作表</option>}
             {review.sheets.map(sheet => <option key={sheet}>{sheet}</option>)}
           </select>
           <span>{review.count} 项</span>
@@ -109,16 +118,11 @@ function InjectionSession({ controller, state }: { controller: TelecommandContro
     return () => window.removeEventListener(replaced, reset);
   }, [modelId]);
   const disabled = !!state.busy || !!state.modal;
-  return <section className="vtc-pt" aria-label="参数注入">
+  return <section className="vtc-pt vtc-pt-injection" aria-label="参数注入">
     <style>{styles}</style>
-    <div className="vtc-pt-bar">
-      <strong>参数总表</strong><span>{table.info ? table.info.filename + ' · ' + table.info.sheet : table.pending ? '读取中…' : '未加载'}</span>
-      <button disabled={disabled} onClick={() => controller.patch({ modal: { kind: 'parameter-table' } })}>{table.info ? '管理总表' : '加载 XLSX'}</button>
-    </div>
     {table.error && <p className="vtc-form-error" role="alert">{table.error}</p>}
     {restoring && !waiting && <p role="status">正在编辑生成快照。当前参数总表版本不同，清空后可改用当前总表。</p>}
-    {(table.info || restoring) && <>
-      <InjectionRows table={table} items={items} setItems={setItems} restoring={restoring} disabled={disabled} encoded={encoded}/>
-    </>}
+    <ParameterInjectionGrid key={revision} table={table} items={items} setItems={setItems} restoring={restoring}
+      disabled={disabled || waiting} encoded={encoded} manage={() => controller.patch({ modal: { kind: 'parameter-table' } })}/>
   </section>;
 }
