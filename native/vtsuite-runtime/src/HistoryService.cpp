@@ -537,6 +537,7 @@ QJsonObject HistoryService::plot(const QueryHandle& query, const QJsonObject& pa
 
   const bool compactViewport = parameters.value("representation").toString() == QStringLiteral("viewport");
   const bool summaryOnly = parameters.value("summaryOnly").toBool();
+  const auto valueModes = parameters.value("valueModes").toObject();
   // Each query id pins its recording boundaries and protocol. Reuse compact
   // viewports across panel switches, keeping full point and summary reads fresh.
   QByteArray viewportKey;
@@ -546,7 +547,7 @@ QJsonObject HistoryService::plot(const QueryHandle& query, const QJsonObject& pa
       QString::number(fromNs), QString::number(toExclusiveNs), pixelWidth,
       parameters.value("valueMode").toString(QStringLiteral("decoded")),
       parameters.value("preserveContinuity").toBool(true),
-      parameters.value("preserveTransitions").toBool(false)}).toJson(QJsonDocument::Compact);
+      parameters.value("preserveTransitions").toBool(false), valueModes}).toJson(QJsonDocument::Compact);
     QMutexLocker lock(&mutex_);
     checkpoint(token);
     if (const auto* cached = viewports_.object(viewportKey)) return *cached;
@@ -567,8 +568,7 @@ QJsonObject HistoryService::plot(const QueryHandle& query, const QJsonObject& pa
   if ((compactViewport || summaryOnly) && plotType == QStringLiteral("time")) {
     if (auto isolated = tryIsolatedHistoryViewport(query.manifest, query.columns, ids,
         fromNs, toExclusiveNs, pixelWidth, *token, summaryOnly)) {
-      isolated->insert("queryId", queryId);
-      return *isolated;
+      return finish(std::move(*isolated));
     }
   }
 
@@ -584,11 +584,32 @@ QJsonObject HistoryService::plot(const QueryHandle& query, const QJsonObject& pa
   window.preserveContinuity = parameters.value("preserveContinuity").toBool(true);
   window.preserveTransitions = parameters.value("preserveTransitions").toBool(false);
   if (plotType == QStringLiteral("step")) window.plotType = VtmPlot::Type::State;
+  // Use the displayed value for each curve's extrema. Keep the same panel
+  // boundaries and variable subset when the read is split across workers.
+  const auto bindModes = [&valueModes](HistoryPlotWindowRequest& part) {
+    if (valueModes.isEmpty()) return;
+    HistoryPlotPanelWindowRequest panel;
+    for (const auto& id : part.ids) {
+      const auto mode = valueModes.value(id).toString();
+      if ((mode == "raw" || mode == "decoded") && mode != part.valueMode)
+        panel.valueModes.insert(id, mode);
+    }
+    if (panel.valueModes.isEmpty()) return;
+    panel.ids = part.ids;
+    panel.fromNs = part.fromNs;
+    panel.toNs = part.toNs;
+    panel.hasTimeRange = true;
+    panel.pixelWidth = part.pixelWidth;
+    panel.plotType = part.plotType;
+    panel.preserveContinuity = part.preserveContinuity;
+    panel.preserveTransitions = part.preserveTransitions;
+    part.panels.append(std::move(panel));
+  };
   // Compact stores reduce each curve independently. Each worker opens its own
   // read connection against the same immutable descriptor and upper sequences.
   // Keep raw fallbacks, paired plots and exact/statistical reads on their own paths.
   const auto sources = query.manifest.value("sources").toArray();
-  const int workers = std::min({4, QThread::idealThreadCount() - 1, int(ids.size() / 2)});
+  const int workers = std::min({4, QThread::idealThreadCount() - 1, int(ids.size())});
   if (compactViewport && !summaryOnly && workers >= 2 &&
       toExclusiveNs - static_cast<long double>(fromNs) >= 1800.0e9L &&
       !sources.isEmpty() && std::all_of(sources.cbegin(), sources.cend(), [](const QJsonValue& entry) {
@@ -605,6 +626,7 @@ QJsonObject HistoryService::plot(const QueryHandle& query, const QJsonObject& pa
       const auto start = ids.size() * i / workers;
       auto part = window;
       part.ids = ids.mid(start, ids.size() * (i + 1) / workers - start);
+      bindModes(part);
       auto task = std::make_shared<std::packaged_task<QJsonObject()>>(
         [handle, part, token, deadline, columns = query.columns, fromNs, toExclusiveNs, pixelWidth] {
           RequestGuard guard(token, deadline);
@@ -629,6 +651,7 @@ QJsonObject HistoryService::plot(const QueryHandle& query, const QJsonObject& pa
     result.insert("series", series);
     return finish(result);
   }
+  bindModes(window);
   HistoryPlotReadTimings timings;
   const auto data = HistoryPlotDataReader::readWindow(handle, window, *token, summaryOnly ? &timings : nullptr);
   checkpoint(token);

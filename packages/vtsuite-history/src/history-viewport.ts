@@ -34,6 +34,16 @@ const qualityNames = ['INVALID', 'VALID', 'STALE', 'PARSE_ERROR'];
 const recordSize = 68;
 const pairedCommonRecordSize = 36, pairedAxisRecordSize = 40;
 
+// Modern WebViews decode directly into bytes. Keep the fallback for older DSH builds.
+function compressedBytes(text: string) {
+  const codec = Uint8Array as typeof Uint8Array & { fromBase64?: (value: string) => Uint8Array<ArrayBuffer> };
+  if (codec.fromBase64) return codec.fromBase64(text);
+  const packed = atob(text);
+  const bytes = new Uint8Array(packed.length);
+  for (let i = 0; i < packed.length; ++i) bytes[i] = packed.charCodeAt(i);
+  return bytes;
+}
+
 async function unpackPairedWire(wire: PackedPairPoints, axisIds: { xId: string; yId: string; zId: string }): Promise<HistoricalPlotPoint[]> {
   if (wire.encoding !== 'qcompress-paired-wire-v1') throw new Error('不支持此配对绘图紧凑版本。');
   if (!Number.isInteger(wire.pointCount) || wire.pointCount < 0 || !Array.isArray(wire.streams))
@@ -46,9 +56,7 @@ async function unpackPairedWire(wire: PackedPairPoints, axisIds: { xId: string; 
     if (wire.payload !== '') throw new Error('配对绘图空结果包含非空载荷。');
     return [];
   }
-  const packed = atob(wire.payload);
-  const compressed = new Uint8Array(packed.length);
-  for (let index = 0; index < packed.length; ++index) compressed[index] = packed.charCodeAt(index);
+  const compressed = compressedBytes(wire.payload);
   const inflated = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate'));
   const bytes = new DataView(await new Response(inflated).arrayBuffer());
   if (bytes.byteLength !== wire.pointCount * wire.recordSize) throw new Error('配对绘图紧凑长度与采样点数不符。');
@@ -135,7 +143,7 @@ function isolatedSeries(series: ViewportSeries, data: ViewportData, bytes: DataV
   };
   const isolatedSamples: IsolatedHistoryPoints = {count,originNs,timeOffsetsNs,raw,engineering,pointAt};
   const representatives = [...new Set([0,...extrema.filter(i=>i>=0),count-1])].sort((a,b)=>a-b);
-  return {variableId:series.variableId,name:series.name,unit:series.unit,isState:!!series.state,isolatedSamples,isolatedOnly:true,
+  return {variableId:series.variableId,name:series.name,unit:series.unit,isState:!!series.state,isolatedSamples,isolatedOnly:true,inputPointCount:series.inputPointCount,
     points:representatives.map(pointAt)} as HistoricalPlotSeries;
 }
 
@@ -146,21 +154,20 @@ export function isDecodedViewport(points: HistoricalPlotSeries['points']): point
   return decodedPoints.has(points);
 }
 
-async function unpackSeries(series: ViewportSeries): Promise<HistoricalPlotSeries> {
+async function unpackSeries(series: ViewportSeries, signal?: AbortSignal): Promise<HistoricalPlotSeries> {
   const data = series.viewport;
   if (!data) return series;
   const points: HistoricalPlotPoint[] = [];
   if (data.recordCount > 0) {
-    const packed = atob(data.records);
-    const compressed = new Uint8Array(packed.length);
-    for (let i = 0; i < packed.length; ++i) compressed[i] = packed.charCodeAt(i);
+    const compressed = compressedBytes(data.records);
     const inflated = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate'));
     const bytes = new DataView(await new Response(inflated).arrayBuffer());
+    signal?.throwIfAborted();
     const stride = recordSize;
     if (bytes.byteLength !== stride * data.recordCount) throw new Error('绘图数据长度与采样点数不符。');
     if (series.isolated) return isolatedSeries(series, data, bytes);
     let timeNs = 0n, seq = 0n, segmentNumber = 0n;
-    let rawBits = 0n, engineeringBits = 0n;
+    let rawLo = 0, rawHi = 0, engLo = 0, engHi = 0;
     for (let offset = 0; offset < bytes.byteLength; offset += stride) {
       timeNs = BigInt.asIntN(64, timeNs + bytes.getBigInt64(offset, true));
       seq = BigInt.asIntN(64, seq + bytes.getBigInt64(offset + 16, true));
@@ -168,8 +175,11 @@ async function unpackSeries(series: ViewportSeries): Promise<HistoricalPlotSerie
       const time = timeNs.toString(), receiveOffset = bytes.getBigInt64(offset + 8, true);
       const received = receiveOffset === 0n ? time : (timeNs + receiveOffset).toString();
       const sequence = seq.toString(), segment = segmentNumber.toString();
-      rawBits ^= bytes.getBigUint64(offset + 32, true); engineeringBits ^= bytes.getBigUint64(offset + 40, true);
-      bytes.setBigUint64(offset + 32, rawBits, true); bytes.setBigUint64(offset + 40, engineeringBits, true);
+      // XOR the two words separately, without allocating BigInts for floating point payloads.
+      bytes.setInt32(offset + 32, rawLo ^= bytes.getInt32(offset + 32, true), true);
+      bytes.setInt32(offset + 36, rawHi ^= bytes.getInt32(offset + 36, true), true);
+      bytes.setInt32(offset + 40, engLo ^= bytes.getInt32(offset + 40, true), true);
+      bytes.setInt32(offset + 44, engHi ^= bytes.getInt32(offset + 44, true), true);
       const rawNumber = bytes.getFloat64(offset + 32, true);
       const engineering = bytes.getFloat64(offset + 40, true);
       const [session, source, channel, clockDomain] = data.streams[bytes.getUint32(offset + 48, true)]!;
@@ -209,8 +219,17 @@ async function unpackSeries(series: ViewportSeries): Promise<HistoricalPlotSerie
 }
 
 /** Decode the native viewport once. Full-resolution sample and table RPCs keep their public JSON shape. */
-export async function decodeHistoryViewport(result: { series?: ViewportSeries[]; pairedSeries?: PairedSeries[]; trajectories?: PairedSeries[] }): Promise<HistoricalPlotSeries[]> {
-  const series = await Promise.all((result.series ?? []).map(unpackSeries));
+export async function decodeHistoryViewport(result: { series?: ViewportSeries[]; pairedSeries?: PairedSeries[]; trajectories?: PairedSeries[] },
+    signal?: AbortSignal): Promise<HistoricalPlotSeries[]> {
+  const entries = result.series ?? [];
+  const series: HistoricalPlotSeries[] = [];
+  // Limit simultaneous inflations and abandon superseded zooms between batches.
+  for (let start = 0; start < entries.length; start += 10) {
+    signal?.throwIfAborted();
+    const batch = entries.slice(start, start + 10);
+    series.push(...await Promise.all(batch.map(item => unpackSeries(item, signal))));
+  }
+  signal?.throwIfAborted();
   const assigned = new Set<string>();
   for (let index = 0; index < (result.pairedSeries ?? result.trajectories ?? []).length; ++index) {
     const trajectory = (result.pairedSeries ?? result.trajectories ?? [])[index]!;

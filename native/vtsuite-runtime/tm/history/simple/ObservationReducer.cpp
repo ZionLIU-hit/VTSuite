@@ -24,27 +24,22 @@ int compareValues(const Value& left,const Value& right) {
     return StateTransitionCore::compareValues(left,right);
 }
 
-std::optional<Value> selectedValue(const Observation& observation,const Window& window) {
+const Value* selectedValue(const Observation& observation,const Window& window) {
     if(window.state) {
-        if(isInteger(observation.raw))return observation.raw;
+        if(isInteger(observation.raw))return &observation.raw;
         if(observation.raw.kind==ValueKind::Null) {
-            if(isInteger(observation.engineering))return observation.engineering;
+            if(isInteger(observation.engineering))return &observation.engineering;
             if(observation.engineering.kind==ValueKind::Real) {
                 const double code=observation.engineering.number();
                 constexpr double maximumExactIntegerCode=9007199254740992.0; // 2^53
                 if(std::isfinite(code)&&std::trunc(code)==code&&std::abs(code)<=maximumExactIntegerCode)
-                    return observation.engineering;
+                    return &observation.engineering;
             }
         }
         return {};
     }
     const Value& value=window.valueMode==ValueMode::Raw?observation.raw:observation.engineering;
-    return isScalarNumber(value)?std::optional<Value>(value):std::nullopt;
-}
-
-bool validValue(const Observation& observation,const Window& window) {
-    const auto value=selectedValue(observation,window);
-    return value&&StateTransitionCore::isValidObservationValue(observation,*value);
+    return isScalarNumber(value)?&value:nullptr;
 }
 
 bool sameIdentity(const Observation& left,const Observation& right) {
@@ -117,7 +112,7 @@ struct ObservationReducer::Impl {
         bool active=false;
         qint64 pixel=0;
         bool breakBefore=false;
-        ReducedPoint first,minimum,maximum,last;
+        ReducedPoint first,minimum,maximum;
         Value minimumValue,maximumValue;
     };
 
@@ -125,7 +120,6 @@ struct ObservationReducer::Impl {
         bool active=false,dense=false;
         qint64 pixel=0;
         ReducedPoint first;
-        Observation last;
         Value currentCode,minimumCode,maximumCode;
         qint64 activityFromNs=0,activityToNs=0;
         quint64 transitionCount=0;
@@ -146,7 +140,10 @@ struct ObservationReducer::Impl {
     NumericRun numericRun;
     StateBucket stateBucket;
     InvalidRun invalidRun;
+    // Flushes always precede advancing previous, so it is also the last
+    // sample of the active numeric or state bucket. Keep only one copy.
     std::optional<Observation> previous;
+    bool previousValid=false;
     bool forceBreakNext=false,finished=false;
 
     Impl(qint64 variable,Window request)
@@ -180,7 +177,7 @@ struct ObservationReducer::Impl {
 
     void flushNumeric() {
         if(!numericRun.active)return;
-        std::array<ReducedPoint,4> picked{numericRun.first,numericRun.minimum,numericRun.maximum,numericRun.last};
+        std::array<ReducedPoint,4> picked{numericRun.first,numericRun.minimum,numericRun.maximum,point(*previous)};
         std::sort(picked.begin(),picked.end(),[](const auto& left,const auto& right){
             return orderedBefore(left.observation,right.observation);
         });
@@ -199,7 +196,7 @@ struct ObservationReducer::Impl {
         if(!stateBucket.active)return;
         if(stateBucket.dense) {
             appendOutput(stateBucket.first);
-            auto densePoint=point(stateBucket.last);
+            auto densePoint=point(*previous);
             densePoint.denseStateActivity=true;densePoint.transitionCount=stateBucket.transitionCount;
             densePoint.activityMinimumCode=stateBucket.minimumCode;densePoint.activityMaximumCode=stateBucket.maximumCode;
             densePoint.activityFromNs=stateBucket.activityFromNs;densePoint.activityToNs=stateBucket.activityToNs;
@@ -213,8 +210,8 @@ struct ObservationReducer::Impl {
                 lastOutput=transition.observation;
                 appendOutput(std::move(transition));
             }
-            if(!sameIdentity(lastOutput,stateBucket.last))
-                appendOutput(point(stateBucket.last));
+            if(!sameIdentity(lastOutput,*previous))
+                appendOutput(point(*previous));
         }
         stateBucket=StateBucket{};
     }
@@ -229,11 +226,11 @@ struct ObservationReducer::Impl {
         forceBreakNext=true;
     }
 
-    bool contextBreak(const Observation& current)const {
+    bool contextBreak(const Observation& current,bool valid)const {
         if(!previous)return false;
         return current.domain!=previous->domain||current.quality!=previous->quality
             ||current.applicability!=previous->applicability
-            ||validValue(current,window)!=validValue(*previous,window)
+            ||valid!=previousValid
             ||(window.preserveContinuity&&gapIndex.crosses(previous->timeNs,current.timeNs,current.domain));
     }
 
@@ -254,19 +251,17 @@ struct ObservationReducer::Impl {
     void appendNumeric(const Observation& observation,const Value& value,bool breakBefore) {
         const qint64 pixel=pixelFor(observation.timeNs);
         if(numericRun.active&&(pixel!=numericRun.pixel||breakBefore))flushNumeric();
-        const auto current=point(observation,breakBefore);
         if(!numericRun.active) {
             numericRun.active=true;numericRun.pixel=pixel;numericRun.breakBefore=breakBefore;
-            numericRun.first=numericRun.minimum=numericRun.maximum=numericRun.last=current;
+            numericRun.first=numericRun.minimum=numericRun.maximum=point(observation,breakBefore);
             numericRun.minimumValue=numericRun.maximumValue=value;return;
         }
         if(compareValues(value,numericRun.minimumValue)<0) {
-            numericRun.minimumValue=value;numericRun.minimum=current;
+            numericRun.minimumValue=value;numericRun.minimum=point(observation);
         }
         if(compareValues(value,numericRun.maximumValue)>0) {
-            numericRun.maximumValue=value;numericRun.maximum=current;
+            numericRun.maximumValue=value;numericRun.maximum=point(observation);
         }
-        numericRun.last=current;
     }
 
     void appendState(const Observation& observation,const Value& code,bool breakBefore) {
@@ -274,7 +269,7 @@ struct ObservationReducer::Impl {
         if(stateBucket.active&&(pixel!=stateBucket.pixel||breakBefore))flushState();
         if(!stateBucket.active) {
             stateBucket.active=true;stateBucket.pixel=pixel;stateBucket.first=point(observation,breakBefore);
-            stateBucket.last=observation;stateBucket.currentCode=stateBucket.minimumCode=stateBucket.maximumCode=code;
+            stateBucket.currentCode=stateBucket.minimumCode=stateBucket.maximumCode=code;
             stateBucket.activityFromNs=stateBucket.activityToNs=observation.timeNs;return;
         }
         if(compareValues(code,stateBucket.currentCode)!=0) {
@@ -285,7 +280,7 @@ struct ObservationReducer::Impl {
         }
         if(compareValues(code,stateBucket.minimumCode)<0)stateBucket.minimumCode=code;
         if(compareValues(code,stateBucket.maximumCode)>0)stateBucket.maximumCode=code;
-        stateBucket.last=observation;stateBucket.activityToNs=observation.timeNs;
+        stateBucket.activityToNs=observation.timeNs;
     }
 
     AppendResult append(const Observation& observation) {
@@ -298,10 +293,13 @@ struct ObservationReducer::Impl {
         if(previous&&orderedBefore(observation,*previous))return AppendResult::OutOfOrder;
         ++statistics.observationsInWindow;
 
-        const bool broken=contextBreak(observation);
-        const bool startsBrokenRun=broken||forceBreakNext;
         const auto value=selectedValue(observation,window);
-        if(observation.quality!=DataQuality::Valid||observation.applicability==TelemetryApplicability::NotApplicable||!value) {
+        const bool valid=value && observation.quality==DataQuality::Valid &&
+            observation.applicability!=TelemetryApplicability::NotApplicable;
+        const bool broken=contextBreak(observation,valid);
+        previousValid=valid;
+        const bool startsBrokenRun=broken||forceBreakNext;
+        if(!valid) {
             appendInvalid(observation,broken,startsBrokenRun);previous=observation;return AppendResult::Accepted;
         }
         flushInvalid();

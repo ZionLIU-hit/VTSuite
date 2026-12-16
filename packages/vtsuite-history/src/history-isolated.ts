@@ -24,7 +24,7 @@ export function nearestIsolatedIndex(points: IsolatedHistoryPoints, timeNs: bigi
   return target - offsets[low - 1]! <= offsets[low]! - target ? low - 1 : low;
 }
 
-export function isolatedHistoryImage(layers: Array<{ samples: IsolatedHistoryPoints; color: string }>,
+export function isolatedHistoryImage(layers: Array<{ samples: IsolatedHistoryPoints; color: string; mode?: 'raw' | 'engineering' }>,
   fromNs: bigint, toNs: bigint, yBounds: readonly number[], width: number, height: number,
   mode: 'raw' | 'engineering' | 'decoded'): string {
   if (!layers.length || toNs <= fromNs || width < 1 || height < 1 || typeof document === 'undefined') return '';
@@ -37,12 +37,12 @@ export function isolatedHistoryImage(layers: Array<{ samples: IsolatedHistoryPoi
   const pixels = new Uint32Array(frame.data.buffer);
   const dx = (w - 1) / Number(toNs - fromNs), dy = (h - 1) / (yBounds[1]! - yBounds[0]! || 1);
   const radius = Math.max(0, Math.round(scale * .8));
-  for (const { samples, color } of layers) {
+  for (const { samples, color, mode: layerMode } of layers) {
     context.fillStyle = color;
     const rgb = parseInt(String(context.fillStyle).slice(1), 16);
     const rgba = (0xff000000 | ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >>> 16)) >>> 0;
     const origin = Number(samples.originNs - fromNs);
-    const values = mode === 'raw' ? samples.raw : samples.engineering;
+    const values = (layerMode ?? mode) === 'raw' ? samples.raw : samples.engineering;
     for (let i = 0; i < samples.count; ++i) {
       const value = values[i]!;
       if (!Number.isFinite(value)) continue;

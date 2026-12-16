@@ -86,3 +86,10 @@ test('XYZ display draws paired axis values when Native supplies only the selecte
     width:640,height:320,axes:{xId:'X',yId:'Y',zId:'Z'}}));
   assert.match(html, /<path[^>]* d="M[^"]+L[^"]+"/);
 });
+
+test('a superseded viewport is cancelled before inflate', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(decodeHistoryViewport({series:[{variableId:'v',name:'demo',points:[]}]}, controller.signal),
+    { name: 'AbortError' });
+});

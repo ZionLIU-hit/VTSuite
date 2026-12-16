@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { HistoryFigures, historyViewportSizing, fitHistoryPanel, historyPanelRange, historyWindowChange, linkHistoryReferences,
+import { HistoryFigures, historyReadWidth, historyViewportSizing, fitHistoryPanel, historyPanelRange, historyWindowChange, linkHistoryReferences,
   type HistoryFigure } from '../packages/vtsuite-history/src/history-figures.js';
 import type { HistoryController, HistoryQueryTab } from '../packages/vtsuite-history/src/controller.js';
 import { defaultPlotSettings, type PlotReferenceLine } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
@@ -130,4 +130,15 @@ test('plot requests skip hidden widths, load the first visible width immediately
   sizing.dispose();
   await new Promise(resolve => setTimeout(resolve, 135));
   assert.deepEqual(seen, [1260, 1040]);
+});
+
+test('only full multi-day time plots use a shared overview budget, zoom and paired axes retain resolution', () => {
+  const day = '86400000000000';
+  assert.equal(historyReadWidth('time', 2000, 10, true, '0', day), 1200);
+  assert.equal(historyReadWidth('step', 2000, 30, true, '0', day), 480);
+  assert.equal(historyReadWidth('time', 2000, 30, false, '0', day), 1924);
+  assert.equal(historyReadWidth('time', 2000, 30, true, '1', day), 1924);
+  assert.equal(historyReadWidth('xy', 2000, 10, true, '0', day), 2000);
+  assert.equal(historyReadWidth('xyz', 2000, 10, true, '0', day), 2000);
+  assert.equal(historyReadWidth('time', 0, 10, true, '0', day), 0);
 });

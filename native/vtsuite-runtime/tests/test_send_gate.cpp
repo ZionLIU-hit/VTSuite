@@ -12,6 +12,21 @@ using namespace vtsuite;
 class SendGateTest final : public QObject {
   Q_OBJECT
 private slots:
+  void profilePermissionIsReportedWithoutSending() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    EventStore events(temp.path());
+    int writes = 0;
+    const QJsonObject scope{{"modelId","m"},{"rootPath",temp.path()},{"sources",QJsonArray{}}};
+    const QJsonObject args{{"modelId","m"},{"scope",scope},{"targetType","standard"}};
+    for (bool allowed : {false, true, false}) {
+      TcService tc(temp.path(), events, QString(64, 'a'), allowed,
+        [&](const QByteArray&, const QString&, quint16, QString*) { ++writes; return qint64(-1); });
+      const auto result = tc.call("tc.interface.list", args);
+      QCOMPARE(result.value("realSendingAllowed"), QJsonValue(allowed));
+    }
+    QCOMPARE(writes, 0);
+  }
   void offlineTargetSettingsDoNotEnableNetworkSending() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

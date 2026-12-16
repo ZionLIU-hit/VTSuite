@@ -341,7 +341,9 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
         {saved && !removing && !importing && <button type="button" className="vt-remove-route" disabled={disabled}
           onClick={() => setRemoving(true)}>删除接口</button>}
         <span role="status">{busy ? '正在处理…' : notice}</span>
-        {(importing || draft.host && mode === 'real') && !real && <span>可保存配置，当前仅允许本机回环发送</span>}
+        {available && (importing || draft.host && mode === 'real') && <span title="当前 DSH 配置的发送权限，接口启停状态单独设置">
+          {real ? '允许外发' : '可保存配置，当前仅允许本机回环发送'}
+        </span>}
         <div className="vt-comm-actions">
           {importing ? <>
             <button type="button" disabled={busy} onClick={() => { setImports([]); setError(''); }}>返回</button>
