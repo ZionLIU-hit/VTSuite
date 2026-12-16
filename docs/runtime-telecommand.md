@@ -14,7 +14,7 @@
 
 ### 命名接口
 
-在遥控页点「通信接口」→「新增接口」，选择模板后填写名称、目标 IP 和 UDP 端口，按需启用并保存。现有接口可改名、停用、删除。标准和动力学默认接口删除后保持隐藏，可显式恢复。其他接口不会自动接替已删除的接口，待发区需重新选择。指令库内明确选择的接口会随指令进入待发区。对外目标允许提前配置，实际发送仍需运行环境具备对外发送权限。
+在遥控页点击「文件」→「接口设置」→「新增接口」，填写名称、目标 IP 和 UDP 端口，按需启用并保存。现有接口可改名、停用、删除。标准和动力学默认接口删除后保持隐藏，可显式恢复。其他接口不会自动接替已删除的接口，待发区需重新选择。指令库内明确选择的接口会随指令进入待发区。手动发令和测试细则均使用已启用的目标接口。升级后请检查已有接口的目标地址和启用状态。
 
 | 模板 | 报文处理 |
 | --- | --- |
@@ -126,7 +126,7 @@ M3 关键文件为 `src/ResourceScope.*`、`TcService.*`、`TcCommands.cpp`、`T
 
 BIN 列表/刷新只访问元数据。真实 Windows ACL 禁止 payload 读取后，列表仍成功，verify 明确失败；该测试的 ACL 在 finally 中恢复。VTCBIN01 由原 CommandSetService 解析，先返回复制目标计划，受控 UI 确认后导入独立物理文件，原文件保持不变；容器本身不能直接作为一条 UDP 数据报发送。
 
-发送审批由 Runtime 私有操作密钥验证 HMAC，绑定型号、requestId、最终 wire payloadHash、目标、接口快照、具体动作、有效期和 nonce。密钥仅经匿名 stdin 传入，不通过命令行或 Agent 参数。Agent 的 approved=true 无效。实际 loopback 接收端确认：授权前 0 条，受控确认后 1 条；重复请求和 Runtime 重启后仍只收到 1 条。文件、元数据、协议、接口或参数改变时旧授权失效；过期、取消及超限请求不发出。真实发送默认关闭，仿真接口只允许 loopback。
+发送审批由 Runtime 私有操作密钥验证 HMAC，绑定型号、requestId、最终 wire payloadHash、目标、接口快照、具体动作、有效期和 nonce。密钥仅经匿名 stdin 传入，不通过命令行或 Agent 参数。Agent 的 approved=true 无效。实际 loopback 接收端确认：授权前 0 条，受控确认后 1 条；重复请求和 Runtime 重启后仍只收到 1 条。文件、元数据、协议、接口或参数改变时旧授权失效；过期、取消及超限请求不发出。仿真接口只允许 loopback。
 
 CTest 的发送失败用例通过 Native 传输依赖注入返回失败，验证真实 SQLite 状态与事件，不将其标为 Windows OS 实际网络失败；Runtime 和 loopback 测试本身始终是实际原生进程。持久化 LOCAL_SENDING 崩溃窗口的 Native 测试验证重开后转为 STATE_UNCERTAIN，绝不重发。所有 UDP 成功结果均为 LOCAL_UDP_WRITTEN、deviceResult=UNKNOWN。
 

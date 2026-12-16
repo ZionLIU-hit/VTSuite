@@ -49,7 +49,7 @@ struct Fixture {
   QJsonArray archives;
   QJsonObject scope, publication;
   EventStore events{directory.path()};
-  TcService tc{directory.path(), events, secret, false,
+  TcService tc{directory.path(), events, secret,
     [this](const QByteArray& bytes, const QString&, quint16, QString*) {
       ++sentCount;
       lastWrite = bytes;
@@ -134,7 +134,7 @@ private slots:
     QTemporaryDir dir;
     EventStore events(dir.path());
     const QString secret(64, 'x');
-    auto tc = std::make_shared<TcService>(dir.path(), events, secret, false);
+    auto tc = std::make_shared<TcService>(dir.path(), events, secret);
     auto tm = std::make_shared<TmService>(dir.path());
     TestService service(tc, tm, events, secret);
     const QJsonObject scope{{"modelId","test-model"},{"rootPath",dir.path()},{"sources",QJsonArray{}},

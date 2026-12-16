@@ -105,7 +105,7 @@ send/prepare 仅创建 PENDING_AUTH 请求。受控人工通道签署 Runtime �
 
 状态包括 PENDING_AUTH、AUTH_REJECTED、CANCELLED、LOCAL_SENDING、LOCAL_UDP_WRITTEN、LOCAL_SEND_FAILED、STATE_UNCERTAIN。abort 仅取消尚未发出的请求，不能撤回 UDP。LOCAL_UDP_WRITTEN 不表示设备执行成功；设备结果始终 UNKNOWN，直到未来有设备确认能力。
 
-默认真实接口关闭；允许的仿真目标为 loopback。只有操作者通过 Profile 配置显式启用 allowReal，且通过受控人工通道审核真实接口配置后，才能配置真实目标。本轮测试不会启用或发送真实目标。
+非回环目标通过型号接口配置，保存后按接口启用状态使用。旧版 Profile 中的 allowReal 不再生效。仿真接口仍限回环地址。Agent 不能代替操作者批准发送。
 
 ## 0.4.2 最近输入与单项协议导出
 

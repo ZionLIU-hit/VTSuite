@@ -15,7 +15,7 @@ interface RuntimeResponse {
   historyChunk?: string;
   last?: boolean;
 }
-export interface RuntimeOptions { executable: string; stateDirectory: string; profileId?: string; tcEnabled?: boolean; tmEnabled?: boolean; allowReal?: boolean; timeoutMs?: number }
+export interface RuntimeOptions { executable: string; stateDirectory: string; profileId?: string; tcEnabled?: boolean; tmEnabled?: boolean; timeoutMs?: number }
 export class RuntimeManager {
   private child?: ChildProcessWithoutNullStreams;
   private socket?: Socket;
@@ -94,7 +94,7 @@ export class RuntimeManager {
         });
         child.stdout.once('end', () => { if (!stdout.includes('"state":"READY"')) finish(new RuntimeFailure('RUNTIME_START_FAILED', stderr || 'Runtime 没有就绪。')); });
         signal?.addEventListener('abort', abort, { once: true });
-        child.stdin.end(JSON.stringify({ socketName, token, operatorSecret: this.operatorSecret, stateDirectory: this.options.stateDirectory, profileId: this.profileId, parentPid: process.pid, tcEnabled: this.options.tcEnabled !== false, tmEnabled: this.options.tmEnabled !== false, allowReal: this.options.allowReal === true }) + '\n');
+        child.stdin.end(JSON.stringify({ socketName, token, operatorSecret: this.operatorSecret, stateDirectory: this.options.stateDirectory, profileId: this.profileId, parentPid: process.pid, tcEnabled: this.options.tcEnabled !== false, tmEnabled: this.options.tmEnabled !== false }) + '\n');
       });
       await ready;
       await new Promise<void>((resolve, reject) => {

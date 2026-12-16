@@ -35,7 +35,7 @@ private slots:
     const auto root = temp.filePath("protocols"), library = temp.filePath("bins"), dir = temp.filePath("state");
     QVERIFY(QDir().mkpath(root) && QDir().mkpath(library));
     EventStore events(dir);
-    TcService service(dir, events, "test", false,
+    TcService service(dir, events, "test",
       [](const QByteArray&, const QString&, quint16, QString*) -> qint64 { qFatal("Unexpected datagram"); });
     auto protocols = source("protocols", root);
     protocols["resourceKind"] = "tc_protocol";
@@ -108,7 +108,7 @@ private slots:
     QVERIFY(temp.isValid());
     const auto root=temp.filePath("library"), dir=temp.filePath("state");
     EventStore events(dir);
-    TcService service(dir,events,"test",false,
+    TcService service(dir,events,"test",
       [](const QByteArray&,const QString&,quint16,QString*) -> qint64 { qFatal("Unexpected datagram"); });
     const QJsonArray sources{source("library",root)};
     const QJsonObject scope{{"modelId","demo"},{"sources",sources},{"actor",QJsonObject{{"kind","ui"}}}};
@@ -141,7 +141,7 @@ private slots:
     QTemporaryDir temp;
     const auto root=temp.filePath("library"), dir=temp.filePath("state");
     EventStore events(dir);
-    TcService service(dir,events,"test",false,
+    TcService service(dir,events,"test",
       [](const QByteArray&,const QString&,quint16,QString*) -> qint64 { qFatal("Unexpected datagram"); });
     const QJsonArray sources{source("library",root)};
     const QString a="VTC-SW-0123456789AB",b="VTC-SW-0123456789CD";
@@ -197,7 +197,7 @@ private slots:
     QVERIFY(writeBin(path));
     const auto hash = fileVersion(path);
     EventStore events(temp.filePath("state"));
-    TcService service(temp.filePath("state"), events, "test", false,
+    TcService service(temp.filePath("state"), events, "test",
       [](const QByteArray&, const QString&, quint16, QString*) -> qint64 { qFatal("Unexpected datagram"); });
     const QJsonArray sources{source("original", root)};
     auto save = [&](const QJsonObject& bins) {
@@ -253,7 +253,7 @@ private slots:
     const auto path = root + "/" + folder + "/" + child;
     QVERIFY(writeBin(path));
     EventStore events(temp.filePath("state"));
-    TcService service(temp.filePath("state"), events, "test", false,
+    TcService service(temp.filePath("state"), events, "test",
       [](const QByteArray&, const QString&, quint16, QString*) -> qint64 {
         qFatal("No datagram writer should be reached");
       });

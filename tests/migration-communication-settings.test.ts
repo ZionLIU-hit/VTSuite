@@ -21,12 +21,12 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     const created = await library.project.initialize({ name, rootPath: root }, signal());
     return { id: created.modelId as string, root };
   }
-  const legacy = new Map<string, { interfaces: any[]; realSendingAllowed: boolean }>();
+  const legacy = new Map<string, { interfaces: any[]; realSendingAllowed?: boolean }>();
   const calls: any[] = [];
   const runtime = (modelId: string) => ({
     async invoke(method: string, args: Record<string, unknown>) {
       calls.push({ modelId, method, args });
-      const prior = legacy.get(modelId) ?? { interfaces: [], realSendingAllowed: false };
+      const prior = legacy.get(modelId) ?? { interfaces: [] };
       if (method === 'tc.interface.list') return { status: 'OK', ...prior };
       if (method === 'tc.interface.review') {
         assert.equal(args.externalStorage, true);
@@ -51,14 +51,14 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
 
 test('legacy interface state migrates once into each model root and drops retired byte caps', async t => {
   const f = await fixture(t), a = await f.model('型号甲'), b = await f.model('型号乙');
-  f.legacy.set(a.id, { realSendingAllowed: true, interfaces: [
+  f.legacy.set(a.id, { realSendingAllowed: false, interfaces: [
     { targetType: 'standard', configuration: { ...standard, host: '127.0.0.2', maxDatagramBytes: 1280 } },
     { targetType: 'dynamics', configuration: { ...standard, targetType: 'dynamics', port: 53007, maxDatagramBytes: 1400 } },
   ] });
-  f.legacy.set(b.id, { realSendingAllowed: false, interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 50099 } }] });
+  f.legacy.set(b.id, { interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 50099 } }] });
   const migratedA = await f.service.get(a.id, signal()), migratedB = await f.service.get(b.id, signal());
-  assert.equal(migratedA.status, 'OK'); assert.equal(migratedA.migratedFromRuntime, true); assert.equal(migratedA.realSendingAllowed, true);
-  assert.equal(migratedB.status, 'OK'); assert.equal(migratedB.migratedFromRuntime, true); assert.equal(migratedB.realSendingAllowed, false);
+  assert.equal(migratedA.status, 'OK'); assert.equal(migratedA.migratedFromRuntime, true); assert.equal('realSendingAllowed' in migratedA, false);
+  assert.equal(migratedB.status, 'OK'); assert.equal(migratedB.migratedFromRuntime, true); assert.equal('realSendingAllowed' in migratedB, false);
   assert.equal(migratedA.settings!.standard.host, '127.0.0.2'); assert.equal(migratedA.settings!.standard.port, 50006); assert.equal(migratedA.settings!.dynamics.port, 53007); assert.equal(migratedB.settings!.standard.port, 50099);
   const fileA = path.join(a.root, '.vtsuite', 'communications.json'), fileB = path.join(b.root, '.vtsuite', 'communications.json');
   const storedA = JSON.parse(await readFile(fileA, 'utf8'));
@@ -71,9 +71,9 @@ test('existing model file wins over stale Runtime state; old maxDatagramBytes is
   const f = await fixture(t), model = await f.model('已有型号'), dir = path.join(model.root, '.vtsuite'), file = path.join(dir, 'communications.json');
   const existing = { schemaVersion: 1, revision: 'existing-r1', allowReal: true, standard: { ...standard, host: '127.0.0.9', maxDatagramBytes: 1024 }, dynamics: { ...standard, targetType: 'dynamics', port: 50008, maxDatagramBytes: 2048 } };
   await mkdir(dir, { recursive: true }); await writeFile(file, JSON.stringify(existing));
-  f.legacy.set(model.id, { realSendingAllowed: false, interfaces: [{ targetType: 'standard', configuration: { ...standard, host: '127.0.0.7' } }] });
+  f.legacy.set(model.id, { interfaces: [{ targetType: 'standard', configuration: { ...standard, host: '127.0.0.7' } }] });
   const loaded = await f.service.get(model.id, signal());
-  assert.equal(loaded.settings!.standard.host, '127.0.0.9'); assert.equal(loaded.realSendingAllowed, false); assert.equal(loaded.migratedFromRuntime, undefined);
+  assert.equal(loaded.settings!.standard.host, '127.0.0.9'); assert.equal('realSendingAllowed' in loaded, false); assert.equal(loaded.migratedFromRuntime, undefined);
   assert.equal(f.calls.filter(call => call.method === 'tc.interface.list').length, 1, 'a model file is read without migrating or overwriting it');
   const saved = await f.service.update(model.id, 'standard', { ...loaded.settings!.standard, host: '127.0.0.8' }, loaded.settings!.revision, undefined, signal());
   assert.equal(saved.status, 'OK');
@@ -82,7 +82,7 @@ test('existing model file wins over stale Runtime state; old maxDatagramBytes is
 
 test('revision compare-and-swap permits only one concurrent save and the stale Native binding cannot overwrite', async t => {
   const f = await fixture(t), model = await f.model('CAS型号');
-  f.legacy.set(model.id, { realSendingAllowed: true, interfaces: [{ targetType: 'standard', configuration: standard }] });
+  f.legacy.set(model.id, { interfaces: [{ targetType: 'standard', configuration: standard }] });
   const current = await f.service.get(model.id, signal()), revision = current.settings!.revision;
   const [first, second] = await Promise.all([
     f.service.update(model.id, 'standard', { ...current.settings!.standard, port: 51001 }, revision, undefined, signal()),
@@ -102,18 +102,18 @@ test('revision compare-and-swap permits only one concurrent save and the stale N
 
 test('copying the model root carries its interface file, while rootless models receive only nonpersistent simulation defaults', async t => {
   const f = await fixture(t), original = await f.model('源型号');
-  f.legacy.set(original.id, { realSendingAllowed: true, interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 52001 } }] });
+  f.legacy.set(original.id, { interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 52001 } }] });
   await f.service.get(original.id, signal());
   const copyPath = path.join(f.parent, '复制型号'); await cp(original.root, copyPath, { recursive: true });
   const copied = await f.model('副本型号');
   // Point the newly registered model at the copied root, as the model copy workflow does.
   await f.library.catalog.change(signal(), data => { data.models.find(row => row.id === copied.id)!.rootPath = copyPath; });
-  f.legacy.set(copied.id, { realSendingAllowed: false, interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 52002 } }] });
+  f.legacy.set(copied.id, { interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 52002 } }] });
   const loaded = await f.service.get(copied.id, signal());
-  assert.equal(loaded.settings!.standard.port, 52001); assert.equal(loaded.realSendingAllowed, false);
+  assert.equal(loaded.settings!.standard.port, 52001); assert.equal('realSendingAllowed' in loaded, false);
   const rootless = await f.library.catalog.create({ name: '无根型号' }, signal());
   const defaults = await f.service.get(rootless.id, signal());
-  assert.equal(defaults.status, 'OK'); assert.equal(defaults.persisted, false); assert.equal(defaults.realSendingAllowed, false);
+  assert.equal(defaults.status, 'OK'); assert.equal(defaults.persisted, false); assert.equal('realSendingAllowed' in defaults, false);
   assert.equal(f.legacy.has(rootless.id), false); assert.equal((await stat(path.join(copyPath, '.vtsuite', 'communications.json'))).isFile(), true);
 });
 
@@ -129,7 +129,7 @@ test('failed legacy reads and invalid JSON never initialize or overwrite communi
 
 test('standard envelope selection is model-owned, preserves legacy prefixes and is bound to the exact review', async t => {
   const f = await fixture(t), model = await f.model('外层封装');
-  f.legacy.set(model.id, { realSendingAllowed: true, interfaces: [{ targetType: 'standard', configuration: standard }] });
+  f.legacy.set(model.id, { interfaces: [{ targetType: 'standard', configuration: standard }] });
   const initial = (await f.service.get(model.id, signal())).settings!;
   assert.equal(initial.standard.standardEnvelope, undefined);
   const eb65 = { ...initial.standard, wrapStandard: true, standardPrefix: 'AA 77' };
@@ -174,7 +174,7 @@ test('a fresh standard interface uses ZLQ, dynamics stays raw and port changes p
 test('existing standard targets retain their previous layout until explicitly migrated and reviewed', async t => {
   const f = await fixture(t), model = await f.model('原接口');
   const existing = { ...standard, mode: 'real', wrapStandard: true, standardPrefix: 'CAFE' };
-  f.legacy.set(model.id, { realSendingAllowed: true, interfaces: [{ targetType: 'standard', configuration: existing }] });
+  f.legacy.set(model.id, { interfaces: [{ targetType: 'standard', configuration: existing }] });
   const initial = (await f.service.get(model.id, signal())).settings!;
   assert.deepEqual(initial.standard, existing);
   const oldReview = await f.service.review(model.id, 'standard', existing, initial.revision, signal());
@@ -190,7 +190,7 @@ test('existing standard targets retain their previous layout until explicitly mi
 
 test('named interfaces retain the two built-ins, validate the selected family and bind real approval to a specific name', async t => {
   const f = await fixture(t), model = await f.model('接口路由');
-  f.legacy.set(model.id, { realSendingAllowed: true, interfaces: [] });
+  f.legacy.set(model.id, { interfaces: [] });
   const initial = (await f.service.get(model.id, signal())).settings!;
   const route = { ...initial.standard, interfaceId: randomUUID(), interfaceName: '主控 B', port: 51402,
     standardEnvelope: 'dms_eb90' as const };
@@ -273,7 +273,7 @@ test('a deleted default stays disabled after reload until an explicit restore an
   assert.equal(restored.settings!.dynamics.deleted,true);
 });
 
-test('single save preserves the explicit endpoint state and node without granting external send permission', async t => {
+test('single save preserves the endpoint state and node without a profile switch', async t => {
   const { newInterface, saveInterface } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
   const f = await fixture(t), model = await f.model('自定义接口');
   let settings = (await f.service.get(model.id, signal())).settings!;
@@ -307,7 +307,7 @@ test('single save preserves the explicit endpoint state and node without grantin
     }, model.id, input, settings.revision, false);
     assert.deepEqual(calls,['communication.review','communication.update']);
     assert.equal(saved.status,'OK');
-    assert.equal(saved.realSendingAllowed,false);
+    assert.equal('realSendingAllowed' in saved, false);
     settings = (await f.service.get(model.id,signal())).settings!;
     assert.equal(settings.routes!.at(-1)!.enabled,input.enabled);
   }
@@ -403,7 +403,7 @@ test('control endpoint import is additive, idempotent on re-selection, and publi
   },model.id,plan,initial.revision);
   const after = (await f.service.snapshot(model.id,signal()))!;
   assert.equal(result.status,'OK');
-  assert.equal(result.realSendingAllowed,false);
+  assert.equal('realSendingAllowed' in result, false);
   assert.notEqual(after.revision,initial.revision);
   assert.deepEqual(after.standard,initial.standard);
   assert.deepEqual(after.dynamics,initial.dynamics);

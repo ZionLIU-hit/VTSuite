@@ -12,28 +12,13 @@ using namespace vtsuite;
 class SendGateTest final : public QObject {
   Q_OBJECT
 private slots:
-  void profilePermissionIsReportedWithoutSending() {
-    QTemporaryDir temp;
-    QVERIFY(temp.isValid());
-    EventStore events(temp.path());
-    int writes = 0;
-    const QJsonObject scope{{"modelId","m"},{"rootPath",temp.path()},{"sources",QJsonArray{}}};
-    const QJsonObject args{{"modelId","m"},{"scope",scope},{"targetType","standard"}};
-    for (bool allowed : {false, true, false}) {
-      TcService tc(temp.path(), events, QString(64, 'a'), allowed,
-        [&](const QByteArray&, const QString&, quint16, QString*) { ++writes; return qint64(-1); });
-      const auto result = tc.call("tc.interface.list", args);
-      QCOMPARE(result.value("realSendingAllowed"), QJsonValue(allowed));
-    }
-    QCOMPARE(writes, 0);
-  }
-  void offlineTargetSettingsDoNotEnableNetworkSending() {
+  void savingExternalEndpointDoesNotDispatch() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
     EventStore events(temp.path());
     int writes = 0;
     const QString secret(64, 'a');
-    TcService tc(temp.path(), events, secret, false,
+    TcService tc(temp.path(), events, secret,
       [&](const QByteArray&, const QString&, quint16, QString*) { ++writes; return qint64(-1); });
     const QJsonObject scope{{"modelId","m"},{"rootPath",temp.path()},{"sources",QJsonArray{}}};
     const QJsonObject config{{"host","192.0.2.1"},{"port",31000},{"mode","real"},{"enabled",true}};
@@ -50,7 +35,7 @@ private slots:
       binding.toUtf8(), secret.toUtf8(), QCryptographicHash::Sha256).toHex());
     const auto saved = tc.call("tc.interface.update", args);
     QCOMPARE(saved.value("configuration").toObject().value("host").toString(), QStringLiteral("192.0.2.1"));
-    QCOMPARE(tc.call("tc.interface.list", args).value("realSendingAllowed").toBool(true), false);
+    QVERIFY(!tc.call("tc.interface.list", args).contains("realSendingAllowed"));
     QCOMPARE(writes, 0);
   }
 
@@ -70,7 +55,7 @@ private slots:
     const QString secret(64, 'a');
     EventStore events(temp.filePath("state"));
     QByteArrayList writes;
-    TcService tc(temp.filePath("state"), events, secret, false,
+    TcService tc(temp.filePath("state"), events, secret,
       [&](const QByteArray& bytes, const QString&, quint16, QString*) {
         writes.append(bytes);
         return qint64(bytes.size());
@@ -242,7 +227,7 @@ private slots:
     { QFile out(file); QVERIFY(out.open(QIODevice::WriteOnly)); QCOMPARE(out.write("abc"), 3); }
     EventStore events(temp.path());
     int writes = 0;
-    TcService tc(temp.path(), events, QString(64, 'a'), false,
+    TcService tc(temp.path(), events, QString(64, 'a'),
       [&](const QByteArray& data, const QString&, quint16, QString*) { ++writes; return qint64(data.size()); });
     QJsonObject builtin{{"host","127.0.0.1"},{"port",50006},{"mode","simulation"},{"enabled",true},
       {"targetType","standard"},{"wrapStandard",true},{"standardEnvelope","zlq_eb90"},{"revision","v1"}};
@@ -282,7 +267,12 @@ private slots:
     args["interfaceRevision"] = "v1";
     custom["targetType"] = "dynamics"; useRoute(custom); reject("INTERFACE_CHANGED");
     custom["targetType"] = "standard"; custom["enabled"] = false; useRoute(custom); reject("INTERFACE_DISABLED");
-    custom["enabled"] = true; custom["mode"] = "real"; custom["host"] = "192.0.2.1"; useRoute(custom); reject("REAL_SENDING_DISABLED");
+    custom["enabled"] = true; custom["mode"] = "real"; custom["host"] = "192.0.2.1"; useRoute(custom);
+    args["scope"] = scope;
+    args["requestId"] = "external";
+    const auto external = tc.call("tc.send.prepare", args).value("request").toObject();
+    QCOMPARE(external.value("target").toObject().value("host").toString(), QStringLiteral("192.0.2.1"));
+    QCOMPARE(external.value("target").toObject().value("port").toInt(), 50402);
     QCOMPARE(writes, 0);
   }
   void envelopeLayoutsAreBoundToTheReviewedRequest() {
@@ -294,7 +284,7 @@ private slots:
     EventStore events(temp.path());
     QList<QByteArray> writes;
     // No network socket: record precisely what would have been handed to UDP.
-    TcService tc(temp.path(), events, secret, false, [&](const QByteArray& bytes, const QString&, quint16, QString*) {
+    TcService tc(temp.path(), events, secret, [&](const QByteArray& bytes, const QString&, quint16, QString*) {
       writes.append(bytes); return qint64(bytes.size());
     });
     const QJsonObject source{{"id", "source"}, {"modelId", "model"}, {"resourceKind", "command_library"}, {"type", "file"}, {"absolutePath", file}};
@@ -384,7 +374,7 @@ private slots:
       QFile output(name); QVERIFY(output.open(QIODevice::WriteOnly)); QCOMPARE(output.write(data), data.size());
     };
     QVERIFY(QDir(temp.path()).mkpath(".vtsuite"));
-    QJsonObject endpoint{{"host", "127.0.0.1"}, {"port", 50006}, {"mode", "simulation"}, {"enabled", true},
+    QJsonObject endpoint{{"host", "192.0.2.1"}, {"port", 50006}, {"mode", "real"}, {"enabled", true},
         {"wrapStandard", true}, {"standardPrefixEncoding", "hex"}, {"standardPrefix", "AA77"}, {"standardEnvelope", "dms_eb90"}};
     QJsonObject config{{"schemaVersion", 1}, {"revision", "test-v1"}, {"standard", endpoint}};
     const auto settingsFile = temp.filePath(".vtsuite/communications.json");
@@ -394,13 +384,15 @@ private slots:
     QJsonObject input{{"modelId", "model"}, {"scope", scope}, {"resourceId", ResourceScope::id("source", "")}};
     const ResourceScope runtimeScope(input);
     QList<QByteArray> writes;
-    const auto capture = [&](const QByteArray& bytes, const QString&, quint16, QString*) {
+    QString capturedHost;
+    const auto capture = [&](const QByteArray& bytes, const QString& host, quint16, QString*) {
+      capturedHost = host;
       writes.append(bytes); return qint64(bytes.size());
     };
     QJsonObject frozen;
     {
       EventStore events(temp.path());
-      TcService tc(temp.path(), events, "test", false, capture);
+      TcService tc(temp.path(), events, "test", capture);
       int index = 0;
       for (const auto& bytes : {zlq, dms, custom, standard}) {
         replace(file, bytes);
@@ -426,10 +418,11 @@ private slots:
       QCOMPARE(writes.size(), 0);
     }
     EventStore events(temp.path());
-    TcService reopened(temp.path(), events, "test", false, capture);
+    TcService reopened(temp.path(), events, "test", capture);
     reopened.sendFrozenForTesting(runtimeScope, frozen, "run", "step");
     QCOMPARE(writes.size(), 1);
     QCOMPARE(writes.first(), dms);
+    QCOMPARE(capturedHost, QStringLiteral("192.0.2.1"));
     // Even if a model file was hand-edited without a revision bump, the
     // reviewed layout must still match in order to dispatch a frozen packet.
     endpoint["standardEnvelope"] = "zlq_eb90";
@@ -444,7 +437,7 @@ private slots:
     { QFile output(file); QVERIFY(output.open(QIODevice::WriteOnly)); QCOMPARE(output.write(QByteArray::fromHex("010203")), 3); }
     const QString secret(64, 'a'); int writes = 0; QByteArray attempted; QString attemptedHost;
     EventStore events(temp.path());
-    TcService tc(temp.path(), events, secret, false, [&](const QByteArray& bytes, const QString& host, quint16, QString* error) { ++writes; attempted = bytes; attemptedHost = host; *error = "controlled native transport failure"; return qint64(-1); });
+    TcService tc(temp.path(), events, secret, [&](const QByteArray& bytes, const QString& host, quint16, QString* error) { ++writes; attempted = bytes; attemptedHost = host; *error = "controlled native transport failure"; return qint64(-1); });
     const auto rid = ResourceScope::id("source", "");
     QJsonObject scope{{"modelId", "model"}, {"sources", QJsonArray{QJsonObject{{"id", "source"}, {"modelId", "model"}, {"resourceKind", "command_library"}, {"type", "file"}, {"absolutePath", file}}}}};
     QJsonObject input{{"modelId", "model"}, {"scope", scope}, {"resourceId", rid}, {"requestId", "failure-1"}, {"metadata", QJsonObject{{"targetType", "standard"}, {"payloadSemantics", "command_payload"}}}};
