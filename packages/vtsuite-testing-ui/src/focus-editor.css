@@ -11,6 +11,12 @@
 .vt-test-inspector-body > :is(.vt-test-step-identity, fieldset) {
   min-width: 0; border-radius: 8px; background: var(--vt-test-bg); padding: 8px 12px; border: 0;
 }
+.vt-test-inspector-body .vt-test-block.vt-test-action { --vt-block-color: #3579e6; }
+.vt-test-inspector-body .vt-test-block.vt-test-trigger { --vt-block-color: #e8a338; }
+.vt-test-inspector-body .vt-test-block.vt-test-verdict { --vt-block-color: #159d80; }
+.vt-test-inspector-body .vt-test-block:is(.vt-test-action,.vt-test-trigger,.vt-test-verdict) {
+  box-shadow: inset 3px 0 color-mix(in srgb, var(--vt-block-color) 65%, var(--vt-test-bg));
+}
 .vt-test-inspector-body > .vt-test-step-identity { max-width: none; }
 .vt-test-inspector-body .vt-test-atom { padding: 5px; background: var(--canvas); border-color: transparent; }
 .vt-test-inspector-body .vt-test-atom > .vt-test-block { margin-top: 7px; }
@@ -57,13 +63,24 @@
   border: 1px solid var(--vt-test-line); border-radius: 7px; background: var(--vt-test-bg);
   box-shadow: 0 5px 18px #15294b20;
 }
-.vt-test-inspector-body .vt-test-expectation {
-  display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%, 455px), 1fr));
-  gap: 0 20px; max-width: 1350px; align-items: start;
+.vt-test-inspector-body :is(.vt-test-expectation, .vt-test-command-value-list) {
+  container: step-fields / inline-size;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 1350px;
+  gap: 0 32px;
 }
-.vt-test-expectation > :not(.vt-test-criterion),
-.vt-test-expectation > .vt-test-criterion:is([data-kind=FORMULA],[data-op=approximately_equal],[data-op=between],[data-op=outside]) {
-  grid-column: 1 / -1;
+.vt-test-inspector-body :is(.vt-test-expectation, .vt-test-command-value-list) > * { grid-column: 1 / -1; }
+/* Draw a divider only where there are two fields in the same row. */
+@container step-fields (min-width: 560px) {
+  .vt-test-inspector-body .vt-test-command-value-list > div { grid-column: auto; }
+  .vt-test-inspector-body .vt-test-command-value-list > div:nth-child(even) {
+    margin-inline-start: -16px; padding-inline-start: 15px; border-inline-start: 1px solid var(--vt-test-line);
+  }
+}
+@container step-fields (min-width: 942px) {
+  .vt-test-inspector-body .vt-test-expectation > .vt-test-criterion:not([data-column=full]) { grid-column: auto; }
+  .vt-test-inspector-body .vt-test-expectation > .vt-test-criterion[data-column=right] {
+    margin-inline-start: -16px; padding-inline-start: 15px; border-inline-start: 1px solid var(--vt-test-line);
+  }
 }
 .vt-test-inspector-body .vt-test-criterion {
   grid-template-columns: minmax(0,1fr) 3em 26px; align-items: center; padding-block: 4px;
@@ -103,9 +120,6 @@
 .vt-test-inspector-body .vt-test-criterion > .vt-test-icon:hover { color: var(--vt-test-bad); }
 .vt-test-inspector-body .vt-test-payload { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); }
 .vt-test-inspector-body .vt-test-payload > .vt-test-field { max-width: 520px; }
-.vt-test-inspector-body .vt-test-command-value-list {
-  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 20px; max-width: 1350px;
-}
 .vt-test-inspector-body .vt-test-command-value-list > div {
   display: grid; grid-template-columns: minmax(0, 32%) minmax(0, 1fr); align-items: center;
   gap: 8px; padding-block: 4px; border-bottom: 1px solid var(--control);
@@ -114,9 +128,6 @@
 .vt-test-payload > .vt-test-field > span { color: var(--vt-test-muted); font-size: .94em; }
 .vt-test-command-value-list output { min-height: 29px; display: flex; align-items: center; }
 .vt-test-inspector-body > .vt-test-step-options { padding: 8px 12px; }
-@container step-editor (max-width: 580px) {
-  .vt-test-inspector-body .vt-test-command-value-list { grid-template-columns: minmax(0,1fr); }
-}
 @container criterion (min-width: 575px) {
   .vt-test-inspector-body .vt-test-criterion:is([data-op=between],[data-op=outside]) > :is(button.vt-rule-read,.vt-test-criterion-fields) {
     grid-template-columns: minmax(0, 1fr) 5.6em 5em 210px;

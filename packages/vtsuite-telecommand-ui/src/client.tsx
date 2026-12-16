@@ -158,8 +158,8 @@ function mount(root: Context) {
           onHistory={() => setCatalog('history')} onOpenInterface={() => setInterfacesOpen(true)}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button>
       </WorkbenchHeader>
       <div className="vtc-work-tabs" role="tablist" aria-label="遥控工作页面">
-        {([['catalog', '发送管理'], ['generate', '指令生成'], ['edit', '协议编辑'], ['split', '文件切包'], ['scenes', '动力学场景']] as const).map(([page, label]) =>
-          <button key={page} role="tab" aria-selected={state.page === page} disabled={!!state.modal}
+        {([['catalog', '发送管理'], ['generate', '指令生成'], ['edit', '协议编辑'], ['split', '文件切包']] as const).map(([page, label]) =>
+          <button key={page} role="tab" aria-selected={state.page === page || (page === 'generate' && state.page === 'scenes')} disabled={!!state.modal}
             onClick={() => controller.patch(page === 'edit' || page === 'generate' ? { page, mode: 'protocol', protocolTab: page } : { page, mode: 'bin' })}>
             {label}{page === 'edit' && state.dirty ? ' *' : page === 'catalog' && state.pending.length ? ' (' + state.pending.length + ')' : ''}
           </button>)}

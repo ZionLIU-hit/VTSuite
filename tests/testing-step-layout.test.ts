@@ -44,6 +44,16 @@ test('branch summaries preserve range, tolerance, counter, formula and accessibl
   assert.equal(html.match(/aria-label="移除第 \d+ 条判据"/g)?.length, 4);
 });
 
+test('column dividers restart after full-width criteria, even when the preceding row was unpaired', () => {
+  const html = render({ ...makeStep('VERDICT'), expectation: { atoms: [
+    atom, atom, atom, { kind: 'FORMULA', expression: '1 < 2' }, atom, atom,
+    { ...atom, op: 'between' }, atom, { ...atom, op: 'outside' }, { ...atom, op: 'approximately_equal' }, atom, atom,
+  ] } });
+  assert.deepEqual(Array.from(html.matchAll(/data-column="([^"]+)"/g), match => match[1]), [
+    'left', 'right', 'left', 'full', 'left', 'right', 'full', 'left', 'full', 'full', 'left', 'right',
+  ]);
+});
+
 test('idle conditions omit individual controls and preserve exact raw values and tolerance', () => {
   const html = render({ ...makeStep('VERDICT'), expectation: { timeout_ms: 1234, stable_for_ms: 15, atoms: [
     { ...atom, op: 'outside', value_source: 'RAW', raw_lower: '0x00', raw_upper: '0xff' },

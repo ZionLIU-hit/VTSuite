@@ -46,6 +46,11 @@
 .vtc-inspection .vtc-raw-hex>div{flex-wrap:wrap}
 .vtc-inspection .vtc-raw-hex pre{flex-basis:320px;user-select:text}
 .vtc-send-page summary{cursor:pointer}
+.vtc-pending .vtc-pending-name{display:flex;min-width:0;align-items:center;gap:6px}
+.vtc-pending .vtc-pending-name .vtc-bin-link{min-width:0;line-height:20px}
+.vtc-pending .vtc-pending-name small{margin:0;line-height:20px;max-width:48%;overflow:hidden;text-overflow:ellipsis}
+.vtc-send-page .vtc-pending .vtc-catalog-list :is(th,td):last-child{text-align:center}
+.vtc-send-page .vtc-pending .vtc-pending-send{display:inline-grid;place-items:center;vertical-align:middle;width:30px;height:26px}
 .vtc-pending>footer>button:first-child{margin-inline-end:auto}
 .vtc-pending>footer>.vtc-primary{min-width:9em;font-variant-numeric:tabular-nums}
 .vtc-send-page .vtc-add-one{padding:0 4px;min-height:22px;line-height:18px;border:0;color:var(--tc-accent);background:transparent;font-size:17px}
@@ -89,7 +94,7 @@
   .vtc-send-page .vtc-pending table{min-width:300px}
   .vtc-send-page .vtc-pending th:nth-child(2){width:44px}
   .vtc-send-page .vtc-pending th:nth-child(4){width:clamp(132px,15cqw,144px)}
-  .vtc-send-page .vtc-pending th:last-child{width:66px}
+  .vtc-send-page .vtc-pending th:last-child{width:78px}
 }
 
 .vtc-vtc-dialog .vtc-bundle-bar {display:flex;align-items:center;gap:10px;min-width:0;margin-block:5px}

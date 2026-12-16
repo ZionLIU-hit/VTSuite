@@ -1,14 +1,21 @@
 export type ResourceContext = 'protocol-empty' | 'protocol-category' | 'protocol-command' | 'protocol-commands' | 'bin-empty' | 'bin-file' | 'bin-files' | 'bin-directory';
 export interface ResourceMenuItem { id: string; label: string; separatorBefore?: boolean }
 
+export function newProtocolModal(commands: readonly Record<string, any>[], category = '未分类') {
+  const used = new Set(commands.map(command => String(command.command_id).toUpperCase()));
+  let index = 1;
+  while (used.has('TC_' + String(index).padStart(3, '0'))) index++;
+  return { kind: 'command-new' as const, name: '新协议', commandId: 'TC_' + String(index).padStart(3, '0'), category };
+}
+
 const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
   'protocol-empty': [
-    { id: 'command-new', label: '新建指令' },
+    { id: 'command-new', label: '新增协议' },
     { id: 'category-new', label: '新建分类', separatorBefore: true },
     { id: 'protocol-refresh', label: '刷新指令树', separatorBefore: true },
   ],
   'protocol-category': [
-    { id: 'command-new', label: '在此分类中新建指令' },
+    { id: 'command-new', label: '在此分类中新增协议' },
     { id: 'category-copy', label: '复制分类' },
     { id: 'category-move', label: '移动分类' },
     { id: 'category-export', label: '导出此分类…' },

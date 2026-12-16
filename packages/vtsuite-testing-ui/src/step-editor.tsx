@@ -320,6 +320,16 @@ export function RuleSummary({ atom }: { atom: Atom }) {
   </>;
 }
 
+// Full-width rules break the pair, so an even index need not start a new row.
+function criterionColumns(atoms: Atom[]) {
+  const columns: ('left' | 'right' | 'full')[] = [];
+  for (const atom of atoms) {
+    const full = atom.kind === 'FORMULA' || ['approximately_equal', 'between', 'outside'].includes(atom.op ?? '');
+    columns.push(full ? 'full' : columns.at(-1) === 'left' ? 'right' : 'left');
+  }
+  return columns;
+}
+
 function ExpectationEditor({ expectation, update, definitions, browse, validate, criteriaOnly = false, groupKey }: RuleProps & {
   expectation: Expectation; update(value: Expectation): void; criteriaOnly?: boolean; groupKey: string;
 }) {
@@ -329,6 +339,7 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
   const root = useRef<HTMLDivElement>(null);
   const targetField = useRef(false);
   const atoms = expectation.atoms ?? [];
+  const columns = criterionColumns(atoms);
   const change = (newAtoms: Atom[]) => update(withAtoms(expectation, newAtoms));
   const rebind = (index: number, updated: Atom) => change(atoms.map((atom, n) => n === index ? updated : atom));
   const patch = (index: number, changeAtom: Partial<Atom>) => change(atoms.map((atom, n) => n === index ? { ...atom, ...changeAtom } : atom));
@@ -373,7 +384,8 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
       const def = readTelemetryDrop(event.dataTransfer, definitions, modelId);
       if (def) insert([def]);
     }}>
-    {atoms.map((atom, index) => <div className="vt-test-criterion" data-criterion-index={index} data-kind={atom.kind} data-op={atom.op} key={index} role="group"
+    {atoms.map((atom, index) => <div className="vt-test-criterion" data-criterion-index={index} data-column={columns[index]}
+      data-kind={atom.kind} data-op={atom.op} key={index} role="group"
       data-editing={current === index || undefined} onKeyDown={event => {
         if (current !== index || event.nativeEvent.isComposing) return;
         if (event.key === 'Escape' || (event.key === 'Enter' && event.target instanceof HTMLInputElement)) {
