@@ -1,3 +1,4 @@
+import { headerOptions } from './zlq-header.js';
 import { injectionField } from './parameter-table.js';
 import { replacementField } from './telemetry-replacement.js';
 
@@ -65,6 +66,7 @@ export function vtcPacketDefaults(template: PacketParameter[], generator: string
       field.checksum = { algorithm: 'ck1_ck2', byte_order: 'big', result_type: 'uint16', start_field: 'packet[0]', end_field: 'payload[last]' };
     } else if (role in initial) {
       field.initial_value = initial[role];
+      field.input_options = headerOptions(field);
     } else if (role in fixedHeader) {
       field.fixed_value = fixedHeader[role];
       field.packet_fixed_value_configured = true;

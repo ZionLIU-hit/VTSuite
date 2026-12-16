@@ -32,8 +32,8 @@
 .vtc-generation-view[data-special] .vtc-command-heading strong { flex:none; max-width:100% }
 .vtc-generation-view[data-special] .vtc-command-heading small { min-width:0; flex:1 }
 .vtc-packet-inputs { display:flex; gap:6px 12px; flex-wrap:wrap; min-width:0; border:0; margin:0; padding:0 }
-.vtc-packet-inputs label { display:flex; gap:6px; align-items:center; color:var(--tc-muted); font-size:var(--vtsuite-font-detail,14px) }
-.vtc-packet-inputs label > input { width:6.2em; min-height:28px; padding:3px 6px; font:14px/20px Consolas,monospace }
+.vtc-packet-inputs label { display:flex; gap:6px; align-items:center; color:var(--tc-muted); font-size:var(--vtsuite-font-detail,14px); white-space:nowrap }
+.vtc-generation-view .vtc-generation-table .vtc-zlq-combo { width:100%; max-width:260px }
 .vtc-generation-view[data-special] .vtc-generation-body { display:grid; grid-template-columns:minmax(0,1fr); flex:1; min-height:0; overflow:hidden }
 .vtc-generation-view[data-special] .vtc-generation-scroll { display:flex; flex-direction:column; margin:0; border:none; min-height:0 }
 .vtc-generation-view[data-special] .vtc-generation-parameters { display:block; overflow:auto; margin:0 12px 4px; max-height:175px; flex:none; border:1px solid var(--tc-border) }
@@ -50,12 +50,10 @@
   .vtc-generation-view[data-special] .vtc-command-heading > div { flex-basis:80px }
   .vtc-generation-view[data-special] .vtc-packet-inputs { gap:4px 10px }
   .vtc-generation-view[data-special] .vtc-packet-inputs label { gap:4px }
-  .vtc-generation-view[data-special] .vtc-packet-inputs input { width:5em }
 }
-@container (min-width:655px) and (max-width:775px) {
+@container (min-width:763px) and (max-width:865px) {
   .vtc-generation-view[data-special] .vtc-command-heading > div > small { display:none }
 }
-@container (max-width:654px) {
+@container (max-width:762px) {
   .vtc-generation-view[data-special] .vtc-packet-inputs { order:3; width:100%; gap:4px 10px }
-  .vtc-generation-view[data-special] .vtc-packet-inputs input { width:5em }
 }

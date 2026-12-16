@@ -2,15 +2,16 @@ import React, { useEffect, useState } from 'react';
 import { TelecommandController, type TcState } from './controller.js';
 import { ResourceButton } from './shared-controls.js';
 import type { TcResult } from './remote.js';
-import { cellClipboardValue, nativePreviewSendability } from './workspace-actions.js';
+import { ZlqHeaderInput } from './zlq-header-input.js';
+import { cellClipboardValue, nativePreviewSendability, packetRoleLabel } from './workspace-actions.js';
 import { MemoryGrid, MemorySplitter } from './memory-grid.js';
-import { destinationHex, manualBlockSize, memoryInputs, numericFormats, parseDestination, type MemoryRow as Operation } from './memory-input.js';
+import { manualBlockSize, memoryHeaders, memoryInputs, numericFormats, type MemoryHeaderEdits, type MemoryRow as Operation } from './memory-input.js';
 import memoryStyles from './memory-workspace.css';
 
 type SymbolRecord = Record<string, any>;
 type MemoryDraft = {
   query: string;
-  destination?: string;
+  headerEdits?: MemoryHeaderEdits;
   searchedQuery?: string;
   symbols: SymbolRecord[];
   total: number;
@@ -53,11 +54,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
   const [draft, setDraft] = useState<MemoryDraft>(() => draftFor(controller, state.modelId, draftCommand, mode));
   const blockLayout = mode === 'write' && memoryPacketFormat === 'zlq' && memoryDefinition?.metadata?.zlq_memory_layout === true;
   const headerFields: Record<string, any>[] = memoryDefinition?.parameters ?? state.fields?.map(row => row.field) ?? [];
-  const destinationField = headerFields.find(field => field.packet_role === 'destination_address');
-  const destination = draft.destination ?? destinationHex(destinationField);
-  const destinationValue = parseDestination(destination);
-  const editableDestination = destinationField && destinationField.input_mode !== 'fixed';
-  const invalidDestination = editableDestination && destinationValue === undefined;
+  const headers = memoryHeaders(memoryPacketFormat === 'zlq' ? headerFields : [], draft.headerEdits);
   const usesSymbols = draft.operations.some(row => !row.manual);
   const [details, setDetails] = useState(false);
   const [editorRatio, setEditorRatio] = useState(80);
@@ -182,14 +179,14 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     if (!state.protocol) { controller.patch({ error: '先打开包含内存操作指令的协议库。' }); return; }
     if (state.dirty || state.protocolDraft?.dirty) { controller.patch({ error: '协议库有未保存修改。请先保存，再预览或生成内存指令，避免使用旧定义。' }); return; }
     if (usesSymbols && !state.firmwareId) { controller.patch({ error: '请选择当前型号已登记的固件。' }); return; }
-    if (invalidDestination) return;
+    if (headers.error) return;
     if (usesSymbols && (!draft.firmwareVersion || draft.firmwareResourceId !== state.firmwareId)) { controller.patch({ error: '符号尚未绑定到当前固件版本，请重新搜索后再操作。' }); return; }
     if (!draft.operations.length) { controller.patch({ error: '请先搜索并添加变量。' }); return; }
     if (mode === 'write' && draft.operations.some(row => !row.value.trim())) { controller.patch({ error: '请为每个修改变量填写数值；数组值可用逗号或换行分隔。' }); return; }
     const args = {
       protocolResourceId: state.protocol?.resourceId, commandId: state.commandId,
       ...(usesSymbols ? { firmwareResourceId: state.firmwareId, firmwareVersion: draft.firmwareVersion } : {}),
-      ...(editableDestination ? { headerParameters: { [destinationField.name]: destinationValue } } : {}),
+      ...(headers.rows.length ? { headerParameters: headers.parameters } : {}),
       operations: memoryInputs(mode, draft.operations), offset, limit: 20,
     };
     const serial = ++previewSerial.current;
@@ -219,7 +216,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
         && !live.dirty && !live.externalChange && !live.protocolDraft?.dirty
         && live.protocol?.resourceId === state.protocol?.resourceId && live.protocol?.version === state.protocol?.version
         && (!usesSymbols || (live.firmwareId === state.firmwareId && live.firmwareInfo?.version === draft.firmwareVersion))
-        && drafts.get(controller)?.get(activeDraftKey)?.destination === draft.destination
+        && drafts.get(controller)?.get(activeDraftKey)?.headerEdits === draft.headerEdits
         && live.firmwareParseRevision === state.firmwareParseRevision && live.communicationRevision === state.communicationRevision
         && drafts.get(controller)?.get(activeDraftKey)?.operations === draft.operations;
     };
@@ -238,7 +235,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
   };
   const [retry, setRetry] = useState(0);
   const previewDisabled = !state.protocol || state.dirty || state.externalChange || state.protocolDraft?.dirty
-    || invalidDestination || !draft.operations.length
+    || !!headers.error || !draft.operations.length
     || (usesSymbols && (!state.firmwareId || !draft.firmwareVersion || draft.firmwareResourceId !== state.firmwareId
     || draft.firmwareVersion !== state.firmwareInfo?.version))
     || draft.operations.some(row => row.manual && (!row.manual.address.trim() || !manualBlockSize(row)))
@@ -248,7 +245,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     const abort = new AbortController();
     const timer = setTimeout(() => void run(false, 0, abort.signal), 300);
     return () => { clearTimeout(timer); abort.abort(); previewSerial.current++; };
-  }, [activeDraftKey, draft.operations, destination, previewDisabled, state.communicationRevision, state.firmwareParseRevision, retry]);
+  }, [activeDraftKey, draft.operations, draft.headerEdits, previewDisabled, state.communicationRevision, state.firmwareParseRevision, retry]);
   const artifactIds: string[] = (draft.result?.artifacts ?? []).map((file: any) => String(file.resourceId ?? ''));
   const firmwareName = state.firmwareInfo?.firmware?.file_name ?? state.firmwareInfo?.firmware?.firmware_name ?? state.firmwareInfo?.firmware?.name;
   const firmware = state.firmwareInfo?.firmware ?? {};
@@ -290,7 +287,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     update({ query, symbols: [], searchedQuery: undefined, selected: [], nextOffset: undefined, total: 0 });
   };
   const feedback = state.dirty || state.externalChange ? '请先保存或重新加载协议。'
-    : invalidDestination ? '请输入 1–4 位十六进制目的地址。'
+    : headers.error ? headers.error
     : draft.operations.some(row => row.manual?.encoding === 'raw' && row.value && !manualBlockSize(row)) ? '原始 HEX 需要完整字节。'
     : count && previewDisabled ? '请完善操作参数。'
     : count && !resultPreviews.length && !draft.previewStale ? '正在更新预览…' : draft.notice;
@@ -308,9 +305,14 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
         onChange={e => replaceQuery(e.target.value)}
         onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
         onKeyDown={event => { if (event.key === 'Enter' && !composing) setSearchRevision(x => x + 1); }}/>
-      {destinationField && <label>目的地址<input aria-label="目的地址" title="16 位十六进制地址"
-        value={destination} readOnly={!editableDestination} aria-invalid={!!invalidDestination} placeholder="HEX"
-        onChange={e => update({ destination: e.target.value, result: undefined, previewStale: false })}/></label>}
+      {!!headers.rows.length && <fieldset className="vtc-packet-inputs" disabled={!!state.busy}>
+        {headers.rows.map(({ field, fixed, value }) => <label key={field.packet_role}>{packetRoleLabel(field)}
+          <ZlqHeaderInput field={field} value={value} label={packetRoleLabel(field)} commands={state.protocolDraft?.commands}
+            disabled={fixed || !!state.busy} onChange={next => update({
+              headerEdits: { ...draft.headerEdits, [field.packet_role]: next }, result: undefined, previewStale: false, notice: '',
+            })}/>
+        </label>)}
+      </fieldset>}
     </header>
     {details && <div className="vtc-mem-details">
       <strong>{firmwareName}</strong>
