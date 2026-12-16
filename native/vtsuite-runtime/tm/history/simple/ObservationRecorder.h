@@ -120,6 +120,10 @@ private:
     qint64 checkpointNoProgressCount_=0;
     qint64 checkpointTotalNs_=0,checkpointMaxNs_=0,walBytes_=0;
     QString checkpointError_;
+    QString archiveError_;
+    qint64 archiveBacklog_=0;
+    bool writingBatch_=false;
+    QElapsedTimer writeClock_;
     QJsonObject firstSqliteLock_;
     bool sqliteLockRecoveryActive_=false;
     qint64 sqliteLockRecoveryAttempts_=0,sqliteLockRecoverySuccesses_=0;

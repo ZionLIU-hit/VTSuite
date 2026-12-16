@@ -156,6 +156,7 @@ private slots:
     QCOMPARE(QFileInfo::exists(database.filePath(session + ".protocol.json")),manual);
     const auto sidecar = VtmHistory::SimpleHistory::rowObservationFile(database.path(),session,{});
     QCOMPARE(QFileInfo::exists(sidecar),manual);
+    QCOMPARE(QFileInfo::exists(sidecar+".parts"),manual);
     if (!manual) {
       for (const auto& file : {path,sidecar})
         for (const auto* suffix : {"-wal","-shm",".writer.lock"})

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { packetKeyFromPageId, packetPageTitles, type TelemetryController, type TmState, type WorkspaceDockPreference } from './controller.js';
 import { newTelemetryPageActions, telemetryPageActions } from './page-actions.js';
@@ -74,7 +74,7 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
     if (dock.maximized && (!canSplit || (state.selectionRequest && dock.maximized === 'right')))
       change({maximized: undefined}, false);
   }, [canSplit, state.modelId, !!state.selectionRequest]);
-  useEffect(()=>{if(!state.workspaceDockLoaded||dock.hydrated)return;Object.assign(dock,initialDock(state));redraw(n=>n+1);},[controller,state.modelId,state.workspaceDockLoaded,state.workspaceDock,state.pages]);
+  useLayoutEffect(()=>{if(!state.workspaceDockLoaded||dock.hydrated)return;Object.assign(dock,initialDock(state));redraw(n=>n+1);},[controller,state.modelId,state.workspaceDockLoaded,state.workspaceDock,state.pages]);
   useEffect(() => { controller.setActivePlotPages(state.modelId,viewIds.filter(id=>state.pages.some(page=>page.id===id&&page.layout?.kind==='plot'))); },[controller,state.modelId,state.pages,viewIds.join('|')]);
   const savedPageSignature=state.pages.filter(page=>page.saved&&!page.dirty).map(page=>page.id).sort().join('|');
   const lastSavedPageSignature=useRef(savedPageSignature);
@@ -83,7 +83,7 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
     lastSavedPageSignature.current=savedPageSignature;
     controller.saveWorkspaceDock(serializedDock(dock));
   },[controller,state.modelId,state.workspaceDockLoaded,savedPageSignature]);
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     const page=state.pages.find(item=>item.id===state.page);
     if(rightPages.includes(state.page)||dock.detached.includes(state.page)){
       if(dock.activeRight!==state.page||dock.maximized==='left')change({activeRight:state.page});
@@ -101,17 +101,41 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
       return;
     }
     if(!page||page.layout?.kind!=='plot'){
-      if(available.includes(state.page)&&dock.primary!==state.page)change({primary:state.page,open:[...new Set([...dock.open,state.page])]});
+      const reveal = state.packetNavigation?.page === state.page && dock.maximized === 'right';
+      if (available.includes(state.page) && (dock.primary !== state.page || reveal)) {
+        change({ primary: state.page, open: [...new Set([...dock.open, state.page])],
+          closed: dock.closed.filter(id => id !== state.page) });
+      }
       return;
     }
     if(dock.primary===page.id)return;
     const primary=available.includes(dock.primary)&&dock.primary!==page.id?dock.primary:'live';
     change({rightPages:[...new Set([...dock.rightPages,page.id])],activeRight:page.id,primary,open:[...new Set([...dock.open,primary])]});
     if(state.page!==primary)controller.patch({page:primary},state.modelId);
-  },[controller,state.page,state.modelId,state.pages,packetTitles,state.workspaceDockLoaded]);
+  },[controller,state.page,state.modelId,state.pages,packetTitles,state.workspaceDockLoaded,state.packetNavigation]);
+  useLayoutEffect(() => {
+    // Reveal the active tab without scrolling the surrounding workbench.
+    paneRoot.current?.querySelectorAll<HTMLElement>('[role="tab"][aria-selected="true"]').forEach(button => {
+      const tab = button.parentElement, strip = tab?.parentElement;
+      if (!tab || !strip || strip.scrollWidth <= strip.clientWidth) return;
+      const item = tab.getBoundingClientRect(), bounds = strip.getBoundingClientRect();
+      if (item.left < bounds.left) strip.scrollLeft += item.left - bounds.left;
+      else if (item.right > bounds.right) strip.scrollLeft += item.right - bounds.right;
+    });
+  }, [dock.primary, activeRight, maximized, state.packetNavigation]);
   useEffect(()=>{const pointer=(event:PointerEvent)=>{if(!(event.target instanceof Element)||!event.target.closest('.vtm-dock-menu'))setMenu(undefined);};const key=(event:KeyboardEvent)=>{if(event.key==='Escape')setMenu(undefined);};const resize=()=>setMenu(undefined);window.addEventListener('pointerdown',pointer);window.addEventListener('resize',resize);window.addEventListener('keydown',key);return()=>{window.removeEventListener('pointerdown',pointer);window.removeEventListener('resize',resize);window.removeEventListener('keydown',key);};},[]);
-  const select = (id: string) => { change({primary:id,open:[...new Set([...dock.open,id])],closed:dock.closed.filter(value=>value!==id)});controller.patch({page:id,...packetPatch(id)}); };
-  const selectRight = (id: string) => { if(rightPages.includes(id)){change({activeRight:id});const pkt=packetKeyFromPageId(id);if(pkt!==undefined)controller.patch({packet:pkt});} };
+  const select = (id: string) => {
+    const packet = packetKeyFromPageId(id);
+    if (packet !== undefined) return controller.showPacket(packet);
+    change({primary:id,open:[...new Set([...dock.open,id])],closed:dock.closed.filter(value=>value!==id)});
+    controller.patch({page:id,...packetPatch(id)});
+  };
+  const selectRight = (id: string) => {
+    if (!rightPages.includes(id)) return;
+    const packet = packetKeyFromPageId(id);
+    if (packet !== undefined) return controller.showPacket(packet);
+    change({activeRight:id});
+  };
   const close = async (id: string, discard = false, afterClose?: () => void) => {
     const current = state.pages.find(p => p.id === id);
     const page = current && !discard ? await controller.flushPageEdits(current) : current;

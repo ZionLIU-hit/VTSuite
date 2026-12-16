@@ -442,8 +442,9 @@ function ChannelStatus({ status }: { status?: Definition }) {
       ['动力学端口', status.dynamicsPort ?? '—'], ['接收报文', status.receivedDatagrams ?? 0],
       ['解码成功', status.decodedPackets ?? 0], ['拒绝 / 解码失败', status.rejectedPackets ?? 0],
       ['当前值更新', status.valueUpdates ?? 0], ['原始报文记录', status.recording?.raw?.committed ?? 0],
-      ['Typed 观测记录', status.recording?.typed?.stored_rows ?? 0],
+      ['观测样本', status.recording?.typed?.stored_rows ?? 0], ['待归档分片', status.recording?.typed?.archive_backlog ?? 0],
     ].map(([label, value]) => <div key={String(label)}><dt>{String(label)}</dt><dd>{String(value ?? 0)}</dd></div>)}
+    {status.recording?.typed?.archive_error && <div className="vtm-error"><dt>归档异常</dt><dd>{status.recording.typed.archive_error}</dd></div>}
     {status.lastError && <div className="vtm-error"><dt>最近错误</dt><dd>{status.lastError}</dd></div>}
   </dl>;
 }

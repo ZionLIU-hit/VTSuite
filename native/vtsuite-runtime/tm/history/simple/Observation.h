@@ -274,10 +274,16 @@ public:
     // Owns one transaction. Nothing beyond committedRawUpper is accepted.
     // Incomplete batches are durable but never declare scan coverage.
     virtual void append(std::span<const Observation> rows,qint64 committedRawUpper)=0;
+    virtual void appendSegments(std::span<const std::span<const Observation>> parts,qint64 committedRawUpper)
+    {
+        for (auto part:parts) if (!part.empty()) append(part,committedRawUpper);
+    }
     // Fold every open tail block into one sealed observation_block row. Called
     // when recording stops so a parked partial block does not keep a
     // sample_count=-1 envelope forever. Safe to call when no tail exists.
     virtual void sealOpenBlocks() {}
+    virtual QString archiveError() const { return {}; }
+    virtual qint64 archiveBacklog() const { return 0; }
     // Live recording appends to observation_tail and defers sealing closed
     // blocks to the stop pass. Direct store users keep the default eager
     // sealing so a single append leaves a query-ready block.
@@ -423,6 +429,7 @@ public:
 std::unique_ptr<ObservationStore> openSQLite(const QString& path,bool writable=true);
 // Row-oriented typed store for recordings where the wide SQL row shape is
 // preferable to block-compressed storage. It shares the ObservationStore API.
+std::unique_ptr<ObservationStore> createShardedObservationStore(const QString& path,int rotationBatches=32);
 std::unique_ptr<ObservationStore> createCompactObservationStore(const QString& path);
 std::unique_ptr<ObservationStore> openRowSQLite(const QString& path,bool writable=true);
 std::unique_ptr<ObservationStore> openExistingRowSQLite(

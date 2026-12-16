@@ -3,6 +3,7 @@
 #include "CompactObservationCodec.h"
 #include "CompactObservationData.h"
 #include "SimpleHistory.h"
+#include "ObservationShards.h"
 #include "history/HistorySql.h"
 #include "history/HistorySqliteCancellation.h"
 
@@ -142,6 +143,9 @@ std::optional<CompactPairedInput> readCompactPairedInput(const QJsonObject& mani
     timer.restart();
     QHash<qint64,int> domainIndex;
     const auto domains=store->domains();  // also decodes the full uint64 segment from its SQLite blob
+    // The dictionaries are copied and the request already has its sequence
+    // fence. Release the metadata snapshot before pinning the payload files.
+    store.reset();
     domainIndex.reserve(domains.size());
     result.contexts.reserve(domains.size());
     for (const auto& domain:domains) {
@@ -182,7 +186,12 @@ std::optional<CompactPairedInput> readCompactPairedInput(const QJsonObject& mani
             ++result.blocksRead;
             return true;
         };
-        if (!CompactObservationData::visitPairedBlocks(blocks.db,cancellation,request,broad,cancel,collect)) return {};
+        if (const auto shards=openShardSnapshot(blocks.db)) {
+            for (const auto& shard:shards->files) {
+                HistorySqliteCancellation guard(shard->db,cancel);
+                if (!CompactObservationData::visitPairedBlocks(shard->db,guard,request,broad,cancel,collect)) return {};
+            }
+        } else if (!CompactObservationData::visitPairedBlocks(blocks.db,cancellation,request,broad,cancel,collect)) return {};
     }
     result.payloadBytesRead=arena.size();
     result.blockVisitNs=timer.nsecsElapsed();

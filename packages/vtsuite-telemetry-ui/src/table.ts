@@ -1,5 +1,11 @@
 import { identity, refKey, type Definition } from './controller.js';
 import { sourceFormula } from './protocol-exchange.js';
+// Two-column display fills the left half first, then the right half.
+export function packetRowScrollTop(index: number, logicalCount: number, rowHeight: number, viewportHeight: number) {
+  if (index < 0 || logicalCount < 1) return 0;
+  const center = (index % logicalCount + 1.5) * rowHeight; // include the sticky header
+  return Math.max(0, Math.round(center - viewportHeight / 2));
+}
 export interface DisplayColumn { key: string; label: string; width: number; minimumWidth?: number }
 export function liveRowStripe(index: number) { return Math.max(0, Math.trunc(index)) % 2 === 1 ? 'vtm-row-alt' : 'vtm-row-even'; }
 export const displayColumns: DisplayColumn[] = [

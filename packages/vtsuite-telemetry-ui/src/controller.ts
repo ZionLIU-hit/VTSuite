@@ -7,6 +7,7 @@ import type { TmCall, TmResult } from './remote.js';
 import { applyEditorOperation, rewriteProtocolReferences, type EditorIssue, type EditorOperation } from '../../vtsuite-telemetry/src/editor-operations.js';
 import type { IssueSeverity, ProtocolIssue } from './issue-panel.js';
 import { newTelemetryProtocol } from '../../vtsuite-telemetry/src/protocol-defaults.js';
+import { telemetrySearch } from './telemetry-search.js';
 import { currentValueHint, LiveValueCache, type LiveValue } from './live-value-cache.js';
 import type { TelemetryBrowseRequest, HistoryReplayDisplaySession, HistoryReplayPosition, HistoryReplayRestoreResult } from '../../vtsuite-library-ui/src/workbench.js';
 export type Definition = Record<string, any>;
@@ -162,6 +163,7 @@ export interface TmState {
   modelId: string; resources: Definition[]; libraryCategories: string[]; packetOrganizations?: Record<string, any>; saveLocations: SaveLocations; protocol?: TmResult; definitions: Definition[]; originals: Definition[]; metadata?: Definition; originalMetadata?: Definition;
   editor?: ProtocolDraft; editorFocus?: { rowIndex: number; field?: string; edit?: boolean; packetId?: string }; recentPageId?: string; page: string; packet: string; comparison?: { left: string; right: string }; query: string; selected: string[]; activeCell?: { key: string; column: string }; values: Record<string, Definition>; historyReplay: boolean; paused: boolean; twoColumns: boolean; autoUpdateFollowing: boolean;
   selectionRequest?: ActiveSelection;
+  packetNavigation?: { page: string; rowKey?: string };
   dirty: boolean; editorIssues: EditorIssue[]; externalChange: boolean; busy: string; error: string; notice: string; status?: TmResult; pages: Page[]; workspaceDock?: WorkspaceDockPreference; workspaceDockLoaded: boolean; plotStreams: Record<string, { samples: PlotSample[]; originNs?: string; cursor?: string; gap?: boolean; streamEpoch?: string }>; plotReferences: Reference[]; plotSamples: PlotSample[]; plotType: 'time' | 'step' | 'xy' | 'xyz'; plotTemplates: any[]; tableDisplay: Definition; agentExpanded: boolean; modal: { kind: string; [key: string]: any } | null;
 }
 export type PacketDestination = { packetId: string; name: string; replace: boolean };
@@ -314,9 +316,36 @@ export class TelemetryController {
       this.patch({ notice: '工作区选择未保存：' + (error instanceof Error ? error.message : String(error)) }, modelId);
     }
   }
-  showPacket(packet: string, additional: Partial<TmState> = {}) {
+  showPacketForRow(row: Definition) {
+    const ref = identity(row);
+    // A saved page can refer to an alias. The live table uses the canonical ID.
+    this.showPacket(packetKey(ref, row), refKey({ ...ref, telemetryId: String(row.id ?? ref.telemetryId) }));
+  }
+  showPacket(packet: string, rowKey?: string) {
     const state = this.getSnapshot();
-    this.patch({ page: packet ? packetPageId(packet) : 'live', comparison: undefined, ...additional, packet });
+    const page = packet ? packetPageId(packet) : 'live';
+    // A packet click can follow a search without a row click. Keep the selected
+    // hit when it belongs to this packet, otherwise locate its first match.
+    const fromSearch = !!packet && !!state.query.trim() && state.selected.length <= 1;
+    if (!rowKey && fromSearch) {
+      const matches = telemetrySearch(state.query);
+      for (const definition of state.definitions) {
+        if (!matches(definition)) continue;
+        const ref = definitionReferences(definition).find(item => packetKey(item, definition) === packet);
+        if (!ref) continue;
+        const key = refKey(ref);
+        rowKey ??= key;
+        if (!state.selected.length || state.selected[0] === key) {
+          rowKey = key;
+          break;
+        }
+      }
+    }
+    this.patch({
+      page, packet, comparison: undefined, query: '', activeCell: undefined,
+      selected: rowKey ? [rowKey] : fromSearch ? [] : state.selected,
+      packetNavigation: { page, rowKey },
+    });
     if (state.protocol && (state.protocol.setMetadata ?? state.metadata)?.documentType === 'vtm.protocol-set') {
       void this.rememberWorkspaceView(state.modelId, {
         resourceId: state.protocol.resourceId, version: String(state.protocol.version ?? ''), packet,

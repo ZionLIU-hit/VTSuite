@@ -107,10 +107,56 @@ bool emptyRaw(const QString& file, const QString& id, bool interrupted) {
   return intact(db);
 }
 
-bool emptyObservations(const QString& file, const QString& id) {
+// Extend the existing zero-packet automatic-session rule only. Refuse
+// unknown files, a published range, an in-flight WAL or any stored sample.
+bool emptyShards(QSqlDatabase& db,const QString& file,const QString& id,QStringList& parts) {
+  const auto root=file+".parts";
+  if (!localDirectory(root)) return false;
+  auto meta=HistorySql::sql(db,
+    "SELECT value,(SELECT value FROM observation_metadata WHERE key='session') "
+    "FROM observation_metadata WHERE key='shard_owner' "
+    "AND (SELECT value FROM observation_metadata WHERE key='store_schema')='3' "
+    "AND (SELECT count(*) FROM hot_shard)=1 "
+    "AND EXISTS(SELECT 1 FROM hot_shard WHERE id=1 AND first_sequence=1 AND last_sequence IS NULL AND samples=0) "
+    "AND NOT EXISTS(SELECT 1 FROM global_coverage) AND NOT EXISTS(SELECT 1 FROM variable_coverage) "
+    "AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT IN "
+    "('observation_metadata','variable_dictionary','domain_dictionary','hot_shard','variable_coverage','global_coverage'))");
+  if (!meta.next() || meta.value(1).toString()!=id || QUuid(meta.value(0).toString()).isNull()) return false;
+  const auto owner=meta.value(0).toString();
+  meta.finish();
+  const QDir dir(root);
+  const QStringList names{"archive.sqlite","hot-00000001.sqlite"};
+  for (const auto& name:dir.entryList(QDir::AllEntries|QDir::NoDotAndDotDot|QDir::Hidden|QDir::System)) {
+    if (!regular(dir.filePath(name))) return false;
+    if (names.contains(name)) continue;
+    if ((!name.endsWith("-wal") && !name.endsWith("-shm")) || !names.contains(name.chopped(4))) return false;
+  }
+  for (int i=0;i<names.size();++i) {
+    const auto path=dir.filePath(names[i]);
+    if (!regular(path)) return false;
+    HistorySql::Connection c(path,true);
+    HistorySql::sql(c.db,"PRAGMA trusted_schema=OFF");
+    auto identity=HistorySql::sql(c.db,
+      "SELECT owner,id FROM part_identity WHERE NOT EXISTS(SELECT 1 FROM compact_block) "
+      "AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT IN "
+      "('part_identity','compact_block','archived_shard'))");
+    if (!identity.next() || identity.value(0).toString()!=owner || identity.value(1).toInt()!=i ||
+        identity.next() || identity.lastError().isValid()) return false;
+    if (!i) {
+      auto published=HistorySql::sql(c.db,"SELECT 1 FROM archived_shard LIMIT 1");
+      if (published.next() || published.lastError().isValid()) return false;
+    }
+    if (!intact(c.db)) return false;
+    parts.append(path);
+  }
+  return intact(db);
+}
+
+bool emptyObservations(const QString& file, const QString& id,QStringList& parts) {
   HistorySql::Connection connection(file,true);
   auto& db=connection.db;
   HistorySql::sql(db,"PRAGMA trusted_schema=OFF");
+  if (QFileInfo::exists(file+".parts")) return emptyShards(db,file,id,parts);
   auto result = HistorySql::sql(db,
     "SELECT value FROM observation_metadata WHERE key='session' AND NOT EXISTS(SELECT 1 FROM compact_block)"
     " AND NOT EXISTS(SELECT 1 FROM global_coverage) AND NOT EXISTS(SELECT 1 FROM variable_coverage)"
@@ -185,14 +231,20 @@ Outcome clean(const QString& raw, const QString& alternate, bool recovery) {
   const auto retained = recovery ? Outcome::Unlocked : Outcome::Skip;
   try {
     if (!emptyRaw(raw,id,recovery)) return retained;
-    if (databases.size()>1 && !emptyObservations(databases.last(),id)) return retained;
+    QStringList parts;
+    if (databases.size()>1 && !emptyObservations(databases.last(),id,parts)) return retained;
+    const auto partsDir=databases.last()+".parts";
+    databases.append(parts);
     QStringList files{protocol};
     for (const auto& path : databases) {
       files.append(path);
       for (const auto& ext : {"-wal","-shm"})
         if (QFileInfo::exists(path+ext)) files.append(path+ext);
     }
-    if (retire(files)) return Outcome::Removed;
+    if (retire(files)) {
+      if (!parts.isEmpty()) QDir().rmdir(partsDir);
+      return Outcome::Removed;
+    }
   } catch (const std::exception& e) {
     qWarning() << "Retaining unverified recording" << id << e.what();
   }
