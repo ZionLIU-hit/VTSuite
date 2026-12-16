@@ -1,6 +1,6 @@
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { formatCalloutValue, historyReferenceApplies, HistoryPlot, captureHistoryPlotPng, type HistoricalPlotPoint, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes, type HistoryPlotProps } from './history-plot.js';
+import { formatCalloutValue, historyReferenceApplies, HistoryPlot, historyPlotInsets, captureHistoryPlotPng, type HistoricalPlotPoint, type HistoricalPlotSeries, type HistoryPlotType, type HistoricalPlotAxes, type HistoryPlotProps } from './history-plot.js';
 import { copyHistoryFigure, isFigureCopyShortcut } from './history-figure-copy.js';
 import { decodeHistoryViewport } from './history-viewport.js';
 import { FigureMenu, FigureSplitTool, FigureTool, useDismissibleDetails } from './figure-tools.js';
@@ -1205,6 +1205,17 @@ function CurveSettingsDialog({ config, activeIndex, setActiveIndex, panel, setti
 
 // Never send a speculative query for a hidden panel. A resize may generate
 // dozens of readings; the canvas scales immediately, but fetch only the last.
+// The time-series reader keeps first/last/extrema per pixel, not per screen.
+// Only budget the full overview; zoom always requests the visible samples anew.
+export function historyReadWidth(type: HistoryPlotType, width: number, curves: number,
+    fullWindow: boolean, fromNs: string, toNs: string) {
+  if (width < 240 || (type !== 'time' && type !== 'step')) return width;
+  const axis = historyPlotInsets(type, width);
+  const graph = Math.max(240, Math.ceil(width - axis.left - axis.right));
+  if (!fullWindow || BigInt(toNs) - BigInt(fromNs) < 86400_000_000_000n) return graph;
+  return Math.min(graph, 1600, Math.max(480, Math.floor(12000 / Math.max(1, curves))));
+}
+
 export function historyViewportSizing(apply: (width: number) => void) {
   let current = 0, target = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1252,7 +1263,15 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   const [width, setWidth] = useState(0);
   const [series, setSeries] = useState<HistoricalPlotSeries[]>();
   const [rendered, setRendered] = useState<{ fromNs: string; toNs: string; seriesCount: number; pointCount: number; isolatedPointCount: number; pixelWidth: number; type: string; axesKey: string }>();
-  const [loading, setLoading] = useState(false);
+  const [phase, setPhase] = useState<'read' | 'decode' | 'draw' | ''>('');
+  const loading = !!phase;
+  useEffect(() => {
+    if (phase !== 'draw') return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setPhase(current => current === 'draw' ? '' : current));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [phase, rendered]);
   const [error, setError] = useState('');
   const useSeriesValueModes = panel.seriesValueModes === true;
   const useExplicitPlotSettings = panel.settingsOrigin === 'template' || panel.settingsOrigin === 'edited';
@@ -1294,11 +1313,12 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   // XY and XYZ keep the original query interval, including borrowed figures.
   const fromNs = time ? range.fromNs : tab.fromNs;
   const toNs = time ? range.toNs : tab.toNs;
-  const plotBaseKey = JSON.stringify([tab.queryId, idKey, panel.type, tab.valueMode, width, xId, yId, zId,
+  const fullWindow = fromNs === tab.fromNs && toNs === tab.toNs;
+  const readWidth = historyReadWidth(panel.type, width, plotIds.length, fullWindow, fromNs, toNs);
+  const plotBaseKey = JSON.stringify([tab.queryId, idKey, panel.type, tab.valueMode, readWidth, xId, yId, zId,
     toleranceNs, valueModesKey, trajectoriesKey]);
   const axesKey = JSON.stringify([xId,yId,zId,toleranceNs,trajectoriesKey,settings.axes,settings.view3d]);
   const plotWindowKey = JSON.stringify([plotBaseKey, fromNs, toNs]);
-  const fullWindow = fromNs === tab.fromNs && toNs === tab.toNs;
   useLayoutEffect(() => {
     if (!element.current) return;
     const sizing = historyViewportSizing(setWidth);
@@ -1306,6 +1326,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
       sizing.measure(element.current.getBoundingClientRect().width || 760);
       return;
     }
+    sizing.measure(element.current.clientWidth);
     const observer = new ResizeObserver(entries => {
       if (entries[0]) sizing.measure(entries[0].contentRect.width);
     });
@@ -1313,7 +1334,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     return () => { observer.disconnect(); sizing.dispose(); };
   }, []);
   useEffect(() => {
-    if (!plotIds.length || width < 240) { setLoading(false); return; }
+    if (!plotIds.length || readWidth < 240) { setPhase(''); return; }
     const cached = fullWindow ? fullWindowCache.current.get(plotBaseKey)
       : recentWindowCache.current?.key === plotWindowKey ? recentWindowCache.current.series : undefined;
     if (cached) {
@@ -1321,17 +1342,17 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
       setRendered({ fromNs, toNs, seriesCount: cached.length,
         pointCount: cached.reduce((count,item)=>count+(item.isolatedSamples?.count??item.points.length),0),
         isolatedPointCount: cached.reduce((count,item)=>count+(item.isolatedSamples?.count??0),0),
-        pixelWidth: width, type: panel.type, axesKey });
+        pixelWidth: readWidth, type: panel.type, axesKey });
       setError('');
-      setLoading(false);
+      setPhase('');
       return;
     }
     const request = new AbortController();
     const generation = ++requestGeneration.current;
-    setLoading(true);
+    setPhase('read');
     setError('');
     void controller.request('query.plot', { queryId: tab.queryId, variableIds: plotIds, fromNs, toNs,
-      plotType: panel.type, pixelWidth: width, valueMode: workbenchValueMode, valueModes,
+      plotType: panel.type, pixelWidth: readWidth, valueMode: workbenchValueMode, valueModes,
       representation: 'viewport',
       ...(panel.type === 'xy' ? { pairedEncoding: 'binary-v1', xTelemetryId: xId, yTelemetryIds: plotIds.filter(id => id !== xId),
         xValueMode: useSeriesValueModes ? seriesMode(xId) : workbenchValueMode, toleranceNs } : {}),
@@ -1341,7 +1362,8 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
         zValueMode: trajectoryMode(trajectory, 'z'), toleranceNs })), toleranceNs } : {}) }, request.signal)
       .then(result => {
         if (request.signal.aborted || generation !== requestGeneration.current) return;
-        return decodeHistoryViewport(result as Parameters<typeof decodeHistoryViewport>[0]).then(nextSeries => {
+        setPhase('decode');
+        return decodeHistoryViewport(result as Parameters<typeof decodeHistoryViewport>[0], request.signal).then(nextSeries => {
           if (request.signal.aborted || generation !== requestGeneration.current) return;
           setSeries(nextSeries);
           if (fullWindow) {
@@ -1352,18 +1374,18 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
           setRendered({ fromNs, toNs, seriesCount: nextSeries.length,
             pointCount: nextSeries.reduce((count,item)=>count+(item.isolatedSamples?.count??item.points.length),0),
             isolatedPointCount: nextSeries.reduce((count,item)=>count+(item.isolatedSamples?.count??0),0),
-            pixelWidth: width, type: panel.type, axesKey });
-          setLoading(false);
+            pixelWidth: readWidth, type: panel.type, axesKey });
+          setPhase('draw');
         });
       })
       .catch(error => {
         if (!request.signal.aborted && generation === requestGeneration.current) {
           setError(error.message);
-          setLoading(false);
+          setPhase('');
         }
       });
     return () => { request.abort(); };
-  }, [controller, tab.queryId, idKey, panel.type, fromNs, toNs, width, tab.valueMode, xId, yId, zId, toleranceNs, valueModesKey, trajectoriesKey,
+  }, [controller, tab.queryId, idKey, panel.type, fromNs, toNs, readWidth, tab.valueMode, xId, yId, zId, toleranceNs, valueModesKey, trajectoriesKey,
     plotBaseKey, plotWindowKey, fullWindow]);
   const readExactHover = useCallback(async (point: HistoricalPlotPoint, variableId: string, signal: AbortSignal) => {
     const result = await controller.inspectSample(tab.queryId, variableId, point, signal);
@@ -1392,7 +1414,9 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     data-rendered-y-ids={JSON.stringify(renderedYIds)} data-rendered-z-id={panel.type === 'xyz' ? zId : ''}
     data-rendered-trajectories={JSON.stringify(renderedTrajectories)}>
     {error && <p role="alert" className="vh-error">{error}</p>}
-    {loading && <p className="vh-plot-loading" role="status">正在更新当前时间范围的绘图数据…</p>}
+    {loading && <p className="vh-plot-loading" role="status">
+      {phase === 'read' ? '读取曲线数据' : phase === 'decode' ? '解析绘图数据' : '绘制曲线'} · {plotIds.length} 项
+    </p>}
     {!plotIds.length ? <p className="vh-muted">在曲线设置中选择变量或添加 XYZ 轨迹。</p> : assignedSeries ? <HistoryPlot
       data={{ series: assignedSeries, fromNs, toNs }} mode={panel.type} valueMode={tab.valueMode === 'raw' ? 'raw' : 'engineering'}
       width={width} showControls={false} fullFromNs={tab.fromNs} fullToNs={tab.toNs}
@@ -1415,7 +1439,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
       onNotify={onNotify}
       onLegendCurveDrag={onLegendCurveDrag}
       onInspect={(point, variableId) => void controller.inspectSample(tab.queryId, variableId, point)
-        .then(value => { if (value) onSample(value); }).catch(error => setError(error.message))}/> : <p className="vh-muted">读取绘图样本…</p>}
+        .then(value => { if (value) onSample(value); }).catch(error => setError(error.message))}/> : null}
   </div>;
 }
 

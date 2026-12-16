@@ -87,6 +87,7 @@ export interface HistoricalPlotSeries {
   points: Array<HistoricalPlotPoint | NativeHistoricalPlotPoint>;
   isolatedSamples?: IsolatedHistoryPoints;
   isolatedOnly?: boolean;
+  inputPointCount?: number;
 }
 type NormalizedHistoricalPlotSeries = Omit<HistoricalPlotSeries, 'points'> & { points: HistoricalPlotPoint[] };
 
@@ -870,16 +871,19 @@ function sampleKey(point: HistoricalPlotPoint) {
     identity?.timeNs ?? point.receiveNs, identity?.segment ?? point.timeSegment ?? '', identity?.clockDomain ?? '']);
 }
 
-function pathFor(points: Array<XYPoint | null>, stepped = false) {
+function pathFor(points: Array<XYPoint | null>, stepped = false, compact = false) {
   let path = '', prior: XYPoint | undefined;
   for (const point of points) {
     if (!point) {
       prior = undefined;
       continue;
     }
-    if (!prior) path += `M${point.x},${point.y}`;
-    else if (stepped) path += `H${point.x}V${point.y}`;
-    else path += `L${point.x},${point.y}`;
+    // Limit only SVG text precision, keeping original point coordinates for hit testing.
+    const x = compact ? Math.round(point.x * 100) / 100 : point.x;
+    const y = compact ? Math.round(point.y * 100) / 100 : point.y;
+    if (!prior) path += `M${x},${y}`;
+    else if (stepped) path += `H${x}V${y}`;
+    else path += `L${x},${y}`;
     prior = point;
   }
   return path;
@@ -1582,7 +1586,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       return { id: series.variableId, name: style?.label || series.name, unit: series.unit ?? '',
         color: style?.color ?? COLORS[index % COLORS.length], lineWidth: style?.lineWidth ?? 1.8,
         linePattern: style?.linePattern ?? 'solid', axis: style?.axis ?? 'left', visible: style?.visible !== false,
-        path: series.isolatedOnly ? '' : pathFor(points, mode === 'step' || style?.style === 'step' || series.isState),
+        path: series.isolatedOnly ? '' : pathFor(points, mode === 'step' || style?.style === 'step' || series.isState,
+          (mode === 'time' || mode === 'step') && points.length > 1000),
         isolatedPath: series.isolatedSamples ? '' : isolatedMarkerPath(isolatedPoints), points: plotted, monotonicX, activityBands: [],
         isState: series.isState, isolatedOnly: series.isolatedOnly,
         ...(series.isolatedSamples ? { isolatedSamples: series.isolatedSamples } : {}) };
@@ -1932,7 +1937,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       return { left: '', right: '' };
     const layers = (axis: 'left' | 'right') => built.paths.flatMap(series => {
       const samples = series.isolatedSamples;
-      return samples && series.axis === axis && isSeriesVisible(series.id) ? [{ samples, color: series.color }] : [];
+      return samples && series.axis === axis && isSeriesVisible(series.id) ? [{ samples, color: series.color, mode: valueModeBySeriesId.get(series.id) }] : [];
     });
     return {
       left: isolatedHistoryImage(layers('left'), windowStart, windowEnd, built.yBounds, innerWidth, innerHeight,
@@ -1941,7 +1946,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         built.rightBounds ?? built.yBounds, innerWidth, innerHeight, activeValueMode === 'raw' ? 'raw' : 'decoded') : '',
     };
   }, [built.paths, built.yBounds, built.rightBounds, built.showRightAxis, mode, windowStart, windowEnd,
-    innerWidth, innerHeight, visible, activeValueMode, plotSettings]);
+    innerWidth, innerHeight, visible, activeValueMode, plotSettings, valueModeBySeriesId]);
 
   useEffect(() => {
     const pointer = lastPointer.current;
@@ -3222,9 +3227,13 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       <div className="vh-plot-legend-head" data-legend-grip="true" aria-hidden="true" title="拖动图例框"/>
       <div className="vh-plot-legend-items" data-columns={legendColumnsMode}>{built.paths.map((series, index) => {
         const trajectory = trajectoryLegend ? trajectories?.find(track => track.id === series.id) : undefined;
+        const original = byId.get(series.id)?.inputPointCount;
+        const displayed = series.isolatedSamples?.count;
+        const overview = original && displayed && original > displayed
+          ? '概览显示 ' + displayed + ' / ' + original + ' 点，放大可查看局部细节。\n' : '';
         return <button key={series.id} data-legend-series-id={series.id} data-curve-transfer={!!onLegendCurveDrag}
       data-curve-dragging={legendCurveDragging === series.id || undefined}
-      title={onLegendCurveDrag ? '点击显隐曲线；拖到兼容子图可移动曲线；按 Alt 拖动图例框' : '点击显隐曲线；按 Alt 拖动图例框'}
+      title={overview + (onLegendCurveDrag ? '点击显隐曲线，拖到兼容子图可移动曲线，按 Alt 拖动图例框' : '点击显隐曲线，按 Alt 拖动图例框')}
       aria-pressed={isSeriesVisible(series.id)} onClick={() => { if (!suppressLegendClick.current) toggleSeries(series.id); }}
       onPointerDown={event => startLegendCurve(event, series)} onPointerMove={moveLegendCurve}
       onPointerUp={event => endLegendCurve(event)} onPointerCancel={event => endLegendCurve(event, true)}

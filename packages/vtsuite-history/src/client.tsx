@@ -1291,7 +1291,7 @@ function mount(root: Context) {
         <header><strong>正在执行历史查询</strong></header>
         <div className="vh-dialog-body">
           <div className="vh-progress-header-row">
-            <span role="status">正在读取并准备{queryStartKind === 'plot' ? '图像查询' : queryStartKind === 'replay' ? '历史回放' : '数据查询'}（{state.selectedVariables.length} 项遥测）…</span>
+            <span role="status">{queryStartKind === 'plot' ? '正在确定绘图范围' : queryStartKind === 'replay' ? '正在准备历史回放' : '正在读取查询数据'}（{state.selectedVariables.length} 项遥测）…</span>
             <small className="vh-muted">已用时 {(queryElapsedMs / 1000).toFixed(1)} s</small>
           </div>
           <div className="vh-progress-track" role="progressbar" aria-label="历史查询进度">
