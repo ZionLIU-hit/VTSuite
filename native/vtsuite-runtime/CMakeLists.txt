@@ -50,6 +50,7 @@ add_library(vtsuite_tm_core STATIC
   tm/history/simple/SimpleHistory.cpp
   tm/history/simple/CompactObservationCodec.cpp tm/history/simple/CompactObservationData.cpp
   tm/history/simple/CompactPairedInput.cpp
+  tm/history/simple/ObservationShards.cpp tm/history/simple/ShardArchive.cpp tm/history/simple/ShardRead.cpp
   tm/history/simple/RowObservationStore.cpp tm/history/simple/ObservationLodStore.cpp
   tm/history/simple/LodMaintenance.cpp tm/history/simple/ObservationReducer.cpp
   tm/history/HistoryCacheCoordinator.cpp tm/history/HistoryRecoveryPlan.cpp

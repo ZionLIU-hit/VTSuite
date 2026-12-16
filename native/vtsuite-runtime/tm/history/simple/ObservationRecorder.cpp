@@ -26,6 +26,7 @@
 #include <condition_variable>
 #include <exception>
 #include <functional>
+#include <future>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -95,8 +96,70 @@ QString observationPath(const QString& root,const QString& session,const QString
 
 std::unique_ptr<ObservationStore> openObservationStore(const QString& path)
 {
-    return createCompactObservationStore(path);
+    return createShardedObservationStore(path);
 }
+
+// The recorder alone submits work. SQLite connection ownership (including
+// destruction and the lock observer) stays on this thread. Only append can
+// overlap conversion; all other operations are barriers, with no job backlog.
+class ObservationWriteWorker final {
+public:
+    void start(std::unique_ptr<ObservationStore>& store,
+               std::function<void(const HistorySql::SqlFailure&)> observeLock)
+    {
+        thread_=std::thread([this,&store,observeLock=std::move(observeLock)] {
+            HistorySql::ScopedLockObserver observer(observeLock);
+            for(;;) {
+                std::packaged_task<void()> work;
+                {
+                    std::unique_lock lock(mutex_);
+                    changed_.wait(lock,[&]{return stopping_||task_.valid();});
+                    if(!task_.valid())break;
+                    work=std::move(task_);
+                }
+                work(); // Propagate exceptions, including transient locks, via get().
+            }
+            store.reset();
+        });
+    }
+
+    bool started() const {return thread_.joinable();}
+
+    template<class F>
+    std::future<void> submit(F&& operation)
+    {
+        std::packaged_task<void()> task(std::forward<F>(operation));
+        auto result=task.get_future();
+        {
+            std::lock_guard lock(mutex_);
+            if(task_.valid())throw std::logic_error("Observation writer already has a pending task");
+            task_=std::move(task);
+        }
+        changed_.notify_one();
+        return result;
+    }
+
+    template<class F>
+    void call(F&& operation) {submit(std::forward<F>(operation)).get();}
+
+    ~ObservationWriteWorker()
+    {
+        if(!thread_.joinable())return;
+        {
+            std::lock_guard lock(mutex_);
+            stopping_=true;
+        }
+        changed_.notify_one();
+        thread_.join();
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::packaged_task<void()> task_;
+    bool stopping_=false;
+    std::thread thread_;
+};
 
 class PassiveWalCheckpointWorker final {
 public:
@@ -400,6 +463,7 @@ bool ObservationRecorder::start(const QString& root,const QString& session,
         checkpointTotalNs_=checkpointMaxNs_=walBytes_=0;
         walAutoCheckpointPages_=-1;
         checkpointError_.clear();
+        archiveError_.clear();archiveBacklog_=0;writingBatch_=false;
         firstSqliteLock_={};
         sqliteLockRecoveryActive_=false;
         sqliteLockRecoveryAttempts_=sqliteLockRecoverySuccesses_=0;
@@ -805,6 +869,8 @@ QJsonObject ObservationRecorder::status() const
         {QStringLiteral("checkpoint_total_ns"),QString::number(checkpointTotalNs_)},
         {QStringLiteral("checkpoint_max_ns"),QString::number(checkpointMaxNs_)},
         {QStringLiteral("checkpoint_error"),checkpointError_},
+        {QStringLiteral("archive_error"),archiveError_},
+        {QStringLiteral("archive_backlog"),QString::number(archiveBacklog_)},
         {QStringLiteral("first_sqlite_lock"),firstSqliteLock_},
         {QStringLiteral("sqlite_lock_recovery_active"),sqliteLockRecoveryActive_},
         {QStringLiteral("sqlite_lock_recovery_attempts"),QString::number(sqliteLockRecoveryAttempts_)},
@@ -815,8 +881,9 @@ QJsonObject ObservationRecorder::status() const
         {QStringLiteral("wal_bytes"),QString::number(walBytes_)},
         {QStringLiteral("wal_autocheckpoint_pages"),QString::number(walAutoCheckpointPages_)},
         {QStringLiteral("state_index_enabled"),stateIndexEnabled_},
-        {QStringLiteral("stage"),stage_},
-        {QStringLiteral("stage_ms"),QString::number(stage_==StageIdle?qint64(0):stageClock_.nsecsElapsed()/1000000)},
+        {QStringLiteral("stage"),writingBatch_?StageAppend:stage_},
+        {QStringLiteral("stage_ms"),QString::number(writingBatch_?writeClock_.nsecsElapsed()/1000000:
+            (stage_==StageIdle?qint64(0):stageClock_.nsecsElapsed()/1000000))},
         {QStringLiteral("max_stall_ms"),QString::number(maxStallNs_/1000000)},
         {QStringLiteral("stage_formula_init_ns"),QString::number(stageNs_[StageFormulaInit])},
         {QStringLiteral("stage_apply_batch_ns"),QString::number(stageNs_[StageApplyBatch])},
@@ -911,7 +978,7 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
             snapshot.insert(QStringLiteral("thread_id"),QString::number(quintptr(QThread::currentThreadId())));
             snapshot.insert(QStringLiteral("observation_path"),path);
             snapshot.insert(QStringLiteral("recording_state"),state_);
-            snapshot.insert(QStringLiteral("recording_stage"),stage_);
+            snapshot.insert(QStringLiteral("recording_stage"),writingBatch_?StageAppend:stage_);
             snapshot.insert(QStringLiteral("queue_events"),qint64(queue_.size()));
             snapshot.insert(QStringLiteral("queued_bytes"),QString::number(queuedBytes_));
             snapshot.insert(QStringLiteral("in_flight_batch_rows"),QString::number(inFlightBatchRows_));
@@ -936,15 +1003,32 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
         },Qt::QueuedConnection);
     };
     HistorySql::ScopedLockObserver lockObserver(observeLock);
+    ObservationWriteWorker writer;
+    const auto readWriteStats=[&] {
+        WriteStats totals{};
+        if(writer.started())writer.call([&] {
+            if(!store)return;
+            totals=store->statistics();
+            const auto error=store->archiveError();
+            const auto backlog=store->archiveBacklog();
+            QMutexLocker lock(&mutex_);
+            archiveError_=error;
+            archiveBacklog_=backlog;
+        });
+        return totals;
+    };
     try {
         const QString sidecarDirectory=QFileInfo(path).absolutePath();
         if(!QDir().mkpath(sidecarDirectory))
             HistorySql::fail(QStringLiteral("无法创建观测数据库目录：%1").arg(sidecarDirectory));
         // Writable row stores own the sidecar writer lease and release it only
         // after their SQLite connection closes.
-        store=openObservationStore(path);
-        store->initialize(session,fingerprint,variables,{});
-        store->setWalAutoCheckpointPages(0);
+        writer.start(store,observeLock);
+        writer.call([&] {
+            store=openObservationStore(path);
+            store->initialize(session,fingerprint,variables,{});
+            store->setWalAutoCheckpointPages(0);
+        });
         const auto publishCheckpointStats=[this](const ObservationWalCheckpointStats& walStats) {
             QMutexLocker lock(&mutex_);
             checkpointCount_=walStats.calls;
@@ -977,7 +1061,7 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
             qint64 domainKey=-1;
         };
         const auto publishWriteStats=[&] {
-            const auto stats=store->statistics();
+            const auto stats=readWriteStats();
             QMutexLocker lock(&mutex_);
             storedRows_=stats.observations;
             writtenBatches_=stats.batches;
@@ -989,7 +1073,7 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
             summaryBuildNs_=stats.summaryBuildNs;
             summaryWriteNs_=stats.summaryWriteNs;
         };
-        const auto retryDerivedStoreOperation=[this](const QString& phase,const auto& operation) {
+        const auto retryOnWriter=[this](const QString& phase,const auto& operation) {
             try {
                 operation();
                 return;
@@ -1031,6 +1115,10 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
                 ++sqliteLockRecoverySuccesses_;
             }
         };
+        std::future<void> inFlight;
+        const auto retryDerivedStoreOperation=[&](const QString& phase,const auto& operation) {
+            writer.call([&]{retryOnWriter(phase,operation);});
+        };
         QHash<QString,qint64> domainKeys;
         QVector<Domain> initialDomains;
         retryDerivedStoreOperation(QStringLiteral("load_domains"),[&]{initialDomains=store->domains();});
@@ -1058,9 +1146,13 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
         QHash<QString,qint64> variableKeys;
         for(const auto& variable:variables)variableKeys.insert(variable.id,variable.key);
         std::map<QString,std::unique_ptr<FormulaContext>> formulaContexts;
+        struct BatchSegment {
+            qint64 sequence=0,rows=0,payloadBytes=0;
+        };
         struct BatchPlan {
-            QMap<qint64,qint64> rowCounts;
-            QMap<qint64,qint64> rowBytes;
+            // pendingRows is already ordered. Keep one compact entry per
+            // sequence rather than two per-row tree lookups.
+            QVector<BatchSegment> segments;
             qint64 rows=0,bytes=0;
             bool full=false;
         };
@@ -1072,7 +1164,7 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
         qint64 batchPlanCalls=0,batchPlanRowsVisited=0,batchPlanNs=0;
         qint64 batchPlanMaxNs=0,batchPlanMaxRows=0;
         std::array<qint64,32> batchPlanLatencyBins{};
-        auto makeBatchPlan=[&](qint64 ready,bool singleSequence=false) {
+        auto makeBatchPlan=[&](qint64 ready) {
             QElapsedTimer timer;timer.start();
             BatchPlan plan;
             qint64 visited=0;
@@ -1102,13 +1194,16 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
                         return finish();
                     }
                     ++plan.rows;plan.bytes+=rowBytes;
-                    plan.rowCounts[sequence]+=1;plan.rowBytes[sequence]+=payloadBytes;
+                    if(plan.segments.isEmpty()||plan.segments.last().sequence!=sequence)
+                        plan.segments.append(BatchSegment{sequence,0,0});
+                    auto& segment=plan.segments.last();
+                    ++segment.rows;
+                    segment.payloadBytes+=payloadBytes;
                     if(plan.rows>=maxCommitBatchRows||plan.bytes>=batchByteLimit) {
                         plan.full=true;
                         return finish();
                     }
                 }
-                if(singleSequence&&plan.rows>0)return finish();
             }
             return finish();
         };
@@ -1121,6 +1216,47 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
             return ready;
         };
         const qint64 minimumFullBatchBytes=qMin(batchByteLimit,maxCommitBatchRows*qint64(sizeof(Observation)));
+        // The worker retains immutable QVector snapshots, not copies of their
+        // Observation buffers. Keep the original charges and rows until commit.
+        // On unwind, finish the operation before releasing its captures.
+        BatchPlan activePlan;
+        const auto drainOnExit=qScopeGuard([&] { if(inFlight.valid())inFlight.wait(); });
+        const auto finishBatch=[&] {
+            if(!inFlight.valid())return;
+            inFlight.get();
+            const auto& plan=activePlan;
+            for(const auto& segment:std::as_const(plan.segments)) {
+                auto rows=pendingRows.find(segment.sequence);
+                if(rows==pendingRows.end()||rows.value().size()<segment.rows)
+                    HistorySql::fail(QStringLiteral("已提交观测批次对应的队列行不存在。"));
+                const qint64 oldCapacity=rows.value().capacity();
+                rows.value().remove(0,int(segment.rows));
+                rows.value().squeeze();
+                const qint64 capacityReleased=qMax<qint64>(0,oldCapacity-rows.value().capacity())
+                    *qint64(sizeof(Observation));
+                const qint64 releasedBytes=segment.payloadBytes+capacityReleased;
+                auto pendingBytes=pendingBytesBySequence.find(segment.sequence);
+                if(pendingBytes!=pendingBytesBySequence.end()) {
+                    pendingBytes.value()=qMax<qint64>(0,pendingBytes.value()-releasedBytes);
+                    if(pendingBytes.value()==0)pendingBytesBySequence.erase(pendingBytes);
+                }
+                {
+                    QMutexLocker lock(&mutex_);
+                    queuedBytes_=qMax<qint64>(0,queuedBytes_-releasedBytes);
+                    pendingCoverageBytes_=qMax<qint64>(0,pendingCoverageBytes_-releasedBytes);
+                    updateBackpressureLocked();
+                }
+                if(rows.value().isEmpty())pendingRows.erase(rows);
+            }
+            {
+                QMutexLocker lock(&mutex_);
+                inFlightBatchRows_=0;
+                updateBackpressureLocked();
+            }
+            pendingObservationCount=qMax<qint64>(0,pendingObservationCount-plan.rows);
+            activePlan={};
+            lastBatchTimer.restart();
+        };
         auto appendOneBatch=[&](qint64 ready,bool force) {
             if (!force && lastBatchTimer.elapsed()<commitIntervalMs) {
                 QMutexLocker lock(&mutex_);
@@ -1134,140 +1270,50 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
             const bool due=force||plan.full||lastBatchTimer.elapsed()>=commitIntervalMs;
             if(!due)return false;
 
-            QVector<Observation> batch;
-            qint64 batchBufferBytes=0;
-            bool directSpan=false;
-            const qint64 expectedBufferBytes=plan.rows*qint64(sizeof(Observation));
-            {
-                QMutexLocker lock(&mutex_);
-                const qint64 available=qMax<qint64>(0,maxQueuedBytes_-queuedBytes_);
-                if(expectedBufferBytes>available)directSpan=true;
-                else {
-                    queuedBytes_+=expectedBufferBytes;
-                    peakBytes_=qMax(peakBytes_,queuedBytes_);
-                }
-            }
-            if(!directSpan) {
-                batch.reserve(int(plan.rows));
-                const qint64 actualBufferBytes=qint64(batch.capacity())*sizeof(Observation);
-                QMutexLocker lock(&mutex_);
-                if(actualBufferBytes>expectedBufferBytes) {
-                    const qint64 extra=actualBufferBytes-expectedBufferBytes;
-                    const qint64 available=qMax<qint64>(0,maxQueuedBytes_-queuedBytes_);
-                    if(extra>available) {
-                        queuedBytes_=qMax<qint64>(0,queuedBytes_-expectedBufferBytes);
-                        directSpan=true;
-                    } else {
-                        queuedBytes_+=extra;
-                        peakBytes_=qMax(peakBytes_,queuedBytes_);
-                        batchBufferBytes=actualBufferBytes;
-                    }
-                } else {
-                    queuedBytes_=qMax<qint64>(0,queuedBytes_-(expectedBufferBytes-actualBufferBytes));
-                    batchBufferBytes=actualBufferBytes;
-                }
-            }
-            if(directSpan) {
-                batch.clear();batch.squeeze();
-                plan=makeBatchPlan(ready,true);
-                if(plan.rows<=0)return false;
-            } else {
-                for(auto it=plan.rowCounts.cbegin();it!=plan.rowCounts.cend();++it) {
-                    auto rows=pendingRows.find(it.key());
-                    if(rows==pendingRows.end()||rows.value().size()<it.value())
-                        HistorySql::fail(QStringLiteral("观测批次候选行已变化。"));
-                    for(qint64 index=0;index<it.value();++index) {
-                        if(!persistedDomains.contains(rows.value().at(int(index)).domain))
-                            HistorySql::fail(QStringLiteral("观测引用了未登记的来源域。"));
-                        batch.append(std::move(rows.value()[int(index)]));
-                    }
-                }
-            }
-            if(directSpan) {
-                const auto rows=pendingRows.constFind(plan.rowCounts.firstKey());
-                for(qint64 index=0;index<plan.rowCounts.first();++index)
-                    if(!persistedDomains.contains(rows.value().at(int(index)).domain))
+            QVector<QVector<Observation>> owners;
+            owners.reserve(plan.segments.size());
+            for(const auto& segment:std::as_const(plan.segments)) {
+                const auto rows=pendingRows.constFind(segment.sequence);
+                if(rows==pendingRows.cend()||rows.value().size()<segment.rows)
+                    HistorySql::fail(QStringLiteral("观测批次候选行已变化。"));
+                for(qint64 index=0;index<segment.rows;++index)
+                    if(!persistedDomains.contains(rows.value().at(index).domain))
                         HistorySql::fail(QStringLiteral("观测引用了未登记的来源域。"));
+                owners.append(rows.value());
             }
+            activePlan=std::move(plan);
             {
                 QMutexLocker lock(&mutex_);
-                inFlightBatchRows_=plan.rows;
-                lastBatchRows_=plan.rows;
+                inFlightBatchRows_=lastBatchRows_=activePlan.rows;
+                writingBatch_=true;
+                writeClock_.start();
             }
-
-            QElapsedTimer batchTimer;batchTimer.start();
-            enterStage(StageAppend);
-            try {
-                if(directSpan) {
-                    const qint64 sequence=plan.rowCounts.firstKey();
-                    const auto rows=pendingRows.constFind(sequence);
-                    const qint64 count=plan.rowCounts.value(sequence);
-                    retryDerivedStoreOperation(QStringLiteral("append"),[&] {
-                        store->append(std::span<const Observation>(rows.value().constData(),size_t(count)),
-                            committedUpper);
-                    });
-                } else {
-                    retryDerivedStoreOperation(QStringLiteral("append"),[&] {
-                        store->append(std::span<const Observation>(batch.constData(),size_t(batch.size())),
-                            committedUpper);
-                    });
-                }
-            } catch(...) {
-                leaveStage();
-                if(!directSpan) {
-                    size_t offset=0;
-                    for(auto it=plan.rowCounts.cbegin();it!=plan.rowCounts.cend();++it) {
-                        auto rows=pendingRows.find(it.key());
-                        for(qint64 index=0;index<it.value();++index)
-                            rows.value()[int(index)]=std::move(batch[int(offset++)]);
-                    }
-                    batch.clear();batch.squeeze();
+            inFlight=writer.submit([&,owners=std::move(owners),rawUpper=committedUpper]() mutable {
+                const auto complete=qScopeGuard([&] {
+                    // Release snapshots before signaling completion. Removing a
+                    // prefix in finishBatch must never detach a shared buffer.
+                    owners.clear();
                     QMutexLocker lock(&mutex_);
-                    queuedBytes_=qMax<qint64>(0,queuedBytes_-batchBufferBytes);
+                    lastBatchNs_=writeClock_.nsecsElapsed();
+                    recordStageLatencyLocked(StageAppend,lastBatchNs_);
+                    maxStallNs_=qMax(maxStallNs_,lastBatchNs_);
+                    writingBatch_=false;
+                    ready_.wakeAll();
+                });
+                QVector<std::span<const Observation>> segments;
+                segments.reserve(owners.size());
+                auto segment=activePlan.segments.cbegin();
+                for(const auto& rows:std::as_const(owners)) {
+                    segments.append(std::span<const Observation>(rows.constData(),size_t(segment->rows)));
+                    ++segment;
                 }
-                {QMutexLocker lock(&mutex_);lastBatchNs_=batchTimer.nsecsElapsed();}
-                throw;
-            }
-            leaveStage();
-            const qint64 elapsed=batchTimer.nsecsElapsed();
-            for(auto it=plan.rowCounts.cbegin();it!=plan.rowCounts.cend();++it) {
-                auto rows=pendingRows.find(it.key());
-                if(rows==pendingRows.end()||rows.value().size()<it.value())
-                    HistorySql::fail(QStringLiteral("已提交观测批次对应的队列行不存在。"));
-                const qint64 oldCapacity=rows.value().capacity();
-                rows.value().remove(0,int(it.value()));
-                rows.value().squeeze();
-                const qint64 capacityReleased=qMax<qint64>(0,oldCapacity-rows.value().capacity())
-                    *qint64(sizeof(Observation));
-                const qint64 releasedBytes=plan.rowBytes.value(it.key())+capacityReleased;
-                auto pendingBytes=pendingBytesBySequence.find(it.key());
-                if(pendingBytes!=pendingBytesBySequence.end()) {
-                    pendingBytes.value()=qMax<qint64>(0,pendingBytes.value()-releasedBytes);
-                    if(pendingBytes.value()==0)pendingBytesBySequence.erase(pendingBytes);
-                }
-                {
-                    QMutexLocker lock(&mutex_);
-                    queuedBytes_=qMax<qint64>(0,queuedBytes_-releasedBytes);
-                    pendingCoverageBytes_=qMax<qint64>(0,pendingCoverageBytes_-releasedBytes);
-                    updateBackpressureLocked();
-                }
-                if(rows.value().isEmpty())pendingRows.erase(rows);
-            }
-            if(!directSpan) {
-                batch.clear();batch.squeeze();
-                QMutexLocker lock(&mutex_);
-                queuedBytes_=qMax<qint64>(0,queuedBytes_-batchBufferBytes);
-                inFlightBatchRows_=0;
-                lastBatchNs_=elapsed;
-                updateBackpressureLocked();
-            } else {
-                QMutexLocker lock(&mutex_);
-                inFlightBatchRows_=0;
-                lastBatchNs_=elapsed;
-                updateBackpressureLocked();
-            }
-            pendingObservationCount=qMax<qint64>(0,pendingObservationCount-plan.rows);
-            lastBatchTimer.restart();
+                retryOnWriter(QStringLiteral("append"),[&] {
+                    store->appendSegments({segments.constData(),size_t(segments.size())},rawUpper);
+                });
+            });
+            // Replay and stop use the same ordered synchronous barrier. Live
+            // conversion continues until the next store operation or pressure.
+            if(force)finishBatch();
             return true;
         };
         auto advanceCoverage=[&](qint64 ready) {
@@ -1407,6 +1453,7 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
                 const QString identity=domainIdentity(domain);
                 auto existing=domainKeys.constFind(identity);
                 if(existing==domainKeys.cend()) {
+                    finishBatch();
                     retryDerivedStoreOperation(QStringLiteral("intern_domain"),[&] {
                         domain.key=store->internDomain(domain);
                     });
@@ -1596,7 +1643,8 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
             }
             return true;
         };
-        QElapsedTimer drainTimer;
+        QElapsedTimer drainTimer,statsTimer;
+        statsTimer.start();
         bool drainTimerStarted=false;
         for(;;) {
             Event event;bool haveEvent=false,discardEvent=false;
@@ -1604,7 +1652,8 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
             bool stopNow=false;
             {
                 QMutexLocker lock(&mutex_);
-                if(queue_.empty()&&!stopRequested_&&!faulted_&&!catchupFromSequence_)
+                if(queue_.empty()&&!stopRequested_&&!faulted_&&!catchupFromSequence_
+                   &&(!inFlight.valid()||writingBatch_))
                     ready_.wait(&mutex_,100);
                 if(faulted_)break;
                 lostFrom=catchupFromSequence_;replayFence=catchupTargetUpper_;stopNow=stopRequested_;
@@ -1619,6 +1668,20 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
                 }
             }
 
+            // Before replay, drain or heavy memory pressure, wait for the
+            // previous append. Otherwise keep applying ordered live frames.
+            bool committedBatch=false;
+            if(inFlight.valid()) {
+                bool barrier=false;
+                {
+                    QMutexLocker lock(&mutex_);
+                    barrier=!writingBatch_||lostFrom||stopNow||queuedBytes_>=maxQueuedBytes_*3/4;
+                }
+                if(barrier) {
+                    finishBatch();
+                    committedBatch=true;
+                }
+            }
             if(discardEvent) {
                 const auto charge=event.accountedBytes;
                 event=Event{};
@@ -1636,6 +1699,11 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
             }
 
             const bool committedAdvanced=refreshCommittedUpper();
+            if(inFlight.valid()) {
+                QMutexLocker lock(&mutex_);
+                activeEventEnqueuedNs_=0;
+                continue; // Do not advance coverage across a pending append.
+            }
             if(lostFrom) {
                 if(markedFrom!=lostFrom || (markedThrough!=replayFence && markerTimer.elapsed()>=1000)) {
                     {QMutexLocker lock(&mutex_);episodeReason=lastFailure_;}
@@ -1666,7 +1734,7 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
                                     const auto ready=safeReadyUpper();
                                     bool pressure=false;
                                     {QMutexLocker lock(&mutex_);pressure=queuedBytes_>maxQueuedBytes_*3/4;}
-                                    while(appendOneBatch(ready,pressure)){}
+                                    while(appendOneBatch(ready,pressure))finishBatch();
                                     advanceCoverage(ready);
                                     return true;
                                 },{},&replay);
@@ -1722,7 +1790,10 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
                 stopping=stopRequested_;
                 noQueuedEvents=queue_.empty();
             }
-            if(storeOperationThisCycle) publishWriteStats();
+            if(!inFlight.valid()&&(committedBatch||storeOperationThisCycle||statsTimer.elapsed()>=1000)) {
+                publishWriteStats();
+                statsTimer.restart();
+            }
             if(batchPlanPublishTimer.elapsed()>=1000||stopping&&noQueuedEvents) {
                 QMutexLocker lock(&mutex_);
                 batchPlanCalls_=batchPlanCalls;
@@ -1776,7 +1847,7 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
                 }
                 continue;
             }
-            if(stopping&&noQueuedEvents) {
+            if(stopping&&noQueuedEvents&&!inFlight.valid()) {
                 qint64 terminalFailure=0;
                 {QMutexLocker lock(&mutex_);terminalFailure=degradedFromSequence_;}
                 qint64 required=qMin(processedUpper,committedUpper);
@@ -1805,9 +1876,10 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
             }
         }
 
-        store->sealOpenBlocks();
+        finishBatch();
+        writer.call([&]{store->sealOpenBlocks();});
         checkpointWorker.stop(true);
-        const auto totals=store->statistics();
+        const auto totals=readWriteStats();
         const auto walTotals=checkpointWorker.statistics();
         QString finalState;
         {
@@ -1844,7 +1916,7 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
         // Do not issue another write (including a recovery-gap marker) while
         // the known external SQLite lock still prevents safe derived writes.
         checkpointWorker.stop(false);
-        const WriteStats totals=store?store->statistics():WriteStats{};
+        const WriteStats totals=readWriteStats();
         const ObservationWalCheckpointStats walTotals=checkpointWorker.statistics();
         {
             QMutexLocker lock(&mutex_);
@@ -1885,7 +1957,7 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
         const QString message=QString::fromUtf8(exception.what());
         const QString announced=QStringLiteral("观测行录制失败：%1").arg(message);
         checkpointWorker.stop(true);
-        const WriteStats totals = store ? store->statistics() : WriteStats{};
+        const WriteStats totals=readWriteStats();
         const ObservationWalCheckpointStats walTotals = checkpointWorker.statistics();
         {
             QMutexLocker lock(&mutex_);
@@ -1908,6 +1980,7 @@ void ObservationRecorder::run(QString path,QString session,QString fingerprint,
             walBytes_=walTotals.walBytes;
             if(!walTotals.error.isEmpty())checkpointError_=walTotals.error;
             faulted_=true;degraded_=false;accepting_=false;stopRequested_=true;
+            writingBatch_=false;inFlightBatchRows_=0;
             state_=QStringLiteral("FAILED");
             error_=announced;lastFailure_=announced;
             if(degradedFromSequence_<=0)degradedFromSequence_=finalizedUpper_+1;

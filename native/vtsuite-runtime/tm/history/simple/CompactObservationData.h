@@ -27,6 +27,8 @@ struct Block {
     QByteArray payload, summary;
 };
 
+QVector<Block> packSegments(std::span<const std::span<const Observation>> parts,const QSet<qint64>& states,qsizetype maxSamples,bool compress=true);
+QVector<Block> packLimited(std::span<const Observation> rows,const QSet<qint64>& stateVariables,qsizetype maxSamples);
 QVector<Block> pack(std::span<const Observation> rows,const QSet<qint64>& stateVariables);
 void write(QSqlDatabase& db, const QVector<Block>& blocks, qint64& inserted, qint64& bytes);
 // Only includes freshly appended, contiguous blocks owned by this writer.
@@ -45,7 +47,8 @@ std::unique_ptr<ObservationCursor> cursor(QSqlDatabase& db, const ReadRequest& r
     PageDirection direction = PageDirection::Forward, std::optional<ObservationPageKey> after = {},
     PageBoundary boundary = PageBoundary::Exclusive, const std::atomic_bool* cancel = nullptr);
 bool visitPlot(QSqlDatabase& db,const ReadRequest&,const SimplePlot::Window&,
-    const std::atomic_bool&,PlotObservationScan&,const std::function<bool(const Observation&,bool)>&);
+    const std::atomic_bool&,PlotObservationScan&,const std::function<bool(const Observation&,bool)>&,
+    std::span<QSqlDatabase* const> overlappingFiles={});
 // One SQLite cursor obtains the compressed blocks for all selected axes.
 bool visitPairedBlocks(QSqlDatabase& db,const HistorySqliteCancellation& driver,const ReadRequest& request,bool scanWholeRecording,
     const std::atomic_bool& cancel,const PairedBlockVisitor& visitor);

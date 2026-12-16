@@ -10,7 +10,7 @@ VTSuite 自己编译这些源码，不加载或启动 VTM、VTC、VTP 的程序�
 - `../src/RpcServer.cpp`：TM 请求执行线程与现有 TC 请求线程独立，统一 Runtime 生命周期与取消令牌。
 - `protocol/HistoryQueryDecoder.cpp`：编译 VTM 1.10.0 的工作线程条件执行辅助函数版本，实时 decoder 和历史 raw packet 解码共享它。
 - `history/HistoryStore.cpp`：编译 VTM 1.10.0 原始报文 writer，保留有界队列、SQLite WAL/FULL、流边界与提交序号，并只把 build 标识改成 VTSuite 版本。原始报文仍在 `<session>.sqlite`。
-- `history/simple/ObservationRecorder.cpp` 与 `CompactObservation*`：编译 VTM 1.10.0 typed observation writer，生产派生库位于 `.observations-v2/<session>.sqlite`。其 compact SQLite blocks、coverage、状态索引和 LOD 作为 raw recording 的派生存储，写入受 raw committed sequence fence 限制。
+- `history/simple/ObservationRecorder.cpp` 与 `CompactObservation*`：编译 VTM 1.10.0 typed observation writer，生产派生库位于 `.observations-v2/<session>.sqlite`。`ObservationShards` 通过同名 `.sqlite.parts` 管理热库与归档库，`ShardRead` 合并固定范围的冷、热数据，写入受 raw committed sequence fence 限制。
 - `history/SimpleHistory` facades、`HistoryQuery`、`HistoryCurrentProtocol`、`HistoryRecordReader`、`HistoryCacheCoordinator`、`HistoryReplay` facades、`HistoryPlotDataReader` facade、`PlotDataSet`：在 `vtsuite_tm_core` 中编译 VTM 的本地历史查询、分页、绘图、回放与缓存生命周期实现。`src/HistoryService.cpp` 只负责 VTSuite scope、RPC handle、取消、导出和 Native API 适配。
 - `third_party/qt_sqlite_6_11_1`：使用同一 Qt 6.11.1 private SQL ABI 编译 VTM QSQLite driver，使 Native history 使用其 SQLite WAL 长路径和 statement progress cancellation 实现。许可文件随 source 保留。
 - `history/HistorySql.h`：沿用 VTM 的连接锁、路径、事务、取消和诊断实现。
@@ -20,7 +20,7 @@ VTSuite 自己编译这些源码，不加载或启动 VTM、VTC、VTP 的程序�
 
 当前值 API 的整数 raw 值使用精确十进制字符串；没有工程换算的整数 engineering 值也使用精确字符串。无样本返回 `hasData=false`、`quality=NO_DATA` 和 null 值。纳秒时间、更新序号同样以字符串传输。
 
-正式记录在所选目录下创建 VTM 会话 UUID `<session>.sqlite` 原始库、同名 `.protocol.json` 协议快照和 `.observations-v2/<session>.sqlite` typed observation 派生库。停止时先排空原始报文队列，再排空受原始提交上界约束的 typed 队列。历史查询会读取 VTM embedded/row/compact 兼容布局，raw-only 旧库需要时在 `.legacy-observations/<decode fingerprint>/<session>.sqlite` 补建派生观测；原始记录保持只读。
+正式记录在所选目录下创建 VTM 会话 UUID `<session>.sqlite` 原始库、同名 `.protocol.json` 协议快照和 `.observations-v2/<session>.sqlite` 观测目录库及同名 `.sqlite.parts` 分片目录。停止时先排空原始报文队列，再排空受原始提交上界约束的 typed 队列。历史查询会读取 VTM embedded/row/compact 兼容布局，raw-only 旧库需要时在 `.legacy-observations/<decode fingerprint>/<session>.sqlite` 补建派生观测；原始记录保持只读。
 
 `test_tm_core` 覆盖精确 UInt64、无数据、协议集来源离线重开、局部修改/版本冲突、主/动力学同时接收及正式 SQLite 读取。`test_tm_rpc_scheduler` 使用实际 JSON-RPC 管道检查 TM 请求占用时生产 TC 查询仍可完成及取消后的提交边界。`test_history_sqlite_core` 覆盖旧 embedded SQLite 查询、VTM row sidecar、raw-only 补建、锁争用、取消、停止排空与数据库完整性。
 

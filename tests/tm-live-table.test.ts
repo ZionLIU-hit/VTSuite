@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { TelemetryController, packetKeyFromPageId, packetPageId, packetPageTitles } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
-import { liveTableColumns, combinedCell, defaultHiddenColumns, definitionClipboard, displayCell, displayColumns, fitColumnWidths, liveRowStripe, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths } from '../packages/vtsuite-telemetry-ui/src/table.js';
+import { liveTableColumns, combinedCell, defaultHiddenColumns, definitionClipboard, displayCell, displayColumns, fitColumnWidths, liveRowStripe, packetRowScrollTop, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths } from '../packages/vtsuite-telemetry-ui/src/table.js';
 import { createSearchMatcher, telemetrySearch } from '../packages/vtsuite-telemetry-ui/src/telemetry-search.js';
 
 const definition = { id: 'TM001', name: '温度', sourceSymbol: 'Temperature', unit: '℃', enumMapping: { '0': '关闭', '1': '开启' } };
@@ -172,4 +172,44 @@ test('combined columns retain custom partial visibility, full data copy and spli
   assert.equal(custom.code,false);
   assert.deepEqual(custom.visible,displayColumns.filter(c=>c.key!=='engineeringValue'&&c.key!=='sourceRawHex'));
   assert.deepEqual(liveTableColumns([],false,false).visible,displayColumns);
+});
+
+test('opening a packet leaves cross-packet search and jumps to the exact binding, including repeated visits', t => {
+  const library = { getSnapshot: () => ({ selectedId: 'm' }), subscribe: () => () => {} } as unknown as LibraryController;
+  const controller = new TelemetryController(library, async () => ({ status: 'OK' }));
+  t.after(() => controller.dispose());
+  const old = JSON.stringify(['s1', 'A', '']);
+  const target = JSON.stringify(['s2', 'B', '']);
+  const rowKey = JSON.stringify(['s2', 'B', 'TM1']);
+  const row = { id: 'TM1', sourceId: 's1', packetId: 'A',
+    identity: { sourceId: 's2', packetId: 'B', telemetryId: 'alias1' } };
+  const definitions = [{ id: 'TM10', sourceId: 's2', packetId: 'B' }, { id: 'TM1', sourceId: 's2', packetId: 'B' }];
+  controller.patch({ definitions, page: packetPageId(old), packet: old, query: 'TM1', comparison: { left: old, right: target } });
+  controller.showPacketForRow(row);
+  const first = controller.getSnapshot();
+  assert.equal(first.page, packetPageId(target));
+  assert.equal(first.packet, target);
+  assert.equal(first.query, '');
+  assert.equal(first.comparison, undefined);
+  assert.deepEqual(first.selected, [rowKey]);
+  assert.deepEqual(first.packetNavigation, { page: first.page, rowKey });
+  controller.patch({ query: 'TM1' });
+  controller.showPacket(target);
+  assert.equal(controller.getSnapshot().query, '');
+  assert.notEqual(controller.getSnapshot().packetNavigation, first.packetNavigation);
+  assert.equal(controller.getSnapshot().packetNavigation?.rowKey, rowKey);
+  controller.patch({ selected: [], query: 'TM1' });
+  controller.showPacket(target);
+  assert.deepEqual(controller.getSnapshot().selected, [JSON.stringify(['s2', 'B', 'TM10'])]);
+  controller.patch({ query: 'TM1' });
+  controller.showPacket(old);
+  assert.deepEqual(controller.getSnapshot().selected, []);
+});
+
+test('virtual packet jump centers the logical row in either column, with an odd number of rows', () => {
+  assert.equal(packetRowScrollTop(0, 501, 28, 560), 0);
+  assert.equal(packetRowScrollTop(-1, 501, 28, 560), 0);
+  assert.equal(packetRowScrollTop(501, 501, 28, 560), 0);
+  assert.equal(packetRowScrollTop(817, 501, 28, 560), packetRowScrollTop(316, 501, 28, 560));
+  assert.equal(packetRowScrollTop(817, 1001, 28, 560), 818.5 * 28 - 280);
 });

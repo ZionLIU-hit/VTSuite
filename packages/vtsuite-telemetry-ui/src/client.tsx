@@ -21,7 +21,7 @@ import { telemetryRemote, type TmCall } from './remote.js';
 import { TelemetryController, selectionLabels, packetDestination, collectPacketGroups, identity, definitionReferences, indexDefinitions, packetKey, packetKeyFromPageId, refKey, type TmState, type Definition, type Page } from './controller.js';
 import { ProtocolExport } from './protocol-export.js';
 import { sourceFormula } from './protocol-exchange.js';
-import { definitionClipboard, displayCell, liveTableColumns, columnFields, combinedCell, defaultHiddenColumns, fitColumnWidths, liveRowStripe, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
+import { definitionClipboard, displayCell, liveTableColumns, columnFields, combinedCell, defaultHiddenColumns, fitColumnWidths, liveRowStripe, packetRowScrollTop, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
 import { nextTelemetryId, renumberTelemetryIds, telemetryInsertionStart, telemetryOccupiedBits } from '../../vtsuite-telemetry/src/editor-operations.js';
 import { initialSaveLocation, saveLocationGroup } from './save-locations.js';
 import { TelemetryDock } from './workspace-tabs.js';
@@ -406,7 +406,7 @@ function Explorer({ controller }: { controller: TelemetryController }) {
         const rootMatches = searching && matches([state.protocol?.file?.name, active?.protocolSetName, active?.protocolName, active?.protocolId]);
         const sourceMatches = rootMatches || (searching && matches([sourceId, source?.groupName, source?.protocol?.protocolName, source?.originalFilename]));
         const packetId = (key: string) => String(JSON.parse(key)[1] ?? '');
-        const activePacket = packetKeyFromPageId(state.page) ?? (state.page === 'live' ? state.packet : '');
+        const activePacket = state.page === 'live' || packetKeyFromPageId(state.page) !== undefined ? state.packet : '';
         const buttons = new Map([...packets].map(([key, packet]) => [key, <button key={key}
           className={'vtm-packet-node' + (activePacket === key ? ' active' : '')}
           onClick={() => controller.showPacket(key)} onContextMenu={event=>openContext(event,[
@@ -584,7 +584,30 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => { setScroll(0); previousScroll.current = 0; scrollDirection.current = 1; if (root.current) root.current.scrollTop = 0; }, [state.page, state.packet, state.query]);
+  useLayoutEffect(() => {
+    setScroll(0);
+    previousScroll.current = 0;
+    scrollDirection.current = 1;
+    if (root.current) root.current.scrollTop = 0;
+  }, [state.page, state.packet, state.query]);
+  useLayoutEffect(() => {
+    const request = state.packetNavigation, el = root.current;
+    if (!request || request.page !== state.page || !el?.clientWidth) return;
+    if (viewportWidth !== el.clientWidth) {
+      setViewportWidth(el.clientWidth);
+      return;
+    }
+    // Wait for the destination pane and its single/paired layout before consuming the jump.
+    if (request.rowKey) {
+      const index = rows.findIndex(row => refKey(identity(row)) === request.rowKey);
+      el.scrollTop = packetRowScrollTop(index, logicalCount, rowHeight, el.clientHeight);
+      previousScroll.current = el.scrollTop;
+      setScroll(el.scrollTop);
+      el.focus({ preventScroll: true });
+    }
+    if (el.ownerDocument !== document) el.ownerDocument.defaultView?.focus();
+    controller.patch({ packetNavigation: undefined }, state.modelId);
+  }, [controller, state.modelId, state.page, state.packetNavigation, viewportWidth, rows, logicalCount, rowHeight]);
   useDismissContext(setMenu);
   useEffect(() => {
     const closeMenus = (event: PointerEvent) => {
@@ -710,10 +733,11 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
           else controller.addSelection([rowKey]);
         }}
         onDoubleClick={event => {
-          if (!state.selectionRequest || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          if ((!state.selectionRequest && !crossPacketSearch) || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
           event.stopPropagation();
-          controller.finishSelection(rowKey);
+          if (state.selectionRequest) controller.finishSelection(rowKey);
+          else controller.showPacketForRow(definition);
         }}
         onPointerDown={event => {
           if (event.button !== 0) return;
@@ -784,6 +808,12 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
         previousScroll.current = nextScroll;
         setScroll(nextScroll);
       }} onKeyDown={e => {
+        if (e.key === 'Enter' && e.target === e.currentTarget && crossPacketSearch && !state.selectionRequest &&
+            selectedRow && state.selected.length === 1 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+          e.preventDefault();
+          controller.showPacketForRow(selectedRow);
+          return;
+        }
         if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
           e.preventDefault();
           const anchor = e.currentTarget.getBoundingClientRect();
@@ -841,7 +871,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
         {state.selected.length === 1 && selectedRow && Object.keys(selectedRow.enumMapping ?? {}).length > 0
           && <button role="menuitem" onClick={() => { controller.patch({ modal: { kind: 'view-enum', definition: selectedRow } }); setMenu(undefined); }}>查看对查值…</button>}
         {state.selected.length === 1 && selectedRow && <button role="menuitem" onClick={() => {
-          controller.showPacket(packetKey(identity(selectedRow), selectedRow), { selected: [refKey(identity(selectedRow))], query: '' });
+          controller.showPacketForRow(selectedRow);
           setMenu(undefined);
         }}>跳转所属分包</button>}
         <hr/>

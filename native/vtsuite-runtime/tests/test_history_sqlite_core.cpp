@@ -119,6 +119,312 @@ class HistorySqliteCoreTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void shardedRotationKeepsLiveAndArchivedSnapshotsExact()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString file=temp.filePath("live.sqlite");
+        const QString archive=file+".parts/archive.sqlite";
+        auto writer=createShardedObservationStore(file,2);
+        Variable v{1,"v","v"}, w{2,"w","w"};
+        v.type=w.type=TelemetryDataType::UInt64;
+        v.bitWidth=w.bitWidth=64;
+        writer->initialize("session","fp",{v,w},{{1,"source","main","clock",1}});
+        constexpr qint64 minute=60000000000LL;
+        // Overlap the shards in time, including a tie exactly on a minute boundary.
+        constexpr std::array<int,7> offsets{-2,0,-1,1,0,3,2};
+        constexpr int n=int(offsets.size());
+        const ReadRequest all{{1,2},minute-2,minute+3,n};
+        const auto open=[&] { return openExistingRowSQLite(file,"session","fp"); };
+        QVector<Observation> expected;
+        const auto packet=[&](int seq) {
+            Observation p;
+            p.variable=1;
+            p.sequence=seq;
+            p.logical=1;
+            p.domain=1;
+            p.timeNs=p.receiveNs=minute+offsets[seq-1];
+            p.productionNs=p.timeNs-10;
+            p.raw=Value::unsignedInteger((quint64(1)<<63)+seq);
+            p.engineering=Value::real(seq*0.125);
+            p.quality=DataQuality::Valid;
+            p.applicability=TelemetryApplicability::Applicable;
+            auto other=p;
+            other.variable=2;
+            other.engineering=Value::real(-seq*0.125);
+            return QVector<Observation>{p,other};
+        };
+        expected=packet(1);
+        writer->append(expected,1);
+        writer->markAllCoverage({1,1},1);
+        auto first=open();
+        QVERIFY(first);
+        QCOMPARE(first->count(all),2);
+
+        // Surpass the batch threshold halfway through packet 2.
+        const auto split=packet(2);
+        writer->append(std::span(split.constData(),1),2);
+        {
+            HistorySql::Connection catalog(file,true);
+            auto q=HistorySql::sql(catalog.db,QStringLiteral(
+                "SELECT COUNT(*) FROM hot_shard WHERE last_sequence IS NOT NULL"));
+            QVERIFY(q.next());
+            QCOMPARE(q.value(0).toInt(),0);
+        }
+        writer->append(std::span(split.constData()+1,1),2);
+        writer->markAllCoverage({2,2},2);
+        expected+=split;
+        for (int seq=3;seq<=n;++seq) {
+            const auto batch=packet(seq);
+            writer->append(batch,seq);
+            expected+=batch;
+            if (seq==4) {
+                // A rejected sibling must not discard the valid frame.
+                writer->markPacketRejected(seq,{{"main",2,8,4,"bad frame"}},seq);
+            } else {
+                writer->markAllCoverage({seq,seq},seq);
+            }
+            auto current=open();
+            QVERIFY(current);
+            QCOMPARE(current->count(all),expected.size());
+        }
+        auto mixed=open();
+        QVERIFY(mixed);
+        auto cursor=mixed->cursor(all);
+        QVERIFY(cursor);
+        auto exported=cursor->next(3);
+        writer->sealOpenBlocks();
+        QVERIFY2(writer->archiveError().isEmpty(),qPrintable(writer->archiveError()));
+        writer.reset();
+        QCOMPARE(first->count(all),2);
+        QVERIFY(first->rejectedSequences(1,n).isEmpty());
+        const auto early=first->globalCoverage(n);
+        QCOMPARE(early.size(),1);
+        QCOMPARE(early.first().last,1);
+        std::stable_sort(expected.begin(),expected.end(),[](const auto& a,const auto& b) {
+            return a.timeNs<b.timeNs;
+        });
+        while (exported.size()<expected.size()) {
+            const auto page=cursor->next(3);
+            QVERIFY(!page.isEmpty());
+            exported+=page;
+        }
+        QVERIFY(exported==expected);
+        QVERIFY(cursor->next(3).isEmpty());
+        auto cold=open();
+        QVERIFY(cold);
+        for (auto* reader : {mixed.get(),cold.get()}) {
+            const std::atomic_bool cancel{false};
+            const auto counts=reader->sampleAndFrameCounts(all,cancel);
+            QCOMPARE(counts.first,expected.size());
+            QCOMPARE(counts.second,n);
+            auto bucketed=all;
+            bucketed.bucketNs=minute;
+            QCOMPARE(reader->sampleAndFrameCounts(bucketed,cancel).second,2);
+            const auto ranges=reader->globalCoverage(n);
+            QCOMPARE(ranges.size(),2);
+            QCOMPARE(ranges.first().first,1);
+            QCOMPARE(ranges.first().last,3);
+            QCOMPARE(ranges.last().first,5);
+            QCOMPARE(ranges.last().last,n);
+            QCOMPARE(reader->rejectedSequences(1,n),QVector<qint64>{4});
+            const auto details=reader->rejectionDetails(1,n);
+            QCOMPARE(details.size(),1);
+            QCOMPARE(details.first().sequence,4);
+            QCOMPARE(details.first().frame.reason,QStringLiteral("bad frame"));
+            auto one=all;
+            one.variables={1};
+            QVector<Observation> series;
+            for (const auto& row:expected) if (row.variable==1) series.append(row);
+            const auto page=reader->readPage(one,{},3);
+            QVERIFY(page==series.mid(0,3));
+            QVERIFY(reader->readPage(one,page.last(),n)==series.mid(3));
+            const auto exact=reader->readExact(one,{minute,5,1,0});
+            QVERIFY(exact && *exact==series.at(3));
+            QVERIFY(reader->nearest(one,minute)==series.mid(2,2));
+            std::reverse(series.begin(),series.end());
+            QVERIFY(reader->readDirectedPage(one,{},n,PageDirection::Reverse)==series);
+            one.productionTime=true;
+            one.fromNs=one.toNs=minute-10;
+            one.lowerSequenceExclusive=2;
+            one.upperSequence=5;
+            QCOMPARE(reader->count(one),1);
+        }
+        const QDir partsDir(file+".parts");
+        QVERIFY(!partsDir.entryList({"hot-*.sqlite"},QDir::Files).isEmpty());
+        cursor.reset();
+        mixed.reset();
+        first.reset();
+        QVERIFY(partsDir.entryList({"hot-*"},QDir::Files).isEmpty());
+        QVERIFY(integrityCheck(file));
+        QVERIFY(integrityCheck(archive));
+        HistorySql::Connection db(archive,true);
+        auto parts=HistorySql::sql(db.db,QStringLiteral(
+            "SELECT first_sequence,last_sequence,samples FROM archived_shard ORDER BY id"));
+        qint64 upper=0;
+        int shards=0;
+        while (parts.next()) {
+            QCOMPARE(parts.value(0).toLongLong(),upper+1);
+            const auto last=parts.value(1).toLongLong();
+            QVERIFY(last>upper);
+            QCOMPARE(parts.value(2).toLongLong(),2*(last-upper));
+            upper=last;
+            ++shards;
+        }
+        QVERIFY(shards>=3);
+        QCOMPARE(upper,n);
+        auto blocks=HistorySql::sql(db.db,QStringLiteral(
+            "SELECT SUM(samples),COUNT(DISTINCT time_cell) FROM compact_block"));
+        QVERIFY(blocks.next());
+        QCOMPARE(blocks.value(0).toLongLong(),expected.size());
+        QCOMPARE(blocks.value(1).toInt(),2);
+    }
+
+    void shardedSmallBatchesMergeAcrossRetriesAndEmptyPackets()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString file=temp.filePath("small.sqlite");
+        auto writer=createShardedObservationStore(file,2);
+        writer->initialize("s","fp",{{1,"v","v"}},{{1,"source","main","clock",1}});
+        const ReadRequest all{{1},0,150,150};
+        QVector<Observation> expected;
+        for (int first : {1,33,66,98}) {
+            QVector<Observation> batch;
+            for (int seq=first;seq<first+32;++seq) {
+                Observation p;
+                p.variable=p.domain=p.logical=1;
+                p.sequence=p.timeNs=p.receiveNs=seq;
+                p.raw=Value::signedInteger(seq);
+                p.engineering=Value::real(seq==37 ? -1e5 : seq*0.25);
+                p.quality=DataQuality::Valid;
+                p.applicability=TelemetryApplicability::Applicable;
+                batch.append(p);
+            }
+            const auto last=batch.last().sequence;
+            writer->append(batch,last);
+            if (first==1) {
+                // A retry before coverage publication must not double the durable rows.
+                writer->append(batch,last);
+                auto partial=openExistingRowSQLite(file,"s","fp");
+                QVERIFY(partial);
+                QCOMPARE(partial->count(all),batch.size());
+                QVERIFY(partial->globalCoverage(last).isEmpty());
+            }
+            expected+=batch;
+            writer->markAllCoverage({first,last},last);
+            if (last==64)
+                writer->markPacketRejected(65,{{"main",1,0,4,"truncated"}},65);
+        }
+        // End the session on a scanned packet with no selected samples.
+        writer->markAllCoverage({130,130},130);
+        writer->sealOpenBlocks();
+        QVERIFY2(writer->archiveError().isEmpty(),qPrintable(writer->archiveError()));
+        writer.reset();
+        auto reader=openExistingRowSQLite(file,"s","fp");
+        QVERIFY(reader);
+        QVERIFY(reader->readPage(all,{},150)==expected);
+        const auto ranges=reader->globalCoverage(150);
+        QCOMPARE(ranges.size(),2);
+        QCOMPARE(ranges.first().first,1);
+        QCOMPARE(ranges.first().last,64);
+        QCOMPARE(ranges.last().first,66);
+        QCOMPARE(ranges.last().last,130);
+        QCOMPARE(reader->rejectedSequences(1,150),QVector<qint64>{65});
+        HistorySql::Connection db(file+".parts/archive.sqlite",true);
+        auto q=HistorySql::sql(db.db,QStringLiteral(
+            "SELECT COUNT(*),MAX(samples),MIN(length(summary)) FROM compact_block"));
+        QVERIFY(q.next());
+        QCOMPARE(q.value(0).toInt(),2);
+        QCOMPARE(q.value(1).toInt(),64);
+        QVERIFY(q.value(2).toInt()>0);
+    }
+
+    void shardedRestartReplaysAndRecoversFailedArchive()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString file=temp.filePath("restart.sqlite");
+        const QString archive=file+".parts/archive.sqlite";
+        const auto start=[&] {
+            auto writer=createShardedObservationStore(file,2);
+            writer->initialize("s","fp",{{1,"v","v"}},{{1,"source","main","clock",1}});
+            return writer;
+        };
+        const ReadRequest all{{1},0,5,5};
+        QVector<Observation> expected;
+        for (int seq=1;seq<=5;++seq) {
+            Observation p;
+            p.variable=p.domain=p.logical=1;
+            p.sequence=p.timeNs=p.receiveNs=seq;
+            p.raw=p.engineering=Value::signedInteger(seq);
+            p.quality=DataQuality::Valid;
+            p.applicability=TelemetryApplicability::Applicable;
+            expected.append(p);
+        }
+        const std::span<const Observation> rows(expected.constData(),size_t(expected.size()));
+        {
+            auto writer=start();
+            writer->append(rows.first(2),2);
+            writer->markAllCoverage({1,2},2);
+            // Close without explicit sealing, then replay the last committed batch.
+        }
+        {
+            auto writer=start();
+            writer->append(rows.first(2),2);
+            writer->append(rows.subspan(2,1),3);
+            writer->markAllCoverage({3,3},3);
+            writer->sealOpenBlocks();
+            QVERIFY2(writer->archiveError().isEmpty(),qPrintable(writer->archiveError()));
+            QCOMPARE(writer->statistics().observations,1);
+        }
+        {
+            HistorySql::Connection db(archive,false);
+            HistorySql::sql(db.db,QStringLiteral(
+                "CREATE TRIGGER abort_archive BEFORE INSERT ON compact_block "
+                "BEGIN SELECT RAISE(ABORT,'test archive failure'); END"));
+        }
+        {
+            auto writer=start();
+            writer->append(rows.first(3),3);
+            QCOMPARE(writer->statistics().observations,0);
+            auto changed=expected.front();
+            ++changed.ordinal;
+            QVERIFY_EXCEPTION_THROWN(writer->append(std::span(&changed,1),3),std::exception);
+            writer->append(rows.last(2),5);
+            writer->markAllCoverage({4,5},5);
+            writer->sealOpenBlocks();
+            QVERIFY(!writer->archiveError().isEmpty());
+        }
+        {
+            HistorySql::Connection db(archive,false);
+            HistorySql::sql(db.db,QStringLiteral("DROP TRIGGER abort_archive"));
+            auto q=HistorySql::sql(db.db,QStringLiteral(
+                "SELECT MAX(last_sequence),SUM(samples) FROM archived_shard"));
+            QVERIFY(q.next());
+            QCOMPARE(q.value(0).toInt(),3);
+            QCOMPARE(q.value(1).toInt(),3);
+        }
+        auto reader=openExistingRowSQLite(file,"s","fp");
+        QVERIFY(reader);
+        QVERIFY(reader->readPage(all,{},6)==expected);
+        {
+            auto writer=start();
+            writer->sealOpenBlocks();
+            QVERIFY2(writer->archiveError().isEmpty(),qPrintable(writer->archiveError()));
+        }
+        QVERIFY(reader->readPage(all,{},6)==expected);
+        reader=openExistingRowSQLite(file,"s","fp");
+        QVERIFY(reader);
+        QVERIFY(reader->readPage(all,{},6)==expected);
+        HistorySql::Connection db(archive,true);
+        auto q=HistorySql::sql(db.db,QStringLiteral(
+            "SELECT MAX(last_sequence),SUM(samples) FROM archived_shard"));
+        QVERIFY(q.next());
+        QCOMPARE(q.value(0).toInt(),5);
+        QCOMPARE(q.value(1).toInt(),5);
+    }
+
     void compactSmallAppendsKeepExactSamplesAndFrozenReads()
     {
         QTemporaryDir temp;
@@ -663,15 +969,48 @@ private slots:
         QVERIFY(HistorySql::sql(blocker.db, QStringLiteral("ROLLBACK")).isActive());
         QTRY_COMPARE_WITH_TIMEOUT(raw.status().value(QStringLiteral("committed")).toString().toLongLong(), 1,
                                   5000);
+        const auto counter=[&](const QString& name) { return typed.status().value(name).toString().toLongLong(); };
+        QTRY_COMPARE_WITH_TIMEOUT(counter("finalized_upper"),1,5000);
+        const QString sidecar = SimpleHistory::rowObservationFile(recordingDirectory, session, fingerprint);
+        {
+            // Stall only the active observation writer. A second packet has a
+            // batch in flight while packets 3-5 can still be converted.
+            const QDir parts(sidecar+".parts");
+            auto hot=parts.entryList({"*.sqlite"},QDir::Files);
+            hot.removeAll("archive.sqlite");
+            QCOMPARE(hot.size(),1);
+            HistorySql::Connection hotBlocker(parts.filePath(hot.first()),false,QStringLiteral("hot-writer-lock"));
+            QVERIFY(HistorySql::sql(hotBlocker.db,QStringLiteral("BEGIN IMMEDIATE")).isActive());
+            for (int seq=2;seq<=5;++seq) {
+                const qint64 ns=observation.timeNs+seq;
+                const auto next=raw.appendWithToken(QByteArray::fromHex("2A"),"source","main",ns,"epoch-a");
+                QVERIFY(next.isValid());
+                QCOMPARE(next.sequence,seq);
+                typed.packetStarted(next,generation,"source","main",ns,"epoch-a");
+                auto point=observation;
+                point.timeNs=point.receiveNs=ns;
+                point.sequence=next.sequence;
+                typed.recordFrame(next,generation,1,ns,{point});
+                typed.packetProcessed(next,generation);
+                if (seq==2) {
+                    QTRY_COMPARE_WITH_TIMEOUT(counter("in_flight_batch_rows"),1,5000);
+                }
+            }
+            QTRY_COMPARE_WITH_TIMEOUT(counter("processed_upper"),5,2000);
+            QCOMPARE(counter("converted_rows"),5);
+            QCOMPARE(counter("finalized_upper"),1);
+            QCOMPARE(counter("stored_rows"),1);
+            QVERIFY(HistorySql::sql(hotBlocker.db,QStringLiteral("ROLLBACK")).isActive());
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(counter("finalized_upper"),5,5000);
         raw.stop();
         typed.stop();
         const auto rawStatus = raw.status();
         const auto typedStatus = typed.status();
-        QCOMPARE(rawStatus.value(QStringLiteral("accepted")).toString(), QStringLiteral("1"));
-        QCOMPARE(rawStatus.value(QStringLiteral("committed")).toString(), QStringLiteral("1"));
-        QCOMPARE(typedStatus.value(QStringLiteral("coverage_upper")).toString(), QStringLiteral("1"));
-        QCOMPARE(typedStatus.value(QStringLiteral("stored_rows")).toString(), QStringLiteral("1"));
-        const QString sidecar = SimpleHistory::rowObservationFile(recordingDirectory, session, fingerprint);
+        QCOMPARE(rawStatus.value(QStringLiteral("accepted")).toString(), QStringLiteral("5"));
+        QCOMPARE(rawStatus.value(QStringLiteral("committed")).toString(), QStringLiteral("5"));
+        QCOMPARE(typedStatus.value(QStringLiteral("coverage_upper")).toString(), QStringLiteral("5"));
+        QCOMPARE(typedStatus.value(QStringLiteral("stored_rows")).toString(), QStringLiteral("5"));
         QVERIFY(integrityCheck(rawFile));
         QVERIFY(integrityCheck(sidecar));
 
