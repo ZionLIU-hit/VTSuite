@@ -35,7 +35,7 @@ int main(int argc, char** argv) {
     const auto getTc = [&](vtsuite::EventStore& events) {
       auto tc = sharedTc.lock();
       if (!tc) {
-        tc = std::make_shared<vtsuite::TcService>(stateDirectory, events, operatorSecret, b.value("allowReal").toBool());
+        tc = std::make_shared<vtsuite::TcService>(stateDirectory, events, operatorSecret);
         sharedTc = tc;
       }
       return tc;

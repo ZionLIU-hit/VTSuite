@@ -49,8 +49,8 @@ static QByteArray libraryBytes(const QList<vtc::CommandDefinition>& commands, co
 static void atomicProtocolWrite(const QString& target, const QByteArray& bytes) {
   QSaveFile out(target); require(out.open(QIODevice::WriteOnly) && out.write(bytes) == bytes.size(), "PROTOCOL_SAVE_FAILED", out.errorString()); RequestGuard::checkpoint(); require(out.commit(), "PROTOCOL_SAVE_FAILED", out.errorString());
 }
-TcService::TcService(QString stateDirectory, EventStore& events, QString operatorSecret, bool allowReal, DatagramWriter writer)
-  : stateDirectory_(std::move(stateDirectory)), events_(events), operatorSecret_(std::move(operatorSecret)), allowReal_(allowReal), datagramWriter_(std::move(writer)) {
+TcService::TcService(QString stateDirectory, EventStore& events, QString operatorSecret, DatagramWriter writer)
+  : stateDirectory_(std::move(stateDirectory)), events_(events), operatorSecret_(std::move(operatorSecret)), datagramWriter_(std::move(writer)) {
   if (!datagramWriter_) datagramWriter_ = [](const QByteArray& bytes, const QString& host, quint16 port, QString* error) { QUdpSocket socket; const auto written = socket.writeDatagram(bytes, QHostAddress(host), port); if (written != bytes.size() && error) *error = socket.errorString(); return written; };
   QSqlQuery q(events_.database());
   require(q.exec("CREATE TABLE IF NOT EXISTS tc_state(modelId TEXT NOT NULL,key TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(modelId,key))"), "STATE_STORE_ERROR", q.lastError().text());

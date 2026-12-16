@@ -29,8 +29,7 @@ export function useSendRoutes(c: TelecommandController, s: TcState) {
         setLoadError('');
         setLoaded({ model: s.modelId, revision: s.communicationRevision, interfaceRevision:result.revision,
           preferences: { revision: String(prefs.revision ?? ''), rules: prefs.rules as RoutePreferences['rules'] },
-          routes: result.interfaces.map((item: { configuration: PendingRoute }) => item.configuration).filter(Boolean)
-            .map((route: PendingRoute) => ({ ...route, externalBlocked: route.mode === 'real' && result.realSendingAllowed !== true })) });
+          routes: result.interfaces.map((item: { configuration: PendingRoute }) => item.configuration).filter(Boolean) });
       }).catch(error => {
         if (request !== serial) return;
         setLoaded(undefined); setLoadError(String(error));
@@ -166,8 +165,8 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
     <footer>
       <button disabled={blocked || !rows.length} onClick={openTransfer}>{selected.length ? '选中 ' + selected.length + ' 条' : '全部'}转入测试细则…</button>
       <button disabled={blocked || !current || s.binSettingsDirty} onClick={() => void c.inspectCommand({ pendingKey: key })}>反解指令</button>
-      <button className="vtc-primary" title={endpoint?.externalBlocked ? '当前环境仅允许本机回环发送，无法发送至 ' + endpoint.host + ':' + endpoint.port : endpoint ? endpoint.host + ':' + endpoint.port : undefined} disabled={blocked || !current || (current.source.kind === 'bin' && s.binSettingsDirty) ||
-        !canSendPending(current) || !endpoint?.enabled || endpoint.externalBlocked || !acceptsContent(endpoint, current.semantics, current.controlNode, current.source.kind === 'bin') || !endpoint.revision ||
+      <button className="vtc-primary" title={endpoint ? endpoint.host + ':' + endpoint.port : undefined} disabled={blocked || !current || (current.source.kind === 'bin' && s.binSettingsDirty) ||
+        !canSendPending(current) || !endpoint?.enabled || !acceptsContent(endpoint, current.semantics, current.controlNode, current.source.kind === 'bin') || !endpoint.revision ||
         (!!current.selectedRouteKey && current.selectedRouteKey !== routeKey(endpoint)) ||
         (!!current.interfaceRevision && endpoint.revision !== current.interfaceRevision)}
         onClick={event => { if (event.detail <= 1) void c.sendPending(key, endpoint?.revision); }}>{current ? '立即发送第 ' + (index + 1) + ' 条' : '立即发送'}</button>

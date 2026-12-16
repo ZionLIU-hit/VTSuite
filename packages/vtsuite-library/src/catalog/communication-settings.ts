@@ -51,7 +51,7 @@ export interface CommunicationNativeAdapter {
   invoke(method: string, args: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>>;
   confirm(method: string, args: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>>;
 }
-type SettingsResult = Record<string, unknown> & { status: string; settings?: ModelCommunicationSettings; realSendingAllowed?: boolean; runtimeAvailable?: boolean; persisted?: boolean; migratedFromRuntime?: boolean; bindingMessage?: string; message?: string; targetType?: CommunicationTarget; configuration?: CommunicationEndpoint };
+type SettingsResult = Record<string, unknown> & { status: string; settings?: ModelCommunicationSettings; runtimeAvailable?: boolean; persisted?: boolean; migratedFromRuntime?: boolean; bindingMessage?: string; message?: string; targetType?: CommunicationTarget; configuration?: CommunicationEndpoint };
 // Supplied profiles can predate standardEnvelope. Only a missing interface
 // should acquire a new default, never a stored endpoint with legacy fields.
 const defaultEndpoint = (targetType: CommunicationTarget, fresh = true): CommunicationEndpoint => ({
@@ -324,7 +324,7 @@ export class ModelCommunicationSettingsService {
     if (result.status !== 'OK' || !Array.isArray(result.interfaces)) fail(String(result.status ?? 'TC_UNAVAILABLE'), String(result.message ?? '读取原有接口配置失败；旧配置未修改。'));
     const rows = result.interfaces as Record<string, unknown>[];
     const find = (targetType: CommunicationTarget) => cleanEndpoint(rows.find(row => row.targetType === targetType)?.configuration, targetType);
-    return { standard: find('standard'), dynamics: find('dynamics'), realSendingAllowed: result.realSendingAllowed === true };
+    return { standard: find('standard'), dynamics: find('dynamics') };
   }
 
   async get(modelId: string, signal: AbortSignal): Promise<SettingsResult> {
@@ -333,21 +333,20 @@ export class ModelCommunicationSettingsService {
     // A rootless model can read safe simulation defaults but has nowhere
     // portable to save its own settings. Never hydrate Profile state as a
     // shadow copy for these models.
-    if (!model.rootPath) return { status: 'OK', settings: { schemaVersion: 1, revision: '', standard: defaultEndpoint('standard'), dynamics: defaultEndpoint('dynamics') }, persisted: false, realSendingAllowed: false, message: '设置型号主文件夹后，通信配置才可随型号保存。' };
+    if (!model.rootPath) return { status: 'OK', settings: { schemaVersion: 1, revision: '', standard: defaultEndpoint('standard'), dynamics: defaultEndpoint('dynamics') }, persisted: false, message: '设置型号主文件夹后，通信配置才可随型号保存。' };
     const location = await this.storage(modelId, signal);
     const runtime = this.runtimeForModel(modelId);
     if (await pathExists(location.file)) {
-      let realSendingAllowed = false, runtimeAvailable = false;
-      if (runtime) try { const status = await runtime.invoke('tc.interface.list', { modelId }, signal); realSendingAllowed = status.realSendingAllowed === true; runtimeAvailable = status.status === 'OK'; } catch { /* Saved model settings remain viewable while TC is unavailable. */ }
-      return { status: 'OK', settings: assertSettings(JSON.parse(await readFile(location.file, 'utf8'))), persisted: true, realSendingAllowed, runtimeAvailable };
+      let runtimeAvailable = false;
+      if (runtime) try { const status = await runtime.invoke('tc.interface.list', { modelId }, signal); runtimeAvailable = status.status === 'OK'; } catch { /* Saved model settings remain viewable while TC is unavailable. */ }
+      return { status: 'OK', settings: assertSettings(JSON.parse(await readFile(location.file, 'utf8'))), persisted: true, runtimeAvailable };
     }
     const migrated = await this.legacy(modelId, signal);
-    const realSendingAllowed = migrated.realSendingAllowed;
     const settings: ModelCommunicationSettings = { schemaVersion: 1, revision: randomUUID(), standard: migrated.standard, dynamics: migrated.dynamics };
     return this.exclusive(location.file, async () => {
-      if (await pathExists(location.file)) return { status: 'OK', settings: assertSettings(JSON.parse(await readFile(location.file, 'utf8'))), persisted: true, realSendingAllowed: migrated.realSendingAllowed, runtimeAvailable: true };
+      if (await pathExists(location.file)) return { status: 'OK', settings: assertSettings(JSON.parse(await readFile(location.file, 'utf8'))), persisted: true, runtimeAvailable: true };
       await mkdir(location.directory, { recursive: true }); await this.save(location.file, settings);
-      return { status: 'OK', settings, persisted: true, migratedFromRuntime: true, realSendingAllowed, runtimeAvailable: true };
+      return { status: 'OK', settings, persisted: true, migratedFromRuntime: true, runtimeAvailable: true };
     });
   }
 
@@ -413,9 +412,9 @@ export class ModelCommunicationSettingsService {
     const current = await this.get(modelId, signal); if (!current.settings) return current;
     const candidate = this.validateConfiguration(targetType, current.settings, raw);
     const runtime = this.runtimeForModel(modelId);
-    if (!runtime) return { status: candidate.configuration.mode === 'real' ? 'TC_UNAVAILABLE' : 'OK', modelId, configuration: candidate.configuration, modelRevision: current.settings.revision, realSendingAllowed: current.realSendingAllowed === true, deviceConnectionVerified: false };
+    if (!runtime) return { status: candidate.configuration.mode === 'real' ? 'TC_UNAVAILABLE' : 'OK', modelId, configuration: candidate.configuration, modelRevision: current.settings.revision, deviceConnectionVerified: false };
     const result = await this.invokeRuntime(runtime, 'tc.interface.review', { modelId, targetType, configuration: candidate.configuration, expectedRevision: current.settings.revision, externalStorage: true }, signal);
-    return { ...result, status: String(result.status ?? 'CONFIGURATION_REVIEW_FAILED') === 'REVIEW_REQUIRED' ? 'OK' : String(result.status ?? 'CONFIGURATION_REVIEW_FAILED'), modelId, configuration: candidate.configuration, modelRevision: current.settings.revision, realSendingAllowed: current.realSendingAllowed === true, deviceConnectionVerified: false };
+    return { ...result, status: String(result.status ?? 'CONFIGURATION_REVIEW_FAILED') === 'REVIEW_REQUIRED' ? 'OK' : String(result.status ?? 'CONFIGURATION_REVIEW_FAILED'), modelId, configuration: candidate.configuration, modelRevision: current.settings.revision, deviceConnectionVerified: false };
   }
 
   async review(modelId: string, targetType: CommunicationTarget, raw: unknown, expectedRevision: string, signal: AbortSignal): Promise<SettingsResult> {
@@ -447,7 +446,7 @@ export class ModelCommunicationSettingsService {
       if (!await pathExists(location.file)) return { status: 'VERSION_CONFLICT', message: '型号通信配置不存在或尚未读取。' };
       const current = assertSettings(JSON.parse(await readFile(location.file, 'utf8')));
       if (!expectedRevision || current.revision !== expectedRevision) return { status: 'VERSION_CONFLICT', message: '型号接口配置已变化；请重新加载，旧审核不会被使用。' };
-      let next = current, realSendingAllowed = false;
+      let next = current;
       let saved: CommunicationEndpoint | undefined;
       const runtime = this.runtimeForModel(modelId);
       if (!runtime) return { status: 'TC_UNAVAILABLE', message: '保存通信设置需要 VTSuite Runtime。' };
@@ -462,20 +461,17 @@ export class ModelCommunicationSettingsService {
         if (review.status !== 'REVIEW_REQUIRED') return { status: String(review.status ?? 'CONFIGURATION_REJECTED'), message: String(review.message ?? 'Native Runtime 拒绝此接口配置。') };
         const isReal = configuration.mode === 'real';
         if (isReal && (typeof bindingMessage !== 'string' || review.bindingMessage !== bindingMessage)) return { status: 'HUMAN_APPROVAL_REQUIRED', message: '请先在当前型号的配置窗口重新检查并确认这一份具体接口配置。' };
-        const latestInterface = await this.invokeRuntime(runtime, 'tc.interface.list', { modelId }, signal);
-        if (latestInterface.status !== 'OK') return { status: String(latestInterface.status ?? 'TC_UNAVAILABLE'), message: String(latestInterface.message ?? '读取 Runtime 发送许可失败。') };
         const savedNative = isReal
           ? await this.invokeRuntime(runtime, 'tc.interface.update', { modelId, targetType, configuration, expectedRevision, externalStorage: true, bindingMessage }, signal, true)
           : await this.invokeRuntime(runtime, 'tc.interface.update', { modelId, targetType, configuration, expectedRevision, externalStorage: true }, signal);
         if (savedNative.status !== 'OK') return { status: String(savedNative.status ?? 'CONFIGURATION_REJECTED'), message: String(savedNative.message ?? 'Native Runtime 拒绝保存接口配置。') };
         next = settings;
-        realSendingAllowed = latestInterface.realSendingAllowed === true;
         saved = configuration;
       }
       const revision = randomUUID();
       const settings: ModelCommunicationSettings = { ...next, revision };
       await this.save(location.file, settings, current.revision);
-      return { status: 'OK', settings, ...(!addOnly && saved && { configuration: { ...saved, revision } }), persisted: true, realSendingAllowed, runtimeAvailable: true };
+      return { status: 'OK', settings, ...(!addOnly && saved && { configuration: { ...saved, revision } }), persisted: true, runtimeAvailable: true };
     });
   }
 

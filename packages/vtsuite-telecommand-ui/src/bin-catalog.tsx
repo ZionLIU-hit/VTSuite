@@ -152,7 +152,7 @@ export function BinCatalog({ controller, state, interfaces }: {
           const { route, rule } = binRoute(options, interfaces?.preferences?.rules ?? [], meta, choice);
           const destination = invalid ? '主控索引绑定无效，请重新加载指令库' : route ? routeLabel(route, meta.payloadSemantics) + ' · ' + route.host + ':' + route.port :
             choice || rule ? '接口已变化，请重选' : options.length ? '请选择发送接口' : '无可用接口';
-          const disabled = blocked || invalid || state.binSettingsDirty || !route?.enabled || route.externalBlocked || !acceptsContent(route, meta.payloadSemantics, node) || !route.revision ||
+          const disabled = blocked || invalid || state.binSettingsDirty || !route?.enabled || !acceptsContent(route, meta.payloadSemantics, node) || !route.revision ||
             meta.payloadSemantics === 'unknown' || (row === selected && changed);
           const sendOne = () => {
             if (!disabled && route) void controller.sendCatalogBin(id, row, route, !!choice || !!rule);
@@ -222,7 +222,7 @@ export function BinCatalog({ controller, state, interfaces }: {
                 </select>}
             </td>
             <td className="vtc-bin-actions" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onKeyDown={e => { e.stopPropagation(); if (e.repeat) e.preventDefault(); }}>
-              <button className="vtc-send-one" aria-label={'立即发送 ' + label} title={route?.externalBlocked ? '当前环境仅允许本机回环发送，无法发送至 ' + destination : destination} disabled={disabled}
+              <button className="vtc-send-one" aria-label={'立即发送 ' + label} title={destination} disabled={disabled}
                 onClick={e => { if (e.detail <= 1) sendOne(); }}>发送</button>
               <button className="vtc-add-one" aria-label={'加入待发区 ' + (meta.commandName || row.name)} title={node ? destination : '加入待发区 · ' + row.size + ' 字节' + (meta.category ? ' · ' + meta.category : '')}
                 disabled={blocked || invalid || state.binSettingsDirty} onClick={() => void stage([row.resourceId])}>＋</button></td>

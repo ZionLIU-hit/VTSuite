@@ -39,7 +39,7 @@ vtc::SymbolDescriptor uniqueFirmwareSymbol(const QList<vtc::SymbolDescriptor>& s
 class TcService final {
 public:
   using DatagramWriter = std::function<qint64(const QByteArray&, const QString&, quint16, QString*)>;
-  TcService(QString stateDirectory, EventStore& events, QString operatorSecret, bool allowReal = false, DatagramWriter writer = {});
+  TcService(QString stateDirectory, EventStore& events, QString operatorSecret, DatagramWriter writer = {});
   QJsonObject call(const QString& method, const QJsonObject& parameters);
   // In-process test integration. Frozen dispatch is not registered as an RPC.
   QJsonObject previewForTesting(const QJsonObject& parameters);
@@ -75,7 +75,6 @@ private:
   QString stateDirectory_;
   EventStore& events_;
   QString operatorSecret_;
-  bool allowReal_;
   DatagramWriter datagramWriter_;
   std::map<QString, std::unique_ptr<TcModel>> models_;
 };

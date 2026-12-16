@@ -9,7 +9,6 @@
       config:
         tcEnabled: true
         tmEnabled: true
-        allowReal: false
     - id: vtsuite-events
       name: '@vtsuite/events'
       config: {}

@@ -5,7 +5,6 @@ export type TestBridge = NonNullable<VTSuiteWorkbench['testing']>;
 type Source = { kind: 'bin'; resourceId: string } |
   { kind: 'command'; protocolResourceId: string; protocolVersion: string; commandId: string; parameters: Record<string, unknown> };
 export interface PendingRoute {
-  externalBlocked?: boolean;
   controlDefaults?: { function_id: number; interface_id: number; unit_id: number; split_994: boolean };
   standardPrefix?: string; standardPrefixEncoding?: string;
   controlNode?: string; standardEnvelope?: string; wrapStandard?: boolean;

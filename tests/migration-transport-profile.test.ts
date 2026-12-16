@@ -88,7 +88,7 @@ test('model-root interface settings flow through Host and Native Runtime to a re
 
   await f.manager.restart();
   const recovered = await call('tc.interface.list'); assert.equal((recovered.interfaces as any[])[0].configuration.standardPrefix, 'CAFE');
-  assert.equal(recovered.realSendingAllowed, false, 'Profile real-send permission is separate from model-root interface settings');
+  assert.equal('realSendingAllowed' in recovered, false);
   const finalBytes = JSON.parse(await readFile(configPath, 'utf8'));
   assert.equal(finalBytes.standard.standardPrefix, 'CAFE'); assert.equal(finalBytes.allowReal, undefined); assert.equal(finalBytes.standard.maxDatagramBytes, undefined);
 });

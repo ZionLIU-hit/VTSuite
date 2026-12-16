@@ -283,8 +283,8 @@ static QByteArrayList wireDatagrams(const QByteArray& payload, const QString& ta
 QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   const auto target = p.value("targetType").toString("standard"); require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "目标必须是 standard 或 dynamics。");
   auto settings = getState(m.id, "interfaces"); auto config = endpoint(settings, target);
-  if (method == "tc.interface.list") return {{"status", "OK"}, {"interfaces", QJsonArray{QJsonObject{{"targetType", "standard"}, {"configuration", endpoint(settings, "standard")}}, QJsonObject{{"targetType", "dynamics"}, {"configuration", endpoint(settings, "dynamics")}}}}, {"realSendingAllowed", allowReal_}};
-  if (method == "tc.interface.describe" || method == "tc.interface.check") return {{"status", "OK"}, {"targetType", target}, {"configuration", config}, {"realSendingAllowed", allowReal_}, {"deviceConnectionVerified", false}};
+  if (method == "tc.interface.list") return {{"status", "OK"}, {"interfaces", QJsonArray{QJsonObject{{"targetType", "standard"}, {"configuration", endpoint(settings, "standard")}}, QJsonObject{{"targetType", "dynamics"}, {"configuration", endpoint(settings, "dynamics")}}}}};
+  if (method == "tc.interface.describe" || method == "tc.interface.check") return {{"status", "OK"}, {"targetType", target}, {"configuration", config}, {"deviceConnectionVerified", false}};
   if (method == "tc.interface.review" || method == "tc.interface.update") {
     require(p.value("configuration").isObject(), "INVALID_ARGUMENT", "接口修改需要 configuration 对象。");
     const auto patch = p.value("configuration").toObject();
@@ -309,9 +309,6 @@ QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, c
     QHostAddress address(config.value("host").toString()); require(!address.isNull(), "INVALID_TARGET", "发送目标必须是明确的 IP 地址。");
     const auto mode = config.value("mode").toString(); require(mode == "simulation" || mode == "real", "INVALID_INTERFACE_MODE", "接口必须区分 simulation 与 real。");
     require(mode != "simulation" || address.isLoopback(), "SIMULATION_TARGET_REQUIRED", "仿真接口只允许 loopback 地址。");
-    // Model settings may be prepared offline. This never grants permission to send.
-    require(mode != "real" || allowReal_ || p.value("externalStorage").toBool(),
-            "REAL_SENDING_DISABLED", "当前 Profile 未由操作者启用真实发送能力。");
     const int port = config.value("port").toInt(); require(port > 0 && port <= 65535, "INVALID_INTERFACE", "UDP 端口必须为 1–65535。");
     const auto expectedRevision = p.value("expectedRevision").toString();
     const auto binding = compact({{"operation", "tc.interface.update"}, {"modelId", m.id}, {"targetType", target}, {"expectedRevision", expectedRevision}, {"configuration", config}});
@@ -438,7 +435,6 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     const auto& [payload, bytes, target, semantics, sourcePath, sourceVersion, protocolVersion,
       commandName, commandId, input, parameters, config, datagramCount] = prepared;
     require(config.value("enabled").toBool(), "INTERFACE_DISABLED", "发送接口已禁用。");
-    require(config.value("mode") != "real" || allowReal_, "REAL_SENDING_DISABLED", "真实发送已禁用。");
     const auto logicalHash = sha(payload);
     const auto validity = p.value("validityMs").toInt(5 * 60 * 1000); require(validity > 0 && validity <= 5 * 60 * 1000, "INVALID_VALIDITY", "授权有效期必须为 1–300000ms。");
     const auto expires = double(QDateTime::currentMSecsSinceEpoch() + validity);
@@ -559,7 +555,6 @@ void TcService::checkFrozenForTesting(const ResourceScope& scope, const QJsonObj
   const auto configuration = currentTestingInterface(scope, target, frozen.value("interface_snapshot").toObject().value("interfaceId").toString());
   require(configuration == frozen.value("interface_snapshot").toObject(), "INTERFACE_CHANGED", "接口配置与已审核发布版本不一致。");
   require(configuration.value("enabled").toBool(), "INTERFACE_DISABLED", "已审核接口当前不可发送。");
-  require(configuration.value("mode") != "real" || allowReal_, "REAL_SENDING_DISABLED", "当前 Profile 未允许真实发送。");
   if (!checkResources) return;
   const auto dep = frozen.value("dependency").toObject();
   const auto protocol = dep.value("protocol_resource_id").toString();
