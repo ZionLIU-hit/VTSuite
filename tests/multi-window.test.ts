@@ -118,6 +118,42 @@ describe('VTSuite multi-window single-backend architecture', () => {
     manager.dispose();
   });
 
+  it('reuses only a blank helper after return and issues an independent ticket and ownership', async () => {
+    const { host, routes } = fixture();
+    let started = 0, parked = 0, reused = 0, closed = 0;
+    let release: (() => void) | undefined;
+    const manager = new WindowManager({ platform: 'win32',
+      spawnPanel: async () => {
+        started++;
+        return {
+          park(blank) { parked++; release = blank; }, close() { closed++; }, focus() {},
+          reopen: async next => {
+            reused++;
+            assert.equal(next.label, '遥控');
+            return { focus() {}, close() { closed++; } };
+          },
+        };
+      },
+    });
+    const first = await manager.openWindow({ pluginId: 'vtsuite-telemetry' }, host);
+    const backend = manager.backendInstanceId;
+    assert.equal(manager.heartbeat(first.windowId!, 'vtsuite-telemetry', backend, 'tm').status, 'OK');
+    manager.closeWindow(first.windowId!, backend, 'tm');
+    assert.equal(parked, 1);
+    assert.equal(manager.getSharedState().windows.length, 0);
+    assert.equal(routes.size, 0);
+    release!();
+    const second = await manager.openWindow({ pluginId: 'vtsuite-telecommand' }, host);
+    assert.notEqual(second.windowId, first.windowId);
+    assert.equal(routes.size, 1);
+    assert.equal(manager.heartbeat(first.windowId!, 'vtsuite-telemetry', backend, 'tm').status, 'WINDOW_EXPIRED');
+    assert.equal(started, 1);
+    assert.equal(reused, 1);
+    manager.dispose();
+    assert.equal(closed, 1);
+    assert.equal(routes.size, 0);
+  });
+
   it('never forwards auth to the desktop renderer origin or arbitrary Web ports', async () => {
     for (const url of ['dsh-app://app/', 'null/', 'http://127.0.0.1:7777/other', 'https://example.com/']) {
       const { manager, open, launches, authenticated, routes } = fixture();

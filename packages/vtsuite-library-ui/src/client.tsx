@@ -227,8 +227,8 @@ export class LibraryController {
       this.windows.setPending(config.pluginId, true);
       await this.call('window_close', this.windows.context());
       this.windows.stop();
-      if (nativeView()) nativeView()?.postMessage('vtsuite:close-approved');
-      else window.close();
+      // The desktop host parks or closes the shell after switching ownership.
+      if (!nativeView()) window.close();
     } catch (error) {
       nativeView()?.postMessage('vtsuite:close-cancelled');
       this.windows.setPending(config.pluginId, false);

@@ -190,35 +190,54 @@ export class TestingController {
       specification: { ...draft, name: draft.name.trim() }, ...this.idArgs(draft),
     });
     this.patch({ draft: specification, dirty: false }, id);
-    await this.list(id);
     return specification;
   }
   save() {
     return this.act(async (id, call) => {
-      await this.saveFor(id, call);
+      const before = this.models.get(id)?.draft;
+      if (await this.saveFor(id, call) !== before) await this.list(id);
       this.patch({ notice: '草稿已保存。' }, id);
     });
   }
   sendReview() {
     return this.act(async (id, call) => {
+      // A submitted revision supersedes the just-saved draft. Refresh the two
+      // directory lists once, without keeping the review locked on file scans.
       const saved = await this.saveFor(id, call);
-      if (saved.review_status !== 'PENDING_REVIEW') {
-        const { specification } = await call<{ specification: Specification }>('test.spec.submitReview', this.idArgs(saved));
-        this.patch({ draft: specification }, id);
+      try {
+        const reviewDraft = saved.review_status === 'PENDING_REVIEW' ? saved :
+          (await call<{ specification: Specification }>('test.spec.submitReview', this.idArgs(saved))).specification;
+        this.patch({ draft: reviewDraft, phase: 'review', notice: '细则已送审。' }, id);
+        await this.checkFor(id, call, reviewDraft);
+      } finally {
+        void this.list(id).catch(error => {
+          if (this.models.get(id)?.draft?.specification_id === saved.specification_id && !this.models.get(id)?.error)
+            this.patch({ error: '细则目录刷新失败：' + this.message(error) }, id);
+        });
       }
-      this.patch({ phase: 'review', notice: '细则已送审。' }, id);
-      const reviewDraft = this.models.get(id)?.draft ?? saved;
-      await this.checkFor(id, call, reviewDraft);
-      await this.list(id);
     });
   }
+
+  // The diff endpoint recompiles the complete sequence. Only an attached Agent
+  // consumes it. Never delay the reviewer or publish against a stale response.
+  private readonly requestedDiff = new WeakSet<Preflight>();
+  requestAgentDiff(id: string) {
+    const state = this.models.get(id);
+    if (!state || state.phase !== 'review' || state.busy || state.dirty || state.viewingRelease ||
+        state.diff || !state.preflight || !state.draft?.revision || this.requestedDiff.has(state.preflight)) return;
+    const { draft, preflight } = state;
+    this.requestedDiff.add(preflight);
+    void this.call(id)<Diff>('test.spec.diff', this.idArgs(draft)).then(diff => {
+      const current = this.models.get(id);
+      if (current?.draft === draft && current.preflight === preflight) this.patch({ diff }, id);
+    }).catch(() => { this.requestedDiff.delete(preflight); });
+  }
+
   private async checkFor(id: string, call: Call, specification: Specification) {
     this.patch({ preflight: undefined, diff: undefined }, id);
     checkSpecialCommands(specification.steps);
     const { preflight } = await call<{ preflight: Preflight }>('test.spec.preflight', this.idArgs(specification));
     this.patch({ preflight }, id);
-    const diff = await call<Diff>('test.spec.diff', this.idArgs(specification));
-    this.patch({ diff }, id);
   }
   check() {
     const draft = this.snapshot.draft;
@@ -253,11 +272,10 @@ export class TestingController {
     return this.act(async (id, call) => {
       const approval = await call<Approval>('test.publish.review', this.idArgs(draft));
       if (this.snapshot.modelId !== id || this.snapshot.draft !== draft || this.snapshot.phase !== 'review') return;
-      this.patch({ preflight: approval.preflight }, id);
+      this.patch({ preflight: approval.preflight, diff: undefined }, id);
       if (approval.preflight.errors.length || !approval.bindingMessage) throw new Error('请先处理预检中列出的问题。');
       if (approval.preflight.hash !== preflight.hash) {
-        const diff = await call<Diff>('test.spec.diff', this.idArgs(draft));
-        this.patch({ diff, notice: '预检结果已变化，请核对后重新批准。' }, id);
+        this.patch({ diff: undefined, notice: '预检结果已变化，请核对后重新批准。' }, id);
         return;
       }
       const { publication } = await this.ui(id, 'approvePublication', {

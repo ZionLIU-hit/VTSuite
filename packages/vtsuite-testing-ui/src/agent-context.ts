@@ -38,6 +38,7 @@ export function bindTestingAgent(controller: TestingController, modelId: string,
   let previous: string | undefined;
   const sync = (renew = false) => {
     const state = controller.getSnapshot();
+    if (state.modelId === modelId && state.phase === 'review') controller.requestAgentDiff(modelId);
     const summary = state.modelId === modelId ? testingAgentSummary(state) : null;
     const signature = JSON.stringify(summary);
     if (!renew && signature === previous) return;

@@ -105,14 +105,22 @@ export async function loadCommands(read: CommandRead, protocolResourceId: string
   return readList(read, 'tc.command.list', { protocolResourceId }, signal);
 }
 
+// The TC store replaces its immutable BIN array on edits. Reuse the exact
+// snapshot string for repeated React reads while the operator switches steps.
+const sourceSignatures = new WeakMap<object, { header: string; value: string }>();
 // Use the protocol actually open in this model. Parsed files in the runtime
 // include cached and historical protocols, so PARSED is not a selection.
 export function activeCommandSource(selection: VTSuiteWorkbench['telecommandSelection'], modelId: string) {
   const state = selection?.getSnapshot();
   if (!state || state.modelId !== modelId) return '';
   const protocol = state.protocol;
-  return JSON.stringify([protocol?.resourceId ?? '', protocol?.file?.name ?? '', protocol?.version ?? '',
-    state.binTotal, state.bins.map(item => item.resourceId)]);
+  const fields = [protocol?.resourceId ?? '', protocol?.file?.name ?? '', protocol?.version ?? '', state.binTotal];
+  const header = JSON.stringify(fields);
+  const last = sourceSignatures.get(state.bins);
+  if (last?.header === header) return last.value;
+  const value = JSON.stringify([...fields, state.bins.map(item => item.resourceId)]);
+  sourceSignatures.set(state.bins, { header, value });
+  return value;
 }
 export function currentProtocols(source: string, catalog: CommandOption[] | undefined): CommandOption[] {
   if (!source) return [];

@@ -459,7 +459,12 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
   if (method == "tc.command.status" || method == "tc.send.review") { require(!record.isEmpty(), "REQUEST_NOT_FOUND", "发送请求不存在。"); return {{"status", "OK"}, {"request", visible(record)}}; }
   if (method == "tc.command.abort") {
     require(!record.isEmpty(), "REQUEST_NOT_FOUND", "发送请求不存在。"); const auto state = record.value("state").toString();
-    if (state == "PENDING_AUTH") { record["state"] = "CANCELLED"; save(record); sendEvent("tc.send.cancelled", "CANCELLED", "未发出的请求已取消。", {{"requestId", requestId}}); }
+    if (state == "PENDING_AUTH") {
+      // Retain the terminal state for idempotency, without a new command-log event.
+      record["state"] = "CANCELLED";
+      save(record);
+      events_.invalidatePendingSend(m.id);
+    }
     return {{"status", "OK"}, {"request", visible(record)}, {"recalled", false}};
   }
   if (method != "tc.send.confirm") {

@@ -147,44 +147,64 @@ test('catalog direct action binds the displayed control interface without accept
   assert.equal(prepared.vtcControl, undefined);
 });
 
-test('pending route switch keeps the source, cancels the old review and prepares the chosen envelope afresh', async t => {
+test('staged commands send only the chosen row once without a second prompt on any valid route', async t => {
+  for (const selected of [ordinary, { ...ordinary, standardEnvelope: 'zlq_eb90', wrapStandard: true }, other, route]) {
+    const library = { getSnapshot: () => ({ selectedId: 'm' }), subscribe: () => () => {} };
+    const prepared: string[] = [], confirmed: string[] = [];
+    const c = new TelecommandController(library as any, async (op, args: any) => {
+      if (args.method === 'tc.bin.verify') return verified;
+      if (args.method === 'tc.interface.describe') return { status: 'OK', configuration: selected };
+      if (args.method === 'tc.send.prepare') {
+        assert.equal(args.expectedVersion, hash);
+        assert.equal(args.interfaceId, selected.interfaceId);
+        assert.equal(args.interfaceRevision, selected.revision);
+        prepared.push(args.requestId);
+        return { status: 'PENDING_AUTH', request: { modelId: 'm', requestId: args.requestId, state: 'PENDING_AUTH',
+          targetType: 'standard', semantics, logicalPayloadHash: hash, bindingMessage: 'mock', payloadHash: 'wire',
+          commandId: 'C1', commandName: file.name, target: selected } };
+      }
+      if (op === 'confirm_send') {
+        assert.equal(args.decision, 'approve');
+        assert.equal(args.bindingMessage, 'mock');
+        confirmed.push(args.requestId);
+        return { status: 'OK', request: { requestId: args.requestId, modelId: 'm', logicalPayloadHash: hash,
+          bindingMessage: 'mock', payloadHash: 'wire', state: 'LOCAL_UDP_WRITTEN' } };
+      }
+      throw Error('unexpected operation');
+    });
+    t.after(() => c.dispose());
+    await c.enqueueBins(['b']);
+    const [original] = c.getSnapshot().pending;
+    c.setPendingInterface(original.key, selected);
+    await Promise.all([c.sendPending(original.key, selected.revision), c.sendPending(original.key, selected.revision)]);
+    await c.sendPending(original.key, selected.revision);
+    const [row] = c.getSnapshot().pending;
+    assert.equal(c.getSnapshot().modal, null);
+    assert.equal(c.getSnapshot().error, '此项已写入或状态待核对，请查看发令记录。');
+    assert.equal(prepared.length, 1);
+    assert.deepEqual(confirmed, prepared);
+    assert.equal(row.controlSignature, original.controlSignature);
+    assert.equal(row.result, 'LOCAL_UDP_WRITTEN');
+    assert.equal(row.requestId, prepared[0]);
+  }
+});
+
+test('cancelling a catalog review closes it without opening the send log or confirming', async t => {
   const library = { getSnapshot: () => ({ selectedId: 'm' }), subscribe: () => () => {} };
-  let selected = ordinary;
-  const prepared: string[] = [];
+  const request = { requestId: 'r', modelId: 'm', logicalPayloadHash: hash, bindingMessage: 'mock',
+    payloadHash: 'wire', state: 'PENDING_AUTH' };
+  const calls: string[] = [];
   const c = new TelecommandController(library as any, async (op, args: any) => {
-    if (args.method === 'tc.bin.verify') return verified;
-    if (args.method === 'tc.interface.describe') return { status: 'OK', configuration: selected };
-    if (args.method === 'tc.send.prepare') {
-      assert.equal(args.expectedVersion, hash);
-      assert.equal(args.interfaceId, selected.interfaceId);
-      assert.equal(args.interfaceRevision, selected.revision);
-      prepared.push(args.requestId);
-      return { status: 'PENDING_AUTH', request: { modelId: 'm', requestId: args.requestId, state: 'PENDING_AUTH',
-        targetType: 'standard', semantics, logicalPayloadHash: hash, bindingMessage: 'mock', commandId: 'C1',
-        commandName: file.name, target: selected } };
-    }
-    if (args.method === 'tc.command.abort' || op === 'confirm_send') return { status: 'OK', request: {
-      requestId: args.requestId, modelId: 'm', logicalPayloadHash: hash, bindingMessage: 'mock',
-      state: op === 'confirm_send' ? 'AUTH_REJECTED' : 'CANCELLED' } };
-    throw Error('unexpected operation');
+    calls.push(op === 'api' ? args.method : op);
+    assert.equal(args.requestId, request.requestId);
+    return { status: 'OK', request: { ...request, state: 'CANCELLED' } };
   });
   t.after(() => c.dispose());
-  await c.enqueueBins(['b']);
-  const [original] = c.getSnapshot().pending;
-  for (const candidate of [ordinary, { ...ordinary, standardEnvelope: 'zlq_eb90', wrapStandard: true }, other]) {
-    selected = candidate;
-    c.setPendingInterface(original.key, candidate);
-    await c.sendPending(original.key, candidate.revision);
-    assert.equal(c.getSnapshot().modal?.request.target, candidate);
-    assert.equal(c.getSnapshot().modal?.routeReview, true);
-    if (candidate === other) await c.confirmSend('deny');
-    else await c.cancelSend();
-    const [row] = c.getSnapshot().pending;
-    assert.equal(row.controlSignature, original.controlSignature);
-    assert.equal(row.result, candidate === other ? 'AUTH_REJECTED' : 'CANCELLED');
-    assert.equal(row.requestId, prepared.at(-1));
-  }
-  assert.equal(new Set(prepared).size, 3);
+  c.patch({ eventsCollapsed: true, modal: { kind: 'send', request, routeReview: true } });
+  await c.cancelSend('r');
+  assert.deepEqual(calls, ['tc.command.abort']);
+  assert.equal(c.getSnapshot().modal, null);
+  assert.equal(c.getSnapshot().eventsCollapsed, true);
 });
 
 test('only a matching local write closes a manual review, including after a lost reply', async t => {

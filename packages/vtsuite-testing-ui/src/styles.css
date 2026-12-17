@@ -128,16 +128,49 @@
 .vt-test-check { padding: 4px 0; }
 .vt-test-inspector-body .vt-test-check { align-self: end; }
 .vt-test-global-monitoring {
+  container: vt-global / inline-size;
   min-height: 34px; max-height: 35%; flex: 0 1 auto; overflow: auto;
   border-bottom: 1px solid var(--vt-test-line); background: var(--vt-test-panel);
 }
 .vt-test-global-monitoring > header, .vt-test-stage-monitoring > summary {
-  padding: 7px 12px; cursor: pointer; color: var(--vt-test-accent);
+  padding: 7px 12px; color: var(--vt-test-accent);
 }
+.vt-test-stage-monitoring > summary { cursor: pointer; }
 .vt-test-global-monitoring > header > span, .vt-test-stage-monitoring > summary > span {
   margin-inline-start: 8px; color: var(--vt-test-muted); font-size: .92em;
 }
-.vt-test-shell .vt-test-global-monitoring > fieldset { padding: 0 14px 9px; }
+.vt-test-global-monitoring > header > [role="alert"] { color: var(--vt-test-warn); }
+.vt-test-shell .vt-test-global-monitoring > fieldset { padding: 0 12px 10px; }
+.vt-test-global-monitoring > fieldset > p { margin-block-start: 6px; overflow-wrap: anywhere; }
+.vt-test-global-controls {
+  --control-height: max(30px, 2.05em);
+  display: grid; grid-template-columns: minmax(0, 22em) auto max-content;
+  align-items: start; justify-content: start; gap: 8px 18px;
+}
+.vt-test-global-controls .vt-test-field, .vt-test-interruption {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 8px; align-items: start;
+}
+.vt-test-global-profile { min-width: 0; }
+.vt-test-global-controls .vt-test-field > span { line-height: var(--control-height); white-space: nowrap; }
+.vt-test-global-controls :is(select, input:not([type="checkbox"]), button, .vt-test-check) {
+  height: var(--control-height);
+}
+.vt-test-global-controls > button { justify-self: start; }
+.vt-test-interruption { grid-template-columns: max-content minmax(0, 12em); column-gap: 12px; }
+.vt-test-interruption .vt-test-check { padding: 0; white-space: nowrap; }
+.vt-test-interruption .vt-test-field > small { grid-column: 1 / -1; }
+@container vt-global (max-width: 46em) {
+  .vt-test-global-controls { grid-template-columns: minmax(0, 1fr) max-content; column-gap: 12px; }
+  .vt-test-interruption { grid-column: 1 / -1; justify-content: space-between; }
+  .vt-test-global-controls > button { grid-area: 1 / 2; }
+}
+@container vt-global (max-width: 24em) {
+  .vt-test-global-controls { grid-template-columns: minmax(0, 1fr); }
+  .vt-test-global-controls > button { grid-area: auto; }
+}
+@container vt-global (max-width: 19em) {
+  .vt-test-interruption, .vt-test-global-controls .vt-test-field { grid-template-columns: minmax(0, 1fr); }
+}
 .vt-test-monitor-rule-list { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 6px 0 0; padding-inline-start: 17px; }
 .vt-test-stage-monitoring {
   border-bottom: 1px solid var(--vt-test-line); background: var(--vt-test-panel); overflow-wrap: anywhere;
@@ -623,13 +656,6 @@
 }
 .vt-test-file-menu label { display: flex; align-items: center; white-space: nowrap; gap: 6px; }
 .vt-test-file-menu input { width: 65px; }
-.vt-test-global-monitoring > header { cursor: default; }
-.vt-test-global-monitoring .vt-test-form-grid { display: flex; gap: 6px 12px; align-items: center; flex-wrap: wrap; }
-.vt-test-global-monitoring .vt-test-form-grid .vt-test-field {
-  display: flex; align-items: center; flex: 0 1 auto; gap: 7px; max-width: min(100%, 330px);
-}
-.vt-test-global-monitoring .vt-test-form-grid .vt-test-field > span { flex: none; }
-.vt-test-global-monitoring .vt-test-form-grid .vt-test-field input { max-width: 96px; }
 .vt-test-author-workspace { flex: 1; min-height: 0; display: flex; position: relative; }
 @container (max-width: 540px) {
   .vt-test-author-bar { gap: 4px; }

@@ -24,7 +24,7 @@ function ModelEvents(props: EventPanelProps) {
   const drag = useRef<{ y: number; height: number } | null>(null);
   useEffect(() => {
     if (!modelId || collapsed) return;
-    const stop = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined, cursor = 0;
+    const stop = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined, cursor = 0, cancelRevision = 0;
     querySignal.current = stop.signal;
     setHasOlder(false); setLoadingOlder(false); retained.current = 1200;
     setEvents([]); setSelected(null); setError(''); setExported('');
@@ -33,6 +33,14 @@ function ModelEvents(props: EventPanelProps) {
         const result = await request(initial ? 'query' : 'subscribe', { modelId, category, limit: 100, ...(initial ? { latest: true } : { after: cursor }) }, stop.signal);
         if (stop.signal.aborted) return;
         if (result.status !== 'OK') throw new Error(result.message ?? result.status);
+        // Cancelling a pending request adds no event. Resync the visible page
+        // once so a request already shown on another screen also disappears.
+        const revision = Number(result.cancelRevision ?? 0);
+        if (!initial && revision !== cancelRevision && (category === 'send' || category === 'business')) {
+          setClearEpoch(value => value + 1);
+          return;
+        }
+        cancelRevision = revision;
         cursor = result.cursor ?? cursor;
         if (initial) setHasOlder(!!result.hasMore);
         setEvents(old => {

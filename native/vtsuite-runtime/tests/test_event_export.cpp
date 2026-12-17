@@ -7,6 +7,7 @@
 #include <QMap>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QSqlQuery>
 #include <atomic>
 #include <memory>
 using namespace vtsuite;
@@ -20,6 +21,34 @@ class EventExportTest final : public QObject {
     }}};
   }
 private slots:
+  void cancelledBeforeAuthorizationIsNotASend() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    EventStore events(temp.filePath("runtime"));
+    const QJsonObject requested{{"modelId","m"},{"requestId","first"},{"type","tc.send.requested"},{"status","PENDING_AUTH"}};
+    events.append(requested);
+    QCOMPARE(events.query("m", {}).value("events").toArray().size(), 1);
+    QSqlQuery q(events.database());
+    QVERIFY(q.exec("INSERT INTO send_requests VALUES('first','m','CANCELLED','{}')"));
+    events.invalidatePendingSend("m");
+    const auto empty = events.query("m", {});
+    QCOMPARE(empty.value("cancelRevision").toInt(), 1);
+    QCOMPARE(empty.value("events").toArray().size(), 0);
+    events.append({{"modelId","m"},{"requestId","first"},{"type","tc.send.cancelled"},{"status","CANCELLED"}});
+    events.append({{"modelId","m"},{"requestId","second"},{"type","tc.send.failed"},{"status","LOCAL_SEND_FAILED"}});
+    events.append({{"modelId","m"},{"requestId","third"},{"type","tc.send.authorization"},{"status","AUTH_REJECTED"}});
+    const auto page = events.query("m", {{"category","send"},{"limit",1}}).value("events").toArray();
+    QCOMPARE(page.size(), 1);
+    QCOMPARE(page.first().toObject().value("requestId").toString(), QString("second"));
+    const auto scope = makeScope("m", temp.path(), temp.path(), temp.path());
+    const auto result = events.exportEvents("m", {{"category","send"}, {"destination", QJsonObject{{"sourceId","data-source"}}},
+                                               {"fileName","commands.jsonl"}}, scope);
+    QCOMPARE(result.value("count").toInt(), 2);
+    QFile file(result.value("path").toString());
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QVERIFY(!file.readAll().contains("first"));
+  }
+
   void separateDisplayBoundariesDoNotEraseEvents() {
     QTemporaryDir temp;
     EventStore events(temp.filePath("runtime"));

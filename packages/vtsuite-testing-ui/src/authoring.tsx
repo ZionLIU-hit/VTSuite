@@ -2,11 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import { hasCommandDrag, readCommandDrag, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
 import type { ReviewTarget } from './review.js';
-import { CommandBrowser, commandStep, useCommandCatalog } from './command-shelf.js';
+import { commandStep, useCommandCatalog } from './command-shelf.js';
+import { CommandDrawer, drawerProtocol, drawerProtocols } from './command-drawer.js';
 import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
 import { initialCommandRoute, loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
 import { companionMonitoring, GlobalMonitoring, StageMonitoring } from './companion-monitoring.js';
+import { StepContextMenu, type StepMenuTarget } from './step-context-menu.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
 import { asJson, makeStep, move, newId, stepKinds, withSteps, type Json, type Specification, type Step, type StepKind } from './model.js';
 
@@ -49,21 +51,29 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
   }, [target, selection]);
   const [fallbackId, setFallbackId] = useState('');
   const setSelectedId = select ?? setFallbackId;
+  const [stepMenu, setStepMenu] = useState<StepMenuTarget>();
+  const closeStepMenu = React.useCallback(() => setStepMenu(undefined), []);
   const [draggedStepId, setDraggedStepId] = useState('');
   const [inserting, setInserting] = useState(false);
   const stepId = (selection ?? fallbackId) || specification?.steps?.[0]?.step_id || '';
   useEffect(() => {
-    if (stepId && !target) editor.current?.querySelector('.vt-test-step-select[aria-current="step"]')?.scrollIntoView({ block: 'nearest' });
+    if (stepId && !target && !stepMenu) editor.current?.querySelector('.vt-test-step-select[aria-current="step"]')?.scrollIntoView({ block: 'nearest' });
   }, [stepId, target]);
-  const catalog = useCommandCatalog(resources, !!specification);
+  const [commandProtocol, chooseProtocol] = useState('');
+  const protocols = React.useMemo(() => drawerProtocols(resources), [resources.protocols, resources.loadedProtocols]);
+  const protocol = drawerProtocol(protocols, resources.loadedProtocols, commandProtocol, inserting);
+  const catalog = useCommandCatalog({ ...resources, loadedProtocols: protocol ? [protocol] : [] }, !!specification);
   const [dropAt, setDropAt] = useState<number>();
   const [adding, setAdding] = useState(false);
+  useEffect(() => {
+    if (stepMenu && (busy || adding || stepId !== stepMenu.stepId || !stepMenu.trigger.isConnected)) setStepMenu(undefined);
+  }, [stepMenu, busy, adding, stepId, specification]);
   const [problem, setProblem] = useState('');
   const pending = useRef<AbortController>();
   const latest = useRef(specification);
   latest.current = specification;
   useEffect(() => {
-    setAdding(false); setInserting(false); setProblem(''); setDropAt(undefined);
+    setAdding(false); setInserting(false); chooseProtocol(''); setProblem(''); setDropAt(undefined);
     return () => { pending.current?.abort(); pending.current = undefined; };
   }, [specification?.specification_id]);
   const [showMonitor, setShowMonitor] = useState(false);
@@ -80,7 +90,7 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
     loadMonitoringProfiles().then(profiles => {
       if (!active) return;
       setMonitorProfiles(profiles);
-      setMonitorFeedback(profiles.length ? '' : '请在“状态监视”中保存规则包，再回到这里选择。');
+      setMonitorFeedback('');
     }).catch(error => {
       if (active) setMonitorFeedback(error instanceof Error ? error.message : String(error));
     });
@@ -95,9 +105,13 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
   const selectedIndex = steps.length ? Math.max(requestedIndex, 0) : -1;
   const selected = steps[selectedIndex];
   const edit = (step: Step) => onUpdate(withSteps(spec, steps.map(item => item.step_id === step.step_id ? step : item)));
-  const insert = (kind: StepKind = 'TEXT') => {
+  const showStepMenu = (id: string, trigger: HTMLButtonElement, x: number, y: number) => {
+    if (busy || adding || draggedStepId) return;
+    if (selected?.step_id !== id) setSelectedId(id);
+    setStepMenu({ stepId: id, x, y, trigger });
+  };
+  const insert = (kind: StepKind = 'TEXT', at = selectedIndex < 0 ? steps.length : selectedIndex + 1) => {
     const step = makeStep(kind);
-    const at = selectedIndex < 0 ? steps.length : selectedIndex + 1;
     onUpdate(withSteps(spec, [...steps.slice(0, at), step, ...steps.slice(at)]));
     setSelectedId(step.step_id);
   };
@@ -110,7 +124,6 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
     try {
       const read = resources.readCommand;
       if (!read || resources.fileError) throw new Error(resources.fileError || '请先启用遥控插件。');
-      const protocols = resources.loadedProtocols ?? resources.protocols;
       const files = item.kind === 'bin' ? resources.bins : protocols;
       if (!files.some(row => row.id === item.resourceId)) throw new Error('请刷新遥控资源后重试。');
       const commands = item.kind === 'command' ? await loadCommands(read, item.resourceId, request.signal) : [];
@@ -126,6 +139,7 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
       }
       if (request.signal.aborted) return;
       if (latest.current !== spec) throw new Error('细则已变化，请重新选择插入位置。');
+      if (item.kind !== 'bin') chooseProtocol(item.resourceId);
       onUpdate(withSteps(spec, [...steps.slice(0, at), step, ...steps.slice(at)]));
       setSelectedId(step.step_id);
     } catch (error) {
@@ -198,7 +212,8 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
         <button disabled={busy || !selected || selectedIndex === steps.length - 1} aria-label="下移步骤" title="下移步骤" onClick={() => reorder(selectedIndex, selectedIndex + 1)}>↓</button>
       </div>
       <div role="group" aria-label="配置">
-        <button aria-haspopup="dialog" disabled={busy || adding} onClick={() => setInserting(true)}>插入指令…</button>
+        <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
+          title="协议指令与 BIN 指令" onClick={() => setInserting(value => !value)}>指令库</button>
         <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '选择状态监视规则包'}
           onClick={() => setShowMonitor(!showMonitor)}>监视规则{unplacedStages.length > 0 ? ' !' : monitoring.profileValue ? ' ✓' : ''}</button>
         <details className="vt-test-file-menu" onBlur={event => {
@@ -251,7 +266,7 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
         event.preventDefault();
         const item = readCommandDrag(event.dataTransfer, spec.model_id);
         if (!item) return setProblem('请拖入当前型号下的遥控协议、指令或 BIN 文件。');
-        setInserting(false); void addResource(item, dropIndex(event));
+        void addResource(item, dropIndex(event));
       }}>
       {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表">{steps.map((step, index) => (
         <li key={step.step_id} data-insert-index={index} data-insert={dropAt === index} onDragOver={event => { if (draggedStepId) event.preventDefault(); }}
@@ -263,7 +278,19 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
           }}>
           {stagesByStep.get(step.step_id)?.map(stageEditor)}
           <button className="vt-test-step-select" data-selected={index === selectedIndex} aria-current={index === selectedIndex ? 'step' : undefined}
-          draggable={!busy} onDragStart={event => {
+          aria-haspopup="menu" aria-expanded={stepMenu?.stepId === step.step_id}
+          onContextMenu={event => {
+            event.preventDefault();
+            event.stopPropagation();
+            showStepMenu(step.step_id, event.currentTarget, event.clientX, event.clientY);
+          }}
+          onKeyDown={event => {
+            if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+            event.preventDefault();
+            const rect = event.currentTarget.getBoundingClientRect();
+            showStepMenu(step.step_id, event.currentTarget, rect.left + 20, rect.bottom);
+          }}
+          draggable={!busy && !adding} onDragStart={event => {
             event.dataTransfer.setData('text/plain', step.step_id);
             event.dataTransfer.effectAllowed = 'move';
             setDraggedStepId(step.step_id);
@@ -274,8 +301,11 @@ export function Authoring({ specification, published, target, dirty, busy, onUpd
       {selected && <ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, catalog, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
         browse={browse}/></ResourceFocus.Provider>}
     </fieldset>
-    {inserting && <CommandBrowser modelId={spec.model_id} resources={{ ...resources, catalog }} busy={busy || adding}
-      close={() => setInserting(false)} insert={item => { setInserting(false); void addResource(item); }}/>}
+    {stepMenu && !busy && !adding && selected?.step_id === stepMenu.stepId &&
+      <StepContextMenu target={stepMenu} index={selectedIndex} count={steps.length} close={closeStepMenu}
+        insertAt={at => insert('TEXT', at)} duplicate={duplicate} remove={remove} reorder={reorder}/>}
+    {inserting && <CommandDrawer modelId={spec.model_id} resources={{ ...resources, protocols, catalog }} busy={busy || adding}
+      protocol={protocol} selectProtocol={chooseProtocol} close={() => setInserting(false)} insert={item => void addResource(item)}/>}
     </div>
     <footer className="vt-test-footer">{adding && <span role="status">正在读取指令… </span>}{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
   </section>;

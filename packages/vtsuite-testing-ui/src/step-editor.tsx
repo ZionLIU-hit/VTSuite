@@ -39,7 +39,29 @@ type Editing = { group: string; index: number };
 function identityKey(ref: ReturnType<typeof telemetryIdentity>) {
   return JSON.stringify([ref.sourceId, ref.packetId, ref.telemetryId]);
 }
-const RowEditor = React.createContext<{ editing?: Editing; edit(value?: Editing): void; names?: Map<string, string> }>({ edit() {} });
+const RowEditor = React.createContext<{ editing?: Editing; edit(value?: Editing): void; definitions?: Json[] }>({ edit() {} });
+
+// Most command steps need no telemetry labels. Resolve them lazily once
+// per immutable protocol snapshot, even when StepEditor remounts.
+const duplicateLabels = new WeakMap<Json[], Map<string, string>>();
+function telemetryNames(definitions: Json[]) {
+  const cached = duplicateLabels.get(definitions);
+  if (cached) return cached;
+  const entries = telemetryCatalog(definitions);
+  const ids = new Set<string>(), duplicates = new Set<string>();
+  for (const { id } of entries) {
+    if (ids.has(id)) duplicates.add(id);
+    ids.add(id);
+  }
+  const result = new Map<string, string>();
+  for (const row of entries) {
+    if (!duplicates.has(row.id)) continue;
+    const ref = telemetryIdentity(telemetryAtom(row.definition));
+    result.set(identityKey(ref), [row.name, row.detail].filter(Boolean).join(' · '));
+  }
+  duplicateLabels.set(definitions, result);
+  return result;
+}
 
 export function StepEditor({ step, update, resources, definitions, browse, close }: {
   step: Step; update(step: Step): void; resources: EditorResources; definitions: Json[]; browse?: TelemetryPicker; close?(): void;
@@ -55,22 +77,7 @@ export function StepEditor({ step, update, resources, definitions, browse, close
   const leaveRow = (event: React.SyntheticEvent) => {
     if (!(event.target as HTMLElement).closest('.vt-test-criterion, .vt-rule-add')) edit(undefined);
   };
-  const names = useMemo(() => {
-    const entries = telemetryCatalog(definitions);
-    const ids = new Set<string>(), duplicates = new Set<string>();
-    for (const { id } of entries) {
-      if (ids.has(id)) duplicates.add(id);
-      ids.add(id);
-    }
-    const result = new Map<string, string>();
-    for (const row of entries) {
-      if (!duplicates.has(row.id)) continue;
-      const ref = telemetryIdentity(telemetryAtom(row.definition));
-      result.set(identityKey(ref), [row.name, row.detail].filter(Boolean).join(' · '));
-    }
-    return result;
-  }, [definitions]);
-  return <RowEditor.Provider value={{ editing, edit, names }}><section className="vt-test-inspector" aria-label="步骤配置"
+  return <RowEditor.Provider value={{ editing, edit, definitions }}><section className="vt-test-inspector" aria-label="步骤配置"
     onFocusCapture={leaveRow} onClick={leaveRow}>
     <header><span className="vt-test-step-index">{step.sequence || '—'}</span><strong>步骤配置</strong>
       {close && <button className="vt-test-icon" aria-label="关闭步骤配置" onClick={close}>×</button>}</header>
@@ -176,9 +183,11 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
   const protocol = payload.protocol_resource_id ?? '';
   const commands = resources.catalog;
   const currentKey = payload.command_id ? commandKey(protocol, payload.command_id) : '';
-  const specialKind = source === 'protocol_command' ? payload.special_command?.kind ??
-    commands?.rows.find(row => commandKey(row.protocolResourceId, row.id) === currentKey)?.specialKind : undefined;
-  const filteredCommands = (commands?.rows ?? []).filter(row => row.specialKind === specialKind);
+  const selected = payload.command_id && commands?.rows.find(row =>
+    row.protocolResourceId === protocol && row.id === payload.command_id) || undefined;
+  const specialKind = source === 'protocol_command' ? payload.special_command?.kind ?? selected?.specialKind : undefined;
+  const filteredCommands = useMemo(() => source === 'bin' ? [] :
+    (commands?.rows ?? []).filter(row => row.specialKind === specialKind), [commands?.rows, source, specialKind]);
   const sourceName = resources.protocols.find(row => row.id === protocol)?.label.replace(/\.json$/i, '');
   const [description, setDescription] = useState<{ key: string; name: string; node?: string }>();
   const name = description?.key === currentKey && description.name !== payload.command_id ? description.name : '';
@@ -231,7 +240,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
     }}>添加指令头参数</button>}
   </div>;
   const node = source === 'bin' ? resources.bins.find(row => row.id === payload.bin_resource_id)?.vtcNode
-    : commands?.rows.find(row => commandKey(row.protocolResourceId, row.id) === currentKey)?.vtcNode
+    : selected?.vtcNode
       ?? (description?.key === currentKey ? description.node : undefined);
   const routes = (resources.interfaces ?? []).filter(row => row.interfaceId && row.enabled !== false && !row.deleted &&
     (row.interfaceId !== payload.interface_id || !payload.target_type || row.targetType === payload.target_type) &&
@@ -325,7 +334,8 @@ function textOfParameter(value: unknown) {
 const displayValue = (value: unknown) => value == null || value === '' ? '待填写' : String(value);
 
 export function RuleSummary({ atom }: { atom: Atom }) {
-  const detail = React.useContext(RowEditor).names?.get(identityKey(telemetryIdentity(atom)));
+  const { definitions } = React.useContext(RowEditor);
+  const detail = definitions && telemetryNames(definitions).get(identityKey(telemetryIdentity(atom)));
   if (atom.kind === 'FORMULA') {
     const expression = atom.expression?.replace(/`[^`/]+\/[^`/]*\/([^`]+)`/g, '$1');
     return <><small>公式</small><span className="vt-rule-expression">{expression || '待填写'}</span></>;

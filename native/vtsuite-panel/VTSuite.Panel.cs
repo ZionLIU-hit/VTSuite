@@ -48,7 +48,8 @@ namespace VTSuite.PanelHost {
     internal sealed class PluginWindow : Form {
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hwnd);
-        private readonly Launch info;
+        private Launch info;
+        private bool parked;
         private readonly Uri origin;
         private readonly WebView2 view = new WebView2();
         private readonly System.Windows.Forms.Timer timeout = new System.Windows.Forms.Timer { Interval = 8000 };
@@ -62,8 +63,7 @@ namespace VTSuite.PanelHost {
             AutoScaleMode = AutoScaleMode.None;
             StartPosition = FormStartPosition.Manual;
             MinimumSize = new Size(480, 360);
-            Placement p = info.bounds;
-            Bounds = new Rectangle(p.x, p.y, Math.Min(32768, p.width), Math.Min(32768, p.height));
+            PositionPanel();
             if (hidden) { Opacity = 0; ShowInTaskbar = false; }
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             view.Dock = DockStyle.Fill;
@@ -77,6 +77,40 @@ namespace VTSuite.PanelHost {
             };
             FormClosed += (sender, args) => timeout.Dispose();
             Shown += Initialize;
+        }
+
+        private void PositionPanel() {
+            // Query the physical monitor here, avoiding another host process on each open.
+            Point cursor = Cursor.Position;
+            Rectangle work = Screen.FromPoint(cursor).WorkingArea;
+            int w = Math.Min(work.Width, Math.Max(MinimumSize.Width, info.bounds.width));
+            int h = Math.Min(work.Height, Math.Max(MinimumSize.Height, info.bounds.height));
+            int x = Math.Max(work.Left, Math.Min(work.Right - w, cursor.X - w / 2));
+            int y = Math.Max(work.Top, Math.Min(work.Bottom - h, cursor.Y - 36));
+            Bounds = new Rectangle(x, y, w, h);
+        }
+
+        private void Park() {
+            if (allowClose || parked || loading) { ExitPanel(); return; }
+            timeout.Stop();
+            parked = true;
+            Hide();
+            view.CoreWebView2.Navigate("about:blank");
+        }
+
+        private void Reopen(Launch next) {
+            if (!parked || !IsLocal(next.url) || next.profileDir != info.profileDir) {
+                ExitPanel();
+                return;
+            }
+            info = next;
+            parked = false;
+            loading = true;
+            Text = info.label;
+            WindowState = FormWindowState.Normal;
+            PositionPanel();
+            if (!hidden) Show();
+            view.CoreWebView2.Navigate(next.url);
         }
 
         protected override bool ShowWithoutActivation { get { return hidden; } }
@@ -104,7 +138,9 @@ namespace VTSuite.PanelHost {
                 core.Settings.AreHostObjectsAllowed = false;
                 core.Settings.IsWebMessageEnabled = true;
                 core.Settings.IsBuiltInErrorPageEnabled = false;
-                core.NavigationStarting += (s, e) => { if (!IsLocal(e.Uri)) e.Cancel = true; };
+                core.NavigationStarting += (s, e) => {
+                    if (parked ? e.Uri != "about:blank" : !IsLocal(e.Uri)) e.Cancel = true;
+                };
                 core.FrameNavigationStarting += (s, e) => {
                     if (e.Uri != "about:blank" && !IsLocal(e.Uri)) e.Cancel = true;
                 };
@@ -125,6 +161,12 @@ namespace VTSuite.PanelHost {
                         && !title.Contains("vtsuite-window") && title.Length <= 200) Text = title;
                 };
                 core.NavigationCompleted += (s, e) => {
+                    if (parked) {
+                        if (!e.IsSuccess || core.Source != "about:blank") { ExitPanel(); return; }
+                        Console.WriteLine("PARKED");
+                        Console.Out.Flush();
+                        return;
+                    }
                     if (!loading) return;
                     if (!e.IsSuccess) { Program.Fail(); QueueExit(); return; }
                     loading = false;
@@ -143,6 +185,11 @@ namespace VTSuite.PanelHost {
                 string command;
                 while ((command = Console.ReadLine()) != null) {
                     if (command == "CLOSE") break;
+                    if (command == "PARK") BeginInvoke((Action)Park);
+                    if (command.StartsWith("{", StringComparison.Ordinal)) {
+                        var next = Launch.Read(command);
+                        BeginInvoke((Action)(() => Reopen(next)));
+                    }
                     if (command == "FOCUS" && !hidden) BeginInvoke((Action)(() => {
                         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
                         Activate();

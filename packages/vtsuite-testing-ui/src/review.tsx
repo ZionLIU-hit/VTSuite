@@ -57,9 +57,34 @@ export function reviewTarget(
   return target;
 }
 
+// A review can refer to hundreds of BINs. Build each lookup once per
+// immutable resource snapshot instead of scanning the full catalog per row.
+const resourceLabels = new WeakMap<ResourceChoice[], Map<string, string>>();
 function resourceName(choices: ResourceChoice[] | undefined, id: unknown) {
-  const label = choices?.find(item => item.id === id)?.label;
+  if (!choices || typeof id !== 'string') return '';
+  let lookup = resourceLabels.get(choices);
+  if (!lookup) {
+    lookup = new Map();
+    for (const item of choices) if (!lookup.has(item.id)) lookup.set(item.id, item.label);
+    resourceLabels.set(choices, lookup);
+  }
+  const label = lookup.get(id);
   return label && label !== id ? label : '';
+}
+const protocolLabels = new WeakMap<object, Map<string, string>>();
+function protocolName(resources: EditorResources | undefined, payload: Payload) {
+  const rows = resources?.catalog?.rows;
+  if (!rows?.length) return payload.command_id;
+  let lookup = protocolLabels.get(rows);
+  if (!lookup) {
+    lookup = new Map();
+    for (const row of rows) {
+      const key = JSON.stringify([row.protocolResourceId, row.id]);
+      if (!lookup.has(key)) lookup.set(key, row.label);
+    }
+    protocolLabels.set(rows, lookup);
+  }
+  return lookup.get(JSON.stringify([payload.protocol_resource_id, payload.command_id])) || payload.command_id;
 }
 
 function commandName(payload: Payload, resources?: EditorResources) {
@@ -67,9 +92,7 @@ function commandName(payload: Payload, resources?: EditorResources) {
     case 'bin': case 'bin_artifact': return resourceName(resources?.bins, payload.bin_resource_id) || 'BIN 指令文件';
     case 'memory_write': case 'firmware_memory': return '内存修改' + (payload.command_id ? ' · ' + payload.command_id : '');
     default: {
-      const command = resources?.catalog?.rows.find(row =>
-        row.protocolResourceId === payload.protocol_resource_id && row.id === payload.command_id);
-      const label = command?.label || payload.command_id;
+      const label = protocolName(resources, payload);
       const kind = payload.special_command?.kind;
       const special = kind === 'parameter_injection' ? '参数注入' : kind === 'telemetry_replacement' ? '遥测替换' : '';
       return [special, label].filter(Boolean).join(' · ') || '未选指令';

@@ -13,7 +13,7 @@ export function reviewFieldLoader(read: TcRead) {
     let fieldOffset = 0;
     for (;;) {
       if (signal.aborted) return [];
-      const response = await read('tc.command.describe', { protocolResourceId, commandId, fieldOffset, fieldLimit: 160 }, signal);
+      const response = await read('tc.command.describe', { protocolResourceId, commandId, fieldOffset, fieldLimit: 1000 }, signal);
       if (signal.aborted) return [];
       if (!version) version = textOf(response.protocolVersion);
       if (version && response.protocolVersion !== version)

@@ -1,0 +1,31 @@
+.vt-test-author-workspace:has(.vt-command-drawer) { min-width: 0; }
+.vt-test-main .vt-command-drawer {
+  display: flex; flex-direction: column; flex: 0 0 clamp(296px, 26%, 390px);
+  min-width: 0; min-height: 0; overflow: hidden;
+  border-left: 1px solid var(--vt-test-line); background: var(--vt-test-bg);
+}
+.vt-command-drawer > header, .vt-command-filters > div { display: flex; align-items: center; gap: 6px; }
+.vt-command-drawer > header { padding: 9px 10px 0; }
+.vt-command-drawer > header span { margin-left: auto; color: var(--vt-test-muted); font-size: .9em; white-space: nowrap; }
+.vt-command-drawer > header button:last-child { padding: 0; width: 28px; font-size: 18px; border-color: transparent; }
+.vt-command-drawer button[aria-pressed=true], .vt-test-author-bar .vt-command-toggle[aria-expanded=true] {
+  color: var(--vt-test-accent); background: var(--vt-test-selection); border-color: var(--vt-test-accent);
+}
+.vt-command-filters { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--vt-test-line); }
+.vt-command-filters > div > :is(input, select:last-child) { flex: 1; }
+.vt-command-filters select { text-overflow: ellipsis; max-width: 100%; }
+.vt-command-drawer-list { min-height: 0; overflow: auto; flex: 1; }
+.vt-command-drawer-list p { text-align: center; color: var(--vt-test-muted); padding: 14px; }
+.vt-test-main .vt-command-drawer-list button {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 10px;
+  border: 0; border-bottom: 1px solid var(--vt-test-line); border-radius: 0; text-align: left;
+}
+.vt-command-drawer-list button[draggable=true] { cursor: grab; }
+.vt-command-drawer-list span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.vt-command-drawer-list b { margin-left: auto; color: var(--vt-test-accent); font-weight: 500; }
+@container (max-width: 1080px) {
+  .vt-test-main .vt-command-drawer {
+    position: absolute; inset: 0 0 0 auto; z-index: 9; width: min(336px, 92%);
+    box-shadow: -5px 0 14px #12223812;
+  }
+}

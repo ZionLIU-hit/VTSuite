@@ -78,22 +78,24 @@ export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open
     <header>
       <strong>全局监视</strong>
       {unplaced > 0 && <span role="alert">{unplaced} 个阶段需要重新定位</span>}
-      <span>{profileLabel || '未选规则包'}{profileResolved && ` · ${globalRules.length} 条全局规则`}</span>
+      {profileResolved && <span>{globalRules.length} 条全局规则</span>}
     </header>
     <fieldset disabled={busy}>
-      <div className="vt-test-form-grid">
-        <SelectField label="状态监视规则包" value={profileValue} options={ [['', '不使用'], ...profileOptions] } onChange={selectProfile}/>
-        <label className="vt-test-check"><input type="checkbox" checked={!!warning?.enabled}
-          onChange={event => updateWarning({ enabled: event.target.checked, timeout_ms: timeout })}/>遥测中断提醒</label>
-        {warning?.enabled && <SecondsField label="中断提醒时限" minimumMs={1} value={timeout}
-          onChange={timeout_ms => updateWarning({ enabled: true, timeout_ms })}/>}
+      <div className="vt-test-global-controls">
+        <div className="vt-test-global-profile" title={profileLabel || (!profileOptions.length && !feedback ? '可在“状态监视”中保存规则包' : undefined)}>
+          <SelectField label="状态监视规则包" value={profileValue} options={ [['', '不使用'], ...profileOptions] } onChange={selectProfile}/>
+        </div>
+        <div className="vt-test-interruption" role="group" aria-label="遥测中断提醒">
+          <label className="vt-test-check"><input type="checkbox" checked={!!warning?.enabled}
+            onChange={event => updateWarning({ enabled: event.target.checked, timeout_ms: timeout })}/>遥测中断提醒</label>
+          {warning?.enabled && <SecondsField label="时限" minimumMs={1} value={timeout}
+            onChange={timeout_ms => updateWarning({ enabled: true, timeout_ms })}/>}
+        </div>
         {addStage}
       </div>
       {feedback && <p className="vt-test-muted" role="status">{feedback}</p>}
       {profileValue && !profileResolved && !feedback && <p className="vt-test-muted">当前型号找不到此规则包。</p>}
-      {profileResolved && (globalRules.length
-        ? <ul className="vt-test-monitor-rule-list" aria-label="全局监视规则">{globalRules.map(rule => <li key={rule.id}>{rule.label}</li>)}</ul>
-        : <p className="vt-test-muted">此规则包当前没有全局监视规则。</p>)}
+      {profileResolved && globalRules.length > 0 && <ul className="vt-test-monitor-rule-list" aria-label="全局监视规则">{globalRules.map(rule => <li key={rule.id}>{rule.label}</li>)}</ul>}
       <MonitorReports rules={globalRules} browse={browse} onReportChange={onReportChange}/>
       {children}
     </fieldset>

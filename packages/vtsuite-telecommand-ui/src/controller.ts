@@ -1739,16 +1739,22 @@ export class TelecommandController {
         await this.api('tc.command.abort', { requestId }, id);
       throw Error('发送内容、接口或所选指令已变化，未发送。');
     }
-    // The imported command stays intact. Review the actual bytes and destination
-    // returned by prepare for a manual route or a control command.
-    if (row.selectedRouteKey || row.controlSignature || req.target?.standardEnvelope === 'sunwise_control') {
+    // The pending row already displays the chosen route. Keep the extra review
+    // for catalog sends, where the operator has not staged this exact item.
+    if (direct && (row.selectedRouteKey || row.controlSignature || req.target?.standardEnvelope === 'sunwise_control')) {
       this.patch({ modal: { kind: 'send', request: req, routeReview: true, reviewRevision,
-        pendingKey: direct ? undefined : row.key, communicationRevision: this.getSnapshot().communicationRevision } }, id);
+        communicationRevision: this.getSnapshot().communicationRevision } }, id);
       return;
     }
-    const finish = (receipt: TcResult['request']) => {
+    const stillCurrent = () => current() && reviewRevision === this.library.windowContext?.().modelRevision &&
+      !(Date.now() >= req.binding?.expiresUtcMs);
+    const finish = (response?: TcResult) => {
+      const receipt = response?.request;
       const state = receipt?.requestId === requestId && receipt.modelId === id &&
-        receipt.logicalPayloadHash === row.hash && receipt.state ? receipt.state : 'STATE_UNCERTAIN';
+        receipt.logicalPayloadHash === row.hash && receipt.bindingMessage === req.bindingMessage &&
+        receipt.payloadHash === req.payloadHash && receipt.state &&
+        (receipt.state !== 'LOCAL_UDP_WRITTEN' || ['OK', 'EXISTING_REQUEST', 'LOCAL_UDP_WRITTEN'].includes(response!.status))
+        ? receipt.state : 'STATE_UNCERTAIN';
       if (direct) {
         this.patch({ eventsCollapsed: false }, id);
         return state;
@@ -1758,18 +1764,19 @@ export class TelecommandController {
       return state;
     };
     try {
-      const receipt = (await this.request('confirm_send', { requestId, bindingMessage: req.bindingMessage, decision: 'approve' }, id, undefined, current)).request;
-      const state = finish(receipt);
-      if (state === 'LOCAL_SEND_FAILED') this.patch({ error: row.name + ' 写入失败。' + (receipt?.error || '') }, id);
+      if (!stillCurrent()) throw Error('指令、接口已变化或请求过期，请重新核对。');
+      const response = await this.request('confirm_send', { requestId, bindingMessage: req.bindingMessage, decision: 'approve' }, id, undefined, stillCurrent);
+      const state = finish(response);
+      if (state === 'LOCAL_SEND_FAILED') this.patch({ error: row.name + ' 写入失败。' + (response.request?.error || '') }, id);
       else if (state !== 'LOCAL_UDP_WRITTEN') this.patch({ error: '请核对发令记录，本次不会自动重发。' }, id);
     } catch (error) {
       // Recover the same request after a lost reply. Never issue a second write.
-      let receipt;
+      let response;
       try {
-        receipt = (await this.api('tc.command.status', { requestId }, id)).request;
-        if (receipt?.state === 'PENDING_AUTH') receipt = (await this.api('tc.command.abort', { requestId }, id)).request;
-      } catch { receipt = undefined; }
-      if (finish(receipt) !== 'LOCAL_UDP_WRITTEN') throw error;
+        response = await this.api('tc.command.status', { requestId }, id);
+        if (response.request?.state === 'PENDING_AUTH') response = await this.api('tc.command.abort', { requestId }, id);
+      } catch { response = undefined; }
+      if (finish(response) !== 'LOCAL_UDP_WRITTEN') throw error;
     }
   }
   async transferPending(keys: string[], testing: TestBridge, destination: ReturnType<TestBridge['commandDestination']>) {
@@ -1808,8 +1815,8 @@ export class TelecommandController {
     const written = state === 'LOCAL_UDP_WRITTEN';
     const pending = this.states.get(id)!.pending.map(item => item.key === modal.pendingKey
       ? { ...item, requestId: req.requestId, result: state } : item);
-    this.patch({ pending, eventsCollapsed: false,
-      modal: modal.routeReview && (state === 'CANCELLED' || written) ? null :
+    this.patch({ pending, ...(state === 'CANCELLED' ? {} : { eventsCollapsed: false }),
+      modal: state === 'CANCELLED' || (modal.routeReview && written) ? null :
         { kind: 'send-result', request: matched ? { ...receipt, state } : { ...req, state }, result: state },
       notice: state === 'CANCELLED' ? '已取消，可重新选择接口。' :
         written ? '本机 UDP 已写入；设备执行结果未知。' : '请求状态：' + state }, id);

@@ -48,7 +48,7 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
       let name: string | undefined;
       let target: string | undefined;
       for (;;) {
-        const response = await read('tc.command.describe', { protocolResourceId, commandId, fieldOffset, fieldLimit: 160 }, request.signal);
+        const response = await read('tc.command.describe', { protocolResourceId, commandId, fieldOffset, fieldLimit: 1000 }, request.signal);
         if (request.signal.aborted) return;
         if (fieldOffset && response.protocolVersion !== version) throw Error('读取期间协议已变化，请重新读取。');
         version = response.protocolVersion;

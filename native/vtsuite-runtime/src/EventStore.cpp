@@ -131,6 +131,13 @@ QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) cons
   if (f.value("before").toDouble() > 0) { sql += " AND seq<?"; args << qint64(f.value("before").toDouble()); }
   for (const auto& key : {"type", "status"}) if (!f.value(key).toString().isEmpty()) { sql += QString(" AND %1=?").arg(key); args << f.value(key).toString(); }
   sql += QStringLiteral(" AND ") + categoryCondition(f.value("category").toString());
+  // A cancelled, never-authorized request is not a send. Apply before pagination
+  // so query, subscribe and JSONL agree, including requests from earlier releases.
+  sql += QStringLiteral(
+    " AND NOT (type='tc.send.cancelled' AND status='CANCELLED')"
+    " AND NOT (type='tc.send.requested' AND status='PENDING_AUTH' AND EXISTS ("
+    "SELECT 1 FROM send_requests sr WHERE sr.requestId=json_extract(events.body,'$.requestId') "
+    "AND sr.modelId=events.modelId AND sr.state='CANCELLED'))");
   if (!f.value("from").toString().isEmpty()) { sql += " AND timestampUtc>=?"; args << f.value("from").toString(); }
   if (!f.value("to").toString().isEmpty()) { sql += " AND timestampUtc<=?"; args << f.value("to").toString(); }
   const bool latest = f.value("latest").toBool(); sql += latest ? " ORDER BY seq DESC LIMIT ?" : " ORDER BY seq LIMIT ?"; args << limit;
@@ -160,7 +167,7 @@ QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) cons
     if (latest) result.prepend(row);
     else result.append(row);
   }
-  return {{"status", "OK"}, {"events", result}, {"cursor", cursor}, {"firstCursor", result.isEmpty() ? QJsonValue(QJsonValue::Null) : result.first().toObject().value("seq")}, {"hasMore", result.size() == limit}, {"displayBoundary", double(boundary)}};
+  return {{"status", "OK"}, {"events", result}, {"cancelRevision", double(cancelRevisions_.value(modelId))}, {"cursor", cursor}, {"firstCursor", result.isEmpty() ? QJsonValue(QJsonValue::Null) : result.first().toObject().value("seq")}, {"hasMore", result.size() == limit}, {"displayBoundary", double(boundary)}};
 }
 QJsonObject EventStore::describe(const QString& modelId, const QString& eventId) const {
   QSqlQuery q(db_); q.prepare("SELECT seq,body FROM events WHERE modelId=? AND eventId=?"); q.addBindValue(modelId); q.addBindValue(eventId); execute(q);

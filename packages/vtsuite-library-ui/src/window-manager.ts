@@ -5,10 +5,7 @@ import { createInterface } from 'node:readline';
 import { mkdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile, spawn } from 'node:child_process';
-import { promisify } from 'node:util';
-
-const execFileAsync = promisify(execFile);
+import { spawn } from 'node:child_process';
 
 export interface StandaloneWindowPayload {
   windowId: string;
@@ -103,7 +100,12 @@ export interface WindowHost {
 }
 
 export interface NativePanelOptions { url: string; profileDir: string; label: string; bounds: WindowBounds }
-interface PanelHandle { focus(): void; close(): void }
+interface PanelHandle {
+  focus(): void;
+  close(): void;
+  park?(onBlank: () => void): void;
+  reopen?(options: NativePanelOptions, onExit: () => void): Promise<PanelHandle>;
+}
 export interface WindowLaunchDeps {
   platform?: NodeJS.Platform;
   readCursorDisplay?: () => Promise<CursorDisplayInfo | null>;
@@ -234,33 +236,6 @@ export function formatWindowTitle(label: string, instanceNumber: number, modelNa
   return trimmedModel ? `${base} — ${trimmedModel}` : base;
 }
 
-async function readWindowsCursorDisplay(): Promise<CursorDisplayInfo | null> {
-  if (process.platform !== 'win32') return null;
-  const script = [
-    'Add-Type -AssemblyName System.Windows.Forms',
-    '$p = [System.Windows.Forms.Cursor]::Position',
-    '$s = [System.Windows.Forms.Screen]::FromPoint($p)',
-    '$w = $s.WorkingArea',
-    '[Console]::Write("$($p.X),$($p.Y),$($w.X),$($w.Y),$($w.Width),$($w.Height)")',
-  ].join('; ');
-  try {
-    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
-      windowsHide: true,
-      timeout: 3000,
-      encoding: 'utf8',
-    });
-    const parts = stdout.trim().split(',').map(Number);
-    if (parts.length !== 6 || parts.some(value => !Number.isFinite(value))) return null;
-    return {
-      cursorX: parts[0],
-      cursorY: parts[1],
-      workArea: { x: parts[2], y: parts[3], width: parts[4], height: parts[5] },
-    };
-  } catch {
-    return null;
-  }
-}
-
 // Desktop renders dsh-app://app/. Only the Host knows the real loopback
 // listener. The desktop helper gets a one-use path, never the long-lived DSH launch token.
 // DSH issues its normal signed cookie and redirects the browser to "./".
@@ -309,41 +284,65 @@ function createLaunchTicket({ webServer, connection }: WindowHost) {
 // The one-use launch URL stays off the command line.
 async function spawnNativePanel(options: NativePanelOptions, onExit: () => void): Promise<PanelHandle> {
   const exe = fileURLToPath(new URL('./panel/VTSuite.Panel.exe', import.meta.url));
-  return new Promise((resolve, reject) => {
-    const child = spawn(exe, [], { cwd: path.dirname(exe), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: process.env.VTSUITE_PANEL_SMOKE === '1' });
-    const lines = createInterface({ input: child.stdout });
-    let ready = false, closing = false;
-    const write = (text: string) => {
-      if (child.stdin.writable) child.stdin.write(text + '\n', 'utf8');
-    };
-    const close = () => {
-      if (closing) return;
-      closing = true;
-      write('CLOSE');
-      child.stdin.end();
-    };
-    const fail = () => {
-      clearTimeout(timeout);
-      if (!ready) reject(new Error('无法启动 VTSuite 独立窗口。'));
-      close();
-    };
-    const timeout = setTimeout(fail, 30_000);
-    child.stdin.on('error', fail);
-    child.once('error', fail);
-    child.once('exit', () => {
-      clearTimeout(timeout);
-      if (!ready) fail();
-      onExit();
+  const child = spawn(exe, [], { cwd: path.dirname(exe), stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: process.env.VTSUITE_PANEL_SMOKE === '1' });
+  const lines = createInterface({ input: child.stdout });
+  let closing = false;
+  let timer: NodeJS.Timeout | undefined;
+  let ready: (() => void) | undefined;
+  let blank: (() => void) | undefined;
+  let failed: (() => void) | undefined;
+  const write = (text: string) => {
+    if (child.stdin.writable) child.stdin.write(text + '\n', 'utf8');
+  };
+  const close = () => {
+    if (closing) return;
+    closing = true;
+    clearTimeout(timer);
+    failed?.();
+    ready = blank = failed = undefined;
+    write('CLOSE');
+    child.stdin.end();
+    onExit();
+  };
+  const handle: PanelHandle = {
+    close, focus: () => write('FOCUS'),
+    park(onBlank) {
+      if (closing || ready) { close(); return; }
+      blank = onBlank;
+      timer = setTimeout(close, 4000);
+      write('PARK');
+    },
+    reopen: (next, done) => open(next, done),
+  };
+  function open(next: NativePanelOptions, done: () => void) {
+    return new Promise<PanelHandle>((resolve, reject) => {
+      if (closing || blank || ready) { reject(new Error('窗口尚未就绪')); return; }
+      onExit = done;
+      timer = setTimeout(close, 30_000);
+      ready = () => resolve(handle);
+      failed = () => reject(new Error('无法启动 VTSuite 独立窗口。'));
+      write(JSON.stringify(next));
     });
-    lines.on('line', line => {
-      if (line === 'READY' && !closing) {
-        ready = true;
-        clearTimeout(timeout);
-        resolve({ close, focus: () => write('FOCUS') });
-      } else if (line.startsWith('ERROR')) fail();
-    });
-    write(JSON.stringify(options));
+  }
+  child.stdin.on('error', close);
+  child.once('error', close);
+  child.once('exit', close);
+  lines.on('line', line => {
+    if (closing) return;
+    if (line === 'READY' && ready) {
+      clearTimeout(timer);
+      const done = ready;
+      ready = failed = undefined;
+      done();
+    } else if (line === 'PARKED' && blank) {
+      clearTimeout(timer);
+      const done = blank;
+      blank = undefined;
+      done();
+    } else if (line.startsWith('ERROR')) close();
   });
+  return open(options, onExit);
 }
 
 type Lease = {
@@ -359,6 +358,8 @@ type Lease = {
 export class WindowManager {
   readonly backendInstanceId = randomUUID();
   private readonly leases = new Map<string, Lease>();
+  // A single blank WebView can be reused briefly. Never cache a plugin page or its owner.
+  private spare?: { panel: PanelHandle; timer: NodeJS.Timeout };
   private activeModelId = '';
   private modelRevision = 0;
   private windowRevision = 0;
@@ -368,11 +369,24 @@ export class WindowManager {
 
   private now() { return this.deps.now?.() ?? Date.now(); }
 
-  private remove(lease: Lease) {
+  private remove(lease: Lease, returned = false) {
     if (!this.leases.delete(lease.record.windowId)) return;
     this.windowRevision++;
     lease.cancelTicket?.();
-    lease.panel?.close();
+    const panel = lease.panel;
+    if (!returned || !panel?.park || !panel.reopen || this.disposed || this.spare) {
+      panel?.close();
+      return;
+    }
+    panel.park(() => {
+      if (this.disposed || this.spare) { panel.close(); return; }
+      const timer = setTimeout(() => {
+        if (this.spare?.panel === panel) this.spare = undefined;
+        panel.close();
+      }, 60_000);
+      timer.unref();
+      this.spare = { panel, timer };
+    });
   }
 
   private pruneStale() {
@@ -454,7 +468,7 @@ export class WindowManager {
       lease.record.ready = false;
       lease.expiresAt = this.now() + RELOAD_TIMEOUT_MS;
       this.windowRevision++;
-    } else this.remove(lease);
+    } else this.remove(lease, true);
     return { status: 'OK', ...this.getSharedState() };
   }
 
@@ -511,7 +525,7 @@ export class WindowManager {
         label: record.label, instanceNumber: 1, backendInstanceId: this.backendInstanceId });
       return { ...this.openResult(record, false), launcher: 'web', webHash };
     }
-    const display = await (this.deps.readCursorDisplay ?? readWindowsCursorDisplay)();
+    const display = await this.deps.readCursorDisplay?.();
     const dim = (v: number | undefined) => Number.isFinite(v) ? v : undefined;
     const bounds = clampWindowBounds(display?.cursorX ?? dim(request.screenX) ?? 960,
       display?.cursorY ?? dim(request.screenY) ?? 520, display?.workArea ?? { x: 0, y: 0, width: 1920, height: 1040 },
@@ -523,9 +537,18 @@ export class WindowManager {
     if (this.disposed || !this.leases.has(record.windowId)) throw new Error('窗口启动已取消。');
     const ticket = createLaunchTicket(host);
     lease.cancelTicket = ticket.cancel;
-    const panel = await (this.deps.spawnPanel ?? spawnNativePanel)({
-      url: ticket.url + encodeWindowHash(payload), label: record.label, bounds, profileDir,
-    }, () => this.remove(lease));
+    const options = { url: ticket.url + encodeWindowHash(payload), label: record.label, bounds, profileDir };
+    const spare = this.spare;
+    this.spare = undefined;
+    if (spare) clearTimeout(spare.timer);
+    const exit = () => {
+      if (this.spare && this.spare.panel === lease.panel) {
+        clearTimeout(this.spare.timer);
+        this.spare = undefined;
+      }
+      this.remove(lease);
+    };
+    const panel = await (spare?.panel.reopen ?? this.deps.spawnPanel ?? spawnNativePanel)(options, exit);
     if (!this.leases.has(record.windowId)) {
       panel.close();
       throw new Error('窗口启动已取消。');
@@ -536,6 +559,11 @@ export class WindowManager {
 
   dispose() {
     this.disposed = true;
+    if (this.spare) {
+      clearTimeout(this.spare.timer);
+      this.spare.panel.close();
+      this.spare = undefined;
+    }
     for (const lease of this.leases.values()) this.remove(lease);
   }
 }
