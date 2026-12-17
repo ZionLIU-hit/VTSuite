@@ -6,9 +6,10 @@ import {cp, mkdir, realpath, mkdtemp, readFile, readdir, rm, writeFile} from 'no
 import os from 'node:os';
 import path from 'node:path';
 import {VtcCatalogStore} from '../packages/vtsuite-telecommand-ui/src/vtc-catalog-store.js';
+import {readBWorkbook} from '../packages/vtsuite-telecommand-ui/src/b-workbook.js';
 import {decodeResourceId} from '../packages/vtsuite-library/src/search/resources.js';
 
-async function fixture(t: {after(fn:()=>Promise<void>):void}) {
+async function fixture(t: {after(fn:()=>Promise<void>):void}, openedCount=2) {
   const root=await realpath(await mkdtemp(path.join(os.tmpdir(),'vtc-catalog-')));
   t.after(()=>rm(root,{force:true,recursive:true}));
   const dir=path.join(root,'指令'), file=path.join(root,'command_catalog.json');
@@ -23,7 +24,7 @@ async function fixture(t: {after(fn:()=>Promise<void>):void}) {
     const store=new VtcCatalogStore();
     return async (action:string,id?:string,code?:string):Promise<any>=>store.request(scope,
       {action,id,code,...(action === 'pick_commands' && {path:path.dirname(settings)})},new AbortController().signal,
-      async()=>{assert.notEqual(action, 'pick_commands'); return file;},async rid=>{opened.push(rid);return {status:'OK',openedCount:2};},async filename=>{registered.push(filename);return 'p';});
+      async()=>{assert.notEqual(action, 'pick_commands'); return file;},async rid=>{opened.push(rid);return {status:'OK',openedCount};},async filename=>{registered.push(filename);return 'p';});
   };
   const settings=path.join(root,'commands','bin-settings.json');
   const entry=(id:string)=>({resource_id:id,target_type:'standard',binary_payload_semantics:'command_payload',
@@ -34,7 +35,7 @@ async function fixture(t: {after(fn:()=>Promise<void>):void}) {
     for (const k of ['a','b']) await writeFile(path.join(root,'commands','甲',k+'.bin'),'same');
     await writeFile(settings,JSON.stringify({schema_version:'1.0',bins:{'甲/a.bin':entry('SW_1'),'甲/b.bin':entry('SW_2')}}));
   };
-  return {root,dir,file,settings,prepare,entry,opened,registered,make,req:make(),json};
+  return {root,dir,file,settings,prepare,entry,opened,registered,make,req:make(),json,scope};
 }
 
 test('command directories preserve BIN bindings without importing protocols or requiring a catalog',async t=>{
@@ -174,4 +175,70 @@ test('B command workbook preserves distinct codes with equal bytes and replaces 
   sheet.getCell('A3').value=30;sheet.getCell('E3').value=1;
   await book.xlsx.writeFile(file);
   await assert.rejects(run('pick_b'),/HEX/);
+});
+
+async function bExportFixture(t: {after(fn:()=>Promise<void>):void}) {
+  const f = await fixture(t,3);
+  await mkdir(path.join(f.root,'commands','甲'),{recursive:true});
+  const bytes = Buffer.from('001101AABB','hex');
+  const originalHash = createHash('sha256').update(bytes).digest('hex');
+  const bins: Record<string, unknown> = {};
+  for (const id of ['0001','0002','0003']) {
+    const key = '甲/' + id + '.bin';
+    const entry = f.entry('SW_XLSX_MENU_' + id);
+    Object.assign(entry.main_control_binding, { name: '原始' + id, sha256: originalHash, description: '备注 ' + id });
+    bins[key] = entry;
+    await writeFile(path.join(f.root,'commands',key), bytes);
+  }
+  const settings = JSON.stringify({schema_version:'1.0',bins});
+  await writeFile(f.settings, settings);
+  const {id} = (await f.req('pick_commands')).preview;
+  await f.req('install',id);
+  const store = new VtcCatalogStore();
+  const run = async (page:(folderId:string,offset:number)=>Promise<Record<string,unknown>>):Promise<any> =>
+    store.request(f.scope, {action:'export_b',id}, new AbortController().signal, async()=>null,
+      async()=>{throw Error('unexpected open');}, async()=>{throw Error('unexpected register');}, page);
+  const edit = { relativePath:'甲/0001.bin', originalHash, name:'新名称', node:'VXWORKC', hex:'00 07 af',
+    defaultInterfaceId:'local-only' };
+  return { f, id, run, edit, settings, bytes, home:path.join(f.dir,id) };
+}
+
+test('B export overlays saved edits by batch and path, without changing the imported files or exporting local routes',async t=>{
+  const { f, id, run, edit, settings, bytes, home } = await bExportFixture(t);
+  const offsets:number[]=[];
+  const result = await run(async(folder,offset)=>{
+    assert.deepEqual(decodeResourceId(folder), ['source',id]);
+    offsets.push(offset);
+    const changes = offset ? {...edit,relativePath:'甲/0003.bin',name:'第二页',node:'VXWORKB',hex:'0C'} : edit;
+    return {status:'OK',items:[changes],revision:'one',nextOffset:offset ? null : 1};
+  });
+  assert.deepEqual(offsets,[0,1]);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.readFile(result.path);
+  const sheet = book.worksheets[0];
+  assert.equal(sheet.columnCount,7);
+  assert.deepEqual(sheet.getSheetValues().slice(2).map(row=>Object.values(row ?? {})),[
+    ['0001','新名称',1,1,'0007AF','高通模拟器','备注 0001'],
+    ['0002','原始0002',1,1,'AABB','前置站VX','备注 0002'],
+    ['0003','第二页',1,1,'0C','综1模拟器','备注 0003'],
+  ]);
+  const reimport=await readBWorkbook(await readFile(result.path),new AbortController().signal);
+  assert.deepEqual([...reimport.payloads.values()].map(bin=>bin.toString('hex')),['0011010007af','001101aabb','0011010c']);
+  assert.equal(await readFile(path.join(home,'bin-settings.json'),'utf8'),settings);
+  assert.deepEqual(await readFile(path.join(home,edit.relativePath)),bytes);
+  assert.equal((await f.req('browse',id)).items[0].name,'原始0001');
+});
+
+test('B export rejects conflicting edit snapshots, invalid rows and tampered originals before publishing',async t=>{
+  const { f, id, run, edit, home } = await bExportFixture(t);
+  const page = {status:'OK',items:[edit],revision:'first',nextOffset:null};
+  await assert.rejects(run(async(_,offset)=>offset ? {...page,revision:'changed'} : {...page,nextOffset:1}),/指令库已变化/);
+  await assert.rejects(run(async()=>({...page,nextOffset:0})),/分页/);
+  await assert.rejects(run(async()=>({...page,status:'FAILED'})),/无法读取/);
+  await assert.rejects(run(async()=>({...page,items:[edit,edit]})),/不匹配/);
+  for (const patch of [{relativePath:'../other.bin'},{originalHash:'0'.repeat(64)},{hex:'00A'},{name:''},{node:'other'}])
+    await assert.rejects(run(async()=>({...page,items:[{...edit,...patch}]})),/不匹配|无效/);
+  await writeFile(path.join(home,edit.relativePath),Buffer.from('00110155','hex'));
+  await assert.rejects(run(async()=>page),/校验/);
+  assert.deepEqual(await readdir(f.dir),[id]);
 });

@@ -61,6 +61,9 @@ private:
   void activate(TcModel& model, const ProtocolDocument& document);
   QJsonObject protocol(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
   QJsonObject command(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
+  QByteArray workingBin(const QString& modelId, const QString& rid, const QString& file, const QJsonObject& meta, qint64 limit) const;
+  QJsonObject editBin(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
+  void validateEditInterface(const QString& model, const QJsonObject& meta, const QByteArray& bytes, const QString& id, const QString& revision) const;
   QJsonObject bin(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
   QJsonObject artifact(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
   QJsonObject memory(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);

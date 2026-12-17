@@ -56,6 +56,11 @@ export class TelecommandGateway extends TypertRemoteService {
             throw new RuntimeFailure('SCENE_BATCH_FAILED','场景帧未完整登记，请检查工作集。');
         });
       }
+      if (operation === 'catalog_edit') {
+        if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
+        if (args.action !== 'open' && args.action !== 'save') throw new RuntimeFailure('INVALID_ARGUMENT','无效的指令编辑操作。');
+        return service.editCatalogForOperator(args.action, scope, args, signal);
+      }
       if (operation === 'vtc_catalog') {
         if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
         return await this.catalogs.request(scope, args, signal, async () => {
@@ -63,12 +68,13 @@ export class TelecommandGateway extends TypertRemoteService {
           const result = await picker?.request('pick_file', args.action==='pick_b'?{purpose:'b-workbook'}:{}, signal);
           if (result?.status !== 'OK') throw new RuntimeFailure('FILE_PICK_FAILED', '无法选择 VTC 协议文件。');
           return result.path || null;
-        }, id => service.forModel('tc.bin.workset.openDirectory', { modelId: scope.modelId, resourceId: id }, signal),
+        }, (id, replaceWorkbook) => service.forModel('tc.bin.workset.openDirectory',
+          { modelId: scope.modelId, resourceId: id, ...(replaceWorkbook ? { replaceWorkbook: true } : {}) }, signal),
         async file => {
           const source = await library.catalog.register({modelId: scope.modelId, path: file, displayName: 'VTC · ' + path.basename(path.dirname(file)),
             category: '协议与配置', resourceKind: 'tc_protocol'}, signal);
           return resourceId(source.id, '');
-        });
+        }, (resourceId, offset) => service.editCatalogForOperator('changes', scope, { resourceId, offset }, signal));
       }
       if (operation === 'split_store') return await storeSplitRange(scope, args, signal);
       if (operation === 'parameter_table') {

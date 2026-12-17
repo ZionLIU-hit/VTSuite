@@ -1,4 +1,5 @@
 import { RouteDefaultsDialog } from './route-defaults-dialog.js';
+import { CatalogEditDialog } from './catalog-edit-dialog.js';
 import { BinSettings } from './bin-catalog.js';
 import { NewDefinition } from './new-command-dialog.js';
 import { useTc } from './components.js';
@@ -24,6 +25,7 @@ export function Modals(props: Props) {
   if (modal.kind === 'protocol-file') return <ProtocolFileModal key={state.modelId + modal.action} {...props}/>;
   if (modal.kind === 'save-bin') return <SaveBinModal {...props}/>;
   if (modal.kind === 'field-editor') return <FieldDialog key={state.commandId + ':' + modal.index + ':' + modal.editor} controller={props.controller} modal={modal as FieldDialogState}/>;
+  if (modal.kind === 'catalog-edit') return <CatalogEditDialog key={state.modelId + ':' + modal.edit.original.resourceId} controller={props.controller} edit={modal.edit}/>;
   if (modal.kind === 'bin-settings') return <BinSettings key={state.modelId + ':' + state.binId} {...props}/>;
   if (modal.kind === 'command-new' || modal.kind === 'command-clone') return <NewDefinition {...props}/>;
   return <SimpleModal {...props}/>;

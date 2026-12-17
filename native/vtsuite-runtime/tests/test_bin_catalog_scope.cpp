@@ -539,6 +539,51 @@ private slots:
     QCOMPARE(query(service,{library},"workset.list").value("total").toInt(),1);
   }
 
+  void denseWorksetListsOnlyRequestedCurrentFilesInOrder() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("commands");
+    const auto folder = root + "/group";
+    const auto library = source("library", root);
+    QJsonArray ids;
+    for (int i = 20; i >= 0; --i) {
+      const auto leaf = QString::number(i) + ".BIN";
+      QVERIFY(writeBin(folder + "/" + leaf));
+      if (i) ids.append(ResourceScope::id("library", "group/" + leaf));
+    }
+    ids.append(ids.first());
+    ids.append(ResourceScope::id("library", "group/missing.bin"));
+    const auto list = [&](QJsonArray sources) {
+      const ResourceScope scope(QJsonObject{{"modelId","demo"}, {"scope",QJsonObject{
+          {"modelId","demo"}, {"sources",sources}}}});
+      return scope.registeredFiles(ids, {"bin"}, {}, 0, "command_library");
+    };
+    const auto before = list({library});
+    QCOMPARE(before.size(), 20);
+    for (int i = 0; i < before.size(); ++i)
+      QCOMPARE(before.at(i).toObject().value("resourceId"), ids.at(i));
+    auto named = source("named", folder + "/10.BIN", "file");
+    const auto specific = list({library, named});
+    QCOMPARE(specific.size(), 20);
+    QCOMPARE(specific.at(10).toObject().value("resourceId").toString(), ResourceScope::id("named", ""));
+    named["resourceKind"] = "tm_protocol";
+    const auto filtered = list({library, named});
+    QCOMPARE(filtered.size(), 19);
+    for (const auto& row : filtered) QVERIFY(row.toObject().value("name") != "10.BIN");
+    QFile changed(folder + "/20.BIN");
+    QVERIFY(changed.open(QIODevice::Append));
+    QCOMPARE(changed.write("extra"), 5);
+    changed.close();
+    QVERIFY(QFile::remove(folder + "/19.BIN"));
+    const auto after = list({library});
+    QCOMPARE(after.size(), 19);
+    QCOMPARE(after.first().toObject().value("size").toInt(), 9);
+    QCOMPARE(after.at(1).toObject().value("name").toString(), QStringLiteral("18.BIN"));
+    auto reclassified = source("other", folder);
+    reclassified["resourceKind"] = "tm_protocol";
+    QCOMPARE(list({library, reclassified}).size(), 0);
+  }
+
   void directorySummariesHaveIndependentPages() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

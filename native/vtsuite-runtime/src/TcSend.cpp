@@ -280,6 +280,17 @@ static QByteArrayList wireDatagrams(const QByteArray& payload, const QString& ta
   wrapped[offset] = char(length >> 24); wrapped[offset + 1] = char(length >> 16); wrapped[offset + 2] = char(length >> 8); wrapped[offset + 3] = char(length);
   wrapped.append(char(sum >> 8)); wrapped.append(char(sum)); return {wrapped};
 }
+void TcService::validateEditInterface(const QString& model, const QJsonObject& meta, const QByteArray& bytes,
+                                      const QString& id, const QString& revision) const {
+  const auto target = meta.value("targetType").toString();
+  const auto config = endpoint(getState(model,"interfaces"), target, id == target ? QString() : id);
+  require(config.value("enabled").toBool() && !revision.isEmpty() && config.value("revision") == revision,
+          "INTERFACE_CHANGED", "默认接口已停用或发生变化，请重新选择。");
+  const auto frames = wireDatagrams(bytes, target, meta.value("payloadSemantics").toString(), config, meta);
+  const int limit = QHostAddress(config.value("host").toString()).protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
+  for (const auto& frame : frames) require(frame.size() <= limit, "DATAGRAM_TOO_LARGE", "封装后超出接口数据报长度限制。");
+}
+
 QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   const auto target = p.value("targetType").toString("standard"); require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "目标必须是 standard 或 dynamics。");
   auto settings = getState(m.id, "interfaces"); auto config = endpoint(settings, target);
@@ -340,7 +351,7 @@ QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, c
 // Verifying the same file again updates timestamps without invalidating a review.
 static QJsonObject reviewedBinMetadata(const QJsonObject& metadata) {
   QJsonObject snapshot;
-  for (const auto key : {"targetType", "payloadSemantics", "commandCode", "commandName", "category", "catalogHash", "vtcNode", "vtcControl"})
+  for (const auto key : {"targetType", "payloadSemantics", "commandCode", "commandName", "category", "catalogHash", "vtcNode", "vtcControl", "editRevision"})
     if (metadata.contains(key)) snapshot[key] = metadata.value(key);
   return snapshot;
 }
@@ -377,7 +388,7 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
 
     target = info.value("targetType").toString();
     const int readLimit = payloadReadLimit(endpoint(getState(m.id, "interfaces"), target, interfaceId));
-    require(QFileInfo(sourcePath).size() <= readLimit, "DATAGRAM_TOO_LARGE", "BIN 超过 UDP 数据报协议上限，不会读取后截断发送。"); payload = readBounded(sourcePath, readLimit); require(!payload.startsWith("VTCBIN01"), "BIN_CONTAINER_NOT_PHYSICAL", "BIN 容器不能作为一个物理报文发送，请选择其中的独立指令。"); sourceVersion = sha(payload);
+    require(info.contains("editRevision") || QFileInfo(sourcePath).size() <= readLimit, "DATAGRAM_TOO_LARGE", "BIN 超过 UDP 数据报协议上限，不会读取后截断发送。"); payload = workingBin(m.id, p.value("resourceId").toString(), sourcePath, info, readLimit); require(!payload.startsWith("VTCBIN01"), "BIN_CONTAINER_NOT_PHYSICAL", "BIN 容器不能作为一个物理报文发送，请选择其中的独立指令。"); sourceVersion = sha(payload);
     if (p.contains("expectedVersion")) require(p.value("expectedVersion").toString() == sourceVersion, "RESOURCE_CHANGED", "BIN 已变化，旧预览失效。");
     require(!info.contains("catalogHash") || info.value("catalogHash").toString() == sourceVersion,
       "RESOURCE_CHANGED", "成品指令的 BIN 内容已变化，请重新核对并保存成品指令。");
@@ -476,7 +487,11 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     const auto input = record.value("input").toObject();
     if (input.contains("resourceId")) {
       const auto file = scope.resolveKind(input.value("resourceId").toString(), "command_library");
-      require(fileVersion(file, payloadReadLimit(config)) == record.value("sourceVersion").toString(), "RESOURCE_CHANGED", "发送前 BIN 文件已变化。");
+      const auto snapshot = input.value("binMetadata").toObject();
+      const auto actual = snapshot.contains("editRevision")
+        ? sha(workingBin(m.id, input.value("resourceId").toString(), file, getState(m.id,"bin-meta:" + input.value("resourceId").toString()),payloadReadLimit(config)))
+        : fileVersion(file, payloadReadLimit(config));
+      require(actual == record.value("sourceVersion").toString(), "RESOURCE_CHANGED", "发送前 BIN 文件已变化。");
       auto q = p; q["resourceId"] = input.value("resourceId"); const auto meta = bin("tc.bin.metadata.get", q, scope, m).value("metadata").toObject(); require(reviewedBinMetadata(meta) == input.value("binMetadata").toObject(), "BIN_METADATA_CHANGED", "成品指令、BIN 目标或内容语义已变化，旧授权失效。");
     } else if (input.contains("artifactId")) {
       const auto* artifact = m.catalog.findBinaryByResourceId(input.value("artifactId").toString()); require(artifact && artifact->targetType == record.value("targetType").toString() && vtc::effectiveBinaryPayloadSemantics(*artifact) == record.value("semantics").toString(), "BIN_METADATA_CHANGED", "产物发送目标或内容语义已变化。");
@@ -590,9 +605,12 @@ void TcService::checkFrozenForTesting(const ResourceScope& scope, const QJsonObj
   if (!firmware.isEmpty()) require(fileVersion(scope.resolve(firmware), 512LL * 1024 * 1024) == dep.value("firmware_sha256").toString(), "FIRMWARE_CHANGED", "已审核的固件已改变。");
   if (!binId.isEmpty()) {
     const auto binFile = scope.resolveKind(binId, "command_library");
-    require(fileVersion(binFile, payloadReadLimit(configuration)) == dep.value("bin_sha256").toString(), "RESOURCE_CHANGED", "已审核的 BIN 已改变。");
+
     const auto metadata = bin("tc.bin.metadata.get", {{"resourceId", binId}}, scope, m).value("metadata").toObject();
-    require(((!dep.contains("bin_metadata") && !metadata.contains("vtcNode")) || reviewedBinMetadata(metadata) == dep.value("bin_metadata").toObject())
+    const auto actual = metadata.contains("editRevision") ? sha(workingBin(scope.modelId, binId, binFile, metadata, payloadReadLimit(configuration)))
+        : fileVersion(binFile, payloadReadLimit(configuration));
+    require(actual == dep.value("bin_sha256").toString(), "RESOURCE_CHANGED", "已审核的 BIN 已改变。");
+    require(((!dep.contains("bin_metadata") && !metadata.contains("vtcNode") && !metadata.contains("editRevision")) || reviewedBinMetadata(metadata) == dep.value("bin_metadata").toObject())
         && metadata.value("targetType") == target && metadata.value("payloadSemantics") == frozen.value("semantics"),
       "BIN_METADATA_CHANGED", "已审核 BIN 的目标或内容语义已改变。");
   }

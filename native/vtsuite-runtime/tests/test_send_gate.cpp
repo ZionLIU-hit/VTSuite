@@ -242,6 +242,154 @@ private slots:
       } catch (const RuntimeError& error) { QCOMPARE(error.code, "INVALID_ENVELOPE"); }
     }
   }
+  void catalogEditPreservesSourceAndInvalidatesOldReview() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString folder = "VTC-SW-ABCDEF123456";
+    const QString leaf = "B令/0007.bin";
+    const auto root = temp.filePath("library");
+    const auto path = QDir(root).filePath(folder + "/" + leaf);
+    QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+    QVERIFY(QDir().mkpath(temp.filePath(".vtsuite")));
+    const auto write = [](const QString& file, const QByteArray& bytes) {
+      QFile output(file);
+      QVERIFY(output.open(QIODevice::WriteOnly));
+      QCOMPARE(output.write(bytes), bytes.size());
+    };
+    write(path, QByteArray::fromHex("00110100AB"));
+    const auto originalHash = fileVersion(path);
+    const QJsonObject control{{"node","VXWORK"},{"function_id",2},{"interface_id",3},{"unit_id",0}};
+    const QJsonObject binding{{"name","initial"},{"sha256",originalHash},{"sunwise_control",control}};
+    const QJsonObject entry{{"resource_id","SW_XLSX_MENU_0007"},{"target_type","standard"},
+                            {"binary_payload_semantics","command_payload"},{"main_control_binding",binding}};
+    const QJsonObject manifest{{"schema_version","1.0"},{"b_commands",true},{"bins",QJsonObject{{leaf,entry}}}};
+    const auto indexPath = QDir(root).filePath(folder + "/bin-settings.json");
+    write(indexPath, QJsonDocument(manifest).toJson());
+    const auto indexHash = fileVersion(indexPath);
+    const QString routeId = "35fd4d03-0de9-4be6-85a0-d63f03baedaa";
+    const QJsonObject route{{"targetType","standard"},{"interfaceId",routeId},{"interfaceName","Demo"},
+                            {"host","127.0.0.1"},{"mode","simulation"},{"port",51001},{"enabled",true},
+                            {"wrapStandard",true},{"standardEnvelope","sunwise_control"},{"controlNode","VXWORKB"}};
+    const QJsonObject settings{{"schemaVersion",1},{"revision","v1"},{"standard",QJsonObject{}},{"routes",QJsonArray{route}}};
+    write(temp.filePath(".vtsuite/communications.json"), QJsonDocument(settings).toJson());
+    const QJsonObject source{{"id","src"},{"modelId","m"},{"type","directory"},
+                             {"resourceKind","command_library"},{"absolutePath",root}};
+    const QJsonObject scope{{"modelId","m"},{"rootPath",temp.path()},{"sources",QJsonArray{source}},
+                            {"actor",QJsonObject{{"kind","ui"}}},{"interfaceConfigurations",settings}};
+    const auto rid = ResourceScope::id("src", folder + "/" + leaf);
+    const QJsonObject args{{"scope",scope},{"modelId","m"},{"resourceId",rid}};
+    const QJsonObject directory{{"scope",scope},{"modelId","m"},{"resourceId",ResourceScope::id("src",folder)},{"offset",0}};
+    EventStore events(temp.filePath("state"));
+    const QString secret(64, 't');
+    int writes = 0;
+    const TcService::DatagramWriter capture = [&](const QByteArray& bytes, const QString&, quint16, QString*) {
+      ++writes;
+      return qint64(bytes.size());
+    };
+    TcService tc(temp.filePath("state"), events, secret, capture);
+    tc.call("tc.bin.workset.openDirectory", directory);
+    const auto before = tc.call("tc.bin.edit.open", args);
+    QVERIFY(before.value("isB").toBool());
+    QCOMPARE(before.value("hex").toString(), "00AB");
+    QVERIFY(!before.value("revision").toString().isEmpty());
+    auto send = args;
+    send["interfaceId"] = routeId;
+    send["requestId"] = "old-review";
+    const auto request = tc.call("tc.send.prepare", send).value("request").toObject();
+    const auto frozen = tc.previewForTesting(send);
+    tc.checkFrozenForTesting(ResourceScope(args), frozen, true);
+    auto edit = args;
+    edit["revision"] = before.value("revision");
+    edit["node"] = "VXWORKB";
+    edit["name"] = "updated";
+    edit["hex"] = "00FE05";
+    edit["defaultInterfaceId"] = routeId;
+    edit["interfaceRevision"] = "v1";
+    auto bad = edit;
+    bad["hex"] = "A01";
+    QVERIFY_EXCEPTION_THROWN(tc.call("tc.bin.edit.save", bad), RuntimeError);
+    bad = edit;
+    bad["interfaceRevision"] = "v0";
+    QVERIFY_EXCEPTION_THROWN(tc.call("tc.bin.edit.save", bad), RuntimeError);
+    QCOMPARE(tc.call("tc.bin.edit.save", edit).value("resourceId").toString(), rid);
+    edit["name"] = "stale";
+    QVERIFY_EXCEPTION_THROWN(tc.call("tc.bin.edit.save", edit), RuntimeError);
+    QCOMPARE(fileVersion(path), originalHash);
+    QCOMPARE(fileVersion(indexPath), indexHash);
+    const auto message = request.value("bindingMessage").toString();
+    auto old = send;
+    old["decision"] = "approve";
+    old["bindingMessage"] = message;
+    old["operatorProof"] = QString::fromLatin1(QMessageAuthenticationCode::hash(
+      message.toUtf8(), secret.toUtf8(), QCryptographicHash::Sha256).toHex());
+    QVERIFY_EXCEPTION_THROWN(tc.call("tc.send.confirm", old), RuntimeError);
+    QVERIFY_EXCEPTION_THROWN(tc.checkFrozenForTesting(ResourceScope(args), frozen, true), RuntimeError);
+
+    TcService reopened(temp.filePath("state"), events, secret, capture);
+    reopened.call("tc.bin.workset.openDirectory", directory);
+    const auto after = reopened.call("tc.bin.edit.open", args);
+    QCOMPARE(after.value("name").toString(), "updated");
+    QCOMPARE(after.value("hex").toString(), "00FE05");
+    QCOMPARE(after.value("node").toString(), "VXWORKB");
+    QCOMPARE(after.value("defaultInterfaceId").toString(), routeId);
+    QVERIFY(after.value("revision") != before.value("revision"));
+    const auto bytes = QByteArray::fromHex("00110100FE05");
+    const auto hash = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+    const auto verified = reopened.call("tc.bin.verify", args);
+    QCOMPARE(verified.value("payloadHash").toString(), hash);
+    QCOMPARE(verified.value("file").toObject().value("size").toInt(), bytes.size());
+    const auto read = reopened.call("tc.bin.read", args);
+    QCOMPARE(QByteArray::fromHex(read.value("hex").toString().toLatin1()), bytes);
+    send["requestId"] = "new-review";
+    const auto current = reopened.call("tc.send.prepare", send).value("request").toObject();
+    QCOMPARE(current.value("commandName").toString(), "updated");
+    QCOMPARE(QByteArray::fromHex(current.value("commandHex").toString().toLatin1()), bytes);
+    QCOMPARE(current.value("logicalPayloadHash").toString(), hash);
+    const auto fresh = reopened.previewForTesting(send);
+    reopened.checkFrozenForTesting(ResourceScope(args), fresh, true);
+    const auto page = reopened.call("tc.bin.edit.changes", directory);
+    const auto changes = page.value("items").toArray();
+    QCOMPARE(changes.size(), 1);
+    const auto row = changes.first().toObject();
+    QCOMPARE(row.value("relativePath").toString(), leaf);
+    QCOMPARE(row.value("originalHash").toString(), originalHash);
+    QCOMPARE(row.value("name").toString(), "updated");
+    QCOMPARE(row.value("hex").toString(), "00FE05");
+    QCOMPARE(row.value("node").toString(), "VXWORKB");
+    QVERIFY(!row.contains("defaultInterfaceId"));
+
+    auto replace = directory;
+    replace["replaceWorkbook"] = true;
+    reopened.call("tc.bin.workset.openDirectory", replace);
+    QCOMPARE(reopened.call("tc.bin.edit.open", args).value("hex").toString(), "00AB");
+    QVERIFY(reopened.call("tc.bin.edit.changes", directory).value("items").toArray().isEmpty());
+    QVERIFY_EXCEPTION_THROWN(reopened.checkFrozenForTesting(ResourceScope(args), fresh, true), RuntimeError);
+
+    const auto plain = QDir(root).filePath("plain.bin");
+    write(plain, QByteArray::fromHex("00AA"));
+    auto ordinary = args;
+    ordinary["resourceId"] = ResourceScope::id("src", "plain.bin");
+    reopened.call("tc.bin.workset.openFile", ordinary);
+    const auto open = reopened.call("tc.bin.edit.open", ordinary);
+    QVERIFY(!open.value("isB").toBool());
+    ordinary["revision"] = open.value("revision");
+    ordinary["name"] = "plain updated";
+    ordinary["hex"] = "0001BC";
+    ordinary["defaultInterfaceId"] = "";
+    reopened.call("tc.bin.edit.save", ordinary);
+    ordinary["sourceId"] = "src";
+    ordinary["relativePath"] = "edited.bin";
+    reopened.call("tc.bin.export", ordinary);
+    QFile output(QDir(root).filePath("edited.bin"));
+    QVERIFY(output.open(QIODevice::ReadOnly));
+    QCOMPARE(output.readAll(), QByteArray::fromHex("0001BC"));
+    QCOMPARE(fileVersion(plain), QString::fromLatin1(QCryptographicHash::hash(
+      QByteArray::fromHex("00AA"), QCryptographicHash::Sha256).toHex()));
+    write(plain, QByteArray::fromHex("00BB"));
+    QVERIFY_EXCEPTION_THROWN(reopened.call("tc.bin.read", ordinary), RuntimeError);
+    QCOMPARE(writes, 0);
+  }
+
   void namedRoutesStayBoundToFamilyAndRevision() {
     QTemporaryDir temp; QVERIFY(temp.isValid());
     const auto file = temp.filePath("route.bin");

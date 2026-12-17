@@ -103,6 +103,46 @@ async function inspect(file: string, signal: AbortSignal, source: ImportSource |
   return { id, definitions, catalog, rows, bins, settings, payloads:undefined };
 }
 type Bundle = Awaited<ReturnType<typeof inspect>>;
+type EditPage = (folderId: string, offset: number) => Promise<Json>;
+type BEdit = { name: string; node: string; content: Buffer };
+
+// A workbook is a snapshot of one imported batch plus its local edits. Never
+// pair commands by name, number or bytes: two rows can share all but their path.
+async function workbookChanges(folderId: string, rows: Bundle['rows'], signal: AbortSignal, editPage?: EditPage) {
+  const edits = new Map<string, BEdit>();
+  if (!editPage) return edits;
+  const originals = new Map(rows.filter(([, item]) => bNumber(item.resource_id)));
+  let revision: string | undefined, offset = 0, total = 0;
+  for (;;) {
+    signal.throwIfAborted();
+    const page = await editPage(folderId, offset);
+    if (page.status !== 'OK' || !Array.isArray(page.items) || typeof page.revision !== 'string')
+      invalid('无法读取指令库修改，请刷新后重新导出。');
+    if (revision !== undefined && page.revision !== revision)
+      invalid('导出期间指令库已变化，请重新导出。');
+    revision = page.revision;
+    for (const edit of page.items) {
+      const key = edit?.relativePath;
+      const binding = originals.get(key)?.main_control_binding;
+      if (!binding || edits.has(key) || typeof edit.originalHash !== 'string' ||
+          binding.sha256.toLowerCase() !== edit.originalHash.toLowerCase())
+        invalid('B 令修改与当前批次的原文件不匹配，请刷新后重新导出。');
+      const hex = typeof edit.hex === 'string' ? edit.hex.replace(/\s/g, '') : '';
+      if (typeof edit.name !== 'string' || !edit.name.trim() || edit.name.length > 160 ||
+          !['VXWORK','VXWORKBB','VXWORKB','VXWORKC'].includes(edit.node) ||
+          hex.length > 32766 || !/^(?:[a-f\d]{2})+$/i.test(hex))
+        invalid('B 令名称、发送方向或码字无效 ' + key);
+      total += hex.length / 2 + 3;
+      if (total > 32 * 1024 * 1024) invalid('B 令总大小超过 32 MiB。');
+      edits.set(key, { name: edit.name.trim(), node: edit.node, content: Buffer.from(hex, 'hex') });
+    }
+    if (page.nextOffset === null) return edits;
+    if (!page.items.length || page.nextOffset !== offset + page.items.length || page.nextOffset >= originals.size)
+      invalid('B 令修改分页位置无效，请重新导出。');
+    offset = page.nextOffset;
+  }
+}
+
 function describe(b: Bundle) {
   const bCount=b.rows.filter(([,v])=>bNumber(v.resource_id)).length;
   return { id: b.id,bCount,bWorkbook:!!b.catalog && !!bCount && bCount===b.rows.length && !b.definitions.length, count: b.definitions.length, bins: b.rows.length,
@@ -184,7 +224,7 @@ export class VtcCatalogStore {
   private binPage?: { file: string; model: string; info: ReturnType<typeof describe>; rows: Bundle['rows'] };
   private picked = new Map<string, {file: string; id: string; source: ImportSource}>();
   async request(scope: NativeModelScope, args: Json, signal: AbortSignal, pick: () => Promise<string | null>,
-      open: (id: string) => Promise<Json>, register: (file: string) => Promise<string>) {
+      open: (id: string, replaceWorkbook?: boolean) => Promise<Json>, register: (file: string) => Promise<string>, editPage?: EditPage) {
     if (args.action === 'startup' && (!scope.rootPath || !scope.sources.some(s => s.type === 'directory' && s.resourceKind === 'command_library' &&
         !path.relative(s.absolutePath, path.join(scope.rootPath!, '指令'))))) return {status:'OK'};
     const { root, source } = await destination(scope, signal);
@@ -247,17 +287,30 @@ export class VtcCatalogStore {
     const b = await inspect(file, signal, 'managed');
     const info = describe(b);
     if(args.action==='export_b'){
-      let total=0;
-      const data=await writeBWorkbook(b.rows,async (key,expected)=>{
+      const edits = await workbookChanges(resourceId(source.id, id), b.rows, signal, editPage);
+      const rows: Bundle['rows'] = b.rows.map(([key, item]) => {
+        const edit = edits.get(key);
+        if (!edit) return [key, item];
+        const binding = item.main_control_binding;
+        return [key, { ...item, main_control_binding: { ...binding, name: edit.name,
+          sunwise_control: { ...binding.sunwise_control, node: edit.node } } }];
+      });
+      let total=0, originalTotal=0;
+      const data=await writeBWorkbook(rows,async (key,expected)=>{
         let parent=home;
         for(const segment of key.split('/').slice(0,-1)) {
           parent=path.join(parent,segment); await directory(parent,signal);
         }
         const bytes=await regular(path.join(home,key),signal,16386);
-        total+=bytes.length;
-        if(total>32*1024*1024||createHash('sha256').update(bytes).digest('hex')!==expected)
+        originalTotal+=bytes.length;
+        if(originalTotal>32*1024*1024||createHash('sha256').update(bytes).digest('hex')!==expected)
           invalid('B 令总大小超过 32 MiB 或校验失败 '+key);
-        return bytes;
+        const edit = edits.get(key);
+        if (edit && bytes.length <= 3) invalid('B 令原文件缺少有效内容 ' + key);
+        const payload = edit ? Buffer.concat([bytes.subarray(0, 3), edit.content]) : bytes;
+        total += payload.length;
+        if (total > 32 * 1024 * 1024) invalid('B 令总大小超过 32 MiB。');
+        return payload;
       });
       await directory(root,signal);
       const target=path.join(root,'发送指令集-'+new Date().toISOString().replace(/\D/g,'')+'.xlsx');
@@ -269,7 +322,7 @@ export class VtcCatalogStore {
       if (args.action === 'load_bins' && !info.bins) invalid('当前库没有可加载的 BIN。');
       let skippedB=0;
       if (b.rows.length && args.action !== 'load_protocol') {
-        const response = await open(resourceId(source.id, id));
+        const response = await open(resourceId(source.id, id), args.action === 'install' && info.bWorkbook);
         if (response.status !== 'OK') return response;
         skippedB=response.skippedB??0;
         if (response.openedCount + skippedB !== b.rows.length) invalid('工作集与 VTC 索引数量不一致。');

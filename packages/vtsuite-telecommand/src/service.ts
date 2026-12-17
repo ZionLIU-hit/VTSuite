@@ -473,6 +473,16 @@ export class TelecommandService {
     const result = await this.agentWorkflows.apply(args, scope, signal, proposal => automatic ? Promise.resolve(true) : approve(proposal));
     return { ...result, approved: !automatic, authorization: automatic ? 'VT_MODE_INFER' : 'OPERATOR_REVIEW', vtPolicy: this.policy.snapshot() };
   }
+  // UI-only working copies are not exposed through the generic TC tool API.
+  async editCatalogForOperator(action: 'open' | 'save' | 'changes', scope: NativeModelScope,
+      args: Record<string, unknown>, signal: AbortSignal) {
+    await this.startup;
+    if (scope.actor.kind !== 'ui') throw new RuntimeFailure('MODEL_SCOPE_DENIED','请在指令库中编辑。');
+    const bound = action === 'save' && args.defaultInterfaceId ? await this.configuredScope(scope, signal) : scope;
+    const result = await this.runtime.call('tc.bin.edit.' + action, this.access.nativeArguments(bound, args), signal);
+    if (action === 'save' && result.status === 'OK') this.revisions.set(scope.modelId, (this.revisions.get(scope.modelId) ?? 0) + 1);
+    return result;
+  }
   async confirmForOperator(args: Record<string, unknown>, signal: AbortSignal) {
     const scope = await this.configuredScope(await this.access.forModel(args.modelId, signal), signal, true);
     return this.runtime.confirmOperatorAction('tc.send.confirm', this.access.nativeArguments(scope, args), signal);

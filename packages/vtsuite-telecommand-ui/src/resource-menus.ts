@@ -45,7 +45,8 @@ const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
   ],
   'bin-file': [
     { id: 'bin-enqueue', label: '加入待发区' },
-    { id: 'bin-decode', label: '反解指令', separatorBefore: true },
+    { id: 'bin-edit', label: '编辑指令…', separatorBefore: true },
+    { id: 'bin-decode', label: '反解指令' },
     { id: 'bin-verify', label: '验证内容' },
     { id: 'bin-settings', label: '成品指令设置…' },
     { id: 'bin-export', label: '复制 / 导出', separatorBefore: true },

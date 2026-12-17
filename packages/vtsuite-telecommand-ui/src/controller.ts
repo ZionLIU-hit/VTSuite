@@ -78,6 +78,12 @@ const initial = (modelId: string): TcState => ({ modelId, mode: 'bin', page: 'ca
 const fieldInputIdentity = (field: Record<string, any>) => ({ input_type: String(field.input_type ?? field.inputType ?? ''), data_type: String(field.data_type ?? field.output_type ?? field.outputType ?? field.type ?? ''), input_mode: String(field.input_mode ?? field.inputMode ?? 'parameter') });
 const sameInputIdentity = (left?: Record<string, string>, right?: Record<string, string>) => !!left && !!right && left.input_type === right.input_type && left.data_type === right.data_type && left.input_mode === right.input_mode;
 const allowed = new Set(['OK', 'PENDING_AUTH', 'EXISTING_REQUEST', 'IMPORT_REVIEW_REQUIRED', 'REVIEW_REQUIRED', 'AUTH_REJECTED', 'LOCAL_UDP_WRITTEN', 'LOCAL_SEND_FAILED', 'REGISTRATION_REQUIRED', 'OPEN_REQUEST_ACCEPTED']);
+// Host mutations and source changes invalidate by revision. Bound reuse for
+// out-of-band file changes too; cached rows are never an authorization.
+const catalogLifetime = 60_000;
+type CatalogPage = { modelId: string; result: Promise<TcResult>; snapshot?: TcResult; expires: number };
+type FolderLoad = { modelId: string; revision: number; opened: number; result: Promise<void>; expires: number };
+
 export class TelecommandController {
   readonly scenes=new SceneWorkspace(this);
   readonly scrollPositions = new Map<string, number>();
@@ -93,7 +99,8 @@ export class TelecommandController {
   private communicationRevisions = new Map<string, string>();
   private syncFlights = new Set<string>();
   private resourceRevisions = new Map<string, string>();
-  private catalogPages = new Map<string, { modelId: string; result: Promise<TcResult>; expires: number }>();
+  private catalogPages = new Map<string, CatalogPage>();
+  private folderLoad?: FolderLoad;
   private statusFlight?: { id: string; promise: Promise<void> };
   runtime: TcResult = { status: 'STARTING' };
   constructor(readonly library: LibraryController, readonly call: TcCall) {
@@ -109,7 +116,7 @@ export class TelecommandController {
         if (prior !== undefined && prior !== revision) this.invalidateCommunicationPreview(modelId, true, revision);
         else if (prior === undefined) this.invalidateCommunicationPreview(modelId, false, revision);
       }
-      if (id !== this.activeId) { this.catalogPages.clear(); this.activeId = id; if (id && !this.states.has(id)) this.states.set(id, { ...initial(id), communicationRevision: this.communicationRevisions.get(id) }); this.emit(); }
+      if (id !== this.activeId) { this.catalogPages.clear(); this.folderLoad = undefined; this.activeId = id; if (id && !this.states.has(id)) this.states.set(id, { ...initial(id), communicationRevision: this.communicationRevisions.get(id) }); this.emit(); }
     });
     if (this.activeId && !this.states.has(this.activeId)) this.states.set(this.activeId, { ...initial(this.activeId), communicationRevision: this.communicationRevisions.get(this.activeId) });
   }
@@ -137,6 +144,7 @@ export class TelecommandController {
     for (const timer of this.valueTimers.values()) clearTimeout(timer);
     for (const timer of this.noticeTimers.values()) clearTimeout(timer);
     this.catalogPages.clear();
+    this.folderLoad = undefined;
     this.valueTimers.clear();
     this.noticeTimers.clear();
     await Promise.allSettled([...this.dirtyValueKeys].map(key => this.flushValueKey(key)));
@@ -1167,8 +1175,17 @@ export class TelecommandController {
   async generate() { const state = this.getSnapshot(); this.requestBinSave('tc.command.generate', { ...this.snapshotArgs(state), protocolResourceId: state.protocol?.resourceId, commandId: state.commandId, parameters: state.values, targetType: state.definition?.target_type }); }
   // Keep only recent display pages. Keys include the workset revision, every
   // filter and the model. File operations still verify against the live scope.
+  private catalogKey(id: string, query: string, offset: number, category: string, duplicates: boolean, folder: string) {
+    return JSON.stringify([id, this.states.get(id)?.catalogRevision, query, offset, category, duplicates, folder]);
+  }
+  // A remounted plugin can paint its last page immediately. Expired pages
+  // remain read-only until the background list call resolves.
+  catalogSnapshot(id: string, query = '', offset = 0, folder = '') {
+    const page = this.catalogPages.get(this.catalogKey(id, query, offset, '*', false, folder));
+    if (page?.snapshot) return { data: page.snapshot, fresh: Number.isFinite(page.expires) && page.expires > Date.now() };
+  }
   catalogPage(id: string, query = '', offset = 0, category = '*', duplicates = false, folder = '') {
-    const key = JSON.stringify([id, this.states.get(id)?.catalogRevision, query, offset, category, duplicates, folder]);
+    const key = this.catalogKey(id, query, offset, category, duplicates, folder);
     const current = this.catalogPages.get(key);
     if (current) {
       this.catalogPages.delete(key);
@@ -1179,15 +1196,47 @@ export class TelecommandController {
     }
     const result = this.api('tc.bin.list', { openedOnly: true, limit: 100, offset, query,
       duplicatesOnly: duplicates, ...(category === '*' ? {} : { category }), ...(folder ? { folder } : {}) }, id);
-    const page = { modelId: id, result, expires: Infinity };
+    const page: CatalogPage = { modelId: id, result, snapshot: current?.snapshot, expires: Infinity };
     this.catalogPages.set(key, page);
     if (this.catalogPages.size > 12) this.catalogPages.delete(this.catalogPages.keys().next().value!);
-    void result.then(() => { page.expires = Date.now() + 5000; }, () => {
+    void result.then(data => { page.snapshot = data; page.expires = Date.now() + catalogLifetime; }, () => {
       if (this.catalogPages.get(key) === page) this.catalogPages.delete(key);
     });
     return result;
   }
+  // One summary for every filtered page, including when the panel remounts
+  // while a second folder page is still loading.
+  ensureCatalogIndex(id: string, revision: number, page: TcResult) {
+    const current = this.folderLoad;
+    if (this.activeId !== id || this.states.get(id)?.catalogRevision !== revision) return;
+    const opened = page.openedTotal ?? 0;
+    if (current?.modelId === id && current.revision === revision && current.opened === opened && current.expires > Date.now())
+      return current.result;
+    const load: FolderLoad = { modelId: id, revision, opened, expires: Infinity, result: Promise.resolve() };
+    this.folderLoad = load;
+    load.result = this.readCatalogIndex(load, page).then(() => {
+      load.expires = Date.now() + catalogLifetime;
+    }, error => {
+      if (this.folderLoad === load) this.folderLoad = undefined;
+      throw error;
+    });
+    return load.result;
+  }
+  private async readCatalogIndex(load: FolderLoad, page: TcResult) {
+    const folders = [...(page.folders ?? [])];
+    let slot = page.folderNextOffset;
+    while (slot != null) {
+      const extra = await this.api('tc.bin.list', { folderOffset: slot, limit: 1, openedOnly: true }, load.modelId);
+      if (this.folderLoad !== load) return;
+      folders.push(...(extra.folders ?? []));
+      if (extra.folderNextOffset != null && extra.folderNextOffset <= slot) throw Error('指令目录分页没有前进。');
+      slot = extra.folderNextOffset;
+    }
+    if (this.folderLoad === load)
+      this.patch({ catalogIndex: { folders, total: page.openedTotal ?? page.total, opened: load.opened } }, load.modelId);
+  }
   catalogChanged(modelId = this.activeId) {
+    if (this.folderLoad?.modelId === modelId) this.folderLoad = undefined;
     for (const [key, page] of this.catalogPages)
       if (page.modelId === modelId) this.catalogPages.delete(key);
     const s = this.states.get(modelId);

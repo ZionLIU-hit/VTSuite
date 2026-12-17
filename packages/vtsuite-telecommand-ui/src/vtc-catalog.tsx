@@ -149,7 +149,7 @@ export function VtcCatalog({controller, model, directory, close}: {
     {error && <p className="vtc-form-error" role="alert">{error}</p>}
     {exported&&<p role="status" style={{overflowWrap:'anywhere'}}>已导出至 {exported}</p>}
     {directory ? <strong style={{overflowWrap:'anywhere'}}>{directory.path}</strong>
-      : preview ? <p>整表替换工作集里的 B 令，保留其他指令和历史文件。</p>
+      : preview ? <p>整表替换当前 B 令及其本地编辑。需要保留修改时，请先导出。其他指令和原文件不变。</p>
       : info && !info.count ? <>
         <div className="vtc-bundle-bar"><input type="search" placeholder={info.bWorkbook ? '搜编号、名称或备注' : '搜编号、名称或文件夹'} value={query} onChange={e=>search(e.target.value)}/><span>{visible.length} 条</span></div>
         <div className="vtc-b-table">

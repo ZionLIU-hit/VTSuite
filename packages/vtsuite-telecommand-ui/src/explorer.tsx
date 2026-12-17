@@ -13,7 +13,7 @@ import { SceneProtocols } from './scene-protocol-entry.js';
 import { SceneSidebar } from './scene-page.js';
 import { ZlqSplitSidebar } from './zlq-split-modal.js';
 
-interface MenuState { kind: 'resource-menu'; stage?(): Promise<void>; vtcNode?: string; context: ResourceContext; x: number; y: number; commandId?: string; commandIds?: string[]; category?: string; resourceId?: string; resourceIds?: string[]; name?: string }
+interface MenuState { kind: 'resource-menu'; edit?(): void; stage?(): Promise<void>; vtcNode?: string; context: ResourceContext; x: number; y: number; commandId?: string; commandIds?: string[]; category?: string; resourceId?: string; resourceIds?: string[]; name?: string }
 
 const FolderIcon = <svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M1.75 2.5A1.25 1.25 0 0 0 .5 3.75v8.5c0 .69.56 1.25 1.25 1.25h12.5c.69 0 1.25-.56 1.25-1.25V5.5c0-.69-.56-1.25-1.25-1.25H7.62L6.37 2.86A1.25 1.25 0 0 0 5.45 2.5H1.75Z"/></svg>;
 
@@ -72,7 +72,10 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   useEffect(() => () => { viewRevision.current++; }, [active, state.modelId, state.page, state.binQuery]);
   useEffect(() => {
     if (!active) return;
-    void library.refresh(); void controller.refreshStatus();
+    // The panel already synchronizes resources on activation. An unconditional
+    // refresh also invalidates every other plugin's directory cache.
+    if (!state.modelId) void library.refresh();
+    void controller.refreshStatus();
     const timer = setInterval(() => void controller.refreshStatus(), 3000);
     return () => clearInterval(timer);
   }, [active, state.modelId, controller, library]);
@@ -168,6 +171,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       else enqueue(menu.resourceIds ?? []);
       return;
     }
+    if (id === 'bin-edit') { menu.edit?.(); return; }
     if (id === 'bin-decode' && menu.resourceId) { void controller.inspectCommand({ resourceId: menu.resourceId! }); return; }
     await dispatchBinMenuAction(menu.context, id, menu.resourceId, menu.resourceIds, menu.name, {
       selectFile: selectBinFor,
@@ -351,7 +355,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
         {[...folders.values()].map(renderFolder)}
       </div>}
     </div>
-    {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).filter(item => !menu.vtcNode || item.id !== 'bin-settings').map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}
+    {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).filter(item => (!menu.vtcNode || item.id !== 'bin-settings') && (item.id !== 'bin-edit' || menu.edit)).map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}
   </section>;
 }
 

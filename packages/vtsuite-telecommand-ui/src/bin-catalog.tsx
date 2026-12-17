@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
+import { openCatalogEdit } from './catalog-edit.js';
 import { CatalogHead } from './catalog-head.js';
 import type { TcState, TelecommandController } from './controller.js';
 import type { useSendRoutes } from './pending-panel.js';
@@ -11,6 +12,11 @@ import { selectionFromTree } from './resource-tree.js';
 import { suggestBinIdentity, displayBinName, displayCommandCode, binCodeSource } from './bin-identity.js';
 
 type Row = { state?: string; name: string; path: string; resourceId: string; size: number; metadata: Record<string, string> };
+type Page = { revision: number; folder?: string; rows: Row[]; total: number; next?: number; groups: string[]; routeGroups?: RouteGroup[] };
+function displayPage(revision: number, folder: string | undefined, result?: import('./remote.js').TcResult): Page {
+  return { revision, folder, rows: result?.items ?? [], total: result?.total ?? 0, next: result?.nextOffset ?? undefined,
+    groups: result?.categories ?? [], routeGroups: result?.routeGroups ?? [] };
+}
 const semantics: Record<string, string> = { command_payload: '源包', full_datagram: '完整报文', unknown: '未确认' };
 
 function invalidBinding(meta: Row['metadata']) {
@@ -23,15 +29,15 @@ export function BinCatalog({ controller, state, interfaces }: {
   const filter = state.catalogFilter;
   const folder = filter?.folder;
   const list = useRef<HTMLDivElement>(null);
-  const indexed = useRef<{ revision: number; opened: number }>();
   const [selection, select] = useState('');
   const [query, setQuery] = useState('');
   const lastQuery = useRef(query);
   const [pages, setPages] = useState([0]);
   const offset = pages.at(-1)!;
   const resetPage = () => setPages([0]);
-  const [page, setPage] = useState<{ folder?: string; rows: Row[]; total: number; next?: number; groups: string[]; routeGroups?: RouteGroup[] }>({ rows: [], total: 0, groups: [] });
-  const [pending, setPending] = useState(true);
+  const [page, setPage] = useState(() => displayPage(state.catalogRevision, folder,
+    controller.catalogSnapshot?.(state.modelId, '', 0, folder)?.data));
+  const [pending, setPending] = useState(() => !controller.catalogSnapshot?.(state.modelId, '', 0, folder)?.fresh);
   const [issue, setIssue] = useState('');
   const id = state.modelId;
   const [picks, setPicks] = useState<string[]>([]);
@@ -83,7 +89,9 @@ export function BinCatalog({ controller, state, interfaces }: {
   useEffect(() => {
     if (!id || state.page !== 'catalog') return;
     let live = true;
-    setPending(true);
+    const warm = controller.catalogSnapshot(id, query.trim(), offset, folder);
+    if (warm) setPage(old => old.revision === state.catalogRevision && old.folder === folder && old.rows === warm.data.items ? old : displayPage(state.catalogRevision, folder, warm.data));
+    setPending(!warm?.fresh);
     const typing = lastQuery.current !== query;
     lastQuery.current = query;
     const load = () => {
@@ -93,32 +101,18 @@ export function BinCatalog({ controller, state, interfaces }: {
         // Make commands actionable as soon as this page is known. Large
         // worksets can require additional independent folder-summary pages.
         setIssue('');
-        setPage({ folder, rows: result.items ?? [], total: result.total, next: result.nextOffset ?? undefined, groups: result.categories ?? [], routeGroups: result.routeGroups ?? [] });
+        if (controller.getSnapshot().catalogRevision !== state.catalogRevision) return;
+        setPage(old => old.revision === state.catalogRevision && old.folder === folder && old.rows === result.items ? old : displayPage(state.catalogRevision, folder, result));
         setPending(false);
-        // The folder summary spans the whole workset, independent of the
-        // selected folder. Avoid re-reading its extra pages and rebuilding the tree.
-        const opened = result.openedTotal ?? 0;
-        if (indexed.current?.revision === state.catalogRevision && indexed.current.opened === opened) return;
-        const folders = [...(result.folders ?? [])];
-        let slot = result.folderNextOffset;
-        while (slot != null && live) {
-          const extra = await controller.api('tc.bin.list', { folderOffset: slot, limit: 1, openedOnly: true }, id);
-          if (!live) return;
-          folders.push(...(extra.folders ?? []));
-          if (extra.folderNextOffset != null && extra.folderNextOffset <= slot) throw Error('指令目录分页没有前进。');
-          slot = extra.folderNextOffset;
-        }
-        if (!live) return;
-        indexed.current = { revision: state.catalogRevision, opened };
-        controller.patch({ catalogIndex: { folders, total: result.openedTotal ?? result.total, opened } }, id);
+        await controller.ensureCatalogIndex(id, state.catalogRevision, result);
       }).catch(error => { if (live) setIssue(String(error)); }).finally(() => { if (live) setPending(false); });
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
-    if (typing && query.trim()) timer = setTimeout(load, 160);
+    if (typing && query.trim() && !warm?.fresh) timer = setTimeout(load, 160);
     else load();
     return () => { live = false; clearTimeout(timer); };
   }, [controller, id, state.page, state.catalogRevision, folder, query, offset]);
-  const blocked = !!state.busy || !!state.modal || pending || page.folder !== folder || !!issue;
+  const blocked = !!state.busy || !!state.modal || pending || page.revision !== state.catalogRevision || page.folder !== folder || !!issue;
   const hash = state.binVerifiedHash;
   const changed = selection === state.binId && !!hash && !!state.binSettings.catalogHash && state.binSettings.catalogHash !== hash;
   const edit = async () => {
@@ -127,6 +121,11 @@ export function BinCatalog({ controller, state, interfaces }: {
     const now = controller.getSnapshot();
     if (current() && now.binId === selected.resourceId && now.binInfo && !now.error && !now.modal)
       controller.patch({ modal: { kind: 'bin-settings', categories: page.groups } }, id);
+  };
+  const editCommand = (resourceId: string) => {
+    firstClick.current = undefined;
+    select(resourceId);
+    void openCatalogEdit(controller, id, resourceId, interfaces?.routes ?? [], () => interfaces?.choose(resourceId, ''));
   };
   return <section className="vtc-catalog" aria-label="指令工作集">
     <header>
@@ -164,7 +163,8 @@ export function BinCatalog({ controller, state, interfaces }: {
               const ids = picks.length > 1 && picks.includes(row.resourceId) ? picks : [row.resourceId];
               controller.patch({ modal: { kind: 'resource-menu', context: ids.length > 1 ? 'bin-files' : 'bin-file',
                 x: Math.max(4, Math.min(event.clientX, window.innerWidth - 226)), y: Math.max(4, Math.min(event.clientY, window.innerHeight - 320)),
-                resourceId: row.resourceId, resourceIds: ids, name: row.name, opened: true, vtcNode: node, stage: () => stage(ids) } });
+                resourceId: row.resourceId, resourceIds: ids, name: row.name, opened: true, vtcNode: node,
+                edit: invalid ? undefined : () => editCommand(row.resourceId), stage: () => stage(ids) } });
             }} aria-selected={row.resourceId === selection}
             onClick={event => {
               if (blocked || state.binSettingsDirty || event.detail > 1 || event.button !== 0 || event.altKey) return;
@@ -240,6 +240,8 @@ export function BinCatalog({ controller, state, interfaces }: {
       <button disabled={blocked || page.next == null} onClick={() => setPages(previous => [...previous, page.next!])}>下一页</button>
       <span className="vtc-catalog-gap"/>
       {!!picks.length && <button disabled={blocked} onClick={() => setPicks([])}>取消勾选</button>}
+      <button disabled={blocked || !selected || invalidBinding(selected.metadata) || state.binSettingsDirty}
+        onClick={() => editCommand(selection)}>编辑指令</button>
       <button disabled={blocked || !selected}
         title={selected?.metadata.vtcNode ? '查看原始编号、推荐节点和源包参数' : '设置编号、名称、标签和发送方式'}
         onClick={() => void edit()}>指令属性{state.binSettingsDirty ? ' *' : ''}</button>

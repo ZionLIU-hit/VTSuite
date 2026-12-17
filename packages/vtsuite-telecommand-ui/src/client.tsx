@@ -102,8 +102,15 @@ function mount(root: Context) {
   const VtModeControl = createVtModeControl(call);
   ctx.slots.inject('conversation.input.left', () => ctx.slots.register({ name: 'conversation.input.left', id: 'vtsuite-vt-mode', order: 80 }, (props: PropsRuntime<'conversation.input.left'>) => <VtModeControl sessionId={props.sessionId}/>));
   ctx.effect(() => {
-    const sync = () => { if (ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL) void controller.synchronizeResources(); };
-    const off = ctx.layout.panelInfo.subscribe(sync), timer = setInterval(sync, 2000); sync();
+    let active = false;
+    const sync = () => {
+      const next = ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL;
+      if (next && !active) void controller.synchronizeResources();
+      active = next;
+    };
+    const off = ctx.layout.panelInfo.subscribe(sync);
+    const timer = setInterval(() => { if (active) void controller.synchronizeResources(); }, 2000);
+    sync();
     return () => { off(); clearInterval(timer); };
   });
   const pickDirectory = () => { const desktop = (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: { pick(): Promise<string | null> } }).__DSH_DIRECTORY_PICKER__; return desktop ? desktop.pick() : ctx.uiWorkspace.pickDirectory(); };
