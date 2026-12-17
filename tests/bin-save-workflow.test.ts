@@ -30,6 +30,31 @@ test('opening and cancelling Save BIN takes a parameter snapshot without generat
   } finally { await controller.dispose(); (globalThis as any).window = previous; }
 });
 
+test('the named single BIN dialog separates finished command fields from filenames and batch operations', async () => {
+  const { build } = await import('esbuild');
+  const result = await build({
+    stdin: { contents: `
+      import React from 'react';
+      import { renderToStaticMarkup } from 'react-dom/server';
+      import { SaveBinModal } from './packages/vtsuite-telecommand-ui/src/save-bin-modal';
+      export function view(method = 'tc.command.generate') {
+        const state = { modelId: 'm', modal: { method, filename: 'artifact.bin' },
+          definition: { name: '示例名称', category: '示例分类' } };
+        return renderToStaticMarkup(<SaveBinModal controller={{ getSnapshot: () => state, subscribe: () => () => {} }}
+          library={{ getSnapshot: () => ({ sources: [] }) }} pickDirectory={async () => null}/>);
+      }`, resolveDir:process.cwd(), loader:'tsx' },
+    platform:'node', format:'esm', bundle:true, write:false, loader:{'.css':'text'},
+    define: { 'process.env.NODE_ENV':'"production"' },
+    banner: { js: `import { createRequire } from 'node:module'; const require = createRequire(${JSON.stringify(import.meta.url)});` },
+  });
+  const { view } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
+  const dialog = view();
+  for (const label of ['成品指令编号', '成品指令名称', '成品指令分类', '默认发送接口', 'BIN 文件名'])
+    assert.ok(dialog.includes('aria-label="' + label + '"'), label);
+  for (const value of ['示例名称', '示例分类', 'artifact.bin']) assert.ok(dialog.includes('value="' + value + '"'));
+  assert.doesNotMatch(view('tc.memory.write.generate'), /成品指令编号/);
+});
+
 test('Save BIN prefers the model command root and creates only the confirmed dated directory', async t => {
   const previous = (globalThis as any).window;
   (globalThis as any).window = { innerWidth: 1280 };
@@ -149,6 +174,39 @@ test('named BIN save writes the real encoded bytes, registers only the final fil
     const tree = buildBinTree(listed.items as any[], [{ ...sources[0], id: 'foreign', sourceId: 'foreign', modelId: 'another-model', displayName: '其他型号' }, ...sources]);
     assert.equal(tree.length, 1); assert.equal(tree[0].name, 'BIN目录'); assert.ok(tree[0].children.has('子目录'));
     await f.manager.restart(); assert.equal((await call('tc.bin.workset.list')).total, 2);
+    const auto = (await call('tc.bin.metadata.get', { resourceId: file.resourceId })).metadata as Record<string, unknown>;
+    assert.equal(auto.commandCode, 'TC-DEMO-001');
+    assert.equal(auto.sourceCommandId, args.commandId);
+    assert.equal(auto.sourceProtocolResourceId, protocolResourceId);
+    assert.equal(auto.sourceProtocolVersion, opened.version);
+    const catalog = { commandCode: 'my-42', commandName: '第二条', category: '单独分类', defaultInterfaceId: '' };
+    const named = { ...destination, relativePath: '另存文件.bin', catalog };
+    const second = await call('tc.command.generate', { ...args, saveTo: named });
+    const secondId = (second.artifacts as Record<string, string>[])[0].resourceId;
+    assert.notEqual(secondId, file.resourceId);
+    const meta = (await call('tc.bin.metadata.get', { resourceId: secondId })).metadata as Record<string, unknown>;
+    assert.equal(meta.commandCode, 'MY-42');
+    assert.equal(meta.commandName, '第二条');
+    assert.equal(meta.category, '单独分类');
+    assert.equal(meta.sourceCommandId, args.commandId);
+    assert.equal(meta.defaultInterfaceId, undefined);
+    for (const [status, patch] of [
+      ['BIN_CODE_CONFLICT', { commandCode: 'MY-42' }],
+      ['INTERFACE_CHANGED', { commandCode: 'next', defaultInterfaceId: 'standard', interfaceRevision: 'stale' }],
+      ['INVALID_BIN_CATALOG', { commandCode: 'invalid code' }],
+    ] as const) {
+      const relativePath = status + '.bin';
+      await assert.rejects(call('tc.command.generate', { ...args, saveTo: {
+        ...named, relativePath, catalog: { ...catalog, ...patch },
+      } }), code(status));
+      assert.ok(!(await readdir(f.resources)).includes(relativePath));
+    }
+    await f.manager.restart();
+    for (const query of ['MY-42', '第二条', '单独分类']) {
+      const page = await call('tc.bin.list', { openedOnly: true, query });
+      assert.equal(page.total, 1);
+      assert.equal((page.items as Record<string, unknown>[])[0].resourceId, secondId);
+    }
     const queried = await service.events.request('query', { type: 'tc.send.udpWritten' }, await service.access.forModel(model.id, signal()), signal()) as Record<string, unknown>;
     assert.equal((queried.events as unknown[]).length, 0);
   } finally { await f.dispose(); }

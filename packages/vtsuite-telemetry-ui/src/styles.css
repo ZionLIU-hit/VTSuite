@@ -151,7 +151,7 @@
 .vtm-plot-canvas .vtm-plot-title{font-size:16px;font-weight:500}
 .vtm-plot-canvas .vtm-plot-note,.vtm-plot-canvas .vtm-plot-guide-label{font-size:14px}
 .vtm-plot-canvas .vtm-plot-guide-label{fill:var(--vtm-plot-guide);pointer-events:auto}
-.vtm-plot-canvas .vtm-crosshair,.vtm-plot-canvas .vtm-plot-callout{color:var(--tm-text,#1f2937);font-size:15px}
+.vtm-plot-canvas .vtm-crosshair{color:var(--tm-text,#1f2937);font-size:15px}
 .vtm-plot-canvas .vtm-plot-time{color:var(--tm-muted,#667085)}
 .vtm-plot-empty{position:absolute;top:48%;left:50%;transform:translateX(-50%);color:var(--tm-muted);pointer-events:none}
 .vtm-plot .vtm-legend{
@@ -166,7 +166,7 @@
   align-items:center;gap:7px;min-height:27px;padding:2px 6px;border:0;border-radius:3px;background:transparent;
   text-align:left;color:var(--tm-text);font:500 16px/1.35 "Microsoft YaHei UI",var(--dsw-font-sans,"Segoe UI",sans-serif)}
 .vtm-plot .vtm-legend .vtm-legend-entry:hover{background:color-mix(in srgb,var(--tm-border) 28%,transparent)}
-.vtm-plot .vtm-legend .vtm-legend-entry-xyz{grid-template-columns:18px minmax(0,1fr)}
+.vtm-plot .vtm-legend .vtm-legend-entry-xyz{grid-template-columns:18px minmax(0,1fr) auto}
 .vtm-legend-entry>span{font:inherit;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vtm-plot-swatch{display:block}
 .vtm-legend-entry>small{font-size:16px;font-variant-numeric:tabular-nums;color:var(--tm-text);min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -321,3 +321,7 @@ dialog.vtm-plot-settings:not([open]),dialog.vtm-plot-tool-dialog:not([open]){dis
 .vtm-live-heading .vtm-column-handle:active{cursor:grabbing}
 .vtm-live-heading[data-insert=before]{box-shadow:inset 3px 0 var(--tm-accent)}
 .vtm-live-heading[data-insert=after]{box-shadow:inset -3px 0 var(--tm-accent)}
+
+.vtm-data-label-menu{position:absolute;display:grid;box-sizing:border-box;z-index:9;width:156px;max-width:100%;max-height:100%;overflow:auto;padding:4px;background:var(--tm-bg,#fff);color:var(--tm-text,#1f2937);border:1px solid var(--tm-border,#c8d2e0);border-radius:5px;box-shadow:0 4px 12px #0002}
+.vtm-plot .vtm-data-label-menu button{background:transparent;border:0;padding:6px 10px;text-align:left;font-size:14px}
+.vtm-plot .vtm-data-label-menu button:hover{background:var(--tm-layer,#f1f4fa)}

@@ -37,7 +37,7 @@ QString bFolder(QString path, const QJsonObject& meta = {}) {
 // The first workbook column is a stable row key. The user-facing code can
 // repeat across rows, so never use it for ordering or resource identity.
 QString bSerial(const QJsonObject& meta) {
-  if (!meta.contains("vtcNode")) return {};
+  if (!meta.contains("vtcNode") || meta.contains("sourceProtocolResourceId")) return {};
   static const QRegularExpression pattern(QStringLiteral("^SW_XLSX_MENU_([0-9]+)$"));
   const auto match = pattern.match(meta.value("sourceCommandId").toString());
   return match.hasMatch() ? meta.value("bNumber").toString(match.captured(1)) : QString{};
@@ -72,6 +72,20 @@ BinIndex binIndex(QSqlDatabase db, const QString& modelId) {
   BinIndex index;
   while (records.next()) index.insert(records.value(0).toString().mid(9),
       bMetadata(QJsonDocument::fromJson(records.value(1).toByteArray()).object()));
+  // A generated BIN may have both a directory-relative ID and an explicit
+  // file registration. Prefer the current file record when checking numbers.
+  QHash<QString, QJsonObject> registered;
+  for (auto it = index.cbegin(); it != index.cend(); ++it) {
+    const auto tag = it->value("generatedIdentityId").toString();
+    if (!tag.isEmpty() && it->value("registeredCopy").toBool()) registered.insert(tag, it.value());
+  }
+  if (!registered.isEmpty()) for (auto it = index.begin(); it != index.end(); ++it) {
+    const auto tag = it->value("generatedIdentityId").toString();
+    const auto found = registered.constFind(tag);
+    if (found != registered.cend() && !it->value("registeredCopy").toBool())
+      for (const auto key : {"commandCode", "commandName", "category", "defaultInterfaceId"})
+        (*it)[key] = found->value(key);
+  }
   return index;
 }
 
@@ -278,8 +292,7 @@ QString openedBin(const ResourceScope& scope, const QString& id) {
   }
 }
 
-void patchCatalog(QJsonObject& meta, const QJsonObject& patch, const QString& rid,
-                  const QString& file, const BinIndex& index, const ResourceScope& scope) {
+void applyCatalogFields(QJsonObject& meta, const QJsonObject& patch) {
   for (const auto key : {"commandCode", "commandName", "category"}) {
     if (!patch.contains(key)) continue;
     QString value = patch.value(key).toString().trimmed();
@@ -293,13 +306,19 @@ void patchCatalog(QJsonObject& meta, const QJsonObject& patch, const QString& ri
     if (value.isEmpty()) meta.remove(key);
     else meta.insert(key, value);
   }
+}
+
+void patchCatalog(QJsonObject& meta, const QJsonObject& patch, const QString& rid,
+                  const QString& file, const BinIndex& index, const ResourceScope& scope) {
+  applyCatalogFields(meta, patch);
   const auto code = meta.value("commandCode").toString();
   if (!code.isEmpty()) {
     for (auto it = index.constBegin(); it != index.constEnd(); ++it) {
-      if (it.key() == rid || it.value().value("commandCode").toString() != code) continue;
+      if (it.key() == rid || it.value().value("commandCode").toString().compare(code, Qt::CaseInsensitive) != 0) continue;
       QString existing;
       try { existing = scope.resolveKind(it.key(), "command_library"); }
       catch (const RuntimeError&) { continue; } // Removed / unregistered.
+      if (existing.compare(file, Qt::CaseInsensitive) == 0) continue;
       throw RuntimeError("BIN_CODE_CONFLICT", QStringLiteral("编号 %1 已用于 %2，请改用其他编号。")
                           .arg(code, QFileInfo(existing).fileName()));
     }
@@ -316,6 +335,40 @@ void patchCatalog(QJsonObject& meta, const QJsonObject& patch, const QString& ri
   meta["lastVerifiedAt"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
 }
 }
+QJsonObject TcService::generatedIdentity(const ResourceScope& scope, const QJsonObject& requested,
+    const QString& commandId, const QString& name, const QString& category, const QString& outputPath) const {
+  RegisteredVtc registered(scope);
+  requireOrdinaryBin(outputPath, registered.lookup(outputPath));
+  QJsonObject fields{{"commandName", name.left(160)}, {"category", category.left(64)}};
+  applyCatalogFields(fields, requested);
+  require(!fields.value("commandName").toString().isEmpty(), "INVALID_BIN_CATALOG", "请填写成品指令名称。");
+  const auto index = binIndex(events_.database(), scope.modelId);
+  const auto requestedCode = fields.value("commandCode").toString();
+  auto stem = commandId.toUpper().left(36).replace(QRegularExpression(QStringLiteral("[\\s\\x00-\\x1f\\x7f]+")), "_");
+  if (stem.isEmpty() || stem.startsWith("SW_")) stem = "TC";
+  QSet<QString> reserved;
+  for (auto it = index.cbegin(); it != index.cend(); ++it) {
+    const auto code = it->value("commandCode").toString().toUpper();
+    if (requestedCode.isEmpty()) {
+      if (code.startsWith(stem + '-')) reserved.insert(code);
+    } else if (code == requestedCode) {
+      QString existing;
+      try { existing = scope.resolveKind(it.key(), "command_library"); }
+      catch (const RuntimeError&) { continue; }
+      throw RuntimeError("BIN_CODE_CONFLICT", QStringLiteral("编号 %1 已用于 %2，请改用其他编号。")
+                         .arg(code, QFileInfo(existing).fileName()));
+    }
+  }
+  if (requestedCode.isEmpty()) {
+    int ordinal = 0;
+    QString candidate;
+    do { candidate = stem + '-' + QString::number(++ordinal).rightJustified(3, '0'); } while (reserved.contains(candidate));
+    fields["commandCode"] = candidate;
+  }
+  fields["generatedIdentityId"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  return fields;
+}
+
 QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   if (method.startsWith("tc.bin.edit.")) return editBin(method,p,scope,m);
   auto state = getState(m.id, "bin-workset"); auto items = state.value("items").toArray();
@@ -513,6 +566,23 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       if(!items.contains(id))items.append(id);
       const auto key="bin-meta:"+id;
       auto meta=getState(m.id,key);
+      if (row.contains("generatedAlias")) {
+        // Only trust the native record of the very same file. The host supplies
+        // the alias, not editable catalog fields or a transport binding.
+        const auto alias = row.value("generatedAlias").toString();
+        const auto original = getState(m.id, "bin-meta:" + alias);
+        require(!scene && !original.value("generatedIdentityId").toString().isEmpty() &&
+                scope.resolve(alias).compare(file, Qt::CaseInsensitive) == 0 &&
+                original.value("sourceCommandId") == row.value("sourceCommandId") &&
+                original.value("catalogHash") == fileVersion(file, 512LL * 1024 * 1024),
+                "RESOURCE_CHANGED", "成品指令或来源记录已变化，请重新核对。");
+        if (meta.value("generatedIdentityId") != original.value("generatedIdentityId")) {
+          meta = original;
+          meta["registeredCopy"] = true;
+          const auto snapshot = getState(m.id, "scene-snapshot:" + alias);
+          if (!snapshot.isEmpty()) metadata.append({"scene-snapshot:" + id, snapshot});
+        }
+      }
       if(scene){
         const auto name=row.value("name").toString();
         require(semantics=="full_datagram" && !target.isEmpty() && !name.trimmed().isEmpty() && name.size()<=160,

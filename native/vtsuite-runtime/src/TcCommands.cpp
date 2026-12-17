@@ -223,15 +223,22 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
   }
   require(!inputs.isEmpty(), "NOTHING_TO_GENERATE", "没有可生成的物理指令。");
   vtc::ArtifactService artifacts(&m.catalog, m.catalogPath); QJsonArray result; QString error;
+  const bool single = namedSave && sourceType == "command";
+  QJsonObject identity;
   auto bindGeneratedBin = [&](const vtc::ArtifactService::BinaryInput& input) {
     const auto control = input.metadata.value("sunwise_control").toObject();
     const auto defaultId = input.metadata.value("default_interface_id").toString();
-    if (control.isEmpty() && defaultId.isEmpty()) return;
+    if (!single && control.isEmpty() && defaultId.isEmpty()) return;
     const QString hash = QString::fromLatin1(QCryptographicHash::hash(input.bytes, QCryptographicHash::Sha256).toHex());
     QJsonObject metadata{{"targetType", input.metadata.value("target_type")}, {"payloadSemantics", "command_payload"},
         {"catalogHash", hash},
         {"sourceCommandId", input.sourceCommandId}, {"commandCode", input.sourceCommandId},
         {"commandName", input.name}, {"category", input.category}};
+    if (single) {
+      metadata["sourceProtocolResourceId"] = doc.resourceId;
+      metadata["sourceProtocolVersion"] = doc.version;
+      for (auto it = identity.constBegin(); it != identity.constEnd(); ++it) metadata[it.key()] = it.value();
+    }
     if (!control.isEmpty()) {
       metadata["vtcControl"] = control;
       metadata["vtcNode"] = control.value("node");
@@ -262,6 +269,30 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
       inputs[i].outputPath = scope.destination(outputSource, parent == "." ? filename : parent + "/" + filename);
       require(!QFileInfo::exists(inputs[i].outputPath), "RESOURCE_EXISTS", "同名 BIN 已存在，请修改文件名；不会覆盖原文件。");
     }
+    // Validate the finished command before committing any bytes. A per-instance
+    // interface is applied to the copy only, never to the source definition.
+    if (single) {
+      require(inputs.size() == 1 && (!saveTo.contains("catalog") || saveTo.value("catalog").isObject()),
+              "INVALID_BIN_CATALOG", "单条指令的成品设置无效。");
+      auto& input = inputs.first();
+      const auto patch = saveTo.value("catalog").toObject();
+      identity = generatedIdentity(scope, patch, input.sourceCommandId, input.name, input.category, input.outputPath);
+      if (patch.contains("defaultInterfaceId")) {
+        require(patch.value("defaultInterfaceId").isString(), "INVALID_INTERFACE", "默认接口标识无效。");
+        const auto route = patch.value("defaultInterfaceId").toString();
+        if (route.isEmpty()) input.metadata.remove("default_interface_id");
+        else {
+          const auto control = input.metadata.value("sunwise_control").toObject();
+          QJsonObject meta{{"targetType", input.metadata.value("target_type")}, {"payloadSemantics", "command_payload"}};
+          if (!control.isEmpty()) {
+            meta["vtcNode"] = control.value("node");
+            meta["vtcControl"] = control;
+          }
+          validateEditInterface(m.id, meta, input.bytes, route, patch.value("interfaceRevision").toString());
+          input.metadata["default_interface_id"] = route;
+        }
+      }
+    }
     RequestGuard::checkpoint(); require(artifacts.exportBinaryCopies(inputs, &error), "BIN_SAVE_FAILED", error);
     for (const auto& input : inputs) bindGeneratedBin(input);
     for (const auto& input : inputs) {
@@ -270,6 +301,11 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
           {"physical_index", input.physicalIndex}, {"target_type", input.metadata.value("target_type")},
           {"binary_payload_semantics", "command_payload"}, {"size", input.bytes.size()},
           {"sha256", QString::fromLatin1(QCryptographicHash::hash(input.bytes, QCryptographicHash::Sha256).toHex())}, {"saved", true}};
+      if (single) {
+        row["commandCode"] = identity.value("commandCode");
+        row["generatedSourceId"] = outputSource;
+        row["generatedRelativePath"] = QDir::fromNativeSeparators(relative);
+      }
       if (input.metadata.contains("default_interface_id")) row["default_interface_id"] = input.metadata.value("default_interface_id");
       result.append(row);
     }

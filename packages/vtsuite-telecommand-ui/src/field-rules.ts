@@ -87,11 +87,43 @@ export function bitRangeWidth(bit: BitDefinition, width: number) {
   const high = bitIndex(bit.high_bit), low = bitIndex(bit.low_bit);
   return low >= 0 && low <= high && high < width ? high - low + 1 : 0;
 }
+// VTC accepts decimal digits, 0x-prefixed hex and bare hex containing A–F.
+// Always return a BigInt so a high bit cannot be rounded through a JS number.
+export function bitInteger(value: unknown): bigint | undefined {
+  if (typeof value === 'number' && !Number.isSafeInteger(value)) return undefined;
+  const text = String(value ?? '').trim().replace(/^\+/, '');
+  if (!/^(?:0x)?[0-9a-f]+$/i.test(text)) return undefined;
+  const token = text.replace(/^0x/i, '').replace(/^0+/, '') || '0';
+  const hex = /^0x/i.test(text) || /[a-f]/i.test(text);
+  if (token.length > (hex ? 16 : 20)) return undefined;
+  const integer = BigInt(hex ? '0x' + token : token);
+  return integer < 1n << 64n ? integer : undefined;
+}
+
+export function bitHex(value: bigint) {
+  return '0x' + value.toString(16).toUpperCase();
+}
+
+export function firstFreeBit(bits: BitDefinition[], width: number) {
+  const used = new Set<number>();
+  for (const bit of bits) {
+    if (!bitRangeWidth(bit, width)) continue;
+    for (let i = Number(bit.low_bit); i <= Number(bit.high_bit); i++) used.add(i);
+  }
+  for (let i = 0; i < width; i++) if (!used.has(i)) return i;
+  return -1;
+}
+
+export function bitLabel(bit: BitDefinition) {
+  const range = String(bit.high_bit) === String(bit.low_bit) ? 'D' + bit.low_bit : 'D' + bit.high_bit + '~D' + bit.low_bit;
+  return bit.name ? bit.name + '（' + range + '）' : range;
+}
+
 export function candidateRangeIssue(candidates: Candidate[], width: number) {
   for (const [index, candidate] of candidates.entries()) {
-    const value = String(candidate.value).trim();
-    const valid = /^\+?(?:\d+|0x[0-9a-f]+)$/i.test(value) && BigInt(value.replace(/^\+/, '')) < (1n << BigInt(width));
-    if (!valid) return `第 ${index + 1} 个选项超出 ${width} 位范围，请填写非负整数或十六进制值。`;
+    const value = bitInteger(candidate.value);
+    if (value === undefined || value >= 1n << BigInt(width))
+      return `第 ${index + 1} 个选项超出 ${width} 位范围，请填写非负整数或十六进制值。`;
   }
   return '';
 }

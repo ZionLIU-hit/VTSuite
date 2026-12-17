@@ -4,7 +4,7 @@ import { offsetDefinitions } from './eds-offset.js';
 import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
 import { destinationDirectory, type SaveLocations, type SaveLocationGroup } from './save-locations.js';
 import type { TmCall, TmResult } from './remote.js';
-import { applyEditorOperation, rewriteProtocolReferences, type EditorIssue, type EditorOperation } from '../../vtsuite-telemetry/src/editor-operations.js';
+import { applyEditorOperation, nextTelemetryId, rewriteProtocolReferences, type EditorIssue, type EditorOperation } from '../../vtsuite-telemetry/src/editor-operations.js';
 import type { IssueSeverity, ProtocolIssue } from './issue-panel.js';
 import { newTelemetryProtocol } from '../../vtsuite-telemetry/src/protocol-defaults.js';
 import { telemetrySearch } from './telemetry-search.js';
@@ -1312,7 +1312,61 @@ export class TelemetryController {
     if (state.editor) this.patchEditor({ definitions, dirty: true });
     else this.patch({ definitions, dirty: true });
   }
-  operate(operation: EditorOperation) { try { const state = this.editorState(), scopedOperation = operation.kind !== 'delete' && state.protocol?.protocolSourceId ? { ...operation, definition: { ...operation.definition, identity: { ...identity(operation.definition), sourceId: state.protocol.protocolSourceId } } } : operation, result = applyEditorOperation(state.definitions, scopedOperation, state.autoUpdateFollowing, state.metadata ?? {}), rewritten = rewriteProtocolReferences(state.metadata ?? {}, state.definitions, result.referenceChanges), issues = [...result.issues, ...rewritten.issues]; this.patchEditor({ definitions: result.definitions, metadata: rewritten.metadata, editorIssues: issues, dirty: true }); } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }); } }
+  beginFieldInsert(index: number, base: Definition) {
+    const state = this.editorState();
+    const definition = { ...base, id: nextTelemetryId(state.definitions, state.metadata ?? {}, base) };
+    // Preview the linked ID on a copy. Cancel, Escape and backdrop dismissal are pure dismissals.
+    if (state.autoUpdateFollowing) {
+      const proposed = this.prepareOperation(state, { kind: 'insert', index, definition });
+      definition.id = proposed.definitions[index].id;
+    }
+    this.patch({ modal: { kind: 'field', index, insert: true, definition }, error: '' });
+  }
+  confirmField(definition: Definition) {
+    const state = this.editorState(), modal = state.modal;
+    if (!state.editor || modal?.kind !== 'field') return;
+    const index = modal.index;
+    if (!String(definition.name ?? '').trim()) return this.patch({ error: '遥测名称不能为空。' });
+    const success = this.operate({ kind: modal.insert ? 'insert' : 'replace', index, definition }, true);
+    if (!success) return;
+    this.patch({ modal: null, error: '', ...(modal.insert ? { editorFocus: {
+      rowIndex: index, packetId: definition.packetBindings?.[0]?.packetId ?? definition.packetId,
+    } } : {}) });
+  }
+  private prepareOperation(state: TmState, operation: EditorOperation) {
+    const scoped = operation.kind !== 'delete' && state.protocol?.protocolSourceId
+      ? { ...operation, definition: { ...operation.definition,
+        identity: { ...identity(operation.definition), sourceId: state.protocol.protocolSourceId } } } : operation;
+    return applyEditorOperation(state.definitions, scoped, state.autoUpdateFollowing, state.metadata ?? {});
+  }
+  operate(operation: EditorOperation, fromFieldDialog = false) {
+    try {
+      const state = this.editorState();
+      const result = this.prepareOperation(state, operation);
+      if (fromFieldDialog && operation.kind !== 'delete') {
+        const requested = String(operation.definition.id).trim();
+        const applied = result.definitions[operation.index];
+        if (requested !== applied.id) {
+          if (!state.autoUpdateFollowing) throw new Error('同一来源、分包和路由中的遥测 ID 重复。');
+          // A manually entered ID overrides the predicted insertion ID, just as when editing the row afterwards.
+          const override = applyEditorOperation(result.definitions, {
+            kind: 'replace', index: operation.index, definition: { ...applied, id: requested },
+          }, false, state.metadata ?? {});
+          result.definitions = override.definitions;
+          result.issues = override.issues;
+        }
+        const problem = result.issues.find(issue => issue.telemetryId === requested);
+        if (problem) throw new Error(problem.message);
+      }
+      const rewritten = rewriteProtocolReferences(state.metadata ?? {}, state.definitions, result.referenceChanges);
+      const issues = [...result.issues, ...rewritten.issues];
+      this.patchEditor({ definitions: result.definitions, metadata: rewritten.metadata, editorIssues: issues, dirty: true });
+      return true;
+    } catch (error) {
+      this.patch({ error: error instanceof Error ? error.message : String(error) });
+      return false;
+    }
+  }
   metadata(metadata: Definition) { this.patchEditor({ metadata, dirty: true }); }
   async organizePacket(args:Definition){const state=this.getSnapshot();if(!state.protocol||state.dirty||state.editor?.dirty){this.patch({error:'请先保存或放弃当前草稿。'});return;}
     await this.run('整理分包',async()=>{const result=await this.request('tm.packet.organize',{resourceId:state.protocol!.resourceId,version:state.protocol!.version,...args});

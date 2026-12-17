@@ -1,6 +1,7 @@
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useEffect, useId, useState } from 'react';
-import { resolvedEditorType, resolvedWireType } from './field-rules.js';
+import { packedBitText } from './bit-values.js';
+import { bitLabel, resolvedEditorType, resolvedWireType } from './field-rules.js';
 
 export function automaticFieldText(field: Record<string, any>, preview: Record<string, any> | undefined, index: number) {
   // Use the complete preview's numeric results, independent of the displayed HEX page.
@@ -30,7 +31,10 @@ export function ValueEditor({ field, value, preview, index = -1, onChange, onBit
   const fixed = field.input_mode === 'fixed', automatic = field.packet_field_automatic || ['校验和', '自动长度'].includes(resolvedEditorType(field));
   if (automatic) return <output className="vtc-muted" title="自动计算">{automaticFieldText(field, preview, index)}</output>;
   if (fixed) return <span className="vtc-fixed-value">{valueText(field.fixed_value)}</span>;
-  if (field.bit_items?.length) return <button className="vtc-bit-value" onBlur={onBlur} onClick={onBits}>{value ? valueText(value) : '编辑位域…'}</button>;
+  if (field.bit_items?.length || resolvedEditorType(field) === '按位编辑') return <button type="button" className="vtc-bit-value"
+    title={field.bit_items?.map(bitLabel).join('，')} onBlur={onBlur} onClick={onBits}>
+    {packedBitText(field.bit_items ?? [], Number(resolvedWireType(field).slice(4)), value)}
+  </button>;
   if (lookupOptions.length) {
     const typed = lookupQuery !== String(selectedOption?.label ?? '');
     const words = typed && /\S\s+\S/u.test(lookupQuery);

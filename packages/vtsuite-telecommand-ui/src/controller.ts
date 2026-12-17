@@ -1,3 +1,4 @@
+import { bitDefinitionsIssue, resolvedEditorType, resolvedWireType } from './field-rules.js';
 import { headerOptions, isZlqCommand, serviceRoles } from './zlq-header.js';
 import { lookupPatch } from './zlq-header-editor-model.js';
 import { validateGenerationValues } from './workspace-actions.js';
@@ -727,10 +728,7 @@ export class TelecommandController {
           else field.input_options = headerOptions(field, draft.commands);
         }
       }
-      const next = addCommand(draft, definition);
-      const fieldIds = this.ensureFieldIds(state.modelId, definition.command_id, definition.parameters?.length ?? 0);
-      this.patch({ protocolDraft: next, dirty: true, protocol: { ...state.protocol!, status: state.protocol?.status ?? 'OK', commandCount: next.commands.length, categories: next.categories }, commandId: definition.command_id, definition: structuredClone(definition), fields: (definition.parameters ?? []).slice(0, 200).map((field: any, index: number) => ({ index, fieldId: fieldIds[index], field })), originalFields: Object.fromEntries((definition.parameters ?? []).slice(0, 200).map((field: any, index: number) => [index, field])), fieldCount: definition.parameters?.length ?? 0, fieldMatchedCount: definition.parameters?.length ?? 0, nextFieldOffset: (definition.parameters?.length ?? 0) > 200 ? 200 : undefined, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, page: 'edit', mode: 'protocol', protocolTab: 'edit', modal: null, notice: '协议已加入当前协议库草稿。' });
-      await this.refreshCommands();
+      this.activateAddedCommand(state, addCommand(draft, definition));
     } catch (error) { this.patch({ error: String(error) }); }
   }
   async cloneCommand(commandId: string, newCommandId: string, newName: string) {
@@ -738,10 +736,31 @@ export class TelecommandController {
     if (!draft) return this.patch({ error: '请先打开一个协议库。' });
     if (this.hasEditorChanges(state)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'clone-command', commandId, newCommandId, newName } } });
     try {
-      const next = cloneCommand(draft, commandId, newCommandId, newName);
-      this.patch({ protocolDraft: next, dirty: true, protocol: { ...state.protocol!, status: state.protocol?.status ?? 'OK', commandCount: next.commands.length, categories: next.categories }, modal: null });
-      await this.refreshCommands(); await this.selectCommand(newCommandId, true, 'edit');
+      this.activateAddedCommand(state, cloneCommand(draft, commandId, newCommandId, newName));
     } catch (error) { this.patch({ error: String(error) }); }
+  }
+  private activateAddedCommand(state: TcState, protocolDraft: ProtocolDraft) {
+    // addCommand normalizes the ID and category. Every editor key must use the stored definition.
+    const definition = protocolDraft.commands.at(-1)!;
+    const commandId = definition.command_id, parameters = definition.parameters ?? [];
+    const fieldIds = this.ensureFieldIds(state.modelId, commandId, parameters.length);
+    const page = parameters.slice(0, 200);
+    const valuesByCommand = { ...state.valuesByCommand, [commandId]: {} };
+    const valueBindingsByCommand = { ...state.valueBindingsByCommand, [commandId]: {} };
+    const values = this.visibleCommandValues({ ...state, protocolDraft, commandId, definition, valuesByCommand, valueBindingsByCommand });
+    this.patch({
+      protocolDraft, dirty: true, protocol: { ...state.protocol!, status: state.protocol?.status ?? 'OK',
+        commandCount: protocolDraft.commands.length, categories: protocolDraft.categories },
+      commandId, selectedCommandIds: [commandId], definition: structuredClone(definition),
+      fields: page.map((field: Record<string, any>, index: number) => ({ index, fieldId: fieldIds[index], field })),
+      originalFields: Object.fromEntries(page.map((field: Record<string, any>, index: number) => [index, field])),
+      fieldCount: parameters.length, fieldMatchedCount: parameters.length, nextFieldOffset: parameters.length > 200 ? 200 : undefined,
+      fieldQuery: '', highlightedField: undefined, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {},
+      values, valuesByCommand, valueBindingsByCommand, valuesRevision: state.valuesRevision + 1,
+      preview: undefined, previewStale: false, specialSnapshot: undefined, reedit: undefined,
+      page: 'edit', mode: 'protocol', protocolTab: 'edit', modal: null, error: '', notice: '协议已加入当前协议库草稿。',
+    });
+    void this.refreshCommands();
   }
   private applyDraftOperation(state: TcState, protocolDraft: ProtocolDraft, notice: string, requestedSelectionId?: string) {
     const editedId = String(state.commandPatch.command_id ?? state.commandId), selectionId = requestedSelectionId ?? (protocolDraft.commands.some(command => command.command_id === editedId) ? editedId : state.commandId);
@@ -942,6 +961,11 @@ export class TelecommandController {
     for (const index of [...state.removed].sort((a, b) => b - a)) parameters.splice(index, 1);
     const insertions = state.added.map((field, index) => ({ index: state.fieldCount - state.removed.length + index, field }));
     for (const item of insertions) parameters.splice(item.index, 0, structuredClone(item.field));
+    for (const field of parameters) {
+      if (resolvedEditorType(field) !== '按位编辑') continue;
+      const issue = bitDefinitionsIssue(field.bit_items ?? [], Number(resolvedWireType(field).slice(4)));
+      if (issue) throw Error(field.name + ' · ' + issue);
+    }
     definition.parameters = parameters;
     const group = isControlProtocol(source) ? protocolStructures(state.protocolDraft!.commands)
       .find(g => g.preset && g.members.some(row => row.command_id === selectedId)) : undefined;

@@ -1,3 +1,5 @@
+import { nsToLocalInput } from '../../vtsuite-telemetry-ui/src/plot-clock.js';
+export { nsToLocalInput, formatReceiveTime } from '../../vtsuite-telemetry-ui/src/plot-clock.js';
 import type { HistoryCall, HistoryResult } from './remote.js';
 import type { HistoryFigure } from './history-figures.js';
 
@@ -165,25 +167,11 @@ export interface HistoryReplayAgentCommand {
 }
 
 const now = () => new Date();
-export function nsToLocalInput(ns?: string, fallback = now()) {
-  const date = ns && /^-?\d+$/.test(ns) ? new Date(Number(BigInt(ns) / 1_000_000n)) : fallback;
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
 export function localInputToNs(value: string, inclusiveEnd = false) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) throw new Error('请输入有效的起止时间。');
   const ns = BigInt(date.getTime()) * 1_000_000n;
   return (ns + (inclusiveEnd ? 1_000_000_000n : 0n)).toString();
-}
-
-export function formatReceiveTime(timeNs: string, fractionDigits: 3 | 9 = 9) {
-  if (!/^-?\d+$/.test(timeNs)) return timeNs;
-  const nanoseconds = BigInt(timeNs);
-  const remainder = (nanoseconds % 1_000_000_000n + 1_000_000_000n) % 1_000_000_000n;
-  const date = nsToLocalInput(String(nanoseconds - remainder)).replace('T', ' ');
-  return date + '.' + String(remainder).padStart(9, '0').slice(0, fractionDigits);
 }
 
 function defaultState(modelId = ''): HistoryState {

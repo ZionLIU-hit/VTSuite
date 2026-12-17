@@ -48,7 +48,7 @@ export function draftSummary(commands: CommandDefinition[], query = '') {
 
 export function addCommand(draft: ProtocolDraft, definition: CommandDefinition): ProtocolDraft {
   const commandId = String(definition.command_id ?? '').trim();
-  if (!commandId || draft.commands.some(c => c.command_id.toLocaleLowerCase() === commandId.toLocaleLowerCase())) throw new Error('指令 ID 不能为空或重复。');
+  if (!commandId || draft.commands.some(c => c.command_id.trim().toLowerCase() === commandId.toLowerCase())) throw new Error('指令 ID 不能为空或重复。');
   const next = structuredClone(draft), copy = structuredClone(definition);
   copy.command_id = commandId;
   copy.category = String(copy.category ?? '').trim() || '未分类';
@@ -86,7 +86,7 @@ export function cloneCommand(draft: ProtocolDraft, commandId: string, newCommand
   const source = draft.commands.find(c => c.command_id === commandId);
   if (!source) throw new Error(`找不到指令 ${commandId}。`);
   const name = newCommandId.trim();
-  if (!name || draft.commands.some(c => c.command_id.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new Error('复制指令需要一个未使用的指令 ID。');
+  if (!name || draft.commands.some(c => c.command_id.trim().toLowerCase() === name.toLowerCase())) throw new Error('复制指令需要一个未使用的指令 ID。');
   return addCommand(draft, { ...structuredClone(source), command_id: name, name: newName.trim() || `${source.name} 副本` });
 }
 

@@ -100,6 +100,68 @@ QByteArray independentGolden(int length) {
 class CcsdsWorkflowTest final : public QObject {
     Q_OBJECT
 private slots:
+    void fieldChecksumCoversPackedHeadersAndSurvivesRoundTrip() {
+        for (const bool zlq : {false, true}) {
+            auto cmd = zlq ? command() : CommandDefinition{};
+            cmd.commandId = "TEST";
+            cmd.name = "Wire range";
+            cmd.autoReserve = false;
+            if (!zlq) cmd.fields.append(command().fields.last());
+            FieldDefinition count;
+            count.name = "size";
+            count.inputType = "自动长度";
+            count.outputType = "uint08";
+            const QString first = zlq ? "@zlq:0-1" : "@tw2:0-1";
+            count.computedLength = {first, kPayloadName, "uint8", "big"};
+            cmd.fields.append(count);
+            FieldDefinition sum;
+            sum.name = "sum16";
+            sum.inputType = "校验和";
+            sum.outputType = "uint16";
+            sum.checksum = {"sum", first, count.name, "uint16", "big"};
+            cmd.fields.append(sum);
+            sum.name = "chain";
+            sum.checksum = {"sum", zlq ? "@zlq:6-6" : "@tw2:6-6", "sum16", "uint16", "little"};
+            cmd.fields.append(sum);
+            CommandDefinition stored;
+            QString error;
+            QVERIFY2(CommandCatalog::fromJson(CommandCatalog::toJson(cmd), &stored, &error), qPrintable(error));
+            QJsonObject input = zlq ? parameters(2) : QJsonObject{{kPayloadName, "0102"}};
+            const auto preview = CommandEncoder().preview(stored, input, {});
+            QVERIFY2(preview.ok, qPrintable(preview.errorMessage));
+            QByteArray bytes = zlq ? independentGolden(7).left(16) : QByteArray::fromHex("1601C00000090007");
+            bytes += zlq ? patternedPayload(2) : QByteArray::fromHex("0102");
+            bytes.append(char(bytes.size()));
+            auto total = [](const QByteArray &data) {
+                quint16 value = 0;
+                for (const auto b : data) value += quint8(b);
+                return value;
+            };
+            const auto inner = total(bytes);
+            bytes.append(char(inner >> 8)); bytes.append(char(inner));
+            const auto chained = total(bytes.mid(6));
+            bytes.append(char(chained)); bytes.append(char(chained >> 8));
+            const auto outer = total(bytes.mid(zlq ? 0 : 6));
+            if (zlq) bytes.append(char(outer >> 8));
+            bytes.append(char(outer));
+            QCOMPARE(preview.encoded, bytes);
+            for (const auto &segment : preview.segments)
+                QCOMPARE(segment.bytes, bytes.mid(segment.offset, segment.length));
+            auto &rule = stored.fields.last().checksum;
+            rule.startField = first;
+            rule.endField = zlq ? "@zlq:4-5" : "@tw2:4-5";
+            const auto headerOnly = CommandEncoder().preview(stored, input, {});
+            QVERIFY2(headerOnly.ok, qPrintable(headerOnly.errorMessage));
+            QCOMPARE(headerOnly.fieldChecksums.at(1).value, quint64(total(bytes.left(6))));
+            rule.startField = "size";
+            QVERIFY(!CommandEncoder().preview(stored, input, {}).ok);
+            rule.startField = first;
+            if (zlq) rule.endField = "packet_checksum";
+            else stored.includeHeader = false;
+            QVERIFY(!CommandEncoder().preview(stored, input, {}).ok);
+        }
+    }
+
     void headerRoleDefaultsAndFormatRoundTrip() {
         const auto defaults = defaultCcsdsPusHeaderFields();
         QCOMPARE(defaults.size(), 17);

@@ -1,3 +1,6 @@
+import { historyReading, historyStateText, historyTelemetryId } from './history-readings.js';
+import { PlotCalloutContent, PlotPointCallout, PlotSampleLeader, formatCalloutValue, formatCompactCalloutText } from '../../vtsuite-telemetry-ui/src/plot-callout.js';
+export { formatCalloutValue, formatCompactCalloutText } from '../../vtsuite-telemetry-ui/src/plot-callout.js';
 import { isDecodedViewport } from './history-viewport.js';
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 const useIsomorphicLayoutEffect = typeof document === 'undefined' ? useEffect : useLayoutEffect;
@@ -57,6 +60,7 @@ export interface HistoricalPlotPoint {
   raw?: string;
   engineering?: string;
   display?: string;
+  enumText?: string;
   quality?: string;
 }
 
@@ -67,6 +71,7 @@ export interface NativeHistoricalPlotPoint {
   raw_value?: string;
   engineering_value?: string;
   display_value?: string;
+  enum_text?: string;
   quality?: string | number;
   is_valid?: boolean;
   source?: string;
@@ -111,7 +116,7 @@ export interface HistoryPlotProps {
   onModeChange?(mode: HistoryPlotType): void;
   onValueModeChange?(mode: HistoryValueMode): void;
   onInspect?(point: HistoricalPlotPoint, variableId: string): void;
-  onHover?(point: HistoricalPlotPoint, variableId: string, signal: AbortSignal): Promise<string | undefined>;
+  onHover?(point: HistoricalPlotPoint, variableId: string, signal: AbortSignal, mode?: HistoryValueMode): Promise<string | undefined>;
   onWindowChange?(fromNs: string, toNs: string): void;
   axes?: HistoricalPlotAxes;
   trajectories?: HistoryTrajectory[];
@@ -184,50 +189,6 @@ interface XYZEndpointMarker { id: string; trajectoryId: string; kind: 'start' | 
 interface SeriesPath { id: string; name: string; unit: string; color: string; path: string; isolatedPath: string; points: XYPoint[]; monotonicX?: boolean; activityBands: ActivityBand[]; isolatedSamples?: IsolatedHistoryPoints; isolatedOnly?: boolean; isState?: boolean; visible?: boolean; lineWidth?: number; linePattern?: PlotSettings['series'][number]['linePattern']; axis?: 'left'|'right'; xyzScreenX?: Float64Array; xyzScreenY?: Float64Array; xyzSourcePoints?: Array<XYZBasePoint | null>; xyzEndpointMarkers?: XYZEndpointMarker[] }
 type PlotPoint2D = { x: number; y: number };
 
-type SampleLeaderProps = { seriesId: string; color: string; anchor: PlotPoint2D };
-
-function HistorySampleLeader({ seriesId, color, anchor, x, y, width, height }: SampleLeaderProps & {
-  x: number; y: number; width: number; height: number;
-}) {
-  // Intersect the ray from the card centre to the sample with the card edge.
-  const cx = x + width / 2, cy = y + height / 2;
-  const dx = anchor.x - cx, dy = anchor.y - cy;
-  const ratio = Math.max(Math.abs(dx) / (width / 2), Math.abs(dy) / (height / 2));
-  if (!(ratio > 1)) return null;
-  return <g data-sample-leader={seriesId} pointerEvents="none" aria-hidden="true">
-    <line x1={anchor.x} y1={anchor.y} x2={cx + dx / ratio} y2={cy + dy / ratio}
-      stroke={color} strokeWidth="1.25" vectorEffect="non-scaling-stroke" />
-    <circle cx={anchor.x} cy={anchor.y} r="3.5" fill={color} stroke="#fff" strokeWidth="1.25" />
-  </g>;
-}
-
-function HistoryPointCallout({ seriesId, color, anchor, containerW, containerH, offsetX = 0, offsetY = 0, ...card }:
-  SampleLeaderProps & React.HTMLAttributes<HTMLDivElement> & {
-    containerW: number; containerH: number; offsetX?: number; offsetY?: number;
-  }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [{ width, height }, setSize] = useState({ width: 224, height: 74 });
-  useIsomorphicLayoutEffect(() => {
-    const node = ref.current;
-    if (!node) return;
-    const measure = () => setSize(size => node.offsetWidth === size.width && node.offsetHeight === size.height
-      ? size : { width: node.offsetWidth, height: node.offsetHeight });
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-  const baseX = anchor.x + 14 + width > containerW - 8 ? anchor.x - width - 14 : anchor.x + 14;
-  const left = Math.max(8, Math.min(baseX + offsetX, containerW - width - 8));
-  const top = Math.max(8, Math.min(anchor.y - 18 + offsetY, containerH - height - 8));
-  return <>
-    <svg className="vh-callout-leader" aria-hidden="true">
-      <HistorySampleLeader seriesId={seriesId} color={color} anchor={anchor} x={left} y={top} width={width} height={height} />
-    </svg>
-    <div ref={ref} {...card} style={{ left, top }} />
-  </>;
-}
 interface HistoryXYZLabelLayout { x: number; y: number; bounds: { x: number; y: number; width: number; height: number } }
 interface HistoryXYZTickLayout {
   id: string; value: number; text: string; markStart: PlotPoint2D; markEnd: PlotPoint2D; label?: HistoryXYZLabelLayout;
@@ -653,6 +614,8 @@ function normalizePlotPoint(input: HistoricalPlotPoint | NativeHistoricalPlotPoi
     raw: point.raw == null && point.raw_value == null ? undefined : String(point.raw ?? point.raw_value),
     engineering: point.engineering == null && point.engineering_value == null
       ? undefined : String(point.engineering ?? point.engineering_value),
+    ...(point.enumText || point.enum_text || point.stateText || point.state_text
+      ? { enumText: String(point.enumText || point.enum_text || point.stateText || point.state_text) } : {}),
     display: point.display == null && point.display_value == null ? undefined : String(point.display ?? point.display_value),
     quality,
   };
@@ -798,57 +761,6 @@ export function findNearestTimeSeriesPoint<T>(
   }
   for (let index = 0; index < points.length; ++index) evaluate(points[index]!);
   return best;
-}
-
-function compactEngineeringReading(match: RegExpExecArray): string | undefined {
-  const [, sign = '', integer = '', decimal = '', exponentText = '0'] = match;
-  const exponent = Number(exponentText);
-  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 400) return undefined;
-  const digits = integer + decimal;
-  const point = integer.length + exponent;
-  const whole = (point <= 0 ? '0' : digits.slice(0, point).padEnd(point, '0')).replace(/^0+(?=\d)/, '');
-  const fraction = point < 0 ? '0'.repeat(-point) + digits : digits.slice(point);
-  // Keep six decimal places in ordinary values. For a smaller nonzero
-  // value, retain its first six significant digits rather than showing zero.
-  const firstNonzero = fraction.search(/[1-9]/);
-  const places = whole === '0' && firstNonzero >= 6 ? firstNonzero + 6 : 6;
-  if (fraction.length <= places || Number(fraction[places]) < 5) {
-    const displayFraction = fraction.slice(0, places).replace(/0+$/, '');
-    return sign + whole + (displayFraction ? '.' + displayFraction : '');
-  }
-  const rounded = (BigInt(whole + fraction.slice(0, places)) + 1n).toString().padStart(places + 1, '0');
-  const displayFraction = rounded.slice(-places).replace(/0+$/, '');
-  return sign + rounded.slice(0, -places) + (displayFraction ? '.' + displayFraction : '');
-}
-
-export function formatCalloutValue(rawText: string, maxChars = 20, preserveRaw = false): { display: string; full: string; truncated: boolean } {
-  const full = String(rawText ?? '');
-  if (!full) return { display: '', full: '', truncated: false };
-  const prefix = full.startsWith('≈ ') ? '≈ ' : '';
-  const core = prefix ? full.slice(prefix.length) : full;
-  const numeric = /^([+-]?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(core);
-  if (numeric) {
-    if (preserveRaw || (numeric[3] === undefined && numeric[4] === undefined))
-      return { display: full, full, truncated: false };
-    const compact = compactEngineeringReading(numeric);
-    if (compact !== undefined) {
-      const display = `${prefix}${compact}`;
-      return { display, full, truncated: display !== full };
-    }
-  }
-  if (preserveRaw || /^0x[\da-f]+$/i.test(core)) return { display: full, full, truncated: false };
-  if (full.length > maxChars) {
-    return { display: `${full.slice(0, Math.max(1, maxChars - 1))}…`, full, truncated: true };
-  }
-  return { display: full, full, truncated: false };
-}
-
-export function formatCompactCalloutText(name: string, telemetryId: string | undefined, timeText: string, valueText: string, unit?: string): string {
-  const cleanId = telemetryId && telemetryId !== name ? telemetryId : '';
-  const head = cleanId ? `${name} (${cleanId})` : name;
-  const cleanUnit = unit && unit.toLocaleLowerCase() !== 'code' ? unit : '';
-  const valueLine = cleanUnit ? `${valueText} ${cleanUnit}` : valueText;
-  return `${head}\n${timeText}\n${valueLine}`;
 }
 
 // Keep room for the telemetry identifier even when a long CJK name needs eliding.
@@ -1192,7 +1104,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     hit?: PlotPointHit; svgX: number; svgY: number;
   }>();
   const contextMenuRef = useRef<HTMLDivElement>(null);
-  const [hoverDetail, setHoverDetail] = useState<{ key: string; value: string; read: typeof onHover }>();
+  type Detail = { value?: string; paired?: (string | undefined)[] };
+  const [details, setDetails] = useState<{ read: typeof onHover; values: Map<string, Detail> }>();
+  const exactDetail = (key: string) => details?.read === onHover ? details?.values.get(key) : undefined;
   const chartPointer = useRef<PlotPointer>();
   const pinnedDrag = useRef<{ id: string; startX: number; startY: number; origX: number; origY: number }>();
   const clearHover = () => {
@@ -1390,14 +1304,46 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   }, [hoveredKey, selectedKey]);
   const visibleHover = hover && hoveredKey === settledHoverKey && hoveredKey !== selectedKey ? hover : undefined;
   const detailTarget = visibleHover ?? selectedPoint;
+  // Paired binary points carry numeric coordinates and a separate sample identity per axis.
+  // Only resolve the samples for visible labels, never for the entire trajectory.
+  const readDetail = async (hit: PlotPointHit, signal: AbortSignal): Promise<Detail> => {
+    if (!onHover || hit.point.bucketProjection || hit.point.denseStateActivity) return {};
+    const av = hit.point.axisValues;
+    if (!av) return { value: await onHover(hit.point, hit.variableId, signal, modeForSeries(hit.variableId)).catch(() => undefined) };
+    const axes = av.z ? [av.x, av.y, av.z] : [av.x, av.y];
+    const trajectory = explicitTrajectory(hit.variableId) ?? byId.get(hit.variableId)?.trajectory;
+    const axisModes = [trajectory?.xValueMode, trajectory?.yValueMode, trajectory?.zValueMode];
+    const paired = await Promise.all(axes.map(async (axis, index) => {
+      const id = axis.sampleIdentity?.telemetryId;
+      if (!id || signal.aborted) return;
+      const point = { receiveNs: axis.timeNs || hit.point.receiveNs, sampleIdentity: axis.sampleIdentity };
+      const axisMode = axisModes[index];
+      const mode = axisMode ? axisMode === 'raw' ? 'raw' : 'engineering' : modeForSeries(String(id));
+      const text = await onHover(point, String(id), signal, mode).catch(() => undefined);
+      return text?.split('\n')[0];
+    }));
+    return { paired };
+  };
+  const pinnedDetailKeys = JSON.stringify(pinnedLabels.map(item => item.hit.key));
   useEffect(() => {
-    if (!detailTarget || !onHover || (hoverDetail?.key === detailTarget.key && hoverDetail.read === onHover)) return;
+    if (!onHover) return;
+    const targets = new Map(pinnedLabels.map(item => [item.hit.key, item.hit]));
+    if (detailTarget) targets.set(detailTarget.key, detailTarget);
     const request = new AbortController();
-    void onHover(detailTarget.point, detailTarget.variableId, request.signal).then(value => {
-      if (!request.signal.aborted && value !== undefined) setHoverDetail({ key: detailTarget.key, value, read: onHover });
-    }).catch(() => {});
+    for (const [key, hit] of targets) {
+      if (exactDetail(key)) continue;
+      void readDetail(hit, request.signal).then(value => {
+        if (request.signal.aborted) return;
+        setDetails(prev => {
+          const values = new Map(prev?.read === onHover ? prev.values : []);
+          for (const id of values.keys()) if (!targets.has(id)) values.delete(id);
+          values.set(key, value);
+          return { read: onHover, values };
+        });
+      });
+    }
     return () => request.abort();
-  }, [detailTarget?.key, onHover]);
+  }, [detailTarget?.key, pinnedDetailKeys, onHover]);
   useEffect(() => {
     if (axes?.xId && axes.xId !== xVariable) setXVariable(axes.xId);
     else if (!availableAxisIds.has(xVariable)) setXVariable(availableAxes[0]?.variableId ?? '');
@@ -2353,48 +2299,42 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       setVisible(prev => ({ ...prev, ...nextMap }));
     }
   };
-  const calloutParts = (hit: PlotPointHit) => {
+  const telemetryNumber = (id: string, sampleId?: unknown) => historyTelemetryId(
+    availableAxes.find(axis => axis.variableId === id)?.reference?.telemetryId || seriesSettings(id)?.reference.telemetryId,
+    sampleId, id);
+  const calloutParts = (hit: PlotPointHit, detail = exactDetail(hit.key)) => {
     const seriesMeta = built.paths.find(item => item.id === hit.variableId);
-    const axisMeta = availableAxes.find(item => item.variableId === hit.variableId);
     const name = seriesMeta?.name ?? hit.variableId;
-    const telemetryId = axisMeta?.reference?.telemetryId || seriesSettings(hit.variableId)?.reference.telemetryId;
-    const unit = seriesMeta?.unit && seriesMeta.unit.toLocaleLowerCase() !== 'code' ? seriesMeta.unit : '';
+    const av = hit.point.axisValues;
+    const telemetryId = av ? undefined : telemetryNumber(hit.variableId, hit.point.sampleIdentity?.telemetryId);
+    const mode = modeForSeries(hit.variableId);
+    const unit = mode !== 'raw' && seriesMeta?.unit && seriesMeta.unit.toLocaleLowerCase() !== 'code' ? seriesMeta.unit : '';
     const color = seriesMeta?.color ?? '#0b57d0';
-    let exactValue = '';
-    let exactTime = '';
-    if (hoverDetail?.key === hit.key && hoverDetail.read === onHover) {
-      const lines = hoverDetail.value.split('\n');
-      exactValue = lines[0] ?? '';
-      exactTime = lines.slice(1).join(' ').trim();
-    }
+    const [exactValue, exactTime] = detail?.value?.split('\n') ?? [];
     const timeText = exactTime || formatReceiveTime(hit.point.receiveNs, 3);
-    const fallbackValue = hit.point.denseStateActivity
-      ? denseStateActivityText(hit.point)
-      : `${hit.point.bucketProjection ? '≈ ' : ''}${activeValueMode === 'raw' ? (hit.point.raw ?? hit.point.display ?? hit.point.engineering ?? '无值') : (hit.point.engineering ?? hit.point.display ?? hit.point.raw ?? '无值')}`;
-    const fullValueText = exactValue || fallbackValue;
-    const formatted = formatCalloutValue(fullValueText, 20, modeForSeries(hit.variableId) === 'raw');
-    return {
-      name,
-      telemetryId,
-      unit,
-      color,
-      timeText,
-      valueText: formatted.display,
-      fullValueText: formatted.full,
-      valueTruncated: formatted.truncated,
-    };
+    const reading = hit.point.denseStateActivity ? denseStateActivityText(hit.point)
+      : exactValue || historyReading(hit.point, mode);
+    const formatted = formatCalloutValue((hit.point.bucketProjection ? '≈ ' : '') + reading, 20, mode === 'raw');
+    const trajectory = explicitTrajectory(hit.variableId) ?? byId.get(hit.variableId)?.trajectory;
+    const ids = [trajectory?.xId || xVariable, trajectory?.yId || (av?.z ? yVariable : hit.variableId), trajectory?.zId || zVariable];
+    const axes = av ? (av.z ? [av.x, av.y, av.z] : [av.x, av.y]) : undefined;
+    const pairedIds = axes?.map((axis, i) => telemetryNumber(String(axis.sampleIdentity?.telemetryId || ids[i] || '')));
+    const paired = axes?.map((axis, i) => {
+      const exact = detail?.paired?.[i];
+      if (exact && exact !== '无值') return exact;
+      const axisMode = [trajectory?.xValueMode, trajectory?.yValueMode, trajectory?.zValueMode][i] || modeForSeries(ids[i]!);
+      return historyReading({ ...axis, engineering: axis.engineering || axis.value }, axisMode);
+    });
+    return { name, telemetryId, unit, color, timeText, pairedIds, paired,
+      valueText: formatted.display, fullValueText: formatted.full, valueTruncated: formatted.truncated };
   };
   const copyHitTimeAndValue = async (hit: PlotPointHit) => {
-    const info = calloutParts(hit);
+    const detail = exactDetail(hit.key) ?? await readDetail(hit, new AbortController().signal);
+    const info = calloutParts(hit, detail);
     let text = formatCompactCalloutText(info.name, info.telemetryId, info.timeText, info.fullValueText, info.unit);
-    if (hit.point.axisValues) {
-      const av = hit.point.axisValues;
-      const rows = [
-        `X: ${av.x.engineering ?? av.x.raw ?? av.x.value}`,
-        `Y: ${av.y.engineering ?? av.y.raw ?? av.y.value}`,
-        ...(av.z ? [`Z: ${av.z.engineering ?? av.z.raw ?? av.z.value}`] : []),
-      ];
-      text = `${info.name}\n${info.timeText}\n${rows.join('\n')}`;
+    if (info.paired) {
+      const rows = info.paired.map((value, i) => 'XYZ'[i] + (info.pairedIds?.[i] ? ' ' + info.pairedIds[i] : '') + ': ' + value);
+      text = info.name + '\n' + info.timeText + '\n' + rows.join('\n');
     }
     try {
       await navigator.clipboard?.writeText(text);
@@ -2540,20 +2480,19 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         }
       }
       const sample = anchor?.source;
-      const telemetryId = availableAxes.find(axis => axis.variableId === path.id)?.reference?.telemetryId
-        || seriesSettings(path.id)?.reference.telemetryId;
+      const telemetryId = telemetryNumber(path.id, sample?.sampleIdentity?.telemetryId);
       const name = telemetryId && telemetryId !== path.name ? `${path.name} (${telemetryId})` : path.name;
       const axisValue = sample?.axisValues?.y;
       const raw = axisValue?.raw ?? sample?.raw;
       const engineering = axisValue?.engineering ?? sample?.engineering ?? sample?.display;
-      const enumeration = path.isState && sample?.display && sample.display !== raw && sample.display !== sample.engineering
-        ? sample.display : undefined;
+      const enumeration = sample && !sample.axisValues ? historyStateText(sample) : undefined;
       const numberText = modeForValue === 'raw' || path.isState ? raw ?? engineering : engineering;
       const unit = sample && modeForValue !== 'raw' && !path.isState && path.unit.toLowerCase() !== 'code' ? path.unit : '';
       const exactValue = sample?.denseStateActivity ? denseStateActivityText(sample) : sample
         ? String(numberText ?? axisValue?.value ?? '无值') : '缺失或位于数据断点';
       const reading = formatCalloutValue(sample?.bucketProjection ? `≈ ${exactValue}` : exactValue, 25, modeForValue === 'raw' || path.isState);
-      const decorate = (text: string) => text + (enumeration ? `（${enumeration}）` : '') + (unit ? ` ${unit}` : '');
+      const decorate = (text: string) => (enumeration && !sample?.denseStateActivity
+        ? (sample?.bucketProjection ? '≈ ' : '') + enumeration : text) + (unit ? ' ' + unit : '');
       const timeText = sample ? formatReceiveTime(axisValue?.timeNs ?? sample.receiveNs, 3) : '—';
       return { id: path.id, name, heading: referenceHeading(path.name, telemetryId, referenceLabelWidth - 16),
         color: path.color, anchor, timeText, value: decorate(reading.display), exactValue: decorate(reading.full) };
@@ -3199,7 +3138,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
             y={isX ? SVG.top + 12 : Math.max(SVG.top + 12, coordinate - 4)}
             textAnchor={isX && closeToRight ? 'end' : 'start'} pointerEvents="none">{labelText}</text>
           {positioned.map(({ entry, visible, x, y }) => visible && entry.anchor &&
-            <HistorySampleLeader key={entry.id} seriesId={entry.id} color={entry.color} anchor={entry.anchor}
+            <PlotSampleLeader key={entry.id} seriesId={entry.id} color={entry.color} anchor={entry.anchor}
               x={x} y={y} width={cardWidth} height={REFERENCE_LABEL_HEIGHT}/>)}
           {positioned.filter(item => item.visible).map(({ entry, x, y }) => <g className="vh-reference-readout" key={entry.id}
             data-reference-series-id={entry.id} data-readout-dragging={referenceLabelPreview?.lineId === line.id
@@ -3252,6 +3191,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       <div className="vh-plot-legend-head" data-legend-grip="true" aria-hidden="true" title="拖动图例框"/>
       <div className="vh-plot-legend-items" data-columns={legendColumnsMode}>{built.paths.map((series, index) => {
         const trajectory = trajectoryLegend ? trajectories?.find(track => track.id === series.id) : undefined;
+        const id = telemetryNumber(series.id);
+        const legendName = id && id !== series.name ? series.name + ' (' + id + ')' : series.name;
         const original = byId.get(series.id)?.inputPointCount;
         const displayed = series.isolatedSamples?.count;
         const overview = original && displayed && original > displayed
@@ -3259,14 +3200,14 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         return <button key={series.id} data-legend-series-id={series.id} data-curve-transfer={!!onLegendCurveDrag}
       data-curve-dragging={legendCurveDragging === series.id || undefined}
       title={(trajectory ? [trajectory.label || '三维轨迹', trajectory.xId, trajectory.yId, trajectory.zId].join(' · ')
-        : [series.name, series.unit].filter(Boolean).join(' ')) + '\n' + overview + (onLegendCurveDrag ? '点击显隐曲线，拖到兼容子图可移动曲线，按 Alt 拖动图例框' : '点击显隐曲线，按 Alt 拖动图例框')}
+        : [legendName, series.unit].filter(Boolean).join(' ')) + '\n' + overview + (onLegendCurveDrag ? '点击显隐曲线，拖到兼容子图可移动曲线，按 Alt 拖动图例框' : '点击显隐曲线，按 Alt 拖动图例框')}
       aria-pressed={isSeriesVisible(series.id)} onClick={() => { if (!suppressLegendClick.current) toggleSeries(series.id); }}
       onPointerDown={event => startLegendCurve(event, series)} onPointerMove={moveLegendCurve}
       onPointerUp={event => endLegendCurve(event)} onPointerCancel={event => endLegendCurve(event, true)}
       onLostPointerCapture={event => endLegendCurve(event, true)}>
       <i style={{ background: series.color || COLORS[index % COLORS.length], height: Math.max(1, series.lineWidth ?? 1.8),
-        borderTop: series.linePattern === 'solid' ? undefined : `${Math.max(1, series.lineWidth ?? 1.8)}px dashed ${series.color || COLORS[index % COLORS.length]}` }}/><span>{trajectory ? trajectory.label || '三维轨迹' : series.name}</span>
-      {trajectory ? <small>{[trajectory.xId, trajectory.yId, trajectory.zId].join(' / ')}</small>
+        borderTop: series.linePattern === 'solid' ? undefined : `${Math.max(1, series.lineWidth ?? 1.8)}px dashed ${series.color || COLORS[index % COLORS.length]}` }}/><span>{trajectory ? trajectory.label || '三维轨迹' : legendName}</span>
+      {trajectory ? <small>{[trajectory.xId, trajectory.yId, trajectory.zId].map(id => telemetryNumber(id)).join(' / ')}</small>
         : series.unit && series.unit.toLocaleLowerCase() !== 'code' && <small>({series.unit})</small>}
     </button>;
       })}</div>
@@ -3294,8 +3235,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           : variant === 'selected' ? selectedAnchor : currentAnchor(hit);
         if (!position) return null;
         const anchor = { x: position.x * scaleSurfaceX, y: position.y * scaleSurfaceY };
-        const av = hit.point.axisValues;
-        return <HistoryPointCallout key={opts?.id ?? `callout-${variant}`}
+        return <PlotPointCallout key={opts?.id ?? `callout-${variant}`}
           anchor={anchor} color={info.color} seriesId={hit.variableId}
           containerW={containerW} containerH={containerH} offsetX={opts?.offsetX} offsetY={opts?.offsetY}
           className={`vh-plot-callout is-${variant}`}
@@ -3319,29 +3259,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           } : undefined}
           onPointerCancel={variant === 'pinned' ? () => { pinnedDrag.current = undefined; } : undefined}
           onDoubleClick={variant !== 'hover' ? event => { event.stopPropagation(); onInspect?.(hit.point, hit.variableId); } : undefined}>
-          <div className="vh-callout-head">
-            <span className="vh-callout-swatch" style={{ background: info.color }}/>
-            <span className="vh-callout-name" title={info.name}>{info.name}</span>
-            {info.telemetryId && info.telemetryId !== info.name && <span className="vh-callout-id" title={info.telemetryId}>{info.telemetryId}</span>}
-          </div>
-          <div className="vh-callout-time">{info.timeText}</div>
-          {av ? <div className="vh-callout-paired">
-            {(() => {
-              const fx = formatCalloutValue(String(av.x.engineering ?? av.x.raw ?? av.x.value));
-              const fy = formatCalloutValue(String(av.y.engineering ?? av.y.raw ?? av.y.value));
-              const fz = av.z ? formatCalloutValue(String(av.z.engineering ?? av.z.raw ?? av.z.value)) : undefined;
-              return <>
-                <div className="vh-callout-paired-row"><span>X</span><strong title={fx.full}>{fx.display}</strong></div>
-                <div className="vh-callout-paired-row"><span>Y</span><strong title={fy.full}>{fy.display}</strong></div>
-                {fz && <div className="vh-callout-paired-row"><span>Z</span><strong title={fz.full}>{fz.display}</strong></div>}
-              </>;
-            })()}
-          </div> : <div className="vh-callout-value" title={info.valueTruncated ? `精确值：${info.fullValueText}` : undefined}>
-            <span>{info.valueText}</span>
-            {info.unit && <small className="vh-callout-unit">{info.unit}</small>}
-            {hit.point.referenceValue && <small>参考 {hit.point.referenceValue}</small>}
-          </div>}
-        </HistoryPointCallout>;
+          <PlotCalloutContent {...info} referenceValue={hit.point.referenceValue}/>
+        </PlotPointCallout>;
       };
       const pinnedKeys = new Set(pinnedLabels.map(item => item.hit.key));
       const activeVariant = visibleHover ? 'hover' : 'selected';

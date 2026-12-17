@@ -348,6 +348,51 @@ struct CkPairAccumulator {
         return quint16(((255 - ((c0 + c1) % 255)) << 8) | (c1 == 0 ? 255 : c1));
     }
 };
+
+// Header coordinates are byte intervals in the final packet. A packed byte
+// belongs to the range only once, even when multiple roles share its bits.
+struct WireRange {
+    int headerFrom = 0, headerSize = 0;
+    int first = 0, last = -1;
+    bool valid = false;
+};
+
+WireRange wireRange(const CommandDefinition &command, const QString &start, const QString &end) {
+    const bool zlq = command.packetFormat == QLatin1String(CcsdsPusPacketFormat);
+    const bool tw2 = command.packetFormat == QLatin1String(LegacyVtcPacketFormat) && command.includeHeader;
+    const int bytes = zlq ? 16 : tw2 ? 8 : 0;
+    struct Bound { int index = -1, byte = -1; };
+    auto resolve = [&](const QString &name, bool last) -> Bound {
+        for (int i = 0; i < command.fields.size(); ++i) {
+            const auto &field = command.fields.at(i);
+            if (field.name != name) continue;
+            if (field.packetRole.isEmpty()) return {i, -1};
+            // Older editors wrote the individual CCSDS field name.
+            if (!zlq || field.packetBitOffset < 0 || field.packetBitOffset >= 128 ||
+                field.packetBitWidth < 1 || field.packetBitWidth > 128 - field.packetBitOffset ||
+                field.packetRole == "packet_checksum") return {};
+            return {-1, (field.packetBitOffset + (last ? field.packetBitWidth - 1 : 0)) / 8};
+        }
+        static const QRegularExpression pattern(QStringLiteral("^@(tw2|zlq):([0-9]{1,2})-([0-9]{1,2})$"));
+        const auto match = pattern.match(name);
+        if (!bytes || !match.hasMatch() || match.captured(1) != command.packetFormat) return {};
+        const int from = match.captured(2).toInt(), to = match.captured(3).toInt();
+        if (from > to || to >= bytes) return {};
+        return {-1, last ? to : from};
+    };
+    const auto a = resolve(start, false), b = resolve(end, true);
+    WireRange range;
+    if ((a.index < 0 && a.byte < 0) || (b.index < 0 && b.byte < 0)) return range;
+    if (a.byte >= 0) {
+        range.headerFrom = a.byte;
+        range.headerSize = (b.byte >= 0 ? b.byte + 1 : bytes) - a.byte;
+        if (range.headerSize <= 0 || command.usesZlqMemoryLayout()) return {};
+    } else if (b.byte >= 0 || a.index > b.index) return {};
+    range.first = std::max(0, a.index);
+    range.last = b.index;
+    range.valid = true;
+    return range;
+}
 } // namespace
 
 bool validateChecksumDefinition(const CommandDefinition &command, int checksumFieldIndex,
@@ -374,17 +419,10 @@ bool validateChecksumDefinition(const CommandDefinition &command, int checksumFi
     const QString endName = field.checksum.endField.trimmed();
     if (startName.isEmpty() || endName.isEmpty())
         return fail(QStringLiteral("%1：必须选择起始字段和结束字段").arg(field.name));
-    int startIndex = -1;
-    int endIndex = -1;
-    for (int index = 0; index < command.fields.size(); ++index) {
-        if (command.fields.at(index).name == startName) startIndex = index;
-        if (command.fields.at(index).name == endName) endIndex = index;
-    }
-    if (startIndex < 0 || endIndex < 0)
-        return fail(QStringLiteral("%1：起始字段或结束字段不存在").arg(field.name));
-    if (startIndex > endIndex)
-        return fail(QStringLiteral("%1：起始字段不能位于结束字段之后").arg(field.name));
-    if (endIndex >= checksumFieldIndex)
+    const auto range = wireRange(command, startName, endName);
+    if (!range.valid)
+        return fail(QStringLiteral("%1：起始字段或结束字段不存在、顺序无效或帧头与当前包格式不匹配").arg(field.name));
+    if (range.last >= checksumFieldIndex)
         return fail(QStringLiteral("%1：结束字段必须位于当前校验和字段之前").arg(field.name));
     return true;
 }
@@ -560,7 +598,18 @@ QJsonArray normalizedBitItems(const FieldDefinition &field) {
         FieldDefinition optionField;
         optionField.inputOptions = candidates;
         optionField.enumValues = candidateMap;
-        item.insert(QStringLiteral("candidate_values"), normalizedEnumEntries(optionField));
+        auto entries = normalizedEnumEntries(optionField);
+        // JSON numbers above 2^53-1 are lossy in the browser. Retain exact
+        // integer candidates for 64-bit fields through reopening and editing.
+        for (int i = 0; i < entries.size(); ++i) {
+            auto candidate = entries.at(i).toObject();
+            const auto integer = candidate.value(QStringLiteral("value")).toInteger(-1);
+            if (integer > 9007199254740991LL) {
+                candidate.insert(QStringLiteral("value"), QStringLiteral("0x") + QString::number(integer, 16).toUpper());
+                entries[i] = candidate;
+            }
+        }
+        item.insert(QStringLiteral("candidate_values"), entries);
         result.append(item);
         ++index;
     }
@@ -934,22 +983,18 @@ void appendUnsigned(QByteArray *output, quint64 value, int size, bool little) {
 }
 
 bool calculateFieldChecksum(const FieldChecksumDefinition &definition,
-                            const QList<FieldDefinition> &fields,
+                            const CommandDefinition &command, const QByteArray &header,
                             const QList<QByteArray> &fieldChunks,
                             const QList<int> &chunkFieldIndices,
                             int checksumFieldIndex, QByteArray *output,
                             quint64 *value, QString *error) {
+    const auto &fields = command.fields;
     if (!output || !value || checksumFieldIndex < 0 || checksumFieldIndex >= fields.size()) {
         if (error) *error = QStringLiteral("字段级校验和上下文无效");
         return false;
     }
-    int startIndex = -1;
-    int endIndex = -1;
-    for (int index = 0; index < fields.size(); ++index) {
-        if (fields.at(index).name == definition.startField) startIndex = index;
-        if (fields.at(index).name == definition.endField) endIndex = index;
-    }
-    if (startIndex < 0 || endIndex < 0 || startIndex > endIndex || endIndex >= checksumFieldIndex) {
+    const auto range = wireRange(command, definition.startField, definition.endField);
+    if (!range.valid || range.last >= checksumFieldIndex || range.headerFrom + range.headerSize > header.size()) {
         if (error) *error = QStringLiteral("%1：校验和覆盖范围无效").arg(fields.at(checksumFieldIndex).name);
         return false;
     }
@@ -973,11 +1018,8 @@ bool calculateFieldChecksum(const FieldChecksumDefinition &definition,
     quint16 sum = 0;
     CkPairAccumulator pair;
     int highByte = -1;
-    for (int chunkIndex = 0; chunkIndex < fieldChunks.size(); ++chunkIndex) {
-        if (chunkIndex >= chunkFieldIndices.size()) continue;
-        const int fieldIndex = chunkFieldIndices.at(chunkIndex);
-        if (fieldIndex < startIndex || fieldIndex > endIndex) continue;
-        for (const char byte : fieldChunks.at(chunkIndex)) {
+    auto accumulate = [&](const QByteArray &chunk) {
+        for (const char byte : chunk) {
             if (kind == FieldSum::Bytes) {
                 sum = quint16(sum + quint8(byte));
             } else if (kind == FieldSum::BigEndianWords) {
@@ -991,6 +1033,11 @@ bool calculateFieldChecksum(const FieldChecksumDefinition &definition,
                 pair.add(quint8(byte));
             }
         }
+    };
+    if (range.headerSize) accumulate(header.mid(range.headerFrom, range.headerSize));
+    for (int chunkIndex = 0; chunkIndex < fieldChunks.size(); ++chunkIndex) {
+        const int index = chunkFieldIndices.at(chunkIndex);
+        if (index >= range.first && index <= range.last) accumulate(fieldChunks.at(chunkIndex));
     }
     if (highByte >= 0) {
         if (error) *error = QStringLiteral("%1：按 16 位字累加时，校验范围的字节数必须为偶数。").arg(fields.at(checksumFieldIndex).name);
@@ -1099,14 +1146,11 @@ bool validateComputedLengthDefinition(const CommandDefinition &command, int fiel
     const auto fail = [&](const QString &message) { if (error) *error = message; return false; };
     if (!QStringList{"uint8", "uint16", "uint32"}.contains(definition.resultType)) return fail(QStringLiteral("自动长度结果类型只支持 uint8、uint16、uint32"));
     if (definition.byteOrder != QStringLiteral("big") && definition.byteOrder != QStringLiteral("little")) return fail(QStringLiteral("自动长度字节序无效"));
-    int start = -1, end = -1;
-    for (int i = 0; i < command.fields.size(); ++i) {
-        if (command.fields.at(i).name == definition.startField) start = i;
-        if (command.fields.at(i).name == definition.endField) end = i;
-    }
-    if (start < 0 || end < 0 || start > end) return fail(QStringLiteral("自动长度的起始/结束字段不存在或顺序无效"));
-    quint64 knownBytes = 0;
-    for (int i = start; i <= end; ++i) {
+    const auto range = wireRange(command, definition.startField, definition.endField);
+    if (!range.valid) return fail(QStringLiteral("自动长度的起始/结束字段不存在或顺序无效"));
+    quint64 knownBytes = range.headerSize;
+    for (int i = range.first; i <= range.last; ++i) {
+        if (!command.fields.at(i).packetRole.isEmpty()) continue;
         QString wire = resolvedOutputDataType(command.fields.at(i)).toLower(); wire.remove("inv");
         if (wire == QStringLiteral("值")) continue;
         if (wire == QStringLiteral("uint08") || wire == QStringLiteral("sint08")) knownBytes += 1;
@@ -3627,14 +3671,11 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
     for (int fieldIndex = 0; fieldIndex < command.fields.size(); ++fieldIndex) {
         const auto &field = command.fields.at(fieldIndex);
         if (resolvedInputDataType(field) != QStringLiteral("自动长度")) continue;
-        int start = -1, end = -1, output = -1;
-        for (int i = 0; i < command.fields.size(); ++i) {
-            if (command.fields.at(i).name == field.computedLength.startField) start = i;
-            if (command.fields.at(i).name == field.computedLength.endField) end = i;
-        }
-        quint64 length = 0;
+        const auto range = wireRange(command, field.computedLength.startField, field.computedLength.endField);
+        int output = -1;
+        quint64 length = range.headerSize;
         for (int i = 0; i < fieldChunks.size(); ++i) {
-            if (chunkFieldIndices.at(i) >= start && chunkFieldIndices.at(i) <= end) length += quint64(fieldChunks.at(i).size());
+            if (chunkFieldIndices.at(i) >= range.first && chunkFieldIndices.at(i) <= range.last) length += quint64(fieldChunks.at(i).size());
             if (chunkFieldIndices.at(i) == fieldIndex) output = i;
         }
         const int width = field.computedLength.resultType == "uint8" ? 1 : field.computedLength.resultType == "uint16" ? 2 : 4;
@@ -3647,36 +3688,50 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
             {"end_field", field.computedLength.endField}, {"result_type", field.computedLength.resultType},
             {"byte_order", field.computedLength.byteOrder}, {"value", qint64(length)}, {"hex", CommandEncoder::hex(encodedLength)}});
     }
-    bool hasFieldChecksum = false;
-    for (const auto &field : command.fields)
-        hasFieldChecksum = hasFieldChecksum || resolvedInputDataType(field) == QStringLiteral("校验和");
-    for (int fieldIndex = 0; fieldIndex < command.fields.size(); ++fieldIndex) {
-        const auto &field = command.fields.at(fieldIndex);
+    bool hasFieldChecksum = false, needsHeader = false;
+    for (const auto &field : command.fields) {
         if (resolvedInputDataType(field) != QStringLiteral("校验和")) continue;
         hasFieldChecksum = true;
-        QByteArray checksumBytes;
-        quint64 checksumValue = 0;
-        if (!calculateFieldChecksum(field.checksum, command.fields, fieldChunks, chunkFieldIndices,
-                                    fieldIndex, &checksumBytes, &checksumValue, &result.errorMessage)) {
-            result.errorCode = QStringLiteral("CHECKSUM_CONFIG_INVALID");
-            return result;
-        }
-        int chunkIndex = -1;
-        for (int index = 0; index < chunkFieldIndices.size(); ++index)
-            if (chunkFieldIndices.at(index) == fieldIndex) { chunkIndex = index; break; }
-        if (chunkIndex < 0) {
-            result.errorCode = QStringLiteral("CHECKSUM_CONFIG_INVALID");
-            result.errorMessage = QStringLiteral("校验和字段没有对应的 wire bytes：%1").arg(field.name);
-            return result;
-        }
-        fieldChunks[chunkIndex] = checksumBytes;
-        bodySegments[segmentByChunk.at(chunkIndex)].bytes = checksumBytes;
-        bodySegments[segmentByChunk.at(chunkIndex)].length = checksumBytes.size();
-        result.fieldChecksums.append({fieldIndex, field.name, field.checksum.algorithm,
-                                      field.checksum.startField, field.checksum.endField,
-                                      field.checksum.resultType, field.checksum.byteOrder,
-                                      checksumValue, checksumBytes});
+        needsHeader |= wireRange(command, field.checksum.startField, field.checksum.endField).headerSize > 0;
     }
+    // Header lengths depend on the padded body. Resolve dependent checksums
+    // together, in definition order, after those lengths have been written.
+    auto finishChecksums = [&](const QByteArray &header, QByteArray *body) {
+        for (int fieldIndex = 0; fieldIndex < command.fields.size(); ++fieldIndex) {
+            const auto &field = command.fields.at(fieldIndex);
+            if (resolvedInputDataType(field) != QStringLiteral("校验和")) continue;
+            QByteArray checksumBytes;
+            quint64 checksumValue = 0;
+            if (!calculateFieldChecksum(field.checksum, command, header, fieldChunks, chunkFieldIndices,
+                                        fieldIndex, &checksumBytes, &checksumValue, &result.errorMessage)) {
+                result.errorCode = QStringLiteral("CHECKSUM_CONFIG_INVALID");
+                return false;
+            }
+            int chunkIndex = -1;
+            for (int index = 0; index < chunkFieldIndices.size(); ++index)
+                if (chunkFieldIndices.at(index) == fieldIndex) { chunkIndex = index; break; }
+            if (chunkIndex < 0) {
+                result.errorCode = QStringLiteral("CHECKSUM_CONFIG_INVALID");
+                result.errorMessage = QStringLiteral("校验和字段没有对应的 wire bytes：%1").arg(field.name);
+                return false;
+            }
+            if (checksumBytes.size() != fieldChunks.at(chunkIndex).size()) {
+                result.errorCode = "CHECKSUM_CONFIG_INVALID";
+                result.errorMessage = QStringLiteral("校验结果长度与字段宽度不一致");
+                return false;
+            }
+            if (body) body->replace(bodySegments.at(segmentByChunk.at(chunkIndex)).offset, checksumBytes.size(), checksumBytes);
+            fieldChunks[chunkIndex] = checksumBytes;
+            bodySegments[segmentByChunk.at(chunkIndex)].bytes = checksumBytes;
+            bodySegments[segmentByChunk.at(chunkIndex)].length = checksumBytes.size();
+            result.fieldChecksums.append({fieldIndex, field.name, field.checksum.algorithm,
+                                          field.checksum.startField, field.checksum.endField,
+                                          field.checksum.resultType, field.checksum.byteOrder,
+                                          checksumValue, checksumBytes});
+        }
+        return true;
+    };
+    if (hasFieldChecksum && !needsHeader && !finishChecksums({}, nullptr)) return result;
     if (!hasFieldChecksum && command.auxChecksumOutputField > 0) {
         const int start = command.auxChecksumStartField - 1;
         const int end = command.auxChecksumEndField - 1;
@@ -3695,7 +3750,7 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
         legacy.byteOrder = QStringLiteral("big");
         QByteArray checksumBytes;
         quint64 checksumValue = 0;
-        if (!calculateFieldChecksum(legacy, command.fields, fieldChunks, chunkFieldIndices,
+        if (!calculateFieldChecksum(legacy, command, {}, fieldChunks, chunkFieldIndices,
                                     output, &checksumBytes, &checksumValue, &result.errorMessage)) {
             result.errorCode = "AUX_CHECKSUM_CONFIG_INVALID";
             return result;
@@ -3927,6 +3982,9 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
                     {"result_type", "uint16"}, {"byte_order", "big"},
                     {"value", qint64(dataLength)}, {"hex", CommandEncoder::hex(encoded.mid(4, 2))}});
         }
+        // Several header roles share a byte. Refresh previews after all bits were written.
+        for (auto &segment : result.segments) segment.bytes = encoded.mid(segment.offset, segment.length);
+        if (needsHeader && !finishChecksums(encoded.left(16), &body)) return result;
         encoded.replace(16, body.size(), body);
         for (auto segment : bodySegments) {
             segment.offset += 16;
@@ -3984,6 +4042,7 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
         appendUnsigned(&header, quint64(body.size() + 2), 2, false);
         header.append(char(command.packetType));
         header.append(char(body.size()));
+        if (needsHeader && !finishChecksums(header, &body)) return result;
         encoded.append(header);
         encoded.append(body);
         quint8 sum = 0;

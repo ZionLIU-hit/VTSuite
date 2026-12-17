@@ -404,13 +404,20 @@ export class TelecommandService {
         const rows = files.map((file, index) => {
           const source = registered[index];
           file.sourceId = source.id; file.resourceId = resourceId(source.id, ''); file.path = source.absolutePath;
+          const alias = typeof file.generatedSourceId === 'string' && typeof file.generatedRelativePath === 'string'
+            ? scope.sources.find(s => s.id === file.generatedSourceId && s.type === 'directory' &&
+                path.relative(path.resolve(s.absolutePath, file.generatedRelativePath as string), source.absolutePath) === '')
+            : undefined;
           return { resourceId: file.resourceId, targetType: file.target_type ?? file.targetType,
+            ...(alias && { generatedAlias: resourceId(alias.id, file.generatedRelativePath as string) }),
             sourceCommandId: file.source_command_id ?? file.sourceCommandId,
             payloadSemantics: file.binary_payload_semantics ?? file.payloadSemantics ?? 'command_payload' };
         });
         const fresh = await this.access.forModel(scope.modelId, signal); fresh.actor = scope.actor;
         for (let offset = 0; offset < rows.length; offset += 100) {
           const ids = new Set(registered.slice(offset, offset + 100).map(source => source.id));
+          for (const file of files.slice(offset, offset + 100))
+            if (typeof file.generatedSourceId === 'string') ids.add(file.generatedSourceId);
           const chunkScope = { ...fresh, sources: fresh.sources.filter(source => ids.has(source.id)) };
           await this.runtime.call('tc.bin.workset.openBatch', this.access.nativeArguments(chunkScope, { rows: rows.slice(offset, offset + 100) }), signal);
         }

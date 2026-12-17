@@ -231,7 +231,7 @@ function GenerationView({ controller, state, compose, picker }: { controller: Te
         commands={state.protocolDraft?.commands} disabled={!!state.busy}
         onChange={next => controller.setValue(field.name, next)} onBlur={() => void controller.flushValues()}/>;
     }
-    return <ValueEditor key={resetKey} field={field} preview={preview} index={index} value={value} onChange={value => controller.setValue(field.name, value)} onBlur={() => void controller.flushValues()} onLookupValidity={valid => setInvalidLookupFields(current => valid ? current.filter(name => name !== field.name) : current.includes(field.name) ? current : [...current, field.name])} onBits={() => controller.patch({ modal: { kind: 'bits', field, values: typeof generationValues[field.name] === 'object' ? { ...generationValues[field.name] } : {} } })}/>;
+    return <ValueEditor key={resetKey} field={field} preview={preview} index={index} value={value} onChange={value => controller.setValue(field.name, value)} onBlur={() => void controller.flushValues()} onLookupValidity={valid => setInvalidLookupFields(current => valid ? current.filter(name => name !== field.name) : current.includes(field.name) ? current : [...current, field.name])} onBits={() => controller.patch({ modal: { kind: 'bits', field, initial: value } })}/>;
   };
   return <div className="vtc-command-view vtc-generation-view" data-special={special || undefined}>
     <div className="vtc-command-heading"><div title={state.definition?.name}>{picker ? <div className="vtc-preset-choice"><strong>{state.definition?.name}</strong>{picker}</div>

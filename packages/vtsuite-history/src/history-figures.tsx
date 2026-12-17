@@ -1,3 +1,4 @@
+import { historyReading, historyEnum } from './history-readings.js';
 import { AxisBindings, type AxisBinding } from './history-axis-bindings.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -139,7 +140,7 @@ export function resizeFigure(config: HistoryFigure, layout: HistoryFigure['layou
 
 function referenceForColumn(column: HistoryQueryTab['columns'][number]): Reference {
   return { sourceId: String(column.referenceSourceId ?? ''), packetId: String(column.packetId ?? ''),
-    telemetryId: String(column.telemetryId ?? column.id) };
+    telemetryId: String(column.telemetryId ?? '').trim() || column.id };
 }
 
 function columnForReference(reference: Reference, columns: HistoryQueryTab['columns']) {
@@ -1403,17 +1404,18 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     return () => { request.abort(); };
   }, [controller, tab.queryId, idKey, panel.type, fromNs, toNs, readWidth, tab.valueMode, xId, yId, zId, toleranceNs, valueModesKey, trajectoriesKey,
     plotBaseKey, plotWindowKey, fullWindow]);
-  const readExactHover = useCallback(async (point: HistoricalPlotPoint, variableId: string, signal: AbortSignal) => {
+  const readExactHover = useCallback(async (point: HistoricalPlotPoint, variableId: string, signal: AbortSignal, mode?: 'raw' | 'engineering') => {
     const result = await controller.inspectSample(tab.queryId, variableId, point, signal);
     const sample = result?.sample as Json | undefined;
     if (!sample) return;
-    const raw = sample.raw_value ?? sample.raw ?? sample.rawHex ?? '';
-    const decoded = sample.engineering_value ?? sample.engineering ?? sample.display_value ?? sample.display ?? sample.enum_text ?? '';
     const telemetryId = typeof point.sampleIdentity?.telemetryId === 'string'
       ? point.sampleIdentity.telemetryId : undefined;
-    const hoverMode = historyHoverValueMode(tab.valueMode, panel.type, variableId, telemetryId, hoverValueModesBySeriesId);
-    const value = hoverMode === 'raw' ? String(raw)
-      : hoverMode === 'both' ? `${String(raw)} / ${String(decoded)}` : String(decoded);
+    const hoverMode = tab.valueMode === 'both' ? 'both' : mode ??
+      historyHoverValueMode(tab.valueMode, panel.type, variableId, telemetryId, hoverValueModesBySeriesId);
+    const value = historyReading({
+      raw: sample.raw_value ?? sample.raw ?? sample.rawHex, engineering: sample.engineering_value ?? sample.engineering,
+      enumText: sample.enum_text || sample.enumText || sample.stateText || historyEnum(point), display: sample.display_value ?? sample.display,
+    }, hoverMode);
     const timeNs = String(sample.receive_ns ?? sample.time_ns ?? point.receiveNs);
     return `${value || '无值'}\n${formatReceiveTime(timeNs, 3)}`;
   }, [controller, tab.queryId, tab.valueMode, panel.type, valueModesKey, trajectoriesKey]);

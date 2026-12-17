@@ -133,8 +133,10 @@ function isolatedSeries(series: ViewportSeries, data: ViewportData, bytes: DataV
     const sequence = bytes.getBigInt64(offset+16,true).toString(), segment = bytes.getBigInt64(offset+24,true).toString();
     const [session,source,channel,clockDomain] = data.streams[bytes.getUint32(offset+48,true)]!;
     const frame=bytes.getInt32(offset+52,true), ordinal=bytes.getInt32(offset+56,true);
+    const label = bytes.getUint32(offset + 64, true);
     const precise=exact.get(i), rv=bytes.getFloat64(offset+32,true), ev=bytes.getFloat64(offset+40,true);
     return { receiveNs: received.toString(), session, source, channel, sequence, frame, timeSegment:segment,
+      display: label ? data.labels[label - 1] : undefined,
       breakBefore:true, quality:qualityNames[bytes.getUint8(offset+61)],
       raw:precise?.raw || (Number.isFinite(rv)?String(rv):undefined),
       engineering:precise?.engineering || (Number.isFinite(ev)?String(ev):undefined),

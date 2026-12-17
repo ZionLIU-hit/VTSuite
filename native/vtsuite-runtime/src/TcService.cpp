@@ -1,6 +1,7 @@
 #include "RpcPageBudget.h"
 #include <QRegularExpression>
 #include "TcService.h"
+#include "TcControlTemplate.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
 #include <QCryptographicHash>
@@ -231,7 +232,11 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
     if (generator == "normal") { definition.commandId = "TC_001"; definition.name = "新指令"; vtc::FieldDefinition field; field.name = "参数1"; field.inputType = "uint08"; field.outputType = "uint08"; field.metadata["definition_default"] = 0; definition.fields.append(field); }
     else { require(generator == "memory_write" || generator == "memory_dump", "INVALID_ARGUMENT", "指令模板类型无效。"); vtc::CommandCatalog templates; vtc::MemorySymbolService::ensureMemoryCommands(&templates); for (const auto& candidate : templates.logicalCommands()) if (candidate.generatorType == generator) { definition = candidate; break; } }
     const auto packetFormat = p.value("packetFormat").toString(p.value("packet_format").toString(vtc::LegacyVtcPacketFormat));
-    require(packetFormat == vtc::LegacyVtcPacketFormat || packetFormat == vtc::CcsdsPusPacketFormat, "INVALID_PACKET_FORMAT", "包格式必须为 tw2 或 zlq。");
+    if (packetFormat == "sunwise_control") {
+      require(generator == "normal", "INVALID_ARGUMENT", "主控源包只支持普通指令。");
+      return {{"status", "OK"}, {"definition", vtc::CommandCatalog::toJson(controlPacketTemplate(p))}};
+    }
+    require(packetFormat == vtc::LegacyVtcPacketFormat || packetFormat == vtc::CcsdsPusPacketFormat, "INVALID_PACKET_FORMAT", "包格式必须为 tw2、zlq 或 sunwise_control。");
     definition.packetFormat = packetFormat;
     if (packetFormat == vtc::CcsdsPusPacketFormat) {
       const auto headers = vtc::defaultCcsdsPusHeaderFields();

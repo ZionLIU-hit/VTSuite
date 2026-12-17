@@ -1,6 +1,9 @@
+import { LivePlotLabels, livePlotState, type LiveLabelMenu, type LiveLabelTarget, type LiveReading } from './live-plot-labels.js';
+import { formatCalloutValue } from './plot-callout.js';
+import { formatReceiveTime } from './plot-clock.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { identity, refKey, type Definition, type Page, type PlotSample as StatePlotSample, type Reference, type TmState, type TelemetryController } from './controller.js';
+import { identity, indexDefinitions, refKey, type Definition, type Page, type PlotSample as StatePlotSample, type Reference, type TmState, type TelemetryController } from './controller.js';
 import { telemetrySearch } from './telemetry-search.js';
 import {
   PLOT_COLORS, createPlotTemplate, defaultPlotSettings, exportVtmPlotTemplate, findNearestPlotPoint, finiteExtent, importVtmPlotTemplate, isolatedPlotPoints, linePath, niceTicks,
@@ -35,9 +38,8 @@ function LivePlotSwatch({ color, width, pattern = 'solid' }: {
     <path d="M1 6H17" stroke={color} strokeWidth={Math.min(8, Math.max(1, width))} strokeDasharray={dashForPattern(pattern)} strokeLinecap="round"/>
   </svg>;
 }
-const fullTimeText = (value: number, relative = false) => Number.isFinite(value) ? relative ? `${numberText(value / 1000)} s from first sample` : new Date(value).toLocaleString() : '—';
 const sameRefs = (a: Reference[], b: Reference[]) => a.length === b.length && a.every((ref, index) => plotReferenceKey(ref) === plotReferenceKey(b[index]!));
-const withAxis = (range: [number, number]): AxisRange => ({ automatic: false, min: range[0], max: range[1] });
+const withAxis = (axis: AxisRange, range: [number, number]): AxisRange => ({ ...axis, automatic: false, min: range[0], max: range[1] });
 const dashForPattern=(pattern:PlotSettings['series'][number]['linePattern'])=>pattern==='dash'?'8 4':pattern==='dash-dot'?'7 3 1 3':pattern==='dot'?'2 3':undefined;
 function definitionName(value?: Definition, reference?: Reference) {
   return String(value?.name ?? value?.displayName ?? reference?.telemetryId ?? '遥测');
@@ -181,7 +183,7 @@ export function LivePlot(props:LivePlotProps) {
   const activePanel=panels.find(panel=>panel.id===selectedPanelId)??panels[0];
   const fitAll=()=>setPanels(current=>current.map(panel=>{
     const settings=structuredClone(panel.settings);
-    for(const axis of ['x','left','right','y','z'] as const)settings.axes[axis]={automatic:true};
+    for(const axis of ['x','left','right','y','z'] as const)settings.axes[axis]={automatic:true,label:settings.axes[axis].label};
     settings.view3d={azimuth:45,elevation:28,zoom:1};
     return {...panel,settings};
   }));
@@ -310,20 +312,14 @@ interface LivePlotPlottedPoint extends PlotPoint {
   dataX: number;
   dataY: number;
   dataZ?: number;
-  rawDisplay?: string;
   sample: StatePlotSample;
 }
-interface LivePlotHit {
-  seriesKey: string;
-  seriesLabel: string;
-  color: string;
+interface LivePlotHit extends LiveLabelTarget {
   x: number;
   y: number;
   dataX: number;
   dataY: number;
   dataZ?: number;
-  valueText: string;
-  timeText: string;
 }
 interface DragState { pointerId: number; x: number; y: number; ranges: Record<PlotAxis, [number, number]>; mode: 'pan' | 'rotate' | 'guide'; view: PlotSettings['view3d']; guideId?: string }
 
@@ -344,6 +340,8 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   const [hover, setHover] = useState<HoverPoint>();
   const [hoverHit, setHoverHit] = useState<LivePlotHit>();
   const [selectedHit, setSelectedHit] = useState<LivePlotHit>();
+  const [labelMenu, setLabelMenu] = useState<LiveLabelMenu>();
+  const contextStart = useRef<{ x: number; y: number }>();
   const pointerDownHit = useRef<{ x: number; y: number; hit?: LivePlotHit; guide?: boolean }>();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -443,34 +441,39 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   useEffect(() => { if (!page) safeSet(state.modelId, settings); }, [state.modelId, settings, page?.id]);
 
   const definitions = useMemo(() => state.definitions.map((definition, index) => ({ definition, index, reference: identity(definition) })), [state.definitions]);
-  const definitionByKey = useMemo(() => new Map(definitions.map(item => [refKey(item.reference), item.definition])), [definitions]);
+  const definitionByKey = useMemo(() => {
+    const index = indexDefinitions(state.definitions);
+    for (const item of definitions) index.set(refKey(item.reference), item.definition);
+    return index;
+  }, [definitions, state.definitions]);
   const samples = (page ? state.plotStreams[page.id]?.samples ?? [] : state.plotSamples) as StatePlotSample[];
   const references = settings.references;
   const type = settings.type;
+  const labelScope = JSON.stringify([state.modelId, page?.id, panelId, type, references.map(refKey)]);
   useEffect(() => {
     setHoverHit(undefined);
     setSelectedHit(undefined);
-  }, [type]);
+    setLabelMenu(undefined);
+  }, [labelScope]);
   useEffect(() => {
-    if (!samples.length) {
-      setHoverHit(undefined);
-      setSelectedHit(undefined);
-    }
-  }, [samples.length]);
+    if (hoverHit && !samples.includes(hoverHit.sample)) setHoverHit(undefined);
+    if (selectedHit && !samples.includes(selectedHit.sample)) setSelectedHit(undefined);
+    if (labelMenu?.target && !samples.includes(labelMenu.target.sample)) setLabelMenu(undefined);
+  }, [samples[0]]);
   const xReference = references[0];
   const xySeries = type === 'xy' ? settings.series.filter(series => plotReferenceKey(series.reference) !== plotReferenceKey(xReference!)) : settings.series;
   const visibleLines = type === 'xy' ? xySeries.filter(series => series.visible) : settings.series.filter(series => series.visible);
   const valueAt = (sample: StatePlotSample, reference?: Reference, valueMode: 'decoded'|'raw' = 'decoded') => reference ? plotSampleValue(sample,reference,valueMode) : undefined;
 
+  const axisSeries = references.slice(0, 3).map(ref => settings.series.find(s => refKey(s.reference) === refKey(ref)));
   const xValues = type === 'time' || type === 'step' ? samples.map(sample => sample.time)
-    : type === 'xy' ? samples.map(sample => valueAt(sample, xReference,settings.series.find(series=>plotReferenceKey(series.reference)===plotReferenceKey(xReference!))?.valueMode)).filter((value): value is number => Number.isFinite(value))
-      : references.length ? samples.map(sample => valueAt(sample, references[0],settings.series.find(series=>plotReferenceKey(series.reference)===plotReferenceKey(references[0]!))?.valueMode)).filter((value): value is number => Number.isFinite(value)) : [];
+    : samples.map(sample => valueAt(sample, xReference, axisSeries[0]?.valueMode)).filter((value): value is number => Number.isFinite(value));
   const yValuesForAxis = (axis: 'left' | 'right') => type === 'xyz'
-    ? references[1] ? samples.map(sample => valueAt(sample, references[1],settings.series.find(series=>plotReferenceKey(series.reference)===plotReferenceKey(references[1]!))?.valueMode)).filter((value): value is number => Number.isFinite(value)) : []
+    ? references[1] ? samples.map(sample => valueAt(sample, references[1],axisSeries[1]?.valueMode)).filter((value): value is number => Number.isFinite(value)) : []
     : (type === 'xy' ? xySeries : settings.series)
       .filter(series => series.visible && series.axis === axis)
       .flatMap(series => samples.map(sample => valueAt(sample, series.reference,series.valueMode)).filter((value): value is number => Number.isFinite(value)));
-  const zValues = references.length >= 3 ? samples.map(sample => valueAt(sample, references[2],settings.series.find(series=>plotReferenceKey(series.reference)===plotReferenceKey(references[2]!))?.valueMode)).filter((value): value is number => Number.isFinite(value)) : [];
+  const zValues = type === 'xyz' && references.length >= 3 ? samples.map(sample => valueAt(sample, references[2],axisSeries[2]?.valueMode)).filter((value): value is number => Number.isFinite(value)) : [];
   const xRange = resolveRange(settings.axes.x, xValues, type === 'time' || type === 'step' ? [Date.now() - 60_000, Date.now()] : [0, 1]);
   const leftRange = resolveRange(type === 'xyz' || type === 'xy' ? settings.axes.y : settings.axes.left, yValuesForAxis('left'), [0, 1]);
   const rightRange = resolveRange(settings.axes.right, yValuesForAxis('right'), leftRange);
@@ -493,28 +496,27 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   const screenY = (value: number, range = valueRange) => scalePoint(value, range, [SVG.y, plotEndY], true);
   const projectedRanges = { x: xRange, y: leftRange, z: zRange };
   const projectedExtent = { x: SVG.x, y: SVG.y, width: SVG.widthPlot, height: SVG.heightPlot };
-  const xyzInputs: (PlotPoint3D | null)[] = samples.map(sample => {
+  const xyzInputs: (PlotPoint3D | null)[] = type !== 'xyz' ? [] : samples.map(sample => {
     if (references.length < 3) return null;
-    const [x, y, z] = references.map(reference => valueAt(sample, reference,settings.series.find(series=>plotReferenceKey(series.reference)===plotReferenceKey(reference))?.valueMode));
+    const [x, y, z] = references.map((reference, i) => valueAt(sample, reference, axisSeries[i]?.valueMode));
     return [x, y, z].every(value => Number.isFinite(value)) ? { x: x!, y: y!, z: z! } : null;
   });
   const xyzPoints = type === 'xyz' ? project3D(xyzInputs, projectedRanges, settings.view3d, projectedExtent) : [];
 
-  const lineGroups = visibleLines.map(series => {
+  const lineGroups = (type === 'xyz' ? [] : visibleLines).map(series => {
     const range = series.axis === 'right' ? rightRange : leftRange;
     const points: (LivePlotPlottedPoint | null)[] = [];
     for(const sample of samples){
       if(sample.gapBefore)points.push(null);
       const y=valueAt(sample,series.reference,series.valueMode);
       if((type==='time'||type==='step')&&!Number.isFinite(y)&&sample.quality[refKey(series.reference)]===undefined){if(series.valueMode==='raw')points.push(null);continue;}
-      const x=type==='time'||type==='step'?sample.time:type==='xy'?valueAt(sample,xReference):undefined;
+      const x=type==='time'||type==='step'?sample.time:type==='xy'?valueAt(sample,xReference,axisSeries[0]?.valueMode):undefined;
       if(!Number.isFinite(x)||!Number.isFinite(y)){points.push(null);continue;}
       points.push({
         x:screenX(x!),
         y:screenY(y!,range),
         dataX:x!,
         dataY:y!,
-        rawDisplay:sample.rawValues?.[refKey(series.reference)],
         sample,
       });
     }
@@ -566,7 +568,8 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   }, [definitions]);
   const seriesLabel = (definition: Definition | undefined, reference: Reference, series?:PlotSettings['series'][number]) => {
     const name = definitionName(definition, reference);
-    const label = series?.label?.trim() || name;
+    if (series?.label?.trim()) return series.label.trim();
+    const label = name;
     if (!duplicateNames.has(name)) return label;
     return [sourceNames.get(reference.sourceId) ?? reference.sourceId, definition?.subsystem || reference.packetId, label].filter(Boolean).join(' · ');
   };
@@ -692,7 +695,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     if(type!=='xy'||nextReferences.length<2)return;
     const next=defaultPlotSettings('xy',nextReferences);
     next.axes=structuredClone(settings.axes);
-    next.axes.x={automatic:true};next.axes.y={automatic:true};
+    next.axes.x={automatic:true,label:settings.axes.x.label};next.axes.y={automatic:true,label:settings.axes.y.label};
     next.view3d={...settings.view3d};next.showLegend=settings.showLegend;next.legend={...settings.legend};
     next.referenceLines=structuredClone(settings.referenceLines);
     for(const item of next.series){const previous=settings.series.find(series=>plotReferenceKey(series.reference)===plotReferenceKey(item.reference));if(previous)Object.assign(item,previous,{reference:item.reference});}
@@ -735,7 +738,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   const removeGuide = (id: string) => updateSettings(current => { current.referenceLines = current.referenceLines.filter(line => line.id !== id); return current; });
   const addManualSelection = () => applyReferences(selectedDefinitions.map(item => item.reference));
   const resetView = () => updateSettings(current => {
-    for (const axis of ['x', 'left', 'right', 'y', 'z'] as const) current.axes[axis] = { automatic: true };
+    for (const axis of ['x', 'left', 'right', 'y', 'z'] as const) current.axes[axis] = { automatic: true, label: current.axes[axis].label };
     current.view3d = { azimuth: 45, elevation: 28, zoom: 1 };
     return current;
   });
@@ -755,18 +758,14 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
       const candidate = findNearestPlotPoint(xyzPlotted, cursorX, cursorY, scaleX, scaleY, { monotonicX: false });
       if (!candidate) return undefined;
       const point = candidate.point;
-      const primarySeries = settings.series[0];
       return {
         seriesKey: 'xyz',
-        seriesLabel: '三维轨迹',
-        color: primarySeries?.color ?? PLOT_COLORS[0],
+        sample: point.sample,
         x: point.x,
         y: point.y,
         dataX: point.dataX,
         dataY: point.dataY,
         dataZ: point.dataZ,
-        valueText: `X ${numberText(point.dataX)} · Y ${numberText(point.dataY)} · Z ${numberText(point.dataZ ?? 0)}`,
-        timeText: fullTimeText(point.sample.time, !!page),
       };
     }
     let best: { series: PlotSettings['series'][number]; point: LivePlotPlottedPoint; distance: number } | undefined;
@@ -778,21 +777,49 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     }
     if (!best) return undefined;
     const key = refKey(best.series.reference);
-    const label = seriesLabel(definitionByKey.get(key), best.series.reference, best.series);
-    const valueText = best.series.valueMode === 'raw' && best.point.rawDisplay !== undefined
-      ? best.point.rawDisplay
-      : numberText(best.point.dataY);
-    return {
-      seriesKey: key,
-      seriesLabel: label,
-      color: best.series.color,
-      x: best.point.x,
-      y: best.point.y,
-      dataX: best.point.dataX,
-      dataY: best.point.dataY,
-      valueText,
-      timeText: type === 'time' || type === 'step' ? fullTimeText(best.point.dataX, !!page) : `X ${numberText(best.point.dataX)}`,
+    return { seriesKey: key, sample: best.point.sample, x: best.point.x, y: best.point.y,
+      dataX: best.point.dataX, dataY: best.point.dataY };
+  };
+  const trajectoryName = settings.series[0]?.label?.trim() || '三维轨迹';
+  const resolveReading = ({ seriesKey, sample }: LiveLabelTarget): LiveReading | undefined => {
+    const xyz = type === 'xyz';
+    const series = xyz ? settings.series[0] : visibleLines.find(s => refKey(s.reference) === seriesKey);
+    if (!series?.visible || xyz !== (seriesKey === 'xyz')) return;
+    const read = (s?: PlotSettings['series'][number]) => s && valueAt(sample, s.reference, s.valueMode);
+    const reading = (s: PlotSettings['series'][number], value: number) => {
+      const key = refKey(s.reference);
+      return livePlotState(sample, key, definitionByKey.get(key))
+        ?? (s.valueMode === 'raw' ? sample.rawValues?.[key] ?? String(value) : String(value));
     };
+    const dataX = isTimePlot ? sample.time : read(axisSeries[0]);
+    const ySeries = xyz ? axisSeries[1] : series;
+    const dataY = read(ySeries);
+    if (dataX === undefined || dataY === undefined || !ySeries) return;
+    const dataZ = xyz ? read(axisSeries[2]) : undefined;
+    if (xyz && dataZ === undefined) return;
+    const point = xyz ? project3D([{ x: dataX, y: dataY, z: dataZ! }], projectedRanges, settings.view3d, projectedExtent)[0]
+      : { x: screenX(dataX), y: screenY(dataY, series.axis === 'right' ? rightRange : leftRange) };
+    if (!point || point.x < SVG.x || point.x > plotEndX || point.y < SVG.y || point.y > plotEndY) return;
+    const definition = definitionByKey.get(seriesKey);
+    const unit = String(definition?.unit ?? '');
+    const value = formatCalloutValue(reading(ySeries, dataY), 20, ySeries.valueMode === 'raw');
+    return { ...point, name: xyz ? trajectoryName : seriesLabel(definition, series.reference, series),
+      telemetryId: isTimePlot ? series.reference.telemetryId : undefined, color: series.color,
+      timeText: formatReceiveTime(sample.timeNs, 3), unit: isTimePlot && unit.toLowerCase() !== 'code' ? unit : '',
+      fullValueText: value.full, valueText: value.display, valueTruncated: value.truncated,
+      paired: isTimePlot ? undefined : [reading(axisSeries[0]!, dataX), value.full, ...(xyz ? [reading(axisSeries[2]!, dataZ!)] : [])],
+      pairedIds: isTimePlot ? undefined : [axisSeries[0]!.reference.telemetryId, ySeries.reference.telemetryId,
+        ...(xyz ? [axisSeries[2]!.reference.telemetryId] : [])] };
+  };
+  const hoverReading = hoverHit && resolveReading(hoverHit);
+  const selectedReading = selectedHit && resolveReading(selectedHit);
+  const openLabelMenu = (event: React.MouseEvent<SVGSVGElement>) => {
+    event.preventDefault();
+    const start = contextStart.current;
+    if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 5) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const target = hitTestAtClient(event.currentTarget, event.clientX, event.clientY);
+    setLabelMenu({ left: event.clientX - rect.left, top: event.clientY - rect.top, target });
   };
   const updateHover = (point: { x: number; y: number }, snapped?: LivePlotHit) => {
     if (snapped) {
@@ -804,12 +831,13 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     setHover({ x: point.x, y: point.y, dataX: xRange[0] + xRatio * (xRange[1] - xRange[0]), dataY: leftRange[0] + yRatio * (leftRange[1] - leftRange[0]) });
   };
   const onPointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
+    contextStart.current = event.button === 2 ? { x: event.clientX, y: event.clientY } : undefined;
     const guide = (event.target as SVGElement).closest?.('[data-guide-id]')?.getAttribute('data-guide-id');
     if (event.button === 0) {
       pointerDownHit.current = {
         x: event.clientX,
         y: event.clientY,
-        hit: guide ? undefined : hitTestAtClient(event.currentTarget, event.clientX, event.clientY) ?? hoverHit,
+        hit: guide ? undefined : hitTestAtClient(event.currentTarget, event.clientX, event.clientY),
         guide: Boolean(guide),
       };
     }
@@ -836,6 +864,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     const active = drag.current;
     if (active && active.pointerId === event.pointerId) {
       const dx = event.clientX - active.x, dy = event.clientY - active.y;
+      if (contextStart.current && Math.hypot(dx, dy) < 5) return;
       if (active.mode === 'guide' && active.guideId) {
         const point = toSvgPoint(event), xRatio = Math.min(1, Math.max(0, (point.x - SVG.x) / SVG.widthPlot));
         const yRatio = 1 - Math.min(1, Math.max(0, (point.y - SVG.y) / SVG.heightPlot));
@@ -857,11 +886,11 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
       else updateSettings(current => {
         const box = svg.current?.getBoundingClientRect();
         const nextX = panRange(active.ranges.x, dx / (box?.width ?? SVG.width) * SVG.width, SVG.widthPlot);
-        current.axes.x = withAxis(nextX);
-        if (type === 'xy') current.axes.y = withAxis(panRange(active.ranges.y, -dy / (box?.height ?? SVG.height) * SVG.height, SVG.heightPlot));
+        current.axes.x = withAxis(current.axes.x, nextX);
+        if (type === 'xy') current.axes.y = withAxis(current.axes.y, panRange(active.ranges.y, -dy / (box?.height ?? SVG.height) * SVG.height, SVG.heightPlot));
         else {
-          current.axes.left = withAxis(panRange(active.ranges.left, -dy / (box?.height ?? SVG.height) * SVG.height, SVG.heightPlot));
-          current.axes.right = withAxis(panRange(active.ranges.right, -dy / (box?.height ?? SVG.height) * SVG.height, SVG.heightPlot));
+          current.axes.left = withAxis(current.axes.left, panRange(active.ranges.left, -dy / (box?.height ?? SVG.height) * SVG.height, SVG.heightPlot));
+          current.axes.right = withAxis(current.axes.right, panRange(active.ranges.right, -dy / (box?.height ?? SVG.height) * SVG.height, SVG.heightPlot));
         }
         return current;
       });
@@ -888,11 +917,11 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     const ax = Math.min(1, Math.max(0, (point.x - SVG.x) / SVG.widthPlot));
     const ay = 1 - Math.min(1, Math.max(0, (point.y - SVG.y) / SVG.heightPlot));
     updateSettings(current => {
-      current.axes.x = withAxis(zoomRange(xRange, factor, ax));
-      if (type === 'xy') current.axes.y = withAxis(zoomRange(leftRange, factor, ay));
+      current.axes.x = withAxis(current.axes.x, zoomRange(xRange, factor, ax));
+      if (type === 'xy') current.axes.y = withAxis(current.axes.y, zoomRange(leftRange, factor, ay));
       else {
-        current.axes.left = withAxis(zoomRange(leftRange, factor, ay));
-        current.axes.right = withAxis(zoomRange(rightRange, factor, ay));
+        current.axes.left = withAxis(current.axes.left, zoomRange(leftRange, factor, ay));
+        current.axes.right = withAxis(current.axes.right, zoomRange(rightRange, factor, ay));
       }
       return current;
     });
@@ -907,9 +936,14 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   </fieldset>;
 
   const yAxisLabel = (axis: 'left' | 'right') => axis === 'left' ? 'Y 左轴' : 'Y 右轴';
-  const xLabel = settings.axes.x.label || (type === 'time' || type === 'step' ? '时间' : definitionName(definitionByKey.get(refKey(references[0] ?? { sourceId: '', packetId: '', telemetryId: '' })), references[0]));
-  const yLabel = type === 'xyz' ? settings.axes.y.label||definitionName(definitionByKey.get(refKey(references[1] ?? { sourceId: '', packetId: '', telemetryId: '' })), references[1])
-    : type === 'xy' ? settings.axes.y.label||definitionName(definitionByKey.get(refKey(references[1] ?? { sourceId: '', packetId: '', telemetryId: '' })), references[1]) : settings.axes.left.label||'工程值';
+  const axisName = (reference: Reference | undefined) => {
+    if (!reference) return '—';
+    const definition = definitionByKey.get(refKey(reference));
+    const unit = String(definition?.unit ?? '');
+    return definitionName(definition, reference) + (unit && unit.toLowerCase() !== 'code' ? ' (' + unit + ')' : '');
+  };
+  const xLabel = settings.axes.x.label || (isTimePlot ? '时间' : axisName(references[0]));
+  const yLabel = type === 'xyz' || type === 'xy' ? settings.axes.y.label || axisName(references[1]) : settings.axes.left.label || '工程值';
 
   const visibleLegendSeries = settings.series.filter(series =>
     type !== 'xy' || plotReferenceKey(series.reference) !== plotReferenceKey(references[0]!));
@@ -917,6 +951,8 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   const legendStyle:React.CSSProperties = { ...(settings.legend.positionMode==='right'?{left:'auto',right:'4%'}:{left:`${x}%`,right:'auto'}),top:`${y}%`,resize:'none',...(settings.legend.sizeMode==='manual'?{width:`${width}%`,height:`${height}%`}:{maxWidth:settings.legend.positionMode==='right'?`min(86%, max(240px, ${width}%))`:`min(${100-x}%, max(240px, ${width}%))`,maxHeight:`${height}%`}) };
   const curveControls = type==='xyz' ? <section className="vtm-plot-xyz-controls" aria-label="三维轨迹设置">
     <label><input type="checkbox" aria-label="三维轨迹启用" checked={settings.series.every(series=>series.visible)} onChange={event=>updateSettings(current=>{current.series.forEach(series=>{series.visible=event.target.checked;});return current;})}/>启用三维轨迹</label>
+    <label>标签<input aria-label="当前轨迹标签" value={settings.series[0]?.label ?? ''}
+      onChange={event => patchSeries(plotReferenceKey(settings.series[0]!.reference), {label:event.target.value})}/></label>
     <label>轨迹颜色{colorControl('三维轨迹',settings.series[0]?.color??PLOT_COLORS[0],color=>{const first=settings.series[0];if(first)patchSeries(plotReferenceKey(first.reference),{color});})}</label>
     <label>线型<select aria-label="三维轨迹线型" value={settings.series[0]?.linePattern??'solid'} onChange={event=>{const first=settings.series[0];if(first)patchSeries(plotReferenceKey(first.reference),{linePattern:event.target.value as PlotSettings['series'][number]['linePattern']});}}><option value="solid">实线</option><option value="dash">虚线</option><option value="dash-dot">点划线</option><option value="dot">点线</option></select></label>
     <label>线宽<input type="number" aria-label="三维轨迹线宽" min="0.1" max="30" step="0.1" value={settings.series[0]?.lineWidth??1.8} onChange={event=>{const first=settings.series[0];if(first)patchSeries(plotReferenceKey(first.reference),{lineWidth:Math.min(30,Math.max(.1,Number(event.target.value)||.1))});}}/></label>
@@ -924,11 +960,11 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     {references.map((reference,index)=>{const series=settings.series.find(item=>plotReferenceKey(item.reference)===plotReferenceKey(reference));return <label key={plotReferenceKey(reference)}>{['X','Y','Z'][index]} · {seriesLabel(definitionByKey.get(refKey(reference)),reference,series)}<select aria-label={`${['X','Y','Z'][index]} 轴显示值`} value={series?.valueMode??'decoded'} onChange={event=>patchSeries(plotReferenceKey(reference),{valueMode:event.target.value as 'decoded'|'raw'})}><option value="decoded">解码值</option><option value="raw">源码</option></select></label>;})}
   </section> : <div className="vtm-plot-series-table" role="table" aria-label="当前图曲线">
     <div className="vtm-plot-series-header" role="row">
-      {['启用','曲线名称 / ID','子图','显示值','Y 轴','线型 / 连接','颜色','线宽'].map(title=><strong role="columnheader" key={title}>{title}</strong>)}
+      {['启用','遥测','子图','标签','显示值','Y 轴','线型 / 连接','颜色','线宽'].map(title=><strong role="columnheader" key={title}>{title}</strong>)}
     </div>
     {settings.series.map(series => {
     const key = plotReferenceKey(series.reference);
-    const label = seriesLabel(definitionByKey.get(refKey(series.reference)), series.reference,series);
+    const label = seriesLabel(definitionByKey.get(refKey(series.reference)), series.reference);
     const isX=type==='xy'&&plotReferenceKey(references[0]!)===key;
     const canMove=!isX&&(type!=='xy'||references.length>2);
     const targets=panelOptions.filter(target=>target.id!==panelId&&!target.references.some(reference=>plotReferenceKey(reference)===key)
@@ -940,6 +976,8 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
         value={panelId??''} onChange={event=>{if(panelId&&event.target.value)onMoveSeries?.(panelId,series.reference,event.target.value);}}>
         {!panelId&&<option value="">当前图</option>}{panelOptions.filter(target=>target.id===panelId||targets.some(option=>option.id===target.id)).map(target=><option key={target.id} value={target.id}>{target.label}</option>)}
       </select></span>
+      <span role="cell">{!isX && <input aria-label={`${label} 标签`} value={series.label ?? ''}
+        onChange={event => patchSeries(key, {label:event.target.value})}/>}</span>
       <span role="cell"><select aria-label={`${label} 显示值`} value={series.valueMode} onChange={event=>patchSeries(key,{valueMode:event.target.value as 'decoded'|'raw'})}><option value="decoded">解码值</option><option value="raw">源码</option></select></span>
       <span role="cell">{isX?<span>X</span>:<select aria-label={`${label} Y 轴`} value={series.axis} onChange={event=>patchSeries(key,{axis:event.target.value as 'left'|'right'})}><option value="left">左轴</option><option value="right">右轴</option></select>}</span>
       <span role="cell" className="vtm-plot-series-style"><select aria-label={`${label} 线型`} value={series.linePattern} onChange={event=>patchSeries(key,{linePattern:event.target.value as PlotSettings['series'][number]['linePattern']})}><option value="solid">实线</option><option value="dash">虚线</option><option value="dash-dot">点划线</option><option value="dot">点线</option></select><select aria-label={`${label} 连接方式`} value={series.style} onChange={event=>patchSeries(key,{style:event.target.value as 'line'|'step'})}><option value="line">折线</option><option value="step">阶梯</option></select></span>
@@ -968,8 +1006,8 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     }}>
       <style>{`.vtm-plot-settings[open]{position:fixed;inset:72px 14px auto auto;z-index:20;margin:0;width:min(1080px,calc(100vw - 28px));max-height:calc(100vh - 88px);overflow:auto;background:var(--tm-bg);color:var(--tm-text);border:1px solid var(--tm-border);box-shadow:var(--dsw-elevation-prominent,0 8px 30px #0003)}.vtm-plot-series-table{min-width:790px;border:1px solid var(--tm-border);overflow:auto}.vtm-plot-series-header,.vtm-plot-series-row{display:grid;grid-template-columns:36px minmax(150px,1fr) 88px 92px 72px minmax(156px,180px) 58px 76px;align-items:center;gap:6px;padding:5px 7px;min-height:34px}.vtm-plot-series-header{position:sticky;top:0;z-index:2;background:var(--tm-layer);border-bottom:1px solid var(--tm-border);font-size:11px}.vtm-plot-series-row:nth-child(odd){background:color-mix(in srgb,var(--tm-accent) 5%,var(--tm-bg))}.vtm-plot-series-row>span{min-width:0}.vtm-plot-series-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.vtm-plot-series-style{display:flex;gap:4px}.vtm-plot-series-row select,.vtm-plot-series-row input[type=number]{max-width:100%;box-sizing:border-box}.vtm-plot-series-row input[type=number]{width:70px}.vtm-plot-series-row input[type=color]{width:38px;height:26px;padding:1px}.vtm-plot-add-series{margin-top:8px;padding:6px;border:1px solid var(--tm-border)}.vtm-plot-add-series[open]{display:flex;flex-direction:column;gap:7px}.vtm-plot-settings .vtm-plot-controls-grid{max-height:none}.vtm-plot-settings>header{position:sticky;top:0;z-index:3;background:var(--tm-bg)}.vtm-plot .vtm-legend-resizer{position:absolute;right:0;bottom:0;width:14px;height:14px;padding:0;border:0;background:linear-gradient(135deg,transparent 48%,var(--tm-muted) 50%,transparent 58%);cursor:nwse-resize;touch-action:none}`}</style>
       <style>{`.vtm-plot-settings[open]{display:flex;flex-direction:column;height:min(720px,78vh);max-height:calc(100vh - 88px);overflow:hidden}.vtm-plot-settings>header,.vtm-plot-settings-tabs,.vtm-plot-settings-footer{flex:none}.vtm-plot-settings .vtm-plot-controls-grid{flex:1;min-height:0;max-height:none;overflow:auto}.vtm-plot-series-table{max-height:calc(78vh - 210px)}.vtm-plot-settings-footer{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-top:1px solid var(--tm-border);background:var(--tm-bg)}.vtm-plot-tool-dialog[open]{position:fixed;inset:92px auto auto 20px;z-index:22;display:flex;flex-direction:column;margin:0;width:min(520px,calc(100vw - 40px));max-height:calc(100vh - 110px);overflow:hidden;background:var(--tm-bg);color:var(--tm-text);border:1px solid var(--tm-border);box-shadow:var(--dsw-elevation-prominent,0 8px 30px #0003)}.vtm-plot-tool-dialog>header,.vtm-plot-tool-dialog>footer{flex:none;display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--tm-border)}.vtm-plot-tool-dialog>footer{justify-content:flex-end;gap:8px;border-top:1px solid var(--tm-border);border-bottom:0}.vtm-plot-tool-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:12px}.vtm-plot-tool-body>select[multiple]{min-height:220px}.vtm-plot .vtm-legend-resizer{position:absolute;right:0;bottom:0;width:14px;height:14px;padding:0;border:0;background:linear-gradient(135deg,transparent 48%,var(--tm-muted) 50%,transparent 58%);cursor:nwse-resize;touch-action:none}`}</style>
-      <style>{`.vtm-plot-settings[open]{width:min(980px,calc(100vw - 390px))}.vtm-plot-tool-dialog[open]{width:min(340px,calc(100vw - 40px))}.vtm-plot-xyz-controls{display:flex;flex-direction:column;align-items:flex-start;gap:8px;max-width:460px}.vtm-plot-xyz-controls>label{display:flex;min-width:260px;justify-content:space-between}.vtm-plot-xyz-controls input[type=number]{width:80px}.vtm-plot-xyz-controls input[type=color]{width:42px;height:26px;padding:1px}`}</style>
-      <style>{`.vtm-plot-settings[open]{height:auto;min-height:0}.vtm-plot-settings-left[open]{left:14px;right:auto}.vtm-plot-settings>header{cursor:move;touch-action:none;user-select:none}.vtm-plot-series-table{min-width:870px}.vtm-plot-series-header,.vtm-plot-series-row{grid-template-columns:36px minmax(150px,1fr) 88px 92px 72px minmax(156px,180px) 116px 76px}.vtm-plot-color-control{display:inline-flex;align-items:center;gap:3px}.vtm-plot-series-row .vtm-plot-color-control input[type=color]{width:34px;height:26px;padding:1px}.vtm-plot-color-control select{max-width:78px;padding-inline:2px;font-size:10px}`}</style>
+      <style>{`.vtm-plot-settings[open]{width:min(1020px,calc(100vw - 28px))}.vtm-plot-tool-dialog[open]{width:min(340px,calc(100vw - 40px))}.vtm-plot-xyz-controls{display:flex;flex-direction:column;align-items:flex-start;gap:8px;max-width:460px}.vtm-plot-xyz-controls>label{display:flex;min-width:260px;justify-content:space-between}.vtm-plot-xyz-controls input[type=number]{width:80px}.vtm-plot-xyz-controls input[type=color]{width:42px;height:26px;padding:1px}`}</style>
+      <style>{`.vtm-plot-settings[open]{height:auto;min-height:0}.vtm-plot-settings-left[open]{left:14px;right:auto}.vtm-plot-settings>header{cursor:move;touch-action:none;user-select:none}.vtm-plot-series-table{min-width:910px}.vtm-plot-series-row input:not([type]){width:100%;min-width:0;box-sizing:border-box}.vtm-plot-series-header,.vtm-plot-series-row{grid-template-columns:36px minmax(130px,1fr) 76px minmax(110px,1fr) 84px 65px minmax(140px,170px) 116px 70px}.vtm-plot-color-control{display:inline-flex;align-items:center;gap:3px}.vtm-plot-series-row .vtm-plot-color-control input[type=color]{width:34px;height:26px;padding:1px}.vtm-plot-color-control select{max-width:78px;padding-inline:2px;font-size:10px}`}</style>
       <header onPointerDown={beginSettingsWindowDrag} onPointerMove={moveSettingsWindowDrag} onPointerUp={()=>{settingsWindowDrag.current=undefined;}} onPointerCancel={()=>{settingsWindowDrag.current=undefined;}}><strong>曲线设置</strong><button aria-label="关闭曲线设置" onClick={() => settingsDialog.current?.close()}>×</button></header>
       <div className="vtm-plot-settings-tabs" role="tablist" aria-label="绘图设置">
         {(['curves','axes'] as const).map((tab,index)=><button key={tab} role="tab" aria-selected={tab===settingsTab} aria-pressed={tab===settingsTab}
@@ -1028,7 +1066,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     </FloatingMessages>
     <div className="vtm-plot-stage">
     <svg ref={svg} viewBox={`0 0 ${SVG.width} ${SVG.height}`} role="img" aria-label={`实时 ${type === 'step' ? '阶梯' : type.toUpperCase()} 图`} className="vtm-plot-canvas"
-      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { pointerDownHit.current = undefined; drag.current = undefined; }} onPointerLeave={() => { if (!drag.current) { setHover(undefined); setHoverHit(undefined); } }} onWheel={onWheel} onContextMenu={event => event.preventDefault()}>
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { pointerDownHit.current = undefined; drag.current = undefined; }} onPointerLeave={() => { if (!drag.current) { setHover(undefined); setHoverHit(undefined); } }} onWheel={onWheel} onContextMenu={openLabelMenu}>
       {type === 'xyz' ? <>
         <path d={linePath(project3D([{ x: xRange[0], y: leftRange[0], z: zRange[0] }, { x: xRange[1], y: leftRange[0], z: zRange[0] }], projectedRanges, settings.view3d, projectedExtent).filter(Boolean) as PlotPoint[], 'line')} stroke="#72839a" fill="none"/>
         <path d={linePath(project3D([{ x: xRange[0], y: leftRange[0], z: zRange[0] }, { x: xRange[0], y: leftRange[1], z: zRange[0] }], projectedRanges, settings.view3d, projectedExtent).filter(Boolean) as PlotPoint[], 'line')} stroke="#72839a" fill="none"/>
@@ -1036,17 +1074,11 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
         {settings.series[0]?.visible !== false && <path d={linePath(xyzPoints, 'line')} stroke={settings.series[0]?.color ?? PLOT_COLORS[0]} strokeWidth={settings.series[0]?.lineWidth??1.8} strokeDasharray={dashForPattern(settings.series[0]?.linePattern??'solid')} fill="none"/>}
         {settings.series[0]?.visible !== false && xyzPoints.map((point, index) => point && index % Math.max(1, Math.floor(xyzPoints.length / 24)) === 0 ? <circle key={index} cx={point.x} cy={point.y} r="2.5" fill={settings.series[0]?.color ?? PLOT_COLORS[0]}/> : null)}
         {xyzIsolated.map((point, index) => <circle key={`xyz-iso-${index}`} className="vtm-plot-isolated-point" cx={point.x} cy={point.y} r={Math.max(2, (settings.series[0]?.lineWidth ?? 1.8) / 2)} fill={settings.series[0]?.color ?? PLOT_COLORS[0]} pointerEvents="none"/>)}
-        {hoverHit && <circle className="vtm-plot-hover-point" cx={hoverHit.x} cy={hoverHit.y} r="4.5" fill="var(--vtm-plot-bg)" stroke={hoverHit.color} strokeWidth="2" pointerEvents="none"/>}
-        {selectedHit && <circle className="vtm-plot-selected-point" cx={selectedHit.x} cy={selectedHit.y} r="4.5" fill={selectedHit.color} stroke="var(--vtm-plot-bg)" strokeWidth="1.5" pointerEvents="none"/>}
-        {(hoverHit ?? selectedHit) && (() => {
-          const active = (hoverHit ?? selectedHit)!;
-          const bx = Math.max(0,Math.min(active.x + 6, plotEndX - 250));
-          const by = Math.max(SVG.y + 3, active.y - 54);
-          return <g className="vtm-plot-callout" pointerEvents="none"><rect x={bx} y={by} width="246" height="48" rx="5" fill="var(--vtm-plot-card)" stroke="var(--tm-border, #d0d7e2)"/><text x={bx + 6} y={by + 18} >{active.seriesLabel}: {active.valueText}</text><text x={bx + 6} y={by + 38}>{active.timeText}</text></g>;
-        })()}
-        <text x={plotEndX - 4} textAnchor="end" y={plotEndY - 8}>{settings.axes.x.label||definitionName(definitionByKey.get(refKey(references[0]!)), references[0])}</text>
-        <text x={SVG.x + 8} y={SVG.y + 16}>{settings.axes.y.label||definitionName(definitionByKey.get(refKey(references[1]!)), references[1])}</text>
-        <text x={SVG.x + 10} y={SVG.y + 35}>{settings.axes.z.label||definitionName(definitionByKey.get(refKey(references[2]!)), references[2])}</text>
+        {hoverReading && <circle className="vtm-plot-hover-point" cx={hoverReading.x} cy={hoverReading.y} r="4.5" fill="var(--vtm-plot-bg)" stroke={hoverReading.color} strokeWidth="2" pointerEvents="none"/>}
+        {selectedReading && <circle className="vtm-plot-selected-point" cx={selectedReading.x} cy={selectedReading.y} r="4.5" fill={selectedReading.color} stroke="var(--vtm-plot-bg)" strokeWidth="1.5" pointerEvents="none"/>}
+        <text x={plotEndX - 4} textAnchor="end" y={plotEndY - 8}>{settings.axes.x.label||axisName(references[0])}</text>
+        <text x={SVG.x + 8} y={SVG.y + 16}>{settings.axes.y.label||axisName(references[1])}</text>
+        <text x={SVG.x + 10} y={SVG.y + 35}>{settings.axes.z.label||axisName(references[2])}</text>
         <text x={SVG.x} y={SVG.height - 12}>拖动旋转 · 滚轮缩放</text>
       </> : <>
         {ticksY.map(tick => <g key={`yg-${tick}`}><path d={`M${SVG.x} ${screenY(tick)}H${plotEndX}`} stroke="var(--vtm-plot-grid)" strokeDasharray="4 4"/><text x={SVG.x - 7} y={screenY(tick) + 4} textAnchor="end" >{numberText(tick)}</text></g>)}
@@ -1065,20 +1097,14 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
           const coordinate = isX ? screenX(line.value) : screenY(line.value, axisRange);
           return <g key={line.id} data-guide-id={line.id} style={{ cursor: 'grab' }}><path d={isX ? `M${coordinate} ${SVG.y}V${plotEndY}` : `M${SVG.x} ${coordinate}H${plotEndX}`} stroke="var(--vtm-plot-guide)" strokeDasharray="6 4" strokeWidth="1.4"/><text x={isX ? coordinate + 4 : SVG.x + 5} y={isX ? SVG.y + 12 : coordinate - 4} className="vtm-plot-guide-label">{line.label}</text></g>;
         })}
-        {hoverHit && <circle className="vtm-plot-hover-point" cx={hoverHit.x} cy={hoverHit.y} r="4.5" fill="var(--vtm-plot-bg)" stroke={hoverHit.color} strokeWidth="2" pointerEvents="none"/>}
-        {selectedHit && <circle className="vtm-plot-selected-point" cx={selectedHit.x} cy={selectedHit.y} r="4.5" fill={selectedHit.color} stroke="var(--vtm-plot-bg)" strokeWidth="1.5" pointerEvents="none"/>}
+        {hoverReading && <circle className="vtm-plot-hover-point" cx={hoverReading.x} cy={hoverReading.y} r="4.5" fill="var(--vtm-plot-bg)" stroke={hoverReading.color} strokeWidth="2" pointerEvents="none"/>}
+        {selectedReading && <circle className="vtm-plot-selected-point" cx={selectedReading.x} cy={selectedReading.y} r="4.5" fill={selectedReading.color} stroke="var(--vtm-plot-bg)" strokeWidth="1.5" pointerEvents="none"/>}
         {(() => {
-          const active = hoverHit ?? selectedHit;
-          if (active && active.x >= SVG.x && active.x <= plotEndX && active.y >= SVG.y && active.y <= plotEndY) {
-            const boxWidth = Math.min(246, SVG.width - 8);
-            const bx = Math.max(0, Math.min(active.x + 6, SVG.width - boxWidth - 4));
-            const by = Math.max(SVG.y + 3, active.y - 54);
-            return <g className="vtm-crosshair" pointerEvents="none"><path d={`M${active.x} ${SVG.y}V${plotEndY}M${SVG.x} ${active.y}H${plotEndX}`} stroke="var(--vtm-plot-axis)" strokeOpacity=".55" strokeDasharray="3 3"/><rect x={bx} y={by} width={boxWidth} height="48" rx="5" fill="var(--vtm-plot-card)" stroke="var(--tm-border, #d0d7e2)"/><text x={bx + 5} y={by + 18} >{active.timeText}</text><text x={bx + 5} y={by + 38} >{active.seriesLabel}: {active.valueText}</text></g>;
-          }
-          if (hover && hover.x >= SVG.x && hover.x <= plotEndX && hover.y >= SVG.y && hover.y <= plotEndY) {
-            return <g className="vtm-crosshair" pointerEvents="none"><path d={`M${hover.x} ${SVG.y}V${plotEndY}M${SVG.x} ${hover.y}H${plotEndX}`} stroke="var(--vtm-plot-axis)" strokeOpacity=".55" strokeDasharray="3 3"/><rect x={Math.min(hover.x + 6, plotEndX - 189)} y={Math.max(SVG.y + 3, hover.y - 53)} width="182" height="48" rx="5" fill="var(--vtm-plot-card)" stroke="var(--tm-border, #d0d7e2)"/><text x={Math.min(hover.x + 11, plotEndX - 184)} y={Math.max(SVG.y + 21, hover.y - 35)} >{type === 'time' || type === 'step' ? fullTimeText(hover.dataX,!!page) : `X ${numberText(hover.dataX)}`}</text><text x={Math.min(hover.x + 11, plotEndX - 184)} y={Math.max(SVG.y + 41, hover.y - 15)} >{yLabel}: {numberText(hover.dataY)}</text></g>;
-          }
-          return null;
+          const active = hoverReading ?? selectedReading ?? hover;
+          if (!active || active.x < SVG.x || active.x > plotEndX || active.y < SVG.y || active.y > plotEndY) return null;
+          return <path className="vtm-crosshair" pointerEvents="none"
+            d={`M${active.x} ${SVG.y}V${plotEndY}M${SVG.x} ${active.y}H${plotEndX}`}
+            stroke="var(--vtm-plot-axis)" strokeOpacity=".55" strokeDasharray="3 3"/>;
         })()}
         <text x={SVG.x + SVG.widthPlot / 2} y={SVG.height - 8} textAnchor="middle" className="vtm-plot-title">{xLabel}</text>
         <text x="15" y={SVG.y + SVG.heightPlot / 2} transform={`rotate(-90 15 ${SVG.y + SVG.heightPlot / 2})`} textAnchor="middle" className="vtm-plot-title">{yLabel}</text>
@@ -1089,23 +1115,32 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
 
     {settings.showLegend && visibleLegendSeries.length > 0 && type !== 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle} {...legendGestures}>
       {visibleLegendSeries.map(series => {
-        const latest = [...samples].reverse().find(sample => Number.isFinite(valueAt(sample, series.reference,series.valueMode)));
+        let latest: StatePlotSample | undefined;
+        for (let i = samples.length - 1; i >= 0; i--) {
+          if (Number.isFinite(valueAt(samples[i]!, series.reference,series.valueMode))) { latest = samples[i]; break; }
+        }
         const definition = definitionByKey.get(refKey(series.reference));
+        const unit = definition?.unit && String(definition.unit).toLowerCase() !== 'code' ? ' (' + definition.unit + ')' : '';
         const exactRaw = String(state.values[refKey(series.reference)]?.rawInteger ?? '');
         const label = seriesLabel(definition, series.reference,series);
         const rawDisplay=latest?.rawValues?.[refKey(series.reference)];
-        const value = series.valueMode==='raw'&&rawDisplay!==undefined?rawDisplay:unsafeIntegerRaw(state.values[refKey(series.reference)])
-          ? exactRaw : latest ? numberText(valueAt(latest, series.reference,series.valueMode)!) : '—';
+        const stateText = latest && livePlotState(latest, refKey(series.reference), definition);
+        const value = stateText ?? (series.valueMode==='raw'&&rawDisplay!==undefined?rawDisplay:unsafeIntegerRaw(state.values[refKey(series.reference)])
+          ? exactRaw : latest ? formatCalloutValue(String(valueAt(latest, series.reference, series.valueMode))).display : '—');
         return <button key={refKey(series.reference)} type="button" className="vtm-legend-entry"
-          aria-pressed={series.visible} title={`${label} (${series.reference.telemetryId}) · ${value}`}
+          aria-pressed={series.visible} title={`${label} (${series.reference.telemetryId}) · ${value}${unit}`}
           onClick={() => toggleSeries(plotReferenceKey(series.reference))}>
-          <LivePlotSwatch color={series.color} width={series.lineWidth} pattern={series.linePattern}/><span>{label}</span><small>{value}</small>
+          <LivePlotSwatch color={series.color} width={series.lineWidth} pattern={series.linePattern}/><span>{label}{label !== series.reference.telemetryId && ' · ' + series.reference.telemetryId}{unit}</span><small>{value}</small>
         </button>;
       })}
       <button type="button" className="vtm-legend-resizer" aria-label="调整图例大小" title="拖动调整图例大小"
         onPointerDown={beginLegendResize} onPointerMove={moveLegendResize} onPointerUp={()=>{legendResize.current=undefined;}} onPointerCancel={()=>{legendResize.current=undefined;}}/>
     </div>}
-    {settings.showLegend && type === 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle} {...legendGestures}><button className="vtm-legend-entry vtm-legend-entry-xyz" aria-pressed={settings.series[0]?.visible ?? true} onClick={() => { const first = settings.series[0]; if (first) toggleSeries(plotReferenceKey(first.reference)); }}><LivePlotSwatch color={settings.series[0]?.color ?? PLOT_COLORS[0]} width={settings.series[0]?.lineWidth ?? 1.8} pattern={settings.series[0]?.linePattern}/><span>三维轨迹 {settings.view3d.azimuth.toFixed(0)}° / {settings.view3d.elevation.toFixed(0)}° · 缩放 {settings.view3d.zoom.toFixed(2)}x</span></button><button type="button" className="vtm-legend-resizer" aria-label="调整图例大小" title="拖动调整图例大小" onPointerDown={beginLegendResize} onPointerMove={moveLegendResize} onPointerUp={()=>{legendResize.current=undefined;}} onPointerCancel={()=>{legendResize.current=undefined;}}/></div>}
+    {settings.showLegend && type === 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle} {...legendGestures}><button className="vtm-legend-entry vtm-legend-entry-xyz" aria-pressed={settings.series[0]?.visible ?? true} onClick={() => { const first = settings.series[0]; if (first) toggleSeries(plotReferenceKey(first.reference)); }}><LivePlotSwatch color={settings.series[0]?.color ?? PLOT_COLORS[0]} width={settings.series[0]?.lineWidth ?? 1.8} pattern={settings.series[0]?.linePattern}/><span title={`${trajectoryName} · ${settings.view3d.azimuth.toFixed(0)}° / ${settings.view3d.elevation.toFixed(0)}° · 缩放 ${settings.view3d.zoom.toFixed(2)}x`}>{trajectoryName}</span>
+      <small>{references.map(r => r.telemetryId).join(' / ')}</small></button><button type="button" className="vtm-legend-resizer" aria-label="调整图例大小" title="拖动调整图例大小" onPointerDown={beginLegendResize} onPointerMove={moveLegendResize} onPointerUp={()=>{legendResize.current=undefined;}} onPointerCancel={()=>{legendResize.current=undefined;}}/></div>}
+    <LivePlotLabels key={labelScope} samples={samples} hover={hoverHit} selected={selectedHit}
+      width={canvas.width} height={canvas.height} resolve={resolveReading} menu={labelMenu} setMenu={setLabelMenu}
+      clearSelection={() => setSelectedHit(undefined)} error={setError}/>
     {!samples.length && <span className="vtm-plot-empty">等待实时样本</span>}
     </div>
   </section>;

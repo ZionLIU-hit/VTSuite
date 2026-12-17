@@ -30,6 +30,7 @@ export function displayCommandCode(code: string, control: unknown, compact = tru
 /** Short labels are for display only. Resource selection always uses resourceId. */
 export function binCodeSource(meta: Record<string, string>) {
   const source = meta.sourceCommandId;
+  if (meta.sourceProtocolResourceId && source) return '来源协议 · ' + source;
   if (meta.vtcNode && source) {
     const menu = /^SW_XLSX_MENU_(\d+)$/.exec(source);
     if (menu) {

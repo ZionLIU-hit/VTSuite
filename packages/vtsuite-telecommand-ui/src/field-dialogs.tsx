@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import type { TelecommandController } from './controller.js';
 import { Frame } from './modal-frame.js';
 import {
-  bitDefinitionsIssue, bitRangeWidth, candidateIssue, candidateRangeIssue, fieldEndian, fieldSumLabels, rangeIssue, resolvedEditorType, splitFieldSum,
+  bitHex, bitInteger, firstFreeBit, bitDefinitionsIssue, bitRangeWidth, candidateIssue, candidateRangeIssue, fieldEndian, fieldSumLabels, rangeIssue, resolvedEditorType, splitFieldSum,
   resolvedWireType, type BitDefinition, type Candidate, type SpecialFieldKind,
 } from './field-rules.js';
 
@@ -14,6 +14,7 @@ export interface FieldDialogState {
   index: number;
   field: Field;
   fieldNames?: string[];
+  fieldLabels?: Record<string, string>;
   transition?: { patch: Field; remove: string[] };
 }
 
@@ -22,7 +23,7 @@ function CandidateTable({ items, onChange, mode }: { items: Candidate[]; onChang
   const valueLabel = mode === 'combination' ? '组合编码 HEX' : mode === 'bit' ? '位值（HEX）' : '原码';
   const nameLabel = mode === 'combination' ? '操作名称' : mode === 'bit' ? '名称' : '候选名称';
   const update = (index: number, patch: Partial<Candidate>) => onChange(items.map((row, at) => at === index ? { ...row, ...patch } : row));
-  const add = () => { onChange([...items, { value: mode === 'combination' ? '00' : mode === 'bit' ? '0x0' : '0', label: '' }]); select(items.length); };
+  const add = () => { onChange([...items, { value: mode === 'combination' ? '00' : mode === 'bit' ? '0x0' : '0', label: mode === 'bit' ? '新选项' : '' }]); select(items.length); };
   const remove = () => { onChange(items.filter((_, i) => i !== selected)); select(Math.min(selected, items.length - 2)); };
   const valueCell = (row: Candidate, i: number) => <td key="value"><input aria-label={`${valueLabel} ${i + 1}`} value={row.value} onChange={e => update(i, { value: e.target.value })}/></td>;
   const nameCell = (row: Candidate, i: number) => <td key="name"><input aria-label={`${nameLabel} ${i + 1}`} value={row.label ?? ''} onChange={e => update(i, { label: e.target.value })}/></td>;
@@ -77,13 +78,23 @@ export function FieldDialog({ controller, modal }: { controller: TelecommandCont
   }
   if (editor === 'bits') {
     const width = Number(resolvedWireType(field).slice(4));
+    const addBit = () => {
+      const position = firstFreeBit(bits, width);
+      if (position < 0) return setError('当前字段没有可用的空闲位。请先缩小或调整已有位域。');
+      setError('');
+      setSelectedBit(bits.length);
+      setBits([...bits, { name: '新位域', high_bit: position, low_bit: position, candidate_values: [] }]);
+    };
     const update = (i: number, patch: Partial<BitDefinition>) => setBits(rows => rows.map((row, at) => i === at ? { ...row, ...patch } : row));
     if (bitIndex !== null) {
       const returnToBits = () => { setBitIndex(null); setError(''); };
       const saveCandidates = () => {
         const issue = candidateRangeIssue(bitOptions, bitRangeWidth(bits[bitIndex], width));
         if (issue) return setError(issue);
-        update(bitIndex, { candidate_values: bitOptions });
+        update(bitIndex, { candidate_values: bitOptions.map(option => {
+          const value = bitInteger(option.value)!;
+          return { ...option, label: option.label?.trim(), value: value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : bitHex(value) };
+        }) });
         returnToBits();
       };
       return <Frame title={`位域选项 · ${bits[bitIndex].name || `第 ${bitIndex + 1} 项`}`} controller={controller} onClose={returnToBits}
@@ -100,19 +111,28 @@ export function FieldDialog({ controller, modal }: { controller: TelecommandCont
             <td><input aria-label={`位域名称 ${i + 1}`} value={bit.name} onChange={e => update(i, { name: e.target.value })}/></td>
             <td><button type="button" onClick={() => {
               if (!bitRangeWidth(bit, width)) return setError(`请先填写第 ${i + 1} 个位域的有效高位和低位。`);
-              setError(''); setBitOptions(structuredClone(bit.candidate_values ?? [])); setBitIndex(i);
+              setError(''); setBitOptions((bit.candidate_values ?? []).map(option => {
+                const n = bitInteger(option.value);
+                return { ...option, value: n === undefined ? option.value : bitHex(n) };
+              })); setBitIndex(i);
             }}>编辑选项{bit.candidate_values?.length ? `（${bit.candidate_values.length}）` : '…'}</button></td>
           </tr>)}</tbody>
         </table>
       </div>
       <div className="vtc-field-table-actions">
-        <button type="button" onClick={() => { setSelectedBit(bits.length); setBits([...bits, { name: '', high_bit: '', low_bit: '', candidate_values: [] }]); }}>添加位域</button>
-        <button type="button" disabled={selectedBit < 0} onClick={() => { setBits(bits.filter((_, i) => i !== selectedBit)); setSelectedBit(Math.min(selectedBit, bits.length - 2)); }}>删除位域</button>
+        <button type="button" onClick={addBit}>＋ 添加位域</button>
+        <button type="button" disabled={selectedBit < 0} onClick={() => { setError(''); setBits(bits.filter((_, i) => i !== selectedBit)); setSelectedBit(Math.min(selectedBit, bits.length - 2)); }}>删除位域</button>
       </div>
     </>, () => {
       const issue = bitDefinitionsIssue(bits, width);
       if (issue) return setError(issue);
-      apply({ bit_items: bits.map(bit => ({ ...bit, name: bit.name.trim(), high_bit: Number(bit.high_bit), low_bit: Number(bit.low_bit) })) }, ['bitItems']);
+      apply({ bit_items: bits.map((bit, i) => {
+        // Native also reads these legacy aliases if candidate_values is empty.
+        const canonical = { ...bit, name: bit.name.trim() || '位域' + (i + 1),
+          high_bit: Number(bit.high_bit), low_bit: Number(bit.low_bit) };
+        for (const key of ['values', 'list_values', '_ListPysContent', 'options']) delete (canonical as Field)[key];
+        return canonical;
+      }) }, ['bitItems']);
     }, 'vtc-bit-dialog');
   }
   if (editor === 'checksum' || editor === 'length') {
@@ -122,7 +142,7 @@ export function FieldDialog({ controller, modal }: { controller: TelecommandCont
     const update = (key: string, value: string) => setRule({ ...rule, [key]: value });
     const { algorithm, invert, supported } = splitFieldSum(rule.algorithm);
     const choice = (label: string, key: string) => <label>{label}<select value={names.includes(rule[key]) ? rule[key] : ''} onChange={e => update(key, e.target.value)}>
-      <option value="">请选择字段</option>{names.map(name => <option key={name} value={name}>{name}</option>)}
+      <option value="">请选择字段</option>{names.map(name => <option key={name} value={name}>{modal.fieldLabels?.[name] ?? name}</option>)}
     </select></label>;
     return frame(checksum ? '配置校验和' : '配置自动长度', <div className="vtc-field-rule-grid">
       {checksum && <label>算法<select value={algorithm} onChange={e => update('algorithm', e.target.value + (invert ? '_not' : ''))}>

@@ -22,7 +22,7 @@ import { TelemetryController, selectionLabels, packetDestination, collectPacketG
 import { ProtocolExport } from './protocol-export.js';
 import { sourceFormula } from './protocol-exchange.js';
 import { definitionClipboard, displayCell, liveTableColumns, moveLiveColumn, columnFields, combinedCell, defaultHiddenColumns, fitColumnWidths, liveRowStripe, packetRowScrollTop, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
-import { nextTelemetryId, renumberTelemetryIds, telemetryInsertionStart, telemetryOccupiedBits } from '../../vtsuite-telemetry/src/editor-operations.js';
+import { renumberTelemetryIds, telemetryInsertionStart, telemetryOccupiedBits } from '../../vtsuite-telemetry/src/editor-operations.js';
 import { initialSaveLocation, saveLocationGroup } from './save-locations.js';
 import { TelemetryDock } from './workspace-tabs.js';
 import { newTelemetryPageActions, telemetryPageActions } from './page-actions.js';
@@ -33,6 +33,7 @@ import { SourcesWorkspace } from './sources-workspace.js';
 import { ProtocolSettings, FieldSettings } from './protocol-settings.js';
 import { IssuePanel, type IssueSeverity, type ProtocolIssue } from './issue-panel.js';
 import { ImportTableMapper } from './import-mapping.js';
+import calloutStyles from './plot-callout.css';
 import styles from './styles.css';
 import reviewStyles from './protocol-review.css';
 import { edsAddress } from './eds-offset.js';
@@ -117,7 +118,7 @@ function mount(root: Context) {
   controller.addToMonitoring = monitoring ? definitions => monitoring.add(definitions) : undefined;
   controller.testingSelection = () => ctx.vtsuiteWorkbench.testing;
   controller.historySelection = () => ctx.vtsuiteWorkbench.history;
-  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telemetry-ui'; style.textContent = styles + vtmButtons + reviewStyles + basketStyles; document.head.append(style);
+  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telemetry-ui'; style.textContent = styles + calloutStyles + vtmButtons + reviewStyles + basketStyles; document.head.append(style);
     const timer = setInterval(() => { void controller.poll(false); }, 400); void controller.refresh();
     const stopRecovery = watchRecordingRecovery(library, call);
     const before = (e: BeforeUnloadEvent) => { if (controller.hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; } };
@@ -1180,12 +1181,7 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
         endianness: state.metadata?.defaultEndianness ?? 'BigEndian', bitNumbering: state.metadata?.defaultBitNumbering ?? 'LSB0',
         declaredLength: Math.ceil((start % 8 + 8) / 8), bitWidth: 8, ...placement,
       };
-      controller.operate({ kind: 'insert', index, definition: { ...definition, name: '新遥测', id: nextTelemetryId(state.definitions, state.metadata ?? {}, definition) } });
-      const updated = controller.editorState().definitions;
-      if (updated.length === state.definitions.length + 1) {
-        setSelected([index]);
-        controller.patch({ modal: { kind: 'field', index, definition: updated[index] } });
-      }
+      controller.beginFieldInsert(index, { ...definition, name: '新遥测' });
     } catch (error) {
       controller.patch({ error: error instanceof Error ? error.message : String(error) });
     }
@@ -1207,7 +1203,7 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
     const index = selected[0], definition = state.definitions[index];
     if (!definition || isSetRoot) return;
     try {
-      controller.patch({ modal: { kind: 'field', index: index + 1, insert: true, definition: { ...definition, id: nextTelemetryId(state.definitions, state.metadata ?? {}, definition) } } });
+      controller.beginFieldInsert(index + 1, definition);
     } catch (error) { controller.patch({ error: error instanceof Error ? error.message : String(error) }); }
   };
   const remove = () => { selected.slice().sort((a, b) => b - a).forEach(index => controller.operate({ kind: 'delete', index })); setSelected([]); setContext(undefined); };
@@ -1636,7 +1632,7 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
 
     {modal.kind === 'rename-set-source' && <button className="vtm-confirm-action" disabled={!protocolSourceId || !name.trim() || !!state.busy} onClick={() => void setOperation('rename')}>保存名称</button>}
     {modal.kind === 'replace-set-source' && sourceReplacement && <button className="vtm-confirm-action" disabled={!!state.busy || ((sourceReplacement.conflicts.length > 0 || sourceReplacement.affectedReferences.length > 0 || sourceReplacement.receiverChannels.length > 0) && !acknowledgeSourceImpact)} onClick={() => void setOperation('replace')}>确认替换来源</button>}
-    {modal.kind === 'field' && <button className="vtm-confirm-action" onClick={() => { try { const definition = field; controller.operate({ kind: modal.insert ? 'insert' : 'replace', index: modal.index, definition }); close(); } catch (error) { controller.patch({ error: error instanceof Error ? error.message : String(error) }); } }}>应用修改</button>}
+    {modal.kind === 'field' && <button className="vtm-confirm-action" onClick={() => controller.confirmField(field)}>应用修改</button>}
     {modal.kind === 'metadata' && <button className="vtm-confirm-action" onClick={() => { try { controller.metadata(field); close(); } catch { controller.patch({ error: '协议配置 JSON 无效。' }); } }}>应用配置草稿</button>}
     {modal.kind === 'paste' && <button onClick={() => { try { const definitions = JSON.parse(json); if (!Array.isArray(definitions)) throw new Error('需要遥测定义数组。'); definitions.forEach(definition => controller.operate({ kind: 'insert', index: controller.editorState().definitions.length, definition })); close(); } catch (error) { controller.patch({ error: error instanceof Error ? error.message : String(error) }); } }}>粘贴到末尾</button>}
     {modal.kind === 'unsaved' && <><button onClick={() => { controller.discard(); void controller.openNow(modal.resourceId); }}>放弃并继续</button><button className="vtm-confirm-action" onClick={() => void controller.run('保存并打开', async () => { await controller.save(); if (!controller.getSnapshot().dirty) await controller.openNow(modal.resourceId); })}>保存并继续</button></>}

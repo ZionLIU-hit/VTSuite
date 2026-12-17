@@ -89,7 +89,11 @@
 
 .vtc-original-editor-table-tools>[role=toolbar]{display:flex;align-items:center;gap:6px}.vtc-original-editor-table-tools button{min-height:28px;padding:3px 9px}.vtc-original-editor-remark{min-width:0}
 .vtc-field-dialog.vtc-field-compact{width:min(420px,100%)}
-.vtc-field-dialog.vtc-bit-dialog{width:min(580px,100%)}
+.vtc-field-dialog.vtc-bit-dialog{width:min(820px,100%)}
+.vtc-field-dialog.vtc-bit-dialog .vtc-field-table-scroll{max-height:min(350px,48vh)}
+.vtc-field-dialog.vtc-bit-values .vtc-modal-content>label{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:center}
+.vtc-field-dialog.vtc-bit-values label>span{overflow-wrap:anywhere}
+.vtc-field-dialog.vtc-bit-values :is(input,select){width:100%;min-width:0}
 .vtc-field-dialog>header,.vtc-field-dialog>footer{padding:10px 14px}
 .vtc-field-dialog .vtc-modal-content{padding:12px 14px}
 .vtc-field-dialog .vtc-form-error{margin:9px 0 0}

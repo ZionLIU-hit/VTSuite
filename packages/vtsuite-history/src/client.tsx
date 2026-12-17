@@ -16,6 +16,7 @@ import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { captureHistoryFigures, HistoryFigures } from './history-figures.js';
 import historyPlotStyles from './history-plot.css';
+import calloutStyles from '../../vtsuite-telemetry-ui/src/plot-callout.css';
 import styles from './styles.css';
 import vtmButtons from '../../vtsuite-library-ui/src/vtm-buttons.css';
 import { downloadHistoryDiagnostics, HistoryDialog } from './history-dialog.js';
@@ -287,7 +288,7 @@ function mount(root: Context) {
   ctx.effect(() => {
     const style = document.createElement('style');
     style.dataset.pluginCss = '@vtsuite/history';
-    style.textContent = styles + historyPlotStyles + vtmButtons + basketStyles;
+    style.textContent = styles + calloutStyles + historyPlotStyles + vtmButtons + basketStyles;
     document.head.append(style);
     const previousHistory = ctx.vtsuiteWorkbench.history;
     const previousReportPlot = ctx.vtsuiteWorkbench.renderReportPlot;

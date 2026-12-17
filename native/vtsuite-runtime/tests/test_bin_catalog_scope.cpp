@@ -30,6 +30,80 @@ bool writeBin(const QString& path) {
 class BinCatalogScopeTest : public QObject {
   Q_OBJECT
 private slots:
+  void controlTemplatesStartFromAnEmptyLibrary() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("protocols"), state = temp.filePath("state");
+    QVERIFY(QDir().mkpath(root));
+    EventStore events(state);
+    TcService service(state, events, "offline",
+      [](const QByteArray&, const QString&, quint16, QString*) -> qint64 { qFatal("Unexpected datagram"); });
+    auto protocols = source("protocols", root);
+    protocols["resourceKind"] = "tc_protocol";
+    const QJsonObject scope{{"modelId", "demo"}, {"rootPath", temp.path()},
+                            {"sources", QJsonArray{protocols}}, {"actor", QJsonObject{{"kind", "ui"}}}};
+    auto call = [&](const QString& method, QJsonObject args) {
+      args["scope"] = scope;
+      args["modelId"] = "demo";
+      return service.call(method, args);
+    };
+    auto make = [&](QString layout, QJsonObject binding = {}) {
+      QJsonObject args{{"packetFormat", "sunwise_control"}, {"controlLayout", layout}};
+      if (!binding.isEmpty()) args["sunwiseControl"] = binding;
+      return call("tc.protocol.template", args).value("definition").toObject();
+    };
+    QJsonObject binding{{"node", "VXWORKB"}, {"function_id", 65535}, {"interface_id", 0},
+                        {"unit_id", 255}, {"split_994", false}};
+    QVERIFY_EXCEPTION_THROWN(make("custom"), RuntimeError);
+    for (const auto& key : {"node", "function_id", "interface_id", "unit_id"}) {
+      auto invalid = binding;
+      invalid.remove(key);
+      QVERIFY_EXCEPTION_THROWN(make("custom", invalid), RuntimeError);
+    }
+    auto invalid = binding;
+    invalid["function_id"] = 65536;
+    QVERIFY_EXCEPTION_THROWN(make("custom", invalid), RuntimeError);
+    QVERIFY_EXCEPTION_THROWN(make("scene", binding), RuntimeError);
+    for (const QString layout : {"custom", "scene", "scene_optional"}) {
+      const auto definition = make(layout, layout == "custom" ? binding : QJsonObject{});
+      const auto fields = definition.value("parameters").toArray();
+      const auto created = call("tc.protocol.create", {{"sourceId", "protocols"}, {"relativePath", layout + ".json"},
+                                                        {"commands", QJsonArray{definition}}});
+      QJsonObject args{{"protocolResourceId", created.value("resourceId")}};
+      const auto opened = call("tc.protocol.open", args);
+      QCOMPARE(opened.value("commandCount").toInt(), 1);
+      args["commandId"] = definition.value("command_id");
+      if (layout == "custom") {
+        args["parameters"] = QJsonObject{{"参数1", 42}};
+        const auto result = call("tc.command.preview", args);
+        QCOMPARE(result.value("hex").toString(), QString("2A"));
+        QCOMPARE(result.value("vtcControl").toObject(), binding);
+        continue;
+      }
+      QCOMPARE(fields.size(), 38);
+      QCOMPARE(fields.at(2).toObject().value("input_options").toArray().size(), layout == "scene" ? 2 : 3);
+      QJsonArray values;
+      QJsonObject params;
+      for (int i = 0; i < fields.size(); ++i) {
+        const auto field = fields.at(i).toObject();
+        const auto value = i == 0 ? QString("17") : i == 7 ? QString("1.25")
+            : field.value("metadata").toObject().value("xlsx_initial_value").toString();
+        values.append(value);
+        params.insert(field.value("name").toString(), value);
+      }
+      auto input = args;
+      input["parameters"] = params;
+      const auto unit = QByteArray::fromHex(call("tc.command.preview", input).value("hex").toString().toLatin1());
+      QCOMPARE(unit.size(), 276);
+      QCOMPARE(unit.left(4).toHex(), QByteArray("11000000"));
+      QCOMPARE(unit.mid(28, 8).toHex(), QByteArray("000000000000f43f"));
+      args["expectedVersion"] = opened.value("version");
+      args["slots"] = QJsonArray{values, QJsonValue::Null, values};
+      const auto combined = call("tc.composition.preview", args);
+      QCOMPARE(QByteArray::fromHex(combined.value("hex").toString().toLatin1()), unit + QByteArray(276, 0) + unit);
+    }
+  }
+
   void sceneCompositionIsOfflineAndRetainsOnlyVerifiedSingleSnapshots() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

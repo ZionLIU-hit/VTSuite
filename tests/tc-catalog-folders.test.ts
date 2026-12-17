@@ -155,6 +155,7 @@ test('workset caches separate resolved and in-flight folder requests without lea
 test('number labels distinguish B workbook codes, shortened VTC IDs and stored metadata', () => {
   assert.match(binCodeSource({vtcNode:'VXWORK', sourceCommandId:'SW_XLSX_MENU_0013', bNumber:'13', commandCode:'13'}), /B 令表编号 · 13/);
   assert.match(binCodeSource({vtcNode:'VXWORK', sourceCommandId:'SW_RESOURCE_AABBCCDD', commandCode:'SW_AABBCCDD'}), /SW_RESOURCE_AABBCCDD.*缩写/);
+  assert.match(binCodeSource({commandCode:'CASE-01', sourceCommandId:'T1', sourceProtocolResourceId:'p', vtcNode:'VXWORK'}), /来源协议 · T1/);
   assert.match(binCodeSource({commandCode:'YKE01'}), /指令属性.*YKE01/);
   assert.match(binCodeSource({sourceCommandId:'TC01'}), /源指令 ID.*TC01/);
   assert.match(binCodeSource({}), /未设置/);

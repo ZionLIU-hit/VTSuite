@@ -3,7 +3,8 @@ import { protocolFilename, invalidProtocolName, ProtocolFilenameInput } from './
 import { PacketReview } from './packet-review.js';
 import React, { useState } from 'react';
 import { Frame, Cancel, type ModalProps } from './modal-frame.js';
-import { useTc, valueText } from './components.js';
+import { useTc } from './components.js';
+import { BitValueModal } from './bit-value-modal.js';
 import { ExportCopyModal } from './export-copy-modal.js';
 import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
 function SaveAsModal({ controller, library, pickDirectory, modal }: ModalProps & { modal: Record<string, any> & { kind: string } }) {
@@ -110,7 +111,7 @@ export function SimpleModal({ controller, library, pickDirectory }: ModalProps) 
     </Frame>;
   }
   if (modal.kind === 'protocol-info') return <Frame title="当前协议与导入诊断" controller={controller} wide footer={<button onClick={() => controller.patch({ modal: null })}>关闭</button>}><dl className="vtc-review-list"><dt>文件</dt><dd>{state.protocol?.file?.path}</dd><dt>格式</dt><dd>{state.protocol?.sourceFormat}</dd>{state.protocolDraft && <><dt>基础协议</dt><dd>{protocolStructures(state.protocolDraft.commands).length}</dd></>}{!state.protocolDraft?.commands.some(c => c.metadata?.vtsuite_template_id) && <><dt>指令实例</dt><dd>{state.protocolDraft?.commands.length ?? state.protocol?.commandCount}</dd></>}<dt>内容版本</dt><dd className="vtc-mono">{state.protocol?.version}</dd></dl><h3>导入警告（{state.protocol?.warnings?.length ?? 0}）</h3><div className="vtc-diagnostics">{state.protocol?.warnings?.length ? state.protocol.warnings.map((warning: string, i: number) => <p key={i}>{warning}</p>) : <p>当前协议无导入警告。</p>}</div></Frame>;
-  if (modal.kind === 'bits') return <Frame title={`位域取值：${modal.field.name}`} controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-primary" onClick={() => { controller.setValue(modal.field.name, modal.values); controller.patch({ modal: null }); }}>应用取值</button></>}><p className="vtc-help">按位段填写业务值；位域打包、范围与编码由核心执行。</p>{modal.field.bit_items?.map((bit: any) => <label key={bit.name}>{bit.name}（{bit.high_bit}..{bit.low_bit}）{bit.candidate_values?.length ? <select value={JSON.stringify(modal.values[bit.name]) ?? ''} onChange={e => controller.modal({ values: { ...modal.values, [bit.name]: bit.candidate_values.find((value: any) => JSON.stringify(value.value) === e.target.value)?.value } })}><option value="">请选择</option>{bit.candidate_values.map((option: any, i: number) => <option key={i} value={JSON.stringify(option.value)}>{option.label}（{valueText(option.value)}）</option>)}</select> : <input value={valueText(modal.values[bit.name])} onChange={e => controller.modal({ values: { ...modal.values, [bit.name]: e.target.value } })}/>}</label>)}</Frame>;
+  if (modal.kind === 'bits') return <BitValueModal controller={controller} field={modal.field} initial={modal.initial}/>;
   if (modal.kind === 'command-remove' || modal.kind === 'category') {
     const removeCommand = modal.kind === 'command-remove';
     const submit = (remove = false) => {
