@@ -58,12 +58,15 @@ static void validateEnvelope(const QJsonObject& config, const QString& target) {
             && !config.value("interfaceId").toString().isEmpty()
             && validControlNode(node),
             "INVALID_ENVELOPE", "请选择有效的主控节点及其封装。");
+    require(!config.contains("controlSplit994") || config.value("controlSplit994").isBool(),
+            "INVALID_ENVELOPE", "主控接口分帧设置无效。");
     if (config.contains("controlDefaults")) {
       const auto fields = config.value("controlDefaults").toObject();
-      require(fields.size() == 4 && validControlFields(fields, true), "INVALID_ENVELOPE",
-              "普通 BIN 的主控封装需填写有效的功能号、接口号、部件号和分帧开关。");
+      require(fields.size() == (fields.contains("split_994") ? 4 : 3)
+              && validControlFields(fields, !config.contains("controlSplit994")), "INVALID_ENVELOPE",
+              "请检查主控接口的分帧设置及默认功能号、接口号和部件号。");
     }
-  } else require(!config.contains("controlNode") && !config.contains("controlDefaults"),
+  } else require(!config.contains("controlNode") && !config.contains("controlDefaults") && !config.contains("controlSplit994"),
                  "INVALID_ENVELOPE", "仅主控专用封装可指定主控节点和默认参数。");
   if (target != "standard") {
     require(!config.contains("standardEnvelope"), "INVALID_ENVELOPE", "动力学接口不支持标准接口外层封装。");
@@ -188,16 +191,20 @@ static int payloadReadLimit(const QJsonObject& config) {
 // Control bindings are indexed by resource. Two commands with identical
 // payloads can have different control IDs.
 static QJsonObject effectiveControl(const QJsonObject& metadata, const QJsonObject& config) {
-  // The catalog supplies the field IDs. The selected interface determines
-  // the destination, even when it differs from the catalog recommendation.
-  const bool indexed = metadata.contains("vtcNode");
-  const auto binding = indexed ? metadata.value("vtcControl").toObject()
-                               : config.value("controlDefaults").toObject();
-  require(indexed || (metadata.value("payloadSemantics") == "command_payload" && validControlFields(binding, true)),
-          "VTC_CONTROL_REQUIRED", "普通 BIN 使用主控封装时，请在接口中配置功能号、接口号、部件号和分帧开关。");
+  const auto original = metadata.value("vtcControl").toObject();
+  const auto defaults = config.value("controlDefaults").toObject();
+  const auto binding = metadata.contains("vtcControlOverride") ? metadata.value("vtcControlOverride").toObject()
+                     : metadata.contains("vtcControl") ? original : defaults;
+  require(validControlFields(binding, false), "VTC_CONTROL_REQUIRED",
+          "请在指令或主控接口中设置有效的功能号、接口号和部件号。");
+  // Existing interfaces had no independent split field. Preserve indexed
+  // commands' original policy until that interface is explicitly configured.
+  const bool legacySplit = metadata.contains("vtcNode")
+      ? original.value("split_994").toBool() : defaults.value("split_994").toBool(true);
+  const bool split = config.value("controlSplit994").toBool(legacySplit);
   return {{"node", config.value("controlNode")}, {"function_id", binding.value("function_id")},
           {"interface_id", binding.value("interface_id")}, {"unit_id", binding.value("unit_id")},
-          {"split_994", binding.value("split_994").toBool()}};
+          {"split_994", split}};
 }
 static QByteArrayList controlDatagrams(const QByteArray& payload, const QJsonObject& binding) {
   const int function = binding.value("function_id").toInt();
@@ -314,6 +321,7 @@ QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, c
     for (const auto& key : {"host", "port", "mode", "enabled", "wrapStandard"}) if (patch.contains(key)) config[key] = patch[key];
     if (patch.contains("controlNode")) config["controlNode"] = patch["controlNode"];
     if (patch.contains("controlDefaults")) config["controlDefaults"] = patch["controlDefaults"];
+    if (patch.contains("controlSplit994")) config["controlSplit994"] = patch["controlSplit994"];
     if (patch.contains("standardEnvelope")) config["standardEnvelope"] = patch["standardEnvelope"];
     if (target == "standard") for (const auto& key : {"standardPrefix", "standardPrefixEncoding"}) if (patch.contains(key)) config[key] = patch[key];
     validateEnvelope(config, target);
@@ -351,7 +359,7 @@ QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, c
 // Verifying the same file again updates timestamps without invalidating a review.
 static QJsonObject reviewedBinMetadata(const QJsonObject& metadata) {
   QJsonObject snapshot;
-  for (const auto key : {"targetType", "payloadSemantics", "commandCode", "commandName", "category", "catalogHash", "vtcNode", "vtcControl", "editRevision"})
+  for (const auto key : {"targetType", "payloadSemantics", "commandCode", "commandName", "category", "catalogHash", "vtcNode", "vtcControl", "vtcControlOverride", "editRevision"})
     if (metadata.contains(key)) snapshot[key] = metadata.value(key);
   return snapshot;
 }
@@ -418,6 +426,10 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
   }
   require(!payload.isEmpty(), "EMPTY_PAYLOAD", "空报文不能发送。"); require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "必须设置 BIN/指令发送目标。");
   require(!p.contains("targetType") || p.value("targetType").toString() == target, "TARGET_METADATA_CONFLICT", "BIN 发送目标与保存的元数据不一致，请先通过 metadata API 更新目标。");
+  const auto meta = input.value("binMetadata").toObject();
+  if (!meta.contains("vtcNode") && (meta.contains("vtcControl") || meta.contains("vtcControlOverride")))
+    require(!interfaceId.isEmpty() || !p.value("interfaceRevision").toString().isEmpty(),
+            "INTERFACE_REQUIRED", "此指令已配置主控封装参数，请先明确选择发送接口。");
   const auto config = endpoint(getState(m.id, "interfaces"), target, interfaceId);
   if (p.contains("interfaceRevision")) require(config.value("revision") == p.value("interfaceRevision"),
     "INTERFACE_CHANGED", "待发区接口已变化，请重新选择。");
@@ -425,7 +437,7 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
   const QHostAddress address(configuration.value("host").toString());
   const auto logicalHash = sha(payload);
   if (p.contains("expectedPayloadHash")) require(p.value("expectedPayloadHash").toString() == logicalHash, "PREVIEW_CHANGED", "报文或参数已经变化，旧预览不可用于发送。");
-  const auto frames = wireDatagrams(payload, target, semantics, configuration, input.value("binMetadata").toObject());
+  const auto frames = wireDatagrams(payload, target, semantics, configuration, meta);
   bytes = frames.join();
   datagramSizes = frameSizes(frames);
   const int udpLimit = address.protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;

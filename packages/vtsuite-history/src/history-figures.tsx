@@ -1,3 +1,4 @@
+import { useHistoryTableWidths } from './history-table-widths.js';
 import { historyReading, historyEnum } from './history-readings.js';
 import { AxisBindings, type AxisBinding } from './history-axis-bindings.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
@@ -1518,6 +1519,9 @@ function ViewportTable({ view, range, config, tab, controller, close }: {
     return fields.map(field => ({ key: `${column.id}:${field}`, variableId: column.id, field, group,
       subheader: field === 'raw' ? '原码' : '解码' }));
   });
+  const tableRef = useRef<HTMLDivElement>(null);
+  const { tableWidth, colgroup, resizer } = useHistoryTableWidths(tableRef, valueColumns,
+    'vtsuite.history.viewportWidths.' + (controller.getSnapshot().modelId || 'workstation'), false);
   const headerRows = [
     ['接收时间', ...valueColumns.map(column => column.group)],
     ['', ...valueColumns.map(column => column.subheader)],
@@ -1615,10 +1619,10 @@ function ViewportTable({ view, range, config, tab, controller, close }: {
         <button className="vh-btn" disabled={busy || writing} onClick={() => void exportRows('xlsx')}>导出 XLSX</button>
         {writing && <button className="vh-btn" onClick={() => { outputRequest.current?.abort(); setStatus('已取消导出。'); }}>取消导出</button>}
       </div>
-      <div className="vh-table-wrap" onKeyDown={handleTableKeyDown} onMouseUp={() => {draggingRef.current=false;}}>
-        <table className="vh-table"><thead>
-          <tr><th rowSpan={2}>接收时间</th>{columns.map(column=><th key={column.id} colSpan={mode==='both'?2:1}>{column.name||column.telemetryId||column.id}</th>)}</tr>
-          <tr>{valueColumns.map(column=><th key={column.key}>{column.subheader}</th>)}</tr>
+      <div ref={tableRef} className="vh-table-wrap" onKeyDown={handleTableKeyDown} onMouseUp={() => {draggingRef.current=false;}}>
+        <table className="vh-table" style={{ width: tableWidth }}>{colgroup}<thead>
+          <tr><th rowSpan={2}>接收时间{resizer('time')}</th>{columns.map((column,i)=><th key={column.id} colSpan={mode==='both'?2:1}>{column.name||column.telemetryId||column.id}{resizer(valueColumns[mode==='both'?i*2+1:i]!.key)}</th>)}</tr>
+          <tr>{valueColumns.map(column=><th key={column.key}>{column.subheader}{resizer(column.key)}</th>)}</tr>
         </thead><tbody>{rows.map((row,rowIndex)=><tr key={row.rowId??rowIndex}>
           <td title={row.timeNs} data-copy-row={rowIndex} data-copy-column={0} tabIndex={0}
             aria-selected={cellSelected({row:rowIndex,column:0})}

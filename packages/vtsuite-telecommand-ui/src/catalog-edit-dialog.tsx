@@ -1,4 +1,5 @@
 import React, { useContext, useEffect, useRef, useState } from 'react';
+import { CommandControl } from './command-control.js';
 import { bDestinations, catalogDraft, saveCatalogEdit, type CatalogEdit, type CatalogValues } from './catalog-edit.js';
 import { ProtocolRoutes } from './protocol-interface.js';
 import { useTc } from './components.js';
@@ -51,6 +52,9 @@ export function CatalogEditDialog({ controller, edit }: { controller: Telecomman
       <small>{hex.length / 2} B</small>}</span>
       <textarea aria-label={label + '（HEX）'} disabled={busy} spellCheck={false} rows={4}
         value={values.hex} onChange={e => update({ hex: e.target.value })}/></label>
+    {original.targetType === 'standard' && original.payloadSemantics === 'command_payload' &&
+      <CommandControl draft={values.control} inherited={original.inherited} disabled={busy}
+        change={control => update({ control })}/>}
     <div className="vtc-form-grid">
       {original.isB && <label>发送方向<select disabled={busy} value={values.node}
         onChange={e => update({ node: e.target.value })}>

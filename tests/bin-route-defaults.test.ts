@@ -118,3 +118,13 @@ test('malformed files, directory targets and links cannot be used as preference 
   }
   await assert.rejects(f.save([rule]), { status: 'CONFIGURATION_PATH_INVALID' });
 });
+
+test('commands with their own control fields form a separate group without needing a node or interface fallback', async t => {
+  const f = await (await fixture(t))();
+  const own = { ...ordinary, hasControl:true, interfaceId:control.interfaceId };
+  for (const invalid of [{...rule, hasControl:true}, {...full,hasControl:true}, {...dynamic,hasControl:true}, {...own,hasControl:1}])
+    await assert.rejects(f.save([invalid]), { status: 'INVALID_ARGUMENT' });
+  const saved = await f.save([ordinary, own]);
+  assert.deepEqual(saved.rules, [ordinary, own]);
+  assert.deepEqual((await f.get()).rules, [ordinary, own]);
+});

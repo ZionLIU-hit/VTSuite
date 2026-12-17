@@ -1,3 +1,4 @@
+import { TableHead } from './catalog-head.js';
 import React, { useMemo, useState } from 'react';
 import type { TcState, TelecommandController } from './controller.js';
 import { controlInitial } from './control-parameters.js';
@@ -39,8 +40,8 @@ export function SceneTemplateFields({ state, controller }: {
     </div>
     <div className="vtc-original-editor-table-scroll">
       <table className="vtc-original-editor-table vtc-scene-template-table">
-        <colgroup><col style={{width: 55}}/><col style={{width: 210}}/><col style={{width: 95}}/><col style={{width: 205}}/><col style={{width: 90}}/><col/></colgroup>
-        <thead><tr><th>序号</th><th>模板字段</th><th>类型 · 小端</th><th>当前场景初值</th><th>单位</th><th>备注</th></tr></thead>
+        <TableHead name="scene-template" titles={['序号','模板字段','类型 · 小端','当前场景初值','单位','备注']}
+          bases={[55,210,95,205,90,165]} minimum={[48,135,85,140,66,94]} grow={[0,2,0,2,0,2]}/>
         <tbody>{rows.map(({ index, base, shared, initial, options, item, column }) => {
           const set = (value: string) => controller.editField(index, item.default_value != null ? { default_value: value }
             : item.metadata?.xlsx_initial_value != null ? { metadata: { ...item.metadata, xlsx_initial_value: value } }

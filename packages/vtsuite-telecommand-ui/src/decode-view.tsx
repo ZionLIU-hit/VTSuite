@@ -1,3 +1,4 @@
+import { TableHead } from './catalog-head.js';
 import { displayBinName, displayCommandCode } from './bin-identity.js';
 import React from 'react';
 import type { TcResult } from './remote.js';
@@ -65,8 +66,8 @@ export function DecodeView({ value, rawHex, onCopy, onEdit, hideHex, heading, co
         {match.special?.source === 'snapshot' && <small>生成快照</small>}
       </h3>
       {match.special?.issue && <p role="alert">{match.special.issue}</p>}
-      {tables[i].rows.length > 0 && <table><thead><tr>{tables[i].headers.map((header, j) => <th key={j}>{header}</th>)}</tr></thead>
-        <tbody>{tables[i].rows.map((cells, j) => <tr key={j}>{cells.map((cell, k) => <td key={k}>{cell}</td>)}</tr>)}</tbody></table>}
+      {tables[i].rows.length > 0 && <div className="vtc-local-table-scroll"><table><TableHead name="decode" titles={tables[i].headers}/>
+        <tbody>{tables[i].rows.map((cells, j) => <tr key={j}>{cells.map((cell, k) => <td key={k}>{cell}</td>)}</tr>)}</tbody></table></div>}
     </section>)}
     {!matches.length && !decoded.error_message && <p className="vtc-empty-note">协议中没有找到能够解释此报文的候选指令。</p>}
     {!unique && decoded.diagnostics?.length > 0 && !decoded.error_message && <div role="alert">{decoded.diagnostics.map((item: any, i: number) => <p key={i}>{item.message ?? item.text ?? '报文校验未通过'}</p>)}</div>}

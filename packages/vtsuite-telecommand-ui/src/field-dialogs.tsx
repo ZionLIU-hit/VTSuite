@@ -1,3 +1,4 @@
+import { TableHead } from './catalog-head.js';
 import React, { useState } from 'react';
 import type { TelecommandController } from './controller.js';
 import { Frame } from './modal-frame.js';
@@ -29,7 +30,7 @@ function CandidateTable({ items, onChange, mode }: { items: Candidate[]; onChang
   const nameCell = (row: Candidate, i: number) => <td key="name"><input aria-label={`${nameLabel} ${i + 1}`} value={row.label ?? ''} onChange={e => update(i, { label: e.target.value })}/></td>;
   return <>
     <div className="vtc-field-table-scroll">
-      <table className="vtc-form-table"><thead><tr><th>{mode === 'bit' ? nameLabel : valueLabel}</th><th>{mode === 'bit' ? valueLabel : nameLabel}</th></tr></thead>
+      <table className="vtc-form-table"><TableHead name={'field-options-' + mode} titles={mode === 'bit' ? [nameLabel, valueLabel] : [valueLabel, nameLabel]}/>
         <tbody>{items.map((row, i) => <tr key={i} className={i === selected ? 'is-selected' : undefined} onClick={() => select(i)} onFocus={() => select(i)}>
           {mode === 'bit' ? [nameCell(row, i), valueCell(row, i)] : [valueCell(row, i), nameCell(row, i)]}
         </tr>)}</tbody>
@@ -104,7 +105,7 @@ export function FieldDialog({ controller, modal }: { controller: TelecommandCont
     }
     return frame('位域定义', <>
       <div className="vtc-field-table-scroll">
-        <table className="vtc-form-table vtc-bit-definitions"><thead><tr><th>高位</th><th>低位</th><th>名称</th><th>选项</th></tr></thead>
+        <table className="vtc-form-table vtc-bit-definitions"><TableHead name="bit-fields" titles={['高位','低位','名称','选项']} bases={[84,84,190,140]} minimum={[64,64,108,105]} grow={[0,0,2,1]}/>
           <tbody>{bits.map((bit, i) => <tr key={i} className={i === selectedBit ? 'is-selected' : undefined} onClick={() => setSelectedBit(i)} onFocus={() => setSelectedBit(i)}>
             <td><input aria-label={`高位 ${i + 1}`} type="number" min={0} max={width - 1} value={bit.high_bit} onChange={e => update(i, { high_bit: e.target.value })}/></td>
             <td><input aria-label={`低位 ${i + 1}`} type="number" min={0} max={width - 1} value={bit.low_bit} onChange={e => update(i, { low_bit: e.target.value })}/></td>

@@ -1,6 +1,7 @@
 #include "core/SearchMatcher.h"
 #include "RpcPageBudget.h"
 #include "TcService.h"
+#include "TcCommandControl.h"
 #include "VtcBinPolicy.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
@@ -277,17 +278,20 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
       auto& input = inputs.first();
       const auto patch = saveTo.value("catalog").toObject();
       identity = generatedIdentity(scope, patch, input.sourceCommandId, input.name, input.category, input.outputPath);
+      const auto control = input.metadata.value("sunwise_control").toObject();
+      QJsonObject meta{{"targetType", input.metadata.value("target_type")}, {"payloadSemantics", "command_payload"}};
+      if (!control.isEmpty()) {
+        meta["vtcNode"] = control.value("node");
+        meta["vtcControl"] = control;
+      }
+      assignCommandControl(meta, patch);
+      if (meta.contains("vtcControlOverride")) identity["vtcControlOverride"] = meta.value("vtcControlOverride");
+      else if (control.isEmpty() && meta.contains("vtcControl")) identity["vtcControl"] = meta.value("vtcControl");
       if (patch.contains("defaultInterfaceId")) {
         require(patch.value("defaultInterfaceId").isString(), "INVALID_INTERFACE", "默认接口标识无效。");
         const auto route = patch.value("defaultInterfaceId").toString();
         if (route.isEmpty()) input.metadata.remove("default_interface_id");
         else {
-          const auto control = input.metadata.value("sunwise_control").toObject();
-          QJsonObject meta{{"targetType", input.metadata.value("target_type")}, {"payloadSemantics", "command_payload"}};
-          if (!control.isEmpty()) {
-            meta["vtcNode"] = control.value("node");
-            meta["vtcControl"] = control;
-          }
           validateEditInterface(m.id, meta, input.bytes, route, patch.value("interfaceRevision").toString());
           input.metadata["default_interface_id"] = route;
         }

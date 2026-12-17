@@ -1,3 +1,4 @@
+import { TableHead } from './catalog-head.js';
 import { displayBinName, displayCommandCode } from './bin-identity.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { hasCommandDrag, readCommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
@@ -81,7 +82,7 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
     if (blocked || !canSendPending(row) || (row.source.kind === 'bin' && s.binSettingsDirty) ||
       requiresRoute(row)) return;
     const route = routes.find(item => item.targetType === row.target && item.interfaceId === row.interfaceId);
-    if (!route?.enabled || !route.revision || !acceptsContent(route, row.semantics, row.controlNode, row.source.kind === 'bin') ||
+    if (!route?.enabled || !route.revision || !acceptsContent(route, row.semantics, row.controlNode, !!row.controlSignature) ||
       (row.selectedRouteKey && row.selectedRouteKey !== routeKey(route)) ||
       (row.interfaceRevision && route.revision !== row.interfaceRevision)) return;
     return route;
@@ -124,9 +125,9 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
         if (choice) c.setPendingInterface(row.key, choice);
       }}>
       {stale && <option disabled value="stale">{row.defaultInterfaceId ? '默认接口需重选' : requiresRoute(row) ? '选择接口' : (row.interfaceName || builtin) + ' · 需重选'}</option>}
-      {options.map(item => <option key={item.interfaceId ?? 'default'} value={item.interfaceId ?? ''} disabled={!item.enabled || !acceptsContent(item, row.semantics, row.controlNode, row.source.kind === 'bin')}>
+      {options.map(item => <option key={item.interfaceId ?? 'default'} value={item.interfaceId ?? ''} disabled={!item.enabled || !acceptsContent(item, row.semantics, row.controlNode, !!row.controlSignature)}>
         {routeLabel(item, row.semantics)} · {item.port}{row.controlNode && item.controlNode === row.controlNode ? ' · 推荐' : ''}
-        {!acceptsContent(item, row.semantics, row.controlNode, row.source.kind === 'bin') &&
+        {!acceptsContent(item, row.semantics, row.controlNode, !!row.controlSignature) &&
           (item.completeDatagramOnly ? ' · 仅完整报文' : row.semantics === 'full_datagram' ? ' · 不重复封装' : ' · 缺主控参数')}
       </option>)}
     </select>;
@@ -171,11 +172,9 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
       <button disabled={blocked || !list.length} onClick={() => c.editQueue(key, 'clear')}>清空</button>
     </header>
     <div className="vtc-catalog-list">
-      <table><thead><tr>
-        <th><input ref={all} type="checkbox" title="勾选仅用于转入测试细则" aria-label="全选转入测试细则" disabled={!list.length || blocked} checked={!!list.length && selected.length === list.length}
-          onChange={e => setChecked(e.target.checked ? list.map(r => r.key) : [])}/></th>
-        <th>序号</th><th>指令</th><th>接口</th><th>发送 / 状态</th>
-      </tr></thead>
+      <table><TableHead name="pending" titles={['', '序号', '指令', '接口', '发送 / 状态']} bases={[29,54,162,140,100]} minimum={[29,48,86,103,89]} grow={[0,0,3,1,0]}
+        selection={<input ref={all} type="checkbox" title="勾选仅用于转入测试细则" aria-label="全选转入测试细则" disabled={!list.length || blocked} checked={!!list.length && selected.length === list.length}
+          onChange={e => setChecked(e.target.checked ? list.map(r => r.key) : [])}/>}/>
       <tbody>{list.map((row, i) => <tr key={row.key} ref={row.key === key ? focusRow : undefined}
         aria-selected={row.key === key} onDrop={e => drop(e, i)}
         onClick={() => { if (!blocked && key !== row.key) c.patch({ currentPending: row.key }); }}>

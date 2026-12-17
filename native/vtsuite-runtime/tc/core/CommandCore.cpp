@@ -1725,14 +1725,15 @@ bool CommandCatalog::fromJson(const QJsonObject &json, CommandDefinition *comman
         : !compiledPacketFormat.isEmpty() ? compiledPacketFormat
         : !formatPacketFormat.isEmpty() ? formatPacketFormat
         : QString::fromLatin1(LegacyVtcPacketFormat);
+    const bool custom = out.packetFormat == QStringLiteral("custom");
     const bool controlFormat = out.packetFormat == QStringLiteral("sunwise_control");
     if (out.packetFormat != QLatin1String(LegacyVtcPacketFormat)
-        && out.packetFormat != QLatin1String(CcsdsPusPacketFormat) && !controlFormat) {
-        if (error) *error = QStringLiteral("packet_format 只支持 tw2、zlq 或 sunwise_control");
+        && out.packetFormat != QLatin1String(CcsdsPusPacketFormat) && !controlFormat && !custom) {
+        if (error) *error = QStringLiteral("不支持此协议格式，请选择自定义、TW2 或 ZLQ");
         return false;
     }
     if (!out.binaryPassthrough && (controlFormat || out.metadata.contains("sunwise_control"))
-        && (!controlFormat || out.targetType != "standard" || out.generatorType != "normal"
+        && ((!controlFormat && !custom) || out.targetType != "standard" || out.generatorType != "normal"
             || !validSunwiseControl(out.metadata.value("sunwise_control").toObject()))) {
         if (error) *error = QStringLiteral("主控协议的目标、生成器或封装绑定无效。");
         return false;
@@ -1749,7 +1750,7 @@ bool CommandCatalog::fromJson(const QJsonObject &json, CommandDefinition *comman
         if (out.packetType == 0x16) out.generatorType = QStringLiteral("memory_write");
         else if (out.packetType == 0x17) out.generatorType = QStringLiteral("memory_dump");
     }
-    out.includeHeader = format.value("include_header").toBool(out.targetType != "dynamics");
+    out.includeHeader = format.value("include_header").toBool(!custom && out.targetType != "dynamics");
     out.autoReserve = format.value("auto_reserve").toBool(false);
     out.fixedLength = format.value("fixed_length").toBool(false);
     out.fixedLengthBytes = format.value("fixed_length_bytes").toInt(0);
@@ -1760,8 +1761,16 @@ bool CommandCatalog::fromJson(const QJsonObject &json, CommandDefinition *comman
     const auto fill = CommandEncoder::parseHex(format.value("fill_byte").toString("00"), &ok);
     if (!ok || fill.size() != 1) { if (error) *error = "fill_byte 必须是 1 字节 Hex"; return false; }
     out.fillByte = quint8(fill[0]);
-    out.checksumBytes = format.value("checksum_bytes").toInt(out.includeHeader ? 1 : 4);
-    if ((out.includeHeader && out.checksumBytes != 1) || (!out.includeHeader && out.checksumBytes != 4)) {
+    out.checksumBytes = format.value("checksum_bytes").toInt(custom ? 0 : out.includeHeader ? 1 : 4);
+    if (custom) {
+        if (out.includeHeader || out.autoReserve || out.checksumBytes != 0 || out.generatorType != "normal"
+            || (out.fixedLength && (out.fixedLengthBytes < 1 || out.fixedLengthBytes > 65535))) {
+            if (error) *error = QStringLiteral("自定义协议使用显式字段配置包头与校验，固定长度范围为 1–65535 字节。");
+            return false;
+        }
+        if (out.commandTemplateId.isEmpty()) out.commandTemplateId = "custom";
+        if (out.commandTemplateName.isEmpty()) out.commandTemplateName = QStringLiteral("自定义协议");
+    } else if ((out.includeHeader && out.checksumBytes != 1) || (!out.includeHeader && out.checksumBytes != 4)) {
         if (error) *error = out.includeHeader ? "标准指令 checksum_bytes 必须为 1" : "动力学指令 checksum_bytes 必须为 4";
         return false;
     }
@@ -3523,8 +3532,9 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
     }
 
     const bool ccsdsPus = command.packetFormat == QLatin1String(CcsdsPusPacketFormat);
+    const bool custom = command.packetFormat == QStringLiteral("custom");
     const bool sunwise = command.packetFormat == QStringLiteral("sunwise_control");
-    if (command.packetFormat != QLatin1String(LegacyVtcPacketFormat) && !ccsdsPus && !sunwise) {
+    if (command.packetFormat != QLatin1String(LegacyVtcPacketFormat) && !ccsdsPus && !sunwise && !custom) {
         result.errorCode = QStringLiteral("PACKET_FORMAT_UNSUPPORTED");
         result.errorMessage = QStringLiteral("不支持的 packet_format：%1").arg(command.packetFormat);
         return result;
@@ -3773,10 +3783,17 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
         bodySegments[segmentByChunk.at(i)].offset = body.size();
         body.append(fieldChunks.at(i));
     }
-    if (sunwise) {
+    if (sunwise || custom) {
+        if (custom && (body.isEmpty() || body.size() > 65535 || command.includeHeader || command.autoReserve
+                       || command.checksumBytes != 0 || command.generatorType != "normal" || needsHeader)) {
+            result.errorCode = "CUSTOM_LAYOUT_INVALID";
+            result.errorMessage = QStringLiteral("请检查自定义字段及校验范围，编码长度须为 1–65535 字节。");
+            return result;
+        }
         // VTC stores the inner data only. The selected node frames it at send time.
-        if (body.isEmpty() || command.targetType != "standard" ||
-            !validSunwiseControl(command.metadata.value("sunwise_control").toObject())) {
+        if ((sunwise || command.metadata.contains("sunwise_control")) &&
+            (body.isEmpty() || command.targetType != "standard" ||
+             !validSunwiseControl(command.metadata.value("sunwise_control").toObject()))) {
             result.errorCode = "LEGACY_MAIN_CONTROL_INVALID";
             result.errorMessage = QStringLiteral("主控数据区为空或接口绑定无效。");
             return result;
@@ -3803,6 +3820,17 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
                 body.replace(offset, bytes.size(), bytes);
                 bodySegments[segmentByChunk.at(i)].offset = offset;
             }
+        }
+        if (custom && command.fixedLength) {
+            if (command.fixedLengthBytes < body.size() || command.fixedLengthBytes > 65535) {
+                result.errorCode = "FIXED_LENGTH_TOO_SMALL";
+                result.errorMessage = QStringLiteral("固定长度小于已编码字段长度或超过 65535 字节。");
+                return result;
+            }
+            const int offset = int(body.size());
+            const QByteArray fill(command.fixedLengthBytes - offset, char(command.fillByte));
+            if (!fill.isEmpty()) bodySegments.append({"填充", "fill", -1, offset, int(fill.size()), fill});
+            body.append(fill);
         }
         result.encoded = body;
         result.segments = bodySegments;

@@ -44,7 +44,8 @@ export function nativePreviewSendability(packetFormat: unknown, preview: unknown
   const result = preview as { sendabilityKnown?: unknown; sendable?: unknown; sendabilityMessage?: unknown };
   const format = String(packetFormat ?? 'tw2').toLowerCase();
   // TW2 has no separate Native sendability oracle; its Runtime gate allows an
-  // unknown verdict. zlq requires the CCSDS/PUS length and checksum to be proven.
+  // unknown verdict. ZLQ and custom both require an explicit Native verdict.
+  // A custom payload may have no checksum at all, so do not require checksumKnown.
   const blocked = format === 'tw2'
     ? result.sendabilityKnown === true && result.sendable === false
     : result.sendabilityKnown !== true || result.sendable !== true;

@@ -1,3 +1,4 @@
+import { useHistoryTableWidths } from './history-table-widths.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { HistoryVariablePicker } from './history-variable-picker.js';
 import { useDismissibleDetails } from './figure-tools.js';
@@ -1438,61 +1439,19 @@ function mount(root: Context) {
       window.addEventListener('mouseup', stopDragging);
       return () => window.removeEventListener('mouseup', stopDragging);
     }, []);
-    const [viewportWidth, setViewportWidth] = useState(0);
-    const [columnWidths, setColumnWidths] = useState<Record<string, number>>(() => {
-      try { return JSON.parse(localStorage.getItem(`vtsuite.history.tableWidths.${state.modelId || 'workstation'}`) ?? '{}'); }
-      catch { return {}; }
-    });
-    const columnWidthsRef = useRef(columnWidths);
-    const resizing = useRef<{ key: string; startX: number; width: number }>();
-    useEffect(() => {
-      const element = tableRef.current;
-      if (!element || typeof ResizeObserver === 'undefined') return;
-      const observer = new ResizeObserver(entries => setViewportWidth(Math.round(entries[0]?.contentRect.width ?? 0)));
-      observer.observe(element);
-      return () => observer.disconnect();
-    }, []);
-    const minimumTimeWidth = 280;
-    const rowNumberWidth = 42;
-    const minimumValueWidth = 110;
-    const fittedValueWidth = Math.max(minimumValueWidth,
-      Math.floor((viewportWidth - minimumTimeWidth - rowNumberWidth) / Math.max(1, valueColumns.length)));
-    const widthOf = (key: string) => columnWidths[key] ?? (key === 'index' ? rowNumberWidth : key === 'time' ? minimumTimeWidth : fittedValueWidth);
-    const resizeColumn = (event: React.PointerEvent<HTMLDivElement>) => {
-      const start = resizing.current;
-      if (!start || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-      const nextWidth = Math.max(90, Math.min(1000, start.width + event.clientX - start.startX));
-      setColumnWidths(current => {
-        const next = { ...current, [start.key]: nextWidth };
-        columnWidthsRef.current = next;
-        return next;
-      });
-    };
-    const finishResize = (event: React.PointerEvent<HTMLDivElement>) => {
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-      resizing.current = undefined;
-      try { localStorage.setItem(`vtsuite.history.tableWidths.${state.modelId || 'workstation'}`, JSON.stringify(columnWidthsRef.current)); }
-      catch { /* column widths are a local layout preference */ }
-    };
-    const beginResize = (key: string, event: React.PointerEvent<HTMLDivElement>) => {
-      if (event.button !== 0) return;
-      event.stopPropagation();
-      resizing.current = { key, startX: event.clientX, width: widthOf(key) };
-      event.currentTarget.setPointerCapture(event.pointerId);
-    };
+    const { tableWidth, colgroup, resizer } = useHistoryTableWidths(tableRef, valueColumns,
+      `vtsuite.history.tableWidths.${state.modelId || 'workstation'}`, true);
     const formatValue = (cell: Json | undefined, field: ValueColumn['field']) => {
       if (!cell) return '';
       const value = field === 'raw' ? cell.raw ?? cell.rawHex ?? cell.raw_value
         : cell.engineering ?? cell.display ?? cell.engineering_value ?? cell.display_value;
       return value == null ? '' : String(value);
     };
-    const groupHeader = tab.columns.map(column => <th key={column.id} colSpan={tab.valueMode === 'both' ? 2 : 1}
+    const groupHeader = tab.columns.map((column, i) => <th key={column.id} colSpan={tab.valueMode === 'both' ? 2 : 1}
       title={column.telemetryId ?? column.id} className="vh-table-group-header">
       <span>{column.name}{column.unit ? ` (${column.unit})` : ''}</span><small>{column.telemetryId ?? column.id}</small>
+      {resizer(valueColumns[tab.valueMode === 'both' ? i * 2 + 1 : i]!.key)}
     </th>);
-    const resizer = (key: string) => <div className="vh-table-resizer" role="separator" aria-orientation="vertical"
-      aria-label="调整列宽" onPointerDown={event => beginResize(key, event)} onPointerMove={resizeColumn}
-      onPointerUp={finishResize} onPointerCancel={finishResize}/>;
     const copyFromMenu = (includeHeaders = false) => {
       onCopy(copyMatrix(includeHeaders));
       setCopyMenu(undefined);
@@ -1528,8 +1487,8 @@ function mount(root: Context) {
     return <>
       <div ref={tableRef} className="vh-table-wrap" onKeyDown={handleTableKeyDown}
         onMouseUp={() => {draggingSelectionRef.current = false;}}>
-        <table className="vh-table" data-target-row-height="30">
-          <colgroup><col style={{ width: widthOf('index') }}/><col style={{ width: widthOf('time') }}/>{valueColumns.map(column=><col key={column.key} style={{ width: widthOf(column.key) }}/>)}</colgroup>
+        <table className="vh-table" data-target-row-height="30" style={{ width: tableWidth }}>
+          {colgroup}
           <thead><tr><th rowSpan={2} className="vh-table-index-header"></th><th rowSpan={2} className="vh-table-time-header">时间{resizer('time')}</th>{groupHeader}</tr>
             <tr>{valueColumns.map(column=><th key={column.key} className="vh-table-value-header">{column.label}{resizer(column.key)}</th>)}</tr></thead>
           <tbody>{tab.rows.map((row,rowIndex)=><tr key={row.rowId??JSON.stringify([row.timeNs,row.session,row.sequence,row.frame,rowIndex])}

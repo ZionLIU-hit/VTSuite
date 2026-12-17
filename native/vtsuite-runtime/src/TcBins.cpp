@@ -55,9 +55,26 @@ QString bCommandCode(const QString& description, const QString& serial) {
 
 QJsonObject bMetadata(QJsonObject meta) {
   const auto serial = bSerial(meta);
+  const auto id = meta.value("sourceCommandId").toString();
+  if (!meta.contains("vtcNode") || meta.contains("sourceProtocolResourceId") || !id.startsWith("SW_")) return meta;
+  // A workbook serial and a legacy SW_ key are source identities, not display codes.
+  // Keep the original name for subsequent reads/edits and import conflict detection.
+  const auto name = meta.value("commandName").toString().trimmed();
+  const auto original = meta.value("vtcOriginalName").toString(meta.value("editBaseName").toString(name));
+  static const QRegularExpression prefix(QStringLiteral("^([Bb][Zz][0-9]{1,12})(?![0-9])[\\s_—–－-]*"));
+  const auto match = prefix.match(original);
+  const auto named = match.captured(1).toUpper();
+  auto code = named;
   if (!serial.isEmpty()) {
     meta["category"] = "B令";
-    meta["commandCode"] = bCommandCode(meta.value("bDescription").toString(), serial);
+    const auto explicitCode = bCommandCode(meta.value("bDescription").toString(), {});
+    code = explicitCode.isEmpty() ? (named.isEmpty() ? serial : named) : explicitCode;
+  }
+  if (!code.isEmpty()) meta["commandCode"] = code;
+  if (match.hasMatch() && code == named) {
+    meta["vtcOriginalName"] = original;
+    const auto remainder = name.mid(match.capturedEnd()).trimmed();
+    if (name == original && !remainder.isEmpty()) meta["commandName"] = remainder;
   }
   return meta;
 }
@@ -155,13 +172,14 @@ BinIndex vtcControlMetadata(const ResourceScope& scope, const QString& directory
 
 // Reopening an unchanged import must not overwrite a working copy.
 QJsonObject mergedBinding(const QJsonObject& saved, const QJsonObject& imported) {
-  if (!saved.contains("editRevision")) return imported;
+  if (!saved.contains("editRevision") && !saved.contains("controlRevision")) return imported;
   if (imported.isEmpty()) return saved;
   auto result = saved;
   if (saved.value("editBaseHash") != imported.value("catalogHash") ||
       saved.value("sourceCommandId") != imported.value("sourceCommandId") ||
       (saved.contains("editBinding") && saved.value("editBinding") != imported.value("vtcControl")) ||
-      (saved.contains("editBaseName") && saved.value("editBaseName") != imported.value("commandName")))
+      (saved.contains("editBaseName") && saved.value("editBaseName") != imported.value("commandName")
+       && saved.value("editBaseName") != imported.value("vtcOriginalName")))
     result["editConflict"] = true;
   return result;
 }
@@ -276,7 +294,8 @@ bool matchesBin(const QString& name, const QJsonObject& meta, const SearchMatche
   return matches({name, code, meta.value("commandName").toString(),
                   category.isEmpty() ? QStringLiteral("未分类") : category, source, meta.value("bNumber").toString(),
                   meta.value("bDescription").toString(), indexed ? vtcSearchAlias(code, true) : QString(),
-                  indexed ? vtcSearchAlias(source) : QString()});
+                  indexed ? vtcSearchAlias(source) : QString(), indexed ? vtcSearchAlias(source, true) : QString(),
+                  meta.value("vtcOriginalName").toString()});
 }
 
 // Workset ids are persisted across restarts. They are not proof of a current
@@ -323,7 +342,7 @@ void patchCatalog(QJsonObject& meta, const QJsonObject& patch, const QString& ri
                           .arg(code, QFileInfo(existing).fileName()));
     }
   }
-  if (code.isEmpty() && !meta.contains("commandName") && !meta.contains("category")) {
+  if (code.isEmpty() && !meta.contains("commandName") && !meta.contains("category") && !meta.contains("vtcControl")) {
     meta.remove("catalogHash");
     return;
   }
@@ -397,7 +416,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     QHash<QString, int> hashes;
     QSet<QString> groups;
     QMap<QString, int> folders;
-    QMap<std::tuple<QString, QString, QString>, int> routeCounts;
+    QMap<std::tuple<QString, QString, QString, bool>, int> routeCounts;
     QSet<QString> opened, unmatched;
     if (!openedOnly) for (const auto& item : items) unmatched.insert(item.toString());
     for (const auto& value : all) {
@@ -418,7 +437,8 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
         if ((target == "standard" || target == "dynamics")
             && (semantics == "command_payload" || semantics == "full_datagram")
             && (controlNodes.contains(node) || (!meta.contains("vtcNode") && !isVtcControlBinPath(row.value("path").toString()))))
-          ++routeCounts[{target, semantics, node}];
+          ++routeCounts[{target, semantics, node, node.isEmpty() && target == "standard" && semantics == "command_payload"
+              && (meta.contains("vtcControl") || meta.contains("vtcControlOverride"))}];
       }
     }
     // A later, more specific registration can change the id of an opened
@@ -442,9 +462,11 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     if (openedOnly) {
       QJsonArray routeGroups;
       for (auto it = routeCounts.cbegin(); it != routeCounts.cend(); ++it) {
-        const auto& [target, semantics, node] = it.key();
-        routeGroups.append(QJsonObject{{"targetType", target}, {"payloadSemantics", semantics},
-                                      {"node", node}, {"count", it.value()}});
+        const auto& [target, semantics, node, hasControl] = it.key();
+        QJsonObject group{{"targetType", target}, {"payloadSemantics", semantics},
+                          {"node", node}, {"count", it.value()}};
+        if (hasControl) group["hasControl"] = true;
+        routeGroups.append(group);
       }
       response["routeGroups"] = routeGroups;
     }
@@ -754,6 +776,9 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     const auto patch = p.value("metadata").toObject();
     if (patch.contains("targetType")) { const auto target = patch.value("targetType").toString(); require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "目标必须是 standard 或 dynamics。"); meta["targetType"] = target; }
     if (patch.contains("payloadSemantics")) { const auto semantics = patch.value("payloadSemantics").toString(); require(semantics == "command_payload" || semantics == "full_datagram" || semantics == "unknown", "INVALID_PAYLOAD_SEMANTICS", "BIN 内容语义无效。"); meta["payloadSemantics"] = semantics; }
+    require(!meta.contains("vtcControl") || (meta.value("targetType") == "standard" &&
+            meta.value("payloadSemantics") == "command_payload"), "INVALID_CONTROL_BINDING",
+            "请先在编辑指令中取消主控封装参数，再修改发送目标或内容语义。");
     if (patch.contains("commandCode") || patch.contains("category") || patch.contains("commandName")) {
       scope.resolveKind(rid, "command_library");
       patchCatalog(meta, patch, rid, file, binIndex(events_.database(), m.id), scope);
@@ -763,7 +788,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   }
   if (method == "tc.bin.verify") {
     const auto hash = edited ? QString::fromLatin1(QCryptographicHash::hash(editBytes(),QCryptographicHash::Sha256).toHex()) : fileVersion(file, 512LL * 1024 * 1024); const auto expected = p.value("expectedVersion").toString(); require(expected.isEmpty() || expected == hash, "RESOURCE_CHANGED", "BIN 字节已变化，旧预览或授权不可继续使用。");
-    if (meta.contains("defaultInterfaceId") && meta.contains("catalogHash"))
+    if ((meta.contains("defaultInterfaceId") || meta.contains("vtcControl")) && meta.contains("catalogHash"))
       require(meta.value("catalogHash") == hash, "RESOURCE_CHANGED", "BIN 内容已变化，请重新生成或另存后再指定接口。");
     if (meta.contains("vtcNode") && meta.contains("catalogHash"))
       require(meta.value("catalogHash") == hash, "RESOURCE_CHANGED", "VTC 主控源包与导入时的索引不一致，请重新核对。");

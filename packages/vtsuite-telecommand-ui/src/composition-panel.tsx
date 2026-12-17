@@ -1,3 +1,4 @@
+import { TableHead } from './catalog-head.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { filterCompositionSources, type CompositionProps, type CompositionSlot } from './composition.js';
@@ -184,7 +185,7 @@ export function CompositionPanel(props: CompositionProps) {
         {selected.kind === 'BIN' && <small>正在编辑 BIN 的参数副本，原文件保持不变。</small>}
         <div ref={editor} className="vtc-compose-scroll">
           {reserved ? <p>保留此位置的 276 B，不前移后面的场景。</p> :
-            <table><thead><tr><th>序号</th><th>参数名称</th><th>参数值</th><th>类型</th></tr></thead>
+            <table><TableHead name="composition" titles={['序号','参数名称','参数值','类型']} bases={[52,190,175,80]} grow={[0,2,2,0]} minimum={[42,103,102,65]}/>
               <tbody>{visible.map(({ field, i }) => {
                 const value = selected.values[i], problem = fieldError(field, value);
                 const attrs = { 'aria-label': field.name, 'aria-invalid': !!problem, value,

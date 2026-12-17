@@ -164,20 +164,11 @@ export function selectedCellMap(rowCount: number, columnCount: number, selection
   }
   return result;
 }
-export function resizeAdjacentWidths(
-  widths: Record<string, number>,
-  leftKey: string,
-  rightKey: string,
-  delta: number,
-  leftDefault: number,
-  rightDefault: number,
-  minimum = 50,
-): Record<string, number> {
-  const left = widths[leftKey] ?? leftDefault;
-  const right = widths[rightKey] ?? rightDefault;
-  const adjustedLeft = Math.max(minimum, Math.min(left + right - minimum, left + delta));
-  return { ...widths, [leftKey]: adjustedLeft, [rightKey]: left + right - adjustedLeft };
+export function resizeColumn(widths: Record<string, number>, column: DisplayColumn, delta: number) {
+  const next = (widths[column.key] ?? column.width) + delta;
+  return { ...widths, [column.key]: Math.max(36, Math.min(8192, next)) };
 }
+
 export function fitColumnWidths(
   columns: DisplayColumn[],
   preferred: Record<string, number>,

@@ -383,6 +383,9 @@ test('control endpoint import is additive, idempotent on re-selection, and publi
     assert.throws(() => planControlImport(bad, initial));
   const plan = planControlImport(text, initial);
   assert.equal(plan.length, 4);
+  assert.ok(plan.every(entry => entry.route.controlSplit994 === true));
+  assert.equal(planControlImport(text.replace('"port":45000', '"port":45000,"split_994":false'), initial)[0].route.controlSplit994, false);
+  assert.throws(() => planControlImport(text.replace('"port":45000', '"port":45000,"split_994":1'), initial));
   assert.equal(new Set(plan.map(r => r.route.interfaceName)).size, 4);
   const result = await importControlRoutes(async (operation, args) => {
     assert.equal(args.expectedRevision, initial.revision);
@@ -413,4 +416,31 @@ test('control endpoint import is additive, idempotent on re-selection, and publi
   assert.equal(planControlImport(text.replace('45000','46000'),after)[0].status,'地址冲突');
   after.routes![1].enabled = false;
   assert.equal(planControlImport(text,after)[1].status,'已停用');
+});
+
+test('VX splitting belongs to the route independently of the three command defaults', async t => {
+  const f = await fixture(t), model = await f.model('主控分帧');
+  const base = (await f.service.get(model.id,signal())).settings!;
+  const vx = { ...standard, interfaceId: randomUUID(), interfaceName: 'VX',
+    standardEnvelope: 'sunwise_control', controlNode: 'VXWORK', wrapStandard: true };
+  const defaults = { function_id: 15, interface_id: 0, unit_id: 255 };
+  const update = async (raw: unknown, revision: string) =>
+    (await f.service.update(model.id,'standard',raw,revision,undefined,signal())).settings!;
+  const legacy = await update(vx, base.revision);
+  assert.equal(legacy.routes![0].controlSplit994, undefined);
+  for (const invalid of [0, 1, null, 'true'])
+    await assert.rejects(f.service.check(model.id,'standard',{ ...vx, controlSplit994: invalid },signal()),
+      (e:any) => e.status === 'INVALID_ENVELOPE');
+  const split = await update({ ...vx, controlSplit994: true }, legacy.revision);
+  assert.equal(split.routes![0].controlSplit994, true);
+  assert.equal(split.routes![0].controlDefaults, undefined);
+  const single = await update({ ...vx, controlSplit994: false, controlDefaults: defaults }, split.revision);
+  assert.deepEqual((await f.service.snapshot(model.id, signal()))?.routes![0].controlDefaults, defaults);
+  assert.equal(single.routes![0].controlSplit994, false);
+  const raw = { ...standard, interfaceId: vx.interfaceId, interfaceName: 'VX', standardEnvelope: 'eb65' };
+  await assert.rejects(f.service.check(model.id,'standard',{ ...raw, controlSplit994: false },signal()),
+    (e:any) => e.status === 'INVALID_ENVELOPE');
+  const direct = await update(raw, single.revision);
+  assert.equal(direct.routes![0].controlSplit994, undefined);
+  assert.equal(direct.routes![0].controlDefaults, undefined);
 });

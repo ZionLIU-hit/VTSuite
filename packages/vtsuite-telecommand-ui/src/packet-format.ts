@@ -2,6 +2,16 @@ import { headerOptions } from './zlq-header.js';
 import { injectionField } from './parameter-table.js';
 import { replacementField } from './telemetry-replacement.js';
 
+export const protocolPresets = [
+  ['custom', '空白协议'], ['tw2', 'TW2 标准模板'], ['zlq', 'ZLQ 标准模板'], ['scene', '动力学场景模板'],
+] as const;
+
+export function templateRequest(preset: string, generator: string, layout = 'scene') {
+  if (preset === 'scene') return { generatorType: 'normal', packetFormat: 'custom', controlLayout: layout };
+  if (isZlqGenerator(generator)) return { generatorType: 'normal', packetFormat: 'zlq' };
+  return { generatorType: generator, packetFormat: generator !== 'normal' && preset === 'custom' ? 'tw2' : preset };
+}
+
 export type PacketParameter = Record<string, any>;
 
 /**
@@ -85,9 +95,13 @@ export function packetPosition(field: PacketParameter): 'prefix' | 'suffix' | un
 export function reusePacketLayout(target: PacketParameter, source: PacketParameter) {
   const format = structuredClone(source.command_packet_template?.compiled_format ?? source.format ?? {});
   const packetFormat = source.packet_format ?? format.packet_format ?? 'tw2';
-  if (!['tw2', 'zlq'].includes(packetFormat)) throw new Error('无法复用未知包格式。');
+  if (!['tw2', 'zlq', 'custom'].includes(packetFormat)) throw new Error('无法复用未知包格式。');
   const dedicated = target.metadata?.parameter_injection === true || target.metadata?.telemetry_replacement === true;
   if (dedicated && packetFormat !== 'zlq') throw new Error('参数注入与遥测替换仅支持 ZLQ 格式。');
+  if (packetFormat === 'custom') {
+    if (target.generator_type?.startsWith('memory_')) throw new Error('内存指令仅支持 TW2 或 ZLQ 标准模板。');
+    Object.assign(format, { include_header: false, auto_reserve: false, checksum_bytes: 0 });
+  }
   const sourceFields: PacketParameter[] = structuredClone(source.parameters ?? []);
   const header = packetFormat === 'zlq' ? sourceFields.filter(field => field.packet_role) : [];
   if (packetFormat === 'zlq') requireZlqRoles(header);

@@ -19,6 +19,16 @@ inline vtc::CommandDefinition controlPacketTemplate(const QJsonObject& request) 
   command.includeHeader = false;
   command.checksumBytes = 4;
   const auto layout = request.value("controlLayout").toString("custom");
+  if (request.value("packetFormat").toString(request.value("packet_format").toString()) == "custom") {
+    command.packetFormat = "custom";
+    command.checksumBytes = 0;
+    command.name = QStringLiteral("自定义协议");
+    command.commandTemplateId = "custom";
+    command.commandTemplateName = command.name;
+    require(!request.contains("sunwiseControl"), "INVALID_ARGUMENT", "请在指令中设置默认封装参数。");
+    if (layout == "custom") return command;
+    command.metadata["scene_template"] = true;
+  }
   if (layout == "custom") {
     const auto input = request.value("sunwiseControl").toObject();
     QJsonObject binding;

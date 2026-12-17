@@ -15,6 +15,19 @@ export function bCommandCode(description: unknown, serial: string) {
     ? code.toUpperCase() : serial;
 }
 
+// Keep the index and workbook intact. Only the presentation of a bound row
+// changes. Legacy names can start immediately with Chinese text or GNC/ZHYZ.
+export function bDisplayIdentity(name: string, description: unknown, serial?: string) {
+  const text = name.trim();
+  const token = /^([Bb][Zz][0-9]{1,12})(?![0-9])/.exec(text)?.[1];
+  const prefixCode = token?.toUpperCase();
+  const noteCode = serial ? bCommandCode(description, '') : '';
+  const code = noteCode || prefixCode || serial;
+  if (!token || code !== prefixCode) return { code, name: text, prefix: '' };
+  const rest = text.slice(token.length).replace(/^[\s_—–－-]+/, '');
+  return { code, name: rest || text, prefix: rest ? text.slice(0, -rest.length) : text };
+}
+
 function cellText(cell:ExcelJS.Cell){
   if(cell.formula || cell.value && typeof cell.value==='object' && 'error' in cell.value)throw Error(cell.address+' 请填写固定值，不能使用公式或错误值。');
   return cell.text.trim();

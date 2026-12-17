@@ -1,3 +1,4 @@
+import { TableHead } from './catalog-head.js';
 import React, {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {createSearchMatcher} from '../../vtsuite-library/src/search/matcher.js';
 import {controlSceneProtocols} from './control-parameters.js';
@@ -131,7 +132,7 @@ export function ScenePage(props:Props & { testing?:TestBridge }) {
           </div>
         </>}
         <div ref={table} className="vs-scroll">
-          {visible.length?<table><thead><tr><th>参数</th><th>分组</th><th>底表值</th><th>{d.preview?'场景值':'当前值'}</th><th>单位</th><th>类型</th><th>备注</th></tr></thead>
+          {visible.length?<table><TableHead name="scene-parameters" titles={['参数','分组','底表值',d.preview?'场景值':'当前值','单位','类型','备注']} bases={[170,119,140,180,64,82,102]} minimum={[110,76,101,124,50,60,80]}/>
           <tbody>{visible.slice(start,start+PAGE).map(i=>{
             const r=d.rows[i],value=d.edits.get(i)??r.value,diff=value!==r.base;
             return <tr key={i} data-changed={diff}>

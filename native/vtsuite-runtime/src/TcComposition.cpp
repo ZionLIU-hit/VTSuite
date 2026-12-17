@@ -43,7 +43,17 @@ SceneTemplate loadTemplate(const vtc::CommandDefinition& source) {
   auto binding = source.metadata.value("sunwise_control").toObject();
   binding["unit_id"] = 1;
   unit.metadata["sunwise_control"] = binding;
-  auto format = vtc::CommandCatalog::toJson(unit);
+  // The preset changes the editor, not the 276-byte scene layout. Keep
+  // existing snapshot signatures for the exact legacy-compatible layout.
+  auto signatureUnit = unit;
+  if (signatureUnit.packetFormat == "custom") {
+    signatureUnit.packetFormat = "sunwise_control";
+    signatureUnit.checksumBytes = 4;
+    signatureUnit.commandTemplateId.clear();
+    signatureUnit.commandTemplateName.clear();
+    signatureUnit.metadata.remove("scene_template");
+  }
+  auto format = vtc::CommandCatalog::toJson(signatureUnit);
   takeKeys(format, {"command_id", "category", "name", "description", "parameters"});
   auto meta = format.take("metadata").toObject();
   takeKeys(meta, {"sunwise_source", "sunwise_aliases", "default_interface_id"});

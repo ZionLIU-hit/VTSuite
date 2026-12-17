@@ -20,7 +20,7 @@ function displayPage(revision: number, folder: string | undefined, result?: impo
 const semantics: Record<string, string> = { command_payload: '源包', full_datagram: '完整报文', unknown: '未确认' };
 
 function invalidBinding(meta: Row['metadata']) {
-  return ('vtcNode' in meta || 'vtcControl' in meta) && !controlSignature(meta);
+  return ('vtcNode' in meta || 'vtcControl' in meta || 'vtcControlOverride' in meta) && !controlSignature(meta);
 }
 export function BinCatalog({ controller, state, interfaces }: {
   controller: TelecommandController; state: TcState; interfaces?: ReturnType<typeof useSendRoutes>;
@@ -151,7 +151,7 @@ export function BinCatalog({ controller, state, interfaces }: {
           const { route, rule } = binRoute(options, interfaces?.preferences?.rules ?? [], meta, choice);
           const destination = invalid ? '主控索引绑定无效，请重新加载指令库' : route ? routeLabel(route, meta.payloadSemantics) + ' · ' + route.host + ':' + route.port :
             choice || rule ? '接口已变化，请重选' : options.length ? '请选择发送接口' : '无可用接口';
-          const disabled = blocked || invalid || state.binSettingsDirty || !route?.enabled || !acceptsContent(route, meta.payloadSemantics, node) || !route.revision ||
+          const disabled = blocked || invalid || state.binSettingsDirty || !route?.enabled || !acceptsContent(route, meta.payloadSemantics, node, !!meta.vtcControl) || !route.revision ||
             meta.payloadSemantics === 'unknown' || (row === selected && changed);
           const sendOne = () => {
             if (!disabled && route) void controller.sendCatalogBin(id, row, route, !!choice || !!rule);
@@ -214,9 +214,9 @@ export function BinCatalog({ controller, state, interfaces }: {
                   onChange={e => interfaces?.choose(row.resourceId, e.target.value === 'reset' ? '' : e.target.value)}>
                   {!route && <option disabled value="">{choice || rule ? '需重选' : options.length ? '选择接口' : '无接口'}</option>}
                   {choice && <option value="reset">恢复默认分配</option>}
-                  {options.map(r => <option key={routeKey(r)} value={routeKey(r)} title={r.host} disabled={!r.enabled || !acceptsContent(r, meta.payloadSemantics, node)}>
+                  {options.map(r => <option key={routeKey(r)} value={routeKey(r)} title={r.host} disabled={!r.enabled || !acceptsContent(r, meta.payloadSemantics, node, !!meta.vtcControl)}>
                     {routeLabel(r, meta.payloadSemantics)} · {r.port}{node && r.controlNode === node ? ' · 推荐' : ''}
-                    {!acceptsContent(r, meta.payloadSemantics, node) && (r.completeDatagramOnly ? ' · 仅完整报文' :
+                    {!acceptsContent(r, meta.payloadSemantics, node, !!meta.vtcControl) && (r.completeDatagramOnly ? ' · 仅完整报文' :
                       meta.payloadSemantics === 'full_datagram' ? ' · 不重复封装' : ' · 缺主控参数')}
                   </option>)}
                 </select>}
@@ -290,9 +290,9 @@ export function BinSettings({ controller }: { controller: TelecommandController 
       <label>原始编号<input readOnly value={original.sourceCommandId ?? ''}/></label>
       <label>指令名称<input readOnly value={original.commandName ?? ''}/></label>
       <label>推荐终端<input readOnly value={original.vtcNode}/></label>
-      <label>功能号<input readOnly value={original.vtcControl?.function_id ?? ''}/></label>
-      <label>接口号<input readOnly value={original.vtcControl?.interface_id ?? ''}/></label>
-      <label>部件号<input readOnly value={original.vtcControl?.unit_id ?? ''}/></label>
+      <label>功能号<input readOnly value={(original.vtcControlOverride ?? original.vtcControl)?.function_id ?? ''}/></label>
+      <label>接口号<input readOnly value={(original.vtcControlOverride ?? original.vtcControl)?.interface_id ?? ''}/></label>
+      <label>部件号<input readOnly value={(original.vtcControlOverride ?? original.vtcControl)?.unit_id ?? ''}/></label>
     </fieldset> :
     <fieldset disabled={!!state.busy}>
     <label>指令编号<input value={meta.commandCode ?? ''} maxLength={48} placeholder="可选，型号内唯一" onChange={e => update({ commandCode: e.target.value })}/></label>

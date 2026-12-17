@@ -173,3 +173,17 @@
 .vtc-scene-template-tools input[type=search]{margin-left:auto;width:190px;max-width:100%}
 .vtc-scene-template-table.vtc-original-editor-table{min-width:820px}
 .vtc-scene-template-table td{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.vtc-layout-controls {
+  display:flex; grid-column:1/-1; gap:4px; flex-wrap:wrap;
+}
+.vtc-layout-controls button { flex:1; min-width:max-content }
+.vtc-layout-controls button[aria-pressed=true] {
+  color:var(--tc-accent); border-color:var(--tc-accent);
+  background:color-mix(in srgb,var(--tc-accent) 9%,var(--tc-layer));
+}
+.vtc-packet-section:not([hidden]) {
+  display:grid; grid-column:1/-1; min-width:0; gap:6px;
+}
+.vtc-packet-section[hidden] { display:none }
+.vtc-packet-section details > button { margin-top:6px }

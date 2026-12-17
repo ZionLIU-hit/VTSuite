@@ -1,3 +1,4 @@
+import { TableHead } from './catalog-head.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { compileInjection, resolveInitial, type TableInfo, type ParameterDefinition, type ParameterItem } from './parameter-table.js';
 import { compileReplacement, type ReplacementRow } from './telemetry-replacement.js';
@@ -42,7 +43,7 @@ export function ParameterList({ table, add, selected = [], disabled = false }: {
       </>}
     </div>
     <div className="vtc-pt-scroll" key={table.offset + ':' + table.query}>
-      <table><thead><tr><th>编码</th><th>参数名称</th><th>变量符号</th><th>类型</th><th>分组</th>{add && <th/>}</tr></thead>
+      <table><TableHead name="parameters" titles={['编码','参数名称','变量符号','类型','分组',...(add ? [''] : [])]} bases={[95,166,166,82,126,68]} grow={[0,2,2,0,1,0]}/>
         <tbody>{table.rows.map(field => {
           const present = selected.some(item => item.field.row === field.row);
           const blocked = present || table.pending || disabled;
@@ -74,7 +75,7 @@ export function InjectionRows({ table, items, setItems, restoring, disabled = fa
         {items.length > 0 && <button disabled={disabled} onClick={() => setItems([])}>清空</button>}
       </div>
       {items.length > 0 && <div className="vtc-pt-scroll"><table>
-        <thead><tr><th>编码</th><th>名称 / 变量符号</th><th>本次值</th><th>编码及数值 HEX</th><th>顺序</th></tr></thead>
+        <TableHead name="parameter-entries" titles={['编码','名称 / 变量符号','本次值','编码及数值 HEX','顺序']} bases={[102,182,144,170,96]}/>
         <tbody>{items.map(({ field, value }, index) => {
           const update = (text: string) => setItems(items.map((item, i) => i === index ? { field, value: text } : item));
           const output = encoded.parts[index];
@@ -118,7 +119,7 @@ export function ReplacementTable({ rows, setRows, encoded = compileReplacement(r
     </div>
     {rows.length > 0 && <div className="vtc-pt-scroll" style={{ maxHeight: '40vh' }}>
       <table>
-        <thead><tr><th>序号</th><th>地址 HEX</th><th>长度（字节）</th><th>包 4 偏移</th><th>条目 HEX</th><th/></tr></thead>
+        <TableHead name="memory-ranges" titles={['序号','地址 HEX','长度（字节）','包 4 偏移','条目 HEX','']} bases={[56,135,114,101,155,75]} grow={[0,2,1,1,2,0]}/>
         <tbody>{rows.map((row, index) => {
           const result = encoded.parts[index], label = '第 ' + (index + 1) + ' 条';
           return <tr key={row.id}>

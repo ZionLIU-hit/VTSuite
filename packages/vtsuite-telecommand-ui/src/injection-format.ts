@@ -4,7 +4,7 @@ import type { TelecommandController, TcState } from './controller.js';
 
 export type FormatData = ReturnType<typeof reusePacketLayout>;
 export type SavedFormat = { name: string; layout: FormatData };
-export const builtinNames = ['TW2 标准格式','ZLQ · CCSDS/PUS','主控源包'];
+export const builtinNames = ['空白协议','TW2 标准模板','ZLQ 标准模板'];
 
 export function formatName(input: string) {
   const name=input.trim();
@@ -13,22 +13,21 @@ export function formatName(input: string) {
 }
 
 function checkProtocol(command: PacketParameter) {
-  if (command.metadata?.sunwise_control) throw Error('主控源包由主控协议定义，不能替换头尾。');
+  if (command.metadata?.scene_template || command.metadata?.sunwise_control) throw Error('场景和旧主控指令保留原始数据布局。');
   if (command.binary_passthrough || command.metadata?.xlsx_packet_pending || Object.keys(command.plugin_config ?? {}).length)
     throw Error('当前协议不支持复用注入格式。');
 }
 
 // A format never carries the source command, routing, generator or business parameters.
 export function extractFormat(command: PacketParameter): FormatData {
-  if (command.packet_format==='sunwise_control') {
+  // Recognize saved legacy layouts when opening a library, without copying transport settings into new formats.
+  if (command.packet_format==='sunwise_control' && !command.command_id) {
     const c=command.metadata?.sunwise_control;
     const valid=(n:unknown,max:number)=>typeof n==='number' && Number.isInteger(n) && n>=0 && n<=max;
     if (!c || !['VXWORK','VXWORKB','VXWORKBB','VXWORKC'].includes(c.node) ||
         !valid(c.function_id,65535) || !valid(c.interface_id,65535) || !valid(c.unit_id,255) ||
         (c.split_994!==undefined && typeof c.split_994!=='boolean') || command.binary_passthrough)
       throw Error('主控协议的终端或注入格式无效。');
-    // The technical interface number belongs to the source packet. Never copy
-    // the model's transport ID, payload length, field offsets or fixed bytes.
     const {node,function_id,interface_id,unit_id,split_994=false}=c;
     return {packet_format:'sunwise_control',format:{},parameters:[],
       metadata:{sunwise_control:{node,function_id,interface_id,unit_id,split_994}}};
@@ -47,21 +46,14 @@ export function extractFormat(command: PacketParameter): FormatData {
   if (packet_format==='zlq') {
     const checksum=layout.parameters.find(f=>f.packet_role==='packet_checksum');
     if (!['sum','ck1_ck2'].includes(checksum?.checksum?.algorithm)) throw Error('请先配置包尾校验。');
-  } else if (format.include_header!==false && ![format.packet_id,format.packet_control].every(v=>/^[0-9a-f]{4}$/i.test(String(v??'').replace(/\s/g,'')))) {
+  } else if (packet_format==='tw2' && format.include_header!==false && ![format.packet_id,format.packet_control].every(v=>/^[0-9a-f]{4}$/i.test(String(v??'').replace(/\s/g,'')))) {
     throw Error('请先填写有效的 TW2 包识别和包序列控制。');
   }
   return layout;
 }
 
 export function formatForTarget(target: PacketParameter, source: FormatData) {
-  if (source.packet_format==='sunwise_control') {
-    const control=extractFormat(source).metadata.sunwise_control;
-    if (target.packet_format!=='sunwise_control' || target.metadata?.sunwise_control?.node!==control.node ||
-        target.binary_passthrough) throw Error('主控格式只可用于同一终端的主控协议。');
-    return { packet_format:'sunwise_control', format:structuredClone(target.command_packet_template?.compiled_format ?? target.format ?? {}),
-      parameters:structuredClone(target.parameters ?? []) as PacketParameter[],
-      metadata:{...target.metadata,sunwise_control:{...target.metadata.sunwise_control,...control}} };
-  }
+  if (source.packet_format==='sunwise_control') throw Error('旧版主控封装参数请在保存指令时设置。');
   checkProtocol(target);
   const layout=reusePacketLayout(target,extractFormat(source));
   // Shared lookup dictionaries belong to the library, not to an older snapshot.
@@ -97,12 +89,6 @@ export function applyInjectionFormat(controller: TelecommandController, source: 
       s.modal!==expected.modal || s.externalChange) throw Error('协议已变化，请重新打开注入格式管理。');
   const target=currentProtocol(controller);
   const layout=formatForTarget(target,source);
-  if (layout.packet_format==='sunwise_control') {
-    controller.patch({commandPatch:{...s.commandPatch,metadata:layout.metadata},
-      definition:{...s.definition,metadata:layout.metadata},dirty:true,preview:undefined,previewStale:true,
-      page:'edit',mode:'protocol',protocolTab:'edit',modal:null,error:'',notice:'主控格式已应用到协议草稿。'},s.modelId);
-    return;
-  }
   const parameters=layout.parameters;
   const ids=[...(s.fieldIdsByCommand[s.commandId]??[]).filter((_,i)=>!s.removed.includes(i)), ...s.addedFieldIds];
   const identity=(f:PacketParameter)=>f.packet_role?'role:'+f.packet_role:'field:'+f.name;

@@ -41,10 +41,10 @@ export function RouteDefaultsDialog({controller, assignment}: {controller: Telec
       {rows.map(g => {
         const key = groupKey(g), id = chosen.get(key) || '';
         const name = g.node || (g.targetType === 'standard' ? '标准' : '动力学') +
-          (g.payloadSemantics === 'full_datagram' ? ' · 完整报文' : ' · 源包');
+          (g.hasControl ? ' · 指令指定主控参数' : g.payloadSemantics === 'full_datagram' ? ' · 完整报文' : ' · 源包');
         const options = routeOptions(routes, g.targetType).filter(r => r.enabled &&
-          acceptsContent(r, g.payloadSemantics, g.node || undefined));
-        const auto = catalogRoute(options, undefined, g.node);
+          acceptsContent(r, g.payloadSemantics, g.node || undefined, g.hasControl));
+        const auto = g.hasControl ? undefined : catalogRoute(options, undefined, g.node);
         return <React.Fragment key={key}>
           <strong>{name}</strong><span>{g.count}</span>
           <select aria-label={name + ' 默认接口'} value={id} disabled={busy}

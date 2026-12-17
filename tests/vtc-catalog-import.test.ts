@@ -6,7 +6,7 @@ import {cp, mkdir, realpath, mkdtemp, readFile, readdir, rm, writeFile} from 'no
 import os from 'node:os';
 import path from 'node:path';
 import {VtcCatalogStore} from '../packages/vtsuite-telecommand-ui/src/vtc-catalog-store.js';
-import {bCommandCode, readBWorkbook} from '../packages/vtsuite-telecommand-ui/src/b-workbook.js';
+import {bCommandCode, bDisplayIdentity, readBWorkbook} from '../packages/vtsuite-telecommand-ui/src/b-workbook.js';
 import {decodeResourceId} from '../packages/vtsuite-library/src/search/resources.js';
 
 async function fixture(t: {after(fn:()=>Promise<void>):void}, openedCount=2) {
@@ -64,6 +64,46 @@ test('command directories preserve BIN bindings without importing protocols or r
   assert.equal(f.opened.length,3);
   assert.equal(f.registered.length,0);
 });
+test('legacy VTC names expose business numbers and keep distinct resources and original names for search', async t=>{
+  const f = await fixture(t,3);
+  await f.prepare();
+  const data = JSON.parse(await readFile(f.settings,'utf8'));
+  const ids = ['SW_E732E6A09974424D827BAF0DABF118E2','SW_5D9B11439A074EE2A08AC73660835A67'];
+  for (const [i, row] of Object.values<any>(data.bins).entries()) {
+    row.resource_id = ids[i];
+    row.main_control_binding.name = 'BZ2001转太阳定向';
+  }
+  data.bins['甲/c.bin'] = f.entry('LOCAL_1');
+  data.bins['甲/c.bin'].main_control_binding.name = 'BZ2001转太阳定向';
+  await writeFile(path.join(f.root,'commands','甲','c.bin'),'same');
+  await writeFile(f.settings, JSON.stringify(data));
+  const {id} = (await f.req('pick_commands')).preview;
+  await f.req('install',id);
+  const view = await f.make()('browse',id);
+  assert.equal(view.info.bCount,0);
+  assert.equal(view.items[2].code,'LOCAL_1');
+  assert.equal(view.items[2].name,'BZ2001转太阳定向');
+  assert.deepEqual(view.items.slice(0,2).map((r:any)=>[r.code,r.name,r.originalName,r.resourceId]),
+      ids.map(id=>['BZ2001','转太阳定向','BZ2001转太阳定向',id]));
+  assert.deepEqual(await readFile(path.join(f.dir,id,'bin-settings.json')),await readFile(f.settings));
+});
+
+test('name prefixes support ASCII descriptions but workbook remarks take precedence',()=>{
+  for (const [raw, note, serial, code, name] of [
+    ['BZ2024GNC开始发送空空数据','',undefined,'BZ2024','GNC开始发送空空数据'],
+    ['BZ2121ZHYZ_采集分离位口使能','',undefined,'BZ2121','ZHYZ_采集分离位口使能'],
+    ['bz2002— 转恒星定向','BZ2002','7','BZ2002','转恒星定向'],
+    ['BZ2001转太阳定向','BZ3001','7','BZ3001','BZ2001转太阳定向'],
+    ['BZ2001转太阳定向','备注','7','BZ2001','转太阳定向'],
+    ['BZ2001','',undefined,'BZ2001','BZ2001'],
+    ['BZ1234567890123名称','',undefined,undefined,'BZ1234567890123名称'],
+    ['名称BZ2001','BZ3001',undefined,undefined,'名称BZ2001'],
+  ] as const) {
+    const display=bDisplayIdentity(raw,note,serial);
+    assert.deepEqual([display.code,display.name],[code,name]);
+  }
+});
+
 test('legacy mixed batches reopen by model and activate once without repacking',async t=>{
   const f=await fixture(t); await f.prepare();
   const hash=createHash('sha256').update(f.json).update(await readFile(f.settings)).digest('hex');
@@ -188,7 +228,7 @@ test('B workbook uses the business number in remarks without changing the numeri
   ]) assert.equal(bCommandCode(note,'0527'),expected);
 });
 
-async function bExportFixture(t: {after(fn:()=>Promise<void>):void}) {
+async function bExportFixture(t: {after(fn:()=>Promise<void>):void}, names?:string[]) {
   const f = await fixture(t,3);
   await mkdir(path.join(f.root,'commands','甲'),{recursive:true});
   const bytes = Buffer.from('001101AABB','hex');
@@ -197,7 +237,7 @@ async function bExportFixture(t: {after(fn:()=>Promise<void>):void}) {
   for (const id of ['0001','0002','0003']) {
     const key = '甲/' + id + '.bin';
     const entry = f.entry('SW_XLSX_MENU_' + id);
-    Object.assign(entry.main_control_binding, { name: '原始' + id, sha256: originalHash, description: '备注 ' + id });
+    Object.assign(entry.main_control_binding, { name: names?.[Number(id)-1] ?? '原始' + id, sha256: originalHash, description: '备注 ' + id });
     bins[key] = entry;
     await writeFile(path.join(f.root,'commands',key), bytes);
   }
@@ -238,6 +278,17 @@ test('B export overlays saved edits by batch and path, without changing the impo
   assert.equal(await readFile(path.join(home,'bin-settings.json'),'utf8'),settings);
   assert.deepEqual(await readFile(path.join(home,edit.relativePath)),bytes);
   assert.equal((await f.req('browse',id)).items[0].name,'原始0001');
+});
+
+test('B export retains name-based codes across edits and reimport, without altering source names',async t=>{
+  const {run,edit}=await bExportFixture(t,['bz2001—转太阳定向','BZ2002转恒星定向','BZ2024GNC测试']);
+  const result=await run(async()=>({status:'OK',items:[
+    {...edit,name:'新名称'}, {...edit,relativePath:'甲/0003.bin',name:'2号目标'},
+  ],revision:'one',nextOffset:null}));
+  const restored=await readBWorkbook(await readFile(result.path),new AbortController().signal);
+  const rows=Object.values<any>(JSON.parse(restored.settings.toString()).bins).map(row=>row.main_control_binding);
+  assert.deepEqual(rows.map(r=>r.name),['bz2001—新名称','BZ2002转恒星定向','BZ2024 2号目标']);
+  assert.deepEqual(rows.map(r=>bDisplayIdentity(r.name,r.description,r.b_number).code),['BZ2001','BZ2002','BZ2024']);
 });
 
 test('B export rejects conflicting edit snapshots, invalid rows and tampered originals before publishing',async t=>{

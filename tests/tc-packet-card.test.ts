@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 
-test('fixed ZLQ fields and padding stay in a single disclosure within the packet card', async () => {
+test('header, checksum and padding share the packet editor without a separate settings dialog', async () => {
   const { outputFiles } = await build({
     stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
       import React from 'react';
@@ -27,9 +27,14 @@ test('fixed ZLQ fields and padding stay in a single disclosure within the packet
   const { render } = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
   const markup = render('zlq');
   const card = markup.split('<legend>报文设置</legend>')[1].split('</section>')[0];
-  assert.match(card, /<details class="vtc-zlq-advanced"><summary>固定包头、填充与校验范围<\/summary>/);
-  assert.match(card, /包识别 HEX.*包数据长度<output>自动计算<\/output>.*填充规则.*<\/details>/);
+  assert.match(card, /<details class="vtc-zlq-advanced"><summary>固定包头<\/summary>/);
+  assert.match(card, /包识别 HEX.*包数据长度<output>自动计算<\/output>.*<\/details>.*填充规则/);
   assert.equal(markup.match(/vtc-header-fixed/g)?.length, 1);
   assert.match(render('zlq', true), /<fieldset class="vtc-header-fixed" disabled/);
+  assert.match(card, /帧头.*校验和.*填充/s);
+  assert.match(render('tw2'), /包识别.*TW2 包尾校验/s);
+  assert.doesNotMatch(render('tw2'), /高级设置/);
+  assert.match(render('custom'), /自定义协议.*填充规则/s);
+  assert.doesNotMatch(render('custom'), /主控源包|TW2 包尾校验|zlq校验算法/);
   assert.doesNotMatch(render('tw2'), /vtc-header-fixed|vtc-zlq-advanced/);
 });

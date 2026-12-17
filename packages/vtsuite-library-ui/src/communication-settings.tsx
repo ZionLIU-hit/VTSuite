@@ -38,10 +38,10 @@ type Draft = CommunicationEndpoint & Partial<Pick<CommunicationRoute, 'interface
 const label = (value: Draft) => value.interfaceName || (value.targetType === 'standard' ? '标准接口' : '动力学接口');
 const nodes: readonly ControlNode[] = ['VXWORK', 'VXWORKB', 'VXWORKC', 'VXWORKBB'];
 function changeEnvelope(draft: Draft, layout: keyof typeof envelopeNames): Draft {
-  const { completeDatagramOnly, controlNode, controlDefaults, ...base } = draft;
+  const { completeDatagramOnly, controlNode, controlDefaults, controlSplit994, ...base } = draft;
   if (layout === 'complete') return { ...base, completeDatagramOnly: true, wrapStandard: false, standardEnvelope: 'eb65' };
   if (layout === 'sunwise_control')
-    return { ...base, wrapStandard: true, standardEnvelope: layout, ...(controlNode && { controlNode }) };
+    return { ...base, wrapStandard: true, standardEnvelope: layout, controlSplit994: true, ...(controlNode && { controlNode }) };
   return { ...base, wrapStandard: layout !== 'raw', standardEnvelope: layout === 'raw' ? 'eb65' : layout };
 }
 
@@ -88,7 +88,9 @@ export function planControlImport(text: string, settings: ModelCommunicationSett
   const names = new Set(activeRoutes(settings).map(r => label(r).trim().toLowerCase()));
   return Object.entries(endpoints).map(([node, value]) => {
     if (!nodes.includes(node as ControlNode) || !value || typeof value !== 'object') throw Error('未知主控终端：' + node);
-    const { name, host, port } = value as Record<string, unknown>;
+    const { name, host, port, split_994, controlSplit994 } = value as Record<string, unknown>;
+    const split = controlSplit994 === undefined ? split_994 : controlSplit994;
+    if (split !== undefined && typeof split !== 'boolean') throw Error(node + ' 的分帧设置无效。');
     if (typeof host !== 'string' || !host.trim() || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535)
       throw Error(node + ' 的 IP 或端口无效。');
     const base = (typeof name === 'string' && name.trim() || node).slice(0, 44);
@@ -101,7 +103,7 @@ export function planControlImport(text: string, settings: ModelCommunicationSett
     return { status, selected: !prior, route: {
       interfaceId: newId(), interfaceName: prior?.interfaceName ?? interfaceName, targetType: 'standard',
       host: host.trim(), port, mode: modeForTarget(host.trim()), enabled: true,
-      standardEnvelope: 'sunwise_control', controlNode: node as ControlNode, wrapStandard: true,
+      standardEnvelope: 'sunwise_control', controlNode: node as ControlNode, wrapStandard: true, controlSplit994: split ?? true,
     } };
   });
 }
@@ -287,16 +289,22 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
                   <option value="" disabled>选择终端</option>
                   {nodes.map(node => <option key={node} value={node}>{node}</option>)}
                 </select></label>}
+                {envelope === 'sunwise_control' && <label>分帧方式<select value={draft.controlSplit994 === undefined ? 'legacy' : draft.controlSplit994 ? 'split' : 'single'}
+                  onChange={e => patch({ controlSplit994: e.target.value === 'split' })}>
+                  {draft.controlSplit994 === undefined && <option value="legacy" disabled>沿用旧分帧设置</option>}
+                  <option value="split">按 994 字节分帧</option><option value="single">不分帧</option>
+                </select></label>}
                 <label className="vt-checkbox"><input type="checkbox" checked={draft.enabled} onChange={e => patch({ enabled: e.target.checked })}/>启用接口</label>
                 {envelope === 'sunwise_control' && <label className="vt-checkbox"><input type="checkbox" checked={!!draft.controlDefaults}
                   onChange={e => {
-                    if (e.target.checked) patch({ controlDefaults: { function_id: NaN, interface_id: NaN, unit_id: NaN, split_994: false } });
+                    if (e.target.checked) patch({ controlDefaults: { function_id: NaN, interface_id: NaN, unit_id: NaN,
+                      ...(draft.controlSplit994 === undefined && { split_994: false }) } });
                     else {
                       const { controlDefaults, ...data } = draft;
                       setNotice(''); setError(''); setDraft(data);
                     }
                   }}/>
-                  普通 BIN 默认参数</label>}
+                  接口默认参数</label>}
                 {!saved && settings[draft.targetType].deleted && envelope !== 'sunwise_control' &&
                   <label className="vt-checkbox" title="恢复原来引用该默认接口的关联">
                     <input type="checkbox" checked={!!restoring} onChange={e => {
@@ -311,8 +319,6 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
                 </>}
               </div>
               {envelope === 'sunwise_control' && draft.controlDefaults && <div className="vt-comm-grid vt-comm-defaults">
-                  <label className="vt-checkbox"><input type="checkbox" checked={draft.controlDefaults.split_994}
-                    onChange={e => patch({ controlDefaults: { ...draft.controlDefaults!, split_994: e.target.checked } })}/>按 994 字节分帧</label>
                   {([['function_id','功能号',65535], ['interface_id','接口号',65535], ['unit_id','部件号',255]] as const).map(([key,name,max]) => {
                     const current = draft.controlDefaults![key];
                     return <label key={key}>{name}<input type="number" min={0} max={max} placeholder={'0 – ' + max}

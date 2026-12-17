@@ -1,6 +1,6 @@
-import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 
-type Column = { label: string; min: number; basis: number; grow?: number; className?: string };
+type Column = { label: string; min: number; basis: number; max?: number; grow?: number; className?: string };
 const columns: Record<'bin' | 'preset', Column[]> = {
   bin: [
     { label: '', min: 30, basis: 30 },
@@ -21,12 +21,15 @@ const columns: Record<'bin' | 'preset', Column[]> = {
 type Kind = keyof typeof columns;
 type Widths = (number | null)[];
 const maxWidth = 1400;
-const clamp = (column: Column, value: number) => Math.max(column.min, Math.min(maxWidth, Math.round(value)));
+const clamp = (column: Column, value: number) => Math.max(column.min, Math.min(column.max ?? maxWidth, Math.round(value)));
 
 // A manually sized column never participates in the automatic distribution.
 // Hidden preset columns keep their saved widths when the pane is narrow.
 export function catalogWidths(kind: Kind, available: number, saved: Widths, visible: boolean[]) {
-  const schema = columns[kind];
+  return fitColumns(columns[kind], available, saved, visible);
+}
+
+function fitColumns(schema: Column[], available: number, saved: Widths, visible: boolean[]) {
   const widths = schema.map((c, i) => !visible[i] ? 0 :
     c.label && Number.isFinite(saved[i]) ? clamp(c, saved[i]!) : c.basis);
   let extra = available - widths.reduce((a, b) => a + b, 0);
@@ -48,16 +51,55 @@ const useLayout = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 export function CatalogHead({ kind, selection, onResizeStart }: {
   kind: Kind; selection?: React.ReactNode; onResizeStart?: () => void;
 }) {
+  return <TableHeader schema={columns[kind]} storageKey={'vtsuite.catalog.columns.v1.' + kind}
+    selection={selection} onResizeStart={onResizeStart}/>;
+}
+
+/** Defaults are used before the first drag. A drag freezes other visible widths in pixels. */
+export function TableHead({ name, titles, bases = [], minimum = [], grow, selection, storageKey }: {
+  name: string; titles: readonly string[]; bases?: readonly number[]; minimum?: readonly number[];
+  grow?: readonly number[]; selection?: React.ReactNode; storageKey?: string;
+}) {
+  const signature = JSON.stringify([titles, bases, minimum, grow]);
+  const schema = useMemo(() => titles.map((label, i) => {
+    const basis = bases[i] ?? 130;
+    return { label, basis, max: storageKey ? 3000 : maxWidth, min: minimum[i] ?? Math.min(56, basis), grow: grow ? grow[i] ?? 0 : basis };
+  }), [signature, storageKey]);
+  return <TableHeader schema={schema} storageKey={storageKey ?? 'vtsuite.tc.columns.v1.' + name + '.' + titles.length}
+    selection={selection}/>;
+}
+
+export function freezeVisibleColumns(saved: Widths, widths: number[]) {
+  return widths.map((width, i) => width > 0 ? width : saved[i] ?? null);
+}
+
+function TableHeader({ schema, storageKey: key, selection, onResizeStart }: {
+  schema: Column[]; storageKey: string; selection?: React.ReactNode; onResizeStart?: () => void;
+}) {
   const row = useRef<HTMLTableRowElement>(null);
   const start = useRef(onResizeStart);
   start.current = onResizeStart;
-  const schema = columns[kind];
   useLayout(() => {
     const header = row.current!;
     const table = header.closest('table')!;
-    const pane = table.parentElement!;
+    let pane = table.parentElement!;
+    while (pane.parentElement && getComputedStyle(pane).display === 'contents') pane = pane.parentElement;
+    table.dataset.tcColumns = '';
+    table.style.tableLayout = 'fixed';
+    table.style.minWidth = '0';
+    table.style.maxWidth = 'none';
+    table.style.borderSpacing = '0';
     const cells = Array.from(header.cells);
-    const key = 'vtsuite.catalog.columns.v1.' + kind;
+    const memoryGrid = table.classList.contains('vtc-mem-grid');
+    const defaultFloor = memoryGrid ? schema.reduce((sum, col) => sum + col.basis, 0) : 0;
+    for (const cell of cells) {
+      cell.style.boxSizing = 'border-box';
+      cell.style.maxWidth = 'none';
+      if (memoryGrid) {
+        cell.style.position = 'sticky';
+        cell.style.top = '0';
+      } else if (getComputedStyle(cell).position === 'static') cell.style.position = 'relative';
+    }
     let saved: Widths = [];
     try {
       const value = JSON.parse(localStorage.getItem(key) ?? '[]');
@@ -73,13 +115,24 @@ export function CatalogHead({ kind, selection, onResizeStart }: {
         if (schema[i].label) cell.lastElementChild?.setAttribute('aria-valuenow', String(values[i]));
       });
     };
+    const available = () => {
+      const style = getComputedStyle(pane);
+      return Math.max(defaultFloor, pane.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
+    };
     const layout = () => {
       if (!pane.clientWidth || cancel) return;
-      draw(catalogWidths(kind, pane.clientWidth, saved, cells.map(c => getComputedStyle(c).display !== 'none')));
+      draw(fitColumns(schema, available(), saved, cells.map(c => getComputedStyle(c).display !== 'none')));
     };
-    const persist = (index: number, width: number | null) => {
-      saved[index] = width;
+    const persist = () => {
+      saved = freezeVisibleColumns(saved, widths);
       try { localStorage.setItem(key, JSON.stringify(saved)); } catch { /* session only */ }
+    };
+    const reset = (index: number) => {
+      const defaults = fitColumns(schema, available(), [], cells.map(c => getComputedStyle(c).display !== 'none'));
+      const copy = widths.slice();
+      copy[index] = defaults[index];
+      draw(copy);
+      persist();
     };
     const listeners = new AbortController();
     const options = { signal: listeners.signal };
@@ -94,21 +147,22 @@ export function CatalogHead({ kind, selection, onResizeStart }: {
         next[index] = clamp(schema[index], width);
         draw(next);
       };
+      handle.addEventListener('click', e => e.stopPropagation(), options);
       handle.addEventListener('keydown', e => {
         if (cancel || !['ArrowLeft', 'ArrowRight', 'Home'].includes(e.key)) return;
         e.preventDefault();
         e.stopPropagation();
-        if (e.key === 'Home') { persist(index, null); layout(); return; }
+        if (e.key === 'Home') { reset(index); return; }
         resize(widths[index] + (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 20 : 4));
-        persist(index, widths[index]);
+        persist();
       }, options);
       handle.addEventListener('dblclick', e => {
         e.preventDefault();
         e.stopPropagation();
-        if (!cancel) { persist(index, null); layout(); }
+        if (!cancel) { reset(index); }
       }, options);
       handle.addEventListener('pointerdown', e => {
-        if (cancel || e.button !== 0 || !e.isPrimary) return;
+        if (cancel || e.button !== 0 || !e.isPrimary || !widths[index]) return;
         e.preventDefault();
         e.stopPropagation();
         start.current?.();
@@ -121,14 +175,17 @@ export function CatalogHead({ kind, selection, onResizeStart }: {
         handle.dataset.dragging = '';
         // Preserve the horizontal scroll range while shrinking at the far edge.
         pane.style.setProperty('--vtc-drag-extent', table.offsetWidth + 'px');
+        pane.dataset.tcColumnDrag = '';
         const finish = (commit: boolean) => {
           drag.abort();
           cancel = undefined;
           if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
           delete handle.dataset.dragging;
           pane.style.removeProperty('--vtc-drag-extent');
+          delete pane.dataset.tcColumnDrag;
           if (!commit) draw(initial);
-          else if (widths[index] !== initial[index]) persist(index, widths[index]);
+          else if (widths[index] !== initial[index]) persist();
+          layout();
         };
         cancel = () => finish(false);
         const move = (event: PointerEvent) => {
@@ -151,11 +208,11 @@ export function CatalogHead({ kind, selection, onResizeStart }: {
       }, options);
     });
     return () => { observer.disconnect(); listeners.abort(); cancel?.(); };
-  }, [kind, schema]);
+  }, [key, schema]);
 
-  return <thead><tr ref={row}>{schema.map(c => <th scope="col" key={c.label} className={c.className}>
+  return <thead><tr ref={row}>{schema.map((c, i) => <th scope="col" key={i} title={c.label || undefined} className={c.className}>
     {c.label ? <>{c.label}<span className="vtc-width-handle" role="separator" aria-orientation="vertical"
-      aria-label={'调整' + c.label + '列宽'} tabIndex={0} aria-valuemin={c.min} aria-valuemax={maxWidth}
+      aria-label={'调整' + c.label + '列宽'} tabIndex={0} aria-valuemin={c.min} aria-valuemax={c.max ?? maxWidth}
       title="拖动调整列宽，双击恢复默认宽度"/></> : selection}
   </th>)}</tr></thead>;
 }

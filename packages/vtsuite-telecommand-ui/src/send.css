@@ -23,7 +23,15 @@
 .vtc-send-page .vtc-sized-table th{user-select:none;padding-right:10px}
 .vtc-send-page .vtc-sized-table th:has(input),.vtc-send-page .vtc-sized-table td:has(>input[type=checkbox]){text-align:center;padding-inline:1px}
 .vtc-send-page .vtc-sized-table input[type=checkbox]{margin-inline:0}
-.vtc-send-page .vtc-catalog>.vtc-catalog-list::after{content:"";display:block;width:var(--vtc-drag-extent,0);height:0}
+[data-tc-column-drag]::after{content:"";display:block;width:var(--vtc-drag-extent,0);height:0}
+.vtc-local-table-scroll{min-width:0;max-width:100%;overflow:auto}
+table[data-tc-columns]>thead>tr>th{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;user-select:none}
+table[data-tc-columns]>thead>tr>th:has(>.vtc-width-handle){padding-right:11px}
+table[data-tc-columns]>thead>tr>th>.vtc-width-handle{right:0;width:9px;z-index:1}
+table[data-tc-columns]>tbody>tr>td{min-width:0;box-sizing:border-box}
+table[data-tc-columns].vtc-original-editor-table>tbody>tr>td>:is(input,select,button){max-width:100%;min-width:0}
+.vtc-send-page .vtc-catalog-list table[data-tc-columns] :is(th,td){max-width:none}
+.vtc-send-page .vtc-pending table[data-tc-columns] select{max-width:100%;min-width:0}
 .vtc-width-handle{position:absolute;right:0;inset-block:0;width:9px;touch-action:none;cursor:col-resize;outline:none}
 .vtc-width-handle::after{content:"";position:absolute;right:1px;inset-block:23%;width:1px;background:var(--tc-border)}
 .vtc-width-handle:is(:hover,:focus-visible,[data-dragging])::after{inset-block:0;width:2px;background:var(--tc-accent)}

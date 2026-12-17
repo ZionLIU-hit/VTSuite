@@ -5,7 +5,8 @@ export type TestBridge = NonNullable<VTSuiteWorkbench['testing']>;
 type Source = { kind: 'bin'; resourceId: string } |
   { kind: 'command'; protocolResourceId: string; protocolVersion: string; commandId: string; parameters: Record<string, unknown> };
 export interface PendingRoute {
-  controlDefaults?: { function_id: number; interface_id: number; unit_id: number; split_994: boolean };
+  controlDefaults?: { function_id: number; interface_id: number; unit_id: number; split_994?: boolean };
+  controlSplit994?: boolean;
   standardPrefix?: string; standardPrefixEncoding?: string;
   controlNode?: string; standardEnvelope?: string; wrapStandard?: boolean;
   completeDatagramOnly?: boolean; deleted?: boolean;
@@ -41,19 +42,33 @@ function bindingSignature(meta: Record<string, any>, id: string, hash: string) {
   return JSON.stringify([id, c.node, c.function_id, c.interface_id, c.unit_id, !!c.split_994]);
 }
 
+function validControl(c: any) {
+  return !!c && within(c.function_id, 65535) && within(c.interface_id, 65535) && within(c.unit_id, 255);
+}
+
 export function controlSignature(meta: Record<string, any>) {
-  return bindingSignature(meta, meta.sourceCommandId, meta.catalogHash);
+  if (!('vtcNode' in meta)) {
+    const c = meta.vtcControl;
+    if (!validControl(c) || 'vtcControlOverride' in meta || 'node' in c || 'split_994' in c ||
+        meta.targetType !== 'standard' || meta.payloadSemantics !== 'command_payload' ||
+        !/^[a-f0-9]{64}$/i.test(meta.catalogHash)) return;
+    return JSON.stringify(['command', meta.sourceCommandId ?? '', c.function_id, c.interface_id, c.unit_id]);
+  }
+  const binding = bindingSignature(meta, meta.sourceCommandId, meta.catalogHash);
+  if (!binding || !('vtcControlOverride' in meta)) return binding;
+  const c = meta.vtcControlOverride;
+  if (!validControl(c)) return;
+  return JSON.stringify([binding, c.function_id, c.interface_id, c.unit_id]);
 }
 export function previewControlSignature(preview: TcResult) {
   return bindingSignature({ payloadSemantics: 'command_payload', ...preview }, preview.commandId, preview.payloadHash);
 }
-export function acceptsContent(route: PendingRoute, semantics: unknown, node?: string, isBin = true) {
+export function acceptsContent(route: PendingRoute, semantics: unknown, node?: string, hasControl = false) {
   if (route.deleted || (node && !controlNodes.has(node))) return false;
   if (route.standardEnvelope === 'sunwise_control') {
     const c = route.controlDefaults;
-    const defaults = isBin && c && within(c.function_id, 65535) && within(c.interface_id, 65535) &&
-      within(c.unit_id, 255) && typeof c.split_994 === 'boolean';
-    return !!(node || defaults) && !!route.interfaceId && controlNodes.has(route.controlNode ?? '') &&
+    const defaults = validControl(c) && (typeof route.controlSplit994 === 'boolean' || typeof c?.split_994 === 'boolean');
+    return !!(node || defaults || hasControl) && !!route.interfaceId && controlNodes.has(route.controlNode ?? '') &&
       route.targetType === 'standard' && route.wrapStandard === true &&
       !route.completeDatagramOnly && semantics === 'command_payload';
   }
@@ -75,7 +90,7 @@ export function routeKey(route: PendingRoute) {
   const d = route.controlDefaults;
   return JSON.stringify([route.targetType, route.interfaceId, route.revision, route.host, route.port, route.mode,
     route.standardEnvelope, !!route.wrapStandard, route.standardPrefix, route.standardPrefixEncoding,
-    route.controlNode, d?.function_id, d?.interface_id, d?.unit_id, d?.split_994]);
+    route.controlNode, d?.function_id, d?.interface_id, d?.unit_id, d?.split_994, ...(route.controlSplit994 === undefined ? [] : [route.controlSplit994])]);
 }
 
 // The imported node recommends the initial route. An explicit operator choice
@@ -90,7 +105,7 @@ export function catalogRoute(options: PendingRoute[], choice?: string, node?: st
   return options.find(r => !r.interfaceId);
 }
 export function requiresRoute(row: PendingItem) {
-  return !!row.needsInterface || !!(row.controlNode || row.defaultInterfaceId) && !row.interfaceRevision;
+  return !!row.needsInterface || !!(row.controlNode || row.controlSignature || row.defaultInterfaceId) && !row.interfaceRevision;
 }
 export function canSendPending(row: PendingItem) {
   return !row.result || ['LOCAL_SEND_FAILED', 'CANCELLED', 'AUTH_REJECTED', 'EXPIRED'].includes(row.result);
@@ -115,7 +130,7 @@ export function pendingBin(model: string, resourceId: string, result: TcResult):
   const { metadata: meta, file, payloadHash: hash } = result;
   if (result.resourceId !== resourceId || !hash || !meta || !file) throw Error('无法确认 BIN 来源。');
   const signature = controlSignature(meta);
-  if (('vtcNode' in meta || 'vtcControl' in meta) && !signature) throw Error('主控索引绑定无效，请重新加载指令库。');
+  if (('vtcNode' in meta || 'vtcControl' in meta || 'vtcControlOverride' in meta) && !signature) throw Error('主控索引绑定无效，请重新加载指令库。');
   if (meta.catalogHash && meta.catalogHash !== hash) throw Error('文件内容与登记时不一致，请重新核对。');
   if (!['command_payload', 'full_datagram'].includes(meta.payloadSemantics)) throw Error('请先在指令设置中确认报文类型。');
   if (!['standard', 'dynamics'].includes(meta.targetType)) throw Error('请确认指令目标接口。');
@@ -167,7 +182,7 @@ export async function validatePending(row: PendingItem, model: string,
   if (requiresRoute(row)) throw Error('请选择发送接口。');
   if (row.interfaceId || row.interfaceRevision) {
     const route = (await api('tc.interface.describe', { ...(row.interfaceId && { interfaceId: row.interfaceId }), targetType: row.target }, model)).configuration;
-    if (!route?.enabled || !acceptsContent(route, row.semantics, row.controlNode, row.source.kind === 'bin') ||
+    if (!route?.enabled || !acceptsContent(route, row.semantics, row.controlNode, !!row.controlSignature) ||
         (row.selectedRouteKey && routeKey(route) !== row.selectedRouteKey) || route.interfaceId !== row.interfaceId || route.targetType !== row.target ||
         !row.interfaceRevision || route.revision !== row.interfaceRevision || route.interfaceName !== row.interfaceName)
       throw Error('接口已变化或停用，请重新选择。');

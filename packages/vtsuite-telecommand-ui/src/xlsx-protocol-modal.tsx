@@ -1,3 +1,4 @@
+import { TableHead } from './catalog-head.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type ExcelJS from 'exceljs';
 import { Frame } from './modal-frame.js';
@@ -27,7 +28,10 @@ export function XlsxProtocolModal({ controller }: { controller: TelecommandContr
     } catch (err) { return { commands: [], choices: [], selected: '', issue: message(err) }; }
   }, [controller, draft, storageKey, state.commandId, state.commandPatch, state.edits]);
   const [reference, setReference] = useState(library.selected);
-  const source = library.choices.find(c => c.command_id === reference);
+  // Blank uses its own native template, without copying a ZLQ envelope or any scene defaults.
+  const [blankReference] = useState(() => '@blank-' + crypto.randomUUID());
+  const [blank, setBlank] = useState<CommandDefinition>();
+  const source = reference === blankReference ? blank : library.choices.find(c => c.command_id === reference);
   const [template, setTemplate] = useState<CommandDefinition>();
   const [changes, setChanges] = useState<HeaderOverrides>({});
   const [file, setFile] = useState(''), [sheets, setSheets] = useState<ExcelJS.Worksheet[]>([]), [sheetIndex, setSheetIndex] = useState(0);
@@ -65,17 +69,19 @@ export function XlsxProtocolModal({ controller }: { controller: TelecommandContr
     setHeader(undefined); setOverride(undefined); setPrefix('');
     try {
       if (!/\.xlsx$/i.test(selection.name) || /^~\$/.test(selection.name)) throw new Error('请选择原始 XLSX 工作簿。');
-      const [book, result] = await Promise.all([openProtocolWorkbook(selection),
-        controller.api('tc.protocol.template', { generatorType: 'normal', packetFormat: 'zlq' }, state.modelId)]);
+      const [book, result, custom] = await Promise.all([openProtocolWorkbook(selection),
+        controller.api('tc.protocol.template', { generatorType: 'normal', packetFormat: 'zlq' }, state.modelId),
+        controller.api('tc.protocol.template', { generatorType: 'normal', packetFormat: 'custom' }, state.modelId)]);
       if (!active.current) return;
       const first = book.findIndex(s => {
         try { const m = inspectHeader(s).mapping; return !!m.name && !!m.type; }
         catch { return false; }
       });
       xlsxPacketSource(result.definition); // Require a complete native header before rendering.
+      setBlank(custom.definition?.packet_format === 'custom' ? { ...custom.definition, command_id: '' } : undefined);
       setTemplate(result.definition); setSheetIndex(Math.max(0, first)); setSheets(book);
       setName(selection.name.replace(/\.xlsx$/i, ''));
-      setCommandId('ZLQ_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12).toUpperCase());
+      setCommandId('TC_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12).toUpperCase());
     } catch (err) { if (active.current) setError(message(err)); }
     finally { if (active.current) setBusy(''); }
   };
@@ -132,7 +138,8 @@ export function XlsxProtocolModal({ controller }: { controller: TelecommandContr
       <div className="vtc-xlsx-row">
         <label>报文配置<select value={reference} onChange={e => { setReference(e.target.value); setChanges({}); }}>
           {missing && <option value={reference} disabled>原配置已失效</option>}
-          {library.choices.map(c => <option key={c.command_id} value={c.command_id}>{c.packet_format === 'zlq' ? 'ZLQ' : '标准格式'} · {c.name}（{c.command_id}）</option>)}
+          {library.choices.map(c => <option key={c.command_id} value={c.command_id}>{c.packet_format === 'zlq' ? 'ZLQ' : c.packet_format === 'custom' ? '自定义' : 'TW2'} · {c.name}（{c.command_id}）</option>)}
+          {blank && <option value={blankReference}>空白协议</option>}
           <option value="">ZLQ（插件默认配置）</option>
         </select></label>
         <label>补充前置固定 HEX<input value={prefix} placeholder="可选" onChange={e => setPrefix(e.target.value)}/></label>
@@ -160,7 +167,7 @@ export function XlsxProtocolModal({ controller }: { controller: TelecommandContr
         {review.issues.map((item, i) => <div key={i}>{item}</div>)}
       </div>}
       {!!review?.fields.length && <div className="vtc-xlsx-scroll"><table>
-        <thead><tr>{['名称', '类型', '输入/固定值', '字节序', '输出值/工程值', '单位', '必填', '备注', '来源行'].map(title => <th key={title}>{title}</th>)}</tr></thead>
+        <TableHead name="xlsx-review" titles={['名称','类型','输入/固定值','字节序','输出值/工程值','单位','必填','备注','来源行']} bases={[160,96,124,85,143,73,56,155,76]} minimum={[88,72,92,64,110,51,48,90,60]}/>
         <tbody>{review.fields.map(f => <tr key={f.name}>
           <td>{f.name}</td><td>{f.input_type === '对查值' ? '对查值 · ' + f.output_type : f.input_type}</td>
           <td>{f.fixed_value ?? f.input_value}</td><td>{f.byte_order === 'little' ? '小端' : '大端'}</td>

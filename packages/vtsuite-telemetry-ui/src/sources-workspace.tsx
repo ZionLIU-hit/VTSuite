@@ -1,3 +1,4 @@
+import { SizingTable } from './column-sizing.js';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Definition, TmState, TelemetryController } from './controller.js';
@@ -308,8 +309,7 @@ function ReceiveConfigurationDialog({ controller, state, items, sets, interfaces
         </label>
         {interfaceError && <p role="alert" className="vtm-error">无法读取本机网络接口：{interfaceError}</p>}
         {!interfaces.length && !interfaceError && <p className="vtm-muted">网卡列表为空，选择「自动选择」或刷新后重试。</p>}
-        <div className="vtm-channel-table-wrap"><table className="vtm-channel-table">
-          <thead><tr><th>选择</th><th>启用</th><th>通道名称</th><th>端口</th><th>协议来源</th><th>网络设置</th></tr></thead>
+        <div className="vtm-channel-table-wrap"><SizingTable id="channels" labels={['选择','启用','通道名称','端口','协议来源','网络设置']} sizes={[52,54,240,100,170,130]} className="vtm-channel-table" wrapped={false}>
           <tbody>{rows.map(row => {
             const id = String(row.id), selected = selectedIds.includes(id);
             const running = statusReceivers.some((receiver: Definition) => receiver.configurationId === id && receiver.running);
@@ -331,7 +331,7 @@ function ReceiveConfigurationDialog({ controller, state, items, sets, interfaces
               </tr>
             </React.Fragment>;
           })}</tbody>
-        </table></div>
+        </SizingTable></div>
         <div className="vtm-channel-dialog-footer"><button disabled={!protocolResourceId && !state.protocol} onClick={addChannel}>添加通道</button>
           <button disabled={!selectedIds.length || busy} onClick={removeSelected}>删除选中</button><span className="vtm-flex"/>
           <button disabled={busy} onClick={onClose}>取消</button>

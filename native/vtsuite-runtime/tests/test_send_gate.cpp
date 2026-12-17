@@ -242,6 +242,77 @@ private slots:
       } catch (const RuntimeError& error) { QCOMPARE(error.code, "INVALID_ENVELOPE"); }
     }
   }
+  void controlRouteOwnsFramingAndCommandsOwnIds() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    EventStore events(temp.filePath("state"));
+    int writes = 0;
+    TcService tc(temp.filePath("state"), events, QString(64, 'a'),
+      [&](const QByteArray&, const QString&, quint16, QString*) { ++writes; return qint64(-1); });
+    const auto root = temp.filePath("commands");
+    QVERIFY(QDir().mkpath(root));
+    QFile file(root + "/test.bin");
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(QByteArray(995, char(1))), 995);
+    file.close();
+    const QJsonObject source{{"modelId","m"},{"id","src"},{"resourceKind","command_library"},
+                             {"absolutePath",root},{"type","directory"}};
+    const auto rid = ResourceScope::id("src", "test.bin");
+    const QString routeId = "35fd4d03-0de9-4be6-85a0-d63f03baedaa";
+    QJsonObject route{{"targetType","standard"},{"interfaceId",routeId},{"interfaceName","VX"},
+                      {"host","127.0.0.1"},{"mode","simulation"},{"port",51001},{"enabled",true},
+                      {"wrapStandard",true},{"standardEnvelope","sunwise_control"},{"controlNode","VXWORK"},
+                      {"controlDefaults",QJsonObject{{"function_id",1},{"interface_id",2},{"unit_id",3}}},
+                      {"controlSplit994",true}};
+    auto prepare = [&](const QString& requestId, bool selectRoute = true) {
+      const QJsonObject settings{{"schemaVersion",1},{"revision",requestId},{"standard",QJsonObject{}},
+                                 {"routes",QJsonArray{route}}};
+      const QJsonObject scope{{"modelId","m"},{"rootPath",temp.path()},{"sources",QJsonArray{source}},
+                              {"interfaceConfigurations",settings}};
+      QJsonObject input{{"modelId","m"},{"scope",scope},{"resourceId",rid},{"requestId",requestId}};
+      if (selectRoute) input["interfaceId"] = routeId;
+      return tc.call("tc.send.prepare", input).value("request").toObject();
+    };
+    auto store = [&](QJsonObject meta) {
+      meta["catalogHash"] = fileVersion(file.fileName());
+      meta["targetType"] = "standard";
+      meta["payloadSemantics"] = "command_payload";
+      QSqlQuery query(events.database());
+      query.prepare("INSERT OR REPLACE INTO tc_state(modelId,key,body) VALUES('m',?,?)");
+      query.addBindValue("bin-meta:" + rid);
+      query.addBindValue(QString::fromUtf8(QJsonDocument(meta).toJson()));
+      QVERIFY(query.exec());
+    };
+    auto ids = [](const QJsonObject& request) {
+      return QByteArray::fromHex(request.value("hex").toString().toLatin1()).mid(20, 5).toHex();
+    };
+    store({});
+    QCOMPARE(ids(prepare("interface-defaults")), QByteArray("0100020003"));
+    const QJsonObject overrideIds{{"function_id",4},{"interface_id",5},{"unit_id",6}};
+    store({{"vtcControl",overrideIds}});
+    try { prepare("missing-route", false); QFAIL("control command silently used an unselected default"); }
+    catch (const RuntimeError& error) { QCOMPARE(error.code, "INTERFACE_REQUIRED"); }
+    const auto custom = prepare("command-defaults");
+    QCOMPARE(ids(custom), QByteArray("0400050006"));
+    QCOMPARE(custom.value("datagramSizes").toArray(), QJsonArray({1023, 30}));
+    const QJsonObject indexed{{"node","VXWORKB"},{"function_id",7},{"interface_id",8},{"unit_id",9},{"split_994",false}};
+    store({{"vtcNode","VXWORKB"},{"vtcControl",indexed}});
+    const auto split = prepare("force-split");
+    QCOMPARE(ids(split), QByteArray("0700080009"));
+    QCOMPARE(split.value("datagramCount"), 2);
+    store({{"vtcNode","VXWORKB"},{"vtcControl",indexed},{"vtcControlOverride",overrideIds}});
+    QCOMPARE(ids(prepare("indexed-override")), QByteArray("0400050006"));
+    route["controlSplit994"] = false;
+    auto legacy = indexed;
+    legacy["split_994"] = true;
+    store({{"vtcNode","VXWORKB"},{"vtcControl",legacy}});
+    QCOMPARE(prepare("force-single").value("datagramCount"), 1);
+    route["controlSplit994"] = 1;
+    try { prepare("bad-split"); QFAIL("numeric split flag accepted"); }
+    catch (const RuntimeError& error) { QCOMPARE(error.code, "INVALID_ENVELOPE"); }
+    QCOMPARE(writes, 0);
+  }
+
   void catalogEditPreservesSourceAndInvalidatesOldReview() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

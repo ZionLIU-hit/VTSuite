@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { bCommandCode, bNumber, readBWorkbook, writeBWorkbook } from './b-workbook.js';
+import { bDisplayIdentity, bNumber, readBWorkbook, writeBWorkbook } from './b-workbook.js';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile, lstat, unlink } from 'node:fs/promises';
 import { resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
@@ -211,10 +211,12 @@ function binRows(rows: Bundle['rows'], info: ReturnType<typeof describe>, cursor
     const binding = item.main_control_binding;
     const index = bNumber(item.resource_id);
     const serial = index && (typeof binding.b_number === 'string' && binding.b_number || index);
-    const code = serial ? bCommandCode(binding.description, serial) : item.resource_id;
+    const { code, name } = item.resource_id.startsWith('SW_')
+      ? bDisplayIdentity(binding.name, binding.description, serial) : { code: undefined, name: binding.name };
     return {
-      code, ...(serial ? { serial, resourceId: item.resource_id } : {}),
-      name: binding.name, control: !info.bWorkbook,
+      code: code || item.resource_id, ...(serial && { serial }),
+      ...(code && { resourceId: item.resource_id }), ...(name !== binding.name && { originalName: binding.name }),
+      name, control: !info.bWorkbook,
       group: info.bWorkbook ? 'B令' : path.posix.dirname(key) === '.' ? '' : path.posix.dirname(key),
       count: 0, node: info.bWorkbook ? String(binding.description ?? '').slice(0, 120)
         : binding.sunwise_control.node,
@@ -335,7 +337,17 @@ export class VtcCatalogStore {
         const edit = edits.get(key);
         if (!edit) return [key, item];
         const binding = item.main_control_binding;
-        return [key, { ...item, main_control_binding: { ...binding, name: edit.name,
+        // Edits contain the shortened display name. Restore its original prefix
+        // on export so that re-import can recover the code, even without a note.
+        const original = bDisplayIdentity(binding.name, binding.description, bNumber(item.resource_id));
+        let name = edit.name;
+        if (name === original.name) name = binding.name;
+        else if (original.prefix && bDisplayIdentity(name, '').code !== original.code) {
+          const separator = /[0-9]$/.test(original.prefix) && /^[0-9]/.test(name) ? ' ' : '';
+          name = original.prefix + separator + name;
+        }
+        if (name.trim().length > 160) invalid('导出的 B 令名称含编号超过 160 字，请缩短名称。');
+        return [key, { ...item, main_control_binding: { ...binding, name,
           sunwise_control: { ...binding.sunwise_control, node: edit.node } } }];
       });
       let total=0, originalTotal=0;

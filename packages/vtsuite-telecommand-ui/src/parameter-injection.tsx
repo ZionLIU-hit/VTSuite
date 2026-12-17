@@ -1,3 +1,4 @@
+import { TableHead } from './catalog-head.js';
 import { ParameterInjectionGrid } from './parameter-injection-grid.js';
 import { ParameterList, useTable } from './special-tables.js';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -58,7 +59,7 @@ export function ParameterTableManager({ controller, modelId, onClose }: TablePro
           <span>{review.count} 项</span>
         </div>
         {review.issue ? <p className="vtc-form-error" role="alert">{review.issue}</p> : <>
-          <div className="vtc-pt-scroll"><table><thead><tr><th>编码</th><th>名称</th><th>变量符号</th><th>类型</th><th>初始值</th></tr></thead>
+          <div className="vtc-pt-scroll"><table><TableHead name="injection-review" titles={['编码','名称','变量符号','类型','初始值']} bases={[98,165,165,85,152]}/>
             <tbody>{review.sample.map(field => <tr key={field.row}><td>{field.code}</td><td>{field.name}</td><td>{field.symbol || field.variable}</td><td>{field.type}{field.little && ' LE'}</td><td>{field.initial}</td></tr>)}</tbody>
           </table></div>
           {table.info && <p>替换后将清空当前注入项，需重新选取参数并预览。</p>}

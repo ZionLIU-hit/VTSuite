@@ -88,19 +88,24 @@ test('format storage isolates models and libraries, rejects stale and duplicate 
   assert.deepEqual((await request({action:'list'})).formats,[]);
 });
 
-test('main control format applies only to the same terminal without moving the endpoint or payload',()=>{
+test('legacy control layouts remain readable but no longer overwrite a command or its fragmentation',()=>{
   const c={node:'VXWORK',function_id:2,interface_id:3,unit_id:4,split_994:true};
-  const original={...tw2,packet_format:'sunwise_control',metadata:{sunwise_control:c,default_interface_id:'private',sunwise_payload_size:23}};
-  const saved=extractFormat(original);
-  assert.deepEqual(extractFormat(saved),saved);
-  assert.doesNotMatch(JSON.stringify(saved),/private|sample|payload_size/);
-  const target={...original,metadata:{sunwise_control:{...c,function_id:7},default_interface_id:'target',sunwise_payload_size:50}};
-  const applied=formatForTarget(target,saved);
-  assert.deepEqual(applied.metadata.sunwise_control,c);
-  assert.equal(applied.metadata.default_interface_id,'target');
-  assert.equal(applied.metadata.sunwise_payload_size,50);
-  assert.deepEqual(applied.parameters,target.parameters);
-  assert.throws(()=>formatForTarget(tw2,saved),/终端/);
-  assert.throws(()=>formatForTarget({...target,metadata:{sunwise_control:{...c,node:'VXWORKB'}}},saved),/终端/);
-  assert.throws(()=>extractFormat({...original,metadata:{sunwise_control:{...c,unit_id:256}}}),/无效/);
+  const legacy={format:{},parameters:[],packet_format:'sunwise_control',metadata:{sunwise_control:c}};
+  assert.deepEqual(extractFormat(legacy),legacy);
+  const original={...tw2,...legacy,metadata:{...legacy.metadata,default_interface_id:'private',sunwise_payload_size:23}};
+  assert.throws(()=>extractFormat(original),/保留/);
+  assert.throws(()=>formatForTarget(original,legacy),/保存指令/);
+  assert.throws(()=>extractFormat({...legacy,metadata:{sunwise_control:{...c,unit_id:256}}}),/无效/);
+});
+
+test('free layout retains payload and user defined framing fields, without implicit checksums',()=>{
+  const custom=extractFormat({packet_format:'custom',format:{fixed_length:true,fixed_length_bytes:6,fill_byte:'AA'},
+    parameters:[{name:'prefix',input_mode:'fixed',fixed_value:2,metadata:{shared_packet_field:true}}]});
+  assert.deepEqual(extractFormat(custom),custom);
+  const result=formatForTarget(zlq,custom);
+  assert.equal(result.format.include_header,false);
+  assert.equal(result.format.checksum_bytes,0);
+  assert.equal(result.format.fixed_length_bytes,6);
+  assert.deepEqual(result.parameters.map(f=>f.name),['prefix','business']);
+  assert.throws(()=>formatForTarget({...zlq,generator_type:'memory_dump'},custom),/内存/);
 });

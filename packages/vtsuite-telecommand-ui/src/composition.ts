@@ -65,12 +65,23 @@ function sharedLayout(field: Json, i: number) {
 function inspect(command: Json): Composition | undefined {
   const { command_id, name, category, description, parameters, metadata, ...format } = command;
   const binding = metadata?.sunwise_control;
-  if (command.enabled === false || command.binary_passthrough || command.packet_format !== 'sunwise_control' || command.generator_type !== 'normal' ||
+  const customScene = command.packet_format === 'custom' && metadata?.scene_template === true &&
+    !command.format?.fixed_length && !command.command_packet_template?.compiled_format?.fixed_length;
+  if (command.enabled === false || command.binary_passthrough || (!customScene && command.packet_format !== 'sunwise_control') || command.generator_type !== 'normal' ||
       command.target_type !== 'standard' || metadata?.sunwise_payload_size != null ||
       binding?.node !== 'VXWORK' || binding.function_id !== 221 || binding.interface_id !== 91 ||
       binding.split_994 !== true || !Number.isInteger(binding.unit_id) || binding.unit_id < 1 ||
       binding.unit_id > maxCompositionSlots || !Array.isArray(parameters)) return;
   const { sunwise_source, sunwise_aliases, default_interface_id, sunwise_control, ...rest } = metadata;
+  if (customScene) {
+    // Use the common scene layout when matching existing presets and snapshots.
+    delete rest.scene_template;
+    format.packet_format = 'sunwise_control';
+    const template = format.command_packet_template;
+    if (template) format.command_packet_template = { ...template, template_id: 'legacy_dynamics', name: '旧动力学遥控兼容模板',
+      compiled_format: { ...template.compiled_format, packet_format: 'sunwise_control', checksum_bytes: 4 } };
+    if (format.format) format.format = { ...format.format, packet_format: 'sunwise_control', checksum_bytes: 4 };
+  }
   const { unit_id, ...route } = binding;
   const initial: CompositionSlot[] = [], layout: Json[] = [], rawFields: Json[] = [];
   let offset = 0;

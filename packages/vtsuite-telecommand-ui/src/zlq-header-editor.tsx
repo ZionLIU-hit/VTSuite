@@ -1,3 +1,4 @@
+import { TableHead } from './catalog-head.js';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { FieldRow, TcState, TelecommandController } from './controller.js';
 import { headerOptions, formatHeaderHex, parseHeaderHex } from './zlq-header.js';
@@ -49,7 +50,7 @@ function LookupDialog({ field, state, save, close }: {
       </header>
       <div className="vtc-header-options-table">
         <table>
-          <thead><tr><th>{destination ? '目的地址 HEX' : '原码 HEX'}</th><th>{name}</th></tr></thead>
+          <TableHead name="zlq-header" titles={[destination ? '目的地址 HEX' : '原码 HEX', name]} bases={[145,215]}/>
           <tbody>{rows.map((row, i) =>
             <tr key={i} aria-selected={selected === i} data-invalid={issue && check.index === i ? true : undefined}
               onFocus={() => select(i)} onClick={() => select(i)}>

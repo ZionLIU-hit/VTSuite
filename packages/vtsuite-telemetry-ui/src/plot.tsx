@@ -1,3 +1,4 @@
+import { useColumnSizing } from './column-sizing.js';
 import { LivePlotLabels, livePlotState, type LiveLabelMenu, type LiveLabelTarget, type LiveReading } from './live-plot-labels.js';
 import { formatCalloutValue } from './plot-callout.js';
 import { formatReceiveTime } from './plot-clock.js';
@@ -324,6 +325,11 @@ interface LivePlotHit extends LiveLabelTarget {
 interface DragState { pointerId: number; x: number; y: number; ranges: Record<PlotAxis, [number, number]>; mode: 'pan' | 'rotate' | 'guide'; view: PlotSettings['view3d']; guideId?: string }
 
 function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOptions = [], selectedPanel, settingsRequest = 0, settingsOverride, onSettingsChange, onMoveSeries, templates = [], onSaveTemplates, onClose }: LivePlotProps) {
+  const seriesColumns = ['启用','遥测','子图','标签','显示值','Y 轴','线型 / 连接','颜色','线宽'].map((label,i) =>
+    ({label,key:String(i),width:[36,130,76,110,84,65,140,116,70][i]}));
+  const seriesSizing = useColumnSizing(seriesColumns, 'plotSeriesColumnWidths');
+  const seriesLayout: React.CSSProperties | undefined = seriesSizing.fixed
+    ? { gridTemplateColumns: seriesSizing.widths.map(w => w + 'px').join(' '), width:'max-content' } : undefined;
   const saved = useRef(safeGet(state.modelId));
   const initialReferences=settingsOverride?.references ?? page?.layout?.plotSettings?.references ?? state.plotReferences;
   const initialType=settingsOverride?.type ?? page?.layout?.plotSettings?.type ?? state.plotType;
@@ -959,8 +965,8 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     <strong>各轴显示值</strong>
     {references.map((reference,index)=>{const series=settings.series.find(item=>plotReferenceKey(item.reference)===plotReferenceKey(reference));return <label key={plotReferenceKey(reference)}>{['X','Y','Z'][index]} · {seriesLabel(definitionByKey.get(refKey(reference)),reference,series)}<select aria-label={`${['X','Y','Z'][index]} 轴显示值`} value={series?.valueMode??'decoded'} onChange={event=>patchSeries(plotReferenceKey(reference),{valueMode:event.target.value as 'decoded'|'raw'})}><option value="decoded">解码值</option><option value="raw">源码</option></select></label>;})}
   </section> : <div className="vtm-plot-series-table" role="table" aria-label="当前图曲线">
-    <div className="vtm-plot-series-header" role="row">
-      {['启用','遥测','子图','标签','显示值','Y 轴','线型 / 连接','颜色','线宽'].map(title=><strong role="columnheader" key={title}>{title}</strong>)}
+    <div className="vtm-plot-series-header" style={seriesLayout} role="row">
+      {seriesColumns.map(({label},i)=><strong role="columnheader" key={label}>{label}{seriesSizing.grip(i)}</strong>)}
     </div>
     {settings.series.map(series => {
     const key = plotReferenceKey(series.reference);
@@ -969,7 +975,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     const canMove=!isX&&(type!=='xy'||references.length>2);
     const targets=panelOptions.filter(target=>target.id!==panelId&&!target.references.some(reference=>plotReferenceKey(reference)===key)
       &&target.type!=='xyz'&&(target.type!=='xy'||target.references.length>=2));
-    return <div className="vtm-plot-series-row" role="row" aria-label={`${label} ${series.reference.telemetryId} 曲线`} data-series-reference={key} key={key}>
+    return <div className="vtm-plot-series-row" style={seriesLayout} role="row" aria-label={`${label} ${series.reference.telemetryId} 曲线`} data-series-reference={key} key={key}>
       <span role="cell"><input type="checkbox" aria-label={`${label} 启用`} checked={series.visible} onChange={event=>patchSeries(key,{visible:event.target.checked})}/></span>
       <span role="cell" title={`${label} · ${series.reference.telemetryId}`} className="vtm-plot-series-name">{label} · {series.reference.telemetryId}</span>
       <span role="cell"><select aria-label={`${label} 子图`} disabled={!panelId||!onMoveSeries||!canMove||!targets.length}

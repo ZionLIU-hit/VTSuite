@@ -1,3 +1,4 @@
+import { TableHead } from './catalog-head.js';
 import React, { useEffect, useState } from 'react';
 import { TelecommandController, type TcState } from './controller.js';
 import { ResourceButton } from './shared-controls.js';
@@ -420,9 +421,9 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
           <summary>生成参数与数据单元</summary>
           {fields.length > 0 && <dl>{fields.map(([name, value]) =>
             <React.Fragment key={name}><dt>{name}</dt><dd>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd></React.Fragment>)}</dl>}
-          {cells.length > 0 && <table><thead><tr><th>地址</th><th>数据</th></tr></thead>
+          {cells.length > 0 && <div className="vtc-local-table-scroll"><table><TableHead name="memory-values" titles={['地址','数据']}/>
             <tbody>{cells.map((cell: any, index: number) => <tr key={index}><td>{cell.address}</td><td title={cell.data}>{cell.data}</td></tr>)}</tbody>
-          </table>}
+          </table></div>}
         </details>}
       </article>;
     })}</div>

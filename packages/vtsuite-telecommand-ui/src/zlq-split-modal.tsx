@@ -1,3 +1,4 @@
+import { TableHead } from './catalog-head.js';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { TcState, TelecommandController } from './controller.js';
@@ -80,7 +81,7 @@ function PacketTable({ plan, busy, onQueue }: {
     {error && <p role="alert" className="vtc-form-error">{error}</p>}
     <div className="vtc-split-table" key={page}>
       <table className="vtc-form-table">
-        <thead><tr><th>包号</th><th>起始地址 HEX</th><th>有效数据</th><th>包长</th><th>CK1 / CK2</th><th>文件名</th></tr></thead>
+        <TableHead name="zlq-split" titles={['包号','起始地址 HEX','有效数据','包长','CK1 / CK2','文件名']} bases={[62,150,105,72,118,205]} minimum={[51,112,82,58,90,125]} grow={[0,1,1,0,1,3]}/>
         <tbody>{packets.map(packet => <tr key={packet.number} aria-selected={selected === packet}
           onClick={() => select(packet)}>
           <td>{packet.number}</td><td><code>{asHex(packet.address)}</code></td>

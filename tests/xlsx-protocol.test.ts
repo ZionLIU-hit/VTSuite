@@ -165,3 +165,19 @@ test('XLSX retains a legacy named destination as a numeric initial without chang
   assert.equal(copy.parameters.find((field: any) => field.packet_role === 'destination_address').initial_value, 0x0418);
   assert.equal(address.initial_value, '综2');
 });
+
+test('XLSX custom payloads do not inherit ZLQ headers, implicit checksums or scene bindings', () => {
+  const source = { command_id: 'plain', name: '空白', packet_format: 'custom',
+    format: { packet_format: 'custom', include_header: false, checksum_bytes: 0, auto_reserve: false },
+    parameters: [{ name: '原数据' }] };
+  const { choices } = xlsxPacketChoices([source, { ...source, command_id: 'scene', metadata: { scene_template: true } }], 'scene');
+  assert.deepEqual(choices.map(c => c.command_id), ['plain']);
+  for (const layout of [choices[0]!, { ...source, command_id: '' }]) {
+    const result = importProtocolDraft(template, [{ name: '新数据' }], 'new', '导入', '', layout);
+    assert.equal(result.packet_format, 'custom');
+    assert.equal(result.command_packet_template.compiled_format.checksum_bytes, 0);
+    assert.equal(result.format.include_header, false);
+    assert.deepEqual(result.parameters.map((p: any) => p.name), ['新数据']);
+    assert.equal(result.metadata.xlsx_packet_reference, layout.command_id || undefined);
+  }
+});

@@ -106,22 +106,22 @@
 .vh-subtabs button{padding:5px 8px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--vh-muted)}
 .vh-subtabs button[aria-pressed=true]{border-bottom-color:var(--vh-accent);color:var(--vh-text)}
 .vh-table-wrap{position:relative;flex:1;min-height:0;overflow:auto}
-.vh-table{border-collapse:separate;border-spacing:0;table-layout:fixed;min-width:100%;width:max-content;background:var(--vh-bg);font-size:13pt}
-.vh-table th,.vh-table td{position:relative;min-width:90px;padding:4px 8px;border-right:1px solid var(--vh-line);border-bottom:1px solid var(--vh-line);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vh-table{border-collapse:separate;border-spacing:0;table-layout:fixed;min-width:0;background:var(--vh-bg);font-size:13pt}
+.vh-table th,.vh-table td{box-sizing:border-box;position:relative;min-width:0;padding:4px 8px;border-right:1px solid var(--vh-line);border-bottom:1px solid var(--vh-line);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .vh-table thead{line-height:normal}
-.vh-table-time-header{min-width:280px;text-align:center!important}
+.vh-table-time-header{min-width:0;text-align:center!important}
 .vh-table th.vh-table-index-header,.vh-table td.vh-table-row-number{min-width:42px;width:42px;padding:4px 2px;background:var(--vh-panel)}
 .vh-table td.vh-table-row-number{padding:2px 2px 2px 6px;font-weight:600;text-align:left}
 .vh-table thead th{position:sticky;top:0;z-index:1;background:var(--vh-panel);font-weight:600}
 .vh-table thead tr:nth-child(2) th{top:54px;z-index:2}
 .vh-viewport-dialog .vh-table thead{position:sticky;top:0;z-index:2}
-.vh-viewport-dialog .vh-table thead th{position:static;text-align:center}
+.vh-viewport-dialog .vh-table thead th{position:relative;text-align:center}
 .vh-table-group-header{height:54px}
 .vh-table thead th.vh-table-group-header,.vh-table thead th.vh-table-value-header{text-align:center}
 .vh-table-group-header span,.vh-table-group-header small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vh-table-group-header small{color:var(--vh-muted);font-size:12pt;font-weight:400}
 .vh-table thead th.vh-table-value-header{height:29px;padding-top:2px;padding-bottom:2px;font-size:13pt;line-height:normal}
-.vh-table-resizer{position:absolute;z-index:3;top:0;right:-2px;width:6px;height:100%;cursor:col-resize;touch-action:none}
+.vh-table-resizer{position:absolute;z-index:3;top:0;right:0;width:7px;user-select:none;height:100%;cursor:col-resize;touch-action:none}
 .vh-table-resizer:hover{background:color-mix(in srgb,var(--vh-accent) 32%,transparent)}
 .vh-table tbody{line-height:normal}
 .vh-table td{height:30px;padding-top:2px;padding-bottom:2px;font-variant-numeric:tabular-nums}

@@ -1,3 +1,4 @@
+import { TableOwner, SizingTable, useColumnSizing } from './column-sizing.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { PacketPlan } from './import-plan.js';
 import { SelectionBasket } from './selection-basket.js';
@@ -21,7 +22,7 @@ import { telemetryRemote, type TmCall } from './remote.js';
 import { TelemetryController, selectionLabels, packetDestination, collectPacketGroups, identity, definitionReferences, indexDefinitions, packetKey, packetKeyFromPageId, refKey, type TmState, type Definition, type Page } from './controller.js';
 import { ProtocolExport } from './protocol-export.js';
 import { sourceFormula } from './protocol-exchange.js';
-import { definitionClipboard, displayCell, liveTableColumns, moveLiveColumn, columnFields, combinedCell, defaultHiddenColumns, fitColumnWidths, liveRowStripe, packetRowScrollTop, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
+import { definitionClipboard, displayCell, liveTableColumns, moveLiveColumn, columnFields, combinedCell, defaultHiddenColumns, fitColumnWidths, liveRowStripe, packetRowScrollTop, liveTelemetryClipboard, pairedDisplayEnabled, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
 import { renumberTelemetryIds, telemetryInsertionStart, telemetryOccupiedBits } from '../../vtsuite-telemetry/src/editor-operations.js';
 import { initialSaveLocation, saveLocationGroup } from './save-locations.js';
 import { TelemetryDock } from './workspace-tabs.js';
@@ -152,7 +153,7 @@ function mount(root: Context) {
       window.addEventListener('keydown', key);
       return () => window.removeEventListener('keydown', key);
     }, [state.editor, state.modal]);
-    return <div className={'vtm-shell ' + (state.agentExpanded ? 'with-agent' : '')}><main className="vtm-workspace vt-message-anchor"
+    return <TableOwner.Provider value={{controller,state}}><div className={'vtm-shell ' + (state.agentExpanded ? 'with-agent' : '')}><main className="vtm-workspace vt-message-anchor"
       data-testid="telemetry-live-workspace" data-history-replay={state.historyReplay ? 'true' : 'false'}
       style={state.historyReplay ? { paddingBottom: 118, boxSizing: 'border-box' } : undefined}><WorkbenchHeader kind="telemetry" model={model?.name} actionsClassName="vtm-menubar"
         context={<span className={'vtm-live-badge ' + (state.historyReplay || state.status?.running ? 'active' : '')}>{state.historyReplay ? '历史回放' : state.paused ? '显示暂停' : 'LIVE'}</span>}><details><summary>文件</summary><div className="vtm-dropdown" onClick={event => {
@@ -194,7 +195,7 @@ function mount(root: Context) {
           {state.editor.importDraft.warningReviewRequired && Number(state.editor.importDraft.warningTotal) > 0
             ? '继续导入' : importActionLabel(state.editor)}
         </button>
-      </> : <><button onClick={() => controller.closeEditor()}>关闭</button>{state.editor.isNew ? <button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>选择位置并保存</button> : <><button disabled={!!state.editor.dirty || !state.editor.protocol?.resourceId} title={state.editor.dirty ? '请先保存修改' : undefined} onClick={() => void controller.openExport(state.editor?.protocol?.resourceId, state.editor?.protocol?.protocolSourceId)}>导出…</button><button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button onClick={() => void controller.save()}>保存</button></>}</>}</footer></section></div>}<Modals controller={controller} state={state}/></div>;
+      </> : <><button onClick={() => controller.closeEditor()}>关闭</button>{state.editor.isNew ? <button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>选择位置并保存</button> : <><button disabled={!!state.editor.dirty || !state.editor.protocol?.resourceId} title={state.editor.dirty ? '请先保存修改' : undefined} onClick={() => void controller.openExport(state.editor?.protocol?.resourceId, state.editor?.protocol?.protocolSourceId)}>导出…</button><button onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button onClick={() => void controller.save()}>保存</button></>}</>}</footer></section></div>}<Modals controller={controller} state={state}/></div></TableOwner.Provider>;
   }
   ctx.effect(() => {
     const empty: Record<string, any>[] = [];
@@ -523,8 +524,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   const scrollDirection = useRef<1 | -1>(1), previousScroll = useRef(0);
   const draggedColumn = useRef<string>();
   const [insertion, setInsertion] = useState('');
-  const [hidden, setHidden] = useState<string[]>(defaultHiddenColumns), [widths, setWidths] = useState<Record<string, number>>({});
-  const [dragWidths, setDragWidths] = useState<Record<string, number>>();
+  const [hidden, setHidden] = useState<string[]>(defaultHiddenColumns);
   const [menu, setMenu] = useState<{ x: number; y: number; row: boolean }>();
   const root = useRef<HTMLDivElement>(null), toolbarRoot = useRef<HTMLDivElement>(null), currentPage = state.pages.find(p => p.id === state.page);
   const definitionIndex = useMemo(() => indexDefinitions(state.definitions), [state.definitions]);
@@ -539,10 +539,8 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   const rowHeight = Number(state.tableDisplay.rowHeight ?? 27);
   const fontSize = Number(state.tableDisplay.fontSize ?? 15);
   useEffect(() => {
-    setWidths(state.tableDisplay.widths ?? {});
     setHidden(state.tableDisplay.hiddenColumns ?? defaultHiddenColumns);
-    setDragWidths(undefined);
-  }, [state.modelId, JSON.stringify(state.tableDisplay.widths), JSON.stringify(state.tableDisplay.hiddenColumns)]);
+  }, [state.modelId, JSON.stringify(state.tableDisplay.hiddenColumns)]);
   const { choices, visible: columns } = useMemo(() => liveTableColumns(hidden, state.tableDisplay.columnOrder),
     [hidden, state.tableDisplay.columnOrder]);
   const finishColumnDrag = () => { draggedColumn.current = undefined; setInsertion(''); };
@@ -556,9 +554,16 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     return event.clientX >= box.left + box.width / 2;
   };
   const paired = pairedDisplayEnabled(true, viewportWidth, columns, singleColumn);
-  const fittedWidths = useMemo(() => fitColumnWidths(columns, widths, viewportWidth, paired),
-    [columns, widths, viewportWidth, paired]);
-  const visibleWidths = dragWidths ?? fittedWidths;
+  const physicalColumns = useMemo(() => {
+    const fitted = fitColumnWidths(columns, {}, viewportWidth, paired);
+    const left = columns.map(c => ({ ...c, width: fitted[c.key] }));
+    if (!paired) return left;
+    // Older layouts used one set of widths for both panes. Seed the right
+    // pane from those widths until the first independent drag.
+    const right = left.map(c => ({ ...c, key: 'right:' + c.key, width: state.tableDisplay.widths?.[c.key] ?? c.width }));
+    return [...left, { key: 'gutter', label: '', width: 16 }, ...right];
+  }, [columns, viewportWidth, paired, state.tableDisplay.widths]);
+  const sizing = useColumnSizing(physicalColumns, 'widths', {controller,state});
   const logicalCount = paired ? Math.ceil(rows.length / 2) : rows.length;
   const start = Math.max(0, Math.floor(scroll / rowHeight) - 8);
   const end = Math.min(logicalCount, start + Math.ceil(height / rowHeight) + 16);
@@ -659,43 +664,6 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
       dragFrame.current = undefined;
       setCellSelection(dragSelection.current);
     });
-  };
-  const resizeCleanup = useRef<(() => void)>();
-  useEffect(() => () => resizeCleanup.current?.(), [state.modelId]);
-  const resize = (event: React.PointerEvent, columnIndex: number) => {
-    const left = columns[columnIndex], right = columns[columnIndex + 1];
-    if (event.button !== 0 || !left || !right) return;
-    event.preventDefault();
-    event.stopPropagation();
-    resizeCleanup.current?.();
-    const before = { ...fittedWidths }, initial = event.clientX, modelId = state.modelId;
-    let next = before;
-    const move = (e: PointerEvent) => {
-      next = resizeAdjacentWidths(before, left.key, right.key, e.clientX - initial,
-        before[left.key], before[right.key]);
-      setDragWidths(next);
-    };
-    const cleanup = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', stop);
-      window.removeEventListener('pointercancel', cancel);
-      window.removeEventListener('blur', cancel);
-      resizeCleanup.current = undefined;
-    };
-    const stop = () => {
-      cleanup();
-      setDragWidths(undefined);
-      if (controller.getSnapshot().modelId === modelId) {
-        setWidths(next);
-        controller.display({ widths: next });
-      }
-    };
-    const cancel = () => { cleanup(); setDragWidths(undefined); };
-    resizeCleanup.current = cleanup;
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', stop);
-    window.addEventListener('pointercancel', cancel);
-    window.addEventListener('blur', cancel);
   };
   const missing = useMemo(() => currentPage?.references.filter(ref => !definitionIndex.has(refKey(ref))) ?? [], [currentPage, definitionIndex]);
   const selectedKeys = useMemo(() => new Set(state.selected), [state.selected]);
@@ -822,11 +790,8 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
           const anchor = e.currentTarget.getBoundingClientRect();
           openTableMenu(anchor.left + 16, anchor.top + 30, !!selectedRow);
         }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); clipboard(false, true); } if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); setCellSelection(undefined); controller.patch({ selected: rows.map(d => refKey(identity(d))), activeCell: undefined }); } }}><table style={{ width: columns.reduce((sum, column) => sum + visibleWidths[column.key], 0) * (paired ? 2 : 1) + (paired ? 16 : 0), minWidth: '100%', tableLayout: 'fixed' }}>
-      <colgroup>{[0, ...(paired ? [1] : [])].flatMap(side => [
-        ...(side ? [<col key="gutter" style={{ width: 16 }}/>] : []),
-        ...columns.map(column => <col key={side + column.key} style={{ width: visibleWidths[column.key] }}/>)
-      ])}</colgroup>
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); clipboard(false, true); } if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); setCellSelection(undefined); controller.patch({ selected: rows.map(d => refKey(identity(d))), activeCell: undefined }); } }}><table style={sizing.style}>
+      <colgroup>{physicalColumns.map((column, i) => <col key={column.key} style={{ width: sizing.widths[i] }}/>)}</colgroup>
       <thead><tr>{[0, ...(paired ? [1] : [])].flatMap(side => [
         ...(side ? [<th className="vtm-gutter" key="gutter"/>] : []),
         ...columns.map((column, columnIndex) => <th key={side + column.key}
@@ -862,20 +827,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
               const target = columns[columnIndex + (right ? 1 : -1)];
               if (target) moveColumn(column.key, target.key, right);
             }}>{column.label}</span>
-          {columnIndex < columns.length - 1 && <span className="vtm-resizer" role="separator" aria-orientation="vertical"
-            aria-label={'调整 ' + column.label + ' 和 ' + columns[columnIndex + 1].label + ' 列宽'}
-            tabIndex={0}
-            onClick={event => event.stopPropagation()}
-            onDoubleClick={event => {
-              event.stopPropagation();
-              const next = { ...widths };
-              delete next[column.key];
-              delete next[columns[columnIndex + 1].key];
-              setWidths(next);
-              setDragWidths(undefined);
-              controller.display({ widths: next });
-            }}
-            onPointerDown={event => resize(event, columnIndex)}/>}
+          {sizing.grip(columnIndex + side * (columns.length + 1), 'vtm-resizer')}
         </th>)
       ])}</tr></thead>
       <tbody>
@@ -1085,29 +1037,12 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
   const hiddenColumns: string[] = state.tableDisplay[columnKey] ?? (draft
     ? ['description', 'normalRange', 'displayType', 'positions', 'rawFloat', 'source', 'preview', ...((state.metadata?.telemetryModel?.packets?.length ?? 0) <= 1 ? ['packet'] : [])]
     : ['sourceCoefficient', 'normalRange', 'displayType', 'positions', 'enum', 'endianness', 'rawFloat', 'source']);
-  const columnWidths: Record<string, number> = state.tableDisplay.editorColumnWidths ?? {};
   const columns = useMemo(() => draft ? reviewColumns(offset, state.metadata) : editorColumns,
     [!!draft, offset, state.metadata]);
   const visibleEditorColumns = columns.filter(column => !column.optional || !hiddenColumns.includes(column.key));
-  const editorTableWidth = 40 + visibleEditorColumns.reduce((total, column) => total + (columnWidths[column.key] ?? column.width), 0);
   const table = useRef<HTMLDivElement>(null);
-  const resizeCleanup = useRef<(() => void)>();
-  useEffect(() => () => resizeCleanup.current?.(), [state.modelId]);
-  const resizeEditorColumn = (event: React.PointerEvent, column: typeof editorColumns[number], startWidth: number) => {
-    event.preventDefault(); event.stopPropagation(); resizeCleanup.current?.();
-    const startX = event.clientX;
-    const movePointer = (next: PointerEvent) => {
-      const width = Math.max(48, Math.min(720, startWidth + next.clientX - startX));
-      controller.display({ editorColumnWidths: { ...(controller.getSnapshot().tableDisplay.editorColumnWidths ?? {}), [column.key]: Math.round(width) } });
-    };
-    const stop = () => {
-      window.removeEventListener('pointermove', movePointer); window.removeEventListener('pointerup', stop);
-      window.removeEventListener('pointercancel', stop); resizeCleanup.current = undefined;
-    };
-    resizeCleanup.current = stop;
-    window.addEventListener('pointermove', movePointer); window.addEventListener('pointerup', stop, { once: true });
-    window.addEventListener('pointercancel', stop, { once: true });
-  };
+  const tableColumns = [{key:'index', label:'序号', width:40}, ...visibleEditorColumns];
+  const sizing = useColumnSizing(tableColumns, 'editorColumnWidths', {controller,state});
   const [packetIndex, setPacketIndex] = useState(-1);
   const packets: Definition[] = state.metadata?.telemetryModel?.packets ?? [];
   const packet = packets[packetIndex];
@@ -1360,8 +1295,11 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
           if (destination) controller.setEdsOffset(String(destination.base.metadata?.edsByteOffset ?? 0));
           setPanel('table');
         }}/></div>}
-    <div className="vtm-table-scroll" style={draft || panel === 'table' ? undefined : { display: 'none' }} ref={table} onScroll={e => setScroll(e.currentTarget.scrollTop)}><table className="vtm-editor-table" style={{width:editorTableWidth}}>
-      <colgroup><col style={{width:40}}/>{visibleEditorColumns.map(column=><col key={column.key} style={{width:columnWidths[column.key] ?? column.width}}/>)}</colgroup><thead><tr><th scope="col" className="vtm-editor-row-number">序号</th>{visibleEditorColumns.map(column => <th key={column.key} style={{width:columnWidths[column.key] ?? column.width}}>{column.label}<span role="separator" aria-orientation="vertical" className="vtm-column-resizer" onPointerDown={event => resizeEditorColumn(event,column,columnWidths[column.key] ?? column.width)}/></th>)}</tr></thead><tbody>
+    <div className="vtm-table-scroll" style={draft || panel === 'table' ? undefined : { display: 'none' }} ref={table} onScroll={e => setScroll(e.currentTarget.scrollTop)}><table className="vtm-editor-table" style={sizing.style}>
+      <colgroup>{tableColumns.map((column,i) => <col key={column.key} style={{width:sizing.widths[i]}}/>)}</colgroup>
+      <thead><tr>{tableColumns.map((column,i) => <th key={column.key} scope="col" className={i ? undefined : 'vtm-editor-row-number'}>
+        {column.label}{sizing.grip(i)}
+      </th>)}</tr></thead><tbody>
       {start > 0 && <tr style={{ height: start * 30 }}><td colSpan={visibleEditorColumns.length + 1}/></tr>}
       {shown.map(({ d, index }) => <tr data-definition-index={index} className={selected.includes(index) ? 'selected' : ''} key={index} onDoubleClick={() => editRow(index)} onClick={event => setSelected(event.ctrlKey || event.metaKey ? selected.includes(index) ? selected.filter(i => i !== index) : [...selected, index] : [index])} onContextMenu={event => { event.preventDefault(); if (!selected.includes(index)) setSelected([index]); setContext({ x: Math.min(event.clientX, window.innerWidth - 200), y: Math.min(event.clientY, window.innerHeight - 260) }); }}>
         <th scope="row" className="vtm-editor-row-number">{index + 1}</th>
@@ -1568,11 +1506,10 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
         </optgroup>;
       })}
     </select></label>}
-    {modal.kind === 'view-enum' && <table className="vtm-settings-table vtm-enum-view">
-      <thead><tr><th scope="col">数值</th><th scope="col">含义</th></tr></thead>
+    {modal.kind === 'view-enum' && <SizingTable id="enumView" labels={['数值','含义']} sizes={[110,220]} className="vtm-settings-table vtm-enum-view">
       <tbody>{Object.entries(modal.definition?.enumMapping ?? {}).map(([raw, meaning]) =>
         <tr key={raw}><td>{raw}</td><td>{String(meaning ?? '')}</td></tr>)}</tbody>
-    </table>}
+    </SizingTable>}
     {modal.kind === 'rename-page' && <label>页面名称<input value={name} onChange={e=>setName(e.target.value)}/></label>}{modal.kind==='page-category'&&<label>分类<input value={pageCategory} onChange={e=>setPageCategory(e.target.value)} placeholder="如：温控 / 总线"/></label>}{modal.kind === 'page-refs' && <><div className="vtm-toolbar"><button onClick={()=>setPageReferences([...new Map([...pageReferences,...controller.selectedDefinitions().map(identity)].map(r=>[refKey(r),r])).values()])}>加入当前所选遥测</button><span>{pageReferences.length} 项</span></div><div className="vtm-page-references">{pageReferences.map((reference,index)=><div key={refKey(reference)}><span>{index+1}</span><strong>{reference.telemetryId}</strong><small>{reference.sourceId} / {reference.packetId}</small><button disabled={!index} onClick={()=>setPageReferences(value=>{const next=[...value];[next[index-1],next[index]]=[next[index],next[index-1]];return next;})}>上移</button><button disabled={index===pageReferences.length-1} onClick={()=>setPageReferences(value=>{const next=[...value];[next[index+1],next[index]]=[next[index],next[index+1]];return next;})}>下移</button><button onClick={()=>setPageReferences(value=>value.filter((_,i)=>i!==index))}>移除</button></div>)}</div></>}
     {modal.kind === 'field' && <FieldSettings value={field} onChange={setField} definitions={state.definitions} packets={state.metadata?.telemetryModel?.packets ?? []} focusField={modal.focusField}/>}
     {modal.kind==='packet-organize'&&<>

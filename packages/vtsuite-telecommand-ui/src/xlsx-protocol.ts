@@ -181,8 +181,9 @@ export function headerInitial(field: PacketParameter) {
 function packetReference(command: CommandDefinition) {
   const format = command.command_packet_template?.compiled_format ?? command.format ?? {};
   const kind = command.packet_format ?? format.packet_format;
-  if (!['zlq', 'tw2'].includes(kind) || command.enabled === false || command.binary_passthrough ||
+  if (!['zlq', 'tw2', 'custom'].includes(kind) || command.enabled === false || command.binary_passthrough ||
     command.metadata?.xlsx_packet_pending || command.metadata?.telemetry_replacement ||
+    command.metadata?.scene_template || command.metadata?.sunwise_control ||
     Object.keys(command.plugin_config ?? {}).length ||
     !['normal', ...(kind === 'zlq' ? ['parameter_injection'] : [])].includes(command.generator_type ?? 'normal')) return;
   if (kind === 'tw2' && format.include_header !== false &&
@@ -255,7 +256,7 @@ export function importProtocolDraft(template: CommandDefinition, fields: PacketP
   }
   const packet = source?.command_packet_template ?? template.command_packet_template;
   const definition = { ...candidate, ...layout,
-    metadata: { ...layout.metadata, ...(source ? { xlsx_packet_reference: source.command_id } : {}) },
+    metadata: { ...layout.metadata, ...(source?.command_id ? { xlsx_packet_reference: source.command_id } : {}) },
     command_packet_template: { ...structuredClone(packet), compiled_format: structuredClone(layout.format) } };
   chunkCommandChanges([{ commandId: candidate.command_id, definition }]);
   return definition;

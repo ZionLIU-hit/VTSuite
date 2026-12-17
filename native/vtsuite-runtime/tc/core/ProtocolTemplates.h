@@ -86,7 +86,9 @@ inline bool splitScene(const QJsonObject &command, const QJsonArray &fields,
     const auto meta = command.value("metadata").toObject();
     const auto binding = meta.value("sunwise_control").toObject();
     const int count = binding.value("unit_id").toInt();
-    if (command.value("packet_format") != "sunwise_control" || meta.contains("sunwise_payload_size")
+    const bool customScene = command.value("packet_format") == "custom" && meta.value("scene_template").toBool()
+        && !command.value("format").toObject().value("fixed_length").toBool();
+    if ((!customScene && command.value("packet_format") != "sunwise_control") || meta.contains("sunwise_payload_size")
         || !command.value("enabled").toBool(true) || command.value("binary_passthrough").toBool()
         || command.value("generator_type") != "normal" || command.value("target_type") != "standard"
         || !sceneBinding(binding) || count < 1 || count > maxSlots) return false;

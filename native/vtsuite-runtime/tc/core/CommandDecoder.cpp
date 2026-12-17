@@ -494,6 +494,14 @@ bool extractEnvelope(const CommandDefinition &command, const QByteArray &bytes,
     *staticPrefixMatched = false;
     if (command.packetFormat == QLatin1String(CcsdsPusPacketFormat))
         return extractCcsdsEnvelope(command, bytes, envelope, error, staticPrefixMatched);
+    if (command.packetFormat == QStringLiteral("custom")) {
+        // There is no implicit trailer or identifying wire prefix. Rejecting
+        // this candidate must not turn unrelated data into a malformed frame.
+        if (bytes.isEmpty() || command.fields.isEmpty()
+            || (command.fixedLength && bytes.size() != command.fixedLengthBytes)) return false;
+        envelope->body = bytes;
+        return true;
+    }
     if (command.includeHeader) {
         if (bytes.size() < 9) return false;
         if (bytes.left(2) != command.packetId || bytes.mid(2, 2) != command.packetControl
@@ -939,6 +947,13 @@ bool decodeCandidate(const CommandDefinition &command, const QByteArray &bytes,
                 ? QStringLiteral("CCSDS/PUS 16-bit 校验值与协议校验规则不一致")
                 : QStringLiteral("反解参数重新编码后与原 BIN 不一致");
             return false;
+        }
+        if (command.packetFormat == QStringLiteral("custom")) {
+            candidate->checksumKnown = !preview.fieldChecksums.isEmpty();
+            candidate->checksumValid = candidate->checksumKnown;
+            candidate->sendabilityKnown = preview.sendabilityKnown;
+            candidate->sendable = preview.sendable;
+            candidate->sendabilityMessage = preview.sendabilityMessage;
         }
         if (envelope.ccsdsPus) {
             candidate->checksumKnown = preview.checksumKnown;

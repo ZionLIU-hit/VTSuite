@@ -5,16 +5,16 @@ import { acceptsContent, routeLabel, routeOptions, type PendingRoute } from './p
 type Routes = {routes: PendingRoute[]; interfaceRevision?: string; loadError: string};
 export const ProtocolRoutes = React.createContext<Routes>({routes:[], loadError:''});
 
-type Props = { metadata?: Record<string,any>; target?: string; disabled?: boolean; onChange?(id:string):void };
+type Props = { hasControl?: boolean; metadata?: Record<string,any>; target?: string; disabled?: boolean; onChange?(id:string):void };
 
 // Only persist the model-local identifier. Names, addresses and revisions must
 // come from the current model, never from an imported protocol or its label.
-export function ProtocolInterface({metadata, target='standard', disabled, onChange}:Props) {
+export function ProtocolInterface({metadata, target='standard', disabled, onChange, hasControl = false}:Props) {
   const {routes, interfaceRevision, loadError} = useContext(ProtocolRoutes);
   const id=metadata?.default_interface_id || '';
   const node=metadata?.sunwise_control?.node;
   const available=routeOptions(routes,target).filter(route=>
-    route.revision && acceptsContent(route,'command_payload',node,false));
+    route.revision && acceptsContent(route,'command_payload',node,hasControl));
   const selected=available.find(route=>endpointId(route)===id && route.enabled);
   const loading=!interfaceRevision && !routes.length && !loadError;
   const label=selected ? routeLabel(selected,'command_payload')

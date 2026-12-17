@@ -14,6 +14,7 @@ interface BinRouteRule {
   targetType: CommunicationTarget;
   payloadSemantics: 'command_payload' | 'full_datagram';
   node: '' | ControlNode;
+  hasControl?: true;
   interfaceId: string;
 }
 interface BinRouteDefaults { schemaVersion: 1; revision: string; rules: BinRouteRule[] }
@@ -31,7 +32,9 @@ export interface CommunicationEndpoint {
   /** Absence preserves the original EB65/custom-prefix layout. */
   standardEnvelope?: 'eb65' | 'zlq_eb90' | 'dms_eb90' | 'sunwise_control';
   controlNode?: ControlNode;
-  controlDefaults?: { function_id: number; interface_id: number; unit_id: number; split_994: boolean };
+  /** Explicitly set on new VX interfaces. Legacy routes retain their original indexed split policy. */
+  controlSplit994?: boolean;
+  controlDefaults?: { function_id: number; interface_id: number; unit_id: number; split_994?: boolean };
   standardPrefixEncoding?: 'hex' | 'ascii';
   standardPrefix?: string;
 }
@@ -60,7 +63,7 @@ const defaultEndpoint = (targetType: CommunicationTarget, fresh = true): Communi
   ...(fresh && targetType === 'standard' ? { standardEnvelope: 'zlq_eb90' as const } : {}),
   ...(targetType === 'standard' ? { standardPrefixEncoding: 'hex' as const, standardPrefix: 'EB65EB65' } : {}),
 });
-const endpointKeys = ['interfaceName', 'controlNode', 'controlDefaults', 'completeDatagramOnly', 'targetType', 'host', 'port', 'mode', 'enabled', 'wrapStandard', 'standardEnvelope', 'standardPrefixEncoding', 'standardPrefix'] as const;
+const endpointKeys = ['interfaceName', 'controlNode', 'controlSplit994', 'controlDefaults', 'completeDatagramOnly', 'targetType', 'host', 'port', 'mode', 'enabled', 'wrapStandard', 'standardEnvelope', 'standardPrefixEncoding', 'standardPrefix'] as const;
 const fail = (status: string, message: string): never => { throw Object.assign(new Error(message), { status }); };
 const isNotFound = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 function prefixProblem(config: CommunicationEndpoint): [string, string] | undefined {
@@ -87,16 +90,20 @@ const cleanEndpoint = (value: unknown, targetType: CommunicationTarget): Communi
         result.wrapStandard !== true || typeof result.controlNode !== 'string' ||
         !isControlNode(result.controlNode))
       fail('INVALID_ENVELOPE', '主控专用封装需要独立的标准接口和有效的终端节点。');
+    if ('controlSplit994' in result && typeof result.controlSplit994 !== 'boolean')
+      fail('INVALID_ENVELOPE', '主控接口分帧设置无效。');
     if ('controlDefaults' in result) {
       const defaults = result.controlDefaults as CommunicationEndpoint['controlDefaults'];
       const validId = (id: number, max = 65535) => Number.isInteger(id) && id >= 0 && id <= max;
       if (!defaults || !validId(defaults.function_id) || !validId(defaults.interface_id)
-          || !validId(defaults.unit_id, 255) || typeof defaults.split_994 !== 'boolean')
+          || !validId(defaults.unit_id, 255)
+          || ((!('controlSplit994' in result) || 'split_994' in defaults) && typeof defaults.split_994 !== 'boolean'))
         return fail('INVALID_ENVELOPE', '请填写普通 BIN 的功能号、接口号（0–65535）和部件号（0–255），或取消该选项。');
       const { function_id, interface_id, unit_id, split_994 } = defaults;
-      result.controlDefaults = { function_id, interface_id, unit_id, split_994 };
+      result.controlDefaults = { function_id, interface_id, unit_id,
+        ...(!('controlSplit994' in result) && { split_994 }) };
     }
-  } else if ('controlNode' in result || 'controlDefaults' in result) {
+  } else if ('controlNode' in result || 'controlDefaults' in result || 'controlSplit994' in result) {
     fail('INVALID_ENVELOPE', '只有主控专用封装可以指定终端节点。');
   }
   if ('completeDatagramOnly' in result && (result.completeDatagramOnly !== true || targetType !== 'standard' || result.wrapStandard !== false))
@@ -182,20 +189,21 @@ const assertSettings = (raw: unknown): ModelCommunicationSettings => {
 };
 const pathExists = async (value: string) => { try { await lstat(value); return true; } catch (error) { if (isNotFound(error)) return false; throw error; } };
 
-const groupKey = (r: BinRouteRule) => [r.targetType, r.payloadSemantics, r.node].join('/');
+const groupKey = (r: BinRouteRule) => [r.targetType, r.payloadSemantics, r.node, !!r.hasControl].join('/');
 
 function parseBinRouteRules(raw: unknown): BinRouteRule[] {
   if (!Array.isArray(raw)) return fail('INVALID_ARGUMENT', '接口偏好必须是规则列表。');
   const groups = new Set<string>();
   return raw.map((item): BinRouteRule => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return fail('INVALID_ARGUMENT', '接口偏好规则格式错误。');
-    const { targetType, payloadSemantics, node, interfaceId } = item;
+    const { targetType, payloadSemantics, node, interfaceId, hasControl } = item;
     if ((targetType !== 'standard' && targetType !== 'dynamics')
         || (payloadSemantics !== 'command_payload' && payloadSemantics !== 'full_datagram')
+        || (hasControl !== undefined && (hasControl !== true || node !== '' || targetType !== 'standard' || payloadSemantics !== 'command_payload'))
         || (node !== '' && (!isControlNode(node) || targetType !== 'standard' || payloadSemantics !== 'command_payload'))
         || typeof interfaceId !== 'string' || (interfaceId !== targetType && !routeId.test(interfaceId)))
       return fail('INVALID_ARGUMENT', '无效的指令分组或接口标识。');
-    const rule = { targetType, payloadSemantics, node, interfaceId };
+    const rule = { targetType, payloadSemantics, node, interfaceId, ...(hasControl && { hasControl: true as const }) };
     const key = groupKey(rule);
     if (groups.has(key)) return fail('INVALID_ARGUMENT', '每个指令分组只能设置一个默认接口。');
     groups.add(key);
@@ -307,7 +315,7 @@ export class ModelCommunicationSettingsService {
           return fail('INVALID_INTERFACE', '请选择当前型号已启用的同类型接口。');
         if ((route.completeDatagramOnly && rule.payloadSemantics !== 'full_datagram') ||
             (route.standardEnvelope === 'sunwise_control' &&
-              (rule.payloadSemantics !== 'command_payload' || (!rule.node && !route.controlDefaults))))
+              (rule.payloadSemantics !== 'command_payload' || (!rule.node && !rule.hasControl && !route.controlDefaults))))
           return fail('INVALID_ENVELOPE', '该指令分组与所选接口的封装不匹配。');
       }
       signal.throwIfAborted();
@@ -377,8 +385,10 @@ export class ModelCommunicationSettingsService {
     const selectedLayout = !!identity && typeof fields.standardEnvelope === 'string' && typeof fields.wrapStandard === 'boolean';
     if (selectedLayout && !('completeDatagramOnly' in fields)) delete merged.completeDatagramOnly;
     if (selectedLayout && !('controlDefaults' in fields)) delete merged.controlDefaults;
-    if (selectedLayout && fields.standardEnvelope !== 'sunwise_control' && !('controlNode' in fields))
-      delete merged.controlNode;
+    if (selectedLayout && fields.standardEnvelope !== 'sunwise_control') {
+      if (!('controlNode' in fields)) delete merged.controlNode;
+      if (!('controlSplit994' in fields)) delete merged.controlSplit994;
+    }
     const config = cleanEndpoint(merged, targetType);
     if (fields.targetType !== undefined && fields.targetType !== targetType)
       return fail('INVALID_TARGET_TYPE', '接口所属目标不一致。');

@@ -1,3 +1,4 @@
+import { TableHead } from './catalog-head.js';
 import { displayCommandCode } from './bin-identity.js';
 import React, {useEffect, useRef, useState} from 'react';
 import type { TelecommandController } from './controller.js';
@@ -5,7 +6,7 @@ import { Frame } from './modal-frame.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 
 type Info = { id: string; bCount:number; bWorkbook:boolean; count: number; bins: number; fields: number; special: boolean };
-type Row = { code: string; serial?: string; resourceId?: string; control?: boolean; name: string; group: string; node: string; count: number };
+type Row = { code: string; serial?: string; resourceId?: string; originalName?: string; control?: boolean; name: string; group: string; node: string; count: number };
 type Parameter = { name: string; type: string; order?: string; value: string; unit: string; note: string };
 export type DirectoryPreview = { path: string; info: Info };
 
@@ -118,7 +119,10 @@ export function VtcCatalog({controller, model, directory, close}: {
     });
   }
   const matcher = createSearchMatcher(query);
-  const visible = items.filter(r => (!group || r.group === group) && matcher([r.code, r.serial, r.resourceId, r.name, r.node, r.group, displayCommandCode(r.code, r.control), displayCommandCode(r.code, r.control, false)]));
+  const visible = items.filter(r => (!group || r.group === group) && matcher([
+    r.code, r.serial, r.resourceId, r.originalName, r.name, r.node, r.group,
+    displayCommandCode(r.resourceId || r.code, r.control), displayCommandCode(r.resourceId || r.code, r.control, false),
+  ]));
   const hasNotes = info?.bWorkbook && items.some(r => r.node && r.node.toUpperCase() !== r.code);
   const selected = preview ?? info;
   const pickWorkbook = () => void run('选择文件…', async () => {
@@ -154,8 +158,7 @@ export function VtcCatalog({controller, model, directory, close}: {
       : info && !info.count ? <>
         <div className="vtc-bundle-bar"><input type="search" placeholder={info.bWorkbook ? '搜编号、名称或备注' : '搜编号、名称或文件夹'} value={query} onChange={e=>search(e.target.value)}/><span>{visible.length} 条</span></div>
         <div className="vtc-b-table">
-          <table><thead>
-            <tr><th>编号</th><th>名称</th><th>{info.bWorkbook ? '序号' : '文件夹'}</th>{hasNotes && <th>备注</th>}</tr></thead>
+          <table><TableHead name={info.bWorkbook ? 'b-workbook' : 'vtc-files'} titles={['编号','名称',info.bWorkbook ? '序号' : '文件夹',...(hasNotes ? ['备注'] : [])]} bases={[128,225,114,158]} grow={[1,3,0,2]}/>
             <tbody>{visible.map(r => <tr key={r.resourceId ?? r.code}>
               <td><code>{displayCommandCode(r.code, r.control)}</code></td><td>{r.name}</td>
               <td>{info.bWorkbook ? r.serial : r.group}</td>
@@ -173,8 +176,8 @@ export function VtcCatalog({controller, model, directory, close}: {
           onClick={() => void detail(r)}><span>{r.name}</span><small>{r.node}</small></button>)}</div>
         <div>{current && visible.includes(current) ? <><strong>{current.name}</strong>
           <p>{current.group} · {current.count} 个参数</p><code title={current.code}>{displayCommandCode(current.code, current.control)}</code>
-          <table><thead><tr><th>参数</th><th>类型</th><th>初值 / 固定值</th><th>单位</th><th>备注</th></tr></thead>
-          <tbody>{fields.map((f,i)=><tr key={i}><td>{f.name}</td><td title={f.order === 'little' ? '小端' : f.order === 'big' ? '大端' : f.order}>{f.type}</td><td>{f.value}</td><td>{f.unit}</td><td>{f.note}</td></tr>)}</tbody></table>
+          <div className="vtc-local-table-scroll"><table><TableHead name="vtc-parameters" titles={['参数','类型','初值 / 固定值','单位','备注']} bases={[165,106,144,78,185]}/>
+          <tbody>{fields.map((f,i)=><tr key={i}><td>{f.name}</td><td title={f.order === 'little' ? '小端' : f.order === 'big' ? '大端' : f.order}>{f.type}</td><td>{f.value}</td><td>{f.unit}</td><td>{f.note}</td></tr>)}</tbody></table></div>
         </> : visible.length ? null : <p>没有匹配的协议</p>}</div>
       </div>
     </> : !busy && !error && <p>暂无导入记录</p>}

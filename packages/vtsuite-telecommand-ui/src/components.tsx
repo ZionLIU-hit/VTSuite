@@ -1,3 +1,4 @@
+import { TableHead } from './catalog-head.js';
 import { parseComposition, type CompositionProps } from './composition.js';
 import { CompositionPanel } from './composition-panel.js';
 import { instanceParameters, instanceScene, sameControl, checkInstanceBin, type InstanceCatalog } from './catalog-instances.js';
@@ -261,7 +262,8 @@ function GenerationView({ controller, state, compose, picker }: { controller: Te
     </div>}
     <div className="vtc-generation-body" style={special ? { gridTemplateRows: 'minmax(0,' + bodyRatio + 'fr) 10px minmax(78px,' + (100 - bodyRatio) + 'fr)' } : undefined}>
     <div className="vtc-field-scroll vtc-generation-scroll" ref={table} onScroll={event => controller.scrollPositions.set(key, event.currentTarget.scrollTop)}>
-      {!!visibleRows.length && <div className="vtc-generation-parameters"><table className="vtc-field-table vtc-generation-table"><thead><tr><th>参数</th><th>输入值</th><th>单位</th><th>说明</th>{details && <><th>数据类型</th><th>编码 HEX</th></>}</tr></thead><tbody>{visibleRows.map(row => {
+      {!!visibleRows.length && <div className="vtc-generation-parameters"><table className="vtc-field-table vtc-generation-table"><TableHead name="generation" titles={['参数','输入值','单位','说明',...(details ? ['数据类型','编码 HEX'] : [])]}
+        bases={[150,180,62,240,112,156]} minimum={[88,120,52,98,76,96]} grow={[2,3,0,4,0,1]}/><tbody>{visibleRows.map(row => {
         const field = row.field, index = row.index, meanings = [field.remark || field.description, field.min !== undefined || field.max !== undefined ? `${field.min ?? '不限'} ～ ${field.max ?? '不限'}` : ''].filter(Boolean).join(' · ');
         const invalid = !!state.error && (state.error.includes(String(field.name ?? '')) || state.error.includes(String(index)));
         return <tr key={row.fieldId} className={(state.highlightedField === index ? 'is-highlighted ' : '') + (invalid ? 'is-invalid' : '')} onClick={() => controller.patch({ highlightedField: index })}>
@@ -272,9 +274,7 @@ function GenerationView({ controller, state, compose, picker }: { controller: Te
           {details && <><td>{resolvedEditorType(field)}</td><td><code className="vtc-parameter-hex">{fieldHexFromPreview(preview, index)}</code></td></>}
         </tr>;
       })}</tbody></table></div>}
-      {memoryKey && memory.length > 0 && <table className="vtc-field-table"><thead><tr><th>序号</th>
-        {columnNames.map(name => <th key={name}>{name === 'address' ? '地址 HEX' : name === 'data' ? '数据 HEX' : name}</th>)}
-      </tr></thead><tbody>{memory.map((cell, i) => <tr key={i}><td>{i + 1}</td>{columnNames.map(name =>
+      {memoryKey && memory.length > 0 && <table className="vtc-field-table"><TableHead name="memory-preview" titles={['序号', ...columnNames.map(name => name === 'address' ? '地址 HEX' : name === 'data' ? '数据 HEX' : name)]} bases={[56]}/><tbody>{memory.map((cell, i) => <tr key={i}><td>{i + 1}</td>{columnNames.map(name =>
         <td key={name}><input aria-label={'第 ' + (i + 1) + ' 条 ' + name} value={String(cell[name] ?? '')}
           disabled={!!state.busy || typeof cell[name] === 'object'} spellCheck={false}
           onChange={e => controller.setValue(memoryKey, memory.map((row, j) => i === j ? { ...row, [name]: e.target.value } : row))}/></td>)}</tr>)}

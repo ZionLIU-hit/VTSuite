@@ -1,4 +1,5 @@
 #include "TcService.h"
+#include "TcCommandControl.h"
 #include "RequestGuard.h"
 #include "RuntimeError.h"
 #include "RpcPageBudget.h"
@@ -102,12 +103,15 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
   const auto node = meta.value("vtcNode").toString();
   if (!save) {
     const auto payload = isB ? current.mid(3) : current;
-    return {{"status","OK"},{"resourceId",rid},{"revision",revision},{"isB",isB},
+    QJsonObject response{{"status","OK"},{"resourceId",rid},{"revision",revision},{"isB",isB},
       {"name",meta.value("commandName").toString(QFileInfo(file).fileName())},
       {"hex",QString::fromLatin1(payload.toHex().toUpper())},{"node",node},
       {"defaultInterfaceId",meta.value("defaultInterfaceId").toString()},
       {"targetType",target},{"payloadSemantics",meta.value("payloadSemantics")},
       {"commandCode",meta.value("commandCode").toString(meta.value("sourceCommandId").toString())}};
+    if (meta.contains("vtcControl")) response["vtcControl"] = controlNumbers(meta.value("vtcControl").toObject());
+    if (meta.contains("vtcControlOverride")) response["vtcControlOverride"] = meta.value("vtcControlOverride");
+    return response;
   }
   require(p.value("revision") == revision, "RESOURCE_CHANGED", "指令已被修改，请重新打开后再编辑。");
   const auto name = p.value("name").toString().trimmed();
@@ -132,9 +136,14 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
     meta["vtcControl"] = control;
     meta["vtcNode"] = nextNode;
   }
+  // Updating transport numbers alone never creates a replacement BIN or a
+  // workbook edit, and leaves the original scene payload reusable.
+  const bool controlOnly = p.contains("vtcControl") && !meta.contains("editRevision") &&
+      name == meta.value("commandName").toString(QFileInfo(file).fileName()) && bytes == current && node == nextNode;
+  assignCommandControl(meta, p);
   require(p.value("defaultInterfaceId").isString(), "INVALID_ARGUMENT", "缺少默认接口设置。");
   const auto route = p.value("defaultInterfaceId").toString();
-  meta["commandName"] = name;
+  if (!controlOnly) meta["commandName"] = name;
   meta["catalogHash"] = digest(bytes);
   meta.remove("lastVerifiedHash");
   meta.remove("lastVerifiedAt");
@@ -144,9 +153,13 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
     meta["defaultInterfaceId"] = route;
   }
   if (!meta.contains("editBaseHash")) meta["editBaseHash"] = hash;
-  meta["editedSize"] = bytes.size();
   const auto next = QUuid::createUuid().toString(QUuid::WithoutBraces);
-  meta["editRevision"] = next;
+  if (controlOnly) meta["controlRevision"] = next;
+  else {
+    meta.remove("controlRevision");
+    meta["editedSize"] = bytes.size();
+    meta["editRevision"] = next;
+  }
   RequestGuard::checkpoint();
   require(db.transaction(), "STATE_STORE_ERROR", "无法开始保存指令。");
   try {
@@ -155,7 +168,7 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
             revisionFor(latest.value("metadata").toObject(),hash) == revision &&
             fileVersion(file,maxBytes) == meta.value("editBaseHash"),
             "RESOURCE_CHANGED", "原始指令或工作集已变化，请重新打开。");
-    putState(m.id, "bin-edit:" + rid, {{"revision",next},{"data",QString::fromLatin1(bytes.toBase64())}});
+    if (!controlOnly) putState(m.id, "bin-edit:" + rid, {{"revision",next},{"data",QString::fromLatin1(bytes.toBase64())}});
     putState(m.id, "bin-meta:" + rid, meta);
     putState(m.id, "bin-edit-version", {{"revision",next}});
     require(db.commit(), "STATE_STORE_ERROR", "无法提交指令修改。");
