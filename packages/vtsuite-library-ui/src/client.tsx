@@ -1,3 +1,5 @@
+import { createWindowBridge } from './window-bridge-client.js';
+import { PanelOwnership, panelGroup } from './panel-ownership.js';
 import { commandDragProps, libraryCommandDrag } from './command-drag.js';
 import { FloatingMessage, FloatingMessages } from './floating-messages.js';
 import { defaultCategoryDirectory, groupRegisteredFiles } from './registered-directory.js';
@@ -29,6 +31,7 @@ import { registerSharedSidebar } from './shared-sidebar.js';
 import { SatelliteMark } from './icons.js';
 import { NativeAgentPane } from './agent.js';
 import { pickDesktopFile } from './pickers.js';
+import { applyInitialStandaloneBounds, formatStandaloneTitle, getStandaloneWindow, getWindowId, isStandaloneWindow } from './standalone-window.js';
 import type {} from './workbench.js';
 import { FishLogo } from '@deepseek-ai/dsh-client-ui-primitives';
 
@@ -52,12 +55,13 @@ export class LibraryController {
   private activeSearchQuery = '';
   private searchEpoch = 0;
   private readEpoch = 0;
-  agentExpanded = window.innerWidth >= 1240;
+  agentExpanded = !isStandaloneWindow() && window.innerWidth >= 1240;
   private state: ViewState = { directoryRevision: 0, models: [], sources: [], selectedId: '', loading: true, busy: false, error: '', notice: '', dialog: null, results: [], searchStatus: '', preview: '', previewResourceId: '', sidebarCollapsed: false, searchOpen: false, nextOffset: null, communicationRevisionByModel: {} };
   private listeners = new Set<() => void>();
   private refreshTask?: Promise<void>;
   private refreshDirectories = false;
   private catalogRevision?: string;
+  private modelRevision = 0;
   private checkingCatalog = false;
   private noticeTimer?: ReturnType<typeof setTimeout>;
   constructor(readonly call: Call) {}
@@ -76,11 +80,114 @@ export class LibraryController {
     if (!modelId || !settings.revision || this.state.communicationRevisionByModel[modelId] === settings.revision) return;
     this.patch({ communicationRevisionByModel: { ...this.state.communicationRevisionByModel, [modelId]: settings.revision } });
   }
-  select(id: string, snapshot: Partial<ViewState> = {}) {
+  readonly windows = new PanelOwnership(() => this.patch({}));
+  readonly windowClientId = this.windows.clientId;
+  private switching = false;
+  windowNotify?: (text: string, error: boolean) => void;
+  private windowError(error: string) {
+    this.patch({ error });
+    this.windowNotify?.(error, true);
+  }
+  showOwnedPanel: (id: string) => void = () => {};
+  isPanelOwner(panelId: string) { return this.windows.owner(panelId); }
+  detachedWindow(panelId: string) { return this.windows.find(panelId); }
+  registerPanelGuard(panelId: string, check: () => string | undefined) { return this.windows.register(panelId, check); }
+  beforePanelTransfer(panelId: string, save: () => Promise<void>) { return this.windows.before(panelId, save); }
+  windowContext() { return { ...this.windows.context(), modelRevision: this.modelRevision }; }
+
+  async checkWindowOwner(panelId: string, modelId: string) {
+    const result = await this.call('window_list', {});
+    this.windows.accept(result);
+    if (this.switching || !this.isPanelOwner(panelId) || !modelId || modelId !== this.state.selectedId ||
+        result.backendInstanceId !== this.windows.backend || result.modelRevision !== this.modelRevision ||
+        modelId !== result.activeModelId) throw new Error('当前窗口或型号已变更，请核对后重新操作。');
+  }
+
+  private applySelection(id: string, snapshot: Partial<ViewState> = {}) {
     this.searchEpoch++;
     this.readEpoch++;
     this.patch({ ...snapshot, selectedId: id, results: [], searchStatus: '', preview: '', previewResourceId: '', error: '', notice: '', searchOpen: false, nextOffset: null });
   }
+
+  syncWindows(result: UiResult, heartbeat = false) {
+    if (this.windows.backend && result.backendInstanceId && this.windows.backend !== result.backendInstanceId) {
+      if (!this.windows.closed) {
+        this.windows.stop();
+        this.windowError('后台服务已重启，请重新打开 VTSuite。');
+      }
+      return;
+    }
+    this.windows.accept(result, heartbeat);
+    const revision = Number(result.modelRevision ?? 0);
+    const id = String(result.activeModelId ?? '');
+    if (revision < this.modelRevision || !id || this.switching || this.windows.closed ||
+        (result.backendInstanceId && result.backendInstanceId !== this.windows.backend)) return;
+    if (this.state.selectedId && id !== this.state.selectedId) {
+      const reason = this.windows.guard();
+      if (reason) {
+        const warning = '主窗口已切换型号，当前仍在原型号。' + reason;
+        if (this.state.error !== warning) this.windowError(warning);
+        return;
+      }
+    }
+    if (!this.state.models.some(m => m.id === id)) return;
+    this.modelRevision = revision;
+    if (this.state.selectedId !== id) this.applySelection(id);
+  }
+
+  async select(id: string) {
+    if (this.windows.closed || this.switching || this.windows.config || (id === this.state.selectedId && this.modelRevision)) return;
+    const blocked = this.windows.guard() || this.windows.all.find(w => w.guardReason)?.guardReason;
+    if (blocked) { this.windowError(blocked); return; }
+    this.switching = true;
+    try {
+      const result = await this.call('window_set_model', { modelId: id, expectedModelRevision: this.modelRevision });
+      this.windows.accept(result);
+      const revision = Number(result.modelRevision ?? 0);
+      if (revision < this.modelRevision || (result.activeModelId && result.activeModelId !== id)) return;
+      this.modelRevision = revision;
+      this.applySelection(id);
+    } catch (error) {
+      this.windowError(message(error));
+    } finally { this.switching = false; }
+  }
+
+  async openPluginWindow(pluginId: string, label: string, screenPoint?: { x: number; y: number }) {
+    if (this.windows.closed || this.windows.config || this.windows.pending(pluginId) || this.switching) return;
+    try {
+      const existing = this.detachedWindow(pluginId);
+      if (!existing) {
+        await this.windows.prepare(pluginId);
+        if (this.windows.pending(pluginId)) return;
+        this.windows.setPending(pluginId, true);
+      }
+      try {
+        const result = await this.call('window_open', {
+          pluginId, label, modelId: this.state.selectedId,
+          ...(screenPoint ? { screenX: screenPoint.x, screenY: screenPoint.y } : {}),
+        });
+        this.syncWindows(result);
+        this.patch({ error: '', notice: result.reused ? '已请求定位「' + label + '」' : '正在打开「' + label + '」' });
+        return result;
+      } finally { if (!existing) this.windows.setPending(pluginId, false); }
+    } catch (error) { this.windowError(message(error)); }
+  }
+
+  async returnPanel() {
+    const config = this.windows.config;
+    if (!config || !this.isPanelOwner(config.pluginId)) return;
+    try {
+      await this.windows.prepare(config.pluginId);
+      this.windows.setPending(config.pluginId, true);
+      await this.call('window_close', this.windows.context());
+      this.windows.stop();
+      window.close();
+    } catch (error) {
+      this.windows.setPending(config.pluginId, false);
+      this.patch({ error: message(error) });
+    }
+  }
+
   refresh(refreshDirectories = true) {
     this.refreshDirectories ||= refreshDirectories;
     if (this.refreshTask) return this.refreshTask;
@@ -91,12 +198,17 @@ export class LibraryController {
         const changeDirectories = this.refreshDirectories || catalogRevision !== this.catalogRevision;
         this.catalogRevision = catalogRevision;
         const models = result.models ?? [], sources = result.sources ?? [];
-        const selectedId = models.some(m => m.id === this.state.selectedId) ? this.state.selectedId : models[0]?.id ?? '';
         const catalogPath = typeof result.catalogPath === 'string' ? result.catalogPath : undefined;
-        const snapshot = { models, sources, catalogPath, loading: false,
-          directoryRevision: this.state.directoryRevision + (changeDirectories ? 1 : 0) };
-        if (selectedId !== this.state.selectedId) this.select(selectedId, snapshot);
-        else this.patch(snapshot);
+        this.patch({ models, sources, catalogPath, loading: false,
+          directoryRevision: this.state.directoryRevision + (changeDirectories ? 1 : 0) });
+        this.syncWindows(result);
+        const revision = Number(result.modelRevision ?? 0);
+        if (!this.windows.config && revision >= this.modelRevision && !this.switching &&
+            !models.some(m => m.id === result.activeModelId)) {
+          this.modelRevision = revision;
+          const preferred = models.find(m => m.id === this.state.selectedId) ?? models[0];
+          if (preferred || this.state.selectedId) await this.select(preferred?.id ?? '');
+        }
       } catch (error) { this.patch({ loading: false, error: message(error) }); }
       finally { this.refreshDirectories = false; this.refreshTask = undefined; }
     })();
@@ -107,6 +219,7 @@ export class LibraryController {
     this.checkingCatalog = true;
     try {
       const result = await this.call('catalog_status', {});
+      this.syncWindows(result);
       if (!this.state.busy && result.catalogRevision !== this.catalogRevision) await this.refresh();
     } catch {
       // The next poll can recover from a transient connection error.
@@ -120,7 +233,7 @@ export class LibraryController {
       if (result.cancelled === true) return;
       if (this.refreshTask) await this.refreshTask;
       await this.refresh();
-      if (['model_create', 'project_initialize'].includes(operation) && result.modelId) this.select(result.modelId);
+      if (['model_create', 'project_initialize'].includes(operation) && result.modelId) await this.select(result.modelId);
       const detail = operation === 'project_organize' ? result.message : operation === 'model_copy' ? `已创建独立型号、六个标准目录和新 DSH 工作区；复制 ${result.copiedSourceCount ?? 0} 项主目录外引用，未复制历史会话。` : undefined;
       const skipped = operation === 'model_copy' && Array.isArray(result.skippedModelRootSources) && result.skippedModelRootSources.length ? ` 主目录内 ${result.skippedModelRootSources.length} 项资料未复制，请在副本中重新登记。` : '';
       this.patch({ notice: result.gitStatus ? `${notice} ${result.gitStatus}` : detail ? detail + skipped : result.status === 'OPEN_REQUEST_ACCEPTED' ? '系统已接收请求，请检查实际打开的窗口。' : notice, ...(closeDialog ? { dialog: null } : {}) });
@@ -194,7 +307,25 @@ function mountUi(root: Context) {
     return desktop ? desktop.pick() : ctx.uiWorkspace.pickDirectory();
   };
   const EventLog: VTSuiteWorkbench['EventLog'] = props => <EventPanel {...props} request={requestEvents} onPickDirectory={pickEventDirectory}/>;
-  ctx.provide('vtsuiteWorkbench', { library: controller, EventLog });
+  const workbench: VTSuiteWorkbench = { library: controller, EventLog };
+  let bridgeNotice: { text: string; error: boolean } | undefined;
+  const listeners = new Set<() => void>();
+  const notify = (text: string, error: boolean) => {
+    bridgeNotice = text ? { text, error } : undefined;
+    for (const listener of listeners) listener();
+  };
+  controller.windowNotify = notify;
+  const bridge = createWindowBridge(workbench, notify);
+  workbench.links = bridge.links;
+  ctx.provide('vtsuiteWorkbench', workbench);
+  ctx.effect(() => bridge.start());
+  function WindowNotice() {
+    const notice = useSyncExternalStore(fn => { listeners.add(fn); return () => listeners.delete(fn); }, () => bridgeNotice);
+    if (!notice) return null;
+    return <FloatingMessages><FloatingMessage text={notice.text} tone={notice.error ? 'error' : 'info'}
+      dismiss={() => notify('', false)} timeout={notice.error ? 8000 : 2200}/></FloatingMessages>;
+  }
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'vtsuite-window-notice' }, WindowNotice));
   ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/library-ui'; style.textContent = typography + styles + workbenchHeader; document.head.append(style); return () => style.remove(); });
 
   function EmbeddedAgent(props: PropsRuntime<'vtsuite.agent'> & PropsRenderFactories) {
@@ -424,7 +555,7 @@ function mountUi(root: Context) {
     };
     const openRegisteredResource = (source: UiSource) => {
       const id = resourceId(source.id);
-      const { telemetryResource, telecommandResource } = ctx.vtsuiteWorkbench;
+      const { telemetryResource, telecommandResource } = bridge.links;
       if (source.type === 'file' && source.resourceKind === 'tm_protocol' && telemetryResource) {
         const action = source.telemetryKind === 'set' ? 'load' : source.telemetryKind === 'external' ? 'import' : 'edit';
         telemetryResource(action, id, source.absolutePath);
@@ -471,8 +602,8 @@ function mountUi(root: Context) {
         </div>
         <div className="vt-source-actions">
           <button aria-label={'资源操作 ' + label} title="资源操作" aria-haspopup="menu" onClick={event => openResourceMenu(event, source)}>⋯</button>
-          {source.telemetryKind === 'set' && ctx.vtsuiteWorkbench.telemetryResource &&
-            <button onClick={() => ctx.vtsuiteWorkbench.telemetryResource?.('add-source', resourceId(source.id), label)}>添加遥测协议…</button>}
+          {source.telemetryKind === 'set' && bridge.links.telemetryResource &&
+            <button onClick={() => bridge.links.telemetryResource?.('add-source', resourceId(source.id), label)}>添加遥测协议…</button>}
           {canImport && <button disabled={!source.exists} onClick={() => void openProtocolImport(source)}>合并导入协议…</button>}
           <button aria-label={'打开 ' + label} disabled={state.busy || !source.exists} onClick={() => openRegisteredResource(source)}>{directory ? '打开文件夹' : '打开文件'}</button>
           <button aria-label={'定位 ' + label} onClick={() => void controller.perform('source_locate', { sourceId: source.id }, '系统已接收定位请求。')}>{directory ? '定位文件夹' : '定位文件'}</button>
@@ -481,7 +612,7 @@ function mountUi(root: Context) {
         </div>
         {expanded && <DirectoryPreview key={`${source.modelId}:${source.id}`} source={source} controller={controller}
           registered={state.sources} renderRegistered={(file, index) => renderSource(file, true, index % 2 === 1)}
-          openResource={ctx.vtsuiteWorkbench.telemetryResource}/>}
+          openResource={bridge.links.telemetryResource}/>}
       </article>;
     };
     const renderResourceGroup = (category: string): React.ReactNode => {
@@ -513,7 +644,7 @@ function mountUi(root: Context) {
         </header>
         {primary?.exists && <DirectoryPreview key={directoryBrowseKey(primary, '')} source={primary} controller={controller} registered={state.sources}
           hidden={collapsed} suppressEmpty={entries.length > 0 || children.length > 0} onCount={updateDirectoryCount}
-          renderRegistered={(file, index) => renderSource(file, true, index % 2 === 1)} openResource={ctx.vtsuiteWorkbench.telemetryResource}/>}
+          renderRegistered={(file, index) => renderSource(file, true, index % 2 === 1)} openResource={bridge.links.telemetryResource}/>}
         {!collapsed && <>
           {primary && !primary.exists && <p className="vt-group-empty">默认目录不可访问。</p>}
           {entries.length ? entries.map((source, index) => renderSource(source, false, index % 2 === 1)) : !primary && !children.length && <p className="vt-group-empty">尚未登记{category}，可添加文件或目录。</p>}
@@ -584,23 +715,23 @@ function mountUi(root: Context) {
         </form>
       </section></div>}
       {model && resourceMenu && <div ref={resourceMenuElement} className="vt-resource-context vt-source-context" role="menu" aria-label="工程资源操作">
-        {resourceMenu.source.type === 'file' && resourceMenu.source.resourceKind === 'tc_protocol' && ctx.vtsuiteWorkbench.telecommandResource && <>
+        {resourceMenu.source.type === 'file' && resourceMenu.source.resourceKind === 'tc_protocol' && bridge.links.telecommandResource && <>
           <button role="menuitem" disabled={!resourceMenu.source.exists} onClick={() => {
             const source = resourceMenu.source;
             setResourceMenu(undefined);
-            ctx.vtsuiteWorkbench.telecommandResource?.('edit', resourceId(source.id), source.displayName || source.absolutePath.split(/[\\/]/).at(-1));
+            bridge.links.telecommandResource?.('edit', resourceId(source.id), source.displayName || source.absolutePath.split(/[\\/]/).at(-1));
           }}>遥控专业编辑…</button>
           <button role="menuitem" disabled={!resourceMenu.source.exists} onClick={() => {
             const source = resourceMenu.source;
             setResourceMenu(undefined);
-            ctx.vtsuiteWorkbench.telecommandResource?.('copy', resourceId(source.id), source.displayName || source.absolutePath.split(/[\\/]/).at(-1));
+            bridge.links.telecommandResource?.('copy', resourceId(source.id), source.displayName || source.absolutePath.split(/[\\/]/).at(-1));
           }}>复制遥控协议库…</button>
         </>}
-        {resourceMenu.source.telemetryKind && ctx.vtsuiteWorkbench.telemetryResource && <>
+        {resourceMenu.source.telemetryKind && bridge.links.telemetryResource && <>
           {(resourceMenu.source.telemetryKind==='set' ? [['load','加载协议集'],['add-source','添加遥测协议…'],['sources','编辑协议集来源…'],['export','导出协议集…']] as const
             : resourceMenu.source.telemetryKind==='protocol' ? [['edit','编辑遥测协议…'],['export','导出遥测协议…']] as const
             : resourceMenu.source.telemetryKind==='external' ? [['import','导入遥测协议…']] as const : []).map(([action,label])=>
-            <button key={action} role="menuitem" onClick={()=>{const id=resourceId(resourceMenu.source.id);setResourceMenu(undefined);ctx.vtsuiteWorkbench.telemetryResource?.(action,id,resourceMenu.source.displayName || resourceMenu.source.absolutePath.split(/[\\/]/).at(-1));}}>{label}</button>)}
+            <button key={action} role="menuitem" onClick={()=>{const id=resourceId(resourceMenu.source.id);setResourceMenu(undefined);bridge.links.telemetryResource?.(action,id,resourceMenu.source.displayName || resourceMenu.source.absolutePath.split(/[\\/]/).at(-1));}}>{label}</button>)}
           <button role="menuitem" onClick={()=>{
             const source=resourceMenu.source, name=source.absolutePath.split(/[\\/]/).at(-1)??source.displayName;
             const dot=name.lastIndexOf('.');
@@ -655,6 +786,126 @@ function mountUi(root: Context) {
     yield ctx.slots.register({ name: 'sidebar.panellist', id: 'vtsuite-dsh', order: -99, label: 'DSH' }, () => <FishLogo size={22}/>);
   });
   registerSharedSidebar(ctx, controller, PANEL);
+  const standalone = getStandaloneWindow();
+  if (standalone) {
+    applyInitialStandaloneBounds(standalone);
+    let target = standalone.pluginId;
+    const ensureTargetPanel = () => {
+      try {
+        if (ctx.layout.panelInfo.getSnapshot().activePanelId !== target) ctx.layout.selectPanel(target as MainPanelId);
+      } catch { /* slots.subscribe retries while the target plugin starts */ }
+      ctx.layout.closeRightbar();
+    };
+    const updateStandaloneTitle = () => {
+      const snap = controller.getSnapshot();
+      const model = snap.models.find(m => m.id === snap.selectedId);
+      const label = target === 'vtsuite-testing-run' ? '运行监视' : target === 'vtsuite-testing' ? '测试细则' : standalone.label;
+      document.title = formatStandaloneTitle(label, 1, model?.name);
+    };
+    controller.showOwnedPanel = id => {
+      if (panelGroup(id) !== panelGroup(standalone.pluginId)) return;
+      target = id; ensureTargetPanel(); updateStandaloneTitle();
+    };
+    ctx.effect(() => {
+      document.documentElement.dataset.vtsuiteStandalone = standalone.pluginId;
+      updateStandaloneTitle();
+      ensureTargetPanel();
+      const offSlots = ctx.slots.subscribe('main', ensureTargetPanel);
+      const offPanel = ctx.layout.panelInfo.subscribe(ensureTargetPanel);
+      const offLib = controller.subscribe(updateStandaloneTitle);
+      let pending = false, hidden = false, lastFocus = 0, lastOK = Date.now();
+      const key = 'vtsuite.window.claim.' + standalone.windowId;
+      let previousClientId: string | undefined;
+      try {
+        const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+        if (nav?.type === 'reload') previousClientId = window.sessionStorage.getItem(key) || undefined;
+        else window.sessionStorage.removeItem(key);
+      } catch { /* No storage means a reload must wait for a new window. */ }
+      const heartbeat = async () => {
+        if (pending || hidden || controller.windows.closed) return;
+        pending = true;
+        try {
+          const result = await controller.call('window_heartbeat', {
+            ...controller.windows.context(), pluginId: standalone.pluginId, previousClientId,
+            modelId: controller.getSnapshot().selectedId, guardReason: controller.windows.guard() || '',
+          });
+          if (hidden) return;
+          const recovering = !controller.isPanelOwner(standalone.pluginId);
+          controller.syncWindows(result, true);
+          lastOK = Date.now();
+          if (recovering && controller.isPanelOwner(standalone.pluginId)) {
+            previousClientId = undefined;
+            try { window.sessionStorage.setItem(key, controller.windowClientId); } catch { /* optional */ }
+            if (!controller.windows.guard()) controller.patch({ error: '' });
+          }
+          const entry = controller.detachedWindow(standalone.pluginId);
+          if (entry && (entry.focusRevision ?? 0) > lastFocus) {
+            lastFocus = entry.focusRevision!;
+            controller.showOwnedPanel(entry.focusPluginId || entry.pluginId);
+            window.focus();
+          }
+        } catch (error) {
+          const reason = message(error);
+          if (/WINDOW_(EXPIRED|OCCUPIED)|BACKEND_STOPPING/.test(reason)) controller.windows.stop();
+          if (controller.windows.closed || Date.now() - lastOK > 9000) {
+            controller.windows.suspend();
+            controller.patch({ error: controller.windows.closed ? '窗口已失效，请在主窗口重新打开。' : '与后台连接中断，正在重连…' });
+          }
+        } finally { pending = false; }
+      };
+      void heartbeat();
+      const timer = setInterval(() => {
+        if (Date.now() - lastOK > 9000) controller.windows.suspend();
+        void heartbeat();
+      }, 1500);
+      const release = () => {
+        if (hidden || controller.windows.closed) return;
+        hidden = true;
+        void controller.call('window_release', controller.windows.context()).catch(() => {});
+      };
+      const resume = () => { hidden = false; void heartbeat(); };
+      window.addEventListener('pagehide', release);
+      window.addEventListener('pageshow', resume);
+      window.addEventListener('focus', resume);
+      return () => {
+        delete document.documentElement.dataset.vtsuiteStandalone;
+        offSlots(); offPanel(); offLib();
+        clearInterval(timer);
+        window.removeEventListener('pagehide', release);
+        window.removeEventListener('pageshow', resume);
+        window.removeEventListener('focus', resume);
+        release();
+      };
+    });
+  } else {
+    ctx.effect(() => {
+      let previous: MainPanelId = PANEL;
+      let current = ctx.layout.panelInfo.getSnapshot().activePanelId;
+      let reading = false;
+      const keepLocalPanel = () => {
+        const active = ctx.layout.panelInfo.getSnapshot().activePanelId;
+        if (current !== active) {
+          if (current && controller.isPanelOwner(current)) previous = current;
+          current = active;
+        }
+        if (!active || !controller.detachedWindow(active)) return;
+        ctx.layout.selectPanel(previous !== active && controller.isPanelOwner(previous) ? previous : PANEL);
+      };
+      const off = controller.subscribe(keepLocalPanel);
+      const offLayout = ctx.layout.panelInfo.subscribe(keepLocalPanel);
+      const read = async () => {
+        if (reading) return;
+        reading = true;
+        try { controller.syncWindows(await controller.call('window_list', {})); }
+        catch { /* catalog polling also reconciles open windows */ }
+        finally { reading = false; }
+      };
+      void read();
+      const timer = setInterval(() => { if (controller.windows.attached) void read(); }, 1200);
+      window.addEventListener('focus', read);
+      return () => { off(); offLayout(); clearInterval(timer); window.removeEventListener('focus', read); };
+    });
+  }
   const sync = () => {
     if (ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL) {
       ctx.layout.closeRightbar();
@@ -664,6 +915,7 @@ function mountUi(root: Context) {
   ctx.effect(() => {
     const off = ctx.layout.panelInfo.subscribe(sync);
     sync();
+    if (ctx.layout.panelInfo.getSnapshot().activePanelId !== PANEL) void controller.refresh();
     const timer = setInterval(() => {
       if (ctx.layout.panelInfo.getSnapshot().activePanelId !== PANEL) {
         void controller.checkCatalog();

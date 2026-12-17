@@ -12,6 +12,7 @@ export interface TelemetryBrowseRequest {
 }
 
 export interface VTSuiteWorkbench {
+  links?: Pick<VTSuiteWorkbench, 'testing' | 'monitoring' | 'history' | 'telemetrySelection' | 'telemetryResource' | 'telecommandResource'>;
   report?: import('./report-types.js').ReportBridge;
   renderReportPlot?: import('./report-types.js').RenderReportPlot;
   monitoring?: { add(definitions: Record<string, any>[]): void };
@@ -20,6 +21,7 @@ export interface VTSuiteWorkbench {
     fromEvent(event: Record<string, unknown>): void;
   };
   telemetrySelection?: {
+    remote?: boolean;
     subscribe?(listener: () => void): () => void;
     definitions(modelId?: string): Record<string, any>[];
     historyContext?(): Promise<{ protocolHash: string; variables: Record<string, unknown>[] }>;
@@ -27,7 +29,7 @@ export interface VTSuiteWorkbench {
     browse(request: TelemetryBrowseRequest): string | void;
   };
   library: LibraryController;
-  telemetryResource?: (action: 'load' | 'edit' | 'import' | 'sources' | 'export' | 'add-source', resourceId: string, name?: string) => void;
+  telemetryResource?: (action: 'load' | 'edit' | 'import' | 'sources' | 'export' | 'add-source' | 'new-protocol' | 'open-import', resourceId: string, name?: string) => void;
   telecommandSelection?: {
     subscribe(listener: () => void): () => void;
     getSnapshot(): {
@@ -35,7 +37,7 @@ export interface VTSuiteWorkbench {
       bins: { resourceId?: string }[]; binTotal: number;
     };
   };
-  telecommandResource?: (action: 'edit' | 'copy', resourceId: string, name?: string) => void;
+  telecommandResource?: (action: 'edit' | 'copy' | 'create' | 'import', resourceId: string, name?: string) => void;
   /** Shared model-scoped event view for professional workspaces. */
   EventLog: ComponentType<Omit<EventPanelProps, 'request' | 'onPickDirectory'>>;
 }

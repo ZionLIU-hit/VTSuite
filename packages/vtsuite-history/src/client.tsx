@@ -1,3 +1,4 @@
+import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import { useHistoryTableWidths } from './history-table-widths.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { HistoryVariablePicker } from './history-variable-picker.js';
@@ -14,6 +15,7 @@ import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
+import { shouldMountPlugin } from '../../vtsuite-library-ui/src/standalone-window.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { captureHistoryFigures, HistoryFigures } from './history-figures.js';
 import historyPlotStyles from './history-plot.css';
@@ -190,6 +192,7 @@ export const inject = ['slots', 'layout', 'remote', 'sessions', 'uiWorkspace', '
 type PanelProps = PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.history-agent'>;
 
 export async function apply(root: Context) {
+  if (!shouldMountPlugin(PANEL)) return;
   await root.remote.$mount(historyRemote);
   root.inject(['remote.vtsuiteHistory', 'vtsuiteWorkbench'], mount);
 }
@@ -225,7 +228,7 @@ function mount(root: Context) {
     controller.appendPending(references.map(liveHistoryVariable).filter(variable => variable.id));
   };
   const browseHistory = () => {
-    const selection = ctx.vtsuiteWorkbench.telemetrySelection;
+    const selection = (ctx.vtsuiteWorkbench.links ?? ctx.vtsuiteWorkbench).telemetrySelection;
     const { modelId, selectedVariables } = controller.getSnapshot();
     if (!selection) { controller.patch({ error: '请先启用遥测显示。' }); return; }
     if (selectedVariables.length >= MAX_HISTORY_VARIABLES) {
@@ -300,21 +303,76 @@ function mount(root: Context) {
       fromEvent: appendEventSelection,
     };
     ctx.vtsuiteWorkbench.history = historyCallbacks;
-    const syncModel = () => {
-      const modelId = library.getSnapshot().selectedId;
-      if (modelId !== controller.getSnapshot().modelId) {
-        controller.selectModel(modelId);
-      }
-      controller.restoreTemplates();
-      void controller.loadSources();
+    let current: { modelId: string; epoch?: number; version: number; last?: string } | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const guard = () => {
+      if (!library.isPanelOwner(PANEL)) return;
+      const { replayQueryId, loading, tabs } = controller.getSnapshot();
+      if (replayQueryId) return '请先关闭历史回放。';
+      if (tabs.some(tab => tab.borrowedFigure)) return '请先关闭由助手打开的历史图窗。';
+      if (loading === '建立只读查询') return '请等待历史查询建立完成。';
     };
-    const off = library.subscribe(() => {
-      const modelId = library.getSnapshot().selectedId;
-      if (modelId !== controller.getSnapshot().modelId) syncModel();
+    const unregister = library.registerPanelGuard(PANEL, guard);
+    const publish = async (force = false) => {
+      const owner = current;
+      if (!owner?.epoch || !library.isPanelOwner(PANEL)) throw new Error('历史查询正在连接，请稍后重试。');
+      const state = controller.windowSnapshot();
+      const key = JSON.stringify(state);
+      if (!force && key === owner.last) return;
+      const version = ++owner.version;
+      await controller.request('window.publish', { epoch: owner.epoch, version, state });
+      if (owner.version === version) owner.last = key;
+    };
+    const before = library.beforePanelTransfer(PANEL, () => {
+      clearTimeout(timer);
+      return publish(true);
     });
+    const checkpoint = () => {
+      clearTimeout(timer);
+      if (current?.epoch && library.isPanelOwner(PANEL)) void publish().catch(() => {});
+    };
+    const unwatch = controller.subscribe(() => {
+      if (!library.windows.config || !current?.epoch) return;
+      clearTimeout(timer);
+      timer = setTimeout(checkpoint, 200);
+    });
+    const unload = (event: BeforeUnloadEvent) => {
+      if (guard()) { event.preventDefault(); event.returnValue = ''; }
+    };
+    window.addEventListener('beforeunload', unload);
+    window.addEventListener('pagehide', checkpoint);
+    const syncModel = () => {
+      if (!library.isPanelOwner(PANEL)) {
+        if (current && !library.windows.config) {
+          current = undefined;
+          controller.releaseWindow();
+        }
+        return;
+      }
+      const modelId = library.getSnapshot().selectedId;
+      if (current?.modelId === modelId) return;
+      const owner: NonNullable<typeof current> = { modelId, version: 0 };
+      current = owner;
+      controller.selectModel(modelId);
+      controller.restoreTemplates();
+      void controller.request('window.claim').then(result => {
+        if (current !== owner) return;
+        current.epoch = result.epoch;
+        if (result.state) controller.restoreWindow(result.state);
+        else void controller.loadSources();
+      }).catch(error => {
+        if (current !== owner) return;
+        current = undefined;
+        controller.patch({ error: String(error) });
+      });
+    };
+    const off = library.subscribe(syncModel);
     syncModel();
     return () => {
-      off();
+      current = undefined;
+      off(); unregister(); before(); unwatch(); clearTimeout(timer);
+      window.removeEventListener('beforeunload', unload);
+      window.removeEventListener('pagehide', checkpoint);
       style.remove();
       controller.cancelAll();
       if (ctx.vtsuiteWorkbench.history === historyCallbacks) ctx.vtsuiteWorkbench.history = previousHistory;
@@ -477,7 +535,11 @@ function mount(root: Context) {
         controller.patch({ error: '历史回放命令未能确认 Host：' + failure });
     };
     return <HistoryReplayDialog queryId={queryId} initialTargetNs={state.replayStartNs} request={(operation, args, signal) => controller.request(operation, args, signal)}
-      beginDisplay={() => ctx.vtsuiteWorkbench.telemetrySelection?.beginHistoryReplay?.()}
+      beginDisplay={() => {
+        const selection = (ctx.vtsuiteWorkbench.links ?? ctx.vtsuiteWorkbench).telemetrySelection;
+        if (selection?.remote) throw new Error('遥测显示在另一个窗口，本次仅在历史查询中显示回放快照。');
+        return selection?.beginHistoryReplay?.();
+      }}
       command={command}
       onAgentCommandFinished={acknowledge}
       onClose={async outcome => {
@@ -662,6 +724,13 @@ function mount(root: Context) {
     const [templateError, setTemplateError] = useState('');
     const [outputError, setOutputError] = useState('');
     const [writing, setWriting] = useState(false);
+    useEffect(() => {
+      if (!draft && !writing) return;
+      const unregister = library.registerPanelGuard(PANEL, () => '请先完成历史报告模板编辑或导出。');
+      const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+      window.addEventListener('beforeunload', warn);
+      return () => { unregister(); window.removeEventListener('beforeunload', warn); };
+    }, [draft, writing]);
     const outputRequest = useRef<AbortController>();
     useEffect(() => () => outputRequest.current?.abort(), []);
     const chosen = templates.find(template => template.id === templateId);
@@ -780,6 +849,11 @@ function mount(root: Context) {
     tab: HistoryQueryTab; sourceName(id: string): string; copy(matrix: ClipboardMatrix): void;
     onOutput(target: OutputTarget): void; onSample(sample: Json): void;
   }) {
+    // Restored tabs retain their frozen query, not the potentially large row cache.
+    useEffect(() => {
+      if (tab.view === 'table' && !tab.pages.length && tab.hasMore && !tab.loading && !tab.error)
+        void controller.loadMore(historyTabKey(tab));
+    }, [tab.queryId, tab.view]);
     const tableMoreRef = useRef<HTMLDetailsElement>(null);
     const dismissMore = useDismissibleDetails(tableMoreRef);
     return <>
@@ -1570,13 +1644,19 @@ function mount(root: Context) {
   function Agent(props: PropsRuntime<'vtsuite.history-agent'> & PropsRenderFactories) {
     return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>;
   }
+    function ownerOverlay(Component: React.ComponentType) {
+      return function HistoryOverlay() {
+        useSyncExternalStore(library.subscribe, library.getSnapshot);
+        return library.isPanelOwner(PANEL) ? <Component/> : null;
+      };
+    }
     function register() {
     ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:PANEL,order:-87,label:'历史查询'},({ size }) => <FeatureMark kind="history" size={size}/>));
     ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:PANEL,
-      children:{'vtsuite.history-agent':{kind:'single',scope:'session'}}},Workspace));
-    ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'vtsuite-history-pending'},PendingSelectionOverlay));
-    ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'vtsuite-history-replay'},ReplayOverlay));
-    ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'vtsuite-history-agent-figures'},AgentFigureOverlay));
+      children:{'vtsuite.history-agent':{kind:'single',scope:'session'}}}, ownedPanel(library, PANEL, Workspace)));
+    ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'vtsuite-history-pending'},ownerOverlay(PendingSelectionOverlay)));
+    ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'vtsuite-history-replay'},ownerOverlay(ReplayOverlay)));
+    ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'vtsuite-history-agent-figures'},ownerOverlay(AgentFigureOverlay)));
     ctx.slots.inject('vtsuite.history-agent',()=>ctx.slots.register({name:'vtsuite.history-agent'},Agent));
   }
   register();

@@ -91,6 +91,10 @@ export class TestingController {
     this.models.set(modelId, state);
     if (modelId === this.snapshot.modelId) { this.snapshot = state; this.emit(); }
   }
+  releaseWindow() {
+    this.selectModel('');
+    this.models.clear();
+  }
   selectModel(modelId: string) {
     if (modelId === this.snapshot.modelId) return;
     if (this.snapshot.modelId) this.patch({ pendingNavigation: undefined });
@@ -364,6 +368,7 @@ export class TestingController {
   started(run: Run) {
     this.patch({
       initialRun: run,
+      liveRuns: [run, ...this.snapshot.liveRuns.filter(item => item.runId !== run.runId)],
       monitorTarget: { kind: 'live', runId: run.runId },
       monitorRefreshTick: this.snapshot.monitorRefreshTick + 1,
     });

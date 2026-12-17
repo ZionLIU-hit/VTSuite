@@ -195,6 +195,8 @@ function isWithinDirectory(directory: string, root: string) {
 export class HistoryService {
   private readonly access: LibraryScopeResolver;
   private readonly queries = new Map<string, SavedQuery>();
+  // Only the current UI owns this in-memory snapshot. Query handles never go to disk.
+  private readonly windowSessions = new Map<string, { epoch: number; version: number; state?: HistoryRecord }>();
   private readonly replays = new Map<string, SavedReplay>();
   private readonly investigations = new Map<string, SavedInvestigation>();
   private readonly pendingReplayCommands = new Map<string, PendingReplayCommand>();
@@ -381,6 +383,7 @@ export class HistoryService {
     this.replayCommandAcks.clear();
     this.agentDirectories.clear();
     this.queries.clear();
+    this.windowSessions.clear();
     const release = this.release;
     this.release = undefined;
     await release?.();
@@ -391,9 +394,32 @@ export class HistoryService {
     const workstation: NativeModelScope = {
       modelId: 'workstation', sources: [], actor: { kind: 'ui' },
     };
-    return this.request(operation, args, {
-      id: model ? 'model:' + model.modelId : 'workstation', model: model ?? workstation,
-    }, signal);
+    const id = model ? 'model:' + model.modelId : 'workstation';
+    if (operation === 'window.claim' || operation === 'window.publish') {
+      const session = this.windowSessions.get(id) ?? { epoch: 0, version: 0 };
+      if (operation === 'window.claim') {
+        const state = session.state;
+        if (state && Array.isArray(state.tabs)) {
+          state.tabs = state.tabs.filter(tab => {
+            const query = this.queries.get(tab?.queryId);
+            return query?.scopeId === id && query.ownerKind === 'ui' && !query.ownerReleased;
+          });
+        }
+        this.windowSessions.set(id, { epoch: ++session.epoch, version: 0 });
+        return { status: 'OK', epoch: session.epoch, ...(state ? { state } : {}) };
+      }
+      if (!session.epoch || args.epoch !== session.epoch || typeof args.version !== 'number'
+          || !Number.isSafeInteger(args.version) || args.version <= session.version)
+        return { status: 'STALE', message: '历史查询已在其他窗口接管。' };
+      const state = args.state as HistoryRecord | undefined;
+      if (!state || !Array.isArray(state.tabs) || !Array.isArray(state.templates)
+          || JSON.stringify(state).length > 1_048_576)
+        return { status: 'INVALID', message: '历史查询会话无效或过大，请减少结果页后重试。' };
+      session.state = state;
+      session.version = args.version;
+      return { status: 'OK' };
+    }
+    return this.request(operation, args, { id, model: model ?? workstation }, signal);
   }
 
   async forAgent(operation: string, args: HistoryRecord, agentId: string | undefined, signal: AbortSignal) {

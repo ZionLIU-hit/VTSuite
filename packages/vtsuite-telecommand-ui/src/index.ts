@@ -11,6 +11,9 @@ import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 import type { TelecommandService } from '../../vtsuite-telecommand/src/service.js';
 import { listProtocolFolders, protocolDestination } from '../../vtsuite-telecommand/src/protocol-folder.js';
 import { telecommandRemote } from './remote.js';
+import type { WindowManager } from '../../vtsuite-library-ui/src/window-manager.js';
+import { preparesSend } from '../../vtsuite-telecommand/src/send-method.js';
+import { checkSendOwner } from './send-owner.js';
 import { storeSplitRange } from './zlq-split-store.js';
 import { prepareBinDirectory } from './bin-directory.js';
 import { injectionFormats } from './injection-format-store.js';
@@ -135,8 +138,21 @@ export class TelecommandGateway extends TypertRemoteService {
       }
       if (operation === 'locate') { access.checkReferences(scope, args); return await library.native.locate(String(args.resourceId), true, signal); }
       if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用或缺少依赖。');
-      if (operation === 'api') return JSON.parse(JSON.stringify(await service.forModel(String(args.method), args, signal)));
-      if (operation === 'confirm_send') return JSON.parse(JSON.stringify(await service.confirmForOperator(args, signal)));
+      if (operation === 'api' || operation === 'confirm_send') {
+        const { windowContext, ...input } = args;
+        const method = String(input.method ?? '');
+        if (operation === 'api' && method === 'tc.send.confirm')
+          throw new RuntimeFailure('BINDING_REQUIRED', '请通过遥控审核窗口确认发送。');
+        const checkOwner = operation === 'confirm_send' || preparesSend(method) ? () => {
+          const ui = this.ctx.get('vtsuiteLibraryUi') as { windowManager?: WindowManager } | undefined;
+          checkSendOwner(ui?.windowManager, input.modelId, windowContext);
+        } : undefined;
+        checkOwner?.();
+        const result = operation === 'confirm_send'
+          ? await service.confirmForOperator(input, signal, checkOwner)
+          : await service.forModel(method, input, signal, checkOwner);
+        return JSON.parse(JSON.stringify(result));
+      }
       if (operation === 'confirm_interface') return JSON.parse(JSON.stringify(await service.updateInterfaceForOperator(args, signal)));
       throw new RuntimeFailure('METHOD_NOT_FOUND', '未知遥控界面操作。');
     } catch (error) { return runtimeErrorResult(error, signal); }

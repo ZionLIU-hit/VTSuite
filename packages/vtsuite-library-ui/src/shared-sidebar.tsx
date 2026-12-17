@@ -1,3 +1,4 @@
+import { panelGroup } from './panel-ownership.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
@@ -8,6 +9,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type { LibraryController } from './client.js';
 import { FishLogo } from '@deepseek-ai/dsh-client-ui-primitives';
 import { SatelliteMark, SidebarMark } from './icons.js';
+import { DRAG_THRESHOLD_PX, getStandaloneWindow, isDetachablePlugin, isOutsideViewport } from './standalone-window.js';
 import type {} from './workbench.js';
 
 type Seats = 'sidebar.workspaces' | 'sidebar.settings' | 'sidebar.footer.action' |
@@ -33,20 +35,29 @@ type SidebarProps = PropsRuntime<'sidebar'> & PropsRenderSlots<Seats> & Actions;
 /** Both panes stay mounted; mode changes never replace the Sidebar registration. */
 function SharedSidebar(props: SidebarProps) {
   const { library, collapsed } = props;
+  const standalone = getStandaloneWindow();
   const state = useSyncExternalStore(library.subscribe, library.getSnapshot);
   const selectedPanel = props.usePanelInfo(info => info.activePanelId);
-  const isModel = selectedPanel === props.modelPanel;
-  const railOnly = selectedPanel === 'vtsuite-history';
+  const effectivePanel = standalone && (!selectedPanel || panelGroup(selectedPanel) !== panelGroup(standalone.pluginId))
+    ? standalone.pluginId : selectedPanel;
+  const isModel = !standalone && effectivePanel === props.modelPanel;
+  const railOnly = !standalone && effectivePanel === 'vtsuite-history';
   const [filter, setFilter] = useState('');
   const [modelMenu, setModelMenu] = useState<{ model?: typeof state.models[number]; x: number; y: number } | null>(null);
+  const [pluginMenu, setPluginMenu] = useState<{ panel: PanelEntry; x: number; y: number } | null>(null);
+  const [dragPreview, setDragPreview] = useState<{ panel: PanelEntry; x: number; y: number; outside: boolean } | null>(null);
+  const dragSession = useRef<{ panel: PanelEntry; pointerId: number; startX: number; startY: number; dragging: boolean; element: HTMLButtonElement } | null>(null);
+  const suppressClick = useRef<string | null>(null);
+  const pluginMenuRef = useRef<HTMLDivElement>(null);
   useSyncExternalStore(props.subscribePanels, props.panelRevision);
   useSyncExternalStore(props.subscribeExplorers, props.explorerRevision);
   const explorers = props.explorers();
-  const featurePanel = explorers.includes(String(selectedPanel)) ? String(selectedPanel) : undefined;
+  const featurePanel = explorers.includes(String(effectivePanel)) ? String(effectivePanel) : undefined;
+  const standaloneNoSidebar = !!standalone && !featurePanel;
   const systemPanels = props.panels();
   const secondaryPanels = systemPanels.filter(p => /上下文|Context|自动化|Automat|技能|Skill/i.test(p.label)).sort((a,b) => { const rank = (label: string) => /上下文|Context/i.test(label) ? 0 : /自动化|Automat/i.test(label) ? 1 : 2; return rank(a.label) - rank(b.label) || a.order - b.order; });
   const pluginPanels = systemPanels.filter(p => !secondaryPanels.includes(p));
-  const isDsh = selectedPanel === null || secondaryPanels.some(panel => panel.id === selectedPanel);
+  const isDsh = !standalone && (selectedPanel === null || secondaryPanels.some(panel => panel.id === selectedPanel));
   useEffect(() => library.patch({ sidebarCollapsed: collapsed }), [collapsed]);
   const matches = createSearchMatcher(filter);
   const filtered = state.models.filter(model => matches([model.name, model.code, model.description]));
@@ -58,9 +69,82 @@ function SharedSidebar(props: SidebarProps) {
     document.addEventListener('pointerdown', close); document.addEventListener('keydown', key);
     return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', key); };
   }, [modelMenu]);
+  useEffect(() => {
+    if (!pluginMenu) return;
+    const close = (event: PointerEvent) => { if (!pluginMenuRef.current?.contains(event.target as Node)) setPluginMenu(null); };
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') setPluginMenu(null); };
+    document.addEventListener('pointerdown', close); document.addEventListener('keydown', key);
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', key); };
+  }, [pluginMenu]);
+  useEffect(() => {
+    if (!dragPreview) return;
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      const session = dragSession.current;
+      if (session) {
+        try { session.element.releasePointerCapture(session.pointerId); } catch {}
+        dragSession.current = null;
+      }
+      suppressClick.current = null;
+      setDragPreview(null);
+    };
+    window.addEventListener('keydown', cancel);
+    return () => window.removeEventListener('keydown', cancel);
+  }, [!!dragPreview]);
+  const startPluginDrag = (panel: PanelEntry, event: React.PointerEvent<HTMLButtonElement>) => {
+    if (standalone || !isDetachablePlugin(panel.id) || event.button !== 0) return;
+    dragSession.current = {
+      panel,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      dragging: false,
+      element: event.currentTarget,
+    };
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
+  };
+  const movePluginDrag = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const session = dragSession.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+    const distance = Math.hypot(event.clientX - session.startX, event.clientY - session.startY);
+    if (!session.dragging) {
+      if (distance < DRAG_THRESHOLD_PX) return;
+      session.dragging = true;
+    }
+    const outside = isOutsideViewport(event.clientX, event.clientY, window.innerWidth, window.innerHeight);
+    setDragPreview({
+      panel: session.panel,
+      x: Math.max(12, Math.min(event.clientX + 14, window.innerWidth - 220)),
+      y: Math.max(12, Math.min(event.clientY + 14, window.innerHeight - 72)),
+      outside,
+    });
+  };
+  const finishPluginDrag = (event: React.PointerEvent<HTMLButtonElement>, cancelled = false) => {
+    const session = dragSession.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+    dragSession.current = null;
+    try { if (session.element.hasPointerCapture(session.pointerId)) session.element.releasePointerCapture(session.pointerId); } catch {}
+    if (!session.dragging) return;
+    suppressClick.current = session.panel.id;
+    setTimeout(() => { if (suppressClick.current === session.panel.id) suppressClick.current = null; }, 250);
+    setDragPreview(null);
+    if (cancelled) return;
+    if (isOutsideViewport(event.clientX, event.clientY, window.innerWidth, window.innerHeight)) {
+      void library.openPluginWindow(session.panel.id, session.panel.label, { x: event.screenX, y: event.screenY });
+    }
+  };
+  const openPluginMenu = (panel: PanelEntry, event: React.MouseEvent) => {
+    if (standalone || !isDetachablePlugin(panel.id)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setPluginMenu({
+      panel,
+      x: Math.min(event.clientX, window.innerWidth - 190),
+      y: Math.min(event.clientY, window.innerHeight - 90),
+    });
+  };
   const openModelMenu = (event: React.MouseEvent, model?: typeof state.models[number]) => {
     event.preventDefault();
-    if (model) library.select(model.id);
     setModelMenu({ model, x: Math.min(event.clientX, window.innerWidth - 210), y: Math.min(event.clientY, window.innerHeight - 250) });
   };
   const modelPane = useRef<HTMLDivElement>(null);
@@ -80,21 +164,48 @@ function SharedSidebar(props: SidebarProps) {
     return () => cancelAnimationFrame(frame);
   }, [selectedPanel, collapsed, railOnly]);
 
-  return <aside className="vt-sidebar" data-testid="shared-sidebar" data-mode={isModel ? 'model' : railOnly ? 'history' : featurePanel ?? 'dsh'} data-collapsed={collapsed} data-rail-only={railOnly || undefined}>
-    <nav className="vt-rail" aria-label="VTSuite 导航">
+  return <aside className="vt-sidebar" data-testid="shared-sidebar" data-mode={isModel ? 'model' : railOnly ? 'history' : featurePanel ?? 'dsh'} data-collapsed={collapsed} data-rail-only={railOnly || undefined} data-standalone={standalone ? 'true' : undefined} data-standalone-no-sidebar={standaloneNoSidebar ? 'true' : undefined}>
+    {!standalone && <nav className="vt-rail" aria-label="VTSuite 导航">
       <span className="vt-monogram" title="VTSuite">VT</span>
       <button className={'vt-rail-link ' + (isModel ? 'is-active' : '')} aria-label="型号" aria-current={isModel ? 'page' : undefined} title="型号" onClick={() => props.selectPanel(props.modelPanel)}><SatelliteMark size={24}/><span>型号</span></button>
       <button className={'vt-rail-link ' + (isDsh ? 'is-active' : '')} aria-label="DSH" aria-current={isDsh ? 'page' : undefined} title="DSH 原生对话" onClick={() => props.selectPanel(null)}>{props.renderSlot('sidebar.brand.mark', { size: 24 }, { fallback: <FishLogo size={24}/> })}<span>DSH</span></button>
       <div className="vt-system-navigation" aria-label="系统功能">
-        {pluginPanels.map(panel => <button key={panel.id} className={'vt-rail-link ' + (selectedPanel === panel.id ? 'is-active' : '')} aria-label={panel.label}
-          aria-current={selectedPanel === panel.id ? 'page' : undefined} title={panel.label} onClick={() => props.selectPanel(panel.id as MainPanelId)}>
-          {props.renderSlot('sidebar.panellist', { size: panel.id.startsWith('vtsuite-') ? 24 : 20, active: selectedPanel === panel.id }, { only: panel.id })}<span>{panel.label}</span>
-        </button>)}
+        {pluginPanels.map(panel => {
+          const detachable = isDetachablePlugin(panel.id);
+          const detached = library.detachedWindow(panel.id);
+          return <button key={panel.id} className={'vt-rail-link ' + (selectedPanel === panel.id ? 'is-active' : '') + (dragPreview?.panel.id === panel.id ? ' is-dragging' : '')} aria-label={panel.label}
+            aria-current={selectedPanel === panel.id ? 'page' : undefined}
+            data-detached={detached ? 'true' : undefined}
+            title={detached ? '定位到独立窗口 · ' + panel.label : detachable ? `${panel.label}（可拖出窗口或右键在新窗口打开）` : panel.label}
+            data-detachable={detachable ? 'true' : undefined}
+            onPointerDown={event => startPluginDrag(panel, event)}
+            onPointerMove={movePluginDrag}
+            onPointerUp={event => finishPluginDrag(event, false)}
+            onPointerCancel={event => finishPluginDrag(event, true)}
+            onContextMenu={event => openPluginMenu(panel, event)}
+            onClick={() => {
+              if (suppressClick.current === panel.id) { suppressClick.current = null; return; }
+              if (detached) { void library.openPluginWindow(panel.id, panel.label); return; }
+              props.selectPanel(panel.id as MainPanelId);
+            }}>
+            {props.renderSlot('sidebar.panellist', { size: panel.id.startsWith('vtsuite-') ? 24 : 20, active: selectedPanel === panel.id }, { only: panel.id })}<span>{panel.label}</span>
+          </button>;
+        })}
       </div>
 
       <div className="vt-system-footer">{props.renderSlot('sidebar.settings', { wide: false })}{props.renderSlot('sidebar.footer.action', { wide: false })}</div>
-    </nav>
-    <section className="vt-explorer" aria-label="资源管理器" hidden={collapsed || railOnly}>
+    </nav>}
+    {dragPreview && <div className={'vt-plugin-drag-preview' + (dragPreview.outside ? ' is-outside' : '')} style={{ left: dragPreview.x, top: dragPreview.y }} role="status" aria-live="polite">
+      <span className="vt-plugin-drag-icon">{props.renderSlot('sidebar.panellist', { size: 20, active: true }, { only: dragPreview.panel.id })}</span>
+      <span className="vt-plugin-drag-text">
+        <strong>{dragPreview.panel.label}</strong>
+        <small>{dragPreview.outside ? '松开鼠标以在此屏幕创建独立窗口' : '拖出窗口外部松开以创建独立窗口（Esc 取消）'}</small>
+      </span>
+    </div>}
+    {pluginMenu && <div className="vt-model-context-menu" ref={pluginMenuRef} role="menu" aria-label={`${pluginMenu.panel.label} 窗口操作`} style={{ left: pluginMenu.x, top: pluginMenu.y }} onContextMenu={event => event.preventDefault()}>
+      <button role="menuitem" onClick={() => { const target = pluginMenu.panel; setPluginMenu(null); void library.openPluginWindow(target.id, target.label); }}>{library.detachedWindow(pluginMenu.panel.id) ? '定位到独立窗口' : '移到独立窗口'}「{pluginMenu.panel.label}」</button>
+    </div>}
+    <section className="vt-explorer" aria-label="资源管理器" hidden={collapsed || railOnly || standaloneNoSidebar}>
       <header><div><strong>VTSuite</strong><span>资源管理器</span></div></header>
       <div className="vt-resource-pane vt-model-pane" ref={modelPane} hidden={!isModel} onScrollCapture={event => rememberScroll(event, isModel, modelScroll.current)} data-testid="model-resource-pane">
         <div className="vt-explorer-heading"><h2>型号</h2><span>{state.models.length}</span></div>
@@ -121,7 +232,7 @@ function SharedSidebar(props: SidebarProps) {
         </div>
         {props.renderSlot('sidebar.workspaces' , { wide: true, expandSidebar: props.toggleSidebar })}
       </div>
-      {explorers.map(id => <div className="vt-resource-pane vt-feature-pane" key={id} hidden={featurePanel !== id} data-feature-explorer={id} onScrollCapture={event => { let positions = featureScroll.current.get(id); if (!positions) { positions = new Map(); featureScroll.current.set(id, positions); } rememberScroll(event, featurePanel === id, positions); }}>{props.renderSlot('vtsuite.explorer', { active: featurePanel === id }, { only: id })}</div>)}
+      {explorers.filter(id => library.isPanelOwner(id)).map(id => <div className="vt-resource-pane vt-feature-pane" key={id} hidden={featurePanel !== id} data-feature-explorer={id} onScrollCapture={event => { let positions = featureScroll.current.get(id); if (!positions) { positions = new Map(); featureScroll.current.set(id, positions); } rememberScroll(event, featurePanel === id, positions); }}>{props.renderSlot('vtsuite.explorer', { active: featurePanel === id }, { only: id })}</div>)}
     </section>
   </aside>;
 }

@@ -1,7 +1,9 @@
+import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import selectionStyles from '../../vtsuite-telemetry-ui/src/selection-basket.css';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
+import { shouldMountPlugin } from '../../vtsuite-library-ui/src/standalone-window.js';
 import {TemplateInsert} from './template-insert.js';
 import React,{useEffect,useRef,useState,useSyncExternalStore} from 'react';
 import type {Context} from '@deepseek-ai/cordis';
@@ -18,7 +20,7 @@ import {eventStatus} from '../../vtsuite-events/src/presentation.js';
 const PANEL='vtsuite-monitoring' as MainPanelId;
 export const inject=['slots','layout','remote','vtsuiteWorkbench'];
 const Mark=()=> <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M3 4h18v16H3zM5 13h3l2-6 4 10 2-4h3"/></svg>;
-export async function apply(root:Context){await root.remote.$mount(monitoringRemote);root.inject(['remote.vtsuiteMonitoring','vtsuiteWorkbench'],mount);}
+export async function apply(root:Context){if(!shouldMountPlugin(PANEL))return;await root.remote.$mount(monitoringRemote);root.inject(['remote.vtsuiteMonitoring','vtsuiteWorkbench'],mount);}
 function mount(ctx:Context){
  const remote=ctx.remote as unknown as {vtsuiteMonitoring:{request(op:string,args:Json):Promise<{ok:boolean;value?:Json;error?:{message:string}}>}};
  const completions=new MonitorCompletions((modelId,profileId,sessionId)=>{
@@ -27,6 +29,7 @@ function mount(ctx:Context){
  });
  const c:MonitorController=new MonitorController(async(op,args)=>{const r=await remote.vtsuiteMonitoring.request(op,args);if(!r.ok)throw new Error(r.error?.message??'状态监视连接失败');return r.value!;},(modelId,runtime)=>completions.observe(modelId,runtime));
  const w=ctx.vtsuiteWorkbench,library=w.library;
+ const links=w.links??w;
  const openReport=(profileId:string,sessionId:string,automatic=false)=>{
    const modelId=c.getSnapshot().modelId;
    return c.run('读取监视报告',async()=>{
@@ -37,10 +40,10 @@ function mount(ctx:Context){
      w.report.open([run],automatic);
    });
  };
- const picker:Picker={definitions:()=>w.telemetrySelection?.definitions()??[],browse:(max,ids,done,title)=>{
+ const picker:Picker={get remote(){return links.telemetrySelection?.remote;},definitions:()=>links.telemetrySelection?.definitions()??[],browse:(max,ids,done,title)=>{
    const modelId=library.getSnapshot().selectedId;
-   const selector=w.telemetrySelection;
-   if(!selector || !selector.definitions(modelId).length){
+   const selector=links.telemetrySelection;
+   if(!selector || (!selector.remote && !selector.definitions(modelId).length)){
      c.patch({browsing:false,error:'请先在遥测显示中加载协议。'});
      return;
    }
@@ -54,10 +57,23 @@ function mount(ctx:Context){
    const error=selector.browse({max,ids,title:title??'选择监视遥测',allowEmpty:!title,completed:finish,cancelled:restore=>finish(null,restore)});
    if(error)c.patch({error},modelId);
  }};
- ctx.effect(()=>{const style=document.createElement('style');style.textContent=styles + '\n' + selectionStyles;document.head.append(style);const sync=()=>c.selectModel(library.getSnapshot().selectedId);const off=library.subscribe(sync);sync();const timer=setInterval(()=>void c.poll(),600);
-  const background=setInterval(()=>void completions.checkBackground(c),3000);w.monitoring={add:definitions=>{c.compose(definitions,'遥测显示');ctx.layout.selectPanel(PANEL);}};
-  const unload=(event:BeforeUnloadEvent)=>{if(c.getSnapshot().editor?.dirty){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',unload);
-  return()=>{clearInterval(timer);clearInterval(background);off();style.remove();delete w.monitoring;window.removeEventListener('beforeunload',unload);};});
+ ctx.effect(()=>{const style=document.createElement('style');style.textContent=styles + '\n' + selectionStyles;document.head.append(style);
+  const guard=()=>{
+    if(!library.isPanelOwner(PANEL))return;
+    const {editor,composer,browsing,busy}=c.getSnapshot();
+    if(editor?.dirty||editor?.criterion||editor?.boundary||composer||browsing)return '请先保存或取消监视准则编辑。';
+    if(busy&&busy!=='读取监视准则')return '请等待监视操作完成。';
+  };
+  const unregister=library.registerPanelGuard(PANEL,guard);
+  const sync=()=>{
+    if(library.isPanelOwner(PANEL))c.selectModel(library.getSnapshot().selectedId);
+    else if(!library.windows.config&&c.getSnapshot().modelId)c.releaseWindow();
+  };
+  const off=library.subscribe(sync);sync();
+  let hiddenTicks=0;const timer=setInterval(()=>{if(!library.isPanelOwner(PANEL))return;if(typeof document!=='undefined'&&document.visibilityState==='hidden'){hiddenTicks=(hiddenTicks+1)%5;if(hiddenTicks!==0)return;}else hiddenTicks=0;void c.poll();},600);
+  const background=setInterval(()=>{if(library.isPanelOwner(PANEL))void completions.checkBackground(c);},3000);w.monitoring={add:definitions=>{c.compose(definitions,'遥测显示');ctx.layout.selectPanel(PANEL);}};
+  const unload=(event:BeforeUnloadEvent)=>{if(guard()){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',unload);
+  return()=>{clearInterval(timer);clearInterval(background);off();unregister();style.remove();delete w.monitoring;window.removeEventListener('beforeunload',unload);};});
  function Explorer(){const s=useSyncExternalStore(c.subscribe,c.getSnapshot);return <div className="vtsm-shell vtsm-explorer"><nav className="vtsm-sidebar"><strong>活动监视</strong>{s.profiles.filter(p=>p.runtime?.state!=='STOPPED').map(p=><button key={p.profile_id} onClick={()=>c.select(p.profile_id)}>{p.name} · {p.profile_id===s.selected?s.runtime.state:p.runtime.state}</button>)}<strong>监视准则库</strong>{s.profiles.map(p=><button className={s.selected===p.profile_id?'selected':''} key={p.profile_id} onClick={()=>c.select(p.profile_id)} onDoubleClick={()=>c.open(p)}>{p.name}</button>)}<strong>监视模板</strong><button onClick={()=>c.patch({view:'templates'})}>模板管理</button><button onClick={()=>c.patch({dialog:{kind:'template-folder',action:'add',name:''}})}>新建模板文件夹…</button>{s.templates.map(t=><button key={t.templateId} onClick={()=>c.patch({view:'templates',dialog:{kind:'template-detail',template:t}})}>{t.folder?t.folder+' / ':''}{t.name}</button>)}</nav></div>;}
  function Workspace(){const s=useSyncExternalStore(c.subscribe,c.getSnapshot),shared=useSyncExternalStore(library.subscribe,library.getSnapshot),profile=s.profiles.find(p=>p.profile_id===s.selected),model=shared.models.find(m=>m.id===s.modelId);const [ruleId,setRuleId]=useState(''),[selectedEvent,setSelectedEvent]=useState<Json>(),[sound,setSound]=useState(()=>localStorage.getItem('vtsuite-monitor-alarm-sound')==='true');const audio=useRef<AudioContext>(),seen=useRef(new Set<string>()),soundScope=useRef('');
   useEffect(()=>{const key=s.modelId+':'+s.selected;if(soundScope.current!==key){soundScope.current=key;seen.current=new Set(s.events.map(e=>e.event_id));return;}const fresh=s.events.filter(e=>!seen.current.has(e.event_id));for(const e of s.events)seen.current.add(e.event_id);if(sound&&audio.current&&fresh.some(e=>e.event_class==='ALARM'&&['ALARM_STARTED','ALARM_OCCURRED','COUNTER_INCREASED'].includes(e.kind))){const osc=audio.current.createOscillator(),gain=audio.current.createGain();osc.connect(gain);gain.connect(audio.current.destination);osc.frequency.value=880;gain.gain.value=.08;osc.start();osc.stop(audio.current.currentTime+.22);}},[s.events,sound,s.selected,s.modelId]);
@@ -85,12 +101,12 @@ function mount(ctx:Context){
    {s.editor&&<ProfileEditor controller={c} state={s} picker={picker}/>}
    {s.composer&&<Composer controller={c} state={s}/>}
    {s.dialog&&<Dialogs controller={c} state={s} openReport={w.report?openReport:undefined} definitions={picker.definitions()} sources={shared.sources.filter(source=>source.modelId===s.modelId)}/>}
-   {selectedEvent&&<Modal title="事件详情" onClose={()=>setSelectedEvent(undefined)} footer={<><button onClick={()=>void navigator.clipboard.writeText(JSON.stringify(selectedEvent,null,2))}>复制详情</button>{w.history&&<button onClick={()=>{w.history?.fromEvent({...selectedEvent,modelId:s.modelId});setSelectedEvent(undefined);}}>加入历史查询…</button>}{selectedEvent.event_class==='ALARM'&&!selectedEvent.acknowledged&&<button onClick={()=>void c.run('确认告警',async()=>{await c.request('acknowledge',{profileId:s.selected,eventId:selectedEvent.event_id});setSelectedEvent(undefined);await c.poll();})}>确认告警</button>}<button onClick={()=>setSelectedEvent(undefined)}>关闭</button></>}><strong>{selectedEvent.rule_name}</strong><p>{eventStatus(selectedEvent.kind)}</p><pre>{JSON.stringify(selectedEvent.evidence??selectedEvent,null,2)}</pre></Modal>}
+   {selectedEvent&&<Modal title="事件详情" onClose={()=>setSelectedEvent(undefined)} footer={<><button onClick={()=>void navigator.clipboard.writeText(JSON.stringify(selectedEvent,null,2))}>复制详情</button>{links.history&&<button onClick={()=>{links.history?.fromEvent({...selectedEvent,modelId:s.modelId});setSelectedEvent(undefined);}}>加入历史查询…</button>}{selectedEvent.event_class==='ALARM'&&!selectedEvent.acknowledged&&<button onClick={()=>void c.run('确认告警',async()=>{await c.request('acknowledge',{profileId:s.selected,eventId:selectedEvent.event_id});setSelectedEvent(undefined);await c.poll();})}>确认告警</button>}<button onClick={()=>setSelectedEvent(undefined)}>关闭</button></>}><strong>{selectedEvent.rule_name}</strong><p>{eventStatus(selectedEvent.kind)}</p><pre>{JSON.stringify(selectedEvent.evidence??selectedEvent,null,2)}</pre></Modal>}
   </div></DialogErrorContext.Provider>;
  }
  ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:PANEL,order:-88,label:'状态监视'},({ size }) => <FeatureMark kind="monitoring" size={size}/>));
  ctx.slots.inject('vtsuite.explorer',()=>ctx.slots.register({name:'vtsuite.explorer',id:PANEL},Explorer));
- ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:PANEL},Workspace));
+ ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:PANEL}, ownedPanel(library, PANEL, Workspace)));
 }
 function Composer({controller:c,state:s}:{controller:MonitorController;state:MonitorState}){const v=s.composer!,target=s.profiles.find(p=>p.profile_id===v.target);const update=(patch:Json)=>c.patch({composer:{...v,...patch}});return <Modal title="加入监视准则" onClose={()=>c.patch({composer:undefined})} footer={<><button onClick={()=>c.patch({composer:undefined})}>取消</button><button disabled={!v.definitions.length||(!v.target&&!v.name.trim())} onClick={()=>c.composed()}>进入准则编辑器</button></>}><Choice label="目标准则" value={v.target} items={[["","新建准则"],...s.profiles.filter(p=>p.runtime?.state==='STOPPED').map(p=>[p.profile_id,p.name])]} onChange={target=>update({target,groupId:''})}/>{!v.target&&<label>新名称<input value={v.name} onChange={e=>update({name:e.target.value})}/></label>}<Choice label="规则分组" value={v.groupId} items={[["","新建分组"],...(target?.groups??[]).map((g:Json)=>[g.group_id,g.name])]} onChange={groupId=>update({groupId})}/>{!v.groupId&&<label>新分组<input value={v.groupName} onChange={e=>update({groupName:e.target.value})}/></label>}<p>已选 {v.definitions.length} 项遥测；每项将生成一条目标待设置的规则。</p></Modal>;}
 function Dialogs({controller:c,state:s,sources,definitions,openReport}:{openReport?:(profileId:string,sessionId:string)=>void;controller:MonitorController;state:MonitorState;sources:Json[];definitions:Json[]}){

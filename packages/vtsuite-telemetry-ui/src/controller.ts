@@ -164,7 +164,7 @@ export interface TmState {
   editor?: ProtocolDraft; editorFocus?: { rowIndex: number; field?: string; edit?: boolean; packetId?: string }; recentPageId?: string; page: string; packet: string; comparison?: { left: string; right: string }; query: string; selected: string[]; activeCell?: { key: string; column: string }; values: Record<string, Definition>; historyReplay: boolean; paused: boolean; twoColumns: boolean; autoUpdateFollowing: boolean;
   selectionRequest?: ActiveSelection;
   packetNavigation?: { page: string; rowKey?: string };
-  dirty: boolean; editorIssues: EditorIssue[]; externalChange: boolean; busy: string; error: string; notice: string; status?: TmResult; pages: Page[]; workspaceDock?: WorkspaceDockPreference; workspaceDockLoaded: boolean; plotStreams: Record<string, { samples: PlotSample[]; originNs?: string; cursor?: string; gap?: boolean; streamEpoch?: string }>; plotReferences: Reference[]; plotSamples: PlotSample[]; plotType: 'time' | 'step' | 'xy' | 'xyz'; plotTemplates: any[]; tableDisplay: Definition; agentExpanded: boolean; modal: { kind: string; [key: string]: any } | null;
+  dirty: boolean; editorIssues: EditorIssue[]; externalChange: boolean; busy: string; error: string; notice: string; status?: TmResult; pages: Page[]; workspaceDock?: WorkspaceDockPreference; dockRevision?: number; workspaceDockLoaded: boolean; plotStreams: Record<string, { samples: PlotSample[]; originNs?: string; cursor?: string; gap?: boolean; streamEpoch?: string }>; plotReferences: Reference[]; plotSamples: PlotSample[]; plotType: 'time' | 'step' | 'xy' | 'xyz'; plotTemplates: any[]; tableDisplay: Definition; agentExpanded: boolean; modal: { kind: string; [key: string]: any } | null;
 }
 export type PacketDestination = { packetId: string; name: string; replace: boolean };
 type ProtocolDraft = Pick<TmState, 'protocol' | 'definitions' | 'originals' | 'metadata' | 'originalMetadata' | 'dirty' | 'editorIssues'> & { importDraft?: TmResult; sourceName?: string; isNew?: boolean; offsetError?: string; offsetText?: string;
@@ -229,25 +229,90 @@ export class TelemetryController {
   private laneFlights = new Map<string, Map<string, Promise<void>>>();
   private laneLastRun = new Map<string, Map<string, number>>();
   private disposed = false;
-  private stamps = new Map<string, string>(); private resourceSync = new Map<string,string>(); private plotCursors = new Map<string,Map<string,string>>(); private plotOrigins = new Map<string,Map<string,string>>(); private activePlotPages = new Map<string,Set<string>>(); private issueRequest = 0; private workspaceDockTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private stamps = new Map<string, string>(); private resourceSync = new Map<string,string>(); private plotCursors = new Map<string,Map<string,string>>(); private plotOrigins = new Map<string,Map<string,string>>(); private activePlotPages = new Map<string,Set<string>>(); private issueRequest = 0;
   private readonly valueCacheCapacity = 12000;
-  constructor(readonly library: LibraryController, readonly call: TmCall) {
+  private panelOwned: boolean;
+  private viewEpoch = 0;
+  private readonly preferenceWrites = new Map<string, Promise<void>>();
+  isPanelOwner() { return this.panelOwned && !this.disposed; }
+  windowGuard() {
+    if (!this.isPanelOwner()) return;
+    const state = this.getSnapshot();
+    if (state.busy) return '遥测操作尚未完成，请稍后再试。';
+    if (state.dirty || state.editor?.dirty || state.editor?.importDraft) return '请先保存或放弃遥测协议草稿。';
+    if (state.historyReplay || state.selectionRequest) return '请先结束遥测回放或变量选择。';
+  }
+  async flushPreferences() {
+    const modelId = this.selectedId;
+    while (this.preferenceWrites.has(modelId)) await this.preferenceWrites.get(modelId);
+  }
+  private savePreferences(modelId: string, preferences: Definition) {
+    const pending = this.preferenceWrites.get(modelId);
+    const save = async () => {
+      if (pending) await pending.catch(() => {});
+      await this.request('tm.preferences.update', { preferences }, modelId);
+    };
+    const write = save().finally(() => {
+      if (this.preferenceWrites.get(modelId) === write) this.preferenceWrites.delete(modelId);
+    });
+    this.preferenceWrites.set(modelId, write);
+    return write;
+  }
+  private activeView(modelId: string, epoch: number) {
+    return this.isPanelOwner() && this.selectedId === modelId && epoch === this.viewEpoch;
+  }
+  private resetReads(id: string) {
+    this.viewEpoch++;
+    this.bumpViewport(id);
+    this.valueAbort.get(id)?.abort();
+    this.valueFlights.delete(id);
+    this.valueCaches.get(id)?.clear();
+    this.valueCaches.delete(id);
+    this.pendingValues.delete(id);
+    this.plotCursors.delete(id);
+    this.plotOrigins.delete(id);
+    this.laneLastRun.delete(id);
+    this.laneFlights.delete(id);
+    for (const [key, viewport] of this.visibleReferences)
+      if (viewport.modelId === id) this.visibleReferences.delete(key);
+  }
+  constructor(readonly library: LibraryController, readonly call: TmCall, private readonly standalone = false) {
     this.selectedId = library.getSnapshot().selectedId;
+    this.panelOwned = library.isPanelOwner?.('vtsuite-telemetry') ?? true;
+    let handoff = standalone || !!library.detachedWindow?.('vtsuite-telemetry');
     this.off = library.subscribe(() => {
       const id = library.getSnapshot().selectedId;
-      if (id === this.selectedId) return;
+      const owns = library.isPanelOwner?.('vtsuite-telemetry') ?? true;
+      const transferred = owns !== this.panelOwned;
+      if (!owns && (transferred || library.detachedWindow?.('vtsuite-telemetry'))) handoff = true;
+      if (id === this.selectedId && !transferred) return;
       const previousId = this.selectedId, old = this.states.get(previousId);
-      this.valueAbort.get(previousId)?.abort();
-      this.valueCaches.get(previousId)?.clear();
-      this.valueCaches.delete(previousId);
-      this.pendingValues.delete(previousId);
-      if (old) this.states.set(previousId, { ...old, selectionRequest: undefined, values: {} });
-      for (const [key, viewport] of this.visibleReferences)
-        if (viewport.modelId === previousId) this.visibleReferences.delete(key);
+      this.panelOwned = owns;
+      this.resetReads(previousId);
+      if (old) this.states.set(previousId, { ...old, selectionRequest: undefined, values: {}, plotSamples: [], plotStreams: {} });
       this.selectedId = id;
+      if (transferred && owns && id && handoff) {
+        // Reattach to the live runtime. A remembered workspace must never reopen
+        // a protocol the other window has just unloaded.
+        this.restoredViews.add(id);
+        const current = this.getSnapshot();
+        const keepDraft = current.editor?.dirty || current.editor?.importDraft || current.dirty || current.historyReplay;
+        this.states.set(id, { ...current, ...(keepDraft ? {} : {
+          // An old protocol may have been unloaded while this panel was hidden.
+          // Wait for the runtime snapshot before requesting any of its samples.
+          protocol: undefined, status: undefined, metadata: undefined, originalMetadata: undefined,
+          definitions: [], originals: [], plotReferences: [], editorIssues: [], externalChange: false,
+          page: 'live', editor: undefined, editorFocus: undefined, packet: '', packetNavigation: undefined,
+          selected: [], activeCell: undefined, comparison: undefined, modal: null,
+        }), workspaceDockLoaded: false, workspaceDock: undefined,
+          dockRevision: (current.dockRevision ?? 0) + 1, values: {}, plotSamples: [], plotStreams: {} });
+      }
       this.emit();
       old?.selectionRequest?.cancelled(false);
-      void this.refresh();
+      if (owns) {
+        void this.refresh();
+        if (transferred) void this.poll();
+      }
     });
   }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
@@ -272,32 +337,41 @@ export class TelemetryController {
   async run(label: string, action: () => Promise<void>) { this.patch({ busy: label, error: '', notice: '' }); try { await action(); } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }); } finally { this.patch({ busy: '' }); } }
   async refresh() {
     const modelId = this.selectedId;
-    if (!modelId) return;
+    if (!modelId || !this.isPanelOwner()) return;
+    const epoch = this.viewEpoch;
     try {
       const preferencesTask = this.request('tm.preferences.get', {}, modelId);
-      const restore = preferencesTask.then(result => this.restoreWorkspaceView(modelId, result.preferences?.workspaceView));
+      const restore = preferencesTask.then(result => this.activeView(modelId, epoch) ? this.restoreWorkspaceView(modelId, result.preferences?.workspaceView) : undefined);
       const [resources, pages, preferences, categories] = await Promise.all([this.request('tm.protocol.list', {}, modelId), this.request('tm.page.list', {}, modelId), preferencesTask, this.request('tm.library.category.list', {}, modelId), restore]);
       const resourceItems = [...(resources.items ?? resources.protocols ?? [])];
       let nextOffset = resources.nextOffset;
       while (nextOffset != null) { const page = await this.request('tm.protocol.list', { offset: nextOffset, limit: 200 }, modelId); resourceItems.push(...(page.items ?? [])); if (page.nextOffset === nextOffset) throw new Error('协议资源分页没有前进。'); nextOffset = page.nextOffset; }
-      this.patch({ packetOrganizations: preferences.preferences?.packetOrganizations ?? {}, saveLocations: preferences.preferences?.saveLocations ?? {}, resources: resourceItems, libraryCategories: categories.categories ?? [], pages: pages.pages ?? pages.items ?? [], workspaceDock: preferences.preferences?.workspaceDock, workspaceDockLoaded: true, autoUpdateFollowing: !!preferences.preferences?.autoUpdateFollowing, plotTemplates: preferences.preferences?.plotTemplates ?? [], tableDisplay: preferences.preferences?.tableDisplay ?? {}, twoColumns: preferences.preferences?.tableDisplay?.twoColumns ?? this.states.get(modelId)?.twoColumns ?? true }, modelId);
+      if (!this.activeView(modelId, epoch)) return;
+      const current = this.getSnapshot();
+      const savedPage = preferences.preferences?.workspaceDock?.primary;
+      const availablePages: Page[] = pages.pages ?? pages.items ?? [];
+      const restorePage = !current.workspaceDockLoaded && current.page === 'live' && savedPage &&
+        availablePages.some(page => page.id === savedPage && page.saved && !page.dirty);
+      this.patch({ ...(restorePage ? {page: savedPage} : {}), packetOrganizations: preferences.preferences?.packetOrganizations ?? {}, saveLocations: preferences.preferences?.saveLocations ?? {}, resources: resourceItems, libraryCategories: categories.categories ?? [], pages: availablePages, workspaceDock: preferences.preferences?.workspaceDock, workspaceDockLoaded: true, autoUpdateFollowing: !!preferences.preferences?.autoUpdateFollowing, plotTemplates: preferences.preferences?.plotTemplates ?? [], tableDisplay: preferences.preferences?.tableDisplay ?? {}, twoColumns: preferences.preferences?.tableDisplay?.twoColumns ?? this.states.get(modelId)?.twoColumns ?? true }, modelId);
     } catch (error) {
-      this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId);
+      if (this.activeView(modelId, epoch)) this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId);
     }
   }
   private async restoreWorkspaceView(modelId: string, view?: Definition) {
     if (this.disposed || modelId !== this.selectedId || this.restoredViews.has(modelId)) return;
+    const epoch = this.viewEpoch;
     const initialView = this.getSnapshot();
     if (initialView.busy || initialView.dirty || initialView.editor?.dirty) return;
     this.restoredViews.add(modelId);
     if (!view?.resourceId || initialView.protocol) return;
     try {
       const status = await this.request('tm.runtime.status', {}, modelId);
-      if (this.disposed || modelId !== this.selectedId || this.getSnapshot().busy || this.getSnapshot().protocol) return;
+      if (!this.activeView(modelId, epoch) || this.getSnapshot().busy || this.getSnapshot().protocol) return;
+      if (this.standalone && !status.activeResourceId) return;
       if (status.activeResourceId && status.activeResourceId !== view.resourceId) return;
       await this.loadProtocol(view.resourceId,
         status.activeResourceId ? 'tm.protocol.snapshot' : 'tm.protocol.open', modelId, true, true);
-      if (this.disposed || this.selectedId !== modelId) return;
+      if (!this.activeView(modelId, epoch)) return;
       const active = this.getSnapshot();
       if (!active.protocol || active.protocol.resourceId !== view.resourceId) return;
       const hasPacket = view.packet && active.definitions.some(definition => definitionReferences(definition).some(ref =>
@@ -305,13 +379,13 @@ export class TelemetryController {
       this.patch({ ...(hasPacket ? { page: packetPageId(view.packet), packet: view.packet } : { packet: '' }),
         ...(active.protocol.version !== view.version ? { notice: '协议文件已更新，已恢复当前保存版本。' } : {}) }, modelId);
     } catch (error) {
-      this.patch({ notice: '未能恢复上次加载的协议集：' + (error instanceof Error ? error.message : String(error)) }, modelId);
+      if (this.activeView(modelId, epoch)) this.patch({ notice: '未能恢复上次加载的协议集：' + (error instanceof Error ? error.message : String(error)) }, modelId);
     } finally {
       if (this.selectedId !== modelId) this.restoredViews.delete(modelId);
     }
   }
   private async rememberWorkspaceView(modelId: string, workspaceView: { resourceId: string; version: string; packet: string } | null) {
-    try { await this.request('tm.preferences.update', { preferences: { workspaceView } }, modelId); }
+    try { await this.savePreferences(modelId, { workspaceView }); }
     catch (error) {
       this.patch({ notice: '工作区选择未保存：' + (error instanceof Error ? error.message : String(error)) }, modelId);
     }
@@ -352,7 +426,7 @@ export class TelemetryController {
       });
     }
   }
-  private async refreshResources(modelId: string) { const [first,categories]=await Promise.all([this.request('tm.protocol.list',{},modelId),this.request('tm.library.category.list',{},modelId)]),items=[...(first.items??[])];let offset=first.nextOffset;while(offset!=null){const part=await this.request('tm.protocol.list',{offset,limit:200},modelId);items.push(...(part.items??[]));if(part.nextOffset===offset)throw new Error('协议资源分页没有前进。');offset=part.nextOffset;}this.patch({resources:items,libraryCategories:categories.categories??[]},modelId); }
+  private async refreshResources(modelId: string) { const epoch = this.viewEpoch; const [first,categories]=await Promise.all([this.request('tm.protocol.list',{},modelId),this.request('tm.library.category.list',{},modelId)]),items=[...(first.items??[])];let offset=first.nextOffset;while(offset!=null){const part=await this.request('tm.protocol.list',{offset,limit:200},modelId);items.push(...(part.items??[]));if(part.nextOffset===offset)throw new Error('协议资源分页没有前进。');offset=part.nextOffset;}if (this.activeView(modelId, epoch)) this.patch({resources:items,libraryCategories:categories.categories??[]},modelId); }
   private runLane(modelId: string, name: string, intervalMs: number, action: () => Promise<void>) {
     let lastRuns = this.laneLastRun.get(modelId);
     if (!lastRuns) this.laneLastRun.set(modelId, lastRuns = new Map());
@@ -363,8 +437,9 @@ export class TelemetryController {
     const now = Date.now();
     if (now - (lastRuns.get(name) ?? 0) < intervalMs) return;
     lastRuns.set(name, now);
-    const flight = Promise.resolve().then(action).catch(error => {
-      if (!this.disposed && this.selectedId === modelId && !(error instanceof DOMException && error.name === 'AbortError')) {
+    const epoch = this.viewEpoch;
+    const flight = Promise.resolve().then(() => this.activeView(modelId, epoch) ? action() : undefined).catch(error => {
+      if (this.activeView(modelId, epoch) && !(error instanceof DOMException && error.name === 'AbortError')) {
         this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId);
       }
     }).finally(() => {
@@ -375,7 +450,7 @@ export class TelemetryController {
   }
 
   async poll(waitForRuntime = true) {
-    if (!this.selectedId || this.disposed) return;
+    if (!this.selectedId || !this.isPanelOwner()) return;
     const modelId = this.selectedId;
     const runtime = this.runLane(modelId, 'runtime', waitForRuntime ? 0 : 750, () => this.refreshRuntimeAndPages(modelId));
     void this.runLane(modelId, 'plot-samples', 500, () => this.refreshPlotSamples(modelId));
@@ -385,18 +460,26 @@ export class TelemetryController {
   }
 
   private async refreshRuntimeAndPages(modelId: string) {
+    const epoch = this.viewEpoch;
+    const protocol = this.getSnapshot().protocol;
     const status = await this.request('tm.runtime.status', {}, modelId);
-    if (this.selectedId !== modelId || this.disposed) return;
+    if (!this.activeView(modelId, epoch) || this.getSnapshot().protocol !== protocol) return;
     this.patch({ status }, modelId);
     const state = this.states.get(modelId) ?? initial(modelId);
+    if (state.protocol && !state.busy && status.state === 'IDLE' && status.activeResourceId === '') {
+      this.clearLiveProtocol(modelId, true);
+      if (!state.workspaceDockLoaded) void this.refresh();
+      return;
+    }
     if (status.activeResourceId && (state.protocol?.resourceId !== status.activeResourceId
         || state.protocol?.version !== status.protocolVersion)) {
       if (state.dirty || state.editor?.dirty) this.patch({ externalChange: true }, modelId);
       else await this.loadProtocol(String(status.activeResourceId), 'tm.protocol.snapshot', modelId, true);
     }
+    if (!this.activeView(modelId, epoch)) return;
     void this.runLane(modelId, 'pages', 1500, async () => {
       const result = await this.request('tm.page.list', {}, modelId);
-      if (this.selectedId === modelId && !this.disposed) this.mergePages(modelId, result.pages ?? result.items ?? []);
+      if (this.activeView(modelId, epoch)) this.mergePages(modelId, result.pages ?? result.items ?? []);
     });
   }
 
@@ -409,13 +492,15 @@ export class TelemetryController {
   }
 
   private async refreshResourceState(modelId: string) {
+    const epoch = this.viewEpoch;
     const state = this.states.get(modelId) ?? initial(modelId);
     const sync = await this.call('synchronize', { modelId, ...(state.protocol ? { protocolResourceId: state.protocol.resourceId } : {}) });
-    if (this.selectedId !== modelId || this.disposed) return;
+    if (!this.activeView(modelId, epoch)) return;
     const resourceRevision = String(sync.revision ?? '') + ':' + String(sync.sourceRevision ?? '');
     if (this.resourceSync.get(modelId) !== resourceRevision) {
       this.resourceSync.set(modelId, resourceRevision);
       await this.refreshResources(modelId);
+      if (!this.activeView(modelId, epoch)) return;
     }
     const key = modelId + ':' + String(state.protocol?.resourceId ?? '');
     const previous = this.stamps.get(key);
@@ -425,6 +510,7 @@ export class TelemetryController {
   }
 
   private async refreshPlotSamples(modelId: string) {
+    const epoch = this.viewEpoch;
     let state = this.states.get(modelId) ?? initial(modelId);
     if (!state.protocol) return;
     const protocolKey = JSON.stringify([state.protocol.resourceId, state.protocol.version]);
@@ -455,7 +541,8 @@ export class TelemetryController {
         ...(cursors.has(page.id) ? { cursor: cursors.get(page.id) } : {}),
         limit: 128,
       }, modelId);
-      if (this.selectedId !== modelId || this.disposed) return;
+      if (!this.activeView(modelId, epoch) || this.plotCursors.get(modelId) !== cursors ||
+          JSON.stringify([this.getSnapshot().protocol?.resourceId, this.getSnapshot().protocol?.version]) !== protocolKey) return;
       const before = streams[page.id] ?? { samples: [] };
       const epochChanged = !!(before.streamEpoch && response.streamEpoch && before.streamEpoch !== response.streamEpoch);
       const previousSamples = epochChanged ? [] : before.samples;
@@ -639,7 +726,7 @@ export class TelemetryController {
   }
 
   private async refreshCurrentValues(modelId: string, options: { latest?: boolean; includePaused?: boolean; requireAll?: boolean } = {}): Promise<Set<string>> {
-    if (this.disposed || modelId !== this.selectedId) {
+    if (!this.isPanelOwner() || modelId !== this.selectedId) {
       if (options.requireAll) throw new Error('实时遥测工作区已切换，无法确认当前值。');
       return new Set();
     }
@@ -647,7 +734,7 @@ export class TelemetryController {
     if (existing) {
       if (!options.latest) return existing;
       await existing.catch(() => {});
-      if (this.disposed || modelId !== this.selectedId) {
+      if (!this.isPanelOwner() || modelId !== this.selectedId) {
         if (options.requireAll) throw new Error('实时遥测工作区已切换，无法确认当前值。');
         return new Set();
       }
@@ -792,6 +879,22 @@ export class TelemetryController {
 
 
   setActivePlotPages(modelId:string,pageIds:string[]) { const previous=this.activePlotPages.get(modelId)??new Set<string>(),next=new Set(pageIds);for(const id of previous)if(!next.has(id)){this.plotCursors.get(modelId)?.delete(id);this.plotOrigins.get(modelId)?.delete(id);const state=this.states.get(modelId);if(state?.plotStreams[id]){const streams={...state.plotStreams};delete streams[id];this.patch({plotStreams:streams,...(id==='plot'?{plotSamples:[]}:{})},modelId);}}this.activePlotPages.set(modelId,next); }
+  private clearLiveProtocol(modelId: string, remote: boolean) {
+    const state = this.states.get(modelId);
+    if (!state) return;
+    this.resetReads(modelId);
+    this.historyReplaySessions.delete(modelId);
+    // Keep the editor detached from the active view, including legacy inline drafts.
+    const editor = state.editor ?? (state.dirty ? {
+      protocol: state.protocol, definitions: state.definitions, originals: state.originals,
+      metadata: state.metadata, originalMetadata: state.originalMetadata, editorIssues: state.editorIssues, dirty: true,
+    } : undefined);
+    this.patch({ protocol: undefined, metadata: undefined, originalMetadata: undefined, editor,
+      dirty: false, editorIssues: [], definitions: [], originals: [], values: {}, selected: [], activeCell: undefined,
+      plotSamples: [], plotStreams: {}, plotReferences: [], historyReplay: false, packetNavigation: undefined,
+      packet: '', comparison: undefined, page: editor ? 'editor' : 'live', externalChange: false,
+      notice: remote ? '遥测协议已在其他窗口取消加载。' : '已取消加载遥测协议。' }, modelId);
+  }
   async unloadProtocol() {
     const state = this.getSnapshot();
     if (!state.protocol) return;
@@ -801,9 +904,7 @@ export class TelemetryController {
     }
     await this.run('取消加载遥测协议', async () => {
       await this.request('tm.protocol.close', { resourceId: state.protocol!.resourceId }, state.modelId);
-      this.patch({ protocol: undefined, metadata: undefined, originalMetadata: undefined, editor: undefined,
-        definitions: [], originals: [], values: {}, selected: [], activeCell: undefined, plotSamples: [],
-        packet: '', comparison: undefined, page: 'live', externalChange: false, notice: '已取消加载遥测协议。' }, state.modelId);
+      this.clearLiveProtocol(state.modelId, false);
       await this.rememberWorkspaceView(state.modelId, null);
     });
   }
@@ -879,8 +980,10 @@ export class TelemetryController {
     await this.loadProtocol(resourceId, 'tm.protocol.open', this.selectedId, false);
   }); }
   private async loadProtocol(resourceId: string, method: 'tm.protocol.open' | 'tm.protocol.snapshot', modelId: string, preserveView: boolean, requireProtocolSet = false) {
+    const epoch = this.viewEpoch;
     const info = await this.request(method, { resourceId, offset: 0, limit: 1000, ...(requireProtocolSet ? { requireProtocolSet } : {}) }, modelId), definitions = [...(info.definitions ?? info.telemetry ?? [])];
     for (let offset = definitions.length; offset < Number(info.total ?? definitions.length);) { const part = await this.request('tm.protocol.snapshot', { resourceId, offset, limit: 1000 }, modelId), rows = part.definitions ?? part.telemetry ?? []; if (!rows.length) throw new Error('协议分页未返回剩余遥测定义。'); definitions.push(...rows); offset = definitions.length; }
+    if (!this.activeView(modelId, epoch)) return;
     const current = this.states.get(modelId) ?? initial(modelId);
     if (preserveView && (current.dirty || current.editor?.dirty || (method === 'tm.protocol.snapshot' && current.busy))) {
       if (current.dirty || current.editor?.dirty) this.patch({ externalChange: true }, modelId);
@@ -1449,10 +1552,11 @@ export class TelemetryController {
     const state = this.getSnapshot(), modelId = state.modelId;
     this.patch({ tableDisplay: { ...state.tableDisplay, ...patch },
       ...(typeof patch.twoColumns === 'boolean' ? { twoColumns: patch.twoColumns } : {}) }, modelId);
-    if (modelId) void this.request('tm.preferences.update', { preferences: { tableDisplay: patch } }, modelId)
+    if (modelId && this.isPanelOwner()) void this.savePreferences(modelId, { tableDisplay: patch })
       .catch(error => this.patch({ notice: '显示设置未保存：' + (error instanceof Error ? error.message : String(error)) }, modelId));
   }
   saveWorkspaceDock(value: WorkspaceDockPreference) {
+    if (!this.isPanelOwner() || !this.selectedId) return;
     const modelId = this.selectedId;
     const pages = this.getSnapshot().pages;
     const saved = new Set(pages.filter(page => page.saved && !page.dirty).map(page => page.id));
@@ -1467,11 +1571,10 @@ export class TelemetryController {
       splitRatio: Math.max(0.25, Math.min(0.75, Number(value.splitRatio) || 0.5)),
     };
     this.patch({ workspaceDock: dock }, modelId);
-    clearTimeout(this.workspaceDockTimers.get(modelId));
-    this.workspaceDockTimers.set(modelId, setTimeout(() => {
-      void this.request('tm.preferences.update', { preferences: { workspaceDock: dock } }, modelId)
-        .catch(error => this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId));
-    }, 250));
+    // The splitter already persists on pointer-up. Start saving immediately so
+    // closing the detached window cannot discard a queued debounce timer.
+    void this.savePreferences(modelId, { workspaceDock: dock })
+      .catch(error => this.patch({ error: error instanceof Error ? error.message : String(error) }, modelId));
   }
   beginSelection(request: TelemetryBrowseRequest) {
     const state = this.getSnapshot();
@@ -1746,6 +1849,6 @@ export class TelemetryController {
     }
     await this.addPlotPage(type, selected);
   }
-  hasUnsavedChanges() { return [...this.states.values()].some(s => s.editor?.dirty || s.dirty || s.pages.some(page=>!page.saved||page.dirty)); }
-  dispose() { this.cancelSelection(false); this.disposed = true; for (const controller of this.valueAbort.values()) controller.abort(); for (const timer of this.workspaceDockTimers.values()) clearTimeout(timer); this.off(); this.listeners.clear(); }
+  hasUnsavedChanges() { return this.preferenceWrites.size > 0 || [...this.states.values()].some(s => s.editor?.dirty || s.editor?.importDraft || s.dirty || s.pages.some(page=>!page.saved||page.dirty)); }
+  dispose() { this.cancelSelection(false); this.disposed = true; for (const controller of this.valueAbort.values()) controller.abort(); this.off(); this.listeners.clear(); }
 }

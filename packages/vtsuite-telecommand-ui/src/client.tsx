@@ -1,3 +1,4 @@
+import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { createVtModeControl } from './vt-mode-control.js';
@@ -42,10 +43,12 @@ import { Modals } from './modals.js';
 import styles from './styles.css';
 import professionalStyles from './professional.css';
 import resourceStyles from './resources.css';
+import { shouldMountPlugin } from '../../vtsuite-library-ui/src/standalone-window.js';
 const PANEL = 'vtsuite-telecommand' as MainPanelId;
 declare module '@deepseek-ai/dsh-client-ui-slots' { interface SlotMap { 'vtsuite.tc-agent': { kind: 'single'; scope: 'session' } } }
 export const inject = ['slots', 'layout', 'remote', 'sessions', 'uiWorkspace', 'vtsuiteWorkbench'];
 export async function apply(root: Context) {
+  if (!shouldMountPlugin(PANEL)) return;
   await root.remote.$mount(telecommandRemote);
   root.inject(['remote.vtsuiteTc', 'vtsuiteWorkbench'], mount);
 }
@@ -55,6 +58,7 @@ function mount(root: Context) {
   const call: TcCall = async (operation, args, signal) => { const result = await remote.vtsuiteTc.request(operation, args, signal); if (!result.ok) throw new Error(result.error?.message ?? '遥控 Host 连接失败。'); return result.value; };
   const { library, EventLog } = ctx.vtsuiteWorkbench, controller = new TelecommandController(library, call);
   const openModelFileDialog = (action: 'create' | 'import') => {
+    if (!library.isPanelOwner(PANEL)) return ctx.vtsuiteWorkbench.links?.telecommandResource?.(action, '');
     if (!library.getSnapshot().selectedId) return;
     ctx.layout.selectPanel(PANEL);
     if (action === 'create') controller.patch({ modal: { kind: 'protocol-file', action } });
@@ -67,7 +71,9 @@ function mount(root: Context) {
       });
     }
   };
-  const telecommandResource = (action: 'edit' | 'copy', resourceId: string, name = '') => {
+  const telecommandResource = (action: 'edit' | 'copy' | 'create' | 'import', resourceId: string, name = '') => {
+    if (!library.isPanelOwner(PANEL)) throw new Error('遥控窗口已变更，请重试。');
+    if (action === 'create' || action === 'import') return openModelFileDialog(action);
     ctx.layout.selectPanel(PANEL);
     if (action === 'edit') {
       if (controller.getSnapshot().protocol?.resourceId === resourceId) {
@@ -103,19 +109,21 @@ function mount(root: Context) {
   const VtModeControl = createVtModeControl(call);
   ctx.slots.inject('conversation.input.left', () => ctx.slots.register({ name: 'conversation.input.left', id: 'vtsuite-vt-mode', order: 80 }, (props: PropsRuntime<'conversation.input.left'>) => <VtModeControl sessionId={props.sessionId}/>));
   ctx.effect(() => {
+    const unregister = library.registerPanelGuard(PANEL, controller.windowIssue);
     let active = false;
     const sync = () => {
-      const next = ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL;
-      if (next && !active) void controller.synchronizeResources();
+      const next = library.isPanelOwner(PANEL) && ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL;
+      const entered = next && !active;
       active = next;
+      if (entered) void controller.synchronizeResources();
     };
-    const off = ctx.layout.panelInfo.subscribe(sync);
+    const off = ctx.layout.panelInfo.subscribe(sync), offLibrary = library.subscribe(sync);
     const timer = setInterval(() => { if (active) void controller.synchronizeResources(); }, 2000);
     sync();
-    return () => { off(); clearInterval(timer); };
+    return () => { unregister(); off(); offLibrary(); clearInterval(timer); };
   });
   const pickDirectory = () => { const desktop = (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: { pick(): Promise<string | null> } }).__DSH_DIRECTORY_PICKER__; return desktop ? desktop.pick() : ctx.uiWorkspace.pickDirectory(); };
-  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telecommand-ui'; style.textContent = styles + professionalStyles + resourceStyles + splitStyles + explorerStyles + generationStyles + sendStyles + presetStyles + sceneStyles + headerStyles + compositionStyles; document.head.append(style); const before = (event: BeforeUnloadEvent) => { if (controller.hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; } }; const keys = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && controller.getSnapshot().protocol) { event.preventDefault(); void controller.saveProtocol(); } }; const pageHide = () => { void controller.flushPendingValues(); }; window.addEventListener('pagehide', pageHide); window.addEventListener('blur', pageHide); window.addEventListener('beforeunload', before); window.addEventListener('keydown', keys); return () => { style.remove(); window.removeEventListener('pagehide', pageHide); window.removeEventListener('blur', pageHide); window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', keys); void controller.dispose(); }; });
+  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telecommand-ui'; style.textContent = styles + professionalStyles + resourceStyles + splitStyles + explorerStyles + generationStyles + sendStyles + presetStyles + sceneStyles + headerStyles + compositionStyles; document.head.append(style); const before = (event: BeforeUnloadEvent) => { if (library.windows.guard(PANEL)) { event.preventDefault(); event.returnValue = ''; } }; const keys = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && library.isPanelOwner(PANEL) && ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && controller.getSnapshot().protocol) { event.preventDefault(); void controller.saveProtocol(); } }; const pageHide = () => { void controller.flushPendingValues(); }; window.addEventListener('pagehide', pageHide); window.addEventListener('blur', pageHide); window.addEventListener('beforeunload', before); window.addEventListener('keydown', keys); return () => { style.remove(); window.removeEventListener('pagehide', pageHide); window.removeEventListener('blur', pageHide); window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', keys); void controller.dispose(); }; });
   function Agent(props: PropsRuntime<'vtsuite.tc-agent'> & PropsRenderFactories) { return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>; }
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.tc-agent'> & PropsRenderFactories) {
     const state = useTc(controller), shared = useSyncExternalStore(library.subscribe, library.getSnapshot), model = shared.models.find(m => m.id === state.modelId);
@@ -149,6 +157,10 @@ function mount(root: Context) {
     }, [state.modelId, readyForVtc]);
     const [binSourceOpen, setBinSourceOpen] = useState(false);
     const [binImport, setBinImport] = useState<{ resourceId: string; name: string }>();
+    useEffect(() => {
+      if (!interfacesOpen && !binSourceOpen && !binImport && (!catalog || catalog === 'history')) return;
+      return library.registerPanelGuard(PANEL, () => '请先关闭遥控接口配置或导入窗口。');
+    }, [interfacesOpen, binSourceOpen, binImport, catalog]);
     useEffect(() => { setInterfacesOpen(false); setBinSourceOpen(false); setBinImport(undefined); }, [state.modelId]);
     useEffect(() => { void controller.refreshStatus(); }, []);
     useEffect(() => () => controller.dismissNotice(state.modelId), [controller, state.modelId]);
@@ -197,9 +209,9 @@ function mount(root: Context) {
           {state.presetFolder !== undefined && presets.length
             ? <PresetCatalog key={JSON.stringify([state.modelId, state.protocol?.resourceId, state.presetFolder])} controller={controller} state={state} commands={visiblePresets}/>
             : <BinCatalog interfaces={sendRoutes} controller={controller} state={state}/>}
-          <PendingPanel interfaces={sendRoutes} controller={controller} state={state} testing={ctx.vtsuiteWorkbench.testing}/>
+          <PendingPanel interfaces={sendRoutes} controller={controller} state={state} testing={(ctx.vtsuiteWorkbench.links ?? ctx.vtsuiteWorkbench).testing}/>
         </div>
-        {state.page === 'scenes' && <ScenePage model={state.modelId} controller={controller} testing={ctx.vtsuiteWorkbench.testing}/>}
+        {state.page === 'scenes' && <ScenePage model={state.modelId} controller={controller} testing={(ctx.vtsuiteWorkbench.links ?? ctx.vtsuiteWorkbench).testing}/>}
         <div className="vtc-cut-workspace" hidden={state.page !== 'split'}><ZlqSplitPage controller={controller} state={state}/></div>
         {(state.page === 'edit' || state.page === 'generate') && <CommandView controller={controller} state={state}/>}
       </React.Fragment>}</div>
@@ -226,6 +238,6 @@ function mount(root: Context) {
   }
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -90, label: '遥控' }, ({ size }) => <FeatureMark kind="telecommand" size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, (props: PropsRuntime<'vtsuite.explorer'> & { active: boolean }) => <Explorer controller={controller} library={library} active={props.active}/>));
-  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tc-agent': { kind: 'single', scope: 'session' } } }, Workspace));
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tc-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, PANEL, Workspace)));
   ctx.slots.inject('vtsuite.tc-agent', () => ctx.slots.register({ name: 'vtsuite.tc-agent' }, Agent));
 }

@@ -136,9 +136,12 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
   useEffect(() => { if (all.current) all.current.indeterminate = !!selected.length && selected.length < list.length; });
   useEffect(() => { setChecked(old => old.filter(k => list.some(r => r.key === k))); }, [list]);
   const rows = selected.length ? selected : list;
-  const openTransfer = () => {
+  const openTransfer = async () => {
     if (!testing?.commandDestination || !testing.addCommands) return c.patch({ error: '未加载测试细则插件。' });
-    const destination = testing.commandDestination();
+    let destination;
+    try { destination = await testing.commandDestination(); }
+    catch (err) { return c.patch({ error: err instanceof Error ? err.message : String(err) }, s.modelId); }
+    if (c.getSnapshot().modelId !== s.modelId || c.getSnapshot().modal !== s.modal) return;
     if (destination.modelId !== s.modelId) return c.patch({ error: '请将测试细则切换至当前型号。' });
     c.patch({ error: '', modal: { kind: 'pending-transfer', keys: rows.map(r => r.key), destination } });
   };

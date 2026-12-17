@@ -1032,6 +1032,32 @@ export class HistoryController {
     return { imported: variables.length, issues };
   }
   removeTemplate(index: number) { const templates = this.state.templates.filter((_, position) => position !== index); this.patch({ templates }); this.persistTemplates(); }
+  windowSnapshot() {
+    const { sourceDirectory, selectedSourceIds, selectedVariables, variableQuery, queryFrom, queryTo,
+      exactFromNs, exactToNs, draftValueMode, sampling, activeTabId, pendingVariables, pendingContext,
+      templates, tabs } = this.state;
+    return { sourceDirectory, selectedSourceIds, selectedVariables, variableQuery, queryFrom, queryTo,
+      exactFromNs, exactToNs, draftValueMode, sampling, activeTabId, pendingVariables, pendingContext, templates,
+      tabs: tabs.filter(tab => !tab.borrowedFigure).map(tab => ({
+        ...tab, rows: [], pages: [], pageIndex: 0, nextCursor: undefined, hasMore: true, selectedCells: [],
+        plotSeries: undefined, rawPacket: undefined, loading: false, loadingPlot: false, error: '',
+      })) };
+  }
+  releaseWindow() {
+    // The incoming owner needs the existing native handles. selectModel would close them.
+    this.cancelAll();
+    this.state = defaultState(this.state.modelId);
+    this.resultSequence = 0;
+    this.emit();
+  }
+  restoreWindow(snapshot: ReturnType<HistoryController['windowSnapshot']>) {
+    const { tabs, activeTabId } = snapshot;
+    const active = tabs.find(tab => historyTabKey(tab) === activeTabId) ?? tabs.at(-1);
+    this.resultSequence = tabs.length;
+    this.patch({ ...snapshot, modelId: this.state.modelId, activeTabId: active ? historyTabKey(active) : '' });
+    this.persistTemplates();
+    void this.loadSources(snapshot.sourceDirectory, undefined, { preserve: true });
+  }
   private persistTemplates() {
     try { localStorage.setItem(`vtsuite.history.templates.${this.state.modelId || 'workstation'}`, JSON.stringify(this.state.templates)); } catch { /* local template storage is optional */ }
   }

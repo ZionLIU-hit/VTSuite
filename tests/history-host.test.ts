@@ -1286,3 +1286,26 @@ test('a saved managed data root follows migrated recordings while a populated le
     assert.equal((await list()).directory, data);
   } finally { await service.dispose(); }
 });
+
+test('history window handoff keeps only live UI handles from the model and rejects late writes', async () => {
+  const { service, signal, model, otherModel, recordingDirectory } = await setup();
+  const ui = (operation: string, args: HistoryRecord = {}) => service.forUi(operation, { modelId: model.id, ...args }, signal);
+  try {
+    await ui('sources.list', { directory: recordingDirectory });
+    const { queryId } = await ui('query.open', {
+      sourceIds: ['S1'], variableIds: ['V1'], fromNs: '1760000000000000000', toNs: '1760000001000000000',
+    });
+    assert.ok(queryId);
+    const { epoch } = await ui('window.claim');
+    const state = { tabs: [{ queryId, title: '图一' }, { queryId: 'gone' }], templates: [{ name: '样例' }] };
+    assert.equal((await ui('window.publish', { epoch, version: 2, state })).status, 'OK');
+    assert.equal((await ui('window.publish', { epoch, version: 1, state })).status, 'STALE');
+    assert.equal((await ui('window.claim', { modelId: otherModel.id })).state, undefined);
+    const next = await ui('window.claim');
+    assert.deepEqual(next.state, { tabs: [{ queryId, title: '图一' }], templates: state.templates });
+    assert.equal((await ui('window.publish', { epoch, version: 3, state })).status, 'STALE');
+    await ui('window.publish', { epoch: next.epoch, version: 1, state });
+    await ui('query.close', { queryId });
+    assert.deepEqual((await ui('window.claim')).state, { tabs: [], templates: state.templates });
+  } finally { await service.dispose(); }
+});

@@ -1,3 +1,4 @@
+import { preparesSend } from '../../vtsuite-telecommand/src/send-method.js';
 import { bitDefinitionsIssue, resolvedEditorType, resolvedWireType } from './field-rules.js';
 import { headerOptions, isZlqCommand, serviceRoles } from './zlq-header.js';
 import { lookupPatch } from './zlq-header-editor-model.js';
@@ -60,6 +61,7 @@ function validateInitial(owner: string, field: Record<string, any>) {
 export interface TcState {
   presetFolder?: string;
   presetSession?: boolean;
+  presetInputsDirty?: boolean;
   canSyncPresetFields?: boolean;
   syncPresetFields?: boolean;
   catalogFilter?: import('./catalog-folders.js').CatalogFilter;
@@ -157,6 +159,21 @@ export class TelecommandController {
     await Promise.allSettled([...this.dirtyValueKeys].map(key => this.flushValueKey(key)));
     this.off();
   }
+  windowIssue = (): string | undefined => {
+    const s = this.getSnapshot();
+    if (s.modal?.kind === 'send' && s.modal.request?.state === 'PENDING_AUTH')
+      return '遥控发送尚在审核，请先完成审核或取消本次发送。';
+    if (s.busy) return '遥控正在' + s.busy + '，请等待操作完成。';
+    if (this.hasUnsavedChanges() || s.protocolDraft?.dirty)
+      return '遥控有未保存的修改，请先保存或撤销。';
+    if (s.reedit || s.presetInputsDirty)
+      return '遥控有临时指令参数，请先保存指令并退出重编辑或重置参数。';
+    if (s.modal && !['inspection', 'send-result', 'send'].includes(s.modal.kind))
+      return '请先完成或关闭遥控编辑窗口。';
+    if (s.pending.length) return '遥控待发区有 ' + s.pending.length + ' 条指令，请先处理并清空待发区。';
+    if (s.protocol && s.commandId && this.dirtyValueKeys.has(this.valueKey(s.modelId, s.protocol.resourceId, s.commandId)))
+      return '遥控最近输入尚未保存，请等待保存完成或重置参数。';
+  };
   hasUnsavedChanges() { return this.compositionDrafts.size > 0 || this.scenes.hasChanges() || [this.empty, ...this.states.values()].some(s => s.dirty || s.binSettingsDirty); }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.states.get(this.activeId) ?? this.empty;
@@ -204,6 +221,7 @@ export class TelecommandController {
       next.presetFolder = undefined;
     if (next.commandId !== prior.commandId || next.protocolDraft !== prior.protocolDraft || next.reedit) {
       next.presetSession = patch.presetSession ?? false;
+      next.presetInputsDirty = false;
     }
     if (next.commandId !== prior.commandId || next.protocolDraft !== prior.protocolDraft || !next.dirty ||
         next.added.length || next.removed.length || !Object.keys(next.edits).length) {
@@ -380,7 +398,25 @@ export class TelecommandController {
     if (definition && state.fieldQuery) await this.searchFields();
     await this.flushValues(state.modelId);
   }
-  async request(operation: string, args: Record<string, unknown> = {}, modelId = this.activeId, signal?: AbortSignal) {
+  async request(operation: string, args: Record<string, unknown> = {}, modelId = this.activeId, signal?: AbortSignal,
+    stillCurrent?: () => boolean) {
+    if (operation === 'confirm_send' || (operation === 'api' && preparesSend(args.method))) {
+      const panel = 'vtsuite-telecommand';
+      if (modelId !== this.activeId || this.library.isPanelOwner?.(panel) === false)
+        throw Error('遥控窗口或型号已变化，请在活动遥控窗口重新核对。');
+      if (this.library.checkWindowOwner) {
+        const before = this.library.windowContext();
+        await this.library.checkWindowOwner(panel, modelId);
+        const now = this.library.windowContext();
+        if (modelId !== this.activeId || !this.library.isPanelOwner(panel) ||
+            now.modelRevision !== before.modelRevision || now.backendInstanceId !== before.backendInstanceId ||
+            now.windowId !== before.windowId || now.clientId !== before.clientId)
+          throw Error('遥控窗口或型号已变化，请在活动遥控窗口重新核对。');
+        // The owner round trip must not invalidate the original row or review checks.
+        if (stillCurrent && !stillCurrent()) throw Error('发送指令或审核信息已变化，请重新核对。');
+        args = { ...args, windowContext: now };
+      }
+    }
     const result = await this.call(operation, { ...args, ...(modelId ? { modelId } : {}) }, signal);
     if (!allowed.has(result.status)) throw new Error(`${result.status}：${result.message ?? '操作未完成，请检查服务状态或资料。'}`);
     return result;
@@ -623,7 +659,7 @@ export class TelecommandController {
       originalFields: Object.fromEntries(fields.slice(0, 200).map((field, i) => [i, field])),
       fieldCount: fields.length, fieldMatchedCount: fields.length, nextFieldOffset: fields.length > 200 ? 200 : undefined,
       mode: 'protocol', page: 'generate', protocolTab: 'generate', reedit: undefined, specialSnapshot: undefined,
-      preview: undefined, previewStale: false, error: '', values, valuesRevision: state.valuesRevision + 1, presetSession: true,
+      preview: undefined, previewStale: false, error: '', values, valuesRevision: state.valuesRevision + 1, presetSession: true, presetInputsDirty: false,
     });
   }
   async selectCommand(commandId: string, reset = true, navigate?: 'edit' | 'generate') {
@@ -902,7 +938,7 @@ export class TelecommandController {
     const editing = this.getSnapshot();
     // Re-edit is a transient copy. Keep both the queue and recent inputs intact.
     if (editing.reedit || editing.presetSession) {
-      this.patch({ values: { ...editing.values, [name]: value }, valuesRevision: editing.valuesRevision + 1, previewStale: !!editing.preview });
+      this.patch({ presetInputsDirty: !!editing.presetSession, values: { ...editing.values, [name]: value }, valuesRevision: editing.valuesRevision + 1, previewStale: !!editing.preview });
       return;
     }
     const state = this.getSnapshot(), definition = this.definitionForValues(state), fields: Record<string, any>[] = definition?.parameters ?? [];
@@ -1539,8 +1575,9 @@ export class TelecommandController {
       const rows = sceneItems(id, parts, target);
       this.catalogChanged(id);
       if (toTesting) {
-        if (toTesting.commandDestination().modelId !== id) throw Error('测试细则型号不一致。');
-        const result = toTesting.addCommands(rows.map(pendingStep));
+        const destination = await toTesting.commandDestination();
+        if (this.activeId !== id || destination.modelId !== id) throw Error('测试细则型号不一致。');
+        const result = await toTesting.addCommands(rows.map(pendingStep), destination);
         if (!result.ok) throw Error(result.error);
         this.patch({ notice: '已转入 ' + result.count + ' 个场景步骤。' }, id);
       } else {
@@ -1679,11 +1716,13 @@ export class TelecommandController {
 
   private async dispatchOne(row: PendingItem, id: string, current: () => boolean, expectedRevision?: string, direct?: PendingRoute) {
     if (!current()) throw Error('指令、接口或草稿已变化，请重新核对。');
+    const reviewRevision = this.library.windowContext?.().modelRevision;
     const requestId = crypto.randomUUID();
     const result = await this.api('tc.send.prepare', { ...pendingInput(row), requestId,
       ...(expectedRevision ? { interfaceRevision: expectedRevision } : {}) }, id);
     const req = result.request;
-    if (!current() || result.status !== 'PENDING_AUTH' || req?.state !== 'PENDING_AUTH' ||
+    if (!current() || reviewRevision !== this.library.windowContext?.().modelRevision ||
+        result.status !== 'PENDING_AUTH' || req?.state !== 'PENDING_AUTH' ||
         req.requestId !== requestId || req.modelId !== id || !req.bindingMessage ||
         ((row.selectedRouteKey || row.controlSignature || req.target?.standardEnvelope === 'sunwise_control') &&
           (!req.target?.enabled || !acceptsContent(req.target, row.semantics, row.controlNode, !!row.controlSignature) ||
@@ -1703,7 +1742,7 @@ export class TelecommandController {
     // The imported command stays intact. Review the actual bytes and destination
     // returned by prepare for a manual route or a control command.
     if (row.selectedRouteKey || row.controlSignature || req.target?.standardEnvelope === 'sunwise_control') {
-      this.patch({ modal: { kind: 'send', request: req, routeReview: true,
+      this.patch({ modal: { kind: 'send', request: req, routeReview: true, reviewRevision,
         pendingKey: direct ? undefined : row.key, communicationRevision: this.getSnapshot().communicationRevision } }, id);
       return;
     }
@@ -1719,7 +1758,7 @@ export class TelecommandController {
       return state;
     };
     try {
-      const receipt = (await this.request('confirm_send', { requestId, bindingMessage: req.bindingMessage, decision: 'approve' }, id)).request;
+      const receipt = (await this.request('confirm_send', { requestId, bindingMessage: req.bindingMessage, decision: 'approve' }, id, undefined, current)).request;
       const state = finish(receipt);
       if (state === 'LOCAL_SEND_FAILED') this.patch({ error: row.name + ' 写入失败。' + (receipt?.error || '') }, id);
       else if (state !== 'LOCAL_UDP_WRITTEN') this.patch({ error: '请核对发令记录，本次不会自动重发。' }, id);
@@ -1741,9 +1780,10 @@ export class TelecommandController {
         try { await this.checkPending(row, id); }
         catch (error) { throw Error('「' + row.name + '」' + String(error)); }
       }
-      const latest = testing.commandDestination();
-      if (latest.modelId !== id || JSON.stringify(latest) !== JSON.stringify(destination)) throw Error('目标细则已变化，请取消后重新选择。');
-      const result = testing.addCommands(rows.map(pendingStep));
+      const expected = await destination;
+      const latest = await testing.commandDestination();
+      if (this.activeId !== id || latest.modelId !== id || JSON.stringify(latest) !== JSON.stringify(expected)) throw Error('目标细则已变化，请取消后重新选择。');
+      const result = await testing.addCommands(rows.map(pendingStep), expected);
       if (!result.ok) throw Error(result.error);
       this.patch({ modal: null, notice: '已转入 ' + result.count + ' 个步骤。' }, id);
     });
@@ -1751,9 +1791,12 @@ export class TelecommandController {
   async prepareSend(source: 'command' | 'bin' = 'command') {
     const s = this.getSnapshot(); if (s.dirty || source === 'bin' && s.binSettingsDirty) return this.patch({ error: source === 'bin' ? '请先保存 BIN 设置，再准备发送。' : '请先保存协议库修改，再准备发送。' });
     if (source === 'bin' ? !s.binId : !s.protocol || !s.commandId) return this.patch({ error: source === 'bin' ? '请先从 BIN 页选择要发送审核的文件。' : '请先在指令生成页选择一条指令。' });
-    await this.work('准备发送审核', async id => { const input = source === 'bin' ? { resourceId: s.binId, ...(s.binVerifiedHash ? { expectedVersion: s.binVerifiedHash } : {}) } : { protocolResourceId: s.protocol?.resourceId, commandId: s.commandId, parameters: s.values, targetType: s.definition?.target_type, ...(s.preview && !s.previewStale ? { expectedPayloadHash: s.preview.payloadHash } : {}) }; const result = await this.api('tc.send.prepare', { ...input, requestId: crypto.randomUUID() }, id); this.patch({ modal: { kind: 'send', request: result.request, checked: false } }, id); });
+    const reviewRevision = this.library.windowContext?.().modelRevision;
+    await this.work('准备发送审核', async id => { const input = source === 'bin' ? { resourceId: s.binId, ...(s.binVerifiedHash ? { expectedVersion: s.binVerifiedHash } : {}) } : { protocolResourceId: s.protocol?.resourceId, commandId: s.commandId, parameters: s.values, targetType: s.definition?.target_type, ...(s.preview && !s.previewStale ? { expectedPayloadHash: s.preview.payloadHash } : {}) }; const result = await this.api('tc.send.prepare', { ...input, requestId: crypto.randomUUID() }, id); this.patch({ modal: { kind: 'send', request: result.request, checked: false, reviewRevision } }, id); });
   }
-  async reviewRequest(requestId: string) { await this.work('读取发送请求', async id => { const result = await this.api('tc.command.status', { requestId }, id); this.patch({ modal: { kind: 'send', request: result.request, checked: false } }, id); }); }
+  async reviewRequest(requestId: string) {
+    const reviewRevision = this.library.windowContext?.().modelRevision;
+    await this.work('读取发送请求', async id => { const result = await this.api('tc.command.status', { requestId }, id); this.patch({ modal: { kind: 'send', request: result.request, checked: false, reviewRevision } }, id); }); }
   private reviewedResult(id: string, modal: NonNullable<TcState['modal']>, result: TcResult) {
     const req = modal.request, receipt = result.request;
     // A mismatched receipt must not replace the reviewed packet or update another queue row.
@@ -1785,6 +1828,8 @@ export class TelecommandController {
     if (modal?.kind !== 'send' || request?.state !== 'PENDING_AUTH' ||
         (expectedRequestId && expectedRequestId !== request.requestId)) return;
     await this.work('提交审核结果', async id => {
+      if (decision === 'approve' && modal.reviewRevision !== this.library.windowContext?.().modelRevision)
+        throw Error('审核期间型号已变更，请取消本次请求并重新核对。');
       if (modal.routeReview && decision === 'approve') {
         if (!expectedRequestId) throw Error('请核对当前请求后再发送。');
         if (Date.now() >= request.binding?.expiresUtcMs) throw Error('发送请求已过期，请取消后重新核对。');
@@ -1794,7 +1839,14 @@ export class TelecommandController {
           throw Error('指令或接口已改变，请取消后重新核对。');
       }
       try {
-        const result = await this.request('confirm_send', { requestId: request.requestId, bindingMessage: request.bindingMessage, decision }, id);
+        const result = await this.request('confirm_send', {
+          requestId: request.requestId, bindingMessage: request.bindingMessage, decision,
+        }, id, undefined, () => {
+          const live = this.getSnapshot();
+          return live.modal === modal && (decision === 'deny' ||
+            (live.communicationRevision === s.communicationRevision && live.pending === s.pending &&
+              live.currentPending === s.currentPending && !(Date.now() >= request.binding?.expiresUtcMs)));
+        });
         this.reviewedResult(id, modal, result);
       } catch (error) {
         try {

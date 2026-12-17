@@ -1,3 +1,4 @@
+import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import { TableOwner, SizingTable, useColumnSizing } from './column-sizing.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { PacketPlan } from './import-plan.js';
@@ -17,6 +18,7 @@ import { experimentDataSource, isProtocolDirectory, RECORDING_SUBDIRECTORY, reco
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark, TelemetryMark } from '../../vtsuite-library-ui/src/icons.js';
+import { isStandaloneWindow, shouldMountPlugin } from '../../vtsuite-library-ui/src/standalone-window.js';
 import { watchRecordingRecovery } from './recording-recovery.js';
 import { telemetryRemote, type TmCall } from './remote.js';
 import { TelemetryController, selectionLabels, packetDestination, collectPacketGroups, identity, definitionReferences, indexDefinitions, packetKey, packetKeyFromPageId, refKey, type TmState, type Definition, type Page } from './controller.js';
@@ -102,30 +104,46 @@ const PANEL = 'vtsuite-telemetry' as MainPanelId;
 declare module '@deepseek-ai/dsh-client-ui-slots' { interface SlotMap { 'vtsuite.tm-agent': { kind: 'single'; scope: 'session' } } }
 export const inject = ['slots', 'layout', 'remote', 'sessions', 'uiWorkspace', 'vtsuiteWorkbench'];
 const useTm = (controller: TelemetryController) => useSyncExternalStore(controller.subscribe, controller.getSnapshot);
-export async function apply(root: Context) { await root.remote.$mount(telemetryRemote); root.inject(['remote.vtsuiteTm', 'vtsuiteWorkbench'], mount); }
+export async function apply(root: Context) { if (!shouldMountPlugin(PANEL)) return; await root.remote.$mount(telemetryRemote); root.inject(['remote.vtsuiteTm', 'vtsuiteWorkbench'], mount); }
 function mount(root: Context) {
   const ctx = root as unknown as Omit<Context, 'sessions'> & { sessions: ISessions };
   const remote = ctx.remote as unknown as { vtsuiteTm: { request(operation: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; value?: any; error?: { message: string } }> } };
   const call: TmCall = async (operation, args, signal) => { const result = await remote.vtsuiteTm.request(operation, args, signal); if (!result.ok) throw new Error(result.error?.message ?? '遥测 Host 连接失败。'); return result.value; };
-  const { library, EventLog } = ctx.vtsuiteWorkbench, controller = new TelemetryController(library, call);
+  const { library, EventLog } = ctx.vtsuiteWorkbench, controller = new TelemetryController(library, call, isStandaloneWindow());
   function ProtocolImportButton({ fromLibrary = false, disabled = false }) {
     return <button type="button" role={fromLibrary ? 'menuitem' : undefined} disabled={disabled}
       onClick={() => {
+        if (!library.isPanelOwner(PANEL)) return ctx.vtsuiteWorkbench.links?.telemetryResource?.('open-import', '');
         controller.patch({ modal: { kind: 'open', importResource: true } });
         if (fromLibrary) ctx.layout.selectPanel(PANEL);
       }}>导入遥测协议／协议集…</button>;
   }
-  const monitoring = ctx.vtsuiteWorkbench.monitoring;
-  controller.addToMonitoring = monitoring ? definitions => monitoring.add(definitions) : undefined;
-  controller.testingSelection = () => ctx.vtsuiteWorkbench.testing;
-  controller.historySelection = () => ctx.vtsuiteWorkbench.history;
+  const links = ctx.vtsuiteWorkbench.links ?? ctx.vtsuiteWorkbench;
+  controller.addToMonitoring = definitions => {
+    if (links.monitoring) links.monitoring.add(definitions);
+    else controller.patch({ error: '请先启用状态监视。' });
+  };
+  controller.testingSelection = () => links.testing;
+  controller.historySelection = () => links.history;
   ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telemetry-ui'; style.textContent = styles + calloutStyles + vtmButtons + reviewStyles + basketStyles; document.head.append(style);
-    const timer = setInterval(() => { void controller.poll(false); }, 400); void controller.refresh();
-    const stopRecovery = watchRecordingRecovery(library, call);
-    const before = (e: BeforeUnloadEvent) => { if (controller.hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; } };
-    const keys = (e: KeyboardEvent) => { if (ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void controller.save(); } };
+    const standalone = isStandaloneWindow();
+    const stopGuard = library.registerPanelGuard(PANEL, () => controller.windowGuard());
+    const stopTransfer = library.beforePanelTransfer(PANEL, () => controller.flushPreferences());
+    const stopRecovery = standalone ? () => {} : watchRecordingRecovery(library, call);
+    let hiddenTicks = 0;
+    const timer = setInterval(() => {
+      if (!controller.isPanelOwner()) return;
+      if (document.visibilityState === 'hidden') {
+        hiddenTicks = (hiddenTicks + 1) % 5;
+        if (hiddenTicks !== 0) return;
+      } else hiddenTicks = 0;
+      void controller.poll(false);
+    }, 400);
+    if (controller.isPanelOwner()) void controller.refresh();
+    const before = (e: BeforeUnloadEvent) => { if (controller.isPanelOwner() && controller.hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; } };
+    const keys = (e: KeyboardEvent) => { if (controller.isPanelOwner() && ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void controller.save(); } };
     window.addEventListener('beforeunload', before); window.addEventListener('keydown', keys);
-    return () => { stopRecovery(); clearInterval(timer); style.remove(); window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', keys); controller.dispose(); };
+    return () => { stopGuard(); stopTransfer(); stopRecovery(); clearInterval(timer); style.remove(); window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', keys); controller.dispose(); };
   });
   function Agent(props: PropsRuntime<'vtsuite.tm-agent'> & PropsRenderFactories) { return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>; }
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.tm-agent'> & PropsRenderFactories) {
@@ -236,7 +254,10 @@ function mount(root: Context) {
       }
     };
     ctx.vtsuiteWorkbench.telemetryResource = (action, resourceId, name) => {
+      if (!library.isPanelOwner(PANEL)) throw new Error('遥测窗口已变更，请重试。');
       ctx.layout.selectPanel(PANEL);
+      if (action === 'new-protocol') return controller.beginNewProtocolDraft();
+      if (action === 'open-import') return controller.patch({ modal: { kind: 'open', importResource: true } });
       if(action==='edit')void controller.editRegisteredProtocol(resourceId);
       else if(action==='import')void controller.openFile(name ?? '',{resourceId},true);
       else if(action==='add-source')openProtocolSetAddSource(resourceId,name);
@@ -249,7 +270,8 @@ function mount(root: Context) {
   const createModelProtocol = async (resourceKind: 'tm_protocol' | 'tm_protocol_set') => {
     const modelId = library.getSnapshot().selectedId;
     if (!modelId) return;
-    ctx.layout.selectPanel(PANEL);
+    if (resourceKind === 'tm_protocol' && !library.isPanelOwner(PANEL)) return ctx.vtsuiteWorkbench.links?.telemetryResource?.('new-protocol', '');
+    if (library.isPanelOwner(PANEL)) ctx.layout.selectPanel(PANEL);
     if (resourceKind === 'tm_protocol') {
       controller.beginNewProtocolDraft();
       return;
@@ -288,7 +310,7 @@ function mount(root: Context) {
     <ProtocolImportButton fromLibrary/>));
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -89, label: '遥测' }, ({ size }) => <FeatureMark kind="telemetry" size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, () => <Explorer controller={controller}/>));
-  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tm-agent': { kind: 'single', scope: 'session' } } }, Workspace));
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tm-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, PANEL, Workspace)));
   ctx.slots.inject('vtsuite.tm-agent', () => ctx.slots.register({ name: 'vtsuite.tm-agent' }, Agent));
 }
 function usePacketGroups(state: TmState) {

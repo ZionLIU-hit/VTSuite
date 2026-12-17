@@ -46,7 +46,7 @@ export class SceneWorkspace {
     const labels={get:'读取场景',base:'读取底表',save:'保存场景',merge:'合并参数',restore:'打开场景',export:'导出工作簿',preview:'校验参数',generate:'生成场景'};
     set({busy:labels[action],notice:'',error:''});
     try {
-      if(options.dest==='testing' && (!options.testing || options.testing.commandDestination()?.modelId!==model))
+      if(options.dest==='testing' && (!options.testing || (await options.testing.commandDestination())?.modelId!==model))
         throw Error('请先在测试细则中选择当前型号。');
       const result=await this.tc.request('scene',{action,kind:d.kind,key:d.key,name,
         ...(options.group?{group:options.group}:{}),...(name===d.saved&&d.saved?{replace:true}:{}),

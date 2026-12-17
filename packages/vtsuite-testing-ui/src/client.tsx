@@ -1,3 +1,4 @@
+import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import selectionStyles from '../../vtsuite-telemetry-ui/src/selection-basket.css';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import specialStyles from '../../vtsuite-telecommand-ui/src/parameter-injection.css';
@@ -11,6 +12,9 @@ import type { PropsRenderFactories, PropsRenderSlots, PropsRuntime } from '@deep
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
+import { isStandaloneWindow, shouldMountPlugin } from '../../vtsuite-library-ui/src/standalone-window.js';
+import { telecommandRemote } from '../../vtsuite-telecommand-ui/src/remote.js';
+import { monitoringRemote } from '../../vtsuite-monitoring/src/remote.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
@@ -52,10 +56,10 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 declare module '../../vtsuite-library-ui/src/workbench.js' {
   interface VTSuiteWorkbench {
     testing?: {
-      addTelemetry(definitions: Json[]): void;
+      addTelemetry(definitions: Json[]): boolean | void;
       addCommand(payload: Json): void;
-      commandDestination(): CommandDestination;
-      addCommands(payloads: Json[]): CommandTransfer;
+      commandDestination(): CommandDestination | Promise<CommandDestination>;
+      addCommands(payloads: Json[], expected?: CommandDestination): CommandTransfer | Promise<CommandTransfer>;
     };
   }
 }
@@ -80,7 +84,14 @@ type ModalState =
   | MonitorModalState;
 
 export async function apply(root: Context) {
+  if (!shouldMountPlugin([PANEL, MONITOR_PANEL])) return;
   await root.remote.$mount(testingRemote);
+  // The standalone editor still reads saved command files and monitoring profiles.
+  // Mount the service contracts only, without either workspace or controller.
+  if (isStandaloneWindow()) {
+    await root.remote.$mount(telecommandRemote);
+    await root.remote.$mount(monitoringRemote);
+  }
   root.inject(['remote.vtsuiteTesting', 'vtsuiteWorkbench'], mount);
 }
 function getResult(response: unknown) {
@@ -95,12 +106,13 @@ function getResult(response: unknown) {
 function mount(ctx: Context) {
   const workbench: VTSuiteWorkbench = ctx.vtsuiteWorkbench;
   const { library, EventLog } = workbench;
+  const links = workbench.links ?? workbench;
   const remote = (ctx.remote as unknown as { vtsuiteTesting: Remote }).vtsuiteTesting;
   const rpcArgs = (args: Json) => JSON.parse(JSON.stringify(args)) as Json;
   const c = new TestingController(async (id, method, args) => getResult(await remote.request(id, method, rpcArgs(args))),
     async (id, method, args) => getResult(await remote[method](id, rpcArgs(args))));
-  const select = () => ctx.layout.selectPanel(PANEL);
-  const selectMonitor = () => ctx.layout.selectPanel(MONITOR_PANEL);
+  const select = () => library.windows.config ? library.showOwnedPanel(PANEL) : ctx.layout.selectPanel(PANEL);
+  const selectMonitor = () => library.windows.config ? library.showOwnedPanel(MONITOR_PANEL) : ctx.layout.selectPanel(MONITOR_PANEL);
   const reports = new ReportController({
     call: id => c.call(id), show: selectMonitor,
     notify: (id, message, error) => c.patch(error ? {error:message} : {notice:message}, id),
@@ -120,21 +132,54 @@ function mount(ctx: Context) {
     return () => { monitorModalListeners.delete(listener); };
   };
   const getMonitorModal = () => monitorModalState;
+  let launchOpen = false;
+  let lastRuntimeUpdate = 0;
   ctx.effect(() => {
     const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + resourceStyles + '\n' + browserStyles + '\n' + selectionStyles;
     document.head.append(style);
+    const guard = () => {
+      if (!library.isPanelOwner(PANEL)) return;
+      const { dirty, busy, liveRuns } = c.getSnapshot();
+      if (dirty) return '请先保存或放弃测试细则草稿。';
+      if (busy || launchOpen || monitorModalState?.kind === 'launch') return '请先完成当前测试操作。';
+      if (reports.get().runs) return '请先完成测试报告编辑。';
+      if (liveRuns.some(run => isLive(run.status))) return '测试正在运行，请在运行监视中确认结束后再切换。';
+    };
+    const unregister = library.registerPanelGuard(PANEL, guard);
     const sync = () => {
+      if (!library.isPanelOwner(PANEL)) {
+        reports.select('');
+        if (!library.windows.config && c.getSnapshot().modelId) {
+          setMonitorModal(undefined);
+          c.releaseWindow();
+        }
+        return;
+      }
       const modelId = library.getSnapshot().selectedId;
       if (modelId !== c.getSnapshot().modelId) setMonitorModal(undefined);
       c.selectModel(modelId);
       reports.select(modelId);
     };
     const off = library.subscribe(sync); sync();
+    // The run workspace may unmount while the test continues on the host.
+    let checkingRun = false;
+    const watchRun = setInterval(async () => {
+      const { modelId, liveRuns } = c.getSnapshot();
+      if (!library.isPanelOwner(PANEL) || checkingRun || !modelId || Date.now() - lastRuntimeUpdate < 2500
+          || !liveRuns.some(run => isLive(run.status))) return;
+      checkingRun = true;
+      try {
+        const result = await c.call(modelId)<{ runs?: Run[]; run?: Run }>('test.run.snapshot');
+        if (c.getSnapshot().liveRuns === liveRuns && library.isPanelOwner(PANEL))
+          c.patch({ liveRuns: result.runs ?? (result.run ? [result.run] : []) }, modelId);
+      } catch { /* A failed read cannot establish that the run has stopped. */ }
+      finally { checkingRun = false; }
+    }, 2500);
     const previous = workbench.testing;
     const previousReports = workbench.report;
     workbench.report = reports;
     const actions = {
-      addTelemetry: (definitions: Json[]) => { if (c.addTelemetry(definitions)) select(); },
+      addTelemetry: (definitions: Json[]) => { if (!c.addTelemetry(definitions)) return false; select(); return true; },
       addCommand: (payload: Json) => { if (c.addCommand(payload)) select(); },
       commandDestination: () => c.commandDestination(),
       addCommands: (payloads: Json[]) => {
@@ -144,10 +189,10 @@ function mount(ctx: Context) {
       },
     };
     workbench.testing = actions;
-    const warnUnsaved = (event: BeforeUnloadEvent) => { if (c.getSnapshot().dirty) { event.preventDefault(); event.returnValue = ''; } };
+    const warnUnsaved = (event: BeforeUnloadEvent) => { if (guard()) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', warnUnsaved);
     return () => {
-      off(); style.remove(); window.removeEventListener('beforeunload', warnUnsaved);
+      off(); unregister(); clearInterval(watchRun); style.remove(); window.removeEventListener('beforeunload', warnUnsaved);
       reports.dispose();
       if (workbench.report === reports) workbench.report = previousReports;
       if (workbench.testing === actions) workbench.testing = previous;
@@ -193,6 +238,10 @@ function mount(ctx: Context) {
     const [agentOpen, setAgentOpen] = useState(false);
     const [eventsCollapsed, setEventsCollapsed] = useState(true);
     const [modal, setModal] = useState<ModalState>();
+    useEffect(() => {
+      launchOpen = modal?.kind === 'launch';
+      return () => { launchOpen = false; };
+    }, [modal]);
     const [importGuard, setImportGuard] = useState(false);
     const modelId = state.modelId;
     const model = shared.models.find(item => item.id === modelId);
@@ -244,10 +293,10 @@ function mount(ctx: Context) {
     };
     const spreadsheets = choices.filter(item => /\.xlsx?$/i.test(item.item.absolutePath));
     const directories = sources.filter(item => item.type === 'directory').map(item => ({ id: item.sourceId, label: item.displayName }));
-    const telemetry = workbench.telemetrySelection;
+    const telemetry = links.telemetrySelection;
     const definitions = useSyncExternalStore(telemetry?.subscribe ?? noSelection, () => telemetry?.definitions(modelId)) ?? [];
     const browse = (complete: (rows: Json[]) => void, limit = 30, title = '正在选择遥测') => {
-      if (!telemetry || !definitions.length) {
+      if (!telemetry || (!telemetry.remote && !definitions.length)) {
         c.patch({ error: '请先在遥测显示中加载协议。' });
         return;
       }
@@ -415,15 +464,15 @@ function mount(ctx: Context) {
           : <Running onMetaChange={() => c.bumpMonitor()} reportPolicy={report.policy} onReportPolicy={reports.setPolicy} onReport={reports.openRecords} key={modelId} modelId={modelId} call={call} initialRun={state.initialRun}
             monitorTarget={state.monitorTarget}
             refreshTick={state.monitorRefreshTick}
-            onSyncRuntime={(liveRuns, queue) => { c.patch({ liveRuns, queue }, modelId); reports.observe(liveRuns); }}
+            onSyncRuntime={(liveRuns, queue) => { lastRuntimeUpdate = Date.now(); c.patch({ liveRuns, queue }, modelId); reports.observe(liveRuns); }}
             onLaunchPublication={(mode, publication, opts) => setMonitorModal({
               kind: 'launch', mode, publication,
               selectedSteps: opts?.selectedSteps, parentRunId: opts?.parentRunId, runPurpose: opts?.runPurpose,
             })}
             onReviseSpec={reviseSpec}
             confirmStep={async args => c.ui(modelId, 'confirmStep', args) as Promise<{ run: Run }>}
-            onHistory={workbench.history ? event => {
-              workbench.history?.fromEvent({ ...event, modelId });
+            onHistory={links.history ? event => {
+              links.history?.fromEvent({ ...event, modelId });
               ctx.layout.selectPanel('vtsuite-history' as MainPanelId);
             } : undefined}/>}
         {modelId && <EventLog modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
@@ -458,8 +507,8 @@ function mount(ctx: Context) {
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: MONITOR_PANEL, order: -85, label: '运行监视' }, ({ size }) => <FeatureMark kind="running" size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, Explorer));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: MONITOR_PANEL }, RunExplorerPane));
-  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.testing-agent': { kind: 'single', scope: 'session' } } }, Workspace));
-  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: MONITOR_PANEL, children: { 'vtsuite.testing-run-agent': { kind: 'single', scope: 'session' } } }, MonitorWorkspace));
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.testing-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, PANEL, Workspace)));
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: MONITOR_PANEL, children: { 'vtsuite.testing-run-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, MONITOR_PANEL, MonitorWorkspace)));
   ctx.slots.inject('vtsuite.testing-agent', () => ctx.slots.register({ name: 'vtsuite.testing-agent' }, Agent));
   ctx.slots.inject('vtsuite.testing-run-agent', () => ctx.slots.register({ name: 'vtsuite.testing-run-agent' }, RunAgent));
 }

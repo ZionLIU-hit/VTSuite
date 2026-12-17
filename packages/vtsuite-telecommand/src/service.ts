@@ -14,6 +14,7 @@ import { AgentWorkflows, type ProtocolProposal } from './agent-workflows.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { COMMAND_CATEGORY, isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { ModelCommunicationSettingsService, type ModelCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
+import { preparesSend } from './send-method.js';
 const api = new Set([
   'composition.preview', 'composition.save', 'composition.list',
   'protocol.patch.begin', 'protocol.patch.append', 'protocol.patch.cancel',
@@ -207,7 +208,7 @@ export class TelecommandService {
       else if (this.pickedProtocolImports.has(token)) picked.committing = false;
     }
   }
-  async request(method: string, args: Record<string, unknown>, scope: NativeModelScope, signal: AbortSignal, pickedFile?: { absolutePath: string; category: string }): Promise<Record<string, unknown>> {
+  async request(method: string, args: Record<string, unknown>, scope: NativeModelScope, signal: AbortSignal, pickedFile?: { absolutePath: string; category: string }, checkOwner?: () => void): Promise<Record<string, unknown>> {
     signal.throwIfAborted();
     if (!api.has(method)) throw new RuntimeFailure('METHOD_NOT_FOUND', '未开放此遥控 API。');
     await this.startup;
@@ -229,7 +230,7 @@ export class TelecommandService {
       if (method === 'tc.interface.review') return this.communications.review(scope.modelId, target, args.configuration, String(args.expectedRevision ?? settings.revision), signal);
       return this.communications.update(scope.modelId, target, args.configuration, String(args.expectedRevision ?? settings.revision), undefined, signal);
     });
-    const createsSend = ['tc.send.prepare', 'tc.command.send', 'tc.bin.send', 'tc.artifact.send'].includes(method);
+    const createsSend = preparesSend(method);
     if (method.startsWith('tc.composition.')) {
       this.access.checkReferences(scope, args);
       // A composition is always local. Use the same interface snapshot as a generated
@@ -311,6 +312,8 @@ export class TelecommandService {
         await writeFile(payloadFile, JSON.stringify(payload), { flag: 'wx' });
         input.tcPayloadId = tcPayloadId;
       }
+      // Recheck at dispatch, after asynchronous scope and interface resolution.
+      if (createsSend) checkOwner?.();
       try { result = await this.runtime.call(method, input, signal, timeout); }
       catch (error) {
         if (!operationId || signal.aborted) throw error;
@@ -456,7 +459,9 @@ export class TelecommandService {
     } while (true);
     this.policy.requireFields(missing);
   }
-  async forModel(method: string, args: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> { return this.request(method, args, await this.access.forModel(args.modelId, signal), signal); }
+  async forModel(method: string, args: Record<string, unknown>, signal: AbortSignal, checkOwner?: () => void): Promise<Record<string, unknown>> {
+    return this.request(method, args, await this.access.forModel(args.modelId, signal), signal, undefined, checkOwner);
+  }
   async forAgent(method: string, args: Record<string, unknown>, agentId: string | undefined, signal: AbortSignal): Promise<Record<string, unknown>> {
     const scope = await this.access.forAgent(agentId, args.modelId, signal);
     if (agentId) this.linkedSessions.add(agentId);
@@ -498,8 +503,9 @@ export class TelecommandService {
     if (action === 'save' && result.status === 'OK') this.revisions.set(scope.modelId, (this.revisions.get(scope.modelId) ?? 0) + 1);
     return result;
   }
-  async confirmForOperator(args: Record<string, unknown>, signal: AbortSignal) {
+  async confirmForOperator(args: Record<string, unknown>, signal: AbortSignal, checkOwner?: () => void) {
     const scope = await this.configuredScope(await this.access.forModel(args.modelId, signal), signal, true);
+    checkOwner?.();
     return this.runtime.confirmOperatorAction('tc.send.confirm', this.access.nativeArguments(scope, args), signal);
   }
   async updateInterfaceForOperator(args: Record<string, unknown>, signal: AbortSignal) {

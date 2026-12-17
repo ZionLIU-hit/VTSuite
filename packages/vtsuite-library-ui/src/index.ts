@@ -1,3 +1,4 @@
+import { WindowBridgeHost } from './window-bridge-host.js';
 import { categoryPaths, isProtocolDirectory, isRecordingSidecar, RESOURCE_CATEGORIES, resourceCategory, sourceResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import type { Context } from '@deepseek-ai/cordis';
@@ -24,13 +25,16 @@ import { runtimeErrorResult } from '../../vtsuite-runtime-host/src/access.js';
 import type { EventsService } from '../../vtsuite-events/src/index.js';
 import { ModelCommunicationSettingsService, type CommunicationTarget } from '../../vtsuite-library/src/catalog/communication-settings.js';
 import { listRegisteredDirectoryChildren, DirectoryBrowseError } from './directory-browser.js';
+import { WindowManager, type WindowAuthenticator, type WindowWebServer } from './window-manager.js';
 export { libraryRemote } from './remote.js';
 export const name = 'vtsuite-library-ui';
 export const inject = ['vtsuiteLibrary', 'typert', 'tools', 'sessionController', 'workspaceRegistry'];
 export class LibraryUiHost extends TypertRemoteService {
+  private readonly windowBridge = new WindowBridgeHost();
   static inject = inject;
   private readonly telemetryKinds = new TelemetryFileKinds();
   private readonly communicationSettings: ModelCommunicationSettingsService;
+  readonly windowManager = new WindowManager();
   constructor(ctx: Context) {
     super(ctx, 'vtsuiteLibraryUi', { namespace: 'vtsuiteLibrary' });
     const { catalog } = ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
@@ -38,6 +42,7 @@ export class LibraryUiHost extends TypertRemoteService {
     try { tc = ctx.get('vtsuiteTelecommand') as TelecommandService | undefined; } catch { /* TC can be disabled independently. */ }
     this.communicationSettings = tc?.communications ?? new ModelCommunicationSettingsService(catalog, () => undefined);
     (ctx.typert as TypertRegistry).register({ package: libraryRemote.package, face: 'host', schemas: [], model: { services: [], events: [], objects: [] }, invocations: libraryRemote.descriptors });
+    ctx.effect(() => () => this.windowManager.dispose());
   }
   @Remote
   async request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
@@ -158,7 +163,42 @@ export class LibraryUiHost extends TypertRemoteService {
     };
     if (!args || typeof args !== 'object' || Array.isArray(args)) return { status: 'INVALID_ARGUMENT', message: '需要参数对象。' };
     try {
-      if (operation === 'catalog_status') return { status: 'OK', catalogRevision: await catalog.revision(signal) };
+      if (operation === 'window_bridge') return this.windowBridge.handle(args, this.windowManager);
+      if (operation === 'window_open') {
+        // Never trust a renderer-provided origin, including a loopback port.
+        const connection = this.ctx.get('connection') as WindowAuthenticator | undefined;
+        const webServer = this.ctx.get('webServer') as WindowWebServer | undefined;
+        return JSON.parse(JSON.stringify(await this.windowManager.openWindow({
+          pluginId: String(args.pluginId ?? ''),
+          label: typeof args.label === 'string' ? args.label : undefined,
+          modelId: typeof args.modelId === 'string' ? args.modelId : undefined,
+          width: typeof args.width === 'number' ? args.width : undefined,
+          height: typeof args.height === 'number' ? args.height : undefined,
+          screenX: typeof args.screenX === 'number' ? args.screenX : undefined,
+          screenY: typeof args.screenY === 'number' ? args.screenY : undefined,
+        }, { connection, webServer })));
+      }
+      if (operation === 'window_heartbeat') {
+        return this.windowManager.heartbeat(
+          String(args.windowId ?? ''), String(args.pluginId ?? ''),
+          String(args.backendInstanceId ?? ''), String(args.clientId ?? ''),
+          typeof args.modelId === 'string' ? args.modelId : undefined,
+          typeof args.guardReason === 'string' ? args.guardReason : '',
+          typeof args.previousClientId === 'string' ? args.previousClientId : undefined,
+        );
+      }
+      if (operation === 'window_set_model') {
+        return this.windowManager.setActiveModel(String(args.modelId ?? ''),
+          typeof args.expectedModelRevision === 'number' ? args.expectedModelRevision : undefined);
+      }
+      if (operation === 'window_close' || operation === 'window_release') {
+        return this.windowManager.closeWindow(String(args.windowId ?? ''), String(args.backendInstanceId ?? ''),
+          String(args.clientId ?? ''), operation === 'window_release');
+      }
+      if (operation === 'window_list') return { status: 'OK', ...this.windowManager.getSharedState() };
+      if (operation === 'catalog_status') {
+        return { status: 'OK', catalogRevision: await catalog.revision(signal), ...this.windowManager.getSharedState() };
+      }
       if (operation === 'snapshot') {
         const catalogRevision = await catalog.revision(signal);
         const models = await call('model_list', {}), sources = await call('source_list', {});
@@ -178,7 +218,7 @@ export class LibraryUiHost extends TypertRemoteService {
           return classification ? { ...source, telemetryKind: classification.kind, telemetryName: classification.name,
             documentType: classification.documentType, documentValid: classification.valid, documentError: classification.reason } : source;
         }));
-        return { status: 'OK', models: enhanced, sources: identified, catalogPath: catalog.filename, catalogRevision };
+        return { status: 'OK', models: enhanced, sources: identified, catalogPath: catalog.filename, catalogRevision, ...this.windowManager.getSharedState() };
       }
       if (operation === 'project_organize') return await project.organize(args.modelId, signal);
       if (operation === 'project_initialize') return await project.initialize(args, signal);

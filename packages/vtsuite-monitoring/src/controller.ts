@@ -8,6 +8,7 @@ export class MonitorController {
   getSnapshot=()=>this.state;
   subscribe=(fn:()=>void)=>{this.listeners.add(fn);return()=>{this.listeners.delete(fn);};};
   patch(p:Partial<MonitorState>,modelId=this.state.modelId){const state={...(this.states.get(modelId)??this.state),...p};this.states.set(modelId,state);if(this.state.modelId===modelId){this.state=state;this.listeners.forEach(fn=>fn());}}
+  releaseWindow(){this.selectModel('');this.states.clear();}
   selectModel(modelId:string){if(this.state.modelId===modelId)return;this.states.set(this.state.modelId,this.state);this.state=this.states.get(modelId)??this.fresh(modelId);this.listeners.forEach(fn=>fn());void this.refresh();}
   async request(op:string,args:Json={},modelId=this.state.modelId){const result=await this.call(op,{...args,modelId});if(result.status!=='OK')throw new Error(result.message??result.status);
     if (result.runtime) this.runtimeObserved?.(modelId,result.runtime);
