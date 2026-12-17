@@ -117,3 +117,17 @@ export function protocolStructures<T extends Command>(commands: readonly T[]): P
 export function presetCommands<T extends Command>(commands: readonly T[]): T[] {
   return index(commands).presets as T[];
 }
+
+// Project each template once. Searching for a particular instance must not
+// move a shared template to the folder of that one search result.
+export function structureCategory(group: ProtocolStructure) {
+  const path = (row: Command) => String(row.category || '未分类').split('/').filter(Boolean);
+  const common = path(group.members[0]);
+  for (const row of group.members.slice(1)) {
+    const parts = path(row);
+    const mismatch = common.findIndex((part, i) => part !== parts[i]);
+    if (mismatch >= 0) common.length = mismatch;
+    if (!common.length) return '共享协议';
+  }
+  return common.join('/') || '未分类';
+}

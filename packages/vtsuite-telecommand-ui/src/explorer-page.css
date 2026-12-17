@@ -58,7 +58,10 @@
 .vtc-explorer .vtc-library-switch button[aria-pressed=true]{background:var(--tc-bg,#fff);color:var(--tc-accent);font-weight:600;box-shadow:0 1px 3px #1232}
 .vtc-explorer .vtc-structure-row{display:flex;align-items:center;gap:6px;justify-content:space-between;width:100%;text-align:left;padding:6px 8px;background:transparent;border:0}
 .vtc-explorer .vtc-structure-row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.vtc-explorer .vtc-structure-row small{flex:none;font-size:12px;color:var(--tc-muted);font-variant-numeric:tabular-nums}
+.vtc-explorer .vtc-template-line{display:flex;align-items:center}
+.vtc-explorer .vtc-template-line .vtc-structure-row{min-width:0;flex:1}
+.vtc-explorer .vtc-template-instances:hover{color:var(--tc-accent)}
+.vtc-explorer .vtc-template-instances{background:transparent;border:0;padding:5px 6px;flex:none;font-size:12px;color:var(--tc-muted);font-variant-numeric:tabular-nums}
 .vtc-explorer .vtc-structure-row:hover{background:color-mix(in srgb,var(--tc-muted) 8%,transparent)}
 .vtc-explorer .vtc-structure-row[aria-pressed=true]{background:color-mix(in srgb,var(--tc-accent) 11%,transparent);color:var(--tc-accent);box-shadow:inset 3px 0 var(--tc-accent)}
 .vtc-preset-choice{display:flex;gap:7px;align-items:center;min-width:0}

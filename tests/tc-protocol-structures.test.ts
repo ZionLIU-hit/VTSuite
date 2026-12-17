@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createProtocolDraft, replaceCommand } from '../packages/vtsuite-telecommand-ui/src/protocol-draft.js';
-import { presetCommands, protocolStructures } from '../packages/vtsuite-telecommand-ui/src/protocol-structures.js';
+import { presetCommands, protocolStructures, structureCategory } from '../packages/vtsuite-telecommand-ui/src/protocol-structures.js';
 
 function preset(id: string, value = '0') {
   return {
@@ -73,4 +73,13 @@ test('editable defaults are preserved as values and draft replacement refreshes 
   const changed = replaceCommand(original, 'B', { ...b, parameters: [{ name: '值', default_value: 0, unit: 's' }] });
   assert.equal(protocolStructures(changed.commands).length, 2);
   assert.equal(protocolStructures(original.commands), groups);
+});
+
+test('category view assigns one stable folder to every protocol, independent of instance count', () => {
+  const first = {...preset('a'), category:'设备/甲'};
+  const second = {...preset('b'), category:'设备/乙'};
+  const other = {...preset('c'), category:'主控/甲'};
+  assert.deepEqual(protocolStructures([first]).map(structureCategory), ['设备/甲']);
+  assert.deepEqual(protocolStructures([first,second]).map(structureCategory), ['设备']);
+  assert.deepEqual(protocolStructures([first,second,other]).map(structureCategory), ['共享协议']);
 });

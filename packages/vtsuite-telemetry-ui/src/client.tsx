@@ -546,9 +546,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     setHidden(state.tableDisplay.hiddenColumns ?? defaultHiddenColumns);
     setDragWidths(undefined);
   }, [state.modelId, JSON.stringify(state.tableDisplay.widths), JSON.stringify(state.tableDisplay.hiddenColumns)]);
-  const {reading,code,choices,visible:columns} = useMemo(() =>
-    liveTableColumns(hidden,state.tableDisplay.mergeReadings,state.tableDisplay.mergeCodes),
-    [hidden,state.tableDisplay.mergeReadings,state.tableDisplay.mergeCodes]);
+  const {choices,visible:columns} = useMemo(() => liveTableColumns(hidden), [hidden]);
   useEffect(() => { if (sort && !columns.some(c=>c.key===sort.key)) setSort(undefined); },[columns,sort]);
   const paired = pairedDisplayEnabled(true, viewportWidth, columns, singleColumn);
   const fittedWidths = useMemo(() => fitColumnWidths(columns, widths, viewportWidth, paired),
@@ -716,7 +714,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
         && coordinate.column <= Math.max(cellSelection.anchor.column, cellSelection.focus.column);
       const selected = cellSelection ? inRange : selectedKeys.has(rowKey);
       const rowSelected = selectedKeys.has(rowKey);
-      const qualityClass = column.key !== 'quality' || !value?.quality ? ''
+      const qualityClass = column.key !== 'reading' || !value?.quality ? ''
         : ['INVALID', 'PARSE_ERROR'].includes(String(value.quality)) ? 'vtm-cell-quality-invalid'
         : value.quality === 'STALE' ? 'vtm-cell-quality-warning' : '';
       const stripeClass=liveRowStripe(paired ? logicalIndex % logicalCount : logicalIndex);
@@ -786,14 +784,12 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
       <details><summary>显示设置</summary><div className="vtm-dropdown vtm-live-columns">
         <label>字体<input type="number" min={10} max={24} value={fontSize} onChange={e => controller.display({ fontSize: Number(e.target.value) })}/></label>
         <label>行高<input type="number" min={22} max={48} value={rowHeight} onChange={e => controller.display({ rowHeight: Number(e.target.value) })}/></label>
-        <label><input type="checkbox" checked={reading} onChange={e=>controller.display({ mergeReadings:e.target.checked })}/>合并原始值、工程值和对查</label>
-        <label><input type="checkbox" checked={code} onChange={e=>controller.display({ mergeCodes:e.target.checked })}/>合并逻辑原码和物理字节</label>
         <div className="vtm-visible-columns">{choices.map(column => <label key={column.key}><input type="checkbox" checked={columns.includes(column)} onChange={event => {
           const fields = columnFields(column.key);
           const rest = hidden.filter(key=>!fields.includes(key));
           const next = event.target.checked ? rest : [...rest,...fields];
           setHidden(next);
-          controller.display({ hiddenColumns: next, mergeReadings:reading, mergeCodes:code });
+          controller.display({ hiddenColumns: next });
         }}/>{column.label}</label>)}</div>
       </div></details>
       <span className="vtm-flex"/><span>{rows.length} 项</span>

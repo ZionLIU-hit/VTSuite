@@ -1,4 +1,4 @@
-import { presetCommands, protocolStructures } from './protocol-structures.js';
+import { presetCommands, protocolStructures, structureCategory } from './protocol-structures.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { displayCommandCode } from './bin-identity.js';
 import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
@@ -28,19 +28,32 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   const filter = state.catalogFilter;
   const definitions = state.protocolDraft?.commands;
   const presets = React.useMemo(() => presetCommands(definitions ?? []), [definitions]);
-  const [originalTree, setOriginalTree] = useState(false);
-  const grouped = !!presets.length && !originalTree;
+  const [byCategory, setByCategory] = useState(false);
+  const [expanded, setExpanded] = useState('');
+  const grouped = !!presets.length;
+  useEffect(() => setExpanded(''), [state.modelId, state.protocol?.resourceId, state.commandQuery]);
   const presetView = !!presets.length && state.presetFolder !== undefined;
   const selectedFolder = presetView ? state.presetFolder : filter?.folder;
   const structures = React.useMemo(() => {
     if (!grouped || !definitions) return [];
     const matches = createSearchMatcher(state.commandQuery);
     return protocolStructures(definitions).flatMap(group => {
-      const choices = group.members.filter(c => matches([group.name, c.name, c.command_id, c.category, c.description,
+      const folder = structureCategory(group);
+      const choices = group.members.filter(c => matches([folder, group.name, c.name, c.command_id, c.category, c.description,
         displayCommandCode(c.command_id, c.metadata?.sunwise_control)]));
-      return choices.length ? [{ ...group, choices }] : [];
+      return choices.length ? [{ ...group, choices, folder }] : [];
     });
   }, [grouped, definitions, state.commandQuery]);
+  const sections = React.useMemo(() => {
+    const result = new Map<string, typeof structures>();
+    for (const group of structures) {
+      const key = byCategory ? group.folder : '';
+      if (!result.has(key)) result.set(key, []);
+      result.get(key)!.push(group);
+    }
+    return [...result.entries()];
+  }, [structures, byCategory]);
+  const visibleInstances = structures.find(group => group.key === expanded)?.choices ?? [];
   const presetFolders = React.useMemo(() => {
     const counts = new Map<string, number>();
     for (const row of presets) {
@@ -110,7 +123,8 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     controller.patch({ modal: { kind: 'resource-menu', context, x: event.clientX, y: event.clientY, ...extra } });
   };
   const selectCommandRow = (event: React.MouseEvent, commandId: string) => {
-    const ordered = state.commands.map(command => command.command_id), current = state.selectedCommandIds;
+    const ordered = (grouped ? visibleInstances : state.commands).map(command => command.command_id);
+    const current = grouped ? state.selectedCommandIds.filter(id => ordered.includes(id)) : state.selectedCommandIds;
     controller.patch({ selectedCommandIds: selectionFromTree(ordered, current, commandId, event) });
     if (!event.ctrlKey && !event.metaKey && !event.shiftKey) void controller.selectCommand(commandId, true);
   };
@@ -189,6 +203,33 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   const menu = state.modal?.kind === 'resource-menu' ? state.modal as MenuState : undefined;
   const pendingProtocol = state.dirty || state.protocolDraft?.dirty || state.externalChange;
   const categoryPaths = [...new Set(categories.flatMap(category => { const parts = category.split('/').filter(Boolean); return parts.map((_, index) => parts.slice(0, index + 1).join('/')); }))];
+  const renderCommand = (command: Record<string, any>) => {
+    const category = command.category || '未分类';
+    const multiSelected = state.selectedCommandIds.includes(command.command_id);
+    const selected = command.command_id === state.commandId || multiSelected;
+    return <button className={'vtc-command-row' + (selected ? ' is-selected' : '')} data-command-id={command.command_id} aria-selected={selected} key={command.command_id}
+      {...commandDragProps(!pendingProtocol && state.protocol?.resourceId ? {
+        kind: 'command', modelId: state.modelId, resourceId: state.protocol.resourceId,
+        name: command.name || command.command_id, commandId: command.command_id,
+      } : undefined)}
+      title={[command.name, command.command_id, command.description,
+        pendingProtocol ? '保存或刷新协议后可拖入测试细则' : '可拖入测试细则'].filter(Boolean).join('\n')}
+      onClick={event => selectCommandRow(event, command.command_id)}
+      onDoubleClick={() => { controller.patch({ selectedCommandIds: [command.command_id] }); void controller.selectCommand(command.command_id, true, 'generate'); }}
+      onContextMenu={event => {
+        const row = { commandId: command.command_id, category, name: command.name };
+        const selection = grouped ? visibleInstances.map(c => c.command_id).filter(id => state.selectedCommandIds.includes(id)) : state.selectedCommandIds;
+        if (selection.length > 1 && multiSelected) {
+          openMenu(event, 'protocol-commands', { ...row, commandIds: selection });
+        } else {
+          controller.patch({ selectedCommandIds: [command.command_id] });
+          openMenu(event, 'protocol-command', row);
+        }
+      }}>
+      <span className="vtc-command-name">{command.name}</span>
+      <span className="vtc-command-id">{displayCommandCode(command.command_id, command.vtcNode ?? command.metadata?.sunwise_control)}</span>
+    </button>;
+  };
   const renderCategory = (category: string): React.ReactNode => {
     const children = categoryPaths.filter(path => path.includes('/') && path.slice(0, path.lastIndexOf('/')) === category);
     const direct = state.commands.filter(command => (command.category || '未分类') === category);
@@ -205,31 +246,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
         <small className="vtc-folder-count">{direct.length}</small>
       </button>
       {!collapsed && <div role="group">
-        {direct.map(command => {
-          const multiSelected = state.selectedCommandIds.includes(command.command_id);
-          const selected = command.command_id === state.commandId || multiSelected;
-          return <button className={'vtc-command-row' + (selected ? ' is-selected' : '')} data-command-id={command.command_id} aria-selected={selected} key={command.command_id}
-            {...commandDragProps(!pendingProtocol && state.protocol?.resourceId ? {
-              kind: 'command', modelId: state.modelId, resourceId: state.protocol.resourceId,
-              name: command.name || command.command_id, commandId: command.command_id,
-            } : undefined)}
-            title={[command.name, command.command_id, command.description,
-              pendingProtocol ? '保存或刷新协议后可拖入测试细则' : '可拖入测试细则'].filter(Boolean).join('\n')}
-            onClick={event => selectCommandRow(event, command.command_id)}
-            onDoubleClick={() => { controller.patch({ selectedCommandIds: [command.command_id] }); void controller.selectCommand(command.command_id, true, 'generate'); }}
-            onContextMenu={event => {
-              const row = { commandId: command.command_id, category, name: command.name };
-              if (state.selectedCommandIds.length > 1 && multiSelected) {
-                openMenu(event, 'protocol-commands', { ...row, commandIds: state.selectedCommandIds });
-              } else {
-                controller.patch({ selectedCommandIds: [command.command_id] });
-                openMenu(event, 'protocol-command', row);
-              }
-            }}>
-            <span className="vtc-command-name">{command.name}</span>
-            <span className="vtc-command-id">{displayCommandCode(command.command_id, command.vtcNode)}</span>
-          </button>;
-        })}
+        {direct.map(renderCommand)}
         {children.map(renderCategory)}
       </div>}
     </section>;
@@ -291,37 +308,64 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     {active && state.page === 'split' && <ZlqSplitSidebar controller={controller}/>}
     <div className="vtc-explorer-mode" hidden={!protocolPage}>
       <div className="vtc-tree-heading"><strong>{grouped ? '基础协议' : '遥控协议'} · {grouped ? structures.length : state.commandTotal}</strong>
-        {!!presets.length && <button className="vtc-clear-open" onClick={() => setOriginalTree(!originalTree)}>
-          {grouped ? '原目录' : '按模板'}</button>}
+        {grouped && <button className="vtc-clear-open" title="跨目录的基础协议只列一次。原分类见指令库中的预设指令" onClick={() => setByCategory(!byCategory)}>
+          {byCategory ? '平铺' : '按分类'}</button>}
       </div>
       <input aria-label="遥控指令搜索" title="多个关键词用空格分隔" placeholder="搜索编号、名称、分类或说明" value={state.commandQuery} onChange={event => controller.patch({ commandQuery: event.target.value })}/>
       {grouped ? <div className="vtc-command-tree" aria-label="协议结构" onContextMenu={e => openMenu(e,'protocol-empty')}
           onKeyDown={e => {
+            const row = (e.target as HTMLElement).closest('button');
+            if (!row) return;
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && row.matches('.vtc-command-row')) {
+              controller.patch({ selectedCommandIds: visibleInstances.map(c => c.command_id) });
+              e.preventDefault(); return;
+            }
             if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
-            const row = e.target as HTMLElement;
-            const next = e.key === 'ArrowUp' ? row.previousElementSibling : row.nextElementSibling;
+            const rows = Array.from(e.currentTarget.querySelectorAll('button:not(:disabled)'));
+            const next = rows[rows.indexOf(row) + (e.key === 'ArrowUp' ? -1 : 1)];
             if (next instanceof HTMLButtonElement) { e.preventDefault(); next.focus(); }
           }}>
-        {structures.map(group => {
-          const selected = group.members.some(row => row.command_id === state.commandId);
-          // Start a new scene from the single-slot definition. Exact instance
-          // searches and an already-selected combination still take precedence.
-          const row = group.choices.find(c => c.command_id === state.commandId)
-            ?? (group.scene ? group.choices.find(c => c.metadata.sunwise_control.unit_id === 1) : undefined)
-            ?? group.choices[0];
-          const code = displayCommandCode(row.command_id, row.metadata?.sunwise_control);
-          return <button key={group.key} className="vtc-structure-row" aria-pressed={selected} disabled={!!state.busy}
-            title={group.name + ' · ' + row.name + ' · ' + code}
-            onClick={() => {
-              if (state.commandId === row.command_id && state.definition && !state.reedit) return;
-              if (group.preset && state.page === 'generate') controller.openPreset(row.command_id);
-              else {
-                controller.patch({ selectedCommandIds: [row.command_id] });
-                void controller.selectCommand(row.command_id, true);
-              }
-            }}>
-            <span>{group.name}</span><small>{group.preset ? group.members.length + ' 实例' : code}</small>
-          </button>;
+        {sections.map(([folder, groups]) => {
+          const key = 'template:' + folder;
+          const collapsed = !!folder && collapsedCategories.includes(key);
+          return <section key={folder} className="vtc-category-node" style={{ '--tc-category-depth': 0 } as React.CSSProperties}>
+            {folder && <button className="vtc-category" title={folder} aria-expanded={!collapsed} onClick={() => toggleCategory(key)}>
+              <span aria-hidden="true">{collapsed ? '▸' : '▾'}</span>{FolderIcon}
+              <span className="vtc-category-name">{folder}</span><small className="vtc-folder-count">{groups.length}</small>
+            </button>}
+            {!collapsed && groups.map(group => {
+              const selected = group.members.some(row => row.command_id === state.commandId);
+              // Start a new scene from the single-slot definition. Exact instance
+              // searches and an already-selected combination still take precedence.
+              const row = group.choices.find(c => c.command_id === state.commandId)
+                ?? (group.scene ? group.choices.find(c => c.metadata.sunwise_control.unit_id === 1) : undefined)
+                ?? group.choices[0];
+              const code = displayCommandCode(row.command_id, row.metadata?.sunwise_control);
+              const open = expanded === group.key;
+              return <React.Fragment key={group.key}>
+                <div className="vtc-template-line">
+                  <button className="vtc-structure-row" aria-pressed={selected} disabled={!!state.busy}
+                    title={group.name + ' · ' + row.name + ' · ' + code}
+                    onClick={() => {
+                      if (state.commandId === row.command_id && state.definition && !state.reedit) return;
+                      if (group.preset && state.page === 'generate') controller.openPreset(row.command_id);
+                      else {
+                        controller.patch({ selectedCommandIds: [row.command_id] });
+                        void controller.selectCommand(row.command_id, true);
+                      }
+                    }}>
+                    <span>{group.name}</span>
+                  </button>
+                  <button className="vtc-template-instances" aria-expanded={open}
+                    title={group.preset ? '展开匹配的实例，可右键操作或拖入测试细则' : '展开指令操作'}
+                    onClick={() => setExpanded(open ? '' : group.key)}>
+                    {group.preset ? group.members.length + ' 实例' : code} {open ? '▴' : '▾'}
+                  </button>
+                </div>
+                {open && <div role="group" aria-label={group.name + '的实例'}>{group.choices.map(renderCommand)}</div>}
+              </React.Fragment>;
+            })}
+          </section>;
         })}
         {!structures.length && <p className="vtc-empty-note">没有匹配的协议结构。</p>}
       </div> : <div className="vtc-command-tree" role="tree" aria-label="协议指令" aria-multiselectable="true" ref={protocolList} onContextMenu={event => openMenu(event, 'protocol-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:protocol', event.currentTarget.scrollTop)}>

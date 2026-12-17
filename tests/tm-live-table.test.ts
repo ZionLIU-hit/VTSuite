@@ -152,26 +152,37 @@ test('clicking packets opens distinct packet tabs with source disambiguation and
   }
 });
 
-test('combined live readings keep exact values and byte order, including invalid data', () => {
-  const v = {hasData:true,quality:'VALID',rawValue:'18446744073709551615',engineeringValue:3,displayValue:'开启 (3)',rawHex:'0102',sourceRawHex:'0201'};
-  const reading = combinedCell(definition,v,'reading',0);
-  assert.equal(reading.text,'开启 (3)（原始 18446744073709551615）');
-  assert.equal(reading.title,'原始值  18446744073709551615\n工程值  3\n状态 / 对查  开启 (3)');
-  assert.equal(displayCell(definition,v,'codes',0),'0102 / 0201');
-  assert.equal(displayCell(definition,{...v,rawHex:'0201'},'codes',0),'0201');
-  assert.equal(displayCell(definition,{...v,rawValue:0,engineeringValue:0,displayValue:'0'},'reading',0),'0');
-  assert.equal(displayCell(definition,{...v,quality:'INVALID'},'reading',0),'');
+test('combined reading shows a single enum and engineering number, or only the computed value', () => {
+  const v = {hasData:true, quality:'VALID', rawValue:'1', engineeringValue:3, displayValue:'开启', rawHex:'0102', sourceRawHex:'0201'};
+  const read = (patch: Record<string, unknown>) => displayCell(definition, {...v,...patch}, 'reading', 0);
+  assert.equal(read({}), '开启（3）');
+  assert.equal(read({engineeringValue:null}), '开启（1）');
+  assert.equal(read({rawValue:0, engineeringValue:0}), '关闭（0）');
+  assert.equal(read({rawValue:7, engineeringValue:0, displayValue:'0'}), '0');
+  assert.equal(read({rawValue:7, engineeringValue:[1,2], displayValue:'1'}), '1, 2');
+  assert.equal(read({rawValue:'18446744073709551615', engineeringValue:null, displayValue:''}), '18446744073709551615');
+  const formula = combinedCell({conversion:{formula:{expression:'x * 0.1'}}},
+    {...v,rawValue:1234,engineeringValue:123.4,displayValue:'123.400'},'reading',0);
+  assert.equal(formula.text,'123.4');
+  assert.doesNotMatch(formula.title,/1234/);
+  assert.match(formula.title,/更新时间/);
+  assert.equal(read({quality:'INVALID'}),'无效');
+  assert.equal(read({quality:'PARSE_ERROR'}),'解析错误');
+  assert.equal(read({quality:'STALE'}),'过期 · 开启（3）');
+  assert.equal(read({hasData:false}),'无数据');
+  const code = combinedCell(definition,v,'codes',0);
+  assert.equal(code.text,'0102');
+  assert.equal(code.title,'逻辑原码  0102\n物理字节  0201');
   assert.equal(displayCell(definition,{...v,quality:'PARSE_ERROR',rawHex:''},'codes',0),'字节 0201');
 });
-test('combined columns retain custom partial visibility, full data copy and split mode', () => {
-  const grouped=liveTableColumns(defaultHiddenColumns);
-  assert.deepEqual(grouped.visible.map(c=>c.key),['index','id','name','variable','reading','quality']);
-  assert.equal(grouped.choices.some(c=>c.key==='codes'),true);
-  const custom=liveTableColumns(['engineeringValue','sourceRawHex']);
-  assert.equal(custom.reading,false);
-  assert.equal(custom.code,false);
-  assert.deepEqual(custom.visible,displayColumns.filter(c=>c.key!=='engineeringValue'&&c.key!=='sourceRawHex'));
-  assert.deepEqual(liveTableColumns([],false,false).visible,displayColumns);
+
+test('live columns are always consolidated, including legacy partial visibility settings', () => {
+  const grouped = liveTableColumns(defaultHiddenColumns);
+  assert.deepEqual(grouped.visible.map(c=>c.key),['index','id','name','variable','reading']);
+  assert.ok(grouped.choices.some(c=>c.key==='codes'));
+  const custom = liveTableColumns(['engineeringValue','sourceRawHex']);
+  assert.deepEqual(custom.visible.map(c=>c.key),['index','id','name','variable','reading','unit','formula','dataDescription','codes']);
+  assert.ok(!liveTableColumns(['rawValue','engineeringValue','displayValue']).visible.some(c=>c.key==='reading'));
 });
 
 test('opening a packet leaves cross-packet search and jumps to the exact binding, including repeated visits', t => {

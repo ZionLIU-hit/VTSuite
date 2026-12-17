@@ -33,33 +33,49 @@ const codeColumn = {key:'codes',label:'原码 / 字节',width:218,minimumWidth:1
 export function columnFields(key: string): string[] {
   return key === 'reading' ? readings : key === 'codes' ? codes : [key];
 }
-// A partially visible group is a customized legacy layout. Leave that group
-// untouched until the user explicitly switches its display mode.
-export function liveTableColumns(hidden: string[], mergeReadings?: boolean, mergeCodes?: boolean) {
-  const whole = (fields: string[]) => fields.every(k => hidden.includes(k)) || fields.every(k => !hidden.includes(k));
-  const reading = mergeReadings ?? whole(readings), code = mergeCodes ?? whole(codes);
-  const choices = displayColumns.flatMap(column => {
-    if (reading && readings.includes(column.key)) return column.key === readings[0] ? [readingColumn] : [];
-    if (code && codes.includes(column.key)) return column.key === codes[0] ? [codeColumn] : [];
-    return [column];
-  });
-  return { reading, code, choices, visible: choices.filter(c => columnFields(c.key).some(k=>!hidden.includes(k))) };
+// A legacy preference may hide only one member. Keep the combined column
+// visible if any member was visible, without restoring separate columns.
+const choices = displayColumns.flatMap(column => {
+  if (readings.includes(column.key)) return column.key === readings[0] ? [readingColumn] : [];
+  if (codes.includes(column.key)) return column.key === codes[0] ? [codeColumn] : [];
+  return ['time','quality'].includes(column.key) ? [] : [column];
+});
+export function liveTableColumns(hidden: string[]) {
+  return { choices, visible: choices.filter(c => columnFields(c.key).some(k => !hidden.includes(k))) };
 }
+
+function readingText(definition: Definition, value: Definition | undefined) {
+  if (!value?.hasData || value.quality === 'NO_DATA') return '无数据';
+  if (value.quality === 'INVALID' || value.quality === 'PARSE_ERROR') return qualityLabels[value.quality];
+  const raw = value.rawValue;
+  const engineering = displayText(value.engineeringValue);
+  const number = engineering || (definition.conversion?.formula ? '' : displayText(raw));
+  // displayValue can also be a rounded engineering value or the first array
+  // element. Resolve numeric enum labels by exact raw key, including int64.
+  const status = displayText(value.displayValue).trim();
+  const mapped = raw != null && !Array.isArray(raw) && Object.hasOwn(definition.enumMapping ?? {}, String(raw))
+    ? displayText(definition.enumMapping[String(raw)]).trim() : '';
+  const label = mapped || (status && status !== number && !Array.isArray(raw) &&
+    !Array.isArray(value.engineeringValue) && Number.isNaN(Number(status)) ? status : '');
+  const suffix = '（' + number + '）';
+  const text = !label ? number : !number || label.endsWith(suffix) || label.endsWith('(' + number + ')')
+    ? label : label + suffix;
+  return value.quality === 'STALE' ? (text ? '过期 · ' + text : '过期') : text;
+}
+
+function codeText(value: Definition | undefined) {
+  if (!value?.hasData) return '';
+  return displayText(value.rawHex) || (value.sourceRawHex ? '字节 ' + displayText(value.sourceRawHex) : '');
+}
+
 export function combinedCell(definition: Definition, value: Definition | undefined, column: string, index: number) {
-  const fields = columnFields(column);
-  const parts = fields.map(key=>displayCell(definition,value,key,index));
-  const title = fields.map((key,i)=>(displayColumns.find(c=>c.key===key)?.label ?? key)+'  '+(parts[i]||'—')).join('\n');
-  const [first,second,third] = parts;
-  if (column === 'codes') {
-    const text = first === second ? first : first && second ? first+' / '+second : first ? '原码 '+first : second ? '字节 '+second : '';
-    return {text,title};
-  }
-  const raw = first, engineering = second, status = third;
-  const label = status && status !== engineering && status !== raw ? status : '';
-  const number = engineering || raw;
-  const detail = label && number && !label.endsWith('('+number+')') && !label.endsWith('（'+number+'）') ? label+' · '+number : label || number;
-  return {text:detail+(raw && engineering && raw !== engineering ? '（原始 '+raw+'）' : ''),title};
+  const text = displayCell(definition, value, column, index);
+  const fields = column === 'codes' ? codes : ['time','quality'];
+  const detail = fields.map(key => (displayColumns.find(c => c.key === key)?.label ?? key) + '  ' +
+    (displayCell(definition, value, key, index) || '—')).join('\n');
+  return { text, title: column === 'codes' ? detail : [text, detail].filter(Boolean).join('\n') };
 }
+const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour12: false, hour:'2-digit', minute:'2-digit', second:'2-digit' });
 const qualityLabels: Record<string, string> = {
   VALID: '有效',
   INVALID: '无效',
@@ -82,7 +98,8 @@ function descriptionIncludesMapping(description: string, value: string, label: s
   return expression.test(compact(description));
 }
 export function displayCell(definition: Definition, value: Definition | undefined, column: string, index: number): string {
-  if (column === 'reading' || column === 'codes') return combinedCell(definition,value,column,index).text;
+  if (column === 'reading') return readingText(definition, value);
+  if (column === 'codes') return codeText(value);
   const text = displayText;
   if (column === 'index') return String(index + 1);
   if (column === 'id') return identity(definition).telemetryId;
@@ -105,7 +122,7 @@ export function displayCell(definition: Definition, value: Definition | undefine
   }
   if (column === 'engineeringValue' && typeof value.engineeringValue === 'number')
     return Number.isFinite(value.engineeringValue) ? String(value.engineeringValue) : text(value.engineeringValue);
-  if (column === 'time') { const ns = value.receiveTimeNs; if (ns == null || !/^\d+$/.test(String(ns))) return text(ns); const ms = Number(BigInt(String(ns)) / 1000000n); return new Date(ms).toLocaleTimeString('zh-CN', { hour12: false }); }
+  if (column === 'time') { const ns = value.receiveTimeNs; if (ns == null || !/^\d+$/.test(String(ns))) return text(ns); const ms = Number(BigInt(String(ns)) / 1000000n); return ms <= 8640000000000000 ? timeFormat.format(ms) : text(ns); }
   return text(value[column]);
 }
 /** Logical rows are passed after filtering/sorting; paired display never enters this format. */
