@@ -4,7 +4,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { historyFigureFromVtmTemplate, historyFigureVtmTemplate } from '../packages/vtsuite-history/src/history-figures.js';
+import { bindVariable, type AxisBinding } from '../packages/vtsuite-history/src/history-axis-bindings.js';
+import { historyFigureFromVtmTemplate, historyFigureVtmTemplate, rebindHistoryXY } from '../packages/vtsuite-history/src/history-figures.js';
 import { historyPlotInsets, HistoryPlot, type HistoricalPlotData } from '../packages/vtsuite-history/src/history-plot.js';
 import { defaultPlotSettings, restorePlotSettings } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
 
@@ -202,4 +203,33 @@ test('script-authored layouts retain column count outside the four toolbar prese
   assert.equal(figure.panels.length, 2);
   const saved = historyFigureVtmTemplate(figure, columns, 'decoded');
   assert.deepEqual(saved.compiledSpec.layout, { rows: 1, columns: 2 });
+});
+
+test('XY axis swaps and replacements retain independent modes, style and exact source through a template', async () => {
+  const figure = historyFigureFromVtmTemplate(JSON.parse(await readFile(fixturePath, 'utf8')), columns);
+  const original = figure.panels[0]!;
+  const choices = [...columns, { ...columns[1]!, id: 'other-alt', referenceSourceId: 'SRC-C' }];
+  const rows: AxisBinding[] = original.ids.map((id, i) => ({ id, mode: original.settings!.series[i]!.valueMode }));
+  const swapped = bindVariable(rows, 0, 'col-alt', true);
+  assert.deepEqual(swapped, [rows[1], rows[0], rows[2]]);
+  const next = rebindHistoryXY(original, choices, bindVariable(swapped, 1, 'other-alt', true));
+  assert.deepEqual(next.ids, ['col-alt', 'other-alt', 'col-err']);
+  assert.equal(next.xId, 'col-alt');
+  assert.equal(next.yId, 'other-alt');
+  assert.equal(next.settings!.series[1]!.color, original.settings!.series[1]!.color);
+  assert.equal(next.settings!.series[1]!.label, undefined);
+  assert.deepEqual(next.settings!.series[2], original.settings!.series[2]);
+  const exported = historyFigureVtmTemplate({ ...figure, panels: [next, figure.panels[1]!] }, choices, 'decoded');
+  const restored = historyFigureFromVtmTemplate(JSON.parse(JSON.stringify(exported)), choices).panels[0]!;
+  assert.deepEqual(restored.ids, next.ids);
+  assert.deepEqual(restored.settings!.series.map(s => s.valueMode), ['decoded', 'raw', 'raw']);
+  assert.equal(restored.toleranceNs, original.toleranceNs);
+});
+
+test('default XYZ template uses the workbench mode on all axes before any edits', () => {
+  const output = historyFigureVtmTemplate({ layout: '1×1', panels: [
+    { type: 'xyz', ids: ['col-x', 'col-y', 'col-z'] },
+  ] }, columns, 'raw');
+  const trajectory = output.compiledSpec.panels[0]!.trajectories3d[0]!;
+  assert.deepEqual([trajectory.xValueMode, trajectory.yValueMode, trajectory.zValueMode], ['raw','raw','raw']);
 });

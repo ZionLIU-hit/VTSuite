@@ -792,6 +792,43 @@ test('Agent query tools retain the six legacy names and expose frozen sample, ch
   }
 });
 
+test('Agent plots keep per-variable XY modes and per-trajectory XYZ modes with legacy defaults', async () => {
+  const { service, signal, model, library, recordingDirectory, inputs } = await setup();
+  const session = 'plot-modes-session';
+  try {
+    await library.catalog.register({ modelId: model.id, path: recordingDirectory, category: '试验数据' }, signal);
+    await library.catalog.bindSession(model.id, session, signal);
+    await service.forAgent('sources.list', { directory: recordingDirectory }, session, signal);
+    const { queryId } = await service.forAgent('query.open', {
+      sourceIds: ['S1'], variableIds: ['V1', 'V2', 'V3'],
+      fromNs: '1760000000000000000', toNs: '1760000001000000000',
+    }, session, signal) as HistoryRecord;
+    const plot = async (args: HistoryRecord) => {
+      const start = inputs.length;
+      await service.forAgent('query.plot', { queryId, ...args }, session, signal);
+      const sent = inputs.slice(start).find(input => input.method === 'tm.history.plot');
+      assert.ok(sent);
+      return sent.args;
+    };
+    const xy = await plot({ plotType: 'xy', xTelemetryId: 'V2', yTelemetryIds: ['V1', 'V3'],
+      valueModes: { V2: 'raw', V1: 'decoded' }, yValueMode: 'raw' });
+    assert.equal(xy.xValueMode, 'raw');
+    assert.deepEqual(xy.valueModes, { V1: 'decoded', V2: 'raw', V3: 'raw' });
+    const mixed = await plot({ plotType: 'xy', valueModes: { V2: 'raw' } });
+    assert.deepEqual(mixed.valueModes, { V1: 'decoded', V2: 'raw', V3: 'decoded' });
+    const legacy = await plot({ plotType: 'xy', xValueMode: 'decoded', yValueMode: 'raw' });
+    assert.deepEqual(legacy.valueModes, { V1: 'decoded', V2: 'raw', V3: 'raw' });
+
+    const axes = { xTelemetryId: 'V1', yTelemetryId: 'V2', zTelemetryId: 'V3' };
+    const xyz = await plot({ plotType: 'xyz', valueMode: 'raw', valueModes: { V1: 'decoded', V3: 'decoded' },
+      trajectories: [axes, { ...axes, xValueMode: 'raw', yValueMode: 'decoded', zValueMode: 'raw' }] });
+    assert.deepEqual((xyz.trajectories as HistoryRecord[]).map(t => [t.xValueMode, t.yValueMode, t.zValueMode]),
+      [['decoded', 'raw', 'decoded'], ['raw', 'decoded', 'raw']]);
+  } finally {
+    await service.dispose();
+  }
+});
+
 test('Agent open_plot waits for the UI to render the same existing query and acknowledges its plot contract', async () => {
   const { service, signal, model, library, recordingDirectory, inputs } = await setup();
   try {
@@ -808,11 +845,13 @@ test('Agent open_plot waits for the UI to render the same existing query and ack
     await new Promise(resolve => setTimeout(resolve, 5));
     const opening = service.forAgent('query.open_plot', {
       queryId, plotType: 'xy', variableIds: ['V1', 'V2'], xTelemetryId: 'V1', yTelemetryIds: ['V2'], capturePng: true,
+      valueMode: 'raw', valueModes: { V2: 'decoded' },
     }, 'plot-agent-session', signal);
     const delivered = await waitingUi as HistoryRecord;
     const request = delivered.request as HistoryRecord;
     assert.equal(request.queryId, queryId);
     assert.equal(request.plotType, 'xy');
+    assert.deepEqual(request.valueModes, { V1: 'raw', V2: 'decoded' });
     assert.deepEqual(request.variableIds, ['V1', 'V2']);
     assert.equal(request.fromNs, '1760000000000000000');
     assert.equal(request.toNs, '1760000001000000000');

@@ -1097,10 +1097,14 @@ export class HistoryService {
         throw new RuntimeFailure('INVALID_XY_AXES', 'XY 图须指定查询内的一个 X 轴和至少一个 Y 轴变量。');
       request.xTelemetryId = xTelemetryId;
       request.yTelemetryIds = yTelemetryIds;
-      request.xValueMode = args.xValueMode === 'raw' || args.xValueMode === 'decoded' ? args.xValueMode : valueMode;
+      const modes = new Map(Object.entries((request.valueModes as HistoryRecord | undefined) ?? {}));
+      request.xValueMode = args.xValueMode === 'raw' || args.xValueMode === 'decoded'
+        ? args.xValueMode : modes.get(xTelemetryId) ?? valueMode;
       request.yValueMode = args.yValueMode === 'raw' || args.yValueMode === 'decoded' ? args.yValueMode : valueMode;
-      request.valueModes = { ...(request.valueModes as HistoryRecord | undefined),
-        [xTelemetryId]: request.xValueMode, ...Object.fromEntries(yTelemetryIds.map(id => [id, request.yValueMode])) };
+      // X has a dedicated mode. The shared Y mode only fills gaps in the per-series map.
+      for (const id of yTelemetryIds) if (!modes.has(id)) modes.set(id, request.yValueMode);
+      if (!yTelemetryIds.includes(xTelemetryId)) modes.set(xTelemetryId, request.xValueMode);
+      request.valueModes = Object.fromEntries(modes);
       request.toleranceNs = tolerance(args.toleranceNs, 'XY 容差');
     }
     if (plotType === 'xyz') {

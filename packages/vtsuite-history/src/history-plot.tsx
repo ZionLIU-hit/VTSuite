@@ -3223,13 +3223,13 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         </g>;
       })}
     </svg>
-    {!showControls && mode === 'xy' && <div className="vh-plot-axes">
+    {!showControls && !onOpenSettings && mode === 'xy' && <div className="vh-plot-axes">
       <label>X 轴<select aria-label="XY X 轴变量" value={xVariable} onChange={event => updateAxis('xId',event.target.value)}>
         {availableAxes.map(option => <option key={option.variableId} value={option.variableId}>{option.name}</option>)}
       </select></label>
       <span>Y 轴 {series.filter(item => item.variableId !== xVariable).map(item => item.name).join('、') || '—'}</span>
     </div>}
-    {!showControls && mode === 'xyz' && !trajectories?.length && <div className="vh-plot-axes">
+    {!showControls && !onOpenSettings && mode === 'xyz' && !trajectories?.length && <div className="vh-plot-axes">
       <label>X<select aria-label="XYZ X 轴变量" value={xVariable} onChange={event => updateAxis('xId',event.target.value)}>
         {availableAxes.map(option => <option key={option.variableId} value={option.variableId}>{option.name}</option>)}
       </select></label>

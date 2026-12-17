@@ -228,11 +228,12 @@ function configuredFigure(request: Json, plotType: HistoryQueryTab['plotType'], 
     const xId = String(request.xTelemetryId ?? variableIds[0] ?? '');
     const yIds = Array.isArray(request.yTelemetryIds) ? request.yTelemetryIds.map(String) : variableIds.filter(id => id !== xId);
     const requestedModes = request.valueModes && typeof request.valueModes === 'object' ? request.valueModes : {};
+    const mode = (primary: unknown, fallback: unknown) =>
+      primary === 'raw' || primary === 'decoded' ? primary :
+      fallback === 'raw' || fallback === 'decoded' ? fallback : valueMode;
     const valueModes = Object.fromEntries([
-      [xId, requestedModes[xId] === 'raw' || request.xValueMode === 'raw' ? 'raw'
-        : requestedModes[xId] === 'decoded' || request.xValueMode === 'decoded' ? 'decoded' : valueMode],
-      ...yIds.map(id => [id, requestedModes[id] === 'raw' || request.yValueMode === 'raw' ? 'raw'
-        : requestedModes[id] === 'decoded' || request.yValueMode === 'decoded' ? 'decoded' : valueMode]),
+      [xId, mode(request.xValueMode, requestedModes[xId])],
+      ...yIds.map(id => [id, mode(requestedModes[id], request.yValueMode)]),
     ]);
     return { layout: '1×1', panels: [{ id: 'agent-xy', type: 'xy', ids: [xId, ...yIds], xId,
       yId: yIds[0] ?? '', toleranceNs: String(request.toleranceNs ?? '0'), seriesValueModes: true, valueModes }] };
