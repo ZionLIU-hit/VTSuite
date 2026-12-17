@@ -7,6 +7,8 @@ import type { CatalogCommand } from './command-shelf.js';
 
 export type CommandActions = {
   toolbar: boolean;
+  targets: Map<number, (item: PickerItem) => void>;
+  remember(keys: string[], protocolId?: string): void;
   protocolId?: string;
   selectProtocol(id: string): void;
   closeToolbar(): void;

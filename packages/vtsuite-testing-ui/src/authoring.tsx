@@ -4,9 +4,12 @@ import { hasCommandDrag, readCommandDrag, type CommandDrag } from '../../vtsuite
 import type { ReviewTarget } from './review.js';
 import { CommandDialog, type CommandActions } from './command-dialog.js';
 import { commandStep, stepsFromChoices, useCommandCatalog } from './command-shelf.js';
+import { choices, type PickerItem } from './command-choices.js';
+import { useRecentCommands } from './command-usage.js';
+import { usedCommandKeys } from './drawer-folders.js';
 import { CommandDrawer, drawerProtocol, drawerProtocols } from './command-drawer.js';
 import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
-import { initialCommandRoute, loadCommands } from './command-options.js';
+import { loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
 import { companionMonitoring, GlobalMonitoring, StageMonitoring } from './companion-monitoring.js';
 import { StepContextMenu, type StepMenuTarget } from './step-context-menu.js';
@@ -82,6 +85,11 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const protocols = React.useMemo(() => drawerProtocols(resources), [resources.protocols, resources.loadedProtocols]);
   const protocol = drawerProtocol(protocols, resources.loadedProtocols, commandProtocol, inserting);
   const catalog = useCommandCatalog({ ...resources, loadedProtocols: protocol ? [protocol] : [] }, !!specification);
+  const { recent, remember } = useRecentCommands(specification?.model_id ?? '');
+  const used = React.useMemo(() => inserting ? usedCommandKeys(specification?.steps ?? []) : [],
+    [inserting, specification?.steps]);
+  const targets = useRef<CommandActions['targets']>(new Map());
+  const hoverCard = useRef<HTMLElement>();
   const [dropAt, setDropAt] = useState<number>();
   const [adding, setAdding] = useState(false);
   useEffect(() => {
@@ -89,6 +97,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     if (stepMenu && (busy || adding || stepId !== stepMenu.stepId || !stepMenu.trigger.isConnected)) setStepMenu(undefined);
   }, [stepMenu, busy, adding, stepId, specification]);
   const [problem, setProblem] = useState('');
+  useEffect(() => { setProblem(''); }, [stepId]);
   const pending = useRef<AbortController>();
   const latest = useRef(specification);
   latest.current = specification;
@@ -160,24 +169,52 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     onUpdate(withSteps(spec, [...steps.slice(0, at), step, ...steps.slice(at)]));
     setSelectedId(step.step_id);
   };
+  const recordUsage = (keys: string[], file?: string) => {
+    // The detached editor may be showing its first registered file as a fallback.
+    // Retain that source after closing the drawer if an assignment was accepted.
+    if (file && !resources.loadedProtocols?.length && !commandProtocol) chooseProtocol(file);
+    remember(keys);
+  };
+  const commitSteps = (batch: Step[], at: number) => {
+    setProblem('');
+    onUpdate(withSteps(spec, [...steps.slice(0, at), ...batch, ...steps.slice(at)]));
+    setSelectedId(batch[0].step_id);
+    recordUsage(usedCommandKeys(batch), batch.find(step => step.payload?.protocol_resource_id)?.payload?.protocol_resource_id);
+  };
+  const insertCommands = (items: PickerItem[], at = selectedIndex + 1) => {
+    if (!items.length || busy || adding || latest.current !== spec) return;
+    let batch: Step[];
+    try { batch = stepsFromChoices(items, protocols, resources.interfaces); }
+    catch (error) { setProblem(error instanceof Error ? error.message : String(error)); return; }
+    commitSteps(batch, at);
+  };
   const commandActions: CommandActions = {
     toolbar: batchOpen,
     protocolId: protocol?.id,
     selectProtocol: chooseProtocol,
     closeToolbar: () => setBatchOpen(false),
-    insert(items) {
-      if (!items.length || busy || adding || latest.current !== spec) return;
-      let batch: Step[];
-      try { batch = stepsFromChoices(items, protocols, resources.interfaces); }
-      catch (error) { setProblem(error instanceof Error ? error.message : String(error)); return; }
-      const at = selectedIndex + 1;
-      setProblem('');
-      onUpdate(withSteps(spec, [...steps.slice(0, at), ...batch, ...steps.slice(at)]));
-      setSelectedId(batch[0].step_id);
-    },
+    insert: insertCommands,
+    targets: targets.current,
+    remember: recordUsage,
   };
-  const addResource = async (item: CommandDrag, at = selectedIndex + 1) => {
-    if (busy || pending.current || item.modelId !== spec.model_id) return;
+  const assign = (item: PickerItem, card?: HTMLElement) => {
+    if (busy || adding || latest.current !== spec) return;
+    if (!selected) return insertCommands([item]);
+    let index = -1;
+    if (selected.step_kind === 'CONDITIONAL_SINGLE') {
+      const branch = card?.closest<HTMLElement>('[data-branch-index]');
+      const open = editor.current?.querySelectorAll('details[data-branch-index][open]');
+      if (!branch && open?.length !== 1) return setProblem('请展开一个分支，或将指令拖到指定分支的指令区。');
+      index = Number((branch ?? open?.[0])?.getAttribute('data-branch-index'));
+    }
+    const fill = targets.current.get(index);
+    if (!fill) return setProblem('请选择发令步骤，或将指令拖到步骤列表中新建发令步骤。');
+    setProblem('');
+    fill(item);
+  };
+  // Only external drops (e.g. an entire protocol file) need asynchronous resolution.
+  const addExternalProtocol = async (item: CommandDrag, at: number) => {
+    if (busy || pending.current || item.kind === 'bin' || item.modelId !== spec.model_id) return;
     const request = new AbortController();
     pending.current = request;
     setAdding(true);
@@ -185,24 +222,13 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     try {
       const read = resources.readCommand;
       if (!read || resources.fileError) throw new Error(resources.fileError || '请先启用遥控插件。');
-      const files = item.kind === 'bin' ? resources.bins : protocols;
-      if (!files.some(row => row.id === item.resourceId)) throw new Error('请刷新遥控资源后重试。');
+      if (!protocols.some(file => file.id === item.resourceId)) throw new Error('请刷新遥控资源后重试。');
       const commands = item.kind === 'command' ? await loadCommands(read, item.resourceId, request.signal) : [];
       const step = commandStep(item, { ...resources, protocols }, commands);
-      if (item.kind === 'bin') {
-        const result = await read('tc.bin.describe', { resourceId: item.resourceId }, request.signal);
-        const { targetType, defaultInterfaceId } = asJson(result.metadata);
-        if (typeof defaultInterfaceId === 'string' && defaultInterfaceId) {
-          step.payload = { ...step.payload, interface_id: undefined, interface_name: undefined,
-            ...initialCommandRoute({ defaultInterfaceId, targetType: targetType === 'dynamics' || targetType === 'standard'
-              ? targetType : step.payload?.target_type }, resources.interfaces) };
-        } else if (targetType === 'standard' || targetType === 'dynamics') step.payload!.target_type = targetType;
-      }
       if (request.signal.aborted) return;
       if (latest.current !== spec) throw new Error('细则已变化，请重新选择插入位置。');
-      if (item.kind !== 'bin') chooseProtocol(item.resourceId);
-      onUpdate(withSteps(spec, [...steps.slice(0, at), step, ...steps.slice(at)]));
-      setSelectedId(step.step_id);
+      chooseProtocol(item.resourceId);
+      commitSteps([step], at);
     } catch (error) {
       if (!request.signal.aborted) setProblem(error instanceof Error ? error.message : String(error));
     } finally {
@@ -214,6 +240,21 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     if (!row) return steps.length;
     const rect = row.getBoundingClientRect();
     return Number(row.dataset.insertIndex) + Number(event.clientY >= rect.top + rect.height / 2);
+  };
+  const markDrop = (card?: HTMLElement, at?: number) => {
+    if (hoverCard.current !== card) {
+      if (hoverCard.current) delete hoverCard.current.dataset.commandDrop;
+      hoverCard.current = card;
+      if (card) card.dataset.commandDrop = 'true';
+    }
+    setDropAt(at);
+  };
+  const dropZone = (event: React.DragEvent) => {
+    const target = event.target as Element;
+    const card = target.closest<HTMLElement>('.vt-test-step-config .vt-test-action[data-resource-key="command"]');
+    if (card) return { card };
+    if (target.closest('.vt-test-step-rows')) return { at: dropIndex(event) };
+    return {};
   };
   const duplicate = () => {
     if (!selected) return;
@@ -312,25 +353,39 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       {unplacedStages.map(stageEditor)}
     </GlobalMonitoring>
     {problem && <p role="alert" className="vt-test-inline-alert">{problem}</p>}
-    <div className="vt-test-author-workspace">
+    <div className="vt-test-author-workspace" onDragEnd={() => markDrop()}>
     <div className="vt-test-edit-layout"
       data-dropping={dropAt !== undefined} data-append={dropAt === steps.length}
       onDragOver={event => {
-        if (busy || adding || !hasCommandDrag(event.dataTransfer)) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = 'copy';
-        setDropAt(dropIndex(event));
-      }}
-      onDragLeave={event => {
-        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropAt(undefined);
-      }}
-      onDrop={event => {
-        setDropAt(undefined);
         if (!hasCommandDrag(event.dataTransfer)) return;
         event.preventDefault();
-        const item = readCommandDrag(event.dataTransfer, spec.model_id);
-        if (!item) return setProblem('请拖入当前型号下的遥控协议、指令或 BIN 文件。');
-        void addResource(item, dropIndex(event));
+        const { card, at } = dropZone(event);
+        const valid = !busy && !adding && (!!card || at !== undefined);
+        event.dataTransfer.dropEffect = valid ? 'copy' : 'none';
+        if (valid) markDrop(card, at); else markDrop();
+      }}
+      onDragLeave={event => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) markDrop();
+      }}
+      onDrop={event => {
+        markDrop();
+        if (!hasCommandDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (busy || adding) return;
+        const { card, at } = dropZone(event);
+        if (!card && at === undefined) return;
+        const ref = readCommandDrag(event.dataTransfer, spec.model_id);
+        if (!ref) return setProblem('请拖入当前型号下的遥控协议、指令或 BIN 文件。');
+        const item = ref.kind === 'bin' ? choices(resources.bins).find(entry => entry.row.id === ref.resourceId)
+          : ref.kind === 'command' ? choices(catalog.rows).find(entry =>
+            entry.protocolResourceId === ref.resourceId && entry.row.id === ref.commandId) : undefined;
+        if (item) {
+          if (card) assign(item, card);
+          else insertCommands([item], at);
+        } else if (at !== undefined && (ref.kind === 'protocol' || (ref.kind === 'command' && ref.resourceId !== protocol?.id))) {
+          void addExternalProtocol(ref, at);
+        } else setProblem('请从当前型号的指令库中选择一条有效指令。');
       }}>
       <div className="vt-test-step-column">
         <div className="vt-test-step-tools" role="group" aria-label="编辑步骤">
@@ -388,7 +443,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       <StepContextMenu target={stepMenu} index={selectedIndex} count={steps.length} close={closeStepMenu}
         insertAt={(at, kind = 'TEXT') => insert(kind, at)} duplicate={duplicate} remove={remove} reorder={reorder}/>}
     {inserting && <CommandDrawer modelId={spec.model_id} resources={{ ...resources, protocols, catalog }} busy={busy || adding}
-      protocol={protocol} selectProtocol={chooseProtocol} close={() => setDrawer(null)} insert={item => void addResource(item)}/>}
+      protocol={protocol} selectProtocol={chooseProtocol} close={() => setDrawer(null)} recentKeys={recent} usedKeys={used} insert={assign}/>}
     </div>
     <footer className="vt-test-footer">{adding && <span role="status">正在读取指令… </span>}{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
   </section>;

@@ -12,6 +12,10 @@ export function commandKey(protocol: string, command: string) {
   return JSON.stringify([protocol, command]);
 }
 
+export function binKey(resourceId: string) {
+  return JSON.stringify(['bin', resourceId, null]);
+}
+
 // Share the lightweight BIN index across steps and conditional branches.
 const indexes = new WeakMap<CommandOption[], PickerItem[]>();
 export function choices(rows: (CommandOption & { protocolResourceId?: string })[]): PickerItem[] {
@@ -25,7 +29,7 @@ export function choices(rows: (CommandOption & { protocolResourceId?: string })[
     const raw = row.label.startsWith(code + ' ') ? row.label.slice(code.length + 1) : row.label;
     const name = !protocol && row.path && raw === row.path ? path.split('/').pop()! : raw;
     return {
-      key: protocol ? commandKey(protocol, row.id) : JSON.stringify(['bin', row.id, null]),
+      key: protocol ? commandKey(protocol, row.id) : binKey(row.id),
       kind: protocol ? 'command' : 'bin', protocolResourceId: protocol,
       code, name, category: row.category ?? '', path, folder, row, search: [row.id, row.label],
     };
