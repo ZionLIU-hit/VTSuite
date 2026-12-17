@@ -16,7 +16,7 @@ function hasInitialValue(field: Command) {
 }
 
 function isPreset(command: Command) {
-  return isControlProtocol(command) &&
+  return !command.metadata?.vtsuite_template_id && isControlProtocol(command) &&
     Array.isArray(command.parameters) && command.parameters.some(hasInitialValue);
 }
 

@@ -1,4 +1,5 @@
 import { SceneTemplateFields } from './scene-template-fields.js';
+import { parseComposition } from './composition.js';
 import { PresetChoice, selectedStructure } from './preset-choice.js';
 import { ProtocolInterface } from './protocol-interface.js';
 import React, { useEffect, useRef, useState } from 'react';
@@ -70,7 +71,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   const selectedProtected = templateFields || !!selected && packetFormat === 'zlq' && !!controller.currentField(selected).packet_role;
   const control = metadata.sunwise_control;
   const structure = selectedStructure(state);
-  const scene = !!structure?.scene;
+  const scene = !!structure?.scene || (!!metadata.vtsuite_template_id && !!parseComposition(definition));
   const groupSize = structure?.members.length ?? 0;
   const hasDraft = state.dirty || state.protocolDraft?.dirty || Object.keys(state.edits).length > 0 || state.removed.length > 0 || state.added.length > 0 || Object.keys(state.commandPatch).length > 0;
   const commonPatch = (patch: Record<string, any>, stale = false) => controller.patch({ commandPatch: { ...controller.getSnapshot().commandPatch, ...patch }, dirty: true, ...(stale ? { previewStale: true } : {}) });

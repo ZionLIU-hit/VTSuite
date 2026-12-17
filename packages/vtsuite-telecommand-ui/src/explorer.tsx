@@ -30,7 +30,8 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   const presets = React.useMemo(() => presetCommands(definitions ?? []), [definitions]);
   const [byCategory, setByCategory] = useState(false);
   const [expanded, setExpanded] = useState('');
-  const grouped = !!presets.length;
+  const templateLibrary = !!definitions?.some(c => c.metadata?.vtsuite_template_id);
+  const grouped = templateLibrary || !!presets.length;
   useEffect(() => setExpanded(''), [state.modelId, state.protocol?.resourceId, state.commandQuery]);
   const presetView = !!presets.length && state.presetFolder !== undefined;
   const selectedFolder = presetView ? state.presetFolder : filter?.folder;
@@ -53,7 +54,9 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     }
     return [...result.entries()];
   }, [structures, byCategory]);
-  const visibleInstances = structures.find(group => group.key === expanded)?.choices ?? [];
+  const visibleInstances = expanded ? (structures.find(group => group.key === expanded)?.choices ?? [])
+    : sections.flatMap(([folder, groups]) => folder && !state.commandQuery && state.collapsedCategories.includes('template:' + folder)
+      ? [] : groups.filter(group => !group.preset).flatMap(group => group.choices));
   const presetFolders = React.useMemo(() => {
     const counts = new Map<string, number>();
     for (const row of presets) {
@@ -341,6 +344,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
                 ?? (group.scene ? group.choices.find(c => c.metadata.sunwise_control.unit_id === 1) : undefined)
                 ?? group.choices[0];
               const code = displayCommandCode(row.command_id, row.metadata?.sunwise_control);
+              if (templateLibrary && !group.preset) return renderCommand(row);
               const open = expanded === group.key;
               return <React.Fragment key={group.key}>
                 <div className="vtc-template-line">

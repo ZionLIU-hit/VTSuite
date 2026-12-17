@@ -1,6 +1,7 @@
 import { parseComposition, type CompositionProps } from './composition.js';
 import { CompositionPanel } from './composition-panel.js';
-import { PresetChoice } from './preset-choice.js';
+import { instanceParameters, instanceScene, sameControl, checkInstanceBin, type InstanceCatalog } from './catalog-instances.js';
+import { PresetChoice, PresetSearch } from './preset-choice.js';
 import { displayCommandCode } from './bin-identity.js';
 export { DecodeView } from './decode-view.js';
 import { ProtocolInterface } from './protocol-interface.js';
@@ -90,14 +91,80 @@ export function scheduleGenerationPreview(controller: TelecommandController, sta
 function GenerationWorkspace({ controller, state }: { controller: TelecommandController; state: TcState }) {
   const parsed = React.useMemo(() => !state.reedit && parseComposition(state.definition), [state.reedit, state.definition]);
   const [session, setSession] = useState<CompositionProps>();
+  const [catalog, setCatalog] = useState<InstanceCatalog>();
+  const [chosen, setChosen] = useState('');
+  const [checking, setChecking] = useState(false);
+  const templateId = !state.reedit && state.definition?.metadata?.vtsuite_template_id;
+  const {modelId,commandId} = state;
+  useEffect(() => {
+    setCatalog(undefined);
+    setChosen('');
+    if (!templateId) return;
+    const abort = new AbortController();
+    void controller.request('vtc_catalog', {action:'template_instances', templateId, commandId}, modelId, abort.signal)
+      .then(result => { if (!abort.signal.aborted && result.instances?.length) setCatalog(result as unknown as InstanceCatalog); })
+      .catch(error => { if (!abort.signal.aborted) controller.patch({error:error.message},modelId); });
+    return () => abort.abort();
+  }, [controller, modelId, commandId, templateId, state.catalogRevision]);
   if (session) return <CompositionPanel {...session}/>;
-  return <GenerationView controller={controller} state={state} compose={parsed ? () => {
-    try { setSession(controller.compositionSession(parsed, () => setSession(undefined))); }
-    catch (error) { controller.patch({ error: error instanceof Error ? error.message : String(error) }); }
+  const choose = async (id: string) => {
+    const item = catalog?.instances.find(c => c.command_id === id);
+    if (!catalog || !item || !state.definition || checking) return;
+    const current = () => {
+      const live = controller.getSnapshot();
+      return live.modelId === modelId && live.page === 'generate' && live.definition === state.definition &&
+        live.commandId === commandId && live.protocol?.version === state.protocol?.version &&
+        live.catalogRevision === state.catalogRevision && live.valuesRevision === state.valuesRevision &&
+        !live.reedit && !live.externalChange && !live.dirty && !live.protocolDraft?.dirty;
+    };
+    setChecking(true);
+    try {
+      const bin = await controller.api('tc.bin.verify', {resourceId:item.resourceId, expectedVersion:item.hash}, modelId);
+      checkInstanceBin(item, bin);
+      if (!current()) return;
+      if (parsed) {
+        const scene = instanceScene(parsed, catalog, item);
+        if (!sameControl(state.definition.metadata.sunwise_control, item.control, scene.initial.length))
+          throw Error('场景指令与模板接口不匹配。');
+        const editor = controller.compositionSession({...parsed, fields:scene.fields}, () => setSession(undefined), item.resourceId);
+        const preview = await editor.preview(scene.initial);
+        if (preview.payloadHash !== item.hash) throw Error('场景参数与指令库原码不一致。');
+        if (current()) {
+          controller.patch({error:''},modelId);
+          setSession({...editor, ...scene, name:item.name});
+        }
+      } else {
+        const values = instanceParameters(state.definition, item);
+        const result = await controller.api('tc.command.preview', {
+          protocolResourceId:state.protocol?.resourceId, commandId, parameters:values,
+        },modelId);
+        if (result.payloadHash !== item.hash) throw Error('实例参数与指令库原码不一致。');
+        if (!current()) return;
+        controller.patch({values, valuesRevision:state.valuesRevision+1, presetSession:true,
+          preview:undefined, previewStale:false, error:''}, modelId);
+        setChosen(id);
+      }
+    } catch (error) {
+      if (current()) controller.patch({error:(error as Error).message}, modelId);
+    } finally { setChecking(false); }
+  };
+  const picker = catalog && <PresetSearch members={catalog.instances} selected={chosen} editing={false}
+    disabled={checking || !!state.busy || !!state.dirty || !!state.protocolDraft?.dirty || !!state.externalChange}
+    choose={id => void choose(id)}/>;
+  return <GenerationView controller={controller} state={state} picker={picker} compose={parsed ? () => {
+    try {
+      const editor = controller.compositionSession(parsed, () => setSession(undefined));
+      const base = catalog?.instances.find(row => row.command_id === commandId);
+      if (catalog && base) {
+        const scene = instanceScene(parsed, catalog, base);
+        editor.presets = scene.presets;
+      }
+      setSession(editor);
+    } catch (error) { controller.patch({ error: error instanceof Error ? error.message : String(error) }); }
   } : undefined}/>;
 }
 
-function GenerationView({ controller, state, compose }: { controller: TelecommandController; state: TcState; compose?: () => void }) {
+function GenerationView({ controller, state, compose, picker }: { controller: TelecommandController; state: TcState; compose?: () => void; picker?: React.ReactNode }) {
   const table = useRef<HTMLDivElement>(null), key = `${state.modelId}:${state.commandId}:generate`;
   const [invalidLookupFields, setInvalidLookupFields] = useState<string[]>([]);
   useLayoutEffect(() => { if (table.current) table.current.scrollTop = controller.scrollPositions.get(key) ?? 0; }, [key]);
@@ -167,7 +234,8 @@ function GenerationView({ controller, state, compose }: { controller: Telecomman
     return <ValueEditor key={resetKey} field={field} preview={preview} index={index} value={value} onChange={value => controller.setValue(field.name, value)} onBlur={() => void controller.flushValues()} onLookupValidity={valid => setInvalidLookupFields(current => valid ? current.filter(name => name !== field.name) : current.includes(field.name) ? current : [...current, field.name])} onBits={() => controller.patch({ modal: { kind: 'bits', field, values: typeof generationValues[field.name] === 'object' ? { ...generationValues[field.name] } : {} } })}/>;
   };
   return <div className="vtc-command-view vtc-generation-view" data-special={special || undefined}>
-    <div className="vtc-command-heading"><div title={state.definition?.name}><PresetChoice controller={controller} state={state} name={state.definition?.name}/><small title={state.commandId}>{displayCommandCode(state.commandId, node)} · {state.definition?.metadata?.default_interface_id
+    <div className="vtc-command-heading"><div title={state.definition?.name}>{picker ? <div className="vtc-preset-choice"><strong>{state.definition?.name}</strong>{picker}</div>
+      : <PresetChoice controller={controller} state={state} name={state.definition?.name}/>}<small title={state.commandId}>{displayCommandCode(state.commandId, node)} · {state.definition?.metadata?.default_interface_id
         ? <ProtocolInterface metadata={state.definition.metadata} target={target}/>
         : node ? '主控 · ' + node : target === 'dynamics' ? '动力学接口' : '标准接口'}{details && ` · ${state.definition?.category || '未分类'} · 版本 ${state.definition?.version ?? '1.0'}`}</small></div>
       {headerInputs.length > 0 && <fieldset className="vtc-packet-inputs" disabled={!!state.busy}>

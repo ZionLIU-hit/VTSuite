@@ -224,8 +224,8 @@ export class VtcCatalogStore {
   private binPage?: { file: string; model: string; info: ReturnType<typeof describe>; rows: Bundle['rows'] };
   private picked = new Map<string, {file: string; id: string; source: ImportSource}>();
   async request(scope: NativeModelScope, args: Json, signal: AbortSignal, pick: () => Promise<string | null>,
-      open: (id: string, replaceWorkbook?: boolean) => Promise<Json>, register: (file: string) => Promise<string>, editPage?: EditPage) {
-    if (args.action === 'startup' && (!scope.rootPath || !scope.sources.some(s => s.type === 'directory' && s.resourceKind === 'command_library' &&
+      open: (id: string, replaceWorkbook?: boolean) => Promise<Json>, register: (file: string) => Promise<string>, editPage?: EditPage): Promise<Json> {
+    if (['startup','template_instances'].includes(args.action) && (!scope.rootPath || !scope.sources.some(s => s.type === 'directory' && s.resourceKind === 'command_library' &&
         !path.relative(s.absolutePath, path.join(scope.rootPath!, '指令'))))) return {status:'OK'};
     const { root, source } = await destination(scope, signal);
     const model = scope.modelId;
@@ -241,6 +241,43 @@ export class VtcCatalogStore {
       const b = await inspect(file, signal, kind);
       this.picked.set(model, {file, id: b.id, source: kind});
       return {status: 'OK', preview: describe(b)};
+    }
+    if (args.action === 'template_instances') {
+      // Only read an installed, content-addressed command batch. The protocol
+      // file and the interface registry are independent resources.
+      const key = String(args.templateId ?? '');
+      if (!/^T[0-9]{2,6}$/.test(key)) invalid('协议模板编号无效。');
+      const batches = await this.request(scope, {action:'list'}, signal, pick, open, register, editPage) as Json;
+      for (const id of batches.directories) {
+        const home = await directory(path.join(root, id), signal);
+        const settings = await regular(path.join(home, settingsName), signal);
+        const data = parse(settings, settingsName);
+        const catalog = data.preset_instances;
+        if (!catalog || typeof args.commandId !== 'string' || !args.commandId || catalog.template_ids?.[key] !== args.commandId) continue;
+        if (batchId(undefined, settings) !== id) invalid('已安装的指令索引已变化，请重新导入。');
+        if (!Array.isArray(catalog.instances)) invalid('指令实例索引无效。');
+        const rows = new Map(indexRows(settings).filter(([,item]) => item.template_id === key)
+          .map(([file,item]) => [item.resource_id, { file, binding:item.main_control_binding }]));
+        const snapshots: Json = {};
+        const instances = catalog.instances.filter((c: Json) => c.template_id === key).map((c: Json) => {
+          const row = rows.get(c.command_id);
+          if (!row || row.binding.name !== c.name || path.posix.dirname(row.file) !== c.category)
+            return invalid('指令实例的名称、编号或目录与 BIN 不匹配。');
+          rows.delete(c.command_id);
+          for (const ref of c.scene_slots ?? []) {
+            if (ref === null) continue;
+            const snapshot = catalog.scene_snapshots?.[ref];
+            if (!/^S[0-9]+$/.test(ref) || snapshot?.template_id !== key) invalid('场景快照与模板不匹配。');
+            snapshots[ref] = snapshot;
+          }
+          return { command_id:c.command_id, name:c.name, category:c.category, values:c.values,
+            scene_slots:c.scene_slots, resourceId:resourceId(source.id, id + '/' + row.file),
+            control:row.binding.sunwise_control, hash:row.binding.sha256 };
+        });
+        if (rows.size || !instances.length) invalid('指令实例与 BIN 索引数量不符。');
+        return { status:'OK', instances, snapshots, profiles:catalog.enum_profiles };
+      }
+      return {status:'OK', instances:[]};
     }
     if (args.action === 'list') {
       const ids = (await readdir(root, {withFileTypes: true})).filter(e => e.isDirectory() && batchPattern.test(e.name)).map(e => e.name);

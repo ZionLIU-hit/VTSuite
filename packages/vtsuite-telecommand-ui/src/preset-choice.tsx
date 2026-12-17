@@ -50,7 +50,7 @@ export function filterPresets(options: ReturnType<typeof presetOptions>, query: 
   return query.trim() ? options.filter(item => matches(item.search)) : options;
 }
 
-function PresetSearch({ members, selected, editing, disabled, choose }: SearchProps) {
+export function PresetSearch({ members, selected, editing, disabled, choose }: SearchProps) {
   const options = useMemo(() => presetOptions(members, editing), [members, editing]);
   const current = options.findIndex(item => item.id === selected);
   const input = useRef<HTMLInputElement>(null);

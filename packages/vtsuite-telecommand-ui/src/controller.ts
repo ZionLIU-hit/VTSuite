@@ -1201,16 +1201,16 @@ export class TelecommandController {
       compileReplacement(snapshot.rows).hex === state.values[replacementName];
     return injection || replacement ? { specialSnapshot: structuredClone(snapshot) } : {};
   }
-  private compositionKey(state: TcState) {
-    return JSON.stringify([state.modelId, state.protocol?.resourceId, state.protocol?.version, state.commandId]);
+  private compositionKey(state: TcState, instanceId = '') {
+    return JSON.stringify([state.modelId, state.protocol?.resourceId, state.protocol?.version, state.commandId, instanceId]);
   }
   hasCompositionDraft(state: TcState) { return this.compositionDrafts.has(this.compositionKey(state)); }
   // Isolate the editor from the original command and all pending sends.
   // Every save is bound to both a protocol version and a reviewed payload.
-  compositionSession(parsed: Composition, close: () => void): CompositionProps {
+  compositionSession(parsed: Composition, close: () => void, instanceId = ''): CompositionProps {
     const state = this.getSnapshot();
     const { commandId, modelId } = state;
-    const key = this.compositionKey(state);
+    const key = this.compositionKey(state, instanceId);
     const protocolResourceId = state.protocol?.resourceId, expectedVersion = state.protocol?.version;
     const check = () => {
       const current = this.getSnapshot();
