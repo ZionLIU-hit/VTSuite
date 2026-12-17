@@ -149,6 +149,7 @@ export class TelecommandController {
       ...((stalePreview || staleRequest) ? { notice: staleRequest ? '当前型号通信接口已变化；旧发送审核已失效，请重新校验。' : '当前型号通信接口已变化；旧指令预览已失效，请重新校验。' } : {}) }, modelId);
   }
   async dispose() {
+    this.setProtocolPanel('');
     this.compositionDrafts.clear();
     for (const timer of this.valueTimers.values()) clearTimeout(timer);
     for (const timer of this.noticeTimers.values()) clearTimeout(timer);
@@ -506,11 +507,126 @@ export class TelecommandController {
     await this.openProtocol(state.protocol.resourceId, true, state.mode);
     if (state.page === 'catalog' && state.binId && !this.getSnapshot().dirty && !this.getSnapshot().busy) await this.decodeBin();
   }
+  private panelModel = '';
+  private protocolIntent = 0;
+  private resumePending = false;
+
+  // Ownership changes are independent of model changes. An old controller can
+  // still contain the protocol that was active before a detached window took over.
+  setProtocolPanel(modelId: string) {
+    if (modelId === this.panelModel) return;
+    this.panelModel = modelId;
+    this.protocolIntent++;
+    this.resumePending = !!modelId;
+    if (modelId) return this.synchronizeResources();
+  }
+
+  private emptyProtocol(): Partial<TcState> {
+    return { protocol: undefined, protocolDraft: undefined, fieldIdsByCommand: {}, valuesByCommand: {},
+      valueBindingsByCommand: {}, values: {}, commandId: '', commands: [], commandTotal: 0, commandOffset: undefined,
+      commandQuery: '', selectedCommandIds: [], collapsedCategories: [], protocolScroll: 0, definition: undefined,
+      fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, fieldQuery: '', dirty: false,
+      edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, preview: undefined,
+      previewStale: false, externalChange: false, decoded: undefined, reedit: undefined };
+  }
+
+  private async rememberProtocol(id: string, resourceId: string) {
+    if (!this.library.windowContext || this.activeId !== id) return;
+    try {
+      await this.request('protocol_selection', { action: 'save', resourceId, windowContext: this.library.windowContext() }, id);
+      if (id === this.panelModel) this.resumePending = false;
+    } catch (error) {
+      this.patch({ error: '无法保存遥控协议加载记录：' + (error instanceof Error ? error.message : String(error)) }, id);
+    }
+  }
+
+  private async readProtocolFile(id: string, resourceId: string, action: 'open' | 'import') {
+    const result = await this.api(action === 'import' ? 'tc.protocol.import' : 'tc.protocol.open', { protocolResourceId: resourceId }, id);
+    const commands: CommandDefinition[] = [];
+    let offset = 0, version = result.version;
+    let categories: string[] = result.categories ?? [];
+    for (;;) {
+      const page = await this.api('tc.protocol.snapshot', { protocolResourceId: resourceId, offset, limit: 20 }, id);
+      if (version && page.version && version !== page.version) throw new Error('协议在读取期间发生变化，请重新打开。');
+      version = page.version ?? version;
+      categories = [...new Set([...categories, ...(page.categories ?? [])])];
+      commands.push(...(page.commands ?? []));
+      if (page.nextOffset == null) break;
+      if (!Number.isInteger(page.nextOffset) || page.nextOffset <= offset) throw new Error('协议读取分页无效，请重新打开。');
+      offset = page.nextOffset;
+    }
+    const protocolDraft = createProtocolDraft({ resourceId, version: version ?? '', commands, categories });
+    const protocol = { ...result, resourceId, version: protocolDraft.baseVersion, commandCount: commands.length, categories: protocolDraft.categories };
+    return { result, commands, protocolDraft, protocol };
+  }
+
+  private async resumeProtocol(id: string) {
+    const intent = this.protocolIntent;
+    const current = () => this.activeId === id && this.panelModel === id && intent === this.protocolIntent &&
+      this.library.isPanelOwner('vtsuite-telecommand');
+    const free = () => {
+      const state = this.getSnapshot();
+      return current() && !state.busy && !state.dirty && !state.protocolDraft?.dirty && !state.modal &&
+        !state.reedit && !state.presetInputsDirty && !this.hasEditorChanges(state);
+    };
+    if (!free()) return;
+    if (this.runtime.status !== 'OK') await this.refreshStatus();
+    if (this.runtime.status !== 'OK' || !free()) return;
+    try {
+      // Keep the one-shot VTC import independent of the durable UI selection.
+      const hasDirectory = this.library.getSnapshot().sources.some(s => s.modelId === id &&
+        s.type === 'directory' && s.resourceKind === 'command_library');
+      if (hasDirectory) {
+        const queued = await this.request('vtc_catalog', { action: 'startup' }, id).catch(error => {
+          // A missing BIN directory must not prevent loading an independent protocol file.
+          if (current()) this.patch({ error: '指令目录加载失败：' + (error instanceof Error ? error.message : String(error)) }, id);
+          return undefined;
+        });
+        if (!current()) return;
+        if (queued?.loaded) {
+          this.catalogChanged(id);
+          if (queued.protocolId) {
+            await this.library.refresh();
+            if (!free()) return;
+            this.resumePending = false;
+            await this.openProtocol(queued.protocolId, false, 'protocol', 'open', 'generate');
+            return;
+          }
+        }
+      }
+      if (!free()) return;
+      const saved = await this.request('protocol_selection', { action: 'read', windowContext: this.library.windowContext() }, id);
+      if (!free()) return;
+      const previous = this.getSnapshot().protocol?.resourceId;
+      if (saved.unavailable || saved.resourceId === '') {
+        if (previous) this.patch(this.emptyProtocol(), id);
+        if (saved.unavailable) throw new Error('上次加载的协议库已取消登记或位置改变，请重新选择。');
+      } else if (saved.resourceId && saved.resourceId !== previous) {
+        if (previous) this.patch(this.emptyProtocol(), id);
+        const { protocolDraft, protocol } = await this.readProtocolFile(id, saved.resourceId, 'open');
+        if (!free()) return;
+        this.patch({ protocol, protocolDraft, externalChange: false }, id);
+        await this.refreshCommands();
+      }
+      if (current()) this.resumePending = false;
+    } catch (error) {
+      if (!current()) return;
+      this.resumePending = false;
+      this.patch({ error: '恢复遥控协议库失败：' + (error instanceof Error ? error.message : String(error)) }, id);
+    }
+  }
+
   async synchronizeResources() {
-    const before = this.getSnapshot(), id = before.modelId;
-    if (!id || before.busy || this.syncFlights.has(id)) return;
+    const id = this.activeId;
+    if (!id || this.getSnapshot().busy || this.syncFlights.has(id)) return;
     this.syncFlights.add(id);
     try {
+      if (this.resumePending && this.panelModel === id) {
+        await this.resumeProtocol(id);
+        if (this.panelModel !== id) return;
+      }
+      const before = this.getSnapshot();
+      if (id !== before.modelId || before.busy || this.library.isPanelOwner?.('vtsuite-telecommand') === false) return;
       const result = await this.request('synchronize', before.protocol ? { protocolResourceId: before.protocol.resourceId } : {}, id);
       let current = this.getSnapshot(); if (current.modelId !== id || current.busy) return;
       const revision = result.revision + ':' + result.sourceRevision;
@@ -545,26 +661,12 @@ export class TelecommandController {
     } catch (error) { this.patch({ error: String(error) }, id); }
   }
   async openProtocol(resourceId: string, discard = false, returnMode: 'protocol' | 'bin' = 'protocol', action: 'open' | 'import' = 'open', pageOverride?: 'edit' | 'generate') {
+    this.protocolIntent++;
     const beforeOpen = this.getSnapshot(), sameResource = beforeOpen.protocol?.resourceId === resourceId;
     if (beforeOpen.dirty && !discard) return this.patch({ modal: { kind: 'unsaved', next: { type: 'open', resourceId, returnMode, action, page: pageOverride } } });
     if (sameResource) await this.flushValues(beforeOpen.modelId);
     await this.work(action === 'import' ? '导入遥控协议' : '打开协议库', async id => {
-      const result = await this.api(action === 'import' ? 'tc.protocol.import' : 'tc.protocol.open', { protocolResourceId: resourceId }, id);
-      const commands: CommandDefinition[] = [];
-      let offset = 0, version = result.version;
-      let categories: string[] = result.categories ?? [];
-      for (;;) {
-        const page = await this.api('tc.protocol.snapshot', { protocolResourceId: resourceId, offset, limit: 20 }, id);
-        if (version && page.version && version !== page.version) throw new Error('协议在读取期间发生变化，请重新打开。');
-        version = page.version ?? version;
-        categories = [...new Set([...categories, ...(page.categories ?? [])])];
-        commands.push(...(page.commands ?? []));
-        if (page.nextOffset == null) break;
-        if (!Number.isInteger(page.nextOffset) || page.nextOffset <= offset) throw new Error('协议读取分页无效，请重新打开。');
-        offset = page.nextOffset;
-      }
-      const protocolDraft = createProtocolDraft({ resourceId, version: version ?? '', commands, categories });
-      const protocol = { ...result, version: protocolDraft.baseVersion, commandCount: commands.length, categories: protocolDraft.categories };
+      const { result, commands, protocolDraft, protocol } = await this.readProtocolFile(id, resourceId, action);
       const live = this.states.get(id) ?? beforeOpen, commandIds = new Set(commands.map(command => command.command_id)), categoryNames = new Set(protocolDraft.categories);
       const restoreCommand = sameResource && commandIds.has(beforeOpen.commandId) ? beforeOpen.commandId : '';
       const selectedCommandIds = sameResource ? beforeOpen.selectedCommandIds.filter(commandId => commandIds.has(commandId)) : [];
@@ -573,6 +675,8 @@ export class TelecommandController {
       const selectedPage = inspection ? 'catalog' : pageOverride ?? (sameResource ? beforeOpen.page : 'generate');
       this.patch({ externalChange: false, protocol, protocolDraft, fieldIdsByCommand: sameResource ? live.fieldIdsByCommand : {}, decoded: undefined, commandId: '', definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, values: {}, valuesByCommand: sameResource ? live.valuesByCommand : {}, valueBindingsByCommand: sameResource ? live.valueBindingsByCommand : {}, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, preview: undefined, previewStale: false, commandQuery: sameResource ? beforeOpen.commandQuery : '', collapsedCategories, selectedCommandIds, protocolScroll: sameResource ? beforeOpen.protocolScroll : 0, page: selectedPage, protocolTab: selectedPage === 'edit' ? 'edit' : 'generate', binTab: sameResource ? beforeOpen.binTab : 'info', modal: inspection, notice: result.warnings?.length ? `协议已打开，${result.warnings.length} 条导入警告可在协议信息中查看。` : `已打开协议库，包含 ${commands.length} 条指令。` }, id);
       if (returnMode === 'protocol') this.patch({ mode: 'protocol' }, id);
+      await this.rememberProtocol(id, resourceId);
+      if (this.activeId !== id) return;
       await this.refreshCommands();
       if (restoreCommand) {
         const page = beforeOpen.page;
@@ -638,9 +742,15 @@ export class TelecommandController {
     void this.refreshCommands();
   }
   async closeProtocol(discard = false) {
+    this.protocolIntent++;
     if (this.getSnapshot().dirty && !discard) return this.patch({ modal: { kind: 'unsaved', next: { type: 'close' } } });
     await this.flushValues();
-    await this.work('关闭协议', async id => { const state = this.states.get(id)!; if (state.protocol) await this.api('tc.protocol.close', { protocolResourceId: state.protocol.resourceId }, id); this.patch({ protocol: undefined, protocolDraft: undefined, fieldIdsByCommand: {}, valuesByCommand: {}, valueBindingsByCommand: {}, commandId: '', fields: [], definition: undefined, commands: [], commandTotal: 0, dirty: false, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, preview: undefined, modal: null }, id); });
+    await this.work('关闭协议', async id => {
+      const state = this.states.get(id)!;
+      if (state.protocol) await this.api('tc.protocol.close', { protocolResourceId: state.protocol.resourceId }, id);
+      this.patch({ ...this.emptyProtocol(), modal: null }, id);
+      await this.rememberProtocol(id, '');
+    });
   }
   // Presets use the definition's values, independent of recent inputs and queued copies.
   openPreset(commandId: string) {

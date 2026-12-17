@@ -113,9 +113,8 @@ function mount(root: Context) {
     let active = false;
     const sync = () => {
       const next = library.isPanelOwner(PANEL) && ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL;
-      const entered = next && !active;
       active = next;
-      if (entered) void controller.synchronizeResources();
+      controller.setProtocolPanel(next ? library.getSnapshot().selectedId : '');
     };
     const off = ctx.layout.panelInfo.subscribe(sync), offLibrary = library.subscribe(sync);
     const timer = setInterval(() => { if (active) void controller.synchronizeResources(); }, 2000);
@@ -136,25 +135,7 @@ function mount(root: Context) {
     const [interfacesOpen, setInterfacesOpen] = useState(false);
     const [catalog, setCatalog] = useState<'history' | DirectoryPreview>();
     const importCommands = () => void pickCommandDirectory(controller, pickDirectory, setCatalog);
-    const readyForVtc = controller.runtime.status === 'OK' && shared.sources.some(s => s.modelId === state.modelId && s.type === 'directory' && s.resourceKind === 'command_library');
     useEffect(() => setCatalog(undefined), [state.modelId]);
-    useEffect(() => {
-      if (!state.modelId || !readyForVtc) return;
-      const id = state.modelId;
-      void controller.request('vtc_catalog', { action: 'startup' }, id).then(async result => {
-        if (!result.loaded || controller.getSnapshot().modelId !== id) return;
-        controller.catalogChanged(id);
-        if (result.protocolId) {
-          await library.refresh();
-          const current = controller.getSnapshot();
-          if (current.modelId !== id) return;
-          if (!current.protocol && !current.dirty && !current.modal && !current.busy)
-            await controller.openProtocol(result.protocolId, false, 'protocol', 'open', 'generate');
-        }
-        const { bins, count } = result.loaded;
-        controller.patch({ notice: ['已加载', bins && bins + ' 个 BIN', count && count + ' 条协议'].filter(Boolean).join(' ') }, id);
-      }).catch(error => controller.patch({error: String(error.message || error)}, id));
-    }, [state.modelId, readyForVtc]);
     const [binSourceOpen, setBinSourceOpen] = useState(false);
     const [binImport, setBinImport] = useState<{ resourceId: string; name: string }>();
     useEffect(() => {
