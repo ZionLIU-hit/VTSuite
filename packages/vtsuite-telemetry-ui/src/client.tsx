@@ -21,7 +21,7 @@ import { telemetryRemote, type TmCall } from './remote.js';
 import { TelemetryController, selectionLabels, packetDestination, collectPacketGroups, identity, definitionReferences, indexDefinitions, packetKey, packetKeyFromPageId, refKey, type TmState, type Definition, type Page } from './controller.js';
 import { ProtocolExport } from './protocol-export.js';
 import { sourceFormula } from './protocol-exchange.js';
-import { definitionClipboard, displayCell, liveTableColumns, columnFields, combinedCell, defaultHiddenColumns, fitColumnWidths, liveRowStripe, packetRowScrollTop, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
+import { definitionClipboard, displayCell, liveTableColumns, moveLiveColumn, columnFields, combinedCell, defaultHiddenColumns, fitColumnWidths, liveRowStripe, packetRowScrollTop, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths, tableClipboard, cellSelectionClipboard, selectedCellMap, type CellSelection } from './table.js';
 import { nextTelemetryId, renumberTelemetryIds, telemetryInsertionStart, telemetryOccupiedBits } from '../../vtsuite-telemetry/src/editor-operations.js';
 import { initialSaveLocation, saveLocationGroup } from './save-locations.js';
 import { TelemetryDock } from './workspace-tabs.js';
@@ -520,7 +520,8 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   const dragging = useRef(false), dragSelection = useRef<CellSelection>(), dragFrame = useRef<number>();
   const [scroll, setScroll] = useState(0), [height, setHeight] = useState(600), [viewportWidth, setViewportWidth] = useState(0);
   const scrollDirection = useRef<1 | -1>(1), previousScroll = useRef(0);
-  const [sort, setSort] = useState<{ key: string; descending: boolean }>();
+  const draggedColumn = useRef<string>();
+  const [insertion, setInsertion] = useState('');
   const [hidden, setHidden] = useState<string[]>(defaultHiddenColumns), [widths, setWidths] = useState<Record<string, number>>({});
   const [dragWidths, setDragWidths] = useState<Record<string, number>>();
   const [menu, setMenu] = useState<{ x: number; y: number; row: boolean }>();
@@ -533,12 +534,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   }) : state.definitions.flatMap(definition => definitionReferences(definition)
     .filter(ref => crossPacketSearch || !state.packet || packetKey(ref, definition) === state.packet)
     .map(reference => ({ ...definition, identity: reference }))), [currentPage, crossPacketSearch, definitionIndex, state.definitions, state.packet]);
-  const sortedValues = sort && ['rawValue', 'engineeringValue', 'displayValue', 'quality', 'time', 'unit', 'rawHex', 'sourceRawHex', 'reading', 'codes'].includes(sort.key) ? state.values : undefined;
-  const rows = useMemo(() => {
-    const data = candidates.filter(telemetrySearch(state.query));
-    if (sort) data.sort((a,b) => displayCell(a, sortedValues?.[refKey(identity(a))], sort.key, 0).localeCompare(displayCell(b, sortedValues?.[refKey(identity(b))], sort.key, 0), 'zh-CN', { numeric: true }) * (sort.descending ? -1 : 1));
-    return data;
-  }, [candidates, state.query, sort, sortedValues]);
+  const rows = useMemo(() => candidates.filter(telemetrySearch(state.query)), [candidates, state.query]);
   const rowHeight = Number(state.tableDisplay.rowHeight ?? 27);
   const fontSize = Number(state.tableDisplay.fontSize ?? 15);
   useEffect(() => {
@@ -546,8 +542,18 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     setHidden(state.tableDisplay.hiddenColumns ?? defaultHiddenColumns);
     setDragWidths(undefined);
   }, [state.modelId, JSON.stringify(state.tableDisplay.widths), JSON.stringify(state.tableDisplay.hiddenColumns)]);
-  const {choices,visible:columns} = useMemo(() => liveTableColumns(hidden), [hidden]);
-  useEffect(() => { if (sort && !columns.some(c=>c.key===sort.key)) setSort(undefined); },[columns,sort]);
+  const { choices, visible: columns } = useMemo(() => liveTableColumns(hidden, state.tableDisplay.columnOrder),
+    [hidden, state.tableDisplay.columnOrder]);
+  const finishColumnDrag = () => { draggedColumn.current = undefined; setInsertion(''); };
+  useEffect(finishColumnDrag, [state.modelId, state.page, state.packet, columns.map(c => c.key).join('|')]);
+  const moveColumn = (source: string, target: string, after: boolean) => {
+    const columnOrder = moveLiveColumn(choices, source, target, after);
+    if (columnOrder && controller.getSnapshot().modelId === state.modelId) controller.display({ columnOrder });
+  };
+  const dropAfter = (event: React.DragEvent<HTMLTableCellElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    return event.clientX >= box.left + box.width / 2;
+  };
   const paired = pairedDisplayEnabled(true, viewportWidth, columns, singleColumn);
   const fittedWidths = useMemo(() => fitColumnWidths(columns, widths, viewportWidth, paired),
     [columns, widths, viewportWidth, paired]);
@@ -639,7 +645,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     window.addEventListener('pointercancel', stop);
     return () => { window.removeEventListener('pointerup', stop); window.removeEventListener('pointercancel', stop); };
   }, [rows, columns.length, paired]);
-  useEffect(() => setCellSelection(undefined), [state.page, state.packet, state.query, paired, sort?.key, sort?.descending, columns.map(c=>c.key).join('|')]);
+  useEffect(() => setCellSelection(undefined), [state.page, state.packet, state.query, paired, columns.map(c=>c.key).join('|')]);
   useEffect(() => () => { if (dragFrame.current !== undefined) cancelAnimationFrame(dragFrame.current); }, []);
   const chooseTargetPage = (pageKind: 'table' | 'plot' = 'table', mode: 'add' | 'open' = 'add') => {
     setMenu(undefined);
@@ -823,8 +829,38 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
       <thead><tr>{[0, ...(paired ? [1] : [])].flatMap(side => [
         ...(side ? [<th className="vtm-gutter" key="gutter"/>] : []),
         ...columns.map((column, columnIndex) => <th key={side + column.key}
-          onClick={() => setSort({ key: column.key, descending: sort?.key === column.key ? !sort.descending : false })}>
-          {column.label}{sort?.key === column.key ? sort.descending ? ' ↓' : ' ↑' : ''}
+          className="vtm-live-heading" data-column={column.key}
+          data-insert={insertion === side + column.key + ':after' ? 'after' : insertion === side + column.key + ':before' ? 'before' : undefined}
+          onDragOver={event => {
+            if (!draggedColumn.current) return;
+            event.preventDefault(); event.stopPropagation();
+            event.dataTransfer.dropEffect = 'move';
+            setInsertion(draggedColumn.current === column.key ? '' : side + column.key + (dropAfter(event) ? ':after' : ':before'));
+          }}
+          onDragLeave={event => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setInsertion('');
+          }}
+          onDrop={event => {
+            if (!draggedColumn.current) return;
+            event.preventDefault(); event.stopPropagation();
+            moveColumn(draggedColumn.current, column.key, dropAfter(event));
+            finishColumnDrag();
+          }}>
+          <span className="vtm-column-handle" draggable tabIndex={0} title="拖动调整列顺序，或按 Alt + 左右方向键"
+            onDragStart={event => {
+              event.stopPropagation();
+              draggedColumn.current = column.key;
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData('application/x-vtsuite-tm-column', column.key);
+            }}
+            onDragEnd={finishColumnDrag}
+            onKeyDown={event => {
+              if (!event.altKey || !['ArrowLeft','ArrowRight'].includes(event.key)) return;
+              event.preventDefault(); event.stopPropagation();
+              const right = event.key === 'ArrowRight';
+              const target = columns[columnIndex + (right ? 1 : -1)];
+              if (target) moveColumn(column.key, target.key, right);
+            }}>{column.label}</span>
           {columnIndex < columns.length - 1 && <span className="vtm-resizer" role="separator" aria-orientation="vertical"
             aria-label={'调整 ' + column.label + ' 和 ' + columns[columnIndex + 1].label + ' 列宽'}
             tabIndex={0}

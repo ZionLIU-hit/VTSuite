@@ -315,3 +315,9 @@ dialog.vtm-plot-settings:not([open]),dialog.vtm-plot-tool-dialog:not([open]){dis
 .vtm-live-columns>label>input[type=number]{margin-left:auto;width:100px}
 .vtm-visible-columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));border-top:1px solid var(--tm-border);padding-top:4px}
 .vtm-visible-columns label{display:flex;align-items:center;gap:4px}
+
+.vtm-table-scroll th.vtm-live-heading{cursor:default}
+.vtm-live-heading .vtm-column-handle{display:block;cursor:grab;line-height:27px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vtm-live-heading .vtm-column-handle:active{cursor:grabbing}
+.vtm-live-heading[data-insert=before]{box-shadow:inset 3px 0 var(--tm-accent)}
+.vtm-live-heading[data-insert=after]{box-shadow:inset -3px 0 var(--tm-accent)}

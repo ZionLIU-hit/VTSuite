@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { TelemetryController, packetKeyFromPageId, packetPageId, packetPageTitles } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
-import { liveTableColumns, combinedCell, defaultHiddenColumns, definitionClipboard, displayCell, displayColumns, fitColumnWidths, liveRowStripe, packetRowScrollTop, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths } from '../packages/vtsuite-telemetry-ui/src/table.js';
+import { liveTableColumns, moveLiveColumn, combinedCell, defaultHiddenColumns, definitionClipboard, displayCell, displayColumns, fitColumnWidths, liveRowStripe, packetRowScrollTop, liveTelemetryClipboard, pairedDisplayEnabled, resizeAdjacentWidths } from '../packages/vtsuite-telemetry-ui/src/table.js';
 import { createSearchMatcher, telemetrySearch } from '../packages/vtsuite-telemetry-ui/src/telemetry-search.js';
 
 const definition = { id: 'TM001', name: '温度', sourceSymbol: 'Temperature', unit: '℃', enumMapping: { '0': '关闭', '1': '开启' } };
@@ -223,4 +223,17 @@ test('virtual packet jump centers the logical row in either column, with an odd 
   assert.equal(packetRowScrollTop(501, 501, 28, 560), 0);
   assert.equal(packetRowScrollTop(817, 501, 28, 560), packetRowScrollTop(316, 501, 28, 560));
   assert.equal(packetRowScrollTop(817, 1001, 28, 560), 818.5 * 28 - 280);
+});
+
+test('live columns move in either direction, without losing hidden columns or duplicating stale keys', () => {
+  const {choices} = liveTableColumns(defaultHiddenColumns);
+  const order = moveLiveColumn(choices, 'reading', 'id', false)!;
+  assert.deepEqual(liveTableColumns(defaultHiddenColumns, order).visible.map(c=>c.key), ['index','reading','id','name','variable']);
+  const restored = liveTableColumns([], ['obsolete', ...order, 'reading']);
+  assert.deepEqual(restored.visible.map(c=>c.key), order);
+  assert.ok(restored.visible.some(c=>c.key==='codes'));
+  assert.deepEqual(moveLiveColumn(restored.choices,'reading','variable',true),choices.map(c=>c.key));
+  assert.equal(moveLiveColumn(choices,'index','index',true), undefined);
+  assert.equal(moveLiveColumn(choices,'name','variable',false), undefined);
+  assert.equal(moveLiveColumn(choices,'bad','variable',true), undefined);
 });

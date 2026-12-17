@@ -361,6 +361,7 @@ export class TelemetryService {
           requireValue(display && typeof display === 'object' && !Array.isArray(display), 'INVALID_ARGUMENT', 'tableDisplay 必须为显示设置对象。');
           if (display.widths !== undefined) requireValue(display.widths && typeof display.widths === 'object' && Object.values(display.widths).every(v => typeof v === 'number' && Number.isFinite(v) && v > 0), 'INVALID_ARGUMENT', '列宽必须为正数。');
           if (display.hiddenColumns !== undefined) requireValue(Array.isArray(display.hiddenColumns) && display.hiddenColumns.every((v: unknown) => typeof v === 'string'), 'INVALID_ARGUMENT', '隐藏列必须为列名数组。');
+          if (display.columnOrder !== undefined) requireValue(Array.isArray(display.columnOrder) && display.columnOrder.every((v: unknown) => typeof v === 'string') && new Set(display.columnOrder).size === display.columnOrder.length, 'INVALID_ARGUMENT', '列顺序必须为无重复项的列名数组。');
           if (display.twoColumns !== undefined) requireValue(typeof display.twoColumns === 'boolean', 'INVALID_ARGUMENT', 'twoColumns 必须为布尔值。');
           for (const key of ['fontSize', 'rowHeight']) if (display[key] !== undefined) requireValue(typeof display[key] === 'number' && Number.isFinite(display[key]) && display[key] > 0, 'INVALID_ARGUMENT', key + ' 必须为正数。');
           next.preferences.tableDisplay = { ...(next.preferences.tableDisplay ?? {}), ...clone(display) };

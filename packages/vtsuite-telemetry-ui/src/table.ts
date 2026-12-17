@@ -40,8 +40,25 @@ const choices = displayColumns.flatMap(column => {
   if (codes.includes(column.key)) return column.key === codes[0] ? [codeColumn] : [];
   return ['time','quality'].includes(column.key) ? [] : [column];
 });
-export function liveTableColumns(hidden: string[]) {
-  return { choices, visible: choices.filter(c => columnFields(c.key).some(k => !hidden.includes(k))) };
+export function liveTableColumns(hidden: string[], order: unknown = []) {
+  const available = new Map(choices.map(c => [c.key,c]));
+  const ordered: DisplayColumn[] = [];
+  if (Array.isArray(order)) for (const key of order) {
+    const column = available.get(key);
+    if (column) { ordered.push(column); available.delete(key); }
+  }
+  ordered.push(...available.values());
+  return { choices: ordered, visible: ordered.filter(c => columnFields(c.key).some(k => !hidden.includes(k))) };
+}
+
+// Move only the selected key. Keep hidden columns in the persisted order so
+// showing them later or switching between one and two panes is predictable.
+export function moveLiveColumn(all: DisplayColumn[], source: string, target: string, after: boolean) {
+  const order = all.map(c => c.key);
+  if (source === target || !order.includes(source) || !order.includes(target)) return;
+  const next = order.filter(key => key !== source);
+  next.splice(next.indexOf(target) + Number(after), 0, source);
+  if (next.some((key, i) => key !== order[i])) return next;
 }
 
 function readingText(definition: Definition, value: Definition | undefined) {
