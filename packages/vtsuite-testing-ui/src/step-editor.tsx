@@ -81,7 +81,7 @@ export function StepEditor({ step, update, resources, definitions, browse, close
     onFocusCapture={leaveRow} onClick={leaveRow}>
     <header><span className="vt-test-step-index">{step.sequence || '—'}</span><strong>步骤配置</strong>
       {close && <button className="vt-test-icon" aria-label="关闭步骤配置" onClick={close}>×</button>}</header>
-    <div className="vt-test-inspector-body">
+    <div className="vt-test-inspector-body" data-step-kind={step.step_kind}>
       <div className="vt-test-step-identity">
         <TextField label="步骤名称" value={step.step_name} onChange={step_name => patch({ step_name })}/>
         <SelectField label="步型" value={step.step_kind} options={Object.entries(stepKinds)} onChange={value => update(changeStepKind(step, value as StepKind))}/>
@@ -90,11 +90,11 @@ export function StepEditor({ step, update, resources, definitions, browse, close
       {showCommand && <PayloadEditor payload={step.payload ?? {}} update={payload => patch({ payload })} resources={resources}/>}
       {(step.step_kind !== 'TEXT' || triggerMode !== 'IMMEDIATE') &&
         <DispatchEditor dispatch={dispatch} update={dispatch => patch({ dispatch })} definitions={definitions} browse={browse} validate={resources.validateCriterion}/>}
-      {step.step_kind === 'CALL' && <fieldset><legend>引用细则</legend>
+      {step.step_kind === 'CALL' && <fieldset className="vt-step-target"><legend className="vt-test-sr">引用细则</legend>
         <ResourceField label="目标细则" value={step.payload?.call_specification_id ?? ''} options={resources.specifications ?? []}
           onChange={call_specification_id => patch({ payload: { ...step.payload, call_specification_id } })}/>
       </fieldset>}
-      {step.step_kind === 'JUMP' && <fieldset><legend>跳转</legend><ResourceField label="跳转目标" value={step.target_step_id ?? ''}
+      {step.step_kind === 'JUMP' && <fieldset className="vt-step-target"><legend className="vt-test-sr">跳转</legend><ResourceField label="跳转目标" value={step.target_step_id ?? ''}
         options={resources.stepTargets ?? []} onChange={target_step_id => patch({ target_step_id })}/></fieldset>}
       {step.step_kind === 'CONDITIONAL_SINGLE' && <fieldset><legend>单选分支</legend>
         {branches.map((branch, index) => <details className="vt-test-atom" data-branch-index={index} key={branch.branch_id}>

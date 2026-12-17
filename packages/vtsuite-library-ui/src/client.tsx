@@ -47,7 +47,7 @@ const FIRMWARE_CATEGORY = '固件与符号';
 const FIRMWARE_EXTENSIONS = new Set(['.out', '.elf', '.axf']);
 const isFirmware = (source: UiSource) => source.type === 'file' && FIRMWARE_EXTENSIONS.has(source.absolutePath.match(/\.[^.\\/]+$/)?.[0]?.toLocaleLowerCase() ?? '');
 type Dialog = { kind: 'organize'; model: UiModel } | { kind: 'model'; model?: UiModel } | { kind: 'copy-model'; model: UiModel } | { kind: 'root'; model: UiModel } | { kind: 'source'; modelId: string; type: 'file' | 'directory'; source?: UiSource; category?: string; draft?: { path: string; name: string; resourceKind: ResourceKind } } | { kind: 'remove-source'; source: UiSource } | { kind: 'remove-model'; model: UiModel } | null;
-interface ViewState { directoryRevision: number; models: UiModel[]; sources: UiSource[]; selectedId: string; loading: boolean; busy: boolean; error: string; notice: string; dialog: Dialog; results: UiResource[]; searchStatus: string; preview: string; previewResourceId: string; sidebarCollapsed: boolean; searchOpen: boolean; nextOffset: number | null; communicationRevisionByModel: Record<string, string>; catalogPath?: string }
+interface ViewState { directoryRevision: number; models: UiModel[]; sources: UiSource[]; selectedId: string; loading: boolean; busy: boolean; error: string; notice: string; dialog: Dialog; results: UiResource[]; searchStatus: string; preview: string; previewResourceId: string; sidebarCollapsed: boolean; authorListHidden?: boolean; searchOpen: boolean; nextOffset: number | null; communicationRevisionByModel: Record<string, string>; catalogPath?: string }
 type Call = (operation: string, args: Record<string, unknown>) => Promise<UiResult>;
 interface PanelWebView {
   postMessage(value: string): void;

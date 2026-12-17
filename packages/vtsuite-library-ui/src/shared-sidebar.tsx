@@ -17,6 +17,22 @@ type Seats = 'sidebar.workspaces' | 'sidebar.settings' | 'sidebar.footer.action'
   'sidebar.brand.name' | 'sidebar.toggle.badge' | 'vtsuite.explorer';
 type SidebarContext = Pick<Context, 'slots' | 'layout' | 'uiWorkspace'>;
 type PanelEntry = { id: string; label: string; order: number };
+
+// Only the narrow rail abbreviates names. Keep the registered label for tooltips and window actions.
+const railLabels = new Map([
+  ['vtsuite-telecommand', '遥控'],
+  ['vtsuite-telemetry', '遥测'],
+  ['vtsuite-monitoring', '状态'],
+  ['vtsuite-history', '历史'],
+  ['vtsuite-testing', '细则'],
+  ['vtsuite-testing-run', '运行'],
+]);
+
+function railLabel(panel: PanelEntry) {
+  if (/^(?:插件(?:管理|中心|市场)?|社区插件|Plugins?|Plugin Manager)$/i.test(panel.label)) return '插件';
+  return railLabels.get(panel.id);
+}
+
 interface Actions {
   library: LibraryController;
   modelPanel: MainPanelId;
@@ -41,7 +57,8 @@ function SharedSidebar(props: SidebarProps) {
   const effectivePanel = standalone && (!selectedPanel || panelGroup(selectedPanel) !== panelGroup(standalone.pluginId))
     ? standalone.pluginId : selectedPanel;
   const isModel = !standalone && effectivePanel === props.modelPanel;
-  const railOnly = !standalone && effectivePanel === 'vtsuite-history';
+  const hideAuthorList = effectivePanel === 'vtsuite-testing' && state.authorListHidden;
+  const railOnly = !standalone && (effectivePanel === 'vtsuite-history' || !!hideAuthorList);
   const [filter, setFilter] = useState('');
   const [modelMenu, setModelMenu] = useState<{ model?: typeof state.models[number]; x: number; y: number } | null>(null);
   const [pluginMenu, setPluginMenu] = useState<{ panel: PanelEntry; x: number; y: number } | null>(null);
@@ -54,7 +71,7 @@ function SharedSidebar(props: SidebarProps) {
   useSyncExternalStore(props.subscribeExplorers, props.explorerRevision);
   const explorers = props.explorers();
   const featurePanel = explorers.includes(String(effectivePanel)) ? String(effectivePanel) : undefined;
-  const standaloneNoSidebar = !!standalone && !featurePanel;
+  const standaloneNoSidebar = !!standalone && (!featurePanel || !!hideAuthorList);
   const systemPanels = props.panels();
   const secondaryPanels = systemPanels.filter(p => /上下文|Context|自动化|Automat|技能|Skill/i.test(p.label)).sort((a,b) => { const rank = (label: string) => /上下文|Context/i.test(label) ? 0 : /自动化|Automat/i.test(label) ? 1 : 2; return rank(a.label) - rank(b.label) || a.order - b.order; });
   const pluginPanels = systemPanels.filter(p => !secondaryPanels.includes(p));
@@ -163,13 +180,14 @@ function SharedSidebar(props: SidebarProps) {
     return () => cancelAnimationFrame(frame);
   }, [selectedPanel, collapsed, railOnly]);
 
-  return <aside className="vt-sidebar" data-testid="shared-sidebar" data-mode={isModel ? 'model' : railOnly ? 'history' : featurePanel ?? 'dsh'} data-collapsed={collapsed} data-rail-only={railOnly || undefined} data-standalone={standalone ? 'true' : undefined} data-standalone-no-sidebar={standaloneNoSidebar ? 'true' : undefined}>
+  return <aside className="vt-sidebar" data-testid="shared-sidebar" data-mode={isModel ? 'model' : effectivePanel === 'vtsuite-history' ? 'history' : featurePanel ?? 'dsh'} data-collapsed={collapsed} data-rail-only={railOnly || undefined} data-standalone={standalone ? 'true' : undefined} data-standalone-no-sidebar={standaloneNoSidebar ? 'true' : undefined}>
     {!standalone && <nav ref={railRef} className="vt-rail" aria-label="VTSuite 导航">
       <span className="vt-monogram" title="VTSuite">VT</span>
       <button className={'vt-rail-link ' + (isModel ? 'is-active' : '')} aria-label="型号" aria-current={isModel ? 'page' : undefined} title="型号" onClick={() => props.selectPanel(props.modelPanel)}><SatelliteMark size={24}/><span>型号</span></button>
       <button className={'vt-rail-link ' + (isDsh ? 'is-active' : '')} aria-label="DSH" aria-current={isDsh ? 'page' : undefined} title="DSH 原生对话" onClick={() => props.selectPanel(null)}>{props.renderSlot('sidebar.brand.mark', { size: 24 }, { fallback: <FishLogo size={24}/> })}<span>DSH</span></button>
       <div className="vt-system-navigation" aria-label="系统功能">
         {pluginPanels.map(panel => {
+          const caption = railLabel(panel);
           const detachable = isDetachablePlugin(panel.id);
           const detached = library.detachedWindow(panel.id);
           return <button key={panel.id} className={'vt-rail-link ' + (selectedPanel === panel.id ? 'is-active' : '') + (dragPreview?.panel.id === panel.id ? ' is-dragging' : '')} aria-label={panel.label}
@@ -188,7 +206,8 @@ function SharedSidebar(props: SidebarProps) {
               if (detached) { void library.openPluginWindow(panel.id, panel.label); return; }
               props.selectPanel(panel.id as MainPanelId);
             }}>
-            {props.renderSlot('sidebar.panellist', { size: panel.id.startsWith('vtsuite-') ? 24 : 20, active: selectedPanel === panel.id }, { only: panel.id })}<span>{panel.label}</span>
+            {props.renderSlot('sidebar.panellist', { size: panel.id.startsWith('vtsuite-') ? 24 : 20, active: selectedPanel === panel.id }, { only: panel.id })}
+            <span className={caption ? undefined : 'vt-rail-fallback'}>{caption ?? panel.label}</span>
           </button>;
         })}
       </div>

@@ -1,0 +1,100 @@
+/* Keep shared step fields on one label grid, independent of drawer width. */
+.vt-test-inspector-body[data-step-kind] {
+  --step-label: 84px;
+  --step-gap: 8px;
+}
+.vt-test-inspector-body > .vt-test-step-identity {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px 20px;
+}
+.vt-test-inspector-body > :is(.vt-test-step-identity, .vt-step-target) > .vt-test-field {
+  display: grid;
+  grid-template-columns: var(--step-label) minmax(0, 1fr);
+  column-gap: var(--step-gap);
+  align-items: center;
+}
+.vt-test-inspector-body > :is(.vt-test-step-identity, .vt-step-target) > .vt-test-field > span,
+.vt-test-inspector-body > .vt-test-trigger > header > strong {
+  color: var(--vt-test-text);
+  font-size: .93em;
+  font-weight: 500;
+}
+.vt-test-inspector-body > .vt-test-trigger > header > :is(strong, button) {
+  flex: 0 0 var(--step-label);
+}
+.vt-test-inspector-body > .vt-test-trigger > header > .vt-card-tools {
+  flex: 1 1 9em;
+  margin-left: 0;
+  justify-content: start;
+}
+.vt-test-inspector-body > :is(.vt-test-step-identity, .vt-step-target) > .vt-test-field > :is(input,select),
+.vt-test-inspector-body > .vt-test-trigger > header > .vt-card-tools > .vt-test-field:first-child > select {
+  min-height: 31px;
+  border-radius: 5px;
+  background-color: var(--vt-test-panel);
+  border: 1px solid var(--vt-test-line);
+  font-size: 1em;
+}
+.vt-test-inspector-body > .vt-test-trigger > header > .vt-card-tools > .vt-test-field:first-child > select {
+  width: 9em;
+}
+.vt-test-inspector-body > .vt-step-target > .vt-test-field > :is(input,select):is(:hover,:focus) {
+  border-color: var(--vt-test-accent);
+  background-color: var(--vt-test-bg);
+}
+
+/* Reference and jump steps have one target. Present it in the same form. */
+.vt-test-inspector .vt-test-inspector-body:is([data-step-kind=CALL], [data-step-kind=JUMP]) {
+  gap: 0;
+}
+.vt-test-inspector-body:is([data-step-kind=CALL], [data-step-kind=JUMP]) > .vt-test-step-identity {
+  padding-block: 12px 5px;
+  border-radius: 8px 8px 0 0;
+}
+.vt-test-inspector-body:is([data-step-kind=CALL], [data-step-kind=JUMP]) > .vt-test-trigger {
+  padding-block: 5px;
+  box-shadow: none;
+  border-radius: 0;
+}
+.vt-test-inspector-body > fieldset.vt-step-target {
+  padding-block: 5px 12px;
+  border-radius: 0 0 8px 8px;
+}
+/* A fieldset legend otherwise straddles the top edge of the branch panel. */
+.vt-test-inspector-body[data-step-kind=CONDITIONAL_SINGLE] > fieldset > legend {
+  float: inline-start;
+  width: 100%;
+  padding: 0 0 6px;
+}
+.vt-test-inspector-body[data-step-kind=CONDITIONAL_SINGLE] > fieldset > legend + * { clear: both; }
+.vt-test-inspector-body > .vt-step-target + .vt-test-step-options { margin-top: 9px; }
+.vt-test-inspector-body > .vt-test-step-options > summary { padding: 2px 0; }
+.vt-test-inspector-body > .vt-test-step-options[open] > summary { margin-bottom: 8px; }
+.vt-test-inspector-body > .vt-test-step-options > .vt-test-step-row {
+  gap: 8px 16px;
+  align-items: center;
+  margin-top: 8px;
+}
+.vt-test-inspector-body > .vt-test-step-options .vt-test-check { align-self: center; }
+.vt-test-inspector-body > .vt-test-step-options .vt-test-step-row > .vt-test-field {
+  flex: 0 1 16em;
+  display: grid;
+  grid-template-columns: auto minmax(4em, 1fr);
+  align-items: center;
+  gap: 3px 6px;
+}
+.vt-test-inspector-body > .vt-test-step-options .vt-test-step-row > .vt-test-field > small { grid-column: 1 / -1; }
+@container step-editor (min-width: 550px) {
+  .vt-test-inspector-body > .vt-test-step-identity {
+    grid-template-columns: minmax(0, 1fr) 12em;
+  }
+  .vt-test-inspector-body > .vt-test-step-identity > .vt-test-field:nth-child(2) {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+}
+@container step-editor (max-width: 310px) {
+  .vt-test-inspector-body > :is(.vt-test-step-identity, .vt-step-target) > .vt-test-field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .vt-test-inspector-body > .vt-test-trigger > header > :is(strong, button) { flex-basis: 100%; }
+}

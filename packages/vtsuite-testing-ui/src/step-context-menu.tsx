@@ -1,12 +1,13 @@
 import React, { useLayoutEffect, useRef } from 'react';
+import type { StepKind } from './model.js';
 
-export type StepMenuTarget = { stepId: string; x: number; y: number; trigger: HTMLButtonElement };
+export type StepMenuTarget = { stepId: string; x: number; y: number; trigger: HTMLElement; blank?: true };
 interface StepMenuProps {
   target: StepMenuTarget;
   index: number;
   count: number;
   close(): void;
-  insertAt(index: number): void;
+  insertAt(index: number, kind?: StepKind): void;
   duplicate(): void;
   remove(): void;
   reorder(from: number, to: number): void;
@@ -44,7 +45,7 @@ export function StepContextMenu({ target, index, count, close, insertAt, duplica
     target.trigger.focus({ preventScroll: true });
     action?.();
   };
-  return <div ref={menu} className="vt-test-step-menu" role="menu" aria-label={`步骤 ${index + 1} 操作`}
+  return <div ref={menu} className="vt-test-step-menu" role="menu" aria-label={target.blank ? '插入步骤' : `步骤 ${index + 1} 操作`}
     onContextMenu={event => event.preventDefault()}
     onKeyDown={event => {
       if (event.key === 'Escape' || event.key === 'Tab') {
@@ -57,13 +58,27 @@ export function StepContextMenu({ target, index, count, close, insertAt, duplica
         : event.key === 'ArrowUp' ? (at + items.length - 1) % items.length : -1;
       if (next >= 0) { event.preventDefault(); event.stopPropagation(); items[next].focus(); }
     }}>
-    <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index))}>在上方新增步骤</button>
-    <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index + 1))}>在下方新增步骤</button>
-    <button type="button" role="menuitem" onClick={() => finish(duplicate)}>复制步骤</button>
-    <div role="separator"/>
-    <button type="button" role="menuitem" disabled={index === 0} onClick={() => finish(() => reorder(index, index - 1))}>上移步骤</button>
-    <button type="button" role="menuitem" disabled={index + 1 === count} onClick={() => finish(() => reorder(index, index + 1))}>下移步骤</button>
-    <div role="separator"/>
-    <button type="button" role="menuitem" className="vt-test-remove-step" onClick={() => finish(remove)}>删除步骤</button>
+    {target.blank ? <>
+      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(count))}>
+        {count ? '在末尾插入步骤' : '插入步骤'}
+      </button>
+      {index >= 0 && index < count - 1 &&
+        <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index + 1))}>在选中步骤后插入</button>}
+      <div role="separator"/>
+      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(count, 'COMMAND'))}>添加发令步骤</button>
+      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(count, 'VERDICT'))}>添加判读步骤</button>
+      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(count, 'CONDITIONAL_SINGLE'))}>添加条件分支</button>
+      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(count, 'CALL'))}>引用细则</button>
+      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(count, 'JUMP'))}>添加跳转步骤</button>
+    </> : <>
+      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index))}>在上方新增步骤</button>
+      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index + 1))}>在下方新增步骤</button>
+      <button type="button" role="menuitem" onClick={() => finish(duplicate)}>复制步骤</button>
+      <div role="separator"/>
+      <button type="button" role="menuitem" disabled={index === 0} onClick={() => finish(() => reorder(index, index - 1))}>上移步骤</button>
+      <button type="button" role="menuitem" disabled={index + 1 === count} onClick={() => finish(() => reorder(index, index + 1))}>下移步骤</button>
+      <div role="separator"/>
+      <button type="button" role="menuitem" className="vt-test-remove-step" onClick={() => finish(remove)}>删除步骤</button>
+    </>}
   </div>;
 }

@@ -37,6 +37,7 @@ import reportStyles from './report-preview.css';
 import { Running } from './running.js';
 import styles from './styles.css';
 import editorStyles from './focus-editor.css';
+import stepConfigStyles from './step-config.css';
 import stepMenuStyles from './step-context-menu.css';
 import resourceStyles from './resource-focus.css';
 import drawerStyles from './command-drawer.css';
@@ -108,6 +109,11 @@ function getResult(response: unknown) {
 function mount(ctx: Context) {
   const workbench: VTSuiteWorkbench = ctx.vtsuiteWorkbench;
   const { library, EventLog } = workbench;
+  // The author list shares the explorer slot. Keep its visibility local to this panel.
+  const setListHidden = (hidden: boolean) => {
+    if (!!library.getSnapshot().authorListHidden !== hidden) library.patch({ authorListHidden: hidden });
+  };
+  const expandList = () => ctx.layout.toggleSidebar();
   const links = workbench.links ?? workbench;
   const remote = (ctx.remote as unknown as { vtsuiteTesting: Remote }).vtsuiteTesting;
   const rpcArgs = (args: Json) => JSON.parse(JSON.stringify(args)) as Json;
@@ -137,7 +143,7 @@ function mount(ctx: Context) {
   let launchOpen = false;
   let lastRuntimeUpdate = 0;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + browserStyles + '\n' + selectionStyles;
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + browserStyles + '\n' + selectionStyles;
     document.head.append(style);
     const guard = () => {
       if (!library.isPanelOwner(PANEL)) return;
@@ -336,7 +342,8 @@ function mount(ctx: Context) {
           </FloatingMessage>
         </FloatingMessages>
         {!modelId ? <Empty title="请先选择测试型号" actions={<button className="vt-test-primary" onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button>}>细则、发布版本与历史记录按型号管理。</Empty>
-          : state.phase === 'author' ? <Authoring key={modelId} specification={state.draft} dirty={state.dirty} busy={state.busy}
+          : state.phase === 'author' ? <Authoring key={modelId} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
+            specification={state.draft} dirty={state.dirty} busy={state.busy}
             onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
             definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles}
             published={!!state.draft && isPublished(state.draft, state.catalogPublications)}
@@ -347,7 +354,8 @@ function mount(ctx: Context) {
             onLocate={target => c.locate(target)} onApprove={() => void c.publish()}
             onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch}
             onRestorePublication={pub => c.restoreFromPublication(pub)}/>
-          : <Authoring key={modelId} specification={state.draft} dirty={state.dirty} busy={state.busy}
+          : <Authoring key={modelId} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
+            specification={state.draft} dirty={state.dirty} busy={state.busy}
             onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
             definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles}
             published={!!state.draft && isPublished(state.draft, state.catalogPublications)}
