@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
 import { mkdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -57,6 +58,7 @@ export interface OpenWindowRequest {
   pluginId: string;
   label?: string;
   modelId?: string;
+  presentation?: 'desktop' | 'web';
   baseUrl?: string; // Ignored. Older clients still send this field.
   width?: number;
   height?: number;
@@ -71,6 +73,7 @@ export interface OpenWindowResponse {
   instanceNumber?: number;
   title?: string;
   launcher?: string;
+  webHash?: string;
   reused?: boolean;
   ready?: boolean;
   focusRevision?: number;
@@ -99,11 +102,12 @@ export interface WindowHost {
   webServer?: WindowWebServer;
 }
 
+export interface NativePanelOptions { url: string; profileDir: string; label: string; bounds: WindowBounds }
+interface PanelHandle { focus(): void; close(): void }
 export interface WindowLaunchDeps {
   platform?: NodeJS.Platform;
-  findBrowser?: () => string | null;
   readCursorDisplay?: () => Promise<CursorDisplayInfo | null>;
-  spawnBrowser?: (executable: string, args: string[]) => void | Promise<void>;
+  spawnPanel?: (options: NativePanelOptions, onExit: () => void) => Promise<PanelHandle>;
   userDataRoot?: string;
   now?: () => number;
 }
@@ -230,21 +234,6 @@ export function formatWindowTitle(label: string, instanceNumber: number, modelNa
   return trimmedModel ? `${base} — ${trimmedModel}` : base;
 }
 
-export function findWindowsAppBrowser(): string | null {
-  const candidates = [
-    path.join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    path.join(process.env.LOCALAPPDATA ?? '', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    path.join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    path.join(process.env.LOCALAPPDATA ?? '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-  ];
-  for (const candidate of candidates) {
-    if (candidate && existsSync(candidate)) return candidate;
-  }
-  return null;
-}
-
 async function readWindowsCursorDisplay(): Promise<CursorDisplayInfo | null> {
   if (process.platform !== 'win32') return null;
   const script = [
@@ -273,7 +262,7 @@ async function readWindowsCursorDisplay(): Promise<CursorDisplayInfo | null> {
 }
 
 // Desktop renders dsh-app://app/. Only the Host knows the real loopback
-// listener. Edge gets a one-use path, never the long-lived DSH launch token.
+// listener. The desktop helper gets a one-use path, never the long-lived DSH launch token.
 // DSH issues its normal signed cookie and redirects the browser to "./".
 function createLaunchTicket({ webServer, connection }: WindowHost) {
   if (!webServer || !connection || typeof connection.authorizeIndex !== 'function'
@@ -317,54 +306,52 @@ function createLaunchTicket({ webServer, connection }: WindowHost) {
   return { url: base.origin + route, cancel };
 }
 
-async function defaultSpawnBrowser(executable: string, args: string[]) {
-  return new Promise<number | undefined>((resolve, reject) => {
-    const child = spawn(executable, args, { detached: true, stdio: 'ignore', windowsHide: false });
-    child.once('error', () => reject(new Error('浏览器启动失败。')));
-    child.once('spawn', () => { child.unref(); resolve(child.pid); });
+// The one-use launch URL stays off the command line.
+async function spawnNativePanel(options: NativePanelOptions, onExit: () => void): Promise<PanelHandle> {
+  const exe = fileURLToPath(new URL('./panel/VTSuite.Panel.exe', import.meta.url));
+  return new Promise((resolve, reject) => {
+    const child = spawn(exe, [], { cwd: path.dirname(exe), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: process.env.VTSUITE_PANEL_SMOKE === '1' });
+    const lines = createInterface({ input: child.stdout });
+    let ready = false, closing = false;
+    const write = (text: string) => {
+      if (child.stdin.writable) child.stdin.write(text + '\n', 'utf8');
+    };
+    const close = () => {
+      if (closing) return;
+      closing = true;
+      write('CLOSE');
+      child.stdin.end();
+    };
+    const fail = () => {
+      clearTimeout(timeout);
+      if (!ready) reject(new Error('无法启动 VTSuite 独立窗口。'));
+      close();
+    };
+    const timeout = setTimeout(fail, 30_000);
+    child.stdin.on('error', fail);
+    child.once('error', fail);
+    child.once('exit', () => {
+      clearTimeout(timeout);
+      if (!ready) fail();
+      onExit();
+    });
+    lines.on('line', line => {
+      if (line === 'READY' && !closing) {
+        ready = true;
+        clearTimeout(timeout);
+        resolve({ close, focus: () => write('FOCUS') });
+      } else if (line.startsWith('ERROR')) fail();
+    });
+    write(JSON.stringify(options));
   });
-}
-
-// Browser focus() is advisory. Limit restore requests to the browser process
-// started for this app, and only to the requested plugin title.
-function focusAppWindow(pids: Set<number>, label: string) {
-  if (!pids.size) return;
-  const script = `
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-public static class PanelWindow {
-  public delegate bool Callback(IntPtr h, IntPtr p);
-  [DllImport("user32.dll")] static extern bool EnumWindows(Callback cb, IntPtr p);
-  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint id);
-  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr w,StringBuilder t,int n);
-  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
-  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr w);
-  [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr w,int cmd);
-  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
-  public static void Activate(string[] ids, string name) {
-    EnumWindows(delegate(IntPtr w, IntPtr p) {
-      uint id; GetWindowThreadProcessId(w, out id);
-      if (Array.IndexOf(ids, id.ToString()) < 0 || !IsWindowVisible(w)) return true;
-      var t = new StringBuilder(512); GetWindowText(w,t,512);
-      if (t.ToString()!=name && !t.ToString().StartsWith(name+" ")) return true;
-      if (IsIconic(w)) ShowWindowAsync(w,9);
-      SetForegroundWindow(w); return false;
-    }, IntPtr.Zero);
-  }
-}
-"@
-[PanelWindow]::Activate($env:VT_APP_PIDS.Split(','),$env:VT_APP_LABEL)`;
-  void execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
-    Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, timeout: 4000,
-      env: { ...process.env, VT_APP_PIDS: [...pids].join(','), VT_APP_LABEL: label } }).catch(() => {});
 }
 
 type Lease = {
   record: WindowRecord;
   clientId?: string;
   expiresAt: number;
+  panel?: PanelHandle;
+  web?: boolean;
   cancelTicket?: () => void;
   launching?: Promise<OpenWindowResponse>;
 };
@@ -372,7 +359,6 @@ type Lease = {
 export class WindowManager {
   readonly backendInstanceId = randomUUID();
   private readonly leases = new Map<string, Lease>();
-  private readonly browserPids = new Set<number>();
   private activeModelId = '';
   private modelRevision = 0;
   private windowRevision = 0;
@@ -383,8 +369,10 @@ export class WindowManager {
   private now() { return this.deps.now?.() ?? Date.now(); }
 
   private remove(lease: Lease) {
-    if (this.leases.delete(lease.record.windowId)) this.windowRevision++;
+    if (!this.leases.delete(lease.record.windowId)) return;
+    this.windowRevision++;
     lease.cancelTicket?.();
+    lease.panel?.close();
   }
 
   private pruneStale() {
@@ -483,17 +471,12 @@ export class WindowManager {
       const started = await existing.launching;
       if (started && started.status !== 'OK') return started;
       if (!this.leases.has(existing.record.windowId)) return { status: 'WINDOW_EXPIRED', message: '窗口已关闭，请重新打开。' };
-      if (existing.record.ready) {
-        focusAppWindow(this.browserPids, existing.record.label);
-        if (sameWindowPlugin(pluginId, 'vtsuite-testing'))
-          focusAppWindow(this.browserPids, existing.record.label === '运行监视' ? '测试细则' : '运行监视');
-      }
+      existing.panel?.focus();
       return this.openResult(existing.record, true);
     }
     const platform = this.deps.platform ?? process.platform;
-    if (platform !== 'win32') return { status: 'UNSUPPORTED_PLATFORM', message: '当前平台暂不支持拉起 Windows 独立窗口。' };
-    const executable = (this.deps.findBrowser ?? findWindowsAppBrowser)();
-    if (!executable) return { status: 'HOST_UNAVAILABLE', message: '未检测到 Microsoft Edge 或 Chrome。' };
+    if (request.presentation !== 'web' && platform !== 'win32')
+      return { status: 'UNSUPPORTED_PLATFORM', message: '桌面独立窗口需要 Windows。' };
     // No awaits before reserving the slot: concurrent opens join the same launch.
     const ts = this.now();
     const record: WindowRecord = { windowId: 'vt-win-' + randomUUID(), pluginId,
@@ -502,9 +485,9 @@ export class WindowManager {
     const lease: Lease = { record, expiresAt: ts + START_TIMEOUT_MS };
     this.leases.set(record.windowId, lease);
     this.windowRevision++;
-    lease.launching = this.launch(request, host, executable, lease).catch(() => {
+    lease.launching = this.launch(request, host, lease).catch(() => {
       this.remove(lease);
-      return { status: 'HOST_UNAVAILABLE', message: '无法启动独立窗口，请检查本地 DSH 服务和浏览器。' };
+      return { status: 'HOST_UNAVAILABLE', message: '无法启动 VTSuite 独立窗口，请检查 Desktop 更新包、本机 WebView2 运行时及 DSH 服务。' };
     });
     return lease.launching;
   }
@@ -514,8 +497,20 @@ export class WindowManager {
       title: record.label, focusRevision: record.focusRevision, ...this.getSharedState() };
   }
 
-  private async launch(request: OpenWindowRequest, host: WindowHost, executable: string, lease: Lease) {
+  cancelWebWindow(windowId: string, backendInstanceId: string) {
+    const lease = this.leases.get(windowId);
+    if (backendInstanceId === this.backendInstanceId && lease?.web && !lease.clientId) this.remove(lease);
+    return { status: 'OK', ...this.getSharedState() };
+  }
+
+  private async launch(request: OpenWindowRequest, host: WindowHost, lease: Lease) {
     const record = lease.record;
+    if (request.presentation === 'web') {
+      lease.web = true;
+      const webHash = encodeWindowHash({ windowId: record.windowId, pluginId: record.pluginId,
+        label: record.label, instanceNumber: 1, backendInstanceId: this.backendInstanceId });
+      return { ...this.openResult(record, false), launcher: 'web', webHash };
+    }
     const display = await (this.deps.readCursorDisplay ?? readWindowsCursorDisplay)();
     const dim = (v: number | undefined) => Number.isFinite(v) ? v : undefined;
     const bounds = clampWindowBounds(display?.cursorX ?? dim(request.screenX) ?? 960,
@@ -528,23 +523,19 @@ export class WindowManager {
     if (this.disposed || !this.leases.has(record.windowId)) throw new Error('窗口启动已取消。');
     const ticket = createLaunchTicket(host);
     lease.cancelTicket = ticket.cancel;
-    const args = [
-      '--disable-background-timer-throttling',
-      '--app=' + ticket.url + encodeWindowHash(payload), '--new-window',
-      '--window-position=' + bounds.x + ',' + bounds.y, '--window-size=' + bounds.width + ',' + bounds.height,
-      '--user-data-dir=' + profileDir, '--no-first-run', '--no-default-browser-check', '--disable-features=Translate',
-    ];
-    if (this.deps.spawnBrowser) await this.deps.spawnBrowser(executable, args);
-    else {
-      const pid = await defaultSpawnBrowser(executable, args);
-      if (pid) this.browserPids.add(pid);
+    const panel = await (this.deps.spawnPanel ?? spawnNativePanel)({
+      url: ticket.url + encodeWindowHash(payload), label: record.label, bounds, profileDir,
+    }, () => this.remove(lease));
+    if (!this.leases.has(record.windowId)) {
+      panel.close();
+      throw new Error('窗口启动已取消。');
     }
-    return { ...this.openResult(record, false), bounds, launcher: path.basename(executable) };
+    lease.panel = panel;
+    return { ...this.openResult(record, false), bounds, launcher: 'VTSuite.Panel.exe' };
   }
 
   dispose() {
     this.disposed = true;
     for (const lease of this.leases.values()) this.remove(lease);
-    this.browserPids.clear();
   }
 }

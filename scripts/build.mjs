@@ -74,6 +74,36 @@ uiManifest.dsh.client.external = ['react', 'react/jsx-runtime', '@deepseek-ai/ds
 await writeFile(uiDir + '/package.json', JSON.stringify(uiManifest, null, 2));
 await copyFile('packages/vtsuite-library-ui/dist/index.js', uiDir + '/index.js');
 await copyFile('packages/vtsuite-library-ui/dist/client.js', uiDir + '/client.js');
+// Explicit opt-in keeps regular JS and non-Windows builds independent of the native SDK.
+if (process.argv.includes('--panel') || process.env.VTSUITE_WEBVIEW2_SDK) {
+  if (process.platform !== 'win32') throw new Error('The VTSuite desktop panel requires Windows.');
+  const sdk = process.env.VTSUITE_WEBVIEW2_SDK || '.local/webview2-sdk';
+  const compiler = process.env.WINDIR + '/Microsoft.NET/Framework64/v4.0.30319/csc.exe';
+  const out = path.resolve('.local/panel-native');
+  await mkdir(out, { recursive: true });
+  for (const name of ['WebView2Loader.dll', 'Microsoft.Web.WebView2.Core.dll',
+    'Microsoft.Web.WebView2.WinForms.dll', 'LICENSE.txt', 'NOTICE.txt']) {
+    const subdir = name === 'WebView2Loader.dll' ? '/runtimes/win-x64/native/' : '/lib/net45/';
+    await copyFile(sdk + '/' + name, out + '/' + name).catch(async e => {
+      if (e.code !== 'ENOENT') throw e;
+      await copyFile(sdk + subdir + name, out + '/' + name);
+    });
+  }
+  execFileSync(compiler, ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
+    '/out:' + path.join(out, 'VTSuite.Panel.exe'), '/win32manifest:' + path.resolve('native/vtsuite-panel/app.manifest'),
+    '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll',
+    '/reference:' + path.join(out, 'Microsoft.Web.WebView2.Core.dll'), '/reference:' + path.join(out, 'Microsoft.Web.WebView2.WinForms.dll'),
+    path.resolve('native/vtsuite-panel/VTSuite.Panel.cs')],
+    { stdio: 'inherit', windowsHide: true });
+  for (const dir of ['packages/vtsuite-library-ui/dist/panel', uiDir + '/panel']) {
+    await mkdir(dir, { recursive: true });
+    for (const name of ['VTSuite.Panel.exe', 'WebView2Loader.dll', 'Microsoft.Web.WebView2.Core.dll',
+      'Microsoft.Web.WebView2.WinForms.dll', 'LICENSE.txt', 'NOTICE.txt']) {
+      await copyFile('.local/panel-native/' + name, dir + '/' + name);
+    }
+  }
+}
+
 console.log('Built VTSuite Client UI and Host Remote adapter.');
 
 // Professional Host modules remain independent of every client UI package.

@@ -9,7 +9,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type { LibraryController } from './client.js';
 import { FishLogo } from '@deepseek-ai/dsh-client-ui-primitives';
 import { SatelliteMark, SidebarMark } from './icons.js';
-import { DRAG_THRESHOLD_PX, getStandaloneWindow, isDetachablePlugin, isOutsideViewport } from './standalone-window.js';
+import { DRAG_THRESHOLD_PX, getStandaloneWindow, isDetachablePlugin, isOutsidePluginRail } from './standalone-window.js';
 import type {} from './workbench.js';
 
 type Seats = 'sidebar.workspaces' | 'sidebar.settings' | 'sidebar.footer.action' |
@@ -46,7 +46,8 @@ function SharedSidebar(props: SidebarProps) {
   const [modelMenu, setModelMenu] = useState<{ model?: typeof state.models[number]; x: number; y: number } | null>(null);
   const [pluginMenu, setPluginMenu] = useState<{ panel: PanelEntry; x: number; y: number } | null>(null);
   const [dragPreview, setDragPreview] = useState<{ panel: PanelEntry; x: number; y: number; outside: boolean } | null>(null);
-  const dragSession = useRef<{ panel: PanelEntry; pointerId: number; startX: number; startY: number; dragging: boolean; element: HTMLButtonElement } | null>(null);
+  const railRef = useRef<HTMLElement>(null);
+  const dragSession = useRef<{ panel: PanelEntry; pointerId: number; startX: number; startY: number; dragging: boolean; cancelled?: boolean; element: HTMLButtonElement } | null>(null);
   const suppressClick = useRef<string | null>(null);
   const pluginMenuRef = useRef<HTMLDivElement>(null);
   useSyncExternalStore(props.subscribePanels, props.panelRevision);
@@ -81,18 +82,16 @@ function SharedSidebar(props: SidebarProps) {
     const cancel = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       const session = dragSession.current;
-      if (session) {
-        try { session.element.releasePointerCapture(session.pointerId); } catch {}
-        dragSession.current = null;
-      }
-      suppressClick.current = null;
+      // Keep capture through pointerup so cancelling over a button cannot activate it.
+      if (session) session.cancelled = true;
       setDragPreview(null);
     };
     window.addEventListener('keydown', cancel);
     return () => window.removeEventListener('keydown', cancel);
   }, [!!dragPreview]);
   const startPluginDrag = (panel: PanelEntry, event: React.PointerEvent<HTMLButtonElement>) => {
-    if (standalone || !isDetachablePlugin(panel.id) || event.button !== 0) return;
+    if (standalone || !isDetachablePlugin(panel.id) || event.button !== 0 || !event.isPrimary) return;
+    suppressClick.current = null;
     dragSession.current = {
       panel,
       pointerId: event.pointerId,
@@ -105,13 +104,13 @@ function SharedSidebar(props: SidebarProps) {
   };
   const movePluginDrag = (event: React.PointerEvent<HTMLButtonElement>) => {
     const session = dragSession.current;
-    if (!session || session.pointerId !== event.pointerId) return;
+    if (!session || session.pointerId !== event.pointerId || session.cancelled) return;
     const distance = Math.hypot(event.clientX - session.startX, event.clientY - session.startY);
     if (!session.dragging) {
       if (distance < DRAG_THRESHOLD_PX) return;
       session.dragging = true;
     }
-    const outside = isOutsideViewport(event.clientX, event.clientY, window.innerWidth, window.innerHeight);
+    const outside = isOutsidePluginRail(event.clientX, event.clientY, railRef.current?.getBoundingClientRect());
     setDragPreview({
       panel: session.panel,
       x: Math.max(12, Math.min(event.clientX + 14, window.innerWidth - 220)),
@@ -128,8 +127,8 @@ function SharedSidebar(props: SidebarProps) {
     suppressClick.current = session.panel.id;
     setTimeout(() => { if (suppressClick.current === session.panel.id) suppressClick.current = null; }, 250);
     setDragPreview(null);
-    if (cancelled) return;
-    if (isOutsideViewport(event.clientX, event.clientY, window.innerWidth, window.innerHeight)) {
+    if (cancelled || session.cancelled) return;
+    if (isOutsidePluginRail(event.clientX, event.clientY, railRef.current?.getBoundingClientRect())) {
       void library.openPluginWindow(session.panel.id, session.panel.label, { x: event.screenX, y: event.screenY });
     }
   };
@@ -165,7 +164,7 @@ function SharedSidebar(props: SidebarProps) {
   }, [selectedPanel, collapsed, railOnly]);
 
   return <aside className="vt-sidebar" data-testid="shared-sidebar" data-mode={isModel ? 'model' : railOnly ? 'history' : featurePanel ?? 'dsh'} data-collapsed={collapsed} data-rail-only={railOnly || undefined} data-standalone={standalone ? 'true' : undefined} data-standalone-no-sidebar={standaloneNoSidebar ? 'true' : undefined}>
-    {!standalone && <nav className="vt-rail" aria-label="VTSuite 导航">
+    {!standalone && <nav ref={railRef} className="vt-rail" aria-label="VTSuite 导航">
       <span className="vt-monogram" title="VTSuite">VT</span>
       <button className={'vt-rail-link ' + (isModel ? 'is-active' : '')} aria-label="型号" aria-current={isModel ? 'page' : undefined} title="型号" onClick={() => props.selectPanel(props.modelPanel)}><SatelliteMark size={24}/><span>型号</span></button>
       <button className={'vt-rail-link ' + (isDsh ? 'is-active' : '')} aria-label="DSH" aria-current={isDsh ? 'page' : undefined} title="DSH 原生对话" onClick={() => props.selectPanel(null)}>{props.renderSlot('sidebar.brand.mark', { size: 24 }, { fallback: <FishLogo size={24}/> })}<span>DSH</span></button>
@@ -176,12 +175,13 @@ function SharedSidebar(props: SidebarProps) {
           return <button key={panel.id} className={'vt-rail-link ' + (selectedPanel === panel.id ? 'is-active' : '') + (dragPreview?.panel.id === panel.id ? ' is-dragging' : '')} aria-label={panel.label}
             aria-current={selectedPanel === panel.id ? 'page' : undefined}
             data-detached={detached ? 'true' : undefined}
-            title={detached ? '定位到独立窗口 · ' + panel.label : detachable ? `${panel.label}（可拖出窗口或右键在新窗口打开）` : panel.label}
+            title={detached ? '定位到独立窗口 · ' + panel.label : detachable ? `${panel.label}（拖出图标栏或右键移到独立窗口）` : panel.label}
             data-detachable={detachable ? 'true' : undefined}
             onPointerDown={event => startPluginDrag(panel, event)}
             onPointerMove={movePluginDrag}
             onPointerUp={event => finishPluginDrag(event, false)}
             onPointerCancel={event => finishPluginDrag(event, true)}
+            onLostPointerCapture={event => finishPluginDrag(event, true)}
             onContextMenu={event => openPluginMenu(panel, event)}
             onClick={() => {
               if (suppressClick.current === panel.id) { suppressClick.current = null; return; }
@@ -199,7 +199,8 @@ function SharedSidebar(props: SidebarProps) {
       <span className="vt-plugin-drag-icon">{props.renderSlot('sidebar.panellist', { size: 20, active: true }, { only: dragPreview.panel.id })}</span>
       <span className="vt-plugin-drag-text">
         <strong>{dragPreview.panel.label}</strong>
-        <small>{dragPreview.outside ? '松开鼠标以在此屏幕创建独立窗口' : '拖出窗口外部松开以创建独立窗口（Esc 取消）'}</small>
+        <small>{!dragPreview.outside ? '拖出图标栏后松开（Esc 取消）'
+          : library.detachedWindow(dragPreview.panel.id) ? '松开定位到已有窗口' : '松开移到独立窗口'}</small>
       </span>
     </div>}
     {pluginMenu && <div className="vt-model-context-menu" ref={pluginMenuRef} role="menu" aria-label={`${pluginMenu.panel.label} 窗口操作`} style={{ left: pluginMenu.x, top: pluginMenu.y }} onContextMenu={event => event.preventDefault()}>

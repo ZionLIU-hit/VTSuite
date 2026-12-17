@@ -52,7 +52,8 @@ describe('VTSuite multi-window single-backend architecture', () => {
 
   function fixture() {
     let now = 1_000_000;
-    const launches: string[][] = [];
+    const launches: string[] = [];
+    const events: string[] = [];
     type Route = Parameters<WindowWebServer['register']>[0];
     const routes = new Map<string, Route>();
     const authenticated: string[] = [];
@@ -72,17 +73,50 @@ describe('VTSuite multi-window single-backend architecture', () => {
       },
     };
     const manager = new WindowManager({
-      platform: 'win32', findBrowser: () => 'msedge.exe',
+      platform: 'win32',
       readCursorDisplay: async () => ({ cursorX: 2500, cursorY: 200,
         workArea: { x: 1920, y: 0, width: 1920, height: 1040 } }),
-      spawnBrowser: (_executable, args) => { launches.push(args); },
+      spawnPanel: async options => {
+        launches.push(options.url);
+        return { focus() { events.push('focus'); }, close() { events.push('close'); } };
+      },
       userDataRoot: path.join(os.tmpdir(), 'vtsuite-multi-window-test'),
       now: () => now,
     });
     const open = (pluginId = 'vtsuite-telemetry', baseUrl = 'dsh-app://app/') =>
       manager.openWindow({ pluginId, modelId: 'A', baseUrl }, host);
-    return { manager, open, launches, host, routes, authenticated, advance: (ms: number) => { now += ms; } };
+    return { manager, open, launches, events, host, routes, authenticated, advance: (ms: number) => { now += ms; } };
   }
+
+  it('reserves a web popup without a native process, a launch ticket or a backend URL', async () => {
+    const { manager, host, routes, launches } = fixture();
+    const request = { pluginId: 'vtsuite-telemetry', presentation: 'web' as const };
+    const first = await manager.openWindow(request, host);
+    assert.equal(first.status, 'OK');
+    assert.equal(decodeWindowHash(first.webHash!)?.windowId, first.windowId);
+    assert.equal(launches.length, 0);
+    assert.equal(routes.size, 0);
+    assert.equal((await manager.openWindow(request, host)).reused, true);
+    manager.cancelWebWindow(first.windowId!, manager.backendInstanceId);
+    assert.equal(manager.getSharedState().windows.length, 0);
+    const second = await manager.openWindow(request, host);
+    manager.heartbeat(second.windowId!, request.pluginId, manager.backendInstanceId, 'client');
+    manager.cancelWebWindow(second.windowId!, manager.backendInstanceId);
+    assert.equal(manager.getSharedState().windows.length, 1);
+    manager.dispose();
+  });
+
+  it('focuses only the original desktop helper and closes it on return', async () => {
+    const { manager, open, events, launches } = fixture();
+    const first = await open();
+    manager.heartbeat(first.windowId!, 'vtsuite-telemetry', manager.backendInstanceId, 'client');
+    await open();
+    assert.deepEqual(events, ['focus']);
+    assert.equal(launches.length, 1);
+    manager.closeWindow(first.windowId!, manager.backendInstanceId, 'client');
+    assert.deepEqual(events, ['focus', 'close']);
+    manager.dispose();
+  });
 
   it('never forwards auth to the desktop renderer origin or arbitrary Web ports', async () => {
     for (const url of ['dsh-app://app/', 'null/', 'http://127.0.0.1:7777/other', 'https://example.com/']) {
@@ -93,8 +127,8 @@ describe('VTSuite multi-window single-backend architecture', () => {
       assert.equal(first.reused, false);
       assert.equal(first.bounds!.x >= 1920, true);
       assert.equal(launches.length, 1);
-      const launch = launches[0].find(arg => arg.startsWith('--app='))!;
-      const target = new URL(launch.slice(6));
+      assert.equal(first.launcher, 'VTSuite.Panel.exe');
+      const target = new URL(launches[0]);
       assert.equal(target.origin, 'http://127.0.0.1:4312');
       assert.equal(target.search, '');
       const decoded = decodeWindowHash(target.hash)!;

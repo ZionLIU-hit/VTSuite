@@ -12,11 +12,11 @@ const tm = 'vtsuite-telemetry';
 const child = { windowId: 'tm1', pluginId: tm, backendInstanceId: 'session', modelId: 'A', ready: true };
 const base = { status: 'OK', models: [{ id: 'A' }, { id: 'B' }], sources: [], catalogRevision: 'same',
   backendInstanceId: 'session', windows: [], windowRevision: 0, activeModelId: 'A', modelRevision: 1 };
-function controller(call: (op: string, args: any) => Promise<any>, standalone = false): LibraryController {
+function controller(call: (op: string, args: any) => Promise<any>, standalone = false, browser: Record<string, unknown> = {}): LibraryController {
   const hash = standalone ? '#vtsuite-window=' + Buffer.from(JSON.stringify(child)).toString('base64url') : '';
   const mod = { exports: {} };
   new Function('module', 'exports', 'require', 'window', entry)(mod, mod.exports,
-    (name: string) => name.startsWith('@deepseek-ai/') ? {} : load(name), { innerWidth: 1280, location: { hash } });
+    (name: string) => name.startsWith('@deepseek-ai/') ? {} : load(name), { innerWidth: 1280, location: { hash }, ...browser });
   const Controller = (mod.exports as any).LibraryController;
   return new Controller(call);
 }
@@ -110,5 +110,38 @@ test('testing and run monitor move as a unit, launch failure restores main', asy
   ctl.syncWindows({ ...base, windows: [{ ...child, pluginId: 'vtsuite-testing-run' }], windowRevision: 1 } as any);
   assert.equal(ctl.isPanelOwner('vtsuite-testing'), false);
   assert.equal(ctl.isPanelOwner('vtsuite-testing-run'), false);
+  ctl.dispose();
+});
+
+test('DSH desktop never opens the user browser, even when the helper fails', async () => {
+  for (const browser of [{ location: { protocol: 'dsh-app:' } }, { location: { protocol: 'https:' }, dshDesktop: {} }]) {
+    let popup = 0, mode;
+    const ctl = controller(async (op, args) => {
+      if (op === 'window_open') {
+        mode = args.presentation;
+        throw Error('missing helper');
+      }
+      return base;
+    }, false, { ...browser, open: () => { popup++; } });
+    await ctl.refresh();
+    await ctl.openPluginWindow(tm, 'TM');
+    assert.equal(mode, 'desktop');
+    assert.equal(popup, 0);
+    assert.equal(ctl.isPanelOwner(tm), true);
+    ctl.dispose();
+  }
+});
+
+test('blocked web popups leave ownership and all business state in the main page', async () => {
+  let requests = 0;
+  const ctl = controller(async op => {
+    if (op === 'window_open') requests++;
+    return base;
+  }, false, { location: { protocol: 'https:' }, open: () => null });
+  await ctl.refresh();
+  await ctl.openPluginWindow(tm, 'TM');
+  assert.equal(requests, 0);
+  assert.equal(ctl.isPanelOwner(tm), true);
+  assert.match(ctl.getSnapshot().error, /拦截/);
   ctl.dispose();
 });

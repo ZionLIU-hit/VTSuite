@@ -144,6 +144,12 @@ export function formatStandaloneTitle(label: string, instanceNumber: number, mod
   return trimmed ? `${base} — ${trimmed}` : base;
 }
 
+/** Work in CSS pixels so the drag boundary follows the rendered rail at any zoom level. */
+export function isOutsidePluginRail(clientX: number, clientY: number, rail?: Pick<DOMRectReadOnly, 'left' | 'top' | 'right' | 'bottom'>): boolean {
+  if (!rail || rail.right <= rail.left || rail.bottom <= rail.top) return false;
+  return clientX < rail.left || clientY < rail.top || clientX >= rail.right || clientY >= rail.bottom;
+}
+
 export function isOutsideViewport(clientX: number, clientY: number, viewportWidth: number, viewportHeight: number): boolean {
   return clientX < 0 || clientY < 0 || clientX > viewportWidth || clientY > viewportHeight;
 }

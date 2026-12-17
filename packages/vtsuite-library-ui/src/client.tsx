@@ -49,6 +49,16 @@ const isFirmware = (source: UiSource) => source.type === 'file' && FIRMWARE_EXTE
 type Dialog = { kind: 'organize'; model: UiModel } | { kind: 'model'; model?: UiModel } | { kind: 'copy-model'; model: UiModel } | { kind: 'root'; model: UiModel } | { kind: 'source'; modelId: string; type: 'file' | 'directory'; source?: UiSource; category?: string; draft?: { path: string; name: string; resourceKind: ResourceKind } } | { kind: 'remove-source'; source: UiSource } | { kind: 'remove-model'; model: UiModel } | null;
 interface ViewState { directoryRevision: number; models: UiModel[]; sources: UiSource[]; selectedId: string; loading: boolean; busy: boolean; error: string; notice: string; dialog: Dialog; results: UiResource[]; searchStatus: string; preview: string; previewResourceId: string; sidebarCollapsed: boolean; searchOpen: boolean; nextOffset: number | null; communicationRevisionByModel: Record<string, string>; catalogPath?: string }
 type Call = (operation: string, args: Record<string, unknown>) => Promise<UiResult>;
+interface PanelWebView {
+  postMessage(value: string): void;
+  addEventListener(name: 'message', callback: (e: MessageEvent) => void): void;
+  removeEventListener(name: 'message', callback: (e: MessageEvent) => void): void;
+}
+const nativeView = () => (window as Window & { chrome?: { webview?: PanelWebView } }).chrome?.webview;
+function isWebPage() {
+  return /^https?:$/.test(window.location.protocol) && !('dshDesktop' in window) && !nativeView();
+}
+
 export class LibraryController {
   mainScrollTop = 0;
   resourceQuery = '';
@@ -152,25 +162,61 @@ export class LibraryController {
     } finally { this.switching = false; }
   }
 
+  private popups = new Map<string, Window>();
+  private launching = new Set<string>();
   async openPluginWindow(pluginId: string, label: string, screenPoint?: { x: number; y: number }) {
-    if (this.windows.closed || this.windows.config || this.windows.pending(pluginId) || this.switching) return;
+    const group = panelGroup(pluginId);
+    if (this.windows.closed || this.windows.config || this.launching.has(group) || this.switching) return;
+    this.launching.add(group);
+    const web = isWebPage();
+    const existing = this.detachedWindow(pluginId);
+    let popup: Window | null = null;
     try {
-      const existing = this.detachedWindow(pluginId);
       if (!existing) {
+        const guard = this.windows.guard(pluginId);
+        if (guard) throw new Error(guard);
+        // Reserve during the mouse gesture, before any asynchronous save or RPC.
+        if (web) {
+          const point = screenPoint ? ',left=' + Math.round(screenPoint.x - 100) + ',top=' + Math.round(screenPoint.y - 40) : '';
+          popup = window.open('about:blank', '_blank', 'popup,width=1240,height=820,resizable=yes' + point);
+          if (!popup) throw new Error('浏览器已拦截独立窗口，请允许当前 DSH 站点弹出窗口。');
+          popup.opener = null;
+          popup.document.title = label;
+        }
         await this.windows.prepare(pluginId);
-        if (this.windows.pending(pluginId)) return;
+        if (popup?.closed) return;
         this.windows.setPending(pluginId, true);
+      } else if (web) {
+        this.popups.get(group)?.focus();
       }
-      try {
-        const result = await this.call('window_open', {
-          pluginId, label, modelId: this.state.selectedId,
-          ...(screenPoint ? { screenX: screenPoint.x, screenY: screenPoint.y } : {}),
-        });
-        this.syncWindows(result);
-        this.patch({ error: '', notice: result.reused ? '已请求定位「' + label + '」' : '正在打开「' + label + '」' });
-        return result;
-      } finally { if (!existing) this.windows.setPending(pluginId, false); }
+      const result = await this.call('window_open', {
+        pluginId, label, presentation: web ? 'web' : 'desktop', modelId: this.state.selectedId,
+        ...(screenPoint ? { screenX: screenPoint.x, screenY: screenPoint.y } : {}),
+      });
+      this.syncWindows(result);
+      if (web && !result.reused) {
+        try {
+          if (!popup || popup.closed || typeof result.webHash !== 'string' || !result.webHash.startsWith('#vtsuite-window='))
+            throw new Error('独立窗口已关闭，请重试。');
+          const url = new URL(window.location.href);
+          url.search = '';
+          url.hash = result.webHash;
+          popup.location.replace(url.href);
+          this.popups.set(group, popup);
+          popup = null;
+        } catch (error) {
+          this.syncWindows(await this.call('window_cancel', { windowId: result.windowId, backendInstanceId: result.backendInstanceId }));
+          throw error;
+        }
+      }
+      this.patch({ error: '', notice: result.reused ? '已请求定位「' + label + '」' : '正在打开「' + label + '」' });
+      return result;
     } catch (error) { this.windowError(message(error)); }
+    finally {
+      popup?.close();
+      if (this.windows.pending(pluginId)) this.windows.setPending(pluginId, false);
+      this.launching.delete(group);
+    }
   }
 
   async returnPanel() {
@@ -181,8 +227,10 @@ export class LibraryController {
       this.windows.setPending(config.pluginId, true);
       await this.call('window_close', this.windows.context());
       this.windows.stop();
-      window.close();
+      if (nativeView()) nativeView()?.postMessage('vtsuite:close-approved');
+      else window.close();
     } catch (error) {
+      nativeView()?.postMessage('vtsuite:close-cancelled');
       this.windows.setPending(config.pluginId, false);
       this.patch({ error: message(error) });
     }
@@ -788,7 +836,7 @@ function mountUi(root: Context) {
   registerSharedSidebar(ctx, controller, PANEL);
   const standalone = getStandaloneWindow();
   if (standalone) {
-    applyInitialStandaloneBounds(standalone);
+    if (!nativeView()) applyInitialStandaloneBounds(standalone);
     let target = standalone.pluginId;
     const ensureTargetPanel = () => {
       try {
@@ -864,6 +912,14 @@ function mountUi(root: Context) {
         void controller.call('window_release', controller.windows.context()).catch(() => {});
       };
       const resume = () => { hidden = false; void heartbeat(); };
+      const hostView = nativeView();
+      const onHostMessage = (event: MessageEvent) => {
+        if (event.data !== 'vtsuite:request-close') return;
+        if (controller.windows.closed) hostView?.postMessage('vtsuite:close-approved');
+        else if (!controller.isPanelOwner(standalone.pluginId)) hostView?.postMessage('vtsuite:close-cancelled');
+        else void controller.returnPanel();
+      };
+      hostView?.addEventListener('message', onHostMessage);
       window.addEventListener('pagehide', release);
       window.addEventListener('pageshow', resume);
       window.addEventListener('focus', resume);
@@ -871,6 +927,7 @@ function mountUi(root: Context) {
         delete document.documentElement.dataset.vtsuiteStandalone;
         offSlots(); offPanel(); offLib();
         clearInterval(timer);
+        hostView?.removeEventListener('message', onHostMessage);
         window.removeEventListener('pagehide', release);
         window.removeEventListener('pageshow', resume);
         window.removeEventListener('focus', resume);

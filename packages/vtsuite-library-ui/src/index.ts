@@ -169,6 +169,7 @@ export class LibraryUiHost extends TypertRemoteService {
         const connection = this.ctx.get('connection') as WindowAuthenticator | undefined;
         const webServer = this.ctx.get('webServer') as WindowWebServer | undefined;
         return JSON.parse(JSON.stringify(await this.windowManager.openWindow({
+          presentation: args.presentation === 'web' ? 'web' : 'desktop',
           pluginId: String(args.pluginId ?? ''),
           label: typeof args.label === 'string' ? args.label : undefined,
           modelId: typeof args.modelId === 'string' ? args.modelId : undefined,
@@ -177,6 +178,9 @@ export class LibraryUiHost extends TypertRemoteService {
           screenX: typeof args.screenX === 'number' ? args.screenX : undefined,
           screenY: typeof args.screenY === 'number' ? args.screenY : undefined,
         }, { connection, webServer })));
+      }
+      if (operation === 'window_cancel') {
+        return this.windowManager.cancelWebWindow(String(args.windowId ?? ''), String(args.backendInstanceId ?? ''));
       }
       if (operation === 'window_heartbeat') {
         return this.windowManager.heartbeat(
