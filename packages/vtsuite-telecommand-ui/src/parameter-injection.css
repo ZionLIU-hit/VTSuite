@@ -22,10 +22,12 @@
 .vtc-pt-panes {display:grid; flex:1; min-height:0; grid-template-columns:minmax(0,1fr); container-type:inline-size}
 .vtc-pt-pane {display:flex; flex-direction:column; min-height:0; min-width:0; overflow:auto}
 .vtc-pt-tools {display:flex; align-items:center; gap:8px; min-height:40px; padding-bottom:4px; overflow-x:auto; white-space:nowrap}
-.vtc-pt-tools strong {font-size:var(--vtsuite-font-ui,15px); font-weight:600; margin-right:auto}
+.vtc-pt-tools strong {font-size:var(--vtsuite-font-ui,15px); font-weight:600}
+.vtc-pt-tools strong:has(+ button) {margin-right:auto}
 .vtc-pt-tools span, .vtc-pt-value span {font-size:var(--vtsuite-font-detail,14px); font-weight:400; color:var(--tc-muted)}
 .vtc-pt-tools .vtc-pt-file {overflow:hidden; text-overflow:ellipsis; min-width:0; text-align:right; flex:1 2 100px}
 .vtc-pt-tools > input[type=search] {font:inherit; flex:1 1 340px; width:0; max-width:480px; min-width:120px; min-height:29px; padding:3px 8px; margin-right:auto}
+.vtc-pt-tools > input[type=search], .vtc-pt-tools > input[type=search]::placeholder, .vtc-pt-value > :is(input,select) {text-align:left}
 .vtc-pt-tools > button {padding:3px 9px; min-height:29px; font-size:inherit}
 .vtc-pt-tools .vtc-pt-add:enabled {color:var(--tc-accent); border-color:color-mix(in srgb,var(--tc-accent) 45%,var(--tc-border)); background:color-mix(in srgb,var(--tc-accent) 6%,var(--tc-bg))}
 .vtc-pt-grid {flex:1; overflow:auto; border:1px solid var(--tc-border); border-radius:4px; min-height:66px; scroll-padding-block-start:32px}

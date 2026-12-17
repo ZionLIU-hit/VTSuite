@@ -3,6 +3,7 @@ import type { EventRequest, VTSuiteEvent } from './types.js';
 import styles from './styles.css';
 import { businessValue, eventStatus, rowTimestamp, eventKind, eventGroups, mergeEventPage, isSend, sendEventRow, presentEvent } from './presentation.js';
 import { EventExportDialog } from './export-dialog.js';
+import { SendPackets } from './send-packets.js';
 export interface EventPanelProps { modelId: string; modelCode?: string; request: EventRequest; onPickDirectory?(): Promise<string | null>; onReviewRequest?(requestId: string): void; collapsed?: boolean; height?: number; onCollapsedChange?(value: boolean): void; onHeightChange?(value: number): void }
 /** Reusable public Event Store view. It owns no telecommand history database. */
 export function EventPanel(props: EventPanelProps) {
@@ -100,7 +101,7 @@ function ModelEvents(props: EventPanelProps) {
           {error && <p role="alert">{error}</p>}
           <table className="vte-send-table">
             <thead><tr><th>时间</th><th>类型</th><th>编号</th><th>{sendTable ? '指令名称' : '名称'}</th>
-              <th>{sendTable ? '接口' : '接口 / 来源'}</th><th>{sendTable ? '码字 HEX' : '码字 HEX / 内容'}</th><th>结果</th></tr></thead>
+              <th>{sendTable ? '接口' : '接口 / 来源'}</th><th title="B 令显示表中原码，其他指令显示源包或完整报文 BIN 的开头">{sendTable ? '指令预览 HEX' : '指令预览 HEX / 内容'}</th><th>结果</th></tr></thead>
             <tbody>{groups.map(({ latest, phases }) =>
               <EventRow key={latest.eventId} event={latest} selected={active?.latest.eventId === latest.eventId}
                 flagged={phases.some(item => item.severity !== 'info')} onSelect={setSelected}/>)}</tbody>
@@ -157,7 +158,7 @@ const EventRow = React.memo(function EventRow({ event, selected, flagged, onSele
     <td title={code}>{code}</td>
     <td><button title={name}>{name}</button></td>
     <td title={[endpoint, command?.address].filter(Boolean).join(' · ')}>{endpoint}</td>
-    <td title={content + (event.detailsDeferred ? '　点击查看完整码字' : '')}>{command ? <code>{content}</code> : content}</td>
+    <td title={content + (event.detailsDeferred ? '　点击查看报文详情' : '')}>{command ? <>{content !== '—' && <small className="vte-layer">{command.layer}</small>}<code>{content}</code></> : content}</td>
     <td title={command?.reason ?? event.summary} data-severity={flagged ? 'warning' : event.severity}>{result}</td>
   </tr>;
 });
@@ -172,8 +173,7 @@ function EventDetails({ event, phases }: { event: VTSuiteEvent; phases: VTSuiteE
     <dt>时间</dt><dd>{stamp.date} {stamp.time}</dd>
     <dt>{command ? '接口' : '目标'}</dt><dd>{target}</dd>
     <dt>结果</dt><dd>{view.status}</dd></dl>
-    {command && (view.commandHex || view.wireHex || command.hex !== '—') &&
-      <pre aria-label="指令码字">{view.commandHex || view.wireHex || command.hex}</pre>}
+    {command && <SendPackets event={event}/>}
     {!!view.parameters.length && <table className="vte-parameters"><thead><tr><th>参数</th><th>实际值</th></tr></thead><tbody>{view.parameters.map(([name, value]) => <tr key={name}><td>{name}</td><td>{businessValue(value)}</td></tr>)}</tbody></table>}
     {view.reason && <p role="status">{view.reason}</p>}
     {command ? <details className="vte-phases"><summary>请求记录 · {phases.length}</summary>

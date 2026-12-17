@@ -118,7 +118,7 @@ test('catalog direct action binds the displayed control interface without accept
         logicalPayloadHash: hash, bindingMessage: 'mock', commandId: 'C1', commandName: file.name, target: route } };
     }
     if (op === 'confirm_send') return { status: 'OK', request: { modelId: 'm', requestId: args.requestId,
-      logicalPayloadHash: hash, state: 'CANCELLED' } };
+      logicalPayloadHash: hash, bindingMessage: 'mock', state: 'LOCAL_UDP_WRITTEN' } };
     throw Error('unexpected operation');
   });
   t.after(() => c.dispose());
@@ -132,11 +132,14 @@ test('catalog direct action binds the displayed control interface without accept
   result = verified;
   await c.sendCatalogBin('m', displayed, route);
   assert.equal(c.getSnapshot().modal?.kind, 'send');
-  assert.equal(c.getSnapshot().modal?.checked, false);
+  const requestId = c.getSnapshot().modal?.request.requestId;
+  assert.ok(requestId);
   await c.confirmSend('approve');
+  await c.confirmSend('approve', 'stale');
   assert.deepEqual(calls, ['tc.bin.verify', 'tc.bin.verify', 'tc.send.prepare']);
-  c.modal({ checked: true });
-  await c.confirmSend('approve');
+  await Promise.all([c.confirmSend('approve', requestId), c.confirmSend('approve', requestId)]);
+  assert.equal(c.getSnapshot().modal, null);
+  assert.match(c.getSnapshot().notice, /本机 UDP 已写入/);
   assert.deepEqual(calls, ['tc.bin.verify', 'tc.bin.verify', 'tc.send.prepare', 'confirm_send']);
   assert.equal(prepared.interfaceId, route.interfaceId);
   assert.equal(prepared.interfaceRevision, route.revision);
@@ -161,7 +164,7 @@ test('pending route switch keeps the source, cancels the old review and prepares
         commandName: file.name, target: selected } };
     }
     if (args.method === 'tc.command.abort' || op === 'confirm_send') return { status: 'OK', request: {
-      requestId: args.requestId, modelId: 'm', logicalPayloadHash: hash,
+      requestId: args.requestId, modelId: 'm', logicalPayloadHash: hash, bindingMessage: 'mock',
       state: op === 'confirm_send' ? 'AUTH_REJECTED' : 'CANCELLED' } };
     throw Error('unexpected operation');
   });
@@ -173,8 +176,7 @@ test('pending route switch keeps the source, cancels the old review and prepares
     c.setPendingInterface(original.key, candidate);
     await c.sendPending(original.key, candidate.revision);
     assert.equal(c.getSnapshot().modal?.request.target, candidate);
-    assert.equal(c.getSnapshot().modal?.checked, false);
-    c.modal({ checked: true });
+    assert.equal(c.getSnapshot().modal?.routeReview, true);
     if (candidate === other) await c.confirmSend('deny');
     else await c.cancelSend();
     const [row] = c.getSnapshot().pending;
@@ -183,4 +185,47 @@ test('pending route switch keeps the source, cancels the old review and prepares
     assert.equal(row.requestId, prepared.at(-1));
   }
   assert.equal(new Set(prepared).size, 3);
+});
+
+test('only a matching local write closes a manual review, including after a lost reply', async t => {
+  const library = { getSnapshot: () => ({ selectedId: 'm' }), subscribe: () => () => {} };
+  const request = { modelId: 'm', requestId: 'reviewed', logicalPayloadHash: hash, payloadHash: 'wire',
+    state: 'PENDING_AUTH', bindingMessage: 'bound', binding: { expiresUtcMs: Date.now() + 60_000 } };
+  const modal = { kind: 'send', request, routeReview: true };
+  const receipt = { ...request, state: 'LOCAL_UDP_WRITTEN' };
+  const calls: string[] = [];
+  let lost = false;
+  let response = receipt;
+  const c = new TelecommandController(library as any, async (op, args: any) => {
+    calls.push(op === 'api' ? args.method : op);
+    if (op === 'confirm_send' && lost) throw Error('lost reply');
+    return { status: op === 'api' ? 'OK' : response.state, request: response };
+  });
+  t.after(() => c.dispose());
+  c.patch({ modal: { ...modal, request: { ...request, binding: { expiresUtcMs: 1 } } } });
+  await c.confirmSend('approve', request.requestId);
+  assert.match(c.getSnapshot().error, /过期/);
+  c.patch({ modal: { ...modal, communicationRevision: 'stale' } });
+  await c.confirmSend('approve', request.requestId);
+  assert.deepEqual(calls, []);
+  for (const patch of [{ requestId: 'other' }, { modelId: 'other' }, { bindingMessage: 'other' },
+    { logicalPayloadHash: 'other' }, { payloadHash: 'other' }, { state: 'LOCAL_SEND_FAILED' }]) {
+    c.patch({ modal });
+    response = { ...receipt, ...patch };
+    await c.confirmSend('approve', request.requestId);
+    const result = c.getSnapshot();
+    assert.equal(result.modal?.kind, 'send-result');
+    assert.equal(result.modal?.request.requestId, request.requestId);
+    assert.equal(result.modal?.request.state, patch.state ?? 'STATE_UNCERTAIN');
+    assert.doesNotMatch(result.notice, /已写入/);
+  }
+  lost = true;
+  response = receipt;
+  calls.length = 0;
+  c.patch({ modal });
+  await c.confirmSend('approve', request.requestId);
+  assert.deepEqual(calls, ['confirm_send', 'tc.command.status']);
+  assert.equal(c.getSnapshot().modal, null);
+  assert.equal(c.getSnapshot().error, '');
+  assert.match(c.getSnapshot().notice, /本机 UDP 已写入/);
 });

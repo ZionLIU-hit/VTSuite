@@ -101,7 +101,7 @@ export function eventGroups(events: VTSuiteEvent[]) {
     // Recovery records may carry only the request id. Recover identity from
     // that request's own archive, never its status, timestamps or wire result.
     const details = { ...latest.details };
-    for (const key of ['commandId', 'commandName', 'target', 'targetType', 'commandHexPreview', 'commandHexTruncated']) {
+    for (const key of ['commandId', 'commandName', 'target', 'targetType', 'commandHexPreview', 'commandHexTruncated', 'bNumber', 'semantics']) {
       if (details[key] == null) details[key] = phases.find(item => item.details?.[key] != null)?.details?.[key];
     }
     return { latest: { ...latest, details }, phases };
@@ -124,18 +124,27 @@ export function rowTimestamp(event: VTSuiteEvent) {
     : { date: '时间无效', time: '—', utc: undefined };
 }
 
+export function bCommandContent(d: Record<string, unknown>, source: string) {
+  if (d.semantics === 'full_datagram' || typeof d.bNumber !== 'string' || !/^\d+$/.test(d.bNumber)) return '';
+  const hex = source.replace(/\s/g, '').toUpperCase();
+  return /^001101(?:[A-F0-9]{2})+$/.test(hex) ? hex.slice(6) : '';
+}
+
 export function sendEventRow(event: VTSuiteEvent) {
   const d = event.details ?? {};
   const target = (d.target ?? event.target ?? {}) as Record<string, unknown>;
   const type = d.targetType ?? target.targetType;
   const fallback = type === 'standard' ? '标准' : type === 'dynamics' ? '动力学' : '—';
+  const preview = String(d.commandHexPreview || d.commandHex || '—');
+  const raw = bCommandContent(d, preview);
   const written = event.status === 'LOCAL_UDP_WRITTEN';
   return {
     ...rowTimestamp(event),
     code: String(d.commandId || '—'), name: String(d.commandName || (d.commandId ? '—' : event.summary)),
     endpoint: String(target.interfaceName || fallback),
     address: target.host && target.port ? target.host + ':' + target.port : '',
-    hex: String(d.commandHexPreview || d.commandHex || '—') + (d.commandHexTruncated ? ' …' : ''),
+    layer: raw ? '原码' : d.semantics === 'full_datagram' ? '报文' : '源包',
+    hex: (raw ? raw.match(/../g)!.join(' ') : preview) + (d.commandHexTruncated ? ' …' : ''),
     status: written ? '本机已写入' : eventStatus(event.status),
     reason: String(d.error || d.reason || eventStatus(event.status)),
   };

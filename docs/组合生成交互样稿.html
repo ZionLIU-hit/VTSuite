@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VTSuite · 指令组合生成交互样稿</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 "Microsoft YaHei UI",sans-serif;color:#222b3b;--line:#e1e5ed;--blue:#285fc5;background:white}
+button,input,select{font:inherit;color:inherit;min-width:0;border:1px solid var(--line);background:white;border-radius:5px;padding:6px 10px}button{cursor:pointer;white-space:nowrap}
+button:hover:not(:disabled){border-color:#9cb6f4;color:var(--blue);background:#f1f6ff}button:disabled{color:#a2aaba;cursor:default}
+:focus-visible{outline:2px solid #84a9fe;outline-offset:1px}
+header,footer,.bar,.row,.actions,dialog form{display:flex;align-items:center;gap:9px}
+header{height:54px;border-bottom:1px solid var(--line);padding:0 19px}
+header b{font-size:17px}header span{margin-left:9px;color:#667085}
+small{color:#667085;font-size:13px}.grow{flex:1}.blue{color:var(--blue)}.primary{background:var(--blue);color:white;border-color:var(--blue)}.light{border-color:transparent;color:var(--blue);background:transparent}
+nav{height:46px;display:flex;align-items:center;gap:25px;padding:0 20px;border-bottom:1px solid var(--line);color:#737c8c}
+nav b{color:var(--blue);line-height:44px;border-bottom:2px solid}
+main{display:grid;grid-template-columns:minmax(0,1fr) 306px;height:calc(100dvh - 160px);min-height:382px}
+main.single{grid-template-columns:1fr}main.single aside{display:none}
+section,aside{min-width:0;display:flex;flex-direction:column;overflow:hidden}
+section{padding:0 18px}aside{border-left:1px solid var(--line);padding:0 12px 12px}
+.bar{padding:12px 0;flex-wrap:wrap}h2{font-size:16px;margin:0}
+.seg{display:flex;background:#eff2f7;border-radius:6px;padding:3px}.seg button{background:none;border:0;padding:4px 12px;color:#5f6a7b}
+.seg [aria-pressed=true]{color:var(--blue);font-weight:600;background:white;box-shadow:0 1px 3px #26364d24}
+.inputs{display:grid;grid-template-columns:minmax(120px,1fr) minmax(100px,0.9fr);gap:10px;align-items:center;padding-bottom:12px}
+.inputs input{width:100%}.inputs label{display:flex;gap:8px;align-items:center;white-space:nowrap}
+.scroll{overflow:auto;flex:1;min-height:0}
+table{width:100%;border-collapse:separate;border-spacing:0;text-align:left;table-layout:fixed}th{font-weight:400;background:#f5f7fa;color:#697586;position:sticky;top:0;z-index:1}td,th{padding:7px 10px;border-bottom:1px solid #edf0f5}
+td input{width:100%;font-family:Consolas,monospace;border-color:#e7eaf0;padding:5px 8px}
+td:first-child,td:last-child{color:#697586}td:nth-child(2){overflow-wrap:anywhere}
+aside .bar{min-height:60px}.row{padding:9px 8px;border-left:3px solid transparent;cursor:pointer;border-radius:4px;gap:6px;margin-bottom:3px}
+.row:hover{background:#f5f7fa}.row.active{background:#eaf1ff;border-left-color:var(--blue);color:var(--blue)}
+.row b{font-weight:500;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1}.row span{font-family:Consolas,monospace;color:#65728b}.row i{font-style:normal;color:#8996aa;cursor:grab}.row small{font-size:12px}
+.actions{gap:5px;padding-top:10px;flex-wrap:wrap}.actions button{flex:1;padding:5px 7px}
+footer{height:60px;padding:10px 18px;border-top:1px solid var(--line);box-shadow:0 -3px 9px #35486606}
+dialog{border:1px solid var(--line);border-radius:9px;width:440px;max-width:95vw;box-shadow:0 12px 54px #172c5526;padding:20px;color:inherit}dialog::backdrop{background:#22335042}
+dialog form{justify-content:flex-end;margin-top:16px}dialog select{width:100%}p{line-height:1.8}#source{padding:9px 0}#source:empty{display:none}#msg{color:#245cb3}
+@media(max-width:865px){main{grid-template-columns:minmax(0,1fr) 247px}section{padding:0 10px}.inputs{grid-template-columns:1fr}th:last-child,td:last-child{display:none}.row small{display:none}header span,nav span{display:none}.bar{padding:8px 0}.bar small{display:none}footer{padding:8px 10px}#msg{display:none}}
+@media(max-width:640px){main{display:flex;flex-direction:column-reverse;height:auto}section{height:440px}aside{height:270px;border-bottom:1px solid var(--line)}footer{height:auto;flex-wrap:wrap}header{padding:0 10px}nav{display:none}header b{font-size:15px}header small{font-size:11px}}
+</style>
+<header><b class="blue">VTSuite</b><b>遥控</b><span>文件</span><span>编辑</span><div class="grow"></div><small>交互样稿 · 示例数据 · 不发令</small></header>
+<nav><span>发送管理</span><b>指令生成</b><span>协议编辑</span><span>文件切包</span></nav>
+<main>
+<section>
+<div class="bar"><h2>动力学场景注入</h2><small>38 项 / 场景</small><div class="grow"></div>
+<div class="seg"><button id="one">单条</button><button id="many">组合</button></div></div>
+<div class="inputs"><label>名称<input id="name" maxlength="48"></label><input id="search" type="search" placeholder="搜索参数名称或序号" aria-label="搜索参数"></div>
+<div id="source"></div>
+<div class="scroll" id="editor"><table><thead><tr><th style="width:56px">序号</th><th>参数名称</th><th>参数值</th><th style="width:98px">类型</th></tr></thead><tbody></tbody></table></div>
+</section>
+<aside><div class="bar"><h2>组合顺序</h2><small id="num"></small><div class="grow"></div><button class="light" id="pick">从 BIN 添加</button></div>
+<div class="scroll" id="list" aria-label="组合顺序"></div>
+<div class="actions"><button id="add">＋ 新建</button><button id="copy">复制</button><button id="skip">留空位</button></div>
+<div class="actions"><button id="up">上移</button><button id="down">下移</button><button id="remove">移除</button><button id="undo">撤销</button></div></aside></main>
+<footer><strong id="summary"></strong><div class="grow"></div><small id="msg" role="status"></small><button id="join">加入组合</button><button class="primary" id="save">保存组合 BIN</button></footer>
+<dialog><h2 id="title"></h2><p id="info"></p><select id="bins" aria-label="选择兼容 BIN"><option>单场景_A.bin</option><option>单场景_B.bin</option><option disabled>其他格式.bin（不兼容）</option></select>
+<form method="dialog"><button value="cancel">取消</button><button class="primary" value="ok" id="accept">添加</button></form></dialog>
+<script>
+const $=id=>document.getElementById(id), main=document.querySelector('main'), dialog=document.querySelector('dialog')
+const pad=n=>String(n).padStart(2,'0')
+function create(n,name,kind='参数'){return {name:name||'场景 '+pad(n),kind,values:Array.from({length:38},(_,i)=>i===0?n:i<7?0:i===7?1:0)}}
+let items=Array.from({length:9},(_,i)=>create(i+1)), single=create(1,'新场景'), pos=2, combo=true, history=[], drag=-1
+const current=()=>combo?items[pos]:single
+function remember(){history.push(structuredClone({items,pos}));if(history.length>50)history.shift()}
+function change(fn){remember();fn();render();$('list').children[pos]?.scrollIntoView({block:'nearest'})}
+function insert(row){change(()=>{items.splice(++pos,0,row);combo=true})}
+function move(n){if(n>=0&&n<items.length&&n!==pos)change(()=>{items.splice(n,0,items.splice(pos,1)[0]);pos=n})}
+function list(){
+ $('list').replaceChildren()
+ items.forEach((row,i)=>{
+  const el=document.createElement('div');el.className='row'+(pos===i?' active':'')
+  el.draggable=true;el.tabIndex=0;el.setAttribute('role','button');el.setAttribute('aria-pressed',String(i===pos))
+  el.innerHTML='<i>⠿</i><span>'+pad(i+1)+'</span><b></b><small></small>'
+  el.querySelector('b').textContent=row.name||'未命名';el.querySelector('small').textContent=row.kind;el.title=row.name
+  el.onclick=()=>{pos=i;render()};el.onkeydown=e=>{if(e.key==='Enter')el.click()}
+  el.ondragstart=e=>{drag=i;e.dataTransfer.setData('text/plain',String(i))};el.ondragover=e=>e.preventDefault()
+  el.ondrop=e=>{e.preventDefault();if(drag>=0){pos=drag;move(i);drag=-1}};el.ondragend=()=>drag=-1
+  $('list').append(el)
+ })
+ $('num').textContent=items.length+' 项'
+ $('up').disabled=pos===0;$('down').disabled=pos===items.length-1;$('remove').disabled=items.length===1;$('undo').disabled=!history.length
+}
+function fields(){
+ const r=current(), body=document.querySelector('tbody');body.replaceChildren()
+ const labels=['场景编号','示例模式','参考系选择','姿态类型','状态标记','启用标记','选项','示例系数']
+ if(r.kind==='预留')return
+ r.values.forEach((value,i)=>{
+  const label=labels[i]||'示例参数 '+pad(i+1)
+  if(!(label+' '+(i+1)).includes($('search').value.trim()))return
+  const tr=body.insertRow();tr.insertCell().textContent=i+1;tr.insertCell().textContent=label
+  const input=document.createElement('input');input.value=value;input.setAttribute('aria-label',label);input.oninput=()=>{r.values[i]=input.value;$('msg').textContent='已更新当前草稿'}
+  tr.insertCell().append(input);tr.insertCell().textContent=i<7?'Int32':'Float64'
+ })
+ if(!body.children.length)body.insertRow().insertCell().textContent='无匹配'
+}
+function render(){
+ const r=current();main.classList.toggle('single',!combo);$('one').setAttribute('aria-pressed',String(!combo));$('many').setAttribute('aria-pressed',String(combo))
+ $('search').value='';$('name').value=r.name;$('name').disabled=$('search').disabled=r.kind==='预留'
+ $('source').textContent=r.kind==='预留'?'保留此位置的 276 B，不前移后面的场景。':r.kind==='BIN'?'编辑的是 BIN 的参数副本，原文件保持不变。':''
+ $('save').textContent=combo?'保存组合 BIN':'保存 BIN';$('join').hidden=combo
+ $('summary').textContent=combo?items.length+' 个位置 · '+(items.length*276).toLocaleString('en-US')+' B':'单场景 · 276 B'
+ $('msg').textContent=combo?'选中一行编辑，拖动排序':'当前组合有 '+items.length+' 项'
+ list();fields();$('editor').scrollTop=0
+}
+$('one').onclick=()=>{combo=false;render()};$('many').onclick=()=>{combo=true;render()}
+$('name').oninput=e=>{current().name=e.target.value;list()};$('search').oninput=fields
+$('add').onclick=()=>insert(create(items.length+1));$('skip').onclick=()=>insert(create(0,'预留位置','预留'))
+$('join').onclick=()=>{pos=items.length-1;insert(structuredClone(single))}
+$('copy').onclick=()=>{const r=structuredClone(current());r.name+=' 副本';insert(r)}
+$('up').onclick=()=>move(pos-1);$('down').onclick=()=>move(pos+1)
+$('remove').onclick=()=>change(()=>{items.splice(pos,1);pos=Math.min(pos,items.length-1)})
+$('undo').onclick=()=>{if(history.length){const last=history.pop();items=last.items;pos=last.pos;render()}}
+function show(pick){
+ $('title').textContent=pick?'选择兼容的单场景 BIN':'生成预览'
+ $('info').textContent=pick?'带参数快照的 BIN 可作为副本插入当前行之后。':$('summary').textContent+'，输出 1 个 BIN。'+(combo?'其中预留 '+items.filter(r=>r.kind==='预留').length+' 个位置。':'')+'本页仅演示交互，不写入文件。'
+ $('bins').hidden=!pick;$('accept').textContent=pick?'添加':'完成预览'
+ dialog.returnValue='';dialog.onclose=()=>{if(dialog.returnValue==='ok'&&pick)insert(create(items.length+1,$('bins').value,'BIN'))};dialog.showModal()
+}
+$('pick').onclick=()=>show(true);$('save').onclick=()=>show(false);render()
+</script></html>

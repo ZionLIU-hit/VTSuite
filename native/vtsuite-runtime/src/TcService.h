@@ -51,7 +51,8 @@ private:
     QByteArray payload, bytes;
     QString target, semantics, sourcePath, sourceVersion, protocolVersion, commandName, commandId;
     QJsonObject input, parameters, configuration;
-    int datagramCount = 1;
+    QJsonArray datagramSizes;
+    QString bNumber;
   };
   PreparedDatagram prepareDatagram(const QJsonObject& parameters, const ResourceScope& scope, TcModel& model);
   QJsonObject currentTestingInterface(const ResourceScope& scope, const QString& target, const QString& interfaceId) const;

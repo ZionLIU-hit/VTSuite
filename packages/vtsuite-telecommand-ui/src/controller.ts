@@ -1519,7 +1519,7 @@ export class TelecommandController {
     // The imported command stays intact. Review the actual bytes and destination
     // returned by prepare for a manual route or a control command.
     if (row.selectedRouteKey || row.controlNode || req.target?.standardEnvelope === 'sunwise_control') {
-      this.patch({ modal: { kind: 'send', request: req, checked: false, routeReview: true,
+      this.patch({ modal: { kind: 'send', request: req, routeReview: true,
         pendingKey: direct ? undefined : row.key, communicationRevision: this.getSnapshot().communicationRevision } }, id);
       return;
     }
@@ -1572,31 +1572,38 @@ export class TelecommandController {
   async reviewRequest(requestId: string) { await this.work('读取发送请求', async id => { const result = await this.api('tc.command.status', { requestId }, id); this.patch({ modal: { kind: 'send', request: result.request, checked: false } }, id); }); }
   private reviewedResult(id: string, modal: NonNullable<TcState['modal']>, result: TcResult) {
     const req = modal.request, receipt = result.request;
+    // A mismatched receipt must not replace the reviewed packet or update another queue row.
     const matched = receipt?.requestId === req.requestId && receipt?.modelId === id &&
-      receipt?.logicalPayloadHash === req.logicalPayloadHash;
-    const state = matched ? receipt.state : 'STATE_UNCERTAIN';
+      receipt?.logicalPayloadHash === req.logicalPayloadHash && receipt?.payloadHash === req.payloadHash &&
+      receipt?.bindingMessage === req.bindingMessage &&
+      (receipt?.state !== 'LOCAL_UDP_WRITTEN' || ['OK', 'EXISTING_REQUEST', 'LOCAL_UDP_WRITTEN'].includes(result.status));
+    const state = matched && receipt?.state ? receipt.state : 'STATE_UNCERTAIN';
+    const written = state === 'LOCAL_UDP_WRITTEN';
     const pending = this.states.get(id)!.pending.map(item => item.key === modal.pendingKey
       ? { ...item, requestId: req.requestId, result: state } : item);
     this.patch({ pending, eventsCollapsed: false,
-      modal: modal.routeReview && state === 'CANCELLED' ? null :
-        { kind: 'send-result', request: receipt ?? { ...req, state }, result: result.status },
+      modal: modal.routeReview && (state === 'CANCELLED' || written) ? null :
+        { kind: 'send-result', request: matched ? { ...receipt, state } : { ...req, state }, result: state },
       notice: state === 'CANCELLED' ? '已取消，可重新选择接口。' :
-        result.status === 'LOCAL_UDP_WRITTEN' ? '本机 UDP 已写入；设备执行结果未知。' : '请求状态：' + (receipt?.state ?? result.status) }, id);
+        written ? '本机 UDP 已写入；设备执行结果未知。' : '请求状态：' + state }, id);
+    return state;
   }
-  async cancelSend() {
+  async cancelSend(expectedRequestId?: string) {
     const modal = this.getSnapshot().modal;
-    if (!modal?.request) return;
+    if (!modal?.request || (expectedRequestId && expectedRequestId !== modal.request.requestId)) return;
     await this.work('取消发送请求', async id => {
       const result = await this.api('tc.command.abort', { requestId: modal.request.requestId }, id);
       this.reviewedResult(id, modal, result);
     });
   }
-  async confirmSend(decision: 'approve' | 'deny') {
+  async confirmSend(decision: 'approve' | 'deny', expectedRequestId?: string) {
     const s = this.getSnapshot(), modal = s.modal, request = modal?.request;
-    if (!modal || !request) return;
+    if (modal?.kind !== 'send' || request?.state !== 'PENDING_AUTH' ||
+        (expectedRequestId && expectedRequestId !== request.requestId)) return;
     await this.work('提交审核结果', async id => {
       if (modal.routeReview && decision === 'approve') {
-        if (!modal.checked) throw Error('请先核对本次报文与目标。');
+        if (!expectedRequestId) throw Error('请核对当前请求后再发送。');
+        if (Date.now() >= request.binding?.expiresUtcMs) throw Error('发送请求已过期，请取消后重新核对。');
         if (request.modelId !== id || modal.communicationRevision !== s.communicationRevision ||
             (modal.pendingKey && (s.currentPending !== modal.pendingKey || !s.pending.some(row =>
               row.key === modal.pendingKey && row.hash === request.logicalPayloadHash && canSendPending(row)))))
@@ -1608,7 +1615,8 @@ export class TelecommandController {
       } catch (error) {
         try {
           const current = await this.api('tc.command.status', { requestId: request.requestId }, id);
-          this.reviewedResult(id, modal, current);
+          const state = this.reviewedResult(id, modal, current);
+          if (modal.routeReview && state === 'LOCAL_UDP_WRITTEN') return;
         } catch {
           this.reviewedResult(id, modal, { status: 'STATE_UNCERTAIN' });
         }

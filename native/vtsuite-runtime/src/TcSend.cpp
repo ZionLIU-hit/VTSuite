@@ -351,6 +351,11 @@ static QJsonObject controlMetadata(const vtc::CommandDefinition* definition, con
   const auto binding = definition->metadata.value("sunwise_control").toObject();
   return {{"vtcNode", binding.value("node").toString()}, {"vtcControl", binding}, {"catalogHash", hash}};
 }
+static QJsonArray frameSizes(const QByteArrayList& frames) {
+  QJsonArray sizes;
+  for (const auto& frame : frames) sizes.append(frame.size());
+  return sizes;
+}
 TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   require(int(p.contains("resourceId")) + int(p.contains("artifactId")) + int(p.contains("protocolResourceId")) == 1,
           "INVALID_ARGUMENT", "请指定唯一的指令、产物或 BIN 来源。");
@@ -358,7 +363,7 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
   require(!p.contains("interfaceId") || !interfaceId.isEmpty(), "INVALID_INTERFACE", "未指定有效的接口。");
   PreparedDatagram prepared;
   auto& [payload, bytes, target, semantics, sourcePath, sourceVersion, protocolVersion,
-    commandName, commandId, input, parameters, configuration, datagramCount] = prepared;
+    commandName, commandId, input, parameters, configuration, datagramSizes, bNumber] = prepared;
   if (p.contains("artifactId")) {
     const auto* artifact = m.catalog.findBinaryByResourceId(p.value("artifactId").toString()); require(artifact != nullptr, "ARTIFACT_NOT_FOUND", "工程产物不属于当前型号。");
     target = artifact->targetType;
@@ -378,6 +383,13 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
       "RESOURCE_CHANGED", "成品指令的 BIN 内容已变化，请重新核对并保存成品指令。");
     semantics = info.value("payloadSemantics").toString();
     input = {{"resourceId", p.value("resourceId")}, {"binMetadata", reviewedBinMetadata(info)}};
+    // Only an indexed workbook entry can identify the spreadsheet content.
+    // Do not infer this from a numeric code or the first bytes of an arbitrary BIN.
+    static const QRegularExpression bIndex(QStringLiteral("^SW_XLSX_MENU_([0-9]+)$"));
+    const auto match = bIndex.match(info.value("sourceCommandId").toString());
+    if (match.hasMatch() && info.value("catalogHash") == sourceVersion && info.contains("vtcNode") &&
+        info.value("vtcControl").toObject().value("unit_id").toInt(-1) == 0)
+      bNumber = info.value("bNumber").toString(match.captured(1));
     commandName = info.value("commandName").toString().trimmed();
     if (commandName.isEmpty()) commandName = QFileInfo(sourcePath).fileName();
     commandId = info.value("commandCode").toString();
@@ -404,7 +416,7 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
   if (p.contains("expectedPayloadHash")) require(p.value("expectedPayloadHash").toString() == logicalHash, "PREVIEW_CHANGED", "报文或参数已经变化，旧预览不可用于发送。");
   const auto frames = wireDatagrams(payload, target, semantics, configuration, input.value("binMetadata").toObject());
   bytes = frames.join();
-  datagramCount = frames.size();
+  datagramSizes = frameSizes(frames);
   const int udpLimit = address.protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
   for (const auto& frame : frames) require(frame.size() <= udpLimit, "DATAGRAM_TOO_LARGE", "实际封装报文超过 UDP 数据报协议上限，不会截断或发送。");
   return prepared;
@@ -418,7 +430,7 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
   auto sendEvent = [&](const QString& type, const QString& status, const QString& summary, QJsonObject details) {
     auto auditScope = scope; const auto saved = record.value("correlation").toObject(); if (!saved.isEmpty()) auditScope.correlation = saved;
     // Event details are the immutable send-time snapshot, never a reread of a BIN.
-    for (const auto& key : {"commandName", "commandId", "parameters", "datagramCount", "vtcControl", "commandHex", "hex", "target", "targetType", "semantics", "deviceResult", "error", "errorCode", "sentAtNs", "sentMonotonicNs"}) if (record.contains(key) && !details.contains(key)) details[key] = record[key];
+    for (const auto& key : {"commandName", "commandId", "parameters", "datagramCount", "datagramSizes", "bNumber", "vtcControl", "commandHex", "hex", "target", "targetType", "semantics", "deviceResult", "error", "errorCode", "sentAtNs", "sentMonotonicNs"}) if (record.contains(key) && !details.contains(key)) details[key] = record[key];
     event(auditScope, type, status, summary, details);
   };
   if (method == "tc.command.status" || method == "tc.send.review") { require(!record.isEmpty(), "REQUEST_NOT_FOUND", "发送请求不存在。"); return {{"status", "OK"}, {"request", visible(record)}}; }
@@ -433,14 +445,16 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     if (!record.isEmpty()) { require(record.value("intent").toString() == compact(intent), "REQUEST_ID_CONFLICT", "requestId 已绑定其他报文或参数，不能重复用于新发送。"); return {{"status", "EXISTING_REQUEST"}, {"request", visible(record)}}; }
     const auto prepared = prepareDatagram(p, scope, m);
     const auto& [payload, bytes, target, semantics, sourcePath, sourceVersion, protocolVersion,
-      commandName, commandId, input, parameters, config, datagramCount] = prepared;
+      commandName, commandId, input, parameters, config, datagramSizes, bNumber] = prepared;
     require(config.value("enabled").toBool(), "INTERFACE_DISABLED", "发送接口已禁用。");
     const auto logicalHash = sha(payload);
     const auto validity = p.value("validityMs").toInt(5 * 60 * 1000); require(validity > 0 && validity <= 5 * 60 * 1000, "INVALID_VALIDITY", "授权有效期必须为 1–300000ms。");
     const auto expires = double(QDateTime::currentMSecsSinceEpoch() + validity);
     QJsonObject binding{{"modelId", m.id}, {"requestId", requestId}, {"payloadHash", sha(bytes)}, {"targetType", target}, {"target", config}, {"action", "udp.writeDatagram"}, {"expiresUtcMs", expires}, {"correlation", scope.correlation}, {"nonce", QUuid::createUuid().toString(QUuid::WithoutBraces)}};
     record = {{"correlation", scope.correlation}, {"requestId", requestId}, {"modelId", m.id}, {"state", "PENDING_AUTH"}, {"intent", compact(intent)}, {"bindingMessage", compact(binding)}, {"binding", binding}, {"payloadHash", sha(bytes)}, {"logicalPayloadHash", logicalHash}, {"payloadBase64", QString::fromLatin1(bytes.toBase64())}, {"hex", vtc::CommandEncoder::hex(bytes)}, {"totalBytes", bytes.size()}, {"input", input}, {"sourcePath", sourcePath}, {"sourceVersion", sourceVersion}, {"protocolResourceVersion", protocolVersion}, {"targetType", target}, {"target", config}, {"semantics", semantics}, {"deviceResult", "UNKNOWN"}};
-    record["datagramCount"] = datagramCount;
+    record["datagramCount"] = datagramSizes.size();
+    record["datagramSizes"] = datagramSizes;
+    if (!bNumber.isEmpty()) record["bNumber"] = bNumber;
     if (usesControlEnvelope(config)) record["vtcControl"] = effectiveControl(input.value("binMetadata").toObject(), config);
     record["commandName"] = commandName; record["commandId"] = commandId; record["parameters"] = parameters; record["commandHex"] = vtc::CommandEncoder::hex(payload);
     save(record); sendEvent("tc.send.requested", "PENDING_AUTH", "发送请求已创建，等待人工授权。", {{"requestId", requestId}, {"payloadHash", sha(bytes)}, {"target", config}, {"bytes", bytes.size()}});
@@ -519,13 +533,15 @@ QJsonObject TcService::previewForTesting(const QJsonObject& p) {
   }
   if (!prepared.input.value("binMetadata").toObject().isEmpty())
     dependency["bin_metadata"] = prepared.input.value("binMetadata");
-  return {{"command_id", prepared.commandId}, {"command_name", prepared.commandName},
+  QJsonObject frozen{{"command_id", prepared.commandId}, {"command_name", prepared.commandName},
     {"target_type", prepared.target}, {"semantics", prepared.semantics},
     {"command_payload_hex", QString::fromLatin1(prepared.payload.toHex().toUpper())},
-    {"wire_hex", QString::fromLatin1(prepared.bytes.toHex().toUpper())}, {"datagram_count", prepared.datagramCount},
+    {"wire_hex", QString::fromLatin1(prepared.bytes.toHex().toUpper())}, {"datagram_count", prepared.datagramSizes.size()},
     {"payload_sha256", sha(prepared.payload)}, {"wire_sha256", sha(prepared.bytes)},
     {"interface_snapshot", prepared.configuration}, {"parameters", prepared.parameters},
     {"dependency", dependency}};
+  if (!prepared.bNumber.isEmpty()) frozen["b_number"] = prepared.bNumber;
+  return frozen;
 }
 QJsonObject TcService::currentTestingInterface(const ResourceScope& scope, const QString& target, const QString& interfaceId) const {
   const auto root = QFileInfo(scope.rootPath).canonicalFilePath();
@@ -620,6 +636,9 @@ QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJ
     {"targetType", target}, {"payloadHash", frozen.value("wire_sha256")}, {"commandId", frozen.value("command_id")},
     {"hex", frozen.value("wire_hex")}, {"commandHex", frozen.value("command_payload_hex")}, {"deviceResult", "UNKNOWN"}};
   details["datagramCount"] = frames.size();
+  details["datagramSizes"] = frameSizes(frames);
+  details["semantics"] = frozen.value("semantics");
+  if (frozen.contains("b_number")) details["bNumber"] = frozen.value("b_number");
   if (usesControlEnvelope(config))
     details["vtcControl"] = effectiveControl(frozen.value("dependency").toObject().value("bin_metadata").toObject(), config);
   QSqlQuery journal(events_.database());

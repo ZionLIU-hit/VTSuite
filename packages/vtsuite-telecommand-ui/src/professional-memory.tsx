@@ -295,16 +295,16 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     <style>{memoryStyles}</style>
     <header className="vtc-mem-toolbar">
       <strong>{mode === 'write' ? '内存修改' : '内存下卸'}</strong>
+      <input aria-label="内存变量搜索" type="search" placeholder="搜索变量名、成员名或类型" value={draft.query}
+        onChange={e => replaceQuery(e.target.value)}
+        onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+        onKeyDown={event => { if (event.key === 'Enter' && !composing) setSearchRevision(x => x + 1); }}/>
       <div className="vtc-mem-source">
         <ResourceButton controller={controller} resourceType="firmware" action="open">
           <span title={firmwareName}>{firmwareName ?? '选择固件…'}</span><span aria-hidden>▾</span>
         </ResourceButton>
         <button disabled={!state.firmwareId} onClick={() => setDetails(!details)} aria-expanded={details}>详情</button>
       </div>
-      <input aria-label="内存变量搜索" type="search" placeholder="搜索变量名、成员名或类型" value={draft.query}
-        onChange={e => replaceQuery(e.target.value)}
-        onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
-        onKeyDown={event => { if (event.key === 'Enter' && !composing) setSearchRevision(x => x + 1); }}/>
       {!!headers.rows.length && <fieldset className="vtc-packet-inputs" disabled={!!state.busy}>
         {headers.rows.map(({ field, fixed, value }) => <label key={field.packet_role}>{packetRoleLabel(field)}
           <ZlqHeaderInput field={field} value={value} label={packetRoleLabel(field)} commands={state.protocolDraft?.commands}

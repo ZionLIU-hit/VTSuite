@@ -87,11 +87,12 @@ private slots:
     const auto approvedRoute = tc.call("tc.interface.review", {{"scope",scope},{"modelId","m"},
       {"configuration",route},{"externalStorage",true},{"targetType","standard"}});
     QCOMPARE(approvedRoute.value("configuration").toObject().value("controlNode"), "VXWORK");
-    auto index = [&](const QString& node, int unit = 254) {
+    auto index = [&](const QString& node, int unit = 254, bool workbook = false, bool originalNumber = true) {
       const QJsonObject binding{{"node",node},{"function_id",0x1234},{"interface_id",0x5678},
                                 {"unit_id",unit},{"split_994",true}};
-      const QJsonObject control{{"name","example"},{"sha256",fileVersion(file)},{"sunwise_control",binding}};
-      const QJsonObject entry{{"resource_id","SW_SAMPLE"},{"target_type","standard"},
+      QJsonObject control{{"name","example"},{"sha256",fileVersion(file)},{"sunwise_control",binding}};
+      if (workbook && originalNumber) control["b_number"] = "07";
+      const QJsonObject entry{{"resource_id",workbook ? "SW_XLSX_MENU_0007" : "SW_SAMPLE"},{"target_type","standard"},
                               {"binary_payload_semantics","command_payload"},{"main_control_binding",control}};
       const QJsonObject data{{"schema_version","1.0"},{"bins",QJsonObject{{"control.bin",entry}}}};
       save(root + "/" + folder + "/bin-settings.json", QJsonDocument(data).toJson());
@@ -153,7 +154,11 @@ private slots:
     auto frozen = tc.previewForTesting(args);
     frozen["physical_step_id"] = "single-step";
     QCOMPARE(frozen.value("datagram_count").toInt(), 2);
-    tc.sendFrozenForTesting(ResourceScope(args), frozen, "run", "step");
+    const auto logged = tc.sendFrozenForTesting(ResourceScope(args), frozen, "run", "step");
+    const QJsonArray sizes{1023, 30};
+    QCOMPARE(multi.value("datagramSizes").toArray(), sizes);
+    QCOMPARE(logged.value("datagramSizes").toArray(), sizes);
+    QVERIFY(!logged.contains("bNumber"));
     QCOMPARE(writes.size(), 4);
     QCOMPARE(writes.at(0), writes.at(2));
     QCOMPARE(writes.at(1), writes.at(3));
@@ -209,6 +214,22 @@ private slots:
     QCOMPARE(confirm(plain).value("status"), "LOCAL_UDP_WRITTEN");
     QCOMPARE(writes.size(), 7);
     QCOMPARE(writes.last(), wire);
+    args["resourceId"] = ResourceScope::id("src",folder + "/control.bin");
+    args["interfaceId"] = routeId;
+    save(file, QByteArray::fromHex("001101AA"));
+    index("VXWORK");
+    QVERIFY(!prepare("same-prefix").contains("bNumber"));
+    index("VXWORK", 0, true, false);
+    QCOMPARE(prepare("legacy-sheet").value("bNumber").toString(), "0007");
+    index("VXWORK", 0, true);
+    const auto workbookRequest = prepare("sheet");
+    QCOMPARE(workbookRequest.value("bNumber").toString(), "07");
+    auto workbookStep = tc.previewForTesting(args);
+    workbookStep["physical_step_id"] = "sheet-step";
+    const auto sheetResult = tc.sendFrozenForTesting(ResourceScope(args), workbookStep, "run", "sheet");
+    QCOMPARE(sheetResult.value("bNumber").toString(), "07");
+    QCOMPARE(sheetResult.value("commandHex").toString(), "001101AA");
+    QCOMPARE(sheetResult.value("semantics").toString(), "command_payload");
     for (const auto& key : defaults.keys()) {
       auto partial = defaults;
       partial.remove(key);

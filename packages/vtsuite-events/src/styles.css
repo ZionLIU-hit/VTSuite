@@ -67,3 +67,13 @@
 .vte-kind[data-kind=alert] { --vte-tone: #df443d; }
 .vte-kind[data-kind=test] { --vte-tone: #8b56d4; }
 .vte-kind[data-kind=report] { --vte-tone: #b76b05; }
+.vte-packets { margin: 8px 0; font-size: var(--vtsuite-font-detail,13px); }
+.vte-packet-bar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+.vte-packet-bar span { color: var(--dsw-alias-label-secondary); }
+.vte-packet-bar span:last-child, .vte-panel .vte-packet-bar button:last-of-type:not([aria-pressed]) { margin-left: auto; }
+.vte-panel .vte-packet-bar button { min-height: 0; padding: 2px 5px; }
+.vte-panel .vte-packet-bar button[aria-pressed=true] { color: var(--dsw-alias-state-business-primary,#3777dd); border-color: currentColor; }
+.vte-packet-bar select { max-width: 100%; color: inherit; font: inherit; border: 1px solid var(--dsw-alias-border-l2); border-radius: 4px; background: var(--dsw-alias-bg-layer-1); }
+.vte-panel .vte-packet-bar pre { flex: 0 0 100%; min-width: 0; max-height: 9em; overflow: auto; margin: 0; user-select: text; font-family: ui-monospace, Consolas, monospace; }
+
+.vte-send-table .vte-layer { margin-right: 8px; opacity: .72; font-size: .9em; }

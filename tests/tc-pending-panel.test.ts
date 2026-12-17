@@ -9,9 +9,12 @@ const result = await build({
     import React from 'react';
     import { renderToStaticMarkup } from 'react-dom/server';
     import { PendingPanel } from './packages/vtsuite-telecommand-ui/src/pending-panel';
+    import { SimpleModal } from './packages/vtsuite-telecommand-ui/src/simple-modals';
     import { BinCatalog } from './packages/vtsuite-telecommand-ui/src/bin-catalog';
     export function render(state, routes = []) {
       const controller = {getSnapshot: () => state, subscribe: () => () => {}};
+      if (state.modal?.kind === 'send') return renderToStaticMarkup(<SimpleModal controller={controller}
+        library={{getSnapshot: () => ({models: []})}}/>);
       return renderToStaticMarkup(<><BinCatalog state={state} controller={controller}/>
         <PendingPanel state={state} controller={controller} testing={{}} interfaces={{routes}}/></>);
     }`, resolveDir: process.cwd(), loader: 'tsx' },
@@ -64,4 +67,18 @@ test('each pending icon follows its own route and result, independent of the cur
     render({ ...state, busy: 'busy' }, [route]), render({ ...state, binSettingsDirty: true }, [route])]) {
     assert.ok(icons(disabled).every(button => button.includes('disabled')));
   }
+});
+
+test('a manual request has one explicit confirmation while external reviews retain acknowledgement and denial', () => {
+  const request = { modelId: 'm', requestId: 'id', state: 'PENDING_AUTH', target: { mode: 'simulation', host: 'localhost', port: 1234 } };
+  const manual = render({ modal: { kind: 'send', request, routeReview: true } });
+  assert.match(manual, /核对并发送/);
+  assert.match(manual, /取消<\/button>/);
+  assert.match(manual, /localhost:1234/);
+  assert.doesNotMatch(manual, /拒绝发送|checkbox|确认本次发送/);
+  const external = render({ modal: { kind: 'send', request, checked: false } });
+  assert.match(external, /拒绝发送/);
+  assert.match(external, /已核对本次具体发送/);
+  assert.match(external, /disabled[^>]*>确认本次发送/);
+  assert.doesNotMatch(external, /核对并发送/);
 });

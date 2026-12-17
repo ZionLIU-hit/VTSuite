@@ -31,11 +31,15 @@
 }
 .vtc-mem-source button span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .vtc-mem-source button:last-child { flex:none; }
-.vtc-memory-editor .vtc-mem-toolbar input[type=search] {
+.vtc-memory-editor .vtc-mem-toolbar > input[type=search] {
   flex:1 1 170px;
   min-width: 110px;
+  max-width: 480px;
+  margin-right: auto;
+  text-align: left;
   width: 0;
 }
+.vtc-memory-editor .vtc-mem-toolbar > input[type=search]::placeholder { text-align:left; }
 .vtc-memory-editor .vtc-mem-toolbar .vtc-packet-inputs { gap:4px 10px; }
 .vtc-memory-editor .vtc-mem-toolbar .vtc-packet-inputs label { gap:4px; }
 @container (max-width:1080px) {
@@ -88,6 +92,7 @@
 .vtc-memory-editor .vtc-mem-grid td { height:29px; box-sizing:border-box; cursor:default; }
 .vtc-memory-editor .vtc-mem-grid td:has(input,select) { padding:2px 4px; }
 .vtc-memory-editor .vtc-mem-grid td :is(input,select) {
+  text-align:left;
   width:100%;
   box-sizing:border-box;
   min-width:0;
@@ -118,5 +123,5 @@
 .vtc-memory-editor .vtc-memory-operation-bar button { flex:none; }
 @container (max-width: 680px) {
   .vtc-memory-editor .vtc-mem-source { flex:1 1 135px; }
-  .vtc-memory-editor .vtc-mem-toolbar input[type=search] { flex-basis:135px; }
+  .vtc-memory-editor .vtc-mem-toolbar > input[type=search] { flex-basis:135px; }
 }
