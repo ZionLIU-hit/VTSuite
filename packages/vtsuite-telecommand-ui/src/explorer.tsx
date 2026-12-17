@@ -1,4 +1,4 @@
-import { presetCommands, protocolStructures, structureCategory } from './protocol-structures.js';
+import { presetCommands, protocolStructures, structureCategory, protocolSections } from './protocol-structures.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { displayCommandCode } from './bin-identity.js';
 import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
@@ -46,14 +46,11 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     });
   }, [grouped, definitions, state.commandQuery]);
   const sections = React.useMemo(() => {
-    const result = new Map<string, typeof structures>();
-    for (const group of structures) {
-      const key = byCategory ? group.folder : '';
-      if (!result.has(key)) result.set(key, []);
-      result.get(key)!.push(group);
-    }
-    return [...result.entries()];
-  }, [structures, byCategory]);
+    if (!grouped) return [];
+    const matches = createSearchMatcher(state.commandQuery);
+    return protocolSections(structures, byCategory, state.protocolDraft?.categories ?? [], definitions ?? [],
+      name => matches([name]));
+  }, [grouped, structures, byCategory, state.protocolDraft?.categories, definitions, state.commandQuery]);
   const visibleInstances = expanded ? (structures.find(group => group.key === expanded)?.choices ?? [])
     : sections.flatMap(([folder, groups]) => folder && !state.commandQuery && state.collapsedCategories.includes('template:' + folder)
       ? [] : groups.filter(group => !group.preset).flatMap(group => group.choices));
@@ -100,6 +97,15 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     const element = protocolPage ? protocolList.current : catalog ? binList.current : null;
     if (element) element.scrollTop = controller.scrollPositions.get(state.modelId + ':explorer:' + (protocolPage ? 'protocol' : 'bin')) ?? 0;
   }, [state.modelId, protocolPage, catalog, controller]);
+  useLayoutEffect(() => {
+    if (!active || !protocolPage || !state.revealCategory) return;
+    if (grouped && !byCategory) { setByCategory(true); return; }
+    const target = Array.from(protocolList.current?.querySelectorAll<HTMLButtonElement>('[data-category]') ?? [])
+      .find(button => button.dataset.category === state.revealCategory);
+    target?.scrollIntoView({ block:'nearest' });
+    target?.focus({ preventScroll:true });
+    controller.patch({revealCategory:undefined},state.modelId);
+  }, [active, protocolPage, grouped, byCategory, state.revealCategory, state.modelId, controller]);
   useEffect(() => {
     if (state.modal?.kind !== 'resource-menu') return;
     const close = (event: MouseEvent) => { if (!(event.target instanceof Element) || !event.target.closest('[data-resource-context-menu]')) controller.patch({ modal: null }); };
@@ -166,7 +172,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     }
     if (id === 'category-toggle') {
       const value = menu.category ?? '';
-      toggleCategory(value); return;
+      toggleCategory(grouped ? 'template:' + value : value); return;
     }
     if (id === 'command-new') { controller.patch({ modal: newProtocolModal(state.protocolDraft?.commands ?? state.commands, menu.category) }); return; }
     if (id === 'category-new') { controller.patch({ modal: { kind: 'create-category', name: '' } }); return; }
@@ -315,7 +321,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
           {byCategory ? '平铺' : '按分类'}</button>}
       </div>
       <input aria-label="遥控指令搜索" title="多个关键词用空格分隔" placeholder="搜索编号、名称、分类或说明" value={state.commandQuery} onChange={event => controller.patch({ commandQuery: event.target.value })}/>
-      {grouped ? <div className="vtc-command-tree" aria-label="协议结构" onContextMenu={e => openMenu(e,'protocol-empty')}
+      {grouped ? <div className="vtc-command-tree" ref={protocolList} aria-label="协议结构" onContextMenu={e => openMenu(e,'protocol-empty')}
           onKeyDown={e => {
             const row = (e.target as HTMLElement).closest('button');
             if (!row) return;
@@ -332,7 +338,11 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
           const key = 'template:' + folder;
           const collapsed = !!folder && collapsedCategories.includes(key);
           return <section key={folder} className="vtc-category-node" style={{ '--tc-category-depth': 0 } as React.CSSProperties}>
-            {folder && <button className="vtc-category" title={folder} aria-expanded={!collapsed} onClick={() => toggleCategory(key)}>
+            {folder && <button className="vtc-category" data-category={folder} title={folder} aria-expanded={!collapsed}
+              onContextMenu={event => {
+                if (!presets.length || !groups.length) openMenu(event, 'protocol-category', {category:folder});
+              }}
+              onClick={() => toggleCategory(key)}>
               <span aria-hidden="true">{collapsed ? '▸' : '▾'}</span>{FolderIcon}
               <span className="vtc-category-name">{folder}</span><small className="vtc-folder-count">{groups.length}</small>
             </button>}
@@ -371,7 +381,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
             })}
           </section>;
         })}
-        {!structures.length && <p className="vtc-empty-note">没有匹配的协议结构。</p>}
+        {!sections.length && <p className="vtc-empty-note">没有匹配的协议结构。</p>}
       </div> : <div className="vtc-command-tree" role="tree" aria-label="协议指令" aria-multiselectable="true" ref={protocolList} onContextMenu={event => openMenu(event, 'protocol-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:protocol', event.currentTarget.scrollTop)}>
         {[...categoryPaths.filter(path => !path.includes('/'))].map(renderCategory)}
         {!state.commands.length && <p className="vtc-empty-note">{state.commandQuery ? '没有匹配的指令。' : state.protocol ? '当前协议库没有指令。' : '请先打开遥控协议库。'}</p>}

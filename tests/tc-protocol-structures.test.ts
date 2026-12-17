@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createProtocolDraft, replaceCommand } from '../packages/vtsuite-telecommand-ui/src/protocol-draft.js';
-import { presetCommands, protocolStructures, structureCategory } from '../packages/vtsuite-telecommand-ui/src/protocol-structures.js';
+import { presetCommands, protocolStructures, structureCategory, protocolSections } from '../packages/vtsuite-telecommand-ui/src/protocol-structures.js';
 
 function preset(id: string, value = '0') {
   return {
@@ -82,4 +82,16 @@ test('category view assigns one stable folder to every protocol, independent of 
   assert.deepEqual(protocolStructures([first]).map(structureCategory), ['设备/甲']);
   assert.deepEqual(protocolStructures([first,second]).map(structureCategory), ['设备']);
   assert.deepEqual(protocolStructures([first,second,other]).map(structureCategory), ['共享协议']);
+});
+
+test('empty draft categories survive template projection and filtering without adding fake protocols', () => {
+  const commands = [{category:'甲'}, {category:'乙'}, {category:'动力学'}];
+  const categories = ['甲','乙','动力学','新建分类','新建分类/子项'];
+  const groups = [{folder:'共享协议'},{folder:'动力学'}];
+  const sections = protocolSections(groups,true,categories,commands,()=>true);
+  assert.deepEqual(sections.map(([name,items])=>[name,items.length]),
+    [['动力学',1],['新建分类',0],['新建分类/子项',0],['共享协议',1]]);
+  assert.deepEqual(protocolSections(groups,false,categories,commands,()=>true),[['',groups]]);
+  assert.deepEqual(protocolSections([],true,categories,commands,name=>name.includes('子项')),[['新建分类/子项',[]]]);
+  assert.deepEqual(protocolSections([],true,categories,commands,()=>false),[]);
 });

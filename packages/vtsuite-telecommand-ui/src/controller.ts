@@ -69,7 +69,7 @@ export interface TcState {
 
   pending: PendingItem[]; currentPending: string; catalogRevision: number;
   modelId: string; mode: 'protocol' | 'bin'; page: 'edit' | 'generate' | 'split' | 'scenes' | 'catalog'; protocolTab: 'generate' | 'edit'; binTab: 'info' | 'decode'; selectedCommandIds: string[];
-  protocol?: TcResult; protocolDraft?: ProtocolDraft; commands: Record<string, any>[]; commandTotal: number; commandOffset?: number; commandQuery: string; collapsedCategories: string[];
+  protocol?: TcResult; protocolDraft?: ProtocolDraft; commands: Record<string, any>[]; commandTotal: number; commandOffset?: number; commandQuery: string; collapsedCategories: string[]; revealCategory?: string;
   commandId: string; definition?: Record<string, any>; fields: FieldRow[]; fieldIdsByCommand: Record<string, string[]>; originalFields: Record<number, Record<string, any>>; fieldCount: number; fieldMatchedCount: number; nextFieldOffset?: number; fieldQuery: string;
   values: Record<string, any>; valuesByCommand: Record<string, Record<string, any>>; valueBindingsByCommand: Record<string, Record<string, Record<string, string>>>; valuesRevision: number; edits: Record<number, Record<string, any>>; removed: number[]; added: Record<string, any>[]; addedFieldIds: string[]; commandPatch: Record<string, any>; dirty: boolean;
   preview?: TcResult; previewStale: boolean; highlightedField?: number; communicationRevision?: string;
@@ -864,7 +864,21 @@ export class TelecommandController {
     } catch (error) { this.patch({ error: error instanceof Error ? error.message : String(error) }); }
   }
   stageCategoryRename(from: string, to: string) { const s = this.getSnapshot(); if (!s.protocolDraft) return; if (this.hasEditorChanges(s)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'rename-category', from, to } } }); try { const protocolDraft = renameCategory(s.protocolDraft, from, to); this.patch({ protocolDraft, dirty: true, protocol: { ...s.protocol!, status: s.protocol?.status ?? 'OK', categories: protocolDraft.categories }, notice: `分类已改为“${to}”，保存协议库后写入文件。` }); void this.refreshCommands(); } catch (error) { this.patch({ error: String(error) }); } }
-  stageNewCategory(category: string) { const s = this.getSnapshot(); if (!s.protocolDraft) return; if (this.hasEditorChanges(s)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'create-category', category } } }); try { const protocolDraft = addCategory(s.protocolDraft, category); this.patch({ protocolDraft, dirty: true, protocol: { ...s.protocol!, status: s.protocol?.status ?? 'OK', categories: protocolDraft.categories }, notice: `已创建分类“${category.trim()}”草稿。` }); } catch (error) { this.patch({ error: String(error) }); } }
+  stageNewCategory(category: string) {
+    const s = this.getSnapshot();
+    if (!s.protocolDraft) return;
+    if (this.hasEditorChanges(s)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'create-category', category } } });
+    try {
+      const name = category.trim();
+      const protocolDraft = addCategory(s.protocolDraft, name);
+      this.patch({
+        protocolDraft, dirty: true, commandQuery: '', revealCategory: name,
+        collapsedCategories: s.collapsedCategories.filter(path => path !== name && !name.startsWith(path + '/') && path !== 'template:' + name),
+        protocol: { ...s.protocol!, status: s.protocol?.status ?? 'OK', categories: protocolDraft.categories },
+        notice: `已创建分类“${name}”，保存协议库后写入文件。`,
+      });
+    } catch (error) { this.patch({ error: String(error) }); }
+  }
   setValue(name: string, value: any) {
     const editing = this.getSnapshot();
     // Re-edit is a transient copy. Keep both the queue and recent inputs intact.

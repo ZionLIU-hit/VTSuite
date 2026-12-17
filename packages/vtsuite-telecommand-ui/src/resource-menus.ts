@@ -16,6 +16,7 @@ const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
   ],
   'protocol-category': [
     { id: 'command-new', label: '在此分类中新增协议' },
+    { id: 'category-new', label: '新建分类' },
     { id: 'category-copy', label: '复制分类' },
     { id: 'category-move', label: '移动分类' },
     { id: 'category-export', label: '导出此分类…' },

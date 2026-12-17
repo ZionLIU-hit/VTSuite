@@ -131,3 +131,25 @@ export function structureCategory(group: ProtocolStructure) {
   }
   return common.join('/') || '未分类';
 }
+
+// A category is part of the draft even when no command uses it. Do not
+// reintroduce legacy instance folders hidden by a shared template.
+export function protocolSections<T extends {folder: string}>(
+  groups: T[], categorized: boolean, categories: readonly string[],
+  commands: readonly Command[], matchesFolder: (name: string) => boolean,
+) {
+  const sections = new Map<string, T[]>();
+  if (categorized) {
+    const used = new Set(commands.map(row => row.category || '未分类'));
+    const visible = new Set(groups.map(group => group.folder));
+    for (const name of categories) {
+      if (visible.has(name) || (!used.has(name) && matchesFolder(name))) sections.set(name, []);
+    }
+  }
+  for (const group of groups) {
+    const key = categorized ? group.folder : '';
+    if (!sections.has(key)) sections.set(key, []);
+    sections.get(key)!.push(group);
+  }
+  return [...sections.entries()];
+}
