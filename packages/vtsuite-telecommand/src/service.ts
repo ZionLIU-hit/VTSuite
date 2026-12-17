@@ -15,6 +15,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { COMMAND_CATEGORY, isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { ModelCommunicationSettingsService, type ModelCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 const api = new Set([
+  'composition.preview', 'composition.save', 'composition.list',
   'protocol.patch.begin', 'protocol.patch.append', 'protocol.patch.cancel',
   'protocol.list', 'protocol.describe', 'protocol.open', 'protocol.close', 'protocol.validate', 'protocol.import', 'protocol.export', 'protocol.create', 'protocol.update', 'protocol.snapshot', 'protocol.destination', 'protocol.saveAs', 'protocol.template', 'protocol.command.create', 'protocol.command.remove', 'protocol.command.clone', 'protocol.category.list', 'protocol.category.rename', 'protocol.category.remove',
   'command.list', 'command.search', 'command.describe', 'command.preview', 'command.previewBatch', 'command.generate', 'command.decode', 'command.send', 'command.status', 'command.abort',
@@ -229,6 +230,13 @@ export class TelecommandService {
       return this.communications.update(scope.modelId, target, args.configuration, String(args.expectedRevision ?? settings.revision), undefined, signal);
     });
     const createsSend = ['tc.send.prepare', 'tc.command.send', 'tc.bin.send', 'tc.artifact.send'].includes(method);
+    if (method.startsWith('tc.composition.')) {
+      this.access.checkReferences(scope, args);
+      // A composition is always local. Use the same interface snapshot as a generated
+      // command for its BIN binding, without creating a pending send or a send receipt.
+      if (method === 'tc.composition.save' || method === 'tc.composition.preview')
+        scope = await this.configuredScope(scope, signal);
+    }
     if (createsSend || /^tc\.(command|memory)\..*(preview|generate)/.test(method)) scope = await this.configuredScope(scope, signal, createsSend);
     const writesProtocol = ['tc.protocol.create', 'tc.protocol.saveAs', 'tc.protocol.export'].includes(method);
     if (writesProtocol && typeof args.sourceId === 'string' && typeof args.relativePath === 'string') {
@@ -413,7 +421,7 @@ export class TelecommandService {
           { operationId: result.operationId, cause: error instanceof Error ? error.message : String(error) });
       }
     }
-    if (result.status === 'OK' && /^(tc\.protocol\.(update|create|saveAs|export|command\.|category\.)|tc\.command\.generate|tc\.memory\..*\.generate|tc\.bin\.(import|metadata\.update|workset\.(openFile|openDirectory|remove|clear)))/.test(method)) this.revisions.set(scope.modelId, (this.revisions.get(scope.modelId) ?? 0) + 1);
+    if (result.status === 'OK' && /^(tc\.protocol\.(update|create|saveAs|export|command\.|category\.)|tc\.composition\.save|tc\.command\.generate|tc\.memory\..*\.generate|tc\.bin\.(import|metadata\.update|workset\.(openFile|openDirectory|remove|clear)))/.test(method)) this.revisions.set(scope.modelId, (this.revisions.get(scope.modelId) ?? 0) + 1);
     return result;
   }
   async synchronize(args: Record<string, unknown>, signal: AbortSignal) {

@@ -1,3 +1,5 @@
+import { parseComposition, type CompositionProps } from './composition.js';
+import { CompositionPanel } from './composition-panel.js';
 import { PresetChoice } from './preset-choice.js';
 import { displayCommandCode } from './bin-identity.js';
 export { DecodeView } from './decode-view.js';
@@ -42,7 +44,7 @@ export function CommandView({ controller, state }: { controller: TelecommandCont
   const operation = generator.includes('memory_write') ? 'write' : generator.includes('memory_dump') ? 'dump' : undefined;
   if (state.page === 'edit') return <ProfessionalEditor controller={controller} state={state}/>;
   if (operation && !state.reedit) return <MemoryWorkspace key={JSON.stringify([state.modelId, state.protocol?.resourceId, state.protocol?.version, state.commandId, operation])} controller={controller} state={state} operation={operation}/>;
-  return <GenerationView key={JSON.stringify([state.modelId, state.protocol?.resourceId, state.protocol?.version, state.commandId, state.reedit?.hash])} controller={controller} state={state}/>;
+  return <GenerationWorkspace key={JSON.stringify([state.modelId, state.protocol?.resourceId, state.protocol?.version, state.commandId, state.reedit?.hash])} controller={controller} state={state}/>;
 }
 
 function inputKey(s: TcState) {
@@ -85,7 +87,17 @@ export function scheduleGenerationPreview(controller: TelecommandController, sta
   return () => { clearTimeout(timer); abort.abort(); };
 }
 
-function GenerationView({ controller, state }: { controller: TelecommandController; state: TcState }) {
+function GenerationWorkspace({ controller, state }: { controller: TelecommandController; state: TcState }) {
+  const parsed = React.useMemo(() => !state.reedit && parseComposition(state.definition), [state.reedit, state.definition]);
+  const [session, setSession] = useState<CompositionProps>();
+  if (session) return <CompositionPanel {...session}/>;
+  return <GenerationView controller={controller} state={state} compose={parsed ? () => {
+    try { setSession(controller.compositionSession(parsed, () => setSession(undefined))); }
+    catch (error) { controller.patch({ error: error instanceof Error ? error.message : String(error) }); }
+  } : undefined}/>;
+}
+
+function GenerationView({ controller, state, compose }: { controller: TelecommandController; state: TcState; compose?: () => void }) {
   const table = useRef<HTMLDivElement>(null), key = `${state.modelId}:${state.commandId}:generate`;
   const [invalidLookupFields, setInvalidLookupFields] = useState<string[]>([]);
   useLayoutEffect(() => { if (table.current) table.current.scrollTop = controller.scrollPositions.get(key) ?? 0; }, [key]);
@@ -161,6 +173,8 @@ function GenerationView({ controller, state }: { controller: TelecommandControll
       {headerInputs.length > 0 && <fieldset className="vtc-packet-inputs" disabled={!!state.busy}>
         {headerInputs.map(row => <label key={row.fieldId}>{packetRoleLabel(row.field)}{editValue(row)}</label>)}
       </fieldset>}
+      {compose && <button type="button" className="vtc-primary" disabled={!!state.busy || !!state.dirty || !!state.protocolDraft?.dirty || !!state.externalChange}
+        onClick={compose}>{controller.hasCompositionDraft(state) ? '继续组合' : '组合生成'}</button>}
       {state.reedit && <small>编辑副本 · {state.reedit.name}</small>}
       <button aria-expanded={details} onClick={() => setDetails(value => !value)}>{details ? '收起详情' : special ? '包头详情' : '显示详情'}</button>
     </div>

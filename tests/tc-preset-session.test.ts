@@ -47,12 +47,20 @@ test('opening a preset always uses its own initial values without persisting, se
   } finally { await controller.dispose(); }
 });
 
-test('field propagation requires opt-in and retains each member identity, source and initial value', async () => {
+test('template edits synchronize by default and may split one instance without losing its own initial value', async () => {
   const {controller,commands} = fixture();
   try {
     controller.openPreset('a');
     controller.patch({page:'edit'});
-    controller.editField(0,{unit:'ms',metadata:{xlsx_initial_value:'27'}});
+    controller.editField(0,{metadata:{xlsx_initial_value:'27'}});
+    assert.equal(controller.getSnapshot().canSyncPresetFields,false);
+    assert.deepEqual([...controller.snapshotForExport().changed],['a']);
+    controller.editField(0,{unit:'ms'});
+    assert.equal(controller.getSnapshot().syncPresetFields,true);
+    assert.equal(controller.snapshotForExport().commands[1].parameters[0].unit,'ms');
+    controller.patch({syncPresetFields:false});
+    controller.editField(0,{remark:'编辑'});
+    assert.equal(controller.getSnapshot().syncPresetFields,false);
     const single = controller.snapshotForExport();
     assert.deepEqual(single.commands[1],commands[1]);
     assert.equal(protocolStructures(single.commands).length,3);

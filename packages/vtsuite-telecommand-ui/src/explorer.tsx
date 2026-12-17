@@ -290,9 +290,9 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     {active && state.page === 'scenes' && <SceneSidebar controller={controller} model={state.modelId}/>}
     {active && state.page === 'split' && <ZlqSplitSidebar controller={controller}/>}
     <div className="vtc-explorer-mode" hidden={!protocolPage}>
-      <div className="vtc-tree-heading"><strong>{grouped ? '协议结构' : '遥控协议'} · {grouped ? structures.length : state.commandTotal}</strong>
+      <div className="vtc-tree-heading"><strong>{grouped ? '基础协议' : '遥控协议'} · {grouped ? structures.length : state.commandTotal}</strong>
         {!!presets.length && <button className="vtc-clear-open" onClick={() => setOriginalTree(!originalTree)}>
-          {grouped ? '原目录' : '按结构'}</button>}
+          {grouped ? '原目录' : '按模板'}</button>}
       </div>
       <input aria-label="遥控指令搜索" title="多个关键词用空格分隔" placeholder="搜索编号、名称、分类或说明" value={state.commandQuery} onChange={event => controller.patch({ commandQuery: event.target.value })}/>
       {grouped ? <div className="vtc-command-tree" aria-label="协议结构" onContextMenu={e => openMenu(e,'protocol-empty')}
@@ -304,7 +304,11 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
           }}>
         {structures.map(group => {
           const selected = group.members.some(row => row.command_id === state.commandId);
-          const row = group.choices.find(c => c.command_id === state.commandId) ?? group.choices[0];
+          // Start a new scene from the single-slot definition. Exact instance
+          // searches and an already-selected combination still take precedence.
+          const row = group.choices.find(c => c.command_id === state.commandId)
+            ?? (group.scene ? group.choices.find(c => c.metadata.sunwise_control.unit_id === 1) : undefined)
+            ?? group.choices[0];
           const code = displayCommandCode(row.command_id, row.metadata?.sunwise_control);
           return <button key={group.key} className="vtc-structure-row" aria-pressed={selected} disabled={!!state.busy}
             title={group.name + ' · ' + row.name + ' · ' + code}
@@ -316,7 +320,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
                 void controller.selectCommand(row.command_id, true);
               }
             }}>
-            <span>{group.name}</span><small>{group.preset ? group.members.length + ' 预设' : code}</small>
+            <span>{group.name}</span><small>{group.preset ? group.members.length + ' 实例' : code}</small>
           </button>;
         })}
         {!structures.length && <p className="vtc-empty-note">没有匹配的协议结构。</p>}

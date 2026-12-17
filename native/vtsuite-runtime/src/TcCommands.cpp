@@ -237,6 +237,11 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
       metadata["vtcNode"] = control.value("node");
     }
     if (!defaultId.isEmpty()) metadata["defaultInterfaceId"] = defaultId;
+    // Retain parameter provenance for ordinary single-scene generation as
+    // well as the dedicated composer, never deriving it from the raw bytes.
+    QJsonObject snapshot;
+    if (control.value("unit_id").toInt() == 1 && input.bytes.size() == 276)
+      snapshot = singleSceneSnapshot(doc, input.sourceCommandId, input.metadata.value("parameters").toObject(), hash);
     // Workset IDs are relative to a source. Index all registered aliases for
     // this output so the generated data cannot lose its binding on reopen.
     for (const auto& value : scope.sources) {
@@ -247,6 +252,7 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
       if (path == ".." || path.startsWith("../") || QDir::isAbsolutePath(path)) continue;
       const auto rid = ResourceScope::id(source.value("id").toString(), path);
       putState(m.id, "bin-meta:" + rid, metadata);
+      if (!snapshot.isEmpty()) putState(m.id, "scene-snapshot:" + rid, snapshot);
     }
   };
   if (namedSave) {

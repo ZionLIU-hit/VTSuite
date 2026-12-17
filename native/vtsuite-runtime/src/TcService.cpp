@@ -107,7 +107,14 @@ ProtocolDocument& TcService::document(TcModel& model, const ResourceScope& scope
   vtc::ProtocolService parser(&model.catalog); QString error, code;
   require(parser.parse({{"path", path}}, &doc.commands, &doc.warnings, &error), "PROTOCOL_PARSE_FAILED", error);
   require(parser.validate(doc.commands, true, &code, &error), code.isEmpty() ? "PROTOCOL_INVALID" : code, error);
-  if (doc.sourceFormat == "JSON") { doc.libraryMetadata = QJsonDocument::fromJson(readBounded(path, 64LL * 1024 * 1024)).object(); doc.libraryMetadata.remove("commands"); }
+  if (doc.sourceFormat == "JSON") {
+    doc.libraryMetadata = QJsonDocument::fromJson(readBounded(path, 64LL * 1024 * 1024)).object();
+    doc.libraryMetadata.remove("commands");
+    if (doc.libraryMetadata.value("schema_version") == "1.2" && doc.libraryMetadata.contains("instances")) {
+      // Rebuild the table from the edited definitions; never carry stale instances through save-as.
+      for (const auto *key : {"instances", "templates", "scene_snapshots"}) doc.libraryMetadata.remove(key);
+    }
+  }
   doc.categories = libraryCategories(doc.libraryMetadata.value("categories"), doc.commands);
   require(version == fileVersion(path), "PROTOCOL_CHANGED", "协议在读取期间发生变化，请重试打开。");
   model.documents[resourceId] = std::move(doc); return model.documents[resourceId];
@@ -191,6 +198,7 @@ QJsonObject TcService::call(const QString& method, const QJsonObject& incoming) 
     if (method.startsWith("tc.protocol.")) return protocol(method, p, scope, m);
     if (method.startsWith("tc.interface.")) return interfaces(method, p, scope, m);
     if (method.startsWith("tc.send.") || method == "tc.command.send" || method == "tc.bin.send" || method == "tc.artifact.send" || method == "tc.command.status" || method == "tc.command.abort") return send(method, p, scope, m);
+    if (method.startsWith("tc.composition.")) return composition(method, p, scope, m);
     if (method.startsWith("tc.command.")) return command(method, p, scope, m);
     if (method.startsWith("tc.bin.")) return bin(method, p, scope, m);
     if (method.startsWith("tc.artifact.")) return artifact(method, p, scope, m);

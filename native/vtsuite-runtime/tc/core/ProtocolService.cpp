@@ -1,4 +1,5 @@
 #include "core/ProtocolService.h"
+#include "core/ProtocolTemplates.h"
 
 #include "io/LegacyProtocolXmlImporter.h"
 #include "io/BlockTemplateXmlImporter.h"
@@ -100,7 +101,9 @@ bool ProtocolService::parse(const QJsonObject &input, QList<CommandDefinition> *
 
     QJsonArray definitions;
     bool vtcCatalog = false;
-    if (input.value(QStringLiteral("definition")).isObject()) definitions.append(input.value(QStringLiteral("definition")));
+    if (input.value("schema_version") == "1.2" && input.contains("instances")) {
+        if (!protocol_templates::unpack(input, definitions, error)) return false;
+    } else if (input.value(QStringLiteral("definition")).isObject()) definitions.append(input.value(QStringLiteral("definition")));
     else if (input.value(QStringLiteral("commands")).isArray()) definitions = input.value(QStringLiteral("commands")).toArray();
     else if (input.value(QStringLiteral("command")).isObject()) definitions.append(input.value(QStringLiteral("command")));
     else if (input.value(QStringLiteral("path")).isString()) {
@@ -144,8 +147,12 @@ bool ProtocolService::parse(const QJsonObject &input, QList<CommandDefinition> *
         // VTSuite protocol schema is 1.1 and keeps the explicit layout flag.
         vtcCatalog = root.value("schema_version") == "2.1" && root.value("logical_commands").isArray()
             && root.value("resources").isArray();
-        definitions = root.value(QStringLiteral("commands")).isArray()
-            ? root.value(QStringLiteral("commands")).toArray() : QJsonArray{root};
+        if (root.value("schema_version") == "1.2" && (root.contains("instances") || root.contains("templates"))) {
+            if (!protocol_templates::unpack(root, definitions, error)) return false;
+        } else {
+            definitions = root.value(QStringLiteral("commands")).isArray()
+                ? root.value(QStringLiteral("commands")).toArray() : QJsonArray{root};
+        }
     } else {
         if (error) *error = QStringLiteral("需要 definition、commands 或 path");
         return false;
@@ -463,8 +470,9 @@ bool ProtocolService::exportCatalog(const QList<CommandDefinition> &commands,
     } else if (normalized == QStringLiteral("json")) {
         QJsonArray array;
         for (const auto &command : commands) array.append(CommandCatalog::toJson(command));
-        bytes = QJsonDocument(QJsonObject{{"schema_version", "1.1"}, {"commands", array}})
-                    .toJson(QJsonDocument::Indented);
+        QJsonObject root;
+        if (!protocol_templates::write(array, &root, error)) return false;
+        bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
     } else {
         if (error) *error = QStringLiteral("format 必须为 json、xml 或 docx");
         return false;

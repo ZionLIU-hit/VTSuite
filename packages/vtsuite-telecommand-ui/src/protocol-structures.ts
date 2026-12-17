@@ -1,4 +1,5 @@
 import { controlInitial, isControlProtocol } from './control-parameters.js';
+import { parseComposition } from './composition.js';
 
 type Command = Record<string, any>;
 
@@ -7,6 +8,7 @@ export interface ProtocolStructure<T extends Command = Command> {
   name: string;
   members: T[];
   preset: boolean;
+  scene?: boolean;
 }
 
 function hasInitialValue(field: Command) {
@@ -28,16 +30,23 @@ function canonical(_key: string, value: any) {
   return Object.fromEntries(keys.sort().map(k => [k, value[k]]));
 }
 
+function fieldStructure(field: Command) {
+  if (!hasInitialValue(field)) return field;
+  const { default_value, output_value, metadata, ...spec } = field;
+  const { xlsx_initial_value, ...layout } = metadata ?? {};
+  return [spec, layout];
+}
+
+export function structuralFieldChange(before: Command | undefined, after: Command) {
+  if (!before || before.packet_role || after.packet_role) return false;
+  return JSON.stringify(fieldStructure(before), canonical) !== JSON.stringify(fieldStructure(after), canonical);
+}
+
 function signature(command: Command) {
   const { command_id, category, name, description, parameters, metadata, ...structure } = command;
   // A local endpoint preference does not change the preset's layout.
   const { sunwise_source, sunwise_aliases, default_interface_id, ...control } = metadata;
-  const fields = parameters.map((field: Command) => {
-    if (!hasInitialValue(field)) return field;
-    const { default_value, output_value, metadata, ...spec } = field;
-    const { xlsx_initial_value, ...layout } = metadata ?? {};
-    return [spec, layout];
-  });
+  const fields = parameters.map(fieldStructure);
   return JSON.stringify([structure, control, fields], canonical);
 }
 
@@ -68,11 +77,14 @@ function index(commands: readonly Command[]) {
       continue;
     }
     presets.push(command);
-    const shape = signature(command);
+    // Group only checked, round-trippable scene layouts. A field with a similar
+    // name or a different route must never become a 38-field template.
+    const scene = parseComposition(command);
+    const shape = scene ? 'scene:' + scene.templateKey : signature(command);
     let group = groups.get(shape);
     const key = 'preset:' + command.command_id;
     if (!group) {
-      group = { key, name: '', members: [], preset: true };
+      group = { key, name: '', members: [], preset: true, ...(scene && { scene: true }) };
       groups.set(shape, group);
       structures.push(group);
     }
@@ -81,13 +93,13 @@ function index(commands: readonly Command[]) {
   }
   const counts = new Map<string, number>();
   for (const group of groups.values()) {
-    group.name = title(group.members);
+    group.name = group.scene ? '动力学场景注入' : title(group.members);
     counts.set(group.name, (counts.get(group.name) ?? 0) + 1);
   }
   const names = new Set<string>();
   for (const group of groups.values()) {
     let name = group.name;
-    if (counts.get(name)! > 1) name += ' · ' + group.members[0].parameters.filter(hasInitialValue).length + ' 参数';
+    if (!group.scene && counts.get(name)! > 1) name += ' · ' + group.members[0].parameters.filter(hasInitialValue).length + ' 参数';
     const qualified = name;
     for (let n = 2; names.has(name); n++) name = qualified + ' (' + n + ')';
     names.add(name);

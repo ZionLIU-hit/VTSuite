@@ -60,6 +60,9 @@ private:
   ProtocolDocument& document(TcModel& model, const ResourceScope& scope, const QString& resourceId, bool reload = false);
   void activate(TcModel& model, const ProtocolDocument& document);
   QJsonObject protocol(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
+  static QJsonObject singleSceneSnapshot(const ProtocolDocument& doc, const QString& commandId,
+                                         const QJsonObject& parameters, const QString& digest);
+  QJsonObject composition(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
   QJsonObject command(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
   QByteArray workingBin(const QString& modelId, const QString& rid, const QString& file, const QJsonObject& meta, qint64 limit) const;
   QJsonObject editBin(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);

@@ -13,6 +13,15 @@ export function controlInitial(field: Field) {
   return field.default_value ?? field.metadata?.xlsx_initial_value ?? field.output_value;
 }
 
+// The source workbook carries decimal text while a native enum may carry
+// numbers. Keep the stored text and use the option's own type in controls.
+export function controlInputValue(field: Field, raw: any) {
+  if (typeof raw !== 'string' || !Array.isArray(field.input_options)) return raw;
+  const options = field.input_options.filter(option => typeof option?.value === 'number' && String(option.value) === raw);
+  if (options.length !== 1 || field.input_options.some(option => option?.value === raw)) return raw;
+  return options[0].value;
+}
+
 function isSceneNumber(field: Field) {
   return /^场景编号(?:（字节\s*\d+）)?$/u.test(field.name);
 }

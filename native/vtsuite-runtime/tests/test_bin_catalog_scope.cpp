@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QTemporaryDir>
+#include <QSqlQuery>
 #include <QTest>
 
 using namespace vtsuite;
@@ -29,6 +30,120 @@ bool writeBin(const QString& path) {
 class BinCatalogScopeTest : public QObject {
   Q_OBJECT
 private slots:
+  void sceneCompositionIsOfflineAndRetainsOnlyVerifiedSingleSnapshots() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("protocols"), library = temp.filePath("指令"), state = temp.filePath("state");
+    QVERIFY(QDir().mkpath(root) && QDir().mkpath(library));
+    EventStore events(state);
+    TcService service(state, events, "offline",
+      [](const QByteArray&, const QString&, quint16, QString*) -> qint64 { qFatal("Unexpected datagram"); });
+    auto protocols = source("protocols", root);
+    protocols["resourceKind"] = "tc_protocol";
+    const QJsonObject scope{{"modelId", "demo"}, {"rootPath", temp.path()},
+                            {"sources", QJsonArray{protocols, source("library", library)}},
+                            {"actor", QJsonObject{{"kind", "ui"}}}};
+    const QJsonObject control{{"node", "VXWORK"}, {"function_id", 221}, {"interface_id", 91},
+                               {"unit_id", 1}, {"split_994", true}};
+    QJsonArray fields, values;
+    QJsonObject parameters;
+    for (int i = 0; i < 38; ++i) {
+      const auto name = i == 0 ? QStringLiteral("场景编号")
+          : i == 2 ? QStringLiteral("注入四元数坐标系选择")
+          : i == 3 ? QStringLiteral("注入角速度坐标系选择") : QStringLiteral("参数 %1").arg(i);
+      const auto type = i < 7 ? QStringLiteral("sint32") : QStringLiteral("float64");
+      const auto value = i < 7 ? QStringLiteral("1") : QStringLiteral("-1.25");
+      QJsonObject field{{"name", name}, {"input_type", type}, {"output_type", type + "Inv"},
+                        {"byte_order", "little"}, {"required", true}, {"metadata", QJsonObject{{"xlsx_initial_value", value}}}};
+      if (i == 2) field["input_options"] = QJsonArray{QJsonObject{{"label", "one"}, {"value", 1}}};
+      fields.append(field);
+      values.append(value);
+      parameters[name] = value;
+    }
+    const QJsonObject definition{{"command_id", "base"}, {"name", "scene"}, {"packet_format", "sunwise_control"},
+      {"target_type", "standard"}, {"generator_type", "normal"}, {"format", QJsonObject{{"packet_id", "0000"}, {"packet_control", "0000"}, {"include_header", false}}},
+      {"metadata", QJsonObject{{"sunwise_control", control}, {"default_interface_id", "demo-route"}}}, {"parameters", fields}};
+    QFile file(root + "/input.json");
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write(QJsonDocument(QJsonObject{{"commands", QJsonArray{definition}}}).toJson()) > 0);
+    file.close();
+    const auto rid = ResourceScope::id("protocols", "input.json");
+    auto call = [&](const QString& method, QJsonObject args = {}) {
+      args["modelId"] = "demo"; args["scope"] = scope; args["protocolResourceId"] = rid;
+      args["commandId"] = "base";
+      return service.call(method, args);
+    };
+    const auto version = call("tc.protocol.open").value("version");
+    auto preview = [&](QJsonArray sequence) {
+      return call("tc.composition.preview", {{"expectedVersion", version}, {"slots", sequence}});
+    };
+    const auto baseline = call("tc.command.preview", {{"parameters", parameters}});
+    const auto normal = preview({values});
+    QCOMPARE(normal.value("payloadHash"), baseline.value("payloadHash"));
+    const auto data = QByteArray::fromHex(normal.value("hex").toString().toLatin1());
+    QCOMPARE(data.size(), 276);
+    const QJsonArray seq{QJsonValue::Null, values, QJsonValue::Null, values, QJsonValue::Null};
+    const auto combined = preview(seq);
+    const QByteArray reserved(276, 0);
+    QCOMPARE(QByteArray::fromHex(combined.value("hex").toString().toLatin1()), reserved + data + reserved + data + reserved);
+    QCOMPARE(combined.value("vtcControl").toObject().value("unit_id").toInt(), 5);
+    auto bad = values;
+    bad[2] = "3";
+    QVERIFY_EXCEPTION_THROWN(preview({bad}), RuntimeError);
+    bad[2] = "1"; bad[12] = "NaN";
+    QVERIFY_EXCEPTION_THROWN(preview({bad}), RuntimeError);
+    QVERIFY_EXCEPTION_THROWN(preview({QJsonValue::Null}), RuntimeError);
+    QVERIFY_EXCEPTION_THROWN(preview({QJsonArray{"1"}}), RuntimeError);
+    QJsonArray tooLong{values};
+    for (int i = 0; i < 237; ++i) tooLong.append(QJsonValue::Null);
+    QVERIFY_EXCEPTION_THROWN(preview(tooLong), RuntimeError);
+    QVERIFY_EXCEPTION_THROWN(call("tc.composition.preview", {{"expectedVersion", "invalid"}, {"slots", seq}}), RuntimeError);
+    auto save = [&](QString name, QJsonArray sequence, QJsonValue digest) {
+      return call("tc.composition.save", {{"expectedVersion", version}, {"slots", sequence},
+          {"expectedHash", digest}, {"name", name}});
+    };
+    QVERIFY_EXCEPTION_THROWN(save("../ab", seq, combined.value("payloadHash")), RuntimeError);
+    QVERIFY_EXCEPTION_THROWN(save("stale", seq, normal.value("payloadHash")), RuntimeError);
+    const auto multi = save("multi", seq, combined.value("payloadHash"));
+    QCOMPARE(multi.value("sent"), QJsonValue(false));
+    QCOMPARE(call("tc.composition.list").value("items").toArray().size(), 0);
+    auto verified = call("tc.bin.verify", {{"resourceId", multi.value("resourceId")}});
+    auto meta = verified.value("metadata").toObject();
+    QCOMPARE(meta.value("defaultInterfaceId").toString(), "demo-route");
+    QCOMPARE(meta.value("vtcControl"), combined.value("vtcControl"));
+    QCOMPARE(meta.value("catalogHash"), combined.value("payloadHash"));
+    const auto saved = save("细节.bin", {values}, normal.value("payloadHash"));
+    QVERIFY_EXCEPTION_THROWN(save("细节", {values}, normal.value("payloadHash")), RuntimeError);
+    const auto snapshots = call("tc.composition.list").value("items").toArray();
+    QCOMPARE(snapshots.size(), 1);
+    QCOMPARE(snapshots.first().toObject().value("values").toArray(), values);
+    QCOMPARE(snapshots.first().toObject().value("resourceId"), saved.value("resourceId"));
+    QCOMPARE(call("tc.bin.list", {{"openedOnly", true}}).value("total").toInt(), 2);
+    const auto path = saved.value("file").toObject().value("path").toString();
+    QVERIFY(writeBin(path));
+    QCOMPARE(call("tc.composition.list").value("items").toArray().size(), 0);
+
+    // Both named saves and normal artifacts retain parameters on this build.
+    const QJsonObject named{{"sourceId", "library"}, {"relativePath", "saved.bin"}, {"protocolVersion", version}};
+    call("tc.command.generate", {{"parameters", parameters}, {"saveTo", named}});
+    call("tc.command.generate", {{"parameters", parameters}});
+    const auto copies = call("tc.composition.list").value("items").toArray();
+    QCOMPARE(copies.size(), 2);
+    for (const auto& item : copies) QCOMPARE(item.toObject().value("values").toArray(), values);
+    // Simulate a legacy model. Only the artifact registry retains its original
+    // parameter snapshot. Do not infer the other copy from matching bytes.
+    QSqlQuery q(events.database());
+    QVERIFY(q.exec("DELETE FROM tc_state WHERE modelId='demo' AND key GLOB 'scene-snapshot:*'"));
+    const auto legacy = call("tc.composition.list").value("items").toArray();
+    QCOMPARE(legacy.size(), 1);
+    QCOMPARE(legacy.first().toObject().value("values").toArray(), values);
+    QVERIFY(legacy.first().toObject().value("resourceId") != ResourceScope::id("library", "saved.bin"));
+    const auto updated = call("tc.protocol.update", {{"expectedVersion", version},
+           {"commandPatch", QJsonObject{{"description", "changed"}}}});
+    QVERIFY(updated.value("version") != version);
+    QCOMPARE(call("tc.composition.list").value("items").toArray().size(), 0);
+  }
+
   void controlProtocolKeepsBindingsThroughEditingAndBinGeneration() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

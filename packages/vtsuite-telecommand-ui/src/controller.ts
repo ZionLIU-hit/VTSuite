@@ -1,8 +1,11 @@
 import { headerOptions, isZlqCommand, serviceRoles } from './zlq-header.js';
 import { lookupPatch } from './zlq-header-editor-model.js';
 import { validateGenerationValues } from './workspace-actions.js';
-import { presetCommands, protocolStructures } from './protocol-structures.js';
-import { controlInitial, isControlProtocol } from './control-parameters.js';
+import { presetCommands, protocolStructures, structuralFieldChange } from './protocol-structures.js';
+import { applySceneDocumentation } from './scene-template.js';
+import { controlInitial, controlInputValue, isControlProtocol } from './control-parameters.js';
+import type { CompositionDraft } from './composition-editor.js';
+import { compositionBytes, compositionInputs, compositionPresets, compositionValues, maxCompositionSlots, type Composition, type CompositionProps, type CompositionSlot } from './composition.js';
 import { SceneWorkspace } from './scene-workspace.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
@@ -49,13 +52,14 @@ export interface SpecialSnapshot { items?: ParameterItem[]; rows?: ReplacementRo
 function validateInitial(owner: string, field: Record<string, any>) {
   if (field.input_mode === 'fixed' || !Object.hasOwn(field.metadata ?? {}, 'xlsx_initial_value')) return;
   const raw = field.metadata.xlsx_initial_value;
-  const reason = validateGenerationValues([field], { [field.name]: typeof raw === 'string' ? raw.trim() : raw });
+  const reason = validateGenerationValues([field], { [field.name]: controlInputValue(field, typeof raw === 'string' ? raw.trim() : raw) });
   if (reason) throw Error(owner + ' · 预设初值：' + reason);
 }
 
 export interface TcState {
   presetFolder?: string;
   presetSession?: boolean;
+  canSyncPresetFields?: boolean;
   syncPresetFields?: boolean;
   catalogFilter?: import('./catalog-folders.js').CatalogFilter;
   catalogIndex?: import('./catalog-folders.js').CatalogIndex;
@@ -89,6 +93,7 @@ export class TelecommandController {
   readonly scrollPositions = new Map<string, number>();
   private states = new Map<string, TcState>();
   private listeners = new Set<() => void>();
+  private readonly compositionDrafts = new Map<string, CompositionDraft>();
   private activeId = '';
   private empty = initial('');
   private off: () => void;
@@ -141,6 +146,7 @@ export class TelecommandController {
       ...((stalePreview || staleRequest) ? { notice: staleRequest ? '当前型号通信接口已变化；旧发送审核已失效，请重新校验。' : '当前型号通信接口已变化；旧指令预览已失效，请重新校验。' } : {}) }, modelId);
   }
   async dispose() {
+    this.compositionDrafts.clear();
     for (const timer of this.valueTimers.values()) clearTimeout(timer);
     for (const timer of this.noticeTimers.values()) clearTimeout(timer);
     this.catalogPages.clear();
@@ -150,7 +156,7 @@ export class TelecommandController {
     await Promise.allSettled([...this.dirtyValueKeys].map(key => this.flushValueKey(key)));
     this.off();
   }
-  hasUnsavedChanges() { return this.scenes.hasChanges() || [this.empty, ...this.states.values()].some(s => s.dirty || s.binSettingsDirty); }
+  hasUnsavedChanges() { return this.compositionDrafts.size > 0 || this.scenes.hasChanges() || [this.empty, ...this.states.values()].some(s => s.dirty || s.binSettingsDirty); }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getSnapshot = () => this.states.get(this.activeId) ?? this.empty;
   errorField() {
@@ -199,8 +205,19 @@ export class TelecommandController {
       next.presetSession = patch.presetSession ?? false;
     }
     if (next.commandId !== prior.commandId || next.protocolDraft !== prior.protocolDraft || !next.dirty ||
-        next.added.length || next.removed.length || !Object.keys(next.edits).length)
-      next.syncPresetFields = false;
+        next.added.length || next.removed.length || !Object.keys(next.edits).length) {
+      next.canSyncPresetFields = next.syncPresetFields = false;
+    } else if (next.edits !== prior.edits || next.added !== prior.added || next.removed !== prior.removed) {
+      // Use the same definition of structure as the template tree. Only a
+      // structural change enables sync. Keep a user's opt-out while typing.
+      const shared = next.protocolDraft && isControlProtocol(next.definition)
+        && protocolStructures(next.protocolDraft.commands).find(group => !group.scene && group.preset
+          && group.members.length > 1 && group.members.some(c => c.command_id === next.commandId));
+      next.canSyncPresetFields = !!shared && Object.entries(next.edits)
+        .some(([index, field]) => structuralFieldChange(next.definition?.parameters?.[Number(index)], field));
+      if (!next.canSyncPresetFields) next.syncPresetFields = false;
+      else if (!prior.canSyncPresetFields) next.syncPresetFields = true;
+    }
     const request = patch.modal?.request;
     if (request?.requestId && request.state && next.pending.some(row => row.requestId === request.requestId))
       next.pending = next.pending.map(row => row.requestId === request.requestId ? { ...row, result: request.state } : row);
@@ -238,7 +255,7 @@ export class TelecommandController {
       if (Object.prototype.hasOwnProperty.call(raw, name) && sameInputIdentity(identities[name], fieldInputIdentity(field))) values[name] = raw[name];
       else if (isControlProtocol(definition)) {
         const initial = controlInitial(field);
-        if (initial != null) values[name] = initial;
+        if (initial != null) values[name] = controlInputValue(field, initial);
       }
     }
     return values;
@@ -912,10 +929,15 @@ export class TelecommandController {
     const insertions = state.added.map((field, index) => ({ index: state.fieldCount - state.removed.length + index, field }));
     for (const item of insertions) parameters.splice(item.index, 0, structuredClone(item.field));
     definition.parameters = parameters;
-    const payloadUpdates = state.syncPresetFields ? updates.filter(({ index }) => !parameters[index]?.packet_role) : [];
-    if (!state.added.length && !state.removed.length && payloadUpdates.length) {
-      const group = protocolStructures(state.protocolDraft!.commands)
-        .find(g => g.preset && g.members.some(row => row.command_id === selectedId));
+    const group = isControlProtocol(source) ? protocolStructures(state.protocolDraft!.commands)
+      .find(g => g.preset && g.members.some(row => row.command_id === selectedId)) : undefined;
+    const payloadUpdates = state.syncPresetFields ? updates.filter(({ index }) =>
+      structuralFieldChange(source.parameters[index], parameters[index])) : [];
+    if (group?.scene) {
+      if (state.added.length || state.removed.length || state.commandPatch.parameters)
+        throw Error('请在组合生成中调整场景位置，保留基础模板的 38 个字段。');
+      if (updates.length) applySceneDocumentation(draft, group.members, source, definition);
+    } else if (!state.added.length && !state.removed.length && payloadUpdates.length) {
       if (!group || group.members.length < 2) throw Error('协议结构已变化，请重新选择预设。');
       const targets = new Set(group.members.map(row => row.command_id));
       for (const member of draft.commands) {
@@ -926,8 +948,15 @@ export class TelecommandController {
           const replacement = structuredClone(parameters[index]);
           if ((prior.input_mode === 'fixed') !== (replacement.input_mode === 'fixed'))
             throw Error('固定与可编辑字段之间的转换请单独保存。');
-          if (prior.metadata && Object.hasOwn(prior.metadata, 'xlsx_initial_value')) {
-            replacement.metadata = { ...replacement.metadata, xlsx_initial_value: prior.metadata.xlsx_initial_value };
+          if (prior.input_mode !== 'fixed' && controlInitial(prior) != null) {
+            // A template may mix Excel, default_value and output_value sources.
+            // Preserve which of the three actually owns each instance's value.
+            if (Object.hasOwn(prior.metadata ?? {}, 'xlsx_initial_value'))
+              replacement.metadata = { ...replacement.metadata, xlsx_initial_value: prior.metadata.xlsx_initial_value };
+            else if (replacement.metadata) {
+              delete replacement.metadata.xlsx_initial_value;
+              if (!Object.keys(replacement.metadata).length && !prior.metadata) delete replacement.metadata;
+            }
             for (const key of ['default_value', 'output_value']) {
               if (Object.hasOwn(prior, key)) replacement[key] = prior[key];
               else delete replacement[key];
@@ -1171,6 +1200,74 @@ export class TelecommandController {
     const replacement = snapshot?.rows && isTelemetryReplacement(state.definition) && state.values[replacementName] &&
       compileReplacement(snapshot.rows).hex === state.values[replacementName];
     return injection || replacement ? { specialSnapshot: structuredClone(snapshot) } : {};
+  }
+  private compositionKey(state: TcState) {
+    return JSON.stringify([state.modelId, state.protocol?.resourceId, state.protocol?.version, state.commandId]);
+  }
+  hasCompositionDraft(state: TcState) { return this.compositionDrafts.has(this.compositionKey(state)); }
+  // Isolate the editor from the original command and all pending sends.
+  // Every save is bound to both a protocol version and a reviewed payload.
+  compositionSession(parsed: Composition, close: () => void): CompositionProps {
+    const state = this.getSnapshot();
+    const { commandId, modelId } = state;
+    const key = this.compositionKey(state);
+    const protocolResourceId = state.protocol?.resourceId, expectedVersion = state.protocol?.version;
+    const check = () => {
+      const current = this.getSnapshot();
+      if (!protocolResourceId || !expectedVersion || current.modelId !== modelId || current.commandId !== commandId ||
+          current.protocol?.resourceId !== protocolResourceId || current.protocol?.version !== expectedVersion ||
+          current.externalChange || current.dirty || current.protocolDraft?.dirty ||
+          current.page !== 'generate' || current.reedit || !current.definition)
+        throw Error('当前协议或实例已变化，请保存或重新打开后再组合。');
+    };
+    check();
+    const call = async (action: 'list' | 'preview' | 'save', data: Record<string, unknown>) => {
+      check();
+      const result = await this.api('tc.composition.' + action, { protocolResourceId, commandId, expectedVersion, ...data }, modelId);
+      if (result.status !== 'OK') throw Error(result.message || '组合操作未完成。');
+      if (action !== 'save') check();
+      return result;
+    };
+    return {
+      restored: this.compositionDrafts.get(key),
+      remember: draft => {
+        if (draft) this.compositionDrafts.set(key, draft);
+        else this.compositionDrafts.delete(key);
+      },
+      commandId, name: state.definition!.name || commandId, fields: parsed.fields, maxSlots: maxCompositionSlots,
+      initial: compositionInputs(state.definition!, parsed, state.values),
+      presets: compositionPresets(state.protocolDraft?.commands ?? [], parsed), close,
+      loadBins: async () => {
+        const choices: CompositionSlot[] = [];
+        let offset = 0;
+        for (;;) {
+          const page = await call('list', { offset, limit: 100 });
+          if (!Array.isArray(page.items)) throw Error('读取场景快照失败。');
+          for (const item of page.items) {
+            if (!Array.isArray(item.values)) throw Error('单场景快照不完整。');
+            const slot: CompositionSlot = { name: item.name, kind: 'BIN', values: item.values.map(String) };
+            compositionValues(parsed.fields, [slot]);
+            choices.push(slot);
+          }
+          if (page.nextOffset == null) return choices;
+          if (!Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset) throw Error('场景快照分页无效。');
+          offset = page.nextOffset;
+        }
+      },
+      preview: async slots => {
+        const result = await call('preview', { slots: compositionValues(parsed.fields, slots) });
+        const { hex, totalBytes, payloadHash } = result;
+        if (typeof hex !== 'string' || !hex || !/^[a-f0-9]{64}$/i.test(payloadHash) ||
+            totalBytes !== slots.length * compositionBytes) throw Error('组合预览返回的长度或摘要无效。');
+        return { hex, totalBytes, payloadHash };
+      },
+      save: async (slots, name, expectedHash) => {
+        if (!/^[a-f0-9]{64}$/i.test(expectedHash)) throw Error('请重新预览组合结果。');
+        const result = await call('save', { slots: compositionValues(parsed.fields, slots), name, expectedHash });
+        this.catalogChanged(modelId);
+        return { name: result.file?.name || result.name || name, resourceId: result.resourceId };
+      },
+    };
   }
   async generate() { const state = this.getSnapshot(); this.requestBinSave('tc.command.generate', { ...this.snapshotArgs(state), protocolResourceId: state.protocol?.resourceId, commandId: state.commandId, parameters: state.values, targetType: state.definition?.target_type }); }
   // Keep only recent display pages. Keys include the workset revision, every

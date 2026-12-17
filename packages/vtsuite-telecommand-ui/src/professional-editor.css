@@ -164,3 +164,8 @@
 .vtc-header-options-table tr[aria-selected=true] { background:color-mix(in srgb,var(--tc-accent) 10%,var(--tc-bg)) }
 .vtc-header-options-table tr[data-invalid] { background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,var(--tc-bg)) }
 .vtc-header-options-table p { text-align:center; color:var(--tc-muted) }
+.vtc-original-editor-table-tools.vtc-scene-template-tools{flex-wrap:wrap;justify-content:flex-start;padding:4px 0 7px;gap:6px 12px}
+.vtc-scene-template-tools small{color:var(--tc-muted);font-size:inherit}
+.vtc-scene-template-tools input[type=search]{margin-left:auto;width:190px;max-width:100%}
+.vtc-scene-template-table.vtc-original-editor-table{min-width:820px}
+.vtc-scene-template-table td{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

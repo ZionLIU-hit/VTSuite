@@ -1,3 +1,4 @@
+import { SceneTemplateFields } from './scene-template-fields.js';
 import { PresetChoice, selectedStructure } from './preset-choice.js';
 import { ProtocolInterface } from './protocol-interface.js';
 import React, { useEffect, useRef, useState } from 'react';
@@ -68,14 +69,9 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   const sources = state.protocolDraft?.commands.filter(command => command.command_id !== state.commandId && (!dedicated || command.packet_format === 'zlq')) ?? [];
   const selectedProtected = templateFields || !!selected && packetFormat === 'zlq' && !!controller.currentField(selected).packet_role;
   const control = metadata.sunwise_control;
-  const groupSize = selectedStructure(state)?.members.length ?? 0;
-  const canSync = groupSize > 1 && !state.added.length && !state.removed.length && Object.entries(state.edits).some(([i, field]) => {
-    const original = definition.parameters?.[Number(i)];
-    if (field.packet_role || original?.packet_role) return false;
-    if (!original?.metadata || !Object.hasOwn(original.metadata, 'xlsx_initial_value')) return true;
-    return JSON.stringify({ ...field, metadata: { ...field.metadata,
-      xlsx_initial_value: original.metadata.xlsx_initial_value } }) !== JSON.stringify(original);
-  });
+  const structure = selectedStructure(state);
+  const scene = !!structure?.scene;
+  const groupSize = structure?.members.length ?? 0;
   const hasDraft = state.dirty || state.protocolDraft?.dirty || Object.keys(state.edits).length > 0 || state.removed.length > 0 || state.added.length > 0 || Object.keys(state.commandPatch).length > 0;
   const commonPatch = (patch: Record<string, any>, stale = false) => controller.patch({ commandPatch: { ...controller.getSnapshot().commandPatch, ...patch }, dirty: true, ...(stale ? { previewStale: true } : {}) });
   const setFormat = (patch: Record<string, any>) => commonPatch({ format: { ...format, ...patch } }, true);
@@ -233,7 +229,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
     <header className="vtc-original-editor-heading"><div><PresetChoice state={state} controller={controller} name={commandPatch.name ?? definition.name ?? '指令'}/></div><button type="button" aria-expanded={metaOpen} onClick={() => setMetaOpen(open => !open)}>{metaOpen ? '收起指令设置' : '展开指令设置'}</button></header>
     <section ref={meta} className="vtc-original-editor-meta" style={{ height: metaHeight, display: metaOpen ? undefined : 'none' }}>
       <div className="vtc-original-editor-panels" data-zlq={packetFormat === 'zlq' && !control ? true : undefined}>
-        <fieldset className="vtc-original-editor-panel vtc-editor-identity"><legend>基本信息</legend><div className="vtc-original-editor-basic">
+        <fieldset className="vtc-original-editor-panel vtc-editor-identity"><legend>{structure ? '当前实例' : '基本信息'}</legend><div className="vtc-original-editor-basic">
           <label>指令 ID<input aria-label="指令 ID" value={commandPatch.command_id ?? state.commandId} onChange={event => basicChanged('command_id', event.target.value)}/></label>
           <label>指令名称<input aria-label="指令名称" value={commandPatch.name ?? definition.name ?? ''} onChange={event => basicChanged('name', event.target.value)}/></label>
           <label>目录分类<div className="vtc-original-editor-inline"><input list="vtc-editor-categories" aria-label="目录分类" value={commandPatch.category ?? definition.category ?? ''} onChange={event => basicChanged('category', event.target.value)}/><datalist id="vtc-editor-categories">{state.protocol?.categories?.map((category: string) => <option key={category}>{category}</option>)}</datalist><button type="button" onClick={() => controller.patch({ modal: { kind: 'category', category: definition.category ?? '', newCategory: '' } })}>管理</button></div></label>
@@ -248,7 +244,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
           <label>版本<input aria-label="指令版本" value={commandPatch.version ?? definition.version ?? ''} onChange={event => basicChanged('version', event.target.value)}/></label>
         </div></fieldset>
         <fieldset className="vtc-original-editor-panel vtc-editor-settings"><legend>生成设置</legend><div className="vtc-original-editor-basic">
-          {control ? <label>生成器类型<output>参数预设</output></label> : <label>生成器类型<select aria-label="生成器类型" value={generator} disabled={!!state.busy} onChange={event => changeGenerator(event.target.value)}><option value="normal">普通指令</option><option value="parameter_injection">参数注入</option><option value="telemetry_replacement">遥测替换</option><option value="memory_write">内存修改</option><option value="memory_dump">内存下卸</option></select></label>}
+          {control ? <label>生成器类型<output>{scene ? '场景组合' : '参数预设'}</output></label> : <label>生成器类型<select aria-label="生成器类型" value={generator} disabled={!!state.busy} onChange={event => changeGenerator(event.target.value)}><option value="normal">普通指令</option><option value="parameter_injection">参数注入</option><option value="telemetry_replacement">遥测替换</option><option value="memory_write">内存修改</option><option value="memory_dump">内存下卸</option></select></label>}
           {!control && sources.length > 0 && <label>复用头尾<div className="vtc-original-editor-inline">
             <select aria-label="复用头尾来源指令" disabled={!!state.busy} value={copySource} onChange={event => setCopySource(event.target.value)}>
               <option value="">选择库内指令</option>
@@ -313,7 +309,8 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
       </div>
     </section>
     <div className="vtc-original-editor-splitter" style={{display: metaOpen ? undefined : 'none'}} role="separator" aria-orientation="horizontal" aria-label="调整上部信息与参数表比例" tabIndex={0} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }} onKeyDown={event => { if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return; event.preventDefault(); const height = Math.max(90, Math.min(465, (meta.current?.getBoundingClientRect().height ?? metaHeight ?? 272) + (event.key === 'ArrowDown' ? 12 : -12))); setMetaHeight(height); controller.scrollPositions.set(`${state.modelId}:${state.commandId}:meta-height`, height); }}><span/></div>
-    {blockLayout || dedicated ? <div className="vtc-original-editor-table-shell">
+    {scene ? <SceneTemplateFields key={JSON.stringify([state.modelId, state.protocol?.resourceId, state.commandId])}
+      controller={controller} state={state}/> : blockLayout || dedicated ? <div className="vtc-original-editor-table-shell">
       <div className="vtc-original-editor-table-tools"><strong>业务数据</strong></div>
       <div className="vtc-original-editor-empty">{blockLayout
         ? '每个变量生成一个内存块。按块数、地址、长度和数据编码，每包最多 255 块。'
@@ -359,11 +356,12 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
       </div>
     </div>}
     {state.error && <div className="vtc-original-editor-error" role="alert">{validationError}</div>}
-    <footer className="vtc-original-editor-footer"><span>{canSync ?
+    <footer className="vtc-original-editor-footer"><span>{scene ?
+      <span className="vtc-scene-template-note">{hasDraft ? '未保存修改 · ' : ''}初值仅限当前场景，单位和备注由 {groupSize} 条实例共用</span> : state.canSyncPresetFields ?
       <label className="vtc-field-sync" title="只同步已有字段的定义，保留各预设的初值、编号和名称">
         <input type="checkbox" checked={!!state.syncPresetFields} disabled={!!state.busy}
           onChange={event => controller.patch({ syncPresetFields: event.target.checked })}/>
-        同步字段到同结构的 {groupSize - 1} 条预设
+        {state.syncPresetFields ? '同步模板字段到其余 ' + (groupSize - 1) + ' 条实例，保留各自初值' : '仅修改当前实例，保存后另分一个模板'}
       </label> : hasDraft ? '未保存修改' : ''}</span><div><button disabled={!hasDraft || !!state.busy} onClick={() => setConfirmDiscard(true)}>放弃修改</button><button className="vtc-primary" disabled={!hasDraft || !!state.busy} onClick={() => void controller.saveProtocol()}>保存协议库</button></div></footer>
     {confirmGenerator && <div className="vtc-original-editor-confirm-backdrop" role="presentation">
       <section className="vtc-original-editor-confirm" role="alertdialog" aria-modal="true" aria-labelledby="vtc-generator-heading">

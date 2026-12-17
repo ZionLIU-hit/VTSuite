@@ -499,6 +499,77 @@ private slots:
     QCOMPARE(call("test.spec.list", {}).value("specifications").toArray().size(), 1);
     QVERIFY(!QFileInfo::exists(drafts.filePath(name)));
   }
+  void legacyDraftKeepsInstanceIdsAfterTemplateMigration() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const auto protocol = ResourceScope::id("legacy-tc", "");
+    const QJsonObject binding{{"node", "VXWORK"}, {"function_id", 1}, {"interface_id", 2},
+                              {"unit_id", 3}, {"split_994", true}};
+    QJsonArray definitions, steps;
+    // Same name and structure. Only the original instance ID identifies the intended preset.
+    for (int i = 1; i <= 2; ++i) {
+      const auto id = QString("SW_XLSX_001_000%1").arg(i);
+      const QJsonObject field{{"name", "value"}, {"input_type", "uint32"}, {"byte_order", "little"},
+        {"required", true}, {"metadata", QJsonObject{{"xlsx_initial_value", QString::number(i)}}}};
+      definitions.append(QJsonObject{{"command_id", id}, {"name", "Shared title"}, {"packet_format", "sunwise_control"},
+        {"target_type", "standard"}, {"generator_type", "normal"},
+        {"format", QJsonObject{{"packet_id", "0000"}, {"packet_control", "0000"}, {"include_header", false}}},
+        {"metadata", QJsonObject{{"sunwise_control", binding}}}, {"parameters", QJsonArray{field}}});
+      const QJsonObject payload{{"command_source", "protocol_command"}, {"protocol_resource_id", protocol},
+        {"command_id", id}, {"parameters", QJsonObject{{"value", i + 10}}}};
+      steps.append(QJsonObject{{"step_id", id}, {"step_kind", "COMMAND"}, {"step_name", id}, {"payload", payload}});
+    }
+    QFile file(fixture.directory.filePath("legacy.json"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write(QJsonDocument(QJsonObject{{"commands", definitions}}).toJson()) > 0);
+    file.close();
+    auto sources = fixture.scope.value("sources").toArray();
+    sources.append(QJsonObject{{"id", "legacy-tc"}, {"modelId", "test-model"}, {"resourceKind", "tc_protocol"},
+      {"type", "file"}, {"absolutePath", file.fileName()}});
+    fixture.scope["sources"] = sources;
+    const auto request = fixture.arguments({{"protocolResourceId", protocol}});
+    const auto opened = fixture.tc.call("tc.protocol.open", request);
+    TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+    const auto call = [&](const QString& method, QJsonObject args) {
+      const auto params = fixture.arguments(args);
+      return specs.call(method, params, ResourceScope(params));
+    };
+    const QJsonObject spec{{"specification_id", "legacy-draft"}, {"name", "Legacy"}, {"steps", steps}};
+    const auto draft = call("test.spec.saveDraft", {{"specification", spec}}).value("specification").toObject();
+    const QJsonObject args{{"specificationId", "legacy-draft"}, {"expectedRevision", draft.value("revision")}};
+    const auto before = call("test.spec.preflight", args).value("preflight").toObject();
+    QVERIFY2(before.value("errors").toArray().isEmpty(), QJsonDocument(before).toJson().constData());
+    auto update = request;
+    update["expectedVersion"] = opened.value("version");
+    update["commandChanges"] = QJsonArray{};
+    fixture.tc.call("tc.protocol.update", update);
+    fixture.tc.call("tc.protocol.close", request);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto saved = QJsonDocument::fromJson(file.readAll()).object();
+    file.close();
+    QCOMPARE(saved.value("schema_version").toString(), QStringLiteral("1.2"));
+    QCOMPARE(saved.value("templates").toObject().size(), 1);
+    QCOMPARE(saved.value("instances").toArray().size(), 2);
+    QVERIFY(!saved.contains("commands"));
+    fixture.tc.call("tc.protocol.open", request);
+    const auto after = call("test.spec.preflight", args).value("preflight").toObject();
+    QVERIFY2(after.value("errors").toArray().isEmpty(), QJsonDocument(after).toJson().constData());
+    const auto oldSteps = before.value("frozen_steps").toArray();
+    const auto newSteps = after.value("frozen_steps").toArray();
+    QCOMPARE(oldSteps.size(), steps.size());
+    QCOMPARE(newSteps.size(), steps.size());
+    for (int i = 0; i < steps.size(); ++i) {
+      const auto original = oldSteps[i].toObject().value("compiled_commands").toArray().at(0).toObject();
+      const auto restored = newSteps[i].toObject().value("compiled_commands").toArray().at(0).toObject();
+      QCOMPARE(restored.value("command_id"), definitions[i].toObject().value("command_id"));
+      QCOMPARE(restored.value("dependency").toObject().value("protocol_resource_id").toString(), protocol);
+      QCOMPARE(restored.value("parameters"), original.value("parameters"));
+      QCOMPARE(restored.value("payload_sha256"), original.value("payload_sha256"));
+      QCOMPARE(restored.value("wire_sha256"), original.value("wire_sha256"));
+    }
+    QCOMPARE(fixture.sentCount, 0);
+  }
+
   void specialCommandDraftPreflight() {
     Fixture fixture;
     QVERIFY(fixture.setup());
