@@ -6,6 +6,15 @@ const nodes=new Map([['前置站VX','VXWORK'],['系统管理单元','VXWORKBB'],
 const prefix=Buffer.from([0,17,1]);
 export const bNumber=(id:string)=>/^SW_XLSX_MENU_(\d+)$/.exec(id)?.[1];
 
+// Keep in sync with TcBins.cpp. The serial remains the stable workbook key.
+export function bCommandCode(description: unknown, serial: string) {
+  const text = typeof description === 'string' ? description.slice(0, 256).trim() : '';
+  const matches = text.match(/(?<![A-Za-z0-9_])[A-Za-z][Zz][0-9]{1,12}(?![A-Za-z0-9_])/g);
+  const code = matches?.[0];
+  return code && matches?.length === 1 && (text.startsWith(code) || text.endsWith(code))
+    ? code.toUpperCase() : serial;
+}
+
 function cellText(cell:ExcelJS.Cell){
   if(cell.formula || cell.value && typeof cell.value==='object' && 'error' in cell.value)throw Error(cell.address+' 请填写固定值，不能使用公式或错误值。');
   return cell.text.trim();

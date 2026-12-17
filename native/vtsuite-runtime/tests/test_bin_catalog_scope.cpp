@@ -364,6 +364,70 @@ private slots:
     QVERIFY(QFileInfo::exists(root+"/"+a+"/"+original));
   }
 
+  void bWorkbookUsesRemarkCodesWithoutLosingSerialOrDuplicateRows() {
+    QTemporaryDir temp;
+    const auto root = temp.filePath("library"), dir = temp.filePath("state");
+    EventStore events(dir);
+    TcService service(dir, events, "test",
+      [](const QByteArray&, const QString&, quint16, QString*) -> qint64 { qFatal("Unexpected datagram"); });
+    const QJsonArray sources{source("library", root)};
+    const QString batch = "VTC-SW-0123456789AB";
+    const QJsonObject control{{"function_id", 1}, {"interface_id", 2}, {"unit_id", 0}, {"node", "VXWORKBB"}};
+    QJsonObject bins;
+    auto add = [&](const QString& serial, const QString& remark) {
+      const auto key = serial.rightJustified(4, '0');
+      const auto file = "B令/" + key + ".bin";
+      const auto path = root + "/" + batch + "/" + file;
+      QVERIFY(writeBin(path));
+      const QJsonObject binding{{"name", "示例"}, {"sha256", fileVersion(path)}, {"sunwise_control", control},
+                                {"b_number", serial}, {"description", remark}};
+      bins[file] = QJsonObject{{"resource_id", "SW_XLSX_MENU_" + key}, {"target_type", "standard"},
+                               {"binary_payload_semantics", "command_payload"}, {"main_control_binding", binding}};
+    };
+    add("002", "纯说明");
+    add("527", " bz3027 ");
+    add("832", "SZ51223 备注");
+    add("836", "备注 SZ51223");
+    add("900", "MZ123 / PZ456");
+    add("901", "BZ123_x");
+    QFile manifest(root + "/" + batch + "/bin-settings.json");
+    QVERIFY(manifest.open(QIODevice::WriteOnly));
+    manifest.write(QJsonDocument(QJsonObject{{"bins", bins}, {"schema_version", "1.0"}, {"b_commands", true}}).toJson());
+    manifest.close();
+    QCOMPARE(query(service, sources, "workset.openDirectory", {{"resourceId", ResourceScope::id("library", batch)}})
+        .value("openedCount").toInt(), 6);
+    const auto rid = ResourceScope::id("library", batch + "/B令/0527.bin");
+    // Simulate an installed workbook whose cached metadata still has the serial as code.
+    auto old = query(service, sources, "metadata.get", {{"resourceId", rid}}).value("metadata").toObject();
+    QCOMPARE(old.value("commandCode").toString(), QString("BZ3027"));
+    old["commandCode"] = "527";
+    QSqlQuery q(events.database());
+    q.prepare("UPDATE tc_state SET body=? WHERE modelId='demo' AND key=?");
+    q.addBindValue(QJsonDocument(old).toJson(QJsonDocument::Compact));
+    q.addBindValue("bin-meta:" + rid);
+    QVERIFY(q.exec());
+    QCOMPARE(q.numRowsAffected(), 1);
+    const auto list = [&](const QString& search) {
+      return query(service, sources, "list", {{"openedOnly", true}, {"folder", root + "/" + batch + "/B令"},
+                                             {"query", search}}).value("items").toArray();
+    };
+    const auto rows = list("");
+    QCOMPARE(rows.size(), 6);
+    const QStringList expected{"002", "BZ3027", "SZ51223", "SZ51223", "900", "901"};
+    for (int i = 0; i < rows.size(); ++i)
+      QCOMPARE(rows.at(i).toObject().value("metadata").toObject().value("commandCode").toString(), expected.at(i));
+    const auto meta = query(service, sources, "metadata.get", {{"resourceId", rid}}).value("metadata").toObject();
+    QCOMPARE(meta.value("commandCode").toString(), QString("BZ3027"));
+    QCOMPARE(meta.value("bNumber").toString(), QString("527"));
+    QCOMPARE(meta.value("sourceCommandId").toString(), QString("SW_XLSX_MENU_0527"));
+    QCOMPARE(list("bz3027").size(), 1);
+    QCOMPARE(list("527").size(), 1);
+    const auto duplicates = list("sz51223");
+    QCOMPARE(duplicates.size(), 2);
+    QCOMPARE(duplicates.first().toObject().value("resourceId").toString(), ResourceScope::id("library", batch + "/B令/0832.bin"));
+    QCOMPARE(duplicates.last().toObject().value("resourceId").toString(), ResourceScope::id("library", batch + "/B令/0836.bin"));
+  }
+
   void originalCommandsUseLiveIndexWithoutChangingFiles() {
     QTemporaryDir temp;
     const auto root = temp.filePath("commands");

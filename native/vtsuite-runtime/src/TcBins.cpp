@@ -34,13 +34,30 @@ QString bFolder(QString path, const QJsonObject& meta = {}) {
   if (meta.value("sourceCommandId").toString().startsWith("SW_XLSX_MENU_") || isVtcControlBinPath(path)) path.replace(old, QStringLiteral("/B令"));
   return path;
 }
-QJsonObject bMetadata(QJsonObject meta) {
-  if (!meta.contains("vtcNode")) return meta;
+// The first workbook column is a stable row key. The user-facing code can
+// repeat across rows, so never use it for ordering or resource identity.
+QString bSerial(const QJsonObject& meta) {
+  if (!meta.contains("vtcNode")) return {};
   static const QRegularExpression pattern(QStringLiteral("^SW_XLSX_MENU_([0-9]+)$"));
   const auto match = pattern.match(meta.value("sourceCommandId").toString());
-  if (match.hasMatch()) {
+  return match.hasMatch() ? meta.value("bNumber").toString(match.captured(1)) : QString{};
+}
+
+QString bCommandCode(const QString& description, const QString& serial) {
+  static const QRegularExpression pattern(QStringLiteral("(?<![A-Za-z0-9_])([A-Za-z][Zz][0-9]{1,12})(?![A-Za-z0-9_])"));
+  const auto text = description.trimmed();
+  auto matches = pattern.globalMatch(text);
+  if (!matches.hasNext()) return serial;
+  const auto match = matches.next();
+  if (matches.hasNext() || (match.capturedStart() != 0 && match.capturedEnd() != text.size())) return serial;
+  return match.captured(1).toUpper();
+}
+
+QJsonObject bMetadata(QJsonObject meta) {
+  const auto serial = bSerial(meta);
+  if (!serial.isEmpty()) {
     meta["category"] = "B令";
-    meta["commandCode"] = meta.value("bNumber").toString(match.captured(1));
+    meta["commandCode"] = bCommandCode(meta.value("bDescription").toString(), serial);
   }
   return meta;
 }
@@ -243,7 +260,7 @@ bool matchesBin(const QString& name, const QJsonObject& meta, const SearchMatche
   const auto source = meta.value("sourceCommandId").toString();
   const bool indexed = meta.contains("vtcNode");
   return matches({name, code, meta.value("commandName").toString(),
-                  category.isEmpty() ? QStringLiteral("未分类") : category, source,
+                  category.isEmpty() ? QStringLiteral("未分类") : category, source, meta.value("bNumber").toString(),
                   meta.value("bDescription").toString(), indexed ? vtcSearchAlias(code, true) : QString(),
                   indexed ? vtcSearchAlias(source) : QString()});
 }
@@ -403,8 +420,10 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       for (const auto& v : std::as_const(all)) {
         const auto row = v.toObject();
         const auto id = row.value("resourceId").toString();
-        if (bFolder(QFileInfo(row.value("path").toString()).path(), index.value(id)).compare(folder.chopped(1),Qt::CaseInsensitive)==0)
-          ordered.insert(index.value(row.value("resourceId").toString()).value("commandCode").toString().toULongLong(), v);
+        const auto meta = index.value(id);
+        if (bFolder(QFileInfo(row.value("path").toString()).path(), meta).compare(folder.chopped(1), Qt::CaseInsensitive) != 0) continue;
+        const auto serial = bSerial(meta);
+        ordered.insert((serial.isEmpty() ? meta.value("commandCode").toString() : serial).toULongLong(), v);
       }
       all = {};
       for (const auto& v : std::as_const(ordered)) all.append(v);

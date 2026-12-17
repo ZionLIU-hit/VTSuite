@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { bNumber, readBWorkbook, writeBWorkbook } from './b-workbook.js';
+import { bCommandCode, bNumber, readBWorkbook, writeBWorkbook } from './b-workbook.js';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile, lstat, unlink } from 'node:fs/promises';
 import { resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
@@ -207,13 +207,19 @@ export async function installCatalog(scope: NativeModelScope, file: string, sign
 function binRows(rows: Bundle['rows'], info: ReturnType<typeof describe>, cursor: unknown) {
   const start = Number(cursor ?? 0);
   if (!Number.isSafeInteger(start) || start < 0 || start > rows.length) invalid('无效的指令列表位置。');
-  const items = rows.slice(start,start+240).map(([key,item]) => ({
-    code: info.bWorkbook ? item.main_control_binding.b_number ?? bNumber(item.resource_id) : item.resource_id,
-    name: item.main_control_binding.name, control: !info.bWorkbook,
-    group: info.bWorkbook ? 'B令' : path.posix.dirname(key) === '.' ? '' : path.posix.dirname(key),
-    count: 0, node: info.bWorkbook ? String(item.main_control_binding.description ?? '').slice(0,120)
-      : item.main_control_binding.sunwise_control.node
-  }));
+  const items = rows.slice(start, start + 240).map(([key, item]) => {
+    const binding = item.main_control_binding;
+    const index = bNumber(item.resource_id);
+    const serial = index && (typeof binding.b_number === 'string' && binding.b_number || index);
+    const code = serial ? bCommandCode(binding.description, serial) : item.resource_id;
+    return {
+      code, ...(serial ? { serial, resourceId: item.resource_id } : {}),
+      name: binding.name, control: !info.bWorkbook,
+      group: info.bWorkbook ? 'B令' : path.posix.dirname(key) === '.' ? '' : path.posix.dirname(key),
+      count: 0, node: info.bWorkbook ? String(binding.description ?? '').slice(0, 120)
+        : binding.sunwise_control.node,
+    };
+  });
   return {status:'OK',info,items,fields:[],next:start+items.length<rows.length ? start+items.length : null};
 }
 

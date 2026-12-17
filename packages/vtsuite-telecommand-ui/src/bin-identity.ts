@@ -31,8 +31,12 @@ export function displayCommandCode(code: string, control: unknown, compact = tru
 export function binCodeSource(meta: Record<string, string>) {
   const source = meta.sourceCommandId;
   if (meta.vtcNode && source) {
-    if (/^SW_XLSX_MENU_\d+$/.test(source))
+    const menu = /^SW_XLSX_MENU_(\d+)$/.exec(source);
+    if (menu) {
+      const serial = meta.bNumber || menu[1];
+      if (serial !== meta.commandCode) return 'B 令编号 · ' + meta.commandCode + '（序号 ' + serial + '）';
       return (meta.bNumber ? 'B 令表编号' : 'B 令索引编号') + ' · ' + meta.commandCode + '（' + source + '）';
+    }
     return 'VTC 资源 ID · ' + source + (meta.commandCode && meta.commandCode !== source ? '（列表显示缩写）' : '');
   }
   return meta.commandCode ? '指令属性中的编号 · ' + meta.commandCode : source ? '源指令 ID · ' + source : '未设置指令编号';

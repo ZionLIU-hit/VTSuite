@@ -6,7 +6,7 @@ import {cp, mkdir, realpath, mkdtemp, readFile, readdir, rm, writeFile} from 'no
 import os from 'node:os';
 import path from 'node:path';
 import {VtcCatalogStore} from '../packages/vtsuite-telecommand-ui/src/vtc-catalog-store.js';
-import {readBWorkbook} from '../packages/vtsuite-telecommand-ui/src/b-workbook.js';
+import {bCommandCode, readBWorkbook} from '../packages/vtsuite-telecommand-ui/src/b-workbook.js';
 import {decodeResourceId} from '../packages/vtsuite-library/src/search/resources.js';
 
 async function fixture(t: {after(fn:()=>Promise<void>):void}, openedCount=2) {
@@ -155,7 +155,7 @@ test('B command workbook preserves distinct codes with equal bytes and replaces 
   assert.equal(preview.bWorkbook,true);
   await run('install',preview.id);
   const {items}=await run('browse',preview.id);
-  assert.deepEqual(items.map((x:any)=>[x.code,x.name]),[['00007','样例'],['0021','合并']]);
+  assert.deepEqual(items.map((x:any)=>[x.code,x.serial,x.name]),[['BZ3001','00007','样例'],['BZ3002','0021','合并']]);
   const home=path.join(f.dir,preview.id,'B令');
   for(const code of ['00007','0021'])assert.deepEqual(await readFile(path.join(home,code+'.bin')),Buffer.from([0,17,1,0,1]));
   selected=(await run('export_b',preview.id)).path;
@@ -163,11 +163,15 @@ test('B command workbook preserves distinct codes with equal bytes and replaces 
   selected=file;
   await run('pick_b');
   sheet.getCell('B2').value='改名';
+  sheet.getCell('G2').value='BZ3002';
   await book.xlsx.writeFile(file);
   await assert.rejects(run('install',preview.id),/变化/);
   const next=(await run('pick_b')).preview;
   await run('install',next.id);
-  assert.equal((await run('browse',next.id)).items[0].name,'改名');
+  const changed = (await run('browse',next.id)).items;
+  assert.equal(changed[0].name,'改名');
+  assert.deepEqual(changed.map((x:any)=>x.code), ['BZ3002','BZ3002']);
+  assert.notEqual(changed[0].resourceId,changed[1].resourceId);
   assert.equal((await run('browse',preview.id)).items[0].name,'样例');
   sheet.getCell('A3').value=7;
   await book.xlsx.writeFile(file);
@@ -175,6 +179,13 @@ test('B command workbook preserves distinct codes with equal bytes and replaces 
   sheet.getCell('A3').value=30;sheet.getCell('E3').value=1;
   await book.xlsx.writeFile(file);
   await assert.rejects(run('pick_b'),/HEX/);
+});
+
+test('B workbook uses the business number in remarks without changing the numeric key', () => {
+  for (const [note, expected] of [
+    ['BZ3027','BZ3027'], [' sz51223 ','SZ51223'], ['MZ0042 测试','MZ0042'], ['测试（备份） PZ012','PZ012'],
+    ['BZ1001 BZ1002','0527'], ['备注 7','0527'], ['ABC123','0527'], ['BZ123A','0527'], ['','0527'],
+  ]) assert.equal(bCommandCode(note,'0527'),expected);
 });
 
 async function bExportFixture(t: {after(fn:()=>Promise<void>):void}) {
