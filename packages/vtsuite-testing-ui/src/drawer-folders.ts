@@ -1,5 +1,4 @@
-import { binKey, commandKey, type PickerItem } from './command-choices.js';
-import { asJson, type Json, type Step } from './model.js';
+import type { PickerItem } from './command-choices.js';
 
 export type DrawerFolder = {
   name: string;
@@ -63,54 +62,4 @@ export function buildDrawerTree(items: PickerItem[]): DrawerFolder {
     for (const child of node.children) pending.push(child);
   }
   return root;
-}
-
-const protocolSources = new Set(['protocol_command', 'memory_write', 'firmware_memory', 'firmware_memory_write', 'elf_memory_write']);
-const nonempty = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
-
-// Match the execution model: the editor retains the old payload when changing
-// step kind, and a physical-command list takes priority over its container.
-export function usedCommandKeys(steps: Step[]): string[] {
-  const keys = new Set<string>();
-  const collect = (payload: Json) => {
-    const entries = payload.physical_commands;
-    for (const entry of Array.isArray(entries) && entries.length ? entries : [payload]) {
-      const data = asJson(entry);
-      const source = String(data.command_source ?? '').trim().toLowerCase();
-      const bin = data.bin_resource_id ?? data.resourceId ?? data.resource_id;
-      if (source === 'bin' || source === 'bin_artifact' || (!source && nonempty(bin))) {
-        if (nonempty(bin)) keys.add(binKey(bin));
-      } else if (!source || protocolSources.has(source)) {
-        const file = data.protocol_resource_id ?? data.protocolResourceId;
-        const command = data.command_id ?? data.commandId;
-        if (nonempty(file) && nonempty(command)) keys.add(commandKey(file, command));
-      }
-    }
-  };
-  for (const step of steps) {
-    const payload = step.payload ?? {};
-    const kind: string = step.step_kind;
-    if (kind === 'CONDITIONAL_SINGLE' || kind === 'BRANCH' || (kind === 'COMMAND' && payload.dispatch_mode === 'CONDITIONAL_SINGLE')) {
-      const branches = payload.conditional_branches?.length ? payload.conditional_branches : step.conditional_branches;
-      if (Array.isArray(branches)) for (const entry of branches) {
-        const branch = asJson(entry);
-        const nested = asJson(branch.payload);
-        collect(Object.keys(nested).length ? nested : branch);
-      }
-    } else if (kind === 'COMMAND') collect(payload);
-  }
-  return [...keys];
-}
-
-// Existing keys are newest first; a batch arrives in insertion order.
-export function recentCommandKeys(old: string[], inserted: string[]): string[] {
-  const keys = new Set<string>();
-  for (let i = inserted.length - 1; i >= 0 && keys.size < 10; --i) {
-    if (nonempty(inserted[i])) keys.add(inserted[i]);
-  }
-  for (const key of old) {
-    if (keys.size === 10) break;
-    if (nonempty(key)) keys.add(key);
-  }
-  return [...keys];
 }

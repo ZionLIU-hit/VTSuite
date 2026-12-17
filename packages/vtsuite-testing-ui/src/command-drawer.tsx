@@ -100,16 +100,6 @@ function Rows({ items, render }: { items: PickerItem[]; render(item: PickerItem)
   </>;
 }
 
-function QuickGroup({ label, items, render }: {
-  label: string; items: PickerItem[]; render(item: PickerItem): React.ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  return <details className="vt-drawer-group" onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary>{label}<small>{items.length}</small></summary>
-    {open && (items.length ? <Rows items={items} render={render}/> : <p>暂无指令</p>)}
-  </details>;
-}
-
 function Directory({ root, paths, setPaths, render }: {
   root: DrawerFolder; paths: string[]; setPaths(paths: string[]): void; render(item: PickerItem): React.ReactNode;
 }) {
@@ -146,10 +136,9 @@ function Directory({ root, paths, setPaths, render }: {
   </>;
 }
 
-export function CommandDrawer({ modelId, resources, protocol, selectProtocol, busy, close, insert, recentKeys, usedKeys }: {
+export function CommandDrawer({ modelId, resources, protocol, selectProtocol, busy, close, insert }: {
   modelId: string; resources: EditorResources; protocol?: ResourceChoice;
   selectProtocol(id: string): void; busy: boolean; close(): void; insert(item: PickerItem): void;
-  recentKeys?: string[]; usedKeys?: string[];
 }) {
   const [source, setSource] = useState<boolean>();
   const bins = source ?? (!resources.protocols.length && !!resources.bins.length);
@@ -166,8 +155,6 @@ export function CommandDrawer({ modelId, resources, protocol, selectProtocol, bu
   const reset = () => { setSearch(''); setQuery(''); setPaths([]); };
   const rows = bins ? resources.bins : resources.catalog?.rows;
   const items = rows ? choices(rows) : empty;
-  const byKey = useMemo(() => new Map(items.map(item => [item.key, item])), [items]);
-  const resolve = (keys?: string[]) => (keys ?? []).map(key => byKey.get(key)).filter((row): row is PickerItem => !!row);
   const tree = useMemo(() => buildDrawerTree(items), [items]);
   const matches = useMemo(() => filterChoices(items, query), [items, query]);
   const highlight = useMemo(() => nameHighlighter(query), [query]);
@@ -225,8 +212,6 @@ export function CommandDrawer({ modelId, resources, protocol, selectProtocol, bu
       {loading || pending ? <p>{loading ? '正在读取…' : '正在搜索…'}</p> : query
         ? matches.length ? <Rows key={query} items={matches} render={render}/> : <p>未找到匹配项</p>
         : <>
-          <QuickGroup label="最近使用" items={resolve(recentKeys).slice(0, 10)} render={render}/>
-          <QuickGroup label="本细则已用" items={resolve(usedKeys)} render={render}/>
           <Directory root={tree} paths={paths} setPaths={setPaths} render={render}/>
           {!items.length && !error && <p>{bins ? '没有已登记的 BIN 文件' : protocol ? '该协议没有可用指令' : '当前型号未登记遥控协议'}</p>}
         </>}

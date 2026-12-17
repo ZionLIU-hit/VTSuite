@@ -16,7 +16,7 @@
   color: var(--vt-test-accent); background: var(--vt-test-selection);
   border-color: color-mix(in srgb, var(--vt-test-accent) 42%, var(--vt-test-line));
 }
-.vt-command-drawer header > span, .vt-drawer-group summary small, .vt-drawer-folder small {
+.vt-command-drawer header > span, .vt-drawer-folder small {
   margin-left: auto; color: var(--vt-test-muted); font-variant-numeric: tabular-nums; font-size: .9em; white-space: nowrap;
 }
 .vt-command-drawer header > button { width: 26px; padding: 0; font-size: 19px; line-height: 1; color: var(--vt-test-muted); }
@@ -37,14 +37,7 @@
 .vt-command-drawer-list { min-height: 0; overflow: auto; overscroll-behavior: contain; flex: 1; }
 .vt-command-drawer-list p { text-align: center; color: var(--vt-test-muted); padding: 10px; font-size: .92em; }
 .vt-command-drawer-list button { border: 0; background: transparent; }
-.vt-drawer-group { border-bottom: 1px solid var(--vt-test-line); }
-.vt-drawer-group summary { cursor: pointer; display: flex; align-items: center; gap: 7px; padding: 7px 12px; font-weight: 550; }
-.vt-drawer-group summary::before {
-  content: ""; width: 6px; height: 6px; border: solid var(--vt-test-muted);
-  border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); margin-right: 2px;
-}
-.vt-drawer-group[open] summary::before { transform: rotate(45deg); }
-.vt-drawer-group summary:hover, .vt-drawer-crumbs { background: var(--vt-test-panel); }
+.vt-drawer-crumbs { background: var(--vt-test-panel); }
 .vt-drawer-crumbs {
   position: sticky; top: 0; z-index: 1; display: flex; align-items: center;
   padding: 4px 6px; overflow-x: auto; scrollbar-width: thin; color: var(--vt-test-muted);

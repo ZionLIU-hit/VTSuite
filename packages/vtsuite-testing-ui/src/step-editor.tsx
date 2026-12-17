@@ -214,16 +214,16 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
   }, [currentKey, selected]);
   const previous = source === 'bin' ? selectedBin?.label : selected?.label ??
     (lastCommand.current?.key === currentKey ? lastCommand.current.label : undefined);
-  type Replacement = { value: Payload; label?: string; key?: string };
+  type Replacement = { value: Payload; label?: string };
   const [next, setNext] = useState<Replacement>();
-  const apply = ({ value, label, key }: Replacement) => {
+  const apply = ({ value, label }: Replacement) => {
     update(value, label, previous);
-    if (key) resources.commandActions?.remember([key], value.protocol_resource_id);
+    if (value.protocol_resource_id) resources.commandActions?.retainProtocol(value.protocol_resource_id);
   };
-  const replace = (value: Payload, label?: string, key?: string) => {
+  const replace = (value: Payload, label?: string) => {
     if (Object.keys(asJson(payload.parameters)).length || Object.keys(asJson(payload.header_parameters)).length
-      || payload.memory_writes?.length || payload.physical_commands?.length) setNext({ value, label, key });
-    else apply({ value, label, key });
+      || payload.memory_writes?.length || payload.physical_commands?.length) setNext({ value, label });
+    else apply({ value, label });
   };
   // A step-specific choice takes priority over the selected resource's default.
   const routeFor = (row: ResourceChoice) => payload.interface_id
@@ -237,19 +237,19 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
       if (source === 'bin') {
         if (row.id === payload.bin_resource_id) return;
         apply({ value: { ...payload, bin_resource_id: row.id, scene_frame: undefined, ...routeFor(row) },
-          label: row.label, key: item.key });
+          label: row.label });
       } else {
         replace({ command_source: 'bin', dispatch_mode: 'FIXED', bin_resource_id: row.id,
-          ...initialCommandRoute(row, resources.interfaces) }, row.label, item.key);
+          ...initialCommandRoute(row, resources.interfaces) }, row.label);
       }
       return;
     }
     if (source !== 'bin' && item.key === currentKey) return;
     const route = source === 'bin' ? initialCommandRoute(row, resources.interfaces) : routeFor(row);
     const binding = { protocol_resource_id: item.protocolResourceId, command_id: row.id, ...route };
-    if (memory && !row.specialKind) replace({ ...payload, ...binding, header_parameters: {} }, undefined, item.key);
+    if (memory && !row.specialKind) replace({ ...payload, ...binding, header_parameters: {} });
     else replace({ dispatch_mode: 'FIXED', command_source: 'protocol_command', ...binding, parameters: {},
-      ...(row.specialKind ? { special_command: emptySpecial(row.specialKind) } : {}) }, row.label, item.key);
+      ...(row.specialKind ? { special_command: emptySpecial(row.specialKind) } : {}) }, row.label);
   };
   // Expose the live field handler to the drawer. A branch and the enclosing
   // command step must never receive the same assignment.

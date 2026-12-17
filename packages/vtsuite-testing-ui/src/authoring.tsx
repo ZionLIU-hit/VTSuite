@@ -5,8 +5,6 @@ import type { ReviewTarget } from './review.js';
 import { CommandDialog, type CommandActions } from './command-dialog.js';
 import { commandStep, stepsFromChoices, useCommandCatalog } from './command-shelf.js';
 import { choices, type PickerItem } from './command-choices.js';
-import { useRecentCommands } from './command-usage.js';
-import { usedCommandKeys } from './drawer-folders.js';
 import { CommandDrawer, drawerProtocol, drawerProtocols } from './command-drawer.js';
 import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
 import { loadCommands } from './command-options.js';
@@ -85,9 +83,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const protocols = React.useMemo(() => drawerProtocols(resources), [resources.protocols, resources.loadedProtocols]);
   const protocol = drawerProtocol(protocols, resources.loadedProtocols, commandProtocol, inserting);
   const catalog = useCommandCatalog({ ...resources, loadedProtocols: protocol ? [protocol] : [] }, !!specification);
-  const { recent, remember } = useRecentCommands(specification?.model_id ?? '');
-  const used = React.useMemo(() => inserting ? usedCommandKeys(specification?.steps ?? []) : [],
-    [inserting, specification?.steps]);
   const targets = useRef<CommandActions['targets']>(new Map());
   const hoverCard = useRef<HTMLElement>();
   const [dropAt, setDropAt] = useState<number>();
@@ -169,17 +164,16 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     onUpdate(withSteps(spec, [...steps.slice(0, at), step, ...steps.slice(at)]));
     setSelectedId(step.step_id);
   };
-  const recordUsage = (keys: string[], file?: string) => {
+  const retainProtocol = (file?: string) => {
     // The detached editor may be showing its first registered file as a fallback.
     // Retain that source after closing the drawer if an assignment was accepted.
     if (file && !resources.loadedProtocols?.length && !commandProtocol) chooseProtocol(file);
-    remember(keys);
   };
   const commitSteps = (batch: Step[], at: number) => {
     setProblem('');
     onUpdate(withSteps(spec, [...steps.slice(0, at), ...batch, ...steps.slice(at)]));
     setSelectedId(batch[0].step_id);
-    recordUsage(usedCommandKeys(batch), batch.find(step => step.payload?.protocol_resource_id)?.payload?.protocol_resource_id);
+    retainProtocol(batch.find(step => step.payload?.protocol_resource_id)?.payload?.protocol_resource_id);
   };
   const insertCommands = (items: PickerItem[], at = selectedIndex + 1) => {
     if (!items.length || busy || adding || latest.current !== spec) return;
@@ -195,7 +189,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     closeToolbar: () => setBatchOpen(false),
     insert: insertCommands,
     targets: targets.current,
-    remember: recordUsage,
+    retainProtocol,
   };
   const assign = (item: PickerItem, card?: HTMLElement) => {
     if (busy || adding || latest.current !== spec) return;
@@ -443,7 +437,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       <StepContextMenu target={stepMenu} index={selectedIndex} count={steps.length} close={closeStepMenu}
         insertAt={(at, kind = 'TEXT') => insert(kind, at)} duplicate={duplicate} remove={remove} reorder={reorder}/>}
     {inserting && <CommandDrawer modelId={spec.model_id} resources={{ ...resources, protocols, catalog }} busy={busy || adding}
-      protocol={protocol} selectProtocol={chooseProtocol} close={() => setDrawer(null)} recentKeys={recent} usedKeys={used} insert={assign}/>}
+      protocol={protocol} selectProtocol={chooseProtocol} close={() => setDrawer(null)} insert={assign}/>}
     </div>
     <footer className="vt-test-footer">{adding && <span role="status">正在读取指令… </span>}{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
   </section>;
