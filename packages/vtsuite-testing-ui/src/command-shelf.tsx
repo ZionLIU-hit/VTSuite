@@ -3,6 +3,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { commandDragProps, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
 import { displayBinName } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
 import { initialCommandRoute, loadCommandFiles, loadCommands, type CommandOption, type CommandRead } from './command-options.js';
+import { choices, commandKey, type PickerItem } from './command-choices.js';
+import { CommandCombo } from './command-combo.js';
 import { Dialog } from './components.js';
 import { emptySpecial } from './special-commands.js';
 import type { EditorResources, ResourceChoice } from './step-editor.js';
@@ -32,9 +34,7 @@ export function useCommandFiles(read: CommandRead, active: boolean, revision: st
 
 export type CatalogCommand = CommandChoice & { protocolResourceId: string };
 export type CommandCatalog = { rows: CatalogCommand[]; loading?: boolean; error?: string };
-export function commandKey(protocol: string, command: string) {
-  return JSON.stringify([protocol, command]);
-}
+export { commandKey };
 
 // One set of summaries is shared by the picker and every branch of the current editor.
 // A command ID is only unique within its protocol. Never bind an ambiguous ID by name.
@@ -79,8 +79,12 @@ export function commandStep(item: CommandDrag, files: Pick<EditorResources, 'pro
   if (!file) throw new Error('当前型号中找不到该文件，请刷新遥控资源。');
   const command = item.kind === 'command' ? commands.find(row => row.id === item.commandId) : undefined;
   if (item.kind === 'command' && !command) throw new Error('该协议中找不到所拖入的指令，请重新选择。');
-  const payload: Payload = { dispatch_mode: 'FIXED', ...initialCommandRoute(command ?? file, files.interfaces) };
-  if (item.kind === 'bin') {
+  return stepForResource(file, command, item.kind === 'bin', files.interfaces);
+}
+
+function stepForResource(file: CommandOption, command: CommandOption | undefined, bin: boolean, interfaces?: EditorResources['interfaces']): Step {
+  const payload: Payload = { dispatch_mode: 'FIXED', ...initialCommandRoute(command ?? file, interfaces) };
+  if (bin) {
     payload.command_source = 'bin';
     payload.bin_resource_id = file.id;
   } else {
@@ -91,6 +95,18 @@ export function commandStep(item: CommandDrag, files: Pick<EditorResources, 'pro
     if (command?.specialKind) payload.special_command = emptySpecial(command.specialKind);
   }
   return { ...makeStep('COMMAND'), step_name: command?.label || file.label, payload };
+}
+
+// Resolve the complete selection before updating the draft. List summaries already
+// carry default routes, so a batch needs no per-file reads or parameter requests.
+export function stepsFromChoices(items: PickerItem[], protocols: ResourceChoice[], interfaces?: EditorResources['interfaces']) {
+  const files = new Map(protocols.map(file => [file.id, file]));
+  return items.map(item => {
+    if (item.kind === 'bin') return stepForResource(item.row, undefined, true, interfaces);
+    const file = files.get(item.protocolResourceId ?? '');
+    if (!file) throw new Error('协议已变化，请刷新后重新选择。');
+    return stepForResource(file, item.row, false, interfaces);
+  });
 }
 
 type BrowserRow = CommandOption & { protocolResourceId?: string };
@@ -173,27 +189,22 @@ export function CommandBrowser({ resources, modelId = '', insert, busy, close, m
   </Dialog>;
 }
 
-export function CommandPicker({ label, resources, rows, bin, value, fallback, reference, onChange }: {
+export function CommandPicker({ label, resources, rows, bin, value, fallback, reference, onChange, onBrowse }: {
   label: string; resources: EditorResources; rows?: CatalogCommand[]; bin?: boolean; value: string;
-  fallback?: string; reference?: string; onChange(value: string): void;
+  fallback?: string; reference?: string; onChange(item: PickerItem): void; onBrowse(): void;
 }) {
-  const [open, show] = useState(false);
-  const current = bin ? resources.bins.find(row => row.id === value)
-    : rows?.find(row => commandKey(row.protocolResourceId, row.id) === value);
-  const full = current?.label || fallback || (value ? '已引用的文件' : '请选择');
+  const items = choices(bin ? resources.bins : rows ?? []);
+  const current = useMemo(() => value ? items.find(item => (bin ? item.row.id : item.key) === value) : undefined,
+    [items, value, bin]);
+  const full = current?.row.label || fallback || (value ? '已引用的文件' : '请选择');
   const short = bin ? displayBinName(full) : full;
   const selected = short.replace(/\bSW_([0-9a-f]{16,64})\b/gi, (_, hash: string) => 'SW_' + hash.slice(0, 4) + '…' + hash.slice(-4));
   const title = reference && !full.includes(reference) ? full + ' · ' + reference : full;
-  return <>
-    <div className="vt-test-field vt-command-picker">
-      <span>{label}</span>
-      <button type="button" aria-haspopup="dialog" aria-label={'浏览' + label + '，' + selected} title={title}
-        onClick={() => show(true)}><span>{selected}</span><b>浏览…</b></button>
-    </div>
-    {open && <CommandBrowser mode={bin ? 'bin' : 'command'} resources={resources} rows={rows} value={value}
-      close={() => show(false)} insert={item => {
-        show(false);
-        onChange(item.kind === 'command' ? commandKey(item.resourceId, item.commandId) : item.resourceId);
-      }}/>}
-  </>;
+  return <div className="vt-test-field vt-command-picker">
+    <span>{label}</span>
+    <CommandCombo label={label} selected={value ? selected : ''} title={title} items={items}
+      loading={resources.loadingFiles || (!bin && resources.catalog?.loading)} onSelect={onChange}/>
+    <button type="button" aria-haspopup="dialog" aria-label={'浏览' + label + '，' + selected}
+      onClick={onBrowse}>浏览…</button>
+  </div>;
 }

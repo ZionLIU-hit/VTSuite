@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 
 type Column = { label: string; min: number; basis: number; max?: number; grow?: number; className?: string };
-const columns: Record<'bin' | 'preset', Column[]> = {
+const columns: Record<'bin' | 'preset' | 'picker', Column[]> = {
   bin: [
     { label: '', min: 30, basis: 30 },
     { label: '编号', min: 62, basis: 128 },
@@ -9,6 +9,12 @@ const columns: Record<'bin' | 'preset', Column[]> = {
     { label: '内容', min: 55, basis: 76 },
     { label: '发送接口', min: 94, basis: 132, grow: 1 },
     { label: '操作', min: 86, basis: 86 },
+  ],
+  picker: [
+    { label: '', min: 36, basis: 36 },
+    { label: '编号', min: 76, basis: 140, grow: 1 },
+    { label: '指令名称 / 文件', min: 132, basis: 220, grow: 4 },
+    { label: '所属分类 / 目录', min: 124, basis: 172, grow: 2 },
   ],
   preset: [
     { label: '指令名称', min: 100, basis: 148, grow: 3 },
@@ -136,7 +142,12 @@ function TableHeader({ schema, storageKey: key, selection, onResizeStart }: {
     };
     const listeners = new AbortController();
     const options = { signal: listeners.signal };
-    const observer = new ResizeObserver(layout);
+    // Changing a modal's table width can change its scrollbars during the same
+    // resize delivery. Defer only the picker redraw until the next frame.
+    let frame: number | undefined;
+    const observer = new ResizeObserver(schema === columns.picker ? () => {
+      if (frame === undefined) frame = requestAnimationFrame(() => { frame = undefined; layout(); });
+    } : layout);
     observer.observe(pane);
     layout();
     cells.forEach((cell, index) => {
@@ -207,7 +218,12 @@ function TableHeader({ schema, storageKey: key, selection, onResizeStart }: {
         }, { ...opts, capture: true });
       }, options);
     });
-    return () => { observer.disconnect(); listeners.abort(); cancel?.(); };
+    return () => {
+      observer.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      listeners.abort();
+      cancel?.();
+    };
   }, [key, schema]);
 
   return <thead><tr ref={row}>{schema.map((c, i) => <th scope="col" key={i} title={c.label || undefined} className={c.className}>

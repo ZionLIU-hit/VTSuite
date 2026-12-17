@@ -10,7 +10,7 @@ const lists = {
 type ListMethod = keyof typeof lists;
 export type CommandRead = (method: ListMethod, args: Json, signal?: AbortSignal) => Promise<Json>;
 export type CommandOption = { defaultInterfaceId?: string; id: string; label: string; vtcNode?: string; targetType?: string; path?: string;
-  category?: string; specialKind?: 'parameter_injection' | 'telemetry_replacement' };
+  code?: string; category?: string; specialKind?: 'parameter_injection' | 'telemetry_replacement' };
 
 // Apply once, on explicit insertion. A missing named endpoint stays selected
 // as unavailable instead of silently falling back to a built-in channel.
@@ -63,7 +63,7 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
         : [displayCode, title || name || path?.split(/[\\/]/).at(-1)].filter(Boolean).join(' ');
       if (!label) continue;
       const target = row.target_type ?? row.targetType;
-      result.set(id, { id, label, ...(path ? { path } : {}),
+      result.set(id, { id, label, ...(bin && displayCode ? { code: displayCode } : {}), ...(path ? { path } : {}),
         ...(typeof row.defaultInterfaceId === 'string' && row.defaultInterfaceId.trim()
           ? { defaultInterfaceId: row.defaultInterfaceId.trim() } : {}),
         ...(category ? { category } : {}),

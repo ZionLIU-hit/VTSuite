@@ -7,15 +7,14 @@ import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
 import { TelecommandController } from './controller.js';
 import { useTc } from './components.js';
 import { newProtocolModal, resourceMenuItems, type ResourceContext } from './resource-menus.js';
-import { catalogTree, type CatalogBranch } from './catalog-folders.js';
+import { catalogTree } from './catalog-folders.js';
+import { CatalogFolders, FolderIcon } from './catalog-view.js';
 import { dispatchBinMenuAction, selectionFromTree } from './resource-tree.js';
 import { SceneProtocols } from './scene-protocol-entry.js';
 import { SceneSidebar } from './scene-page.js';
 import { ZlqSplitSidebar } from './zlq-split-modal.js';
 
 interface MenuState { kind: 'resource-menu'; edit?(): void; stage?(): Promise<void>; vtcNode?: string; context: ResourceContext; x: number; y: number; commandId?: string; commandIds?: string[]; category?: string; resourceId?: string; resourceIds?: string[]; name?: string }
-
-const FolderIcon = <svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M1.75 2.5A1.25 1.25 0 0 0 .5 3.75v8.5c0 .69.56 1.25 1.25 1.25h12.5c.69 0 1.25-.56 1.25-1.25V5.5c0-.69-.56-1.25-1.25-1.25H7.62L6.37 2.86A1.25 1.25 0 0 0 5.45 2.5H1.75Z"/></svg>;
 
 export function Explorer({ controller, library, active }: { controller: TelecommandController; library: LibraryController; active: boolean }) {
   const state = useTc(controller), protocolList = useRef<HTMLDivElement>(null), binList = useRef<HTMLDivElement>(null);
@@ -260,24 +259,12 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       </div>}
     </section>;
   };
-  const renderFolder = (node: CatalogBranch): React.ReactNode => {
-    const collapsed = isCollapsed(node.path), key = folderKey(node.path);
-    const toggle = () => {
-      setFolderCollapsed(current => ({ ...current, [key]: !collapsed }));
-      controller.scrollPositions.set(key, collapsed ? 0 : 1);
-    };
-    return <div key={node.path} className="vtc-filter-branch">
-      <div className="vtc-filter-row" data-active={selectedFolder === node.path}>
-        {node.children.size > 0 ? <button className="vtc-filter-toggle" aria-expanded={!collapsed}
-          aria-label={(collapsed ? '展开' : '收起') + node.name} onClick={toggle}>{collapsed ? '▸' : '▾'}</button> : <i/>}
-        <button title={node.path} aria-pressed={selectedFolder === node.path}
-          onClick={() => controller.patch(presetView ? { presetFolder: node.path } : { catalogFilter: { folder: node.path, openedOnly: true } })}>
-          {FolderIcon}<span>{node.name}</span><small>{node.count}</small>
-        </button>
-      </div>
-      {!collapsed && [...node.children.values()].map(renderFolder)}
-    </div>;
-  };
+  const catalogFolders = <CatalogFolders folders={presetView ? presetFolders : folders} selected={selectedFolder}
+    isCollapsed={isCollapsed} onToggle={(path, collapsed) => {
+      const key = folderKey(path);
+      setFolderCollapsed(current => ({ ...current, [key]: collapsed }));
+      controller.scrollPositions.set(key, collapsed ? 1 : 0);
+    }} onSelect={path => controller.patch(presetView ? { presetFolder: path } : { catalogFilter: { folder: path, openedOnly: true } })}/>;
   const onTreeKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (!protocolPage || grouped) return;
     const target = event.target as HTMLElement;
@@ -408,13 +395,13 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
         <button aria-pressed={!state.presetFolder} onClick={() => controller.patch({ presetFolder: '' })}>
           全部预设<small>{presets.length}</small></button>
         <div className="vtc-filter-divider"/>
-        {[...presetFolders.values()].map(renderFolder)}
+        {catalogFolders}
       </div> : <div className="vtc-catalog-filters" ref={binList} onContextMenu={event => openMenu(event, 'bin-empty')}
         onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:bin', event.currentTarget.scrollTop)}>
         <button title="仅显示已加载的指令，重启保留。移除不影响原文件" aria-pressed={!filter?.folder}
           onClick={() => controller.patch({ catalogFilter: undefined })}>全部已加载<small>{index?.opened}</small></button>
         {!!folders.size && <div className="vtc-filter-divider"/>}
-        {[...folders.values()].map(renderFolder)}
+        {catalogFolders}
       </div>}
     </div>
     {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).filter(item => (!menu.vtcNode || item.id !== 'bin-settings') && (item.id !== 'bin-edit' || menu.edit)).map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}

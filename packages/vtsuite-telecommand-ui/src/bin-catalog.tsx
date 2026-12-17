@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { openCatalogEdit } from './catalog-edit.js';
-import { CatalogHead } from './catalog-head.js';
+import { CatalogTable } from './catalog-view.js';
 import type { TcState, TelecommandController } from './controller.js';
 import type { useSendRoutes } from './pending-panel.js';
 import { binRoute, type RouteGroup } from './route-defaults.js';
@@ -55,7 +55,6 @@ export function BinCatalog({ controller, state, interfaces }: {
     resetPage();
   }
   const shownFolder = pending && page.rows.length ? page.folder : folder;
-  const scope = shownFolder?.split('/').at(-1);
   useEffect(() => {
     if (!pending || !id || state.page !== 'catalog') return;
     const timer = setTimeout(() => setSlow(true), 240);
@@ -127,10 +126,10 @@ export function BinCatalog({ controller, state, interfaces }: {
     select(resourceId);
     void openCatalogEdit(controller, id, resourceId, interfaces?.routes ?? [], () => interfaces?.choose(resourceId, ''));
   };
-  return <section className="vtc-catalog" aria-label="指令工作集">
-    <header>
-      <strong title={[shownFolder, '双击发送本行'].filter(Boolean).join(' · ')}>{scope || '指令列表'}</strong>
-      <input type="search" value={query} placeholder="搜索编号、名称或标签" aria-label="搜索成品指令" title="搜索编号、名称、标签或源指令，多个关键词用空格分隔" onChange={e => { setQuery(e.target.value); resetPage(); }}/>
+  return <CatalogTable mode="send" folder={shownFolder} query={query} onQuery={value => { setQuery(value); resetPage(); }}
+    list={list} pending={pending} onResizeStart={() => { firstClick.current = undefined; }}
+    selection={<input type="checkbox" aria-label="选择本页指令" checked={!!stageable.length && stageable.every(key => picks.includes(key))} disabled={blocked || !stageable.length} onChange={e => setPicks(e.target.checked ? [...new Set([...picks, ...stageable])] : picks.filter(k => !page.rows.some(r => r.resourceId === k)))}/>}
+    toolbar={<>
       {interfaces && <button disabled={blocked || !interfaces.preferences || !interfaces.interfaceRevision ||
           !(page.routeGroups?.length || interfaces.preferences.rules.length)}
         onClick={() => controller.patch({error:'', modal:{ kind:'route-defaults', assignment:{
@@ -138,11 +137,28 @@ export function BinCatalog({ controller, state, interfaces }: {
           interfaceRevision:interfaces.interfaceRevision, applyPreferences:interfaces.applyPreferences,
         }}})}>分配接口</button>}
       <button disabled={pending || !!state.busy} onClick={() => { interfaces?.refresh(); controller.catalogChanged(id); }}>刷新</button>
-    </header>
-    <div className="vtc-catalog-list" ref={list} aria-busy={pending}>
-      <table className="vtc-sized-table" aria-label="指令列表">
-        <CatalogHead kind="bin" onResizeStart={() => { firstClick.current = undefined; }} selection={<input type="checkbox" aria-label="选择本页指令" checked={!!stageable.length && stageable.every(key => picks.includes(key))} disabled={blocked || !stageable.length} onChange={e => setPicks(e.target.checked ? [...new Set([...picks, ...stageable])] : picks.filter(k => !page.rows.some(r => r.resourceId === k)))}/>}/>
-        <tbody>{!issue && page.rows.map(row => {
+    </>}
+    notices={<>
+      {interfaces?.loadError && <p className="vtc-form-error" role="alert">读取接口失败 · {interfaces.loadError}</p>}
+      {issue ? <p role="alert" className="vtc-form-error">{issue}</p> : !page.rows.length && (!pending || !id) &&
+        <p>{!id ? '请先选择型号。' :
+          query || filter?.folder ? '没有匹配的指令。' : '工作集为空，请加载文件或目录。'}</p>}
+    </>}
+    status={pending && slow ? '正在读取…' : page.total ? (offset + 1) + '–' + (offset + page.rows.length) + ' / ' + page.total + ' 条' : pending ? '' : '0 条'}
+    previous={blocked || !offset ? undefined : () => setPages(previous => previous.slice(0, -1))}
+    next={blocked || page.next == null ? undefined : () => setPages(previous => [...previous, page.next!])}
+    actions={<>
+      {!!picks.length && <button disabled={blocked} onClick={() => setPicks([])}>取消勾选</button>}
+      <button disabled={blocked || !selected || invalidBinding(selected.metadata) || state.binSettingsDirty}
+        onClick={() => editCommand(selection)}>编辑指令</button>
+      <button disabled={blocked || !selected}
+        title={selected?.metadata.vtcNode ? '查看原始编号、推荐节点和源包参数' : '设置编号、名称、标签和发送方式'}
+        onClick={() => void edit()}>指令属性{state.binSettingsDirty ? ' *' : ''}</button>
+      <button disabled={blocked || !selected || state.binSettingsDirty} onClick={() => void controller.inspectCommand({ resourceId: selection })}>反解指令</button>
+      <button className="vtc-primary" disabled={blocked || state.binSettingsDirty || (!picks.length && (!selected || invalidBinding(selected.metadata) || changed))}
+        onClick={() => void stage(picks.length ? picks : [selection])}>加入待发区{picks.length ? ' (' + picks.length + ')' : ''} →</button>
+    </>}>
+        {!issue && page.rows.map(row => {
           const meta = row.metadata, label = meta.commandName || row.name;
           const code = displayCommandCode(meta.commandCode || meta.sourceCommandId || '—', meta.vtcNode);
           const node = meta.vtcNode, invalid = invalidBinding(meta);
@@ -227,29 +243,8 @@ export function BinCatalog({ controller, state, interfaces }: {
               <button className="vtc-add-one" aria-label={'加入待发区 ' + (meta.commandName || row.name)} title={node ? destination : '加入待发区 · ' + row.size + ' 字节' + (meta.category ? ' · ' + meta.category : '')}
                 disabled={blocked || invalid || state.binSettingsDirty} onClick={() => void stage([row.resourceId])}>＋</button></td>
           </tr>;
-        })}</tbody>
-      </table>
-      {interfaces?.loadError && <p className="vtc-form-error" role="alert">读取接口失败 · {interfaces.loadError}</p>}
-      {issue ? <p role="alert" className="vtc-form-error">{issue}</p> : !page.rows.length && (!pending || !id) &&
-        <p>{!id ? '请先选择型号。' :
-          query || filter?.folder ? '没有匹配的指令。' : '工作集为空，请加载文件或目录。'}</p>}
-    </div>
-    <footer>
-      <span role="status">{pending && slow ? '正在读取…' : page.total ? (offset + 1) + '–' + (offset + page.rows.length) + ' / ' + page.total + ' 条' : pending ? '' : '0 条'}</span>
-      <button disabled={blocked || !offset} onClick={() => setPages(previous => previous.slice(0, -1))}>上一页</button>
-      <button disabled={blocked || page.next == null} onClick={() => setPages(previous => [...previous, page.next!])}>下一页</button>
-      <span className="vtc-catalog-gap"/>
-      {!!picks.length && <button disabled={blocked} onClick={() => setPicks([])}>取消勾选</button>}
-      <button disabled={blocked || !selected || invalidBinding(selected.metadata) || state.binSettingsDirty}
-        onClick={() => editCommand(selection)}>编辑指令</button>
-      <button disabled={blocked || !selected}
-        title={selected?.metadata.vtcNode ? '查看原始编号、推荐节点和源包参数' : '设置编号、名称、标签和发送方式'}
-        onClick={() => void edit()}>指令属性{state.binSettingsDirty ? ' *' : ''}</button>
-      <button disabled={blocked || !selected || state.binSettingsDirty} onClick={() => void controller.inspectCommand({ resourceId: selection })}>反解指令</button>
-      <button className="vtc-primary" disabled={blocked || state.binSettingsDirty || (!picks.length && (!selected || invalidBinding(selected.metadata) || changed))}
-        onClick={() => void stage(picks.length ? picks : [selection])}>加入待发区{picks.length ? ' (' + picks.length + ')' : ''} →</button>
-    </footer>
-  </section>;
+        })}
+  </CatalogTable>;
 }
 
 export function BinSettings({ controller }: { controller: TelecommandController }) {

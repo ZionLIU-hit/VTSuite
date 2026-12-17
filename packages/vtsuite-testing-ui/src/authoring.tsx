@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import { hasCommandDrag, readCommandDrag, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
 import type { ReviewTarget } from './review.js';
-import { commandStep, useCommandCatalog } from './command-shelf.js';
+import { CommandDialog, type CommandActions } from './command-dialog.js';
+import { commandStep, stepsFromChoices, useCommandCatalog } from './command-shelf.js';
 import { CommandDrawer, drawerProtocol, drawerProtocols } from './command-drawer.js';
 import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
 import { initialCommandRoute, loadCommands } from './command-options.js';
@@ -55,21 +56,11 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const [stepMenu, setStepMenu] = useState<StepMenuTarget>();
   const closeStepMenu = React.useCallback(() => setStepMenu(undefined), []);
   const [draggedStepId, setDraggedStepId] = useState('');
-  // Only an explicit step action opens the command drawer, never the initial selection.
-  const [drawer, setDrawer] = useState<'list' | 'manual' | 'auto' | null>(null);
-  const inserting = drawer === 'manual' || drawer === 'auto';
+  const [drawer, setDrawer] = useState<'list' | 'library' | null>(null);
+  const inserting = drawer === 'library';
   const listOpen = drawer === 'list' && !listCollapsed;
-  const setInserting = (open: React.SetStateAction<boolean>) => setDrawer(previous =>
-    (typeof open === 'function' ? open(previous === 'manual' || previous === 'auto') : open) ? 'manual' : null);
-  const showStepResources = (kind?: StepKind) => {
-    const needsCommands = kind === 'COMMAND' || kind === 'CONDITIONAL_SINGLE';
-    setDrawer(previous => {
-      if (previous === 'manual') return previous;
-      if (needsCommands) return 'auto';
-      return previous === 'auto' ? null : previous;
-    });
-  };
-  React.useLayoutEffect(() => { setDrawer(null); }, [specification?.specification_id]);
+  const [batchOpen, setBatchOpen] = useState(false);
+  React.useLayoutEffect(() => { setDrawer(null); setBatchOpen(false); }, [specification?.specification_id]);
   const hideList = !!specification && drawer !== 'list';
   React.useLayoutEffect(() => { setListHidden?.(hideList); }, [hideList, setListHidden]);
   React.useLayoutEffect(() => () => setListHidden?.(false), [setListHidden]);
@@ -94,6 +85,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const [dropAt, setDropAt] = useState<number>();
   const [adding, setAdding] = useState(false);
   useEffect(() => {
+    if (busy || adding) setBatchOpen(false);
     if (stepMenu && (busy || adding || stepId !== stepMenu.stepId || !stepMenu.trigger.isConnected)) setStepMenu(undefined);
   }, [stepMenu, busy, adding, stepId, specification]);
   const [problem, setProblem] = useState('');
@@ -134,7 +126,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const selectedIndex = steps.length ? Math.max(requestedIndex, 0) : -1;
   const selected = steps[selectedIndex];
   const edit = (step: Step) => {
-    if (step.step_kind !== selected?.step_kind) showStepResources(step.step_kind);
     onUpdate(withSteps(spec, steps.map(item => item.step_id === step.step_id ? step : item)));
   };
   const showBlankMenu = (trigger: HTMLElement, x: number, y: number) => {
@@ -161,7 +152,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     if (busy || adding || draggedStepId) return;
     if (selected?.step_id !== step.step_id) {
       setSelectedId(step.step_id);
-      showStepResources(step.step_kind);
     }
     setStepMenu({ stepId: step.step_id, x, y, trigger });
   };
@@ -169,7 +159,22 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     const step = makeStep(kind);
     onUpdate(withSteps(spec, [...steps.slice(0, at), step, ...steps.slice(at)]));
     setSelectedId(step.step_id);
-    showStepResources(step.step_kind);
+  };
+  const commandActions: CommandActions = {
+    toolbar: batchOpen,
+    protocolId: protocol?.id,
+    selectProtocol: chooseProtocol,
+    closeToolbar: () => setBatchOpen(false),
+    insert(items) {
+      if (!items.length || busy || adding || latest.current !== spec) return;
+      let batch: Step[];
+      try { batch = stepsFromChoices(items, protocols, resources.interfaces); }
+      catch (error) { setProblem(error instanceof Error ? error.message : String(error)); return; }
+      const at = selectedIndex + 1;
+      setProblem('');
+      onUpdate(withSteps(spec, [...steps.slice(0, at), ...batch, ...steps.slice(at)]));
+      setSelectedId(batch[0].step_id);
+    },
   };
   const addResource = async (item: CommandDrag, at = selectedIndex + 1) => {
     if (busy || pending.current || item.modelId !== spec.model_id) return;
@@ -198,7 +203,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       if (item.kind !== 'bin') chooseProtocol(item.resourceId);
       onUpdate(withSteps(spec, [...steps.slice(0, at), step, ...steps.slice(at)]));
       setSelectedId(step.step_id);
-      showStepResources(step.step_kind);
     } catch (error) {
       if (!request.signal.aborted) setProblem(error instanceof Error ? error.message : String(error));
     } finally {
@@ -216,7 +220,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     const step = { ...structuredClone(selected), step_id: newId('step') };
     onUpdate(withSteps(spec, [...steps.slice(0, selectedIndex + 1), step, ...steps.slice(selectedIndex + 1)]));
     setSelectedId(step.step_id);
-    showStepResources(step.step_kind);
   };
   const remove = () => {
     if (!selected) return;
@@ -224,7 +227,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     onUpdate(withSteps(spec, updated));
     const next = updated[Math.min(selectedIndex, updated.length - 1)];
     setSelectedId(next?.step_id ?? '');
-    if (drawer === 'auto') showStepResources(next?.step_kind);
   };
   const reorder = (from: number, to: number) => {
     const reordered = move(steps, from, to);
@@ -275,7 +277,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       </div>
       <div role="group" aria-label="配置">
         <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
-          title="协议指令与 BIN 指令" onClick={() => setInserting(value => !value)}>指令库</button>
+          title="协议指令与 BIN 指令" onClick={() => setDrawer(inserting ? null : 'library')}>指令库</button>
         <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '选择状态监视规则包'}
           onClick={() => setShowMonitor(!showMonitor)}>监视规则{unplacedStages.length > 0 ? ' !' : monitoring.profileValue ? ' ✓' : ''}</button>
         <details className="vt-test-file-menu" onBlur={event => {
@@ -333,6 +335,12 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       <div className="vt-test-step-column">
         <div className="vt-test-step-tools" role="group" aria-label="编辑步骤">
           <button disabled={busy} onClick={() => insert()}>插入步骤</button>
+          <button className="vt-batch-commands" aria-label="批量插入指令" title="批量插入指令" aria-haspopup="dialog"
+            disabled={busy || adding} onClick={() => setBatchOpen(true)}>
+            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
+              <path d="M3 4h14M3 9h8M3 14h5M15 10v8m-4-4h8"/>
+            </svg>
+          </button>
           <button disabled={busy || !selected} onClick={duplicate}>复制</button>
           <button disabled={busy || !selected} onClick={remove}>删除</button>
           <button disabled={busy || selectedIndex < 1} aria-label="上移步骤" title="上移步骤" onClick={() => reorder(selectedIndex, selectedIndex - 1)}>↑</button>
@@ -365,20 +373,22 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
                 event.dataTransfer.setData('text/plain', step.step_id);
                 event.dataTransfer.effectAllowed = 'move';
                 setDraggedStepId(step.step_id);
-              }} onDragEnd={() => setDraggedStepId('')} onClick={() => { setSelectedId(step.step_id); showStepResources(step.step_kind); }}>
+              }} onDragEnd={() => setDraggedStepId('')} onClick={() => setSelectedId(step.step_id)}>
               <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}</small></span>
             </button></li>
-          ))}</ol> : <div className="vt-test-empty-list" role="group" aria-label="步骤列表" {...blankMenuProps}><Empty title="细则还没有步骤" actions={<><button onClick={() => setInserting(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty></div>}
+          ))}</ol> : <div className="vt-test-empty-list" role="group" aria-label="步骤列表" {...blankMenuProps}><Empty title="细则还没有步骤" actions={<><button onClick={() => setBatchOpen(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty></div>}
         </fieldset>
       </div>
-      {selected && <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, catalog, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
+      {selected && <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
         browse={browse}/></ResourceFocus.Provider></fieldset>}
     </div>
+    {batchOpen && !busy && !adding && selected?.step_kind !== 'COMMAND' &&
+      <CommandDialog resources={{ ...resources, protocols, catalog, commandActions }} close={commandActions.closeToolbar}/>}
     {stepMenu && !busy && !adding && (stepMenu.blank || selected?.step_id === stepMenu.stepId) &&
       <StepContextMenu target={stepMenu} index={selectedIndex} count={steps.length} close={closeStepMenu}
         insertAt={(at, kind = 'TEXT') => insert(kind, at)} duplicate={duplicate} remove={remove} reorder={reorder}/>}
     {inserting && <CommandDrawer modelId={spec.model_id} resources={{ ...resources, protocols, catalog }} busy={busy || adding}
-      protocol={protocol} selectProtocol={chooseProtocol} close={() => setInserting(false)} insert={item => void addResource(item)}/>}
+      protocol={protocol} selectProtocol={chooseProtocol} close={() => setDrawer(null)} insert={item => void addResource(item)}/>}
     </div>
     <footer className="vt-test-footer">{adding && <span role="status">正在读取指令… </span>}{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
   </section>;

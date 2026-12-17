@@ -49,8 +49,8 @@ test('authoring starts with both drawers closed and step controls outside the do
     assert.doesNotMatch(bar, /编辑步骤|插入步骤/);
     assert.doesNotMatch(workspace, /class="vt-command-drawer"/);
     const tools = workspace.split('class="vt-test-step-tools"')[1].split('</div>')[0];
-    assert.match(tools, /插入步骤.*复制.*删除.*上移步骤.*下移步骤/s);
-    assert.equal(tools.match(/disabled=""/g)?.length, busy ? 5 : 1);
+    assert.match(tools, /插入步骤.*批量插入指令.*复制.*删除.*上移步骤.*下移步骤/s);
+    assert.equal(tools.match(/disabled=""/g)?.length, busy ? 6 : 1);
     assert.match(workspace, /vt-test-step-column.*vt-test-step-tools.*vt-test-step-list.*vt-test-step-config/s);
   }
 });

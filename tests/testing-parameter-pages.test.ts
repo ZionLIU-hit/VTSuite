@@ -44,7 +44,7 @@ test('an unloaded protocol has paged stored values and a short display id withou
   const step = { ...makeStep('COMMAND'), payload:{command_id:id, protocol_resource_id:'p', parameters} };
   const html = renderToStaticMarkup(React.createElement(StepEditor, { step,
     resources: { protocols: [], bins: [], firmware: [] }, definitions: [], update() {} }));
-  assert.match(html, /<span>SW_BBBB…BBBB/);
+  assert.match(html, /<input[^>]*role="combobox"[^>]*value="SW_BBBB…BBBB[^"]*"/);
   assert.ok(html.includes('title="' + id));
   assert.equal(html.match(/移除字段 input/g)?.length, 10);
   assert.equal(Object.keys(step.payload.parameters).length, 85);

@@ -19,14 +19,14 @@
 }
 .vt-command-groups nav, .vt-command-results { overflow: auto; }
 .vt-command-groups nav { border-right: 1px solid var(--vt-test-line); background: var(--vt-test-panel); }
-.vt-command-groups button, .vt-test-payload .vt-command-picker button {
+.vt-command-groups button {
   display: flex; align-items: center; width: 100%; justify-content: space-between; gap: 8px;
   text-align: left; min-width: 0;
 }
 .vt-command-groups button {
   padding: 9px 11px; border: 0; border-radius: 0; border-bottom: 1px solid var(--vt-test-line);
 }
-.vt-command-groups span, .vt-command-picker button > span, .vt-command-results small {
+.vt-command-groups span, .vt-command-results small {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .vt-command-groups nav span, .vt-command-results small { direction: rtl; unicode-bidi: plaintext; }
@@ -34,7 +34,32 @@
 .vt-command-results small { margin-left: auto; max-width: 34%; }
 .vt-command-results p { padding-inline: 12px; color: var(--vt-test-muted); }
 .vt-command-results button[draggable=true] { cursor: grab; }
-.vt-command-results b, .vt-command-picker b { flex: none; color: var(--vt-test-accent); font-weight: 500; }
+.vt-command-results b { flex: none; color: var(--vt-test-accent); font-weight: 500; }
 .vt-test-payload > .vt-command-picker {
-  display: grid; grid-column: 1 / -1; align-items: center; grid-template-columns: auto minmax(0, 1fr); gap: 10px;
+  display: grid; grid-column: 1 / -1; align-items: center; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 9px; width: 100%; min-width: 0;
+}
+
+.vt-command-picker > button { color: var(--vt-test-accent); }
+.vt-test-dialog.vt-test-command-dialog {
+  position: fixed; inset: 0; margin: auto; width: min(1120px, 94vw); height: min(750px, 86vh);
+}
+.vt-test-command-dialog > .vt-test-dialog-body {
+  display: flex; flex-direction: column; flex: 1; padding: 10px 14px 12px; gap: 10px;
+}
+.vt-test-command-dialog > footer { justify-content: flex-end; }
+.vt-test-command-dialog > footer span { margin-right: auto; font-size: .93em; color: var(--vt-test-muted); }
+.vt-test-command-tabs { display: flex; align-items: center; flex-wrap: wrap; row-gap: 6px; }
+.vt-test-command-tabs select { margin-left: 10px; max-width: min(350px, 80%); text-overflow: ellipsis; }
+.vt-test-command-tabs button[aria-pressed] { min-width: 98px; }
+.vt-test-command-tabs button:first-child { border-radius: 5px 0 0 5px; }
+.vt-test-command-tabs button:nth-child(2) { border-radius: 0 5px 5px 0; margin-left: -1px; }
+.vt-test-command-tabs button[aria-pressed=true] {
+  color: var(--vt-test-accent); background: var(--vt-test-selection); border-color: var(--vt-test-accent);
+  position: relative; z-index: 1;
+}
+.vt-test-command-tabs button:not([aria-pressed]) { margin-left: auto; }
+.vt-test-step-tools > .vt-batch-commands { display: inline-grid; place-items: center; color: var(--vt-test-accent); }
+@container step-editor (max-width: 430px) {
+  .vt-test-payload > .vt-command-picker { grid-template-columns: minmax(0, 1fr) auto; }
+  .vt-test-payload > .vt-command-picker > span { grid-column: 1 / -1; }
 }

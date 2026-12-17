@@ -1,0 +1,33 @@
+.vt-command-combo { min-width: 0; flex: 1; }
+.vt-command-combo > input { width: 100%; text-overflow: ellipsis; }
+.vt-command-options {
+  position: fixed; inset: auto; z-index: 100; margin: 0; padding: 0;
+  box-sizing: border-box; overflow: hidden;
+  border: 1px solid var(--vt-test-line); border-radius: 6px;
+  color: var(--vt-test-text); background: var(--vt-test-bg);
+  box-shadow: 0 6px 20px #0002; font: inherit; text-align: left;
+}
+.vt-command-options:not([popover]), .vt-command-options:popover-open {
+  display: flex; flex-direction: column;
+}
+.vt-command-options [role=listbox] { overflow: auto; overscroll-behavior: contain; }
+.vt-command-options [role=option] {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 7px 10px; cursor: pointer; white-space: nowrap;
+}
+.vt-command-options [role=option]:hover { background: var(--vt-test-panel); }
+.vt-command-options [aria-selected=true] {
+  background: var(--vt-test-selection); box-shadow: inset 2px 0 var(--vt-test-accent);
+}
+.vt-command-options :is(span, small) { overflow: hidden; text-overflow: ellipsis; }
+.vt-command-options small {
+  flex: none; max-width: 48%; font: .89em/1.4 var(--vt-test-code); color: var(--vt-test-muted);
+}
+.vt-command-options mark {
+  color: var(--vt-test-accent); background: color-mix(in srgb, var(--vt-test-accent) 12%, transparent);
+  font-weight: 600;
+}
+.vt-command-options [role=status] {
+  flex: none; padding: 7px 10px; color: var(--vt-test-muted); font-size: .91em;
+  background: var(--vt-test-panel);
+}

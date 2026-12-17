@@ -41,6 +41,8 @@ import stepConfigStyles from './step-config.css';
 import stepMenuStyles from './step-context-menu.css';
 import resourceStyles from './resource-focus.css';
 import drawerStyles from './command-drawer.css';
+import comboStyles from './command-combo.css';
+import pickerStyles from '../../vtsuite-telecommand-ui/src/picker-catalog.css';
 import browserStyles from './telemetry-browser.css';
 import { authoringSelection } from './authoring-selection.js';
 import launchStyles from './launch.css';
@@ -143,7 +145,7 @@ function mount(ctx: Context) {
   let launchOpen = false;
   let lastRuntimeUpdate = 0;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + browserStyles + '\n' + selectionStyles;
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + pickerStyles + '\n' + browserStyles + '\n' + selectionStyles;
     document.head.append(style);
     const guard = () => {
       if (!library.isPanelOwner(PANEL)) return;

@@ -7,6 +7,8 @@ import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js
 import { CommandPicker, commandKey, type CommandCatalog } from './command-shelf.js';
 import { SecondsField } from './seconds-field.js';
 import { Dialog, NumberField, SelectField, TextField } from './components.js';
+import { CommandDialog, type CommandActions } from './command-dialog.js';
+import type { PickerItem } from './command-choices.js';
 import { initialCommandRoute } from './command-options.js';
 import { ParameterPages } from './parameter-pages.js';
 import { CommandFields, type TcRead } from './command-fields.js';
@@ -15,7 +17,7 @@ import { asJson, bindPickedTelemetry, rebindTelemetry, changeStepKind, newId, st
 export type CriterionValidator = (criterion: Atom) => Promise<{ valid: boolean; error?: string; references?: string[] }>;
 export type TelemetryPicker = (complete: (definitions: Json[]) => void, limit?: number, title?: string) => void;
 export type ResourceChoice = { defaultInterfaceId?: string; targetType?: string; id: string; label: string; vtcNode?: string };
-export type EditorResources = { interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
+export type EditorResources = { commandActions?: CommandActions; interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
 const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
 const ops: [string, string][] = [
   ['equal', '='], ['not_equal', '≠'], ['greater', '>'], ['greater_equal', '≥'], ['less', '<'], ['less_equal', '≤'],
@@ -87,7 +89,10 @@ export function StepEditor({ step, update, resources, definitions, browse, close
         <SelectField label="步型" value={step.step_kind} options={Object.entries(stepKinds)} onChange={value => update(changeStepKind(step, value as StepKind))}/>
         {step.step_kind === 'TEXT' && <div className="vt-test-full"><TextField label="步骤说明" multiline value={step.description ?? ''} onChange={description => patch({ description })}/></div>}
       </div>
-      {showCommand && <PayloadEditor payload={step.payload ?? {}} update={payload => patch({ payload })} resources={resources}/>}
+      {showCommand && <PayloadEditor payload={step.payload ?? {}} update={(payload, label, previous) => {
+        const autoName = !step.step_name.trim() || step.step_name === previous;
+        patch({ payload, ...(autoName && label !== undefined ? { step_name: label } : {}) });
+      }} resources={resources}/>}
       {(step.step_kind !== 'TEXT' || triggerMode !== 'IMMEDIATE') &&
         <DispatchEditor dispatch={dispatch} update={dispatch => patch({ dispatch })} definitions={definitions} browse={browse} validate={resources.validateCriterion}/>}
       {step.step_kind === 'CALL' && <fieldset className="vt-step-target"><legend className="vt-test-sr">引用细则</legend>
@@ -176,7 +181,7 @@ function ResourceField({ label, value, options, onChange }: { label: string; val
     options={ [['', options.length ? '请选择' : '暂无可用资源'], ...(value && !options.some(item => item.id === value) ? [[value, '已引用的资源不在列表中'] as [string, string]] : []), ...options.map(item => [item.id, item.label] as [string, string])] } onChange={onChange}/>;
   return <TextField label={label + '标识'} value={value} onChange={onChange}/>;
 }
-function PayloadEditor({ payload, update, resources, branch }: { branch?: boolean; payload: Payload; update(value: Payload): void; resources: EditorResources }) {
+function PayloadEditor({ payload, update, resources, branch }: { branch?: boolean; payload: Payload; update(value: Payload, label?: string, previous?: string): void; resources: EditorResources }) {
   const patch = (change: Partial<Payload>) => update({ ...payload, ...change });
   const source = payload.command_source === 'bin_artifact' ? 'bin' : payload.command_source === 'firmware_memory' ? 'memory_write' : payload.command_source ?? 'protocol_command';
   const memory = source === 'memory_write';
@@ -186,29 +191,52 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
   const selected = payload.command_id && commands?.rows.find(row =>
     row.protocolResourceId === protocol && row.id === payload.command_id) || undefined;
   const specialKind = source === 'protocol_command' ? payload.special_command?.kind ?? selected?.specialKind : undefined;
-  const filteredCommands = useMemo(() => source === 'bin' ? [] :
-    (commands?.rows ?? []).filter(row => row.specialKind === specialKind), [commands?.rows, source, specialKind]);
+  const filteredCommands = useMemo(() =>
+    (commands?.rows ?? []).filter(row => row.specialKind === specialKind), [commands?.rows, specialKind]);
   const sourceName = resources.protocols.find(row => row.id === protocol)?.label.replace(/\.json$/i, '');
   const [description, setDescription] = useState<{ key: string; name: string; node?: string }>();
   const name = description?.key === currentKey && description.name !== payload.command_id ? description.name : '';
   const fallback = currentKey ? [name, payload.command_id, sourceName, !commands?.loading && '已引用'].filter(Boolean).join(' · ') : '';
-  const [next, setNext] = useState<Payload>();
-  const replace = (value: Payload) => {
+  const [browsing, setBrowsing] = useState(false);
+  const toolbar = !branch && resources.commandActions?.toolbar;
+  const openBrowser = () => setBrowsing(true);
+  const closeBrowser = () => {
+    setBrowsing(false);
+    if (toolbar) resources.commandActions?.closeToolbar();
+  };
+  const selectedBin = useMemo(() => payload.bin_resource_id
+    ? resources.bins.find(row => row.id === payload.bin_resource_id) : undefined, [payload.bin_resource_id, resources.bins]);
+  const previous = source === 'bin' ? selectedBin?.label : selected?.label;
+  const [next, setNext] = useState<{ value: Payload; label?: string }>();
+  const replace = (value: Payload, label?: string) => {
     if (Object.keys(asJson(payload.parameters)).length || Object.keys(asJson(payload.header_parameters)).length
-      || payload.memory_writes?.length || payload.physical_commands?.length) setNext(value);
-    else update(value);
+      || payload.memory_writes?.length || payload.physical_commands?.length) setNext({ value, label });
+    else update(value, label, previous);
   };
   // A step-specific choice takes priority over the selected resource's default.
   const routeFor = (row: ResourceChoice) => payload.interface_id
     ? { target_type: payload.target_type, interface_id: payload.interface_id, interface_name: payload.interface_name }
     : initialCommandRoute(row, resources.interfaces);
-  const chooseCommand = (key: string) => {
-    const row = filteredCommands.find(entry => commandKey(entry.protocolResourceId, entry.id) === key);
-    if (!row || key === currentKey) return;
-    const binding = { protocol_resource_id: row.protocolResourceId, command_id: row.id, ...routeFor(row) };
-    replace(memory ? { ...payload, ...binding, header_parameters: {} }
-      : { dispatch_mode: 'FIXED', command_source: 'protocol_command', ...binding, parameters: {},
-          ...(row.specialKind ? { special_command: emptySpecial(row.specialKind) } : {}) });
+  // Both pickers commit through the same replacement guard. Never copy protocol
+  // fields onto BIN payloads or replace a manually chosen route on same-type edits.
+  const chooseCommand = (item: PickerItem) => {
+    const { row } = item;
+    if (item.kind === 'bin') {
+      if (source === 'bin') {
+        if (row.id === payload.bin_resource_id) return;
+        update({ ...payload, bin_resource_id: row.id, scene_frame: undefined, ...routeFor(row) }, row.label, previous);
+      } else {
+        replace({ command_source: 'bin', dispatch_mode: 'FIXED', bin_resource_id: row.id,
+          ...initialCommandRoute(row, resources.interfaces) }, row.label);
+      }
+      return;
+    }
+    if (source !== 'bin' && item.key === currentKey) return;
+    const route = source === 'bin' ? initialCommandRoute(row, resources.interfaces) : routeFor(row);
+    const binding = { protocol_resource_id: item.protocolResourceId, command_id: row.id, ...route };
+    if (memory) replace({ ...payload, ...binding, header_parameters: {} });
+    else replace({ dispatch_mode: 'FIXED', command_source: 'protocol_command', ...binding, parameters: {},
+      ...(row.specialKind ? { special_command: emptySpecial(row.specialKind) } : {}) }, row.label);
   };
   const parameters = asJson(memory ? payload.header_parameters : payload.parameters);
   const assignParameters = (values: Json) => patch(memory ? { header_parameters: values } : { parameters: values });
@@ -239,7 +267,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
       assignParameters({ ...parameters, ['字段' + index]: '' });
     }}>添加指令头参数</button>}
   </div>;
-  const node = source === 'bin' ? resources.bins.find(row => row.id === payload.bin_resource_id)?.vtcNode
+  const node = source === 'bin' ? selectedBin?.vtcNode
     : selected?.vtcNode
       ?? (description?.key === currentKey ? description.node : undefined);
   const routes = (resources.interfaces ?? []).filter(row => row.interfaceId && row.enabled !== false && !row.deleted &&
@@ -266,13 +294,16 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
   }
   if (payload.interface_id && !routes.some(row => row.interfaceId === payload.interface_id))
     channels.push([payload.interface_id, (payload.interface_name || payload.interface_id) + '（不可用）', true]);
-  return <EditorCard title={branch ? '分支指令' : '指令'} className="vt-test-action" resourceKey="command"
+  return <>
+  {(browsing || toolbar) && <CommandDialog resources={resources} initialBin={source === 'bin'}
+    rows={filteredCommands} fill={chooseCommand} close={closeBrowser}/>}
+  <EditorCard title={branch ? '分支指令' : '指令'} className="vt-test-action" resourceKey="command"
     note={name || payload.command_id} tools={<>
     <SelectField label="指令来源" value={specialKind ?? source} options={ [['protocol_command', '协议指令'],
       ['parameter_injection', '参数注入'], ['telemetry_replacement', '遥测替换'], ['bin', 'BIN 指令文件'], ['memory_write', '固件内存写']] }
       onChange={command_source => replace(command_source === 'parameter_injection' || command_source === 'telemetry_replacement'
         ? { command_source: 'protocol_command', special_command: emptySpecial(command_source), dispatch_mode: 'FIXED' }
-        : { command_source, dispatch_mode: 'FIXED' })}/>
+        : { command_source, dispatch_mode: 'FIXED' }, '')}/>
     <label className="vt-test-field"><span>目标通道</span>
       <select value={payload.interface_id ?? payload.target_type ?? 'standard'}
         onChange={event => {
@@ -288,11 +319,11 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
     <div className="vt-test-step-row vt-test-payload">
     {next && <Dialog title="切换本步指令" close={() => setNext(undefined)} actions={<>
       <button onClick={() => setNext(undefined)}>取消</button>
-      <button className="vt-test-primary" onClick={() => { update(next); setNext(undefined); }}>切换指令</button>
+      <button className="vt-test-primary" onClick={() => { update(next.value, next.label, previous); setNext(undefined); }}>切换指令</button>
     </>}><p>切换后将清空本步已有的指令参数。触发条件和结果判读会保留。</p></Dialog>}
     {(source === 'protocol_command' || memory) && <>
       <CommandPicker label={memory ? '封装指令' : '协议指令'} value={currentKey} fallback={fallback} reference={payload.command_id}
-        rows={filteredCommands} resources={resources} onChange={chooseCommand}/>
+        rows={filteredCommands} resources={resources} onChange={chooseCommand} onBrowse={openBrowser}/>
       {specialKind && !filteredCommands.length && !commands?.loading && !commands?.error && !currentKey &&
         <p className="vt-test-full vt-test-inline-alert">请在遥控中加载包含{specialKind === 'parameter_injection' ? '参数注入' : '遥测替换'}指令的协议。</p>}
       {(resources.fileError || commands?.error) && <p className="vt-test-full vt-test-inline-alert">{commands?.error || resources.fileError} {resources.refreshFiles && <button onClick={resources.refreshFiles}>重试</button>}</p>}
@@ -307,11 +338,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
     </div>}
     {source === 'bin' && <>
       <CommandPicker label="BIN 指令文件" bin resources={resources} value={payload.bin_resource_id ?? ''}
-        onChange={bin_resource_id => {
-          const row = resources.bins.find(item => item.id === bin_resource_id);
-          if (row && bin_resource_id !== payload.bin_resource_id)
-            patch({ bin_resource_id, scene_frame: undefined, ...routeFor(row) });
-        }}/>
+        onChange={chooseCommand} onBrowse={openBrowser}/>
       {payload.scene_frame && <span title={payload.scene_frame.sha256}>场景帧 {payload.scene_frame.number}/{payload.scene_frame.total} · 完整报文 · <code>{payload.scene_frame.sha256.slice(0, 8)}</code></span>}
     </>}
     {['firmware_memory', 'memory_write'].includes(source) && <>
@@ -326,7 +353,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: boolea
       </div>
     </>}
     </div>
-  </EditorCard>;
+  </EditorCard></>;
 }
 function textOfParameter(value: unknown) {
   return typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value ?? '');
