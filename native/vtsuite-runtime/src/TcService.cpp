@@ -14,7 +14,7 @@
 #include <QSqlQuery>
 #include <QSet>
 #include <QUrl>
-#include <QUdpSocket>
+#include "TcUdpWriter.h"
 #include <QUuid>
 namespace vtsuite {
 static QJsonObject definitionInput(const QJsonObject& p) {
@@ -52,7 +52,7 @@ static void atomicProtocolWrite(const QString& target, const QByteArray& bytes) 
 }
 TcService::TcService(QString stateDirectory, EventStore& events, QString operatorSecret, DatagramWriter writer)
   : stateDirectory_(std::move(stateDirectory)), events_(events), operatorSecret_(std::move(operatorSecret)), datagramWriter_(std::move(writer)) {
-  if (!datagramWriter_) datagramWriter_ = [](const QByteArray& bytes, const QString& host, quint16 port, QString* error) { QUdpSocket socket; const auto written = socket.writeDatagram(bytes, QHostAddress(host), port); if (written != bytes.size() && error) *error = socket.errorString(); return written; };
+  if (!datagramWriter_) datagramWriter_ = makeTcUdpWriter();
   QSqlQuery q(events_.database());
   require(q.exec("CREATE TABLE IF NOT EXISTS tc_state(modelId TEXT NOT NULL,key TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(modelId,key))"), "STATE_STORE_ERROR", q.lastError().text());
 }

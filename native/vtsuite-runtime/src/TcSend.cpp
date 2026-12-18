@@ -7,6 +7,11 @@
 #include <QDir>
 #include <QFileInfo>
 #include <chrono>
+#include <memory>
+#include <thread>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 #include <utility>
 #include <QHostAddress>
 #include <QJsonDocument>
@@ -15,7 +20,6 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QtEndian>
-#include <QUdpSocket>
 #include <QUuid>
 namespace vtsuite {
 static qint64 steadyNowNs() {
@@ -247,19 +251,47 @@ static QByteArrayList controlDatagrams(const QByteArray& payload, const QJsonObj
   return frames;
 }
 
+// Do not change the global Windows clock resolution. Sleep(5) alone can
+// cost a full scheduler tick. Check elapsed time even on early wakeups.
+static void waitAfterFragment() {
+  constexpr auto gap = std::chrono::milliseconds(5);
+  const auto deadline = std::chrono::steady_clock::now() + gap;
+#ifdef Q_OS_WIN
+  static thread_local const std::unique_ptr<void, decltype(&CloseHandle)> timer(
+      CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                             TIMER_MODIFY_STATE | SYNCHRONIZE), &CloseHandle);
+  if (timer) {
+    LARGE_INTEGER due{};
+    due.QuadPart = -std::chrono::duration_cast<std::chrono::nanoseconds>(gap).count() / 100;
+    if (SetWaitableTimer(timer.get(), &due, 0, nullptr, nullptr, FALSE))
+      WaitForSingleObject(timer.get(), 50);
+  }
+#endif
+  // Also covers older Windows versions without high-resolution timers.
+  std::this_thread::sleep_until(deadline);
+}
+
 // Joining is only for display and hashing. Each approved frame is written
 // separately. A partial batch stops on its first failure and is never replayed.
 static qint64 writeFrames(const TcService::DatagramWriter& writer, const QByteArrayList& frames,
-                          const QJsonObject& config, QString* error) {
+                          const QJsonObject& config, const QJsonObject& control, QString* error) {
+  // The controller's split sender also holds the last frame for a one-part
+  // transfer. Ordinary TC, bus commands and complete datagrams have no gap.
+  const bool paced = frames.size() > 1 || control.value("split_994").toBool();
   qint64 total = 0;
+  const auto host = config.value("host").toString();
+  const auto port = quint16(config.value("port").toInt());
   for (qsizetype i = 0; i < frames.size(); ++i) {
     const auto& bytes = frames.at(i);
-    const auto written = writer(bytes, config.value("host").toString(), quint16(config.value("port").toInt()), error);
+    const auto written = writer(bytes, host, port, error);
     total += qMax<qint64>(written, 0);
     if (written != bytes.size()) {
       if (frames.size() > 1) *error = QStringLiteral("第 %1/%2 帧写入失败：%3").arg(i + 1).arg(frames.size()).arg(*error);
       break;
     }
+    // Sunwise SzHelperZdy waits after each fragment, including the last.
+    // Use a relative gap after successful writes, never catch up with a burst.
+    if (paced) waitAfterFragment();
   }
   return total;
 }
@@ -589,7 +621,7 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     RequestGuard::checkpoint(); attempted = true; QString transportError;
     record["sentAtNs"] = QString::number(QDateTime::currentMSecsSinceEpoch() * qint64(1000000));
     record["sentMonotonicNs"] = QString::number(steadyNowNs());
-    const auto written = writeFrames(datagramWriter_, frames, config, &transportError);
+    const auto written = writeFrames(datagramWriter_, frames, config, record.value("vtcControl").toObject(), &transportError);
     record["state"] = written == bytes.size() ? "LOCAL_UDP_WRITTEN" : "LOCAL_SEND_FAILED"; record["bytesWritten"] = double(qMax<qint64>(written, 0)); record["deviceResult"] = "UNKNOWN";
     if (written != bytes.size()) record["error"] = transportError;
     require(events_.database().transaction(), "STATE_STORE_ERROR", "无法持久化发送结果。");
@@ -829,7 +861,7 @@ QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJ
   QString error;
   const auto sentAtNs = QDateTime::currentMSecsSinceEpoch() * qint64(1000000);
   const auto sentMonotonicNs = steadyNowNs();
-  const auto written = writeFrames(datagramWriter_, frames, config, &error);
+  const auto written = writeFrames(datagramWriter_, frames, config, details.value("vtcControl").toObject(), &error);
   const bool sent = written == bytes.size();
   const auto state = sent ? QStringLiteral("LOCAL_UDP_WRITTEN") : QStringLiteral("LOCAL_SEND_FAILED");
   details["bytesWritten"] = double(qMax<qint64>(written, 0));

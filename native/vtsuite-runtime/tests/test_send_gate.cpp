@@ -1,4 +1,6 @@
 #include "TcService.h"
+#include "TcUdpWriter.h"
+#include <chrono>
 #include "RuntimeError.h"
 #include <QCryptographicHash>
 #include <QDir>
@@ -9,6 +11,22 @@
 #include <QTemporaryDir>
 #include <QTest>
 using namespace vtsuite;
+namespace {
+struct OfflineSocket {
+  static inline int created = 0;
+  static inline QList<int> used;
+  static inline int failAt = -1;
+  static inline QList<std::chrono::steady_clock::time_point> times;
+  const int id = ++created;
+  qint64 writeDatagram(const QByteArray& bytes, const QHostAddress&, quint16) {
+    times.append(std::chrono::steady_clock::now());
+    used.append(id);
+    return used.size() == failAt ? -1 : bytes.size();
+  }
+  QString errorString() const { return QStringLiteral("offline error"); }
+  static void reset() { used.clear(); times.clear(); created = 0; failAt = -1; }
+};
+}
 class SendGateTest final : public QObject {
   Q_OBJECT
   static QJsonObject legacyEndpoint() {
@@ -16,6 +34,21 @@ class SendGateTest final : public QObject {
             {"wrapStandard",true},{"standardEnvelope","zlq_eb90"}};
   }
 private slots:
+  void reuseSocketsByEndpointAndDiscardFailedSocket() {
+    OfflineSocket::reset();
+    auto write = makeTcUdpWriter<OfflineSocket>();
+    QString error;
+    QCOMPARE(write("a", "127.0.0.1", 1, &error), 1);
+    QCOMPARE(write("b", "127.0.0.2", 1, &error), 1);
+    QCOMPARE(write("c", "127.0.0.1", 2, &error), 1);
+    OfflineSocket::failAt = 4;
+    QCOMPARE(write("d", "127.0.0.1", 1, &error), -1);
+    QCOMPARE(error, "offline error");
+    QCOMPARE(write("e", "127.0.0.1", 1, &error), 1);
+    QCOMPARE(write("f", "127.0.0.2", 1, &error), 1);
+    QCOMPARE(OfflineSocket::used, (QList<int>{1,2,3,1,4,2}));
+  }
+
   void savingExternalEndpointDoesNotDispatch() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
@@ -59,10 +92,12 @@ private slots:
     const QString secret(64, 'a');
     EventStore events(temp.filePath("state"));
     QByteArrayList writes;
+    OfflineSocket::reset();
+    auto write = makeTcUdpWriter<OfflineSocket>();
     TcService tc(temp.filePath("state"), events, secret,
-      [&](const QByteArray& bytes, const QString&, quint16, QString*) {
+      [&](const QByteArray& bytes, const QString& host, quint16 port, QString* error) {
         writes.append(bytes);
-        return qint64(bytes.size());
+        return write(bytes, host, port, error);
       });
     const QJsonObject source{{"id","src"},{"modelId","m"},{"type","directory"},
                              {"resourceKind","command_library"},{"absolutePath",root}};
@@ -193,6 +228,9 @@ private slots:
     QCOMPARE(writes.size(), 4);
     QCOMPARE(writes.at(0), writes.at(2));
     QCOMPARE(writes.at(1), writes.at(3));
+    QCOMPARE(OfflineSocket::used, (QList<int>{1,1,1,1}));
+    for (int i : {1,3})
+      QVERIFY(OfflineSocket::times[i] - OfflineSocket::times[i-1] >= std::chrono::milliseconds(5));
 
     // A parameterized protocol and the BIN it generates must take the same
     // route and encode identically to the matching imported BIN above.
@@ -240,6 +278,7 @@ private slots:
     const auto generated = prepare("generated");
     QCOMPARE(generated.value("hex"), single.value("hex"));
     QCOMPARE(confirm(generated).value("status"), "LOCAL_UDP_WRITTEN");
+    QVERIFY(std::chrono::steady_clock::now() - OfflineSocket::times.last() >= std::chrono::milliseconds(5));
     QCOMPARE(writes.size(), 6);
     QCOMPARE(writes.at(4), wire);
     QCOMPARE(writes.at(5), wire);
@@ -277,6 +316,32 @@ private slots:
     QCOMPARE(sheetResult.value("commandName").toString(), "example");
     QCOMPARE(sheetResult.value("commandHex").toString(), "001101AA");
     QCOMPARE(sheetResult.value("semantics").toString(), "command_payload");
+    // 2 full slices plus a partial tail. Use an inert synthetic payload.
+    save(file, QByteArray(2208, char(0x35)));
+    index("VXWORK");
+    const auto first = OfflineSocket::used.size();
+    const auto scene = prepare("three-frames");
+    QCOMPARE(confirm(scene).value("status"), "LOCAL_UDP_WRITTEN");
+    auto sceneStep = tc.previewForTesting(args);
+    sceneStep["physical_step_id"] = "three-frame-step";
+    const auto receipt = tc.sendFrozenForTesting(ResourceScope(args), sceneStep, "run", "three");
+    QCOMPARE(receipt.value("datagramSizes").toArray(), (QJsonArray{1023,1023,249}));
+    QCOMPARE(OfflineSocket::used.size(), first + 6);
+    for (auto start : {first,first+3}) {
+      QCOMPARE(OfflineSocket::used.mid(start,3), (QList<int>{1,1,1}));
+      for (int j : {1,2}) {
+        auto gap = OfflineSocket::times[start+j] - OfflineSocket::times[start+j-1];
+        qInfo() << "Offline frame gap (us)" << std::chrono::duration_cast<std::chrono::microseconds>(gap).count();
+        QVERIFY(gap >= std::chrono::milliseconds(5));
+      }
+      QCOMPARE(writes.mid(start,3).join(), QByteArray::fromHex(scene.value("hex").toString().toLatin1()));
+    }
+    const auto failure = prepare("second-frame-failure");
+    OfflineSocket::failAt = int(OfflineSocket::used.size()) + 2;
+    const auto failed = confirm(failure);
+    QCOMPARE(failed.value("status"), "LOCAL_SEND_FAILED");
+    QCOMPARE(OfflineSocket::used.size(), OfflineSocket::failAt);
+    QCOMPARE(failed.value("request").toObject().value("bytesWritten").toInt(), 1023);
     for (const auto& key : defaults.keys()) {
       auto partial = defaults;
       partial.remove(key);
