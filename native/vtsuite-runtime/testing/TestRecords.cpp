@@ -1,4 +1,5 @@
 #include "TestRecords.h"
+#include "StepPlan.h"
 
 #include "RequestGuard.h"
 #include "ResourceScope.h"
@@ -246,12 +247,14 @@ QJsonArray withDispositions(const QJsonArray& abnormalities, const QJsonArray& d
 
 // Project the published expectation for skipped steps and legacy records.
 // Never infer an unselected branch, nor mutate the hashed run.
-QJsonArray stepsWithExpectations(const QJsonArray& steps, const QJsonObject& publication) {
+QJsonArray stepsWithExpectations(const QJsonArray& steps, const QJsonObject& publication, bool includePlans) {
+  QHash<QString, QJsonObject> plans;
   QHash<QString, QJsonObject> defaults;
   QHash<QString, QJsonArray> branches;
   for (const auto& entry : publication.value("specification").toObject().value("steps").toArray()) {
     const auto item = entry.toObject();
     const auto group = item.value("expectation").toObject();
+    if (includePlans) plans.insert(item.value("step_id").toString(), item);
     if (!group.isEmpty()) defaults.insert(item.value("step_id").toString(), group);
   }
   for (const auto& entry : publication.value("frozen_steps").toArray()) {
@@ -262,8 +265,9 @@ QJsonArray stepsWithExpectations(const QJsonArray& steps, const QJsonObject& pub
   QJsonArray result;
   for (const auto& entry : steps) {
     auto step = entry.toObject();
+    const auto id = step.value("stepId").toString();
+    if (includePlans && plans.contains(id)) step["stepPlan"] = monitorStepPlan(plans.value(id), branches.value(id));
     if (!step.contains("judgement") && !step.contains("expectation")) {
-      const auto id = step.value("stepId").toString();
       auto group = defaults.value(id);
       const auto branchId = step.value("branchId").toString();
       if (!branchId.isEmpty()) {
@@ -290,7 +294,8 @@ QJsonObject getRecord(const QJsonObject& record, const QJsonArray& dispositions,
           "INVALID_ARGUMENT", "测试档案分页分区无效。");
   auto run = record.value("run").toObject();
   const auto publication = record.value("publication").toObject();
-  const auto steps = stepsWithExpectations(run.take("steps").toArray(), publication);
+  const auto steps = stepsWithExpectations(run.take("steps").toArray(), publication,
+    section == "steps" && parameters.value("includeStepPlans").toBool());
   const auto abnormalities = withDispositions(abnormalRows(run), dispositions), monitors = monitorRows(run);
   for (const auto* key : {"abnormalities", "abnormals", "anomalies", "monitorEvents", "monitoringEvents",
                           "monitoring_events", "acknowledgements", "dispositions", "publication", "wireHex", "events",

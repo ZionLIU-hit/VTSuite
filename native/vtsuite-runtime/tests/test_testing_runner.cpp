@@ -12,12 +12,14 @@
 
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QMessageAuthenticationCode>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <QUdpSocket>
 
 using namespace vtsuite;
@@ -47,6 +49,7 @@ struct Fixture {
   int sentCount = 0;
   QByteArray lastWrite;
   QJsonArray archives;
+  QEventLoop archiveLoop;
   QJsonObject scope, publication;
   EventStore events{directory.path()};
   TcService tc{directory.path(), events, secret,
@@ -61,7 +64,7 @@ struct Fixture {
       require(scope.modelId == "test-model" && params.value("specificationId") == "test-spec" && params.value("publicationRevision") == 1,
         "PUBLICATION_NOT_FOUND", "Unknown test publication");
       return publication;
-    }, [this](const ResourceScope&, const QJsonObject& run, const QJsonObject&) { archives.append(run); return QJsonObject{}; }};
+    }, [this](const ResourceScope&, const QJsonObject& run, const QJsonObject&) { archives.append(run); if (archiveLoop.isRunning()) archiveLoop.quit(); return QJsonObject{}; }};
 
   bool setup(bool manual = true) {
     if (!directory.isValid()) return false;
@@ -132,6 +135,30 @@ struct Fixture {
   }
   QJsonObject state(const QString& runId) {
     return call("test.run.snapshot", {{"runId", runId}}).value("run").toObject();
+  }
+  // The timing fixture has no interfaces, telemetry sources or frozen commands.
+  QString startTextDelays(int delayMs, int count = 1) {
+    scope = {{"modelId", "test-model"}, {"rootPath", directory.path()}, {"sources", QJsonArray{}},
+      {"actor", QJsonObject{{"kind", "ui"}}}};
+    QJsonArray steps;
+    for (int i = 0; i < count; ++i) {
+      steps.append(QJsonObject{{"step_id", QStringLiteral("delay-%1").arg(i)}, {"step_kind", "TEXT"},
+        {"dispatch", QJsonObject{{"mode", "DELAY"}, {"anchor", "PREVIOUS_STEP"}, {"delay_ms", delayMs}}}});
+    }
+    publication = {{"specification_id", "test-spec"}, {"publication_revision", 1}, {"snapshot_sha256", "timing-fixture"},
+      {"frozen_steps", QJsonArray{}}, {"specification", QJsonObject{{"name", "Timing"}, {"steps", steps}}}};
+    const auto grant = call("test.execute.reviewGrant", pubArgs());
+    const auto args = signedArgs({{"grantId", grant.value("grantId")}, {"bindingMessage", grant.value("bindingMessage")}});
+    return call("test.execute.start", args).value("run").toObject().value("runId").toString();
+  }
+  QJsonObject awaitArchive() {
+    // Allow Qt to service precise timers directly, without the sleeps in QTRY_*.
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    QObject::connect(&watchdog, &QTimer::timeout, &archiveLoop, &QEventLoop::quit);
+    watchdog.start(5000);
+    if (archives.isEmpty()) archiveLoop.exec();
+    return archives.isEmpty() ? QJsonObject{} : archives.first().toObject();
   }
   QString failure(const QString& method, const QJsonObject& params) {
     try { call(method, params); } catch (const RuntimeError& error) { return error.code; }
@@ -305,6 +332,80 @@ private slots:
     communication.close();
     QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("FAIL"), 3000);
     QCOMPARE(fixture.state(runId).value("failureCode").toString(), QStringLiteral("INTERFACE_CHANGED"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void pendingPlanIsReadOnlyAndBoundToTheRun() {
+    Fixture fixture;
+    const auto id = fixture.startTextDelays(20, 2);
+    QVERIFY(!id.isEmpty());
+    const auto published = fixture.publication;
+    fixture.publication = {};
+    const QJsonObject request{{"runId", id}, {"planStepId", "delay-1"}};
+    const auto view = fixture.call("test.run.snapshot", request);
+    QCOMPARE(view.value("runId").toString(), id);
+    const auto plan = view.value("stepPlan").toObject();
+    QCOMPARE(plan.value("step_id").toString(), "delay-1");
+    QCOMPARE(plan.value("dispatch").toObject().value("delay_ms").toInt(), 20);
+    QVERIFY(!view.contains("run"));
+    QCOMPARE(fixture.failure("test.run.snapshot", {{"runId", id}, {"planStepId", "unknown"}}), "STEP_NOT_FOUND");
+    const auto state = fixture.state(id);
+    const auto pending = state.value("steps").toArray().at(1).toObject();
+    QCOMPARE(pending.value("status").toString(), "PENDING");
+    QVERIFY(!pending.contains("stepPlan"));
+    const auto completed = fixture.awaitArchive();
+    QCOMPARE(completed.value("status").toString(), "PASS");
+    const ResourceScope scope(fixture.arguments());
+    TestRecords records;
+    records.archive(scope, completed, published);
+    const auto record = records.call("test.record.get", {{"runId", id}, {"includeStepPlans", true}, {"offset", 1}}, scope);
+    QCOMPARE(record.value("steps").toArray().first().toObject().value("stepPlan").toObject(), plan);
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void threeSecondDispatchUsesTheMonotonicDeadline() {
+    Fixture fixture;
+    QVERIFY(!fixture.startTextDelays(3000).isEmpty());
+    const auto archive = fixture.awaitArchive();
+    QCOMPARE(archive.value("status").toString(), QStringLiteral("PASS"));
+    const auto elapsed = archive.value("elapsedMs").toInteger();
+    qInfo() << "3000 ms delay, archived active time (ms):" << elapsed;
+    const auto wait = archive.value("steps").toArray().first().toObject().value("delayWaitMs").toInteger();
+    QVERIFY(wait >= 3000 && wait <= elapsed);
+    QVERIFY(elapsed >= 3000);
+    QVERIFY(elapsed < 3100);
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void shortDelaysDoNotAccumulateFullPollingIntervals() {
+    Fixture fixture;
+    QVERIFY(!fixture.startTextDelays(5, 10).isEmpty());
+    const auto archive = fixture.awaitArchive();
+    QCOMPARE(archive.value("status").toString(), QStringLiteral("PASS"));
+    QCOMPARE(archive.value("steps").toArray().size(), 10);
+    const auto elapsed = archive.value("elapsedMs").toInteger();
+    qInfo() << "10 x 5 ms delays, archived active time (ms):" << elapsed;
+    // The previous 25 ms fixed tick required at least 250 ms for this sequence.
+    for (const auto& step : archive.value("steps").toArray())
+      QVERIFY(step.toObject().value("delayWaitMs").toInteger() >= 5);
+    QVERIFY(elapsed >= 50);
+    QVERIFY(elapsed < 210);
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void pausedDelayExcludesWallTimeAndResumes() {
+    Fixture fixture;
+    const auto id = fixture.startTextDelays(125);
+    QVERIFY(!id.isEmpty());
+    const QJsonObject args{{"runId", id}};
+    QTest::qWait(40);
+    const auto paused = fixture.call("test.execute.pause", args).value("run").toObject();
+    QCOMPARE(paused.value("status").toString(), QStringLiteral("PAUSED"));
+    QTest::qWait(200);
+    QVERIFY(fixture.archives.isEmpty());
+    QCOMPARE(fixture.state(id).value("elapsedMs"), paused.value("elapsedMs"));
+    fixture.call("test.execute.resume", args);
+    const auto archive = fixture.awaitArchive();
+    QCOMPARE(archive.value("status").toString(), QStringLiteral("PASS"));
+    const auto elapsed = archive.value("elapsedMs").toInteger();
+    QVERIFY(elapsed >= 125);
+    QVERIFY(elapsed < 250);
     QCOMPARE(fixture.sentCount, 0);
   }
   void manualConfirmationDoesNotRestartAnElapsedStepDelay() {

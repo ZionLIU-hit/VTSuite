@@ -158,7 +158,18 @@
   .vt-test-runtime .vt-monitor-workspace.has-drawer .vt-monitor-main { display: none; }
   .vt-test-runtime .vt-monitor-drawer { flex: 1; min-width: 0; }
 }
-.vt-test-runtime .vt-run-locate { width: 7em; }
+.vt-run-plan {
+  display: grid; gap: 4px; flex: 1 0 100%; min-width: 0; font-size: 13px; line-height: 1.6;
+  padding: 1px 0 3px; overflow-wrap: anywhere;
+}
+.vt-run-rule { display: grid; grid-template-columns: 4.6em minmax(0, 1fr); gap: 8px; align-items: baseline; }
+.vt-run-rule > span, .vt-run-rule small { color: var(--vt-test-muted); font-size: 12px; }
+.vt-run-rule > div { white-space: pre-line; }
+.vt-run-rule > div > span { display: inline; }
+.vt-run-rule > div > span + span::before { content: '\A'; }
+.vt-run-rule small { display: inline-block; margin-inline-start: 12px; }
+.vt-run-branch { border-inline-start: 2px solid var(--vt-test-line); padding-left: 10px; }
+.vt-run-branch > strong { font-weight: 600; }
 .vt-test-runtime [data-run-step]:focus {
   outline: 2px solid var(--vt-test-accent); outline-offset: 1px;
 }

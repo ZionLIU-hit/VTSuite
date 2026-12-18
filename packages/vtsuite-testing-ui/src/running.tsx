@@ -1,3 +1,4 @@
+import { planReader, RunPlan } from './run-plan.js';
 import { RunColumns } from './run-columns.js';
 import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
 import type { ReportPolicy } from '../../vtsuite-library-ui/src/report-types.js';
@@ -96,7 +97,7 @@ export function Running({
     if (!recordId) return;
     let cancelled = false;
     setError('');
-    void call<RecordPage>('test.record.get', { runId: recordId }).then(page => {
+    void call<RecordPage>('test.record.get', { runId: recordId, includeStepPlans: true }).then(page => {
       if (cancelled) return;
       if (page.summary.runId !== recordId) throw Error('返回的运行记录与所选试验不一致。');
       setRecord(page);
@@ -112,6 +113,8 @@ export function Running({
   const archived = record && recordId === record.summary.runId ? ({ ...record.run, ...record.summary, steps: record.steps, abnormals: abnormalPage?.runId === record.summary.runId ? abnormalPage.items : (record.abnormalities ?? []) } as Run) : undefined;
   const displayed = section === 'live' ? (active && active.runId === details?.runId
     ? { ...details, status: active.status, confirmation: active.confirmation } : active) : archived;
+  const readPlan = useMemo(() => section === 'live' && displayed?.runId
+    ? planReader(call, displayed.runId) : undefined, [call, section, displayed?.runId]);
   const focused = displayed?.steps?.find(step => step.stepId === displayed.stepId) ?? displayed?.steps?.[displayed?.currentStepIndex ?? 0] ?? displayed?.steps?.[0];
   const confirmationKey = section === 'live' && active?.status === 'WAITING_CONFIRMATION' ? active.confirmation?.bindingMessage : undefined;
   const openAbnormalCount = (displayed?.abnormals ?? []).filter(item => !item.acknowledgements?.length).length;
@@ -181,7 +184,7 @@ export function Running({
     if (run) retainRun(run);
     setStopRun(undefined);
   });
-  const getRecord = (runId: string, offset?: number) => call<RecordPage>('test.record.get', { runId, ...(offset != null ? { offset } : {}) });
+  const getRecord = (runId: string, offset?: number) => call<RecordPage>('test.record.get', { runId, includeStepPlans: true, ...(offset != null ? { offset } : {}) });
   const readMoreAbnormals = () => record && void act(async () => {
     const prior = abnormalPage?.runId === record.summary.runId ? abnormalPage : undefined;
     if (prior && prior.nextOffset == null) return;
@@ -335,14 +338,6 @@ export function Running({
             <div className="vt-test-actions">
               {policy}
               {!failure && triageControls}
-              {(displayed.steps?.length ?? 0) > 1 && <select aria-label="定位步骤" className="vt-run-locate" value=""
-                onChange={event => locateStep(Number(event.currentTarget.value))}>
-                <option value="" disabled>定位步骤</option>
-                {isLive(displayed.status) && focused && <option value={displayed.steps.indexOf(focused)}>当前步骤</option>}
-                {displayed.steps.map((step, index) => <option key={step.stepId} value={index}>
-                  第 {index + 1} 步　{readable(step.name) || '未命名步骤'}　{stepLabel(displayed, step)}
-                </option>)}
-              </select>}
               <button aria-pressed={abnormalOpen} onClick={() => setAbnormalOpen(open => !open)}>
                 异常与事件{openAbnormalCount > 0 && <span className="vt-monitor-count is-bad">{openAbnormalCount}</span>}
               </button>
@@ -396,8 +391,9 @@ export function Running({
               const count = Array.isArray(commands) ? commands.length : 0;
               const judgeFrom = instant(timestampFromNs(judgement.startNs));
               const judgeTo = instant(timestampFromNs(judgement.endNs));
-              const hasDetail = Boolean(rows.length || from || to || count || judgeFrom || judgeTo);
-              const collapsed = collapsedSteps[step.stepId] ?? (displayed.steps.length > 1 && tone !== 'bad' && !isCurrent);
+              const evidence = Boolean(rows.length || from || to || count || judgeFrom || judgeTo);
+              const hasDetail = evidence || !!step.stepId;
+              const collapsed = collapsedSteps[step.stepId] ?? (!evidence || (displayed.steps.length > 1 && tone !== 'bad' && !isCurrent));
               const summary = readingSummary(step, rows, !isLive(displayed.status) || !!to);
               const brief = summary === '—' ? '' : summary;
               const unstarted = !from && ['NOT_RUN', 'SKIPPED_BY_SELECTION', 'SKIPPED_BY_FLOW', 'SKIPPED'].includes(step.status);
@@ -421,7 +417,10 @@ export function Running({
                     <span className="vt-run-kind" data-kind={step.kind}>{kind}</span>
                     <span className="vt-run-title">
                       <strong className="vt-step-name" title={step.name}>{readable(step.name) || '未命名步骤'}</strong>
-                      {brief && brief !== label && <span className="vt-run-brief" title={brief}>{brief}</span>}
+                      {isCurrent && section === 'live' && displayed.status === 'RUNNING' && rows.length === 1
+                        && rows[0].reason === 'WAITING_DELAY' && typeof rows[0].remainingMs === 'number'
+                        ? <LiveDelay key={rows[0].remainingMs} remainingMs={rows[0].remainingMs}/>
+                        : brief && brief !== label && <span className="vt-run-brief" title={brief}>{brief}</span>}
                       {count > 1 && <span className="vt-run-sent-count">{count} 条{observed ? '观测' : '发令'}</span>}
                     </span>
                   </button>
@@ -435,8 +434,12 @@ export function Running({
                   </span>
                 </header>
                 {hasDetail && !collapsed && <div className="vt-step-group-body">
+                  {collapsedSteps[step.stepId] === false && <RunPlan key={section + '/' + displayed.runId + '/' + step.stepId}
+                    step={step} steps={displayed.steps} read={readPlan}/>}
                   <RunEvidence run={displayed} step={step} rows={rows} brief={brief}/>
                   <dl className="vt-run-times">
+                    {typeof step.delayWaitMs === 'number' && <div title="从相对延时开始到执行器检测到期的有效时间，不含暂停、后续发令和判读">
+                      <dt>延时实测</dt><dd>{formatDuration(step.delayWaitMs)}</dd></div>}
                     {(from || to) && <div><dt>步骤起止</dt>
                       <dd><Interval from={from} to={to} day={day} ongoing={ongoing}/></dd></div>}
                     {count > 0 && <CommandTime step={step} day={day} observed={observed} label={commandLabel}/>}
@@ -538,6 +541,26 @@ export function Running({
     </Dialog>}
   </section>;
 }
+// Only animate this label between snapshots. Expiry cannot advance a step or
+// predict a result, and a stalled poll must not keep a synthetic clock running.
+function LiveDelay({ remainingMs }: { remainingMs: number }) {
+  const [left, setLeft] = useState(remainingMs);
+  useEffect(() => {
+    const start = performance.now();
+    const timer = window.setInterval(() => {
+      const elapsed = Math.floor(performance.now() - start);
+      if (elapsed >= remainingMs || elapsed >= 1200) {
+        setLeft(0);
+        window.clearInterval(timer);
+      } else setLeft(remainingMs - elapsed);
+    }, 50);
+    return () => window.clearInterval(timer);
+  }, [remainingMs]);
+  return <span className="vt-run-brief" title="按最近一次运行状态估算剩余时间">
+    {left > 0 ? '等待延时，剩余 ' + formatDuration(left) : '等待状态更新'}
+  </span>;
+}
+
 function shortReference(value: unknown) {
   return readable(value).replace(/^[^/\s]*\/[^/\s]*\/(?=.)/, '');
 }

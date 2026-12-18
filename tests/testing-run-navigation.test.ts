@@ -30,7 +30,8 @@ test('one step uses the same detail layout as multiple steps without redundant c
   assert.match(single, /data-run-step="0"/);
   assert.doesNotMatch(single, /定位步骤|步骤明细|步骤流程|已归档试验/);
   const multi = render(2);
-  assert.match(multi, /aria-label="定位步骤".*步骤1.*data-run-step="1"/s);
+  assert.doesNotMatch(multi, /定位步骤/);
+  assert.match(multi, /data-run-step="1".*aria-expanded="false".*步骤1/s);
   assert.doesNotMatch(multi, /步骤明细|步骤流程|已归档试验/);
 });
 

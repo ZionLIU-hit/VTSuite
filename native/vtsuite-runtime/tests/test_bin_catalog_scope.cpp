@@ -1,5 +1,6 @@
 #include "RuntimeError.h"
 #include "TcService.h"
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -19,6 +20,17 @@ QJsonObject query(TcService& service, const QJsonArray& sources, const QString& 
   args["modelId"] = "demo";
   args["scope"] = QJsonObject{{"modelId", "demo"}, {"sources", sources}};
   return service.call("tc.bin." + method, args);
+}
+bool writeIndex(const QString& directory, const QString& relative, int function, const QString& node = "VXWORK") {
+  const QJsonObject control{{"function_id", function}, {"interface_id", 2}, {"unit_id", 0}, {"node", node}};
+  const QJsonObject binding{{"sunwise_control", control}, {"name", "example"},
+                            {"sha256", fileVersion(directory + "/" + relative)}};
+  const QJsonObject entry{{"main_control_binding", binding}, {"binary_payload_semantics", "command_payload"},
+                          {"resource_id", "SW_TEST"}};
+  const auto data = QJsonDocument(QJsonObject{{"schema_version", "1.0"},
+                                              {"bins", QJsonObject{{relative, entry}}}}).toJson();
+  QFile file(directory + "/bin-settings.json");
+  return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
 }
 bool writeBin(const QString& path) {
   QFile file(path);
@@ -715,6 +727,74 @@ private slots:
     changed.write("x");
     changed.close();
     QVERIFY_EXCEPTION_THROWN(query(service, sources, "verify", {{"resourceId", rid}}), RuntimeError);
+  }
+
+  void registeredIndexRequiresExactBytesAndScopedPaths() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("commands");
+    const QString relative = "group/cmd.bin";
+    const auto file = root + "/" + relative;
+    QVERIFY(writeBin(file));
+    EventStore events(temp.filePath("state"));
+    TcService service(temp.filePath("state"), events, "test",
+      [](const QByteArray&, const QString&, quint16, QString*) -> qint64 { qFatal("Unexpected datagram"); });
+    const QJsonArray sources{source("original", root)};
+    const QJsonObject args{{"resourceId", ResourceScope::id("original", relative)}};
+    auto metadata = [&] { return query(service, sources, "metadata.get", args).value("metadata").toObject(); };
+    auto function = [&] { return metadata().value("vtcControl").toObject().value("function_id").toInt(-1); };
+    QVERIFY(writeIndex(root, relative, 1));
+    const auto index = root + "/bin-settings.json";
+    const auto size = QFileInfo(index).size();
+    const auto stamp = QFileInfo(index).lastModified();
+    QCOMPARE(function(), 1);
+    QCOMPARE(function(), 1);
+    QVERIFY(writeIndex(root, relative, 2));
+    QFile sidecar(index);
+    QVERIFY(sidecar.open(QIODevice::ReadWrite));
+    QVERIFY(sidecar.setFileTime(stamp, QFileDevice::FileModificationTime));
+    sidecar.close();
+    QCOMPARE(QFileInfo(index).size(), size);
+    QCOMPARE(QFileInfo(index).lastModified(), stamp);
+    QCOMPARE(function(), 2);
+
+    // Registering only the leaf file no longer authorizes reading its parent's index.
+    const auto leaf = query(service, {source("leaf", file, "file")}, "metadata.get",
+                            {{"resourceId", ResourceScope::id("leaf", "")}});
+    QVERIFY(!leaf.value("metadata").toObject().contains("vtcNode"));
+    QVERIFY_EXCEPTION_THROWN(query(service, {}, "metadata.get", args), RuntimeError);
+    QVERIFY(writeIndex(root, relative, 2, "BADBAD"));
+    QCOMPARE(QFileInfo(index).size(), size);
+    try { metadata(); QFAIL("Invalid replacement reused an old control binding"); }
+    catch (const RuntimeError& e) { QCOMPARE(e.code, "VTC_INDEX_INVALID"); }
+    QVERIFY(QFile::remove(index));
+    QVERIFY(!metadata().contains("vtcNode"));
+  }
+
+  void registeredIndexStillChecksNestedConflicts() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("commands");
+    const auto child = root + "/group";
+    QVERIFY(writeBin(child + "/cmd.bin"));
+    EventStore events(temp.filePath("state"));
+    TcService service(temp.filePath("state"), events, "test",
+      [](const QByteArray&, const QString&, quint16, QString*) -> qint64 { qFatal("Unexpected datagram"); });
+    const QJsonArray sources{source("original", root)};
+    const QJsonObject args{{"resourceId", ResourceScope::id("original", "group/cmd.bin")}};
+    auto function = [&] {
+      const auto result = query(service, sources, "metadata.get", args);
+      return result.value("metadata").toObject().value("vtcControl").toObject().value("function_id").toInt(-1);
+    };
+    QVERIFY(writeIndex(root, "group/cmd.bin", 1));
+    QCOMPARE(function(), 1);
+    QVERIFY(writeIndex(child, "cmd.bin", 2));
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      try { function(); QFAIL("Nested sidecars bound the same file twice"); }
+      catch (const RuntimeError& e) { QCOMPARE(e.code, "VTC_INDEX_INVALID"); }
+    }
+    QVERIFY(QFile::remove(child + "/bin-settings.json"));
+    QCOMPARE(function(), 1);
   }
 
   void vtcIndexedSourcesStayReadOnlyAcrossRegistrations() {

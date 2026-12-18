@@ -230,3 +230,9 @@ test('an unstarted step has empty timings and received identities use the catalo
   assert.match(visibleText(sent), /ZLQ_89ABCDEF 全星校时 本机已写入/);
   assert.doesNotMatch(visibleText(sent), /本机发令|SW_012345/);
 });
+
+test('elapsed delay and total step duration are different measurements', () => {
+  const html = timeline({ stepId: 's', status: 'PASS', kind: 'COMMAND', delayWaitMs: 3002,
+    startedAtUtc: '2026-12-13T10:54:00.000Z', finishedAtUtc: '2026-12-13T10:54:03.100Z' });
+  assert.match(visibleText(html), /3\.1 s.*延时实测 3\.002 s/);
+});

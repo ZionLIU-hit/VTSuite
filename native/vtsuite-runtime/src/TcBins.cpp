@@ -6,6 +6,7 @@
 #include "RuntimeError.h"
 #include "core/BinSettingsStore.h"
 #include "core/CommandSetService.h"
+#include <QCache>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -242,7 +243,23 @@ public:
 
 private:
   void load(const QString& dir, const QString& file) {
+    // Scope resolution and a fresh read are mandatory, including at dispatch.
+    // Reuse only a standalone validated index. A second sidecar must always run
+    // the collision checks against the bindings accumulated by this request.
     const auto bytes = readBounded(file, 32LL * 1024 * 1024);
+    const auto prefix = dir.toCaseFolded() + '/';
+    const bool standalone = roots_.isEmpty();
+    struct ValidatedIndex { QByteArray bytes; QString prefix; BinIndex bindings; };
+    static thread_local QCache<QPair<QString, QString>, ValidatedIndex> cache(32 * 1024 * 1024);
+    const auto cacheKey = qMakePair(scope_.modelId, file);
+    if (standalone) {
+      const auto* saved = cache.object(cacheKey);
+      if (saved && saved->prefix == prefix && saved->bytes == bytes) {
+        roots_.append(prefix);
+        bindings_ = saved->bindings; // QHash detaches on any subsequent merge.
+        return;
+      }
+    }
     const auto manifest = QJsonDocument::fromJson(bytes).object();
     const auto bins = manifest.value("bins").toObject();
     bool control = false;
@@ -256,7 +273,6 @@ private:
       return;
     }
     require(manifest.value("schema_version") == "1.0", "VTC_INDEX_INVALID", "VTC 主控索引版本不匹配。");
-    const auto prefix = dir.toCaseFolded() + '/';
     roots_.append(prefix);
     QSet<QString> seen;
     for (auto it = bins.begin(); it != bins.end(); ++it) {
@@ -269,6 +285,12 @@ private:
           && !key.startsWith("../") && !key.contains(':') && !bindings_.contains(path),
           "VTC_INDEX_INVALID", "主控索引中的相对路径无效或重复：" + key);
       bindings_.insert(path, vtcBinding(key, entry, seen, false));
+    }
+    if (standalone) {
+      // Charge for the source, decoded JSON, and the per-row path and metadata.
+      const auto cost = 3 * bytes.size() + bindings_.size() * (2048 + 2 * prefix.size());
+      if (cost <= cache.maxCost())
+        cache.insert(cacheKey, new ValidatedIndex{bytes, prefix, bindings_}, cost);
     }
   }
 
